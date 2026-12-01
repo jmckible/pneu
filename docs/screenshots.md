@@ -16,7 +16,8 @@ Chromium over the DevTools protocol (`scripts/screenshot.mjs`): it opens a
 session through the launch nonce, loads each path, and captures it at 2× by
 default. Nothing touches your install: token, nonce, config, theme and
 control socket all live in the throwaway directory, which is removed
-afterwards.
+afterwards. If headless Chromium fails to start there, look for a long
+`TMPDIR`: the socket path under it overflows.
 
 - **Paths.** `/` is the inbox. `/t/<account>/<thread>` opens a thread; at a
   width past the split it shows beside the inbox. An empty search
@@ -50,7 +51,10 @@ The mail is `testdata/mail`: Robin Hale's two accounts, `personal`
 (robin@hale.example) and `work` (robin@northwind.example), as lieer-shaped
 maildirs plus `tags.json`, the labels lieer would have applied (see
 `testdata/testdata.go`). Every person, address and company in it is invented;
-keep it that way.
+keep it that way. That covers the subject as well as the names: a thread written
+after looking at a real inbox must not paraphrase what was there. Pick a topic
+that has nothing to do with it, and read the staged diff for real names before
+committing, since the fixture and its screenshots are public.
 
 For more material (a fuller inbox, a particular thread for a video), add
 messages there. Tests assert on this fixture, so run `go test ./...` after

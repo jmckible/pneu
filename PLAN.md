@@ -80,7 +80,12 @@
    A reply that quotes goes out as multipart/alternative: the typed text, plus
    an HTML twin generated from it with the quote in Gmail's `gmail_quote` markup,
    since Gmail folds plain-text quotes only when it can match them to the
-   original's text, which it often can't.
+   original's text, which it often can't. Quoting the original's own HTML, as
+   Gmail does, was weighed and declined: hidden HTML can diverge from the edited
+   text (a trimmed quote could still go out), it needs a sanitizer on the way
+   out, it forwards trackers to new recipients, and it complicates draft,
+   re-render and send-hash state. A fold that breaks is fixed as that one text
+   degradation.
    The draft lives in localStorage so parking the scratchpad loses nothing.
    Address autocomplete from `notmuch address`, scoped to recipients of sent mail
    and cached. Send via `gmi send -t` in that account's directory; pull right
