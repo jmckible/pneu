@@ -40,13 +40,13 @@ and build order; this file is the working contract. Read PLAN.md before touching
   sends `launch` over the control socket (a sync on every account), and
   launches or focuses the window through `omarchy-launch-or-focus-webapp`
   (pattern `pneu.localhost__open`, the class minus browser prefix and profile);
-  `pneu gmi <account> <args>` is the manual lieer run (below);
+  `pneu gmi <account> <args>` is the manual lieer run (`internal/gmi/AGENTS.md`);
   `pneu account add|auth|status` sets an account up (INSTALL.md step 5),
-  and on a client runs on the server over SSH (below);
+  and on a client runs on the server over SSH (`internal/remote/AGENTS.md`);
   `pneu push init` and `pneu account push <name> [--reconsent|--off]` set
-  up push sync (INSTALL.md "Instant mail"; below), the same way;
-  `pneu peer add --stdin|list|remove` pairs other machines' clients (below);
-  `pneu client pair <ssh-target>|unpair` makes this machine one (below);
+  up push sync (INSTALL.md "Instant mail"; `internal/push/AGENTS.md`), the same way;
+  `pneu peer add --stdin|list|remove` pairs other machines' clients (`internal/peer/AGENTS.md`);
+  `pneu client pair <ssh-target>|unpair` makes this machine one (`internal/client/AGENTS.md`);
   `pneu agent [-print]` and `pneu reset-window` are the bar menu's Fix with
   agent and Reset window data (docs/client.md "As built: step 6"; the
   reset closes only pneu's app windows, says to quit the browser for any

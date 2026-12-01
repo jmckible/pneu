@@ -17,7 +17,7 @@ Part of the working contract in the root `AGENTS.md`, which says what pneu is an
   bounded), `update-checked` (a client's daemon only: reread skew.json),
   `peers-reload <gen> <hash>`
   (a client's daemon refuses it), `push-reload <gen> <hash>` and
-  `push-state <account>` (push sync, below; a client's daemon answers
+  `push-state <account>` (push sync, `internal/push/AGENTS.md`; a client's daemon answers
   push off), whose only arguments are a decimal generation and 64 hex
   digits, or an account name, validated before any handler runs), both ends checking `SO_PEERCRED`
   for our uid, the directory 0700 and ours (`Lstat`, no symlink) or the
