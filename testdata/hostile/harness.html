@@ -721,7 +721,9 @@ body { margin: 0; font: 13px monospace; }
     f.srcdoc = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
       '<link rel="stylesheet" href="' + origin + '/web/static/app.css">' +
       '<style>:root { --bg: #1e1e2e; --fg: #cdd6f4; --accent: #89b4fa; --selection: #45475a; }' +
-      'body { overflow: hidden; } main.thread { position: absolute; left: 0; top: 0; width: 600px; height: 360px;' +
+      // app.css sizes main.thread by --col and --tube-at, which the app sets
+      // on #panes; unset here they are 0px, a column of no width.
+      'body { overflow: hidden; } main.thread { --col: 110ch; --tube-at: 0px; position: absolute; left: 0; top: 0; width: 600px; height: 360px;' +
       ' overflow-y: auto; padding-bottom: 0; box-sizing: border-box; } .filler { height: 900px; }</style>' +
       '<script src="' + origin + '/web/static/purify.min.js"><\/script>' +
       '<script src="' + origin + '/web/static/mailframe.js"><\/script>' +
@@ -1243,13 +1245,21 @@ body { margin: 0; font: 13px monospace; }
       if (refetches()) fails.push('hello at the page\'s own label refetched the thread');
 
       // Another window's write naming the open thread: fetched again in
-      // place, the cursor message kept.
-      const before = D.querySelector('main.thread');
+      // place, the cursor message kept. That write flagged h1, so the page
+      // shows it whether app.js patches the pane (patchThread, which keeps
+      // the node) or replaces it.
+      const flaggedHTML = pageHTML.replace('class="message collapsed" data-account="personal" data-msgid="h1@hostile.test"',
+        'class="message collapsed flagged" data-account="personal" data-msgid="h1@hostile.test"');
+      if (flaggedHTML === pageHTML) throw new Error('could not flag h1 in the thread page');
+      const h1Flagged = () => !!D.querySelector('main.thread article.message.flagged[data-msgid="h1@hostile.test"]');
+      if (h1Flagged()) throw new Error('h1 flagged before the write');
+      W.__pages = { [url]: flaggedHTML };
       view(2, other, named);
       await sleep(400);
+      delete W.__pages;
       const pane = D.querySelector('main.thread');
       if (refetches() !== 1) fails.push('refetches after a view naming the thread: ' + refetches());
-      if (pane === before) fails.push('the thread was not re-rendered');
+      if (!h1Flagged()) fails.push('the thread was not re-rendered: h1 not flagged');
       const sel = pane.querySelector('article.message.selected');
       if (!sel || sel.dataset.msgid !== 'h2@hostile.test') fails.push('cursor after the refetch: ' + (sel && sel.dataset.msgid));
 

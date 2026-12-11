@@ -1,3 +1,8 @@
+// Go's runtime re-reads the cgroup's cpu.max about once a second (since
+// go1.25), which pneu's stall watchdog counts as reads: a stalled stub
+// would never be idle. Lieer, in Python, reads nothing while it waits.
+//go:debug updatemaxprocs=0
+
 // Command stubgmi simulates lieer 1.6 (`gmi`) with no network: a rehearsal
 // installs it first on PATH as `gmi`, so INSTALL.md and pneu run against it
 // exactly as they would against the real thing. It keeps lieer's files
