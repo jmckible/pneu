@@ -225,12 +225,11 @@ func (a Account) MessageIDsPage(ctx context.Context, query string, opts SearchOp
 	if opts.Offset > 0 {
 		args = append(args, "--offset="+strconv.Itoa(opts.Offset))
 	}
+	// The JSON output is the bare Message-ID, which may itself begin with
+	// "id:": never strip it.
 	var out []string
 	if err := a.runJSON(ctx, &out, append(args, "--", query)...); err != nil {
 		return nil, err
-	}
-	for i, id := range out {
-		out[i] = strings.TrimPrefix(id, "id:") // 0.40 prints bare ids; older text output carried the prefix
 	}
 	return out, nil
 }

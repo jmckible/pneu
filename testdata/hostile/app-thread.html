@@ -17,6 +17,7 @@
 <script src="/static/push.js"></script>
 <script src="/static/viewer.js"></script>
 <script src="/static/actions.js"></script>
+<script src="/static/attn.js"></script>
 <script src="/static/compose.js"></script>
 <script src="/static/app.js" defer></script>
 </head>
@@ -28,7 +29,7 @@
 <div class="foot"><button id="sync" type="button" title="Sync details" aria-haspopup="dialog" hidden><span class="sico" aria-hidden="true"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" pathLength="1"/><path d="M4.6 7.2 6.3 8.8 9.5 5.4" pathLength="1"/></svg></span><span class="text"></span><span class="nudge"></span></button></div>
 <span id="sync-live" class="sr-only" role="status" aria-live="polite"></span>
 </nav>
-<div id="panes"><main class="thread" data-account="personal" data-thread="00000000000000a1" data-msgids="h1%40hostile.test h2%40hostile.test" data-unread-ids="" tabindex="-1">
+<div id="panes"><main class="thread" data-account="personal" data-thread="00000000000000a1" data-msgids="h1%40hostile.test h2%40hostile.test" data-unread-ids="" data-attn="today" data-attn-by="none" data-attn-ids="h1%40hostile.test h2%40hostile.test" tabindex="-1">
 <h1><span class="subject">Your pull request was reviewed</span><span class="here"></span></h1>
 <article class="message collapsed" data-account="personal" data-msgid="h1@hostile.test" data-depth="0">
 <header>
@@ -55,8 +56,8 @@ Robin <a href="https://robin.example" target="_blank" rel="noopener">https://rob
 </main>
 </div>
 <footer id="keybar">
-<p class="keys" data-for="list"><span class="h" data-learn="j k"><kbd>j/k</kbd>move</span><span class="h" data-learn="Enter o"><kbd>⏎</kbd>open</span><span class="h" data-learn="a"><kbd>a</kbd>archive</span><span class="h" data-learn="t #"><kbd>t</kbd>trash</span><span class="h" data-learn="s"><kbd>s</kbd>star</span><span class="h" data-learn="w c"><kbd>w</kbd>write</span><span class="h" data-learn="/"><kbd>/</kbd>search</span><span class="h"><kbd>?</kbd>all keys</span></p>
-<p class="keys" data-for="thread"><span class="h" data-learn="j k"><kbd>j/k</kbd>scroll</span><span class="h" data-learn="n p"><kbd>n/p</kbd>message</span><span class="h" data-learn="a"><kbd>a</kbd>archive</span><span class="h" data-learn="t #"><kbd>t</kbd>trash</span><span class="h" data-learn="r"><kbd>r</kbd>reply all</span><span class="h" data-learn="v"><kbd>v</kbd>gmail</span><span class="h" data-ctx="o" data-learn="o" hidden><kbd>o</kbd>link</span><span class="h" data-ctx="f" data-learn="f" hidden><kbd>f</kbd>files</span><span class="h" data-ctx="X" data-learn="X" hidden><kbd>X</kbd>unsubscribe</span><span class="h"><kbd>?</kbd>all keys</span></p>
+<p class="keys" data-for="list"><span class="h" data-learn="j k"><kbd>j/k</kbd>move</span><span class="h" data-learn="Enter o"><kbd>⏎</kbd>open</span><span class="h" data-learn="a"><kbd>a</kbd>archive</span><span class="h" data-learn="t #"><kbd>t</kbd>trash</span><span class="h" data-learn="s"><kbd>s</kbd>star</span><span class="h" data-ctx="m" data-learn="m" hidden><kbd>m</kbd>attention</span><span class="h" data-learn="w c"><kbd>w</kbd>write</span><span class="h" data-learn="/"><kbd>/</kbd>search</span><span class="h"><kbd>?</kbd>all keys</span></p>
+<p class="keys" data-for="thread"><span class="h" data-learn="j k"><kbd>j/k</kbd>scroll</span><span class="h" data-learn="n p"><kbd>n/p</kbd>message</span><span class="h" data-learn="a"><kbd>a</kbd>archive</span><span class="h" data-learn="t #"><kbd>t</kbd>trash</span><span class="h" data-learn="r"><kbd>r</kbd>reply all</span><span class="h" data-learn="v"><kbd>v</kbd>gmail</span><span class="h" data-ctx="o" data-learn="o" hidden><kbd>o</kbd>link</span><span class="h" data-ctx="f" data-learn="f" hidden><kbd>f</kbd>files</span><span class="h" data-ctx="X" data-learn="X" hidden><kbd>X</kbd>unsubscribe</span><span class="h" data-ctx="m" data-learn="m" hidden><kbd>m</kbd>attention</span><span class="h"><kbd>?</kbd>all keys</span></p>
 <p class="keys" data-for="compose"><span class="h"><kbd>ctrl+⏎</kbd>send</span><span class="h"><kbd>esc</kbd>discard</span></p>
 <div class="wright"><div id="status" role="status" aria-live="polite"></div></div>
 </footer>

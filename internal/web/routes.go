@@ -164,6 +164,12 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/unsubscribe/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).unsubPreview)},
 	{Method: "GET", Pattern: "/unsubscribe-result/{token}", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).unsubResultGet)},
 	{Method: "POST", Pattern: "/unsubscribe", Types: jsonTypes, Cache: CacheNoStore, Wait: 5 * time.Minute, Handler: handler((*Server).unsubExecute)},
+	// Attention's corrections (correct.go): the user's verdict on a thread,
+	// a sender's preview ({msgid} as for /body; DNS and a body read, as
+	// unsubscribe's), and the rule made from its token.
+	{Method: "POST", Pattern: "/attention", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).attnSet)},
+	{Method: "GET", Pattern: "/attention/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).attnPreview)},
+	{Method: "POST", Pattern: "/attention/rule", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).attnRule)},
 	{Method: "POST", Pattern: "/accounts/{account}/pull", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).retryPull)},
 	{Method: "POST", Pattern: "/accounts/{account}/reauth", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).reauth)},
 	{Method: "POST", Pattern: "/accounts/{account}/reauth/cancel", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).reauthCancel)},

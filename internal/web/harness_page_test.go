@@ -11,16 +11,22 @@ import (
 	"github.com/jmckible/pneu/internal/gmi"
 )
 
-var updateHarness = flag.Bool("update-harness", false, "rewrite testdata/hostile/app-thread.html")
+var updateHarness = flag.Bool("update-harness", false, "rewrite testdata/hostile/app-thread.html and app-list.html")
 
 // harnessPage is the thread page the hostile harness runs app.js on
 // (testdata/hostile/app-thread.html): base.html and thread.html as the
 // server renders them, for a two-message thread whose first message has a
-// text body with a sign-in link and whose last has an HTML body. It is checked in so the harness needs no server; this test
-// fails when the templates change until it is regenerated with
+// text body with a sign-in link and whose last has an HTML body, both in
+// a sorted inbox. harnessList is the inbox it is in, beside it in the
+// split (app-list.html). They are checked in so the harness needs no
+// server; this test fails when the templates change until they are
+// regenerated with
 //
 //	go test ./internal/web -run TestHarnessThreadPage -update-harness
-const harnessPage = "../../testdata/hostile/app-thread.html"
+const (
+	harnessPage = "../../testdata/hostile/app-thread.html"
+	harnessList = "../../testdata/hostile/app-list.html"
+)
 
 func TestHarnessThreadPage(t *testing.T) {
 	pages, err := parsePages()
@@ -56,24 +62,46 @@ func TestHarnessThreadPage(t *testing.T) {
 				BodyURL: "/body/personal/h2@hostile.test",
 			},
 		},
-		Total:  2,
-		MsgIDs: "h1%40hostile.test h2%40hostile.test",
+		Total:   2,
+		MsgIDs:  "h1%40hostile.test h2%40hostile.test",
+		Attn:    "today",
+		AttnBy:  byNone,
+		AttnIDs: "h1%40hostile.test h2%40hostile.test",
 	}
 	var b bytes.Buffer
 	if err := pages["thread"].ExecuteTemplate(&b, "base", data); err != nil {
 		t.Fatal(err)
 	}
-	if *updateHarness {
-		if err := os.WriteFile(harnessPage, b.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
+	list := listPage{
+		Page: Page{Origin: data.Origin, Title: "Inbox", View: "inbox", Accounts: data.Accounts, Label: data.Label},
+		Rows: []row{
+			{Account: "personal", Thread: "00000000000000a1", URL: "/t/personal/00000000000000a1", MsgIDs: data.MsgIDs, ThreadIDs: data.MsgIDs,
+				Gmail: "/gmail/personal/00000000000000a1", Class: "row", Authors: "Robin, GitHub", AllAuthors: "Robin Hale, GitHub",
+				Subject: data.Subject, Total: 2, Date: "Sep 28", ISO: "2026-09-28T10:40:00Z", Title: "Mon, Sep 28, 10:40 AM",
+				Attn: "today", AttnBy: byNone, AttnMsg: "h2@hostile.test"},
+			{Account: "personal", Thread: "00000000000000a2", URL: "/t/personal/00000000000000a2", MsgIDs: "h3%40hostile.test", ThreadIDs: "h3%40hostile.test",
+				Gmail: "/gmail/personal/00000000000000a2", Class: "row", Authors: "Sam", AllAuthors: "Sam Ortega",
+				Subject: "Another thread", Total: 1, Date: "Sep 27", ISO: "2026-09-27T10:40:00Z", Title: "Sun, Sep 27, 10:40 AM",
+				Attn: "today", AttnBy: byNone, AttnMsg: "h3@hostile.test"},
+		},
 	}
-	got, err := os.ReadFile(harnessPage)
-	if err != nil {
+	var lb bytes.Buffer
+	if err := pages["list"].ExecuteTemplate(&lb, "base", list); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, b.Bytes()) {
-		t.Fatalf("%s is stale: the templates changed; rerun with -update-harness", harnessPage)
+	for path, want := range map[string][]byte{harnessPage: b.Bytes(), harnessList: lb.Bytes()} {
+		if *updateHarness {
+			if err := os.WriteFile(path, want, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s is stale: the templates changed; rerun with -update-harness", path)
+		}
 	}
 }

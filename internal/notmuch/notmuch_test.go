@@ -402,6 +402,31 @@ func TestMessageIDs(t *testing.T) {
 	}
 }
 
+// A Message-ID that itself begins with "id:" comes back whole, not as the
+// other message it would name without its prefix.
+func TestMessageIDsPrefixed(t *testing.T) {
+	a := setup(t)
+	ctx := context.Background()
+	cfg, err := os.ReadFile(a.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail := strings.TrimPrefix(strings.Split(string(cfg), "\n")[1], "path=")
+	for name, id := range map[string]string{"p1:2,": "id:notice@example.com", "p2:2,": "notice@example.com"} {
+		msg := "From: a@example.com\nSubject: x\nDate: Mon, 01 Jan 2024 12:00:00 +0000\nMessage-ID: <" + id + ">\n\nbody\n"
+		if err := os.WriteFile(filepath.Join(mail, "cur", name), []byte(msg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.run(ctx, nil, "new", "--quiet"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.MessageIDs(ctx, IDsQuery([]string{"id:notice@example.com"}))
+	if err != nil || !slices.Equal(got, []string{"id:notice@example.com"}) {
+		t.Fatalf("got %q %v", got, err)
+	}
+}
+
 func TestIsLockErr(t *testing.T) {
 	for _, s := range []string{
 		"A Xapian exception occurred opening database: Unable to get write lock on /x/.notmuch/xapian: already locked",

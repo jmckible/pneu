@@ -51,6 +51,16 @@ type Attention interface {
 	Snapshot(account string) attention.Snapshot
 	// Kick asks for a pass: a write that returned mail to the inbox.
 	Kick(account string)
+	// Verdict is one message's, if it has one: who decided a thread's
+	// level (data-attn-by) and the preview's current verdict.
+	Verdict(account, id string) (attention.Verdict, bool)
+	// The corrections (correct.go): the user's verdict on messages a page
+	// rendered, the preview a rule is made from and the rule, and undoing
+	// either.
+	SetUser(account string, ids []string, level attention.Level) (attention.Inverse, error)
+	Preview(ctx context.Context, account, id string) (attention.Preview, error)
+	CreateRule(p attention.Preview, level attention.Level) (attention.Inverse, error)
+	Apply(inv attention.Inverse) (attention.Undone, error)
 }
 
 type Server struct {
@@ -102,8 +112,16 @@ type Server struct {
 	unsubTokens unsub.Store[unsubAction, unsubResult]
 	unsubDKIM   *unsub.Verifier
 	unsubHTTP   *unsub.Client
-	// unsubSlots bounds concurrent previews (DKIM is CPU work) server-wide.
+	// unsubSlots bounds concurrent unsubscribe previews (DKIM is CPU work)
+	// server-wide.
 	unsubSlots chan struct{}
+	// attnTokens binds attention's sender previews to the rule a POST
+	// makes from one (correct.go). attnSlots bound attention's previews as
+	// unsubSlots do unsubscribe's, apart so neither starves the other;
+	// attnQueue bounds the previews waiting for one.
+	attnTokens unsub.Store[attnRuleAction, struct{}]
+	attnSlots  chan struct{}
+	attnQueue  chan struct{}
 	// view is the view generation (view.go).
 	view viewGen
 	// scans caches each sorted account's inbox and unread inbox by
@@ -139,6 +157,8 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 		unsubDKIM:  unsub.NewVerifier(),
 		unsubHTTP:  unsub.NewClient(),
 		unsubSlots: make(chan struct{}, unsubPreviews),
+		attnSlots:  make(chan struct{}, attnPreviews),
+		attnQueue:  make(chan struct{}, attnQueued),
 		view:       viewGen{epoch: newEpoch()},
 	}
 	for i, a := range accounts {

@@ -939,6 +939,11 @@ main.thread > h1 > .subject { flex: 1 1 auto; min-width: 0; overflow: hidden; te
 main.thread > h1 > .here { flex: none; font-size: 12px; font-weight: normal; color: var(--muted); }
 main.thread > h1 > .here:empty, body:not(.split) main.thread > h1 > .here { display: none; }
 main.thread > h1 > .here > .name { color: var(--fg); }
+/* The thread's attention (app.js attnMark), where m set it: quiet, as
+   .here is; now in the accent, as its row's senders are. */
+main.thread > h1 > .attn { flex: none; font-size: 12px; font-weight: normal; color: var(--muted); }
+main.thread > h1 > .attn[data-level="now"] { color: var(--accent); }
+body:not(.split) main.thread > h1 > .attn { float: right; margin-left: 2ch; line-height: 22px; }
 /* Another window changed the open thread while you were in the middle of
    something in it (app.js threadChanged): said at the title's right end,
    where the subject's ellipsis can't cut it; it re-renders when you're
@@ -1123,11 +1128,11 @@ dialog#keys .hintsfoot button {
 }
 dialog#keys .hintsfoot button:hover, dialog#keys .hintsfoot button:focus-visible { color: var(--bg); background: var(--accent); outline: none; }
 
-/* The unsubscribe confirmation (actions.js, docs/actions.md), dressed as the
-   help overlay. Sender strings are isolated <bdi>s with their controls drawn
+/* The unsubscribe confirmation (actions.js, docs/actions.md) and the
+   attention chooser (attn.js), dressed as the help overlay. Sender strings are isolated <bdi>s with their controls drawn
    as escapes; the destination has its own line, first, that nothing else
    can push out; the long parts scroll inside the dialog. */
-dialog#unsub {
+dialog:is(#unsub, #attn) {
   width: min(84ch, calc(100vw - 2ch));
   max-height: calc(100vh - 32px);
   padding: 12px 2ch 14px;
@@ -1138,25 +1143,25 @@ dialog#unsub {
   font: inherit;
   overflow: auto;
 }
-dialog#unsub[open] { display: flex; flex-direction: column; gap: 8px; }
-dialog#unsub::backdrop { background: rgb(0 0 0 / 0.45); }
-dialog#unsub:focus { outline: none; }
+dialog:is(#unsub, #attn)[open] { display: flex; flex-direction: column; gap: 8px; }
+dialog:is(#unsub, #attn)::backdrop { background: rgb(0 0 0 / 0.45); }
+dialog:is(#unsub, #attn):focus { outline: none; }
 /* Once armed, Tab reaches the disclosure and the scrollable fields. */
-dialog#unsub [tabindex="0"]:focus-visible, dialog#unsub summary:focus-visible {
+dialog:is(#unsub, #attn) [tabindex="0"]:focus-visible, dialog:is(#unsub, #attn) summary:focus-visible {
   outline: 1px dashed var(--accent);
   outline-offset: 1px;
 }
-dialog#unsub h2 { margin: 0; font-size: inherit; color: var(--muted); font-weight: normal; }
+dialog:is(#unsub, #attn) h2 { margin: 0; font-size: inherit; color: var(--muted); font-weight: normal; }
 /* break-spaces: runs and edge spaces show as sent (a subject is sent verbatim). */
-dialog#unsub bdi.untrusted { unicode-bidi: isolate; overflow-wrap: anywhere; white-space: break-spaces; }
-dialog#unsub .ctl {
+dialog:is(#unsub, #attn) bdi.untrusted { unicode-bidi: isolate; overflow-wrap: anywhere; white-space: break-spaces; }
+dialog:is(#unsub, #attn) .ctl {
   color: var(--accent);
   border: 1px dashed color-mix(in oklab, var(--accent) 50%, var(--bg));
   border-radius: 2px;
   padding: 0 1px;
 }
-dialog#unsub p { margin: 0; }
-dialog#unsub .dest {
+dialog:is(#unsub, #attn) p { margin: 0; }
+dialog:is(#unsub, #attn) .dest {
   flex: none;
   display: grid;
   grid-template-columns: 8ch minmax(0, 1fr);
@@ -1166,14 +1171,14 @@ dialog#unsub .dest {
   border-left: 3px solid var(--accent);
   background: color-mix(in oklab, var(--accent) 8%, var(--bg));
 }
-dialog#unsub .dest bdi { display: block; min-width: 0; color: var(--fg); }
-dialog#unsub .dest.url bdi, dialog#unsub .dest bdi.url { max-height: 8em; overflow: auto; }
-dialog#unsub .label, dialog#unsub dt { color: var(--muted); }
-dialog#unsub dl { display: grid; grid-template-columns: 8ch minmax(0, 1fr); gap: 3px 1ch; margin: 0; }
-dialog#unsub dd { margin: 0; min-width: 0; max-height: 6em; overflow: auto; }
-dialog#unsub details summary { color: var(--muted); cursor: pointer; }
-dialog#unsub details bdi { display: block; margin-top: 4px; max-height: 8em; overflow: auto; }
-dialog#unsub pre.mailbody {
+dialog:is(#unsub, #attn) .dest bdi { display: block; min-width: 0; color: var(--fg); }
+dialog:is(#unsub, #attn) .dest.url bdi, dialog:is(#unsub, #attn) .dest bdi.url { max-height: 8em; overflow: auto; }
+dialog:is(#unsub, #attn) .label, dialog:is(#unsub, #attn) dt { color: var(--muted); }
+dialog:is(#unsub, #attn) dl { display: grid; grid-template-columns: 8ch minmax(0, 1fr); gap: 3px 1ch; margin: 0; }
+dialog:is(#unsub, #attn) dd { margin: 0; min-width: 0; max-height: 6em; overflow: auto; }
+dialog:is(#unsub, #attn) details summary { color: var(--muted); cursor: pointer; }
+dialog:is(#unsub, #attn) details bdi { display: block; margin-top: 4px; max-height: 8em; overflow: auto; }
+dialog:is(#unsub, #attn) pre.mailbody {
   margin: 0;
   padding: 6px 1ch;
   max-height: 16em;
@@ -1184,12 +1189,12 @@ dialog#unsub pre.mailbody {
   border-radius: 2px;
   font: inherit;
 }
-dialog#unsub pre .empty { color: var(--muted); }
-dialog#unsub .note { color: var(--muted); }
-dialog#unsub .note.bad { color: var(--fg); border-left: 3px solid var(--accent); padding-left: 1ch; }
-dialog#unsub .actions { display: flex; gap: 1ch; justify-content: flex-end; margin-top: 4px; }
-dialog#unsub .actions:empty { display: none; }
-dialog#unsub button {
+dialog:is(#unsub, #attn) pre .empty { color: var(--muted); }
+dialog:is(#unsub, #attn) .note { color: var(--muted); }
+dialog:is(#unsub, #attn) .note.bad { color: var(--fg); border-left: 3px solid var(--accent); padding-left: 1ch; }
+dialog:is(#unsub, #attn) .actions { display: flex; gap: 1ch; justify-content: flex-end; margin-top: 4px; }
+dialog:is(#unsub, #attn) .actions:empty { display: none; }
+dialog:is(#unsub, #attn) button {
   padding: 1px 8px;
   font: inherit;
   color: var(--fg);
@@ -1199,8 +1204,29 @@ dialog#unsub button {
   cursor: pointer;
   white-space: nowrap;
 }
-dialog#unsub button:hover { border-color: var(--muted); }
-dialog#unsub kbd { font: inherit; color: var(--accent); }
+dialog:is(#unsub, #attn) button:hover { border-color: var(--muted); }
+dialog:is(#unsub, #attn) kbd { font: inherit; color: var(--accent); }
+
+/* The chooser's levels: one per line, its key, its name, where it puts
+   the thread; the thread's level now is marked, with who decided it. */
+dialog#attn { width: min(64ch, calc(100vw - 2ch)); }
+dialog#attn .subject { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog#attn .subject bdi.untrusted { white-space: nowrap; }
+dialog#attn ol.levels { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+dialog#attn ol.levels button {
+  display: grid;
+  grid-template-columns: 3ch 22ch minmax(0, 1fr);
+  width: 100%;
+  text-align: left;
+  border-color: transparent;
+  white-space: normal;
+}
+dialog#attn ol.levels button:hover { border-color: var(--border); }
+dialog#attn ol.levels .where { color: var(--muted); }
+dialog#attn ol.levels li.cur button { border-left: 3px solid var(--accent); background: color-mix(in oklab, var(--accent) 8%, var(--bg)); }
+dialog#attn ol.levels li.cur .who { color: var(--fg); }
+dialog#attn ol.levels li.rule { margin-top: 6px; }
+dialog#attn .actions kbd { margin-right: 1ch; }
 
 /* The attachment viewer (viewer.js): near-fullscreen, dressed as the help
    overlay. Its header is a title row; the stage scrolls. */

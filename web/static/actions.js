@@ -808,6 +808,7 @@
     if (S && S.ident.article === article) cancel();
   }
 
+  A.field = field;
   A.unsubscribe = unsubscribe;
   A.keyup = keyup;
   A.cancel = cancel;

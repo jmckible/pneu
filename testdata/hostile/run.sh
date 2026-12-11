@@ -185,7 +185,7 @@ if background:
 def requested(log):
     return [m.group(1) for m in re.finditer(r'"[A-Z]+ (\S+) HTTP/[\d.]+"', log)]
 harness = {"/testdata/hostile/" + f for f in
-           ("harness.html", "cases.json", "harness-pixel.svg", "opener.html", "app-thread.html")}
+           ("harness.html", "cases.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html")}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
 stray = [p for p in requested(http_log)

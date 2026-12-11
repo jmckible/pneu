@@ -346,6 +346,17 @@
     return !!held && typeof held.url === 'string' && held.url === url;
   }
 
+  // undoOutcome is what a failed undo did to its entry (tag.go
+  // undoGone/undoLater/undoDropped): 'gone' (nothing there; the page's copy
+  // goes), 'later' (blocked for now; back on the stack for z to try again)
+  // or 'dropped' (failed for good; the server let it go, so does the page,
+  // and z reaches what was under it). An answer without one (a server
+  // before it, the proxy's own failure) is 'gone' on a 409, else 'later'.
+  function undoOutcome(status, undo) {
+    if (undo === 'gone' || undo === 'later' || undo === 'dropped') return undo;
+    return status === 409 ? 'gone' : 'later';
+  }
+
   // stationsMoved: the hello says whether the tube has Later and Noise; a
   // page whose tube disagrees was drawn by another server process (a
   // restart that turned attention on or off) and reloads, once per epoch
@@ -357,7 +368,7 @@
   }
 
   var T = {
-    UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, body: body, removeArgs: removeArgs, splitIds: splitIds, decodeId: decodeId,
+    UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, undoOutcome: undoOutcome, body: body, removeArgs: removeArgs, splitIds: splitIds, decodeId: decodeId,
     nextIndex: nextIndex, push: push, pop: pop, parse: parse, removes: removes, skip: skip,
     retryAfter: retryAfter, label: label, verb: verb,
     SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp, restoreIndex: restoreIndex,

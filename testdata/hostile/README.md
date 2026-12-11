@@ -242,6 +242,18 @@ carries harness-only cases that need the live port:
   Then `page-narrow-guess-throw`: the same page with the first computed style
   of a link in the frame forced to throw; the body still renders
   (`data-state=done`) with no chip, highlight, timer or page error.
+  Then the attention chooser (`page-attn-*`), the thread in a sorted inbox
+  and, in the split, beside `app-list.html` (its inbox, generated with
+  app-thread.html), with sessionStorage cleared first and a timer standing
+  in for `requestAnimationFrame` so the dialog arms (no rendering step
+  runs): `frame-sender` (`m` typed in the HTML message's frame with the
+  cursor on the other message: `s` previews the frame's sender);
+  `narrow-held-key` and `split-held-key` (`3` held, repeats and all: one
+  POST /attention, never the view key 3); `repaint` (a theme change
+  repaints the bound message's frame: the chooser goes); `detached` (the
+  thread gone from the page before `3`: nothing written); `undo-refetch`
+  (in the split, the thread corrected off Inbox, archived elsewhere
+  meanwhile, then `z`: the row isn't put back, the list is fetched again).
 - `harness-link-opener-control`: the positive control. The shipping assembly, then
   `rel=opener` put back on the link before `srcdoc`. `opener.html` sees an opener and
   uses it to navigate the frame (reverse tabnabbing); the case passes only if the

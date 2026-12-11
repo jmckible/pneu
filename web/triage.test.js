@@ -317,3 +317,14 @@ test('stationsMoved: a tube the hello disagrees with reloads, once per epoch', (
     assert.equal(T.stationsMoved(h, true, null), false, JSON.stringify(h));
   }
 });
+
+test('undoOutcome: what a failed undo did to its entry', () => {
+  assert.equal(T.undoOutcome(409, 'gone'), 'gone');
+  assert.equal(T.undoOutcome(409, 'later'), 'later');
+  assert.equal(T.undoOutcome(503, 'dropped'), 'dropped');
+  // Without one: a 409 is gone, anything else blocked for now.
+  assert.equal(T.undoOutcome(409, ''), 'gone');
+  assert.equal(T.undoOutcome(503, undefined), 'later');
+  assert.equal(T.undoOutcome(500, 'constructor'), 'later');
+  assert.equal(T.undoOutcome(409, 'toString'), 'gone');
+});

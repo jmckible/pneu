@@ -162,7 +162,9 @@ them here if they're wrong.
   Act: `a` archive · `t` or `#` trash · `!` spam · `s` star · `U` unread ·
   `z` undo · `r` reply all · `R` reply · `w` or `c` write · `v` open in
   Gmail (forward, block, RSVP live there) · `S` sync now · `/` search ·
-  `?` key overlay.
+  `?` key overlay · `m` attention (below; only on a row or thread its
+  account's attention sorted, else it does nothing and `?` and the
+  footer leave it out).
   Number keys work from anywhere, including inside a thread, so getting back
   to the inbox is `1` or `u`. The tube fuses the number to each view
   name as a small superscript (btop-style: the key lives inside the
@@ -170,7 +172,39 @@ them here if they're wrong.
 - **Actions in index views** act on the selection if any, else the cursor row.
   After an action the cursor stays put (next row slides into it). *default*
 - **Undo.** Every destructive action shows a one-line toast with `z` to undo
-  until the debounced push fires. *default*
+  until the debounced push fires. *default* An attention correction is on
+  the same stack: `z` puts the verdicts (or the rule) back and fetches
+  the list again (the row comes back if it still belongs there), and
+  when something newer has changed them since, leaves that and says so
+  (`Changed since; left as it is`, `The rule changed since; left as it
+  is`). An undo the server can't do yet (the first pull still running,
+  a lock) stays on the stack for `z` to try again; one that failed for
+  good, or that the server no longer has, goes.
+- **Attention chooser (`m`).** A small modal for the cursor row (list) or
+  the open thread, bound to it when `m` is pressed: the subject, then the
+  four levels on `1`–`4` (Now, Today, Later, Never), each with where it
+  puts the thread, the current one marked with who decided it (`set by
+  you`, `your rule`, `the model`, `pneu`, or `not judged yet`). A level
+  key sets the thread (its inbox messages become your verdict) and
+  closes; on Inbox, Later or Noise a row whose level the list doesn't
+  show leaves it as archive's does, with the same toast and `z` (whose
+  undo fetches the list again rather than putting the row back). A
+  thread with more than 500 inbox messages can't be set as one: the
+  chooser says so and offers the sender alone. `s` asks for the sender
+  and shows, before anything is saved, everything a rule matches (`mail
+  from a@example.com that names no list, signed or not`, or `mail on
+  the list x.example.org, signed or not`), whether this message's sender
+  is verified, and, apart, what can be raised to Now: only mail signed
+  by the domain, and nothing when this message wasn't (Now shows as
+  `held at Today`). `1`–`4` there make the rule. A message with no
+  single sender offers the thread alone and says why. Like the
+  unsubscribe dialog: nothing acts until it has drawn and `m` (or `s`)
+  is up, repeats are ignored, every key is the dialog's, Esc or `q`
+  closes; the key that confirms is held through its keyup, so a held
+  `3` never becomes the view key. A cursor move, a re-render of its list
+  or thread, or a repaint of its message's frame cancels it, and a
+  thread gone from the page by the time a level is picked gets nothing
+  written. Sender text is drawn as text, controls as escapes.
 - **Key footer.** A bar across the bottom lists the keys for the pane that
   has them (list, thread, or compose) on the left: each hint is its key in
   the accent (leaning toward fg) and its label muted, about `2ch` apart,
@@ -178,7 +212,8 @@ them here if they're wrong.
   everyday keys (the rest are in `?`); the thread's adds `o link`,
   `f files` and `X unsubscribe` only while each has something to act on:
   a chip on the cursor message, a viewable attachment in the thread, a
-  `List-Unsubscribe` header on the cursor message. Hints step aside once
+  `List-Unsubscribe` header on the cursor message. Both add `m attention`
+  while the cursor row or the thread is sorted. Hints step aside once
   learned: after a key has been used three times in that pane its hint
   collapses out (width and opacity, 360ms); `?` always stays. The counts
   are this browser's (localStorage); when any hint has gone, the `?`
@@ -494,6 +529,9 @@ it unknown and uncached. An unpaged list never asks.
 
 - **Header:** subject, account, thread count. Actions are keys; a small
   action strip repeats them for the mouse. `Open in Gmail` lives here.
+  A sorted thread shows its attention at the title's right end, small and
+  muted as `n of N` is (`later · by you`, `today · not judged yet`; `now`
+  in the accent).
 - **Messages:** newest expanded, everything already read collapses to one
   line (`from · date`). `j/k` scroll the thread three lines and `Space`
   pages it (the thread holds focus while it has the keys, so arrows and

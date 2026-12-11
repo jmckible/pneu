@@ -282,10 +282,21 @@ func TestCap(t *testing.T) {
 	if _, ok := e.Verdict("personal", "o1@x"); ok {
 		t.Fatal("the verdict out of the inbox wasn't the one evicted")
 	}
+	// A correction that makes room says so: the caller can't name what
+	// went. Under the cap it says nothing.
+	evicted := 0
 	for _, id := range []string{"u1@x", "u2@x", "u3@x"} {
-		if _, err := e.SetUser("personal", []string{id}, Never); err != nil {
+		inv, err := e.SetUser("personal", []string{id}, Never)
+		if err != nil {
 			t.Fatal(err)
 		}
+		evicted += inv.Evicted()
+	}
+	if evicted != 3 {
+		t.Fatalf("evictions reported: %d, want 3", evicted)
+	}
+	if inv, err := e.SetUser("personal", []string{"u1@x"}, Later); err != nil || inv.Evicted() != 0 {
+		t.Fatalf("a correction that evicted nothing: %d %v", inv.Evicted(), err)
 	}
 	if _, err := e.SetUser("personal", []string{"u4@x"}, Never); !errors.Is(err, ErrFull) {
 		t.Fatalf("over the cap with user verdicts: %v", err)

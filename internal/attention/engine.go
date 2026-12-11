@@ -401,23 +401,31 @@ func (e *Engine) Highest(account string, ids []string) Level {
 // rename is a write: the disk has next, so memory takes it too, and the
 // health says the write was incomplete.
 func (e *Engine) writeLocked(a *acct, next File) error {
-	if err := evict(&next); err != nil {
+	_, err := e.writeEvicting(a, next)
+	return err
+}
+
+// writeEvicting is writeLocked, saying how many verdicts eviction dropped
+// to make room.
+func (e *Engine) writeEvicting(a *acct, next File) (int, error) {
+	evicted, err := evict(&next)
+	if err != nil {
 		if !a.fullErr {
 			log.Printf("attention %s: %v", a.name, err)
 		}
 		a.fullErr = true
 		e.noteLocked(a)
-		return err
+		return 0, err
 	}
 	a.fullErr = false
-	err := save(e.dir, a.name, next)
+	err = save(e.dir, a.name, next)
 	var renamed *renamedError
 	if errors.As(err, &renamed) {
 		log.Printf("attention %s: %v", a.name, err)
 		a.file, a.writeErr = next, true
 		a.gen++
 		e.noteLocked(a)
-		return nil
+		return evicted, nil
 	}
 	if err != nil {
 		if !a.writeErr {
@@ -425,22 +433,22 @@ func (e *Engine) writeLocked(a *acct, next File) error {
 		}
 		a.writeErr = true
 		e.noteLocked(a)
-		return err
+		return 0, err
 	}
 	a.file, a.writeErr = next, false
 	a.gen++
 	e.noteLocked(a)
-	return nil
+	return evicted, nil
 }
 
 // evict brings f under the verdict cap by dropping automatic verdicts:
 // those out of the inbox first, longest out first, then the oldest made.
 // A user's verdict and the rules are never dropped; when they alone are
-// over the cap, ErrFull.
-func evict(f *File) error {
+// over the cap, ErrFull. It returns how many it dropped.
+func evict(f *File) (int, error) {
 	over := len(f.Verdicts) - maxVerdicts
 	if over <= 0 {
-		return nil
+		return 0, nil
 	}
 	type entry struct {
 		id string
@@ -453,7 +461,7 @@ func evict(f *File) error {
 		}
 	}
 	if len(auto) < over {
-		return ErrFull
+		return 0, ErrFull
 	}
 	slices.SortFunc(auto, func(x, y entry) int {
 		xo, yo := !x.v.Out.IsZero(), !y.v.Out.IsZero()
@@ -472,7 +480,7 @@ func evict(f *File) error {
 	for _, en := range auto[:over] {
 		delete(f.Verdicts, en.id)
 	}
-	return nil
+	return over, nil
 }
 
 // --- the pass ----------------------------------------------------------
@@ -802,6 +810,7 @@ type Inverse struct {
 	account  string
 	verdicts []priorVerdict
 	rule     *priorRule
+	evicted  int
 }
 
 type priorVerdict struct {
@@ -820,6 +829,11 @@ type priorRule struct {
 
 // Account is the account the correction was made on.
 func (inv Inverse) Account() string { return inv.account }
+
+// Evicted is how many automatic verdicts of other messages the
+// correction's write dropped to stay under the cap: their messages are
+// today again, wherever they are, and the caller can't name them.
+func (inv Inverse) Evicted() int { return inv.evicted }
 
 // Messages are the message ids whose verdicts it restores.
 func (inv Inverse) Messages() []string {
@@ -889,9 +903,11 @@ func (e *Engine) SetUser(account string, ids []string, level Level) (Inverse, er
 		inv.verdicts = append(inv.verdicts, priorVerdict{id, had, cur, v})
 		next.Verdicts[id] = v
 	}
-	if err := e.writeLocked(a, next); err != nil {
+	n, err := e.writeEvicting(a, next)
+	if err != nil {
 		return Inverse{}, err
 	}
+	inv.evicted = n
 	return inv, nil
 }
 
@@ -985,11 +1001,12 @@ func (e *Engine) CreateRule(p Preview, level Level) (Inverse, error) {
 		next.Rules = append(next.Rules, r)
 	}
 	next.Revision++
-	if err := e.writeLocked(a, next); err != nil {
+	n, err := e.writeEvicting(a, next)
+	if err != nil {
 		return Inverse{}, err
 	}
 	poke(a)
-	return Inverse{account: p.Account, rule: prior}, nil
+	return Inverse{account: p.Account, rule: prior, evicted: n}, nil
 }
 
 func sameRule(r, s Rule) bool {

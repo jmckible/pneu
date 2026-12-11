@@ -50,8 +50,12 @@ type row struct {
 	ISO        string
 	Title      string // absolute local date, for the tooltip
 	// Attn is the thread's attention (data-attn) on Inbox, Later and Noise,
-	// for an account whose inbox is sorted by it; "" otherwise.
-	Attn attention.Level
+	// for an account whose inbox is sorted by it; "" otherwise. AttnBy is
+	// who decided it and AttnMsg the message that did (correct.go attnBy;
+	// url.PathEscape'd, as data-msgid): the one a rule preview reads.
+	Attn    attention.Level
+	AttnBy  string
+	AttnMsg string
 }
 
 type listPage struct {
@@ -122,6 +126,11 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 					rw.Authors, rw.AllAuthors = v, v
 				}
 				rw.Attn = m.levels[t.Account+"/"+t.Thread]
+				if rw.Attn != "" {
+					var id string
+					rw.AttnBy, id = s.attnBy(t.Account, matchedIDs(t.Query[0]), rw.Attn)
+					rw.AttnMsg = url.PathEscape(id)
+				}
 				data.Rows = append(data.Rows, rw)
 			}
 			if len(errs) > 0 {
@@ -508,6 +517,12 @@ type threadPage struct {
 	// those views), "" otherwise; app.js keys trash's no-op on it as the list
 	// does on data-view. Any spam wins: trash must not add +trash to spam.
 	In string
+	// Attn is the thread's attention while its account is sorted and it
+	// has inbox messages (AttnIDs, the data-msgids form): the thread
+	// page's mark and its correction. AttnBy is who decided it.
+	Attn    attention.Level
+	AttnBy  string
+	AttnIDs string
 }
 
 func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
@@ -582,6 +597,11 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 		data.UnreadIDs = strings.Join(unread, " ")
 	}
 	data.MsgIDs = strings.Join(shown, " ")
+	if in := attnIDs(msgs); len(in) > 0 && s.attnActive(acct.Name) {
+		data.Attn = s.Attention.Snapshot(acct.Name).Highest(in)
+		data.AttnBy, _ = s.attnBy(acct.Name, in, data.Attn)
+		data.AttnIDs = joinEscaped(in)
+	}
 	data.Page = s.page(r, data.Subject, "", at)
 	s.render(w, http.StatusOK, "thread", data)
 }

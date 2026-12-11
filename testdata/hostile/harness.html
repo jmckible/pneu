@@ -1068,6 +1068,143 @@ body { margin: 0; font: 13px monospace; }
     const plain = { '/body/personal/h2@hostile.test': { html, cids: {} } };
     for (const layout of ['narrow', 'split']) results.push(await viewChecks(pageHTML, plain, layout));
     results.push(await pushChecks(pageHTML, plain));
+    results.push(...await attnChecks(pageHTML));
+    return results;
+  }
+
+  // attnChecks: the attention chooser (attn.js, docs/attention.md
+  // "Correction") on the shipping app.js, on a thread in a sorted inbox:
+  // whose sender s reads (the frame m was typed in), the confirming key
+  // held, a chooser whose thread or message went, and undo following the
+  // list as the server has it.
+  async function attnChecks(pageHTML) {
+    const results = [];
+    // A body in the app's colours (none of its own), so a theme repaints it.
+    const bodies = { '/body/personal/h2@hostile.test': { html: '<!DOCTYPE html><html><body><p class="canary">attention</p><p style="height:400px">tall</p></body></html>', cids: {} } };
+    const listHTML = await (await fetch('app-list.html')).text();
+    const epoch = '00000000000000e1', thread = '00000000000000a1';
+    const both = ['h1%40hostile.test', 'h2%40hostile.test'];
+    const set = { ok: true, action: 'attention', id: 'cd34', account: 'personal', ids: both, level: 'later', epoch, gen: 7 };
+    const preview = { from: 'notifications@github.com', verified: true, token: 'c'.repeat(32), current: { attention: 'today', by: 'auto' } };
+    const pages = { '/': listHTML, srcdoc: pageHTML, ['/t/personal/' + thread]: pageHTML };
+    const opts = (extra) => Object.assign({ noChip: true, frames: true, freshStorage: true, pages, answers: { '/attention': [{ body: set }] } }, extra || {});
+    const run = async (id, layout, extra, fn) => {
+      const fails = [];
+      out.textContent = 'pending: page-attn-' + id;
+      const P = await threadPage(pageHTML, layout, Object.assign({
+        '/attention/personal/h1%40hostile.test': preview, '/attention/personal/h2%40hostile.test': preview,
+      }, bodies), opts(extra));
+      try {
+        if (P.error) throw new Error(P.error);
+        const { W, D } = P;
+        const key = (target, k, type, more) => {
+          const code = /^\d$/.test(k) ? 'Digit' + k : k.length === 1 ? 'Key' + k.toUpperCase() : k;
+          target.dispatchEvent(new (target.ownerDocument.defaultView.KeyboardEvent)(type, Object.assign({ key: k, code, bubbles: true, cancelable: true }, more)));
+        };
+        const press = (target, k) => { key(target, k, 'keydown'); key(target, k, 'keyup'); };
+        const dlg = () => D.getElementById('attn');
+        const posts = (u) => W.__fetches.filter((f) => f.url === u && f.method === 'POST');
+        // m, then wait for the chooser to arm (drawn, m up). The frame's
+        // timers run about once a second here, and arming takes two frames.
+        const open = async (target) => {
+          press(target || D.querySelector('main.thread'), 'm');
+          await sleep(2500);
+          if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
+        };
+        await fn({ W, D, key, press, dlg, posts, open, fails });
+        if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
+      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      P.frame.remove();
+      results.push({ id: 'page-attn-' + id, pass: fails.length === 0, fails });
+    };
+
+    // m typed in the HTML message's frame, the cursor on the other: s
+    // previews the frame's sender.
+    await run('frame-sender', 'narrow', {}, async ({ W, D, press, dlg, open, fails }) => {
+      const pane = D.querySelector('main.thread');
+      press(pane, 'p');
+      await sleep(1200);
+      const sel = pane.querySelector('article.message.selected');
+      if (!sel || sel.dataset.msgid !== 'h1@hostile.test') throw new Error('p left the cursor on ' + (sel && sel.dataset.msgid));
+      const fr = D.querySelector('article.message[data-msgid="h2@hostile.test"] iframe.mail');
+      await open(fr.contentDocument.body);
+      press(dlg(), 's');
+      await sleep(1200);
+      const got = W.__fetches.filter((f) => f.url.startsWith('/attention/personal/')).map((f) => f.url);
+      if (got.join() !== '/attention/personal/h2%40hostile.test') fails.push('previewed ' + JSON.stringify(got));
+      const text = dlg() ? dlg().textContent : '';
+      if (!text.includes('mail from notifications@github.com that names no list, signed or not')) fails.push('preview says ' + text);
+      press(dlg(), 'Escape');
+    });
+
+    // A held 3: one write, the repeats and the keyup swallowed, never the
+    // view key 3 (Sent).
+    for (const layout of ['narrow', 'split']) {
+      await run(layout + '-held-key', layout, {}, async ({ W, D, key, dlg, posts, open, fails }) => {
+        const href = W.location.href;
+        await open();
+        key(dlg(), '3', 'keydown');
+        if (dlg()) fails.push('the chooser stayed open on 3');
+        for (let i = 0; i < 4; i++) key(D.activeElement || D.body, '3', 'keydown', { repeat: true });
+        key(D.activeElement || D.body, '3', 'keyup');
+        await sleep(1200);
+        if (!W.__fetches) { fails.push('the held 3 navigated the page'); return; }
+        if (posts('/attention').length !== 1) fails.push('POST /attention ×' + posts('/attention').length);
+        const sent = W.__fetches.filter((f) => f.url.startsWith('/sent'));
+        if (sent.length) fails.push('the held 3 went to Sent: ' + sent.map((f) => f.url).join());
+        if (W.location.href !== href) fails.push('navigated to ' + W.location.href);
+        const body = posts('/attention')[0] && new URLSearchParams(posts('/attention')[0].body);
+        if (!body || body.get('level') !== 'later' || body.get('ids') !== both.join(' ')) fails.push('posted ' + (body && body.toString()));
+        // After the keyup, 3 is the view key again: the chooser isn't holding it.
+        if (!W.Pneu.attn || W.Pneu.attn.swallow({ key: '3', code: 'Digit3', preventDefault() {} })) fails.push('3 still held after its keyup');
+      });
+    }
+
+    // The bound message's frame replaced (a theme change repaints it): the
+    // chooser goes. The thread gone from the page: nothing is written.
+    await run('repaint', 'narrow', {}, async ({ W, D, dlg, open, fails }) => {
+      await open();
+      W.__es.listeners.theme({ data: '{}' });
+      for (let i = 0; i < 40 && dlg(); i++) await sleep(50);
+      if (dlg()) fails.push('the chooser outlived its frame\'s repaint');
+    });
+    await run('detached', 'narrow', {}, async ({ D, press, dlg, posts, open, fails }) => {
+      await open();
+      D.querySelector('main.thread').remove();
+      press(dlg(), '3');
+      await sleep(1200);
+      if (posts('/attention').length) fails.push('wrote for a thread no longer on the page');
+      const status = D.getElementById('status').textContent;
+      if (!status.includes('no longer open')) fails.push('status: ' + status);
+    });
+
+    // Undo in the split after another window archived the thread: the list
+    // is fetched again, the row not put back from this page's copy.
+    const undo = { ok: true, action: 'undo', undid: 'attention', id: 'cd34', account: 'personal', ids: both, changes: [], kept: 0, epoch, gen: 9 };
+    await run('undo-refetch', 'split', { answers: { '/attention': [{ body: set }], '/tag': [{ body: undo }] } }, async ({ W, D, press, dlg, posts, open, fails }) => {
+      // A row on its way out (its leaving motion never ends without frames) isn't on the list.
+      const rows = () => [...D.querySelectorAll('main.list li.row:not(.leaving):not(.removing)')].map((li) => li.dataset.thread);
+      for (let i = 0; i < 40 && rows().length < 2; i++) await sleep(50);
+      if (rows().join() !== thread + ',00000000000000a2') throw new Error('the list pane: ' + rows().join());
+      await open();
+      press(dlg(), '3');
+      await sleep(2500); // the row's leaving runs on the frame's slow timers
+      if (rows().includes(thread)) fails.push('the row stayed on Inbox at Later');
+      // Archived meanwhile, elsewhere: the server's Inbox no longer has it.
+      W.__pages = Object.assign({}, pages, { '/': listHTML.replace(/<li [^>]*data-thread="00000000000000a1"[\s\S]*?<\/li>/, '') });
+      if (W.__pages['/'] === listHTML) throw new Error('could not take the row out of the list page');
+      const lists = () => W.__fetches.filter((f) => f.url === '/').length;
+      const before = lists();
+      press(D.querySelector('main.thread') || D.body, 'z');
+      await sleep(2500);
+      const undid = posts('/tag').find((f) => new URLSearchParams(f.body).get('action') === 'undo');
+      if (!undid) throw new Error('z posted no undo');
+      if (rows().includes(thread)) fails.push('the undo put the archived row back');
+      for (let i = 0; i < 80 && lists() === before; i++) await sleep(50);
+      await sleep(1200);
+      if (lists() === before) fails.push('the list was not fetched again after the undo');
+      if (rows().join() !== '00000000000000a2') fails.push('the list after the undo: ' + rows().join());
+    });
     return results;
   }
 
@@ -1268,6 +1405,15 @@ body { margin: 0; font: 13px monospace; }
         return cs.apply(window, arguments);
       };
     }
+    // Under virtual time no rendering step runs: options.frames stands a
+    // timer in for requestAnimationFrame, so a dialog that arms once drawn
+    // (actions.js Arming) arms.
+    // options.freshStorage: nothing an earlier page left in this origin's
+    // sessionStorage (the undo stack, the list's cursor).
+    if (options && options.freshStorage) sessionStorage.clear();
+    if (options && options.frames) {
+      window.requestAnimationFrame = function (f) { return window.setTimeout(function () { f(performance.now()); }, 16); };
+    }
     window.__opens = [];
     window.open = function (url, target, features) { window.__opens.push([String(url), target, features]); return null; };
     // The page's event stream: the harness dispatches to its listeners.
@@ -1277,17 +1423,26 @@ body { margin: 0; font: 13px monospace; }
       this.addEventListener = function (name, fn) { on[name] = fn; };
       this.close = function () {};
     };
-    // Every request, with its headers. options.pages: our own pages, as
-    // text/html, labeled at window.__serverGen; options.tag: POST /tag's
-    // answer.
+    // Every request, with its method, headers and body. options.pages: our
+    // own pages, as text/html, labeled at window.__serverGen (window.__pages,
+    // when the harness sets it, in their place); options.tag: POST /tag's
+    // answer; options.answers: a url's JSON answers ({status, body}) in
+    // turn, the last repeating.
     window.__fetches = [];
+    var answered = {};
     window.fetch = function (url, init) {
       var u = String(url);
-      window.__fetches.push({ url: u, headers: (init && init.headers) || {} });
+      window.__fetches.push({ url: u, method: (init && init.method) || 'GET', headers: (init && init.headers) || {}, body: init && init.body });
       if (Object.prototype.hasOwnProperty.call(bodies, u)) {
         return Promise.resolve(new Response(JSON.stringify(bodies[u]), { status: 200, headers: { 'Content-Type': 'application/json' } }));
       }
-      var pages = options && options.pages;
+      var answers = options && options.answers;
+      if (answers && Object.prototype.hasOwnProperty.call(answers, u)) {
+        var n = answered[u] = (answered[u] || 0) + 1;
+        var a = answers[u][Math.min(n, answers[u].length) - 1];
+        return Promise.resolve(new Response(JSON.stringify(a.body), { status: a.status || 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      var pages = window.__pages || (options && options.pages);
       if (pages && Object.prototype.hasOwnProperty.call(pages, u)) {
         var html = pages[u].replace(/data-gen="\d+"/, 'data-gen="' + (window.__serverGen || 0) + '"');
         return Promise.resolve(new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } }));

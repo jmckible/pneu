@@ -419,6 +419,18 @@ and build order; this file is the working contract. Read PLAN.md before touching
   is also a pushed mailbox loses both grants to one revocation).
   Tests use `internal/google/googletest` (a fake of every call, failure
   injection, a fake clock), never real Google.
+- Attention corrections (`internal/web/correct.go`, `web/static/attn.js`;
+  docs/attention.md "Correction"): `POST /attention` makes the ids the
+  page rendered (only the account's inbox messages exactly among them)
+  `user` verdicts. A rule comes only from the user, only through a
+  preview's token (`GET /attention/{account}/{msgid}`, single use, two
+  minutes; its own slots, taken before any lookup; `POST
+  /attention/rule` takes the token and a level, never a sender). Both
+  refuse as tag writes do, plus attention off or unhealthy, undo
+  through the tag ring (`Engine.Apply`; a failed undo answers `undo`
+  `gone` | `later` | `dropped`, and only `later` stays on the ring), and
+  write neither notmuch tags nor run gmi. A write that evicted another
+  message's verdict (`Inverse.Evicted()`) also sends an unnamed `view`.
 - `~/.local/state/pneu/status.json` (0600, tmp+rename) is the bar widget's
   only input: unread inbox threads, five sender first names, per-account sync
   health, onboarding `state` and first-pull `progress`, `running`, `updated`;

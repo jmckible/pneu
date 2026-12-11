@@ -9,6 +9,7 @@ import (
 )
 
 type fakeAttention struct {
+	noCorrections
 	mu     sync.Mutex
 	kicked []string
 }

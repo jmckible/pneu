@@ -87,14 +87,19 @@
   function select(c, i, scroll, how) {
     if (!c.items.length) return;
     i = Math.max(0, Math.min(c.items.length - 1, i));
-    if (c === T && i !== c.sel) cancelActions(); // the cursor moved
+    if (c === T && i !== c.sel) {
+      cancelActions(); // the cursor moved
+      if (Pneu.attn && T.root) Pneu.attn.cancelFor(T.root);
+    }
+    if (c === L && i !== c.sel && Pneu.attn && c.items[c.sel]) Pneu.attn.cancelFor(c.items[c.sel]); // m's chooser is the old row's
     var was = c.items[c.sel];
     if (was) was.classList.remove('selected');
     c.sel = i;
     var el = c.items[i];
     el.classList.add('selected');
     if (c === L && L.cursor && how !== 'keep') L.cursor.to(el, how);
-    if (c === T) { syncMark(was); syncMark(el); syncKeybar(); } // the highlight shows on the cursor only
+    if (c === T) { syncMark(was); syncMark(el); } // the highlight shows on the cursor only
+    syncKeybar();
     if (c === L) {
       storage(function (s) {
         s.setItem(selKey(), el.dataset.thread || '');
@@ -291,6 +296,7 @@
   // want ({thread, account, index}) places the cursor; without it the cursor
   // this list last had in this tab comes back.
   function initList(root, want, scroll) {
+    if (Pneu.attn && L.root) Pneu.attn.cancelFor(L.root);
     L.root = root;
     L.items = Array.prototype.slice.call(root.querySelectorAll('li.row'));
     L.sel = -1;
@@ -827,6 +833,7 @@
   // frame's document cancels an action bound to it.
   function paintMail(article, mail) {
     if (mail.frame && Pneu.actions) Pneu.actions.cancelFor(article);
+    if (mail.frame && Pneu.attn) Pneu.attn.cancelFor(article);
     var ident = identity(article);
     var built = Pneu.renderMailFrame(mail.html, mail.cids, origin, {
       frame: mail.frame || undefined, partBase: mail.partBase,
@@ -908,20 +915,25 @@
   // key has something to act on: o while the cursor message is expanded
   // with a chip, f while the thread has an attachment the viewer opens (f
   // falls back to the thread's first), X while the cursor message has a
-  // List-Unsubscribe header (the server's data-unsub).
+  // List-Unsubscribe header (the server's data-unsub), m in either bar
+  // while its row or thread is sorted (data-attn).
   function syncKeybar() {
     var bar = document.getElementById('keybar');
     if (!bar) return;
     var a = T.items && T.items[T.sel];
+    var row = L.items && L.items[L.sel];
     var show = {
       o: !!(a && !a.classList.contains('collapsed') && a.querySelector(':scope > header > .cta')),
       f: !!(T.root && T.root.querySelector('.attachments a[data-view]')),
       X: !!(a && a.hasAttribute('data-unsub')),
     };
     Object.keys(show).forEach(function (k) {
-      var el = bar.querySelector('[data-ctx="' + k + '"]');
+      var el = bar.querySelector('[data-for="thread"] [data-ctx="' + k + '"]');
       if (el) el.hidden = !show[k];
     });
+    var lm = bar.querySelector('[data-for="list"] [data-ctx="m"]'), tm = bar.querySelector('[data-for="thread"] [data-ctx="m"]');
+    if (lm) lm.hidden = !(row && row.dataset.attn);
+    if (tm) tm.hidden = !(T.root && T.root.dataset.attn);
   }
 
   // setChip puts the message's action in its header as the o chip, or
@@ -1090,6 +1102,7 @@
   // listeners went with its element.
   function initThread(root) {
     cancelActions(); // the thread re-renders
+    if (Pneu.attn) Pneu.attn.cancelFor(T.root);
     // The previous thread's highlights go with it, timers and all.
     (T.items || []).forEach(function (a) {
       if (root.contains(a)) return;
@@ -1109,6 +1122,7 @@
       if (openViewer(link)) e.preventDefault();
     });
     T.items.forEach(initArticle);
+    attnMark(root);
     watchHere(root);
     var first = root.querySelector('article.message.unread');
     var i = first ? T.items.indexOf(first) : T.items.length - 1;
@@ -1303,6 +1317,7 @@
   // clearThread empties the right pane: the URL goes back to the list's.
   function clearThread() {
     cancelActions();
+    if (Pneu.attn && T.root) Pneu.attn.cancelFor(T.root);
     showSeq++;
     T.pending = null;
     leaving = false;
@@ -1509,6 +1524,7 @@
   function tagError(res, data) {
     var err = new Error((data && data.error) || 'HTTP ' + res.status);
     err.status = res.status;
+    err.undo = data && typeof data.undo === 'string' ? data.undo : '';
     err.link = lk ? lk.outcome(res.headers, data) : '';
     return err;
   }
@@ -1516,11 +1532,17 @@
   // tag POSTs one action. A 503 "locked" (a gmi pull holds the Xapian write
   // lock) is retried once after Retry-After; anything else not ok rejects.
   function tag(action, opts) {
+    return write('/tag', function () { return tri.body(action, opts); });
+  }
+
+  // write POSTs a form (body(), built once triage.js is in) to one of the
+  // write routes, /tag or /attention's, and answers its JSON.
+  function write(url, makeBody) {
     inflight++;
     return ready.then(function () {
-      var body = tri.body(action, opts);
+      var body = makeBody();
       function attempt(retried) {
-        return fetch('/tag', {
+        return fetch(url, {
           method: 'POST',
           credentials: 'same-origin',
           headers: writeHeaders({ 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }),
@@ -1969,17 +1991,175 @@
       if (!e) { flash('Nothing to undo'); return; }
       saveStack(p.stack);
       return tag('undo', { id: e.id }).then(function (resp) {
+        if (resp.undid === 'attention' || resp.undid === 'rule') { attnUndone(e, resp); return; }
         if (L.root) undoOnList(e);
         if (T.root && e.thread === T.root.dataset.thread && e.account === T.root.dataset.account) {
           applyChanges(resp.ids, resp.changes, T.items);
         }
         flash('Undid ' + e.action);
       }, function (err) {
-        if (err.status === 409) { flash('Nothing to undo (the server no longer has it)', 'error'); return; }
+        switch (tri.undoOutcome(err.status, err.undo)) {
+          case 'gone': flash('Nothing to undo (the server no longer has it)', 'error'); return;
+          case 'dropped': fail('Undo', err); return; // for good: what's under it is next
+        }
         saveStack(tri.push(loadStack(), e)); // e.g. still locked: z can try again
         fail('Undo', err);
       });
     });
+  }
+
+  // ---- attention (attn.js; docs/attention.md "Correction") ---------------
+  // m corrects the cursor row's thread (list) or the open thread, only
+  // where the server sorted it (data-attn: its account's attention on and
+  // healthy); anywhere else it does nothing. The identity is taken on the
+  // keydown, the frame's message included, and the chooser keeps it;
+  // nothing is resolved later.
+
+  function attnIdent(kind, ident) {
+    if (kind === 'list') {
+      var row = cur(L);
+      if (!row || !row.dataset.attn) return null;
+      var subj = row.querySelector('.subject');
+      return {
+        kind: 'list', el: row, account: row.dataset.account, thread: row.dataset.thread, ids: row.dataset.msgids,
+        msgid: row.dataset.attnMsg || '', level: row.dataset.attn, by: row.dataset.attnBy, subject: subj ? subj.textContent : '',
+      };
+    }
+    var root = T.root;
+    if (!root || !root.dataset.attn || paneBusy()) return null;
+    var framed = ident && ident.root === root ? ident.article : null;
+    var a = framed || cur(T);
+    var raw = Pneu.attn.senderOf(root.dataset.attnIds, framed && unpath(framed.dataset.msgid), a && unpath(a.dataset.msgid));
+    var article = null;
+    T.items.forEach(function (x) { if (unpath(x.dataset.msgid) === raw) article = x; });
+    var h = root.querySelector(':scope > h1 > .subject');
+    return {
+      kind: 'thread', el: root, article: article, account: root.dataset.account, thread: root.dataset.thread, ids: root.dataset.attnIds,
+      msgid: raw ? encodeURIComponent(raw) : '', level: root.dataset.attn, by: root.dataset.attnBy, subject: h ? h.textContent : '',
+    };
+  }
+
+  // unpath is a data-msgid (url.PathEscape'd) as the raw id.
+  function unpath(s) {
+    try { return decodeURIComponent(String(s)); } catch (e) { return String(s); }
+  }
+
+  // attnLive: what ident was bound to is still what the page shows.
+  function attnLive(id) {
+    if (!id.el || !id.el.isConnected) return false;
+    if (id.kind === 'list') return L.items.indexOf(id.el) >= 0;
+    return id.el === T.root && (!id.article || id.article.isConnected);
+  }
+
+  function attnChoose(e, kind, ident) {
+    if (e && e.repeat || !Pneu.attn || !Pneu.actions) return;
+    var id = attnIdent(kind, ident);
+    if (!id) return;
+    var back = document.activeElement;
+    Pneu.attn.open(id, e, {
+      live: attnLive,
+      set: attnSet,
+      rule: attnRule,
+      flash: flash,
+      linkText: function (out) { return lk && out ? lk.reachText(out, linkInfo) : null; },
+      onClose: function () { if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); },
+    });
+  }
+
+  // attnMark shows the thread's attention at its title's end, quietly:
+  // "later · by you".
+  function attnMark(root) {
+    var h1 = root && root.querySelector(':scope > h1');
+    if (!h1 || !Pneu.attn) return;
+    var m = h1.querySelector(':scope > .attn');
+    var text = Pneu.attn.mark(root.dataset.attn, root.dataset.attnBy);
+    if (!text) { if (m) m.remove(); return; }
+    if (!m) {
+      m = document.createElement('span');
+      m.className = 'attn';
+      h1.insertBefore(m, h1.querySelector(':scope > .here'));
+    }
+    if (m.textContent !== text) m.textContent = text;
+    m.dataset.level = root.dataset.attn;
+  }
+
+  // setAttn puts level (and who decided) on a row or a thread and the
+  // other's twin in the split, keeping the title's mark.
+  function setAttn(account, thread, level, by) {
+    var row = rowFor({ account: account, thread: thread });
+    var root = T.root && T.root.dataset.account === account && T.root.dataset.thread === thread ? T.root : null;
+    [row, root].forEach(function (n) {
+      if (!n || !n.dataset.attn) return;
+      n.dataset.attn = level;
+      n.dataset.attnBy = by;
+    });
+    if (root) attnMark(root);
+  }
+
+  // attnSet is act 1: the thread's own level. On a list the row leaves
+  // when its level isn't the list's (Later off Inbox, as archive does).
+  function attnSet(id, level) {
+    if (Pneu.attn.splitIds(id.ids).length > Pneu.attn.MAX_IDS) return; // the chooser never offers it
+    var prev = { attn: id.level, by: id.by };
+    var h = null;
+    var row = id.kind === 'list' ? id.el : rowFor({ account: id.account, thread: id.thread });
+    if (row && L.root && L.root.contains(row) && Pneu.attn.leaves(L.root.dataset.view, level)) {
+      var i = L.items.indexOf(row);
+      if (i >= 0) h = takeRow(i);
+    }
+    enqueue(function () {
+      return write('/attention', function () { return Pneu.attn.body(id.account, id.ids, level); });
+    }).then(function (resp) {
+      setAttn(id.account, id.thread, level, 'user');
+      var undoable = remember(resp, id.account, id.thread, prev);
+      var text = Pneu.attn.doneText(resp);
+      flash(text + (undoable ? ' · z to undo' : ''), '', undoable ? { label: 'Undo', run: undo } : null);
+      undoShown = undoable;
+    }, function (err) {
+      if (h) putRow(h);
+      fail('Attention', err);
+    });
+  }
+
+  // attnRule is act 2: the rule from the preview's token. The engine's
+  // pass moves the threads it reaches; their view event refreshes this
+  // window's lists as any other's.
+  function attnRule(id, p, level) {
+    enqueue(function () {
+      return write('/attention/rule', function () {
+        var b = new URLSearchParams();
+        b.set('token', p.token);
+        b.set('level', level);
+        return b.toString();
+      });
+    }).then(function (resp) {
+      var undoable = remember(resp, id.account, id.thread, null);
+      var text = Pneu.attn.doneText(resp, p);
+      flash(text + (undoable ? ' · z to undo' : ''), '', undoable ? { label: 'Undo', run: undo } : null);
+      undoShown = undoable;
+    }, function (err) {
+      fail('Making the rule', err);
+    });
+  }
+
+  // attnUndone follows z on a correction. Its rows aren't put back from
+  // this page's copy: since the correction another window may have
+  // archived one, or a later correction moved it. The list is fetched
+  // again, whatever was restored or kept, and the thread with it.
+  function attnUndone(e, resp) {
+    var text = Pneu.attn.undoText(e.action, resp);
+    if (L.root) reloadList(text);
+    if (T.root && T.root.dataset.account === e.account && T.root.dataset.thread === e.thread) threadChanged();
+    flash(text);
+  }
+
+  // reloadList brings the list up to the server: the split's in place, a
+  // list page by reloading (text survives it).
+  function reloadList(text) {
+    if (split) { refreshList(); return; }
+    if (primary !== 'list') return;
+    flashLater(text);
+    location.reload();
   }
 
   function whenReady(fn) {
@@ -2025,6 +2205,7 @@
       ['!', 'Mark as spam'],
       ['s', 'Star / unstar'],
       ['U', 'Mark unread'],
+      ['m', 'Attention: 1–4 sets the thread (now, today, later, never) · s for the sender, always'],
       ['z', 'Undo'],
       ['S', 'Sync now'],
       ['r', 'Reply all (thread)'],
@@ -2051,6 +2232,7 @@
         var dl = document.createElement('dl');
         g[1].forEach(function (r) {
           if (VIEWS[r[0]] && r[0] >= '7' && !hasStation(r[0])) return; // no attention, no station
+          if (r[0] === 'm' && !hasStation('7')) return; // nothing sorted, nothing to correct
           var dt = document.createElement('dt');
           var kbd = document.createElement('kbd');
           kbd.textContent = r[0];
@@ -2146,7 +2328,10 @@
   Pneu.actionTarget = actionTarget;
 
   function cancelActions() { if (Pneu.actions) Pneu.actions.cancel(); }
-  function actionKeyup(e) { if (Pneu.actions) Pneu.actions.keyup(e); }
+  function actionKeyup(e) {
+    if (Pneu.actions) Pneu.actions.keyup(e);
+    if (Pneu.attn) Pneu.attn.keyup(e);
+  }
 
   function unsubscribe(e, ident) {
     if (e.repeat || !Pneu.actions || paneBusy()) return;
@@ -2379,6 +2564,7 @@
       s: whenReady(function () { listToggle(function (row) { return row.classList.contains('flagged') ? 'unstar' : 'star'; }); }),
       U: whenReady(function () { listToggle(function () { return 'unread'; }, true); }),
       v: openGmail,
+      m: function (e) { attnChoose(e, 'list'); },
     },
     thread: {
       j: scrollThread(1),
@@ -2402,6 +2588,7 @@
       o: primaryLink,
       L: linkHints,
       '.': toggleQuotes,
+      m: function (e, ident) { attnChoose(e, 'thread', ident); },
     },
     // Consulted after the active pane's map. On a page with no pane
     // (compose) only ANYWHERE applies: its fields and buttons own the rest.
@@ -2431,6 +2618,8 @@
   // ident: the message whose mail frame the key was typed in (paintMail).
   function onKey(e, ident) {
     lastKey = Date.now();
+    // The key that confirmed a correction, held: dropped until its keyup.
+    if (Pneu.attn && Pneu.attn.swallow(e)) return;
     // While an X preview loads, or link hints are up, the session takes
     // every key (Esc cancels), so nothing falls through to archive or reply
     // (docs/actions.md).
@@ -2685,6 +2874,7 @@
       if (kept[i]) return;
       if (hereRO) hereRO.unobserve(a);
       if (Pneu.actions) Pneu.actions.cancelFor(a);
+      if (Pneu.attn) Pneu.attn.cancelFor(a);
       var m = mailOf(a);
       if (m && m.mark) { m.mark.stop(); m.mark = null; }
       a.remove();
@@ -2698,6 +2888,7 @@
     Array.prototype.forEach.call(main.attributes, function (attr) {
       if (root.getAttribute(attr.name) !== attr.value) root.setAttribute(attr.name, attr.value);
     });
+    attnMark(root);
     T.items = items;
     news.forEach(function (n, j) {
       var d = n.previousElementSibling;

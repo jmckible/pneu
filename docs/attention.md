@@ -510,3 +510,140 @@ code, this is what was taken and why.
   attention and `nowSenders` together and keeps the rest.
 - **L12.** The widget's own-property test passes the constructed object
   straight to `model`; without the guard it fails.
+
+## As built: step 1, correction
+
+`internal/web/correct.go` (the three routes, the decider words, undo's
+attention half), the undo ring in `tag.go`, `web/static/attn.js` (the
+chooser) and its wiring in `app.js`. Where the design above left a choice
+open or didn't meet the code, this is what was taken and why.
+
+- **Routes.** `POST /attention` (account, ids, level), `GET
+  /attention/{account}/{msgid}` (the preview; `Wait` 30s, the handler's
+  own bound 20s) and `POST /attention/rule` (token, level), all `data`
+  JSON, `no-store`, in the table and so through the peer listener and
+  the client's proxy like `/tag`. Not `Local`; the client's send-page
+  case is `/send`'s alone. The link protocol stays 2: the bump for the
+  bar's fields is not yet released, and these routes are new, not
+  changed.
+- **Refusals** are tag writes': unknown account 400, first pull
+  unfinished 409, plus attention off 409 and any health but `ok` 503
+  (sorted means on and healthy; a correction to an inbox that isn't cut
+  would vanish from view). Every refusal comes before a write. A rule's
+  token is taken (atomically, single use) before its account is checked,
+  so a refused rule wants a new preview; only a bad level is refused with
+  the token unspent.
+- **Which ids.** Of the ids the page sent, only the account's `tag:inbox`
+  messages that are exactly one of them become verdicts; none left is
+  400. A thread's level is its
+  inbox messages' highest, and a verdict for a message that never was in
+  the inbox would never be evicted. The thread page sends
+  `data-attn-ids` (its inbox messages); a row sends its matched ids.
+- **Who decided** is a closed word on the row and the thread,
+  `data-attn-by`: `user`, `rule` (the user's), `model`, `auto` (pneu's
+  own header rules) or `none`, from the messages at the thread's level,
+  the user's verdict first. The words people read are attn.js's. A row
+  also carries `data-attn-msg`, the message that decided (or its newest
+  matched), whose sender `s` previews; on the thread page it is the
+  message `m` was typed in or the cursor message when that is an inbox
+  message, else the newest, taken when `m` is pressed.
+- **The preview** has two slots of its own and a queue of eight; it takes
+  one before any lookup, and past the queue it is busy at once. It answers the
+  message's current verdict (`null`: not judged, today), and either a
+  binding and a token or `reason: "no-sender"` (two From headers, copies
+  that disagree), in which case the chooser offers the thread alone. A
+  DNS failure is 503, not "unverified".
+- **The rule** is made from the stored preview only, and the preview says
+  what it matches in full: every message from the address that names no
+  list, or every message carrying the List-Id, signed or not (decide.go
+  matches them so); separately, that only mail signed by the domain can
+  be raised to Now. `capped` in the
+  answer says a `now` for an unverified sender holds at today (the rule
+  is stored at `now`, the judge caps it). There is no result route, as
+  unsubscribe has: the write is local and quick, and a lost answer on a
+  client shows in the chooser's current mark next time. The answer names
+  only the previewed message's thread; the pass the rule pokes moves the
+  rest, and its `OnChange` refreshes every window, this one included, so
+  a row isn't taken out ahead of it (a user verdict on the thread, or the
+  cap, may keep it where it is).
+- **Undo** entries carry either tag changes or an `attention.Inverse`
+  with the messages it wrote; `z` reaches both through `/tag
+  action=undo`. A failed undo says what became of its entry (`undo`:
+  `gone`, nothing there; `later`, blocked for now, kept for `z` to try
+  again: the first pull, or a tag undo's lock; `dropped`, failed for
+  good and let go, so what's under it is next). An attention undo
+  re-checks read-only, then attention off or unhealthy (dropped), goes
+  through `Engine.Apply` (a failure drops it too: the store refused a
+  write, and a stuck entry would block every older undo), and answers
+  `kept` (messages changed since and left) and `ruleKept`. Its view
+  event names the threads those messages are in at undo time. The page
+  never puts a row back from its own copy after an attention undo: it
+  refetches the list, and the thread, and says plainly what stayed.
+- **The key** is `m`: free in the list, thread and global maps, so also
+  inside mail frames, which forward to them. In the chooser, `1`–`4`
+  (the dialog owns every key while open, so the view keys are shadowed,
+  and the key that confirms is swallowed through its keyup, repeats
+  included), `s` for the sender, Esc or `q` to close. It does nothing on
+  a row or thread without `data-attn`, and `?` leaves it out unless the
+  tube has Later. A thread with more than 500 inbox messages (`/tag`'s
+  id limit) isn't offered `1`–`4`; the sender rule still is.
+- **On a thread page alone** (no list beside it) a correction keeps the
+  thread open, where archive leaves it: the mark changes, and the list
+  reloads when you go back, as after any write.
+- **The thread's mark** is drawn by app.js from `data-attn` and
+  `data-attn-by` at the title's right end, before `.here`, and follows a
+  refetch's patched attributes.
+
+### Review fixes (K1…)
+
+- **K1, the exact message.** `notmuch.MessageIDsPage` stripped a leading
+  `id:` from the JSON ids, so a Message-ID that is itself `id:x` came back
+  as `x`, and a correction could write `x`'s verdict. notmuch's JSON is
+  the bare id, always: the strip is gone, for every caller (`/tag`'s
+  lookups had the same bug). The correction also keeps only lookup
+  results that are exactly one of the submitted ids.
+- **K2, whose sender.** `m` in a mail frame lost the frame's message (the
+  key went through a wrapper that forwarded the event alone). The
+  chooser's identity, the frame's message included, is now taken on the
+  keydown; at confirmation the bound row, thread and message must still
+  be on the page.
+- **K3, what a rule matches.** The preview said "the list …, signed by
+  …", understating a list rule: quieter levels apply to every message
+  with the List-Id. It now names the match in full and, apart, what can
+  reach Now (the bullet on the rule above).
+- **K4, undo and the list.** An attention undo no longer reinserts the
+  row this page took: another window may have archived it since. The
+  list is fetched again, whatever was restored or kept.
+- **K5, declined: the rendered ids aren't enforced.** `/attention` sets
+  any inbox message of the account among the ids it is sent, not only
+  those the page rendered: the same trust as `/tag`. The request is the
+  user's own page, behind Host, Origin and the cookie; the id list exists
+  so a reply that arrives after the render isn't swept up, and is not an
+  authorization boundary.
+- **K6, the held key.** The dialog closed on the confirming keydown, so a
+  held `3` repeated into the view key 3 while the write was in flight.
+  The key is swallowed until its keyup (`attn.js` `Hold`, asked first by
+  app.js's key handler). The node tests drive the same chooser model,
+  keymap and hold the dialog runs.
+- **K7, a chooser outliving its thread.** It is cancelled when its pane is
+  cleared, its message's frame is repainted or replaced, its list
+  re-renders or its cursor moves, and the bound element is checked again
+  at confirmation (a Back that removed the thread writes nothing).
+- **K8, undo outcomes** (the bullet above): `gone`, `later` and `dropped`,
+  the page discarding, keeping and discarding in turn; health is checked
+  before `Apply`.
+- **K9, threads at undo time.** The entry keeps message ids; the undo
+  resolves them to threads when it runs (notmuch may have merged
+  threads since). A rule's undo names its previewed message's thread.
+- **K10, eviction.** At the cap, a correction may drop another message's
+  automatic verdict (the oldest, out-of-inbox first). `Inverse.Evicted()`
+  says how many; when any were, the write also sends an unnamed `view`
+  that no window skips, the writer's included.
+- **K11, admission.** A preview takes its slot before any notmuch call,
+  the queue behind the two slots is bounded at eight (past it, 503 at
+  once), and the slots are attention's own: unsubscribe previews keep
+  theirs. (Unsubscribe's own preview still looks up the message before
+  its slot; unchanged here.)
+- **K12, too large a thread.** Past 500 inbox messages the chooser offers
+  no thread level and says why; nothing is removed optimistically, and
+  app.js refuses the write if asked anyway.

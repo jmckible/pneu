@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/notmuch"
 )
@@ -59,6 +60,10 @@ type tagResponse struct {
 	IDs     []string `json:"ids"` // url.QueryEscape'd, as data-msgids carries them
 	Changes []string `json:"changes"`
 	Undid   string   `json:"undid,omitempty"` // undo only: the action reverted
+	// An attention undo's (undoAttn): messages, and the rule, that changed
+	// again since and were left as they are.
+	Kept     int  `json:"kept,omitempty"`
+	RuleKept bool `json:"ruleKept,omitempty"`
 	// The generation this write made (view.go): the page skips the `view`
 	// event carrying it. Absent when nothing was written.
 	Epoch string `json:"epoch,omitempty"`
@@ -68,6 +73,23 @@ type tagResponse struct {
 type tagError struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error"`
+	// Undo, on a failed undo only: what became of the entry. undoGone,
+	// undoLater or undoDropped.
+	Undo string `json:"undo,omitempty"`
+}
+
+// A failed undo's outcome, for the page's stack: nothing there to undo;
+// blocked for now, the entry kept for z to try again; failed for good,
+// the entry dropped.
+const (
+	undoGone    = "gone"
+	undoLater   = "later"
+	undoDropped = "dropped"
+)
+
+// undoFail answers a failed undo with its outcome.
+func undoFail(w http.ResponseWriter, status int, msg, outcome string) {
+	tagJSON(w, status, tagError{Error: msg, Undo: outcome})
 }
 
 // tag handles POST /tag. Every write names explicit message ids; the only
@@ -181,11 +203,15 @@ func (s *Server) tag(w http.ResponseWriter, r *http.Request) {
 func (s *Server) undoTag(w http.ResponseWriter, r *http.Request, id string) {
 	e, ok := s.undo.find(id)
 	if !ok {
-		tagFail(w, http.StatusConflict, "nothing to undo")
+		undoFail(w, http.StatusConflict, "nothing to undo", undoGone)
+		return
+	}
+	if e.attn != nil {
+		s.undoAttn(w, r, e)
 		return
 	}
 	if s.readOnly(e.inverse.Account) {
-		tagFail(w, http.StatusConflict, readOnlyMsg(e.inverse.Account))
+		undoFail(w, http.StatusConflict, readOnlyMsg(e.inverse.Account), undoLater)
 		return
 	}
 	at, ok := s.applyTag(w, r, e.inverse)
@@ -384,10 +410,21 @@ func tagFail(w http.ResponseWriter, status int, msg string) {
 
 // ---- undo ------------------------------------------------------------------
 
+// undoEntry is one undoable action: a tag write's inverse, or, with attn
+// set, an attention correction's (correct.go), never both.
 type undoEntry struct {
 	id      string
 	action  string
 	inverse tagOp
+	attn    *attnUndo
+}
+
+// attnUndo is a correction's inverse and the messages whose threads an
+// undo names: those it set, or the one a rule was previewed from. Threads
+// are looked up at undo time; notmuch may have merged them since.
+type attnUndo struct {
+	inv  attention.Inverse
+	msgs []string
 }
 
 // undoRing holds the last undoDepth actions of this server process. One
@@ -398,16 +435,24 @@ type undoRing struct {
 }
 
 func (u *undoRing) push(action string, inverse tagOp) string {
+	return u.add(undoEntry{action: action, inverse: inverse})
+}
+
+func (u *undoRing) pushAttn(action string, inv attention.Inverse, msgs []string) string {
+	return u.add(undoEntry{action: action, attn: &attnUndo{inv, msgs}})
+}
+
+func (u *undoRing) add(e undoEntry) string {
 	b := make([]byte, 8)
 	rand.Read(b)
-	id := hex.EncodeToString(b)
+	e.id = hex.EncodeToString(b)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.entries = append(u.entries, undoEntry{id, action, inverse})
+	u.entries = append(u.entries, e)
 	if len(u.entries) > undoDepth {
 		u.entries = slices.Delete(u.entries, 0, len(u.entries)-undoDepth)
 	}
-	return id
+	return e.id
 }
 
 // find returns the entry with id, or the newest when id is "".

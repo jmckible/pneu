@@ -117,6 +117,22 @@ func TestEndToEnd(t *testing.T) {
 	if resp, _ := r.do(r.req("POST", "/tag", "", map[string]string{"Origin": ""})); resp.StatusCode != 403 {
 		t.Fatalf("POST /tag without Origin: %d", resp.StatusCode)
 	}
+	// Attention's routes go up the same way, answered by its handlers
+	// (attention is off here): a JSON answer, never the send page.
+	for _, c := range []struct {
+		method, path, body string
+		code               int
+	}{
+		{"POST", "/attention", "level=later", 400},
+		{"POST", "/attention", "level=later&account=personal&ids=x", 409},
+		{"POST", "/attention/rule", "level=later&token=" + strings.Repeat("0", 32), 409},
+		{"GET", "/attention/personal/x%40y", "", 409},
+	} {
+		resp, body := r.do(r.req(c.method, c.path, c.body, nil))
+		if resp.StatusCode != c.code || resp.Header.Get(web.PolicyHeader) != "data" || !json.Valid([]byte(body)) {
+			t.Fatalf("%s %s: %d %v %q", c.method, c.path, resp.StatusCode, resp.Header, body)
+		}
+	}
 
 	// Static: If-None-Match: * would get a 304 from the server, so a 200
 	// with the body shows it was stripped; no validator comes back.

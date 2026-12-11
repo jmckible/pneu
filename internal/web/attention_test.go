@@ -25,12 +25,33 @@ import (
 // read as the engine reads them (unjudged is today). gen is per account;
 // set bumps it as a write does.
 type levelAttention struct {
+	noCorrections
 	mu     sync.Mutex
 	on     map[string]bool
 	health map[string]attention.Health
 	model  map[string]string
 	levels map[string]attention.Level
 	gen    map[string]uint64
+}
+
+// noCorrections is a fake engine's corrections: none, as with attention
+// off.
+type noCorrections struct{}
+
+func (noCorrections) Verdict(string, string) (attention.Verdict, bool) {
+	return attention.Verdict{}, false
+}
+func (noCorrections) SetUser(string, []string, attention.Level) (attention.Inverse, error) {
+	return attention.Inverse{}, attention.ErrOff
+}
+func (noCorrections) Preview(context.Context, string, string) (attention.Preview, error) {
+	return attention.Preview{}, attention.ErrOff
+}
+func (noCorrections) CreateRule(attention.Preview, attention.Level) (attention.Inverse, error) {
+	return attention.Inverse{}, attention.ErrOff
+}
+func (noCorrections) Apply(attention.Inverse) (attention.Undone, error) {
+	return attention.Undone{}, attention.ErrOff
 }
 
 func (f *levelAttention) On(a string) bool { return f.on[a] }
