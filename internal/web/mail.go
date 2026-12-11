@@ -34,10 +34,7 @@ type analysis struct {
 
 func lowerType(p *notmuch.Part) string { return strings.ToLower(strings.TrimSpace(p.ContentType)) }
 
-// isAttachment: an explicit attachment disposition or a filename.
-func isAttachment(p *notmuch.Part) bool {
-	return p.Filename != "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.ContentDisposition)), "attachment")
-}
+func isAttachment(p *notmuch.Part) bool { return notmuch.IsAttachment(p) }
 
 // bodyOf picks the displayable body under p: text/html over text/plain in
 // multipart/alternative (the later alternative wins ties, per RFC 2046), the

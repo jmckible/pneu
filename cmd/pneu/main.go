@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/attention"
+	"github.com/jmckible/pneu/internal/attention/model"
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
@@ -466,10 +467,13 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) *push.Manager {
 func newAttention(cfg config.Config, accounts []notmuch.Account, syncer *gmi.Engine, srv *web.Server) *attention.Engine {
 	var on []attention.Account
 	var own []string
+	models := modelFinder{}
 	for i, a := range cfg.Accounts {
 		own = append(own, a.Email)
 		if a.Attention != nil {
-			on = append(on, attention.Account{Name: a.Name, Maildir: accounts[i].Maildir, Mail: accounts[i], Model: a.Attention.Model})
+			cls, off := models.classifier(a.Name, *a.Attention)
+			on = append(on, attention.Account{Name: a.Name, Maildir: accounts[i].Maildir, Mail: accounts[i], Model: a.Attention.Model,
+				Classifier: cls, ModelOff: off})
 		}
 	}
 	if len(on) == 0 {
@@ -492,7 +496,66 @@ func newAttention(cfg config.Config, accounts []notmuch.Account, syncer *gmi.Eng
 		},
 		OnChange: srv.AttentionChanged,
 		OnHealth: srv.AttentionHealth,
+		OnModel:  srv.AccountChanged,
 	})
+}
+
+// modelFinder makes each account's model backend (docs/attention.md "The
+// model"), once at startup: core dumps off for this process and its
+// children, the children's environment, the claude CLI found and
+// checked. A backend it can't make is nil with the reason: that account's
+// model is off until the daemon restarts; its rules still sort.
+type modelFinder struct {
+	envDone, claudeDone bool
+	env                 []string
+	envErr              error
+	claude              *model.Claude
+	claudeErr           error
+}
+
+func (f *modelFinder) classifier(account string, att config.Attention) (attention.Classifier, model.Code) {
+	if att.Model == "" {
+		return nil, ""
+	}
+	if !f.envDone {
+		f.envDone = true
+		f.envErr = model.NoCoreDumps()
+		if f.envErr == nil {
+			f.env, f.envErr = model.Env()
+		}
+		if f.envErr != nil {
+			log.Printf("pneu: attention: no model: %v", f.envErr)
+		}
+	}
+	if f.envErr != nil {
+		return nil, model.CodeOf(f.envErr)
+	}
+	switch att.Model {
+	case config.ModelClaude:
+		if !f.claudeDone {
+			f.claudeDone = true
+			p, err := model.FindClaude()
+			if err == nil {
+				f.claude, err = model.NewClaude(p, f.env)
+			}
+			if err != nil {
+				log.Printf("pneu: attention: %v", err)
+			}
+			f.claudeErr = err
+		}
+		if f.claudeErr != nil {
+			return nil, model.CodeOf(f.claudeErr)
+		}
+		return f.claude, ""
+	case config.ModelExec:
+		x, err := model.NewExec(att.Exec, f.env)
+		if err != nil {
+			log.Printf("pneu: attention %s: %v", account, err)
+			return nil, model.CodeOf(err)
+		}
+		return x, ""
+	}
+	return nil, model.CodeNoBinary
 }
 
 // wakeSync is how long after a wake the server syncs every account.

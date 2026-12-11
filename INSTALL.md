@@ -222,9 +222,12 @@ the repo root.
    A wider search also finds `https://mail.google.com/…` in
    `internal/web/mail.go`: a link the app renders, never fetched.
    Everything else that goes to the internet is lieer's (`internal/gmi`
-   runs `gmi` as a subprocess) and, only when you run `pneu update`, a
+   runs `gmi` as a subprocess); only when you run `pneu update`, a
    `git fetch` of the remote recorded with `pneu source set`
-   (`internal/update`).
+   (`internal/update`); and only for an account [sorted](#sorting-mail)
+   with `--model claude`, the `claude` CLI, which
+   `internal/attention/model` runs as a subprocess under the CLI's own
+   login.
 
    *After step 1:* `go list -deps ./cmd/pneu | grep pneu` lists the packages
    compiled in; `internal/testmail` is test and rehearsal tooling and is not
@@ -1013,6 +1016,49 @@ fields go. The consents open in the client's browser and come back to the
 client's `localhost:8080` (refused if that's taken there). `--off` asks no
 consent. What the server prints is shown prefixed with its name; treat it
 as data.
+
+## Sorting mail
+
+Server only, optional, off by default, per account, and any time after the
+install: each inbox message gets an attention (Now, Today, Later or Never),
+Inbox shows Now and Today, and two more lists, Later and Noise, show the
+rest. It only places mail in a list: nothing is archived, trashed, tagged
+or sent anywhere unless a model is chosen below. See docs/attention.md.
+
+**Agents:** confirm with the human first, and which of the three, saying
+what leaves the machine:
+
+- **Rules alone.** Your corrections and rules, plus headers pneu can verify
+  (a DKIM-signed GitHub notice, someone you have written to). Nothing
+  leaves this machine.
+- **`--model claude`.** What no rule settles goes to Claude through the
+  `claude` CLI, under the login it already has (pneu never reads its
+  token). Each such message goes at most once while pneu keeps its
+  verdict: its From, To, Cc, Subject, Date, List-Id, whether it has bulk
+  headers, and the first 2,000 characters of its plain text (never an
+  attachment), to Anthropic, with the CLI's own environment line and the
+  login's email address. At most 500 a day per account. It needs the
+  CLI itself on the service's PATH (`/usr/bin/claude`, not Omarchy's
+  agent-accounts dispatcher or a wrapper script of yours), logged in.
+- **`--exec <absolute path>`.** The same message goes as one JSON object
+  on stdin to a program of theirs, which prints `{"kind": …, "attention":
+  …}`. Nothing leaves the machine unless that program sends it. The
+  program and its directory must be owned by you or root and writable
+  by no one else.
+
+With a model on, the service runs with core dumps off (it and everything
+it starts).
+
+```sh
+pneu account attention <acct>                    # rules alone
+pneu account attention <acct> --model claude     # or: --exec /abs/path/to/program
+systemctl --user restart pneu.service
+```
+
+The account's sync details then say where its mail goes and, when the
+model isn't working, why. `pneu account attention <acct> --off` and a
+restart turn it off; the verdicts stay in `~/.local/state/pneu/attention`
+until Uninstall removes it.
 
 ## Let other machines in
 

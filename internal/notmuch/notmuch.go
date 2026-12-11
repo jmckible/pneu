@@ -345,6 +345,34 @@ type Message struct {
 	Crypto       json.RawMessage   `json:"crypto,omitempty"`
 }
 
+// IsAttachment is the app's one test of an attachment: an explicit
+// attachment disposition or a filename.
+func IsAttachment(p *Part) bool {
+	return p.Filename != "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.ContentDisposition)), "attachment")
+}
+
+// PlainPart is the message's first text/plain part with content, inside
+// an alternative or not, that is neither an attachment nor anywhere under
+// one (an attached multipart's text is the enclosure's), nor inside an
+// embedded message; nil when there is none. The thread page's snippet and
+// the attention model's input read the same part, so what the model is
+// sent is never an enclosure.
+func PlainPart(parts []Part) *Part {
+	for i := range parts {
+		p := &parts[i]
+		if IsAttachment(p) {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(p.ContentType)) == "text/plain" && p.Content != "" {
+			return p
+		}
+		if c := PlainPart(p.Children); c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
 // Embedded is the payload of a message/rfc822 part.
 type Embedded struct {
 	Headers map[string]string `json:"headers"`

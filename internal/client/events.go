@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jmckible/pneu/internal/attention"
+	"github.com/jmckible/pneu/internal/attention/model"
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
@@ -841,6 +842,11 @@ func cleanAttentionView(raw json.RawMessage) *web.AttentionView {
 	}
 	var v web.AttentionView
 	err := strictjson.Whole(raw, func(dec *json.Decoder, key string) error {
+		if key == "model" {
+			m, err := cleanModelView(dec)
+			v.Model = m
+			return err
+		}
 		s, err := strictjson.String(dec, 32)
 		switch {
 		case err != nil:
@@ -856,10 +862,37 @@ func cleanAttentionView(raw json.RawMessage) *web.AttentionView {
 		}
 		return nil
 	})
-	if err != nil || v.Mode == "" {
+	if err != nil || v.Mode == "" || (v.Model != nil && v.Mode == web.AttentionRules) {
 		return nil
 	}
 	return &v
+}
+
+// cleanModelView reads an attention view's model by token: a state from
+// the set and, exactly with waiting and disabled, a reason from
+// model.Codes. Anything else refuses the whole attention view.
+func cleanModelView(dec *json.Decoder) (*web.ModelView, error) {
+	var m web.ModelView
+	err := strictjson.Object(dec, func(key string) error {
+		s, err := strictjson.String(dec, 32)
+		switch {
+		case err != nil:
+			return err
+		case key == "state" && slices.Contains([]attention.ModelState{attention.ModelWaiting, attention.ModelCapped, attention.ModelDisabled}, attention.ModelState(s)):
+			m.State = s
+		case key == "reason" && slices.Contains(model.Codes, model.Code(s)):
+			m.Reason = s
+		case key == "state" || key == "reason":
+			return errors.New("not one of the set")
+		default:
+			return strictjson.ErrUnknown
+		}
+		return nil
+	})
+	if err != nil || m.State == "" || (m.Reason == "") != (m.State == string(attention.ModelCapped)) {
+		return nil, errors.New("not a model view")
+	}
+	return &m, nil
 }
 
 // attentionHealths are the health states an account view may name: ok and

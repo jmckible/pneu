@@ -26,28 +26,13 @@ var (
 // snippetMax bounds the snippet in runes; the row's ellipsis cuts it to fit.
 const snippetMax = 240
 
-// plainPart is the message's first inline text/plain part, inside an
-// alternative or not.
-func plainPart(parts []notmuch.Part) *notmuch.Part {
-	for i := range parts {
-		p := &parts[i]
-		if lowerType(p) == "text/plain" && p.Content != "" && !strings.HasPrefix(strings.ToLower(p.ContentDisposition), "attachment") {
-			return p
-		}
-		if c := plainPart(p.Children); c != nil {
-			return c
-		}
-	}
-	return nil
-}
-
 // snippet is the message's own new text on one line: its plain body above
 // the trailing quote (foldStart) and the signature, quoted lines dropped,
 // and an opening greeting and a closing sign-off when there is more. Mail
 // with no text/plain part has none: stdlib has no HTML parser, and a crude
 // strip shows CSS and boilerplate. Image placeholder lines are dropped.
 func snippet(m *notmuch.Message) string {
-	p := plainPart(m.Body)
+	p := notmuch.PlainPart(m.Body)
 	if p == nil {
 		return ""
 	}

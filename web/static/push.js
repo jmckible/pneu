@@ -91,13 +91,49 @@
   }
 
   // An account view's attention (web.AttentionView, absent when off): the
-  // mode and, when not ok, the engine's health, both closed sets. Any
-  // health but ok sends the account's mail to Inbox (docs/attention.md).
+  // mode and, when not ok, the engine's health and the model's state, all
+  // closed sets. Any health but ok sends the account's mail to Inbox
+  // (docs/attention.md). Where mail goes is said by the mode: never a
+  // program's path.
   var MODES = {
     rules: 'on · rules only, no model',
     claude: 'on · rules, then Claude (Anthropic, through the claude CLI)',
-    exec: 'on · rules, then your own program',
+    exec: 'on · rules, then your own program (a program on this machine)',
   };
+  // A model's state (web.ModelView) and its reason (model.Code).
+  var WAITING = {
+    timeout: 'a call timed out',
+    exit: 'a call failed',
+    output: 'a call printed too much',
+    malformed: "a call's output didn't read",
+    failed: 'the model reported a failure, such as a usage limit',
+    answer: "the model's answer wasn't one pneu accepts",
+    start: "the program didn't start",
+    'no-binary': "the program wasn't there",
+    ledger: "its call ledger doesn't read or write",
+  };
+  var DISABLED = {
+    'no-binary': "its program wasn't found when pneu started",
+    tools: 'a run had tools',
+    mcp: 'a run loaded an MCP server',
+    'api-key': 'a run used an API key, not your login',
+    tokens: 'a run read more than pneu sent it',
+    untrusted: "its program isn't one pneu runs: a script outside a root-owned directory, or a file or directory others can write",
+    env: "its environment couldn't be made: no user database entry, or core dumps couldn't be turned off",
+  };
+
+  function model(m) {
+    if (!m || typeof m !== 'object' || typeof m.state !== 'string') return '';
+    var why = function (set) {
+      return typeof m.reason === 'string' && own(set, m.reason) ? set[m.reason] : 'something went wrong';
+    };
+    switch (m.state) {
+      case 'waiting': return 'the model is paused: ' + why(WAITING) + '; it tries again within the hour';
+      case 'capped': return "the model reached today's limit of calls; it goes on after midnight UTC";
+      case 'disabled': return 'the model is off until pneu restarts: ' + why(DISABLED);
+    }
+    return '';
+  }
   var HEALTH = {
     'store-unreadable': "its verdict file doesn't read",
     'store-unwritable': 'the last write of its verdicts failed',
@@ -110,9 +146,12 @@
     var a = v && typeof v === 'object' ? v : {};
     if (typeof a.mode !== 'string' || !own(MODES, a.mode)) return 'Attention: off';
     var text = 'Attention: ' + MODES[a.mode];
-    if (a.health === undefined) return text;
-    var why = typeof a.health === 'string' && own(HEALTH, a.health) ? HEALTH[a.health] : 'something went wrong';
-    return text + ' — ' + why + '; everything shows in Inbox';
+    if (a.health !== undefined) {
+      var why = typeof a.health === 'string' && own(HEALTH, a.health) ? HEALTH[a.health] : 'something went wrong';
+      text += ' — ' + why + '; everything shows in Inbox';
+    }
+    var m = a.mode === 'rules' ? '' : model(a.model);
+    return m ? text + ' · ' + m : text;
   }
 
   var api = { line: line, poll: poll, every: every, attention: attention };

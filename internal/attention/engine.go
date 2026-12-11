@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jmckible/pneu/internal/attention/model"
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/unsub"
 )
@@ -20,10 +21,12 @@ import (
 // Mail is what attention reads of an account's notmuch database; a
 // notmuch.Account is the real one. Headers gives each message's id, date
 // and files in one run, so a pass costs one notmuch process however many
-// messages it looks at.
+// messages it looks at. Message is one message with its body, for a
+// model's input.
 type Mail interface {
 	Headers(ctx context.Context, query string) ([]notmuch.Message, error)
 	Recipients(ctx context.Context, query string) ([]notmuch.AddressEntry, error)
+	Message(ctx context.Context, messageID string) (notmuch.Message, error)
 }
 
 // Account is one account with attention on.
@@ -34,6 +37,11 @@ type Account struct {
 	// Model is the account's configured model (config.Attention.Model):
 	// "" for the rules alone, config.ModelClaude or config.ModelExec.
 	Model string
+	// Classifier runs Model (internal/attention/model); nil with a Model
+	// set means it couldn't be made at startup, and the model is off
+	// until restart, for ModelOff (model.CodeNoBinary if unset).
+	Classifier Classifier
+	ModelOff   model.Code
 }
 
 // Options configure an Engine.
@@ -54,6 +62,12 @@ type Options struct {
 	// Health changes, whatever changed it: a health that leaves or reaches
 	// ok sorts the account's inbox differently with no verdict changed.
 	OnHealth func(account string)
+	// OnModel runs, on a goroutine of its own, whenever an account's
+	// ModelStatus changes.
+	OnModel func(account string)
+	// DailyCap bounds the model calls an account makes per UTC day; 0 is
+	// the default, DailyCap.
+	DailyCap int
 	Now      func() time.Time
 }
 
@@ -103,6 +117,8 @@ type Engine struct {
 	readOnly func(string) bool
 	onChange func(string)
 	onHealth func(string)
+	onModel  func(string)
+	dailyCap int
 	now      func() time.Time
 	accts    map[string]*acct
 	// lock is the directory's daemon.lock, held for the engine's life; nil
@@ -134,6 +150,29 @@ type acct struct {
 	gen uint64
 	// health is the last Health reported to OnHealth (noteLocked).
 	health Health
+
+	// The model's (modelrun.go). cls and modelKick are fixed at New; the
+	// rest is under mu.
+	cls       Classifier
+	modelKick chan struct{}
+	calls     calls
+	callsErr  bool // the ledger didn't read: nothing is sent until it does
+	// queue is the inbox's messages a model may judge, newest first, as of
+	// the last pass; each is checked again when its turn comes.
+	queue []string
+	// off: the backend is off until the daemon restarts (no binary at
+	// startup, or a run that failed an isolation check).
+	off model.Code
+	// backoff, until, failed: after a failed call nothing is sent until
+	// until; backoff doubles from backoffFirst to backoffMax and a success
+	// clears it.
+	backoff  time.Duration
+	until    time.Time
+	failed   model.Code
+	reported ModelStatus // the last ModelStatus OnModel heard of
+	// dirty: an answer was written that no OnChange has reported yet
+	// (modelBatch).
+	dirty atomic.Bool
 }
 
 // New takes the attention directory's lock and loads each account's
@@ -142,7 +181,10 @@ type acct struct {
 // with HealthStore, and its next pass tries again. Close releases the lock.
 func New(o Options) *Engine {
 	e := &Engine{dir: o.Dir, verifier: o.Verifier, own: map[string]bool{}, readOnly: o.ReadOnly,
-		onChange: o.OnChange, onHealth: o.OnHealth, now: o.Now, accts: map[string]*acct{}}
+		onChange: o.OnChange, onHealth: o.OnHealth, onModel: o.OnModel, dailyCap: o.DailyCap, now: o.Now, accts: map[string]*acct{}}
+	if e.dailyCap <= 0 {
+		e.dailyCap = DailyCap
+	}
 	if e.verifier == nil {
 		e.verifier = unsub.NewVerifier()
 	}
@@ -153,7 +195,14 @@ func New(o Options) *Engine {
 		e.own[strings.ToLower(a)] = true
 	}
 	for _, a := range o.Accounts {
-		ac := &acct{name: a.Name, maildir: a.Maildir, mail: a.Mail, model: a.Model, kick: make(chan struct{}, 1), health: HealthOK}
+		ac := &acct{name: a.Name, maildir: a.Maildir, mail: a.Mail, model: a.Model, kick: make(chan struct{}, 1), health: HealthOK,
+			modelKick: make(chan struct{}, 1), calls: calls{}}
+		if a.Model != "" {
+			ac.cls = a.Classifier
+			if ac.cls == nil {
+				ac.off = cmp.Or(a.ModelOff, model.CodeNoBinary)
+			}
+		}
 		ac.stale.Store(true)
 		e.accts[a.Name] = ac
 	}
@@ -166,6 +215,10 @@ func New(o Options) *Engine {
 	for _, a := range e.accts {
 		a.mu.Lock()
 		e.loadLocked(a)
+		if a.cls != nil {
+			e.loadCallsLocked(a)
+		}
+		a.reported = e.modelStatusLocked(a, e.now())
 		a.mu.Unlock()
 	}
 	return e
@@ -202,6 +255,9 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 	var wg sync.WaitGroup
 	for _, a := range e.accts {
+		if a.cls != nil {
+			wg.Go(func() { e.runModel(ctx, a) })
+		}
 		wg.Go(func() {
 			for {
 				var due <-chan time.Time
@@ -258,9 +314,11 @@ func (e *Engine) KickAll() {
 	}
 }
 
-func poke(a *acct) {
+func poke(a *acct) { signal(a.kick) }
+
+func signal(c chan struct{}) {
 	select {
-	case a.kick <- struct{}{}:
+	case c <- struct{}{}:
 	default:
 	}
 }
@@ -603,7 +661,11 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 	a.mu.Lock()
 	a.mailErr = false
 	e.noteLocked(a)
+	e.queueLocked(a, inbox)
 	a.mu.Unlock()
+	if a.cls != nil {
+		signal(a.modelKick)
+	}
 }
 
 // decideOne judges one candidate from its files; ok false when there is
@@ -634,6 +696,16 @@ func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, i
 		if v.Tries < MaxTries {
 			v.Retry = now.Add(retryFirst << (2 * (v.Tries - 1)))
 		}
+	}
+	if p := c.expect; p != nil && p.By == ByModel && !v.Final {
+		// The model's answer stands over a decision it was asked to
+		// replace; only one of the user's rules or a final header rule
+		// takes its place.
+		// The verification state is the new decision's: a check that
+		// failed for now is retried, and may still make it final.
+		keep := *p
+		keep.Files, keep.Rev, keep.Tries, keep.Retry = im.key, j.rev, v.Tries, v.Retry
+		v = keep
 	}
 	if p := c.expect; p != nil {
 		if v.same(*p) {
@@ -764,7 +836,8 @@ func (e *Engine) known(ctx context.Context, a *acct, addr string) (bool, error) 
 // only if the rules are at the revision the pass read and the message's
 // verdict is still exactly the one it saw (none, or one the pass may
 // replace). A user verdict is never replaced, and a model's only replaces
-// a verdict that isn't final. It reports whether a list changed.
+// a verdict that isn't final, or itself. It reports whether a list
+// changed.
 func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
 	if e.beforeCommit != nil {
 		e.beforeCommit(a.name)
@@ -785,8 +858,8 @@ func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
 			continue
 		case has && cur.By == ByUser:
 			continue
-		case d.v.By == ByModel && has && cur.Final:
-			continue
+		case d.v.By == ByModel && has && cur.Final && cur.By != ByModel:
+			continue // a pass moving a model verdict's files or rev on is the one exception
 		}
 		next.Verdicts[d.id] = d.v
 		n++

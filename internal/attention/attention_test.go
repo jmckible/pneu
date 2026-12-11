@@ -41,12 +41,21 @@ type fixture struct {
 	slow   map[string]bool
 }
 
-// fakeKnown is the real account with Recipients replaced.
+// fakeKnown is the real account with Recipients replaced; onMessage, if
+// set, runs as Message is asked for.
 type fakeKnown struct {
 	notmuch.Account
-	mu    sync.Mutex
-	sent  []string
-	reads int
+	mu        sync.Mutex
+	sent      []string
+	reads     int
+	onMessage func()
+}
+
+func (f *fakeKnown) Message(ctx context.Context, id string) (notmuch.Message, error) {
+	if f.onMessage != nil {
+		f.onMessage()
+	}
+	return f.Account.Message(ctx, id)
 }
 
 func (f *fakeKnown) Recipients(context.Context, string) ([]notmuch.AddressEntry, error) {

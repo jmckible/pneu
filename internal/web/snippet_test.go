@@ -65,6 +65,31 @@ func TestSnippet(t *testing.T) {
 	if got := snippet(att); got != "" {
 		t.Errorf("attachment: %q", got)
 	}
+	// Nor a named one with no disposition, nor text inside an attached
+	// multipart: what the thread page lists as an attachment.
+	named := &notmuch.Message{Body: []notmuch.Part{{ContentType: "multipart/mixed", Children: []notmuch.Part{
+		{ContentType: "text/html", Content: "<p>Only HTML.</p>"},
+		{ContentType: "text/plain", Filename: "notes.txt", Content: "notes.txt contents"},
+	}}}}
+	if got := snippet(named); got != "" {
+		t.Errorf("named enclosure: %q", got)
+	}
+	nested := &notmuch.Message{Body: []notmuch.Part{{ContentType: "multipart/mixed", Children: []notmuch.Part{
+		{ContentType: "text/html", Content: "<p>Only HTML.</p>"},
+		{ContentType: "multipart/alternative", ContentDisposition: "attachment", Children: []notmuch.Part{
+			{ContentType: "text/plain", Content: "the enclosure's text"},
+		}},
+	}}}}
+	if got := snippet(nested); got != "" {
+		t.Errorf("attached multipart: %q", got)
+	}
+	after := &notmuch.Message{Body: []notmuch.Part{{ContentType: "multipart/mixed", Children: []notmuch.Part{
+		{ContentType: "text/plain", Filename: "notes.txt", Content: "notes.txt contents"},
+		{ContentType: "text/plain", Content: "The body."},
+	}}}}
+	if got := snippet(after); got != "The body." {
+		t.Errorf("body after an enclosure: %q", got)
+	}
 }
 
 func TestContextDates(t *testing.T) {

@@ -90,13 +90,31 @@ test('poll: the footer from the ready accounts, a slower one noted', () => {
 test('attention: the mode in words, a health that isn\'t ok, anything else off', () => {
   assert.equal(P.attention({ mode: 'rules' }), 'Attention: on · rules only, no model');
   assert.equal(P.attention({ mode: 'claude' }), 'Attention: on · rules, then Claude (Anthropic, through the claude CLI)');
-  assert.equal(P.attention({ mode: 'exec' }), 'Attention: on · rules, then your own program');
+  assert.equal(P.attention({ mode: 'exec' }), 'Attention: on · rules, then your own program (a program on this machine)');
   assert.equal(P.attention({ mode: 'rules', health: 'store-full' }),
     'Attention: on · rules only, no model — your own verdicts fill its file, so new mail goes unjudged; everything shows in Inbox');
   assert.equal(P.attention({ mode: 'rules', health: 'store-locked' }),
     'Attention: on · rules only, no model — another pneu holds the verdicts; everything shows in Inbox');
   assert.equal(P.attention({ mode: 'rules', health: '__proto__' }),
     'Attention: on · rules only, no model — something went wrong; everything shows in Inbox');
+  const claude = 'Attention: on · rules, then Claude (Anthropic, through the claude CLI)';
+  assert.equal(P.attention({ mode: 'claude', model: { state: 'waiting', reason: 'timeout' } }),
+    claude + ' · the model is paused: a call timed out; it tries again within the hour');
+  assert.equal(P.attention({ mode: 'claude', model: { state: 'capped' } }),
+    claude + " · the model reached today's limit of calls; it goes on after midnight UTC");
+  assert.equal(P.attention({ mode: 'claude', model: { state: 'disabled', reason: 'api-key' } }),
+    claude + ' · the model is off until pneu restarts: a run used an API key, not your login');
+  assert.equal(P.attention({ mode: 'claude', model: { state: 'disabled', reason: 'untrusted' } }),
+    claude + " · the model is off until pneu restarts: its program isn't one pneu runs: a script outside a root-owned directory, or a file or directory others can write");
+  assert.equal(P.attention({ mode: 'exec', model: { state: 'disabled', reason: 'env' } }),
+    "Attention: on · rules, then your own program (a program on this machine) · the model is off until pneu restarts: its environment couldn't be made: no user database entry, or core dumps couldn't be turned off");
+  assert.equal(P.attention({ mode: 'claude', health: 'store-full', model: { state: 'disabled', reason: '__proto__' } }),
+    claude + ' — your own verdicts fill its file, so new mail goes unjudged; everything shows in Inbox' +
+    ' · the model is off until pneu restarts: something went wrong');
+  for (const m of [undefined, null, 'waiting', { state: 'ok' }, { state: 'toString' }, { state: ['waiting'] }]) {
+    assert.equal(P.attention({ mode: 'claude', model: m }), claude, JSON.stringify(m));
+  }
+  assert.equal(P.attention({ mode: 'rules', model: { state: 'capped' } }), 'Attention: on · rules only, no model');
   for (const v of [undefined, null, {}, 'rules', { mode: 'off' }, { mode: '__proto__' }, { mode: 'toString' },
     { mode: '<b>x</b>' }, { mode: ['rules'] }]) {
     assert.equal(P.attention(v), 'Attention: off', JSON.stringify(v));

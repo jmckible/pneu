@@ -1,0 +1,266 @@
+package model
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The fake: this test binary, run through a link named "claude" or "prog"
+// in a directory of its own, plays the CLI (or an exec program). Its
+// environment is built from scratch by the code under test, so it takes
+// its mode from the file "mode" beside the link, and records what it was
+// given (args, environment, working directory, stdin) in "record.json"
+// there. Its envelopes are shaped like the CLI's, sanitized: no paths,
+// ids or addresses.
+
+func TestMain(m *testing.M) {
+	switch filepath.Base(os.Args[0]) {
+	case "claude", "prog":
+		os.Exit(fake())
+	}
+	os.Exit(m.Run())
+}
+
+type record struct {
+	Args  []string  `json:"args"`
+	Env   []string  `json:"env"`
+	Dir   string    `json:"dir"`
+	Files []string  `json:"files"` // the working directory's entries
+	Stdin string    `json:"stdin"`
+	Core  [2]uint64 `json:"core"` // RLIMIT_CORE, soft and hard
+}
+
+func fakeInit(tools []string, mcp any, key string) string {
+	b, _ := json.Marshal(map[string]any{"type": "system", "subtype": "init", "cwd": "/w", "tools": tools,
+		"mcp_servers": mcp, "model": "claude-haiku-5-5", "permissionMode": "default", "apiKeySource": key,
+		"claude_code_version": "2.1.345", "slash_commands": []string{"review"}, "plugins": []any{}, "skills": []any{}})
+	return string(b)
+}
+
+func fakeResult(output any, created int) string {
+	b, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "num_turns": 2,
+		"result": "", "structured_output": output, "stop_reason": "tool_use",
+		"usage": map[string]any{"input_tokens": 2, "cache_creation_input_tokens": created, "cache_read_input_tokens": 0,
+			"output_tokens": 200, "service_tier": "standard"}})
+	return string(b)
+}
+
+const fakeAssistant = `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"StructuredOutput","input":{"kind":"bulk","attention":"later"}}]}}`
+const fakeThinking = `{"type":"system","subtype":"thinking_tokens","estimated_tokens":10}`
+
+var goodAnswer = map[string]string{"kind": "bulk", "attention": "later"}
+
+func fake() int {
+	dir := filepath.Dir(os.Args[0])
+	if len(os.Args) > 1 && os.Args[1] == "--sleeper" {
+		os.WriteFile(filepath.Join(dir, "sleeper.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		d, _ := time.ParseDuration(os.Args[2])
+		time.Sleep(d)
+		return 0
+	}
+	modeB, _ := os.ReadFile(filepath.Join(dir, "mode"))
+	mode := strings.TrimSpace(string(modeB))
+	stdin, _ := io.ReadAll(os.Stdin)
+	cwd, _ := os.Getwd()
+	ents, _ := os.ReadDir(cwd)
+	var core syscall.Rlimit
+	syscall.Getrlimit(syscall.RLIMIT_CORE, &core)
+	r := record{Args: os.Args[1:], Env: os.Environ(), Dir: cwd, Stdin: string(stdin), Core: [2]uint64{core.Cur, core.Max}}
+	for _, e := range ents {
+		r.Files = append(r.Files, e.Name())
+	}
+	rb, _ := json.Marshal(r)
+	os.WriteFile(filepath.Join(dir, "record.json"), rb, 0o600)
+
+	init := fakeInit([]string{"StructuredOutput"}, []any{}, "none")
+	result := fakeResult(goodAnswer, 1221)
+	lines := []string{init, fakeThinking, fakeAssistant, result}
+	say := func(ls ...string) int {
+		for _, l := range ls {
+			fmt.Println(l)
+		}
+		return 0
+	}
+	sleeper := func(d string, setsid bool) {
+		cmd := exec.Command(os.Args[0], "--sleeper", d)
+		cmd.Stdout = os.Stdout
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: setsid}
+		cmd.Start()
+		for i := 0; i < 200; i++ {
+			if _, err := os.Stat(filepath.Join(dir, "sleeper.pid")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	switch mode {
+	case "ok":
+		return say(lines...)
+	case "tools":
+		return say(fakeInit([]string{"StructuredOutput", "Bash"}, []any{}, "none"), result)
+	case "no-tools":
+		return say(fakeInit([]string{}, []any{}, "none"), result)
+	case "mcp":
+		return say(fakeInit([]string{"StructuredOutput"}, []any{map[string]string{"name": "x", "status": "connected"}}, "none"), result)
+	case "api-key":
+		return say(fakeInit([]string{"StructuredOutput"}, []any{}, "ANTHROPIC_API_KEY"), result)
+	case "key-twice":
+		return say(strings.Replace(init, `"apiKeySource":"none"`, `"apiKeySource":"none","apiKeySource":"ANTHROPIC_API_KEY"`, 1), result)
+	case "tokens":
+		return say(init, fakeResult(goodAnswer, TokenAllowance+len(stdin)))
+	case "tokens-edge":
+		return say(init, fakeResult(goodAnswer, TokenAllowance+len(stdin)-2))
+	case "two-results":
+		return say(init, result, result)
+	case "no-init":
+		return say(fakeThinking, fakeAssistant, result)
+	case "init-late":
+		return say(fakeThinking, init, result)
+	case "two-inits":
+		return say(init, init, result)
+	case "result-not-last":
+		return say(init, result, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}`)
+	case "garbage":
+		return say(init, "this is not json", result)
+	case "blank-line":
+		return say(init, "", result)
+	case "result-trailing":
+		return say(init, result+` {"type":"x"}`)
+	case "long-line":
+		return say(init, `{"type":"assistant","pad":"`+strings.Repeat("a", maxLine)+`"}`, result)
+	case "big-output":
+		pad := `{"type":"assistant","pad":"` + strings.Repeat("a", 64<<10) + `"}`
+		for i := 0; i < 64; i++ {
+			fmt.Println(pad)
+		}
+		return 0
+	case "big-stderr":
+		fmt.Fprint(os.Stderr, strings.Repeat("e", maxErr+1))
+		return say(lines...)
+	case "hang":
+		time.Sleep(time.Hour)
+		return 0
+	// An init that shows tools, then the run goes wrong in another way:
+	// the isolation failure is still the outcome.
+	case "tools-exit":
+		say(fakeInit([]string{"StructuredOutput", "Bash"}, []any{}, "none"), result)
+		return 1
+	case "tools-garbage":
+		return say(fakeInit([]string{"StructuredOutput", "Bash"}, []any{}, "none"), "garbage", result)
+	case "tools-big":
+		say(fakeInit([]string{"StructuredOutput", "Bash"}, []any{}, "none"))
+		pad := `{"type":"assistant","pad":"` + strings.Repeat("a", 64<<10) + `"}`
+		for i := 0; i < 64; i++ {
+			fmt.Println(pad)
+		}
+		return 0
+	case "tools-hang":
+		say(fakeInit([]string{"StructuredOutput", "Bash"}, []any{}, "none"))
+		time.Sleep(time.Hour)
+		return 0
+	case "mcp-late":
+		return say(init, fakeThinking, fakeInit([]string{"StructuredOutput"}, []any{map[string]string{"name": "x"}}, "none"), result)
+	case "tokens-exit":
+		say(init, fakeResult(goodAnswer, TokenAllowance+len(stdin)))
+		return 1
+	case "newlines":
+		say(init)
+		os.Stdout.Write([]byte(strings.Repeat("\n", maxClaudeOut-len(init)-1)))
+		return 0
+	case "grandchild":
+		sleeper("1h", false)
+		return say(lines...)
+	case "escaped":
+		sleeper("4s", true)
+		return say(lines...)
+	case "exit":
+		say(lines...)
+		return 1
+	case "failed":
+		b, _ := json.Marshal(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true,
+			"usage": map[string]any{"input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 0}})
+		return say(init, string(b))
+	case "no-usage":
+		return say(init, strings.Replace(result, `"usage"`, `"usage_"`, 1))
+	case "extra-keys":
+		return say(init, fakeResult(map[string]string{"kind": "bulk", "attention": "later", "why": "x"}, 1221))
+	case "dup-keys":
+		return say(init, strings.Replace(result, `"structured_output":{"attention":"later","kind":"bulk"}`,
+			`"structured_output":{"attention":"later","kind":"bulk","kind":"person"}`, 1))
+	case "now":
+		return say(init, fakeResult(map[string]string{"kind": "person", "attention": "now"}, 1221))
+	case "string-output":
+		return say(init, fakeResult(`{"kind":"bulk","attention":"later"}`, 1221))
+	case "exec-ok":
+		fmt.Println(`{"kind":"person","attention":"today"}`)
+		return 0
+	case "exec-trailing":
+		fmt.Println(`{"kind":"person","attention":"today"} {"kind":"noise","attention":"never"}`)
+		return 0
+	case "exec-now":
+		fmt.Println(`{"kind":"person","attention":"now"}`)
+		return 0
+	}
+	fmt.Fprintln(os.Stderr, "fake: unknown mode", mode)
+	return 2
+}
+
+// fakeAt makes a directory holding this test binary, hard-linked (or
+// copied) under name (a backend runs no symlink), in the given mode, and
+// returns its path.
+func fakeAt(t *testing.T, name, mode string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	placeSelf(t, p)
+	setMode(t, p, mode)
+	return p
+}
+
+// placeSelf puts this test binary at p: a new hard link, else a copy.
+func placeSelf(t *testing.T, p string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Link(self, p) == nil {
+		return
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setMode(t *testing.T, p, mode string) {
+	t.Helper()
+	os.Remove(filepath.Join(filepath.Dir(p), "record.json"))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p), "mode"), []byte(mode), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recorded(t *testing.T, p string) record {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(p), "record.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r record
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}

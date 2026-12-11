@@ -45,6 +45,9 @@ type Attention interface {
 	Health(account string) attention.Health
 	// Model is the configured model, "" for the rules alone.
 	Model(account string) string
+	// ModelStatus is the model's state (attention.ModelState) and reason
+	// (a model.Code), for the account view.
+	ModelStatus(account string) attention.ModelStatus
 	// Snapshot is the account's verdicts in one read: whether it is
 	// sorted, its generation (the inbox and unread scans are cached
 	// against it), and each thread's level.

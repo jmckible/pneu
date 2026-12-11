@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/attention"
+	"github.com/jmckible/pneu/internal/attention/model"
 	"github.com/jmckible/pneu/internal/testmail"
 	assets "github.com/jmckible/pneu/web"
 )
@@ -38,6 +39,9 @@ type levelAttention struct {
 // off.
 type noCorrections struct{}
 
+func (noCorrections) ModelStatus(string) attention.ModelStatus {
+	return attention.ModelStatus{State: attention.ModelOff}
+}
 func (noCorrections) Verdict(string, string) (attention.Verdict, bool) {
 	return attention.Verdict{}, false
 }
@@ -683,6 +687,40 @@ func TestAttentionAccountView(t *testing.T) {
 	body := html.UnescapeString(getOK(t, s, "/"))
 	if !strings.Contains(body, `"attention":{"mode":"rules","health":"store-full"}`) {
 		t.Errorf("data-accounts without attention")
+	}
+}
+
+// modelAttention is levelAttention with a model status.
+type modelAttention struct {
+	*levelAttention
+	status attention.ModelStatus
+}
+
+func (m modelAttention) ModelStatus(string) attention.ModelStatus { return m.status }
+
+// The model's state reaches the view only as enums, and only with a model.
+func TestAttentionModelView(t *testing.T) {
+	s, f := attnFixture(t)
+	f.model = map[string]string{"personal": "exec"}
+	for _, c := range []struct {
+		st   attention.ModelStatus
+		want *ModelView
+	}{
+		{attention.ModelStatus{State: attention.ModelOK}, nil},
+		{attention.ModelStatus{State: attention.ModelWaiting, Reason: model.CodeTimeout}, &ModelView{"waiting", "timeout"}},
+		{attention.ModelStatus{State: attention.ModelCapped}, &ModelView{"capped", ""}},
+		{attention.ModelStatus{State: attention.ModelDisabled, Reason: model.CodeAPIKey}, &ModelView{"disabled", "api-key"}},
+	} {
+		s.Attention = modelAttention{f, c.st}
+		v := s.attentionView("personal")
+		if v == nil || v.Mode != "exec" || (v.Model == nil) != (c.want == nil) || (c.want != nil && *v.Model != *c.want) {
+			t.Errorf("%+v: %+v", c.st, v)
+		}
+	}
+	f.model = map[string]string{}
+	s.Attention = modelAttention{f, attention.ModelStatus{State: attention.ModelDisabled, Reason: model.CodeNoBinary}}
+	if v := s.attentionView("personal"); v == nil || v.Model != nil {
+		t.Errorf("rules alone: %+v", v)
 	}
 }
 

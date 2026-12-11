@@ -419,6 +419,55 @@ and build order; this file is the working contract. Read PLAN.md before touching
   is also a pushed mailbox loses both grants to one revocation).
   Tests use `internal/google/googletest` (a fake of every call, failure
   injection, a fake clock), never real Google.
+- The model boundary is `internal/attention/model` alone (docs/attention.md
+  "As built: step 2"): nothing else starts a classifier, and pneu opens
+  no connection for it. `claude` runs the CLI `FindClaude` resolved once
+  at startup (absolute, symlinks resolved, never under an
+  `agent-accounts` dispatcher directory) with the fixed argv
+  (`claudeArgs`: `-p --safe-mode --setting-sources "" --tools ""
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}'`, the
+  `SystemPrompt` and `Schema` constants, `--output-format stream-json
+  --verbose --model haiku --no-session-persistence`, pinned literally in
+  `TestClaudeChild`; move `PromptVersion` with the prompt or schema);
+  `exec` runs the configured absolute path, resolved once. Both files
+  pass `model/trust.go`: regular, owned by root or our uid and not group-
+  or world-writable, the directory likewise, a claude script only in a
+  root-owned directory; re-`Lstat`ed before every run, checked again on
+  any change, `untrusted` (off until restart) if it fails. That guards
+  against an accidental wrapper or a file others can write, not against
+  an attacker running as the user. Every child gets an environment built
+  from scratch (`model.Env`: `HOME` and `USER` from the user database
+  only, never inherited; `PATH=/usr/local/bin:/usr/bin`, `LANG=C.UTF-8`;
+  never `CLAUDE_CONFIG_DIR`, `ANTHROPIC_*`, a provider switch, a proxy or
+  anything inherited), an empty temp directory, its own process group
+  SIGKILLed and waited for on every exit, 60 seconds, stdout and stderr
+  bounded. With any model configured the daemon sets its own
+  `RLIMIT_CORE` to 0, soft and hard, at startup (`model.NoCoreDumps`), so
+  every child inherits it, gmi and notmuch included; never raise it, and
+  know a piped `core_pattern` honours it only if its helper reads `%c`
+  (systemd-coredump does). Every claude run's envelope is checked a line
+  at a time: one init, first, tools exactly `StructuredOutput`, no MCP
+  server, `apiKeySource` `none`; one result, last, a success, input
+  tokens at most 2,500 plus the bytes sent; the answer parsed by token,
+  attention never `now`. An isolation failure any line shows wins over
+  any other failure of the run and turns that account's model off until
+  restart. The envelope proves no tools, no MCP, no API key and input
+  within the allowance; it can't prove nothing else reached the model
+  (short extra instructions fit in the allowance). The message goes as
+  one JSON object (`Input.Encode`), never text spliced into a prompt,
+  its body `notmuch.PlainPart` (never an attachment or anything under
+  one), and only while it is in the inbox with the files its verdict was
+  judged from, checked again before the answer commits. Failures are
+  `*model.Error{Code}` (`*model.SetupError` at startup, its detail for
+  the log alone); nothing a run printed reaches a log, a page or
+  status.json, and the account view names backend and state by enum,
+  never a path. A call is reserved durably in `attention/<account>.calls`
+  before it starts, the daily cap (UTC day) checked at that moment; a
+  message goes at most once per prompt version while its verdict is
+  retained (reservations of evicted verdicts are pruned after 48 hours).
+  Model answers call `OnChange` coalesced, every write included. Tests
+  run the test binary as a fake CLI (`model/fake_test.go`, hard-linked,
+  never a symlink), never the real one.
 - Attention corrections (`internal/web/correct.go`, `web/static/attn.js`;
   docs/attention.md "Correction"): `POST /attention` makes the ids the
   page rendered (only the account's inbox messages exactly among them)
