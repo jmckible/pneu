@@ -275,6 +275,25 @@ off reason.
 A sweep of Later or Noise, the digest, waiting-on-reply, the one-line
 "what it wants", `codex` as a backend.
 
+### Arrival, which step 4 needs (P7)
+
+Nothing here records when a message arrived, and the phone can't buzz
+without it (docs/phone.md "What buzzes"): a sync that kicks a pass is not
+an arrival, and a message's date is the sender's to write. The store and
+the pass own the observation, so it is built here before any buzz:
+
+- An account's first completed pass, and any backfill, records every
+  inbox message as seen and none as arrived.
+- A later pass that finds a message with no record at all, whose file
+  lieer wrote in the last half hour by this machine's clock, records it
+  as arrived, with the verdict, in the same write.
+- The record of having seen a message outlives its verdict. Pruning or
+  the 50,000 cap dropping a verdict must not make the message look new
+  when it comes back to the inbox, so seen ids are kept apart from
+  verdicts (ids only, bounded on their own).
+- A correction, a model's answer, an undo, a replay and a restart's
+  catch-up never make an arrival.
+
 ## As built: step 1, the core
 
 `internal/attention` (the enums, the store, deciding, the pass,
