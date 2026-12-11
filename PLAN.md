@@ -116,7 +116,8 @@
 ## What deliberately doesn't
 
 - **Label management** beyond the four states (inbox / starred / trash / archive).
-  Gmail filters keep doing any sorting server-side.
+  Gmail filters keep doing any sorting server-side. Sorting by attention is
+  pneu's own and never a label (Attention and the phone, below).
 - **Rich-text composition.** Plain text with quoting.
 - **Forward, and attachments on send.** Open in Gmail. Revisit after living on it.
 - **Snooze, send-later, undo-send, templates, signatures, contacts.**
@@ -235,6 +236,201 @@
   as one option, not a replacement for it. Open questions: whether the
   choice persists, whether the bar count and SSE refresh follow it, what
   `c` defaults to, and how an account marker returns to rows under "All".
+
+## Attention and the phone
+
+Decided 2026-12-11. Steps 1 and 2 are designed in docs/attention.md,
+steps 3 and 4 in docs/phone.md. pneu stops being only a reader: it
+decides which mail interrupts, and it reaches the phone so Gmail's
+notifications can go off. Each step of the order at the end gets its own
+design doc and an adversarial review before code, as docs/actions.md and
+docs/client.md did.
+
+### The line
+
+- **Gmail owns mail state; pneu owns attention.** Inbox, star, trash and
+  archive stay labels, two-way. What a message is and whether it interrupts
+  is pneu's, held in pneu's own state and never in Gmail or notmuch:
+  removing pneu leaves both exactly as they were, and the phone needs no
+  labels because the phone is pneu (below). Gmail filters still run first;
+  mail a filter keeps out of the inbox never gets a verdict.
+- **A verdict places and buzzes, nothing else.** It never archives, trashes,
+  unsubscribes or marks read, and `tag:inbox` is untouched, so Gmail's inbox
+  still holds everything. Clearing out the low buckets is a sweep the user
+  runs (one key, undoable), never automatic.
+
+### The verdict
+
+- Two closed enums per message. Kind: `person`, `transactional`,
+  `notification`, `bulk`, `noise`. Attention: `now`, `today`, `later`,
+  `never`. Work versus personal is the account, not a kind.
+- **A state file per account, not tags.** Tags were the first design and
+  the design review (Codex, 2026-12-11) turned it down: a tag lieer ignores
+  still bumps lastmod, so every verdict costs a Gmail metadata read at the
+  next push and can sit in a refusal that replays the user's real changes; a
+  same-named Gmail label is removed remotely or read back as a verdict; and
+  an ignore list edited later turns every verdict into a label. So verdicts
+  live under `$XDG_STATE_HOME/pneu/attention/`, keyed by message-id,
+  written like the send log, and lieer and notmuch never hear of them.
+- **A thread has one attention,** the highest among its inbox messages,
+  worked out before a list is cut into pages; a thread is in exactly one
+  list. Inbox is `now` and `today`, Later and Noise are lists of their own.
+  Mail not yet judged shows as `today` and never buzzes. The bar counts
+  unread threads at `now`, and status.json carries a count per level
+  alongside the unread count it has now.
+
+### Deciding
+
+In this order; the first that answers wins.
+
+1. **The user's rule for this sender,** made by a correction (below).
+2. **Rules from headers.** `X-GitHub-Reason` of `review_requested`,
+   `mention`, `assign` and the like is `notification` at `today`, every
+   other reason `later`. A known correspondent with no list headers is
+   `person` at `now`. Both are final. `List-Id`, `List-Unsubscribe` or
+   `Precedence: bulk` is `bulk` at `later`, and anything else `today`, but
+   only until a model says otherwise.
+3. **The model,** for whatever no final rule claimed: telling a newsletter
+   from a notice nobody needs is exactly its job. Its answer is kept for
+   that message and never becomes a rule: at about a thirtieth of a cent a
+   message (the CLI's own estimate, measured) there is nothing to save, and
+   a sender who could train a rule could suppress someone else's mail by
+   borrowing their `List-Id`.
+
+- **Who sent it is the DKIM signature's word.** `internal/unsub`'s verifier
+  (docs/actions.md) must find a signature that covers From and whose `d=`
+  is the From address's domain, on a message with exactly one From mailbox.
+  Gmail's `Authentication-Results` is not consulted: nothing in the message
+  proves it is Gmail's. A GitHub header counts only under `github.com`'s
+  signature. A known correspondent is an address the user has written *to*
+  (To of sent mail, not Cc or Bcc), not their own.
+- **Only a rule can say `now`, and only for a verified sender.** The model
+  sets kind, and attention up to `today`; a rule on an unverified message is
+  capped at `today` too. A stranger therefore never buzzes, however the mail
+  reads, and a real first contact waits in `today`. Chosen because the
+  alternative lets a phish buzz the phone by sounding urgent.
+- **No verdict is not `later`.** A model that is down, over its limit or
+  answering nonsense leaves the message at `today`.
+- **Correction is two acts.** One sets the attention of the thread's
+  messages, as rendered, and marks them the user's so nothing overwrites
+  them. The other, offered beside it and showing the exact address or list
+  it will bind, makes it a rule for that sender. Both undo.
+
+### The model is a command
+
+- **Contract:** one message in on stdin (never argv), one JSON object out,
+  `{"kind": …, "attention": …}`, parsed by token: both keys once, enum
+  values, nothing after. Anything else is no verdict.
+- **Input:** From, To, Cc, Subject, Date, List-Id and the first 2,000 runes
+  of the message's inline text/plain part; no attachments. Mail with no
+  plain part goes as headers alone, as it has no snippet: stdlib has no HTML
+  parser, and a crude strip would hand the model hidden text.
+- **Backends, a closed set.** `claude`: a fixed argv, `claude -p --safe-mode
+  --setting-sources "" --tools "" --strict-mcp-config --system-prompt …
+  --output-format stream-json --json-schema … --model haiku
+  --no-session-persistence`. `exec`: the path of the user's own program
+  meeting the contract, trusted as the user's, which is how a local model
+  plugs in. `codex exec` fits the same shape and isn't built. pneu opens no
+  connection for any of them: the vendor's unmodified CLI does, under the
+  user's own login, and pneu never reads its token. A CLI and not an SDK
+  because of the stdlib rule, and because a subscription login is only for
+  the vendor's own binary.
+- **Every run proves its own isolation.** `claude --bare` reads only an API
+  key, never the subscription login, so isolation is `--safe-mode`.
+  Measured 2026-12-11: with it the run carried no CLAUDE.md, no hook output
+  and no MCP server (1,278 input tokens against 3,030 without; a canary word
+  from the user's instructions absent), in 1.7 seconds. The adapter reads
+  the run's own envelope every time: its tool list must be the structured
+  output alone, its MCP list empty, its input within a bound for the message
+  sent, and it runs with a built environment (no inherited `ANTHROPIC_*`,
+  so nothing redirects where mail goes) from an absolute path. A run that
+  fails any of these gives no verdict and turns the backend off with a
+  reason the account view shows.
+- **Opt-in per account, off by default.** The config names the backend, so
+  it says where that account's mail goes, and the account view shows it. The
+  author's two accounts, work included, go to a hosted model.
+- **Running it:** an empty temp directory as cwd, one call at a time per
+  account, 60 seconds, its own process group reaped on every exit, bounded
+  output. Attempts are a ledger on disk, reserved before launch and keyed by
+  account, message and prompt version, so a restart or a failure never
+  re-sends and a daily cap holds across restarts; new mail goes ahead of
+  backfill, failures back off, and backfill is the current inbox only.
+  Headless calls draw on the same subscription limits as interactive use.
+- **The sender is the adversary,** as in docs/actions.md. One message per
+  call, so mail can only misjudge itself; no tools; a closed output; and the
+  `now` rule above.
+
+### The phone is pneu
+
+Not the Gmail app reading synced labels (iOS can't notify on one, and it
+breaks the line above), not a relay such as ntfy or Pushover (a third party
+reads sender and subject, and it is thrown away once the page exists), not a
+native app (an Apple developer account and a Mac). Gmail stays installed
+with notifications off, for forwarding and attachments and as the fallback.
+
+- **A third listener,** beside loopback and the peer link. It binds the
+  node's tailnet addresses as the peer listener does, and serves HTTPS with
+  the node's `ts.net` certificate from tailscaled (a new LocalAPI call; the
+  client makes only `status` and `whois` today). Certificates are logged
+  publicly, so the machine's tailnet name becomes public.
+- **Identity is two things:** whois on every connection must name a paired
+  phone (its StableID in a file written by a `pneu phone` command under a
+  lock, as `peers.json` is), and the browser holds a session cookie set at
+  pairing. whois says which device, the cookie which browser on it. Host and
+  Origin are exact, mutations are POST, and the routes come from the table
+  under a flag of their own with their own policy classes. Server only: a
+  phone never talks to a client daemon.
+- **Not `tailscale serve`.** It would turn identity into a proxy's header on
+  a loopback request, and localhost is not a boundary.
+- **Layout:** the portrait stack exists. Touch needs a visible control for
+  everything a key does.
+
+### Web push
+
+- Standard Web Push (RFC 8030, 8291, 8292), as Campfire uses, written on the
+  stdlib (`crypto/ecdh`, `crypto/ecdsa`, `crypto/hkdf`, AES-GCM) and held to
+  RFC 8291's own example. No dependency, no account anywhere.
+- The payload (sender name, subject, the thread's path, a badge count) is
+  encrypted to the phone's keys. Apple relays ciphertext and learns only
+  timing and size.
+- **The service worker handles `push` and `notificationclick` and never
+  `fetch`.** That is what "no service worker" becomes on the phone's origin:
+  the rule's reason is a worker that outlives a fix by serving stale pages,
+  and one that intercepts nothing can't. `pneu.localhost` keeps `worker-src
+  'none'`. AGENTS.md changes when this lands.
+- The subscription's endpoint comes from the browser, so the server posts
+  only to a fixed host list (Apple's first), HTTPS, no redirects, no proxy,
+  reading only the status (gone drops the subscription): `internal/google`'s
+  shape.
+- iOS wants the page installed to the Home Screen, permission asked from a
+  tap, and a visible notification for every push, so one can't be withdrawn
+  when the mail is read at the desk. Verify on the device.
+- Delivery doesn't need the tailnet; opening the thread does.
+- **What buzzes:** a thread's first arrival at `now`, still unread, recorded
+  when the mail arrives so a correction, a replay or backfill never buzzes
+  old mail; and an account going sick (an expired token is the failure that otherwise stops
+  mail silently).
+- **A dead server is silent, and silence looks like no mail.** The daily
+  digest of `later` goes out as a push at a fixed hour and is the heartbeat:
+  its absence says something between the server and the phone is broken,
+  not what.
+
+### Order
+
+Each step needs the one before.
+
+1. **Verdicts without a model:** the state file, sender verification, the
+   header rules, the lists, correction and its rules, the bar's count.
+   Useful alone, and it shows how much is left for a model.
+2. **The model command.**
+3. **The phone listener,** pairing and the touch layout.
+4. **Web push,** which needs step 3's origin.
+5. **The digest.** After that, if the buckets hold: waiting on a reply (sent
+   mail with a question and no answer), and a line of what a message wants
+   in place of its snippet.
+
+Not planned: drafted replies, and any archive, trash or unsubscribe a person
+didn't ask for.
 
 ## Build order
 
