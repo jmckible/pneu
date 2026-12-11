@@ -246,6 +246,11 @@ func (s *Server) written(account string, changes, ids []string) {
 		return
 	}
 	s.statusSoon()
+	// Mail back in the inbox (an undone archive) may have no verdict, and
+	// the push that follows may report nothing changed: no sync kicks it.
+	if s.Attention != nil && slices.Contains(changes, "+inbox") {
+		s.Attention.Kick(account)
+	}
 	if s.Syncer == nil {
 		return
 	}

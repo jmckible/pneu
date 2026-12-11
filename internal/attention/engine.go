@@ -1,0 +1,970 @@
+package attention
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jmckible/pneu/internal/notmuch"
+	"github.com/jmckible/pneu/internal/unsub"
+)
+
+// Mail is what attention reads of an account's notmuch database; a
+// notmuch.Account is the real one. Headers gives each message's id, date
+// and files in one run, so a pass costs one notmuch process however many
+// messages it looks at.
+type Mail interface {
+	Headers(ctx context.Context, query string) ([]notmuch.Message, error)
+	Recipients(ctx context.Context, query string) ([]notmuch.AddressEntry, error)
+}
+
+// Account is one account with attention on.
+type Account struct {
+	Name    string
+	Maildir string // lieer's mail dir: message files are opened only inside it
+	Mail    Mail
+}
+
+// Options configure an Engine.
+type Options struct {
+	Dir      string    // the attention directory, Dir(web.StateDir())
+	Accounts []Account // those with attention on
+	// Own is every configured account's address: never a known
+	// correspondent, whatever the user has written to.
+	Own      []string
+	Verifier *unsub.Verifier // nil: the system resolver's
+	// ReadOnly reports an account whose first pull hasn't completed: no
+	// pass runs for it.
+	ReadOnly func(account string) bool
+	// OnChange runs after a pass that changed what a list shows, once per
+	// pass. Corrections don't call it: their caller names the threads.
+	OnChange func(account string)
+	Now      func() time.Time
+}
+
+// firstPass is how many of the newest inbox messages a pass reaches at
+// least; older ones stay unjudged (today) unless a verdict already reaches
+// further down. A variable for tests.
+var firstPass = 2000
+
+// Bounds of a pass and of a correction.
+const (
+	// KeepOut is how long a verdict outlives its message's leaving the
+	// inbox.
+	KeepOut = 30 * 24 * time.Hour
+	// MaxCorrect bounds the message ids of one correction.
+	MaxCorrect  = 1000
+	commitEvery = 200
+	// retryFirst is the wait after a verification failed for now; each
+	// further failure waits four times as long, MaxTries in all.
+	retryFirst = 5 * time.Minute
+	// retryFloor keeps a due retry that a pass couldn't take (the account
+	// read-only, its file unreadable) from spinning the worker.
+	retryFloor = 30 * time.Second
+)
+
+var (
+	// ErrOff: attention is off for the account, or there is no such account.
+	ErrOff = errors.New("attention: off for this account")
+	// ErrLocked: another pneu holds the attention directory; nothing here
+	// reads or writes verdicts.
+	ErrLocked = errors.New("attention: another pneu holds the verdicts")
+	// ErrStore: the account's verdict file doesn't read; nothing is written
+	// until it does.
+	ErrStore = errors.New("attention: the verdict file is unreadable")
+	// ErrFull: the user's own verdicts fill the file.
+	ErrFull = errors.New("attention: the verdict file is full of the user's verdicts")
+	// ErrNoSender: the message has no one sender a rule could bind (not
+	// exactly one From mailbox, a List-Id that doesn't parse, or copies
+	// that disagree on their headers or their signatures).
+	ErrNoSender = errors.New("attention: no single sender to bind a rule to")
+)
+
+// Engine holds every attention-on account's verdicts and runs their passes.
+type Engine struct {
+	dir      string
+	verifier *unsub.Verifier
+	own      map[string]bool
+	readOnly func(string) bool
+	onChange func(string)
+	now      func() time.Time
+	accts    map[string]*acct
+	// lock is the directory's daemon.lock, held for the engine's life; nil
+	// when another process has it, and then nothing runs.
+	lock *os.File
+	// beforeCommit runs before a pass takes the account's mutex to commit;
+	// tests only.
+	beforeCommit func(account string)
+}
+
+type acct struct {
+	name    string
+	maildir string
+	mail    Mail
+	kick    chan struct{}
+	// stale: the known set is reread before its next use (Kick sets it).
+	stale atomic.Bool
+	known map[string]bool // the worker's alone
+
+	mu       sync.Mutex
+	file     File
+	storeErr bool
+	writeErr bool
+	mailErr  bool
+	fullErr  bool
+}
+
+// New takes the attention directory's lock and loads each account's
+// verdicts. Without the lock (another pneu has it) attention is off
+// everywhere with HealthLocked. An account whose file doesn't read is kept
+// with HealthStore, and its next pass tries again. Close releases the lock.
+func New(o Options) *Engine {
+	e := &Engine{dir: o.Dir, verifier: o.Verifier, own: map[string]bool{}, readOnly: o.ReadOnly,
+		onChange: o.OnChange, now: o.Now, accts: map[string]*acct{}}
+	if e.verifier == nil {
+		e.verifier = unsub.NewVerifier()
+	}
+	if e.now == nil {
+		e.now = time.Now
+	}
+	for _, a := range o.Own {
+		e.own[strings.ToLower(a)] = true
+	}
+	for _, a := range o.Accounts {
+		ac := &acct{name: a.Name, maildir: a.Maildir, mail: a.Mail, kick: make(chan struct{}, 1)}
+		ac.stale.Store(true)
+		e.accts[a.Name] = ac
+	}
+	lock, err := lockDir(e.dir)
+	if err != nil {
+		log.Printf("attention: off: %v", err)
+		return e
+	}
+	e.lock = lock
+	for _, a := range e.accts {
+		a.mu.Lock()
+		e.loadLocked(a)
+		a.mu.Unlock()
+	}
+	return e
+}
+
+// Close releases the directory's lock; the engine must not run after.
+func (e *Engine) Close() {
+	if e.lock != nil {
+		e.lock.Close()
+	}
+}
+
+func (e *Engine) loadLocked(a *acct) bool {
+	f, err := load(e.dir, a.name)
+	if err != nil {
+		if !a.storeErr {
+			log.Printf("attention %s: %v", a.name, err)
+		}
+		a.storeErr = true
+		return false
+	}
+	a.file, a.storeErr = f, false
+	return true
+}
+
+// Run runs each account's passes until ctx ends: on a kick, and when a
+// verification that failed for now is due again.
+func (e *Engine) Run(ctx context.Context) {
+	if e.lock == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, a := range e.accts {
+		wg.Go(func() {
+			for {
+				var due <-chan time.Time
+				var t *time.Timer
+				if at := a.nextRetry(); !at.IsZero() {
+					t = time.NewTimer(max(at.Sub(e.now()), retryFloor))
+					due = t.C
+				}
+				select {
+				case <-ctx.Done():
+				case <-a.kick:
+				case <-due:
+				}
+				if t != nil {
+					t.Stop()
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				e.pass(ctx, a)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// nextRetry is the earliest due retry among the inbox's verdicts.
+func (a *acct) nextRetry() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var next time.Time
+	for _, v := range a.file.Verdicts {
+		if !v.Retry.IsZero() && v.Out.IsZero() && (next.IsZero() || v.Retry.Before(next)) {
+			next = v.Retry
+		}
+	}
+	return next
+}
+
+// Kick asks for a pass on the account, after a sync that changed
+// something or a write that can return mail to the inbox; kicks coalesce.
+// Its known correspondents are reread before their next use.
+func (e *Engine) Kick(account string) {
+	if a, ok := e.accts[account]; ok {
+		a.stale.Store(true)
+		poke(a)
+	}
+}
+
+// KickAll kicks every account.
+func (e *Engine) KickAll() {
+	for name := range e.accts {
+		e.Kick(name)
+	}
+}
+
+func poke(a *acct) {
+	select {
+	case a.kick <- struct{}{}:
+	default:
+	}
+}
+
+// On reports whether attention is on for the account: configured, and
+// this process holds the verdicts.
+func (e *Engine) On(account string) bool {
+	_, ok := e.accts[account]
+	return ok && e.lock != nil
+}
+
+// Health is the account's state.
+func (e *Engine) Health(account string) Health {
+	a, ok := e.accts[account]
+	switch {
+	case !ok:
+		return HealthOff
+	case e.lock == nil:
+		return HealthLocked
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case a.storeErr:
+		return HealthStore
+	case a.writeErr:
+		return HealthWrite
+	case a.fullErr:
+		return HealthFull
+	case a.mailErr:
+		return HealthMail
+	}
+	return HealthOK
+}
+
+// Verdict is the message's verdict, if it has one.
+func (e *Engine) Verdict(account, id string) (Verdict, bool) {
+	a, ok := e.accts[account]
+	if !ok || e.lock == nil {
+		return Verdict{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr {
+		return Verdict{}, false
+	}
+	v, ok := a.file.Verdicts[id]
+	return v, ok
+}
+
+// Highest is the highest attention among the messages, an unjudged one
+// counting as Today: a thread's attention, from its inbox messages' ids.
+// With attention off or the file unreadable it is Today, so the thread
+// shows in Inbox.
+func (e *Engine) Highest(account string, ids []string) Level {
+	a, ok := e.accts[account]
+	if !ok || e.lock == nil {
+		return Today
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr || len(ids) == 0 {
+		return Today
+	}
+	best := Never
+	for _, id := range ids {
+		l := Today
+		if v, ok := a.file.Verdicts[id]; ok {
+			l = v.Attention
+		}
+		if l.rank() > best.rank() {
+			best = l
+		}
+	}
+	return best
+}
+
+// writeLocked makes next the account's file, on disk first, evicting
+// automatic verdicts if it is over the cap (evict). A failure after the
+// rename is a write: the disk has next, so memory takes it too, and the
+// health says the write was incomplete.
+func (e *Engine) writeLocked(a *acct, next File) error {
+	if err := evict(&next); err != nil {
+		if !a.fullErr {
+			log.Printf("attention %s: %v", a.name, err)
+		}
+		a.fullErr = true
+		return err
+	}
+	a.fullErr = false
+	err := save(e.dir, a.name, next)
+	var renamed *renamedError
+	if errors.As(err, &renamed) {
+		log.Printf("attention %s: %v", a.name, err)
+		a.file, a.writeErr = next, true
+		return nil
+	}
+	if err != nil {
+		if !a.writeErr {
+			log.Printf("attention %s: %v", a.name, err)
+		}
+		a.writeErr = true
+		return err
+	}
+	a.file, a.writeErr = next, false
+	return nil
+}
+
+// evict brings f under the verdict cap by dropping automatic verdicts:
+// those out of the inbox first, longest out first, then the oldest made.
+// A user's verdict and the rules are never dropped; when they alone are
+// over the cap, ErrFull.
+func evict(f *File) error {
+	over := len(f.Verdicts) - maxVerdicts
+	if over <= 0 {
+		return nil
+	}
+	type entry struct {
+		id string
+		v  Verdict
+	}
+	var auto []entry
+	for id, v := range f.Verdicts {
+		if v.By != ByUser {
+			auto = append(auto, entry{id, v})
+		}
+	}
+	if len(auto) < over {
+		return ErrFull
+	}
+	slices.SortFunc(auto, func(x, y entry) int {
+		xo, yo := !x.v.Out.IsZero(), !y.v.Out.IsZero()
+		switch {
+		case xo != yo && xo:
+			return -1
+		case xo != yo:
+			return 1
+		case xo:
+			if c := x.v.Out.Compare(y.v.Out); c != 0 {
+				return c
+			}
+		}
+		return cmp.Or(x.v.At.Compare(y.v.At), strings.Compare(x.id, y.id))
+	})
+	for _, en := range auto[:over] {
+		delete(f.Verdicts, en.id)
+	}
+	return nil
+}
+
+// --- the pass ----------------------------------------------------------
+
+// candidate is a message a pass decides: unjudged (expect nil), or
+// carrying an automatic verdict that is due again: its files changed, the
+// rules moved on, or a retry is due. revOnly: the rules moved on, but the
+// verdict didn't come from a rule; unless one matches now, only its rev
+// moves.
+type candidate struct {
+	id      string
+	expect  *Verdict
+	revOnly bool
+}
+
+type decided struct {
+	id      string
+	expect  *Verdict
+	v       Verdict
+	visible bool // the change shows in a list
+}
+
+// inboxMessage is one inbox message as the pass sees it.
+type inboxMessage struct {
+	id    string
+	files []string
+	key   string // fileKey(files)
+}
+
+// inbox reads the account's inbox, newest first.
+func (a *acct) inbox(ctx context.Context) ([]inboxMessage, error) {
+	msgs, err := a.mail.Headers(ctx, "tag:inbox")
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(msgs, func(x, y notmuch.Message) int {
+		return cmp.Or(cmp.Compare(y.Timestamp, x.Timestamp), strings.Compare(x.ID, y.ID))
+	})
+	out := make([]inboxMessage, 0, len(msgs))
+	seen := map[string]bool{}
+	for _, m := range msgs {
+		if !m.Match || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		out = append(out, inboxMessage{id: m.ID, files: m.Filename, key: fileKey(m.Filename)})
+	}
+	return out, nil
+}
+
+// pass is docs/attention.md "The pass": stamp or drop the verdicts of mail
+// out of the inbox, judge the unjudged inbox messages newest first, and
+// judge again the automatic verdicts that are due. It only reads mail.
+func (e *Engine) pass(ctx context.Context, a *acct) {
+	if e.lock == nil || (e.readOnly != nil && e.readOnly(a.name)) {
+		return
+	}
+	a.mu.Lock()
+	ok := !a.storeErr || e.loadLocked(a)
+	a.mu.Unlock()
+	if !ok {
+		return
+	}
+	inbox, err := a.inbox(ctx)
+	if err != nil {
+		e.mailFailed(ctx, a, err)
+		return
+	}
+	byID := make(map[string]inboxMessage, len(inbox))
+	for _, m := range inbox {
+		byID[m.id] = m
+	}
+	now := e.now()
+	cands, rev, rules, err := e.plan(a, inbox, now)
+	if err != nil {
+		return
+	}
+	j := judge{verifier: e.verifier, rules: rules, rev: rev, now: now,
+		own:   func(addr string) bool { return e.own[addr] },
+		known: func(ctx context.Context, addr string) (bool, error) { return e.known(ctx, a, addr) }}
+
+	changed := false
+	var pending []decided
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		c, err := e.commit(a, rev, pending)
+		pending = nil
+		changed = changed || c
+		return err
+	}
+	defer func() { e.changed(a, changed) }()
+	for _, c := range cands {
+		if ctx.Err() != nil {
+			return
+		}
+		im := byID[c.id]
+		d, ok, err := e.decideOne(ctx, j, a, c, im, now)
+		if err != nil {
+			if ctx.Err() == nil {
+				e.mailFailed(ctx, a, err)
+			}
+			flush()
+			return
+		}
+		if !ok {
+			continue
+		}
+		pending = append(pending, d)
+		if len(pending) >= commitEvery {
+			if err := flush(); err != nil {
+				return
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.mailErr = false
+	a.mu.Unlock()
+}
+
+// decideOne judges one candidate from its files; ok false when there is
+// nothing to commit (a file gone, or nothing changed).
+func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, im inboxMessage, now time.Time) (decided, bool, error) {
+	m, err := readMessage(a.maildir, im.files)
+	if err != nil {
+		return decided{}, false, nil // gone under a pull: it comes round again
+	}
+	defer m.close()
+	if c.revOnly {
+		if _, ok := matchRule(j.rules, m.h); !ok {
+			v := *c.expect
+			v.Rev = j.rev
+			return decided{c.id, c.expect, v, false}, true, nil
+		}
+	}
+	v, temporary, err := j.decide(ctx, m)
+	if err != nil {
+		return decided{}, false, err
+	}
+	v.Files = im.key
+	if temporary {
+		v.Tries = 1
+		if p := c.expect; p != nil && p.Tries > 0 && p.Files == im.key {
+			v.Tries = min(p.Tries+1, MaxTries)
+		}
+		if v.Tries < MaxTries {
+			v.Retry = now.Add(retryFirst << (2 * (v.Tries - 1)))
+		}
+	}
+	if p := c.expect; p != nil {
+		if v.same(*p) {
+			v.At = p.At
+		}
+		if v.equal(*p) {
+			return decided{}, false, nil
+		}
+	}
+	return decided{c.id, c.expect, v, c.expect == nil || !v.same(*c.expect)}, true, nil
+}
+
+func (e *Engine) changed(a *acct, changed bool) {
+	if changed && e.onChange != nil {
+		e.onChange(a.name)
+	}
+}
+
+func (e *Engine) mailFailed(ctx context.Context, a *acct, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	log.Printf("attention %s: %v", a.name, err)
+	a.mu.Lock()
+	a.mailErr = true
+	a.mu.Unlock()
+}
+
+// plan, under the account's mutex: stamps verdicts whose message has left
+// the inbox, drops those out for KeepOut, and lists what to decide with
+// the rules and their revision as they stand. New mail is admitted only
+// while the inbox's verdicts are under the cap, so eviction never makes
+// work for the next pass.
+func (e *Engine) plan(a *acct, inbox []inboxMessage, now time.Time) ([]candidate, uint64, []Rule, error) {
+	in := make(map[string]bool, len(inbox))
+	for _, m := range inbox {
+		in[m.id] = true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr {
+		return nil, 0, nil, ErrStore
+	}
+	next := a.file.clone()
+	dirty := false
+	for id, v := range next.Verdicts {
+		switch {
+		case in[id] && !v.Out.IsZero():
+			v.Out = time.Time{}
+		case in[id]:
+			continue
+		case v.Out.IsZero():
+			v.Out = now
+		case now.Sub(v.Out) >= KeepOut:
+			delete(next.Verdicts, id)
+			dirty = true
+			continue
+		default:
+			continue
+		}
+		next.Verdicts[id] = v
+		dirty = true
+	}
+	if dirty {
+		if err := e.writeLocked(a, next); err != nil {
+			return nil, 0, nil, err
+		}
+	}
+	verdicts, rev := a.file.Verdicts, a.file.Revision
+	window := min(len(inbox), firstPass)
+	held := 0 // verdicts eviction won't take: the inbox's, and the user's
+	for i, m := range inbox {
+		if _, ok := verdicts[m.id]; ok {
+			window = max(window, i+1)
+			held++
+		}
+	}
+	for id, v := range verdicts {
+		if v.By == ByUser && !in[id] {
+			held++
+		}
+	}
+	room := maxVerdicts - held
+	var cands []candidate
+	for i, m := range inbox {
+		v, has := verdicts[m.id]
+		switch {
+		case !has:
+			if i < window && validID(m.id) && room > 0 {
+				cands = append(cands, candidate{id: m.id})
+				room--
+			}
+		case v.By == ByUser:
+		case v.Files != m.key:
+			cands = append(cands, candidate{id: m.id, expect: &v})
+		case v.Rev < rev:
+			cands = append(cands, candidate{id: m.id, expect: &v, revOnly: !v.Ruled})
+		case !v.Retry.IsZero() && !now.Before(v.Retry):
+			cands = append(cands, candidate{id: m.id, expect: &v})
+		}
+	}
+	return cands, rev, slices.Clone(a.file.Rules), nil
+}
+
+// known reports whether addr is one the user has written to, rereading
+// the account's sent recipients when a kick has made the set stale.
+func (e *Engine) known(ctx context.Context, a *acct, addr string) (bool, error) {
+	if a.known == nil || a.stale.Load() {
+		a.stale.Store(false)
+		list, err := a.mail.Recipients(ctx, "tag:sent")
+		if err != nil {
+			a.stale.Store(true)
+			return false, fmt.Errorf("sent recipients: %w", err)
+		}
+		set := make(map[string]bool, len(list))
+		for _, r := range list {
+			if addr := strings.ToLower(r.Address); !e.own[addr] {
+				set[addr] = true
+			}
+		}
+		a.known = set
+	}
+	return a.known[addr], nil
+}
+
+// commit is A6's rule: under the account's mutex, a decision is written
+// only if the rules are at the revision the pass read and the message's
+// verdict is still exactly the one it saw (none, or one the pass may
+// replace). A user verdict is never replaced, and a model's only replaces
+// a verdict that isn't final. It reports whether a list changed.
+func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
+	if e.beforeCommit != nil {
+		e.beforeCommit(a.name)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr || a.file.Revision != rev {
+		return false, nil
+	}
+	next := a.file.clone()
+	n, visible := 0, false
+	for _, d := range ds {
+		cur, has := next.Verdicts[d.id]
+		switch {
+		case has != (d.expect != nil):
+			continue
+		case has && !cur.equal(*d.expect):
+			continue
+		case has && cur.By == ByUser:
+			continue
+		case d.v.By == ByModel && has && cur.Final:
+			continue
+		}
+		next.Verdicts[d.id] = d.v
+		n++
+		visible = visible || d.visible
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if err := e.writeLocked(a, next); err != nil {
+		return false, err
+	}
+	return visible, nil
+}
+
+// --- correction --------------------------------------------------------
+
+// Inverse undoes one correction: for each message, and for the rule, it
+// puts back what was there before, but only where what the correction
+// installed is still there.
+type Inverse struct {
+	account  string
+	verdicts []priorVerdict
+	rule     *priorRule
+}
+
+type priorVerdict struct {
+	id        string
+	had       bool
+	v         Verdict // what was there
+	installed Verdict // what the correction put
+}
+
+type priorRule struct {
+	key       string
+	had       bool
+	r         Rule // what was there
+	installed Rule // what the correction put
+}
+
+// Account is the account the correction was made on.
+func (inv Inverse) Account() string { return inv.account }
+
+// Messages are the message ids whose verdicts it restores.
+func (inv Inverse) Messages() []string {
+	out := make([]string, len(inv.verdicts))
+	for i, p := range inv.verdicts {
+		out[i] = p.id
+	}
+	return out
+}
+
+// Undone is what Apply did. Kept are the messages, and RuleKept the rule,
+// that changed again after the correction (another window, a later
+// correction): those are left as they are.
+type Undone struct {
+	Restored []string
+	Kept     []string
+	Rule     bool // the rule was put back as it was
+	RuleKept bool
+}
+
+func (e *Engine) acct(account string) (*acct, error) {
+	a, ok := e.accts[account]
+	switch {
+	case !ok:
+		return nil, ErrOff
+	case e.lock == nil:
+		return nil, ErrLocked
+	}
+	return a, nil
+}
+
+// SetUser makes level the user's verdict on each message (the ids a page
+// rendered); no pass overwrites it. Each keeps its kind and whether its
+// sender was verified.
+func (e *Engine) SetUser(account string, ids []string, level Level) (Inverse, error) {
+	a, err := e.acct(account)
+	if err != nil {
+		return Inverse{}, err
+	}
+	if _, err := ParseLevel(string(level)); err != nil {
+		return Inverse{}, err
+	}
+	if len(ids) == 0 || len(ids) > MaxCorrect {
+		return Inverse{}, fmt.Errorf("attention: 1 to %d message ids", MaxCorrect)
+	}
+	for _, id := range ids {
+		if !validID(id) {
+			return Inverse{}, errors.New("attention: bad message-id")
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr {
+		return Inverse{}, ErrStore
+	}
+	now := e.now()
+	next := a.file.clone()
+	inv := Inverse{account: account}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		cur, had := next.Verdicts[id]
+		v := Verdict{Kind: cur.Kind, Attention: level, By: ByUser, Final: true, Verified: cur.Verified, At: now, Out: cur.Out}
+		inv.verdicts = append(inv.verdicts, priorVerdict{id, had, cur, v})
+		next.Verdicts[id] = v
+	}
+	if err := e.writeLocked(a, next); err != nil {
+		return Inverse{}, err
+	}
+	return inv, nil
+}
+
+// Preview is exactly what a rule made for one message would bind: its From
+// address (mail with no List-Id), or its list and From's domain when a
+// signature by that domain covered From and List-Id ("" otherwise). It is
+// comparable, for the caller to hold behind a token until the user
+// confirms.
+type Preview struct {
+	Account  string
+	Message  string
+	From     string
+	List     string
+	Domain   string
+	Verified bool
+}
+
+// Preview reads the message's files and verifies its sender. A message
+// whose copies disagree, on headers or on signatures, binds nothing.
+func (e *Engine) Preview(ctx context.Context, account, id string) (Preview, error) {
+	a, err := e.acct(account)
+	if err != nil {
+		return Preview{}, err
+	}
+	if !validID(id) {
+		return Preview{}, errors.New("attention: bad message-id")
+	}
+	msgs, err := a.mail.Headers(ctx, notmuch.IDsQuery([]string{id}))
+	if err != nil {
+		return Preview{}, err
+	}
+	var files []string
+	for _, msg := range msgs {
+		if msg.ID == id {
+			files = msg.Filename
+		}
+	}
+	m, err := readMessage(a.maildir, files)
+	if err != nil {
+		return Preview{}, err
+	}
+	defer m.close()
+	if !m.agree || m.h.key() == "" {
+		return Preview{}, ErrNoSender
+	}
+	s, err := m.verify(ctx, e.verifier)
+	if err != nil {
+		return Preview{}, err
+	}
+	if m.sigsDisagree {
+		return Preview{}, ErrNoSender
+	}
+	p := Preview{Account: account, Message: id}
+	if m.h.HasList {
+		p.List, p.Verified = m.h.List, s.List
+		if s.List {
+			p.Domain = m.h.domain()
+		}
+	} else {
+		p.From, p.Verified = m.h.From, s.From
+	}
+	return p, nil
+}
+
+// CreateRule makes the rule p describes, at level, replacing the rule for
+// the same sender if there is one. The rules' revision moves on, so the
+// next pass re-decides the inbox mail it matches.
+func (e *Engine) CreateRule(p Preview, level Level) (Inverse, error) {
+	a, err := e.acct(p.Account)
+	if err != nil {
+		return Inverse{}, err
+	}
+	r := Rule{From: p.From, List: p.List, Domain: p.Domain, Attention: level, At: e.now()}
+	if err := r.validate(); err != nil {
+		return Inverse{}, fmt.Errorf("attention: rule: %w", err)
+	}
+	if r.Domain != "" && !p.Verified {
+		return Inverse{}, errors.New("attention: rule: a signing domain on an unverified preview")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr {
+		return Inverse{}, ErrStore
+	}
+	next := a.file.clone()
+	prior := &priorRule{key: r.key(), installed: r}
+	if i := slices.IndexFunc(next.Rules, func(o Rule) bool { return o.key() == r.key() }); i >= 0 {
+		prior.had, prior.r = true, next.Rules[i]
+		next.Rules[i] = r
+	} else {
+		next.Rules = append(next.Rules, r)
+	}
+	next.Revision++
+	if err := e.writeLocked(a, next); err != nil {
+		return Inverse{}, err
+	}
+	poke(a)
+	return Inverse{account: p.Account, rule: prior}, nil
+}
+
+func sameRule(r, s Rule) bool {
+	return r.From == s.From && r.List == s.List && r.Domain == s.Domain && r.Attention == s.Attention && r.At.Equal(s.At)
+}
+
+// Apply undoes a correction where what it installed is still there, and
+// says what it put back and what it left. A message it leaves with no
+// verdict is judged again by the next pass; a rule it restores or removes
+// moves the rules' revision on.
+func (e *Engine) Apply(inv Inverse) (Undone, error) {
+	a, err := e.acct(inv.account)
+	if err != nil {
+		return Undone{}, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr {
+		return Undone{}, ErrStore
+	}
+	var u Undone
+	next := a.file.clone()
+	for _, p := range inv.verdicts {
+		cur, has := next.Verdicts[p.id]
+		if !has || cur.By != ByUser || cur.Attention != p.installed.Attention || !cur.At.Equal(p.installed.At) {
+			u.Kept = append(u.Kept, p.id)
+			continue
+		}
+		if p.had {
+			p.v.Out = cur.Out
+			next.Verdicts[p.id] = p.v
+		} else {
+			delete(next.Verdicts, p.id)
+		}
+		u.Restored = append(u.Restored, p.id)
+	}
+	if p := inv.rule; p != nil {
+		i := slices.IndexFunc(next.Rules, func(o Rule) bool { return o.key() == p.key })
+		switch {
+		case i < 0 || !sameRule(next.Rules[i], p.installed):
+			u.RuleKept = true
+		case p.had:
+			next.Rules[i] = p.r
+			u.Rule = true
+		default:
+			next.Rules = slices.Delete(next.Rules, i, i+1)
+			u.Rule = true
+		}
+		if u.Rule {
+			next.Revision++
+		}
+	}
+	if len(u.Restored) == 0 && !u.Rule {
+		return u, nil
+	}
+	if err := e.writeLocked(a, next); err != nil {
+		return Undone{}, err
+	}
+	poke(a)
+	return u, nil
+}

@@ -40,16 +40,16 @@ func TestPeerAndServer(t *testing.T) {
 	p := filepath.Join(dir, "c.json")
 	acct := `"accounts":[{"name":"a","email":"a@x","notmuchConfig":"/n","gmiDir":"/g"}]`
 	cases := map[string]string{
-		`{` + acct + `}`:                                                         "",
-		`{` + acct + `,"peer":{"port":7320}}`:                                    "",
-		`{` + acct + `,"peer":{"port":0}}`:                                       "bad peer port",
-		`{` + acct + `,"peer":{"port":70000}}`:                                   "bad peer port",
-		`{` + acct + `,"peer":{"port":7317}}`:                                    "bad peer port",
+		`{` + acct + `}`:                                                           "",
+		`{` + acct + `,"peer":{"port":7320}}`:                                      "",
+		`{` + acct + `,"peer":{"port":0}}`:                                         "bad peer port",
+		`{` + acct + `,"peer":{"port":70000}}`:                                     "bad peer port",
+		`{` + acct + `,"peer":{"port":7317}}`:                                      "bad peer port",
 		`{` + acct + `,"server":{"ssh":"server"}}`:                                 "both accounts and server",
 		`{"server":{"ssh":"server","node":"n1","port":7320}}`:                      "",
 		`{"server":{"ssh":"server","node":"n1","port":7320},"peer":{"port":7321}}`: "both peer and server",
-		`{"server":{"ssh":"-oProxyCommand=x","node":"n1","port":7320}}`:          "bad ssh target",
-		`{"server":{"ssh":"a b","node":"n1","port":7320}}`:                       "bad ssh target",
+		`{"server":{"ssh":"-oProxyCommand=x","node":"n1","port":7320}}`:            "bad ssh target",
+		`{"server":{"ssh":"a b","node":"n1","port":7320}}`:                         "bad ssh target",
 		`{"server":{"ssh":"server","node":"n-1","port":7320}}`:                     "bad node",
 		`{"server":{"ssh":"server","node":"n1","port":0}}`:                         "bad port",
 	}
@@ -104,6 +104,70 @@ func TestShellWord(t *testing.T) {
 	} {
 		if got := ShellWord(in); got != want {
 			t.Errorf("ShellWord(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestAttention(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "c.json")
+	acct := func(att string) string {
+		return `{"accounts":[{"name":"a","email":"a@x","notmuchConfig":"/n","gmiDir":"/g"` + att + `}]}`
+	}
+	cases := map[string]string{
+		acct(``):                                "",
+		acct(`,"attention":{}`):                 "",
+		acct(`,"attention":{"model":"claude"}`): "",
+		acct(`,"attention":{"model":"exec","exec":"/usr/bin/judge"}`): "",
+		acct(`,"attention":{"model":"exec"}`):                         "isn't a clean absolute path",
+		acct(`,"attention":{"model":"exec","exec":"judge"}`):          "isn't a clean absolute path",
+		acct(`,"attention":{"model":"exec","exec":"/a/../b"}`):        "isn't a clean absolute path",
+		acct(`,"attention":{"model":"exec","exec":"/a\u0007"}`):       "isn't a clean absolute path",
+		acct(`,"attention":{"model":"claude","exec":"/b"}`):           "exec is only for model",
+		acct(`,"attention":{"exec":"/b"}`):                            "exec is only for model",
+		acct(`,"attention":{"model":"Claude"}`):                       "unknown model",
+		acct(`,"attention":{"model":"codex"}`):                        "unknown model",
+	}
+	for body, want := range cases {
+		os.WriteFile(p, []byte(body), 0o600)
+		c, err := Load(p)
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("%s: %v", body, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%s: %v, want %q", body, err, want)
+		case want == "" && strings.Contains(body, "attention") != (c.Accounts[0].Attention != nil):
+			t.Errorf("%s: attention %+v", body, c.Accounts[0].Attention)
+		}
+	}
+	// ReadRaw and Write keep the block as written: {} stays {}, absent stays absent.
+	for _, att := range []string{``, `,"attention":{}`, `,"attention":{"model":"exec","exec":"/usr/bin/judge"}`} {
+		os.WriteFile(p, []byte(acct(att)), 0o600)
+		raw, err := ReadRaw(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Write(p, raw); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(p)
+		switch att {
+		case ``:
+			if c.Accounts[0].Attention != nil || strings.Contains(string(b), "attention") {
+				t.Errorf("absent: %s", b)
+			}
+		case `,"attention":{}`:
+			if c.Accounts[0].Attention == nil || *c.Accounts[0].Attention != (Attention{}) || !strings.Contains(string(b), `"attention": {}`) {
+				t.Errorf("rules only: %s", b)
+			}
+		default:
+			if c.Accounts[0].Attention == nil || *c.Accounts[0].Attention != (Attention{Model: ModelExec, Exec: "/usr/bin/judge"}) {
+				t.Errorf("exec: %s", b)
+			}
 		}
 	}
 }

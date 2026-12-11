@@ -50,7 +50,7 @@ func newUnsubFixture(t *testing.T) *unsubFixture {
 	record := unsubtest.KeyRecord(key.Public().(ed25519.PublicKey))
 	f.s.unsubDKIM = &unsub.Verifier{
 		LookupTXT: func(_ context.Context, name string) ([]string, error) {
-			if name == "k1._domainkey.news.example" {
+			if name == "k1._domainkey.news.example." {
 				return []string{record}, nil
 			}
 			return nil, errors.New("nxdomain")

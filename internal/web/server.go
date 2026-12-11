@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/notmuch"
@@ -33,6 +34,15 @@ type Syncer interface {
 	Status(account string) (gmi.Status, error)
 	PollDelay(account string) (time.Duration, error)
 	Send(ctx context.Context, account string, rfc822 io.Reader) (gmi.Result, error)
+}
+
+// Attention is what pages read of attention; *attention.Engine satisfies
+// it.
+type Attention interface {
+	On(account string) bool
+	Highest(account string, ids []string) attention.Level
+	// Kick asks for a pass: a write that returned mail to the inbox.
+	Kick(account string)
 }
 
 type Server struct {
@@ -57,6 +67,9 @@ type Server struct {
 	// never calls back into the server: the account view and status file
 	// read it under their locks.
 	Push func(account string) control.PushState
+	// Attention is the attention engine (docs/attention.md); nil when it
+	// is off on every account.
+	Attention Attention
 
 	byName map[string]notmuch.Account
 	order  map[string]int

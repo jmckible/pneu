@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
@@ -176,6 +177,10 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Attention's passes are kicked by every sync that changed something
+	// (OnSynced, below); att is set before the engine runs.
+	var att *attention.Engine
+
 	// The server owns every unattended gmi run (PLAN.md item 12). A sync that
 	// changed nothing doesn't refresh the view.
 	var gmiAccounts []gmi.Account
@@ -212,6 +217,9 @@ func serve(args []string) error {
 					srv.ViewChanged()
 				}
 			}
+			if r.Changed && att != nil {
+				att.Kick(account)
+			}
 			srv.StatusChanged()
 			srv.AccountChanged(account)
 		},
@@ -232,6 +240,15 @@ func serve(args []string) error {
 	}
 	srv.Syncer = syncer
 	srv.SyncInterval = syncer.Interval()
+	attDone := make(chan struct{})
+	if att = newAttention(cfg, accounts, syncer, srv); att != nil {
+		defer att.Close()
+		srv.Attention = att
+		att.KickAll()
+		go func() { att.Run(ctx); close(attDone) }()
+	} else {
+		close(attDone)
+	}
 	// Theme switches restyle open pages (SSE `theme`).
 	go srv.WatchTheme(ctx, web.ThemePoll)
 	// Push sync (docs/push.md D5): a nudge per message on each pushed
@@ -334,6 +351,7 @@ func serve(args []string) error {
 		ps.Close() // peer connections go with the listener
 	}
 	<-statusDone
+	<-attDone
 	if serveErr != nil {
 		return serveErr
 	}
@@ -440,6 +458,42 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) *push.Manager {
 		Engine:   syncer,
 		Settle:   wakeSync,
 		OnChange: srv.AccountChanged,
+	})
+}
+
+// newAttention builds the attention engine for the accounts that have it
+// on (docs/attention.md); nil when none does.
+func newAttention(cfg config.Config, accounts []notmuch.Account, syncer *gmi.Engine, srv *web.Server) *attention.Engine {
+	var on []attention.Account
+	var own []string
+	for i, a := range cfg.Accounts {
+		own = append(own, a.Email)
+		if a.Attention != nil {
+			on = append(on, attention.Account{Name: a.Name, Maildir: accounts[i].Maildir, Mail: accounts[i]})
+		}
+	}
+	if len(on) == 0 {
+		return nil
+	}
+	dir, err := web.StateDir()
+	if err != nil {
+		log.Printf("pneu: no attention: %v", err)
+		return nil
+	}
+	return attention.New(attention.Options{
+		Dir:      attention.Dir(dir),
+		Accounts: on,
+		Own:      own,
+		// The web server's readOnly (internal/web/accounts.go), the same
+		// predicate: nothing runs for an account before its first pull.
+		ReadOnly: func(name string) bool {
+			st, err := syncer.Status(name)
+			return err == nil && st.State != "" && (!st.Pulled || st.State == gmi.StatePulling)
+		},
+		OnChange: func(string) {
+			srv.ViewChanged()
+			srv.StatusChanged()
+		},
 	})
 }
 

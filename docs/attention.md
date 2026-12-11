@@ -54,8 +54,10 @@ opens it.
 ## The pass
 
 There is no "new since last sync" in the engine, and none is needed: a pass
-asks notmuch for the account's inbox message ids (`MessageIDs("tag:inbox")`)
-and judges the ones with no verdict, newest first.
+asks notmuch for the account's inbox messages, ids and files in one run
+(`Headers("tag:inbox")`), and judges the ones with no verdict, newest
+first, and again any automatic verdict whose files or rules have changed
+since it was made.
 
 - Kicked at startup, from `OnSynced` when the sync changed something, and
   after a tag write that can return mail to the inbox (undo). One worker per
@@ -93,14 +95,16 @@ A message that isn't final goes to the model when the account has one
 
 ### Who sent it (A1)
 
-- Headers come from the file: `Files("id:…")` → `unsub.Open` →
-  `unsub.ReadHeader`, as unsubscribe reads them. A message with duplicate
-  files must agree across them or is unverified.
+- Headers come from the file: the files notmuch names → `unsub.Open` →
+  `unsub.ReadHeader`, as unsubscribe reads them, and the signature is
+  checked from the same open descriptor. A message with duplicate files
+  must agree across them, on headers and on signatures, or is unverified.
 - **Verified** means `internal/unsub`'s DKIM verifier finds a signature
-  that verifies, covers From, and whose `d=` is the From address's domain
-  or a parent of it (`d=` with at least one dot). Any qualifying signature
-  counts, not only the first, so the verifier grows a call that reports
-  every verifying `d=`. Gmail's `Authentication-Results` is not consulted
+  that verifies, covers From, and whose `d=` is exactly the From address's
+  domain. Not a parent of it: a parent can be a public suffix (`d=co.uk`
+  for `company.co.uk`), and stdlib has no suffix list. Any qualifying
+  signature counts, not only the first; one whose `d=` isn't From's domain
+  is never looked up. Gmail's `Authentication-Results` is not consulted
   (docs/actions.md: nothing in the message proves it is Gmail's).
 - Verification costs DNS and a read of the body, so it runs only where the
   answer can raise attention: a GitHub header, a known-correspondent
@@ -116,10 +120,13 @@ A message that isn't final goes to the model when the account has one
 ### Rules (A4)
 
 - A rule binds either a From address (a message with no `List-Id`) or a
-  `List-Id` together with the signing domain seen when the rule was made.
+  `List-Id` together with the signing domain seen when the rule was made:
+  From's domain, when its signature covered List-Id as well as From.
 - A rule lowers attention on any matching message. It raises to `now` only
-  on a verified one (for a list rule, verified under the recorded domain);
-  otherwise it is capped at `today`. So nobody can borrow a rule to buzz,
+  on a verified one (for a list rule, From's domain is the recorded one and
+  its signature covers List-Id, so a genuine message re-sent with another
+  list's header can't borrow that list's rule); otherwise it is capped at
+  `today`. So nobody can borrow a rule to buzz,
   and borrowing one to be quieter only quiets the borrower.
 - Rules come only from the user. A model's verdict never becomes one: at
   about a thirtieth of a cent a message there is nothing to save, and a
@@ -253,3 +260,131 @@ the claude CLI" or the program's path), and any off reason.
 
 A sweep of Later or Noise, the digest, waiting-on-reply, the one-line
 "what it wants", `codex` as a backend.
+
+## As built: step 1, the core
+
+`internal/attention` (the enums, the store, deciding, the pass,
+correction), `config.Attention`, `pneu account attention`, and the wiring
+in `cmd/pneu/main.go`. Where the design above left a choice open or didn't
+meet the code, this is what was taken and why.
+
+- **`out` on a verdict.** "Out of the inbox for 30 days" needs a start
+  that survives a restart, and `at` is when the verdict was made. A pass
+  stamps `out` (same time format, optional) when it first finds the
+  message outside `tag:inbox`, clears it when the message is back, and
+  drops the verdict 30 days after the stamp. Stamps alone don't call
+  `OnChange`: no list changes.
+- **The window.** A pass judges the unjudged among the newest
+  max(2,000, position of the oldest inbox message holding a verdict). So
+  the first pass takes the newest 2,000, later passes take new mail and
+  anything a pull skipped, and the backlog below stays unjudged without a
+  marker in the file.
+- **A rule change re-decides.** Without it a new rule would reach only
+  mail that arrives later. Making, replacing or undoing a rule moves the
+  file's `revision` on; every automatic verdict carries the revision it
+  was made at (`rev`), and a pass re-decides any inbox verdict behind it
+  (C7). The commit rule is therefore: under the mutex, the rules are the
+  revision the pass read, the message's verdict is exactly the one the
+  pass saw (none, or the same verdict), and it isn't the user's. The literal "none or a non-final one" would forbid a rule
+  from replacing a final GitHub or correspondent verdict; the non-final
+  condition is kept for the model's verdicts (step 2), which replace only
+  a verdict that isn't final.
+- **Rules bind.** A From rule matches only mail with no `List-Id`; a list
+  rule matches the one `List-Id` (lowercased, the id in angle brackets),
+  so mail with two List-Id headers matches no rule. A list rule's domain
+  is From's domain when a signature by it covered From and List-Id; it is
+  empty otherwise, and such a rule never raises. "Verified under the
+  recorded domain" is: From's domain is the recorded one and a signature
+  by it covers From and List-Id (C3). A rule verdict is final,
+  with kind `bulk` when the message carries bulk headers and none
+  otherwise (a rule says nothing about kind).
+- **GitHub** is From's domain exactly `github.com`, signed by
+  `github.com` (C5). `X-GitHub-Reason` needn't be
+  in `h=`: a replayed genuine message with another reason can only move
+  between `today` and `later`.
+- **Bulk headers** for step 5 are the same as step 4's: any `List-Id`, any
+  `List-Unsubscribe`, `Precedence` of `bulk`, `list` or `junk`.
+- **Unreadable messages.** A file that won't open (a pull moved it) skips
+  the message for this pass. A header block `unsub.ReadHeader` refuses is
+  judged as a message with no headers: no kind, `today`, not final.
+  Copies that disagree on what deciding reads, or on their signatures,
+  are unverified, and a preview of them binds nothing (C13).
+- **Known correspondents** come from `Recipients("tag:sent")` read by the
+  attention engine itself (compose's cache is private to the web server),
+  at most once per pass and only after a kick, so after each sync that
+  changed something.
+- **Correction** keeps a message's kind and its verified flag; only the
+  attention and `by` change. Corrections don't call `OnChange`: the
+  caller bumps the view naming the threads (`threadsOf`).
+- **The file refuses** a user verdict that isn't final, a model verdict
+  at `now`, and a rule verdict at `now` on an unverified sender, so only
+  the user's own act makes an unverified `now`.
+- **The web hand-off** is a field on `web.Server` (`Attention`, interface
+  `web.Attention`: `On`, `Highest`, `Kick`), beside `Syncer` and `Push`:
+  the web package has no options struct.
+- **`pneu account attention`** takes `--model claude` only (`--exec` is
+  the other model); `--exec` must name an executable file when it is run.
+  On a client it refuses with the ssh command to run on the server: it is
+  not a remote verb.
+- **Cost.** A pass runs one `notmuch show --body=false` over the inbox
+  (`Mail.Headers`, which `notmuch.Account` already has), for ids, dates
+  and files at once, in place of the design's `MessageIDs` plus a `Files`
+  per message. Its cost is in reading files and DKIM, and only From's
+  own domain is ever looked up.
+
+### Review fixes (C1…)
+
+- **C1** A verdict carries `files`: SHA-256 of its files' basenames cut at
+  the maildir `:` (flags change on read), sorted. A pass re-judges an
+  automatic verdict whose set differs.
+- **C2** DKIM keys are looked up at the rooted name
+  (`sel._domainkey.d.`), so a search domain can't complete it;
+  unsubscribe's lookup is the same call.
+- **C3** A list rule raises only when From's domain is the recorded one
+  and a signature by it covers List-Id as well as From; Preview records a
+  domain only then. Design text corrected above.
+- **C4** `readMessage` keeps each copy open, positioned at the body:
+  headers are classified and the signature verified from one descriptor.
+- **C5** Alignment is exact, `d=` equals From's domain; parents are out.
+  Design text corrected above.
+- **C6** `unsub.Verifier.VerifyEach(ctx, h, body, eligible)` filters
+  signatures (covers From, and the caller's predicate, here `d=` ==
+  From's domain) before any DNS or body read, and returns every one that
+  verifies (`Signature{Domain, Headers}`, `Covers`).
+- **C7** The file has a `revision`, moved on by every rule change, and
+  each automatic verdict a `rev`; a pass re-decides verdicts behind it,
+  so a restart or mail back in the inbox later is covered. A verdict no
+  rule decided, that no rule now matches, only has its `rev` moved on.
+- **C8** An inverse records what its correction installed and restores
+  only where that is still there (a user verdict with the same attention
+  and time; the same rule). `Apply` returns `Undone{Restored, Kept, Rule,
+  RuleKept}` for the page to say what stayed.
+- **C9** The engine takes an flock on `attention/daemon.lock` (never
+  replaced) before its first load and holds it until `Close`. Without it
+  every account is `store-locked`: no pass, no write, `On` false,
+  corrections `ErrLocked`.
+- **C10** A failure after the rename (the directory's open or fsync) is a
+  write: memory takes the new state, health is `store-unwritable` until
+  the next whole write.
+- **C11** A key lookup that times out or fails for now (`unsub.ErrTemporary`)
+  gives an unsettled verdict (`tries`, `retry`): retried at 5, 20, 80, 320
+  minutes, then settled at `MaxTries` (5). Persisted; the worker wakes for
+  the earliest due retry (not before 30s).
+- **C12** Over the cap, a write evicts automatic verdicts, those out of the
+  inbox first (by `out`), then the oldest; never a user's or a rule. A
+  pass admits only as many new messages as the cap leaves room for, so
+  eviction makes no work. User verdicts alone over it: `store-full`,
+  `ErrFull`.
+- **C13** A copy whose signature result differs from another's makes the
+  message unverified and Preview `ErrNoSender`.
+- **C14** From must be one mailbox syntactically: a `,`, `:` or `;`
+  outside quotes, comments, angle brackets and domain literals refuses it
+  (net/mail flattens a group to its members).
+- **C15** `web.Attention` has `Kick`, and the web's `written` calls it when
+  a write adds `inbox` (an undone archive): the push that follows may
+  report nothing changed.
+- **C16** Not fixed. Nothing serializes config.json writes: `pneu account
+  add`, `pneu source set` and `pneu client pair|unpair` read and write it
+  unlocked, and `account push` writes push state, not config. `account
+  attention` matches them; a lock for config.json is its own change
+  across all of them.

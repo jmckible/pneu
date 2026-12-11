@@ -14,9 +14,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/unsub/unsubtest"
 )
 
 // testKeys is one RSA and one ed25519 key, generated per test run and
@@ -42,8 +45,8 @@ func newTestKeys(t testing.TB) *testKeys {
 		t.Fatal(err)
 	}
 	return &testKeys{rsa: rk, ed: ek, records: map[string][]string{
-		"r1._domainkey.news.example": {"v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(spki)},
-		"e1._domainkey.news.example": {"v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(ek.Public().(ed25519.PublicKey))},
+		"r1._domainkey.news.example.": {"v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(spki)},
+		"e1._domainkey.news.example.": {"v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(ek.Public().(ed25519.PublicKey))},
 	}}
 }
 
@@ -219,18 +222,18 @@ func TestDKIMRejects(t *testing.T) {
 	n, _ := rand.Prime(rand.Reader, 768)
 	smallDER := x509.MarshalPKCS1PublicKey(&rsa.PublicKey{N: n, E: 65537})
 	for name, rec := range map[string]string{
-		"testing": k.records["r1._domainkey.news.example"][0] + "; t=y",
+		"testing": k.records["r1._domainkey.news.example."][0] + "; t=y",
 		"revoked": "v=DKIM1; k=rsa; p=",
 		"768 bit": "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(smallDER),
-		"ed type": "v=DKIM1; k=ed25519; " + strings.TrimPrefix(k.records["r1._domainkey.news.example"][0], "v=DKIM1; k=rsa; "),
+		"ed type": "v=DKIM1; k=ed25519; " + strings.TrimPrefix(k.records["r1._domainkey.news.example."][0], "v=DKIM1; k=rsa; "),
 	} {
-		k2 := &testKeys{records: map[string][]string{"r1._domainkey.news.example": {rec}}}
+		k2 := &testKeys{records: map[string][]string{"r1._domainkey.news.example.": {rec}}}
 		if d, err := verify(k2.verifier(), signed); err == nil {
 			t.Errorf("key %s: verified as %q", name, d)
 		}
 	}
 	// Two key records for one selector: ambiguous, refused.
-	k2 := &testKeys{records: map[string][]string{"r1._domainkey.news.example": {k.records["r1._domainkey.news.example"][0], "v=DKIM1; p=x"}}}
+	k2 := &testKeys{records: map[string][]string{"r1._domainkey.news.example.": {k.records["r1._domainkey.news.example."][0], "v=DKIM1; p=x"}}}
 	if _, err := verify(k2.verifier(), signed); err == nil {
 		t.Error("two key records verified")
 	}
@@ -381,5 +384,87 @@ func TestDKIMCancel(t *testing.T) {
 	}
 	if _, _, err := bodyHashes(ctx, io.LimitReader(zeros{}, 1<<20)); !errors.Is(err, context.Canceled) {
 		t.Errorf("body hash: %v", err)
+	}
+}
+
+// VerifyEach reports every verifying signature among the eligible, in
+// header order; Verify still returns only the first. An ineligible
+// signature costs no lookup, and every lookup is of a rooted name.
+func TestVerifyEach(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := "v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey))
+	var looked []string
+	v := &Verifier{LookupTXT: func(_ context.Context, name string) ([]string, error) {
+		looked = append(looked, name)
+		switch name {
+		case "s._domainkey.first.example.", "s._domainkey.second.example.":
+			return []string{rec}, nil
+		case "s._domainkey.slow.example.":
+			return nil, &net.DNSError{Err: "timeout", Name: name, IsTimeout: true}
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+	}}
+	msg := "From: a@second.example\nList-Id: <l.second.example>\nSubject: x\n\nbody\n"
+	msg = unsubtest.Sign(msg, key, "second.example", "s", "from:subject:list-id")
+	msg = unsubtest.Sign(msg, key, "unknown.example", "s", "from:subject")
+	msg = unsubtest.Sign(msg, key, "first.example", "s", "from:subject")
+	msg = unsubtest.Sign(msg, key, "first.example", "s", "from:subject")
+	read := func(m string) (*Header, io.Reader) {
+		br := bufio.NewReader(strings.NewReader(m))
+		h, err := ReadHeader(br)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, br
+	}
+	all := func(Signature) bool { return true }
+	h, body := read(msg)
+	sigs, err := v.VerifyEach(context.Background(), h, body, all)
+	if err != nil || len(sigs) != 3 || sigs[0].Domain != "first.example" || sigs[1].Domain != "first.example" || sigs[2].Domain != "second.example" {
+		t.Fatalf("VerifyEach: %+v %v", sigs, err)
+	}
+	if sigs[0].Covers(h, "List-Id") || !sigs[2].Covers(h, "List-Id") || !sigs[2].Covers(h) {
+		t.Fatalf("Covers: %+v", sigs)
+	}
+	for _, n := range looked {
+		if !strings.HasSuffix(n, ".") {
+			t.Errorf("looked up %q, not a rooted name", n)
+		}
+	}
+	h, body = read(msg)
+	if d, err := v.Verify(context.Background(), h, body, nil); err != nil || d != "first.example" {
+		t.Fatalf("Verify: %q %v", d, err)
+	}
+	// Ineligible signatures cost no lookup.
+	looked = nil
+	h, body = read(msg)
+	sigs, err = v.VerifyEach(context.Background(), h, body, func(s Signature) bool { return s.Domain == "second.example" })
+	if err != nil || len(sigs) != 1 || strings.Join(looked, ",") != "s._domainkey.second.example." {
+		t.Fatalf("eligible second only: %+v %v, looked up %q", sigs, err, looked)
+	}
+	looked = nil
+	h, body = read(msg)
+	if _, err := v.VerifyEach(context.Background(), h, body, func(Signature) bool { return false }); err == nil || len(looked) != 0 {
+		t.Fatalf("nothing eligible: %v, looked up %q", err, looked)
+	}
+	// A signature that doesn't list From counts for nothing.
+	bare := unsubtest.Sign("From: a@second.example\nSubject: x\n\nbody\n", key, "second.example", "s", "subject")
+	h, body = read(bare)
+	if sigs, err := v.VerifyEach(context.Background(), h, body, all); err == nil {
+		t.Fatalf("VerifyEach without From signed: %v", sigs)
+	}
+	// A lookup that timed out is temporary; one that found nothing isn't.
+	slow := unsubtest.Sign("From: a@slow.example\nSubject: x\n\nbody\n", key, "slow.example", "s", "from:subject")
+	h, body = read(slow)
+	if _, err := v.VerifyEach(context.Background(), h, body, all); !errors.Is(err, ErrTemporary) {
+		t.Fatalf("timeout: %v", err)
+	}
+	gone := unsubtest.Sign("From: a@gone.example\nSubject: x\n\nbody\n", key, "gone.example", "s", "from:subject")
+	h, body = read(gone)
+	if _, err := v.VerifyEach(context.Background(), h, body, all); err == nil || errors.Is(err, ErrTemporary) {
+		t.Fatalf("not found: %v", err)
 	}
 }

@@ -36,7 +36,8 @@ const accountUsage = `usage:
   pneu account auth <name> [--force]
   pneu account status [<name>]
   pneu account push <name> [--reconsent | --off]
-On a client each runs on its server over SSH (docs/client.md).`
+  pneu account attention <name> [--model claude | --exec <path> | --off]
+On a client each but attention runs on its server over SSH (docs/client.md).`
 
 func account(args []string) error {
 	if len(args) == 0 {
@@ -59,6 +60,8 @@ func account(args []string) error {
 		return accountStatus(args[1:])
 	case "push":
 		return accountPush(args[1:])
+	case "attention":
+		return accountAttention(args[1:])
 	}
 	return usageError{fmt.Sprintf("unknown command %q\n%s", args[0], accountUsage)}
 }

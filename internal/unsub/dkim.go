@@ -63,6 +63,52 @@ type signature struct {
 // MaxBody bytes) only when some signature could qualify. The work is
 // linear in the header and honors ctx.
 func (v *Verifier) Verify(ctx context.Context, h *Header, body io.Reader, need []string) (string, error) {
+	sigs, err := v.verify(ctx, h, body, func(s signature, idx headerIndex) bool { return covers(s.headers, idx, need) }, false)
+	if err != nil {
+		return "", err
+	}
+	return sigs[0].domain, nil
+}
+
+// Signature is a DKIM-Signature as parsed: its d= and the header names its
+// h= lists, lowercased.
+type Signature struct {
+	Domain  string
+	Headers []string
+}
+
+// Covers reports whether s lists From and each of names at least as often
+// as h carries it; a name h doesn't carry isn't covered.
+func (s Signature) Covers(h *Header, names ...string) bool {
+	return covers(s.Headers, newHeaderIndex(h), names)
+}
+
+// ErrTemporary: no signature verified, and an eligible one's key couldn't
+// be fetched for a reason that may pass (a DNS timeout or temporary
+// failure). Asking again later may verify it.
+var ErrTemporary = errors.New("dkim: key lookup failed for now")
+
+// VerifyEach returns, in header order, every signature that verifies among
+// those eligible accepts. eligible sees each parsed signature before any
+// DNS query or body read, so one it refuses costs nothing; and only
+// eligible ones count toward the cap on signatures tried. It lists From
+// always (covers' rule). With none verified the error is ErrTemporary
+// when a key lookup failed for now, else a refusal.
+func (v *Verifier) VerifyEach(ctx context.Context, h *Header, body io.Reader, eligible func(Signature) bool) ([]Signature, error) {
+	sigs, err := v.verify(ctx, h, body, func(s signature, idx headerIndex) bool {
+		return covers(s.headers, idx, nil) && eligible(Signature{Domain: s.domain, Headers: s.headers})
+	}, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Signature, len(sigs))
+	for i, s := range sigs {
+		out[i] = Signature{Domain: s.domain, Headers: s.headers}
+	}
+	return out, nil
+}
+
+func (v *Verifier) verify(ctx context.Context, h *Header, body io.Reader, eligible func(signature, headerIndex) bool, all bool) ([]signature, error) {
 	idx := newHeaderIndex(h)
 	var sigs []signature
 	for _, i := range idx["dkim-signature"] {
@@ -70,25 +116,27 @@ func (v *Verifier) Verify(ctx context.Context, h *Header, body io.Reader, need [
 			break
 		}
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return nil, err
 		}
 		s, err := parseSignature(h.Fields[i].Value())
-		if err != nil || !covers(s.headers, idx, need) {
+		if err != nil || !eligible(s, idx) {
 			continue
 		}
 		s.field = i
 		sigs = append(sigs, s)
 	}
 	if len(sigs) == 0 {
-		return "", errNoSignature
+		return nil, errNoSignature
 	}
 	simple, relaxed, err := bodyHashes(ctx, body)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	var out []signature
+	temporary := false
 	for _, s := range sigs {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return nil, err
 		}
 		bh := simple
 		if s.bodyCanon == "relaxed" {
@@ -99,21 +147,40 @@ func (v *Verifier) Verify(ctx context.Context, h *Header, body io.Reader, need [
 		}
 		key, err := v.key(ctx, s)
 		if err != nil {
+			temporary = temporary || isTemporary(err)
 			continue
 		}
 		sum := sha256.Sum256(headerData(h, idx, s))
+		ok := false
 		switch k := key.(type) {
 		case *rsa.PublicKey:
-			if rsa.VerifyPKCS1v15(k, crypto.SHA256, sum[:], s.sig) == nil {
-				return s.domain, nil
-			}
+			ok = rsa.VerifyPKCS1v15(k, crypto.SHA256, sum[:], s.sig) == nil
 		case ed25519.PublicKey:
-			if ed25519.Verify(k, sum[:], s.sig) {
-				return s.domain, nil
+			ok = ed25519.Verify(k, sum[:], s.sig)
+		}
+		if ok {
+			out = append(out, s)
+			if !all {
+				break
 			}
 		}
 	}
-	return "", errNoSignature
+	switch {
+	case len(out) > 0:
+		return out, nil
+	case temporary:
+		return nil, ErrTemporary
+	}
+	return nil, errNoSignature
+}
+
+// isTemporary: a key lookup that may succeed if asked again.
+func isTemporary(err error) bool {
+	var de *net.DNSError
+	if errors.As(err, &de) {
+		return de.IsTimeout || de.IsTemporary
+	}
+	return errors.Is(err, context.DeadlineExceeded)
 }
 
 // covers: h= must list From (RFC 6376 §5.4) and each name in need at least
@@ -310,7 +377,8 @@ func (v *Verifier) key(ctx context.Context, s signature) (crypto.PublicKey, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	recs, err := v.LookupTXT(ctx, s.selector+"._domainkey."+s.domain)
+	// Rooted: a resolver's search domains must never complete the name.
+	recs, err := v.LookupTXT(ctx, s.selector+"._domainkey."+s.domain+".")
 	if err != nil {
 		return nil, err
 	}

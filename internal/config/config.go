@@ -20,6 +20,43 @@ type Account struct {
 	Email         string `json:"email"`
 	NotmuchConfig string `json:"notmuchConfig"`
 	GmiDir        string `json:"gmiDir"`
+	// Attention turns on verdicts for the account (docs/attention.md);
+	// absent, it is off. `pneu account attention` writes it.
+	Attention *Attention `json:"attention,omitempty"`
+}
+
+// Attention is an account's attention block: Model names where mail goes
+// to be judged, "" for the user's rules and the header rules alone.
+type Attention struct {
+	Model string `json:"model,omitempty"` // "", ModelClaude or ModelExec
+	// Exec is the user's own program, an absolute path, exactly when Model
+	// is ModelExec.
+	Exec string `json:"exec,omitempty"`
+}
+
+// The attention models, a closed set.
+const (
+	ModelClaude = "claude"
+	ModelExec   = "exec"
+)
+
+// ValidAttention reports what's wrong with a, or nil. Refused, never
+// cleaned.
+func ValidAttention(a Attention) error {
+	switch a.Model {
+	case "", ModelClaude:
+		if a.Exec != "" {
+			return fmt.Errorf("attention: exec is only for model %q", ModelExec)
+		}
+	case ModelExec:
+		if a.Exec == "" || len(a.Exec) > 4096 || !filepath.IsAbs(a.Exec) || filepath.Clean(a.Exec) != a.Exec || !utf8.ValidString(a.Exec) ||
+			strings.IndexFunc(a.Exec, unicode.IsControl) >= 0 {
+			return fmt.Errorf("attention: exec %q isn't a clean absolute path", a.Exec)
+		}
+	default:
+		return fmt.Errorf("attention: unknown model %q (%q, %q, or none)", a.Model, ModelClaude, ModelExec)
+	}
+	return nil
 }
 
 type Config struct {
@@ -237,6 +274,11 @@ func (c Config) normalize() (Config, error) {
 			return Config{}, fmt.Errorf("config: duplicate account %q", a.Name)
 		}
 		seen[a.Name] = true
+		if a.Attention != nil {
+			if err := ValidAttention(*a.Attention); err != nil {
+				return Config{}, fmt.Errorf("config: account %s: %w", a.Name, err)
+			}
+		}
 		var err error
 		if a.NotmuchConfig, err = ExpandHome(a.NotmuchConfig); err != nil {
 			return Config{}, err
