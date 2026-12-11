@@ -81,12 +81,14 @@
   }
 
   // removes says whether action takes a thread out of view: archive leaves
-  // only the inbox; trash and spam are excluded from every other search
+  // only the inbox's lists (Inbox, Later, Noise: tag:inbox cut by
+  // attention); trash and spam are excluded from every other search
   // (exclude_tags), and their own views never get there (skip).
+  var INBOX_VIEWS = { inbox: true, later: true, noise: true };
   function removes(action, view) {
     if (action === 'trash') return view !== 'trash';
     if (action === 'spam') return view !== 'spam';
-    if (action === 'archive') return view === 'inbox';
+    if (action === 'archive') return typeof view === 'string' && Object.prototype.hasOwnProperty.call(INBOX_VIEWS, view);
     return false;
   }
 
@@ -150,7 +152,7 @@
   }
 
   // The index views' paths (server.go); search keeps its ?q=.
-  var LIST_PATHS = { '/': true, '/starred': true, '/sent': true, '/spam': true, '/trash': true, '/all': true, '/search': true };
+  var LIST_PATHS = { '/': true, '/starred': true, '/sent': true, '/spam': true, '/trash': true, '/all': true, '/later': true, '/noise': true, '/search': true };
 
   // pathKind says what a URL names: 'thread' (/t/<account>/<thread>),
   // 'list' (an index view), or null (compose, reply, anything else).
@@ -337,6 +339,23 @@
     });
   }
 
+  // putBack: an undone removal's row goes back in place only on the list
+  // page it was taken from; on any other (the split paged on since), the
+  // list is fetched again and the thread lands where the server puts it.
+  function putBack(held, url) {
+    return !!held && typeof held.url === 'string' && held.url === url;
+  }
+
+  // stationsMoved: the hello says whether the tube has Later and Noise; a
+  // page whose tube disagrees was drawn by another server process (a
+  // restart that turned attention on or off) and reloads, once per epoch
+  // (done is the epoch it last reloaded for), so a server and a hello
+  // that disagree can't loop it.
+  function stationsMoved(hello, hasStations, done) {
+    if (!hello || typeof hello.stations !== 'boolean' || typeof hello.epoch !== 'string') return false;
+    return hello.stations !== hasStations && done !== hello.epoch;
+  }
+
   var T = {
     UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, body: body, removeArgs: removeArgs, splitIds: splitIds, decodeId: decodeId,
     nextIndex: nextIndex, push: push, pop: pop, parse: parse, removes: removes, skip: skip,
@@ -345,6 +364,7 @@
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,
     viewLabel: viewLabel, behind: behind, advance: advance, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,
+    putBack: putBack, stationsMoved: stationsMoved,
   };
   if (typeof module === 'object' && module.exports) module.exports = T;
   else (root.Pneu = root.Pneu || {}).triage = T;

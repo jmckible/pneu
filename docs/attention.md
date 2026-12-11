@@ -142,8 +142,9 @@ A message that isn't final goes to the model when the account has one
   attention off on every account the two extra lists don't exist in the
   tube and Inbox is `tag:inbox` as before; an account with attention off
   contributes all its inbox threads to Inbox and none to the others.
-- A list still asks notmuch for `tag:inbox`, in chunks, until the page is
-  full after filtering.
+- A sorted account's `tag:inbox` is read whole, each thread with its
+  level, into a snapshot kept until the database or the account's
+  verdicts change; the three lists page through it (As built, L1).
 - Stations: `7` Later and `8` Noise, on the main line after All. The six
   existing keys keep their numbers.
 - Archive, trash, spam, star and unread act in Later and Noise as in Inbox.
@@ -388,3 +389,124 @@ meet the code, this is what was taken and why.
   unlocked, and `account push` writes push state, not config. `account
   attention` matches them; a lock for config.json is its own change
   across all of them.
+
+## As built: step 1, lists and the bar
+
+`internal/web/attention.go` (the cut, the tallies, the account view's
+line), the list and status paths that call it, `/later` and `/noise`, the
+tube's two stations, the client's cleaning of the new fields, and the
+widget. Where the design above left a choice open or didn't meet the
+code, this is what was taken and why.
+
+- **Sorted means on and healthy.** An account's inbox is cut only while
+  `On` and its health is `ok`; any other health shows all its inbox in
+  Inbox, puts no `data-attn` on its rows and leaves it out of the bar's
+  attention. A verdict file that doesn't read must not hide mail in
+  Later. The stations follow `On` alone, so they don't come and go with
+  a transient health.
+- **Unjudged is today, everywhere.** A message with no verdict, including
+  the backlog below the pass's window, counts as `today`.
+- **The snapshot** (L1, below). Each sorted account's inbox is read whole
+  into memory, each thread with its level, and Inbox, Later and Noise
+  slice it; the merge across accounts then works on complete lists, as
+  the unfiltered one does. Past `snapBound` (20,000 threads) the oldest
+  aren't sorted, none of the three lists shows them, and each one's last
+  page says `Mail before <date> isn't sorted here · All has it`.
+- **The pager's oldest.** Later, Noise and a cut Inbox leave `data-oldest`
+  empty. The pager keeps its height and shows the span without the
+  timeline. With no account sorted Inbox is byte for byte what it was.
+- **`data-attn`** is on rows of Inbox, Later and Noise from sorted
+  accounts only; other lists aren't cut and would pay for a lookup they
+  don't use. A `now` row's sender is in the accent (colour, not weight,
+  the star's colour); a gutter dot was tried at 1.25 device pixel ratio
+  and read as a stray mark next to the cursor's bar.
+- **The bar's counts.** A thread counts once, at the highest level among
+  its unread inbox messages, so the four sum to `unread`; "holding an
+  unread message at each level" would count a thread in several and the
+  widget's second line couldn't be the total. The document's `attention`
+  adds an unsorted account's unread as `today`; `attention` per account is
+  only on sorted ones. The interrupt names are `nowSenders`: first names
+  of the newest `now` threads, five at most, deduplicated, absent when
+  there are none. The tally is a scan like the inbox snapshot's (L8).
+- **The widget.** With a well-formed `attention.now` (an own key, an
+  integer from 0 to 1,000,000) the number, the accent and Minimal's mark
+  go by it, the first tooltip line is `N for now · names` (or `Nothing
+  for now`), and the second `N unread in all`. Anything else reads exactly
+  as before.
+- **The client.** `cleanStatus` keeps `attention` only as exactly the four
+  keys, each once, integers up to `client.MaxAttention` (1,000,000), read
+  by token, adding up (L11); names as `senders`. An off-shape document-level `attention`
+  drops itself, `nowSenders` and every account's attention, and the rest
+  of the doc stands, as push's block does, rather than refusing a status
+  over a field the widget can do without. Link protocol 2.
+- **The account view** gains `attention: {mode, health}`, absent when off:
+  `mode` is `rules`, `claude` or `exec` and `health` an engine state
+  other than `ok`. `Account.Model` and `Engine.Model` were added so the
+  view can name the backend before step 2 runs one. The page says
+  "rules, then your own program", never the program's path: the line is
+  built from enums alone, as Push's is. A health change sends the
+  `account` event itself (L3).
+- **Keys** `7` and `8` and their `?` rows exist only where the tube has
+  the stations; a page without them ignores the keys.
+
+### Review fixes (L1…)
+
+- **L1–L2, L5, L8–L9: the inbox snapshot.** The per-request chunk scan
+  is gone. Each sorted account's `tag:inbox` is read whole (chunks of
+  2,000, bounded at `snapBound`, 20,000 threads) into an `inboxSnap`, its
+  threads newest first with their levels, cached against the database's
+  `Revision` and the account's verdict generation. Concurrent requests
+  share one scan (a flight per account and kind); a waiter honours its
+  own context, and the flight runs on its own minute-long deadline,
+  cancelled by no waiter. After the read the flight reads revision and
+  generation again, and on a move scans again, `snapTries` (3) times at
+  most; a result that never held still is used by the request that
+  asked (a list) but not cached, and not published (the bar). An inbox
+  over the bound is cut at the oldest thread kept: older mail is in none
+  of the three lists, and their last page says `Mail before <date> isn't
+  sorted here · All has it` (`data-unsorted` on the list, which `>` there
+  says in place of "No older mail"). There is no frontier: what another
+  account has is never dropped. `?page=` past 10,000 or past an int, on
+  any list, searches nothing and renders as past the end (no rows, a
+  `<` back to page 10,000 at most).
+- **L8.** The bar's tally is the same kind of scan over `tag:unread and
+  tag:inbox`, and a sorted account's `unread` is that tally's sum, so the
+  four always add up to it. Its deadline is its own, before the account's
+  other reads start theirs.
+- **L4.** A tally missing (an error, the deadline, never holding still)
+  leaves `attention` and `nowSenders` out of the document, and every
+  account's attention with them: all or nothing, so the widget falls
+  back to unread rather than reading a partial count.
+- **L9.** `internal/attention` gives each account its own generation,
+  moved by a load or a write of that account, and `Engine.Snapshot`:
+  sorted (On and ok), the generation and the verdicts, one lock
+  acquisition. Verdict maps are copy-on-write (every change clones), so
+  a snapshot shares the map and reads levels with no lock at all. The
+  global `Generation` and `web.Attention.Highest`/`Generation` went;
+  `Engine.Highest` stays, as a snapshot's.
+- **L3.** `Options.OnHealth` runs (on its own goroutine) whenever an
+  account's health changes, whatever changed it; the server's
+  `AttentionHealth` sends the account's view, a view generation and a
+  status rewrite. `OnChange` is the server's `AttentionChanged` (view and
+  status), as before.
+- **L6.** Within one generation the snapshot makes paging stable. When
+  verdicts change, a pass calls `OnChange` and corrections name their
+  threads, both bumping the view generation, and an open list reloads on
+  that as on new mail. Tests: `TestAttentionEvents`, and the real
+  engine's in `TestAttentionRealEngine`. Nothing further was done:
+  offsets moving between two page loads across generations is the same
+  as new mail arriving on any list.
+- **L7** (pre-existing: Inbox did the same before attention). A row taken
+  by archive, trash or spam remembers the list URL it came from; an
+  undo puts it back only on that page, and otherwise refetches the list
+  (`triage.putBack`).
+- **L10.** The hello carries `stations` (the server's `attnAny`; a client
+  daemon passes on the server's once it has one, and leaves it out
+  before). A page whose tube disagrees reloads, once per epoch
+  (`triage.stationsMoved`), which also rebuilds its key help.
+- **L11.** The client keeps attention only if each block adds up to the
+  `unread` beside it and the document's are its accounts' (an account
+  without a block counting its unread as today); otherwise it drops
+  attention and `nowSenders` together and keeps the rest.
+- **L12.** The widget's own-property test passes the constructed object
+  straight to `model`; without the guard it fails.

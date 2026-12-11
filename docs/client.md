@@ -468,6 +468,20 @@ owns completely (R14):
 - `link`, `reason` and `update` are computed locally from **local reason
   codes** (an enum). No text from the server goes into them. Account
   names and sender names *are* the server's text, bounded and plain (N14).
+- `attention` (the document's and each account's) and `nowSenders`
+  (docs/attention.md "The bar") are carried when they hold to shape: an
+  object of exactly `now`, `today`, `later` and `never`, each once, each a
+  plain integer up to 1,000,000, read by token; names as `senders` are.
+  So does attention that doesn't add up: each block's four must sum to
+  the `unread` beside it, and the document's must be its accounts' (an
+  account without a block counting its unread as today). An off-shape or
+  inconsistent document-level `attention` drops it, `nowSenders` and
+  every account's together, and the rest of the doc stands, as push
+  does. The account view's `attention` (`mode` from three, `health` from
+  the engine's states) is held the same way. The server's hello carries
+  `stations` (whether the tube has Later and Noise); the daemon passes it
+  on in its own hello once it has one, and leaves it out before. Link
+  protocol 2.
 - **Writes are coalesced** (N14): at most one `status.json` write per
   second, the latest status wins, and at most one decoded status is held
   pending. A server flooding valid events costs a parse each, not a disk

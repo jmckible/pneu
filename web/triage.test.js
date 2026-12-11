@@ -102,6 +102,12 @@ test('removes: which views lose the row', () => {
   assert.equal(T.removes('spam', 'spam'), false);
   for (const v of ['spam', 'trash', 'all']) assert.equal(T.removes('archive', v), false); // -inbox: still matches
   assert.equal(T.removes('star', 'inbox'), false);
+  // Later and Noise are the inbox cut by attention: they lose the row as it does.
+  for (const v of ['later', 'noise']) {
+    for (const a of ['archive', 'trash', 'spam']) assert.equal(T.removes(a, v), true, a + ' in ' + v);
+    for (const a of ['star', 'unstar', 'unread', 'read']) assert.equal(T.removes(a, v), false, a + ' in ' + v);
+  }
+  for (const v of ['__proto__', 'constructor', 'toString', undefined]) assert.equal(T.removes('archive', v), false);
 });
 
 test('retryAfter', () => {
@@ -123,7 +129,7 @@ test('skip: trash is a no-op in trash and refused in spam', () => {
 test('pathKind: threads, index views, everything else', () => {
   assert.equal(T.pathKind('/t/personal/0000000000000abc'), 'thread');
   assert.equal(T.pathKind('/t/work%20mail/ab'), 'thread');
-  for (const p of ['/', '/starred', '/sent', '/spam', '/trash', '/all', '/search?q=from%3Ax', '/?page=2']) assert.equal(T.pathKind(p), 'list', p);
+  for (const p of ['/', '/starred', '/sent', '/spam', '/trash', '/all', '/later', '/noise?page=2', '/search?q=from%3Ax', '/?page=2']) assert.equal(T.pathKind(p), 'list', p);
   for (const p of ['/compose', '/reply/p/x', '/t/p', '/t/p/x/y', '', undefined, '/starred/x']) assert.equal(T.pathKind(p), null, String(p));
 });
 
@@ -289,4 +295,25 @@ test('threadPatch: kept messages out of order, or an id twice, refuse', () => {
 
 test('threadPatch: ids are data, not prototype keys', () => {
   assert.deepEqual(T.threadPatch([], [{ id: 'constructor', sig: '1' }]), [{ old: -1, keep: false }]);
+});
+
+test('putBack: an undone row goes back only on the page it left', () => {
+  const h = { el: {}, index: 3, url: '/later' };
+  assert.equal(T.putBack(h, '/later'), true);
+  assert.equal(T.putBack(h, '/later?page=1'), false, 'the split paged on: refetch');
+  assert.equal(T.putBack(h, '/'), false);
+  assert.equal(T.putBack({ el: {}, index: 3 }, '/'), false);
+  assert.equal(T.putBack(null, '/'), false);
+});
+
+test('stationsMoved: a tube the hello disagrees with reloads, once per epoch', () => {
+  assert.equal(T.stationsMoved({ epoch: 'e2', stations: false }, true, null), true, 'restarted with attention off');
+  assert.equal(T.stationsMoved({ epoch: 'e2', stations: true }, false, 'e1'), true, 'restarted with attention on');
+  assert.equal(T.stationsMoved({ epoch: 'e2', stations: false }, true, 'e2'), false, 'already reloaded for it');
+  assert.equal(T.stationsMoved({ epoch: 'e2', stations: true }, true, null), false);
+  assert.equal(T.stationsMoved({ epoch: 'e2', stations: false }, false, null), false);
+  // A client daemon before the server's hello says nothing; anything but a boolean is nothing.
+  for (const h of [{ epoch: 'e2' }, { epoch: 'e2', stations: 'false' }, { epoch: 'e2', stations: 0 }, { stations: false }, null]) {
+    assert.equal(T.stationsMoved(h, true, null), false, JSON.stringify(h));
+  }
 });

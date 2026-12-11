@@ -31,6 +31,9 @@ type Account struct {
 	Name    string
 	Maildir string // lieer's mail dir: message files are opened only inside it
 	Mail    Mail
+	// Model is the account's configured model (config.Attention.Model):
+	// "" for the rules alone, config.ModelClaude or config.ModelExec.
+	Model string
 }
 
 // Options configure an Engine.
@@ -47,6 +50,10 @@ type Options struct {
 	// OnChange runs after a pass that changed what a list shows, once per
 	// pass. Corrections don't call it: their caller names the threads.
 	OnChange func(account string)
+	// OnHealth runs, on a goroutine of its own, whenever an account's
+	// Health changes, whatever changed it: a health that leaves or reaches
+	// ok sorts the account's inbox differently with no verdict changed.
+	OnHealth func(account string)
 	Now      func() time.Time
 }
 
@@ -95,6 +102,7 @@ type Engine struct {
 	own      map[string]bool
 	readOnly func(string) bool
 	onChange func(string)
+	onHealth func(string)
 	now      func() time.Time
 	accts    map[string]*acct
 	// lock is the directory's daemon.lock, held for the engine's life; nil
@@ -109,6 +117,7 @@ type acct struct {
 	name    string
 	maildir string
 	mail    Mail
+	model   string
 	kick    chan struct{}
 	// stale: the known set is reread before its next use (Kick sets it).
 	stale atomic.Bool
@@ -120,6 +129,11 @@ type acct struct {
 	writeErr bool
 	mailErr  bool
 	fullErr  bool
+	// gen moves on with every change to the account's verdicts in memory
+	// (a load or a write), for readers that cache what they decide.
+	gen uint64
+	// health is the last Health reported to OnHealth (noteLocked).
+	health Health
 }
 
 // New takes the attention directory's lock and loads each account's
@@ -128,7 +142,7 @@ type acct struct {
 // with HealthStore, and its next pass tries again. Close releases the lock.
 func New(o Options) *Engine {
 	e := &Engine{dir: o.Dir, verifier: o.Verifier, own: map[string]bool{}, readOnly: o.ReadOnly,
-		onChange: o.OnChange, now: o.Now, accts: map[string]*acct{}}
+		onChange: o.OnChange, onHealth: o.OnHealth, now: o.Now, accts: map[string]*acct{}}
 	if e.verifier == nil {
 		e.verifier = unsub.NewVerifier()
 	}
@@ -139,7 +153,7 @@ func New(o Options) *Engine {
 		e.own[strings.ToLower(a)] = true
 	}
 	for _, a := range o.Accounts {
-		ac := &acct{name: a.Name, maildir: a.Maildir, mail: a.Mail, kick: make(chan struct{}, 1)}
+		ac := &acct{name: a.Name, maildir: a.Maildir, mail: a.Mail, model: a.Model, kick: make(chan struct{}, 1), health: HealthOK}
 		ac.stale.Store(true)
 		e.accts[a.Name] = ac
 	}
@@ -171,9 +185,12 @@ func (e *Engine) loadLocked(a *acct) bool {
 			log.Printf("attention %s: %v", a.name, err)
 		}
 		a.storeErr = true
+		e.noteLocked(a)
 		return false
 	}
 	a.file, a.storeErr = f, false
+	a.gen++
+	e.noteLocked(a)
 	return true
 }
 
@@ -255,6 +272,69 @@ func (e *Engine) On(account string) bool {
 	return ok && e.lock != nil
 }
 
+// Model is the account's configured model: "" for the rules alone, or
+// the backend's name (config.ModelClaude, config.ModelExec).
+func (e *Engine) Model(account string) string {
+	if a, ok := e.accts[account]; ok {
+		return a.model
+	}
+	return ""
+}
+
+// Snapshot is one account's verdicts as of one moment, read under one
+// lock: whether its inbox is sorted by them (On, and Health ok), its
+// generation, and the verdicts themselves. A reader caches what it works
+// out from a snapshot until the generation moves. The verdict map is
+// never written once it is the account's (every change clones it), so a
+// snapshot shares it.
+type Snapshot struct {
+	Sorted bool
+	Gen    uint64
+	level  func(id string) (Level, bool)
+}
+
+// MakeSnapshot is a snapshot of the given verdicts, for a fake engine.
+func MakeSnapshot(sorted bool, gen uint64, levels map[string]Level) Snapshot {
+	return Snapshot{Sorted: sorted, Gen: gen, level: func(id string) (Level, bool) { l, ok := levels[id]; return l, ok }}
+}
+
+// Snapshot is the account's snapshot; off or unreadable, an unsorted one
+// with no verdicts.
+func (e *Engine) Snapshot(account string) Snapshot {
+	a, ok := e.accts[account]
+	if !ok || e.lock == nil {
+		return Snapshot{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	snap := Snapshot{Sorted: e.healthLocked(a) == HealthOK, Gen: a.gen}
+	if !a.storeErr {
+		verdicts := a.file.Verdicts
+		snap.level = func(id string) (Level, bool) { v, ok := verdicts[id]; return v.Attention, ok }
+	}
+	return snap
+}
+
+// Highest is the highest attention among the messages, an unjudged one
+// counting as Today: a thread's attention, from its inbox messages' ids.
+// No verdicts (attention off, the file unreadable) or no ids, it is Today.
+func (s Snapshot) Highest(ids []string) Level {
+	if s.level == nil || len(ids) == 0 {
+		return Today
+	}
+	best := Never
+	for _, id := range ids {
+		l, ok := s.level(id)
+		if !ok {
+			l = Today
+		}
+		if l.rank() > best.rank() {
+			best = l
+		}
+	}
+	return best
+}
+
 // Health is the account's state.
 func (e *Engine) Health(account string) Health {
 	a, ok := e.accts[account]
@@ -266,6 +346,20 @@ func (e *Engine) Health(account string) Health {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return e.healthLocked(a)
+}
+
+// noteLocked reports a change of the account's health to OnHealth.
+func (e *Engine) noteLocked(a *acct) {
+	if h := e.healthLocked(a); h != a.health {
+		a.health = h
+		if e.onHealth != nil {
+			go e.onHealth(a.name)
+		}
+	}
+}
+
+func (e *Engine) healthLocked(a *acct) Health {
 	switch {
 	case a.storeErr:
 		return HealthStore
@@ -299,26 +393,7 @@ func (e *Engine) Verdict(account, id string) (Verdict, bool) {
 // With attention off or the file unreadable it is Today, so the thread
 // shows in Inbox.
 func (e *Engine) Highest(account string, ids []string) Level {
-	a, ok := e.accts[account]
-	if !ok || e.lock == nil {
-		return Today
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.storeErr || len(ids) == 0 {
-		return Today
-	}
-	best := Never
-	for _, id := range ids {
-		l := Today
-		if v, ok := a.file.Verdicts[id]; ok {
-			l = v.Attention
-		}
-		if l.rank() > best.rank() {
-			best = l
-		}
-	}
-	return best
+	return e.Snapshot(account).Highest(ids)
 }
 
 // writeLocked makes next the account's file, on disk first, evicting
@@ -331,6 +406,7 @@ func (e *Engine) writeLocked(a *acct, next File) error {
 			log.Printf("attention %s: %v", a.name, err)
 		}
 		a.fullErr = true
+		e.noteLocked(a)
 		return err
 	}
 	a.fullErr = false
@@ -339,6 +415,8 @@ func (e *Engine) writeLocked(a *acct, next File) error {
 	if errors.As(err, &renamed) {
 		log.Printf("attention %s: %v", a.name, err)
 		a.file, a.writeErr = next, true
+		a.gen++
+		e.noteLocked(a)
 		return nil
 	}
 	if err != nil {
@@ -346,9 +424,12 @@ func (e *Engine) writeLocked(a *acct, next File) error {
 			log.Printf("attention %s: %v", a.name, err)
 		}
 		a.writeErr = true
+		e.noteLocked(a)
 		return err
 	}
 	a.file, a.writeErr = next, false
+	a.gen++
+	e.noteLocked(a)
 	return nil
 }
 
@@ -513,6 +594,7 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 	}
 	a.mu.Lock()
 	a.mailErr = false
+	e.noteLocked(a)
 	a.mu.Unlock()
 }
 
@@ -569,6 +651,7 @@ func (e *Engine) mailFailed(ctx context.Context, a *acct, err error) {
 	log.Printf("attention %s: %v", a.name, err)
 	a.mu.Lock()
 	a.mailErr = true
+	e.noteLocked(a)
 	a.mu.Unlock()
 }
 

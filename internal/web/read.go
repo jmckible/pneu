@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"log"
 	"maps"
+	"math"
 	"mime"
 	"net/http"
 	"net/mail"
@@ -22,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/notmuch"
 )
 
@@ -47,6 +49,9 @@ type row struct {
 	Date       string
 	ISO        string
 	Title      string // absolute local date, for the tooltip
+	// Attn is the thread's attention (data-attn) on Inbox, Later and Noise,
+	// for an account whose inbox is sorted by it; "" otherwise.
+	Attn attention.Level
 }
 
 type listPage struct {
@@ -60,6 +65,10 @@ type listPage struct {
 	// or none), for the pager row's timeline (viewOldest; rendered by
 	// OldestISO; app.js updatePager). Only a paged list carries it.
 	Oldest int64
+	// Unsorted is set on the last page of an attention list when a sorted
+	// inbox was over snapBound: the date before which its mail isn't in
+	// Inbox, Later or Noise (All has it).
+	Unsorted string
 }
 
 // OldestISO is Oldest as data-oldest: RFC 3339 in the server's zone, as
@@ -88,14 +97,20 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 				title = query
 			}
 		}
-		page, _ := strconv.Atoi(q.Get("page"))
+		// A page out of range (ErrRange is the largest int) reads as past
+		// the end: merged searches nothing.
+		page, err := strconv.Atoi(q.Get("page"))
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			page = 0
+		}
 		page = max(page, 0)
 
 		data := listPage{Page: s.page(r, title, userQuery, s.viewLabel())}
 		data.View = view
 		status := http.StatusOK
 		if strings.TrimSpace(query) != "" {
-			threads, more, errs := s.merged(r, query, page)
+			m := s.merged(r, query, page, attnViews[view])
+			threads, more, errs := m.threads, m.more, m.errs
 			selves := s.selves(r.Context())
 			var to map[string]string
 			if view == "sent" {
@@ -106,6 +121,7 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 				if v, ok := to[t.Account+"/"+t.Thread]; ok {
 					rw.Authors, rw.AllAuthors = v, v
 				}
+				rw.Attn = m.levels[t.Account+"/"+t.Thread]
 				data.Rows = append(data.Rows, rw)
 			}
 			if len(errs) > 0 {
@@ -132,12 +148,16 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 				return path + "?" + v.Encode()
 			}
 			if page > 0 {
-				data.Prev = pageURL(page - 1)
+				data.Prev = pageURL(min(page-1, maxListPage))
 			}
 			if more {
 				data.Next = pageURL(page + 1)
+			} else if m.unsorted > 0 {
+				data.Unsorted = time.Unix(m.unsorted, 0).Local().Format("Jan 2, 2006")
 			}
-			if data.Paged() && len(data.Rows) > 0 {
+			// A list cut by attention has no exact oldest short of reading
+			// every thread: its timeline stays hidden.
+			if data.Paged() && len(data.Rows) > 0 && !m.cut {
 				data.Oldest = s.viewOldest(r.Context(), data.Label, query, view == "search")
 			}
 		}
@@ -148,31 +168,96 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 	}
 }
 
+// mergedList is one page of a merged view. levels are the threads'
+// attention ("account/thread"), for an account sorted by it; cut says
+// attention cut the list, so it isn't query's every thread. unsorted, when
+// some sorted account's inbox is over snapBound, is the date before which
+// its mail isn't in any of the attention lists.
+type mergedList struct {
+	threads  []notmuch.ThreadSummary
+	levels   map[string]attention.Level
+	more     bool
+	cut      bool
+	unsorted int64
+	errs     []error
+}
+
+// maxListPage bounds ?page=: past it a list is empty, as past its end, and
+// nothing is searched.
+const maxListPage = 10000
+
+// pageInRange says page can be searched: within maxListPage, and its
+// (page+1)*per+1 threads an int.
+func pageInRange(page, per int) bool {
+	return page >= 0 && page <= maxListPage && per > 0 && page < (math.MaxInt-1)/per-1
+}
+
 // merged runs query on every account, newest first. Each account returns
 // its first (page+1)*PerPage+1 threads, so the merged slice for this page is
 // exact and one extra says whether a next page exists. Ties break on account
 // order, then thread id.
-func (s *Server) merged(r *http.Request, query string, page int) ([]notmuch.ThreadSummary, bool, []error) {
+//
+// levels non-nil makes it one of the attention lists (attnViews): an account
+// sorted by attention gives its first threads at those levels from its
+// inbox snapshot (scan), which is the whole inbox, so the merge is as exact
+// as an unsorted one; any other gives its every inbox thread to a list that
+// shows today (Inbox) and none to the others.
+func (s *Server) merged(r *http.Request, query string, page int, levels []attention.Level) mergedList {
 	per := s.PerPage
+	out := mergedList{cut: levels != nil}
+	if !pageInRange(page, per) {
+		return out
+	}
 	limit := (page+1)*per + 1
-	results := make([][]notmuch.ThreadSummary, len(s.Accounts))
-	errs := make([]error, len(s.Accounts))
+	type result struct {
+		threads []notmuch.ThreadSummary
+		levels  []attention.Level
+		sorted  bool
+		cut     int64
+		err     error
+	}
+	results := make([]result, len(s.Accounts))
 	var wg sync.WaitGroup
 	for i, a := range s.Accounts {
-		wg.Go(func() {
-			results[i], errs[i] = a.Search(r.Context(), query, notmuch.SearchOpts{Limit: limit})
-		})
+		switch {
+		case levels != nil && s.attnActive(a.Name):
+			results[i].sorted = true
+			wg.Go(func() {
+				res := &results[i]
+				v, _, err := s.scan(r.Context(), a, scanInbox)
+				if res.err = err; err == nil {
+					in := v.(*inboxSnap)
+					res.threads, res.levels = in.pick(levels, limit)
+					res.cut = in.cut
+				}
+			})
+		case levels != nil && !slices.Contains(levels, attention.Today):
+		default:
+			wg.Go(func() {
+				results[i].threads, results[i].err = a.Search(r.Context(), query, notmuch.SearchOpts{Limit: limit})
+			})
+		}
 	}
 	wg.Wait()
 	var all []notmuch.ThreadSummary
-	var failed []error
-	for i := range s.Accounts {
-		if errs[i] != nil {
-			log.Printf("search %q: %v", query, errs[i])
-			failed = append(failed, errs[i])
+	for i, a := range s.Accounts {
+		res := results[i]
+		if res.err != nil {
+			log.Printf("search %q: %v", query, res.err)
+			out.errs = append(out.errs, res.err)
 			continue
 		}
-		all = append(all, results[i]...)
+		all = append(all, res.threads...)
+		for j, l := range res.levels {
+			if out.levels == nil {
+				out.levels = map[string]attention.Level{}
+			}
+			out.levels[a.Name+"/"+res.threads[j].Thread] = l
+		}
+		out.unsorted = max(out.unsorted, res.cut)
+	}
+	if levels != nil && !slices.ContainsFunc(results, func(r result) bool { return r.sorted }) && slices.Contains(levels, attention.Today) {
+		out.cut = false // no account sorted: Inbox is tag:inbox, as it always was
 	}
 	slices.SortStableFunc(all, func(a, b notmuch.ThreadSummary) int {
 		return cmp.Or(
@@ -182,9 +267,9 @@ func (s *Server) merged(r *http.Request, query string, page int) ([]notmuch.Thre
 		)
 	})
 	start, end := page*per, (page+1)*per
-	more := len(all) > end
-	all = all[min(start, len(all)):min(end, len(all))]
-	return all, more, failed
+	out.more = len(all) > end
+	out.threads = all[min(start, len(all)):min(end, len(all))]
+	return out
 }
 
 func (s *Server) row(t notmuch.ThreadSummary, me self) row {

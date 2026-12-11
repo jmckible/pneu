@@ -22,9 +22,10 @@ them here if they're wrong.
   - *The tube, top to bottom.* pneu's mark (18px; the sync status, below),
     then the stations down a 1px vertical line: the search station `/`,
     then `1` Inbox, `2` Starred, `3` Sent, `4` All (Gmail's All Mail:
-    everything but spam and trash; `/all`), then a dashed stretch of the
-    line (the drop, 22px of extra room), then `5` Spam and `6` Trash in a
-    slightly dimmer label colour. Each station has a 5px dot on the line;
+    everything but spam and trash; `/all`), then, only while some account
+    has attention on (docs/attention.md), `7` Later and `8` Noise, then a
+    dashed stretch of the line (the drop, 22px of extra room), then `5`
+    Spam and `6` Trash in a slightly dimmer label colour. Each station has a 5px dot on the line;
     its key number is a superscript fused to the name (btop-style), muted,
     the accent on the active station, and all of them accent while the
     tube is hovered. Every station's name is also its `title`. No counts.
@@ -42,8 +43,9 @@ them here if they're wrong.
     the new view's label lights at about three quarters of the trip. Only
     a station-to-station navigation animates (tube.js skips the transition
     on the old page, before anything is captured, for anything else: a
-    thread, compose, paging, the same view again), and nothing animates
-    under reduced motion. Keys and clicks don't wait for it: only the
+    thread, compose, paging, the same view again; and the new page skips
+    it when its station isn't on the tube, as `/later` with attention
+    off), and nothing animates under reduced motion. Keys and clicks don't wait for it: only the
     capsule is captured, so the new page is live under it from its first
     frame.
   - *A thread keeps its station.* A thread page (narrow, or split before
@@ -62,7 +64,7 @@ them here if they're wrong.
     returns there. `/` there edits the query.
   - *Folded.* When there isn't room the tube folds to `7ch`: only the
     mark, the `/` and each station's icon stay (a tray, a star, a paper
-    plane, a stack, a stop sign, a bin), its digit a superscript before
+    plane, a stack, a clock, a muted bell, a stop sign, a bin), its digit a superscript before
     it as on the open tube, on the same line with the capsule and the drop; the names are the
     stations' titles; the foot hides, so
     the mark's colour carries the sync status alone; the search field
@@ -147,7 +149,9 @@ them here if they're wrong.
 - **Keyboard-first.** A cursor row is always present in index views and is
   the primary visual state. Mouse works everywhere but nothing is mouse-only.
 - **Keys (HEY navigation, Gmail actions).**
-  Views: `1` Inbox · `2` Starred · `3` Sent · `4` All · `5` Spam · `6` Trash.
+  Views: `1` Inbox · `2` Starred · `3` Sent · `4` All · `5` Spam · `6` Trash
+  · `7` Later · `8` Noise (these two only while their stations are on the
+  tube; otherwise the keys do nothing and `?` leaves them out).
   Move: `j/k` (or `↓/↑`) rows (list) or scroll three lines (thread) · `g/G` first
   and last row · `>`/`<` older and newer page (`<` lands on the last row) ·
   `n/p` messages · `Space`/`Shift+Space` page the thread · `Enter`/`o` open
@@ -242,7 +246,11 @@ them here if they're wrong.
   The details (Esc or a click closes them; the `?` overlay leads with
   the same) give, per account, the last sync as a time
   and an age, whether it's checking now or queued, failures and the last
-  error, and its instant mail (docs/push.md D7): `Instant: delivering ·
+  error, its attention (`Attention: off`, `Attention: on · rules only, no
+  model`, `… · rules, then Claude (Anthropic, through the claude CLI)` or
+  `… · rules, then your own program`, and, when the engine isn't healthy,
+  why in words and that everything shows in Inbox), and its instant mail
+  (docs/push.md D7): `Instant: delivering ·
   last message 2m ago`, `Instant: listening · no message since pneu
   started`, `Instant: quiet · nothing in 24h`, `Instant: starting`, `Instant:
   off`, or `Instant: failing — <reason in words>` with the command that
@@ -310,7 +318,13 @@ them here if they're wrong.
   The mark in the bar's foreground at rest, the accent with the unread
   count, the urgent colour when the count can't be trusted; a first
   download shows its percent in place of the count; `style: Minimal` shows
-  only unread mail or a warning. It reads only `status.json`: version 1
+  only unread mail or a warning. With attention (docs/attention.md "The
+  bar": `attention` in the file) the number, the accent and Minimal's
+  mark go by `attention.now`, the threads that want you now, and the
+  tooltip's count line names their senders (`3 for now · Ann, Bo`, from
+  `nowSenders`) with a second line for the unread total (`11 unread in
+  all`); without it, or with it malformed, all of this is the unread
+  count as before. It reads only `status.json`: version 1
   (a server's) or 2 (a client's, docs/client.md). Warning: no readable
   file, this machine's pneu stopped or silent for 20 minutes, an account
   failing, needing re-auth or not set up, and on a client the server out
@@ -344,8 +358,28 @@ them here if they're wrong.
 
 ## Index views
 
-Inbox (default), Starred, Sent, All (All Mail), Spam, Trash. Same
-template, different query. Paginated (`<`/`>`, 50 threads a page).
+Inbox (default), Starred, Sent, All (All Mail), Spam, Trash, and with
+attention Later and Noise. Same template, different query. Paginated
+(`<`/`>`, 50 threads a page).
+
+- **Inbox, Later and Noise** are all `tag:inbox`, cut by each thread's
+  attention (docs/attention.md "Threads and lists"): Inbox shows `now` and
+  `today`, Later `later`, Noise `never`, so a thread is in exactly one.
+  Only an account whose attention is on and healthy is cut; any other
+  gives every inbox thread to Inbox and none to the others, and with no
+  account cut Inbox is the plain query it always was. `/later` and
+  `/noise` exist with attention off, as empty lists. A cut account's
+  inbox is read whole, each thread with its level, into a snapshot kept
+  until the database or the account's verdicts change, and all three
+  lists page through it. Past 20,000 threads the oldest aren't sorted:
+  none of the three shows them, and the last page of each says `Mail
+  before <date> isn't sorted here · All has it` (and `>` there says the
+  same in place of "No older mail"). Its rows carry `data-attn`, the
+  thread's attention, only for an account that is cut, and a thread at
+  `now` has its sender in the accent; nothing else about a row changes.
+  Its `data-oldest` is empty, so its pager shows the span without the
+  timeline. A page past 10,000, on any list, is past the end: empty,
+  with only a way back.
 A paged list's `main.list` carries `data-paged` and `data-oldest`, the
 view's oldest message date (RFC 3339 in the server's zone, as the rows'
 `<time datetime>`, empty when unknown): one notmuch search
@@ -392,7 +426,8 @@ it unknown and uncached. An unpaged list never asks.
   as Gmail does. Sent shows `To: …` instead: the recipients of the thread's
   newest sent message, `me` for the account's own address.
 - **Row states:** unread (bold + accent), starred (glyph before authors),
-  cursor (background), selected (checkbox glyph + background), all combinable.
+  cursor (background), selected (checkbox glyph + background), for now
+  (sender in the accent, above), all combinable.
 - **Dates:** time if today, weekday if this week, `Mon D` this year, else
   `YYYY-MM-DD`. Full timestamp on hover. *default*
 - **Star toggle** is the glyph; clickable and `s`.

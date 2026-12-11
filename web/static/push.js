@@ -1,6 +1,7 @@
-// push.js — the pure half of the sync details' instant mail lines and
-// polling note (docs/push.md D7): an account's push health in words, the
-// command that fixes it, and the poll delay as the engine has it. No DOM;
+// push.js — the pure half of the sync details' instant mail lines,
+// attention lines and polling note (docs/push.md D7, docs/attention.md):
+// an account's push health in words, the command that fixes it, its
+// attention, and the poll delay as the engine has it. No DOM;
 // app.js builds the nodes with textContent and web/push.test.js runs
 // these under node --test. Nothing here touches the status line: push
 // never turns anything red, and only R shows Checking….
@@ -89,7 +90,32 @@
     return { foot: 'Checks every ' + every(base), per: per };
   }
 
-  var api = { line: line, poll: poll, every: every };
+  // An account view's attention (web.AttentionView, absent when off): the
+  // mode and, when not ok, the engine's health, both closed sets. Any
+  // health but ok sends the account's mail to Inbox (docs/attention.md).
+  var MODES = {
+    rules: 'on · rules only, no model',
+    claude: 'on · rules, then Claude (Anthropic, through the claude CLI)',
+    exec: 'on · rules, then your own program',
+  };
+  var HEALTH = {
+    'store-unreadable': "its verdict file doesn't read",
+    'store-unwritable': 'the last write of its verdicts failed',
+    'mail-unreadable': "its last pass couldn't read the mail",
+    'store-locked': 'another pneu holds the verdicts',
+    'store-full': 'your own verdicts fill its file, so new mail goes unjudged',
+  };
+
+  function attention(v) {
+    var a = v && typeof v === 'object' ? v : {};
+    if (typeof a.mode !== 'string' || !own(MODES, a.mode)) return 'Attention: off';
+    var text = 'Attention: ' + MODES[a.mode];
+    if (a.health === undefined) return text;
+    var why = typeof a.health === 'string' && own(HEALTH, a.health) ? HEALTH[a.health] : 'something went wrong';
+    return text + ' — ' + why + '; everything shows in Inbox';
+  }
+
+  var api = { line: line, poll: poll, every: every, attention: attention };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else (root.Pneu = root.Pneu || {}).push = api;
 })(this);

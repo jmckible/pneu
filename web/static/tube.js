@@ -22,9 +22,11 @@
   'use strict';
 
   // The stations top to bottom (server.go navViews): the search station,
-  // the main line, then the bins below the drop.
-  var STATIONS = ['q', '1', '2', '3', '4', '5', '6'];
-  var PATHS = { '/': '1', '/starred': '2', '/sent': '3', '/all': '4', '/spam': '5', '/trash': '6' };
+  // the main line (7 Later and 8 Noise only while some account has
+  // attention on), then the bins below the drop. A station missing from
+  // the page has no capsule to move: the trip is skipped (capsule()).
+  var STATIONS = ['q', '1', '2', '3', '4', '7', '8', '5', '6'];
+  var PATHS = { '/': '1', '/starred': '2', '/sent': '3', '/all': '4', '/later': '7', '/noise': '8', '/spam': '5', '/trash': '6' };
 
   // stationOf is the station a URL shows: a view's, the search station's
   // for a search with a query, else null (a thread, compose, an empty

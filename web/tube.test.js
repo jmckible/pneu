@@ -14,6 +14,8 @@ test('stationOf: views by path (server.go navViews), a search only with a query'
   assert.equal(X.stationOf('/all'), '4');
   assert.equal(X.stationOf('/spam'), '5');
   assert.equal(X.stationOf('/trash'), '6');
+  assert.equal(X.stationOf('/later'), '7');
+  assert.equal(X.stationOf('/noise?page=3'), '8');
   assert.equal(X.stationOf('/search?q=cabin'), 'q');
   assert.equal(X.stationOf('/search?q=%20'), null);
   assert.equal(X.stationOf('/search'), null);
@@ -22,7 +24,8 @@ test('stationOf: views by path (server.go navViews), a search only with a query'
 });
 
 test('STATIONS: search at the top, then the main line, the bins below the drop', () => {
-  assert.deepEqual(X.STATIONS, ['q', '1', '2', '3', '4', '5', '6']);
+  // Later and Noise after All, keeping their own keys (docs/attention.md).
+  assert.deepEqual(X.STATIONS, ['q', '1', '2', '3', '4', '7', '8', '5', '6']);
 });
 
 test('animates: only a trip between two different stations', () => {
@@ -33,6 +36,14 @@ test('animates: only a trip between two different stations', () => {
   assert.equal(X.animates(null, '2'), false, 'from compose');
   assert.equal(X.animates('2', null), false, 'to a thread or compose');
   assert.equal(X.animates('2', 'x'), false);
+  assert.equal(X.animates('4', '7'), true, 'to Later');
+  assert.equal(X.animates('8', '1'), true, 'from Noise');
+  assert.equal(X.animates('7', '8'), true);
+});
+
+test('cameFrom: Later and Noise are lists a thread keeps lit', () => {
+  assert.equal(X.cameFrom(JSON.stringify({ list: '/noise', thread: '/t/work/0a' }), null, '/t/work/0a'), '/noise');
+  assert.equal(X.cameFrom(null, '/later?page=1', '/t/work/0a'), '/later?page=1');
 });
 
 test('flight: longer trips last longer and stretch more, within bounds', () => {

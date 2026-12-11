@@ -275,6 +275,60 @@ test('push: carried in the file, ignored by the widget', () => {
   assert.deepEqual(ids(failing), ['open', 'reset']);
 });
 
+test('attention: the number is attention.now, the tooltip names who and says the unread total', () => {
+  const att = { attention: { now: 2, today: 5, later: 3, never: 1 }, nowSenders: ['Ann', '<b>Bo</b>\u202e'], unread: 11, senders: ['Cy'] };
+  for (const make of [(o) => v1(o), (o) => v2({}, o)]) {
+    const mm = m(make(att));
+    assert.equal(mm.attention, true);
+    assert.equal(mm.count, 2);
+    assert.equal(mm.unread, 11);
+    assert.equal(S.tooltip(mm, fmt), '2 for now · Ann, <b>Bo</b>\n11 unread in all');
+  }
+  assert.equal(S.tooltip(m(v1({ attention: { now: 0, today: 0, later: 0, never: 0 }, unread: 0 })), fmt), 'Nothing for now\nNo unread mail');
+  assert.equal(S.tooltip(m(v1({ attention: { now: 5, today: 0, later: 0, never: 0 }, nowSenders: ['A', 'B', 'C', 'D'], unread: 5 })), fmt),
+    '5 for now · A, B, C +2\n5 unread in all');
+  assert.equal(S.tooltip(m(v1({ attention: { now: 4 }, unread: 9 })), fmt), '4 for now\n9 unread in all');
+  // Stale counts say so on the number's line.
+  assert.match(S.tooltip(m(v2({ statusAt: ago(25) }, att)), fmt), /^2 for now · Ann, <b>Bo<\/b> \(as of 11:35\)\n11 unread in all$/m);
+  // nowSenders without attention mean nothing.
+  assert.equal(S.tooltip(m(v1({ nowSenders: ['Eve'], unread: 1, senders: ['Ann'] })), fmt), '1 unread · Ann');
+});
+
+test('attention: anything malformed reads exactly as without it', () => {
+  const base = { unread: 3, senders: ['Ann'] };
+  for (const bad of [null, 7, 'now', [], [2], {}, { now: -1 }, { now: 1.5 }, { now: '2' }, { now: null }, { now: NaN },
+    { now: 1e7 }, { now: true }, { today: 2 }, Object.create({ now: 2 })]) {
+    for (const make of [(o) => v1(o), (o) => v2({}, o)]) {
+      const plain = m(make(base));
+      const doc = make(base);
+      doc.attention = bad;
+      doc.nowSenders = ['Eve'];
+      const mm = S.model(S.parse(JSON.stringify(doc)), false, now);
+      assert.equal(mm.attention, false, JSON.stringify(bad));
+      assert.equal(mm.count, 3);
+      assert.equal(S.tooltip(mm, fmt), S.tooltip(plain, fmt), JSON.stringify(bad));
+      assert.deepEqual(ids(mm), ids(plain));
+    }
+  }
+  // Straight to model, not through JSON (which drops what isn't own): an
+  // inherited now is no now, nor one behind an own __proto__ key.
+  for (const att of [Object.create({ now: 2 }), Object.create(Object.create({ now: 2 }))]) {
+    const doc = v1({ unread: 3, senders: ['Ann'], nowSenders: ['Eve'] });
+    doc.attention = att;
+    const mm = S.model(doc, false, now);
+    assert.equal(mm.attention, false);
+    assert.equal(mm.count, 3);
+  }
+  const own = v1({ unread: 3, senders: ['Ann'] });
+  own.attention = JSON.parse('{"__proto__":{"now":4}}');
+  assert.equal(S.model(own, false, now).attention, false);
+  // A __proto__ key from the file is an own key named __proto__, not now.
+  assert.equal(m(v1(Object.assign(base, { attention: JSON.parse('{"__proto__":{"now":4}}') }))).attention, false);
+  // Names that aren't strings are skipped; the rest are cleaned.
+  const mm = m(v1({ attention: { now: 3 }, nowSenders: [7, null, { a: 1 }, 'Zo\u0007e'], unread: 3 }));
+  assert.deepEqual(mm.nowSenders, ['Zoe']);
+});
+
 test('word: a name in a suggested command, or <account>', () => {
   assert.equal(S.word('work'), 'work');
   for (const bad of ['$(id)', '`id`', 'a b', '', null, 'x'.repeat(33), '-x', '<b>']) assert.equal(S.word(bad), '<account>', String(bad));

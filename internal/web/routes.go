@@ -131,7 +131,11 @@ var Routes = []Route{
 		Types: map[Policy][]string{PolicyData: {"text/event-stream", "text/plain"}}, Handler: handler((*Server).events)},
 	{Method: "GET", Pattern: "/theme.css", Local: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Handler: handler((*Server).theme)},
+	// Inbox, Later and Noise are tag:inbox cut by attention (attnViews):
+	// Later and Noise exist with attention off, and are empty.
 	listRoute("/{$}", "inbox", "Inbox", "tag:inbox"),
+	listRoute("/later", "later", "Later", "tag:inbox"),
+	listRoute("/noise", "noise", "Noise", "tag:inbox"),
 	listRoute("/starred", "starred", "Starred", "tag:flagged"),
 	listRoute("/sent", "sent", "Sent", "tag:sent"),
 	listRoute("/spam", "spam", "Spam", "tag:spam"),

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,12 +39,12 @@ func TestWebOverLink(t *testing.T) {
 	if resp.StatusCode != 200 || resp.ProtoMajor != 2 || !strings.Contains(body, `data-origin="http://pneu.localhost:7400"`) {
 		t.Fatalf("GET /: %d %s\n%.300s", resp.StatusCode, resp.Proto, body)
 	}
-	if resp.Header.Get(web.ProtocolHeader) != "1" || resp.Header.Get(web.PolicyHeader) != "app" {
+	if resp.Header.Get(web.ProtocolHeader) != strconv.Itoa(web.Protocol) || resp.Header.Get(web.PolicyHeader) != "app" {
 		t.Fatalf("headers %v", resp.Header)
 	}
 
 	for _, p := range []string{"/open?nonce=x", "/theme.css"} {
-		if resp, _, err := get(t, c, h.url(p)); err != nil || resp.StatusCode != 404 || resp.Header.Get(web.ProtocolHeader) != "1" {
+		if resp, _, err := get(t, c, h.url(p)); err != nil || resp.StatusCode != 404 || resp.Header.Get(web.ProtocolHeader) != strconv.Itoa(web.Protocol) {
 			t.Errorf("%s: %v %v", p, resp, err)
 		}
 	}

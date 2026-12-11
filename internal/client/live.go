@@ -67,6 +67,8 @@ type live struct {
 	accounts []web.AccountView
 	status   *web.StatusDoc
 	statusAt time.Time
+	// stations is the server's last hello's, nil before one.
+	stations *bool
 	// skew is what pneu update last found about which build is older
 	// (skew.json); nil when it hasn't, or the file is unusable.
 	skew *update.Cache
@@ -87,7 +89,7 @@ func (d *Daemon) helloLocked() localHello {
 		accts = []web.AccountView{}
 	}
 	return localHello{
-		HelloEvent: web.HelloEvent{Epoch: d.live.epoch, Gen: d.live.gen, Accounts: accts, Status: d.live.status},
+		HelloEvent: web.HelloEvent{Epoch: d.live.epoch, Gen: d.live.gen, Accounts: accts, Status: d.live.status, Stations: d.live.stations},
 		Link:       d.linkViewLocked(),
 	}
 }

@@ -469,7 +469,7 @@ func newAttention(cfg config.Config, accounts []notmuch.Account, syncer *gmi.Eng
 	for i, a := range cfg.Accounts {
 		own = append(own, a.Email)
 		if a.Attention != nil {
-			on = append(on, attention.Account{Name: a.Name, Maildir: accounts[i].Maildir, Mail: accounts[i]})
+			on = append(on, attention.Account{Name: a.Name, Maildir: accounts[i].Maildir, Mail: accounts[i], Model: a.Attention.Model})
 		}
 	}
 	if len(on) == 0 {
@@ -490,10 +490,8 @@ func newAttention(cfg config.Config, accounts []notmuch.Account, syncer *gmi.Eng
 			st, err := syncer.Status(name)
 			return err == nil && st.State != "" && (!st.Pulled || st.State == gmi.StatePulling)
 		},
-		OnChange: func(string) {
-			srv.ViewChanged()
-			srv.StatusChanged()
-		},
+		OnChange: srv.AttentionChanged,
+		OnHealth: srv.AttentionHealth,
 	})
 }
 

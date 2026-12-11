@@ -64,4 +64,19 @@ TestCase {
     w.apply(doc("__proto__"), false)
     compare(w.menuItems.map(function (i) { return i.id }).join(","), "open,reset")
   }
+  // Attention: the number is attention.now and the tooltip names those
+  // senders, then the unread total; without it, the unread count as ever.
+  function test_attention() {
+    w.bar = fakeBar
+    var now = new Date().toISOString()
+    w.apply(JSON.stringify({version: 1, updated: now, running: true, unread: 10, senders: ["Cy"], accounts: [],
+      attention: {now: 3, today: 6, later: 1, never: 0}, nowSenders: ["Ann", "<b>Bo</b>"]}), false)
+    compare(w.count, 3)
+    compare(w.unread, 10)
+    compare(w.tooltip, "3 for now · Ann, <b>Bo</b> +1\n10 unread in all")
+    w.apply(JSON.stringify({version: 1, updated: now, running: true, unread: 10, senders: ["Cy"], accounts: [],
+      attention: {now: "3"}}), false)
+    compare(w.count, 10)
+    compare(w.tooltip, "10 unread · Cy +9")
+  }
 }

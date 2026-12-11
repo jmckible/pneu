@@ -23,6 +23,7 @@ import (
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/wake"
+	"github.com/jmckible/pneu/internal/web"
 )
 
 // fast is a link clock for tests.
@@ -220,23 +221,24 @@ func TestWhoIsMismatch(t *testing.T) {
 
 func TestProtocol(t *testing.T) {
 	keys := linktest.NewKeys(t)
+	cur := strconv.Itoa(web.Protocol)
 	for name, hello := range map[string]string{
 		"other protocol": `{"protocol":99,"epoch":"ab"}`,
-		"bad account":    `{"protocol":1,"epoch":"ab","accounts":[{"name":"-x","email":"a@b"}]}`,
-		"bad email":      `{"protocol":1,"epoch":"ab","accounts":[{"name":"x","email":"a b@c"}]}`,
+		"bad account":    `{"protocol":` + cur + `,"epoch":"ab","accounts":[{"name":"-x","email":"a@b"}]}`,
+		"bad email":      `{"protocol":` + cur + `,"epoch":"ab","accounts":[{"name":"x","email":"a b@c"}]}`,
 		// Names are shown as text on this machine: anything not plain is
 		// refused, never cleaned.
-		"bidi name":    `{"protocol":1,"epoch":"ab","accounts":[{"name":"work\u202egro","email":"a@b.c"}]}`,
-		"newline name": `{"protocol":1,"epoch":"ab","accounts":[{"name":"a\nb","email":"a@b.c"}]}`,
-		"control name": `{"protocol":1,"epoch":"ab","accounts":[{"name":"a\u0007","email":"a@b.c"}]}`,
-		"line sep":     `{"protocol":1,"epoch":"ab","accounts":[{"name":"a\u2028b","email":"a@b.c"}]}`,
-		"no epoch":     `{"protocol":1}`,
-		"not json":     `{"protocol":1,`,
+		"bidi name":    `{"protocol":` + cur + `,"epoch":"ab","accounts":[{"name":"work\u202egro","email":"a@b.c"}]}`,
+		"newline name": `{"protocol":` + cur + `,"epoch":"ab","accounts":[{"name":"a\nb","email":"a@b.c"}]}`,
+		"control name": `{"protocol":` + cur + `,"epoch":"ab","accounts":[{"name":"a\u0007","email":"a@b.c"}]}`,
+		"line sep":     `{"protocol":` + cur + `,"epoch":"ab","accounts":[{"name":"a\u2028b","email":"a@b.c"}]}`,
+		"no epoch":     `{"protocol":` + cur + `}`,
+		"not json":     `{"protocol":` + cur + `,`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, nil)
 			u.SetHello(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Pneu-Protocol", "1")
+				w.Header().Set("Pneu-Protocol", cur)
 				w.Header().Set("Content-Type", "application/json")
 				w.Write([]byte(hello))
 			})
@@ -247,9 +249,9 @@ func TestProtocol(t *testing.T) {
 	t.Run("header", func(t *testing.T) {
 		u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, nil)
 		u.SetHello(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Pneu-Protocol", "2")
+			w.Header().Set("Pneu-Protocol", "99")
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"protocol":1,"epoch":"ab"}`))
+			w.Write([]byte(`{"protocol":` + cur + `,"epoch":"ab"}`))
 		})
 		l := start(t, linktest.NewAPI(), keys, u.Port, nil)
 		waitReason(t, l, link.Protocol)

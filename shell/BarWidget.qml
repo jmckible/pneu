@@ -6,9 +6,10 @@ import qs.Commons as Commons
 import qs.Ui
 import "status.js" as Status
 
-// pneu's bar presence: unread inbox threads across every account, a
-// warning when the mail isn't flowing, and a menu (right-click) for the
-// actions that reach outside the browser.
+// pneu's bar presence: unread inbox threads across every account (with
+// attention on, those that want you now), a warning when the mail isn't
+// flowing, and a menu (right-click) for the actions that reach outside the
+// browser.
 //
 // Everything comes from ~/.local/state/pneu/status.json, which this
 // machine's pneu rewrites at startup, after every sync and push (on a
@@ -38,8 +39,8 @@ import "status.js" as Status
 // by item id, through Util.execArgv (no shell).
 //
 // The Minimal style is for bars that keep only what needs attention: the
-// mark alone in the accent colour while there is unread mail, nothing
-// otherwise. A warning still shows (in urgent), or a dead server would read
+// mark alone in the accent colour while there is unread mail (with
+// attention on, mail for now), nothing otherwise. A warning still shows (in urgent), or a dead server would read
 // as an empty inbox.
 
 BarWidget {
@@ -58,6 +59,8 @@ BarWidget {
   readonly property var model: Status.model(doc, missing, now)
   readonly property bool warning: model.warning
   readonly property int unread: model.unread
+  // The number: unread threads, or with attention those that want you now.
+  readonly property int count: model.count
   readonly property var pullingAccounts: model.pulling
   readonly property int pullPercent: model.pullPercent
   readonly property bool resetPending: resetAt > 0 && now - resetAt < Status.REOPEN_FOR
@@ -68,7 +71,7 @@ BarWidget {
   // `shown`, not `visible`, is what a host that mounts the widget itself
   // should bind: `visible` reads false while any parent is hidden, so a
   // mount that hid on it could never come back.
-  readonly property bool shown: !minimal || warning || unread > 0
+  readonly property bool shown: !minimal || warning || count > 0
   visible: shown
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -154,18 +157,18 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
 
-    // Colour carries the state: bar foreground at rest, accent with unread
-    // mail, urgent when the count can't be trusted. Theme tokens only, via
+    // Colour carries the state: bar foreground at rest, accent with a
+    // count, urgent when the count can't be trusted. Theme tokens only, via
     // `bar.*` where the bar offers one so shell.toml overrides reach it.
     readonly property color stateColor: root.warning
       ? (root.bar ? root.bar.urgent : Commons.Color.urgent)
-      : (root.unread > 0 ? Commons.Color.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground))
+      : (root.count > 0 ? Commons.Color.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground))
     // A first download shows its progress in place of the count.
     readonly property bool pulling: !root.warning && root.pullingAccounts.length > 0
-    readonly property bool showCount: !root.minimal && (pulling || root.unread > 0)
+    readonly property bool showCount: !root.minimal && (pulling || root.count > 0)
     readonly property string countText: pulling
       ? (root.pullPercent >= 0 ? root.pullPercent + "%" : "…")
-      : (root.unread > 99 ? "99+" : String(root.unread))
+      : (root.count > 99 ? "99+" : String(root.count))
     // Arithmetic, not measured: the labels live inside a Component. The
     // canvas must fit glyph and count or the glyph is clipped away.
     readonly property int countSize: showCount

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,7 +54,7 @@ func TestPeerHandler(t *testing.T) {
 
 	proto := func(name string, w *httptest.ResponseRecorder) {
 		t.Helper()
-		if got := w.Header().Values(ProtocolHeader); len(got) != 1 || got[0] != "1" {
+		if got := w.Header().Values(ProtocolHeader); len(got) != 1 || got[0] != strconv.Itoa(Protocol) {
 			t.Errorf("%s: %s %v", name, ProtocolHeader, got)
 		}
 		if w.Header().Get(PolicyHeader) == "" {

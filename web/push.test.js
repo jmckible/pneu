@@ -86,3 +86,19 @@ test('poll: the footer from the ready accounts, a slower one noted', () => {
   assert.equal(P.every(900), '15m');
   assert.equal(P.every(7200), '2h');
 });
+
+test('attention: the mode in words, a health that isn\'t ok, anything else off', () => {
+  assert.equal(P.attention({ mode: 'rules' }), 'Attention: on · rules only, no model');
+  assert.equal(P.attention({ mode: 'claude' }), 'Attention: on · rules, then Claude (Anthropic, through the claude CLI)');
+  assert.equal(P.attention({ mode: 'exec' }), 'Attention: on · rules, then your own program');
+  assert.equal(P.attention({ mode: 'rules', health: 'store-full' }),
+    'Attention: on · rules only, no model — your own verdicts fill its file, so new mail goes unjudged; everything shows in Inbox');
+  assert.equal(P.attention({ mode: 'rules', health: 'store-locked' }),
+    'Attention: on · rules only, no model — another pneu holds the verdicts; everything shows in Inbox');
+  assert.equal(P.attention({ mode: 'rules', health: '__proto__' }),
+    'Attention: on · rules only, no model — something went wrong; everything shows in Inbox');
+  for (const v of [undefined, null, {}, 'rules', { mode: 'off' }, { mode: '__proto__' }, { mode: 'toString' },
+    { mode: '<b>x</b>' }, { mode: ['rules'] }]) {
+    assert.equal(P.attention(v), 'Attention: off', JSON.stringify(v));
+  }
+});

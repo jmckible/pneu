@@ -27,9 +27,11 @@ const (
 	// sync is doing (an unpulled account never ends a sync). The widget
 	// calls it stale at 20 minutes.
 	StatusHeartbeat = 5 * time.Minute
-	// statusReadTimeout bounds each notmuch read behind one rewrite.
-	statusReadTimeout = 10 * time.Second
 )
+
+// statusReadTimeout bounds each account's reads behind one rewrite. A
+// variable for tests.
+var statusReadTimeout = 10 * time.Second
 
 // unreadQuery is what the bar counts: unread threads still in the inbox.
 const unreadQuery = "tag:unread and tag:inbox"
@@ -53,6 +55,15 @@ type StatusDoc struct {
 	Unread   int             `json:"unread"`
 	Senders  []string        `json:"senders"`
 	Accounts []StatusAccount `json:"accounts"`
+	// Attention counts the unread threads by attention, present only while
+	// some account's inbox is sorted by it (attnActive) and every sorted
+	// account's tally was read whole; an account that isn't sorted counts
+	// all its unread as today, so the four add up to Unread. NowSenders are
+	// then the first names of the newest threads at now, at most
+	// statusSenders, as Senders are of all unread; absent when there are
+	// none.
+	Attention  *AttentionCounts `json:"attention,omitempty"`
+	NowSenders []string         `json:"nowSenders,omitempty"`
 }
 
 // StatusAccount is one account in StatusDoc.
@@ -70,6 +81,10 @@ type StatusAccount struct {
 	// Push is the account's push sync health; absent when off. Never
 	// part of Sick.
 	Push *PushView `json:"push,omitempty"`
+	// Attention is the account's unread by attention, only while its inbox
+	// is sorted by it and the document has Attention; the four add up to
+	// Unread.
+	Attention *AttentionCounts `json:"attention,omitempty"`
 }
 
 // Sick is the bar widget's "failing" for an account (shell/status.js
@@ -211,19 +226,56 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 		Senders:  []string{},
 		Accounts: []StatusAccount{},
 	}
-	var threads []notmuch.ThreadSummary
+	var threads, now []notmuch.ThreadSummary
+	// attn is the document's attention, nil once any sorted account's
+	// tally is missing: the bar then reads unread alone.
+	var attn *AttentionCounts
+	if slices.ContainsFunc(s.Accounts, func(a notmuch.Account) bool { return s.attnActive(a.Name) }) {
+		attn = &AttentionCounts{}
+	}
 	for _, a := range s.Accounts {
 		sa := StatusAccount{Name: a.Name}
+		// A sorted account's unread is its tally's, so the four always add
+		// up to it; a tally that isn't one moment's isn't published. It
+		// waits on a deadline of its own, before the reads below start
+		// theirs: a late tally leaves them their time.
+		counted := false
+		if s.attnActive(a.Name) {
+			tctx, tcancel := context.WithTimeout(context.Background(), statusReadTimeout)
+			v, stable, err := s.scan(tctx, a, scanUnread)
+			tcancel()
+			switch {
+			case err != nil:
+				log.Printf("status file: %v", err)
+			case stable:
+				t := v.(*unreadTally)
+				c := t.counts
+				sa.Unread, sa.Attention, counted = c.Now+c.Today+c.Later+c.Never, &c, true
+				now = append(now, t.now...)
+			}
+			if !counted {
+				attn = nil
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), statusReadTimeout)
-		if n, err := a.Count(ctx, unreadQuery, true); err != nil {
-			log.Printf("status file: %v", err)
-		} else {
-			sa.Unread = n
+		if !counted {
+			if n, err := a.Count(ctx, unreadQuery, true); err != nil {
+				log.Printf("status file: %v", err)
+			} else {
+				sa.Unread = n
+			}
 		}
 		if ts, err := a.Search(ctx, unreadQuery, notmuch.SearchOpts{Limit: statusSenders}); err != nil {
 			log.Printf("status file: %v", err)
 		} else {
 			threads = append(threads, ts...)
+		}
+		if attn != nil {
+			if sa.Attention != nil {
+				attn.sum(*sa.Attention)
+			} else {
+				attn.Today += sa.Unread
+			}
 		}
 		cancel()
 		if s.Syncer != nil {
@@ -244,6 +296,16 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 		sa.Push = s.pushView(a.Name)
 		doc.Unread += sa.Unread
 		doc.Accounts = append(doc.Accounts, sa)
+	}
+	if attn != nil {
+		doc.Attention = attn
+		if names := nowSenders(now); len(names) > 0 {
+			doc.NowSenders = names
+		}
+	} else {
+		for i := range doc.Accounts {
+			doc.Accounts[i].Attention = nil
+		}
 	}
 	slices.SortStableFunc(threads, func(a, b notmuch.ThreadSummary) int { return cmp.Compare(b.Timestamp, a.Timestamp) })
 	for _, t := range threads {

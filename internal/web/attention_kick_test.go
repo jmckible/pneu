@@ -13,8 +13,12 @@ type fakeAttention struct {
 	kicked []string
 }
 
-func (*fakeAttention) On(string) bool                           { return true }
-func (*fakeAttention) Highest(string, []string) attention.Level { return attention.Today }
+func (*fakeAttention) On(string) bool                 { return true }
+func (*fakeAttention) Health(string) attention.Health { return attention.HealthOK }
+func (*fakeAttention) Model(string) string            { return "" }
+func (*fakeAttention) Snapshot(string) attention.Snapshot {
+	return attention.MakeSnapshot(true, 0, nil)
+}
 func (f *fakeAttention) Kick(account string) {
 	f.mu.Lock()
 	f.kicked = append(f.kicked, account)

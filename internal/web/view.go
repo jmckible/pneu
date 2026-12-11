@@ -64,6 +64,10 @@ type HelloEvent struct {
 	Gen      uint64        `json:"gen"`
 	Accounts []AccountView `json:"accounts"`
 	Status   *StatusDoc    `json:"status"`
+	// Stations says the tube has Later and Noise (attnAny); a page whose
+	// tube says otherwise was rendered by another process and reloads.
+	// Absent where unknown (a client daemon before the server's hello).
+	Stations *bool `json:"stations,omitempty"`
 }
 
 // viewLabel reads the generation. A page reads it before its notmuch query:
@@ -151,7 +155,8 @@ func (s *Server) subscribe() (chan []byte, HelloEvent) {
 	if accts == nil {
 		accts = []AccountView{}
 	}
-	return c, HelloEvent{Epoch: s.view.epoch, Gen: s.view.gen, Accounts: accts, Status: s.pubStatus.last}
+	stations := s.attnAny()
+	return c, HelloEvent{Epoch: s.view.epoch, Gen: s.view.gen, Accounts: accts, Status: s.pubStatus.last, Stations: &stations}
 }
 
 // events handles GET /events: hello, then the Hub's broadcasts.

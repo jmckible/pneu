@@ -40,6 +40,9 @@ type AccountView struct {
 	// whole seconds (gmi.Engine.PollDelay: the period, longer while
 	// failing); absent when unknown. The sync details' polling note.
 	PollEvery int `json:"pollEvery,omitempty"`
+	// Attention is the account's attention (docs/attention.md); absent
+	// while it is off for the account. The sync details' attention line.
+	Attention *AttentionView `json:"attention,omitempty"`
 }
 
 // PushView is an account's push sync health (docs/push.md D5, D7), in the
@@ -130,7 +133,7 @@ func (s *Server) accountViews() []AccountView {
 			continue
 		}
 		v := viewOf(a.Name, st)
-		v.Push, v.PollEvery = s.pushView(a.Name), s.pollEvery(a.Name)
+		v.Push, v.PollEvery, v.Attention = s.pushView(a.Name), s.pollEvery(a.Name), s.attentionView(a.Name)
 		out = append(out, v)
 	}
 	return out
@@ -202,7 +205,7 @@ func (s *Server) AccountChanged(account string) {
 		return
 	}
 	v := viewOf(account, st)
-	v.Push, v.PollEvery = s.pushView(account), s.pollEvery(account)
+	v.Push, v.PollEvery, v.Attention = s.pushView(account), s.pollEvery(account), s.attentionView(account)
 	s.Hub.Broadcast("account", v)
 	mark := progressMark{state: v.State}
 	if v.Push != nil {

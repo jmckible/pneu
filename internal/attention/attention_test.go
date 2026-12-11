@@ -914,3 +914,74 @@ func TestListID(t *testing.T) {
 }
 
 func mkfifo(p string) error { return syscall.Mkfifo(p, 0o600) }
+
+// A snapshot is one read of an account: sorted, its generation, its
+// verdicts, all as of the same moment, and unaffected by later writes. The
+// generation is the account's own, and OnHealth hears every health change
+// in both directions, including one no verdict changed.
+func TestSnapshotAndHealth(t *testing.T) {
+	f := newFixture(t)
+	f.deliver("s1", "o1@x", f.msg("o1@x", "From: shop@shop.example"))
+	if err := prepareDir(f.dir); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(f.dir, "personal.json")
+	good := []byte(`{"version":1,"revision":0,"verdicts":{},"rules":[]}`)
+	os.WriteFile(p, []byte(`garbage`), 0o600)
+	heard := make(chan string, 16)
+	e := f.engine(Options{OnHealth: func(a string) { heard <- a }})
+	hear := func(want bool) {
+		t.Helper()
+		select {
+		case a := <-heard:
+			if !want || a != "personal" {
+				t.Fatalf("OnHealth(%s), want none", a)
+			}
+		case <-time.After(2 * time.Second):
+			if want {
+				t.Fatal("no OnHealth")
+			}
+		}
+	}
+	hear(true) // ok at New's start, then the load failed
+	if s := e.Snapshot("personal"); s.Sorted || s.Highest([]string{"o1@x"}) != Today {
+		t.Fatalf("unreadable: %+v", s)
+	}
+	os.WriteFile(p, good, 0o600)
+	f.pass(e)
+	hear(true)
+	s0 := e.Snapshot("personal")
+	if !s0.Sorted || s0.Gen == 0 || s0.Highest([]string{"o1@x"}) != Today {
+		t.Fatalf("after the pass: %+v %s", s0, s0.Highest([]string{"o1@x"}))
+	}
+	if _, err := e.SetUser("personal", []string{"o1@x"}, Never); err != nil {
+		t.Fatal(err)
+	}
+	s1 := e.Snapshot("personal")
+	if s1.Gen == s0.Gen || s1.Highest([]string{"o1@x"}) != Never || s0.Highest([]string{"o1@x"}) != Today {
+		t.Fatalf("a write: gen %d → %d, now %s, before %s", s0.Gen, s1.Gen, s1.Highest([]string{"o1@x"}), s0.Highest([]string{"o1@x"}))
+	}
+	if s := e.Snapshot("work"); s.Sorted || s.Gen != 0 || s.Highest([]string{"o1@x"}) != Today {
+		t.Fatalf("off: %+v", s)
+	}
+	hear(false)
+	// The mail failing to read unsorts the account without a verdict
+	// changing, and its recovery sorts it again: both are heard.
+	e.mailFailed(context.Background(), e.accts["personal"], errors.New("boom"))
+	hear(true)
+	if s := e.Snapshot("personal"); s.Sorted || s.Gen != s1.Gen {
+		t.Fatalf("mail failed: %+v", s)
+	}
+	f.pass(e)
+	hear(true)
+	if s := e.Snapshot("personal"); !s.Sorted || s.Gen != s1.Gen {
+		t.Fatalf("recovered: %+v", s)
+	}
+	f.pass(e)
+	hear(false)
+	// MakeSnapshot, for fakes.
+	m := MakeSnapshot(true, 7, map[string]Level{"a": Later, "b": Never})
+	if m.Highest([]string{"a", "b"}) != Later || m.Highest([]string{"b"}) != Never || m.Highest(nil) != Today || m.Highest([]string{"c"}) != Today {
+		t.Fatal("MakeSnapshot")
+	}
+}

@@ -2,9 +2,9 @@ package client
 
 // status.json on a client (docs/client.md, "Status file and the bar"; R12,
 // R14, N14): version 2, owned by this daemon. updated and running are this
-// daemon's; unread, senders and accounts the last valid status from the
-// server, held to cleanStatus's limits; server says what the link is, in
-// local codes only.
+// daemon's; unread, senders, accounts, attention and nowSenders the last
+// valid status from the server, held to cleanStatus's limits; server
+// says what the link is, in local codes only.
 
 import (
 	"context"
@@ -28,7 +28,11 @@ type StatusV2 struct {
 	Unread   int                 `json:"unread"`
 	Senders  []string            `json:"senders"`
 	Accounts []web.StatusAccount `json:"accounts"`
-	Server   StatusServer        `json:"server"`
+	// Attention and NowSenders are the server's, held to cleanStatus's
+	// shape; absent as there.
+	Attention  *web.AttentionCounts `json:"attention,omitempty"`
+	NowSenders []string             `json:"nowSenders,omitempty"`
+	Server     StatusServer         `json:"server"`
 }
 
 // StatusServer is the link as the bar sees it. Name is the SSH target the
@@ -109,6 +113,7 @@ func (d *Daemon) statusDoc(running bool) StatusV2 {
 	doc.Server.Update = d.updateLocked()
 	if s := d.live.status; s != nil {
 		doc.Unread, doc.Senders, doc.Accounts = s.Unread, s.Senders, s.Accounts
+		doc.Attention, doc.NowSenders = s.Attention, s.NowSenders
 		at := d.live.statusAt.UTC().Format(time.RFC3339)
 		doc.Server.StatusAt = &at
 	}

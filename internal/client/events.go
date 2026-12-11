@@ -30,10 +30,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/link"
+	"github.com/jmckible/pneu/internal/strictjson"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -378,6 +380,7 @@ type upstreamHello struct {
 	Gen      uint64       `json:"gen"`
 	Accounts []upAccount  `json:"accounts"`
 	Status   *upStatusDoc `json:"status"`
+	Stations *bool        `json:"stations"`
 }
 
 // upAccount, upStatusDoc and upStatusAccount are the account view and the
@@ -388,16 +391,20 @@ type upAccount struct {
 	web.AccountView
 	Push      json.RawMessage `json:"push"`
 	PollEvery json.RawMessage `json:"pollEvery"`
+	Attention json.RawMessage `json:"attention"`
 }
 
 type upStatusDoc struct {
 	web.StatusDoc
-	Accounts []upStatusAccount `json:"accounts"`
+	Accounts   []upStatusAccount `json:"accounts"`
+	Attention  json.RawMessage   `json:"attention"`
+	NowSenders json.RawMessage   `json:"nowSenders"`
 }
 
 type upStatusAccount struct {
 	web.StatusAccount
-	Push json.RawMessage `json:"push"`
+	Push      json.RawMessage `json:"push"`
+	Attention json.RawMessage `json:"attention"`
 }
 
 var epochRE = regexp.MustCompile(`^[0-9a-f]{1,64}$`)
@@ -446,7 +453,7 @@ func (d *Daemon) handshake(u *upstream, ev sseEvent) error {
 	}
 	u.hello, u.set, u.epoch, u.gen = true, set, h.Epoch, h.Gen
 	d.mu.Lock()
-	d.live.epoch, d.live.gen, d.live.accounts = h.Epoch, h.Gen, accts
+	d.live.epoch, d.live.gen, d.live.accounts, d.live.stations = h.Epoch, h.Gen, accts, h.Stations
 	if status != nil {
 		d.live.status, d.live.statusAt = status, time.Now()
 	}
@@ -612,7 +619,7 @@ func cleanAccount(u upAccount, set map[string]bool) (web.AccountView, bool) {
 	}
 	v := web.AccountView{Name: a.Name, State: a.State, Pulled: a.Pulled, Failures: max(a.Failures, 0),
 		Authing: a.Authing, Queued: a.Queued, Running: a.Running, LastSync: cleanTime(a.LastSync),
-		Push: cleanPush(u.Push, time.Now()), PollEvery: cleanPoll(u.PollEvery)}
+		Push: cleanPush(u.Push, time.Now()), PollEvery: cleanPoll(u.PollEvery), Attention: cleanAttentionView(u.Attention)}
 	if a.Error != nil {
 		e := plain(*a.Error, maxEventText)
 		v.Error = &e
@@ -649,6 +656,9 @@ func cleanStatus(s upStatusDoc, set map[string]bool) (web.StatusDoc, bool) {
 			out.Senders = append(out.Senders, n)
 		}
 	}
+	if out.Attention = cleanCounts(s.Attention); out.Attention != nil {
+		out.NowSenders = cleanNames(s.NowSenders)
+	}
 	now := time.Now()
 	for _, u := range s.Accounts {
 		a := u.StatusAccount
@@ -657,6 +667,9 @@ func cleanStatus(s upStatusDoc, set map[string]bool) (web.StatusDoc, bool) {
 		}
 		sa := web.StatusAccount{Name: a.Name, Unread: max(a.Unread, 0), Pulled: a.Pulled, LastSync: cleanTime(a.LastSync),
 			Failures: max(a.Failures, 0), State: a.State, Push: cleanPush(u.Push, now)}
+		if out.Attention != nil {
+			sa.Attention = cleanCounts(u.Attention)
+		}
 		if a.Error != nil {
 			e := plain(*a.Error, maxText)
 			sa.Error = &e
@@ -669,7 +682,39 @@ func cleanStatus(s upStatusDoc, set map[string]bool) (web.StatusDoc, bool) {
 		}
 		out.Accounts = append(out.Accounts, sa)
 	}
+	if out.Attention != nil && !attentionAdds(out) {
+		out.Attention, out.NowSenders = nil, nil
+		for i := range out.Accounts {
+			out.Accounts[i].Attention = nil
+		}
+	}
 	return out, true
+}
+
+// attentionAdds says the doc's attention is the server's own arithmetic:
+// each block's four add up to the unread count beside it, and the doc's
+// are its accounts' (an account without a block counts its unread as
+// today). Counts are bounded (MaxAttention, maxAccounts): no overflow.
+func attentionAdds(d web.StatusDoc) bool {
+	total := func(c web.AttentionCounts) int { return c.Now + c.Today + c.Later + c.Never }
+	if total(*d.Attention) != d.Unread {
+		return false
+	}
+	var want web.AttentionCounts
+	for _, a := range d.Accounts {
+		if a.Attention == nil {
+			want.Today += a.Unread
+			continue
+		}
+		if total(*a.Attention) != a.Unread {
+			return false
+		}
+		want.Now += a.Attention.Now
+		want.Today += a.Attention.Today
+		want.Later += a.Attention.Later
+		want.Never += a.Attention.Never
+	}
+	return want == *d.Attention
 }
 
 // MaxPollEvery bounds an account's poll delay in seconds: the engine's
@@ -739,6 +784,88 @@ func cleanPush(raw json.RawMessage, now time.Time) *web.PushView {
 	}
 	return v
 }
+
+// MaxAttention bounds each attention count: unread threads, far past any
+// inbox.
+const MaxAttention = 1_000_000
+
+// cleanCounts holds an attention count object (web.AttentionCounts) to
+// shape, by token: exactly now, today, later and never, each once, each a
+// plain integer from 0 to MaxAttention. Absent, null or anything else is
+// nil: the field dropped, the rest of the doc kept, as push is.
+func cleanCounts(raw json.RawMessage) *web.AttentionCounts {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var c web.AttentionCounts
+	fields := map[string]*int{"now": &c.Now, "today": &c.Today, "later": &c.Later, "never": &c.Never}
+	err := strictjson.Whole(raw, func(dec *json.Decoder, key string) error {
+		dst, ok := fields[key]
+		if !ok {
+			return strictjson.ErrUnknown
+		}
+		n, err := strictjson.Uint(dec, MaxAttention)
+		*dst = int(n)
+		delete(fields, key)
+		return err
+	})
+	if err != nil || len(fields) != 0 {
+		return nil
+	}
+	return &c
+}
+
+// cleanNames holds nowSenders to shape: an array of at most maxSenders
+// strings, each plain and at most maxText runes, the empty dropped. Absent,
+// null or anything else is none.
+func cleanNames(raw json.RawMessage) []string {
+	var names []string
+	if len(raw) == 0 || json.Unmarshal(raw, &names) != nil || len(names) > maxSenders {
+		return nil
+	}
+	var out []string
+	for _, n := range names {
+		if n = plain(n, maxText); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// cleanAttentionView holds an account view's attention to shape, by token:
+// mode one of the three, health, when present, one of the engine's states
+// but ok and off. Anything else is nil (shown as off).
+func cleanAttentionView(raw json.RawMessage) *web.AttentionView {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var v web.AttentionView
+	err := strictjson.Whole(raw, func(dec *json.Decoder, key string) error {
+		s, err := strictjson.String(dec, 32)
+		switch {
+		case err != nil:
+			return err
+		case key == "mode" && slices.Contains([]string{web.AttentionRules, web.AttentionClaude, web.AttentionExec}, s):
+			v.Mode = s
+		case key == "health" && slices.Contains(attentionHealths, attention.Health(s)):
+			v.Health = s
+		case key == "mode" || key == "health":
+			return errors.New("not one of the set")
+		default:
+			return strictjson.ErrUnknown
+		}
+		return nil
+	})
+	if err != nil || v.Mode == "" {
+		return nil
+	}
+	return &v
+}
+
+// attentionHealths are the health states an account view may name: ok and
+// off are said by its absence.
+var attentionHealths = []attention.Health{attention.HealthStore, attention.HealthWrite, attention.HealthMail,
+	attention.HealthLocked, attention.HealthFull}
 
 // rawString is a JSON string's value; ok only for a string (never null).
 func rawString(raw json.RawMessage) (string, bool) {

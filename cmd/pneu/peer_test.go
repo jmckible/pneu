@@ -23,6 +23,7 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/tailscale"
+	"github.com/jmckible/pneu/internal/web"
 )
 
 type fakeTS struct{ state string }
@@ -107,7 +108,7 @@ func TestPeerAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc, err := peer.ParseCertPEM(res.Cert)
-	if err != nil || peer.SPKI(sc) != id.SPKI || res.Node != "nSERVER1CNTRL" || res.Port != 7320 || res.Protocol != 1 || res.Name != "macbook" || res.Applied != "live" {
+	if err != nil || peer.SPKI(sc) != id.SPKI || res.Node != "nSERVER1CNTRL" || res.Port != 7320 || res.Protocol != web.Protocol || res.Name != "macbook" || res.Applied != "live" {
 		t.Fatalf("result %+v %v", res, err)
 	}
 	f, _ := e.store.Load()

@@ -421,7 +421,17 @@ and build order; this file is the working contract. Read PLAN.md before touching
   injection, a fake clock), never real Google.
 - `~/.local/state/pneu/status.json` (0600, tmp+rename) is the bar widget's
   only input: unread inbox threads, five sender first names, per-account sync
-  health, onboarding `state` and first-pull `progress`, `running`, `updated`. The server rewrites it at startup, after every
+  health, onboarding `state` and first-pull `progress`, `running`, `updated`;
+  while some account's inbox is sorted by attention (on and healthy),
+  `attention` (unread threads by their unread messages' highest level,
+  `now`/`today`/`later`/`never`, per document and per sorted account; an
+  unsorted account's unread counts as today) and `nowSenders` (up to five
+  first names of threads at `now`), which make the widget's number
+  `attention.now`. A sorted account's `unread` is its tally's, so the
+  four always add up to it; a tally that is late or never holds still
+  leaves `attention` and `nowSenders` out, every account's too. The
+  tally, like a sorted inbox, is one scan cached per account by notmuch
+  `Revision` and that account's verdict generation (`Snapshot.Gen`). The server rewrites it at startup, after every
   sync or push, 500ms after a burst of tag writes, every 5 minutes, and with
   `running:false` on a clean stop; the widget calls it stale at 20 minutes.
   Each rewrite is also SSE `status` (the same doc), and `/events`' hello

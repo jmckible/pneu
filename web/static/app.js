@@ -1379,7 +1379,11 @@
   function page(dir) {
     return function () {
       var a = L.root && L.root.querySelector(':scope > .pager a[rel=' + (dir > 0 ? 'next' : 'prev') + ']');
-      if (!a) { flash(dir > 0 ? 'No older mail' : 'No newer mail'); return; }
+      if (!a) {
+        var unsorted = dir > 0 && L.root && L.root.dataset.unsorted;
+        flash(unsorted ? 'Mail before ' + unsorted + " isn't sorted here: All has it" : dir > 0 ? 'No older mail' : 'No newer mail');
+        return;
+      }
       var u = new URL(a.href);
       var url = u.pathname + u.search;
       var index = dir > 0 ? 0 : 1e6; // past any last row; restoreIndex clamps
@@ -1713,7 +1717,7 @@
       if (n >= 0) advance();
       else clearThread();
     }
-    return { el: el, index: i, shown: wasShown };
+    return { el: el, index: i, shown: wasShown, url: L.url };
   }
 
   // putRow re-inserts a row taken by takeRow at its old position and selects
@@ -1808,7 +1812,10 @@
 
   function undoOnList(e) {
     var h = held[e.id];
-    if (h) { delete held[e.id]; putRow(h); return; }
+    if (h) {
+      delete held[e.id];
+      if (tri.putBack(h, L.url)) { putRow(h); return; }
+    }
     var row = rowFor(e);
     if (row && e.prev) {
       row.classList.toggle('unread', !!e.prev.unread);
@@ -1993,6 +2000,8 @@
       ['4', 'Archive (all mail but spam and trash)'],
       ['5', 'Spam'],
       ['6', 'Trash'],
+      ['7', 'Later'],
+      ['8', 'Noise'],
     ]],
     ['Move', [
       ['j / k, ↓ / ↑', 'Next / previous row (list) · scroll 3 lines (thread)'],
@@ -2041,6 +2050,7 @@
         h.textContent = g[0];
         var dl = document.createElement('dl');
         g[1].forEach(function (r) {
+          if (VIEWS[r[0]] && r[0] >= '7' && !hasStation(r[0])) return; // no attention, no station
           var dt = document.createElement('dt');
           var kbd = document.createElement('kbd');
           kbd.textContent = r[0];
@@ -2286,11 +2296,16 @@
   // compose page, whose fields otherwise own the keyboard: Escape blurs,
   // below; Ctrl+Enter sends, compose.js).
 
-  // VIEWS: 1..6, the tube's order (server.go navViews): the main line,
-  // then the bins below the drop.
-  var VIEWS = { 1: '/', 2: '/starred', 3: '/sent', 4: '/all', 5: '/spam', 6: '/trash' };
+  // VIEWS: each key's view (server.go navViews). 7 Later and 8 Noise go
+  // only where the tube has their station: some account has attention on.
+  var VIEWS = { 1: '/', 2: '/starred', 3: '/sent', 4: '/all', 5: '/spam', 6: '/trash', 7: '/later', 8: '/noise' };
 
-  function goView(e) { location.assign(VIEWS[e.key]); }
+  function hasStation(key) { return !!document.querySelector('#tube a[data-station="' + key + '"]'); }
+
+  function goView(e) {
+    if (e.key >= '7' && !hasStation(e.key)) return;
+    location.assign(VIEWS[e.key]);
+  }
 
   // R: POST /sync queues a sync on every account; the status line says
   // Checking… from the keypress until those syncs end, and the SSE `sync`
@@ -2391,7 +2406,7 @@
     // Consulted after the active pane's map. On a page with no pane
     // (compose) only ANYWHERE applies: its fields and buttons own the rest.
     global: {
-      1: goView, 2: goView, 3: goView, 4: goView, 5: goView, 6: goView,
+      1: goView, 2: goView, 3: goView, 4: goView, 5: goView, 6: goView, 7: goView, 8: goView,
       S: syncNow,
       '?': toggleHelp,
       '/': openSearch,
@@ -2404,7 +2419,7 @@
       '+': toggleMax,
     },
   });
-  var ANYWHERE = { 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, S: true, '?': true };
+  var ANYWHERE = { 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, S: true, '?': true };
   // The arrows are hjkl.
   var ARROWS = { ArrowLeft: 'h', ArrowDown: 'j', ArrowUp: 'k', ArrowRight: 'l' };
 
@@ -2520,7 +2535,15 @@
     renderAccounts(); // a client's reauth line differs
   }
 
+  var STATIONS_KEY = 'pneu:stations-reload'; // the epoch a tube mismatch last reloaded for
+
   function onHello(h) {
+    var tubeEl = document.getElementById('tube');
+    if (tubeEl && tri.stationsMoved(h, hasStation('7'), storage(function (s) { return s.getItem(STATIONS_KEY); }))) {
+      storage(function (s) { s.setItem(STATIONS_KEY, h.epoch); });
+      location.reload();
+      return;
+    }
     if (h.link) setLink(h.link);
     heldViews = []; // hello counts them
     (h.accounts || []).forEach(accountEvent);
@@ -3144,6 +3167,8 @@
           dd.appendChild(el('code', null, inst.fix.command));
           dd.appendChild(document.createTextNode(inst.fix.tail));
         }
+        dd.appendChild(el('br'));
+        dd.appendChild(document.createTextNode(pu.attention(a.attention)));
       }
       dl.appendChild(el('dt', null, n));
       dl.appendChild(dd);

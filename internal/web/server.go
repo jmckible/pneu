@@ -40,7 +40,15 @@ type Syncer interface {
 // it.
 type Attention interface {
 	On(account string) bool
-	Highest(account string, ids []string) attention.Level
+	// Health is the account's state; lists and the bar sort by verdicts
+	// only for an account that is On and HealthOK (attnActive).
+	Health(account string) attention.Health
+	// Model is the configured model, "" for the rules alone.
+	Model(account string) string
+	// Snapshot is the account's verdicts in one read: whether it is
+	// sorted, its generation (the inbox and unread scans are cached
+	// against it), and each thread's level.
+	Snapshot(account string) attention.Snapshot
 	// Kick asks for a pass: a write that returned mail to the inbox.
 	Kick(account string)
 }
@@ -98,6 +106,9 @@ type Server struct {
 	unsubSlots chan struct{}
 	// view is the view generation (view.go).
 	view viewGen
+	// scans caches each sorted account's inbox and unread inbox by
+	// attention (attention.go).
+	scans scans
 	// onLabel runs right after a page reads its label; tests only.
 	onLabel func()
 }
@@ -195,33 +206,44 @@ type Page struct {
 	// Label is the view generation the page was rendered at, read before
 	// its query (viewLabel); app.js compares it with hello and `view`.
 	Label viewLabel
+	// Attention: some account has attention on, so the tube shows Later
+	// and Noise.
+	Attention bool
 }
 
 // NavLink is one station on the tube, the left column.
 type NavLink struct {
 	Key, View, Name, Href string
 	Bin                   bool // below the drop (Spam, Trash), not the main line
-	Active                bool
+	// Attn: only while some account has attention on (Later, Noise).
+	Attn   bool
+	Active bool
 }
 
-// navViews is the tube in key order: the main line, then the bins below
-// the drop. app.js VIEWS binds 1..6 to the same hrefs; tube.js STATIONS
-// names their order.
+// navViews is the tube top to bottom: the main line, then the bins below
+// the drop. Later and Noise came after the six and keep their own keys.
+// app.js VIEWS binds 1..8 to the same hrefs; tube.js STATIONS names their
+// order.
 var navViews = []NavLink{
 	{Key: "1", View: "inbox", Name: "Inbox", Href: "/"},
 	{Key: "2", View: "starred", Name: "Starred", Href: "/starred"},
 	{Key: "3", View: "sent", Name: "Sent", Href: "/sent"},
 	{Key: "4", View: "all", Name: "All", Href: "/all"},
+	{Key: "7", View: "later", Name: "Later", Href: "/later", Attn: true},
+	{Key: "8", View: "noise", Name: "Noise", Href: "/noise", Attn: true},
 	{Key: "5", View: "spam", Name: "Spam", Href: "/spam", Bin: true},
 	{Key: "6", View: "trash", Name: "Trash", Href: "/trash", Bin: true},
 }
 
 // Nav is the tube with the current view marked.
 func (p Page) Nav() []NavLink {
-	out := make([]NavLink, len(navViews))
-	for i, l := range navViews {
+	out := make([]NavLink, 0, len(navViews))
+	for _, l := range navViews {
+		if l.Attn && !p.Attention {
+			continue
+		}
 		l.Active = l.View == p.View
-		out[i] = l
+		out = append(out, l)
 	}
 	return out
 }
@@ -242,7 +264,8 @@ func (p Page) Searching() bool { return p.View == "search" && strings.TrimSpace(
 // query. Origin is the request's (Server.origin): a peer's pages run in the
 // client's origin.
 func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
-	return Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at}
+	return Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
+		Attention: s.attnAny()}
 }
 
 func (s *Server) render(w http.ResponseWriter, status int, page string, data any) {

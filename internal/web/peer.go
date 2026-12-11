@@ -11,8 +11,9 @@ import (
 
 // Protocol is the link's contract version (docs/client.md, "What skews"):
 // the route table, event shapes, policy classes and the status doc. A
-// change to any of them bumps it.
-const Protocol = 1
+// change to any of them bumps it. 2: Later and Noise, attention in the
+// account view and the status doc.
+const Protocol = 2
 
 // ProtocolHeader carries Protocol on every peer response.
 const ProtocolHeader = "Pneu-Protocol"

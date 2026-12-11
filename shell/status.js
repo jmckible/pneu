@@ -6,6 +6,8 @@
 // client's (docs/client.md, "Status file and the bar"), whose counts come
 // from the server and whose `server` block says, in local codes, how the
 // link to it is. `updated` and `running` are always this machine's daemon.
+// Either may carry `attention` (docs/attention.md "The bar"); with it the
+// number is attention.now, and without it everything reads as before.
 //
 // Every string from the file is shown as text (the widget's Text items and
 // the bar's tooltip are Text.PlainText), through clean() first. None ever
@@ -101,6 +103,20 @@ function parse(raw) {
   return doc
 }
 
+// MAX_COUNT bounds the attention count the widget believes: the client
+// daemon holds the server's to the same (client.MaxAttention).
+var MAX_COUNT = 1000000
+
+// attentionNow is status.json's attention.now when the file has a well
+// formed attention object (docs/attention.md "The bar"), else -1: the
+// widget then reads as it did before attention.
+function attentionNow(doc) {
+  var a = doc.attention
+  if (a === null || typeof a !== "object" || Array.isArray(a) || !Object.prototype.hasOwnProperty.call(a, "now")) return -1
+  var n = a.now
+  return typeof n === "number" && n % 1 === 0 && n >= 0 && n <= MAX_COUNT ? n : -1
+}
+
 function accountSick(a) {
   if (!a) return false
   // A pneu too old to write state: not pulled was the warning.
@@ -115,6 +131,7 @@ function model(doc, missing, now) {
   var m = {
     missing: !!missing, unreadable: doc === null, version: doc ? doc.version : 0,
     accounts: [], unread: 0, senders: [], updatedAt: NaN, stale: true, stopped: false,
+    attention: false, now: 0, nowSenders: [], count: 0,
     sick: [], pulling: [], pullPercent: -1,
     server: null, link: "", connecting: false, linkDown: false, countsStale: false, statusAt: NaN, linkSince: NaN,
     update: ""
@@ -123,6 +140,14 @@ function model(doc, missing, now) {
   m.accounts = Array.isArray(doc.accounts) ? doc.accounts.filter(function (a) { return a && typeof a === "object" }) : []
   m.unread = parseInt(doc.unread) || 0
   m.senders = Array.isArray(doc.senders) ? doc.senders.map(function (x) { return clean(x, 64) }) : []
+  // With attention, the number is what wants you now, and the names are
+  // those threads' senders; the unread total moves to the tooltip.
+  var forNow = attentionNow(doc)
+  m.attention = forNow >= 0
+  m.now = Math.max(forNow, 0)
+  m.nowSenders = m.attention && Array.isArray(doc.nowSenders)
+    ? doc.nowSenders.filter(function (x) { return typeof x === "string" }).map(function (x) { return clean(x, 64) }) : []
+  m.count = m.attention ? m.now : m.unread
   m.updatedAt = time(doc.updated || "")
   m.stale = !isFinite(m.updatedAt) || now - m.updatedAt > STALE_AFTER
   m.stopped = doc.running !== true
@@ -219,7 +244,18 @@ function accountLine(a, m) {
   return err ? head + " · " + err : head
 }
 
+// nowLine is the tooltip's first line with attention: what wants you now
+// and from whom, as unreadLine words the unread.
+function nowLine(m) {
+  if (m.now === 0) return "Nothing for now"
+  var names = m.nowSenders.slice(0, Math.min(m.now, 3))
+  if (names.length === 0) return m.now + " for now"
+  var extra = m.now - names.length
+  return m.now + " for now · " + names.join(", ") + (extra > 0 ? " +" + extra : "")
+}
+
 function unreadLine(m) {
+  if (m.attention) return m.unread === 0 ? "No unread mail" : m.unread + " unread in all"
   if (m.unread === 0) return "No unread mail"
   var names = m.senders.slice(0, Math.min(m.unread, 3))
   if (names.length === 0) return m.unread + " unread"
@@ -250,9 +286,10 @@ function tooltip(m, fmt) {
   else if (m.stale) lines.push(self + " not responding (last update " + clockOf(m.updatedAt, fmt) + ")")
   var ll = linkLine(m, fmt)
   if (ll) lines.push(ll)
-  var ul = unreadLine(m)
+  var ul = m.attention ? nowLine(m) : unreadLine(m)
   if (m.version === 2 && m.countsStale && !m.connecting) ul += " (as of " + clockOf(m.statusAt, fmt) + ")"
   lines.push(ul)
+  if (m.attention) lines.push(unreadLine(m))
   for (var j = 0; j < m.pulling.length; j++) lines.push(pullLine(m.pulling[j], fmt))
   for (var i = 0; i < m.sick.length; i++) lines.push(accountLine(m.sick[i], m))
   if (m.version === 2 && menu(m, false).some(function (it) { return it.id === "agent" })) lines.push("Right-click: Fix with agent")
@@ -303,6 +340,7 @@ if (typeof module === "object" && module && module.exports) {
   module.exports = {
     STALE_AFTER: STALE_AFTER, CONNECT_GRACE: CONNECT_GRACE, REOPEN_FOR: REOPEN_FOR, ITEMS: ITEMS, RESET_CONFIRM: RESET_CONFIRM,
     clean: clean, word: word, parse: parse, model: model, accountSick: accountSick, tooltip: tooltip, menu: menu, argv: argv,
-    pullLine: pullLine, accountLine: accountLine, unreadLine: unreadLine, linkLine: linkLine, updateLine: updateLine
+    pullLine: pullLine, accountLine: accountLine, unreadLine: unreadLine, nowLine: nowLine, linkLine: linkLine, updateLine: updateLine,
+    MAX_COUNT: MAX_COUNT
   }
 }
