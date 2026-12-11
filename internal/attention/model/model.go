@@ -58,11 +58,15 @@ const (
 	// database didn't answer for this uid, or core dumps couldn't be
 	// turned off.
 	CodeEnv Code = "env"
+	// CodeMail: a message's mail didn't read from the database (the
+	// engine's, never a run's): that message waits and is tried again,
+	// and the rest go on.
+	CodeMail Code = "mail"
 )
 
 // Codes are every Code, for checks on the other side of a wire.
 var Codes = []Code{CodeNoBinary, CodeStart, CodeTimeout, CodeExit, CodeOutput, CodeMalformed, CodeFailed,
-	CodeAnswer, CodeTools, CodeMCP, CodeAPIKey, CodeTokens, CodeCanceled, CodeLedger, CodeUntrusted, CodeEnv}
+	CodeAnswer, CodeTools, CodeMCP, CodeAPIKey, CodeTokens, CodeCanceled, CodeLedger, CodeUntrusted, CodeEnv, CodeMail}
 
 // Isolation reports a code that proves a run wasn't isolated.
 func (c Code) Isolation() bool {
@@ -116,38 +120,59 @@ func CodeOf(err error) Code {
 }
 
 // Input is one message as the model sees it (A8): a few headers, whether
-// it carries bulk headers, and the start of its plain text. Encode bounds
-// and cleans every field.
+// it carries bulk headers, the start of its plain text, and the date and
+// subject of the sender's earlier mail. Notes are the owner's, set by the
+// exec backend alone (claude's are in its prompt). Encode bounds and
+// cleans every field.
 type Input struct {
 	From, To, Cc, Subject, Date, ListID string
 	Bulk                                bool
 	Body                                string
+	Earlier                             []Earlier
+	Notes                               string
 }
 
-// Bounds of the input, in runes.
+// Earlier is one other message from the same address, before this one.
+type Earlier struct{ Date, Subject string }
+
+// Bounds of the input, in runes, and of Earlier's messages.
 const (
-	MaxBody    = 2000
-	maxHeader  = 500
-	maxAddress = 1000 // To and Cc
+	MaxBody        = 2000
+	maxHeader      = 500
+	maxAddress     = 1000 // To and Cc
+	maxDate        = 100
+	MaxEarlierSubj = 200
+	MaxEarlier     = 5
 )
 
 // Encode is the message as the model reads it: one JSON object, every
-// value a JSON string or boolean, so nothing the sender wrote can close
-// the object or stand outside it (a quote is \", a newline \n). The system
-// prompt says the object is data.
+// value a JSON string, a boolean, or an array of objects of strings, so
+// nothing the sender wrote can close the object or stand outside it (a
+// quote is \", a newline \n). The system prompt says the object is data.
+// earlier is always there, empty when there is none; notes only with
+// notes.
 func (in Input) Encode() []byte {
-	w := struct {
-		From    string `json:"from"`
-		To      string `json:"to"`
-		Cc      string `json:"cc"`
-		Subject string `json:"subject"`
+	type earlier struct {
 		Date    string `json:"date"`
-		ListID  string `json:"list_id"`
-		Bulk    bool   `json:"bulk_headers"`
-		Body    string `json:"body"`
+		Subject string `json:"subject"`
+	}
+	w := struct {
+		From    string    `json:"from"`
+		To      string    `json:"to"`
+		Cc      string    `json:"cc"`
+		Subject string    `json:"subject"`
+		Date    string    `json:"date"`
+		ListID  string    `json:"list_id"`
+		Bulk    bool      `json:"bulk_headers"`
+		Body    string    `json:"body"`
+		Earlier []earlier `json:"earlier"`
+		Notes   string    `json:"notes,omitempty"`
 	}{clean(in.From, maxHeader, false), clean(in.To, maxAddress, false), clean(in.Cc, maxAddress, false),
 		clean(in.Subject, maxHeader, false), clean(in.Date, maxHeader, false), clean(in.ListID, maxHeader, false),
-		in.Bulk, clean(in.Body, MaxBody, true)}
+		in.Bulk, clean(in.Body, MaxBody, true), []earlier{}, clean(in.Notes, MaxNotes, true)}
+	for _, e := range in.Earlier[:min(len(in.Earlier), MaxEarlier)] {
+		w.Earlier = append(w.Earlier, earlier{clean(e.Date, maxDate, false), clean(e.Subject, MaxEarlierSubj, false)})
+	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)

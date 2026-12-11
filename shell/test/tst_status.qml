@@ -37,8 +37,9 @@ TestCase {
     var raw = JSON.stringify({version: 1, updated: "2026-09-30T11:59:00Z", running: true, unread: 4, senders: [], accounts: [],
       attention: {now: 1, today: 3, later: 0, never: 0}, nowSenders: ["A\u202eB"]})
     var m = Status.model(Status.parse(raw), false, Date.parse("2026-09-30T12:00:00Z"))
-    compare(m.count, 1)
+    compare(m.count, 4)
+    compare(m.hot, true)
     var fmt = { clock: function (ms) { return "" }, day: function (ms) { return "" } }
-    compare(Status.tooltip(m, fmt), "1 for now · AB\n4 unread in all")
+    compare(Status.tooltip(m, fmt), "1 for now · AB\n3 for today\n4 unread in all")
   }
 }

@@ -21,9 +21,17 @@ type fakeModel struct {
 	err    error
 	during func(in model.Input)
 	inputs []model.Input
+	prompt string // "" is claude/1
 }
 
-func (m *fakeModel) Prompt() string { return "claude/1" }
+func (m *fakeModel) Prompt() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.prompt != "" {
+		return m.prompt
+	}
+	return "claude/1"
+}
 
 func (m *fakeModel) Classify(ctx context.Context, in model.Input) (model.Answer, error) {
 	m.mu.Lock()
@@ -414,7 +422,7 @@ func TestModelExecRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x, err := model.NewExec(prog, env)
+	x, err := model.NewExec(prog, env, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,14 +451,24 @@ func TestModelExecRun(t *testing.T) {
 
 func TestCallsFile(t *testing.T) {
 	at := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
-	c := calls{"a@x": {"claude/1": at, "exec/1": at.Add(time.Hour)}, "b@x": {"claude/2": at}}
+	c := calls{"a@x": {"claude/1": {At: at}, "exec/1": {At: at.Add(time.Hour)}},
+		"b@x": {"claude/2": {At: at, Kind: KindBulk, Attention: Later}}}
 	dir := filepath.Join(t.TempDir(), "attention")
 	if err := saveCalls(dir, "personal", c); err != nil {
 		t.Fatal(err)
 	}
 	got, err := loadCalls(dir, "personal")
-	if err != nil || got.size() != 3 || !got["a@x"]["exec/1"].Equal(at.Add(time.Hour)) {
+	if err != nil || got.size() != 3 || !got["a@x"]["exec/1"].At.Equal(at.Add(time.Hour)) || got["a@x"]["exec/1"].answered() {
 		t.Fatalf("%v %v", got, err)
+	}
+	// An answer kept with its reservation reads back, and in the old form
+	// a reservation without one still reads.
+	if r := got["b@x"]["claude/2"]; !r.answered() || r.Kind != KindBulk || r.Attention != Later || !r.At.Equal(at) {
+		t.Errorf("answer %+v", r)
+	}
+	if b, _ := os.ReadFile(callsPath(dir, "personal")); !strings.Contains(string(b), `"claude/1":"2026-12-11T18:00:00Z"`) ||
+		!strings.Contains(string(b), `"claude/2":{"at":"2026-12-11T18:00:00Z","kind":"bulk","attention":"later"}`) {
+		t.Errorf("ledger %s", b)
 	}
 	if n := got.count(dayOf(at), dayOf(at).Add(24*time.Hour)); n != 3 {
 		t.Errorf("today %d", n)
@@ -467,14 +485,21 @@ func TestCallsFile(t *testing.T) {
 		`{"version":1,"calls":{"a@x":{"claude/1":null}}}`,
 		`{"version":1,"calls":{"a\u0000x":{"claude/1":"2026-12-11T18:00:00Z"}}}`,
 		`{"version":1,"calls":{}} {}`,
+		`{"version":1,"calls":{"a@x":{"claude/1":{"at":"2026-12-11T18:00:00Z","kind":"bulk"}}}}`,
+		`{"version":1,"calls":{"a@x":{"claude/1":{"at":"2026-12-11T18:00:00Z","kind":"bulk","attention":"now"}}}}`,
+		`{"version":1,"calls":{"a@x":{"claude/1":{"at":"2026-12-11T18:00:00Z","kind":"","attention":"later"}}}}`,
+		`{"version":1,"calls":{"a@x":{"claude/1":{"at":"2026-12-11T18:00:00Z","kind":"bulk","attention":"later","x":"y"}}}}`,
+		`{"version":1,"calls":{"a@x":{"claude/1":{"at":"2026-12-11T18:00:00Z","kind":"bulk","kind":"noise","attention":"later"}}}}`,
+		`{"version":1,"calls":{"a@x":{"claude/1":{"at":"2026-12-11T18:00:00Z","kind":"bulk","attention":7}}}}`,
+		`{"version":1,"calls":{"a@x":{"claude/1":["2026-12-11T18:00:00Z"]}}}`,
 	} {
 		if _, err := parseCalls([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
 	// A reservation drops old ones whose message has no verdict.
-	old := calls{"gone@x": {"claude/1": at.Add(-72 * time.Hour)}, "kept@x": {"claude/1": at.Add(-72 * time.Hour)},
-		"recent@x": {"claude/1": at.Add(-time.Hour)}}
+	old := calls{"gone@x": {"claude/1": {At: at.Add(-72 * time.Hour)}}, "kept@x": {"claude/1": {At: at.Add(-72 * time.Hour)}},
+		"recent@x": {"claude/1": {At: at.Add(-time.Hour)}}}
 	next := old.reserved("new@x", "claude/1", at, map[string]Verdict{"kept@x": {}})
 	if next.has("gone@x", "claude/1") || !next.has("kept@x", "claude/1") || !next.has("recent@x", "claude/1") || !next.has("new@x", "claude/1") {
 		t.Errorf("%v", next)
@@ -601,7 +626,7 @@ func TestModelCapAfterRecovery(t *testing.T) {
 	if err := prepareDir(f.dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveCalls(f.dir, "personal", calls{"earlier@x": {"claude/1": f.now()}}); err != nil {
+	if err := saveCalls(f.dir, "personal", calls{"earlier@x": {"claude/1": {At: f.now()}}}); err != nil {
 		t.Fatal(err)
 	}
 	os.Chmod(callsPath(f.dir, "personal"), 0o644) // unreadable by the file rules
@@ -627,7 +652,7 @@ func TestModelCapAfterRecovery(t *testing.T) {
 		t.Fatalf("calls %v", got)
 	}
 	c, _ := loadCalls(f.dir, "personal")
-	if at := c["o1@x"]["claude/1"]; !at.Equal(time.Date(2026, 12, 12, 0, 0, 1, 0, time.UTC)) {
+	if at := c["o1@x"]["claude/1"].At; !at.Equal(time.Date(2026, 12, 12, 0, 0, 1, 0, time.UTC)) {
 		t.Errorf("reserved at %v", at)
 	}
 }
@@ -705,4 +730,9 @@ func TestModelStartupReasons(t *testing.T) {
 	if s := e.ModelStatus("personal"); s != (ModelStatus{ModelDisabled, model.CodeUntrusted}) {
 		t.Errorf("%+v", s)
 	}
+}
+
+func (c calls) has(id, prompt string) bool {
+	_, ok := c.get(id, prompt)
+	return ok
 }

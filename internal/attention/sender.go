@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/unsub"
 )
 
@@ -28,13 +29,21 @@ type headers struct {
 	// List-Id that parses. HasList is any List-Id at all.
 	List    string
 	HasList bool
-	Unsub   bool // any List-Unsubscribe
+	// ListName is that List-Id's phrase, the words before its id, trimmed
+	// and lowercased; "" with none.
+	ListName string
+	Unsub    bool // any List-Unsubscribe
 	// Precedence: a Precedence of bulk, list or junk.
 	Precedence bool
 	// Auto: an Auto-Submitted other than "no".
 	Auto bool
 	// GitHub is the one X-GitHub-Reason; "" unless exactly one, plain.
 	GitHub string
+	// GitHubCc is the reason GitHub puts in the Cc as a mailbox
+	// (<mention@noreply.github.com>): the local part of the one
+	// @noreply.github.com mailbox in the one Cc header, plain; "" when
+	// there are none or several.
+	GitHubCc string
 }
 
 func (h headers) bulk() bool { return h.HasList || h.Unsub || h.Precedence }
@@ -76,6 +85,7 @@ func readHeaders(h *unsub.Header) headers {
 	out.HasList = len(ids) > 0
 	if len(ids) == 1 {
 		out.List = listID(ids[0])
+		out.ListName = listPhrase(ids[0])
 	}
 	out.Unsub = h.Count("List-Unsubscribe") > 0
 	for _, p := range h.Values("Precedence") {
@@ -93,7 +103,58 @@ func readHeaders(h *unsub.Header) headers {
 	if r := h.Values("X-GitHub-Reason"); len(r) == 1 {
 		out.GitHub = githubReason(r[0])
 	}
+	if cc := h.Values("Cc"); len(cc) == 1 {
+		out.GitHubCc = githubCcReason(cc[0])
+	}
 	return out
+}
+
+// githubCcReason is the local part of the one @noreply.github.com mailbox
+// in a Cc value, if it is a plain reason word; "" when the value doesn't
+// parse or holds none or more than one.
+func githubCcReason(v string) string {
+	list, err := addressParser.ParseList(v)
+	if err != nil {
+		return ""
+	}
+	reason, n := "", 0
+	for _, a := range list {
+		addr := strings.ToLower(a.Address)
+		if local, ok := strings.CutSuffix(addr, "@noreply.github.com"); ok {
+			reason, n = local, n+1
+		}
+	}
+	if n != 1 {
+		return ""
+	}
+	return githubReason(reason)
+}
+
+// githubOwner is the repository owner a GitHub List-Id names, read from
+// both its halves, which must agree: the id <repo.owner.github.com> (the
+// label before .github.com is the owner, 1 to 39 of GitHub's name
+// characters; before it the repository, of GitHub's repository
+// characters, dots included) and the phrase owner/repo. "" for anything
+// else, either half missing included.
+func githubOwner(list, phrase string) string {
+	rest, ok := strings.CutSuffix(list, ".github.com")
+	if !ok {
+		return ""
+	}
+	i := strings.LastIndexByte(rest, '.')
+	if i <= 0 {
+		return ""
+	}
+	repo, owner := rest[:i], rest[i+1:]
+	if !config.ValidGitHubOwner(owner) || len(repo) > 100 || phrase != owner+"/"+repo {
+		return ""
+	}
+	for j := 0; j < len(repo); j++ {
+		if c := repo[j]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+			return ""
+		}
+	}
+	return owner
 }
 
 // oneMailbox reports whether a From value is, syntactically, one mailbox:
@@ -153,6 +214,16 @@ func listID(v string) string {
 	return v
 }
 
+// listPhrase is the phrase of a List-Id value, the text before its id in
+// angle brackets, trimmed and lowercased; "" when there is none.
+func listPhrase(v string) string {
+	i := strings.LastIndexByte(v, '<')
+	if i < 0 {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(v[:i]))
+}
+
 // githubReason is an X-GitHub-Reason value, trimmed, if it is a plain
 // lowercase word of at most 64 bytes; "" otherwise.
 func githubReason(v string) string {
@@ -200,8 +271,9 @@ type copyFile struct {
 
 // sigs is what verification found: From says a signature by the From
 // address's own domain covering From verified; List, that one also
-// covered List-Id.
-type sigs struct{ From, List bool }
+// covered List-Id; GitHub, that one covered List-Id and Cc both, the
+// headers GitHub's reason and repository are read from.
+type sigs struct{ From, List, GitHub bool }
 
 // message is one message's files, open: their headers, whether every copy
 // agreed on them, and (once verify ran) on their signatures. Each copy is
@@ -285,6 +357,7 @@ func (m *message) verify(ctx context.Context, v *unsub.Verifier) (sigs, error) {
 			for _, s := range found {
 				got.From = true
 				got.List = got.List || (m.h.List != "" && s.Covers(c.hdr, "List-Id"))
+				got.GitHub = got.GitHub || (m.h.List != "" && s.Covers(c.hdr, "List-Id", "Cc"))
 			}
 		}
 		if i == 0 {

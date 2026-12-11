@@ -7,7 +7,8 @@
 // from the server and whose `server` block says, in local codes, how the
 // link to it is. `updated` and `running` are always this machine's daemon.
 // Either may carry `attention` (docs/attention.md "The bar"); with it the
-// number is attention.now, and without it everything reads as before.
+// number is attention.now plus attention.today, in the accent colour only
+// while some of it is now, and without it everything reads as before.
 //
 // Every string from the file is shown as text (the widget's Text items and
 // the bar's tooltip are Text.PlainText), through clean() first. None ever
@@ -107,14 +108,23 @@ function parse(raw) {
 // daemon holds the server's to the same (client.MaxAttention).
 var MAX_COUNT = 1000000
 
-// attentionNow is status.json's attention.now when the file has a well
-// formed attention object (docs/attention.md "The bar"), else -1: the
-// widget then reads as it did before attention.
-function attentionNow(doc) {
+function count(n) {
+  return typeof n === "number" && n % 1 === 0 && n >= 0 && n <= MAX_COUNT
+}
+
+// attentionCounts is status.json's attention when the file has one whole
+// (docs/attention.md "The bar"): all four levels its own keys, each a
+// bounded count, adding up to a bounded unread; else null, and the widget
+// reads as a file without it.
+function attentionCounts(doc) {
   var a = doc.attention
-  if (a === null || typeof a !== "object" || Array.isArray(a) || !Object.prototype.hasOwnProperty.call(a, "now")) return -1
-  var n = a.now
-  return typeof n === "number" && n % 1 === 0 && n >= 0 && n <= MAX_COUNT ? n : -1
+  if (a === null || typeof a !== "object" || Array.isArray(a)) return null
+  var levels = ["now", "today", "later", "never"], sum = 0
+  for (var i = 0; i < levels.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(a, levels[i]) || !count(a[levels[i]])) return null
+    sum += a[levels[i]]
+  }
+  return count(doc.unread) && sum === doc.unread ? a : null
 }
 
 function accountSick(a) {
@@ -131,7 +141,7 @@ function model(doc, missing, now) {
   var m = {
     missing: !!missing, unreadable: doc === null, version: doc ? doc.version : 0,
     accounts: [], unread: 0, senders: [], updatedAt: NaN, stale: true, stopped: false,
-    attention: false, now: 0, nowSenders: [], count: 0,
+    attention: false, now: 0, today: 0, nowSenders: [], count: 0, hot: false,
     sick: [], pulling: [], pullPercent: -1,
     server: null, link: "", connecting: false, linkDown: false, countsStale: false, statusAt: NaN, linkSince: NaN,
     update: ""
@@ -140,14 +150,17 @@ function model(doc, missing, now) {
   m.accounts = Array.isArray(doc.accounts) ? doc.accounts.filter(function (a) { return a && typeof a === "object" }) : []
   m.unread = parseInt(doc.unread) || 0
   m.senders = Array.isArray(doc.senders) ? doc.senders.map(function (x) { return clean(x, 64) }) : []
-  // With attention, the number is what wants you now, and the names are
-  // those threads' senders; the unread total moves to the tooltip.
-  var forNow = attentionNow(doc)
-  m.attention = forNow >= 0
-  m.now = Math.max(forNow, 0)
+  // With attention, the number is what wants you now or today, hot (the
+  // accent) only while some of it is now; the names are now's senders,
+  // and the unread total moves to the tooltip. All of it or none.
+  var att = attentionCounts(doc)
+  m.attention = att !== null
+  m.now = m.attention ? att.now : 0
+  m.today = m.attention ? att.today : 0
   m.nowSenders = m.attention && Array.isArray(doc.nowSenders)
     ? doc.nowSenders.filter(function (x) { return typeof x === "string" }).map(function (x) { return clean(x, 64) }) : []
-  m.count = m.attention ? m.now : m.unread
+  m.count = m.attention ? m.now + m.today : m.unread
+  m.hot = m.attention ? m.now > 0 : m.unread > 0
   m.updatedAt = time(doc.updated || "")
   m.stale = !isFinite(m.updatedAt) || now - m.updatedAt > STALE_AFTER
   m.stopped = doc.running !== true
@@ -254,6 +267,12 @@ function nowLine(m) {
   return m.now + " for now · " + names.join(", ") + (extra > 0 ? " +" + extra : "")
 }
 
+// todayLine is the tooltip's second line with attention: the rest of the
+// number.
+function todayLine(m) {
+  return m.today === 0 ? "Nothing for today" : m.today + " for today"
+}
+
 function unreadLine(m) {
   if (m.attention) return m.unread === 0 ? "No unread mail" : m.unread + " unread in all"
   if (m.unread === 0) return "No unread mail"
@@ -289,7 +308,7 @@ function tooltip(m, fmt) {
   var ul = m.attention ? nowLine(m) : unreadLine(m)
   if (m.version === 2 && m.countsStale && !m.connecting) ul += " (as of " + clockOf(m.statusAt, fmt) + ")"
   lines.push(ul)
-  if (m.attention) lines.push(unreadLine(m))
+  if (m.attention) lines.push(todayLine(m), unreadLine(m))
   for (var j = 0; j < m.pulling.length; j++) lines.push(pullLine(m.pulling[j], fmt))
   for (var i = 0; i < m.sick.length; i++) lines.push(accountLine(m.sick[i], m))
   if (m.version === 2 && menu(m, false).some(function (it) { return it.id === "agent" })) lines.push("Right-click: Fix with agent")
@@ -340,7 +359,7 @@ if (typeof module === "object" && module && module.exports) {
   module.exports = {
     STALE_AFTER: STALE_AFTER, CONNECT_GRACE: CONNECT_GRACE, REOPEN_FOR: REOPEN_FOR, ITEMS: ITEMS, RESET_CONFIRM: RESET_CONFIRM,
     clean: clean, word: word, parse: parse, model: model, accountSick: accountSick, tooltip: tooltip, menu: menu, argv: argv,
-    pullLine: pullLine, accountLine: accountLine, unreadLine: unreadLine, nowLine: nowLine, linkLine: linkLine, updateLine: updateLine,
+    pullLine: pullLine, accountLine: accountLine, unreadLine: unreadLine, nowLine: nowLine, todayLine: todayLine, linkLine: linkLine, updateLine: updateLine,
     MAX_COUNT: MAX_COUNT
   }
 }

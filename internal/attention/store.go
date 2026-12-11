@@ -1,6 +1,8 @@
 package attention
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,11 +51,17 @@ var maxVerdicts = 50_000
 func Dir(stateDir string) string { return filepath.Join(stateDir, "attention") }
 
 // File is one account's verdicts and rules. Revision counts the rules'
-// changes; an automatic verdict records the one it was decided under.
+// changes and the GitHub owners'; an automatic verdict records the one it
+// was decided under. Owners is the fingerprint of the account's GitHub
+// owners the verdicts were decided for (ownersPrint; "" for none), and
+// OwnersRev the revision at which they last changed: a verdict decided
+// before it is decided again in full.
 type File struct {
-	Revision uint64
-	Verdicts map[string]Verdict // by message-id
-	Rules    []Rule
+	Revision  uint64
+	Owners    string
+	OwnersRev uint64
+	Verdicts  map[string]Verdict // by message-id
+	Rules     []Rule
 }
 
 func (f File) clone() File {
@@ -63,6 +71,21 @@ func (f File) clone() File {
 	}
 	f.Rules = slices.Clone(f.Rules)
 	return f
+}
+
+// ownersLen is the length of an owners fingerprint.
+const ownersLen = 16
+
+// ownersPrint is the fingerprint of a set of GitHub owners (lowercased):
+// the first 8 bytes of the SHA-256 of their sorted names, in hex; "" for
+// none, so a file written before owners existed matches no owners.
+func ownersPrint(owners map[string]bool) string {
+	if len(owners) == 0 {
+		return ""
+	}
+	names := slices.Sorted(maps.Keys(owners))
+	sum := sha256.Sum256([]byte(strings.Join(names, ",")))
+	return hex.EncodeToString(sum[:ownersLen/2])
 }
 
 func filePath(dir, account string) string { return filepath.Join(dir, account+".json") }
@@ -227,7 +250,7 @@ func (v Verdict) validate() error {
 		return err
 	}
 	if v.By == ByUser {
-		if v.Files != "" || v.Rev != 0 || v.Ruled || v.Tries != 0 || !v.Retry.IsZero() {
+		if v.Files != "" || v.Rev != 0 || v.Ruled || v.Kept || v.Prompt != "" || v.Tries != 0 || !v.Retry.IsZero() {
 			return errors.New("a user verdict with a pass's fields")
 		}
 	} else {
@@ -238,6 +261,12 @@ func (v Verdict) validate() error {
 			return errors.New("bad rev")
 		case v.Ruled && v.By != ByRule:
 			return errors.New("ruled, but not by a rule")
+		case v.Kept && (v.By != ByRule || !v.Final):
+			return errors.New("kept, but not a rule's final verdict")
+		case v.Kept && !v.Ruled && v.Attention != Today:
+			return errors.New("kept, but not today")
+		case v.Prompt != "" && (v.By != ByModel || !validPrompt(v.Prompt)):
+			return errors.New("bad prompt")
 		case v.Tries < 0 || v.Tries > MaxTries:
 			return errors.New("bad tries")
 		case !v.Retry.IsZero() && (!validTime(v.Retry) || v.Tries == 0 || v.Tries == MaxTries):
@@ -285,6 +314,9 @@ func (f File) validate() error {
 	if f.Revision >= maxRev {
 		return errors.New("bad revision")
 	}
+	if f.OwnersRev > f.Revision || (f.Owners != "" && (len(f.Owners) != ownersLen || !validHex(f.Owners))) {
+		return errors.New("bad owners")
+	}
 	if len(f.Rules) > MaxRules {
 		return fmt.Errorf("more than %d rules", MaxRules)
 	}
@@ -326,6 +358,10 @@ func parse(b []byte) (File, error) {
 			version, err = strictjson.Uint(dec, 1000)
 		case "revision":
 			f.Revision, err = strictjson.Uint(dec, maxRev-1)
+		case "owners":
+			f.Owners, err = strictjson.String(dec, ownersLen)
+		case "ownersRev":
+			f.OwnersRev, err = strictjson.Uint(dec, maxRev-1)
 		case "verdicts":
 			err = strictjson.Object(dec, func(id string) error {
 				if !validID(id) {
@@ -394,6 +430,10 @@ func parseVerdict(dec *json.Decoder) (Verdict, error) {
 			v.Rev, err = strictjson.Uint(dec, maxRev-1)
 		case "ruled":
 			v.Ruled, err = strictjson.Bool(dec)
+		case "kept":
+			v.Kept, err = strictjson.Bool(dec)
+		case "prompt":
+			v.Prompt, err = strictjson.String(dec, maxPrompt)
 		case "tries":
 			var n uint64
 			n, err = strictjson.Uint(dec, MaxTries)
@@ -489,6 +529,8 @@ type wireVerdict struct {
 	Files     string `json:"files,omitempty"`
 	Rev       uint64 `json:"rev,omitempty"`
 	Ruled     bool   `json:"ruled,omitempty"`
+	Kept      bool   `json:"kept,omitempty"`
+	Prompt    string `json:"prompt,omitempty"`
 	Tries     int    `json:"tries,omitempty"`
 	Retry     string `json:"retry,omitempty"`
 }
@@ -509,14 +551,16 @@ type wireListRule struct {
 // encode is f's bytes: deterministic (encoding/json sorts map keys).
 func encode(f File) ([]byte, error) {
 	w := struct {
-		Version  int                    `json:"version"`
-		Revision uint64                 `json:"revision"`
-		Verdicts map[string]wireVerdict `json:"verdicts"`
-		Rules    []any                  `json:"rules"`
-	}{Version: Version, Revision: f.Revision, Verdicts: map[string]wireVerdict{}, Rules: []any{}}
+		Version   int                    `json:"version"`
+		Revision  uint64                 `json:"revision"`
+		Owners    string                 `json:"owners,omitempty"`
+		OwnersRev uint64                 `json:"ownersRev,omitempty"`
+		Verdicts  map[string]wireVerdict `json:"verdicts"`
+		Rules     []any                  `json:"rules"`
+	}{Version: Version, Revision: f.Revision, Owners: f.Owners, OwnersRev: f.OwnersRev, Verdicts: map[string]wireVerdict{}, Rules: []any{}}
 	for id, v := range f.Verdicts {
 		wv := wireVerdict{Kind: string(v.Kind), Attention: string(v.Attention), By: string(v.By), Final: v.Final, Verified: v.Verified,
-			At: formatTime(v.At), Files: v.Files, Rev: v.Rev, Ruled: v.Ruled, Tries: v.Tries}
+			At: formatTime(v.At), Files: v.Files, Rev: v.Rev, Ruled: v.Ruled, Kept: v.Kept, Prompt: v.Prompt, Tries: v.Tries}
 		if !v.Out.IsZero() {
 			wv.Out = formatTime(v.Out)
 		}

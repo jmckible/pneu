@@ -49,13 +49,44 @@ type fakeKnown struct {
 	sent      []string
 	reads     int
 	onMessage func()
+	// broken: Message for these ids, and Headers for one id query while
+	// brokenHeaders is set, fail as a database that didn't answer does.
+	broken        map[string]bool
+	brokenHeaders bool
 }
+
+var errDatabase = errors.New("notmuch: database locked")
 
 func (f *fakeKnown) Message(ctx context.Context, id string) (notmuch.Message, error) {
 	if f.onMessage != nil {
 		f.onMessage()
 	}
+	f.mu.Lock()
+	broken := f.broken[id]
+	f.mu.Unlock()
+	if broken {
+		return notmuch.Message{}, errDatabase
+	}
 	return f.Account.Message(ctx, id)
+}
+
+func (f *fakeKnown) Headers(ctx context.Context, query string) ([]notmuch.Message, error) {
+	f.mu.Lock()
+	broken := f.brokenHeaders && strings.HasPrefix(query, "(id:")
+	f.mu.Unlock()
+	if broken {
+		return nil, errDatabase
+	}
+	return f.Account.Headers(ctx, query)
+}
+
+func (f *fakeKnown) breakMessage(id string, broken bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.broken == nil {
+		f.broken = map[string]bool{}
+	}
+	f.broken[id] = broken
 }
 
 func (f *fakeKnown) Recipients(context.Context, string) ([]notmuch.AddressEntry, error) {
@@ -159,7 +190,7 @@ func (f *fixture) sign(msg, domain string) string {
 }
 
 // deliver writes a file into the maildir, indexes it, and puts its message
-// in the inbox.
+// in the inbox, unread, as new mail arrives.
 func (f *fixture) deliver(name, id, msg string) string {
 	f.t.Helper()
 	p := filepath.Join(f.acct.Root, "gmail", "mail", "cur", name+":2,")
@@ -167,7 +198,7 @@ func (f *fixture) deliver(name, id, msg string) string {
 		f.t.Fatal(err)
 	}
 	f.acct.Notmuch(f.t, "new", "--quiet")
-	f.acct.Notmuch(f.t, "tag", "+inbox", "--", testmail.QuoteID(id))
+	f.acct.Notmuch(f.t, "tag", "+inbox", "+unread", "--", testmail.QuoteID(id))
 	return p
 }
 
@@ -182,10 +213,10 @@ func (f *fixture) decide(e *Engine, id string) Verdict {
 	a.mu.Lock()
 	rules, rev := a.file.Rules, a.file.Revision
 	a.mu.Unlock()
-	j := judge{verifier: e.verifier, rules: rules, rev: rev, now: f.now(),
+	j := judge{verifier: e.verifier, rules: rules, rev: rev, now: f.now(), github: a.github,
 		own:   func(addr string) bool { return e.own[addr] },
 		known: func(ctx context.Context, addr string) (bool, error) { return e.known(ctx, a, addr) }}
-	v, _, err := j.decide(context.Background(), m)
+	v, _, err := j.decide(context.Background(), m, false)
 	if err != nil {
 		f.t.Fatal(err)
 	}

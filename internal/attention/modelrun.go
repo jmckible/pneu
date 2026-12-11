@@ -5,8 +5,10 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jmckible/pneu/internal/attention/model"
 	"github.com/jmckible/pneu/internal/notmuch"
@@ -70,8 +72,23 @@ func (e *Engine) modelStatusLocked(a *acct, now time.Time) ModelStatus {
 		return ModelStatus{ModelWaiting, a.failed}
 	case !a.callsErr && a.calls.count(dayOf(now), dayOf(now).Add(24*time.Hour)) >= e.dailyCap:
 		return ModelStatus{State: ModelCapped}
+	case len(a.mailWait) > 0:
+		return ModelStatus{ModelWaiting, model.CodeMail}
 	}
 	return ModelStatus{State: ModelOK}
+}
+
+// callable: the model may be called now. Waiting on a message's mail
+// holds only that message.
+func callable(s ModelStatus) bool {
+	return s.State == ModelOK || s.State == ModelWaiting && s.Reason == model.CodeMail
+}
+
+// mailWait is a message whose mail didn't read from the database: it isn't
+// taken before until, and each further failure doubles backoff.
+type mailWait struct {
+	until   time.Time
+	backoff time.Duration
 }
 
 func dayOf(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
@@ -100,24 +117,44 @@ func (e *Engine) loadCallsLocked(a *acct) bool {
 	return true
 }
 
-// modelable reports a verdict a model may replace: a rule's, not final,
-// in the inbox, settled (no verification retry due), decided under the
-// rules as they are, and not yet sent under this prompt.
+// modelable reports a verdict a model may replace: a rule's that isn't
+// final, or the model's own made under another effective prompt (the
+// notes or PromptVersion changed); in the inbox, settled (no verification
+// retry due), decided under the rules as they are, and not sent under
+// this prompt, or sent and answered (the answer is taken again, with no
+// call). A user's verdict, a final rule's and a kept one never are.
 func (e *Engine) modelable(a *acct, id string, v Verdict) bool {
-	return v.By == ByRule && !v.Final && v.Out.IsZero() && v.Retry.IsZero() && v.Rev == a.file.Revision &&
-		validID(id) && !a.calls.has(id, a.cls.Prompt())
+	if v.Kept || !v.Out.IsZero() || !v.Retry.IsZero() || v.Rev != a.file.Revision || !validID(id) {
+		return false
+	}
+	if r, ok := a.calls.get(id, a.cls.Prompt()); ok && !r.answered() {
+		return false
+	}
+	return v.By == ByRule && !v.Final || v.By == ByModel && v.Prompt != a.cls.Prompt()
 }
 
 // queueLocked, at the end of a pass, lines up the inbox's modelable
-// messages newest first, so new mail goes ahead of backfill.
+// messages newest first: mail no model has judged, so new mail goes ahead
+// of backfill, then the model's own verdicts made under another prompt.
 func (e *Engine) queueLocked(a *acct, inbox []inboxMessage) {
 	if a.cls == nil {
 		return
 	}
 	a.queue = a.queue[:0]
+	var again []string
 	for _, m := range inbox {
 		if v, ok := a.file.Verdicts[m.id]; ok && e.modelable(a, m.id, v) {
-			a.queue = append(a.queue, m.id)
+			if v.By == ByModel {
+				again = append(again, m.id)
+			} else {
+				a.queue = append(a.queue, m.id)
+			}
+		}
+	}
+	a.queue = append(a.queue, again...)
+	for id := range a.mailWait {
+		if !slices.Contains(a.queue, id) {
+			delete(a.mailWait, id)
 		}
 	}
 }
@@ -157,8 +194,17 @@ func (e *Engine) modelWake(a *acct) time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := e.now()
-	switch e.modelStatusLocked(a, now).State {
+	switch s := e.modelStatusLocked(a, now); s.State {
 	case ModelWaiting:
+		if s.Reason == model.CodeMail {
+			var first time.Time
+			for _, w := range a.mailWait {
+				if first.IsZero() || w.until.Before(first) {
+					first = w.until
+				}
+			}
+			return first
+		}
 		return a.until
 	case ModelCapped:
 		return dayOf(now).Add(24 * time.Hour)
@@ -219,29 +265,33 @@ func (e *Engine) modelOne(ctx context.Context, a *acct) bool {
 		return false
 	}
 	a.mu.Lock()
-	if e.healthLocked(a) != HealthOK || e.modelStatusLocked(a, e.now()).State != ModelOK {
+	if e.healthLocked(a) != HealthOK || !callable(e.modelStatusLocked(a, e.now())) {
 		a.mu.Unlock()
 		return false
 	}
-	var id string
-	var expect Verdict
-	for len(a.queue) > 0 && id == "" {
-		next := a.queue[0]
-		a.queue = a.queue[1:]
-		if v, ok := a.file.Verdicts[next]; ok && e.modelable(a, next, v) {
-			id, expect = next, v
-		}
-	}
-	rev := a.file.Revision
+	id, expect := e.nextLocked(a, e.now())
+	rev, prompt := a.file.Revision, a.cls.Prompt()
+	recorded, ok := a.calls.get(id, prompt)
+	replay := ok && recorded.answered()
 	a.mu.Unlock()
 	if id == "" {
 		return false
 	}
 
+	if replay {
+		// Answered under this prompt before: the answer again, no call.
+		if err := e.stillThere(ctx, a, id, expect.Files); err != nil {
+			return e.mailMissed(ctx, a, id, err)
+		}
+		e.mailRead(a, id)
+		return e.commitAnswer(a, id, expect, rev, prompt, recorded.Kind, recorded.Attention)
+	}
+
 	in, err := e.input(ctx, a, id, expect.Files)
 	if err != nil {
-		return ctx.Err() == nil // gone, archived or changed: the next one
+		return e.mailMissed(ctx, a, id, err)
 	}
+	e.mailRead(a, id)
 	a.mu.Lock()
 	now := e.now()
 	if a.callsErr && !e.loadCallsLocked(a) {
@@ -249,7 +299,7 @@ func (e *Engine) modelOne(ctx context.Context, a *acct) bool {
 		a.mu.Unlock()
 		return false
 	}
-	if e.healthLocked(a) != HealthOK || e.modelStatusLocked(a, now).State != ModelOK {
+	if e.healthLocked(a) != HealthOK || !callable(e.modelStatusLocked(a, now)) {
 		a.queue = append([]string{id}, a.queue...) // capped meanwhile: its turn comes again
 		a.mu.Unlock()
 		return false
@@ -280,20 +330,102 @@ func (e *Engine) modelOne(ctx context.Context, a *acct) bool {
 		a.mu.Unlock()
 		return false
 	}
+	kind, level := Kind(ans.Kind), Level(ans.Attention)
 	a.mu.Lock()
 	a.backoff, a.until, a.failed = 0, time.Time{}, ""
+	e.recordLocked(a, id, prompt, kind, level)
 	e.noteModelLocked(a, e.now())
 	a.mu.Unlock()
 	if err := e.stillThere(ctx, a, id, expect.Files); err != nil {
-		return ctx.Err() == nil
+		return e.mailMissed(ctx, a, id, err)
 	}
-	v := Verdict{Kind: Kind(ans.Kind), Attention: Level(ans.Attention), By: ByModel, Final: true,
-		Verified: expect.Verified, At: e.now(), Files: expect.Files, Rev: rev}
+	return e.commitAnswer(a, id, expect, rev, prompt, kind, level)
+}
+
+// nextLocked takes the queue's next modelable message, passing over (and
+// keeping) any whose mail is waiting to be read again; "" when none.
+func (e *Engine) nextLocked(a *acct, now time.Time) (string, Verdict) {
+	var held []string
+	defer func() { a.queue = append(held, a.queue...) }()
+	for len(a.queue) > 0 {
+		next := a.queue[0]
+		a.queue = a.queue[1:]
+		if w, ok := a.mailWait[next]; ok && now.Before(w.until) {
+			held = append(held, next)
+			continue
+		}
+		if v, ok := a.file.Verdicts[next]; ok && e.modelable(a, next, v) {
+			return next, v
+		}
+	}
+	return "", Verdict{}
+}
+
+// commitAnswer writes a model's answer for id over exactly expect, under
+// the rules at rev, by the commit rule.
+func (e *Engine) commitAnswer(a *acct, id string, expect Verdict, rev uint64, prompt string, kind Kind, level Level) bool {
+	v := Verdict{Kind: kind, Attention: level, By: ByModel, Final: true,
+		Verified: expect.Verified, At: e.now(), Files: expect.Files, Rev: rev, Prompt: prompt}
 	wrote, err := e.commit(a, rev, []decided{{id, &expect, v, true}})
 	if wrote {
 		a.dirty.Store(true)
 	}
 	return err == nil
+}
+
+// recordLocked keeps an answer with its reservation. A ledger that won't
+// take it only costs a call the next time this prompt is due again: the
+// reservation still blocks.
+func (e *Engine) recordLocked(a *acct, id, prompt string, kind Kind, level Level) {
+	next := a.calls.answered(id, prompt, kind, level)
+	err := saveCalls(e.dir, a.name, next)
+	var renamed *renamedError
+	if err == nil || errors.As(err, &renamed) {
+		a.calls = next
+	}
+	if err != nil {
+		log.Printf("attention %s: %v", a.name, err)
+	}
+}
+
+// mailMissed takes a message whose mail couldn't be had for its turn. One
+// that left the inbox or changed is dropped (the pass judges it again); a
+// database that didn't answer holds that message alone, doubling from
+// backoffFirst to backoffMax, and the rest go on. It reports whether to
+// go straight on to the next.
+func (e *Engine) mailMissed(ctx context.Context, a *acct, id string, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if errors.Is(err, errLeft) || errors.Is(err, errGone) || errors.Is(err, notmuch.ErrNotFound) {
+		delete(a.mailWait, id)
+		e.noteModelLocked(a, e.now())
+		return true
+	}
+	now := e.now()
+	w := a.mailWait[id]
+	w.backoff = min(max(2*w.backoff, backoffFirst), backoffMax)
+	w.until = now.Add(w.backoff)
+	if a.mailWait == nil {
+		a.mailWait = map[string]mailWait{}
+	}
+	a.mailWait[id] = w
+	a.queue = append(a.queue, id)
+	log.Printf("attention %s: model: %s", a.name, model.CodeMail)
+	e.noteModelLocked(a, now)
+	return true
+}
+
+// mailRead clears a message's wait once its mail has read.
+func (e *Engine) mailRead(a *acct, id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.mailWait[id]; ok {
+		delete(a.mailWait, id)
+		e.noteModelLocked(a, e.now())
+	}
 }
 
 // stillThere checks the message is in the inbox with the files its
@@ -355,8 +487,9 @@ func (e *Engine) reserveLocked(a *acct, id string, now time.Time) error {
 // input is the message as the model reads it (A8), only while it is in
 // the inbox with the files its verdict was judged from: From, To, Cc, Subject
 // and Date as notmuch decodes them, the List-Id and the bulk headers off
-// the file deciding read, and the first inline text/plain part (none:
-// headers alone; Input.Encode bounds and cleans each).
+// the file deciding read, the first inline text/plain part (none: headers
+// alone), and the date and subject of the sender's earlier mail
+// (Input.Encode bounds and cleans each).
 func (e *Engine) input(ctx context.Context, a *acct, id, files string) (model.Input, error) {
 	msg, err := a.mail.Message(ctx, id)
 	if err != nil {
@@ -383,5 +516,77 @@ func (e *Engine) input(ctx context.Context, a *acct, id, files string) (model.In
 	if p := notmuch.PlainPart(msg.Body); p != nil {
 		in.Body = p.Content
 	}
+	if in.Earlier, err = e.earlier(ctx, a, id, senderOf(h["From"]), msg.Timestamp); err != nil {
+		return model.Input{}, err
+	}
 	return in, nil
+}
+
+// Earlier mail: what the model is shown of the sender's other mail.
+const (
+	earlierWindow = 14 * 24 * time.Hour
+	// earlierAsk is how many a lookup asks notmuch for: its from: is a
+	// phrase, so a few may be another address's, dropped after.
+	earlierAsk = 20
+)
+
+// earlier is the date and subject of up to model.MaxEarlier other messages
+// from the message's one From address (from, senderOf's; "" for none)
+// dated in the earlierWindow before it (at, its timestamp), newest
+// first, any tags: nothing else about them.
+func (e *Engine) earlier(ctx context.Context, a *acct, id, from string, at int64) ([]model.Earlier, error) {
+	q := earlierQuery(from, at)
+	if q == "" {
+		return nil, nil
+	}
+	msgs, err := a.mail.Recent(ctx, q, earlierAsk)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.Earlier
+	for _, m := range msgs {
+		if len(out) == model.MaxEarlier {
+			break
+		}
+		if m.ID == id || m.Timestamp > at || m.Timestamp < at-int64(earlierWindow/time.Second) || senderOf(m.Headers["From"]) != from {
+			continue
+		}
+		out = append(out, model.Earlier{Date: m.Headers["Date"], Subject: m.Headers["Subject"]})
+	}
+	return out, nil
+}
+
+// earlierQuery is the notmuch query for mail from addr dated in the
+// earlierWindow up to at. The address goes in as a phrase of its words
+// alone (letters and digits; everything else separates them), so nothing
+// in it is ever query syntax: a quote, a parenthesis, an operator or a
+// wildcard can't widen or break the query. A phrase can match a longer
+// address too; the caller compares each From exactly. "" for no address,
+// no date, or an address with no words.
+func earlierQuery(addr string, at int64) string {
+	words := strings.FieldsFunc(addr, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if len(words) == 0 || at <= 0 {
+		return ""
+	}
+	from := at - int64(earlierWindow/time.Second)
+	return `from:"` + strings.Join(words, " ") + `" and date:@` + strconv.FormatInt(from, 10) + "..@" + strconv.FormatInt(at, 10)
+}
+
+// senderOf is a From value's one mailbox address, its local part exactly
+// as written and its domain lowercased (Sales@ and sales@ are two
+// senders; a domain has no case); "" unless it is exactly one. For the
+// sender's earlier mail only: deciding and rules read From lowercased.
+func senderOf(v string) string {
+	if !oneMailbox(v) {
+		return ""
+	}
+	a, err := addressParser.Parse(v)
+	if err != nil {
+		return ""
+	}
+	i := strings.LastIndexByte(a.Address, '@')
+	if i < 0 {
+		return ""
+	}
+	return a.Address[:i] + strings.ToLower(a.Address[i:])
 }

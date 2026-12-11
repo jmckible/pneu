@@ -100,6 +100,8 @@ test('attention: the mode in words, a health that isn\'t ok, anything else off',
   const claude = 'Attention: on · rules, then Claude (Anthropic, through the claude CLI)';
   assert.equal(P.attention({ mode: 'claude', model: { state: 'waiting', reason: 'timeout' } }),
     claude + ' · the model is paused: a call timed out; it tries again within the hour');
+  assert.equal(P.attention({ mode: 'claude', model: { state: 'waiting', reason: 'mail' } }),
+    claude + " · some mail didn't read from the database; the model tries it again within the hour and goes on with the rest");
   assert.equal(P.attention({ mode: 'claude', model: { state: 'capped' } }),
     claude + " · the model reached today's limit of calls; it goes on after midnight UTC");
   assert.equal(P.attention({ mode: 'claude', model: { state: 'disabled', reason: 'api-key' } }),
@@ -115,6 +117,19 @@ test('attention: the mode in words, a health that isn\'t ok, anything else off',
     assert.equal(P.attention({ mode: 'claude', model: m }), claude, JSON.stringify(m));
   }
   assert.equal(P.attention({ mode: 'rules', model: { state: 'capped' } }), 'Attention: on · rules only, no model');
+  // The owner's notes: in use, refused for a reason, or nothing said.
+  assert.equal(P.attention({ mode: 'claude', notes: { used: true } }), claude + ' · your notes in use');
+  assert.equal(P.attention({ mode: 'claude', notes: { used: false } }), claude);
+  assert.equal(P.attention({ mode: 'exec', notes: { used: false, reason: 'writable' }, model: { state: 'capped' } }),
+    "Attention: on · rules, then your own program (a program on this machine) · your notes weren't read: others can write it" +
+    " · the model reached today's limit of calls; it goes on after midnight UTC");
+  for (const r of ['__proto__', 'Schools are today', 7]) {
+    assert.equal(P.attention({ mode: 'claude', notes: { used: false, reason: r } }), claude + " · your notes weren't read: something went wrong");
+  }
+  for (const n of [null, 'used', { used: 'true' }, []]) {
+    assert.equal(P.attention({ mode: 'claude', notes: n }), claude, JSON.stringify(n));
+  }
+  assert.equal(P.attention({ mode: 'rules', notes: { used: true } }), 'Attention: on · rules only, no model');
   for (const v of [undefined, null, {}, 'rules', { mode: 'off' }, { mode: '__proto__' }, { mode: 'toString' },
     { mode: '<b>x</b>' }, { mode: ['rules'] }]) {
     assert.equal(P.attention(v), 'Attention: off', JSON.stringify(v));

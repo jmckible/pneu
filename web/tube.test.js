@@ -173,3 +173,15 @@ test('eggPlan: about 1.8s for a full drop, the bounces scaled under 40px', () =>
   assert.ok(X.eggPlan(12).end < p.end);
   assert.equal(X.eggPlan(-4).drop, 0);
 });
+
+test('laterCount: the status doc\'s attention.later, 0 without it, -1 without a doc', () => {
+  assert.equal(X.laterCount({ attention: { now: 1, today: 2, later: 7, never: 0 } }), 7);
+  assert.equal(X.laterCount({ attention: { now: 1, today: 2, later: 0, never: 0 } }), 0);
+  assert.equal(X.laterCount({ unread: 4 }), 0); // nothing sorted, or the tally missing
+  for (const bad of [-1, 1.5, '7', null, 1e9, NaN]) {
+    assert.equal(X.laterCount({ attention: { later: bad } }), 0, String(bad));
+  }
+  assert.equal(X.laterCount({ attention: [] }), 0);
+  assert.equal(X.laterCount({ attention: Object.create({ later: 3 }) }), 0);
+  for (const none of [null, undefined, 'x', 3, []]) assert.equal(X.laterCount(none), -1);
+});

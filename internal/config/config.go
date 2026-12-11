@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -32,6 +34,67 @@ type Attention struct {
 	// Exec is the user's own program, an absolute path, exactly when Model
 	// is ModelExec.
 	Exec string `json:"exec,omitempty"`
+	// GitHub are the repository owners whose notifications may be now
+	// (docs/attention.md "As built: what the levels mean"): anyone can
+	// mention you on a public repository, so only owners you name.
+	GitHub []string `json:"github,omitempty"`
+	// badGitHub: the file's github wasn't an array of strings (null
+	// included); ValidAttention refuses it, naming the account.
+	badGitHub bool
+}
+
+// UnmarshalJSON reads an attention block as encoding/json would, except
+// that github must be an array of strings when it is there at all: null,
+// which encoding/json takes as "none", or any other type is kept as a
+// fault for ValidAttention, so the error can name the account.
+func (a *Attention) UnmarshalJSON(b []byte) error {
+	type plain Attention
+	var w struct {
+		plain
+		GitHub json.RawMessage `json:"github"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	*a = Attention(w.plain)
+	if w.GitHub != nil {
+		a.badGitHub = bytes.Equal(bytes.TrimSpace(w.GitHub), []byte("null")) || json.Unmarshal(w.GitHub, &a.GitHub) != nil
+		if a.badGitHub {
+			a.GitHub = nil
+		}
+	}
+	return nil
+}
+
+// SetGitHub replaces the owners, a fault in what was read included; none
+// is nil, so the block is written without github.
+func (a *Attention) SetGitHub(owners []string) {
+	a.GitHub, a.badGitHub = owners, false
+	if len(owners) == 0 {
+		a.GitHub = nil
+	}
+}
+
+// MaxGitHubOwners bounds Attention.GitHub.
+const MaxGitHubOwners = 16
+
+// ValidGitHubOwner: a GitHub user or organization name, 1 to 39 of
+// letters, digits and hyphens.
+func ValidGitHubOwner(s string) bool {
+	if s == "" || len(s) > 39 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// Equal reports whether two attention blocks say the same.
+func (a Attention) Equal(b Attention) bool {
+	return a.Model == b.Model && a.Exec == b.Exec && slices.Equal(a.GitHub, b.GitHub)
 }
 
 // The attention models, a closed set.
@@ -55,6 +118,22 @@ func ValidAttention(a Attention) error {
 		}
 	default:
 		return fmt.Errorf("attention: unknown model %q (%q, %q, or none)", a.Model, ModelClaude, ModelExec)
+	}
+	if a.badGitHub {
+		return errors.New("attention: github must be an array of GitHub names")
+	}
+	if len(a.GitHub) > MaxGitHubOwners {
+		return fmt.Errorf("attention: more than %d github owners", MaxGitHubOwners)
+	}
+	seen := map[string]bool{}
+	for _, o := range a.GitHub {
+		if !ValidGitHubOwner(o) {
+			return fmt.Errorf("attention: github owner %q isn't a GitHub name (1 to 39 letters, digits and hyphens)", o)
+		}
+		if seen[strings.ToLower(o)] {
+			return fmt.Errorf("attention: github owner %q twice", o)
+		}
+		seen[strings.ToLower(o)] = true
 	}
 	return nil
 }

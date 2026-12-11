@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -20,16 +21,23 @@ const Timeout = 60 * time.Second
 var grace = 2 * time.Second
 
 // proc is one child run: path and args fixed by the adapter, env from
-// Env, the message on stdin.
+// Env, the message on stdin. prompt, if set, is written to a 0600 file in
+// the run's own 0700 directory, beside (never in) the child's working
+// directory, and args is given its path: what the prompt holds (the
+// owner's notes) stays out of the argv, which /proc shows every user.
 type proc struct {
 	path    string
-	args    []string
+	args    func(promptFile string) []string
+	prompt  []byte
 	env     []string
 	stdin   []byte
 	timeout time.Duration
 	maxOut  int
 	maxErr  int
 }
+
+// promptName is the prompt file's name in the run's directory.
+const promptName = "system-prompt"
 
 type readResult struct {
 	b    []byte
@@ -52,11 +60,26 @@ func (p proc) run(ctx context.Context) ([]byte, error) {
 	if len(p.env) == 0 { // exec would hand the child the daemon's own
 		return nil, fail(CodeStart)
 	}
-	dir, err := os.MkdirTemp("", "pneu-model-")
+	root, err := os.MkdirTemp("", "pneu-run-")
 	if err != nil {
 		return nil, fail(CodeStart)
 	}
-	defer os.RemoveAll(dir)
+	defer os.RemoveAll(root)
+	dir, err := os.MkdirTemp(root, "pneu-model-")
+	if err != nil {
+		return nil, fail(CodeStart)
+	}
+	var args []string
+	if p.args != nil {
+		promptFile := ""
+		if p.prompt != nil {
+			promptFile = filepath.Join(root, promptName)
+			if writeNew(promptFile, p.prompt) != nil {
+				return nil, fail(CodeStart)
+			}
+		}
+		args = p.args(promptFile)
+	}
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		return nil, fail(CodeStart)
@@ -69,7 +92,7 @@ func (p proc) run(ctx context.Context) ([]byte, error) {
 	}
 	defer errR.Close()
 
-	cmd := exec.Command(p.path, p.args...)
+	cmd := exec.Command(p.path, args...)
 	cmd.Dir = dir
 	cmd.Env = p.env
 	cmd.Stdin = bytes.NewReader(p.stdin)
@@ -128,6 +151,20 @@ func (p proc) run(ctx context.Context) ([]byte, error) {
 		return out.b, fail(CodeExit)
 	}
 	return out.b, nil
+}
+
+// writeNew writes b to a new file at p, 0600, refusing one already there
+// or a symlink.
+func writeNew(p string, b []byte) error {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // readBounded reads r to EOF, at most max bytes; one byte more and it

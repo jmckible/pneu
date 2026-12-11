@@ -64,19 +64,40 @@ TestCase {
     w.apply(doc("__proto__"), false)
     compare(w.menuItems.map(function (i) { return i.id }).join(","), "open,reset")
   }
-  // Attention: the number is attention.now and the tooltip names those
-  // senders, then the unread total; without it, the unread count as ever.
+  // Attention: the number is now plus today, in the accent only while some
+  // is now (today alone in the bar's foreground); the tooltip names now's
+  // senders, then today's count, then the unread total; without it, the
+  // unread count as ever.
   function test_attention() {
     w.bar = fakeBar
     var now = new Date().toISOString()
+    var button = findChild(w, "pneuButton")
+    verify(button !== null)
     w.apply(JSON.stringify({version: 1, updated: now, running: true, unread: 10, senders: ["Cy"], accounts: [],
       attention: {now: 3, today: 6, later: 1, never: 0}, nowSenders: ["Ann", "<b>Bo</b>"]}), false)
-    compare(w.count, 3)
+    compare(w.count, 9)
     compare(w.unread, 10)
-    compare(w.tooltip, "3 for now · Ann, <b>Bo</b> +1\n10 unread in all")
+    compare(w.hot, true)
+    compare(String(button.stateColor), "#0000ff") // the stand-in accent
+    compare(button.countText, "9")
+    compare(w.tooltip, "3 for now · Ann, <b>Bo</b> +1\n6 for today\n10 unread in all")
     w.apply(JSON.stringify({version: 1, updated: now, running: true, unread: 10, senders: ["Cy"], accounts: [],
-      attention: {now: "3"}}), false)
+      attention: {now: 0, today: 6, later: 4, never: 0}}), false)
+    compare(w.count, 6)
+    compare(w.hot, false)
+    compare(String(button.stateColor), String(fakeBar.barForeground))
+    compare(button.countText, "6")
+    compare(w.tooltip, "Nothing for now\n6 for today\n10 unread in all")
+    // Counts that don't add up to the unread total: the plain unread count.
+    w.apply(JSON.stringify({version: 1, updated: now, running: true, unread: 1, senders: ["Cy"], accounts: [],
+      attention: {now: 10, today: 20, later: 0, never: 0}}), false)
+    compare(w.count, 1)
+    compare(button.countText, "1")
+    compare(w.tooltip, "1 unread · Cy")
+    w.apply(JSON.stringify({version: 1, updated: now, running: true, unread: 10, senders: ["Cy"], accounts: [],
+      attention: {now: "3", today: 6, later: 1, never: 0}}), false)
     compare(w.count, 10)
+    compare(w.hot, true)
     compare(w.tooltip, "10 unread · Cy +9")
   }
 }

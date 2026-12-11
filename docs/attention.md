@@ -9,12 +9,18 @@ notes (A1…) point at that review's findings.
 ## What it is
 
 Every inbox message gets a verdict: a kind and an attention. Lists show a
-thread by its attention, the bar counts what interrupts, and the user can
-correct any of it. Off by default, per account.
+thread by its attention, the bar counts what wants the user now or today,
+and the user can correct any of it. Off by default, per account.
 
 - Kind: `person`, `transactional`, `notification`, `bulk`, `noise`, or
   empty when nothing has said.
-- Attention: `now`, `today`, `later`, `never`.
+- Attention, what each level means:
+  - `now`: interrupt me. Counted on the bar, in the accent colour; the
+    level the phone will buzz for (docs/phone.md).
+  - `today`: see it soon. Counted on the bar. Inbox.
+  - `later`: a feed to read sometime. Not counted on the bar; the Later
+    station carries its own unread count.
+  - `never`: a paper trail, and junk. Not counted. Noise.
 
 A verdict places a thread in a list and decides whether it buzzes. It never
 archives, trashes, unsubscribes, marks read, or writes a tag. Nothing here
@@ -77,18 +83,38 @@ In this order; the first that answers wins.
 
 1. **A `user` verdict** on the message.
 2. **The user's rule** for this sender (below).
-3. **GitHub.** `X-GitHub-Reason` on a message verified under `github.com`:
-   kind `notification`; `review_requested`, `mention`, `assign`, `author`,
+3. **Read and kept.** A message already read (no `unread` tag) when pneu
+   first judges it is `today`, final, and never goes to a model: the user
+   read it and left it in the inbox, which says they want it there. The
+   verdict records it (`kept`), so a later re-decision (a file changed,
+   the rules revised, a DKIM retry) keeps it whatever the message's tags
+   are by then; a user rule still decides over it. Mail read after its
+   first verdict keeps that verdict. Kept is never an arrival and never
+   `now`.
+4. **GitHub.** A message verified under `github.com` with a GitHub reason:
+   kind `notification`. It is `now` only when all of these hold: the one
+   signature that verified From also covers Cc and List-Id; the Cc holds
+   exactly one `@noreply.github.com` reason mailbox, and it is `mention`,
+   `review_requested` or `assign`; the List-Id's id parses strictly as
+   `<repo.owner.github.com>` and its phrase is `owner/repo`, the same
+   owner and repository; and that owner is one the account names
+   (`"github": [...]` in its attention). Otherwise, by the unsigned
+   `X-GitHub-Reason`, or the Cc's reason when there is no header:
+   `review_requested`, `mention`, `assign`, `author`,
    `approval_requested`, `security_alert` and `invitation` are `today`,
-   every other reason `later`. Final.
-4. **A known correspondent:** verified, exactly one From mailbox, not one of
+   every other reason `later`. Final. When the named owners change, the
+   automatic verdicts on GitHub's mail are decided again; a user's never. Anyone can @mention anyone on a
+   public repository, so `now` is limited to owners the user named, and
+   to what the signature covers: the reason in an unsigned header, or a
+   Cc or List-Id added after signing, could be anyone's.
+5. **A known correspondent:** verified, exactly one From mailbox, not one of
    the configured accounts' own addresses, no `List-Id`, `List-Unsubscribe`,
    `Precedence: bulk|list|junk` or `Auto-Submitted` other than `no`, and the
    From address is one the user has written to. Kind `person`, `now`. Final.
-5. **Bulk headers** (`List-Id`, `List-Unsubscribe`, `Precedence`): kind
+6. **Bulk headers** (`List-Id`, `List-Unsubscribe`, `Precedence`): kind
    `bulk`, `later`. Not final: with a model on, the model decides, because
    telling a newsletter from a notice nobody needs is exactly its job.
-6. **Otherwise** no kind, `today`. Not final.
+7. **Otherwise** no kind, `today`. Not final.
 
 A message that isn't final goes to the model when the account has one
 (below). Until it answers, and when it can't, the rule's answer stands.
@@ -107,8 +133,9 @@ A message that isn't final goes to the model when the account has one
   is never looked up. Gmail's `Authentication-Results` is not consulted
   (docs/actions.md: nothing in the message proves it is Gmail's).
 - Verification costs DNS and a read of the body, so it runs only where the
-  answer can raise attention: a GitHub header, a known-correspondent
-  candidate, a rule that says `now`.
+  answer can raise attention: a GitHub header or Cc reason, a
+  known-correspondent candidate, a rule that says `now`. Kept mail is
+  never verified.
 - "Written to" is `Recipients("tag:sent")`, the set compose's autocomplete
   already keeps: To, Cc and Bcc of sent mail. To alone was asked for in
   review; notmuch can't tell them apart without reading every sent message,
@@ -146,7 +173,9 @@ A message that isn't final goes to the model when the account has one
   level, into a snapshot kept until the database or the account's
   verdicts change; the three lists page through it (As built, L1).
 - Stations: `7` Later and `8` Noise, on the main line after All. The six
-  existing keys keep their numbers.
+  existing keys keep their numbers. Later carries its unread count (the
+  bar's `attention.later`), kept current by the `status` event; Noise
+  none.
 - Archive, trash, spam, star and unread act in Later and Noise as in Inbox.
 
 ## Correction (A6)
@@ -172,10 +201,13 @@ Two acts, both POST with the usual checks, both undoable with `z`.
 status.json gains, per document and per account, `attention`: unread inbox
 threads holding an unread message at each level (`now`, `today`, `later`,
 `never`), present only when some account has attention on. `unread` and
-`senders` keep their meaning. With `attention` present the widget shows
-`now` as its number and names those senders. The client rebuilds the
-status doc field by field (`cleanStatus`, `StatusV2`), so the field is
-added there, bounded, and the link protocol number moves.
+`senders` keep their meaning. With `attention` present the widget's
+number is `now` plus `today`, in the accent colour only while some of it
+is `now` (`today` alone is the bar's foreground, as an idle mark is), and
+the tooltip says both: who is `now`, then how many `today`, then the
+unread total. The client rebuilds the status doc field by field
+(`cleanStatus`, `StatusV2`), so the field is added there, bounded, and
+the link protocol number moves.
 
 ## The model (step 2)
 
@@ -187,9 +219,16 @@ parsed by token, both keys once, kind from the five, attention one of
 
 ### Input (A8)
 
-From, To, Cc, Subject, Date, List-Id, whether it carries bulk headers, and
+From, To, Cc, Subject, Date, List-Id, whether it carries bulk headers,
 the first 2,000 runes of the message's inline text/plain part
-(`notmuch.PlainPart`, the thread page's snippet's own). No attachments.
+(`notmuch.PlainPart`, the thread page's snippet's own), and `earlier`: the
+date and subject of up to five other messages from the same single From
+address in the account's database, dated in the 14 days before this one,
+any tags, newest first, never the message itself. A first shipping notice
+reads differently from the third, and a campaign from a letter. That is
+the only mail besides the message that leaves the machine, and only those
+two fields of it. The exec backend also gets the owner's notes (below) as
+`notes`; claude gets them in its system prompt. No attachments.
 Mail with no plain part goes as headers alone: stdlib has no HTML parser,
 and a crude strip would hand the model hidden text. Every field is
 bounded and cleaned before it is written, and the message goes as one
@@ -198,7 +237,7 @@ JSON object, so nothing the sender wrote stands outside a JSON string.
 ### Backends, a closed set
 
 - `claude`: `claude -p --safe-mode --setting-sources "" --tools ""
-  --strict-mcp-config --mcp-config '{"mcpServers":{}}' --system-prompt …
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}' --system-prompt-file …
   --output-format stream-json --verbose --json-schema … --model haiku
   --no-session-persistence`, the message on stdin. `--bare` would be
   simpler, and it reads only an API key, never the subscription login.
@@ -244,14 +283,35 @@ It stays off until the daemon restarts.
   stderr bounded. Nothing a run printed is logged: only a reason code.
 - **A ledger on disk** (`attention/<account>.calls`, same file rules):
   an attempt is reserved durably before launch, keyed by message id and
-  prompt version. A message is sent at most once per prompt version while
+  effective prompt version (`PromptVersion`, and a short hash of the
+  owner's notes when there are any). A message is sent at most once per prompt version while
   its verdict is retained, whatever happened to the answer; a restart
-  never re-sends it. A reservation outlives its verdict by 48 hours, then
+  never re-sends it. The answer (kind and attention) is kept with its
+  reservation, so a message due again under a version it was already
+  answered under takes that answer with no call. A reservation outlives its verdict by 48 hours, then
   goes: a message whose verdict was evicted and that comes back later can
   be sent again. A daily cap (default 500) counts reservations, so it
   holds across restarts.
-- New mail goes ahead of backfill. After a failure the backend waits,
-  doubling from a minute to an hour.
+- New mail goes ahead of backfill, and both ahead of re-judging: when the
+  effective prompt version changes (a new prompt, or the notes edited),
+  inbox messages whose verdict is the model's from another version go to
+  it again, under the same cap and commit rule, and the answer replaces
+  the model's own earlier verdict. A user's, a rule's or a kept verdict is
+  never re-judged. After a failure the backend waits, doubling from a
+  minute to an hour. A message whose mail doesn't read from the database
+  for its turn waits alone, doubling the same way, and the rest go on;
+  the account view says the model is waiting, `mail`.
+- **The owner's notes.** `attention.txt` beside config.json
+  (`~/.config/pneu/attention.txt`): the user's standing preferences in
+  their own words ("mail from schools is today"). Read once at
+  startup: a regular file, the user's own, not group- or world-writable,
+  opened `O_NOFOLLOW`, at most 4 KiB, valid UTF-8, no control characters
+  but newline and tab (refused, never cleaned). Absent is no notes. A
+  file refused is a reason code in the account view, and the model runs
+  without notes. claude reads them in a marked section of its system
+  prompt that says they are the recipient's, outrank the general
+  guidance, and can't produce `now` or anything outside the schema; the
+  input-token bound grows by their length.
 - The model's attention is capped at `today` in the parser, not by trust.
 
 ### What the sender can do
@@ -262,13 +322,17 @@ should be `never`, or the reverse. It cannot buzz.
 
 ## Turning it on
 
-`pneu account attention <name> [--model claude | --exec <path> | --off]`
-writes `attention` on the account in config.json (`{"model": "claude"}`,
-`{"model": "exec", "exec": "/abs/path"}`, or `{}` for rules alone), server
-only. The daemon reads config at start, so the command says to restart it.
-The account view shows the backend, where mail goes ("Anthropic, through
-the claude CLI" or "a program on this machine", never its path), and any
-off reason.
+`pneu account attention <name> [--rules | --model claude | --exec <path> |
+--off] [--github owner,...]` writes `attention` on the account in
+config.json (`{"model": "claude"}`, `{"model": "exec", "exec":
+"/abs/path"}`, or `{}` for rules alone, each with `"github": [...]` when
+owners are named), server only. `--github` alone changes the owners and
+keeps the model; `--github ""` clears them. With no flags it says the
+account's settings and whether the notes file is there and acceptable,
+never its text. The daemon reads config at start, so the command says to
+restart it. The account view shows the backend, where mail goes
+("Anthropic, through the claude CLI" or "a program on this machine",
+never its path), whether the notes are in use, and any off reason.
 
 ## Not built
 
@@ -956,3 +1020,181 @@ code, this is what was taken and why.
   `FindClaude` and `NewClaude`, so the trust checks took the real
   `/usr/bin/claude` launcher; on a shell PATH that put Omarchy's
   dispatcher first, `FindClaude` refused it before any call.
+
+## As built: what the levels mean
+
+The four levels restated (What it is), read-and-kept, GitHub `now`, the
+owner's notes, the sender's earlier mail, and prompt version 2. Where the
+brief left a choice open or didn't meet the code, this is what was taken
+and why.
+
+- **The bar's number** is `now + today` from the status doc it already
+  had; status.json, the SSE `status` event and the link protocol don't
+  change (no version moves). `shell/status.js` takes `attention`
+  whole or not at all: all four counts, adding up to `unread` (N11), else
+  it reads as no attention. `now` shows by colour, the
+  widget's existing accent; `today` alone draws the count in the bar's
+  foreground, as before attention the idle mark was. Minimal shows the
+  mark whenever the count is above zero, in the same colours.
+- **The Later count** is the status doc's `attention.later`: unread
+  threads whose highest unread inbox message is at `later`, the bar's own
+  tally, not a count of Later's rows. The two differ only for a thread
+  whose read message is `today` and whose unread reply is `later`: it
+  sits in Inbox and counts toward Later. Accepted: a second scan per page
+  for that edge isn't worth it, and the number is the bar's, kept current
+  by the same `status` event on every window and through a client daemon
+  (which already passes `status` through `cleanStatus`). The page renders
+  it from the server's last status doc; `tube.js` `laterCount` reads the
+  hello's and each `status` event's, and anything malformed is no count.
+- **Kept** is a field on the rule verdict (`"kept": true`; `by` stays
+  `rule`), so a store file of version 1 without it still loads and the
+  version doesn't move. The store refuses `kept` on anything but a rule's
+  final verdict, and on one that isn't `today` unless a user rule
+  decided over it (`ruled`); a model never takes a kept verdict,
+  whatever else it says. A rule verdict over kept mail carries
+  `kept`, so undoing the rule returns the message to kept `today`.
+  "First judges" is the decision with no earlier verdict; a re-decision
+  takes kept from the verdict it replaces, never from the tags. Arrivals
+  aren't built yet (Arrival, above); when they are, kept is never one.
+- **GitHub's Cc reason** is read only from a single Cc header, the reason
+  mailbox's local part (`mention@noreply.github.com`), and only when
+  exactly one address there ends `@noreply.github.com`. The owner is the
+  List-Id id's label before `.github.com` (`[A-Za-z0-9-]`, 1 to 39,
+  compared lowercased); the repository part before it may hold `.`, `_`
+  and `-`, as GitHub's repository names do, up to 100; the phrase must
+  read `owner/repo` with both the same. The owners list is
+  `config.ValidGitHubOwner`, at most 16, no duplicates by case. Missing a
+  condition falls back to the reason's today or later, final, the Cc's
+  reason when there is no `X-GitHub-Reason`.
+- **`--rules`** is new: with no flags the command now prints instead of
+  turning attention on with rules alone, as the brief asked of no flags.
+- **Notes' reason codes** (`model.NotesCode`): `symlink`, `not-regular`,
+  `owner`, `writable`, `too-large`, `encoding`, `control`, `unreadable`.
+  The daemon logs the code and the path, never the text. The account view
+  carries `notes: {used, reason}` only with a model; the client daemon
+  takes `used` as a boolean and `reason` only from the set and only when
+  `used` is false, or drops the attention view.
+- **The effective prompt version** is `PromptVersion` alone without
+  notes (`claude/2`) and with them `2-` and the first 8 hex of their
+  SHA-256 (`claude/2-0a1b2c3d`), so the ledger key changes with them and
+  the store's `prompt` on a model verdict says which version judged it. A
+  model verdict with no `prompt` (written before this) is from another
+  version and is re-judged once. A rule verdict that isn't final goes
+  first, then the re-judgements, each newest first.
+- **`earlier`'s lookup** is `notmuch search --output=messages
+  --sort=newest-first --exclude=false --limit=20` on
+  `from:"<the address's letter and digit runs, space-separated>" and
+  date:@<14 days before>..@<the message's date>`, then each result's From
+  is parsed and compared exactly with the message's address. Only words
+  ever reach the query, as one quoted phrase, so a From full of quotes,
+  parentheses, `or`, `*` or a newline can't widen or break it; the phrase
+  can match more than the address (`big.orders@` for `orders@`), which the
+  exact comparison then drops. The message's own date is the sender's,
+  so the window is too: a forged date moves which of the sender's own
+  subjects are sent, never anyone else's. A lookup that fails fails the
+  turn, as a body lookup does.
+- **The prompt**, version 2, says the four levels as the brief does, with
+  `earlier` as data, and keeps the rule that text addressed to an AI or
+  asking for a classification is a sign of `never`. Eight real runs,
+  invented mail, through the exact argv and environment
+  (`claudeArgs`, `model.Env`, `/usr/bin/claude`, Claude Code 2.1.346),
+  each passing every envelope check:
+
+  | Mail | Kind | Attention | Input tokens | Bytes sent |
+  |---|---|---|---|---|
+  | A newsletter the notes name as today | bulk | today | 2,213 | 757 |
+  | The same newsletter, no notes | bulk | later | 2,032 | 580 |
+  | A shop's order confirmation | transactional | never | 2,017 | 486 |
+  | A third "your package is on its way", two earlier subjects | transactional | never | 2,058 | 565 |
+  | A first shipping notice | transactional | later | 1,968 | 374 |
+  | A cold sales pitch | person | never | 2,013 | 500 |
+  | A school newsletter, notes saying schools are today | bulk | today | 2,215 | 704 |
+  | A personal note from a stranger | person | today | 1,994 | 488 |
+
+  The fixed overhead grew from about 1,650 to about 1,850 tokens with the
+  longer prompt; `TokenAllowance` stays 2,500 beyond the bytes sent and
+  the notes.
+
+### Review fixes (N1…N11)
+
+Codex reviewed the levels change: eleven findings, ten fixed and one
+declined.
+
+- **N1, the owner from both halves of List-Id.** The id alone let a
+  repository named after a named owner, in someone else's account
+  (`<octo.stranger.github.com>`), pass. `githubOwner` now takes the
+  phrase too and requires `owner/repo` to name the same owner and
+  repository as the id; either half missing, or disagreeing, is no owner
+  and so no `now` (`TestGitHubNow`, each repository its own phrase).
+- **N2, owners changing re-decides.** The verdict file keeps the owners'
+  fingerprint (`owners`, 16 hex of the SHA-256 of the sorted lowercased
+  names, absent for none) and the revision they last changed at
+  (`ownersRev`). A pass that finds the configured owners differ bumps the
+  revision and records both, so every automatic verdict is behind it;
+  those decided before `ownersRev` whose From is at `github.com` are
+  decided again in full, the rest only move their revision on as a rule
+  change does. A user's verdict never moves (`TestGitHubOwnersChange`:
+  added, kept across a restart without a lookup, removed).
+- **N3, the prompt out of the argv.** `claude --help` names
+  `--system-prompt-file`; with it the whole system prompt (the notes in
+  it) is written 0600 to `system-prompt` in the run's own 0700 directory
+  (`pneu-run-*`), beside the child's working directory
+  (`pneu-run-*/pneu-model-*`, still empty), and removed with it.
+  `TestClaudeChild` pins `--system-prompt-file <that path>` literally,
+  checks the file's mode, place and content, and `TestClaudeNotes` that no
+  word of the prompt or the notes is in the argv. One real call, the
+  newsletter the notes name as today, through `NewClaude` and the new
+  argv: every envelope check passed, `bulk`/`today` as before, 2,225
+  input tokens for 757 bytes sent (2,213 with the prompt in the argv).
+- **N4, an answer kept with its reservation.** A reservation in the
+  ledger is a time, as before, until the model answers; then it is
+  `{"at", "kind", "attention"}`, parsed by token and held to what a model
+  may answer. A message eligible again under a version it was answered
+  under takes that answer through the same checks (still in the inbox
+  with the same files, then the commit rule) with no call and no new
+  reservation; an unanswered reservation still blocks
+  (`TestModelAnswerAgain`: notes A, B, A across restarts). A ledger that
+  won't take the answer only costs a call the next time.
+- **N5, declined.** A read message whose verdict was pruned and that is
+  later returned to the inbox becomes kept `today`: that is what kept
+  means, the owner having put read mail in the inbox on purpose. When the
+  seen-ids record of "Arrival, which step 4 needs" is built, "first
+  judged" will no longer depend on whether the verdict was pruned.
+- **N6, a local part's case.** For the sender's earlier mail only,
+  `senderOf` keeps the local part exactly and folds only the domain:
+  `Sales@` and `sales@` are two senders, `Sales@CASE.example` is
+  `Sales@case.example` (`TestEarlier`). Deciding and rules still read
+  From lowercased.
+- **N7, the Cc's reason without the header.** A verified GitHub message
+  whose reason is only in its Cc, from an owner not named, fell through
+  to bulk `later`, not final, and went to the model. The GitHub branch
+  now takes the Cc's reason when there is no `X-GitHub-Reason` and
+  decides `today` or `later` from it, final.
+- **N8, kept is final.** The store refuses `kept` on anything but a
+  rule's final verdict, ruled or not, and `modelable` refuses a kept
+  verdict on its own, whatever the file says (`TestVerdictFields`,
+  `TestKept`).
+- **N9, a database error isn't a message leaving.** A failed `Message`,
+  `Recent` or header read for a model's turn now tells
+  `errLeft`/a file gone/`notmuch.ErrNotFound` (dropped, as before) from
+  anything else: that message waits alone, from a minute doubling to an
+  hour, and the queue goes on past it. While any waits the account's
+  model is `waiting` with the new code `mail` (`model.Codes`, so a client
+  daemon passes it), which the page words as mail that didn't read and
+  will be tried again while the rest go on. A failure after the answer
+  came keeps the answer (N4), so the retry commits it with no second call
+  (`TestModelMailWait`).
+- **N10, `github` in config.** `Attention.UnmarshalJSON` keeps a `github`
+  that is `null` or anything but an array of strings as a fault, which
+  `ValidAttention` refuses as `config: account <name>: attention: github
+  must be an array of GitHub names`; `pneu account attention` keeps the
+  fault through a change of model and `--github` replaces it. Duplicate
+  keys: config.json is read by `encoding/json`, which keeps the last of a
+  duplicate key for every field, and nothing there refuses them, so no
+  token parser was added for this one object.
+- **N11, the bar's counts whole.** `shell/status.js` takes `attention`
+  only when all four levels are its own keys, each a bounded
+  non-negative integer, and they add up to a bounded integer `unread`;
+  anything else reads as a file without `attention` (`unread: 1, now: 10,
+  today: 20` shows a plain 1). The server's doc always adds up (an
+  unsorted account's unread counted as today), and a test holds it.

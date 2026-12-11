@@ -45,7 +45,9 @@
 {{/* A station on the tube; the active one carries the capsule (app.css
    .cap, which the view transition moves between pages). The title names
    it when the column is folded to its digits. */}}
-{{define "station"}}<a href="{{.Href}}" data-station="{{.Key}}" title="{{.Name}} ({{.Key}})"{{if .Active}} class="active" aria-current="page"{{end}}><kbd>{{.Key}}</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if .Active}}<span class="cap" aria-hidden="true"></span>{{end}}</a>{{end}}
+{{define "station"}}<a href="{{.Href}}" data-station="{{.Key}}" title="{{.Name}} ({{.Key}})"{{if .Active}} class="active" aria-current="page"{{end}}><kbd>{{.Key}}</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if .Unread}}{{template "station-count" .Unread}}{{end}}{{if .Active}}<span class="cap" aria-hidden="true"></span>{{end}}</a>{{end}}
+{{/* A station's unread count (Later's): tube.js setCount builds the same. */}}
+{{define "station-count"}}<span class="ct"><span class="sr-only">, unread </span>{{.}}</span>{{end}}
 {{/* A station's icon, shown in place of its name when the tube is
    folded: stroked in currentColor, so it takes the station's colour. */}}
 {{define "station-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">

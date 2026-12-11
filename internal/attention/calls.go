@@ -20,9 +20,14 @@ import (
 // account's mutex. A call is reserved here, durably, before the model is
 // started, keyed by message id and prompt (Classifier.Prompt): a message
 // goes to a model at most once per prompt, whatever became of the answer,
-// across restarts and crashes. The daily cap counts reservations.
+// across restarts and crashes. The daily cap counts reservations. The
+// answer, kind and attention alone, is kept with its reservation once it
+// came, so a message eligible again under a prompt it was already
+// answered under (notes A, then B, then A) takes that answer without a
+// call. A reservation with no answer still blocks.
 //
-//	{"version": 1, "calls": {"<message-id>": {"claude/1": "2026-12-11T18:00:00Z"}}}
+//	{"version": 1, "calls": {"<message-id>": {"claude/1": "2026-12-11T18:00:00Z",
+//	  "claude/2": {"at": "2026-12-11T19:00:00Z", "kind": "bulk", "attention": "later"}}}}
 
 // Bounds of the ledger.
 const (
@@ -37,22 +42,47 @@ const (
 	callsKeep = 48 * time.Hour
 )
 
-// calls are an account's reservations: message id → prompt → when. A
+// calls are an account's reservations: message id → prompt → the call. A
 // calls map is never written once it is the account's; every change
 // clones what it touches.
-type calls map[string]map[string]time.Time
+type calls map[string]map[string]call
 
-func (c calls) has(id, prompt string) bool {
-	_, ok := c[id][prompt]
-	return ok
+// call is one reservation: when it was made and, once the model answered,
+// the answer (Attention "" until then).
+type call struct {
+	At        time.Time
+	Kind      Kind
+	Attention Level
+}
+
+func (c call) answered() bool { return c.Attention != "" }
+
+func (c calls) get(id, prompt string) (call, bool) {
+	r, ok := c[id][prompt]
+	return r, ok
+}
+
+// answered is c with the answer recorded on the reservation for id under
+// prompt; c itself when there is none.
+func (c calls) answered(id, prompt string, kind Kind, level Level) calls {
+	r, ok := c.get(id, prompt)
+	if !ok {
+		return c
+	}
+	next := maps.Clone(c)
+	ps := maps.Clone(c[id])
+	r.Kind, r.Attention = kind, level
+	ps[prompt] = r
+	next[id] = ps
+	return next
 }
 
 // count is how many reservations fall on or after since and before until.
 func (c calls) count(since, until time.Time) int {
 	n := 0
 	for _, ps := range c {
-		for _, at := range ps {
-			if !at.Before(since) && at.Before(until) {
+		for _, r := range ps {
+			if !r.At.Before(since) && r.At.Before(until) {
 				n++
 			}
 		}
@@ -78,13 +108,13 @@ func (c calls) reserved(id, prompt string, at time.Time, verdicts map[string]Ver
 			next[mid] = ps
 			continue
 		}
-		var keep map[string]time.Time
-		for p, t := range ps {
-			if at.Sub(t) < callsKeep {
+		var keep map[string]call
+		for p, r := range ps {
+			if at.Sub(r.At) < callsKeep {
 				if keep == nil {
-					keep = map[string]time.Time{}
+					keep = map[string]call{}
 				}
-				keep[p] = t
+				keep[p] = r
 			}
 		}
 		if keep != nil {
@@ -93,17 +123,28 @@ func (c calls) reserved(id, prompt string, at time.Time, verdicts map[string]Ver
 	}
 	ps := maps.Clone(next[id])
 	if ps == nil {
-		ps = map[string]time.Time{}
+		ps = map[string]call{}
 	}
-	ps[prompt] = at
+	ps[prompt] = call{At: at}
 	next[id] = ps
 	return next
 }
 
-// validPrompt: a backend's name, a slash, a version: "claude/1".
+// validPrompt: a backend's name, a slash, a version, and with the owner's
+// notes a dash and 8 hex digits of their hash: "claude/2",
+// "claude/2-0a1b2c3d".
 func validPrompt(s string) bool {
 	name, ver, ok := strings.Cut(s, "/")
 	if !ok || name == "" || ver == "" || len(s) > maxPrompt {
+		return false
+	}
+	if v, hash, ok := strings.Cut(ver, "-"); ok {
+		if len(hash) != 8 || !validHex(hash) {
+			return false
+		}
+		ver = v
+	}
+	if ver == "" {
 		return false
 	}
 	for i := 0; i < len(name); i++ {
@@ -117,6 +158,84 @@ func validPrompt(s string) bool {
 		}
 	}
 	return ver[0] != '0'
+}
+
+func validHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// parseCall reads one reservation by token: a time (no answer yet), or an
+// object of exactly at, kind and attention, the answer one a model may
+// give.
+func parseCall(dec *json.Decoder) (call, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return call{}, err
+	}
+	if s, ok := tok.(string); ok {
+		if len(s) > 32 {
+			return call{}, errors.New("bad time")
+		}
+		at, err := parseTime(s)
+		return call{At: at}, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return call{}, errors.New("a call is a time or an answer")
+	}
+	var r call
+	seen := map[string]bool{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return call{}, err
+		}
+		key, _ := kt.(string)
+		if seen[key] {
+			return call{}, fmt.Errorf("%q twice", key)
+		}
+		seen[key] = true
+		s, err := strictjson.String(dec, 32)
+		if err != nil {
+			return call{}, err
+		}
+		switch key {
+		case "at":
+			r.At, err = parseTime(s)
+		case "kind":
+			r.Kind = Kind(s)
+		case "attention":
+			r.Attention = Level(s)
+		default:
+			return call{}, strictjson.ErrUnknown
+		}
+		if err != nil {
+			return call{}, err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return call{}, err
+	}
+	if len(seen) != 3 {
+		return call{}, errors.New("an answer needs at, kind and attention")
+	}
+	return r, validAnswer(r.Kind, r.Attention)
+}
+
+// validAnswer: a kind, and an attention below Now, as checkAnswer holds a
+// model's answer.
+func validAnswer(k Kind, l Level) error {
+	if pk, err := ParseKind(string(k)); err != nil || pk == KindNone {
+		return errors.New("bad kind")
+	}
+	if pl, err := ParseLevel(string(l)); err != nil || pl == Now {
+		return errors.New("bad attention")
+	}
+	return nil
 }
 
 func callsPath(dir, account string) string { return filepath.Join(dir, account+".calls") }
@@ -156,20 +275,29 @@ func saveCalls(dir, account string, c calls) error {
 	if c.size() > maxCalls {
 		return fmt.Errorf("attention: %s's ledger over %d calls", account, maxCalls)
 	}
+	type answered struct {
+		At        string `json:"at"`
+		Kind      string `json:"kind"`
+		Attention string `json:"attention"`
+	}
 	w := struct {
-		Version int                          `json:"version"`
-		Calls   map[string]map[string]string `json:"calls"`
-	}{Version: Version, Calls: map[string]map[string]string{}}
+		Version int                       `json:"version"`
+		Calls   map[string]map[string]any `json:"calls"`
+	}{Version: Version, Calls: map[string]map[string]any{}}
 	for id, ps := range c {
 		if !validID(id) {
 			return errors.New("attention: ledger: bad message-id")
 		}
-		m := map[string]string{}
-		for p, at := range ps {
-			if !validPrompt(p) || !validTime(at) {
+		m := map[string]any{}
+		for p, r := range ps {
+			if !validPrompt(p) || !validTime(r.At) || r.answered() && validAnswer(r.Kind, r.Attention) != nil {
 				return errors.New("attention: ledger: bad call")
 			}
-			m[p] = formatTime(at)
+			if r.answered() {
+				m[p] = answered{formatTime(r.At), string(r.Kind), string(r.Attention)}
+			} else {
+				m[p] = formatTime(r.At)
+			}
 		}
 		w.Calls[id] = m
 	}
@@ -212,7 +340,7 @@ func parseCalls(b []byte) (calls, error) {
 				if !validID(id) {
 					return errors.New("bad message-id")
 				}
-				ps := map[string]time.Time{}
+				ps := map[string]call{}
 				c[id] = ps
 				return strictjson.Object(dec, func(p string) error {
 					if !validPrompt(p) {
@@ -221,11 +349,8 @@ func parseCalls(b []byte) (calls, error) {
 					if n++; n > maxCalls {
 						return fmt.Errorf("more than %d calls", maxCalls)
 					}
-					s, err := strictjson.String(dec, 32)
-					if err != nil {
-						return err
-					}
-					ps[p], err = parseTime(s)
+					r, err := parseCall(dec)
+					ps[p] = r
 					return err
 				})
 			})

@@ -292,13 +292,24 @@ func (s *Server) readUnread(ctx context.Context, a notmuch.Account, snap attenti
 // "rules" (the user's rules and the header rules alone) or the configured
 // model's name ("claude", "exec"); Health is the engine's closed
 // vocabulary (attention.Health), absent while ok; Model is the model's
-// state, absent while ok and with the rules alone. The view has no
-// attention at all while it is off for the account. Every value is an
-// enum: never a program's path or anything a run printed.
+// state, absent while ok and with the rules alone; Notes, with a model
+// only, whether the owner's notes are in use. The view has no attention
+// at all while it is off for the account. Every value is an enum or a
+// boolean: never a program's path, the notes' text, or anything a run
+// printed.
 type AttentionView struct {
 	Mode   string     `json:"mode"`
 	Health string     `json:"health,omitempty"`
 	Model  *ModelView `json:"model,omitempty"`
+	Notes  *NotesView `json:"notes,omitempty"`
+}
+
+// NotesView is whether a model reads the owner's notes (attention.txt):
+// Used, or, when the file was refused, Reason, a model.NotesCode. Neither:
+// there are none.
+type NotesView struct {
+	Used   bool   `json:"used"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // ModelView is a model that isn't ok: State waiting, capped or disabled
@@ -334,6 +345,8 @@ func (s *Server) attentionView(account string) *AttentionView {
 		case attention.ModelCapped:
 			v.Model = &ModelView{State: string(ms.State)}
 		}
+		n := s.Attention.Notes(account)
+		v.Notes = &NotesView{Used: n.Used, Reason: string(n.Reason)}
 	}
 	if h != attention.HealthOK {
 		v.Health = string(h)

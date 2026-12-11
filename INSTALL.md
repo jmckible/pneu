@@ -1020,9 +1020,11 @@ as data.
 ## Sorting mail
 
 Server only, optional, off by default, per account, and any time after the
-install: each inbox message gets an attention (Now, Today, Later or Never),
-Inbox shows Now and Today, and two more lists, Later and Noise, show the
-rest. It only places mail in a list: nothing is archived, trashed, tagged
+install: each inbox message gets an attention (Now: interrupt me; Today:
+see it soon; Later: a feed to read sometime; Never: a paper trail, and
+junk). Inbox shows Now and Today and the bar counts them, two more lists,
+Later and Noise, show the rest, and mail you've already read when pneu
+first sees it stays in Inbox. It only places mail in a list: nothing is archived, trashed, tagged
 or sent anywhere unless a model is chosen below. See docs/attention.md.
 
 **Agents:** confirm with the human first, and which of the three, saying
@@ -1034,14 +1036,17 @@ what leaves the machine:
 - **`--model claude`.** What no rule settles goes to Claude through the
   `claude` CLI, under the login it already has (pneu never reads its
   token). Each such message goes at most once while pneu keeps its
-  verdict: its From, To, Cc, Subject, Date, List-Id, whether it has bulk
-  headers, and the first 2,000 characters of its plain text (never an
-  attachment), to Anthropic, with the CLI's own environment line and the
-  login's email address. At most 500 a day per account. It needs the
+  verdict (and once more if your notes, below, change): its From, To,
+  Cc, Subject, Date, List-Id, whether it has bulk headers, the first
+  2,000 characters of its plain text (never an attachment), and the
+  date and subject of up to five other messages from the same sender in
+  the 14 days before it (never their text), to Anthropic, with your
+  notes, the CLI's own environment line and the login's email address. At most 500 a day per account. It needs the
   CLI itself on the service's PATH (`/usr/bin/claude`, not Omarchy's
   agent-accounts dispatcher or a wrapper script of yours), logged in.
-- **`--exec <absolute path>`.** The same message goes as one JSON object
-  on stdin to a program of theirs, which prints `{"kind": …, "attention":
+- **`--exec <absolute path>`.** The same message, the sender's earlier
+  subjects and your notes go as one JSON object on stdin to a program of
+  theirs, which prints `{"kind": …, "attention":
   …}`. Nothing leaves the machine unless that program sends it. The
   program and its directory must be owned by you or root and writable
   by no one else.
@@ -1050,13 +1055,37 @@ With a model on, the service runs with core dumps off (it and everything
 it starts).
 
 ```sh
-pneu account attention <acct>                    # rules alone
+pneu account attention <acct> --rules            # rules alone
 pneu account attention <acct> --model claude     # or: --exec /abs/path/to/program
 systemctl --user restart pneu.service
 ```
 
-The account's sync details then say where its mail goes and, when the
-model isn't working, why. `pneu account attention <acct> --off` and a
+`pneu account attention <acct>` with no flags says what it is set to, and
+whether your notes are there and usable.
+
+**GitHub.** A GitHub mention, review request or assignment is Now only in
+repositories of owners you name, and only when GitHub's DKIM signature
+covers the headers that say so; anyone can @mention you on a public
+repository. Everything else from GitHub is Today or Later. Changing the
+owners re-sorts GitHub mail already in the inbox (never a message you
+placed yourself) at the next restart. Naming owners keeps the model
+setting:
+
+```sh
+pneu account attention <acct> --github your-name,your-org   # --github "" clears
+```
+
+**Your notes.** With a model, `~/.config/pneu/attention.txt` (beside
+config.json) is your standing preferences in your own words, and they
+win over pneu's own guidance: `Mail from schools is today.`
+`The Weekend Reader newsletter is today.` At most 4 KiB, yours and
+`chmod 600`, plain UTF-8; it is read when the service starts, so restart
+after editing it, and messages the model judged before go to it once
+more (or, for notes it has seen before, take the answer they had then). They can't make anything Now. A file pneu refuses is named in the
+account's sync details, and the model runs without it.
+
+The account's sync details then say where its mail goes, whether your
+notes are in use and, when the model isn't working, why. `pneu account attention <acct> --off` and a
 restart turn it off; the verdicts stay in `~/.local/state/pneu/attention`
 until Uninstall removes it.
 

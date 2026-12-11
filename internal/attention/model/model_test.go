@@ -21,7 +21,7 @@ import (
 
 func mustClaude(t *testing.T, p string, env []string) *Claude {
 	t.Helper()
-	c, err := NewClaude(p, env)
+	c, err := NewClaude(p, env, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,13 +122,22 @@ func TestClaudeChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := recorded(t, p)
-	if !slices.Equal(r.Args, claudeArgs()) {
+	if !slices.Equal(r.Args, claudeArgs(r.PromptFile)) {
 		t.Errorf("args %q", r.Args)
+	}
+	// The prompt is a 0600 file in the run's own directory, beside the
+	// working directory, gone after.
+	if r.Prompt != SystemPrompt || r.PromptMode != 0o600 || filepath.Dir(r.PromptFile) != filepath.Dir(r.Dir) ||
+		filepath.Base(r.PromptFile) != "system-prompt" || !strings.HasPrefix(filepath.Base(filepath.Dir(r.Dir)), "pneu-run-") {
+		t.Errorf("prompt file %q mode %o, working directory %q", r.PromptFile, r.PromptMode, r.Dir)
+	}
+	if fi, err := os.Stat(filepath.Dir(r.Dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("run directory left: %v %v", fi, err)
 	}
 	// The flags the isolation rests on, written out here, not read from
 	// claudeArgs: dropping one from the code must fail this.
 	pinned := [][]string{{"-p"}, {"--safe-mode"}, {"--setting-sources", ""}, {"--tools", ""}, {"--strict-mcp-config"},
-		{"--mcp-config", `{"mcpServers":{}}`}, {"--system-prompt", SystemPrompt}, {"--output-format", "stream-json"},
+		{"--mcp-config", `{"mcpServers":{}}`}, {"--system-prompt-file", r.PromptFile}, {"--output-format", "stream-json"},
 		{"--verbose"}, {"--json-schema", Schema}, {"--model", "haiku"}, {"--no-session-persistence"}}
 	n := 0
 	for _, want := range pinned {
@@ -236,7 +245,7 @@ func TestClaudeBounds(t *testing.T) {
 		}
 	})
 	t.Run("no binary", func(t *testing.T) {
-		if _, err := NewClaude(filepath.Join(t.TempDir(), "claude"), env); CodeOf(err) != CodeNoBinary {
+		if _, err := NewClaude(filepath.Join(t.TempDir(), "claude"), env, ""); CodeOf(err) != CodeNoBinary {
 			t.Fatalf("%v", err)
 		}
 	})
@@ -252,7 +261,7 @@ func TestExec(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "sk-test")
 	env := testEnv(t)
 	p := fakeAt(t, "prog", "exec-ok")
-	x, err := NewExec(p, env)
+	x, err := NewExec(p, env, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +281,7 @@ func TestExec(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"prog", "/no/such/prog", filepath.Dir(p), filepath.Dir(p) + "/../" + filepath.Base(filepath.Dir(p)) + "/prog"} {
-		if _, err := NewExec(bad, env); err == nil {
+		if _, err := NewExec(bad, env, ""); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
@@ -313,7 +322,7 @@ func TestFindClaude(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{noExec, asDir, linkOK} {
-		if _, err := NewClaude(bad, []string{"HOME=/"}); err == nil {
+		if _, err := NewClaude(bad, []string{"HOME=/"}, ""); err == nil {
 			t.Errorf("NewClaude took %q", bad)
 		}
 	}
@@ -335,20 +344,26 @@ func TestInputFraming(t *testing.T) {
 		t.Fatalf("not one line: %q", b)
 	}
 	got := map[string]any{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		if key == "bulk_headers" {
+	read := func(dec *json.Decoder, key string) error {
+		switch key {
+		case "bulk_headers":
 			v, err := strictjson.Bool(dec)
+			got[key] = v
+			return err
+		case "earlier":
+			var v []map[string]string
+			err := dec.Decode(&v)
 			got[key] = v
 			return err
 		}
 		v, err := strictjson.String(dec, 1<<16)
 		got[key] = v
 		return err
-	})
-	if err != nil {
+	}
+	if err := strictjson.Whole(b, read); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 8 || got["bulk_headers"] != true {
+	if len(got) != 9 || got["bulk_headers"] != true || len(got["earlier"].([]map[string]string)) != 0 {
 		t.Fatalf("%v", got)
 	}
 	body := got["body"].(string)
@@ -359,19 +374,31 @@ func TestInputFraming(t *testing.T) {
 		t.Errorf("headers %v", got)
 	}
 	long := Input{Body: strings.Repeat("é", 3000), Subject: strings.Repeat("s", 900), To: strings.Repeat("t", 2000)}
-	strictjson.Whole(long.Encode(), func(dec *json.Decoder, key string) error {
-		if key == "bulk_headers" {
-			_, err := strictjson.Bool(dec)
-			return err
-		}
-		v, err := strictjson.String(dec, 1<<16)
-		got[key] = v
-		return err
-	})
+	for range 7 {
+		long.Earlier = append(long.Earlier, Earlier{Date: strings.Repeat("d", 300), Subject: "a\n\"}" + strings.Repeat("e", 300) + "\u202e"})
+	}
+	if err := strictjson.Whole(long.Encode(), read); err != nil {
+		t.Fatal(err)
+	}
 	for key, n := range map[string]int{"body": MaxBody, "subject": maxHeader, "to": maxAddress} {
 		if c := len([]rune(got[key].(string))); c != n {
 			t.Errorf("%s: %d runes", key, c)
 		}
+	}
+	// Earlier: five at most, each subject cleaned and cut as the subject
+	// is (to MaxEarlierSubj), the date to its own bound; nothing else.
+	earlier := got["earlier"].([]map[string]string)
+	if len(earlier) != MaxEarlier {
+		t.Fatalf("earlier: %d", len(earlier))
+	}
+	for _, e := range earlier {
+		if len(e) != 2 || len([]rune(e["subject"])) != MaxEarlierSubj || len([]rune(e["date"])) != maxDate ||
+			!strings.HasPrefix(e["subject"], `a "}eee`) || strings.ContainsRune(e["subject"], 0x202e) {
+			t.Errorf("earlier %q", e)
+		}
+	}
+	if _, ok := got["notes"]; ok {
+		t.Error("notes without notes")
 	}
 }
 
@@ -410,23 +437,23 @@ func TestTrust(t *testing.T) {
 		return p
 	}
 	wrapper := write("claude", "#!/bin/sh\nexec /usr/bin/claude \"$@\"\n", 0o755)
-	if _, err := NewClaude(wrapper, env); CodeOf(err) != CodeUntrusted {
+	if _, err := NewClaude(wrapper, env, ""); CodeOf(err) != CodeUntrusted {
 		t.Errorf("a wrapper script in a user directory: %v", err)
 	}
-	if _, err := NewExec(wrapper, env); err != nil {
+	if _, err := NewExec(wrapper, env, ""); err != nil {
 		t.Errorf("exec refused the user's own script: %v", err)
 	}
 	native := fakeAt(t, "claude", "ok")
-	if _, err := NewClaude(native, env); err != nil {
+	if _, err := NewClaude(native, env, ""); err != nil {
 		t.Errorf("a native binary in a user directory: %v", err)
 	}
 	if fi, err := os.Stat("/usr/bin/ldd"); err == nil && fi.Sys().(*syscall.Stat_t).Uid == 0 && script("/usr/bin/ldd") {
-		if _, err := NewClaude("/usr/bin/ldd", env); err != nil {
+		if _, err := NewClaude("/usr/bin/ldd", env, ""); err != nil {
 			t.Errorf("a root-owned script in a root-owned directory: %v", err)
 		}
 	}
 	groupW := write("gw", "\x7fELF", 0o775)
-	if _, err := NewExec(groupW, env); CodeOf(err) != CodeUntrusted {
+	if _, err := NewExec(groupW, env, ""); CodeOf(err) != CodeUntrusted {
 		t.Errorf("a group-writable program: %v", err)
 	}
 	open := filepath.Join(dir, "open")
@@ -434,12 +461,12 @@ func TestTrust(t *testing.T) {
 	os.Chmod(open, 0o777)
 	inOpen := filepath.Join(open, "prog")
 	os.WriteFile(inOpen, []byte("\x7fELF"), 0o755)
-	if _, err := NewExec(inOpen, env); CodeOf(err) != CodeUntrusted {
+	if _, err := NewExec(inOpen, env, ""); CodeOf(err) != CodeUntrusted {
 		t.Errorf("a program in a world-writable directory: %v", err)
 	}
 	sym := filepath.Join(dir, "sym")
 	os.Symlink(native, sym)
-	if _, err := NewClaude(sym, env); CodeOf(err) != CodeUntrusted {
+	if _, err := NewClaude(sym, env, ""); CodeOf(err) != CodeUntrusted {
 		t.Errorf("a symlink: %v", err)
 	}
 
@@ -505,5 +532,142 @@ func TestEnvelopeMemory(t *testing.T) {
 	lines := bytes.Repeat([]byte(`{"type":"assistant"}`+"\n"), maxLines+10)
 	if _, err := checkEnvelope(append([]byte(fakeInit([]string{"StructuredOutput"}, []any{}, "none")+"\n"), lines...), 100, nil); CodeOf(err) != CodeOutput {
 		t.Errorf("past maxLines: %v", err)
+	}
+}
+
+// The owner's notes: taken only from a regular file of ours that no one
+// else can write, bounded, UTF-8, no control character but newline and
+// tab; refused, never cleaned; absent is none and no failure.
+func TestLoadNotes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	good := write("good", "  Schools are today.\n\tThe Weekly Widget: today.\n", 0o644)
+	link := filepath.Join(dir, "link")
+	os.Symlink(good, link)
+	sub := filepath.Join(dir, "sub")
+	os.Mkdir(sub, 0o700)
+	for _, c := range []struct {
+		path  string
+		notes string
+		code  NotesCode
+	}{
+		{good, "Schools are today.\n\tThe Weekly Widget: today.", ""},
+		{write("private", "x", 0o600), "x", ""},
+		{write("blank", " \n\t\n", 0o600), "", ""},
+		{filepath.Join(dir, "missing"), "", ""},
+		{link, "", NotesSymlink},
+		{sub, "", NotesNotRegular},
+		{write("groupw", "x", 0o664), "", NotesWritable},
+		{write("worldw", "x", 0o646), "", NotesWritable},
+		{write("big", strings.Repeat("a", MaxNotes+1), 0o600), "", NotesTooLarge},
+		{write("edge", strings.Repeat("a", MaxNotes), 0o600), strings.Repeat("a", MaxNotes), ""},
+		{write("latin1", "caf\xe9", 0o600), "", NotesEncoding},
+		{write("cr", "a\r\nb", 0o600), "", NotesControl},
+		{write("bell", "a\x07b", 0o600), "", NotesControl},
+		{write("c1", "a\u0085b", 0o600), "", NotesControl},
+	} {
+		notes, code := LoadNotes(c.path)
+		if notes != c.notes || code != c.code {
+			t.Errorf("%s: %q %q, want %q %q", filepath.Base(c.path), notes, code, c.notes, c.code)
+		}
+		if code != "" && !slices.Contains(NotesCodes, code) {
+			t.Errorf("%q isn't in NotesCodes", code)
+		}
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root owns everything")
+	}
+	// A file another user owns: /etc/hostname is root's.
+	if _, err := os.Stat("/etc/hostname"); err == nil {
+		if _, code := LoadNotes("/etc/hostname"); code != NotesOwner {
+			t.Errorf("root's file: %q", code)
+		}
+	}
+}
+
+// With notes, claude's system prompt carries them in their own section
+// after the guidance, the effective version moves (and the ledger key with
+// it), and the envelope's input bound grows by their bytes: a run within
+// it passes that would fail without them, one past it still fails.
+func TestClaudeNotes(t *testing.T) {
+	env := testEnv(t)
+	notes := "Mail from schools is today.\nThe Weekly Widget is a newsletter I read: today."
+	p := fakeAt(t, "claude", "ok")
+	plain := mustClaude(t, p, env)
+	c, err := NewClaude(p, env, notes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Prompt() != "claude/2" || !strings.HasPrefix(c.Prompt(), "claude/2-") || len(c.Prompt()) != len("claude/2-")+8 {
+		t.Errorf("prompts %q %q", plain.Prompt(), c.Prompt())
+	}
+	other, _ := NewClaude(p, env, notes+" And Morning Brief.")
+	if other.Prompt() == c.Prompt() {
+		t.Error("other notes, the same version")
+	}
+	in := sample
+	in.Notes = "never sent on stdin"
+	if _, err := c.Classify(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	r := recorded(t, p)
+	if r.Prompt != SystemPrompt+notesSection(notes) || !strings.HasPrefix(r.Prompt, SystemPrompt) ||
+		!strings.HasSuffix(r.Prompt, "<notes>\n"+notes+"\n</notes>") || r.PromptMode != 0o600 {
+		t.Errorf("prompt %q", r.Prompt)
+	}
+	// N3: no word of the notes, or of the prompt, is in the argv.
+	for _, a := range r.Args {
+		if strings.Contains(a, "schools") || strings.Contains(a, "The Weekly Widget") || strings.Contains(a, "You sort one email") {
+			t.Errorf("argv holds the prompt: %q", a)
+		}
+	}
+	if !slices.Equal(r.Args, claudeArgs(r.PromptFile)) {
+		t.Errorf("args %q", r.Args)
+	}
+	if r.Stdin != string(sample.Encode()) {
+		t.Errorf("stdin %q", r.Stdin)
+	}
+	os.WriteFile(filepath.Join(filepath.Dir(p), "extra"), []byte(strconv.Itoa(len(notes))), 0o600)
+	setMode(t, p, "tokens-edge")
+	if _, err := c.Classify(context.Background(), sample); err != nil {
+		t.Errorf("at the bound with notes: %v", err)
+	}
+	if _, err := plain.Classify(context.Background(), sample); CodeOf(err) != CodeTokens {
+		t.Errorf("the same tokens without notes: %v", err)
+	}
+	setMode(t, p, "tokens")
+	if _, err := c.Classify(context.Background(), sample); CodeOf(err) != CodeTokens {
+		t.Errorf("past the bound with notes: %v", err)
+	}
+}
+
+// exec gets the notes as the object's notes field, and its version moves
+// with them too.
+func TestExecNotes(t *testing.T) {
+	env := testEnv(t)
+	p := fakeAt(t, "prog", "exec-ok")
+	x, err := NewExec(p, env, "Schools are today.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(x.Prompt(), "exec/2-") {
+		t.Errorf("prompt %q", x.Prompt())
+	}
+	if _, err := x.Classify(context.Background(), sample); err != nil {
+		t.Fatal(err)
+	}
+	want := sample
+	want.Notes = "Schools are today."
+	if r := recorded(t, p); r.Stdin != string(want.Encode()) || !strings.Contains(r.Stdin, `"notes":"Schools are today."`) {
+		t.Errorf("stdin %q", r.Stdin)
 	}
 }

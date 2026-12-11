@@ -37,6 +37,10 @@ type record struct {
 	Files []string  `json:"files"` // the working directory's entries
 	Stdin string    `json:"stdin"`
 	Core  [2]uint64 `json:"core"` // RLIMIT_CORE, soft and hard
+	// The --system-prompt-file's path, what it held, and its mode.
+	PromptFile string `json:"promptFile"`
+	Prompt     string `json:"prompt"`
+	PromptMode uint32 `json:"promptMode"`
 }
 
 func fakeInit(tools []string, mcp any, key string) string {
@@ -69,6 +73,10 @@ func fake() int {
 	}
 	modeB, _ := os.ReadFile(filepath.Join(dir, "mode"))
 	mode := strings.TrimSpace(string(modeB))
+	// extra: bytes sent beside stdin (the notes, in the prompt), for the
+	// token modes.
+	extraB, _ := os.ReadFile(filepath.Join(dir, "extra"))
+	extra, _ := strconv.Atoi(strings.TrimSpace(string(extraB)))
 	stdin, _ := io.ReadAll(os.Stdin)
 	cwd, _ := os.Getwd()
 	ents, _ := os.ReadDir(cwd)
@@ -77,6 +85,16 @@ func fake() int {
 	r := record{Args: os.Args[1:], Env: os.Environ(), Dir: cwd, Stdin: string(stdin), Core: [2]uint64{core.Cur, core.Max}}
 	for _, e := range ents {
 		r.Files = append(r.Files, e.Name())
+	}
+	for i := 1; i+1 < len(os.Args); i++ {
+		if os.Args[i] == "--system-prompt-file" {
+			r.PromptFile = os.Args[i+1]
+			b, _ := os.ReadFile(r.PromptFile)
+			r.Prompt = string(b)
+			if fi, err := os.Lstat(r.PromptFile); err == nil {
+				r.PromptMode = uint32(fi.Mode())
+			}
+		}
 	}
 	rb, _ := json.Marshal(r)
 	os.WriteFile(filepath.Join(dir, "record.json"), rb, 0o600)
@@ -116,9 +134,9 @@ func fake() int {
 	case "key-twice":
 		return say(strings.Replace(init, `"apiKeySource":"none"`, `"apiKeySource":"none","apiKeySource":"ANTHROPIC_API_KEY"`, 1), result)
 	case "tokens":
-		return say(init, fakeResult(goodAnswer, TokenAllowance+len(stdin)))
+		return say(init, fakeResult(goodAnswer, TokenAllowance+len(stdin)+extra))
 	case "tokens-edge":
-		return say(init, fakeResult(goodAnswer, TokenAllowance+len(stdin)-2))
+		return say(init, fakeResult(goodAnswer, TokenAllowance+len(stdin)+extra-2))
 	case "two-results":
 		return say(init, result, result)
 	case "no-init":

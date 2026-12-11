@@ -28,7 +28,10 @@ them here if they're wrong.
     Spam and `6` Trash in a slightly dimmer label colour. Each station has a 5px dot on the line;
     its key number is a superscript fused to the name (btop-style), muted,
     the accent on the active station, and all of them accent while the
-    tube is hovered. Every station's name is also its `title`. No counts.
+    tube is hovered. Every station's name is also its `title`. No counts,
+    but Later's: its unread threads (the bar's `attention.later`), small
+    and muted after the name, gone at zero and in the folded tube, kept
+    current by SSE `status`.
     Pushed to the bottom, under a rule, the foot: the sync status's words
     (below). A window too short for the stations (or a high zoom) scrolls
     them, scrollbar hidden, the mark and the foot staying put; the lit
@@ -283,8 +286,10 @@ them here if they're wrong.
   and an age, whether it's checking now or queued, failures and the last
   error, its attention (`Attention: off`, `Attention: on · rules only, no
   model`, `… · rules, then Claude (Anthropic, through the claude CLI)` or
-  `… · rules, then your own program`, and, when the engine isn't healthy,
-  why in words and that everything shows in Inbox), and its instant mail
+  `… · rules, then your own program`, then with a model `· your notes in
+  use` or `· your notes weren't read: <reason in words>`, and, when the
+  engine isn't healthy, why in words and that everything shows in
+  Inbox), and its instant mail
   (docs/push.md D7): `Instant: delivering ·
   last message 2m ago`, `Instant: listening · no message since pneu
   started`, `Instant: quiet · nothing in 24h`, `Instant: starting`, `Instant:
@@ -354,12 +359,14 @@ them here if they're wrong.
   count, the urgent colour when the count can't be trusted; a first
   download shows its percent in place of the count; `style: Minimal` shows
   only unread mail or a warning. With attention (docs/attention.md "The
-  bar": `attention` in the file) the number, the accent and Minimal's
-  mark go by `attention.now`, the threads that want you now, and the
-  tooltip's count line names their senders (`3 for now · Ann, Bo`, from
-  `nowSenders`) with a second line for the unread total (`11 unread in
-  all`); without it, or with it malformed, all of this is the unread
-  count as before. It reads only `status.json`: version 1
+  bar": `attention` in the file) the number and Minimal's mark go by
+  `attention.now` plus `attention.today`, the threads that want you now
+  or today, and the accent only by `now`: today alone draws the count in
+  the bar's foreground. The tooltip's count line names now's senders
+  (`3 for now · Ann, Bo`, from `nowSenders`), a second line says today's
+  (`6 for today`, or `Nothing for today`), a third the unread total (`11
+  unread in all`); without it, or with it malformed or not adding up to
+  `unread`, all of this is the unread count as before. It reads only `status.json`: version 1
   (a server's) or 2 (a client's, docs/client.md). Warning: no readable
   file, this machine's pneu stopped or silent for 20 minutes, an account
   failing, needing re-auth or not set up, and on a client the server out

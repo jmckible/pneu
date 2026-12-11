@@ -498,6 +498,26 @@ func (a Account) Headers(ctx context.Context, query string) ([]Message, error) {
 	return a.show(ctx, query, "--entire-thread=false", "--exclude=false", "--body=false")
 }
 
+// Recent is the newest messages query matches, at most limit, newest
+// first, with headers only. Excluded tags (spam, trash) are included:
+// the query says what it wants.
+func (a Account) Recent(ctx context.Context, query string, limit int) ([]Message, error) {
+	var ids []string
+	if err := a.runJSON(ctx, &ids, "search", "--format=json", "--output=messages", "--sort=newest-first", "--exclude=false",
+		"--limit="+strconv.Itoa(max(limit, 1)), "--", query); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	msgs, err := a.Headers(ctx, IDsQuery(ids))
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Timestamp > msgs[j].Timestamp })
+	return msgs, nil
+}
+
 // ErrNotFound means a query that names one message matched none.
 var ErrNotFound = errors.New("notmuch: no such message")
 

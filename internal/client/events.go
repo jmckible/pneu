@@ -842,9 +842,14 @@ func cleanAttentionView(raw json.RawMessage) *web.AttentionView {
 	}
 	var v web.AttentionView
 	err := strictjson.Whole(raw, func(dec *json.Decoder, key string) error {
-		if key == "model" {
+		switch key {
+		case "model":
 			m, err := cleanModelView(dec)
 			v.Model = m
+			return err
+		case "notes":
+			n, err := cleanNotesView(dec)
+			v.Notes = n
 			return err
 		}
 		s, err := strictjson.String(dec, 32)
@@ -862,10 +867,41 @@ func cleanAttentionView(raw json.RawMessage) *web.AttentionView {
 		}
 		return nil
 	})
-	if err != nil || v.Mode == "" || (v.Model != nil && v.Mode == web.AttentionRules) {
+	if err != nil || v.Mode == "" || ((v.Model != nil || v.Notes != nil) && v.Mode == web.AttentionRules) {
 		return nil
 	}
 	return &v
+}
+
+// cleanNotesView reads an attention view's notes by token: used, a
+// boolean, and only when it is false a reason from model.NotesCodes.
+// Anything else refuses the whole attention view.
+func cleanNotesView(dec *json.Decoder) (*web.NotesView, error) {
+	var n web.NotesView
+	seen := false
+	err := strictjson.Object(dec, func(key string) error {
+		switch key {
+		case "used":
+			b, err := strictjson.Bool(dec)
+			n.Used, seen = b, true
+			return err
+		case "reason":
+			s, err := strictjson.String(dec, 32)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(model.NotesCodes, model.NotesCode(s)) {
+				return errors.New("not one of the set")
+			}
+			n.Reason = s
+			return nil
+		}
+		return strictjson.ErrUnknown
+	})
+	if err != nil || !seen || (n.Used && n.Reason != "") {
+		return nil, errors.New("not a notes view")
+	}
+	return &n, nil
 }
 
 // cleanModelView reads an attention view's model by token: a state from

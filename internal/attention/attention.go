@@ -106,6 +106,16 @@ type Verdict struct {
 	Files string
 	Rev   uint64
 	Ruled bool
+	// Kept: the message was already read when pneu first judged it, so it
+	// was read elsewhere and left in the inbox on purpose. With no rule
+	// matching it is today, final, and never goes to a model; a re-decision
+	// carries it, so a rule that matches later decides, and one undone
+	// gives it back. A rule's verdicts alone carry it.
+	Kept bool
+	// Prompt is a model verdict's effective prompt (Classifier.Prompt):
+	// one made under another is judged again. "" on a verdict made before
+	// it was recorded, which is another.
+	Prompt string
 	// Tries counts verifications that failed for now (a DNS timeout);
 	// Retry, while set, is when the next pass may try again. At MaxTries
 	// the verdict stands as unverified.
@@ -122,7 +132,7 @@ func (v Verdict) same(w Verdict) bool {
 // equal is every field.
 func (v Verdict) equal(w Verdict) bool {
 	return v.same(w) && v.At.Equal(w.At) && v.Out.Equal(w.Out) && v.Files == w.Files && v.Rev == w.Rev &&
-		v.Ruled == w.Ruled && v.Tries == w.Tries && v.Retry.Equal(w.Retry)
+		v.Ruled == w.Ruled && v.Kept == w.Kept && v.Prompt == w.Prompt && v.Tries == w.Tries && v.Retry.Equal(w.Retry)
 }
 
 // Rule is one of the user's: either From (an address, for mail with no

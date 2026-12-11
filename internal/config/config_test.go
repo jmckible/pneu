@@ -118,15 +118,27 @@ func TestAttention(t *testing.T) {
 		acct(``):                                "",
 		acct(`,"attention":{}`):                 "",
 		acct(`,"attention":{"model":"claude"}`): "",
-		acct(`,"attention":{"model":"exec","exec":"/usr/bin/judge"}`): "",
-		acct(`,"attention":{"model":"exec"}`):                         "isn't a clean absolute path",
-		acct(`,"attention":{"model":"exec","exec":"judge"}`):          "isn't a clean absolute path",
-		acct(`,"attention":{"model":"exec","exec":"/a/../b"}`):        "isn't a clean absolute path",
-		acct(`,"attention":{"model":"exec","exec":"/a\u0007"}`):       "isn't a clean absolute path",
-		acct(`,"attention":{"model":"claude","exec":"/b"}`):           "exec is only for model",
-		acct(`,"attention":{"exec":"/b"}`):                            "exec is only for model",
-		acct(`,"attention":{"model":"Claude"}`):                       "unknown model",
-		acct(`,"attention":{"model":"codex"}`):                        "unknown model",
+		acct(`,"attention":{"model":"exec","exec":"/usr/bin/judge"}`):                                         "",
+		acct(`,"attention":{"model":"exec"}`):                                                                 "isn't a clean absolute path",
+		acct(`,"attention":{"model":"exec","exec":"judge"}`):                                                  "isn't a clean absolute path",
+		acct(`,"attention":{"model":"exec","exec":"/a/../b"}`):                                                "isn't a clean absolute path",
+		acct(`,"attention":{"model":"exec","exec":"/a\u0007"}`):                                               "isn't a clean absolute path",
+		acct(`,"attention":{"model":"claude","exec":"/b"}`):                                                   "exec is only for model",
+		acct(`,"attention":{"exec":"/b"}`):                                                                    "exec is only for model",
+		acct(`,"attention":{"model":"Claude"}`):                                                               "unknown model",
+		acct(`,"attention":{"model":"codex"}`):                                                                "unknown model",
+		acct(`,"attention":{"github":["octo","Example-Org"]}`):                                                "",
+		acct(`,"attention":{"github":["a_b"]}`):                                                               "isn't a GitHub name",
+		acct(`,"attention":{"github":[""]}`):                                                                  "isn't a GitHub name",
+		acct(`,"attention":{"github":["` + strings.Repeat("a", 40) + `"]}`):                                   "isn't a GitHub name",
+		acct(`,"attention":{"github":["x","X"]}`):                                                             "twice",
+		acct(`,"attention":{"github":"octo"}`):                                                                "account a: attention: github must be an array",
+		acct(`,"attention":{"github":[7]}`):                                                                   "account a: attention: github must be an array",
+		acct(`,"attention":{"github":null}`):                                                                  "account a: attention: github must be an array",
+		acct(`,"attention":{"github":{}}`):                                                                    "account a: attention: github must be an array",
+		acct(`,"attention":{"github":[]}`):                                                                    "",
+		acct(`,"attention":{"model":"claude","github":["x"]}`):                                                "",
+		acct(`,"attention":{"github":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]}`): "more than 16",
 	}
 	for body, want := range cases {
 		os.WriteFile(p, []byte(body), 0o600)
@@ -161,11 +173,11 @@ func TestAttention(t *testing.T) {
 				t.Errorf("absent: %s", b)
 			}
 		case `,"attention":{}`:
-			if c.Accounts[0].Attention == nil || *c.Accounts[0].Attention != (Attention{}) || !strings.Contains(string(b), `"attention": {}`) {
+			if c.Accounts[0].Attention == nil || !c.Accounts[0].Attention.Equal(Attention{}) || !strings.Contains(string(b), `"attention": {}`) {
 				t.Errorf("rules only: %s", b)
 			}
 		default:
-			if c.Accounts[0].Attention == nil || *c.Accounts[0].Attention != (Attention{Model: ModelExec, Exec: "/usr/bin/judge"}) {
+			if c.Accounts[0].Attention == nil || !c.Accounts[0].Attention.Equal(Attention{Model: ModelExec, Exec: "/usr/bin/judge"}) {
 				t.Errorf("exec: %s", b)
 			}
 		}

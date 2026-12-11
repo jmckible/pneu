@@ -131,6 +131,20 @@
     };
   }
 
+  // laterCount is the Later station's count from a status doc (hello's
+  // status, or SSE `status`; web.StatusDoc): attention.later, unread
+  // threads whose unread inbox mail is at later. 0 when the doc has no
+  // attention (nothing sorted, or the tally missing); -1 when there is no
+  // doc to say (a client before its first status): leave it as it is.
+  var MAX_COUNT = 1000000;
+  function laterCount(doc) {
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return -1;
+    var a = doc.attention;
+    if (!a || typeof a !== 'object' || Array.isArray(a) || !Object.prototype.hasOwnProperty.call(a, 'later')) return 0;
+    var n = a.later;
+    return typeof n === 'number' && n % 1 === 0 && n >= 0 && n <= MAX_COUNT ? n : 0;
+  }
+
   // LEARNED: a hint leaves the key bar once its key has been used this
   // many times.
   var LEARNED = 3;
@@ -213,7 +227,7 @@
   }
 
   var X = {
-    STATIONS: STATIONS, LEARNED: LEARNED, stationOf: stationOf, queryOf: queryOf, flight: flight, animates: animates,
+    STATIONS: STATIONS, LEARNED: LEARNED, laterCount: laterCount, stationOf: stationOf, queryOf: queryOf, flight: flight, animates: animates,
     cameFrom: cameFrom, span: span, timeline: timeline, learn: learn, parseCounts: parseCounts,
     CORK: CORK, FALL: FALL, eggKind: eggKind, fallTime: fallTime, eggPlan: eggPlan,
   };
@@ -361,8 +375,24 @@
       session(function (s) { return s.getItem('pneu.view'); }), location.pathname));
   }
 
+  // setCount draws a station's unread count (base.html station-count), n
+  // above zero, or takes it away; n below zero leaves it.
+  function setCount(key, n) {
+    var t = tube();
+    var a = t && t.querySelector('a[data-station="' + key + '"]');
+    if (!a || n < 0) return;
+    var ct = a.querySelector('.ct');
+    if (!n) { if (ct) ct.remove(); return; }
+    if (!ct) {
+      ct = el('span', 'ct');
+      a.insertBefore(ct, a.querySelector('.cap'));
+    }
+    ct.replaceChildren(el('span', 'sr-only', ', unread '), document.createTextNode(String(n)));
+  }
+
   X.place = place;
   X.placeThread = placeThread;
+  X.setCount = setCount;
   X.reveal = reveal;
   X.revealActive = revealActive;
 

@@ -275,29 +275,47 @@ test('push: carried in the file, ignored by the widget', () => {
   assert.deepEqual(ids(failing), ['open', 'reset']);
 });
 
-test('attention: the number is attention.now, the tooltip names who and says the unread total', () => {
+test('attention: the number is now plus today, hot only with now; the tooltip says both and the unread total', () => {
   const att = { attention: { now: 2, today: 5, later: 3, never: 1 }, nowSenders: ['Ann', '<b>Bo</b>\u202e'], unread: 11, senders: ['Cy'] };
   for (const make of [(o) => v1(o), (o) => v2({}, o)]) {
     const mm = m(make(att));
     assert.equal(mm.attention, true);
-    assert.equal(mm.count, 2);
+    assert.equal(mm.count, 7);
+    assert.equal(mm.hot, true);
     assert.equal(mm.unread, 11);
-    assert.equal(S.tooltip(mm, fmt), '2 for now · Ann, <b>Bo</b>\n11 unread in all');
+    assert.equal(S.tooltip(mm, fmt), '2 for now · Ann, <b>Bo</b>\n5 for today\n11 unread in all');
   }
-  assert.equal(S.tooltip(m(v1({ attention: { now: 0, today: 0, later: 0, never: 0 }, unread: 0 })), fmt), 'Nothing for now\nNo unread mail');
+  // Today alone is counted, but not hot: the bar's foreground, not the accent.
+  const today = m(v1({ attention: { now: 0, today: 3, later: 4, never: 0 }, unread: 7, senders: ['Cy'] }));
+  assert.equal(today.count, 3);
+  assert.equal(today.hot, false);
+  assert.equal(S.tooltip(today, fmt), 'Nothing for now\n3 for today\n7 unread in all');
+  // Later and never are never counted.
+  const quiet = m(v1({ attention: { now: 0, today: 0, later: 4, never: 2 }, unread: 6 }));
+  assert.equal(quiet.count, 0);
+  assert.equal(quiet.hot, false);
+  assert.equal(S.tooltip(m(v1({ attention: { now: 0, today: 0, later: 0, never: 0 }, unread: 0 })), fmt), 'Nothing for now\nNothing for today\nNo unread mail');
   assert.equal(S.tooltip(m(v1({ attention: { now: 5, today: 0, later: 0, never: 0 }, nowSenders: ['A', 'B', 'C', 'D'], unread: 5 })), fmt),
-    '5 for now · A, B, C +2\n5 unread in all');
-  assert.equal(S.tooltip(m(v1({ attention: { now: 4 }, unread: 9 })), fmt), '4 for now\n9 unread in all');
-  // Stale counts say so on the number's line.
-  assert.match(S.tooltip(m(v2({ statusAt: ago(25) }, att)), fmt), /^2 for now · Ann, <b>Bo<\/b> \(as of 11:35\)\n11 unread in all$/m);
-  // nowSenders without attention mean nothing.
-  assert.equal(S.tooltip(m(v1({ nowSenders: ['Eve'], unread: 1, senders: ['Ann'] })), fmt), '1 unread · Ann');
+    '5 for now · A, B, C +2\nNothing for today\n5 unread in all');
+  assert.equal(S.tooltip(m(v1({ attention: { now: 4, today: 1, later: 3, never: 1 }, unread: 9 })), fmt), '4 for now\n1 for today\n9 unread in all');
+  // Stale counts say so on the number's first line.
+  assert.match(S.tooltip(m(v2({ statusAt: ago(25) }, att)), fmt), /^2 for now · Ann, <b>Bo<\/b> \(as of 11:35\)\n5 for today\n11 unread in all$/m);
+  // nowSenders without attention mean nothing; without it, any unread is hot.
+  const plain = m(v1({ nowSenders: ['Eve'], unread: 1, senders: ['Ann'] }));
+  assert.equal(S.tooltip(plain, fmt), '1 unread · Ann');
+  assert.equal(plain.hot, true);
+  assert.equal(m(v1({ unread: 0 })).hot, false);
 });
 
 test('attention: anything malformed reads exactly as without it', () => {
   const base = { unread: 3, senders: ['Ann'] };
   for (const bad of [null, 7, 'now', [], [2], {}, { now: -1 }, { now: 1.5 }, { now: '2' }, { now: null }, { now: NaN },
-    { now: 1e7 }, { now: true }, { today: 2 }, Object.create({ now: 2 })]) {
+    { now: 1e7 }, { now: true }, { today: 2 }, { now: 2 }, { now: 2, today: -1 }, { now: 2, today: '1' }, { now: 2, today: null },
+    { now: 2, today: 1 }, { now: 2, today: 1, later: 0 }, { now: 1, today: 1, later: 1, never: '0' },
+    { now: 1, today: 1, later: 0.5, never: 0.5 }, { now: 1, today: 1, later: 1, never: -0.5 },
+    // N11: whole but not adding up to the unread count.
+    { now: 10, today: 20, later: 0, never: 0 }, { now: 1, today: 1, later: 0, never: 0 }, { now: 3, today: 1, later: 0, never: 0 },
+    Object.create({ now: 2, today: 1, later: 0, never: 0 })]) {
     for (const make of [(o) => v1(o), (o) => v2({}, o)]) {
       const plain = m(make(base));
       const doc = make(base);
@@ -312,7 +330,8 @@ test('attention: anything malformed reads exactly as without it', () => {
   }
   // Straight to model, not through JSON (which drops what isn't own): an
   // inherited now is no now, nor one behind an own __proto__ key.
-  for (const att of [Object.create({ now: 2 }), Object.create(Object.create({ now: 2 }))]) {
+  for (const att of [Object.create({ now: 2, today: 1, later: 0, never: 0 }), Object.create(Object.create({ now: 2, today: 1, later: 0, never: 0 })),
+    Object.assign(Object.create({ today: 1 }), { now: 2, later: 0, never: 0 })]) {
     const doc = v1({ unread: 3, senders: ['Ann'], nowSenders: ['Eve'] });
     doc.attention = att;
     const mm = S.model(doc, false, now);
@@ -320,13 +339,23 @@ test('attention: anything malformed reads exactly as without it', () => {
     assert.equal(mm.count, 3);
   }
   const own = v1({ unread: 3, senders: ['Ann'] });
-  own.attention = JSON.parse('{"__proto__":{"now":4}}');
+  own.attention = JSON.parse('{"__proto__":{"now":2,"today":1,"later":0,"never":0}}');
   assert.equal(S.model(own, false, now).attention, false);
   // A __proto__ key from the file is an own key named __proto__, not now.
   assert.equal(m(v1(Object.assign(base, { attention: JSON.parse('{"__proto__":{"now":4}}') }))).attention, false);
   // Names that aren't strings are skipped; the rest are cleaned.
-  const mm = m(v1({ attention: { now: 3 }, nowSenders: [7, null, { a: 1 }, 'Zo\u0007e'], unread: 3 }));
+  const mm = m(v1({ attention: { now: 3, today: 0, later: 0, never: 0 }, nowSenders: [7, null, { a: 1 }, 'Zo\u0007e'], unread: 3 }));
   assert.deepEqual(mm.nowSenders, ['Zoe']);
+  // N11: the unread count itself must be a bounded count the four add up to.
+  for (const unread of ['3', 3.5, -3, 1e7, null, undefined]) {
+    const doc = v1({ attention: { now: 1, today: 1, later: 1, never: 0 }, senders: ['Ann'] });
+    doc.unread = unread;
+    assert.equal(S.model(S.parse(JSON.stringify(doc)), false, now).attention, false, String(unread));
+  }
+  // The reviewer's case: one unread can't show an accented 30.
+  const odd = m(v1({ attention: { now: 10, today: 20, later: 0, never: 0 }, unread: 1, senders: ['Ann'] }));
+  assert.equal(odd.attention, false);
+  assert.equal(odd.count, 1);
 });
 
 test('word: a name in a suggested command, or <account>', () => {

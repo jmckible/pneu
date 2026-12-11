@@ -243,6 +243,9 @@ body:not(.split) #tube {
 }
 #tube a.active > kbd, #tube .line:hover a[data-station] > kbd { color: var(--accent); }
 #tube .ico { display: none; }
+/* A station's unread count (Later's): small and muted beside its name, as
+   the pager's dates are; folded, the name and count go. */
+#tube .ct { margin-left: 0.8ch; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #tube .cap {
   position: absolute;
   z-index: 2;
@@ -307,7 +310,7 @@ body:not(.split) #tube {
   clip-path: inset(50%);
   white-space: nowrap;
 }
-:root.tube-fold #tube .x, :root.tube-fold #tube .foot { display: none; }
+:root.tube-fold #tube .x, :root.tube-fold #tube .foot, :root.tube-fold #tube .ct { display: none; }
 :root.tube-fold #tube a[data-station] { display: flex; align-items: center; }
 :root.tube-fold #tube a[data-station] > .ico { display: block; flex: none; width: 15px; height: 15px; overflow: visible; }
 :root.tube-fold #tube a[data-station] > kbd { align-self: flex-start; margin: 2px 2px 0 0; vertical-align: 0; }

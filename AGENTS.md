@@ -425,10 +425,14 @@ and build order; this file is the working contract. Read PLAN.md before touching
   at startup (absolute, symlinks resolved, never under an
   `agent-accounts` dispatcher directory) with the fixed argv
   (`claudeArgs`: `-p --safe-mode --setting-sources "" --tools ""
-  --strict-mcp-config --mcp-config '{"mcpServers":{}}'`, the
-  `SystemPrompt` and `Schema` constants, `--output-format stream-json
-  --verbose --model haiku --no-session-persistence`, pinned literally in
-  `TestClaudeChild`; move `PromptVersion` with the prompt or schema);
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}'
+  --system-prompt-file <file>`, the `Schema` constant, `--output-format
+  stream-json --verbose --model haiku --no-session-persistence`, pinned
+  literally in `TestClaudeChild`; move `PromptVersion` with the prompt
+  or schema). The prompt (`SystemPrompt`, and the owner's notes, when
+  there are any, as `notesSection`'s marked section) goes only in that
+  file, 0600 in the run's own 0700 directory beside the working
+  directory: never in the argv, which /proc shows every user;
   `exec` runs the configured absolute path, resolved once. Both files
   pass `model/trust.go`: regular, owned by root or our uid and not group-
   or world-writable, the directory likewise, a claude script only in a
@@ -439,7 +443,7 @@ and build order; this file is the working contract. Read PLAN.md before touching
   from scratch (`model.Env`: `HOME` and `USER` from the user database
   only, never inherited; `PATH=/usr/local/bin:/usr/bin`, `LANG=C.UTF-8`;
   never `CLAUDE_CONFIG_DIR`, `ANTHROPIC_*`, a provider switch, a proxy or
-  anything inherited), an empty temp directory, its own process group
+  anything inherited), an empty temp working directory, its own process group
   SIGKILLed and waited for on every exit, 60 seconds, stdout and stderr
   bounded. With any model configured the daemon sets its own
   `RLIMIT_CORE` to 0, soft and hard, at startup (`model.NoCoreDumps`), so
@@ -448,7 +452,7 @@ and build order; this file is the working contract. Read PLAN.md before touching
   (systemd-coredump does). Every claude run's envelope is checked a line
   at a time: one init, first, tools exactly `StructuredOutput`, no MCP
   server, `apiKeySource` `none`; one result, last, a success, input
-  tokens at most 2,500 plus the bytes sent; the answer parsed by token,
+  tokens at most 2,500 plus the bytes sent and the notes; the answer parsed by token,
   attention never `now`. An isolation failure any line shows wins over
   any other failure of the run and turns that account's model off until
   restart. The envelope proves no tools, no MCP, no API key and input
@@ -457,14 +461,34 @@ and build order; this file is the working contract. Read PLAN.md before touching
   one JSON object (`Input.Encode`), never text spliced into a prompt,
   its body `notmuch.PlainPart` (never an attachment or anything under
   one), and only while it is in the inbox with the files its verdict was
-  judged from, checked again before the answer commits. Failures are
+  judged from, checked again before the answer commits. Besides the
+  message, only `earlier` leaves the machine: the date and subject of up
+  to five other messages from its single From address, dated in the 14
+  days before it (`notmuch.Recent`, the query only the address's
+  letter-and-digit words as one phrase, each result's From compared
+  exactly); never their bodies or anything else. The owner's notes
+  (`attention.txt` beside config.json, `model.LoadNotes`: read once at
+  startup, regular, ours, not group- or world-writable, `O_NOFOLLOW`,
+  4 KiB, UTF-8, no control characters but newline and tab, refused
+  never cleaned) go in claude's prompt or exec's `notes`; a refused file
+  is a `model.NotesCode` in the account view, never its text, and the
+  model runs without them. The effective prompt version
+  (`Classifier.Prompt()`: `PromptVersion`, plus 8 hex of the notes'
+  SHA-256) keys the ledger and is recorded on each model verdict; a
+  change re-judges the inbox's model verdicts from another version, never
+  a user's, a rule's or a kept one. Failures are
   `*model.Error{Code}` (`*model.SetupError` at startup, its detail for
   the log alone); nothing a run printed reaches a log, a page or
   status.json, and the account view names backend and state by enum,
   never a path. A call is reserved durably in `attention/<account>.calls`
   before it starts, the daily cap (UTC day) checked at that moment; a
-  message goes at most once per prompt version while its verdict is
-  retained (reservations of evicted verdicts are pruned after 48 hours).
+  message goes at most once per effective prompt version while its verdict is
+  retained (reservations of evicted verdicts are pruned after 48 hours);
+  the answer, kind and attention only, is kept with its reservation, and
+  a message due again under a version it was answered under takes it
+  with no call. A message whose mail doesn't read from the database for
+  its turn waits alone (model `waiting`, `mail`); one that left the
+  inbox is dropped.
   Model answers call `OnChange` coalesced, every write included. Tests
   run the test binary as a fake CLI (`model/fake_test.go`, hard-linked,
   never a symlink), never the real one.
@@ -488,7 +512,10 @@ and build order; this file is the working contract. Read PLAN.md before touching
   `now`/`today`/`later`/`never`, per document and per sorted account; an
   unsorted account's unread counts as today) and `nowSenders` (up to five
   first names of threads at `now`), which make the widget's number
-  `attention.now`. A sorted account's `unread` is its tally's, so the
+  `attention.now` plus `attention.today`, in the accent colour only while
+  `now` is above zero (status.js `hot`; the widget takes `attention` only
+  whole, four bounded counts adding up to `unread`), and the Later
+  station's count `attention.later`. A sorted account's `unread` is its tally's, so the
   four always add up to it; a tally that is late or never holds still
   leaves `attention` and `nowSenders` out, every account's too. The
   tally, like a sorted inbox, is one scan cached per account by notmuch

@@ -128,11 +128,33 @@
       return typeof m.reason === 'string' && own(set, m.reason) ? set[m.reason] : 'something went wrong';
     };
     switch (m.state) {
-      case 'waiting': return 'the model is paused: ' + why(WAITING) + '; it tries again within the hour';
+      case 'waiting':
+        // A message's mail didn't read: that message waits, the rest go on.
+        if (m.reason === 'mail') return "some mail didn't read from the database; the model tries it again within the hour and goes on with the rest";
+        return 'the model is paused: ' + why(WAITING) + '; it tries again within the hour';
       case 'capped': return "the model reached today's limit of calls; it goes on after midnight UTC";
       case 'disabled': return 'the model is off until pneu restarts: ' + why(DISABLED);
     }
     return '';
+  }
+  // The owner's notes (web.NotesView): in use, refused for a reason
+  // (model.NotesCode), or none, which says nothing.
+  var NOTES = {
+    symlink: 'it is a symlink',
+    'not-regular': "it isn't a regular file",
+    owner: "it isn't yours",
+    writable: 'others can write it',
+    'too-large': 'it is over 4 KiB',
+    encoding: "it isn't UTF-8",
+    control: 'it holds a control character',
+    unreadable: "it can't be read",
+  };
+
+  function notes(n) {
+    if (!n || typeof n !== 'object') return '';
+    if (n.used === true) return 'your notes in use';
+    if (n.reason === undefined) return '';
+    return "your notes weren't read: " + (typeof n.reason === 'string' && own(NOTES, n.reason) ? NOTES[n.reason] : 'something went wrong');
   }
   var HEALTH = {
     'store-unreadable': "its verdict file doesn't read",
@@ -150,7 +172,10 @@
       var why = typeof a.health === 'string' && own(HEALTH, a.health) ? HEALTH[a.health] : 'something went wrong';
       text += ' — ' + why + '; everything shows in Inbox';
     }
-    var m = a.mode === 'rules' ? '' : model(a.model);
+    if (a.mode === 'rules') return text;
+    var n = notes(a.notes);
+    if (n) text += ' · ' + n;
+    var m = model(a.model);
     return m ? text + ' · ' + m : text;
   }
 

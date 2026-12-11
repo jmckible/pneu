@@ -48,6 +48,8 @@ type Attention interface {
 	// ModelStatus is the model's state (attention.ModelState) and reason
 	// (a model.Code), for the account view.
 	ModelStatus(account string) attention.ModelStatus
+	// Notes is whether the account's model reads the owner's notes.
+	Notes(account string) attention.Notes
 	// Snapshot is the account's verdicts in one read: whether it is
 	// sorted, its generation (the inbox and unread scans are cached
 	// against it), and each thread's level.
@@ -232,6 +234,10 @@ type Page struct {
 	// Attention: some account has attention on, so the tube shows Later
 	// and Noise.
 	Attention bool
+	// LaterUnread is the Later station's count: the last status doc's
+	// attention.later, unread threads whose unread inbox mail is at later
+	// (0 without one). tube.js keeps it from hello and SSE `status`.
+	LaterUnread int
 }
 
 // NavLink is one station on the tube, the left column.
@@ -241,6 +247,8 @@ type NavLink struct {
 	// Attn: only while some account has attention on (Later, Noise).
 	Attn   bool
 	Active bool
+	// Unread is the station's count, drawn when above zero: Later's alone.
+	Unread int
 }
 
 // navViews is the tube top to bottom: the main line, then the bins below
@@ -266,6 +274,9 @@ func (p Page) Nav() []NavLink {
 			continue
 		}
 		l.Active = l.View == p.View
+		if l.View == "later" {
+			l.Unread = p.LaterUnread
+		}
 		out = append(out, l)
 	}
 	return out
@@ -288,7 +299,17 @@ func (p Page) Searching() bool { return p.View == "search" && strings.TrimSpace(
 // client's origin.
 func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
 	return Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
-		Attention: s.attnAny()}
+		Attention: s.attnAny(), LaterUnread: s.laterUnread()}
+}
+
+// laterUnread is the last status doc's attention.later, 0 without one.
+func (s *Server) laterUnread() int {
+	s.pubStatus.mu.Lock()
+	defer s.pubStatus.mu.Unlock()
+	if d := s.pubStatus.last; d != nil && d.Attention != nil {
+		return d.Attention.Later
+	}
+	return 0
 }
 
 func (s *Server) render(w http.ResponseWriter, status int, page string, data any) {

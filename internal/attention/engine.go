@@ -21,12 +21,13 @@ import (
 // Mail is what attention reads of an account's notmuch database; a
 // notmuch.Account is the real one. Headers gives each message's id, date
 // and files in one run, so a pass costs one notmuch process however many
-// messages it looks at. Message is one message with its body, for a
-// model's input.
+// messages it looks at. Message is one message with its body, and Recent
+// the newest few a query matches, for a model's input.
 type Mail interface {
 	Headers(ctx context.Context, query string) ([]notmuch.Message, error)
 	Recipients(ctx context.Context, query string) ([]notmuch.AddressEntry, error)
 	Message(ctx context.Context, messageID string) (notmuch.Message, error)
+	Recent(ctx context.Context, query string, limit int) ([]notmuch.Message, error)
 }
 
 // Account is one account with attention on.
@@ -42,6 +43,17 @@ type Account struct {
 	// until restart, for ModelOff (model.CodeNoBinary if unset).
 	Classifier Classifier
 	ModelOff   model.Code
+	// GitHub are the repository owners whose notifications may be now
+	// (config.Attention.GitHub).
+	GitHub []string
+}
+
+// Notes is the owner's notes as a model reads them: Used when there are
+// some, else Reason (a model.NotesCode) when the file was refused. Only
+// the fact: never the text.
+type Notes struct {
+	Used   bool
+	Reason model.NotesCode
 }
 
 // Options configure an Engine.
@@ -69,6 +81,9 @@ type Options struct {
 	// the default, DailyCap.
 	DailyCap int
 	Now      func() time.Time
+	// Notes is what became of the owner's notes at startup; the
+	// classifiers already hold them.
+	Notes Notes
 }
 
 // firstPass is how many of the newest inbox messages a pass reaches at
@@ -120,6 +135,7 @@ type Engine struct {
 	onModel  func(string)
 	dailyCap int
 	now      func() time.Time
+	notes    Notes
 	accts    map[string]*acct
 	// lock is the directory's daemon.lock, held for the engine's life; nil
 	// when another process has it, and then nothing runs.
@@ -134,6 +150,8 @@ type acct struct {
 	maildir string
 	mail    Mail
 	model   string
+	github  map[string]bool
+	owners  string // ownersPrint(github)
 	kick    chan struct{}
 	// stale: the known set is reread before its next use (Kick sets it).
 	stale atomic.Bool
@@ -170,6 +188,9 @@ type acct struct {
 	until    time.Time
 	failed   model.Code
 	reported ModelStatus // the last ModelStatus OnModel heard of
+	// mailWait: messages whose mail didn't read from the database for
+	// their turn, each held until its own backoff ends (modelrun.go).
+	mailWait map[string]mailWait
 	// dirty: an answer was written that no OnChange has reported yet
 	// (modelBatch).
 	dirty atomic.Bool
@@ -181,7 +202,7 @@ type acct struct {
 // with HealthStore, and its next pass tries again. Close releases the lock.
 func New(o Options) *Engine {
 	e := &Engine{dir: o.Dir, verifier: o.Verifier, own: map[string]bool{}, readOnly: o.ReadOnly,
-		onChange: o.OnChange, onHealth: o.OnHealth, onModel: o.OnModel, dailyCap: o.DailyCap, now: o.Now, accts: map[string]*acct{}}
+		onChange: o.OnChange, onHealth: o.OnHealth, onModel: o.OnModel, dailyCap: o.DailyCap, now: o.Now, notes: o.Notes, accts: map[string]*acct{}}
 	if e.dailyCap <= 0 {
 		e.dailyCap = DailyCap
 	}
@@ -196,7 +217,11 @@ func New(o Options) *Engine {
 	}
 	for _, a := range o.Accounts {
 		ac := &acct{name: a.Name, maildir: a.Maildir, mail: a.Mail, model: a.Model, kick: make(chan struct{}, 1), health: HealthOK,
-			modelKick: make(chan struct{}, 1), calls: calls{}}
+			modelKick: make(chan struct{}, 1), calls: calls{}, github: map[string]bool{}}
+		for _, o := range a.GitHub {
+			ac.github[strings.ToLower(o)] = true
+		}
+		ac.owners = ownersPrint(ac.github)
 		if a.Model != "" {
 			ac.cls = a.Classifier
 			if ac.cls == nil {
@@ -337,6 +362,15 @@ func (e *Engine) Model(account string) string {
 		return a.model
 	}
 	return ""
+}
+
+// Notes is what became of the owner's notes, for an account with a model;
+// nothing for one without.
+func (e *Engine) Notes(account string) Notes {
+	if a, ok := e.accts[account]; ok && a.model != "" {
+		return e.notes
+	}
+	return Notes{}
 }
 
 // Snapshot is one account's verdicts as of one moment, read under one
@@ -552,6 +586,9 @@ type candidate struct {
 	id      string
 	expect  *Verdict
 	revOnly bool
+	// owners: the verdict was decided before the GitHub owners last
+	// changed, so GitHub's mail is decided again in full.
+	owners bool
 }
 
 type decided struct {
@@ -561,11 +598,13 @@ type decided struct {
 	visible bool // the change shows in a list
 }
 
-// inboxMessage is one inbox message as the pass sees it.
+// inboxMessage is one inbox message as the pass sees it; read: it has no
+// unread tag.
 type inboxMessage struct {
 	id    string
 	files []string
 	key   string // fileKey(files)
+	read  bool
 }
 
 // inbox reads the account's inbox, newest first.
@@ -584,7 +623,7 @@ func (a *acct) inbox(ctx context.Context) ([]inboxMessage, error) {
 			continue
 		}
 		seen[m.ID] = true
-		out = append(out, inboxMessage{id: m.ID, files: m.Filename, key: fileKey(m.Filename)})
+		out = append(out, inboxMessage{id: m.ID, files: m.Filename, key: fileKey(m.Filename), read: !slices.Contains(m.Tags, "unread")})
 	}
 	return out, nil
 }
@@ -616,7 +655,7 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 	if err != nil {
 		return
 	}
-	j := judge{verifier: e.verifier, rules: rules, rev: rev, now: now,
+	j := judge{verifier: e.verifier, rules: rules, rev: rev, now: now, github: a.github,
 		own:   func(addr string) bool { return e.own[addr] },
 		known: func(ctx context.Context, addr string) (bool, error) { return e.known(ctx, a, addr) }}
 
@@ -677,13 +716,20 @@ func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, i
 	}
 	defer m.close()
 	if c.revOnly {
-		if _, ok := matchRule(j.rules, m.h); !ok {
+		github := c.owners && m.h.From != "" && m.h.domain() == "github.com"
+		if _, ok := matchRule(j.rules, m.h); !ok && !github {
 			v := *c.expect
 			v.Rev = j.rev
 			return decided{c.id, c.expect, v, false}, true, nil
 		}
 	}
-	v, temporary, err := j.decide(ctx, m)
+	// Read when first judged is kept; a verdict carries it from then on,
+	// and a message read since keeps whatever it was given.
+	kept := im.read
+	if c.expect != nil {
+		kept = c.expect.Kept
+	}
+	v, temporary, err := j.decide(ctx, m, kept)
 	if err != nil {
 		return decided{}, false, err
 	}
@@ -752,6 +798,13 @@ func (e *Engine) plan(a *acct, inbox []inboxMessage, now time.Time) ([]candidate
 	}
 	next := a.file.clone()
 	dirty := false
+	if next.Owners != a.owners {
+		// The GitHub owners changed: a new revision, which every automatic
+		// verdict is behind, and GitHub's mail decided again under it.
+		next.Revision++
+		next.Owners, next.OwnersRev = a.owners, next.Revision
+		dirty = true
+	}
 	for id, v := range next.Verdicts {
 		switch {
 		case in[id] && !v.Out.IsZero():
@@ -803,7 +856,7 @@ func (e *Engine) plan(a *acct, inbox []inboxMessage, now time.Time) ([]candidate
 		case v.Files != m.key:
 			cands = append(cands, candidate{id: m.id, expect: &v})
 		case v.Rev < rev:
-			cands = append(cands, candidate{id: m.id, expect: &v, revOnly: !v.Ruled})
+			cands = append(cands, candidate{id: m.id, expect: &v, revOnly: !v.Ruled, owners: v.Rev < a.file.OwnersRev})
 		case !v.Retry.IsZero() && !now.Before(v.Retry):
 			cands = append(cands, candidate{id: m.id, expect: &v})
 		}

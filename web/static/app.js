@@ -2734,6 +2734,7 @@
       return;
     }
     if (h.link) setLink(h.link);
+    if (tube) tube.setCount('7', tube.laterCount(h.status));
     heldViews = []; // hello counts them
     (h.accounts || []).forEach(accountEvent);
     var at = tri.viewLabel(h.epoch, h.gen);
@@ -3425,6 +3426,12 @@
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
       if (d && d.op !== 'push') syncEvent(d.account, false);
+    });
+    // The bar's counts: the Later station shows its unread.
+    events.addEventListener('status', function (e) {
+      var d = null;
+      try { d = JSON.parse(e.data); } catch (err) { return; }
+      if (tube) tube.setCount('7', tube.laterCount(d));
     });
     events.addEventListener('theme', reloadTheme);
     // A client daemon's own: its link to the server changed.

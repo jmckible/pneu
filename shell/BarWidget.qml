@@ -7,7 +7,8 @@ import qs.Ui
 import "status.js" as Status
 
 // pneu's bar presence: unread inbox threads across every account (with
-// attention on, those that want you now), a warning when the mail isn't
+// attention on, those that want you now or today, in the accent colour
+// only while some want you now), a warning when the mail isn't
 // flowing, and a menu (right-click) for the actions that reach outside the
 // browser.
 //
@@ -39,8 +40,9 @@ import "status.js" as Status
 // by item id, through Util.execArgv (no shell).
 //
 // The Minimal style is for bars that keep only what needs attention: the
-// mark alone in the accent colour while there is unread mail (with
-// attention on, mail for now), nothing otherwise. A warning still shows (in urgent), or a dead server would read
+// mark alone while there is unread mail (with attention on, mail for now
+// or today), in the accent colour as the Default's count is, nothing
+// otherwise. A warning still shows (in urgent), or a dead server would read
 // as an empty inbox.
 
 BarWidget {
@@ -61,6 +63,7 @@ BarWidget {
   readonly property int unread: model.unread
   // The number: unread threads, or with attention those that want you now.
   readonly property int count: model.count
+  readonly property bool hot: model.hot
   readonly property var pullingAccounts: model.pulling
   readonly property int pullPercent: model.pullPercent
   readonly property bool resetPending: resetAt > 0 && now - resetAt < Status.REOPEN_FOR
@@ -154,15 +157,17 @@ BarWidget {
 
   BarIconButton {
     id: button
+    objectName: "pneuButton"
     anchors.fill: parent
     bar: root.bar
 
     // Colour carries the state: bar foreground at rest, accent with a
-    // count, urgent when the count can't be trusted. Theme tokens only, via
+    // hot count (with attention, some of it now; today alone stays bar
+    // foreground), urgent when the count can't be trusted. Theme tokens only, via
     // `bar.*` where the bar offers one so shell.toml overrides reach it.
     readonly property color stateColor: root.warning
       ? (root.bar ? root.bar.urgent : Commons.Color.urgent)
-      : (root.count > 0 ? Commons.Color.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground))
+      : (root.hot ? Commons.Color.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground))
     // A first download shows its progress in place of the count.
     readonly property bool pulling: !root.warning && root.pullingAccounts.length > 0
     readonly property bool showCount: !root.minimal && (pulling || root.count > 0)

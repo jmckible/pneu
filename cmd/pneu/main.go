@@ -101,18 +101,25 @@ func main() {
 
 // loadConfig parses args with fs, which gets -config, and loads the config.
 func loadConfig(fs *flag.FlagSet, args []string) (config.Config, error) {
+	cfg, _, err := loadConfigAt(fs, args)
+	return cfg, err
+}
+
+// loadConfigAt is loadConfig, saying where the config was read from.
+func loadConfigAt(fs *flag.FlagSet, args []string) (config.Config, string, error) {
 	cfgPath := fs.String("config", "", "config file (default ~/.config/pneu/config.json)")
 	if err := fs.Parse(args); err != nil {
-		return config.Config{}, usageError{err.Error()}
+		return config.Config{}, "", usageError{err.Error()}
 	}
 	if *cfgPath == "" {
 		p, err := config.DefaultPath()
 		if err != nil {
-			return config.Config{}, err
+			return config.Config{}, "", err
 		}
 		*cfgPath = p
 	}
-	return config.Load(*cfgPath)
+	cfg, err := config.Load(*cfgPath)
+	return cfg, *cfgPath, err
 }
 
 func hostFor(cfg config.Config) string { return "pneu.localhost:" + strconv.Itoa(cfg.Port) }
@@ -120,7 +127,7 @@ func hostFor(cfg config.Config) string { return "pneu.localhost:" + strconv.Itoa
 func serve(args []string) error {
 	fs := flag.NewFlagSet("pneu serve", flag.ContinueOnError)
 	listen := fs.String("listen", "", "single listen address (default: both loopbacks on the config port)")
-	cfg, err := loadConfig(fs, args)
+	cfg, cfgPath, err := loadConfigAt(fs, args)
 	if err != nil {
 		return err
 	}
@@ -242,7 +249,7 @@ func serve(args []string) error {
 	srv.Syncer = syncer
 	srv.SyncInterval = syncer.Interval()
 	attDone := make(chan struct{})
-	if att = newAttention(cfg, accounts, syncer, srv); att != nil {
+	if att = newAttention(cfg, filepath.Dir(cfgPath), accounts, syncer, srv); att != nil {
 		defer att.Close()
 		srv.Attention = att
 		att.KickAll()
@@ -463,17 +470,18 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) *push.Manager {
 }
 
 // newAttention builds the attention engine for the accounts that have it
-// on (docs/attention.md); nil when none does.
-func newAttention(cfg config.Config, accounts []notmuch.Account, syncer *gmi.Engine, srv *web.Server) *attention.Engine {
+// on (docs/attention.md); nil when none does. The owner's notes are read
+// from cfgDir, config.json's directory, once, if any account has a model.
+func newAttention(cfg config.Config, cfgDir string, accounts []notmuch.Account, syncer *gmi.Engine, srv *web.Server) *attention.Engine {
 	var on []attention.Account
 	var own []string
-	models := modelFinder{}
+	models := modelFinder{notesPath: filepath.Join(cfgDir, model.NotesFile)}
 	for i, a := range cfg.Accounts {
 		own = append(own, a.Email)
 		if a.Attention != nil {
 			cls, off := models.classifier(a.Name, *a.Attention)
 			on = append(on, attention.Account{Name: a.Name, Maildir: accounts[i].Maildir, Mail: accounts[i], Model: a.Attention.Model,
-				Classifier: cls, ModelOff: off})
+				Classifier: cls, ModelOff: off, GitHub: a.Attention.GitHub})
 		}
 	}
 	if len(on) == 0 {
@@ -497,18 +505,24 @@ func newAttention(cfg config.Config, accounts []notmuch.Account, syncer *gmi.Eng
 		OnChange: srv.AttentionChanged,
 		OnHealth: srv.AttentionHealth,
 		OnModel:  srv.AccountChanged,
+		Notes:    attention.Notes{Used: models.notes != "", Reason: models.notesCode},
 	})
 }
 
 // modelFinder makes each account's model backend (docs/attention.md "The
 // model"), once at startup: core dumps off for this process and its
-// children, the children's environment, the claude CLI found and
-// checked. A backend it can't make is nil with the reason: that account's
-// model is off until the daemon restarts; its rules still sort.
+// children, the children's environment, the owner's notes read, the
+// claude CLI found and checked. A backend it can't make is nil with the
+// reason: that account's model is off until the daemon restarts; its
+// rules still sort. Notes that don't read are their reason, and the
+// models run without them.
 type modelFinder struct {
+	notesPath           string
 	envDone, claudeDone bool
 	env                 []string
 	envErr              error
+	notes               string
+	notesCode           model.NotesCode
 	claude              *model.Claude
 	claudeErr           error
 }
@@ -526,6 +540,10 @@ func (f *modelFinder) classifier(account string, att config.Attention) (attentio
 		if f.envErr != nil {
 			log.Printf("pneu: attention: no model: %v", f.envErr)
 		}
+		f.notes, f.notesCode = model.LoadNotes(f.notesPath)
+		if f.notesCode != "" {
+			log.Printf("pneu: attention: notes %s not used: %s", f.notesPath, f.notesCode)
+		}
 	}
 	if f.envErr != nil {
 		return nil, model.CodeOf(f.envErr)
@@ -536,7 +554,7 @@ func (f *modelFinder) classifier(account string, att config.Attention) (attentio
 			f.claudeDone = true
 			p, err := model.FindClaude()
 			if err == nil {
-				f.claude, err = model.NewClaude(p, f.env)
+				f.claude, err = model.NewClaude(p, f.env, f.notes)
 			}
 			if err != nil {
 				log.Printf("pneu: attention: %v", err)
@@ -548,7 +566,7 @@ func (f *modelFinder) classifier(account string, att config.Attention) (attentio
 		}
 		return f.claude, ""
 	case config.ModelExec:
-		x, err := model.NewExec(att.Exec, f.env)
+		x, err := model.NewExec(att.Exec, f.env, f.notes)
 		if err != nil {
 			log.Printf("pneu: attention %s: %v", account, err)
 			return nil, model.CodeOf(err)

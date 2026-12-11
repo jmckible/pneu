@@ -3,11 +3,13 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io/fs"
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -42,6 +44,7 @@ type noCorrections struct{}
 func (noCorrections) ModelStatus(string) attention.ModelStatus {
 	return attention.ModelStatus{State: attention.ModelOff}
 }
+func (noCorrections) Notes(string) attention.Notes { return attention.Notes{} }
 func (noCorrections) Verdict(string, string) (attention.Verdict, bool) {
 	return attention.Verdict{}, false
 }
@@ -406,6 +409,47 @@ func TestListPageBound(t *testing.T) {
 	}
 }
 
+// The Later station carries the bar's count of unread threads at later,
+// from the last status doc; Noise none; and none before any doc or with
+// nothing at later. The SSE status event keeps it after (tube.js).
+func TestAttentionLaterCount(t *testing.T) {
+	s, f := attnFixture(t)
+	if body := getOK(t, s, "/"); strings.Contains(body, `class="ct"`) {
+		t.Error("a count before any status doc")
+	}
+	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	doc := s.pubStatus.last
+	if doc.Attention == nil || doc.Attention.Later == 0 {
+		t.Fatalf("the fixture has nothing unread at later: %+v", doc.Attention)
+	}
+	// The bar takes the four only when they add up to the unread count.
+	if at := doc.Attention; at.Now+at.Today+at.Later+at.Never != doc.Unread {
+		t.Errorf("attention %+v doesn't add up to unread %d", at, doc.Unread)
+	}
+	body := getOK(t, s, "/")
+	want := fmt.Sprintf(`<span class="nm">Later</span><span class="ct"><span class="sr-only">, unread </span>%d</span></a>`, doc.Attention.Later)
+	if !strings.Contains(body, want) {
+		t.Errorf("Later without its count %d", doc.Attention.Later)
+	}
+	if strings.Count(body, `class="ct"`) != 1 {
+		t.Error("another station has a count")
+	}
+	// Active, the cap follows the count.
+	if !strings.Contains(getOK(t, s, "/later"), fmt.Sprintf(`%d</span><span class="cap" aria-hidden="true"></span></a>`, doc.Attention.Later)) {
+		t.Error("active Later without its count before the cap")
+	}
+	// Nothing at later: no count.
+	for id, l := range f.levels {
+		if l == attention.Later {
+			f.set("personal", id, attention.Today)
+		}
+	}
+	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	if body := getOK(t, s, "/"); strings.Contains(body, `class="ct"`) {
+		t.Errorf("a count with none at later: %+v", s.pubStatus.last.Attention)
+	}
+}
+
 var stationRE = regexp.MustCompile(`data-station="([0-9q])"`)
 
 // The tube: 7 Later and 8 Noise after All, before the drop, only while
@@ -671,7 +715,7 @@ func TestAttentionEvents(t *testing.T) {
 func TestAttentionAccountView(t *testing.T) {
 	s, f := attnFixture(t)
 	f.model = map[string]string{"personal": "claude"}
-	if v := s.attentionView("personal"); v == nil || *v != (AttentionView{Mode: "claude"}) {
+	if v := s.attentionView("personal"); v == nil || v.Mode != "claude" || v.Health != "" || v.Model != nil || v.Notes == nil || *v.Notes != (NotesView{}) {
 		t.Errorf("personal %+v", v)
 	}
 	if v := s.attentionView("work"); v != nil {
@@ -694,9 +738,11 @@ func TestAttentionAccountView(t *testing.T) {
 type modelAttention struct {
 	*levelAttention
 	status attention.ModelStatus
+	notes  attention.Notes
 }
 
 func (m modelAttention) ModelStatus(string) attention.ModelStatus { return m.status }
+func (m modelAttention) Notes(string) attention.Notes             { return m.notes }
 
 // The model's state reaches the view only as enums, and only with a model.
 func TestAttentionModelView(t *testing.T) {
@@ -711,15 +757,33 @@ func TestAttentionModelView(t *testing.T) {
 		{attention.ModelStatus{State: attention.ModelCapped}, &ModelView{"capped", ""}},
 		{attention.ModelStatus{State: attention.ModelDisabled, Reason: model.CodeAPIKey}, &ModelView{"disabled", "api-key"}},
 	} {
-		s.Attention = modelAttention{f, c.st}
+		s.Attention = modelAttention{f, c.st, attention.Notes{}}
 		v := s.attentionView("personal")
 		if v == nil || v.Mode != "exec" || (v.Model == nil) != (c.want == nil) || (c.want != nil && *v.Model != *c.want) {
 			t.Errorf("%+v: %+v", c.st, v)
 		}
 	}
+	// The notes: whether they're used, or the code that refused them;
+	// with a model only.
+	for _, c := range []struct {
+		n    attention.Notes
+		want NotesView
+		json string
+	}{
+		{attention.Notes{}, NotesView{}, `"notes":{"used":false}`},
+		{attention.Notes{Used: true}, NotesView{Used: true}, `"notes":{"used":true}`},
+		{attention.Notes{Reason: model.NotesWritable}, NotesView{Reason: "writable"}, `"notes":{"used":false,"reason":"writable"}`},
+	} {
+		s.Attention = modelAttention{f, attention.ModelStatus{State: attention.ModelOK}, c.n}
+		v := s.attentionView("personal")
+		b, _ := json.Marshal(v)
+		if v == nil || v.Notes == nil || *v.Notes != c.want || !strings.Contains(string(b), c.json) {
+			t.Errorf("%+v: %s", c.n, b)
+		}
+	}
 	f.model = map[string]string{}
-	s.Attention = modelAttention{f, attention.ModelStatus{State: attention.ModelDisabled, Reason: model.CodeNoBinary}}
-	if v := s.attentionView("personal"); v == nil || v.Model != nil {
+	s.Attention = modelAttention{f, attention.ModelStatus{State: attention.ModelDisabled, Reason: model.CodeNoBinary}, attention.Notes{Used: true}}
+	if v := s.attentionView("personal"); v == nil || v.Model != nil || v.Notes != nil {
 		t.Errorf("rules alone: %+v", v)
 	}
 }
