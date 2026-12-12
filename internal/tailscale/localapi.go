@@ -62,7 +62,8 @@ type PeerStatus struct {
 	Online       bool         // false: control says it's offline
 	TailscaleIPs []netip.Addr // its own addresses, v4 and v6
 	LastSeen     time.Time    // zero when online or never seen
-	HostName     string
+	HostName     string       // what the device calls itself: every iOS device says "localhost"
+	DNSName      string       // its MagicDNS name, "<machine>.<tailnet>.ts.net.": the name the tailnet shows
 	OS           string
 	UserID       int64
 	Tags         []string

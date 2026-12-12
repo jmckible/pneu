@@ -44,7 +44,8 @@ func testPhoneEnv(t *testing.T, input ...string) (*phoneEnv, *tailscaletest.Fake
 		a := netip.MustParseAddr(ip)
 		w := tailscaletest.WhoIsFor(node, user, a)
 		w.Node.Tags = tags
-		api.AddNode(key, a, w, tailscale.PeerStatus{StableID: node, HostName: host, OS: "iOS", UserID: user, Tags: tags, Online: true})
+		// As iOS reports itself: the hostname says nothing, the tailnet's name does.
+		api.AddNode(key, a, w, tailscale.PeerStatus{StableID: node, HostName: "localhost", DNSName: host + ".example-net.ts.net.", OS: "iOS", UserID: user, Tags: tags, Online: true})
 	}
 	add("k1", phNode, "iphone", phUser, "100.64.0.2")
 	add("k2", "nTAGGED1CNTRL", "printer", phUser, "100.64.0.3", "tag:dev")
@@ -257,6 +258,10 @@ func TestPhoneAdd(t *testing.T) {
 		// Only the user's own untagged node is offered.
 		if !strings.Contains(s, "iphone") || strings.Contains(s, "printer") || strings.Contains(s, "friend") {
 			t.Fatalf("candidates:\n%s", s)
+		}
+		// Under the name the tailnet shows, not the one the device reports.
+		if !strings.Contains(s, "1  iphone  iOS") || strings.Contains(s, "localhost") {
+			t.Fatalf("the list names a node by its hostname:\n%s", s)
 		}
 		if !strings.Contains(s, "https://"+phDomain+":7321/") || !regexpMatch(`[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}`, s) ||
 			!strings.Contains(s, "Six digits") || !strings.Contains(s, "2 more tries") || !strings.Contains(s, "Paired iphone") {
@@ -736,5 +741,22 @@ func TestPhoneConfirmOldShape(t *testing.T) {
 	}
 	if n := confirms.Load(); n != 1 || strings.Count(out.String(), "Number on the phone: ") != 1 {
 		t.Fatalf("asked again: %d confirms\n%s", n, out)
+	}
+}
+
+// A candidate is listed under the name the tailnet shows for it. iOS
+// devices all call themselves "localhost", so two of them were
+// indistinguishable by hostname.
+func TestNodeLabel(t *testing.T) {
+	for _, c := range []struct{ dns, host, want string }{
+		{"pocket-phone.example-net.ts.net.", "localhost", "pocket-phone"},
+		{"", "laptop", "laptop"},
+		{".example-net.ts.net.", "laptop", "laptop"},
+		{"", "", "-"},
+		{"bad\x1bname.example-net.ts.net.", "x", "badname"},
+	} {
+		if got := nodeLabel(tailscale.PeerStatus{DNSName: c.dns, HostName: c.host}); got != c.want {
+			t.Errorf("nodeLabel(%q, %q) = %q, want %q", c.dns, c.host, got, c.want)
+		}
 	}
 }

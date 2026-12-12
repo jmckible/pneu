@@ -338,7 +338,9 @@ func (e *phoneEnv) candidates(ctx context.Context, f phone.File) ([]candidate, e
 		}
 		out = append(out, candidate{p: p, addr: a.String()})
 	}
-	slices.SortFunc(out, func(a, b candidate) int { return strings.Compare(a.p.HostName+a.p.StableID, b.p.HostName+b.p.StableID) })
+	slices.SortFunc(out, func(a, b candidate) int {
+		return strings.Compare(nodeLabel(a.p)+a.p.StableID, nodeLabel(b.p)+b.p.StableID)
+	})
 	return out, nil
 }
 
@@ -394,7 +396,7 @@ func (e *phoneEnv) add(ctx context.Context, name string) error {
 		if c.p.Online {
 			on = "online"
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", i+1, cleanLabel(c.p.HostName), cleanLabel(c.p.OS), c.addr, on, c.p.StableID)
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", i+1, nodeLabel(c.p), cleanLabel(c.p.OS), c.addr, on, c.p.StableID)
 	}
 	tw.Flush()
 	ans, err := e.ask(ctx, fmt.Sprintf("Which is the phone? [1-%d]: ", len(cands)))
@@ -745,6 +747,18 @@ func (e *phoneEnv) reset(name string) error {
 	}
 	fmt.Fprintf(e.stdout, "armed: the next time %s opens pneu, its cached pages and stored data are cleared. It stays signed in (pneu phone remove %s signs it out), and pneu forgets the reset if it restarts first.\n", name, name)
 	return nil
+}
+
+// nodeLabel is the name a candidate is listed under: the machine name the
+// tailnet gives it (the first label of its MagicDNS name, what the admin
+// console and `tailscale status` show), and the device's own hostname only
+// without one. The hostname alone won't do: every iOS device reports
+// "localhost".
+func nodeLabel(p tailscale.PeerStatus) string {
+	if name, _, _ := strings.Cut(p.DNSName, "."); name != "" {
+		return cleanLabel(name)
+	}
+	return cleanLabel(p.HostName)
 }
 
 // cleanLabel is a host name or OS from tailscale as shown in the list:
