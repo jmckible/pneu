@@ -66,10 +66,14 @@ func (s *Server) PeerHandler(g PeerGuard) http.Handler {
 	})
 }
 
-// origin is the origin a request's pages run in: the loopback's own, or
-// for a peer the origin recorded at pairing, never a header (T8).
+// origin is the origin a request's pages run in: the loopback's own, for
+// a peer the origin recorded at pairing, for a phone the listener's own,
+// never a header (T8).
 func (s *Server) origin(r *http.Request) string {
 	if p, ok := peerOf(r); ok {
+		return p.origin
+	}
+	if p, ok := phoneOf(r); ok {
 		return p.origin
 	}
 	return s.Auth.Origin

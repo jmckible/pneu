@@ -1,0 +1,50 @@
+{{define "phone"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="pneu">
+<title>pneu</title>
+<link rel="stylesheet" href="/phone/pair.css">
+</head>
+<body>
+<main>
+<h1>pneu</h1>
+{{- if eq .Kind "pair"}}
+<p>Add this page to the Home Screen (Share, then Add to Home Screen), open it from there, and pair there: the Home Screen app keeps its own cookies.</p>
+{{- with .Message}}
+<p class="note">{{.}}</p>
+{{- end}}
+<form method="post" action="/phone/pair">
+<label for="code">The code <code>pneu phone add</code> printed</label>
+<input id="code" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="16" required>
+<button type="submit">Pair</button>
+</form>
+{{- else if eq .Kind "number"}}
+<p>The terminal asks for this number:</p>
+<p class="number">{{.Number}}</p>
+{{- with .Message}}
+<p class="note">{{.}}</p>
+{{- end}}
+<p>Type it there. Once it says this phone is paired, press Continue.</p>
+<form method="post" action="/phone/pair/continue">
+<input type="hidden" name="attempt" value="{{.Attempt}}">
+<button type="submit">Continue</button>
+</form>
+{{- else if eq .Kind "tap"}}
+<p>Opened from outside pneu.</p>
+<p><a class="button" href="{{.Href}}">Continue to pneu</a></p>
+<p class="aside">If this page keeps coming back, this browser isn't paired: pair it again at the server with <code>pneu phone add</code>.</p>
+{{- else if eq .Kind "home"}}
+<p>This phone is paired with pneu as <strong>{{.Name}}</strong>.</p>
+<p class="aside">Mail comes to it in a later version.</p>
+{{- else}}
+<p>{{.Message}}</p>
+{{- end}}
+</main>
+</body>
+</html>
+{{end}}

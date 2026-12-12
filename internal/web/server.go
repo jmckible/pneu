@@ -208,6 +208,12 @@ func parsePages() (map[string]*template.Template, error) {
 		}
 		pages[name] = t
 	}
+	// The phone's pages stand alone: no app script, no base.
+	phone, err := template.ParseFS(templateFS, "templates/phone.html")
+	if err != nil {
+		return nil, err
+	}
+	pages["phone"] = phone
 	return pages, nil
 }
 

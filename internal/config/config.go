@@ -145,6 +145,10 @@ type Config struct {
 	// other machines' pneu clients reach this archive over the tailnet.
 	// Absent, nothing listens beyond loopback.
 	Peer *Peer `json:"peer,omitempty"`
+	// Phone turns on the phone listener (docs/phone.md): a paired phone's
+	// browser reaches this server over the tailnet, by HTTPS on the node's
+	// ts.net name. Absent, nothing listens for a phone. A server's only.
+	Phone *Phone `json:"phone,omitempty"`
 	// Server makes this machine a client of the server it names
 	// (docs/client.md): no mail here, the daemon proxies to that archive.
 	// Load refuses it alongside accounts or peer: a machine holds an
@@ -207,6 +211,14 @@ type Server struct {
 type Peer struct {
 	Port int `json:"port"`
 }
+
+// Phone is the phone listener's block; a port of 0 is DefaultPhonePort.
+type Phone struct {
+	Port int `json:"port"`
+}
+
+// DefaultPhonePort is the phone listener's port when the block names none.
+const DefaultPhonePort = 7321
 
 // DefaultPort is used when the config names none.
 const DefaultPort = 7317
@@ -326,6 +338,8 @@ func (c Config) normalize() (Config, error) {
 			return Config{}, errors.New("config: both accounts and server; a machine is a server (accounts) or a client (server), not both")
 		case c.Peer != nil:
 			return Config{}, errors.New("config: both peer and server; only a server (with accounts) runs a peer listener")
+		case c.Phone != nil:
+			return Config{}, errors.New("config: both phone and server; only a server (with accounts) serves a phone")
 		case !ValidSSHTarget(c.Server.SSH):
 			return Config{}, fmt.Errorf("config: server: bad ssh target %q", c.Server.SSH)
 		case !nodeRE.MatchString(c.Server.Node):
@@ -339,6 +353,16 @@ func (c Config) normalize() (Config, error) {
 		if c.Peer.Port < 1 || c.Peer.Port > 65535 || c.Peer.Port == c.Port {
 			return Config{}, fmt.Errorf("config: bad peer port %d", c.Peer.Port)
 		}
+	}
+	if c.Phone != nil {
+		ph := *c.Phone
+		if ph.Port == 0 {
+			ph.Port = DefaultPhonePort
+		}
+		if ph.Port < 1 || ph.Port > 65535 || ph.Port == c.Port || c.Peer != nil && ph.Port == c.Peer.Port {
+			return Config{}, fmt.Errorf("config: bad phone port %d", ph.Port)
+		}
+		c.Phone = &ph
 	}
 	if len(c.Accounts) == 0 {
 		return Config{}, errors.New("config: no accounts")

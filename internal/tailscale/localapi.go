@@ -1,6 +1,7 @@
 // Package tailscale is the little of tailscaled's LocalAPI pneu uses: who
-// this node is, and who is behind a tailnet address (docs/client.md,
-// "Tailscale as the second check"). Stdlib HTTP over tailscaled's unix
+// this node is, who is behind a tailnet address (docs/client.md,
+// "Tailscale as the second check"), and this node's HTTPS certificate
+// (docs/phone.md, "The certificate"). Stdlib HTTP over tailscaled's unix
 // socket, at its fixed path only.
 package tailscale
 
@@ -16,6 +17,8 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -44,16 +47,27 @@ type Status struct {
 	Self         Self
 	// Peer is every other node, keyed by node key; only from StatusPeers.
 	Peer map[string]PeerStatus
+	// CertDomains are the names this node may hold a certificate for
+	// (its ts.net name). Empty says nothing about why: HTTPS certificates
+	// off for the tailnet, MagicDNS off, or tailscaled not yet up.
+	CertDomains []string
 }
 
-// PeerStatus is another node as this one sees it (ipnstate.PeerStatus).
-// Only what the client's pre-dial check reads: which node, whether it's
-// connected to the control plane, and its own addresses.
+// PeerStatus is another node as this one sees it (ipnstate.PeerStatus):
+// which node, whether it's connected to the control plane, its own
+// addresses, and what `pneu phone add` shows of it. Its owner, tags and
+// sharer as status reports them are only a filter; whois is the check.
 type PeerStatus struct {
 	StableID     string       `json:"ID"`
 	Online       bool         // false: control says it's offline
 	TailscaleIPs []netip.Addr // its own addresses, v4 and v6
 	LastSeen     time.Time    // zero when online or never seen
+	HostName     string
+	OS           string
+	UserID       int64
+	Tags         []string
+	KeyExpiry    *time.Time // nil: the node key doesn't expire
+	Expired      bool       // control says the node key has expired
 }
 
 // Self is this node.
@@ -61,6 +75,8 @@ type Self struct {
 	StableID     string       `json:"ID"` // status names the stable ID "ID"; the numeric one is NodeID
 	UserID       int64        // the node's owner
 	TailscaleIPs []netip.Addr // this node's own addresses, v4 and v6
+	KeyExpiry    *time.Time   // nil: the node key doesn't expire
+	Expired      bool
 }
 
 // WhoIs is /localapi/v0/whois: the node behind an address and its owner.
@@ -96,6 +112,36 @@ var ErrNoSocket = errors.New("tailscale: no tailscaled socket")
 
 // ErrNoMatch: whois knows no node at the address.
 var ErrNoMatch = errors.New("tailscale: no node at that address")
+
+// CertAPI is API with the certificate call: the phone listener's.
+type CertAPI interface {
+	API
+	Cert(ctx context.Context, domain string, minValidity time.Duration) ([]byte, error)
+}
+
+// CertTimeout bounds a certificate call: issuing one takes an ACME round
+// trip, so it never runs where CallTimeout applies.
+const CertTimeout = 2 * time.Minute
+
+// maxCertBody bounds a certificate answer: a key and a chain of a few
+// certificates.
+const maxCertBody = 64 << 10
+
+// ErrCertDenied: tailscaled refused to hand this user a certificate
+// (403, "cert access denied"): only root, the operator, or the user
+// TS_PERMIT_CERT_UID names may fetch one.
+var ErrCertDenied = errors.New("tailscale: certificate access denied")
+
+// certDomainRE is a lowercase DNS name under ts.net, the only kind of name
+// tailscaled issues for: at least a machine and a tailnet label.
+var certDomainRE = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net$`)
+
+// ValidCertDomain reports whether d can be asked for: a lowercase
+// <machine>.<tailnet>.ts.net name of at most 253 bytes. It goes into the
+// request's path, so nothing else is ever sent.
+func ValidCertDomain(d string) bool {
+	return len(d) <= 253 && certDomainRE.MatchString(d)
+}
 
 // Local talks to tailscaled on SocketPath.
 type Local struct {
@@ -165,40 +211,69 @@ func (l *Local) WhoIs(ctx context.Context, addr netip.AddrPort) (WhoIs, error) {
 	return w, err
 }
 
+// Cert asks tailscaled for this node's certificate and key for domain,
+// valid for at least minValidity, as the PEM blocks it answers: the key
+// and the chain, unchecked here (the caller validates them). It can take an ACME
+// round trip, so it has CertTimeout, not CallTimeout. ErrCertDenied when
+// tailscaled refuses this user.
+func (l *Local) Cert(ctx context.Context, domain string, minValidity time.Duration) ([]byte, error) {
+	if !ValidCertDomain(domain) {
+		return nil, fmt.Errorf("tailscale: %q isn't a ts.net name", domain)
+	}
+	if minValidity < 0 || minValidity > 90*24*time.Hour {
+		return nil, errors.New("tailscale: min validity out of bounds")
+	}
+	path := "/localapi/v0/cert/" + domain + "?type=pair&min_validity=" + url.QueryEscape(minValidity.String())
+	return l.call(ctx, CertTimeout, path, maxCertBody)
+}
+
 func (l *Local) get(ctx context.Context, path string, v any) error {
 	return l.getMax(ctx, path, v, maxBody)
 }
 
 func (l *Local) getMax(ctx context.Context, path string, v any, maxBody int) error {
-	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
-	defer cancel()
-	// tailscaled refuses any other Host (DNS rebinding of its HTTP side).
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local-tailscaled.sock"+path, nil)
+	b, err := l.call(ctx, CallTimeout, path, maxBody)
 	if err != nil {
 		return err
-	}
-	req.Header.Set("Sec-Tailscale", "localapi")
-	resp, err := l.hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("tailscale: %w", err)
-	}
-	defer resp.Body.Close()
-	body := io.LimitReader(resp.Body, int64(maxBody)+1)
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
-		return ErrNoMatch
-	case resp.StatusCode != http.StatusOK:
-		return fmt.Errorf("tailscale: %s: HTTP %d", path, resp.StatusCode)
-	}
-	b, err := io.ReadAll(body)
-	if err != nil {
-		return fmt.Errorf("tailscale: %w", err)
-	}
-	if len(b) > maxBody {
-		return fmt.Errorf("tailscale: %s: answer over %d bytes", path, maxBody)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return fmt.Errorf("tailscale: %s: %w", path, err)
 	}
 	return nil
+}
+
+// call GETs path within timeout and returns the body of a 200, at most
+// maxBody bytes.
+func (l *Local) call(ctx context.Context, timeout time.Duration, path string, maxBody int) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// tailscaled refuses any other Host (DNS rebinding of its HTTP side).
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local-tailscaled.sock"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Sec-Tailscale", "localapi")
+	resp, err := l.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("tailscale: %w", err)
+	}
+	defer resp.Body.Close()
+	body := io.LimitReader(resp.Body, int64(maxBody)+1)
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, ErrNoMatch
+	case resp.StatusCode == http.StatusForbidden && strings.HasPrefix(path, "/localapi/v0/cert/"):
+		return nil, ErrCertDenied
+	case resp.StatusCode != http.StatusOK:
+		// The path only: a certificate path names the domain, never more.
+		return nil, fmt.Errorf("tailscale: %s: HTTP %d", strings.SplitN(path, "?", 2)[0], resp.StatusCode)
+	}
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return nil, fmt.Errorf("tailscale: %w", err)
+	}
+	if len(b) > maxBody {
+		return nil, fmt.Errorf("tailscale: %s: answer over %d bytes", strings.SplitN(path, "?", 2)[0], maxBody)
+	}
+	return b, nil
 }

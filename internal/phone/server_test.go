@@ -1,0 +1,720 @@
+package phone
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jmckible/pneu/internal/control"
+	"github.com/jmckible/pneu/internal/tailscale"
+	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/web"
+)
+
+const token = "7f3a9c1e5b2d4f6a8c0e2a4c6e8a0c2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a"
+
+func session(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: token}) }
+
+// A node that isn't a live phone's is closed at accept having been sent
+// nothing: whois runs before a byte of TLS is read or written.
+func TestNothingBeforeWhois(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+
+	for name, whois := range map[string]func(context.Context, netip.AddrPort) (tailscale.WhoIs, error){
+		"another node": func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+			return tailscaletest.WhoIsFor(otherNode, ourUser, a.Addr()), nil
+		},
+		"no node": func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+			return tailscale.WhoIs{}, tailscale.ErrNoMatch
+		},
+		"whois down": func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+			return tailscale.WhoIs{}, errors.New("tailscaled: 500")
+		},
+		"the phone, tagged": func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+			w := tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr())
+			w.Node.Tags = []string{"tag:shared"}
+			return w, nil
+		},
+		"the phone, shared in": func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+			w := tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr())
+			w.Node.Sharer = 7
+			return w, nil
+		},
+		"the phone, another user": func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+			return tailscaletest.WhoIsFor(phoneNode, ourUser+1, a.Addr()), nil
+		},
+		"the phone, another address": func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+			return tailscaletest.WhoIsFor(phoneNode, ourUser, netip.MustParseAddr("100.64.0.9")), nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.api.SetWhois(whois)
+			defer h.api.SetWhois(nil)
+			nc, err := net.Dial("tcp", h.addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cc := &countingConn{Conn: nc}
+			tc := tls.Client(cc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain})
+			tc.SetDeadline(time.Now().Add(5 * time.Second))
+			if err := tc.Handshake(); err == nil {
+				t.Fatal("handshake completed")
+			}
+			tc.Close()
+			if n := cc.read(); n != 0 {
+				t.Fatalf("%d bytes from the server before whois refused", n)
+			}
+		})
+	}
+	// The phone itself gets through: the refusals above were whois's.
+	if resp, _ := do(t, h.client(false), req("GET", "/", "", session, nav)); resp.StatusCode != 200 {
+		t.Fatalf("the phone: %d", resp.StatusCode)
+	}
+}
+
+// A handshake for another name, or none, is refused: a rebinding name
+// can't complete TLS.
+func TestSNIRefused(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	for _, sni := range []string{"", "other.tailnet-example.ts.net", "127.0.0.1", "HOST.tailnet-example.ts.net", "evil.example"} {
+		nc, err := net.Dial("tcp", h.addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &tls.Config{InsecureSkipVerify: true, ServerName: sni}
+		tc := tls.Client(nc, cfg)
+		tc.SetDeadline(time.Now().Add(5 * time.Second))
+		err = tc.Handshake()
+		tc.Close()
+		if err == nil {
+			t.Errorf("SNI %q: handshake completed", sni)
+		}
+	}
+	nc, _ := net.Dial("tcp", h.addr())
+	tc := tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain})
+	if err := tc.Handshake(); err != nil {
+		t.Fatalf("the name itself: %v", err)
+	}
+	if cs := tc.ConnectionState(); cs.Version != tls.VersionTLS13 {
+		t.Fatalf("%x", cs.Version)
+	}
+	tc.Close()
+	// TLS 1.2 is refused.
+	nc, _ = net.Dial("tcp", h.addr())
+	tc = tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain, MaxVersion: tls.VersionTLS12})
+	if err := tc.Handshake(); err == nil {
+		t.Fatal("TLS 1.2 accepted")
+	}
+	tc.Close()
+}
+
+// Pairing, end to end through web's handler: the form, the code (single
+// use), the number confirmed at the terminal, the CLI's paired generation,
+// Continue's cookie, the paired page.
+func TestPairingEndToEnd(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "http1", true: "h2"}[h2], func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.start()
+			code, shown := NewCode()
+			h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))
+			h.waitState(control.PhoneListening)
+			c := h.client(h2)
+
+			resp, body := do(t, c, req("GET", "/", "", nav))
+			if resp.StatusCode != 200 || !strings.Contains(body, `action="/phone/pair"`) || resp.Header.Get("Pneu-Policy") != "phone-pair" {
+				t.Fatalf("form: %d %v\n%s", resp.StatusCode, resp.Header, body)
+			}
+			if h2 && resp.ProtoMajor != 2 || !h2 && resp.ProtoMajor != 1 {
+				t.Fatalf("protocol %s", resp.Proto)
+			}
+			// Before a code: nothing to confirm.
+			if _, err := h.s.Confirm("iphone", "123456"); err == nil {
+				t.Fatal("confirmed with no attempt")
+			}
+			resp, body = do(t, c, req("POST", "/phone/pair", "code="+url.QueryEscape(strings.ToLower(shown))))
+			m := regexp.MustCompile(`<p class="number">(\d{6})</p>`).FindStringSubmatch(body)
+			a := regexp.MustCompile(`name="attempt" value="([0-9a-f]{64})"`).FindStringSubmatch(body)
+			if resp.StatusCode != 200 || m == nil || a == nil {
+				t.Fatalf("code: %d\n%s", resp.StatusCode, body)
+			}
+			number, secret := m[1], a[1]
+			// The code is single use: a second entry, right or wrong, is refused.
+			if resp, body := do(t, c, req("POST", "/phone/pair", "code="+shown)); resp.StatusCode != 409 || !strings.Contains(body, "already entered") {
+				t.Fatalf("second entry: %d\n%s", resp.StatusCode, body)
+			}
+			// Continue before the terminal: wait.
+			if resp, body := do(t, c, req("POST", "/phone/pair/continue", "attempt="+secret)); resp.StatusCode != 409 || !strings.Contains(body, number) {
+				t.Fatalf("early continue: %d", resp.StatusCode)
+			}
+			wrong := "000000"
+			if number == wrong {
+				wrong = "000001"
+			}
+			if conf, err := h.s.Confirm("iphone", wrong); !errors.Is(err, control.ErrWrongNumber) || conf.Left != 2 {
+				t.Fatalf("wrong number: %+v %v", conf, err)
+			}
+			conf, err := h.s.Confirm("iphone", number)
+			if err != nil || !ValidHash(conf.Session) {
+				t.Fatalf("confirm: %+v %v", conf, err)
+			}
+			// Confirmed but not yet written: still waiting.
+			if resp, _ := do(t, c, req("POST", "/phone/pair/continue", "attempt="+secret)); resp.StatusCode != 409 || resp.Header.Get("Set-Cookie") != "" {
+				t.Fatalf("continue before the generation: %d", resp.StatusCode)
+			}
+			// The CLI writes the record paired: the pairing's connection
+			// carries on as the paired record, so Continue isn't cut off.
+			h.s.mu.Lock()
+			before := map[*conn]bool{}
+			for cn := range h.s.conns {
+				before[cn] = true
+			}
+			h.s.mu.Unlock()
+			h.reload(func(f *File) error {
+				r := f.Lookup("iphone")
+				r.State, r.Code, r.Expires, r.Session = Paired, "", time.Time{}, conf.Session
+				return nil
+			})
+			h.s.mu.Lock()
+			for cn := range before {
+				if cn.revoked || cn.rec.State != Paired {
+					t.Errorf("the pairing's connection didn't carry over: revoked %v, %s", cn.revoked, cn.rec.State)
+				}
+			}
+			h.s.mu.Unlock()
+			if len(before) == 0 {
+				t.Fatal("no connection registered")
+			}
+			// Another secret: gone. The right one: the cookie.
+			if resp, _ := do(t, c, req("POST", "/phone/pair/continue", "attempt="+strings.Repeat("0", 64))); resp.StatusCode != 410 {
+				t.Fatalf("another browser's continue: %d", resp.StatusCode)
+			}
+			resp, _ = do(t, c, req("POST", "/phone/pair/continue", "attempt="+secret))
+			if resp.StatusCode != 303 || resp.Header.Get("Location") != "/" {
+				t.Fatalf("continue: %d %v", resp.StatusCode, resp.Header)
+			}
+			var tok string
+			for _, ck := range resp.Cookies() {
+				if ck.Name == web.PhoneCookie && ck.Secure && ck.HttpOnly && ck.SameSite == http.SameSiteStrictMode && ck.Path == "/" && ck.Domain == "" {
+					tok = ck.Value
+				}
+			}
+			if SHA(tok) != conf.Session {
+				t.Fatalf("cookie %v", resp.Header.Values("Set-Cookie"))
+			}
+			resp, body = do(t, c, req("GET", "/", "", nav, func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) }))
+			if resp.StatusCode != 200 || !strings.Contains(body, "paired with pneu as <strong>iphone</strong>") {
+				t.Fatalf("home: %d\n%s", resp.StatusCode, body)
+			}
+			// No mail route, no app asset.
+			for _, p := range []string{"/static/app.js", "/events", "/t/personal/x", "/theme.css"} {
+				if resp, _ := do(t, c, req("GET", p, "", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) })); resp.StatusCode != 404 {
+					t.Errorf("%s: %d", p, resp.StatusCode)
+				}
+			}
+		})
+	}
+}
+
+// Five wrong codes end a pairing; the count survives a restart; an
+// expired code is refused; a pairing file that can't be read ends every
+// pairing in progress.
+func TestCodeTries(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	code, _ := NewCode()
+	snap := h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))
+	id := web.PhoneID{Name: "iphone", Node: phoneNode, Pairing: snap.Lookup("iphone").Code}
+	for i := 1; i < CodeTries-1; i++ {
+		if e := h.s.EnterCode(id, "ZZZZ-ZZZZ"); e.Outcome != web.PairWrong || e.Left != CodeTries-i {
+			t.Fatalf("try %d: %+v", i, e)
+		}
+	}
+	if e := h.s.EnterCode(id, "not a code at all"); e.Outcome != web.PairWrong || e.Left != 1 {
+		t.Fatalf("malformed: %+v", e)
+	}
+	// A restart: the count is the file's.
+	b, err := os.ReadFile(h.store.path(PairingFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(h.store.path(PairingFile)); fi.Mode().Perm() != 0o600 || strings.Contains(string(b), code) {
+		t.Fatalf("pairing file %v %s", fi.Mode(), b)
+	}
+	h.s.Close()
+	h2 := &harness{t: t, s: New(Config{API: h.api, Port: port, Store: h.store, Handler: func(*Server) http.Handler { return http.NotFoundHandler() }}), store: h.store}
+	h2.s.listen = h.s.listen
+	h2.start()
+	if e := h2.s.EnterCode(id, "ZZZZ-ZZZZ"); e.Outcome != web.PairEnded {
+		t.Fatalf("fifth wrong code after a restart: %+v", e)
+	}
+	if e := h2.s.EnterCode(id, code); e.Outcome != web.PairEnded {
+		t.Fatalf("the right code after the end: %+v", e)
+	}
+
+	// Expired.
+	code2, _ := NewCode()
+	snap = h2.reload(func(f *File) error {
+		f.Phones = []Record{{Name: "ipad", Node: phoneNode, State: Pairing, Code: CodeHash("ipad", phoneNode, code2),
+			Expires: time.Now().UTC().Truncate(time.Second).Add(-time.Second), Added: added()}}
+		return nil
+	})
+	if e := h2.s.EnterCode(web.PhoneID{Name: "ipad", Node: phoneNode, Pairing: snap.Lookup("ipad").Code}, code2); e.Outcome != web.PairExpired {
+		t.Fatalf("expired: %+v", e)
+	}
+	// A code made for another phone's record doesn't pair this one.
+	snap = h2.reload(func(f *File) error {
+		f.Phones = []Record{{Name: "ipad", Node: phoneNode, State: Pairing, Code: CodeHash("other", phoneNode, code2),
+			Expires: time.Now().UTC().Truncate(time.Second).Add(CodeTTL), Added: added()}}
+		return nil
+	})
+	if e := h2.s.EnterCode(web.PhoneID{Name: "ipad", Node: phoneNode, Pairing: snap.Lookup("ipad").Code}, code2); e.Outcome != web.PairWrong {
+		t.Fatalf("another record's code: %+v", e)
+	}
+	// An admission under an older pairing record finds it gone.
+	if e := h2.s.EnterCode(id, code); e.Outcome != web.PairEnded {
+		t.Fatalf("stale id: %+v", e)
+	}
+	if e := h2.s.EnterCode(web.PhoneID{Name: "ipad", Node: phoneNode, Paired: true}, code2); e.Outcome != web.PairNotPairing {
+		t.Fatalf("paired id: %+v", e)
+	}
+
+	// A pairing file that doesn't parse ends every pairing in progress.
+	h2.s.Close()
+	if err := os.WriteFile(h.store.path(PairingFile), []byte(`{"version":1,"pairings":{"x":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h3 := New(Config{API: h.api, Port: port, Store: h.store, Handler: func(*Server) http.Handler { return http.NotFoundHandler() }})
+	h3.listen = h.s.listen
+	h3.Start()
+	defer h3.Close()
+	if e := h3.EnterCode(web.PhoneID{Name: "ipad", Node: phoneNode, Pairing: snap.Lookup("ipad").Code}, code2); e.Outcome != web.PairEnded {
+		t.Fatalf("after a bad pairing file: %+v", e)
+	}
+}
+
+// Three wrong numbers end a pairing, and its attempt with it.
+func TestNumberTries(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	code, _ := NewCode()
+	snap := h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))
+	id := web.PhoneID{Name: "iphone", Node: phoneNode, Pairing: snap.Lookup("iphone").Code}
+	e := h.s.EnterCode(id, code)
+	if e.Outcome != web.PairRight || !control.ValidPhoneNumber(e.Number) {
+		t.Fatalf("%+v", e)
+	}
+	wrong := "999999"
+	if e.Number == wrong {
+		wrong = "999998"
+	}
+	for left := control.PhoneTries - 1; left >= 0; left-- {
+		if c, err := h.s.Confirm("iphone", wrong); !errors.Is(err, control.ErrWrongNumber) || c.Left != left {
+			t.Fatalf("left %d: %+v %v", left, c, err)
+		}
+	}
+	if _, err := h.s.Confirm("iphone", e.Number); err == nil {
+		t.Fatal("the right number after the end")
+	}
+	if c := h.s.Continue(id, e.Attempt); c.Outcome != web.ContinueGone {
+		t.Fatalf("continue after the end: %+v", c)
+	}
+	if _, err := h.s.Confirm("ipad", e.Number); err == nil {
+		t.Fatal("confirmed another name")
+	}
+}
+
+// A removal is acknowledged only once the phone's connections are closed
+// and their handlers have returned; one still running past closeWait is
+// an error, never an ack.
+func TestRemoveAck(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{}, 4)
+	h := newHarness(t, func(s *Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := s.Identify(r); !ok {
+				http.Error(w, "no", 403)
+				return
+			}
+			entered <- struct{}{}
+			<-release // a write that outlives its request, as a send does
+			w.Write([]byte("late"))
+		})
+	})
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	c := h.client(false)
+	done := make(chan error, 1)
+	go func() {
+		resp, err := c.Do(req("GET", "/", ""))
+		if err == nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	<-entered
+	h.s.closeWait = 200 * time.Millisecond
+	snap := h.update(func(f *File) error { f.Phones = nil; return nil })
+	if err := h.s.Reload(snap.Generation, snap.Hash); err == nil {
+		t.Fatal("acknowledged with a handler running")
+	}
+	if <-done == nil {
+		t.Fatal("the request finished on a removed phone's connection")
+	}
+	close(release)
+	h.s.closeWait = time.Second
+	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
+		t.Fatalf("after the handler returned: %v", err)
+	}
+	h.s.mu.Lock()
+	n := len(h.s.conns)
+	h.s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d connections registered after the ack", n)
+	}
+	// Gone: the next connection is refused at accept.
+	if _, err := h.client(false).Do(req("GET", "/", "")); err == nil {
+		t.Fatal("a removed phone connected")
+	}
+	// A generation that isn't the file's is refused.
+	if err := h.s.Reload(snap.Generation+1, snap.Hash); err == nil {
+		t.Fatal("acknowledged a generation not on disk")
+	}
+}
+
+// A lease that lapses (whois refuses, or stops answering) closes the
+// connection and every stream on it; renewal keeps it while whois agrees.
+func TestLeaseLapse(t *testing.T) {
+	for _, mode := range []string{"refused", "silent"} {
+		t.Run(mode, func(t *testing.T) {
+			var streams atomic.Int32
+			h := newHarness(t, func(s *Server) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					streams.Add(1)
+					rc := http.NewResponseController(w)
+					for {
+						if _, err := w.Write([]byte("tick\n")); err != nil {
+							return
+						}
+						rc.Flush()
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(20 * time.Millisecond):
+						}
+					}
+				})
+			})
+			h.s.lease = 300 * time.Millisecond
+			h.s.renewBelow = 200 * time.Millisecond
+			h.s.hs.WriteTimeout = 0 // a stream; the lease is what ends it
+			h.start()
+			h.pairPhone("iphone", token)
+			h.waitState(control.PhoneListening)
+			resp, err := h.client(true).Do(req("GET", "/", ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			// Renewed past several leases while whois agrees.
+			buf := make([]byte, 64)
+			until := time.Now().Add(time.Second)
+			for time.Now().Before(until) {
+				if _, err := resp.Body.Read(buf); err != nil {
+					t.Fatalf("stream ended while whois agreed: %v", err)
+				}
+			}
+			if mode == "refused" {
+				h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+					return tailscaletest.WhoIsFor(otherNode, ourUser, a.Addr()), nil
+				})
+			} else {
+				h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+					return tailscale.WhoIs{}, errors.New("tailscaled: timeout")
+				})
+			}
+			start := time.Now()
+			_, err = io.Copy(io.Discard, resp.Body)
+			if err == nil {
+				t.Fatal("the stream ended cleanly; the connection should have closed")
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("closed after %v", took)
+			}
+		})
+	}
+}
+
+// A write to a phone that stopped reading fails within the write timeout,
+// not when the lease next comes up.
+func TestWriteDeadline(t *testing.T) {
+	failed := make(chan time.Duration, 1)
+	h := newHarness(t, func(s *Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			chunk := make([]byte, 64<<10)
+			for {
+				if _, err := w.Write(chunk); err != nil {
+					failed <- time.Since(start)
+					return
+				}
+			}
+		})
+	})
+	if h.s.hs.WriteTimeout != WriteTimeout || WriteTimeout <= 0 || h.s.hs.ReadHeaderTimeout <= 0 || h.s.hs.IdleTimeout <= 0 {
+		t.Fatal("the listener's own timeouts aren't set")
+	}
+	h.s.hs.WriteTimeout = 300 * time.Millisecond
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	for _, h2 := range []bool{false, true} {
+		resp, err := h.client(h2).Do(req("GET", "/", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Never read the body.
+		select {
+		case took := <-failed:
+			if took > 2*time.Second {
+				t.Fatalf("h2 %v: the write failed after %v", h2, took)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("h2 %v: the write never failed", h2)
+		}
+		resp.Body.Close()
+	}
+}
+
+// The certificate: never asked for without the consent, for exactly the
+// consented name; each failure its reason code, nothing listening; an
+// expiry, or the name leaving CertDomains, stops the listener.
+func TestCertificate(t *testing.T) {
+	t.Run("no consent", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.update(func(f *File) error { f.Consent = nil; return nil })
+		h.start()
+		h.waitState(control.PhoneNoConsent)
+		time.Sleep(150 * time.Millisecond)
+		if n := h.api.CertCalls.Load(); n != 0 {
+			t.Fatalf("%d certificate calls without consent", n)
+		}
+		// A consent for another name than tailscaled lists: still none.
+		h.reload(func(f *File) error {
+			f.Consent = &Consent{Domain: "renamed.tailnet-example.ts.net", At: added()}
+			return nil
+		})
+		h.waitState(control.PhoneNoConsent)
+		if n := h.api.CertCalls.Load(); n != 0 {
+			t.Fatalf("%d certificate calls for an unlisted name", n)
+		}
+	})
+	t.Run("no name", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.api.SetDomains()
+		h.start()
+		h.waitState(control.PhoneNoCertName)
+	})
+	t.Run("tailscale down", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.start()
+		h.waitState(control.PhoneListening)
+		h.api.SetState("Stopped")
+		h.waitState(control.PhoneTailscaleDown)
+		h.api.SetState(tailscale.Running)
+		h.waitState(control.PhoneListening)
+	})
+	for name, c := range map[string]struct {
+		cert func(context.Context, string, time.Duration) ([]byte, error)
+		want string
+	}{
+		"denied": {nil, control.PhoneCertDenied},
+		"failed": {func(context.Context, string, time.Duration) ([]byte, error) { return nil, errors.New("acme: 429") }, control.PhoneCertFailed},
+		"invalid": {func(_ context.Context, d string, _ time.Duration) ([]byte, error) {
+			return tailscaletest.NewCA().Pair([]string{d, "extra.tailnet-example.ts.net"}, time.Now().Add(-time.Hour), time.Now().Add(time.Hour)), nil
+		}, control.PhoneCertInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.api.SetCert(c.cert)
+			h.start()
+			h.waitState(c.want)
+		})
+	}
+	t.Run("asks for the name only", func(t *testing.T) {
+		h := newHarness(t, nil)
+		var asked sync.Map
+		ca := h.ca
+		h.api.SetCert(func(ctx context.Context, d string, min time.Duration) ([]byte, error) {
+			asked.Store(d, min)
+			return ca.For(24*time.Hour)(ctx, d, min)
+		})
+		h.start()
+		h.waitState(control.PhoneListening)
+		n := 0
+		asked.Range(func(k, v any) bool {
+			n++
+			if k != domain || v != MinValidity {
+				t.Errorf("asked %v %v", k, v)
+			}
+			return true
+		})
+		if n != 1 {
+			t.Fatalf("asked for %d names", n)
+		}
+	})
+	t.Run("expiry", func(t *testing.T) {
+		h := newHarness(t, nil)
+		var calls atomic.Int32
+		ca := h.ca
+		notAfter := time.Now().Add(3 * time.Second).Truncate(time.Second)
+		h.api.SetCert(func(_ context.Context, d string, _ time.Duration) ([]byte, error) {
+			if calls.Add(1) > 1 {
+				return nil, errors.New("acme: down")
+			}
+			return ca.Pair([]string{d}, time.Now().Add(-time.Hour), notAfter), nil
+		})
+		h.s.backoffMin = 50 * time.Millisecond
+		h.start()
+		h.pairPhone("iphone", token)
+		h.waitState(control.PhoneListening)
+		resp, err := h.client(false).Do(req("GET", "/", "", session))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		// A failed refresh keeps the still-valid pair...
+		for calls.Load() < 2 && time.Now().Before(notAfter) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if st, _ := h.s.State(); time.Until(notAfter) > 500*time.Millisecond && (calls.Load() < 2 || st != control.PhoneListening) {
+			t.Fatalf("calls %d state %s", calls.Load(), st)
+		}
+		// ...until it expires.
+		h.waitState(control.PhoneCertExpired)
+	})
+	t.Run("name leaves", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.start()
+		h.pairPhone("iphone", token)
+		h.waitState(control.PhoneListening)
+		resp, err := h.client(true).Do(req("GET", "/", "", session))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		h.api.SetDomains("renamed.tailnet-example.ts.net")
+		h.waitState(control.PhoneNoConsent)
+		h.s.mu.Lock()
+		n := 0
+		for c := range h.s.conns {
+			if !c.revoked {
+				n++
+			}
+		}
+		h.s.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("%d connections live after the name left", n)
+		}
+	})
+}
+
+// phone-reset: Clear-Site-Data on the paired phone's next navigation, once.
+func TestReset(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	if err := h.s.Reset("ipad"); err == nil {
+		t.Fatal("reset an unknown phone")
+	}
+	if err := h.s.Reset("iphone"); err != nil {
+		t.Fatal(err)
+	}
+	c := h.client(false)
+	resp, _ := do(t, c, req("GET", "/", "", session, nav))
+	if resp.Header.Get("Clear-Site-Data") != web.ClearSiteData {
+		t.Fatalf("not cleared: %v", resp.Header)
+	}
+	resp, _ = do(t, c, req("GET", "/", "", session, nav))
+	if resp.Header.Get("Clear-Site-Data") != "" {
+		t.Fatal("cleared twice")
+	}
+}
+
+// Identify: the connection's record, the same one, in the live
+// generation; a re-pair (same name, new session) refuses the old
+// connection's next request.
+func TestIdentify(t *testing.T) {
+	ids := make(chan web.PhoneID, 8)
+	h := newHarness(t, func(s *Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id, ok := s.Identify(r)
+			if !ok {
+				http.Error(w, "no", 403)
+				return
+			}
+			ids <- id
+			w.Write([]byte("ok"))
+		})
+	})
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	c := h.client(true)
+	if resp, _ := do(t, c, req("GET", "/", "")); resp.StatusCode != 200 {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+	if id := <-ids; id.Name != "iphone" || id.Node != phoneNode || !id.Paired || id.Session != SHA(token) {
+		t.Fatalf("%+v", id)
+	}
+	// Identify on a request whose connection isn't ours.
+	if _, ok := h.s.Identify(httptestRequest()); ok {
+		t.Fatal("identified a request with no connection")
+	}
+	snap := h.update(func(f *File) error { f.Phones[0].Session = SHA("another token"); return nil })
+	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
+		t.Fatal(err)
+	}
+	// The old connection is closed and finished by the ack; a new one is
+	// admitted as the new record.
+	h.s.mu.Lock()
+	n := len(h.s.conns)
+	h.s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d connections registered after a re-pair's ack", n)
+	}
+	c.Transport.(*http.Transport).CloseIdleConnections()
+	resp, _ := do(t, c, req("GET", "/", ""))
+	if resp.StatusCode != 200 {
+		t.Fatalf("%d", resp.StatusCode)
+	}
+	if id := <-ids; id.Session != SHA("another token") {
+		t.Fatalf("%+v", id)
+	}
+}
+
+func httptestRequest() *http.Request {
+	r, _ := http.NewRequest("GET", "https://"+hostPort+"/", nil)
+	r.TLS = &tls.ConnectionState{ServerName: domain}
+	return r
+}

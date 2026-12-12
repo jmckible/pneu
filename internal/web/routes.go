@@ -38,6 +38,17 @@ type Route struct {
 	// state, retry, and the error page's assets); both of a server's
 	// listeners leave them out. They're Local, with no server Handler.
 	ClientOnly bool
+	// Phone routes are served on the phone listener too (docs/phone.md,
+	// "Requests"). Affirmative: a route added without it doesn't exist
+	// there. None is yet: mail comes to the phone in a later step.
+	Phone bool
+	// PhoneOnly routes exist only on the phone listener: its pairing and
+	// its one page. Loopback, the peer listener and a client daemon leave
+	// them out, so their patterns may repeat another listener's.
+	PhoneOnly bool
+	// Pairing routes are served on the phone listener to a paired node
+	// that holds no session yet; every other phone route needs one.
+	Pairing bool
 	// Types are the policy classes the route may answer with, each with
 	// the parsed media types allowed under it. anyInert is any type /part
 	// may serve (never an active one; SVG only per Dest).
@@ -106,6 +117,8 @@ var (
 	partTypes    = map[Policy][]string{PolicyPart: {anyInert}, PolicyPDF: {"application/pdf"}, PolicyData: {"text/plain"}}
 	// An HTML redirect body: http.Redirect writes one for GET.
 	redirectTypes = map[Policy][]string{PolicyApp: {"text/html"}, PolicyData: {"text/plain"}}
+	// The phone's pages, and its gate's (phoneGate).
+	phonePageTypes = map[Policy][]string{PolicyPhonePair: {"text/html"}, PolicyData: {"text/plain"}}
 )
 
 func listRoute(pattern, view, title, fixed string) Route {
@@ -181,13 +194,25 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/client/retry", Local: true, ClientOnly: true, Types: jsonTypes, Cache: CacheNoStore},
 	{Method: "GET", Pattern: "/client/static/", Local: true, ClientOnly: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/javascript", "text/plain"}}},
+	// The phone listener's (docs/phone.md, "Pairing"; phone.go): its one
+	// page until mail comes to it, the pairing form's two posts, and their
+	// stylesheet. The pairing form itself and the one-tap page are the
+	// gate's, at whatever path a navigation without a session asked for.
+	{Method: "GET", Pattern: "/{$}", PhoneOnly: true, Types: phonePageTypes, Cache: CacheNoStore, Handler: handler((*Server).phoneHome)},
+	{Method: "POST", Pattern: "/phone/pair", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Cache: CacheNoStore, Handler: handler((*Server).phonePair)},
+	{Method: "POST", Pattern: "/phone/pair/continue", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Location: LocLocal, Cache: CacheNoStore,
+		Handler: handler((*Server).phoneContinue)},
+	{Method: "GET", Pattern: "/phone/pair.css", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Cache: CacheNoStore,
+		Handler: handler((*Server).phoneCSS)},
 }
 
 // onLoopback and onPeer say which of a server's listeners serves a
-// route; onClient, which routes a client daemon answers or proxies.
-func onLoopback(rt *Route) bool { return !rt.PeerOnly && !rt.ClientOnly }
-func onPeer(rt *Route) bool     { return rt.PeerOnly || !rt.Local || rt.Upstream }
-func onClient(rt *Route) bool   { return !rt.PeerOnly }
+// route; onClient, which routes a client daemon answers or proxies;
+// onPhone, which the phone listener serves.
+func onLoopback(rt *Route) bool { return !rt.PeerOnly && !rt.ClientOnly && !rt.PhoneOnly }
+func onPeer(rt *Route) bool     { return !rt.PhoneOnly && (rt.PeerOnly || !rt.Local || rt.Upstream) }
+func onClient(rt *Route) bool   { return !rt.PeerOnly && !rt.PhoneOnly }
+func onPhone(rt *Route) bool    { return rt.Phone || rt.PhoneOnly }
 
 // routeMux builds a ServeMux from the table, each route served by h(route).
 // The client proxy builds its matcher the same way, so matching (escaped
@@ -208,6 +233,7 @@ func routeMux(table []Route, keep func(rt *Route) bool, h func(rt *Route) http.H
 // route's cache rule and is checked against it.
 func (s *Server) serveRoutes() *http.ServeMux { return s.routesFor(onLoopback) }
 func (s *Server) peerRoutes() *http.ServeMux  { return s.routesFor(onPeer) }
+func (s *Server) phoneRoutes() *http.ServeMux { return s.routesFor(onPhone) }
 
 func (s *Server) routesFor(keep func(*Route) bool) *http.ServeMux {
 	return routeMux(Routes, keep, func(rt *Route) http.Handler { return routed(rt, rt.Handler(s)) })
@@ -327,6 +353,10 @@ type Checker struct {
 var (
 	unrouted         = Route{Types: map[Policy][]string{PolicyData: {"text/plain"}}, Cache: CacheNoStore}
 	unroutedRedirect = Route{Types: redirectTypes, Location: LocLocal, Cache: CacheNoStore}
+	// phoneGate is the contract for the phone gate's own pages, answered
+	// at any path to a navigation without a session: the pairing form and
+	// the one-tap page (phone.go).
+	phoneGate = Route{Pattern: "(phone gate)", Types: phonePageTypes, Cache: CacheNoStore}
 )
 
 // RedirectStatus: the statuses Fetch follows. Any other 3xx but 304 is

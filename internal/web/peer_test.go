@@ -152,6 +152,9 @@ func TestPeerRoutes(t *testing.T) {
 	s := newServer(t)
 	loop, peer := s.serveRoutes(), s.peerRoutes()
 	for _, rt := range Routes {
+		if rt.PhoneOnly {
+			continue // TestListenerRoutes: a phone's pattern may repeat loopback's
+		}
 		r := httptest.NewRequest(rt.Method, samplePath(rt.Pattern), nil)
 		_, lp := loop.Handler(r)
 		_, pp := peer.Handler(r)

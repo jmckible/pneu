@@ -64,7 +64,7 @@ func checkResponses(t *testing.T, s *Server) {
 		}
 		// What the client would proxy it must also admit: the server's
 		// own answers pass the proxy's boundary whole.
-		if rt != nil && !rt.Local && !rt.PeerOnly && status >= 200 {
+		if rt != nil && !rt.Local && !rt.PeerOnly && !rt.PhoneOnly && rt != &phoneGate && status >= 200 {
 			if _, err := c.Admit(rt, status, h, r); err != nil {
 				t.Errorf("%s %s → %d on %s: the proxy wouldn't admit it: %v", r.Method, r.URL, status, rt.Pattern, err)
 			}

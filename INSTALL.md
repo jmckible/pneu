@@ -1128,6 +1128,87 @@ Then run audit items 11 and 12 and report them.
   SSH). If none runs, turning one on is the human's decision, not part of
   this step: say what it opens and let them choose.
 
+## A phone
+
+Server only, optional, any time after the install: serves pneu to one
+paired phone over your tailnet, as a Home Screen app (docs/phone.md). In
+this version the phone pairs and shows that it is paired; mail comes to it
+in a later one.
+
+**Agents:** confirm with the human first, and say what it does and what
+it makes public:
+
+- pneu listens on this machine's Tailscale addresses (never anything else)
+  on port 7321, with HTTPS, for paired phones only. A connection from any
+  other device is closed before a byte of TLS.
+- The certificate is this machine's Let's Encrypt one, which tailscaled
+  gets for `<machine>.<tailnet>.ts.net`. **Every such certificate is
+  published in Certificate Transparency logs:** anyone can read this
+  machine's name and the tailnet's name there, for good. The address
+  behind the name stays reachable only from the tailnet. `pneu phone init`
+  says this and asks before anything is requested.
+- Anything else serving HTTPS on that name (a `tailscale serve`, say)
+  receives the phone's session cookie whenever the phone visits it. Serve
+  nothing there you don't trust.
+
+Needs Tailscale up here, with MagicDNS and HTTPS Certificates turned on in
+the tailnet's DNS settings (admin console; `tailscale status --json | jq
+.CertDomains` lists the name once they are), and the phone in the same
+tailnet, signed in as you.
+
+Add the phone block and restart:
+
+```sh
+jq '.phone = {port: 7321}' ~/.config/pneu/config.json > ~/.config/pneu/config.json.new && mv ~/.config/pneu/config.json.new ~/.config/pneu/config.json
+systemctl --user restart pneu.service
+```
+
+Then, at the server's terminal (it asks):
+
+```sh
+pneu phone init          # the consent, then the certificate; ends "Listening on https://…"
+pneu phone add <name>    # e.g. iphone: pick the phone's node, then follow what it prints
+```
+
+If tailscaled offers this machine several certificate names, `init` lists
+them and takes the one to use as its argument: `pneu phone init <name>`.
+If `init` says `bind-failed`, pneu has the certificate but something else
+holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
+
+- **tailscaled refuses the certificate** (`init` says `cert-denied`):
+  tailscaled gives certificates to root, its operator, and the uid in
+  `TS_PERMIT_CERT_UID`. The narrowest is the last: `sudo systemctl edit
+  tailscaled`, add `[Service]` and `Environment=TS_PERMIT_CERT_UID=<your
+  uid>` (`id -u`), `sudo systemctl restart tailscaled`, and run `pneu phone
+  init` again. Making the user tailscaled's operator (`tailscale set
+  --operator=$USER`) also works but lets the user reconfigure tailscaled
+  entirely. Either is the human's call.
+- **Pairing:** `add` prints a URL and a code. On the phone, open the URL in
+  Safari, Share → Add to Home Screen, open pneu from the Home Screen, and
+  enter the code there (the Home Screen app keeps its own cookies). The
+  phone shows a six-digit number; type it at the terminal, then press
+  Continue on the phone. The code works once, for ten minutes; five wrong
+  codes or three wrong numbers end the pairing (`pneu phone remove
+  <name>`, then `add` again). So does a pneu restart before Continue: the
+  pairing lives in the running pneu's memory, and `add` says so.
+- **Paired phones** are listed with `pneu phone list`. `pneu phone remove
+  <name>` signs the phone out: it closes the phone's connections before it
+  says done, and a copied cookie is worthless after it. If it says
+  "pending", pneu is running but hasn't confirmed; restart it to be sure.
+- **`pneu phone reset <name>`** clears the installed app's cached pages and
+  stored data the next time it opens pneu; it does not sign the phone out.
+  A reset is held in memory only, so a pneu restart before that visit
+  forgets it.
+- **Tailnet ACL (recommended, not relied on),** as for the peer port: a
+  grant that lets only your own devices reach it, such as
+  `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["tcp:7321"]}`,
+  and no broader grant covering this machine. Ask the human before
+  changing their tailnet policy.
+- **Turning it off:** `pneu phone remove` each phone, delete the `phone`
+  block from config.json and restart pneu. The certificate stays with
+  tailscaled and in the public logs; neither can be taken back. Remove
+  the Home Screen app on the phone.
+
 ## Client path
 
 For a machine that shows the mail a pneu server holds. Before this: the
@@ -1347,12 +1428,18 @@ Open each link with `setsid -f xdg-open '<url>'`, as in step 4:
 The browser keeps `pneu.localhost`'s cookie and site data; clear them there
 if you like.
 
+**If [a phone](#a-phone) was paired:** remove pneu's Home Screen app on the
+phone. If `TS_PERMIT_CERT_UID` or the operator was set for it, ask the
+human whether to undo that (`sudo systemctl edit tailscaled`, or
+`tailscale set --operator=`). The certificate's entry in the public logs
+stays.
+
 **Check.** Each of these should come back empty or say the thing doesn't
 exist:
 
 - `systemctl --user cat pneu.service`
 - `omarchy plugin list | grep pneu` and `grep -n pneu ~/.config/omarchy/shell.json`
-- `ss -ltn | grep ':7317 '`
+- `ss -ltn | grep -E ':(7317|7321) '`
 - `find ~/.config ~/.local ~/.cache -iname '*pneu*'`, apart from this
   checkout and anything named after its path (Claude Code's per-project
   caches, for instance)

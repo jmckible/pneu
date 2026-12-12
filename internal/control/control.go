@@ -5,10 +5,11 @@
 // SO_PEERCRED and by the socket directory's owner and mode.
 //
 // One request line per connection, one reply line. Commands are a fixed
-// set; the only arguments are peers-reload's and push-reload's decimal
-// generation and hex hash, and push-state's account name, validated to
-// exactly that shape before any handler runs (docs/client.md, "The
-// control socket"; docs/push.md D4).
+// set; the only arguments are peers-reload's, push-reload's and
+// phones-reload's decimal generation and hex hash, push-state's account
+// name, and the phone commands' phone name and six-digit number,
+// validated to exactly that shape before any handler runs (docs/client.md,
+// "The control socket"; docs/push.md D4; docs/phone.md).
 package control
 
 import (
@@ -203,6 +204,23 @@ type Handler struct {
 	// it runs before the reply. Instance may be left empty: the server
 	// fills in this process's.
 	PushState func(account string) PushState
+	// PhonesReload (nil, or a client's daemon: refused as phones off)
+	// returns once generation gen of phones.json is live and a removed or
+	// changed phone's connections are finished, or an error; well inside
+	// ReloadTimeout.
+	PhonesReload func(gen uint64, hash string) error
+	// PhoneConfirm checks the number a phone being paired shows: the
+	// session's hash, or ErrWrongNumber with the tries left. Quick.
+	PhoneConfirm func(name, number string) (Confirmed, error)
+	// PhoneState is the phone listener's state, one of PhoneStates, and the
+	// name it serves when that is PhoneListening.
+	PhoneState func() (state, domain string)
+	// PhoneReset arms Clear-Site-Data for a paired phone's next navigation.
+	PhoneReset func(name string) error
+	// PhonesOff, when it says so, makes the four phone commands answer as
+	// a daemon without a phone listener does: its listener failed to start
+	// (docs/phone.md, V5).
+	PhonesOff func() bool
 }
 
 // Server accepts commands on the socket until Close.
@@ -329,7 +347,7 @@ func (s *Server) handle(c *net.UnixConn) {
 	case err != nil:
 		return
 	default:
-		if strings.HasPrefix(line, string(PeersReload)+" ") || strings.HasPrefix(line, string(PushReload)+" ") {
+		if strings.HasPrefix(line, string(PeersReload)+" ") || strings.HasPrefix(line, string(PushReload)+" ") || strings.HasPrefix(line, string(PhonesReload)+" ") {
 			c.SetDeadline(time.Now().Add(ReloadTimeout))
 		}
 		reply = s.answer(Command(line))
@@ -339,6 +357,9 @@ func (s *Server) handle(c *net.UnixConn) {
 
 func (s *Server) answer(cmd Command) string {
 	if reply, ok := s.answerPush(cmd); ok {
+		return reply
+	}
+	if reply, ok := s.answerPhone(cmd); ok {
 		return reply
 	}
 	if args, ok := strings.CutPrefix(string(cmd), string(PeersReload)+" "); ok {

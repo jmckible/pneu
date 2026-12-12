@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"github.com/jmckible/pneu/internal/control"
 	"go/ast"
 	"go/parser"
@@ -60,6 +61,9 @@ func wantHeaders(p Policy, c CacheRule) map[string]string {
 		h["X-Frame-Options"] = "SAMEORIGIN"
 	case PolicyStaticSVG:
 		h["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+	case PolicyPhonePair:
+		h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		h["Referrer-Policy"] = "same-origin"
 	}
 	return h
 }
@@ -238,14 +242,19 @@ func TestRouteTable(t *testing.T) {
 	seen := map[string]bool{}
 	for _, rt := range Routes {
 		key := rt.Method + " " + rt.Pattern
-		if seen[key] {
+		// A pattern is unique per listener: a PhoneOnly entry may repeat
+		// another listener's (TestListenerRoutes pins all three).
+		if seen[fmt.Sprint(rt.PhoneOnly, key)] {
 			t.Errorf("%s twice", key)
 		}
-		seen[key] = true
+		seen[fmt.Sprint(rt.PhoneOnly, key)] = true
 		r := httptest.NewRequest(rt.Method, samplePath(rt.Pattern), nil)
 		m := mux
 		if rt.PeerOnly {
 			m = s.peerRoutes() // TestPeerRoutes: only there
+		}
+		if rt.PhoneOnly {
+			m = s.phoneRoutes()
 		}
 		if rt.ClientOnly {
 			// Neither of a server's listeners has them; a client answers.
@@ -261,16 +270,24 @@ func TestRouteTable(t *testing.T) {
 		if rt.Handler == nil && !rt.ClientOnly || len(rt.Types) == 0 || rt.Cache == "" {
 			t.Errorf("%s: incomplete entry", key)
 		}
-		if got := RouteOf(r); got == nil && !rt.PeerOnly || got != nil && got.Method+" "+got.Pattern != key {
+		if got := RouteOf(r); got != nil && got.PhoneOnly {
+			t.Errorf("%s: a client matches a phone's route", key)
+		} else if !rt.PhoneOnly && (got == nil && !rt.PeerOnly || got != nil && got.Method+" "+got.Pattern != key) {
 			t.Errorf("%s: RouteOf %v", key, got)
 		}
 		for p, types := range rt.Types {
 			if !p.valid() || len(types) == 0 {
 				t.Errorf("%s: class %q", key, p)
 			}
-			if slices.Contains(types, "text/html") != (p == PolicyApp || p == PolicyCompose) {
-				t.Errorf("%s: class %q with %v: HTML is app or compose, and those are only HTML", key, p, types)
+			if slices.Contains(types, "text/html") != (p == PolicyApp || p == PolicyCompose || p == PolicyPhonePair) {
+				t.Errorf("%s: class %q with %v: HTML is app, compose or phone-pair, and those are only HTML", key, p, types)
 			}
+			if p == PolicyPhonePair && !rt.PhoneOnly {
+				t.Errorf("%s: phone-pair off the phone's own routes", key)
+			}
+		}
+		if rt.Pairing && !rt.PhoneOnly {
+			t.Errorf("%s: a pairing route off the phone", key)
 		}
 		if _, ok := rt.Types[PolicyCompose]; ok && !slices.Contains([]string{"/compose", "/reply/{account}/{msgid}", "/send"}, rt.Pattern) {
 			t.Errorf("%s: compose class off the form's routes", key)

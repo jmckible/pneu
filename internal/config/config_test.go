@@ -183,3 +183,39 @@ func TestAttention(t *testing.T) {
 		}
 	}
 }
+
+// The phone block: a server's only, its port defaulting to 7321 and never
+// another listener's.
+func TestPhone(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	acct := `"accounts":[{"name":"a","email":"a@x","notmuchConfig":"/n","gmiDir":"/g"}]`
+	cases := map[string]int{
+		`{` + acct + `}`:                                                            -1,
+		`{` + acct + `,"phone":{}}`:                                                 7321,
+		`{` + acct + `,"phone":{"port":8443}}`:                                      8443,
+		`{` + acct + `,"phone":{"port":443}}`:                                       443,
+		`{` + acct + `,"phone":{"port":7317}}`:                                      0,
+		`{` + acct + `,"peer":{"port":7320},"phone":{"port":7320}}`:                 0,
+		`{` + acct + `,"phone":{"port":-1}}`:                                        0,
+		`{` + acct + `,"phone":{"port":65536}}`:                                     0,
+		`{"server":{"ssh":"server","node":"n1","port":7320},"phone":{"port":7321}}`: 0,
+	}
+	for body, want := range cases {
+		os.WriteFile(p, []byte(body), 0o600)
+		c, err := Load(p)
+		switch {
+		case want == 0 && err == nil:
+			t.Errorf("%s: accepted", body)
+		case want == -1 && (err != nil || c.Phone != nil):
+			t.Errorf("%s: %+v %v", body, c.Phone, err)
+		case want > 0 && (err != nil || c.Phone == nil || c.Phone.Port != want):
+			t.Errorf("%s: %+v %v, want port %d", body, c.Phone, err, want)
+		}
+	}
+	// A client's config with a phone block is refused, so a client daemon
+	// never reaches a phone listener.
+	os.WriteFile(p, []byte(`{"server":{"ssh":"server","node":"n1","port":7320},"phone":{}}`), 0o600)
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "both phone and server") {
+		t.Fatalf("client with phone: %v", err)
+	}
+}

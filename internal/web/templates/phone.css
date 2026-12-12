@@ -1,0 +1,62 @@
+/* The phone's pages: the phone's own light and dark, nothing else loaded. */
+:root {
+  color-scheme: light dark;
+  --bg: #fbfaf7;
+  --fg: #1d1c1a;
+  --muted: #6b6862;
+  --line: #d9d6cf;
+  --accent: #2f5d8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --fg: #ecebe7;
+    --muted: #9a978f;
+    --line: #3a3936;
+    --accent: #8fb6dc;
+  }
+}
+html { background: var(--bg); color: var(--fg); }
+body {
+  margin: 0;
+  font: 17px/1.45 -apple-system, system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+main {
+  max-width: 28rem;
+  margin: 0 auto;
+  padding: max(2rem, env(safe-area-inset-top)) 1.25rem 2rem;
+}
+h1 { font-size: 1.5rem; font-weight: 600; margin: 0 0 1.5rem; }
+p { margin: 0 0 1rem; }
+code { font-family: ui-monospace, monospace; font-size: 0.9em; }
+.aside, label { color: var(--muted); font-size: 0.9rem; }
+.note { border-left: 3px solid var(--accent); padding-left: 0.75rem; }
+.number {
+  font: 600 2.5rem/1 ui-monospace, monospace;
+  letter-spacing: 0.15em;
+  margin: 1rem 0 1.5rem;
+}
+form { display: grid; gap: 0.75rem; margin: 0 0 1.5rem; }
+input {
+  font: 1.25rem ui-monospace, monospace;
+  letter-spacing: 0.1em;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-transform: uppercase;
+}
+button, .button {
+  display: inline-block;
+  font: inherit;
+  font-weight: 600;
+  padding: 0.7rem 1rem;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--bg);
+  text-align: center;
+  text-decoration: none;
+}

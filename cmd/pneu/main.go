@@ -7,6 +7,7 @@
 //	pneu account add|auth|status|push ...
 //	pneu push init ...
 //	pneu peer add --stdin | list | remove <name>
+//	pneu phone init [<certificate name>] | add <name> | list | remove <name> | reset <name>
 //	pneu client pair [-name <name>] <ssh-target> | unpair
 //	pneu agent [-print]
 //	pneu reset-window
@@ -39,6 +40,7 @@ import (
 	"github.com/jmckible/pneu/internal/google"
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/peer"
+	"github.com/jmckible/pneu/internal/phone"
 	"github.com/jmckible/pneu/internal/push"
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/tailscale"
@@ -72,6 +74,8 @@ func main() {
 		err = pushCmd(args)
 	case "peer":
 		err = peerCmd(args)
+	case "phone":
+		err = phoneCmd(args)
 	case "client":
 		err = clientCmd(args)
 	case "agent":
@@ -85,7 +89,7 @@ func main() {
 	case "version":
 		err = versionCmd(args)
 	default:
-		err = usageError{fmt.Sprintf("unknown command %q; usage: pneu [serve|open|gmi|account|push|peer|client|agent|reset-window|update|source|version] ...", cmd)}
+		err = usageError{fmt.Sprintf("unknown command %q; usage: pneu [serve|open|gmi|account|push|peer|phone|client|agent|reset-window|update|source|version] ...", cmd)}
 	}
 	if errors.As(err, new(reported)) {
 		os.Exit(1) // already said, as an event
@@ -280,7 +284,8 @@ func serve(args []string) error {
 	// lands while we start is answered, and starts after it: without the
 	// socket no removal could be acknowledged, so no peer listener.
 	ps := newPeerServer(cfg, srv)
-	ctl := listenControl(srv, ps, pm)
+	phs := newPhoneServer(cfg, srv)
+	ctl := listenControl(srv, ps, phs, pm)
 	if ctl != nil {
 		defer ctl.Close() // an early return; Close again is harmless
 	}
@@ -310,6 +315,9 @@ func serve(args []string) error {
 			defer ps.Close()
 		}
 	}
+	if startPhone(phs, ctl) {
+		defer phs.Close()
+	}
 	// Bound, so a launcher that reads the nonce now will find a server.
 	if err := srv.Auth.StartLaunch(launchPath); err != nil {
 		return err
@@ -326,6 +334,9 @@ func serve(args []string) error {
 		srv.StatusChanged()
 		if pm != nil {
 			pm.Woke() // waits wakeSync itself before pulling again
+		}
+		if phs != nil {
+			phs.Woke(asleep) // every lease and pairing timer stood still
 		}
 		time.AfterFunc(wakeSync, func() {
 			if ctx.Err() == nil {
@@ -348,6 +359,12 @@ func serve(args []string) error {
 		stop() // the status file still gets its running:false
 	case <-ctx.Done():
 	}
+	// The phone listener shuts down beside everything else, within its own
+	// bound (phone.JoinWait) from here: first, so its guarded control
+	// calls return before the control socket waits on them, and on its
+	// own goroutine, so mail's shutdown (an in-flight gmi) is neither
+	// shortened nor delayed by it.
+	phoneDone := closePhone(phs)
 	if ctl != nil {
 		ctl.Close() // a stopping server takes no launches, and no push-reload
 	}
@@ -358,6 +375,7 @@ func serve(args []string) error {
 	if ps != nil {
 		ps.Close() // peer connections go with the listener
 	}
+	<-phoneDone
 	<-statusDone
 	<-attDone
 	if serveErr != nil {
@@ -425,10 +443,75 @@ func newPeerServer(cfg config.Config, srv *web.Server) *peer.Server {
 	})
 }
 
+// newPhoneServer is the phone listener when the config has a phone block
+// (docs/phone.md), not yet started; nil without one. Only a server's
+// config may have one (config.normalize refuses it beside "server").
+func newPhoneServer(cfg config.Config, srv *web.Server) *phone.Server {
+	if cfg.Phone == nil || cfg.Server != nil {
+		return nil
+	}
+	state, err := web.StateDir()
+	if err != nil {
+		log.Printf("pneu: no phone listener: %v", err)
+		return nil
+	}
+	return phone.New(phone.Config{
+		API:     tailscale.NewLocal(),
+		Port:    cfg.Phone.Port,
+		Store:   phone.Store{Dir: phone.Dir(state)},
+		Handler: func(g *phone.Server) http.Handler { return srv.PhoneHandler(g) },
+		Refuse:  srv.PhoneError,
+	})
+}
+
+// closePhone starts the phone listener's Close on its own goroutine; the
+// channel closes when it returns. A Close that ran past its bound keeps
+// daemon.lock until the process exits, and says so in the log.
+func closePhone(phs *phone.Server) <-chan struct{} {
+	done := make(chan struct{})
+	if phs == nil {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		if err := phs.Close(); err != nil {
+			log.Printf("pneu: %v", err)
+		}
+	}()
+	return done
+}
+
+// startPhone starts the phone listener only beside the control socket:
+// without it no removal could be acknowledged and no pairing confirmed.
+func startPhone(phs *phone.Server, ctl *control.Server) bool {
+	if phs == nil {
+		return false
+	}
+	if ctl == nil {
+		log.Printf("pneu: no phone listener: it needs the control socket, which acknowledges pneu phone remove")
+		return false
+	}
+	if err := phs.Start(); err != nil {
+		log.Printf("pneu: no phone listener: %v", err)
+		return false
+	}
+	return true
+}
+
+// phoneHandlers gives the control socket the phone listener's commands;
+// once its start has failed they answer phones off (docs/phone.md, V5).
+func phoneHandlers(h *control.Handler, phs *phone.Server) {
+	if phs != nil {
+		h.PhonesReload, h.PhoneConfirm, h.PhoneState, h.PhoneReset = phs.Reload, phs.Confirm, phs.State, phs.Reset
+		h.PhonesOff = phs.Off
+	}
+}
+
 // listenControl starts the control socket (docs/client.md). Without it the
 // server still runs; `pneu open` then opens the window without its sync
 // and says why.
-func listenControl(srv *web.Server, ps *peer.Server, pm *push.Manager) *control.Server {
+func listenControl(srv *web.Server, ps *peer.Server, phs *phone.Server, pm *push.Manager) *control.Server {
 	path, err := control.SocketPath()
 	if err != nil {
 		log.Printf("pneu: no control socket: %v; pneu open won't sync on launch", err)
@@ -441,6 +524,7 @@ func listenControl(srv *web.Server, ps *peer.Server, pm *push.Manager) *control.
 	if ps != nil {
 		h.PeersReload = ps.Reload
 	}
+	phoneHandlers(&h, phs)
 	if pm != nil {
 		h.PushReload, h.PushState = pm.Reload, pm.State
 	}

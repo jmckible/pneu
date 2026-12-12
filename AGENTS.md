@@ -46,6 +46,8 @@ and build order; this file is the working contract. Read PLAN.md before touching
   `pneu push init` and `pneu account push <name> [--reconsent|--off]` set
   up push sync (INSTALL.md "Instant mail"; below), the same way;
   `pneu peer add --stdin|list|remove` pairs other machines' clients (below);
+  `pneu phone init|add|list|remove|reset` sets up and pairs a phone, at
+  the server's terminal (a client refuses with the SSH command; below);
   `pneu client pair <ssh-target>|unpair` makes this machine one (below);
   `pneu agent [-print]` and `pneu reset-window` are the bar menu's Fix with
   agent and Reset window data (docs/client.md "As built: step 6"; the
@@ -91,12 +93,15 @@ and build order; this file is the working contract. Read PLAN.md before touching
   global DENY (`part-pdf`, only on `/part` with a parsed `application/pdf`),
   and nothing else is frameable.
 - Security headers come only from the policy classes (`policy.go`: `app`,
-  `compose`, `data`, `part-sandbox`, `part-pdf`, `static-svg`), applied at
+  `compose`, `data`, `part-sandbox`, `part-pdf`, `static-svg`,
+  `phone-pair`), applied at
   the final header write (1xx writes are swallowed) and named in
   `Pneu-Policy` (and the process in `Pneu-Instance`, pneu update's
   readiness check); SVG is never `data`; a handler picks one with `usePolicy`
   or gets `app` for HTML and `data` otherwise. Never set a security header
-  (`Clear-Site-Data` included: only `Auth.ArmClearSite` does) in a handler. Routes come only from the table (`routes.go` `Routes`): a
+  (`Clear-Site-Data` included: only `Auth.ArmClearSite` does, and on the
+  phone listener `PhoneGuard.TakeClearSite`, both through the writer) in a
+  handler. Routes come only from the table (`routes.go` `Routes`): a
   new route is an entry with its classes and their media types, its
   disposition, Sec-Fetch-Dest, redirect and cache rules, or it doesn't
   exist. `Checker.Check` is the contract; every response in the web tests
@@ -221,7 +226,10 @@ and build order; this file is the working contract. Read PLAN.md before touching
   line, parsed by token: each key once, nothing after, every field
   bounded), `update-checked` (a client's daemon only: reread skew.json),
   `peers-reload <gen> <hash>`
-  (a client's daemon refuses it), `push-reload <gen> <hash>` and
+  (a client's daemon refuses it), `phones-reload <gen> <hash>`,
+  `phone-confirm <name> <six digits>`, `phone-state` and `phone-reset
+  <name>` (the phone listener, below; a client's daemon refuses them all,
+  a server without one answers `phones off`), `push-reload <gen> <hash>` and
   `push-state <account>` (push sync, below; a client's daemon answers
   push off), whose only arguments are a decimal generation and 64 hex
   digits, or an account name, validated before any handler runs), both ends checking `SO_PEERCRED`
@@ -248,6 +256,83 @@ and build order; this file is the working contract. Read PLAN.md before touching
   table: `Local` ones aren't served there unless `Upstream` (`/events`);
   `PeerOnly` (`/peer/hello`) exists only there. Logs name peers and nodes,
   never certificates or pins.
+- The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
+  and 2"; only with `"phone": {"port": N}` in a server's config, never a
+  client's, and only with the control socket up and `phone/daemon.lock`
+  held, from its start until `Close` has joined every admission and
+  handler and control call and fenced the pairing file, within 5s of
+  `Close` being called (it marks itself closing and cancels the
+  listener's own I/O before taking any lock a stalled call could hold,
+  and a control call returns at once once it begins), past which the lock is
+  kept until the process exits: the commands decide "no daemon" only by
+  taking that lock, never from a silent socket; and nothing is served,
+  reloads included, until the pairing file and the first generation are
+  read; a phones.json it can't read fails the start and lets the lock
+  go, and a failed start answers the phone commands as phones off) binds this node's own
+  tailnet addresses, reconciled every 10s, never a wildcard, and only
+  while it holds a certificate for the name the user consented to
+  (`phones.json`'s `consent`, written only by `pneu phone init` after it
+  says the name goes into Certificate Transparency logs and gets a yes).
+  The daemon asks tailscaled for a certificate (`tailscale.Cert`, the
+  only call that reaches Let's Encrypt; never from a test, never for
+  another name) only for that name while `CertDomains` lists it, outside
+  any handshake, and serves it from memory only after `ParsePair`; an
+  expiry, the name leaving `CertDomains` or the consent changing closes
+  everything (a consent change within the reload, before its ack). It is
+  `listening` only with a listener installed for the name (`phone-state`
+  names it), else a closed code such as `bind-failed`. whois runs on the
+  TCP remote address at accept, before a
+  byte of TLS is read or written, and admits only a live record's node
+  passing `peer.CheckWhoIs`, within the bounds (32 connections in all and
+  8 a source address, taken at accept before whois; 8 a node, after it;
+  each place given back once on every exit); then TLS 1.3, no session tickets, SNI exactly
+  the name (`GetCertificate` and `VerifyConnection`), HTTP/2 or 1.1, a
+  server write timeout (a timed-out write closes the socket at once).
+  Its clock is the wall clock without Go's monotonic reading (it stops
+  in suspend): every lease and pairing deadline is made and compared on
+  it (a lapsed lease is never renewed), and a wake (`Woke`, from the
+  wake watch) closes every connection and ends every pairing in
+  progress; a reload that then completes one of them answers
+  `interrupted <name>`, and `add` says to remove and add again.
+  Leases, the sweep, `Identify` (the same record in the live generation)
+  and the registry are the peer listener's (a whois with no node at the
+  address revokes at once; renewals 4 at once); a removal or any change
+  to a record closes its connections, those still in their handshake
+  (`pending`) included (but pairing completing, which carries them over
+  as the paired record), and `phones-reload` is acknowledged only once
+  they, and every connection revoked earlier, and their handlers are
+  finished. A connection's name and node are
+  set before it is shared and never change; anything else on it is read
+  under the lock. Every goroutine the package starts and every control
+  method recovers a panic and closes the listener, never the daemon;
+  every lock there is released by a defer, and an admission's socket by
+  a deferred cleanup until registration takes it. Logs carry fixed
+  categories, record names, TCP addresses and route-table patterns, never
+  a request's path or an error from crypto/tls or net/http's `ErrorLog`
+  (they can quote the peer's bytes).
+  `OPTIONS *` reaches the handler (`DisableGeneralOptionsHandler`);
+  what net/http still answers itself is listed in docs/phone.md, Q8.
+  Every request goes through
+  `web.PhoneHandler`: Host exactly `<name>:<port>`, `Sec-Fetch-Site`
+  `same-origin` or `none`, Origin exactly the listener's on anything but
+  GET and HEAD, `Identify`, then the `__Host-pneu-phone` cookie (Secure,
+  HttpOnly, SameSite=Strict, its SHA-256 the record's, constant time) on
+  every route but the `Pairing` ones; a navigation without it gets the
+  pairing form or the one-tap page, never a redirect. A route is on the
+  phone only by its own `Phone` or `PhoneOnly` flag (none of the desk's
+  is yet: no mail, app, `/events` or `/static/` route may be reachable
+  there before docs/phone.md step 3), and the phone's writer answers only
+  `phone-pair` and `data`, any other class a fixed 500. Pairing's counts
+  (`phone/pairing`, the daemon's own file) are written as reserved before
+  a try is judged and its outcome before it is answered (an open try or
+  a pairing without counts at start is over); codes, numbers, attempts and tokens are never logged or
+  stored but as hashes, and only the token's hash crosses the control
+  socket. `phones.json` has push state's file discipline (dir 0700,
+  files 0600, `O_NOFOLLOW`, parsed by token, generation and hash,
+  `phones.lock` never replaced). Tests use `tailscaletest` (a fake
+  LocalAPI and a CA), never the real tailscaled. `pneu phone reset` arms
+  `Clear-Site-Data` (cache, storage) for the next visit, in memory only;
+  it is not a sign-out (`remove` is).
 - The client daemon (`internal/client`, `internal/link`; docs/client.md "As
   built: step 5a") serves pneu.localhost behind the same `Auth`, answers
   `/open`, `/theme.css` and `/events` itself, and proxies only routes in

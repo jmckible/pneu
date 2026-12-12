@@ -2,6 +2,8 @@ package web
 
 import (
 	"errors"
+	"io"
+	"log"
 	"net/http"
 
 	"github.com/jmckible/pneu/internal/control"
@@ -38,7 +40,20 @@ const (
 	// to, so a sandbox with nothing to load. Not PolicyPart: that one is
 	// the part route's, with img-src 'self' the favicon doesn't need.
 	PolicyStaticSVG Policy = "static-svg"
+	// PolicyPhonePair is the phone listener's pages until mail comes to it
+	// (docs/phone.md, "Requests"): the pairing form, the number, the
+	// one-tap page and the paired page. No script, nothing to load but its
+	// own stylesheet, forms that post only to itself, and Referrer-Policy
+	// same-origin as compose's, so the form's POST carries its Origin.
+	PolicyPhonePair Policy = "phone-pair"
 )
+
+// phonePairCSP is PolicyPhonePair's policy.
+const phonePairCSP = "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+// phoneClass reports whether p may answer on the phone listener: the
+// desk's page classes never do (their phone twins come with its mail).
+func phoneClass(p Policy) bool { return p == PolicyPhonePair || p == PolicyData }
 
 // PolicyHeader names a response's class.
 const PolicyHeader = "Pneu-Policy"
@@ -101,6 +116,9 @@ func (p Policy) Apply(h http.Header) error {
 		h.Set("Content-Security-Policy", "frame-ancestors 'self'")
 	case PolicyStaticSVG:
 		h.Set("Content-Security-Policy", staticSVGCSP)
+	case PolicyPhonePair:
+		h.Set("Content-Security-Policy", phonePairCSP)
+		h.Set("Referrer-Policy", "same-origin")
 	}
 	h.Set(PolicyHeader, string(p))
 	h.Set(InstanceHeader, control.Instance())
@@ -109,7 +127,7 @@ func (p Policy) Apply(h http.Header) error {
 
 func (p Policy) valid() bool {
 	switch p {
-	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG:
+	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG, PolicyPhonePair:
 		return true
 	}
 	return false
@@ -132,6 +150,10 @@ type policyWriter struct {
 	clearSite bool
 	// check sees every response once its headers are final; tests only.
 	check func(rt *Route, status int, h http.Header, r *http.Request)
+	// phone: the phone listener's writer, where only phoneClass answers;
+	// refused, a response the handler built under another class (its
+	// body is dropped for a fixed 500).
+	phone, refused bool
 }
 
 func (w *policyWriter) WriteHeader(code int) {
@@ -161,6 +183,21 @@ func (w *policyWriter) WriteHeader(code int) {
 		h.Del("Content-Disposition")
 		h.Set("Content-Type", "text/plain; charset=utf-8") // a 412 has no body, and kept the file's type
 	}
+	if w.phone && !phoneClass(p) {
+		// The route's identifier from the table, never the request's own
+		// path or method: a path the mux canonicalizes (and redirects)
+		// is the phone's text (review U4).
+		route := "no route"
+		if w.route != nil {
+			route = w.route.Method + " " + w.route.Pattern
+		}
+		log.Printf("phone: refused a %s answer (%s)", p, route)
+		for _, k := range []string{"Content-Disposition", "Content-Length", "Content-Range", "Location", "ETag", "Last-Modified", "Set-Cookie"} {
+			h.Del(k)
+		}
+		h.Set("Content-Type", "text/plain; charset=utf-8")
+		code, p, w.route, w.refused = http.StatusInternalServerError, PolicyData, nil, true
+	}
 	if h.Get("Content-Type") == "" {
 		if Untyped(code) {
 			w.untyped = true
@@ -187,6 +224,9 @@ func (w *policyWriter) WriteHeader(code int) {
 		w.check(w.route, code, h, w.r)
 	}
 	w.ResponseWriter.WriteHeader(code)
+	if w.refused {
+		io.WriteString(w.ResponseWriter, "no phone class for this answer\n")
+	}
 }
 
 func (w *policyWriter) Write(b []byte) (int, error) {
@@ -197,6 +237,9 @@ func (w *policyWriter) Write(b []byte) (int, error) {
 		}
 		w.WriteHeader(http.StatusOK)
 	}
+	if w.refused {
+		return 0, errPhoneClass
+	}
 	if w.untyped && len(b) > 0 {
 		return 0, ErrUntypedBody
 	}
@@ -206,6 +249,8 @@ func (w *policyWriter) Write(b []byte) (int, error) {
 // ErrUntypedBody: a body after a header write without a Content-Type
 // (Untyped). It's refused rather than left to net/http to sniff.
 var ErrUntypedBody = errors.New("web: a body on an untyped response")
+
+var errPhoneClass = errors.New("web: no phone class for this answer")
 
 func (w *policyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 

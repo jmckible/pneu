@@ -3,8 +3,9 @@
 Design for PLAN.md "Attention and the phone", steps 3 and 4 of its order.
 Verdicts, rules and the model (steps 1 and 2) are docs/attention.md.
 
-Nothing here is built. Reviewed adversarially (Codex, 2026-12-11) before
-any code; the numbered notes (P1…) point at that review's findings, and A9
+Steps 1 and 2 of the build order are built ("As built: steps 1 and 2",
+at the end); nothing after them is. Reviewed adversarially (Codex,
+2026-12-11) before any code; the numbered notes (P1…) point at that review's findings, and A9
 at the plan's own review.
 
 Two names to keep apart: **push sync** is the existing Gmail watch over
@@ -67,7 +68,8 @@ for `<machine>.<tailnet>.ts.net`, issued through tailscaled.
   new yes. The address behind the name is still reachable only from the
   tailnet.
 - The name is `CertDomains` in LocalAPI status (a new field on
-  `tailscale.Status`; present on this machine, one entry). An empty list
+  `tailscale.Status`; usually one entry, and `init` takes a name as its
+  argument when there are several). An empty list
   doesn't say why: HTTPS certificates off for the tailnet, MagicDNS off,
   or tailscaled not yet up. The reason code is `no-cert-name`, and
   INSTALL.md lists the causes to check.
@@ -92,17 +94,20 @@ for `<machine>.<tailnet>.ts.net`, issued through tailscaled.
 - The private key is held in memory and never written by pneu. tailscaled
   keeps its own copy.
 - tailscaled refuses the call ("cert access denied") unless the caller may
-  fetch certificates. The rule as recalled is root or the node's operator
-  (`tailscale set --operator=$USER`), which is set on the author's
-  machine. Operator is a wider right than fetching one certificate, so
-  INSTALL.md prescribes it only after the least privilege that works has
-  been established on a machine without it.
+  fetch certificates: root, the node's operator (`tailscale set
+  --operator=$USER`), or the uid named in tailscaled's
+  `TS_PERMIT_CERT_UID` (the rule as recalled from tailscale's
+  documentation). The daemon runs as the user, so one of the last two is
+  a prerequisite. `TS_PERMIT_CERT_UID` is the narrower right, so
+  INSTALL.md offers it first; operator lets the user reconfigure
+  tailscaled entirely.
 - **No HSTS.** It applies to a host on every port, and would break any
   plain-HTTP service the user runs under the same machine name.
 
-Could not verify here: the order of blocks in a `type=pair` answer
-(recalled: key first), the exact permission rule, and whether a certificate
-for this node already exists. Asking would issue one, so nothing was asked.
+Not verified while building, because asking issues a real certificate and
+publishes its name: the order of blocks in a `type=pair` answer (recalled:
+key first; the parser takes either order) and the exact permission rule.
+The device checks settle both.
 
 ## Identity (P4)
 
@@ -198,7 +203,8 @@ confirming a number that only the browser being paired displays.
    page showing the number and a Continue button.
 7. The terminal asks for the number on the phone. The command sends
    `phone-confirm <name> <number>` and gets back the token's hash (64 hex,
-   all the control socket carries), writes the record as `paired` with
+   all the control socket carries of it) and the confirming daemon's
+   instance, writes the record as `paired` with
    that hash under the lock, and waits for the daemon's acknowledgement of
    the new generation.
 8. Continue, on the phone, now answers with `Set-Cookie`. Before step 7 is
@@ -248,15 +254,18 @@ acknowledges the new generation and hash only once, in this order:
   LocalAPI status must show the record's StableID with an address, and a
   whois of that address must pass `CheckWhoIs`. Status as pneu reads it
   has no owner, tags or sharer, which is why whois is asked. Key expiry is
-  read from status too (ipnstate carries it, recalled; confirm against
-  the installed client's JSON) and an expired node gets nothing. Any
+  read from status too (ipnstate carries it, recalled; to be confirmed
+  against tailscaled's JSON) and an expired node gets nothing. Any
   doubt, tailscaled not answering included, is no send.
 - A 404 or 410 from the push service deletes the subscription only if it
   is still the one the send used.
 
-`pneu phone reset <name>` arms `Clear-Site-Data` for that phone's next
-navigation, as `reset-window` does for the desk (`Auth.ArmClearSite`, the
-only place the header is set), which also unregisters its worker.
+`pneu phone reset <name>` arms `Clear-Site-Data` (`"cache", "storage"`)
+for that phone's next navigation, as `reset-window` does for the desk
+(`Auth.ArmClearSite`, the only place the header is set), which also
+unregisters its worker. It is not a revocation: the cookie stays, and
+the arming lives in the daemon's memory, lost if it restarts before the
+visit. `pneu phone remove` is what revokes a copied cookie.
 
 ## Requests (P8)
 
@@ -624,24 +633,358 @@ Steps 2 to 5 each end with the device checks they depend on.
 
 ## Decisions that are Jordan's
 
+Decided 2026-12-11.
+
 - **The machine's tailnet name goes public** in Certificate Transparency
-  logs with the first certificate. `pneu phone init` asks at the time;
-  the choice is to accept it, rename the machine first, or take the
-  harder road of a private CA trusted by a profile on the phone.
-- **No remote images on the phone** until the image proxy exists. Accept
-  that for now, or build the proxy before the phone's mail pages.
-- **What else serves HTTPS on this machine's name.** Anything behind
-  `tailscale serve` there sees the session cookie when the phone visits
-  it. Fine if it is only yours; worth knowing before adding one.
-- **Notification text** stays sender and subject, on the lock screen
-  unless iOS's own preview setting hides it, and a removal can't recall
-  one already delivered.
-- **The VAPID contact (`sub`):** a `mailto:` or an `https:` URL that Apple
-  will hold against this server. A project URL, or an address.
-- **The phone port,** and whether INSTALL.md recommends a tailnet ACL for
-  it as it does for the peer port.
-- **The digest's hour,** and whether Gmail's "High priority only"
-  notifications stay on as a floor.
-- **Which iPhone**, and whether an iPad
-  is ever a second phone: the design allows several records.
-- **The server's theme on the phone, or the phone's own light and dark.**
+  logs with the first certificate. Accepted. `pneu phone init` still says
+  so plainly, with the exact name, before anything is requested, and asks.
+- **No remote images on the phone** until the image proxy exists.
+- **Nothing else serves HTTPS on this machine's name.** The warning stays
+  (What shares the name), and `pneu phone init` prints it once, with the
+  consent.
+- **Notification text** is sender and subject.
+- **The VAPID contact (`sub`)** is the project's URL, not an address.
+- **The phone port** is 7321 by default, and INSTALL.md recommends a
+  tailnet ACL for it, as for the peer port.
+- **The digest** is at 08:00 local time, and Gmail's "High priority only"
+  notifications stay on as the floor for the first weeks.
+- **One iPhone** to start. The design's several records stay.
+- **The phone's own light and dark** (`prefers-color-scheme`), not the
+  server desk's theme. The pairing pages follow it now.
+
+## As built: steps 1 and 2
+
+The tailnet listener and pairing. Served on the phone: the pairing form,
+the number page, the one-tap page, the paired page and their stylesheet;
+no mail, app, `/events` or static app route (`TestListenerRoutes` walks
+the table three ways and pins each). Deviations from the design above,
+each with its reason:
+
+1. **Its own package, `internal/phone`,** a copy of `peer.Server`'s
+   structure (reconcile, leases, sweep, registry, `awaitFinished`) rather
+   than that code reused. `peer`'s in-package tests import `web`, so `web`
+   can never import `peer`; and the peer listener stays untouched.
+   `peer.CheckWhoIs` is reused unchanged. `web` defines the interface it
+   asks (`PhoneGuard`) and never imports `phone`; the phone name rule is
+   `control.ValidPhoneName` (a lowercase label of at most 32) because
+   `web` imports `control`.
+2. **Two more control commands:** `phone-state` (the listener's state, a
+   closed code, and with `listening` the name served: `init` waits on it,
+   `add` checks it first) and `phone-reset <name>` (reset needs the
+   daemon; armed in memory, so a restart forgets it). **Four more state
+   codes** beside the design's six: `listening` (a listener is installed
+   for the name), `starting` (the certificate is being asked for, or the
+   first bind is in progress), `bind-failed` (the certificate is held but
+   no address could be bound) and `tailscale-down`. They reach
+   `phone-state` and the log; the account view doesn't show them yet.
+3. **On a client every `pneu phone` verb refuses** with the SSH command to
+   run it at the server (`-t`, since `init` and `add` ask). The design
+   left SSH forwarding open; refusing is the smaller surface.
+4. **One phone policy class so far, `phone-pair`,** for all four pages.
+   `phone-app`, `phone-compose` and `phone-worker` come with what they
+   serve. Instead of mapping a route's class to a phone twin, the phone's
+   policy writer answers only `phone-pair` and `data`; any other class is
+   a fixed 500 with no body of the handler's.
+5. **The gate pages are served in place,** at whatever path a navigation
+   without a session asked for (the `phoneGate` pseudo-route in the
+   table's checker): a phone being paired gets the pairing form, a paired
+   one the one-tap page. Every other request without a session is a 403.
+6. **A request without `Sec-Fetch-Site`, or cross-site, is refused,** a
+   navigation another app started included. The one-tap page assumes such
+   a navigation arrives as `none`; if WebKit sends `cross-site` (device
+   check 7), the one-tap page needs that case admitted, by review.
+7. **Continue needs the attempt's secret:** a 256-bit value that only the
+   number page carries, in a hidden field, compared as a hash. Another app
+   on the node, which never saw the number page, can't collect the
+   cookie. Continue answers until the attempt's ten minutes are up, so a
+   lost answer can be retried.
+8. **A code's hash binds the phone:** SHA-256 over a label, the name, the
+   node and the code. A pairing record admits its node until the code's
+   expiry plus the attempt's ten minutes; then the sweep closes its
+   connections. Any change to a record closes its connections (the peer
+   rule: the same record) but one: pairing completing (same name, node
+   and added time, now paired) carries them over as the paired record,
+   so the phone's Continue doesn't land on a connection closed under it
+   (a browser needn't retry a POST).
+9. **The pairing file** (`phone/pairing`, the daemon's own, push state's
+   file rules) is keyed by code hash. Each try is written as reserved
+   before it is judged and its outcome before it is answered (Q9). A
+   pairing record the daemon never wrote counts for is over at start. A
+   file that won't parse ends every pairing in progress and is rewritten.
+10. **Timeouts:** every response has a 30-second write timeout (there is no
+    stream yet), and a write that times out closes the socket at once:
+    crypto/tls's Close would otherwise give its close_notify five more
+    seconds on a socket a stalled phone has filled. Read header 10s, read
+    30s, idle 60s.
+11. **The certificate:** the ask names `min_validity` 336h (the 14-day
+    refresh point). A pair that comes back with less left is served while
+    valid and asked for again on the failure backoff, never in a loop. A
+    renamed name mid-ask is not a failure. The answer's blocks are taken
+    in either order; keys are PKCS#8, SEC 1 or PKCS#1. The leaf must not
+    be a CA and must name nothing but the domain (no IP, email or URI);
+    the chain is checked link by link, not against roots (the phone does
+    that). An expiry is noticed at the next reconcile (10s), and
+    `GetCertificate` refuses an expired pair before then.
+12. **`init`** takes the one name tailscaled offers, or a name as its
+    argument when it offers several (pneu doesn't guess which name a
+    phone should be given). Its advice for `cert-denied` names
+    `TS_PERMIT_CERT_UID` first and the operator second, as INSTALL.md
+    does. Both rules are recalled from tailscale's documentation, not
+    tested; device check 1 tests the first.
+13. **`add`'s candidates** come from status (this user's, untagged), each
+    then checked by whois on its first address as the listener checks it.
+    At most 16 phones.
+14. **`KeyExpiry` and `Expired`** are read into status, for self and peers;
+    nothing uses them until sending (step 5).
+
+### Review fixes (Q1–Q12, T1–T10, U1–U6, V1–V6)
+
+Codex reviewed the first build (Q) and then the fixes (T); every finding
+is fixed, each with a test that fails without it. Where a later fix
+changed an earlier one, the earlier item says what is true now.
+
+- **Q1. "No daemon" only from `phone/daemon.lock`.** The listener takes
+  the lock (never replaced) before anything else and holds it until
+  `Close` has joined everything (T3), after the control socket is gone.
+  The commands say "applies at next start" only when the control socket
+  doesn't answer (or answers phones-off) *and* they can take the lock;
+  otherwise no ack is "pending". A listener that can't take the lock
+  doesn't start, and one that never started acknowledges nothing.
+- **Q2. Admissions in flight are seen.** A connection is `pending` from
+  accept (T5) to its registration. A reload revokes and
+  closes the pending ones of a changed record with the registered ones
+  (so `GetCertificate` refuses them) and waits for their admission to end
+  before acknowledging.
+- **Q3. No phone panic reaches the daemon.** The certificate loop
+  schedules from the expiry `fetch` validated, never from `s.pair`. Every
+  goroutine the package starts (reconcile, certificate, sweep, each
+  listener's accept loop, each admission, each lease timer, each renewal)
+  and every method the control socket calls (`Start`, `Reload`,
+  `Confirm`, `State`, `Reset`) recovers a panic, logs it, and closes the
+  phone listener; mail carries on. Request handlers run on net/http's
+  connection goroutines, which recover their own panics; `ConnContext`
+  runs on its accept goroutine and does nothing that can panic. Every
+  lock is released by a defer (T4), so a recovered panic leaves none held.
+- **Q4. Bounds before TLS.** At most 32 connections in all and 8 from one
+  source address, taken at accept before whois (T5), and 8 from one node,
+  checked after it; beyond them the socket is closed having been sent
+  nothing. HTTP/2 streams per connection 32; lease renewals 4 at once.
+- **Q5. A definitive negative revokes at once.** whois answering with no
+  node at the address (`ErrNoMatch`) closes like a refusal; only a whois
+  that doesn't answer leaves the lease to run.
+- **Q6. A new consented name ends the old one in the reload.** Under the
+  lock: the pair goes, the listeners close, the state is no longer
+  `listening`, so `Host`, `GetCertificate` and `Identify` refuse the old
+  name; every connection is revoked, closed and waited for before the
+  ack.
+- **Q7. The sweep reads nothing a reload writes.** A connection's name and
+  node are set once, before it is shared; the record (which a completed
+  pairing replaces) is read only under the lock. A `-race` test renews
+  while pairings complete.
+- **Q8. net/http's own answers.** `DisableGeneralOptionsHandler` is set;
+  `OPTIONS *` reaches the phone handler, which refuses it (400) through
+  the phone's policy writer, as is a request on no registered connection
+  (`track` answers through `web`'s `PhoneError`, or closes without an
+  answer). What net/http still answers itself, only ever to a node that
+  passed whois, the bounds and a TLS handshake for the name: on HTTP/1.1
+  a malformed request line, header or Host (400), oversized headers
+  (431), an unsupported transfer coding (501) or version (505), all fixed
+  text/plain with no request text in them, and an `Expect` other than
+  `100-continue` (417, empty). `100 Continue` itself is sent only when an
+  admitted handler reads the body. On HTTP/2, protocol errors are
+  `RST_STREAM` or `GOAWAY` frames; a connection-specific header is a 400
+  (text/plain, nosniff, naming the header from a fixed list); a header
+  list over the limit is a 431 with net/http's fixed HTML line. A read
+  timeout closes without an answer. None of these carries the policy
+  headers; none can be routed through the policy writer without
+  replacing net/http's parser, so they stay, listed here.
+- **Q9. Tries are written before they are judged.** `EnterCode` and
+  `Confirm` write the count as reserved (`open`), judge, then write the
+  outcome. A failed reservation judges nothing; a failed outcome write
+  ends the pairing, and the `open` try left in the file ends it at the
+  next start. A pairing the daemon never wrote counts for is over at
+  start (`pneu phone add` gets the daemon's ack, which follows that
+  write).
+- **Q10. Listening means a listener.** The state is `listening` only
+  once a listener is installed for the certificate's name, and
+  `phone-state` names that name; every bind failing is `bind-failed`.
+  `init` says "Listening" only for the name it set up, and `add` refuses
+  until the listener serves the consented name.
+- **Q11. A restart ends a pairing, and `add` says so.** `add` notes the
+  daemon's instance before it writes the pairing; its last
+  acknowledgment is retried (five tries) while that same daemon answers.
+  Any other daemon means the token and Continue's secret are gone:
+  remove the record and pair again, never "press Continue". A lookup that
+  doesn't answer is not a restart (T7).
+- **Q12. Reset says what it does.** It clears the installed app's cache
+  and storage at its next visit, lost if the daemon restarts first; it
+  signs nothing out, and `pneu phone remove` is what revokes a copied
+  cookie. Device check 8 says so.
+- **T1. An initialization barrier.** `Start` takes daemon.lock, reads the
+  pairing file and installs the first generation before it serves a
+  reload, a confirm or a reset; one that arrives sooner is refused, so it
+  can't meet an empty ledger and count an exhausted or used code's tries
+  again from zero. The ledger also refuses a write before it has been
+  read.
+- **T2. A revoked connection is owed to every later reload.** A reload
+  waits for every revoked connection not yet finished, not only those it
+  revoked itself, so a retry of a rename (or of anything) can't
+  acknowledge while an old handler still runs.
+- **T3. Close joins before it unlocks.** After closing the listeners and
+  every connection it waits, within `JoinWait` (5s), for every admission
+  to end and every connection's handlers to return, then fences the
+  pairing file (under the pairing lock: nothing in the process writes it
+  again), and only then releases daemon.lock. Past the bound it keeps
+  the lock: pneu is exiting, the fence (if it was reached) stops any
+  write, and the kernel releases the flock only once no thread of the
+  process is left. Concurrent `Close` callers all wait for the one
+  completion.
+- **T4. Every lock is released by a defer.** The hand-unlocked sections
+  are now small functions: `swapGeneration` (apply), `reconcileState`,
+  `install`, `settle`, `certNeed`, `sweepCollect`, `renewed`, `lapsed`
+  (expiry), `verify`, `selfSnapshot`, `recordForNode`, `holdLock`,
+  `markStarted`, `running`, `beginClose`, `dropLock`, `registryEmpty`,
+  `fenceLedger`, the connection's `revokeSelf`, `markServed`, `enter` and
+  `exit`, and pairing's `livePairings`, `recordNamed` and
+  `pairingRecord`. An admission owns its socket through a deferred
+  cleanup until registration hands it over, so a panic anywhere before
+  that closes the socket and gives its place back.
+- **T5. Places are taken before whois.** A connection takes its place in
+  all and for its source address at accept, before anything is asked;
+  over either bound it is closed at once, with no goroutine and no
+  lookup. Whois moves the place to the verified node (its own bound
+  checked in the same section) and every exit gives it back once. One
+  source at its bound with slow lookups neither runs more of them nor
+  holds up another address: the per-listener admission semaphore, which
+  such a source could fill, is gone.
+- **T6. No peer bytes in the log.** A failed handshake is logged as a
+  fixed category (another name, timed out, closed, failed) with the
+  phone's record name and its TCP address, never crypto/tls's error,
+  which can quote the ClientHello. What net/http hands `ErrorLog` (a bad
+  HTTP/2 preface, quoted) is reduced to a fixed category too, without
+  the connection, which net/http names only beside those bytes.
+- **T7. Only a different instance is a restart.** `add`'s last step
+  reads the daemon's instance in up to five rounds; a lookup that fails,
+  times out or answers garbage is asked again. Only a different valid
+  instance says "restarted"; if none answers conclusively, `add` says it
+  couldn't confirm and to press Continue, removing and pairing again only
+  if the phone says the pairing is gone.
+- **T8. Server and client checked apart.** The control test reads the
+  server's raw `phone-state` replies, and the client's parser
+  (`parsePhoneState`) is fed malformed success replies directly.
+- **T9. Tickets tested for real.** Two connections share a client session
+  cache, the first carrying a request so post-handshake messages are
+  read: the client is given no ticket and the second is a full
+  handshake. With tickets turned on (a test-only switch) the same
+  fixture sees them.
+- **T10. Nothing about one machine.** The permission prerequisite is
+  described for any install, and the docs and tests touched here no
+  longer describe the machine they were written on (the LocalAPI test's
+  fixtures now use invented IDs and addresses).
+- **U1. A sleep ends what it would have stretched.** Go's monotonic
+  clock stops in suspend, so the listener's clock is the wall clock
+  without it (`Round(0)`), and every lease and pairing deadline is made
+  from it and compared with it at admission, renewal and use. The wake
+  watch (`internal/wake`) calls `Woke`: every connection, those still in
+  their handshake included, is revoked and closed (the phone reconnects
+  through whois), and every pairing in progress ends, in the pairing
+  file too; `pneu phone add` starts it again.
+- **U2. An unreadable phones.json fails the start.** The listener
+  doesn't start and lets `daemon.lock` go: a later reload of the
+  generation it couldn't read would have counted an exhausted code's
+  tries from zero. pneu runs without phones until it restarts with the
+  file readable, and that start reads it as the first generation, where
+  a pairing the pairing file doesn't hold is over.
+- **U3. One bound from shutdown's entry.** `Close` cancels the listener's
+  own context first, which every tailscaled call and the certificate
+  request run under, and joins admissions, handlers and control calls
+  within 5s of being called. A control call (`phones-reload`,
+  `phone-confirm`, `phone-reset`) returns `shutting down` as soon as
+  `Close` begins, whatever it waits on, so the control socket's close
+  never waits on the phone; `Close` itself waits for the call, within
+  the bound. Past it, `Close` returns `ErrCloseTimeout` and keeps
+  `daemon.lock` until the process exits. pneu runs the phone's `Close`
+  on its own goroutine, first, beside the mail's shutdown: an in-flight
+  sync is neither cut short nor held up by it, and `TimeoutStopSec`
+  (660s, for that sync) covers the phone's 5s.
+- **U4. A refused answer logs no path.** When the phone's writer refuses
+  a class (a path the mux cleans reaches its redirect), the log says
+  `phone: refused a <class> answer (<method> <pattern>)` from the route
+  table, or `no route`, never the request's method or path.
+- **U5. The confirming daemon is the one checked.** `phone-confirm`
+  answers `ok <session hash> <instance>`, the confirming daemon's
+  instance, and `add`'s last step checks that one: a pneu restarted
+  while the user picked the phone took the code and holds the token, so
+  the pairing is not reported lost.
+- **U6. Backoff belongs to a name.** A certificate request for a name no
+  longer consented records neither its failure nor its success, and the
+  certificate loop starts a new name with no backoff, retry or renewal
+  time carried over.
+- **V1. A lapsed lease is never renewed.** A renewal whose whois answers
+  after the lease ran out on the wall clock (a sleep while it was asked,
+  before the wake watch saw it) closes the connection instead.
+- **V2. A pairing a wake interrupted says so.** A wake that drops a
+  confirmed pairing's token remembers that pairing's session hash. A
+  reload that makes its record paired with that hash still makes the
+  generation live, but answers `interrupted <name>…` in place of the ack,
+  on every reload until the record is removed or paired anew. `add`
+  says the pairing was interrupted and to remove and add the phone again;
+  any other command takes the generation as live, and so does `add` when
+  only other phones are named.
+- **V3. A wake's unwritten end is written later; the rest declined.**
+  When a wake's write of the ended counts fails, the daemon remembers it
+  and writes them again on every sweep until one succeeds; any other
+  write of the pairing file carries them too, since it writes every
+  count. Declined: a restart before that write succeeds, within the
+  code's ten minutes, still reads the earlier counts (pneu stores no
+  clock information to tell). The code works only from the node it was
+  issued to, for what is left of its ten minutes, and still needs the
+  number confirmed at the server's terminal.
+- **V4. Shutdown signals before it locks.** `Close` marks itself closing
+  (its own small lock, which nothing else holds) and cancels the
+  listener's context before it takes any lock a stalled call could
+  hold, and everything after that runs under the 5s bound. A control
+  call is refused at its entry from then on, and one already waiting
+  returns "shutting down", so a reload stalled while holding the
+  listener's lock holds up neither `Close` (`ErrCloseTimeout`, lock
+  kept) nor the control socket's close. The pairing file is fenced
+  before anything is waited on.
+- **V5. A failed start answers phones off.** Once `Start` has failed,
+  `phones-reload`, `phone-confirm`, `phone-state` and `phone-reset`
+  answer as a daemon without a phone listener, so the commands give
+  their restart guidance and decide "no daemon" by the lock, not
+  "starting" and "pending" for ever.
+- **V6. An unread reply ends add.** No versioned command: the reply
+  changed only within this unreleased branch, and the command and the
+  daemon are one binary. A `phone-confirm` answer that is neither an
+  error nor a reply this build reads ends `add` with "the running pneu is
+  another version than this command; update pneu, or restart it", never
+  showing the reply and never asking for the number again.
+
+Device checks for this step, on the iPhone, in order. Verify on the
+device's numbers are in brackets.
+
+1. At the server, run `pneu phone init`, type `yes`, and see it end with
+   "Listening on https://<name>:7321/" (if it says `cert-denied`, set only
+   `TS_PERMIT_CERT_UID` first and note whether that alone is enough).
+2. From another of your machines that isn't paired, run `curl -v
+   https://<name>:7321/` and see it fail at the handshake without a
+   certificate.
+3. Run `pneu phone add iphone` and see the iPhone in the list, with no
+   tagged node and no other user's node.
+4. Open the printed URL in Safari and see the pairing form, light or dark
+   to match the iPhone's appearance setting.
+5. In Safari tap Share, then Add to Home Screen, open pneu from the Home
+   Screen, enter the code, type the number it shows at the terminal, tap
+   Continue, and see the paired page [14].
+6. Close the Home Screen app from the app switcher, open it again and see
+   the paired page; then open the URL in Safari and note whether Safari
+   shows the paired page or the pairing form [2, 12].
+7. Tap a link to the URL from Notes and note whether you see the one-tap
+   page or a 403 "cross-site request refused" (deviation 6) [7].
+8. Run `pneu phone reset iphone`, open the Home Screen app, and see that
+   it still shows the paired page, since a reset clears cached pages and
+   stored data but not the sign-in (nothing is stored yet, so [13] waits
+   for the step that stores something).
+9. Run `pneu phone remove iphone`, see it say live and closed, open the
+   Home Screen app and see it no longer load pneu.

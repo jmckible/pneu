@@ -16,25 +16,25 @@ import (
 // types, including the ones pneu ignores).
 const statusJSON = `{
 	"Version": "1.102.4", "TUN": true, "BackendState": "Running", "HaveNodeKey": true,
-	"TailscaleIPs": ["100.121.74.67", "fd7a:115c:a1e0::2a01:4a5c"],
-	"Self": {"ID": "nxzXSZ2TfK11CNTRL", "NodeID": 2390029678764129, "HostName": "server",
-		"UserID": 131792011117475, "TailscaleIPs": ["100.121.74.67", "fd7a:115c:a1e0::2a01:4a5c"],
+	"TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::a"],
+	"Self": {"ID": "nSERVER2CNTRL", "NodeID": 4000000000000001, "HostName": "server",
+		"UserID": 424242424242, "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::a"],
 		"Online": true, "CapMap": {"funnel": []}},
-	"User": {"131792011117475": {"ID": 131792011117475, "LoginName": "a@b.example"}}
+	"User": {"424242424242": {"ID": 424242424242, "LoginName": "a@b.example"}}
 }`
 
 const whoisJSON = `{
-	"Node": {"ID": 1, "StableID": "nV6M3oJKo721CNTRL", "Name": "macbook.x.ts.net.", "User": 131792011117475,
-		"Addresses": ["100.91.195.0/32", "fd7a:115c:a1e0::2836:c301/128"],
-		"AllowedIPs": ["100.91.195.0/32", "10.0.0.0/24"], "Hostinfo": {"Hostname": "macbook"}},
-	"UserProfile": {"ID": 131792011117475, "LoginName": "a@b.example", "DisplayName": "A"},
+	"Node": {"ID": 1, "StableID": "nLAPTOP1CNTRL", "Name": "laptop.x.ts.net.", "User": 424242424242,
+		"Addresses": ["100.64.0.20/32", "fd7a:115c:a1e0::14/128"],
+		"AllowedIPs": ["100.64.0.20/32", "10.0.0.0/24"], "Hostinfo": {"Hostname": "laptop"}},
+	"UserProfile": {"ID": 424242424242, "LoginName": "a@b.example", "DisplayName": "A"},
 	"CapMap": null
 }`
 
 const taggedJSON = `{
-	"Node": {"StableID": "nTHnBkfDVn11CNTRL", "User": 7909936612895534, "Tags": ["tag:ingress"], "Sharer": 55,
-		"Addresses": ["fd7a:115c:a1e0::3901:8ebc/128"]},
-	"UserProfile": {"ID": 7909936612895534, "LoginName": "tagged-devices"}
+	"Node": {"StableID": "nTAGGED9CNTRL", "User": 5000000000000002, "Tags": ["tag:ingress"], "Sharer": 55,
+		"Addresses": ["fd7a:115c:a1e0::1e/128"]},
+	"UserProfile": {"ID": 5000000000000002, "LoginName": "tagged-devices"}
 }`
 
 // fakeTailscaled serves h on a unix socket in a short temp dir.
@@ -72,9 +72,9 @@ func TestLocal(t *testing.T) {
 			w.Write([]byte(statusJSON))
 		case "/localapi/v0/whois":
 			switch r.URL.Query().Get("addr") {
-			case "100.91.195.0:51234":
+			case "100.64.0.20:51234":
 				w.Write([]byte(whoisJSON))
-			case "[fd7a:115c:a1e0::3901:8ebc]:1":
+			case "[fd7a:115c:a1e0::1e]:1":
 				w.Write([]byte(taggedJSON))
 			case "100.64.0.9:1":
 				http.Error(w, "no match for IP:port", http.StatusNotFound)
@@ -92,23 +92,23 @@ func TestLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.BackendState != Running || st.Self.StableID != "nxzXSZ2TfK11CNTRL" || st.Self.UserID != 131792011117475 ||
-		len(st.Self.TailscaleIPs) != 2 || st.Self.TailscaleIPs[1] != netip.MustParseAddr("fd7a:115c:a1e0::2a01:4a5c") {
+	if st.BackendState != Running || st.Self.StableID != "nSERVER2CNTRL" || st.Self.UserID != 424242424242 ||
+		len(st.Self.TailscaleIPs) != 2 || st.Self.TailscaleIPs[1] != netip.MustParseAddr("fd7a:115c:a1e0::a") {
 		t.Fatalf("status %+v", st)
 	}
 	if gotHost != "local-tailscaled.sock" || gotSec != "localapi" {
 		t.Errorf("host %q, Sec-Tailscale %q", gotHost, gotSec)
 	}
 
-	w, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.91.195.0:51234"))
+	w, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.20:51234"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.Node.StableID != "nV6M3oJKo721CNTRL" || w.UserProfile.ID != 131792011117475 || len(w.Node.Tags) != 0 || w.Node.Sharer != 0 ||
-		len(w.Node.Addresses) != 2 || w.Node.Addresses[0] != netip.MustParsePrefix("100.91.195.0/32") {
+	if w.Node.StableID != "nLAPTOP1CNTRL" || w.UserProfile.ID != 424242424242 || len(w.Node.Tags) != 0 || w.Node.Sharer != 0 ||
+		len(w.Node.Addresses) != 2 || w.Node.Addresses[0] != netip.MustParsePrefix("100.64.0.20/32") {
 		t.Fatalf("whois %+v", w)
 	}
-	w, err = l.WhoIs(ctx, netip.MustParseAddrPort("[fd7a:115c:a1e0::3901:8ebc]:1"))
+	w, err = l.WhoIs(ctx, netip.MustParseAddrPort("[fd7a:115c:a1e0::1e]:1"))
 	if err != nil || len(w.Node.Tags) != 1 || w.Node.Sharer != 55 {
 		t.Fatalf("tagged whois %+v %v", w, err)
 	}
@@ -162,13 +162,13 @@ func TestLocalOversize(t *testing.T) {
 // by node key, "ID" is the StableID, Tags is absent when empty.
 const peersJSON = `{
 	"BackendState": "Running",
-	"Self": {"ID": "nMAC1CNTRL", "NodeID": 7, "UserID": 131792011117475, "TailscaleIPs": ["100.91.195.0"]},
+	"Self": {"ID": "nMAC1CNTRL", "NodeID": 7, "UserID": 424242424242, "TailscaleIPs": ["100.64.0.20"]},
 	"Peer": {
-		"nodekey:0378": {"ID": "nxzXSZ2TfK11CNTRL", "NodeID": 2390029678764129, "HostName": "server", "DNSName": "server.x.ts.net.",
-			"UserID": 131792011117475, "TailscaleIPs": ["100.121.74.67", "fd7a:115c:a1e0::2a01:4a5c"],
+		"nodekey:0378": {"ID": "nSERVER2CNTRL", "NodeID": 4000000000000001, "HostName": "server", "DNSName": "server.x.ts.net.",
+			"UserID": 424242424242, "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::a"],
 			"Online": true, "LastSeen": "0001-01-01T00:00:00Z", "Active": true},
-		"nodekey:a1b2": {"ID": "nTHnBkfDVn11CNTRL", "UserID": 7909936612895534, "Tags": ["tag:ingress"], "ShareeNode": true,
-			"TailscaleIPs": ["fd7a:115c:a1e0::3901:8ebc"], "Online": false, "LastSeen": "2026-09-29T19:26:43.1Z"}
+		"nodekey:a1b2": {"ID": "nTAGGED9CNTRL", "UserID": 5000000000000002, "Tags": ["tag:ingress"], "ShareeNode": true,
+			"TailscaleIPs": ["fd7a:115c:a1e0::1e"], "Online": false, "LastSeen": "2026-09-29T19:26:43.1Z"}
 	}
 }`
 
@@ -184,9 +184,86 @@ func TestLocalStatusPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, off := st.Peer["nodekey:0378"], st.Peer["nodekey:a1b2"]
-	if st.Self.StableID != "nMAC1CNTRL" || len(st.Peer) != 2 || server.StableID != "nxzXSZ2TfK11CNTRL" || !server.Online ||
-		len(server.TailscaleIPs) != 2 || server.TailscaleIPs[0] != netip.MustParseAddr("100.121.74.67") ||
+	if st.Self.StableID != "nMAC1CNTRL" || len(st.Peer) != 2 || server.StableID != "nSERVER2CNTRL" || !server.Online ||
+		len(server.TailscaleIPs) != 2 || server.TailscaleIPs[0] != netip.MustParseAddr("100.64.0.10") ||
 		off.Online || off.LastSeen.IsZero() {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+// status?peers=false with the fields the phone reads (invented names; the
+// field names and types are ipnstate's): CertDomains at the top, the node
+// key's expiry on Self.
+const certStatusJSON = `{
+	"BackendState": "Running", "CertDomains": ["host.tailnet-example.ts.net"],
+	"Self": {"ID": "nHOST1CNTRL", "UserID": 42, "TailscaleIPs": ["100.64.0.1"],
+		"KeyExpiry": "2027-06-01T00:00:00Z", "Expired": false}
+}`
+
+func TestLocalCertDomainsAndExpiry(t *testing.T) {
+	path := fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(certStatusJSON)) })
+	st, err := newLocal(path, os.Getuid()).Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.CertDomains) != 1 || st.CertDomains[0] != "host.tailnet-example.ts.net" || st.Self.KeyExpiry == nil ||
+		!st.Self.KeyExpiry.Equal(time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)) || st.Self.Expired {
+		t.Fatalf("status %+v", st)
+	}
+	path = fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(statusJSON)) })
+	if st, err := newLocal(path, os.Getuid()).Status(context.Background()); err != nil || st.CertDomains != nil || st.Self.KeyExpiry != nil {
+		t.Fatalf("no names, no expiry: %+v %v", st, err)
+	}
+}
+
+// The certificate call: the fixed path with the domain and min_validity,
+// the answer's bytes as they came (capped), 403 as ErrCertDenied, and a
+// domain that isn't a ts.net name never sent.
+func TestLocalCert(t *testing.T) {
+	const pair = "-----BEGIN EC PRIVATE KEY-----\nx\n-----END EC PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\ny\n-----END CERTIFICATE-----\n"
+	var asked []string
+	path := fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.RequestURI())
+		switch r.URL.Path {
+		case "/localapi/v0/cert/host.tailnet-example.ts.net":
+			if r.URL.Query().Get("type") != "pair" || r.URL.Query().Get("min_validity") != "336h0m0s" {
+				t.Errorf("query %q", r.URL.RawQuery)
+			}
+			w.Write([]byte(pair))
+		case "/localapi/v0/cert/denied.tailnet-example.ts.net":
+			http.Error(w, "cert access denied", http.StatusForbidden)
+		case "/localapi/v0/cert/big.tailnet-example.ts.net":
+			w.Write(make([]byte, maxCertBody+1))
+		default:
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}
+	})
+	l := newLocal(path, os.Getuid())
+	ctx := context.Background()
+	b, err := l.Cert(ctx, "host.tailnet-example.ts.net", 14*24*time.Hour)
+	if err != nil || string(b) != pair {
+		t.Fatalf("cert: %q %v", b, err)
+	}
+	if _, err := l.Cert(ctx, "denied.tailnet-example.ts.net", time.Hour); !errors.Is(err, ErrCertDenied) {
+		t.Fatalf("denied: %v", err)
+	}
+	if _, err := l.Cert(ctx, "big.tailnet-example.ts.net", time.Hour); err == nil {
+		t.Fatal("oversize pair accepted")
+	}
+	if _, err := l.Cert(ctx, "other.tailnet-example.ts.net", time.Hour); err == nil || errors.Is(err, ErrCertDenied) {
+		t.Fatalf("500: %v", err)
+	}
+	n := len(asked)
+	for _, bad := range []string{"", "example.com", "host.ts.net", "Host.tailnet-example.ts.net", "host.tailnet-example.ts.net/../status",
+		"host.tailnet-example.ts.net?type=x", "-host.tailnet-example.ts.net", "host..tailnet-example.ts.net", "host.tailnet-example.ts.net."} {
+		if _, err := l.Cert(ctx, bad, time.Hour); err == nil {
+			t.Errorf("%q asked", bad)
+		}
+	}
+	if len(asked) != n {
+		t.Fatalf("bad domains reached tailscaled: %q", asked[n:])
+	}
+	if CertTimeout <= CallTimeout {
+		t.Fatal("the certificate call needs its own, longer deadline")
 	}
 }

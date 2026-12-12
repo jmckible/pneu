@@ -354,6 +354,18 @@ them here if they're wrong.
   writer wins).
 - **Theme.** Everything references a CSS variable; nothing hardcodes a color.
   Verify against three Omarchy themes (one light) before merge. *default*
+- **The phone's pages** (docs/phone.md; the phone listener only) follow the
+  phone's own light and dark (`prefers-color-scheme`), never the desk's
+  theme, with system sans in place of the desk's mono. Until mail comes to
+  the phone there are four, none with script: the pairing form (one field,
+  the code `pneu phone add` printed, which it asks for in the Home Screen
+  app); the number page (the six digits to type at the terminal, large,
+  and a Continue button); the one-tap page (a navigation another app
+  started arrives without the strict cookie: "Continue to pneu", a link to
+  the path asked for); and the paired page, which names the phone.
+  Nothing typed on them is ever shown back. Wrong tries say how many are
+  left; an ended, expired or used code says to run `pneu phone remove`
+  and `add` again at the server.
 - **Bar widget** (`shell/BarWidget.qml`, its decisions in `shell/status.js`).
   The mark in the bar's foreground at rest, the accent with the unread
   count, the urgent colour when the count can't be trusted; a first
