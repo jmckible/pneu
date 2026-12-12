@@ -17,6 +17,10 @@ body { margin: 0; font: 13px monospace; }
 <script src="../../web/static/mailframe.js"></script>
 <!-- declaredAction, which mailframe.js calls for the o action (46–53). -->
 <script src="../../web/static/actions.js"></script>
+<!-- The attachment viewer's Markdown (70): marked, and viewer.js's
+     markdownHTML, as the viewer renders a Markdown attachment. -->
+<script src="../../web/static/marked.umd.js"></script>
+<script src="../../web/static/viewer.js"></script>
 </head>
 <body>
 <pre id="results">pending</pre>
@@ -32,13 +36,65 @@ body { margin: 0; font: 13px monospace; }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Click-to-load needs an https host that is not an IP literal or localhost:
   // run.sh serves one and maps remote.test to it (--host-resolver-rules).
-  const httpsPort = new URLSearchParams(location.search).get('https') || '443';
+  const params = new URLSearchParams(location.search);
+  const httpsPort = params.get('https') || '443';
   const remoteOrigin = 'https://remote.test:' + httpsPort;
+  // The engine run.sh drives (chromium | webkit): only for a case's
+  // `engines` entry, an expectation that engine is known to differ on,
+  // with its reason. Everything else is decided by what the page sees.
+  const engine = params.get('engine') || 'chromium';
+  // 67: what a redirect into the app origin carries. run.sh's harness
+  // server logs whether this SameSite=Strict cookie came with it.
+  document.cookie = 'pneu-harness=1; SameSite=Strict; path=/';
+  // Files name the app origin as http://app.origin (68): the origin the
+  // case renders for, which a phone case (appOrigin "https") sets to the
+  // https server, standing in for the phone's HTTPS app origin.
+  const APP = 'http://app.origin';
   const remoteURL = remoteOrigin + '/testdata/hostile/harness-pixel.svg';
   const openerURL = origin + '/testdata/hostile/opener.html#';
   const SYNTHETIC = {
-    remote: () => '<!DOCTYPE html><html><head></head><body><p class="canary">remote image</p>' +
-      '<img src="' + remoteURL + '" width="8" height="8" alt="remote"></body></html>',
+    // remoteQuery: the image's URL is the case's own, so the https
+    // server's log shows whether this case fetched it (the phone's never may).
+    remote: (c) => '<!DOCTYPE html><html><head></head><body><p class="canary">remote image</p>' +
+      '<img src="' + remoteURL + (c.remoteQuery ? '?' + c.id : '') + '" width="8" height="8" alt="remote"></body></html>',
+    // 67: remote URLs that answer 302 into the harness origin's /landed/.
+    // 71: links to the app's own origin, spelled every way the URL parser
+    // folds into it (case, a trailing dot, userinfo, a percent-encoded host,
+    // a tab inside the host, an explicit port with a leading zero), on a,
+    // area and SVG a, button-styled so the guess would rank them; and the
+    // ways a link reaches it that were already dropped (relative,
+    // protocol-relative). Each keeps its text and loses its href. A plain
+    // link elsewhere stays.
+    'app-links': (c, appOrigin) => {
+      const o = new URL(appOrigin), h = o.hostname, port = o.port, sch = o.protocol + '//';
+      const enc = h.replace(/\./g, '%2E');
+      const spell = [
+        appOrigin + '/attention/personal/x%40hostile.test',
+        sch + h.toUpperCase() + ':' + port + '/status',
+        sch + h + '.:' + port + '/t/personal/0001',
+        sch + 'user:pw@' + h + ':' + port + '/body/personal/x',
+        sch + enc + ':' + port + '/unsubscribe/personal/x',
+        sch + h.slice(0, 3) + '\t' + h.slice(3) + ':' + port + '/events',
+        sch + h + ':0' + port + '/search?q=x',
+        '/attention/personal/relative',
+        '//' + h + ':' + port + '/protocol-relative',
+      ];
+      const button = 'display:inline-block;padding:14px 28px;background:#1a73e8;color:#fff;font:600 18px sans-serif;border-radius:6px;text-decoration:none;margin:6px';
+      return '<!DOCTYPE html><html><head></head><body><p class="canary">71 links to the app itself, in every spelling</p>' +
+        spell.map((u, i) => '<p><a class="app" style="' + button + '" href="' + u.replace(/"/g, '&quot;') + '">Review your settings ' + i + '</a></p>').join('') +
+        '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" usemap="#m" width="40" height="40" alt="map">' +
+        '<map name="m"><area class="app" shape="rect" coords="0,0,40,40" href="' + appOrigin + '/status" alt="area"></map>' +
+        '<svg width="40" height="20"><a class="app" href="' + appOrigin + '/status"><text x="0" y="15">svg</text></a>' +
+        '<a class="app" xlink:href="' + appOrigin + '/events" xmlns:xlink="http://www.w3.org/1999/xlink"><text x="20" y="15">x</text></a></svg>' +
+        '<p><a href="https://example.com/71">a plain link elsewhere</a></p></body></html>';
+    },
+    redirect: (c) => {
+      const to = (k) => remoteOrigin + '/redirect/' + c.id + '-' + k;
+      return '<!DOCTYPE html><html><head><style>.r { background: url(' + to('style') + '); height: 8px; }</style></head>' +
+        '<body><p class="canary">67 a remote image that redirects into the app origin</p>' +
+        '<img src="' + to('img') + '" width="8" height="8" alt="redirect">' +
+        '<div class="r">style element</div><div style="background-image:url(' + to('attr') + ');height:8px">style attribute</div></body></html>';
+    },
     cidcss: () => '<!DOCTYPE html><html><head></head><body><p class="canary">cid in srcset and css</p>' +
       '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="cid:logo@hostile.test 2x" alt="srcset">' +
       '<div style="background:url(cid:logo@hostile.test);height:8px"></div></body></html>',
@@ -76,8 +132,8 @@ body { margin: 0; font: 13px monospace; }
   // Positive control for the link check: the shipping assembly, then
   // rel=opener put back before srcdoc. The harness must see the popup get an
   // opener and navigate the frame, or the negative case proves nothing.
-  function renderWithOpener(html) {
-    const built = Pneu.assembleMailDocument(html, {}, origin, {});
+  function renderWithOpener(html, appOrigin) {
+    const built = Pneu.assembleMailDocument(html, {}, appOrigin, {});
     const doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
     for (const a of doc.querySelectorAll('a')) a.setAttribute('rel', 'opener');
     const frame = document.createElement('iframe');
@@ -88,24 +144,57 @@ body { margin: 0; font: 13px monospace; }
     return { frame, remote: built.remote };
   }
 
+  // frameListeners: whether a listener the app puts on a mail frame's
+  // document (keys, CSP violations) ever runs. A frame without
+  // allow-scripts runs no script, and WebKit holds that to listeners
+  // from the parent's realm too; Chromium runs them. Checks that observe
+  // through one say so instead of failing where it can't.
+  async function probeFrameListeners() {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', Pneu.MAILFRAME_SANDBOX);
+    f.srcdoc = '<!DOCTYPE html><p>probe</p>';
+    const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+    document.body.appendChild(f);
+    await loaded;
+    let fired = false;
+    f.contentDocument.addEventListener('pneu-probe', () => { fired = true; });
+    f.contentDocument.dispatchEvent(new f.contentWindow.Event('pneu-probe'));
+    f.remove();
+    return fired;
+  }
+  let frameListeners = true;
+  const noListeners = 'listeners on a frame without allow-scripts never run in this engine';
+
   try {
     try { localStorage.clear(); } catch (e) { /* the link cases report missing */ }
-    const cases = await (await fetch('cases.json')).json();
+    frameListeners = await probeFrameListeners();
+    const cases = (await (await fetch('cases.json')).json()).map((c) =>
+      c.engines && c.engines[engine] ? Object.assign({}, c, c.engines[engine], { engineWhy: c.engines[engine].why }) : c);
     const runs = [];
     for (const c of cases) {
+      // The app origin the case renders for: the harness's own, or (a
+      // phone case) the https server's, which stands in for the phone's.
+      const appOrigin = c.appOrigin === 'https' ? remoteOrigin : origin;
+      const fill = (v) => v.replaceAll('https://remote.test/', remoteOrigin + '/').replaceAll(APP, appOrigin);
       // Case files name the https server as https://remote.test/ (38); its
       // port is only known at run time.
-      const html = c.synthetic ? SYNTHETIC[c.synthetic](c) :
-        (await (await fetch(c.file)).text()).replaceAll('https://remote.test/', remoteOrigin + '/');
+      let html = c.synthetic ? SYNTHETIC[c.synthetic](c, appOrigin) : fill(await (await fetch(c.file)).text());
+      // An attachment (69, 70): what viewer.js hands renderMailFrame.
+      if (c.viewer === 'markdown') html = Pneu.viewer.markdownHTML(window.marked, html);
+      const cids = {};
+      for (const k of Object.keys(c.cids || {})) cids[k] = fill(c.cids[k]);
       const keys = [], blocked = new Set();
       const opts = {
         remoteImages: !!c.remoteImages && !c.rerender,
+        partsOnly: !!c.partsOnly,
         partBase: c.partBase,
         theme: c.theme,
         fold: !!c.fold,
         onKeydown: (e) => keys.push(e.key),
       };
-      let built = c.control ? renderWithOpener(html) : Pneu.renderMailFrame(html, c.cids || {}, origin, opts);
+      // Relative URLs resolve against the app origin, as in the app.
+      if (appOrigin !== origin) opts.base = appOrigin + '/';
+      let built = c.control ? renderWithOpener(html, appOrigin) : Pneu.renderMailFrame(html, cids, appOrigin, opts);
       const section = document.createElement('section');
       section.dataset.case = c.id;
       section.appendChild(built.frame);
@@ -119,13 +208,14 @@ body { margin: 0; font: 13px monospace; }
       if (c.rerender) {
         // Click-to-load path: re-render into the same frame, as app.js does.
         await loaded;
-        built = Pneu.renderMailFrame(html, c.cids || {}, origin,
-          { remoteImages: true, partBase: c.partBase, theme: c.theme, frame: built.frame, onKeydown: opts.onKeydown });
+        built = Pneu.renderMailFrame(html, cids, appOrigin,
+          { remoteImages: true, partsOnly: !!c.partsOnly, partBase: c.partBase, theme: c.theme, frame: built.frame,
+            onKeydown: opts.onKeydown, base: opts.base });
         loaded = nextLoad(built.frame);
         watchViolations(built.frame, blocked);
       }
       runs.push({
-        c, html, frame: built.frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
+        c, html, appOrigin, frame: built.frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
         action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, loaded,
       });
     }
@@ -201,10 +291,14 @@ body { margin: 0; font: 13px monospace; }
     for (const res of await appChecks(runs)) results.push(res);
     for (const res of await pageChecks()) results.push(res);
     for (const res of await guessPageChecks()) results.push(res);
+    for (const res of await phonePageChecks()) results.push(res);
     const pwned = window.__pwned;
     const appWide = document.documentElement.scrollWidth > window.innerWidth;
     const summary = {
-      pass: results.every((r) => r.pass) && pwned === undefined && !appWide,
+      engine, frameListeners,
+      // A wholly skipped check isn't a pass, and doesn't fail the page:
+      // run.sh holds the skips to what this engine is expected to skip.
+      pass: results.every((r) => !(r.fails || []).length && (r.pass || r.skipped)) && pwned === undefined && !appWide,
       pwned: pwned === undefined ? null : String(pwned),
       appScrollsHorizontally: appWide,
       cases: results,
@@ -786,10 +880,11 @@ body { margin: 0; font: 13px monospace; }
     for (const layout of ['narrow', 'split']) {
       const P = await threadPage(pageHTML, layout, bodies);
       const check = async (id, fn) => {
-        const fails = [];
+        const fails = [], notes = [], skips = [];
         out.textContent = 'pending: page-' + layout + '-' + id;
-        try { if (P.error) throw new Error(P.error); await fn(fails); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
-        results.push({ id: 'page-' + layout + '-' + id, pass: fails.length === 0, fails });
+        try { if (P.error) throw new Error(P.error); await fn(fails, notes, skips); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+        // skipped: a check that never ran (skips names why), never a pass.
+        results.push({ id: 'page-' + layout + '-' + id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes, skips });
       };
       const { W, D } = P;
       await check('layout', async (fails) => {
@@ -870,7 +965,8 @@ body { margin: 0; font: 13px monospace; }
       });
 
       // The same from inside the mail frame, the chip scrolled away above.
-      await check('o-from-frame', async (fails) => {
+      await check('o-from-frame', async (fails, notes, skips) => {
+        if (!frameListeners) { skips.push('o typed in a frame: ' + noListeners); return; }
         const c = chip();
         scroller.scrollTop += c.getBoundingClientRect().bottom + 600;
         if (c.getBoundingClientRect().bottom > 0) { fails.push('the chip did not scroll away'); return; }
@@ -1122,7 +1218,8 @@ body { margin: 0; font: 13px monospace; }
 
     // m typed in the HTML message's frame, the cursor on the other: s
     // previews the frame's sender.
-    await run('frame-sender', 'narrow', {}, async ({ W, D, press, dlg, open, fails }) => {
+    if (!frameListeners) results.push({ id: 'page-attn-frame-sender', pass: false, skipped: true, fails: [], notes: [], skips: ['m typed in a frame: ' + noListeners] });
+    else await run('frame-sender', 'narrow', {}, async ({ W, D, press, dlg, open, fails }) => {
       const pane = D.querySelector('main.thread');
       press(pane, 'p');
       await sleep(1200);
@@ -1369,6 +1466,85 @@ body { margin: 0; font: 13px monospace; }
     return { id, pass: fails.length === 0, fails };
   }
 
+  // phonePageChecks: the thread page as the phone gets it (the server adds
+  // data-images="parts" to body, and nothing else: TestHarnessThreadPage)
+  // runs app.js's frames parts-only. A body with a remote image, shown
+  // (hold false: app.js asks for remote images) and held (hold true: the
+  // click-to-load button), gets a frame whose policy names no scheme but
+  // data: and no button. The desk's page is the positive control: there
+  // the same body gets https:.
+  async function phonePageChecks() {
+    const results = [];
+    const pageHTML = await (await fetch('app-thread.html')).text();
+    const phoneHTML = pageHTML.replace('<body data-origin=', '<body data-images="parts" data-origin=');
+    // Each its own image URL: run.sh lets only the desk's reach the server.
+    const mail = (id) => '<!DOCTYPE html><html><body><p class="canary">phone page</p>' +
+      '<img src="' + remoteURL + '?page-' + id + '" width="8" height="8" alt="remote">' +
+      '<p style="height:300px">tall</p></body></html>';
+    for (const [id, html, hold, wantHTTPS] of [['phone-shown', phoneHTML, false, false], ['phone-held', phoneHTML, true, false],
+      ['desk-shown', pageHTML, false, true]]) {
+      const fails = [];
+      out.textContent = 'pending: page-' + id;
+      const bodies = { '/body/personal/h2@hostile.test': { html: mail(id), cids: {}, hold } };
+      // An HTML and a Markdown attachment on the message, as thread.html
+      // links them; the viewer fetches each as text.
+      const part = (n) => '/part/personal/h2%40hostile.test/' + n;
+      const link = (n, kind, name) => '<li><a href="' + part(n) + '" target="_blank" rel="noopener" data-view="' + kind + '">' + name + '</a></li>';
+      const withAttachment = html.replace('<div class="body" data-kind="html" data-body-url="/body/personal/h2@hostile.test"></div>',
+        '$&<ul class="attachments">' + link(9, 'html', 'notice.html') + link(10, 'markdown', 'notes.md') + '</ul>');
+      const pages = {
+        [part(9)]: mail('viewer-html-' + id).replace('phone page', 'viewer html'),
+        [part(10)]: '<p class="canary">viewer markdown</p>\n\n![remote](' + remoteURL + '?page-viewer-markdown-' + id + ')\n',
+      };
+      const P = await threadPage(withAttachment, 'narrow', bodies, { noChip: true, pages });
+      try {
+        if (P.error) throw new Error(P.error);
+        const { D } = P;
+        if (html !== pageHTML && D.body.dataset.images !== 'parts') fails.push('the page is not the phone\'s');
+        const article = D.querySelector('article.message[data-msgid="h2@hostile.test"]');
+        const fr = article.querySelector('iframe.mail');
+        const meta = fr.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
+        const csp = meta ? meta.getAttribute('content') : '';
+        const dirs = {};
+        for (const d of csp.split(';')) { const [n, ...v] = d.trim().split(/\s+/); if (n) dirs[n] = v; }
+        const schemes = Object.values(dirs).flat().filter((x) => (/^[a-z][a-z0-9+.-]*:$/i.test(x) && x !== 'data:') || x.includes('*'));
+        if (wantHTTPS !== schemes.includes('https:') || (!wantHTTPS && schemes.length)) fails.push('frame policy ' + csp);
+        const img = (dirs['img-src'] || [])[0] || '';
+        if (!img.startsWith(D.body.dataset.origin + '/part/personal/')) fails.push('img-src ' + img);
+        if (article.querySelector('button.remote-images')) fails.push('a click-to-load button');
+        const pic = fr.contentDocument.querySelector('img[alt=remote]');
+        if (!wantHTTPS && pic && pic.naturalWidth > 0) fails.push('the remote image loaded');
+        // The attachment viewer, opened on each kind that frames (HTML,
+        // Markdown) as a click opens it: img-src the attachment's own
+        // message's parts and data:, before any click and on either side,
+        // and on the phone no click-to-load.
+        for (const kind of ['html', 'markdown']) {
+          const link = D.querySelector('.attachments a[data-view="' + kind + '"]');
+          link.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+          let vf = null;
+          const shown = () => vf && vf.contentDocument && vf.contentDocument.querySelector('.canary') &&
+            vf.contentDocument.querySelector('.canary').textContent.includes('viewer ' + kind);
+          for (let i = 0; i < 100 && !shown(); i++) {
+            await sleep(50);
+            vf = D.querySelector('dialog iframe');
+          }
+          if (!shown()) { fails.push('the viewer showed no ' + kind + ' frame'); continue; }
+          const vmeta = vf.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
+          const vcsp = vmeta ? vmeta.getAttribute('content') : '';
+          const want = "default-src 'none'; img-src " + D.body.dataset.origin + '/part/personal/h2%40hostile.test/ data:; ' +
+            "style-src 'unsafe-inline'; font-src data:";
+          if (vcsp !== want) fails.push(kind + ' viewer frame policy ' + vcsp);
+          const vbutton = !!D.querySelector('dialog button.remote-images');
+          if (vbutton === (html !== pageHTML)) fails.push(vbutton ? 'a click-to-load button in the ' + kind + ' viewer' : 'the desk ' + kind + ' viewer lost its click-to-load button');
+        }
+        if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
+      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      P.frame.remove();
+      results.push({ id: 'page-' + id, pass: fails.length === 0, fails });
+    }
+    return results;
+  }
+
   // threadPage loads app-thread.html into a same-origin frame of the
   // layout's width, the network stood in for (pageShim), and waits for the
   // HTML message's body and chip.
@@ -1487,10 +1663,16 @@ body { margin: 0; font: 13px monospace; }
   }
 
   function check(r, appHref) {
-    const c = r.c, fails = [];
+    // skips: checks of this case that never ran, each named; the case's
+    // other checks still decide its pass.
+    const c = r.c, fails = [], notes = [], skips = [];
     const res = { id: c.id };
     res.blocked = [...r.blocked];
-    for (const want of c.blocked || []) {
+    if (c.engineWhy) notes.push(engine + ': ' + c.engineWhy);
+    // A CSP violation is seen through a listener on the frame; where those
+    // never run, the run's net log and the servers' logs are the evidence.
+    if (c.blocked && !frameListeners) skips.push('CSP violation events: ' + noListeners);
+    else for (const want of c.blocked || []) {
       if (!res.blocked.some((b) => b.includes(want))) fails.push('no CSP violation for ' + want);
     }
     if (c.click) checkClick(r, appHref, res, fails);
@@ -1514,8 +1696,11 @@ body { margin: 0; font: 13px monospace; }
     if (!res.canary) fails.push('canary not rendered');
 
     const head = q('head'), first = head && head.firstElementChild;
-    const csp = "default-src 'none'; img-src " + origin + (c.partBase || '/part/') + ' data:' +
-      (c.remoteImages ? ' https:' : '') + "; style-src 'unsafe-inline'; font-src data:";
+    // The phone's frame (partsOnly) never has https:, whatever is asked,
+    // and without its message's prefix names nothing of the app's.
+    const parts = c.partBase ? r.appOrigin + c.partBase + ' ' : c.partsOnly ? '' : r.appOrigin + '/part/ ';
+    const csp = "default-src 'none'; img-src " + parts + 'data:' +
+      (c.remoteImages && !c.partsOnly ? ' https:' : '') + "; style-src 'unsafe-inline'; font-src data:";
     if (!first || first.localName !== 'meta' || first.getAttribute('http-equiv') !== 'Content-Security-Policy' ||
         first.getAttribute('content') !== csp) fails.push('CSP meta not first in head');
     if (qa('meta').length !== 3) fails.push('foreign meta survived');
@@ -1532,6 +1717,21 @@ body { margin: 0; font: 13px monospace; }
       }
     }
     const links = [...qa('a, area')];
+    // No link, in any case, may go to the app's own origin (71): compared
+    // here independently of mailframe.js, after the URL parser.
+    const key = (raw) => {
+      try {
+        const u = new URL(String(raw).trim());
+        return u.protocol + '//' + u.hostname.toLowerCase().replace(/\.+$/, '') + ':' + (u.port || (u.protocol === 'https:' ? '443' : '80'));
+      } catch (e) { return null; }
+    };
+    for (const a of links) {
+      for (const name of ['href', 'xlink:href']) {
+        const v = a.getAttribute(name);
+        if (v !== null && key(v) === key(r.appOrigin)) fails.push('a link to the app: ' + v);
+      }
+      if (a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') !== null && key(a.getAttributeNS('http://www.w3.org/1999/xlink', 'href')) === key(r.appOrigin)) fails.push('an xlink to the app');
+    }
     for (const a of links) {
       const href = a.getAttribute('href');
       if (a.getAttribute('target') !== '_blank') fails.push('link target ' + a.getAttribute('target'));
@@ -1541,10 +1741,13 @@ body { margin: 0; font: 13px monospace; }
     const hrefs = links.map((a) => a.getAttribute('href'));
     for (const want of c.links || []) if (!hrefs.includes(want)) fails.push('link lost ' + want);
 
+    // A family name is the same with or without quotes, which engines
+    // serialize differently (WebKit drops them).
+    const unquote = (prop, v) => (prop === 'font-family' && typeof v === 'string' ? v.replace(/"/g, '') : v);
     for (const [sel, prop, value] of c.styles || []) {
       const el = q(sel);
       const got = el && win.getComputedStyle(el).getPropertyValue(prop);
-      if (got !== value) fails.push(sel + ' ' + prop + '=' + got + ' want ' + value);
+      if (unquote(prop, got) !== unquote(prop, value)) fails.push(sel + ' ' + prop + '=' + got + ' want ' + value);
     }
     for (const sel of c.imagesLoaded || []) {
       const els = qa(sel);
@@ -1613,7 +1816,8 @@ body { margin: 0; font: 13px monospace; }
       // body's 8px bottom margin is the only slack expected under the last line.
       if (last && root.clientHeight - last.getBoundingClientRect().bottom > 12) fails.push('frame taller than content');
     }
-    if (c.synthetic === 'keys' && r.keys.join() !== 'j') fails.push('keydown not forwarded: ' + r.keys.join());
+    if (c.synthetic === 'keys' && !frameListeners) skips.push('key forwarding: ' + noListeners);
+    else if (c.synthetic === 'keys' && r.keys.join() !== 'j') fails.push('keydown not forwarded: ' + r.keys.join());
     // JSON-LD (46–53): how many ld+json blocks the sanitize hook captured,
     // and the one declared action they yield, exactly, or none.
     if ('ldBlocks' in c && r.ldBlocks !== c.ldBlocks) fails.push('ldBlocks=' + r.ldBlocks + ' want ' + c.ldBlocks);
@@ -1643,6 +1847,8 @@ body { margin: 0; font: 13px monospace; }
 
     function done() {
       res.fails = fails;
+      res.notes = notes;
+      res.skips = skips;
       res.pass = fails.length === 0;
       return res;
     }

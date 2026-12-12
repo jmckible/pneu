@@ -3,28 +3,32 @@
 package hostile_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"testing"
 )
 
-func TestHostileCorpusInChromium(t *testing.T) {
+// run runs run.sh with engine, skipping when it says the engine or a
+// tool it needs is absent (exit 77).
+func run(t *testing.T, engine string) {
 	if testing.Short() {
-		t.Skip("launches headless chromium")
+		t.Skip("launches a headless browser")
 	}
-	if os.Getenv("CHROMIUM") == "" {
-		if _, err := exec.LookPath("chromium"); err != nil {
-			t.Skip("chromium not installed")
-		}
+	cmd := exec.Command("./run.sh")
+	cmd.Env = append(os.Environ(), "ENGINE="+engine)
+	out, err := cmd.CombinedOutput()
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && ee.ExitCode() == 77 {
+		t.Skipf("%s", out)
 	}
-	for _, bin := range []string{"python3", "openssl"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skip(bin + " not installed")
-		}
-	}
-	out, err := exec.Command("./run.sh").CombinedOutput()
 	t.Logf("\n%s", out)
 	if err != nil {
 		t.Fatalf("run.sh: %v", err)
 	}
 }
+
+func TestHostileCorpusInChromium(t *testing.T) { run(t, "chromium") }
+
+// WebKit is the phone's engine (docs/phone.md, "As built: step 3a"). It
+// runs headless in namespaces of its own, reaching only its loopback.
+func TestHostileCorpusInWebKit(t *testing.T) { run(t, "webkit") }

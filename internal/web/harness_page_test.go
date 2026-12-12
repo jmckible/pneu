@@ -89,6 +89,16 @@ func TestHarnessThreadPage(t *testing.T) {
 	if err := pages["list"].ExecuteTemplate(&lb, "base", list); err != nil {
 		t.Fatal(err)
 	}
+	// The phone's page differs only in data-images, which the harness's
+	// phone check puts in the same place (harness.html pagePhoneChecks).
+	data.PartsOnly = true
+	var pb bytes.Buffer
+	if err := pages["thread"].ExecuteTemplate(&pb, "base", data); err != nil {
+		t.Fatal(err)
+	}
+	if want := bytes.Replace(b.Bytes(), []byte(`<body data-origin=`), []byte(`<body data-images="parts" data-origin=`), 1); !bytes.Equal(pb.Bytes(), want) {
+		t.Fatal("the phone's thread page differs from the desk's by more than data-images")
+	}
 	for path, want := range map[string][]byte{harnessPage: b.Bytes(), harnessList: lb.Bytes()} {
 		if *updateHarness {
 			if err := os.WriteFile(path, want, 0o644); err != nil {

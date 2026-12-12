@@ -44,10 +44,74 @@
 // address itself (PLAN.md, Later). The same goes for redirects: only the
 // first URL is checked here, and CSP allows any https: destination, so an
 // accepted host can bounce the fetch to a receipt tracker.
-(function () {
+(function (global) {
   'use strict';
 
-  var Pneu = (window.Pneu = window.Pneu || {});
+  // ---- pure: the frame's policy (node --test web/mailframe.test.js) --------
+
+  // The frame's CSP. Only this message's parts, not the whole origin: a
+  // same-origin GET to anything else is a request the message has no
+  // business making. No http: even after click-to-load: the desk's app
+  // origin, loopback and the LAN are plain http, and the message's CSS
+  // would reach every one of them.
+  //
+  // partsOnly is the phone's frame (docs/phone.md, "Mail on an HTTPS
+  // origin"): its app origin is https, so https: would let a message fetch
+  // any path of pneu itself, cookie attached, and a redirect from any host
+  // the same. It loads this message's parts and data: and nothing else,
+  // whatever remoteImages says.
+  // An empty partBase (partsOnly with no valid prefix, partBaseFor) names
+  // nothing of the app's: data: alone.
+  function cspFor(origin, remoteImages, partBase, partsOnly) {
+    var img = 'img-src ' + (partBase ? origin + partBase + ' ' : '') + 'data:' + (remoteImages && !partsOnly ? ' https:' : '');
+    return "default-src 'none'; " + img + "; style-src 'unsafe-inline'; font-src data:";
+  }
+
+  // opts.partBase must be an app path under /part/ ending in '/', already
+  // percent-encoded (callers escape the account and Message-ID), and stable
+  // under URL normalisation, so a Message-ID of '..' can't turn the prefix
+  // into something else. Anything else falls back to the whole part
+  // endpoint on the desk, and on the phone (partsOnly) to nothing: '', no
+  // app source at all, since there the whole endpoint is every account's
+  // parts on an https origin. It lands in a CSP source expression, so ';',
+  // ',', quotes and whitespace are refused outright.
+  var PART_BASE_OK = /^\/part\/[A-Za-z0-9\-._~%!$&()*+=:@\/]*\/$/;
+  function partBaseFor(raw, origin, partsOnly) {
+    var none = partsOnly ? '' : '/part/';
+    if (typeof raw !== 'string' || !PART_BASE_OK.test(raw)) return none;
+    try {
+      if (new URL(raw, origin).pathname !== raw) return none;
+    } catch (e) { return none; }
+    return raw;
+  }
+
+  // appLink: does a link's URL go to the app itself (origin, the page's
+  // data-origin: the desk's, a client's, or on the phone the listener's)?
+  // The frame keeps allow-same-origin, so a link's initiator is the app,
+  // and the tab it opens is a same-origin navigation with the session
+  // cookie: a click would run any GET route as the user. No mail has a
+  // reason to link there. Compared after URL parsing (case, userinfo,
+  // percent-encoded hosts, tabs, newlines and default ports are the
+  // parser's), with trailing dots dropped, so no spelling of the origin
+  // passes for another.
+  function appLink(raw, origin) {
+    var u, o;
+    try { u = new URL(String(raw).trim()); o = new URL(origin); } catch (e) { return false; }
+    // (The parser leaves port empty for the scheme's default.)
+    var key = function (x) {
+      return x.protocol + '//' + x.hostname.toLowerCase().replace(/\.+$/, '') + ':' + x.port;
+    };
+    return key(u) === key(o);
+  }
+
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { cspFor: cspFor, partBaseFor: partBaseFor, appLink: appLink };
+    return;
+  }
+
+  // ---- DOM --------------------------------------------------------------------
+
+  var Pneu = (global.Pneu = global.Pneu || {});
 
   var SANDBOX = 'allow-same-origin allow-popups allow-popups-to-escape-sandbox';
   var MAX_HEIGHT = 60000; // stops a vh-driven layout from growing the frame forever
@@ -115,30 +179,6 @@
   var matches = Element.prototype.matches;
   function allSelf(root, selector) {
     return (matches.call(root, selector) ? [root] : []).concat(all(root, selector));
-  }
-
-  function cspFor(origin, remoteImages, partBase) {
-    // Only this message's parts, not the whole origin: a same-origin GET to
-    // anything else is a request the message has no business making. No
-    // http: even after click-to-load: the app origin, loopback and the LAN
-    // are plain http, and the message's CSS would reach every one of them.
-    var img = 'img-src ' + origin + partBase + ' data:' + (remoteImages ? ' https:' : '');
-    return "default-src 'none'; " + img + "; style-src 'unsafe-inline'; font-src data:";
-  }
-
-  // opts.partBase must be an app path under /part/ ending in '/', already
-  // percent-encoded (callers escape the account and Message-ID), and stable
-  // under URL normalisation, so a Message-ID of '..' can't turn the prefix
-  // into something else. Anything else falls back to the whole part
-  // endpoint. It lands in a CSP source expression, so ';', ',', quotes and
-  // whitespace are refused outright.
-  var PART_BASE_OK = /^\/part\/[A-Za-z0-9\-._~%!$&()*+=:@\/]*\/$/;
-  function partBaseFor(raw, origin) {
-    if (typeof raw !== 'string' || !PART_BASE_OK.test(raw)) return '/part/';
-    try {
-      if (new URL(raw, origin).pathname !== raw) return '/part/';
-    } catch (e) { return '/part/'; }
-    return raw;
   }
 
   // Hosts no mail image may name: IP literals of any range, and localhost.
@@ -245,7 +285,7 @@
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     if (u.origin === ctx.origin) {
       var mine = t !== undefined || ctx.parts[u.href];
-      return mine && u.pathname.indexOf(ctx.partBase) === 0 ? v : null;
+      return mine && ctx.partBase && u.pathname.indexOf(ctx.partBase) === 0 ? v : null;
     }
     if (localHost(u.hostname)) return null;
     if (receiptHost(u.hostname)) return null;
@@ -614,11 +654,13 @@
     // Links: only explicit http(s)/mailto survive, all open in a new tab
     // without opener or referrer (17). Relative and fragment hrefs are
     // dropped: they resolve against the app page (07, 30), and a fragment
-    // can't scroll a frame that is sized to its content anyway.
+    // can't scroll a frame that is sized to its content anyway. So is any
+    // link to the app's own origin, however spelled (appLink, 71): its
+    // text stays.
     all(root, 'a, area').forEach(function (el) {
       ['href', 'xlink:href'].forEach(function (name) {
         var raw = getAttr.call(el, name);
-        if (raw !== null && !LINK_OK.test(raw.trim())) removeAttr.call(el, name);
+        if (raw !== null && (!LINK_OK.test(raw.trim()) || appLink(raw, ctx.origin))) removeAttr.call(el, name);
       });
       setAttr.call(el, 'target', '_blank');
       setAttr.call(el, 'rel', 'noopener noreferrer');
@@ -797,8 +839,9 @@
     });
     var ctx = {
       cids: cids, origin: origin, base: base, parts: parts,
-      partBase: partBaseFor(opts.partBase, origin),
-      remoteImages: !!opts.remoteImages,
+      partBase: partBaseFor(opts.partBase, origin, !!opts.partsOnly),
+      remoteImages: !!opts.remoteImages && !opts.partsOnly,
+      partsOnly: !!opts.partsOnly,
       colors: false, // set by postProcess: the mail declares its own colors
     };
 
@@ -826,7 +869,7 @@
       head = doc.createElement('head');
       root.insertBefore(head, root.firstChild);
     }
-    var csp = cspFor(origin, ctx.remoteImages, ctx.partBase);
+    var csp = cspFor(origin, ctx.remoteImages, ctx.partBase, ctx.partsOnly);
     function meta(attr, name, content) {
       var m = doc.createElement('meta');
       setAttr.call(m, attr, name);
@@ -939,10 +982,14 @@
   //   origin  the app origin, for img-src and the same-origin checks
   //   opts.remoteImages  relax img-src to https: (the default in app.js;
   //                      spam and trash only after a click)
+  //   opts.partsOnly     the phone's frame: this message's parts and data:
+  //                      only, remoteImages ignored (cspFor)
   //   opts.partBase      this message's part prefix, e.g.
   //                      '/part/personal/' + encodeURIComponent(msgid) + '/'
   //                      (matching the server's url.PathEscape). Narrows
-  //                      img-src and the same-origin filter; default /part/.
+  //                      img-src and the same-origin filter; missing or
+  //                      invalid, /part/ on the desk and nothing (data:
+  //                      only) with partsOnly.
   //   opts.frame         re-render into this existing iframe
   //   opts.onKeydown     receives keydown events from inside the frame
   //   opts.onKeyup       receives keyup events from inside the frame
@@ -987,4 +1034,4 @@
 
   Pneu.assembleMailDocument = assemble;
   Pneu.MAILFRAME_SANDBOX = SANDBOX;
-})();
+})(this);

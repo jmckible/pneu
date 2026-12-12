@@ -112,6 +112,16 @@ var viewByType = map[string]string{
 	"application/zip": "zip",
 }
 
+// partView is the viewer kind of a part of effective type mt on the desk
+// or, phone, on the phone, where /part serves a PDF as a sandboxed
+// attachment (partInline) that no frame can show: download-only there.
+func partView(mt string, phone bool) string {
+	if k := viewKind(mt); !(phone && k == "pdf") {
+		return k
+	}
+	return ""
+}
+
 // viewKind is the viewer that shows a part of effective type mt, or "".
 func viewKind(mt string) string {
 	if k, ok := viewByType[mt]; ok {

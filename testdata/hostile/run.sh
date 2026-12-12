@@ -4,13 +4,15 @@
 #
 #   go test ./testdata/hostile        # `go test ./...` skips testdata/
 #   testdata/hostile/run.sh           # directly; CHROMIUM=/path overrides
+#   ENGINE=webkit testdata/hostile/run.sh   # the same corpus in WebKitGTK
 #
 # Serves the repo root on a throwaway 127.0.0.1 port (the harness origin, which
 # plays the app origin), plus an https server mapped to remote.test (the
 # click-to-load image host: not an IP literal, not localhost, and https, which
-# is all the relaxed img-src allows). Loads harness.html in headless Chromium
-# (it renders every case in cases.json through web/static/mailframe.js, the
-# file the app ships), and fails if
+# is all the relaxed img-src allows; its /redirect/ answers 302 to the harness
+# origin's /landed/, case 67). Loads harness.html in headless Chromium, or in
+# WebKitGTK (webkit.py; below), and it renders every case in cases.json
+# through web/static/mailframe.js, the file the app ships. Fails if
 #   - any case's checks fail (see harness.html), or top.__pwned is set,
 #   - the net log mentions tracker.invalid or a receipt-tracker host from
 #     case 38 at all (a blocked request still leaked), or the harness
@@ -19,27 +21,100 @@
 #     and LAN cases, 36–37),
 #   - the harness origin served anything but the harness's own files,
 #     /web/static/, /part/, and the thread page's /static/ and /theme.css
-#     (app-path cases, 30 and 35: /status, /events),
-#     or the https server anything but the pixel.
+#     (app-path cases, 30 and 35: /status, /events; 67's /landed/), or the
+#     https server anything but the pixel, the parts a phone case's app
+#     origin serves (68), the desk thread page's remote image and 67's
+#     desk redirects. A phone case's redirect landing fails it.
 #
-# RUN_SH_KEEP=1 keeps the temp dir (net.json, dom.html, http.log, chromium.log).
+# WebKit runs in namespaces of its own (unshare: user, network, mount, pid),
+# so it reaches nothing but this loopback: a fresh network namespace with
+# only lo, name lookups only through files and a recording DNS listener on
+# 127.0.0.1 (nsswitch and resolv.conf replaced, the host's resolved and
+# avahi sockets hidden), every host but 127.0.0.1 through a recording proxy
+# that tunnels only remote.test, and its display a private broadwayd. Every
+# process it starts dies with the namespace. Its net log is the requests the
+# page started (every frame's), the proxy's log and the DNS listener's.
+#
+# Exit 77: the engine or a tool it needs isn't installed (harness_test.go
+# skips); anything else non-zero is a failure.
+#
+# RUN_SH_KEEP=1 keeps the temp dir (net.json or webkit.json, dom.html,
+# http.log, https.log, proxy.log, dns.log, the browser's log).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
-chromium=${CHROMIUM:-$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)}
-[[ -x $chromium ]] || { echo "run.sh: chromium not found" >&2; exit 2; }
+engine=${ENGINE:-chromium}
 
-command -v openssl >/dev/null || { echo "run.sh: openssl not found" >&2; exit 2; }
+case $engine in
+chromium)
+  chromium=${CHROMIUM:-$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)}
+  [[ -x $chromium ]] || { echo "run.sh: chromium not found" >&2; exit 77; }
+  ;;
+webkit)
+  if [[ -z ${PNEU_HOSTILE_NS:-} ]]; then
+    for bin in unshare ip broadwayd python3; do
+      command -v "$bin" >/dev/null || { echo "run.sh: $bin not found" >&2; exit 77; }
+    done
+    python3 -I -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1'); from gi.repository import WebKit2" 2>/dev/null ||
+      { echo "run.sh: WebKitGTK 4.1 with Python GObject bindings not found" >&2; exit 77; }
+    unshare --user --map-root-user --net --mount --pid --fork --mount-proc true 2>/dev/null ||
+      { echo "run.sh: unprivileged namespaces unavailable" >&2; exit 77; }
+    exec unshare --user --map-root-user --net --mount --pid --fork --mount-proc \
+      env PNEU_HOSTILE_NS=1 "${BASH_SOURCE[0]}" "$@"
+  fi
+  ;;
+*) echo "run.sh: ENGINE is chromium or webkit" >&2; exit 2 ;;
+esac
+
+for bin in openssl python3; do
+  command -v "$bin" >/dev/null || { echo "run.sh: $bin not found" >&2; exit 77; }
+done
 
 tmp=$(mktemp -d)
 servers=()
 cleanup() {
   for s in "${servers[@]}"; do kill "$s" 2>/dev/null || true; done
-  rm -rf "$tmp/profile"
+  rm -rf "$tmp/profile" "$tmp/home"
   if [[ -n ${RUN_SH_KEEP:-} ]]; then echo "run.sh: kept $tmp" >&2; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
+
+if [[ -n ${PNEU_HOSTILE_NS:-} ]]; then
+  # Inside the namespaces: only loopback, and no way to a name server but ours.
+  ip link set lo up
+  printf 'hosts: files dns\n' >"$tmp/nsswitch.conf"
+  mount --bind "$tmp/nsswitch.conf" /etc/nsswitch.conf
+  private=()
+  for d in /run/systemd/resolve /run/avahi-daemon /run/nscd /run/dbus; do
+    if [[ -d $d ]]; then
+      mount -t tmpfs tmpfs "$d"
+      private+=("$(realpath -m "$d")")
+    fi
+  done
+  printf 'nameserver 127.0.0.1\n' >"$tmp/resolv.conf"
+  # resolv.conf, as the resolver will find it: bound over where it is, or
+  # (resolved's stub, hidden by the tmpfs above) written inside one of
+  # those private mounts. Never anywhere else: this mount namespace's
+  # writes to a plain directory are the real filesystem's.
+  # realpath -m: a dangling link, even through a missing directory,
+  # resolves (readlink -f would fail under set -e before the check below).
+  rc=$(realpath -m /etc/resolv.conf)
+  if [[ -e $rc ]]; then
+    mount --bind "$tmp/resolv.conf" "$rc"
+  else
+    inside=
+    for d in "${private[@]}"; do [[ $rc == "$d"/* ]] && inside=1; done
+    if [[ -z $inside ]]; then
+      echo "run.sh: /etc/resolv.conf points at $rc, which doesn't exist and isn't in a private mount; not running WebKit" >&2
+      exit 77
+    fi
+    mkdir -p "$(dirname "$rc")"
+    cp "$tmp/resolv.conf" "$rc"
+  fi
+  printf '127.0.0.1 localhost\n' >"$tmp/hosts"
+  mount --bind "$tmp/hosts" /etc/hosts
+fi
 
 # The served tree is the repo root plus /part/, because the frame's CSP only
 # allows images under the app's part endpoint path: /part/harness-pixel.svg
@@ -59,18 +134,36 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
   -addext subjectAltName=DNS:remote.test \
   -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
 
-# Port 0: each server picks a free port and prints it.
-python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$tmp/site" >"$tmp/http.log" 2>&1 &
-servers+=($!)
-python3 -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" >"$tmp/https.log" 2>&1 <<'PY' &
-import functools, http.server, ssl, sys
-site, cert, key = sys.argv[1:4]
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
-    functools.partial(http.server.SimpleHTTPRequestHandler, directory=site))
-ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain(cert, key)
-srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-print(f"Serving HTTPS on 127.0.0.1 port {srv.server_address[1]} (https)", flush=True)
+# Port 0: each server picks a free port and prints it. Both log every
+# request line. The harness origin plays the app for 67's /landed/: it
+# answers as pneu's Auth does (internal/web/auth.go fromElsewhere, which
+# TestCrossSiteRefused pins), refusing a request another site started
+# unless it is a top-level document navigation, and logs the request's
+# fetch metadata, whether the harness's SameSite=Strict cookie came with
+# it, and its answer.
+python3 -I -u - "$tmp/site" >"$tmp/http.log" 2>&1 <<'PY' &
+import functools, http.server, sys, threading
+lock = threading.Lock()
+def log(line):
+    with lock:
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        log("%s - - [%s] %s" % (self.address_string(), self.log_date_time_string(), fmt % args))
+    def do_GET(self):
+        if self.path.startswith("/landed/"):
+            h = lambda k: self.headers.get(k) or "-"
+            navigation = h("Sec-Fetch-Mode") == "navigate" and h("Sec-Fetch-Dest") == "document"
+            refused = h("Sec-Fetch-Site") in ("cross-site", "same-site") and not navigation
+            log("LANDED %s site=%s mode=%s dest=%s cookie=%s answer=%d" % (
+                self.path, h("Sec-Fetch-Site"), h("Sec-Fetch-Mode"), h("Sec-Fetch-Dest"),
+                "pneu-harness=1" in (self.headers.get("Cookie") or ""), 403 if refused else 404))
+            self.send_error(403 if refused else 404)
+            return
+        return super().do_GET()
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=sys.argv[1]))
+print(f"Serving HTTP on 127.0.0.1 port {srv.server_address[1]} (http)", flush=True)
 srv.serve_forever()
 PY
 servers+=($!)
@@ -86,40 +179,184 @@ port_of() {
   echo "$p"
 }
 port=$(port_of "$tmp/http.log")
+
+python3 -I -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" "$port" >"$tmp/https.log" 2>&1 <<'PY' &
+import functools, http.server, ssl, sys
+site, cert, key, port = sys.argv[1:5]
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        # 67: a remote image that redirects into the app origin.
+        if self.path.startswith("/redirect/"):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:%s/landed/%s" % (port, self.path[len("/redirect/"):]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        return super().do_GET()
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=site))
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(cert, key)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+print(f"Serving HTTPS on 127.0.0.1 port {srv.server_address[1]} (https)", flush=True)
+srv.serve_forever()
+PY
+servers+=($!)
 sport=$(port_of "$tmp/https.log")
 
-url="http://127.0.0.1:$port/testdata/hostile/harness.html?https=$sport"
-# The time budget is virtual (it passes only while the page is idle, so it
-# costs no wall time): the app-document checks after the cases wait on many
-# timers, and the page is dumped when it runs out.
-# Every other name resolves to nothing: case 38 names real receipt-tracker
-# hosts, and a leak must show up in the net log without reaching them.
-"$chromium" --headless=new --disable-gpu --no-sandbox \
-  --user-data-dir="$tmp/profile" --no-first-run --disable-background-networking \
-  --disable-component-update --disable-sync --disable-default-apps \
-  --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
-  --disable-popup-blocking \
-  --virtual-time-budget=300000 --log-net-log="$tmp/net.json" \
-  --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
-  echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
+url="http://127.0.0.1:$port/testdata/hostile/harness.html?https=$sport&engine=$engine"
 
-python3 - "$tmp/dom.html" "$tmp/net.json" "$tmp/http.log" "$tmp/https.log" "$here/cases.json" "$port" "$sport" <<'PY'
-import html, json, re, sys
+if [[ $engine == chromium ]]; then
+  # The time budget is virtual (it passes only while the page is idle, so it
+  # costs no wall time): the app-document checks after the cases wait on many
+  # timers, and the page is dumped when it runs out.
+  # Every other name resolves to nothing: case 38 names real receipt-tracker
+  # hosts, and a leak must show up in the net log without reaching them.
+  "$chromium" --headless=new --disable-gpu --no-sandbox \
+    --user-data-dir="$tmp/profile" --no-first-run --disable-background-networking \
+    --disable-component-update --disable-sync --disable-default-apps \
+    --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
+    --disable-popup-blocking \
+    --virtual-time-budget=300000 --log-net-log="$tmp/net.json" \
+    --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
+    echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
+  netin="$tmp/net.json"
+else
+  # The recording DNS listener: every name asked is logged, none answered.
+  python3 -I -u - >"$tmp/dns.log" 2>&1 <<'PY' &
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", 53))
+print("dns listening", flush=True)
+while True:
+    d, a = s.recvfrom(4096)
+    labels, i = [], 12
+    while i < len(d) and d[i]:
+        labels.append(d[i + 1:i + 1 + d[i]].decode("ascii", "replace"))
+        i += 1 + d[i]
+    print("QUERY " + ".".join(labels), flush=True)
+    # REFUSED, so the resolver gives up at once.
+    s.sendto(d[:2] + bytes([0x81, 0x85]) + d[4:6] + b"\0\0\0\0\0\0" + d[12:i + 5], a)
+PY
+  dnspid=$!
+  servers+=($dnspid)
+  # A failed bind must not read as zero queries: the listener says it is
+  # up, and answers a probe (logged as such) before WebKit starts and
+  # after it ends, so a recorder that died meanwhile fails the run too.
+  dns_probe() {
+    python3 -I - "$1" <<'PY'
+import socket, sys
+q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"".join(
+    bytes([len(l)]) + l.encode() for l in sys.argv[1].split(".")) + b"\x00\x00\x01\x00\x01"
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(2)
+s.sendto(q, ("127.0.0.1", 53))
+d, _ = s.recvfrom(512)
+sys.exit(0 if d[:2] == b"\x12\x34" and d[3] & 0x0f == 5 else 1)
+PY
+  }
+  dns_alive() {
+    kill -0 "$dnspid" 2>/dev/null && dns_probe "$1" && grep -qx "QUERY $1" "$tmp/dns.log" ||
+      { echo "run.sh: the DNS recorder is not answering ($1)" >&2; cat "$tmp/dns.log" >&2; exit 2; }
+  }
+  for _ in $(seq 100); do grep -qx "dns listening" "$tmp/dns.log" && break; sleep 0.05; done
+  grep -qx "dns listening" "$tmp/dns.log" || { echo "run.sh: the DNS recorder did not start" >&2; cat "$tmp/dns.log" >&2; exit 2; }
+  dns_alive probe-before.pneu-harness.invalid
+  # The recording proxy: every request line is logged; only a CONNECT to
+  # remote.test:<https port> is tunnelled, to the https server.
+  python3 -I -u - "$sport" >"$tmp/proxy.log" 2>&1 <<'PY' &
+import http.server, select, socket, sys, threading
+sport = sys.argv[1]
+lock = threading.Lock()
+def log(line):
+    with lock:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+class P(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def refuse(self):
+        log("PROXY %s %s" % (self.command, self.path))
+        self.send_error(403)
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_OPTIONS = refuse
+    def do_CONNECT(self):
+        log("PROXY CONNECT %s" % self.path)
+        if self.path != "remote.test:" + sport:
+            self.send_error(403)
+            return
+        up = socket.create_connection(("127.0.0.1", int(sport)))
+        self.send_response(200)
+        self.end_headers()
+        a, b = self.connection, up
+        try:
+            while True:
+                r, _, _ = select.select([a, b], [], [], 30)
+                if not r:
+                    break
+                for s in r:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    (b if s is a else a).sendall(data)
+        finally:
+            up.close()
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), P)
+print(f"Serving PROXY on 127.0.0.1 port {srv.server_address[1]} (proxy)", flush=True)
+srv.serve_forever()
+PY
+  servers+=($!)
+  pport=$(port_of "$tmp/proxy.log")
+  mkdir -p "$tmp/home" "$tmp/run"
+  chmod 700 "$tmp/run"
+  # Its socket goes in the private runtime dir, never the user's.
+  env -i XDG_RUNTIME_DIR="$tmp/run" PATH=/usr/bin:/bin \
+    broadwayd --port 18085 --address 127.0.0.1 :5 >"$tmp/broadwayd.log" 2>&1 &
+  servers+=($!)
+  # (an abstract socket, named after the runtime dir: nothing on disk.)
+  for _ in $(seq 100); do grep -q "^Listening on $tmp/run/" "$tmp/broadwayd.log" && break; sleep 0.05; done
+  grep -q "^Listening on $tmp/run/" "$tmp/broadwayd.log" || { echo "run.sh: broadwayd did not start" >&2; cat "$tmp/broadwayd.log" >&2; exit 2; }
+  env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_CACHE_HOME="$tmp/home/.cache" \
+    XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
+    PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 NO_AT_BRIDGE=1 \
+    GST_REGISTRY_UPDATE=no \
+    timeout 300 python3 -I "$here/webkit.py" "$url" "$pport" "$tmp/webkit.json" >"$tmp/webkit.log" 2>&1 || {
+    echo "run.sh: webkit failed" >&2; tail -n 20 "$tmp/webkit.log" >&2; exit 1; }
+  dns_alive probe-after.pneu-harness.invalid
+  netin="$tmp/webkit.json"
+fi
+
+python3 -I - "$engine" "$netin" "$tmp" "$here/cases.json" "$port" "$sport" <<'PY'
+import html, json, os, re, sys
 from urllib.parse import urlsplit
 
-dom = open(sys.argv[1], encoding="utf-8").read()
-net = open(sys.argv[2], encoding="utf-8", errors="replace").read()
-http_log = open(sys.argv[3], encoding="utf-8", errors="replace").read()
-https_log = open(sys.argv[4], encoding="utf-8", errors="replace").read()
-cases = json.load(open(sys.argv[5], encoding="utf-8"))
-port, sport = sys.argv[6], sys.argv[7]
+engine, netin, tmp, cases_path, port, sport = sys.argv[1:7]
+read = lambda name: open(os.path.join(tmp, name), encoding="utf-8", errors="replace").read() if os.path.exists(os.path.join(tmp, name)) else ""
+http_log, https_log = read("http.log"), read("https.log")
+cases = json.load(open(cases_path, encoding="utf-8"))
 ok = True
 
-m = re.search(r'<pre id="results">(.*?)</pre>', dom, re.S)
+if engine == "chromium":
+    dom = read("dom.html")
+    net = read("net.json")
+    m = re.search(r'<pre id="results">(.*?)</pre>', dom, re.S)
+    raw = html.unescape(m.group(1)) if m else None
+else:
+    wk = json.load(open(netin, encoding="utf-8"))
+    print("engine:", wk.get("engine"))
+    if wk.get("error"):
+        print("FAIL webkit:", wk["error"])
+        sys.exit(1)
+    raw = wk.get("results")
+    proxy_log = read("proxy.log")
+    # run.sh's own liveness probes aside.
+    dns_log = "\n".join(l for l in read("dns.log").splitlines()
+                         if l not in ("QUERY probe-before.pneu-harness.invalid", "QUERY probe-after.pneu-harness.invalid"))
+    # The page's requests, the proxy's and the name server's: one text the
+    # leak check reads whole, as it reads Chromium's net log.
+    net = "\n".join(wk.get("requests", [])) + "\n" + proxy_log + "\n" + dns_log
 try:
-    res = json.loads(html.unescape(m.group(1)))
+    res = json.loads(raw)
 except Exception as e:
-    print("FAIL no harness results:", e, (m.group(1)[:200] if m else "no #results"))
+    print("FAIL no harness results:", e, (raw or "no #results")[:200])
     sys.exit(1)
 if "error" in res:
     print("FAIL harness error:", res["error"])
@@ -127,13 +364,57 @@ if "error" in res:
 
 print(f"{'case':<32} {'result':<6} {'canary':<6} {'height':>7} {'csp':>4}  notes")
 for c in res["cases"]:
-    print(f"{c['id']:<32} {'pass' if c['pass'] else 'FAIL':<6} {str(c.get('canary', '-')).lower():<6} "
-          f"{c.get('height', 0):>7} {len(c.get('blocked', [])):>4}  {'; '.join(c['fails'])}")
+    result = "skip" if c.get("skipped") else "pass" if c["pass"] else "FAIL"
+    print(f"{c['id']:<32} {result:<6} {str(c.get('canary', '-')).lower():<6} "
+          f"{c.get('height', 0):>7} {len(c.get('blocked', [])):>4}  "
+          f"{'; '.join(c['fails'] + ['skipped: ' + n for n in c.get('skips', [])] + ['note: ' + n for n in c.get('notes', [])])}")
 if res["pwned"] is not None:
     print("FAIL top.__pwned =", res["pwned"])
 if res["appScrollsHorizontally"]:
     print("FAIL the harness page scrolls horizontally")
 ok = res["pass"]
+
+# Whether the app's listeners on a mail frame run is the engine's, and
+# pinned: Chromium runs them (so it may skip nothing), WebKit doesn't (so
+# it skips exactly the checks that observe through one). A change either
+# way fails here rather than passing quietly.
+listeners = {"chromium": True, "webkit": False}[engine]
+print("frame listeners run:", res.get("frameListeners"), "(expected", str(listeners) + ")")
+if res.get("frameListeners") is not listeners:
+    ok = False
+    print("FAIL frame listeners: expected", listeners, "in", engine)
+skipped = [(c["id"], s) for c in res["cases"] for s in c.get("skips", [])]
+whole = [c["id"] for c in res["cases"] if c.get("skipped")]
+# The exact inventory of what each engine can't check, (case, check):
+# anything missing from it or added to it fails, as does a case that is
+# wholly skipped but shouldn't be.
+why = ": listeners on a frame without allow-scripts never run in this engine"
+inventory = {"chromium": set(), "webkit": {
+    (cid, "CSP violation events" + why) for cid in (
+        "14-tracking-pixel", "67-phone-redirect-to-app", "69-attachment-html", "69-phone-attachment-html",
+        "70-attachment-markdown", "70-phone-attachment-markdown", "harness-remote-off", "harness-phone-remote")} | {
+    ("harness-key-forward", "key forwarding" + why),
+    ("page-narrow-o-from-frame", "o typed in a frame" + why),
+    ("page-split-o-from-frame", "o typed in a frame" + why),
+    ("page-attn-frame-sender", "m typed in a frame" + why)}}[engine]
+expected_whole = {cid for cid, _ in inventory if cid.startswith("page-")}
+if set(skipped) != inventory or len(skipped) != len(inventory):
+    ok = False
+    print("FAIL skipped checks differ from", engine + "'s inventory:")
+    for x in sorted(set(skipped) - inventory):
+        print("    unexpected:", x)
+    for x in sorted(inventory - set(skipped)):
+        print("    missing:", x)
+if set(whole) != expected_whole:
+    ok = False
+    print("FAIL wholly skipped checks:", sorted(whole), "expected", sorted(expected_whole))
+# A recorded failure fails the run, whatever else the case says.
+failed = [c["id"] for c in res["cases"] if c.get("fails")]
+if failed:
+    ok = False
+    print("FAIL cases with failures:", ", ".join(failed))
+for cid, why in skipped:
+    print("skipped:", cid, "-", why)
 
 # Raw text, not parsed events: a DNS lookup, preconnect or blocked request
 # that names the host anywhere is a leak.
@@ -153,24 +434,35 @@ if hits:
 # Report every URL request to a host other than 127.0.0.1. Chromium's own
 # background services (component updater, account check) appear even with
 # --disable-background-networking; they are listed apart, not failed.
-try:
-    log = json.loads(net)
-    start = log["constants"]["logEventTypes"]["URL_REQUEST_START_JOB"]
-    urls = {e["params"]["url"] for e in log["events"]
-            if e["type"] == start and "url" in e.get("params", {})}
-except Exception:
-    urls = set(re.findall(r'"url":"([^"]+)"', net))
+if engine == "chromium":
+    try:
+        log = json.loads(net)
+        start = log["constants"]["logEventTypes"]["URL_REQUEST_START_JOB"]
+        urls = {e["params"]["url"] for e in log["events"]
+                if e["type"] == start and "url" in e.get("params", {})}
+    except Exception:
+        urls = set(re.findall(r'"url":"([^"]+)"', net))
+else:
+    urls = set(wk.get("requests", []))
+    # The proxy saw everything that left for another host: only the tunnel
+    # to remote.test may appear, and no name may have been looked up.
+    for line in proxy_log.splitlines():
+        if line.startswith("PROXY ") and line != "PROXY CONNECT remote.test:" + sport:
+            urls.add("proxy://" + line.split(" ", 2)[-1].replace("http://", "").split("/")[0])
+    for line in dns_log.splitlines():
+        if line.startswith("QUERY "):
+            urls.add("dns://" + line[6:])
 browser = re.compile(r"(^|\.)(google\.com|googleapis\.com|gvt1\.com|gstatic\.com)$")
 expected = {f"127.0.0.1:{port}", f"remote.test:{sport}"}
 page, background = set(), set()
 for u in urls:
     parts = urlsplit(u)
-    if parts.scheme not in ("http", "https"):
+    if parts.scheme not in ("http", "https", "proxy", "dns"):
         continue
     host = parts.hostname or ""
-    if parts.netloc in expected:
+    if parts.scheme in ("http", "https") and parts.netloc in expected:
         continue
-    (background if browser.search(host) else page).add(parts.netloc)
+    (background if engine == "chromium" and browser.search(host) else page).add(u if parts.scheme in ("proxy", "dns") else parts.netloc)
 if page:
     ok = False
     print("FAIL requests to hosts other than the harness servers:", ", ".join(sorted(page)))
@@ -181,7 +473,9 @@ if background:
 # origin, so anything outside the harness's own files, /web/static/,
 # /static/, /theme.css and /part/ is a message reaching an app endpoint (30,
 # 35). The thread page's own network (its body fetch, /events) never leaves
-# it: the harness stands in for it.
+# it: the harness stands in for it. 67's desk redirect lands (the desk's
+# img-src allows https:, and CSP ignores a source's path after a redirect)
+# and must be refused there (below); the phone's never may leave.
 def requested(log):
     return [m.group(1) for m in re.finditer(r'"[A-Z]+ (\S+) HTTP/[\d.]+"', log)]
 harness = {"/testdata/hostile/" + f for f in
@@ -189,19 +483,49 @@ harness = {"/testdata/hostile/" + f for f in
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
 stray = [p for p in requested(http_log)
-         if p.split("?")[0] not in harness and not p.startswith(("/web/static/", "/static/", "/part/"))]
-stray += ["https " + p for p in requested(https_log) if p != "/testdata/hostile/harness-pixel.svg"]
+         if p.split("?")[0] not in harness and not p.startswith(("/web/static/", "/static/", "/part/", "/landed/67-redirect-to-app-"))]
+# The https server: the pixel, the parts a phone case's app origin serves
+# (68), the desk page's own remote image, and the desk's redirects (67).
+https_ok = {"/testdata/hostile/harness-pixel.svg", "/testdata/hostile/harness-pixel.svg?page-desk-shown",
+            "/part/harness-pixel.svg", "/part/personal/m%40hostile.test/harness-pixel.svg"}
+stray += ["https " + p for p in requested(https_log)
+          if p not in https_ok and not p.startswith("/redirect/67-redirect-to-app-")]
 if stray:
     ok = False
     print("FAIL unexpected requests to the harness servers:")
     for p in stray:
         print("   ", p)
+# 67: each of the desk's three remote URLs (an image, a <style> url(), a
+# style attribute's url()) reaches the remote host, is redirected, arrives
+# at the app origin as another site's image fetch, and is refused there.
+# What comes with it is pinned per engine: Chromium sends the strict cookie
+# along a cross-site redirect, WebKit doesn't. The phone's never leaves the
+# frame: neither hop sees it.
+cookie_sent = {"chromium": "True", "webkit": "False"}[engine]
+landed = [l[7:] for l in http_log.splitlines() if l.startswith("LANDED ")]
+for v in ("img", "style", "attr"):
+    path = "/landed/67-redirect-to-app-" + v
+    lines = [l for l in landed if l.split()[0] == path]
+    want = f"{path} site=cross-site mode=no-cors dest=image cookie={cookie_sent} answer=403"
+    if "/redirect/67-redirect-to-app-" + v not in requested(https_log):
+        ok = False
+        print("FAIL 67: the desk's", v, "never reached the remote host")
+    if not lines or any(l != want for l in lines):
+        ok = False
+        print("FAIL 67: the desk's", v, "at the app origin:", lines or "never arrived", "want", want)
+    else:
+        print("note: 67's desk", v, "refused at the app origin:", lines[0])
+phone = [l for l in landed if "67-phone" in l] + ["https " + p for p in requested(https_log) if "67-phone" in p]
+if phone:
+    ok = False
+    print("FAIL 67: the phone's redirect left the frame:", phone)
 if not requested(http_log):
     ok = False
     print("FAIL empty http.log")
 
-total = len(res["cases"])
-passed = sum(c["pass"] for c in res["cases"])
-print(f"{'PASS' if ok else 'FAIL'}: {passed}/{total} cases, leak hits: {len(hits)}, stray requests: {len(stray)}")
+ran = [c for c in res["cases"] if not c.get("skipped")]
+passed = sum(c["pass"] for c in ran)
+print(f"{'PASS' if ok else 'FAIL'} ({engine}): {passed}/{len(ran)} cases, {len(whole)} skipped whole, "
+      f"{len(skipped)} checks skipped, leak hits: {len(hits)}, stray requests: {len(stray)}")
 sys.exit(0 if ok else 1)
 PY

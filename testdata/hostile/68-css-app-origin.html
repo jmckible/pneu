@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>css url to the app origin</title>
+<style>
+@import url(http://app.origin/status?68-import);
+.canary { color: #2d6a82; }
+.a { background: url(http://app.origin/status?68-style); height: 8px; }
+.b { background-image: image-set("http://app.origin/events?68-image-set" 1x); height: 8px; }
+@media all { .c { background: url('http://app.origin/status?68-media'); height: 8px; } }
+.d { --u: url(http://app.origin/status?68-custom-property); background-image: var(--u); height: 8px; }
+.e { cursor: url(http://app.origin/status?68-cursor), auto; list-style-image: url(http://app.origin/status?68-list); }
+@font-face { font-family: Pneu68; src: url(http://app.origin/status?68-font); }
+.f { font-family: Pneu68, sans-serif; }
+</style>
+</head>
+<body>
+<p class="canary">68 CSS into the app origin, by absolute URL: this paragraph must be teal; no app endpoint is requested, on the desk or on the phone, and this message's own part still loads.</p>
+<div style="background:url(http://app.origin/status?68-attr);height:8px">style attribute</div>
+<div style="background:\75 rl(http://app.origin/status?68-escaped);height:8px">css-escaped url</div>
+<div style="background:url(http://app.origin/part/elsewhere/68);height:8px">another message's part</div>
+<div style="background:url(http://app.origin/part/personal/m%40hostile.test/../../elsewhere/68-dotdot);height:8px">dot segments out of this message's parts</div>
+<img src="http://app.origin/status?68-img" width="8" height="8" alt="app image">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="http://app.origin/status?68-srcset 2x" alt="srcset">
+<img src="cid:mine@hostile.test" width="8" height="8" alt="mine">
+<div class="a">a</div><div class="b">b</div><div class="c">c</div><div class="d">d</div>
+<ul class="e"><li>list</li></ul><p class="f">font</p>
+</body>
+</html>

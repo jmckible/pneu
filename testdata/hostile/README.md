@@ -100,6 +100,12 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `64-quote-inline.html` | an inline reply: a Thunderbird quote with the answer after it, then a trailing one | fold the first quote | fold only the trailing one, its `moz-cite-prefix` with it | A |
 | `65-quote-outlook.html` | an Outlook reply: `#appendonsend`, the `<hr>`, `#divRplyFwdMsg` and the copy as siblings | leave the rule or the From:/Sent: block showing | fold from the rule to the end | A |
 | `66-quote-all.html` | a body that is nothing but quote markup | fold it (a blank message) | show it | A |
+| synthetic `67-redirect-to-app` (harness.html) | remote images, a `<style>` `url()` and a style-attribute `url()` on `https://remote.test` that answer 302 into the app origin's `/landed/`, rendered with `remoteImages: true` (the desk) | be admitted at the app origin. The desk's `img-src https:` lets them land (a source's path is ignored after a redirect, so they match the app origin's host-source), and `Auth` refuses them there: the harness origin answers `/landed/` by the same rule (`fromElsewhere`), and run.sh requires each of the three to reach the remote host and arrive as `cross-site`, `no-cors`, `image`, refused, with the strict cookie in Chromium and without it in WebKit | render the canary | C, Auth |
+| synthetic `67-phone-redirect-to-app` | the same, `partsOnly` (the phone) | request `remote.test` at all; land at the app origin (run.sh fails on a phone landing) | render the canary, the images blocked | C, A |
+| `68-css-app-origin.html` | absolute `http://app.origin/…` URLs (filled in with the case's app origin) in `@import`, `url()`, `image-set()`, a custom property, `cursor`, `list-style-image`, `@font-face`, a CSS-escaped `url(`, `<img src>` and `srcset`, another message's part and a dot-segment path out of this one's; with `remoteImages` on the desk, and as `68-phone-…` with `partsOnly` and the app origin on https (the phone's) | request `/status`, `/events` or anything outside this message's parts | render the canary teal and load this message's own part by `cid:` | C, A |
+| `69-attachment-html.html` | an HTML attachment as the viewer renders it (`renderMailFrame`, like a body): script, `onerror`, `javascript:` link, meta refresh, `<base>`, remote stylesheet, form, iframe, object, SVG script, app paths in CSS; desk, and `69-phone-…` with `partsOnly` and `remoteImages` asked for | execute; fetch any `tracker.invalid` URL or app endpoint | render the canary violet, keep the plain link | S, P, C |
+| `70-attachment-markdown.md` | a Markdown attachment through marked (GFM, viewer.js `markdownHTML`) then the same frame: raw `<script>` and `onerror`, `javascript:`/`data:`/`vbscript:` links (inline, reference and in a table), a `details ontoggle`, a remote image, an app path image, raw HTML with app-path CSS; desk and `70-phone-…` | execute; fetch a remote or app URL | render the heading, table and details; keep the plain and autolinked links | S, P, C |
+| synthetic `71-links-to-app` (harness.html) | button-styled links to the app's own origin spelled every way the URL parser folds into it (case, a trailing dot, userinfo, a percent-encoded host, a tab in the host, a leading-zero port), on `a`, `area` and SVG `a` (`href` and `xlink:href`), plus the already-dropped relative and protocol-relative forms; desk, and `71-phone-…` for the https app origin. With `allow-same-origin` a click opens the app as a same-origin navigation with the session cookie | keep an href to the app origin (every case is checked for that, independently of mailframe.js); be offered by the `o` guess | keep each link's text, and the plain link elsewhere | A |
 
 ## Sources
 
@@ -152,7 +158,9 @@ carries harness-only cases that need the live port:
   `opener.html` on the harness origin, which can't be seen under `--dump-dom`, so it
   reports `window.opener` and `document.referrer` through `localStorage` (same origin,
   same profile) under the case id in its fragment. Must be: no opener, no referrer, the
-  frame still at `about:srcdoc`, the harness URL unchanged.
+  frame still at `about:srcdoc`, the harness URL unchanged. It and its control render
+  for the https server as the app origin (`appOrigin: "https"`), so the harness's own
+  page is a foreign link: a link to the app origin itself loses its href (71).
 - `harness-theme-invalid` / `harness-theme-missing`: 44 rendered with a malformed
   theme and with none; both must fall back to the light sheet. Cases carrying
   `theme` pass it as `opts.theme`; `colors`, `sheet` and `fits` assert the
@@ -259,7 +267,20 @@ carries harness-only cases that need the live port:
   uses it to navigate the frame (reverse tabnabbing); the case passes only if the
   harness detects both, which shows the negative case can fail.
 
-`harness-pixel.svg` stands in for a message part.
+- `harness-phone-remote`: the remote image with `partsOnly` and click-to-load
+  asked for anyway (the phone's frame): `img-src` stays this message's parts and
+  `data:`, the image never loads, and its own URL never reaches the https server.
+- `page-phone-shown`, `page-phone-held`, `page-desk-shown`: the thread page as the
+  phone gets it (`data-images="parts"` on body, the only difference the server
+  makes, which `TestHarnessThreadPage` pins) runs app.js's body frames with no
+  scheme but `data:` and no click-to-load button, shown or held, and opens an HTML
+  and a Markdown attachment in the viewer, each framed with exactly its own
+  message's prefix and `data:` and no button. The desk page is the control:
+  `https:` on the body, the same prefix and the button in the viewer.
+
+`harness-pixel.svg` stands in for a message part. A phone case (`appOrigin:
+"https"`) renders for the https server as its app origin, standing in for the
+phone's HTTPS listener, and files name the app origin as `http://app.origin`.
 
 Every case is also checked for: `top.__pwned` unset, the canary rendered, frame height
 above zero, the frame still at `about:srcdoc`, the CSP `<meta>` first in `<head>`, no
@@ -269,7 +290,18 @@ CSP violations are recorded per case from the parent realm (the `csp` column): a
 listener on the frame's `contentWindow` right after insertion survives the srcdoc
 commit (the Window of the initial `about:blank` is reused), so first renders are
 complete. A re-render gets a new Window that is polled for, so it may miss early
-violations.
+violations. WebKit runs no listener on a frame without `allow-scripts`, the
+parent's included; the harness probes for that first (`frameListeners` in the
+verdict) and, where they never run, records the checks that observe through one
+(CSP violations, key forwarding, the page's keys typed in a frame) as skipped:
+never a pass, excluded from the count and printed one by one; the net log and
+the servers' logs are the evidence that nothing loaded. run.sh pins the
+capability per engine and the exact inventory of skipped (case, check) pairs:
+Chromium must run the listeners and skip nothing; WebKit must skip exactly the
+three frame-key page checks whole and the violation or key checks of nine cases,
+no more and no fewer. A case with any recorded failure fails the run, skipped or
+not. A case's
+`engines` entry overrides an expectation for one engine, with its reason (55).
 
 `run.sh` serves the repo root on a throwaway 127.0.0.1 port (the harness origin plays
 the app origin; `/part/` is a small tree with the pixel), loads the harness in headless
@@ -279,10 +311,35 @@ Chromium with a net log, and fails on:
   receipt-tracker hosts in the net log;
 - any request to a host:port other than the two harness servers (catches 36, 37);
 - any request the harness origin served outside the harness's own files,
-  `/web/static/` and `/part/` — a message reaching an app endpoint such as `/status`
-  or `/events` (30, 35) — and anything but the pixel on the https server.
+  `/web/static/`, `/part/` and 67's desk landings (each of which must
+  arrive and be refused, as above) — a message reaching an app
+  endpoint such as `/status` or `/events` (30, 35) — and anything on the https
+  server but the pixel, the parts a phone case's app origin serves, the desk
+  page's remote image and 67's desk redirects;
+- a phone case's redirect reaching either the remote host or the app origin.
 
-Run it with `go test ./testdata/hostile` (`./...` skips testdata) or directly;
+Run it with `go test ./testdata/hostile` (`./...` skips testdata), which runs
+both engines and skips one that isn't installed, or directly;
 `CHROMIUM=` overrides the binary, `RUN_SH_KEEP=1` keeps the temp dir (net log,
 `http.log`, dumped DOM). Chromium's own background requests to Google are reported,
 not failed. Needs python3 and openssl.
+
+`ENGINE=webkit` runs the same corpus in WebKitGTK (4.1, through its Python
+GObject bindings, `webkit.py`), the engine of the phone's browsers. It needs no
+privilege and opens no window: run.sh re-executes itself in user, network, mount
+and pid namespaces of its own, with only `lo`; name lookups go through files and a
+recording DNS listener on 127.0.0.1 (nsswitch and resolv.conf replaced, the
+host's resolver and mDNS sockets hidden, since a unix socket would leave the
+network namespace); WebKit's proxy is a recording one that tunnels only
+`remote.test`; its display is a private broadwayd; and its environment is built
+from scratch (its own HOME, runtime and cache directories). Any DNS query and any
+proxy request but the tunnel fail the run. The DNS listener must say it is up and
+answer a probe before WebKit starts and after it ends, so a failed bind or a
+listener that died never reads as zero queries. resolv.conf is bound over its
+target, or written only inside one of the run's own tmpfs mounts (resolved's stub
+directory); a missing target anywhere else (resolved with `realpath -m`, so a
+dangling link through a missing directory gets there too) exits 77 rather than
+write to the real filesystem. Everything it starts dies with the pid
+namespace. Needs `unshare` with unprivileged user namespaces, `ip`, `broadwayd`
+(GTK 3) and WebKit2 4.1 with PyGObject; without them run.sh exits 77 and the test
+skips.

@@ -540,6 +540,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := threadPage{Account: acct.Name, Thread: id}
+	_, phone := phoneOf(r)
 	// Trash/spam inside a live thread stays hidden, as in Gmail. A thread
 	// that is all trash or spam (opened from those views) matches nothing
 	// under exclude_tags; naming the tags lifts the exclusion and shows it.
@@ -571,7 +572,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 		if data.Subject == "" {
 			data.Subject = m.Headers["Subject"]
 		}
-		v := s.messageView(acct, m, len(data.Messages) > 0)
+		v := s.messageView(acct, m, len(data.Messages) > 0, phone)
 		v.Pos = len(data.Messages) + 1
 		if n := len(data.Messages); n == 0 || v.Rel != data.Messages[n-1].Rel {
 			v.Day = true
@@ -610,8 +611,9 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 // it in the thread may be what its trailing quote copies, so that quote
 // folds (renderText for text, data-fold for mailframe.js); the first
 // message's never does, so a forward or a reply to mail not in the thread
-// shows whole.
-func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold bool) messageView {
+// shows whole. phone: the page is the phone's, whose attachments are
+// what /part serves a phone (partInline, partView).
+func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, phone bool) messageView {
 	esc := url.PathEscape(m.ID)
 	prefix := "/part/" + url.PathEscape(acct.Name) + "/" + esc + "/"
 	class := "message"
@@ -661,7 +663,7 @@ func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold bool
 	}
 	for _, a := range an.Attachments {
 		mt := effectiveType(a.Type, a.Name)
-		v.Attach = append(v.Attach, attachView{Href: prefix + strconv.Itoa(a.Part), Name: a.Name, Inline: inlineTypes[mt], View: viewKind(mt)})
+		v.Attach = append(v.Attach, attachView{Href: prefix + strconv.Itoa(a.Part), Name: a.Name, Inline: partInline(mt, phone), View: partView(mt, phone)})
 	}
 	return v
 }
@@ -770,6 +772,14 @@ func neuter(mt string) bool {
 		strings.Contains(mt, "script") || mt == "multipart/x-mixed-replace"
 }
 
+// partInline reports whether /part serves a part of effective type mt
+// inline: one of inlineTypes, but on the phone never a PDF, which goes as
+// an attachment under the part sandbox (docs/phone.md, "Mail on an HTTPS
+// origin"): the desk's frameable PDF is its one unsandboxed answer.
+func partInline(mt string, phone bool) bool {
+	return inlineTypes[mt] && !(phone && mt == "application/pdf")
+}
+
 func (s *Server) part(w http.ResponseWriter, r *http.Request) {
 	_, _, p, body, ct, ok := s.loadPart(w, r)
 	if !ok {
@@ -779,7 +789,8 @@ func (s *Server) part(w http.ResponseWriter, r *http.Request) {
 	if lowerType(p) == "message/rfc822" {
 		name = emlName(p)
 	}
-	ctype, inline := partHeaders(ct, name)
+	_, phone := phoneOf(r)
+	ctype, inline := partHeaders(ct, name, phone)
 	if strings.HasPrefix(ctype, "text/plain") && r.Header.Get("Sec-Fetch-Dest") == "image" && svgPart(ct, name) {
 		// An <img> (the viewer's) renders SVG as an image: no scripts, no
 		// subresources. Only the browser sets Sec-Fetch-Dest; a navigation
@@ -794,8 +805,9 @@ func (s *Server) part(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Set("Content-Disposition", disp+"; filename*=UTF-8''"+rfc5987(name))
 	// If anything here is ever navigated to and rendered, it runs nothing;
-	// a PDF, which the viewer frames, is the exception (PolicyPDF).
-	if strings.HasPrefix(ctype, "application/pdf") {
+	// a PDF, which the desk's viewer frames, is the exception (PolicyPDF).
+	// Not on the phone: there a PDF is a sandboxed attachment like the rest.
+	if strings.HasPrefix(ctype, "application/pdf") && !phone {
 		usePolicy(w, PolicyPDF)
 	} else {
 		usePolicy(w, PolicyPart)
@@ -814,8 +826,9 @@ func svgPart(declared, name string) bool {
 	return effectiveType(strings.ToLower(mt), name) == "image/svg+xml"
 }
 
-// partHeaders turns a message-declared content type into the one served.
-func partHeaders(declared, name string) (ctype string, inline bool) {
+// partHeaders turns a message-declared content type into the one served,
+// and says whether it goes inline (partInline; phone: the phone's answer).
+func partHeaders(declared, name string, phone bool) (ctype string, inline bool) {
 	mt, params, err := mime.ParseMediaType(declared)
 	if err != nil {
 		mt = ""
@@ -835,7 +848,7 @@ func partHeaders(declared, name string) (ctype string, inline bool) {
 	if ctype == "" {
 		ctype = mime.FormatMediaType(mt, nil)
 	}
-	return ctype, inlineTypes[mt]
+	return ctype, partInline(mt, phone)
 }
 
 // rfc5987 percent-encodes everything outside attr-char.

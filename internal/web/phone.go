@@ -145,11 +145,16 @@ func phoneSession(r *http.Request, id PhoneID) bool {
 // gets the gate's page in place: the pairing form for a phone being
 // paired, the one-tap page for a paired one. Only Phone and PhoneOnly
 // routes exist here, and only phoneClass answers.
-func (s *Server) PhoneHandler(g PhoneGuard) http.Handler {
-	mux := s.phoneRoutes()
+func (s *Server) PhoneHandler(g PhoneGuard) http.Handler { return s.phoneHandler(g, Routes) }
+
+// phoneHandler is PhoneHandler over a route table: Routes, or a test's
+// copy of it that puts mail routes on the phone ahead of the step that
+// does (docs/phone.md, "Build order").
+func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
+	mux := routeMux(routes, onPhone, func(rt *Route) http.Handler { return routed(rt, rt.Handler(s)) })
 	table := map[string]*Route{}
-	for i := range Routes {
-		if rt := &Routes[i]; onPhone(rt) {
+	for i := range routes {
+		if rt := &routes[i]; onPhone(rt) {
 			table[rt.Method+" "+rt.Pattern] = rt
 		}
 	}
@@ -180,6 +185,7 @@ func (s *Server) PhoneHandler(g PhoneGuard) http.Handler {
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), phoneKey{}, phoneReq{g: g, id: id, origin: origin}))
+		w.r = r // the check sees a phone's answer as one
 		_, pat := mux.Handler(r)
 		switch rt := table[pat]; {
 		case rt != nil && rt.Pairing:

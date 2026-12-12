@@ -79,7 +79,20 @@ and build order; this file is the working contract. Read PLAN.md before touching
 - Sanitized mail renders only inside a sandboxed `iframe srcdoc` with its own CSP.
   `allow-same-origin` is fine; `allow-scripts` never is — the sandbox is the
   script wall. Never inject message HTML into the app document. Any change to the sanitizer,
-  sandbox flags, or CSP is verified against the hostile corpus before merge.
+  sandbox flags, or CSP is verified against the hostile corpus before merge,
+  in Chromium and in WebKit (the phone's engine): `go test ./testdata/hostile`
+  runs both, WebKit headless in namespaces of its own that reach nothing but
+  its loopback (testdata/hostile/README.md), and skips an engine that isn't
+  installed. A page on the phone listener renders every mail frame
+  parts-only (`Page.PartsOnly`, `data-images="parts"`, mailframe.js
+  `partsOnly`): `img-src` this message's parts and `data:`, no `https:`, no
+  click-to-load, the origin the listener's own (`Server.origin`), never a
+  scheme source (docs/phone.md "As built: step 3a"). An attachment's frame
+  names its own message's parts, from its server-rendered link, on the
+  desk too; with no valid prefix the phone's names `data:` alone, never
+  `/part/`. The corpus records a check an engine can't run as skipped,
+  never passed; run.sh pins each engine's exact inventory of skipped
+  (case, check) pairs and fails any case with a recorded failure.
 - Attachments (docs: SPEC.md, Thread page): the server picks each one's viewer
   kind (`attach.go`, `data-view`) from the same effective type `/part` serves,
   so the two agree. HTML attachments and Markdown render through
@@ -91,10 +104,15 @@ and build order; this file is the working contract. Read PLAN.md before touching
   unsandboxed frame, because Chromium's viewer refuses a sandbox CSP; it gets
   `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` in place of the
   global DENY (`part-pdf`, only on `/part` with a parsed `application/pdf`),
-  and nothing else is frameable.
+  and nothing else is frameable. Not on the phone: there a PDF is an
+  attachment under `part-sandbox` whatever the request's shape, and its link
+  has no viewer (`partInline` and `partView` decide both, so the page and
+  `/part` agree).
 - Security headers come only from the policy classes (`policy.go`: `app`,
   `compose`, `data`, `part-sandbox`, `part-pdf`, `static-svg`,
-  `phone-pair`), applied at
+  `phone-pair`, `phone-app`, `phone-compose`; the last two are what `app`
+  and `compose` become on the phone listener, with the same headers until
+  the worker step names its one script in `worker-src`), applied at
   the final header write (1xx writes are swallowed) and named in
   `Pneu-Policy` (and the process in `Pneu-Instance`, pneu update's
   readiness check); SVG is never `data`; a handler picks one with `usePolicy`
@@ -111,7 +129,17 @@ and build order; this file is the working contract. Read PLAN.md before touching
   purpose, as `/send` is).
 - Mutations are POST with Host and Origin checks. localhost is not a boundary:
   the default browser is also the daily browser, so every open tab can reach
-  this port.
+  this port. A GET isn't safe for being a GET either: a strict cookie rides a
+  cross-site redirect, so a mail's remote image that answers 302 here would
+  reach any route as the user. `Auth` (the server's and the client daemon's)
+  refuses every `same-site` request (another port of `pneu.localhost` gets
+  the cookie and isn't ours) and every `cross-site` one but a GET or HEAD
+  top-level document navigation (cookieless, so it reaches only `/open`
+  with a nonce), before the `/open` shortcut and the cookie, with a fixed
+  403; no `Sec-Fetch-Site` is judged as before (`fromElsewhere`,
+  `TestCrossSiteRefused`, hostile case 67). Mail can't link to the app
+  either: mailframe.js drops the href of any link whose parsed origin is
+  the app's (`appLink`, case 71).
 - A write that changes what a list or thread shows bumps the view
   generation once it has written anything (`viewChanged`, view.go; SPEC.md
   "Other windows"), naming the threads it wrote as the database says, not
@@ -335,8 +363,11 @@ and build order; this file is the working contract. Read PLAN.md before touching
   pairing form or the one-tap page, never a redirect. A route is on the
   phone only by its own `Phone` or `PhoneOnly` flag (none of the desk's
   is yet: no mail, app, `/events` or `/static/` route may be reachable
-  there before docs/phone.md step 3), and the phone's writer answers only
-  `phone-pair` and `data`, any other class a fixed 500. Pairing's counts
+  there before docs/phone.md step 3), and the phone's writer maps a phone
+  route's `app` and `compose` to `phone-app` and `phone-compose` and answers only those,
+  `phone-pair`, `data`, `part-sandbox` and `static-svg`; `part-pdf` and any
+  other class a fixed 500. `Checker` with `Phone` holds the phone's answers
+  to the same mapping. Pairing's counts
   (`phone/pairing`, the daemon's own file) are written as reserved before
   a try is judged and its outcome before it is answered (an open try or
   a pairing without counts at start is over); codes, numbers, attempts and tokens are never logged or

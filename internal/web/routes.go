@@ -72,7 +72,8 @@ type DispRule int
 const (
 	DispNone DispRule = iota // never
 	// DispPart: a part class always carries it, inline only for a type
-	// the browser may show (inlineTypes), with a filename; nothing else does.
+	// the browser may show (partInline: inlineTypes, on the phone never a
+	// PDF), with a filename; nothing else does.
 	DispPart
 )
 
@@ -345,6 +346,29 @@ type Checker struct {
 	Origin string // "http://pneu.localhost:7317"
 	// Email is an account's address, for LocGmail.
 	Email func(account string) (string, bool)
+	// Phone: the answers are the phone listener's, where a route's app
+	// and compose classes answer as their twins (phoneTwin), only
+	// phoneClass answers, and so never part-pdf. Off the phone the twins
+	// and the pairing class never answer.
+	Phone bool
+}
+
+// classTypes is the media types rt allows under the answer's class p, as
+// the listener c checks answers for: on the phone a twin stands for its
+// desk class.
+func (c Checker) classTypes(rt *Route, p Policy) ([]string, bool) {
+	switch {
+	case c.Phone && !phoneClass(p):
+		return nil, false
+	case c.Phone && p == PolicyPhoneApp:
+		p = PolicyApp
+	case c.Phone && p == PolicyPhoneCompose:
+		p = PolicyCompose
+	case !c.Phone && (p == PolicyPhoneApp || p == PolicyPhoneCompose || p == PolicyPhonePair):
+		return nil, false
+	}
+	allowed, ok := rt.Types[p]
+	return allowed, ok
 }
 
 // unrouted is the contract for a response no route answered: the
@@ -395,7 +419,7 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 		return fmt.Errorf("%d %s values", len(pv), PolicyHeader)
 	}
 	p := Policy(pv[0])
-	allowed, ok := rt.Types[p]
+	allowed, ok := c.classTypes(rt, p)
 	if !ok {
 		return fmt.Errorf("class %q not allowed on %s", p, rt.Pattern)
 	}
@@ -429,7 +453,7 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 	if p == PolicyData && rt.Disposition == DispPart && status < 400 {
 		return errors.New("a part as data: only its errors are")
 	}
-	if err := checkDisposition(rt, p, status, mt, h); err != nil {
+	if err := checkDisposition(rt, p, status, mt, h, c.Phone); err != nil {
 		return err
 	}
 	_, err := c.location(rt, status, h, r)
@@ -444,7 +468,8 @@ func typeAllowed(allowed []string, mt string) bool {
 	return slices.Contains(allowed, anyInert) && strings.Contains(mt, "/") && (!neuter(mt) || mt == "image/svg+xml")
 }
 
-func checkDisposition(rt *Route, p Policy, status int, mt string, h http.Header) error {
+// phone: the phone's answer, where inline is partInline's (never a PDF).
+func checkDisposition(rt *Route, p Policy, status int, mt string, h http.Header, phone bool) error {
 	ds := h.Values("Content-Disposition")
 	bodiless := status == http.StatusNotModified || status == http.StatusNoContent
 	part := rt.Disposition == DispPart && (p == PolicyPart || p == PolicyPDF) && !bodiless
@@ -464,7 +489,7 @@ func checkDisposition(rt *Route, p Policy, status int, mt string, h http.Header)
 	switch disp {
 	case "attachment":
 	case "inline":
-		if !inlineTypes[mt] {
+		if !partInline(mt, phone) {
 			return fmt.Errorf("%s inline", mt)
 		}
 	default:

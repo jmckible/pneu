@@ -54,6 +54,11 @@ func checkResponses(t *testing.T, s *Server) {
 		return a.Email, ok
 	}}
 	s.Auth.check = func(rt *Route, status int, h http.Header, r *http.Request) {
+		c := c
+		if p, ok := phoneOf(r); ok {
+			// The phone listener's answers: its twins, its origin.
+			c.Phone, c.Origin = true, p.origin
+		}
 		if err := c.Check(rt, status, h, r); err != nil {
 			pattern := "(unrouted)"
 			if rt != nil {

@@ -21,7 +21,7 @@
 <script src="/static/compose.js"></script>
 <script src="/static/app.js" defer></script>
 </head>
-<body data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}">
+<body {{if .PartsOnly}}data-images="parts" {{end}}data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}">
 <div id="accounts" {{.Accounts}} aria-live="polite"></div>
 <nav id="tube" aria-label="Views">
 <button id="mark" type="button" aria-label="pneu"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg></button>

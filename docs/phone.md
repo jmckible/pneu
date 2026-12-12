@@ -1021,3 +1021,143 @@ device's numbers are in brackets.
    for the step that stores something).
 9. Run `pneu phone remove iphone`, see it say live and closed, open the
    Home Screen app and see it no longer load pneu.
+
+## As built: step 3a
+
+The groundwork for mail on the phone: the frame's narrowed policy, `/part`
+held to the part sandbox, the phone's page classes, and the hostile corpus
+in WebKit. No mail route is reachable on the listener yet; no existing
+route carries `Phone`, and `TestListenerRoutes` still pins that. The tests
+serve the phone handler a copy of the table with the thread and part
+routes flagged (`phoneHandler`'s table argument, tests only), the way the
+step that adds them will.
+
+- **The phone's frames are parts-only.** A page served on the listener
+  says so on its body (`data-images="parts"`, from `Page.PartsOnly`, set
+  only by `phoneOf`), and app.js and the attachment viewer then render
+  every mail frame with `partsOnly`: `img-src` is this message's parts
+  and `data:`, whatever remote images would say, and there is no
+  click-to-load button. An attachment's frame (HTML, Markdown) takes its
+  message's prefix from the attachment's own server-rendered link
+  (viewer.js `partPrefix`), on the desk too, where the viewer had named
+  every account's parts (`/part/`); on the phone a missing or invalid
+  prefix leaves `img-src` `data:` alone, never `/part/`, which there is
+  every account's parts on an https origin. The policy's origin is the page's `data-origin`,
+  which on the phone is `Server.origin(r)`'s phone case, the listener's
+  own `https://<name>:<port>`, never a header. `cspFor` drops `https:`
+  for `partsOnly` and the sanitizer drops remote `srcset` candidates for
+  it as well, two layers each enough alone; a node test holds that the
+  phone's policy never names a scheme source but `data:`, and the corpus
+  holds the page, the viewer and the frames to it in both engines. The
+  desk's and a peer's pages and frames are unchanged, and pinned so.
+- **`/part` on the phone serves a PDF as an attachment under
+  `part-sandbox`,** for a fetch, a range, a navigation, a frame or an
+  embed request alike: the request's shape never chooses the class.
+  `partInline` and `partView` decide the disposition and the viewer kind
+  together, so the thread page's link is a download with no `data-view`
+  where `/part` would refuse to be shown, and a test walks every link on
+  the phone's page against what `/part` answers it. `Checker` with
+  `Phone` judges a part's disposition by `partInline` too, so an inline
+  PDF fails the phone's contract even under the part sandbox. The phone's writer
+  refuses `part-pdf` outright (a fixed 500), as it refuses every class
+  not its own.
+- **`phone-app` and `phone-compose` exist now, with `worker-src 'none'`:**
+  byte for byte `app` and `compose`. The listener's writer maps a phone
+  route's `app` and `compose` to them at the final header write (any
+  other HTML answer, such as the mux's canonicalizing redirect, stays
+  `app` and is refused), and
+  `Checker.Check` knows the mapping: on the phone a route's app class
+  answers only as its twin, and off it the twins and `phone-pair` never
+  answer. The worker's URL goes into `worker-src` with the worker itself
+  (step 5): allowing a worker the server doesn't serve, before the
+  `phone-worker` class and the refusal of every other `Service-Worker`
+  request exist, would be an allowance nothing holds to its one script.
+  The mapping is what step 3's routes need, and is tested now.
+
+### The corpus in WebKit
+
+`ENGINE=webkit` runs the same harness in WebKitGTK 2.54 (WebKit2 4.1,
+driven through PyGObject by `testdata/hostile/webkit.py`), headless on a
+private broadwayd, in user, network, mount and pid namespaces of its own:
+no privilege, no window, nothing reachable but its loopback (testdata/
+hostile/README.md says how, and how a DNS query or a stray proxy request
+fails the run). `go test ./testdata/hostile` runs both engines and skips
+one that isn't installed, or one whose resolver can't be redirected
+without writing outside a private mount. Every check that runs passes in
+both. Where WebKit differs:
+
+- **A parent's listener on a frame without `allow-scripts` never runs.**
+  Chromium runs listeners the app adds to a mail frame's document; WebKit
+  holds the frame's no-script rule to them too. It fails safe: nothing in
+  a frame runs. What the app loses on the phone is key forwarding from a
+  focused frame, which a touch screen barely needs, and the fold's open
+  state across a repaint (the `toggle` listener); the frame's sizing
+  doesn't depend on a listener in the frame and holds (62). The harness
+  probes for this and records the checks that observe through such a
+  listener (CSP violation events, key forwarding, the page's keys from a
+  frame) as skipped, never passed: three page checks wholly and nine
+  cases' violation or key checks, each printed. The net log and the
+  servers' logs remain the evidence that nothing loaded. run.sh pins the
+  capability per engine and the exact inventory of skipped (case, check)
+  pairs (Chromium none; WebKit those twelve), and any recorded failure
+  fails the run whatever else the case says, so a change either way
+  fails it.
+- **A redirected image carries no `SameSite=Strict` cookie in WebKit, and
+  does in Chromium** (67, the desk; run.sh pins each). Both mark it
+  `cross-site`, `no-cors`, `image`, which `Auth` refuses (below). Neither
+  matters on the phone, where nothing remote loads.
+- **Serialization and layout:** computed `font-family` drops the quotes
+  (45 compares without them), and the button guess in 55 picks the other
+  of the two real buttons to the same order (its `engines` entry; never
+  the footer's link).
+
+### Found on the desk, and fixed
+
+On the desk, with remote images on (the default but for spam), an image,
+a `<style>` `url()` or a style attribute's `url()` on any https host that
+answers 302 to the app origin lands there, since a source's path is
+ignored after a redirect and the app origin is a host-source in
+`img-src`. Chromium sends the `SameSite=Strict` session cookie with it
+(`Sec-Fetch-Site: cross-site`), and `Auth` admitted a GET on the cookie
+alone, so every GET route answered: list, search, thread, body and part
+reads, `/events` (a subscription held until the image's connection
+closes), the attention preview (a verification slot, notmuch, the mail
+files, DKIM lookups and a pending token, so repeated it starves the
+user's own corrections) and the unsubscribe previews. The sender read
+nothing back, but the load was real.
+
+`Auth` now refuses, before anything else but the Host check, any
+`same-site` request, navigation or not, and any `cross-site` one unless
+it is a GET or HEAD top-level document navigation (`Sec-Fetch-Mode:
+navigate`, `Sec-Fetch-Dest: document`), with a fixed 403 through the
+policy writer. Another port of `pneu.localhost` is the same site and
+gets the strict cookie (cookies aren't port-isolated), so even its
+navigation would reach any GET route as the user, and nothing legitimate
+navigates here from there. A cross-site navigation carries no strict
+cookie, so it goes on to the cookie and nonce checks and reaches only
+`/open` with a valid nonce: `pneu open`'s launch (`none`) and a link
+opened from another app keep working. A request with no `Sec-Fetch-Site`
+(a non-browser client, an older engine) is judged as before. The client
+daemon shares `Auth`, so it refuses before proxying; the peer and phone
+listeners have their own guards and are unchanged. Case 67 now requires
+each of the three redirects to reach the remote host, arrive at the app
+origin as another site's image fetch and be refused there, in both
+engines.
+
+A link in mail to pneu itself was the other way in. The frame keeps
+`allow-same-origin`, so a link's initiator is the app, and the tab it
+opens is a same-origin navigation with the cookie: one click on a hostile
+link would run the attention preview or open any GET route. mailframe.js
+now drops the href of any `a` or `area` (SVG's included, `xlink:href`
+too) whose URL, once parsed, has the app's origin (the page's
+`data-origin`, on the phone the listener's), keeping its text; the
+attachment viewer's frames go through the same code. Case 71 spells the
+origin every way the parser folds into it, in both engines, and the
+harness checks every case for a surviving link to the app independently
+of mailframe.js; the `o` guess offers none of them.
+
+Declined: refusing document navigations on the routes only the app's
+script fetches (`/body`, `/part` and the like). With same-site refused
+outright, a cross-site navigation cookieless, and mail unable to link to
+the app, the navigations that reach those routes come from the app's own
+pages.

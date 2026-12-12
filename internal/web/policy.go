@@ -46,14 +46,47 @@ const (
 	// own stylesheet, forms that post only to itself, and Referrer-Policy
 	// same-origin as compose's, so the form's POST carries its Origin.
 	PolicyPhonePair Policy = "phone-pair"
+	// PolicyPhoneApp and PolicyPhoneCompose are PolicyApp and
+	// PolicyCompose on the phone listener (docs/phone.md, "Requests"):
+	// its writer maps a route's class to its twin at the header write. The
+	// design gives the twins worker-src naming the one worker script; until
+	// that script exists, with its own policy and the refusal of every
+	// other Service-Worker request, they keep AppCSP's 'none', so nothing
+	// on the phone's origin can become a worker before then.
+	PolicyPhoneApp     Policy = "phone-app"
+	PolicyPhoneCompose Policy = "phone-compose"
 )
 
 // phonePairCSP is PolicyPhonePair's policy.
 const phonePairCSP = "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
-// phoneClass reports whether p may answer on the phone listener: the
-// desk's page classes never do (their phone twins come with its mail).
-func phoneClass(p Policy) bool { return p == PolicyPhonePair || p == PolicyData }
+// phoneAppCSP is the phone twins' policy (AppCSP until the worker step).
+const phoneAppCSP = AppCSP
+
+// phoneTwin is the class p answers as on the phone listener: an app page
+// as phone-app, a form as phone-compose, anything else as itself.
+func phoneTwin(p Policy) Policy {
+	switch p {
+	case PolicyApp:
+		return PolicyPhoneApp
+	case PolicyCompose:
+		return PolicyPhoneCompose
+	}
+	return p
+}
+
+// phoneClass reports whether p may answer on the phone listener: its own
+// pages, the twins, data, a part under its sandbox and the static SVG's.
+// Never the desk's page classes (they answer as their twins) and never
+// part-pdf, the one frameable answer: a phone's PDF is a sandboxed
+// attachment (docs/phone.md, "Mail on an HTTPS origin").
+func phoneClass(p Policy) bool {
+	switch p {
+	case PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyData, PolicyPart, PolicyStaticSVG:
+		return true
+	}
+	return false
+}
 
 // PolicyHeader names a response's class.
 const PolicyHeader = "Pneu-Policy"
@@ -119,6 +152,11 @@ func (p Policy) Apply(h http.Header) error {
 	case PolicyPhonePair:
 		h.Set("Content-Security-Policy", phonePairCSP)
 		h.Set("Referrer-Policy", "same-origin")
+	case PolicyPhoneApp:
+		h.Set("Content-Security-Policy", phoneAppCSP)
+	case PolicyPhoneCompose:
+		h.Set("Content-Security-Policy", phoneAppCSP)
+		h.Set("Referrer-Policy", "same-origin")
 	}
 	h.Set(PolicyHeader, string(p))
 	h.Set(InstanceHeader, control.Instance())
@@ -127,7 +165,7 @@ func (p Policy) Apply(h http.Header) error {
 
 func (p Policy) valid() bool {
 	switch p {
-	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG, PolicyPhonePair:
+	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG, PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose:
 		return true
 	}
 	return false
@@ -150,9 +188,10 @@ type policyWriter struct {
 	clearSite bool
 	// check sees every response once its headers are final; tests only.
 	check func(rt *Route, status int, h http.Header, r *http.Request)
-	// phone: the phone listener's writer, where only phoneClass answers;
-	// refused, a response the handler built under another class (its
-	// body is dropped for a fixed 500).
+	// phone: the phone listener's writer, where a class answers as its
+	// phoneTwin and only phoneClass answers; refused, a response the
+	// handler built under another class (its body is dropped for a fixed
+	// 500).
 	phone, refused bool
 }
 
@@ -182,6 +221,12 @@ func (w *policyWriter) WriteHeader(code int) {
 		p = PolicyData
 		h.Del("Content-Disposition")
 		h.Set("Content-Type", "text/plain; charset=utf-8") // a 412 has no body, and kept the file's type
+	}
+	if w.phone && w.route != nil && onPhone(w.route) {
+		// Only a phone route's answer is the phone's page: anything else
+		// built as app (the mux's canonicalizing redirect) stays app and
+		// is refused below (review U4).
+		p = phoneTwin(p)
 	}
 	if w.phone && !phoneClass(p) {
 		// The route's identifier from the table, never the request's own

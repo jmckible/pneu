@@ -248,6 +248,11 @@ type Page struct {
 	// attention.later, unread threads whose unread inbox mail is at later
 	// (0 without one). tube.js keeps it from hello and SSE `status`.
 	LaterUnread int
+	// PartsOnly: the page is the phone's (docs/phone.md, "Mail on an HTTPS
+	// origin"). Its mail frames load their message's parts and data: and
+	// nothing else, with no click-to-load: on its https origin, https:
+	// would reach pneu itself.
+	PartsOnly bool
 }
 
 // NavLink is one station on the tube, the left column.
@@ -306,10 +311,11 @@ func (p Page) Searching() bool { return p.View == "search" && strings.TrimSpace(
 
 // page is base.html's data for r; at is the label read before the page's
 // query. Origin is the request's (Server.origin): a peer's pages run in the
-// client's origin.
+// client's origin, a phone's in the phone listener's.
 func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
+	_, phone := phoneOf(r)
 	return Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
-		Attention: s.attnAny(), LaterUnread: s.laterUnread()}
+		Attention: s.attnAny(), LaterUnread: s.laterUnread(), PartsOnly: phone}
 }
 
 // laterUnread is the last status doc's attention.later, 0 without one.

@@ -64,6 +64,12 @@ func wantHeaders(p Policy, c CacheRule) map[string]string {
 	case PolicyPhonePair:
 		h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		h["Referrer-Policy"] = "same-origin"
+	case PolicyPhoneApp:
+		// worker-src 'none' until the worker step names its one script.
+		h["Content-Security-Policy"] = "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src 'none'"
+	case PolicyPhoneCompose:
+		h["Content-Security-Policy"] = "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src 'none'"
+		h["Referrer-Policy"] = "same-origin"
 	}
 	return h
 }

@@ -398,30 +398,6 @@ func TestPhonePairing(t *testing.T) {
 	}
 }
 
-// The phone listener's writer answers only its own classes: a handler
-// that builds an app page, a part or a PDF gets a fixed 500 instead, its
-// body dropped.
-func TestPhoneWriterRefusesDeskClasses(t *testing.T) {
-	for _, p := range []Policy{"", PolicyApp, PolicyCompose, PolicyPart, PolicyPDF, PolicyStaticSVG} {
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("GET", "/", nil)
-		w := &policyWriter{ResponseWriter: rec, r: r, phone: true}
-		if p != "" {
-			usePolicy(w, p)
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Disposition", "inline")
-		w.WriteHeader(200)
-		if _, err := w.Write([]byte("<p>mail</p>")); err == nil {
-			t.Errorf("%q: body written", p)
-		}
-		if rec.Code != 500 || rec.Header().Get(PolicyHeader) != "data" || strings.Contains(rec.Body.String(), "mail") ||
-			rec.Header().Get("Content-Disposition") != "" || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
-			t.Errorf("%q: %d %v %q", p, rec.Code, rec.Header(), rec.Body)
-		}
-	}
-}
-
 func TestPhoneOrigin(t *testing.T) {
 	s := phoneServer(t)
 	r := httptest.NewRequest("GET", "/", nil)

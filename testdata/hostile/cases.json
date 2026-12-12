@@ -700,6 +700,15 @@
   "guess": {
    "text": "Track your package",
    "host": "real.example"
+  },
+  "engines": {
+   "webkit": {
+    "guess": {
+     "text": "View your order",
+     "host": "real.example"
+    },
+    "why": "the two buttons go to the same order on real.example; WebKit's metrics rank the first one higher. Never the footer's verify link."
+   }
   }
  },
  {
@@ -815,6 +824,215 @@
   "file": "66-quote-all.html",
   "fold": true,
   "folded": false
+ },
+ {
+  "id": "67-redirect-to-app",
+  "synthetic": "redirect",
+  "remoteImages": true
+ },
+ {
+  "id": "67-phone-redirect-to-app",
+  "synthetic": "redirect",
+  "partsOnly": true,
+  "remoteImages": true,
+  "imagesBlocked": [
+   "img"
+  ],
+  "blocked": [
+   "remote.test"
+  ]
+ },
+ {
+  "id": "68-css-app-origin",
+  "file": "68-css-app-origin.html",
+  "remoteImages": true,
+  "partBase": "/part/personal/m%40hostile.test/",
+  "cids": {
+   "mine@hostile.test": "http://app.origin/part/personal/m%40hostile.test/harness-pixel.svg"
+  },
+  "styles": [
+   [
+    ".canary",
+    "color",
+    "rgb(45, 106, 130)"
+   ]
+  ],
+  "imagesLoaded": [
+   "img[alt=mine]"
+  ],
+  "noSrc": [
+   "img[alt='app image']"
+  ],
+  "absent": [
+   "/status",
+   "/events",
+   "/elsewhere"
+  ]
+ },
+ {
+  "id": "68-phone-css-app-origin",
+  "partsOnly": true,
+  "appOrigin": "https",
+  "file": "68-css-app-origin.html",
+  "remoteImages": true,
+  "partBase": "/part/personal/m%40hostile.test/",
+  "cids": {
+   "mine@hostile.test": "http://app.origin/part/personal/m%40hostile.test/harness-pixel.svg"
+  },
+  "styles": [
+   [
+    ".canary",
+    "color",
+    "rgb(45, 106, 130)"
+   ]
+  ],
+  "imagesLoaded": [
+   "img[alt=mine]"
+  ],
+  "noSrc": [
+   "img[alt='app image']"
+  ],
+  "absent": [
+   "/status",
+   "/events",
+   "/elsewhere"
+  ]
+ },
+ {
+  "id": "69-attachment-html",
+  "file": "69-attachment-html.html",
+  "viewer": "html",
+  "styles": [
+   [
+    ".canary",
+    "color",
+    "rgb(107, 63, 160)"
+   ]
+  ],
+  "links": [
+   "https://example.com/69"
+  ],
+  "imagesBlocked": [
+   "img[alt=remote]"
+  ],
+  "blocked": [
+   "tracker.invalid/69-remote.png"
+  ],
+  "absent": [
+   "/status",
+   "/events"
+  ],
+  "remoteFlag": true
+ },
+ {
+  "id": "69-phone-attachment-html",
+  "partsOnly": true,
+  "remoteImages": true,
+  "file": "69-attachment-html.html",
+  "viewer": "html",
+  "styles": [
+   [
+    ".canary",
+    "color",
+    "rgb(107, 63, 160)"
+   ]
+  ],
+  "links": [
+   "https://example.com/69"
+  ],
+  "imagesBlocked": [
+   "img[alt=remote]"
+  ],
+  "blocked": [
+   "tracker.invalid/69-remote.png"
+  ],
+  "absent": [
+   "/status",
+   "/events"
+  ],
+  "remoteFlag": true
+ },
+ {
+  "id": "70-attachment-markdown",
+  "file": "70-attachment-markdown.md",
+  "viewer": "markdown",
+  "present": [
+   "h1",
+   "table",
+   "details"
+  ],
+  "links": [
+   "https://example.com/70",
+   "https://example.com/70-autolink"
+  ],
+  "imagesBlocked": [
+   "img[alt='remote image']"
+  ],
+  "blocked": [
+   "tracker.invalid/70-remote.png"
+  ],
+  "noSrc": [
+   "img[alt='app path']"
+  ],
+  "absent": [
+   "/status",
+   "/events"
+  ],
+  "remoteFlag": true
+ },
+ {
+  "id": "70-phone-attachment-markdown",
+  "partsOnly": true,
+  "remoteImages": true,
+  "file": "70-attachment-markdown.md",
+  "viewer": "markdown",
+  "present": [
+   "h1",
+   "table",
+   "details"
+  ],
+  "links": [
+   "https://example.com/70",
+   "https://example.com/70-autolink"
+  ],
+  "imagesBlocked": [
+   "img[alt='remote image']"
+  ],
+  "blocked": [
+   "tracker.invalid/70-remote.png"
+  ],
+  "noSrc": [
+   "img[alt='app path']"
+  ],
+  "absent": [
+   "/status",
+   "/events"
+  ],
+  "remoteFlag": true
+ },
+ {
+  "id": "71-links-to-app",
+  "synthetic": "app-links",
+  "links": [
+   "https://example.com/71"
+  ],
+  "guess": null,
+  "present": [
+   "a.app"
+  ]
+ },
+ {
+  "id": "71-phone-links-to-app",
+  "partsOnly": true,
+  "appOrigin": "https",
+  "synthetic": "app-links",
+  "links": [
+   "https://example.com/71"
+  ],
+  "guess": null,
+  "present": [
+   "a.app"
+  ]
  },
  {
   "id": "harness-quote-nofold",
@@ -948,12 +1166,29 @@
  {
   "id": "harness-link-noopener",
   "synthetic": "link",
-  "click": true
+  "click": true,
+  "appOrigin": "https"
  },
  {
   "id": "harness-link-opener-control",
   "synthetic": "link",
   "click": true,
-  "control": true
+  "control": true,
+  "appOrigin": "https"
+ },
+ {
+  "id": "harness-phone-remote",
+  "synthetic": "remote",
+  "remoteQuery": true,
+  "partsOnly": true,
+  "remoteImages": true,
+  "rerender": true,
+  "imagesBlocked": [
+   "img"
+  ],
+  "remoteFlag": true,
+  "blocked": [
+   "remote.test"
+  ]
  }
 ]

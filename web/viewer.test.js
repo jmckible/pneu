@@ -113,3 +113,11 @@ test('size', () => {
   assert.equal(V.size(2048), '2.0 KB');
   assert.equal(V.size(3.5 * 1024 * 1024), '3.5 MB');
 });
+
+test('partPrefix: the message prefix of a server-rendered part link, else nothing', () => {
+  assert.equal(V.partPrefix('/part/personal/lot14-survey-1%40larkspur-survey.example/5'), '/part/personal/lot14-survey-1%40larkspur-survey.example/');
+  for (const bad of ['/part/personal/5', '/part/personal/m%40x/5/6', '/part/personal/m%40x/', '/part/personal/m%40x/5?x=1',
+    '/part/personal/m%40x/5#a', 'https://evil.example/part/a/b/5', '/status/a/b/5', '/part/a/b/x', '', undefined, null]) {
+    assert.equal(V.partPrefix(bad), undefined, String(bad));
+  }
+});

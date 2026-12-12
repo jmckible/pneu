@@ -1,0 +1,289 @@
+package web
+
+import (
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// The groundwork for mail on the phone (docs/phone.md, "As built: step
+// 3a"). No mail route is on the phone yet (TestListenerRoutes), so these
+// tests serve the phone handler a copy of the table with the thread and
+// part routes flagged, the way the step that adds them will.
+func phoneMailRoutes(t *testing.T) []Route {
+	t.Helper()
+	routes := make([]Route, len(Routes))
+	copy(routes, Routes)
+	flagged := 0
+	for i := range routes {
+		switch routes[i].Method + " " + routes[i].Pattern {
+		case "GET /t/{account}/{thread}", "GET /part/{account}/{msgid}/{n}":
+			routes[i].Phone = true
+			flagged++
+		}
+	}
+	if flagged != 2 {
+		t.Fatalf("flagged %d routes", flagged)
+	}
+	return routes
+}
+
+// phoneGet is a phone GET with the session, a fetch unless mods say
+// otherwise.
+func phoneGet(h http.Handler, target string, mods ...func(*http.Request)) *httptest.ResponseRecorder {
+	return doPhone(h, "GET", target, "", append([]func(*http.Request){withPhoneCookie(phoneToken)}, mods...)...)
+}
+
+func header(k, v string) func(*http.Request) { return func(r *http.Request) { r.Header.Set(k, v) } }
+
+// The phone's classes: the twins carry exactly the desk's page policy
+// today (worker-src 'none' until the worker step names its script), and
+// the phone's writer maps a route's class to its twin and refuses
+// part-pdf, the desk's one frameable answer. The desk's writer is
+// unchanged.
+func TestPhoneWriterClasses(t *testing.T) {
+	onPhoneRoute := &Route{Method: "GET", Pattern: "/t/{account}/{thread}", Phone: true}
+	write := func(phone bool, p Policy, ctype string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		w := &policyWriter{ResponseWriter: rec, r: httptest.NewRequest("GET", "/", nil), phone: phone, route: onPhoneRoute}
+		if p != "" {
+			usePolicy(w, p)
+		}
+		w.Header().Set("Content-Type", ctype)
+		w.WriteHeader(200)
+		w.Write([]byte("<p>mail</p>"))
+		return rec
+	}
+	for _, c := range []struct {
+		in, phone, desk Policy
+		ctype           string
+	}{
+		{"", PolicyPhoneApp, PolicyApp, "text/html; charset=utf-8"},
+		{PolicyApp, PolicyPhoneApp, PolicyApp, "text/html; charset=utf-8"},
+		{PolicyCompose, PolicyPhoneCompose, PolicyCompose, "text/html; charset=utf-8"},
+		{"", PolicyData, PolicyData, "application/json"},
+		{PolicyPart, PolicyPart, PolicyPart, "image/png"},
+		{PolicyStaticSVG, PolicyStaticSVG, PolicyStaticSVG, "image/svg+xml"},
+		{PolicyPhonePair, PolicyPhonePair, PolicyPhonePair, "text/html; charset=utf-8"},
+	} {
+		for _, phone := range []bool{true, false} {
+			want := c.desk
+			if phone {
+				want = c.phone
+			}
+			rec := write(phone, c.in, c.ctype)
+			got := pinned(rec.Header())
+			delete(got, "Cache-Control")
+			exp := wantHeaders(want, "")
+			delete(exp, "Cache-Control")
+			if rec.Code != 200 || !maps.Equal(got, exp) || rec.Body.String() != "<p>mail</p>" {
+				t.Errorf("%q phone=%v: %d %v %q, want %s", c.in, phone, rec.Code, got, rec.Body, want)
+			}
+		}
+	}
+	// part-pdf on the phone: a fixed 500, the handler's body dropped.
+	rec := write(true, PolicyPDF, "application/pdf")
+	if rec.Code != 500 || rec.Header().Get(PolicyHeader) != "data" || strings.Contains(rec.Body.String(), "mail") ||
+		rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("part-pdf on the phone: %d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+	if rec := write(false, PolicyPDF, "application/pdf"); rec.Header().Get(PolicyHeader) != "part-pdf" {
+		t.Errorf("part-pdf on the desk: %v", rec.Header())
+	}
+	// Only a phone route's answer takes the twin: an HTML answer no route
+	// gave (the mux's canonicalizing redirect) or a route not on the phone
+	// gave stays app, and is refused.
+	for _, rt := range []*Route{nil, {Method: "GET", Pattern: "/t/{account}/{thread}"}} {
+		onPhoneRoute = rt
+		rec := write(true, "", "text/html; charset=utf-8")
+		if rec.Code != 500 || rec.Header().Get(PolicyHeader) != "data" || strings.Contains(rec.Body.String(), "mail") {
+			t.Errorf("app on the phone from %v: %d %v", rt, rec.Code, rec.Header())
+		}
+	}
+}
+
+// Checker.Check knows the mapping: on the phone a route's app and compose
+// answer as their twins and part-pdf never answers; off it the twins and
+// the pairing class never do.
+func TestCheckerPhoneClasses(t *testing.T) {
+	var thread, part, pair *Route
+	for i := range Routes {
+		switch rt := &Routes[i]; rt.Method + " " + rt.Pattern {
+		case "GET /t/{account}/{thread}":
+			thread = rt
+		case "GET /part/{account}/{msgid}/{n}":
+			part = rt
+		case "POST /phone/pair":
+			pair = rt
+		}
+	}
+	r := httptest.NewRequest("GET", "/x", nil)
+	answer := func(p Policy, ctype, disp string) http.Header {
+		h := http.Header{}
+		p.Apply(h)
+		h.Set("Content-Type", ctype)
+		if disp != "" {
+			h.Set("Content-Disposition", disp)
+		}
+		return h
+	}
+	html := "text/html; charset=utf-8"
+	pdfInline, pdfAttach := "inline; filename=a.pdf", "attachment; filename=a.pdf"
+	desk, phone := Checker{Origin: "http://" + host}, Checker{Origin: phoneOrigin, Phone: true}
+	for _, c := range []struct {
+		name  string
+		c     Checker
+		rt    *Route
+		h     http.Header
+		allow bool
+	}{
+		{"desk app page", desk, thread, answer(PolicyApp, html, ""), true},
+		{"desk phone-app page", desk, thread, answer(PolicyPhoneApp, html, ""), false},
+		{"phone phone-app page", phone, thread, answer(PolicyPhoneApp, html, ""), true},
+		{"phone app page", phone, thread, answer(PolicyApp, html, ""), false},
+		{"phone phone-compose on a page route", phone, thread, answer(PolicyPhoneCompose, html, ""), false},
+		{"desk PDF frame", desk, part, answer(PolicyPDF, "application/pdf", pdfInline), true},
+		{"phone PDF frame", phone, part, answer(PolicyPDF, "application/pdf", pdfInline), false},
+		{"phone PDF attachment", phone, part, answer(PolicyPart, "application/pdf", pdfAttach), true},
+		// Sandboxed but inline: the phone serves a PDF only as a download.
+		{"phone inline PDF under the part sandbox", phone, part, answer(PolicyPart, "application/pdf", pdfInline), false},
+		{"desk inline PDF under the part sandbox", desk, part, answer(PolicyPart, "application/pdf", pdfInline), true},
+		{"phone inline image", phone, part, answer(PolicyPart, "image/png", "inline; filename=a.png"), true},
+		{"phone pairing page", phone, pair, answer(PolicyPhonePair, html, ""), true},
+		{"desk pairing page", desk, pair, answer(PolicyPhonePair, html, ""), false},
+	} {
+		if err := c.c.Check(c.rt, 200, c.h, r); (err == nil) != c.allow {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// /part on the phone is never active and never framed: a PDF is an
+// attachment under the part sandbox, fetched, ranged, navigated to or
+// framed. On the desk it is still the one frameable answer.
+func TestPhonePart(t *testing.T) {
+	s := newServer(t)
+	h := s.phoneHandler(pairedPhone(), phoneMailRoutes(t))
+	pdf := survey1 + "5"
+	navigation := func(site string) func(*http.Request) {
+		return func(r *http.Request) {
+			r.Header.Set("Sec-Fetch-Site", site)
+			r.Header.Set("Sec-Fetch-Mode", "navigate")
+			r.Header.Set("Sec-Fetch-Dest", "document")
+		}
+	}
+	want := wantHeaders(PolicyPart, CacheNoStore)
+	for name, c := range map[string]struct {
+		method string
+		mods   []func(*http.Request)
+		code   int
+	}{
+		"fetch":                  {"GET", nil, 200},
+		"range":                  {"GET", []func(*http.Request){header("Range", "bytes=0-99")}, 206},
+		"navigation":             {"GET", []func(*http.Request){navigation("same-origin")}, 200},
+		"navigation from a link": {"GET", []func(*http.Request){navigation("none")}, 200},
+		"frame":                  {"GET", []func(*http.Request){header("Sec-Fetch-Dest", "iframe")}, 200},
+		"embed":                  {"GET", []func(*http.Request){header("Sec-Fetch-Dest", "embed")}, 200},
+		"head":                   {"HEAD", nil, 200},
+	} {
+		w := doPhone(h, c.method, pdf, "", append([]func(*http.Request){withPhoneCookie(phoneToken)}, c.mods...)...)
+		if w.Code != c.code || !maps.Equal(pinned(w.Header()), want) || w.Header().Get("Content-Type") != "application/pdf" ||
+			w.Header().Get("Content-Disposition") != "attachment; filename*=UTF-8''survey.pdf" {
+			t.Errorf("%s: %d %v", name, w.Code, w.Header())
+		}
+		if c.code == 206 && (w.Body.Len() != 100 || !strings.HasPrefix(w.Header().Get("Content-Range"), "bytes 0-99/")) {
+			t.Errorf("%s: %d bytes %q", name, w.Body.Len(), w.Header().Get("Content-Range"))
+		}
+	}
+	// The desk's answer is unchanged.
+	w := do(s, "GET", pdf, withCookie)
+	if w.Code != 200 || !maps.Equal(pinned(w.Header()), wantHeaders(PolicyPDF, CacheNoStore)) ||
+		w.Header().Get("Content-Disposition") != "inline; filename*=UTF-8''survey.pdf" {
+		t.Errorf("desk pdf: %d %v", w.Code, w.Header())
+	}
+	// And a peer's.
+	pw := doPeer(s.PeerHandler(newGuard()), "GET", pdf, "", nil)
+	if pw.Code != 200 || pw.Header().Get(PolicyHeader) != "part-pdf" || pw.Header().Get("Content-Disposition") != "inline; filename*=UTF-8''survey.pdf" {
+		t.Errorf("peer pdf: %d %v", pw.Code, pw.Header())
+	}
+}
+
+var attachLinkRE = regexp.MustCompile(`<a href="(/part/[^"]+)"( target="_blank" rel="noopener"| download="[^"]*")(?: data-view="([a-z]+)")?>`)
+
+// The phone's thread page: its frames are parts-only (data-images, read
+// by app.js), it runs in the listener's origin, and every attachment's
+// link agrees with what /part serves the phone: inline exactly when the
+// answer is, never the PDF viewer, never part-pdf. The desk's and a
+// peer's pages are unchanged.
+func TestPhoneThreadAttachments(t *testing.T) {
+	s := newServer(t)
+	h := s.phoneHandler(pairedPhone(), phoneMailRoutes(t))
+	thread := threadURL(t, s, "/all", "Survey files for lot 14")
+	w := phoneGet(h, thread)
+	page := w.Body.String()
+	if w.Code != 200 || w.Header().Get(PolicyHeader) != "phone-app" {
+		t.Fatalf("phone thread: %d %v", w.Code, w.Header())
+	}
+	if !strings.Contains(page, `<body data-images="parts" data-origin="`+phoneOrigin+`"`) {
+		t.Fatalf("phone thread body: %s", page[strings.Index(page, "<body"):][:200])
+	}
+	if strings.Contains(page, `data-view="pdf"`) || !strings.Contains(page, `<a href="`+survey1+`5" download="survey.pdf">survey.pdf</a>`) {
+		t.Errorf("phone PDF link:\n%s", page)
+	}
+	links := attachLinkRE.FindAllStringSubmatch(page, -1)
+	if len(links) < 6 {
+		t.Fatalf("%d attachment links", len(links))
+	}
+	for _, l := range links {
+		href, inline, view := l[1], strings.Contains(l[2], "_blank"), l[3]
+		for _, dest := range []string{"empty", "document", "image"} {
+			pw := phoneGet(h, href, header("Sec-Fetch-Dest", dest))
+			p := pw.Header().Get(PolicyHeader)
+			if pw.Code != 200 || p != "part-sandbox" {
+				t.Errorf("%s (%s): %d %s", href, dest, pw.Code, p)
+			}
+			if got := strings.HasPrefix(pw.Header().Get("Content-Disposition"), "inline;"); got != inline {
+				t.Errorf("%s (%s): the link says inline=%v, /part %q", href, dest, inline, pw.Header().Get("Content-Disposition"))
+			}
+		}
+		if view == "pdf" {
+			t.Errorf("%s: the PDF viewer on the phone", href)
+		}
+	}
+
+	// The desk's page: its origin, the remote-image frames, the PDF viewer.
+	desk := getOK(t, s, thread)
+	if !strings.Contains(desk, `<body data-origin="http://`+host+`"`) || strings.Contains(desk, "data-images") ||
+		!strings.Contains(desk, `<a href="`+survey1+`5" target="_blank" rel="noopener" data-view="pdf">survey.pdf</a>`) {
+		t.Errorf("desk thread changed")
+	}
+	// A peer's: its client's origin, the same as the desk otherwise.
+	pw := doPeer(s.PeerHandler(newGuard()), "GET", thread, "", nil)
+	if peer := pw.Body.String(); pw.Code != 200 || !strings.Contains(peer, `<body data-origin="`+peerOrigin+`"`) || strings.Contains(peer, "data-images") ||
+		!strings.Contains(peer, `data-view="pdf">survey.pdf</a>`) {
+		t.Errorf("peer thread: %d", pw.Code)
+	}
+}
+
+// partView and partInline say the same thing /part does for every type
+// the viewer knows, on both sides: a PDF is the only difference.
+func TestPartViewPhone(t *testing.T) {
+	for mt := range viewByType {
+		for _, phone := range []bool{false, true} {
+			_, inline := partHeaders(mt, "x", phone)
+			if inline != partInline(mt, phone) {
+				t.Errorf("%s phone=%v: partHeaders inline=%v", mt, phone, inline)
+			}
+			v := partView(mt, phone)
+			if v != viewKind(mt) && !(phone && mt == "application/pdf" && v == "") {
+				t.Errorf("%s phone=%v: view %q", mt, phone, v)
+			}
+		}
+	}
+	if partInline("application/pdf", true) || !partInline("application/pdf", false) || partView("application/pdf", true) != "" {
+		t.Error("the phone's PDF")
+	}
+}

@@ -567,7 +567,7 @@ func TestPartHeaders(t *testing.T) {
 		{"text/plain", "x.pdf", "text/plain", false},
 	}
 	for _, c := range cases {
-		if ct, inline := partHeaders(c.in, c.name); ct != c.ct || inline != c.inline {
+		if ct, inline := partHeaders(c.in, c.name, false); ct != c.ct || inline != c.inline {
 			t.Errorf("%q %q: %q %v", c.in, c.name, ct, inline)
 		}
 	}
@@ -615,7 +615,7 @@ func TestAttachmentInline(t *testing.T) {
 			{ID: 6, ContentType: "application/zip", Filename: "x.zip"},
 		},
 	}}}
-	v := s.messageView(s.Accounts[0], m, false)
+	v := s.messageView(s.Accounts[0], m, false, false)
 	got := map[string]bool{}
 	for _, a := range v.Attach {
 		got[a.Name] = a.Inline
@@ -638,7 +638,7 @@ func TestHoldImages(t *testing.T) {
 	}{{[]string{"inbox"}, false}, {[]string{"spam"}, true}, {[]string{"trash", "unread"}, true}} {
 		m := notmuch.Message{ID: "hold@hostile.test", Tags: c.tags, Headers: map[string]string{},
 			Body: []notmuch.Part{{ID: 1, ContentType: "text/html", Content: "<p>x</p>"}}}
-		v := s.messageView(acct, &m, false)
+		v := s.messageView(acct, &m, false, false)
 		if v.HoldImages != c.hold {
 			t.Errorf("%v: HoldImages = %v", c.tags, v.HoldImages)
 		}

@@ -406,6 +406,16 @@ func TestRefusedLocally(t *testing.T) {
 		{"GET", "/", map[string]string{"Cookie": ""}, 403},
 		{"POST", "/tag", map[string]string{"Origin": "http://evil.example"}, 403},
 		{"POST", "/tag", map[string]string{"Origin": ""}, 403},
+		// Another site's request, the cookie with it (a remote image that
+		// redirects here): refused before the route, the local ones too.
+		{"GET", "/t/a/b", crossSite("cross-site", "image"), 403},
+		{"GET", "/part/a/b/1", crossSite("cross-site", "image"), 403},
+		{"GET", "/attention/a/b", crossSite("cross-site", "empty"), 403},
+		{"GET", "/body/a/b", crossSite("same-site", "image"), 403},
+		{"GET", "/t/a/b", map[string]string{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, 403},
+		{"GET", "/events", crossSite("cross-site", "empty"), 403},
+		{"GET", "/client/link", crossSite("cross-site", "image"), 403},
+		{"POST", "/tag", crossSite("cross-site", "empty"), 403},
 	} {
 		resp, body := r.do(r.req(c.method, c.path, "", c.hdr))
 		if resp.StatusCode != c.status || strings.Contains(body, "upstream") {
@@ -415,6 +425,15 @@ func TestRefusedLocally(t *testing.T) {
 	if n := upstream.Load(); n != 0 {
 		t.Fatalf("%d requests went upstream", n)
 	}
+	// The control: the same request from our own page goes up.
+	r.do(r.req("GET", "/t/a/b", "", crossSite("same-origin", "empty")))
+	if n := upstream.Load(); n != 1 {
+		t.Fatalf("the control: %d requests went upstream", n)
+	}
+}
+
+func crossSite(site, dest string) map[string]string {
+	return map[string]string{"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": dest}
 }
 
 // A stalled body is cancelled on its own after the idle limit; another

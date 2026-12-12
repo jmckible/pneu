@@ -9,6 +9,9 @@
   var Pneu = (window.Pneu = window.Pneu || {});
   var body = document.body;
   var origin = body.dataset.origin || location.origin;
+  // The phone (docs/phone.md, "Mail on an HTTPS origin"): its frames load
+  // their message's parts and data: only, with no click-to-load.
+  var partsOnly = body.dataset.images === 'parts';
   var panes = document.getElementById('panes');
   var tube = Pneu.tube || null; // tube.js, in <head>
   var lastKey = 0;
@@ -838,7 +841,7 @@
     var built = Pneu.renderMailFrame(mail.html, mail.cids, origin, {
       frame: mail.frame || undefined, partBase: mail.partBase,
       onKeydown: function (e) { onKey(e, ident); }, onKeyup: actionKeyup,
-      remoteImages: mail.remoteImages, theme: frameTheme(article),
+      remoteImages: mail.remoteImages, theme: frameTheme(article), partsOnly: partsOnly,
       fold: mail.fold, quotesOpen: mail.quotesOpen,
     });
     mail.frame = built.frame;
@@ -1020,7 +1023,7 @@
         fold: 'fold' in div.dataset, quotesOpen: !!div.__quotesOpen,
       };
       var built = paintMail(article, mail);
-      if (hold && built.remote) {
+      if (hold && built.remote && !partsOnly) {
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'remote-images';
@@ -2282,7 +2285,7 @@
         // A link without download= is one /part serves inline (thread.html).
         return { href: a.getAttribute('href'), name: a.textContent, kind: a.dataset.view, inline: !a.hasAttribute('download') };
       }),
-      index: i, origin: origin, theme: frameTheme, loadMailFrame: loadMailFrame,
+      index: i, origin: origin, partsOnly: partsOnly, theme: frameTheme, loadMailFrame: loadMailFrame,
       onClose: function () {
         if (!T.root || !T.root.isConnected) return;
         T.root.focus({ preventScroll: true });

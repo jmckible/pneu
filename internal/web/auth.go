@@ -36,6 +36,11 @@ const AppCSP = "script-src 'self'; object-src 'none'; base-uri 'none'; worker-sr
 // with 127.0.0.1. Hence:
 //
 //   - exact Host (defeats rebinding: the rebound page sends its own host),
+//   - no request another site started but a cross-site top-level
+//     navigation, and nothing same-site (fromElsewhere): a strict
+//     cookie still rides a cross-site
+//     redirect, so a remote image in a mail frame that answers 302 to
+//     this origin would otherwise reach any GET route as the user,
 //   - exact Origin on anything but GET/HEAD (defeats cross-site POST),
 //   - the install token in a SameSite=Strict cookie on everything else
 //     (defeats cross-site GETs that would leak mail into timing or opener tricks).
@@ -88,6 +93,31 @@ func (a *Auth) takeClearSite(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// fromElsewhere reports a request another site started that may not go
+// on to the cookie and nonce checks.
+//
+// same-site, always, navigation or not: another port of pneu.localhost
+// is the same site and gets the strict cookie (cookies aren't
+// port-isolated), so its navigation would reach any GET route as the
+// user, and nothing legitimate navigates here from there.
+//
+// cross-site, unless it is a GET or HEAD top-level document navigation
+// (`pneu open`'s launch from another app, a link opened elsewhere). Such
+// a navigation carries no strict cookie, so it reaches only /open, and
+// there only with a valid nonce; anything else gets the cookieless 403.
+//
+// A request with no Sec-Fetch-Site (a non-browser client, an older
+// engine) is judged as before, by Origin and the cookie.
+func fromElsewhere(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-site":
+		return true
+	case "cross-site":
+		return !((r.Method == http.MethodGet || r.Method == http.MethodHead) && Navigation(r))
+	}
+	return false
+}
+
 func NewAuth(host, token string) *Auth {
 	return &Auth{Host: host, Origin: "http://" + host, token: token}
 }
@@ -119,6 +149,10 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 
 		if r.Host != a.Host {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+			return
+		}
+		if fromElsewhere(r) {
+			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("Origin") != a.Origin {

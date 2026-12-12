@@ -207,9 +207,24 @@
     return (n / 1024 / 1024).toFixed(1) + ' MB';
   }
 
+  // partPrefix is the message's part prefix an attachment's server-rendered
+  // link (/part/<account>/<msgid>/<n>) carries, for the frame's img-src, or
+  // undefined for anything else (mailframe.js then narrows further).
+  function partPrefix(href) {
+    var m = /^(\/part\/[^\/?#]+\/[^\/?#]+\/)[0-9]+$/.exec(String(href || ''));
+    return m ? m[1] : undefined;
+  }
+
+  // markdownHTML is what a Markdown attachment renders as: marked's GFM
+  // output in a reading measure (the frame's own style sets the font). It
+  // goes to renderMailFrame like a body; the hostile corpus runs it too.
+  function markdownHTML(marked, text) {
+    return '<div style="max-width:46em;margin:0 auto">' + marked.parse(text, { gfm: true, async: false }) + '</div>';
+  }
+
   var V = {
     TEXT_CAP: TEXT_CAP, CSV_ROWS: CSV_ROWS, CSV_COLS: CSV_COLS, CSV_CELLS: CSV_CELLS, charset: charset, decode: decode, parseCSV: parseCSV,
-    icsFields: icsFields, size: size,
+    icsFields: icsFields, size: size, markdownHTML: markdownHTML, partPrefix: partPrefix,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = V;
@@ -220,6 +235,7 @@
   // open(ctx) shows ctx.items[ctx.index]. ctx (from app.js):
   //   items          [{ href, name, kind, inline }] in document order
   //   origin         the app origin, for renderMailFrame
+  //   partsOnly      the phone's frames: parts and data: only, no click-to-load
   //   theme(el)      the frame theme for a body painted on el (app.js frameTheme)
   //   loadMailFrame  resolves once Pneu.renderMailFrame exists
   //   onClose        called once the dialog has closed
@@ -431,20 +447,22 @@
 
   // frame paints untrusted HTML the way app.js paints a mail body: the
   // sandboxed srcdoc frame, in the app's colors unless the document has its
-  // own, remote images behind a click.
-  function frame(html) {
+  // own, remote images behind a click; on the phone (ctx.partsOnly) never.
+  // Its img-src is the attachment's own message's parts, never every one's.
+  function frame(html, it) {
     var ctx = state.ctx;
     var stage = els.stage;
     var mail = { frame: null, remoteImages: false };
     function paint() {
       var built = Pneu.renderMailFrame(html, {}, ctx.origin, {
         frame: mail.frame || undefined, onKeydown: onKey, remoteImages: mail.remoteImages, theme: ctx.theme(stage),
+        partsOnly: !!ctx.partsOnly, partBase: partPrefix(it.href),
       });
       mail.frame = built.frame;
       return built;
     }
     var built = paint();
-    if (built.remote) {
+    if (built.remote && !ctx.partsOnly) {
       var btn = el('button', 'remote-images', 'Load remote images');
       btn.type = 'button';
       btn.addEventListener('click', function () {
@@ -520,15 +538,13 @@
       return Promise.all([withText(it, TEXT_CAP, signal, function (got) { return got; }), loadMarked(), state.ctx.loadMailFrame()])
         .then(function (r) {
           if (!r[0] || signal.aborted) return;
-          var html = r[1].parse(r[0].text, { gfm: true, async: false });
-          // A reading measure; the frame's own style sets the font.
-          frame('<div style="max-width:46em;margin:0 auto">' + html + '</div>');
+          frame(markdownHTML(r[1], r[0].text), it);
         });
     },
     html: function (it, signal) {
       return Promise.all([withText(it, TEXT_CAP, signal, function (got) { return got; }), state.ctx.loadMailFrame()])
         .then(function (r) {
-          if (r[0] && !signal.aborted) frame(r[0].text);
+          if (r[0] && !signal.aborted) frame(r[0].text, it);
         });
     },
     ics: function (it, signal) {
