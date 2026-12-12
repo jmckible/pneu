@@ -337,26 +337,8 @@ never its path), whether the notes are in use, and any off reason.
 ## Not built
 
 A sweep of Later or Noise, the digest, waiting-on-reply, the one-line
-"what it wants", `codex` as a backend.
-
-### Arrival, which step 4 needs (P7)
-
-Nothing here records when a message arrived, and the phone can't buzz
-without it (docs/phone.md "What buzzes"): a sync that kicks a pass is not
-an arrival, and a message's date is the sender's to write. The store and
-the pass own the observation, so it is built here before any buzz:
-
-- An account's first completed pass, and any backfill, records every
-  inbox message as seen and none as arrived.
-- A later pass that finds a message with no record at all, whose file
-  lieer wrote in the last half hour by this machine's clock, records it
-  as arrived, with the verdict, in the same write.
-- The record of having seen a message outlives its verdict. Pruning or
-  the 50,000 cap dropping a verdict must not make the message look new
-  when it comes back to the inbox, so seen ids are kept apart from
-  verdicts (ids only, bounded on their own).
-- A correction, a model's answer, an undo, a replay and a restart's
-  catch-up never make an arrival.
+"what it wants", `codex` as a backend. Anything that reads an arrival:
+the phone's buzz (docs/phone.md, step 4) is its first consumer.
 
 ## As built: step 1, the core
 
@@ -1054,8 +1036,8 @@ and why.
   whatever else it says. A rule verdict over kept mail carries
   `kept`, so undoing the rule returns the message to kept `today`.
   "First judges" is the decision with no earlier verdict; a re-decision
-  takes kept from the verdict it replaces, never from the tags. Arrivals
-  aren't built yet (Arrival, above); when they are, kept is never one.
+  takes kept from the verdict it replaces, never from the tags. Kept is
+  never an arrival (As built: arrival).
 - **GitHub's Cc reason** is read only from a single Cc header, the reason
   mailbox's local part (`mention@noreply.github.com`), and only when
   exactly one address there ends `@noreply.github.com`. The owner is the
@@ -1157,9 +1139,9 @@ declined.
   won't take the answer only costs a call the next time.
 - **N5, declined.** A read message whose verdict was pruned and that is
   later returned to the inbox becomes kept `today`: that is what kept
-  means, the owner having put read mail in the inbox on purpose. When the
-  seen-ids record of "Arrival, which step 4 needs" is built, "first
-  judged" will no longer depend on whether the verdict was pruned.
+  means, the owner having put read mail in the inbox on purpose. A
+  seen-ids record, built with arrival at first, briefly changed this;
+  arrival's redesign removed it (As built: arrival).
 - **N6, a local part's case.** For the sender's earlier mail only,
   `senderOf` keeps the local part exactly and folds only the domain:
   `Sales@` and `sales@` are two senders, `Sales@CASE.example` is
@@ -1198,3 +1180,155 @@ declined.
   anything else reads as a file without `attention` (`unread: 1, now: 10,
   today: 20` shows a plain 1). The server's doc always adds up (an
   unsorted account's unread counted as today), and a test holds it.
+
+## As built: arrival
+
+`internal/attention/arrival.go` (the rule, the quiet list, `Quiet`,
+the recheck), the pass, commit and write path in `engine.go`,
+`Verdict.Arrived`, and one call in `internal/web/tag.go`. It records
+arrivals; nothing reads them yet. The phone's buzz (docs/phone.md "What
+buzzes") will be the first. No callback, event, route, page or
+status.json field carries an arrival, and the link protocol, status.json
+and the account view don't change. The design went through two reviews
+and two simplifications (R…, S… below). Where the brief left a choice
+open or didn't meet the code, this is what was taken and why.
+
+- **The file time is Gmail's.** lieer sets each mail file's mtime from
+  the message's Gmail `internalDate` (`local.py`, `os.utime`). For
+  delivered mail that is when Gmail received it, not when lieer wrote
+  the file, so a message can look new only in the half hour after Gmail
+  took it. Mail imported through the Gmail API can take `internalDate`
+  from its Date header, so imported mail dated in the last half hour can
+  count as arrived. Accepted.
+- **Only `arrived` is stored**: on a verdict, the oldest of the
+  message's files' times, to the second, written only when set. A file
+  without it loads as before; the version stays 1.
+- **The cutoff is the process's start**: `Options.Now` at `New`, held in
+  memory. Mail whose oldest file is not after it never arrives. That
+  covers an account just turned on (config is read at startup, so its
+  whole inbox is older than the start), a restart's catch-up, and mail
+  that came while pneu was down. A lost arrival is acceptable and an
+  invented one is not, so a message Gmail took a minute before a restart
+  goes unmarked.
+- **An arrival** is recorded on a message's first verdict, when there is
+  none yet, when all of these hold:
+  - the clock was not behind the start when the pass planned, and is not
+    at the commit;
+  - the message is unread when first judged (read is kept, and kept
+    never arrives; the store refuses `kept` with `arrived`);
+  - its id is not quiet at planning or at the commit, and the quiet list
+    hasn't filled within the hour;
+  - its oldest file's time is after the start, not after now, and no
+    more than `ArrivalWindow` (30 minutes) before now, by `Options.Now`
+    read as it is decided;
+  - every file pneu opens (at most 8, and that is all of them) `fstat`s
+    on the descriptor deciding already holds inside the maildir;
+  - just before the commit, notmuch says it is still in the inbox, still
+    unread, with the files it was decided on (`recheck`; a lookup that
+    fails drops every mark in the batch).
+- **Set once, removable, never added.** Every later verdict on the
+  message carries the mark unchanged: a re-decision, a rule, a model's
+  answer (`commitAnswer`), the user's verdict (`SetUser`), an undo
+  restoring the verdict it saved. The one change is removal. A
+  re-decision whose message's files changed, and whose oldest file is
+  now not after this engine's start or is more than the window older
+  than `arrived`, clears it. This engine's start is never earlier than
+  the cutoff the mark was made under, so after a restart this can remove
+  a mark the old cutoff would have kept, and never keeps one it would
+  have removed.
+- **The quiet list** is memory, per account, under its own small lock
+  (never the verdict store's), for the two ways a message can lack a
+  verdict inside its half hour without being new:
+  - its verdict was dropped (KeepOut, eviction at the cap, an undo that
+    removes a correction) within an hour of being made (`At`). The write
+    that drops it lists it.
+  - pneu itself returns it to the inbox. `web.Server.applyTag` is the one
+    path for every tag write, undo included, and before any write adding
+    `inbox` it calls `Engine.Quiet` with the ids. `Quiet` only touches
+    memory: it never waits on a store write and never fails, whatever the
+    account's health.
+  An id is quiet for an hour (`QuietFor`). The list holds at most 500;
+  when it is full nothing is dropped, and the account records no arrival
+  for the next hour. A restart forgets the list, which is safe: the
+  restart moves the cutoff past every message it named.
+- **Kept** is unchanged, read at first judgement. N5 stays declined.
+- **A rollback** across this change: the previous build's strict reader
+  refuses the verdict file once it holds an `arrived` (`unknown field
+  "arrived"`). The account is `store-unreadable`: lists unsorted, no
+  pass, corrections refused, and the file never written (checked by
+  running the previous build's engine against such a file: health
+  `store-unreadable`, `SetUser` refused, the file byte for byte
+  unchanged after a pass). Attention is off for that account until the
+  newer build is back, with nothing lost. A file with no arrival yet
+  reads in either build.
+
+### Review fixes (R1…R9)
+
+The first build kept a seen-ids file beside the verdicts. It was built
+for a file time that meant "when lieer wrote it". Once the file time
+turned out to be Gmail's, the half-hour window was the guard. The second
+build replaced the seen file with a persisted baseline and quiet list,
+and the third (S…, below) moved both into memory.
+
+- **R1, declined as a defect, then gone.** Mail landing during the first
+  pass was new under a persisted baseline. Now the cutoff is the
+  process's start, and such mail arrives if Gmail took it after the
+  start (`TestArrivalCutoff`).
+- **R2, fixed in the docs**: the file time is `internalDate` (above, and
+  docs/phone.md).
+- **R3, R7, R8, gone with the seen file.** Its oldest-first eviction
+  could have recreated an arrival; read state at first sight was lost
+  below the pass's window; the baseline's state lived in memory.
+- **R4, fixed.** pneu's own inbox writes quiet the ids first
+  (`TestArrivalQuietInbox`, `TestTagQuietsAttention`: each undo adding
+  `inbox` calls `Quiet` while the mail is still out of the inbox, and
+  archiving doesn't). Across a restart the cutoff covers it
+  (`TestArrivalOffThenOn`).
+- **R5, declined beyond the guard.** A clock behind the start records no
+  arrivals (`TestArrivalClockBehind`). Anything further needs a clock
+  step backwards, a message never judged, and its return to the inbox,
+  all inside the step.
+- **R6, fixed**, and widened by S2 (`TestArrivalRecheck`).
+- **R9, fixed.** A failed write on the drop path changes no verdict in
+  memory and no arrival follows (`TestArrivalFailedWrite`). The `Quiet`
+  path no longer writes.
+
+### Review fixes (S1…S7)
+
+Codex's second review. It led to moving the cutoff and the quiet list
+into memory and storing nothing but `arrived`.
+
+- **S1, fixed by the cutoff.** An undo while attention was off, or a
+  failed `Quiet` and then a restart, could later become an arrival.
+  Attention can't be turned on without a restart, and a restart moves
+  the cutoff past it (`TestArrivalOffThenOn`).
+- **S2, fixed.** The recheck also requires the message still in the
+  inbox and unread. After the recheck a mark may only be removed: a
+  re-decision that finds the files changed clears it as above. Tested
+  with an older copy added at `beforeCommit`, after the lookup: the mark
+  stands for that commit and the next pass removes it. Also tested: a
+  copy from before the start but inside the window
+  (`TestArrivalCopyBeforeStart`), one past the window from the mark,
+  and one within the window after the start, which stands.
+- **S3, fixed.** `Quiet` takes only the quiet list's lock, which the
+  plan and commit also consult. With the store's mutex held it returns
+  at once (`TestArrivalQuietNoWait`).
+- **S4, S6, gone.** The baseline stored at whole seconds, and quiet
+  entries counting against the file's byte cap: neither is persisted.
+- **S5, confirmed and recorded** (A rollback, above).
+- **S7, fixed.** The clock-behind test moves the clock between planning
+  and deciding, so the planning guard is the only exclusion. A second
+  case steps it back before the commit, for the commit's guard. Expiry
+  is tested a second before the hour and at it, both for an id and for
+  a full list. `TestArrivalQuietRace` covers the commit's and the plan's
+  quiet checks each alone. `TestArrivalRead` covers the kept check
+  alone (unread again at the recheck). A mutation pass over every
+  condition (41 mutations: the cutoff, window, future, file count and
+  stat, the oldest, both clock guards, both quiet checks, expiry,
+  fullness, `Quiet` itself and its lock, each recheck condition, each
+  removal condition, every carrier, the store, and the web call and its
+  order) has every one failing a test.
+- **Tests** (`arrival_test.go`) set file times with `os.Chtimes` against
+  the fixture's clock, a year from the wall clock in the window test.
+  `deliver` dates every test file a day back, so no other test sees an
+  arrival.

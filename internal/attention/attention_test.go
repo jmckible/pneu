@@ -53,6 +53,9 @@ type fakeKnown struct {
 	// brokenHeaders is set, fail as a database that didn't answer does.
 	broken        map[string]bool
 	brokenHeaders bool
+	// onIDs, if set, runs as Headers is asked for an id query; onSent as
+	// Recipients is asked for.
+	onIDs, onSent func()
 }
 
 var errDatabase = errors.New("notmuch: database locked")
@@ -73,7 +76,11 @@ func (f *fakeKnown) Message(ctx context.Context, id string) (notmuch.Message, er
 func (f *fakeKnown) Headers(ctx context.Context, query string) ([]notmuch.Message, error) {
 	f.mu.Lock()
 	broken := f.brokenHeaders && strings.HasPrefix(query, "(id:")
+	onIDs := f.onIDs
 	f.mu.Unlock()
+	if onIDs != nil && strings.HasPrefix(query, "(id:") {
+		onIDs()
+	}
 	if broken {
 		return nil, errDatabase
 	}
@@ -90,6 +97,9 @@ func (f *fakeKnown) breakMessage(id string, broken bool) {
 }
 
 func (f *fakeKnown) Recipients(context.Context, string) ([]notmuch.AddressEntry, error) {
+	if f.onSent != nil {
+		f.onSent()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads++
@@ -190,13 +200,15 @@ func (f *fixture) sign(msg, domain string) string {
 }
 
 // deliver writes a file into the maildir, indexes it, and puts its message
-// in the inbox, unread, as new mail arrives.
+// in the inbox, unread, as new mail arrives. Its file is a day old by the
+// fixture's clock, so it is never an arrival (arrive makes one).
 func (f *fixture) deliver(name, id, msg string) string {
 	f.t.Helper()
 	p := filepath.Join(f.acct.Root, "gmail", "mail", "cur", name+":2,")
 	if err := os.WriteFile(p, []byte(msg), 0o644); err != nil {
 		f.t.Fatal(err)
 	}
+	f.touch(p, f.now().Add(-24*time.Hour))
 	f.acct.Notmuch(f.t, "new", "--quiet")
 	f.acct.Notmuch(f.t, "tag", "+inbox", "+unread", "--", testmail.QuoteID(id))
 	return p

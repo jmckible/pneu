@@ -135,8 +135,10 @@ type Engine struct {
 	onModel  func(string)
 	dailyCap int
 	now      func() time.Time
-	notes    Notes
-	accts    map[string]*acct
+	// start is the clock at New: mail whose files are older never arrives.
+	start time.Time
+	notes Notes
+	accts map[string]*acct
 	// lock is the directory's daemon.lock, held for the engine's life; nil
 	// when another process has it, and then nothing runs.
 	lock *os.File
@@ -156,6 +158,7 @@ type acct struct {
 	// stale: the known set is reread before its next use (Kick sets it).
 	stale atomic.Bool
 	known map[string]bool // the worker's alone
+	quiet quiet
 
 	mu       sync.Mutex
 	file     File
@@ -212,6 +215,7 @@ func New(o Options) *Engine {
 	if e.now == nil {
 		e.now = time.Now
 	}
+	e.start = e.now()
 	for _, a := range o.Own {
 		e.own[strings.ToLower(a)] = true
 	}
@@ -510,6 +514,16 @@ func (e *Engine) writeEvicting(a *acct, next File) (int, error) {
 		return 0, err
 	}
 	a.fullErr = false
+	// A verdict dropped within the hour of its making may be inside its
+	// message's half hour: if the message came back it would look new.
+	now := e.now()
+	var dropped []string
+	for id, v := range a.file.Verdicts {
+		if _, ok := next.Verdicts[id]; !ok && now.Sub(v.At) < QuietFor {
+			dropped = append(dropped, id)
+		}
+	}
+	a.quiet.add(dropped, now)
 	err = save(e.dir, a.name, next)
 	var renamed *renamedError
 	if errors.As(err, &renamed) {
@@ -586,6 +600,10 @@ type candidate struct {
 	id      string
 	expect  *Verdict
 	revOnly bool
+	// arrive: unjudged and not quiet, with the clock not behind the
+	// engine's start, so (unless it is kept) its files' time decides
+	// whether it arrived.
+	arrive bool
 	// owners: the verdict was decided before the GitHub owners last
 	// changed, so GitHub's mail is decided again in full.
 	owners bool
@@ -665,6 +683,7 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 		if len(pending) == 0 {
 			return nil
 		}
+		e.recheck(ctx, a, pending)
 		c, err := e.commit(a, rev, pending)
 		pending = nil
 		changed = changed || c
@@ -733,6 +752,19 @@ func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, i
 	if err != nil {
 		return decided{}, false, err
 	}
+	// An arrival is set at first sight; after that a verdict carries it,
+	// and it goes if the message's files change so that it no longer
+	// stands. It is never added later.
+	var arrived time.Time
+	switch {
+	case c.expect != nil:
+		arrived = c.expect.Arrived
+		if !arrived.IsZero() && im.key != c.expect.Files && !e.stillArrived(m, len(im.files), arrived) {
+			arrived = time.Time{}
+		}
+	case c.arrive && !kept:
+		arrived = m.arrival(len(im.files), e.start, e.now())
+	}
 	v.Files = im.key
 	if temporary {
 		v.Tries = 1
@@ -753,6 +785,7 @@ func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, i
 		keep.Files, keep.Rev, keep.Tries, keep.Retry = im.key, j.rev, v.Tries, v.Retry
 		v = keep
 	}
+	v.Arrived = arrived
 	if p := c.expect; p != nil {
 		if v.same(*p) {
 			v.At = p.At
@@ -829,6 +862,7 @@ func (e *Engine) plan(a *acct, inbox []inboxMessage, now time.Time) ([]candidate
 		}
 	}
 	verdicts, rev := a.file.Verdicts, a.file.Revision
+	arrivals := !now.Before(e.start)
 	window := min(len(inbox), firstPass)
 	held := 0 // verdicts eviction won't take: the inbox's, and the user's
 	for i, m := range inbox {
@@ -849,7 +883,8 @@ func (e *Engine) plan(a *acct, inbox []inboxMessage, now time.Time) ([]candidate
 		switch {
 		case !has:
 			if i < window && validID(m.id) && room > 0 {
-				cands = append(cands, candidate{id: m.id})
+				arrive := arrivals && !a.quiet.holds(m.id, now)
+				cands = append(cands, candidate{id: m.id, arrive: arrive})
 				room--
 			}
 		case v.By == ByUser:
@@ -889,8 +924,8 @@ func (e *Engine) known(ctx context.Context, a *acct, addr string) (bool, error) 
 // only if the rules are at the revision the pass read and the message's
 // verdict is still exactly the one it saw (none, or one the pass may
 // replace). A user verdict is never replaced, and a model's only replaces
-// a verdict that isn't final, or itself. It reports whether a list
-// changed.
+// a verdict that isn't final, or itself. A first verdict's arrival goes
+// if the message went quiet meanwhile. It reports whether a list changed.
 func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
 	if e.beforeCommit != nil {
 		e.beforeCommit(a.name)
@@ -902,6 +937,7 @@ func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
 	}
 	next := a.file.clone()
 	n, visible := 0, false
+	now := e.now()
 	for _, d := range ds {
 		cur, has := next.Verdicts[d.id]
 		switch {
@@ -914,7 +950,11 @@ func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
 		case d.v.By == ByModel && has && cur.Final && cur.By != ByModel:
 			continue // a pass moving a model verdict's files or rev on is the one exception
 		}
-		next.Verdicts[d.id] = d.v
+		v := d.v
+		if !has && !v.Arrived.IsZero() && (now.Before(e.start) || a.quiet.holds(d.id, now)) {
+			v.Arrived = time.Time{}
+		}
+		next.Verdicts[d.id] = v
 		n++
 		visible = visible || d.visible
 	}
@@ -1025,7 +1065,7 @@ func (e *Engine) SetUser(account string, ids []string, level Level) (Inverse, er
 		}
 		seen[id] = true
 		cur, had := next.Verdicts[id]
-		v := Verdict{Kind: cur.Kind, Attention: level, By: ByUser, Final: true, Verified: cur.Verified, At: now, Out: cur.Out}
+		v := Verdict{Kind: cur.Kind, Attention: level, By: ByUser, Final: true, Verified: cur.Verified, At: now, Out: cur.Out, Arrived: cur.Arrived}
 		inv.verdicts = append(inv.verdicts, priorVerdict{id, had, cur, v})
 		next.Verdicts[id] = v
 	}

@@ -278,6 +278,10 @@ func (v Verdict) validate() error {
 		return errors.New("bad at")
 	case !v.Out.IsZero() && !validTime(v.Out):
 		return errors.New("bad out")
+	case !v.Arrived.IsZero() && !validTime(v.Arrived):
+		return errors.New("bad arrived")
+	case !v.Arrived.IsZero() && v.Kept:
+		return errors.New("kept, but arrived")
 	case v.By == ByUser && !v.Final:
 		return errors.New("a user verdict not final")
 	case v.By == ByModel && v.Attention == Now:
@@ -404,7 +408,7 @@ func parse(b []byte) (File, error) {
 
 func parseVerdict(dec *json.Decoder) (Verdict, error) {
 	var v Verdict
-	var kind, level, by, at, out, retry string
+	var kind, level, by, at, out, arrived, retry string
 	seen := map[string]bool{}
 	err := strictjson.Object(dec, func(key string) error {
 		seen[key] = true
@@ -424,6 +428,8 @@ func parseVerdict(dec *json.Decoder) (Verdict, error) {
 			at, err = strictjson.String(dec, 32)
 		case "out":
 			out, err = strictjson.String(dec, 32)
+		case "arrived":
+			arrived, err = strictjson.String(dec, 32)
 		case "files":
 			v.Files, err = strictjson.String(dec, 64)
 		case "rev":
@@ -459,6 +465,11 @@ func parseVerdict(dec *json.Decoder) (Verdict, error) {
 	}
 	if seen["out"] {
 		if v.Out, err = parseTime(out); err != nil {
+			return Verdict{}, err
+		}
+	}
+	if seen["arrived"] {
+		if v.Arrived, err = parseTime(arrived); err != nil {
 			return Verdict{}, err
 		}
 	}
@@ -526,6 +537,7 @@ type wireVerdict struct {
 	Verified  bool   `json:"verified"`
 	At        string `json:"at"`
 	Out       string `json:"out,omitempty"`
+	Arrived   string `json:"arrived,omitempty"`
 	Files     string `json:"files,omitempty"`
 	Rev       uint64 `json:"rev,omitempty"`
 	Ruled     bool   `json:"ruled,omitempty"`
@@ -563,6 +575,9 @@ func encode(f File) ([]byte, error) {
 			At: formatTime(v.At), Files: v.Files, Rev: v.Rev, Ruled: v.Ruled, Kept: v.Kept, Prompt: v.Prompt, Tries: v.Tries}
 		if !v.Out.IsZero() {
 			wv.Out = formatTime(v.Out)
+		}
+		if !v.Arrived.IsZero() {
+			wv.Arrived = formatTime(v.Arrived)
 		}
 		if !v.Retry.IsZero() {
 			wv.Retry = formatTime(v.Retry)

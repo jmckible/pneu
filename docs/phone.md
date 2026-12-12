@@ -525,15 +525,19 @@ all coalesce over the same inbox, and a message's date is the sender's to
 write. So arrival is something the attention pass observes and writes
 down, and a buzz is checked against the message, not its thread.
 
-- **The baseline is silent.** Everything in an account's inbox when its
-  first pass finishes, and everything backfilled later, is recorded as
-  seen and never buzzes.
-- **An arrival** is a message a later pass finds for the first time: no
-  record of it at all, and its file written by lieer in the last half
-  hour by this machine's clock. The file's time is the server's, not the
-  sender's, and mail returned to the inbox by an undo keeps its old file.
-  The pass persists the observation with the verdict. docs/attention.md's
-  store and pass own this; it is listed there as a requirement of step 4.
+- **The start is silent.** Mail Gmail received before the server
+  process started never buzzes: an account's existing inbox, a restart's
+  catch-up, mail that came while pneu was down.
+- **An arrival** is a message's first verdict, made while it is unread
+  and its oldest file's time is after the process's start and within the
+  last half hour by this machine's clock. That time is Gmail's
+  `internalDate`, which lieer sets on the file: when Gmail received the
+  message, not the sender's date and not when lieer wrote it (mail
+  imported through the API can take it from the Date header; accepted).
+  Mail pneu itself returns to the inbox, or whose verdict was dropped
+  within the hour, is quiet and never arrives. The pass persists the
+  observation with the verdict (`arrived`). docs/attention.md's store
+  and pass own this, and it is built there ("As built: arrival").
 - **A buzz needs that same message,** at the moment of sending, to be
   unread, in the inbox, and `now` by a rule on a verified sender: a known
   correspondent or the user's own rule. A thread at `now` because of an

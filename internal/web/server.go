@@ -56,6 +56,10 @@ type Attention interface {
 	Snapshot(account string) attention.Snapshot
 	// Kick asks for a pass: a write that returned mail to the inbox.
 	Kick(account string)
+	// Quiet marks messages about to be returned to the inbox by a write of
+	// pneu's own, so their first verdict records no arrival. Memory only:
+	// it never waits on the verdict store and never fails.
+	Quiet(account string, ids []string)
 	// Verdict is one message's, if it has one: who decided a thread's
 	// level (data-attn-by) and the preview's current verdict.
 	Verdict(account, id string) (attention.Verdict, bool)

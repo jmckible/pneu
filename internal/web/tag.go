@@ -230,6 +230,12 @@ func (s *Server) undoTag(w http.ResponseWriter, r *http.Request, id string) {
 // recorded for undo.
 func (s *Server) applyTag(w http.ResponseWriter, r *http.Request, op tagOp) (viewLabel, bool) {
 	acct := s.byName[op.Account]
+	// Mail this write returns to the inbox is the user's own, not new: it
+	// goes quiet before notmuch has it (docs/attention.md "As built:
+	// arrival").
+	if s.Attention != nil && slices.Contains(op.Changes, "+inbox") {
+		s.Attention.Quiet(op.Account, op.IDs)
+	}
 	for start := 0; start < len(op.IDs); start += maxTagIDs {
 		batch := op.IDs[start:min(start+maxTagIDs, len(op.IDs))]
 		if err := s.tagBatch(acct, op.Changes, batch); err != nil {

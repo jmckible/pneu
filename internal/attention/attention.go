@@ -97,6 +97,13 @@ type Verdict struct {
 	// Out is when a pass first found the message out of the inbox (zero
 	// while it is in); KeepOut on, the verdict is dropped.
 	Out time.Time
+	// Arrived is when the message arrived, if its first verdict found it
+	// new: unread, not quiet, its oldest file's time (Gmail's internalDate,
+	// as lieer sets it) after the engine's start and within
+	// ArrivalWindow before the pass (arrival.go). Set only by that first
+	// verdict and carried by every verdict after it on the message, the
+	// user's included; a re-decision may remove it, nothing adds it.
+	Arrived time.Time
 
 	// The rest are an automatic verdict's (by rule or model), zero on the
 	// user's. Files is the hash of the file names it was judged from
@@ -131,7 +138,7 @@ func (v Verdict) same(w Verdict) bool {
 
 // equal is every field.
 func (v Verdict) equal(w Verdict) bool {
-	return v.same(w) && v.At.Equal(w.At) && v.Out.Equal(w.Out) && v.Files == w.Files && v.Rev == w.Rev &&
+	return v.same(w) && v.At.Equal(w.At) && v.Out.Equal(w.Out) && v.Arrived.Equal(w.Arrived) && v.Files == w.Files && v.Rev == w.Rev &&
 		v.Ruled == w.Ruled && v.Kept == w.Kept && v.Prompt == w.Prompt && v.Tries == w.Tries && v.Retry.Equal(w.Retry)
 }
 

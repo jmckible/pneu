@@ -365,8 +365,8 @@ func (e *Engine) nextLocked(a *acct, now time.Time) (string, Verdict) {
 // the rules at rev, by the commit rule.
 func (e *Engine) commitAnswer(a *acct, id string, expect Verdict, rev uint64, prompt string, kind Kind, level Level) bool {
 	v := Verdict{Kind: kind, Attention: level, By: ByModel, Final: true,
-		Verified: expect.Verified, At: e.now(), Files: expect.Files, Rev: rev, Prompt: prompt}
-	wrote, err := e.commit(a, rev, []decided{{id, &expect, v, true}})
+		Verified: expect.Verified, At: e.now(), Arrived: expect.Arrived, Files: expect.Files, Rev: rev, Prompt: prompt}
+	wrote, err := e.commit(a, rev, []decided{{id: id, expect: &expect, v: v, visible: true}})
 	if wrote {
 		a.dirty.Store(true)
 	}

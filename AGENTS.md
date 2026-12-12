@@ -504,6 +504,19 @@ and build order; this file is the working contract. Read PLAN.md before touching
   `gone` | `later` | `dropped`, and only `later` stays on the ring), and
   write neither notmuch tags nor run gmi. A write that evicted another
   message's verdict (`Inverse.Evicted()`) also sends an unnamed `view`.
+- Arrival (`internal/attention/arrival.go`; docs/attention.md "As built:
+  arrival"): the cutoff is the process's start (`Options.Now` at `New`),
+  and only `Verdict.Arrived` is stored. An arrival is set once, on a
+  message's first verdict, from its oldest file's time, which is
+  Gmail's `internalDate` (lieer sets it): unread, after the start,
+  within 30 minutes before `Options.Now`, and confirmed by notmuch just
+  before the commit. Later verdicts carry it; a re-decision may remove
+  it, and nothing ever adds one. pneu's own inbox writes are quiet in
+  memory: `web.Server.applyTag` calls `Engine.Quiet` before any write
+  adding `inbox`, and `Quiet` never waits on the store or fails. A
+  verdict dropped within the hour of its making goes quiet too.
+  Inventing an arrival is the failure to avoid; losing one is accepted.
+  Nothing reads arrivals yet.
 - `~/.local/state/pneu/status.json` (0600, tmp+rename) is the bar widget's
   only input: unread inbox threads, five sender first names, per-account sync
   health, onboarding `state` and first-pull `progress`, `running`, `updated`;

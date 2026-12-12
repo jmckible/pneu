@@ -60,6 +60,7 @@ func (noCorrections) CreateRule(attention.Preview, attention.Level) (attention.I
 func (noCorrections) Apply(attention.Inverse) (attention.Undone, error) {
 	return attention.Undone{}, attention.ErrOff
 }
+func (noCorrections) Quiet(string, []string) {}
 
 func (f *levelAttention) On(a string) bool { return f.on[a] }
 func (f *levelAttention) Health(a string) attention.Health {
