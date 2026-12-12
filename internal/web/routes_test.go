@@ -62,7 +62,7 @@ func wantHeaders(p Policy, c CacheRule) map[string]string {
 	case PolicyStaticSVG:
 		h["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
 	case PolicyPhonePair:
-		h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		h["Referrer-Policy"] = "same-origin"
 	case PolicyPhoneApp:
 		// worker-src 'none' until the worker step names its one script.

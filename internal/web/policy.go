@@ -58,7 +58,7 @@ const (
 )
 
 // phonePairCSP is PolicyPhonePair's policy.
-const phonePairCSP = "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+const phonePairCSP = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 // phoneAppCSP is the phone twins' policy (AppCSP until the worker step).
 const phoneAppCSP = AppCSP

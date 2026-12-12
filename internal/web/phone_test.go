@@ -1,13 +1,16 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"image/png"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -141,7 +144,7 @@ var (
 		"POST /tag", "POST /sync",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull",
-		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css",
+		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png",
 	}
 )
 
@@ -183,7 +186,7 @@ func TestListenerRoutes(t *testing.T) {
 			t.Errorf("%s %s: on the phone and %+v", rt.Method, rt.Pattern, rt)
 		}
 	}
-	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css"}) {
+	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png"}) {
 		t.Errorf("PhoneOnly routes %v", phoneOnly)
 	}
 
@@ -462,5 +465,179 @@ func TestPhoneOrigin(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), phoneKey{}, phoneReq{origin: phoneOrigin}))
 	if got := s.origin(r); got != phoneOrigin {
 		t.Fatalf("origin %q", got)
+	}
+}
+
+// The Home Screen icon: iOS reads it itself when the user adds the page,
+// so it is served to a live phone with or without a session and whatever
+// the request says of its site, except another site's. No other route
+// gets that, and the pages name it by the file's hash.
+func TestPhoneIcon(t *testing.T) {
+	f := pairingPhone()
+	s := phoneServer(t)
+	h := s.PhoneHandler(f)
+	icon, err := templateFS.ReadFile("templates/phone-icon.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := func(v string) func(*http.Request) {
+		return func(r *http.Request) {
+			if v == "" {
+				r.Header.Del("Sec-Fetch-Site")
+			} else {
+				r.Header.Set("Sec-Fetch-Site", v)
+			}
+		}
+	}
+	for _, v := range []string{"", "none", "same-origin"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			w := doPhone(h, method, PhoneIconPath+"?v=1", "", site(v))
+			if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || w.Header().Get(PolicyHeader) != string(PolicyData) ||
+				w.Header().Get("Content-Length") != strconv.Itoa(len(icon)) {
+				t.Errorf("%s icon, Sec-Fetch-Site %q: %d %v", method, v, w.Code, w.Header())
+			}
+			if method == "GET" && w.Body.String() != string(icon) {
+				t.Errorf("icon, Sec-Fetch-Site %q: %d bytes", v, w.Body.Len())
+			}
+			if method == "HEAD" && w.Body.Len() != 0 {
+				t.Errorf("HEAD icon carried a body")
+			}
+		}
+	}
+	// As a navigation and as an image, as the system or Safari may ask.
+	for _, mods := range [][]func(*http.Request){
+		{site("none"), navigate},
+		{site(""), func(r *http.Request) { r.Header.Set("Sec-Fetch-Dest", "image") }},
+	} {
+		if w := doPhone(h, "GET", PhoneIconPath, "", mods...); w.Code != 200 {
+			t.Errorf("icon: %d", w.Code)
+		}
+	}
+	for _, v := range []string{"cross-site", "same-site", "bogus"} {
+		if w := doPhone(h, "GET", PhoneIconPath, "", site(v)); w.Code != 403 {
+			t.Errorf("icon, Sec-Fetch-Site %q: %d", v, w.Code)
+		}
+	}
+	// Only a GET or HEAD, and only the path as written: the site check
+	// refuses anything else before the phone is even looked up.
+	before := f.identifies.Load()
+	if w := doPhone(h, "POST", PhoneIconPath, "", site("")); w.Code != 403 || !strings.Contains(w.Body.String(), "cross-site") {
+		t.Errorf("POST icon: %d %q", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"//phone/icon.png", "/phone/./icon.png", "/phone/%69con.png", "/phone/icon.png/", "/phone/../phone/icon.png", "/phone/icon%2Epng"} {
+		for _, v := range []string{"", "none"} {
+			r := httptest.NewRequest("GET", "https://"+phoneHost+path, nil)
+			r.Host = phoneHost
+			if v != "" {
+				r.Header.Set("Sec-Fetch-Site", v)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 403 || !strings.Contains(w.Body.String(), "cross-site") {
+				t.Errorf("GET %s, Sec-Fetch-Site %q: %d %q", path, v, w.Code, w.Body.String())
+			}
+		}
+	}
+	if n := f.identifies.Load(); n != before {
+		t.Errorf("a refused spelling reached Identify %d times", n-before)
+	}
+	for _, c := range []struct {
+		method, site string
+		want         bool
+	}{{"GET", "", true}, {"HEAD", "none", true}, {"GET", "same-origin", true}, {"POST", "", false}, {"PUT", "none", false}, {"GET", "cross-site", false}, {"GET", "same-site", false}} {
+		r := httptest.NewRequest(c.method, PhoneIconPath, nil)
+		if c.site != "" {
+			r.Header.Set("Sec-Fetch-Site", c.site)
+		}
+		if got := phoneIconSite(r); got != c.want {
+			t.Errorf("phoneIconSite(%s, %q) = %v", c.method, c.site, got)
+		}
+	}
+	// Not a live phone's connection: nothing, the icon included.
+	f.mu.Lock()
+	f.ok = false
+	f.mu.Unlock()
+	if w := doPhone(h, "GET", PhoneIconPath, "", site("")); w.Code != 403 {
+		t.Errorf("icon to a stranger: %d", w.Code)
+	}
+	f.mu.Lock()
+	f.ok = true
+	f.mu.Unlock()
+	// Another host name.
+	if w := doPhone(h, "GET", PhoneIconPath, "", site(""), func(r *http.Request) { r.Host = "elsewhere.example:7321" }); w.Code != 421 {
+		t.Errorf("icon on another host: %d", w.Code)
+	}
+	// The exemption is the icon's alone: every other phone route still
+	// refuses a request that doesn't say it is the page's own, from a
+	// phone being paired and from a paired one holding its session.
+	// (Stand-in handlers: a route wrongly reached answers 409 at once,
+	// where the real /events would hold the test open.)
+	stubs := slices.Clone(Routes)
+	for i := range stubs {
+		stubs[i].Handler = func(*Server) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "reached", http.StatusConflict) })
+		}
+	}
+	stubPairing, stubPaired := s.phoneHandler(pairingPhone(), stubs), s.phoneHandler(pairedPhone(), stubs)
+	paired := s.PhoneHandler(pairedPhone())
+	session := withPhoneCookie(phoneToken)
+	for _, rt := range Routes {
+		if !onPhone(&rt) || rt.Icon {
+			continue
+		}
+		for _, v := range []string{"", "cross-site", "same-site", "none"} {
+			for name, w := range map[string]*httptest.ResponseRecorder{
+				"pairing": doPhone(stubPairing, rt.Method, samplePath(rt.Pattern), "", site(v)),
+				"paired":  doPhone(stubPaired, rt.Method, samplePath(rt.Pattern), "", session, site(v)),
+			} {
+				if w.Code != 403 || !strings.Contains(w.Body.String(), "refused") && v != "none" {
+					t.Errorf("%s: %s %s, Sec-Fetch-Site %q: %d %q", name, rt.Method, rt.Pattern, v, w.Code, w.Body.String())
+				}
+			}
+		}
+	}
+	var n int
+	for _, rt := range Routes {
+		if rt.Icon {
+			n++
+			if !rt.PhoneOnly || !rt.Pairing || rt.Method != "GET" || rt.Pattern != PhoneIconPath {
+				t.Errorf("icon route %+v", rt)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d icon routes", n)
+	}
+
+	// Both the pairing page and the app's page name the icon by its hash,
+	// so a changed file is a changed URL.
+	sum := sha256.Sum256(icon)
+	link := `<link rel="apple-touch-icon" href="` + PhoneIconPath + "?v=" + hex.EncodeToString(sum[:4]) + `">`
+	if body := doPhone(h, "GET", "/", "", navigate).Body.String(); !strings.Contains(body, link) {
+		t.Errorf("the pairing page doesn't link the icon:\n%s", body)
+	}
+	if w := doPhone(paired, "GET", PhoneIconPath, "", site("")); w.Code != 200 {
+		t.Errorf("icon to a paired phone with no cookie: %d", w.Code)
+	}
+	if w := doPhone(paired, "GET", PhoneIconPath, "", session); w.Code != 200 {
+		t.Errorf("icon to a paired phone's page: %d", w.Code)
+	}
+	body := doPhone(paired, "GET", "/", "", session, navigate).Body.String()
+	for _, want := range []string{link, `<meta name="apple-mobile-web-app-capable" content="yes">`, `<meta name="apple-mobile-web-app-title" content="pneu">`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the phone's app page lacks %s", want)
+		}
+	}
+	// Opaque, square, 180: iOS paints transparency black and cuts the
+	// corners itself.
+	img, err := png.Decode(bytes.NewReader(icon))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := img.Bounds(); b.Dx() != 180 || b.Dy() != 180 {
+		t.Errorf("icon is %v", b)
+	}
+	if o, ok := img.(interface{ Opaque() bool }); !ok || !o.Opaque() {
+		t.Error("icon isn't opaque")
 	}
 }

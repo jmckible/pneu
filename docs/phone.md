@@ -1162,6 +1162,59 @@ outright, a cross-site navigation cookieless, and mail unable to link to
 the app, the navigations that reach those routes come from the app's own
 pages.
 
+## As built: the Home Screen icon
+
+iOS keeps the icon it reads at the moment a page is added to the Home
+Screen, for the life of that Home Screen app: a wrong one stays until
+the app is deleted and added again. So the icon is in place before the
+first add, and three things about it are deliberate.
+
+- **The file.** `brand/touch-icon.svg`, rendered once to
+  `internal/web/templates/phone-icon.png`: 180 pixels, opaque, the petit
+  bleu to every edge with the mark in stamp red at 60% of the side (the
+  fixed colours, since a phone has no Omarchy theme). No rounded corners
+  and no transparency: iOS cuts the corners itself and paints
+  transparency black. Regenerate with
+  `rsvg-convert -w 180 -h 180 brand/touch-icon.svg` and strip the alpha
+  channel.
+- **The link.** Both the pairing page and the app's pages on the phone
+  carry `<link rel="apple-touch-icon" href="/phone/icon.png?v=…">`, the
+  `v` being the first 8 hex of the file's SHA-256 (`TestPhoneIcon` holds
+  them together), so a changed icon is a changed URL and never Safari's
+  stored copy of the old one. The app's pages also carry the
+  `apple-mobile-web-app-capable` and `-title` tags the pairing page had,
+  so a page added after pairing opens as an app named pneu too.
+- **The route.** `GET /phone/icon.png` is `PhoneOnly`, `Pairing` (no
+  session: the page is added before it is paired) and `Icon`, the one
+  route whose request need not say where it came from. iOS fetches the
+  icon itself when the user taps Add to Home Screen, outside the page,
+  and what that request carries isn't documented: it may have no
+  `Sec-Fetch-Site`, or `none`. So for this route alone a GET or HEAD
+  with no `Sec-Fetch-Site`, `none` or `same-origin` is served, and
+  `same-site` and `cross-site` are refused as everywhere. Everything
+  else holds: the connection is a live phone's (whois at accept,
+  `Identify`), Host is the certificate's name, the answer is `data`
+  with `image/png`. What a request without the header can get is one
+  public file, the same for everyone, that is in this repository. The
+  exemption is for the path exactly as written, not a spelling the mux
+  would redirect or decode to it.
+- **The pairing page's policy** gains `img-src 'self'`: if WebKit loads
+  the touch icon through the page, `default-src 'none'` alone would
+  block it. The page has no script and nothing of anyone else's in it,
+  and the only image on the origin a phone without a session can read
+  is the icon.
+
+Not done: a web app manifest (it comes with the worker step, and iOS
+prefers the `apple-touch-icon` link over a manifest's icons anyway) and
+tinted or dark variants.
+
+On the device, before tapping Add: the Add to Home Screen sheet shows
+the icon it will keep. If it shows a screenshot of the page or a letter
+instead of the red p on blue, cancel: the icon didn't load, and adding
+would keep the wrong one. (A refused request isn't logged, so the cause
+has to be found another way: Safari's Web Inspector from a Mac, or a
+temporary log line.)
+
 ## As built: step 3b
 
 The app's routes on the phone listener. A paired phone with its session

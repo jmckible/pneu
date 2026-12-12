@@ -509,8 +509,10 @@ func TestPhoneSyncSpacing(t *testing.T) {
 // reach on the phone, every phone route by name: a none navigation only a
 // page; HEAD only a page, a static file or a part (net/http would run the
 // GET handler for it: a preview's slot and token, a listing, a stream).
+// The Home Screen icon is in both: the phone's system reads it itself
+// (TestPhoneIcon).
 func TestPhoneNavigationAndHead(t *testing.T) {
-	pages := []string{"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search", "GET /t/{account}/{thread}"}
+	pages := []string{"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search", "GET /t/{account}/{thread}", "GET /phone/icon.png"}
 	heads := append(slices.Clone(pages), "GET /static/", "GET /part/{account}/{msgid}/{n}")
 	s := phoneServer(t)
 	var hit string

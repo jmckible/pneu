@@ -174,7 +174,13 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 			return
 		}
-		if !phoneSite(r) {
+		_, pat := mux.Handler(r)
+		rt := table[pat]
+		// The icon's exemption is for its own spelling: the mux names a
+		// route's pattern for a path it would only redirect or decode
+		// (//phone/icon.png, /phone/%69con.png) too.
+		icon := rt != nil && rt.Icon && r.URL.EscapedPath() == PhoneIconPath
+		if !phoneSite(r) && !(icon && phoneIconSite(r)) {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
@@ -190,8 +196,6 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		}
 		r = r.WithContext(context.WithValue(r.Context(), phoneKey{}, phoneReq{g: g, id: id, origin: origin}))
 		w.r = r // the check sees a phone's answer as one
-		_, pat := mux.Handler(r)
-		rt := table[pat]
 		if r.Method == http.MethodHead && !phoneHead(rt) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -199,7 +203,7 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		// A navigation the user started reaches a page and nothing else: a
 		// preview's slot and token, a part, a stream are the page's own
 		// fetches. Without a session it gets the gate, which does no work.
-		launch := r.Header.Get("Sec-Fetch-Site") == "none" && !phonePageRoute(rt)
+		launch := r.Header.Get("Sec-Fetch-Site") == "none" && !phonePageRoute(rt) && !icon
 		switch session := phoneSession(r, id); {
 		case launch && (session || rt != nil && rt.Pairing):
 			http.Error(w, "open pneu from its Home Screen app", http.StatusForbidden)
@@ -238,6 +242,23 @@ func phoneSite(r *http.Request) bool {
 	return false
 }
 
+// phoneIconSite reports whether r may be the phone's system reading the
+// Home Screen icon: iOS fetches it itself when the user taps Add to Home
+// Screen, outside the page, so the request may say nothing of where it
+// came from, or none. Another site's request (same-site, cross-site) says
+// so and is refused as everywhere. The icon is the same public file for
+// everyone, and the connection is still a live phone's (Identify).
+func phoneIconSite(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "none", "same-origin":
+		return true
+	}
+	return false
+}
+
 // phonePageRoute reports whether rt answers an app page: the only routes a
 // navigation the user started (Sec-Fetch-Site none) may reach. Anything
 // else, a preview that takes a slot and issues a token or a stream, is
@@ -251,7 +272,7 @@ func phonePageRoute(rt *Route) bool {
 // static file or a part, which a browser may HEAD, are worth that. A
 // preview, a listing or /events never are.
 func phoneHead(rt *Route) bool {
-	return phonePageRoute(rt) || rt != nil && rt.Method == http.MethodGet && (rt.Pattern == "/static/" || rt.Disposition == DispPart)
+	return phonePageRoute(rt) || rt != nil && rt.Method == http.MethodGet && (rt.Pattern == "/static/" || rt.Disposition == DispPart || rt.Icon)
 }
 
 // PhoneError refuses a request on the phone listener before PhoneHandler
@@ -377,6 +398,29 @@ func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 			Message: "Type the number at the terminal first, then press Continue."})
 	default:
 		s.renderPhone(w, http.StatusGone, phonePage{Kind: "message", Message: "This pairing isn't this browser's, or has ended. Run pneu phone add again at the server."})
+	}
+}
+
+// PhoneIconPath is the Home Screen icon's route. The pages link it with a
+// ?v= of the file's hash (TestPhoneIcon holds the two together): iOS
+// keeps the icon it read when the app was added, and Safari keeps its
+// own copy by URL, so a changed icon needs a changed URL to be seen even
+// on a fresh add.
+const PhoneIconPath = "/phone/icon.png"
+
+// phoneIcon is the Home Screen icon: brand/touch-icon.svg at 180 pixels,
+// opaque and square to the edge (iOS cuts the corners itself and paints
+// transparency black).
+func (s *Server) phoneIcon(w http.ResponseWriter, r *http.Request) {
+	b, err := templateFS.ReadFile("templates/phone-icon.png")
+	if err != nil {
+		http.Error(w, "no icon", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	if r.Method != http.MethodHead {
+		w.Write(b)
 	}
 }
 

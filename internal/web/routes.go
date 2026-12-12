@@ -49,6 +49,11 @@ type Route struct {
 	// Pairing routes are served on the phone listener to a paired node
 	// that holds no session yet; every other phone route needs one.
 	Pairing bool
+	// Icon is the Home Screen icon (docs/phone.md, "The Home Screen
+	// icon"): a Pairing route the phone's system reads itself when the
+	// user adds the page, so its GET may come with no Sec-Fetch-Site, or
+	// with none, and is still never served to another site's request.
+	Icon bool
 	// Types are the policy classes the route may answer with, each with
 	// the parsed media types allowed under it. anyInert is any type /part
 	// may serve (never an active one; SVG only per Dest).
@@ -213,6 +218,8 @@ var Routes = []Route{
 		Handler: handler((*Server).phoneContinue)},
 	{Method: "GET", Pattern: "/phone/pair.css", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneCSS)},
+	{Method: "GET", Pattern: PhoneIconPath, PhoneOnly: true, Pairing: true, Icon: true, Types: map[Policy][]string{PolicyData: {"image/png", "text/plain"}}, Cache: CacheRevalidate,
+		Handler: handler((*Server).phoneIcon)},
 }
 
 // onLoopback and onPeer say which of a server's listeners serves a

@@ -123,6 +123,7 @@ go on the small mark.
 | launcher icon | `mark.svg` alone, no tile, in the Omarchy theme's accent. `install/pneu-theme` rewrites it into the hicolor theme (scalable, one unit of margin) on every theme switch |
 | favicon | `favicon.svg` (the pixel cut on the tile) |
 | fixed-colour icon | `icon.svg`, `icon-*.png`: the mark in stamp red on the petit bleu tile, only where no theme applies |
+| phone Home Screen icon | `touch-icon.svg`: the same colours square to the edge, the mark at 60% of the side; iOS cuts the corners itself. Rendered to `internal/web/templates/phone-icon.png` (180 px, opaque) |
 | social card | 1280 × 640, in the site repo: the inked stamp and the pen name, centred as a pair on the paper ground with the waves pointing at the name. No copy: the pitch goes in the page's `og:description` |
 | window header | `mark.svg` inlined at 18 CSS px (22.5 device px at 1.25×), in the theme's colour. Softer on a 1× screen |
 | bar | `pneu-mark.ttf`, U+E000, at the bar's icon-font size, in the theme's colour |
