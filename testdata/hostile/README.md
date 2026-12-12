@@ -279,7 +279,9 @@ carries harness-only cases that need the live port:
   `https:` on the body, the same prefix and the button in the viewer.
 - `page-phone-hold`, `-scroll`, `-toast-undo`, `-hold-501`, `-attention`,
   `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-back`, `-back-direct`,
-  `-back-hostile`, `-handoff`, `-refresh-search`, `-refresh-sheet`, `-acts`:
+  `-back-hostile`, `-handoff`, `-refresh-search`, `-refresh-sheet`, `-hello-stations`,
+  `-tab`, `-no-storage-list`, `-no-storage-thread`, `-conflict-late`,
+  `-conflict-left`, `-back-tapped`, `-acts`:
   the phone's touch controls (docs/phone.md "As built: step
   3c") on `app-phone-list.html` and `app-phone-thread.html`, the two pages as the
   phone listener renders them (`TestHarnessThreadPage` generates them with the
@@ -298,8 +300,12 @@ carries harness-only cases that need the live port:
   unstars, and a refetch redraws it; a stale note or a backslash list gives
   a plain link to the inbox and no history step; a thread's action handed to
   the list keeps its Undo past four seconds and none past its time; a
-  change from elsewhere waits while search or a row's sheet is open; a
-  row's hidden Actions button opens its sheet. Both engines run all of them
+  change from elsewhere, or a hello saying the stations moved, waits while
+  search or a row's sheet is open; a row's hidden Actions button opens its
+  sheet, and Tab from one reaches the next, never switching panes; with the
+  tab's storage refusing writes, the Undo still undoes, and a thread's
+  action is said on the thread; a conflict keeps the toast's deadline; Back
+  claims the note a real row tap left. Both engines run all of them
   but `page-phone-callout`: neither implements `-webkit-touch-callout`, so
   it is skipped in both, pinned in run.sh's inventories, never passed.
 

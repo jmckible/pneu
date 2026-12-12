@@ -171,11 +171,21 @@ test('listURL: nothing a URL parser reads as another origin', () => {
   // Each resolves elsewhere, or isn't a list, once a parser has dropped
   // a tab or newline, read \ as /, or taken a scheme.
   for (const v of ['/\\evil.example', '//evil.example', '/\t/evil.example', '/\n/evil.example', '/\r/evil', '/%09/evil', 'javascript:alert(1)',
-    'https://evil.example/', '/search?q=a\\b', '/later\u0000', '/later\u007f', ' /later', '/later/../t/p/x', '/./later/..//evil']) {
+    'https://evil.example/', '/later\u0000', '/later\u007f', ' /later', '/later/../t/p/x', '/./later/..//evil', '/\\evil.example?q=x',
+    '/search\\?q=x', '/\t/later?q=x', '/search\u0000?q=a']) {
     assert.equal(T.listURL(v), '/', JSON.stringify(v));
   }
   assert.equal(T.listURL('/search?q=from%3Akai%20b&page=2'), '/search?q=from%3Akai%20b&page=2');
   assert.equal(T.listURL('/later'), '/later');
+});
+
+test('listURL: a search keeps its own text, whatever it is', () => {
+  // The query is the search's: a pasted URL keeps a literal backslash in
+  // location.search, and a search may be for anything.
+  for (const v of ['/search?q=a\\b', '/search?q=a%5Cb', '/search?q=a%09b', '/search?q=a%0Ab', '/search?q=caf\u00e9%20%E2%9C%93',
+    '/search?q=account%3Awork%20invoice', '/search?q=invoice&account=work', '/search?q=to%3Ame&page=2', '/search?q=\\\\server\\share', '/later?page=3#x\\y']) {
+    assert.equal(T.listURL(v), v, JSON.stringify(v));
+  }
 });
 
 test('historyOp: opens push, the pane moving on by itself replaces', () => {

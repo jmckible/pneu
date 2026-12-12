@@ -195,14 +195,16 @@
 
   // listURL vets a remembered list (sessionStorage) before it is fetched
   // or made a link: a same-origin index view, else the inbox. No
-  // backslash or control character anywhere: a URL parser drops a tab
+  // backslash or control character in the path: a URL parser drops a tab
   // or newline and reads \ as /, so "/\t/x" and "/\x" are other hosts.
-  // It must also resolve, against any origin (LIST_BASE stands in for
-  // the page's), to that same origin and an index path.
+  // The query is the search's own text, kept as it came (a pasted URL
+  // keeps a literal backslash in location.search). The whole must also
+  // resolve, against any origin (LIST_BASE stands in for the page's), to
+  // that same origin and an index path.
   var LIST_BASE = 'https://pneu.invalid';
   function listURL(v) {
-    if (typeof v !== 'string' || /[\u0000-\u001f\u007f\\]/.test(v) || v.charAt(0) !== '/' || v.charAt(1) === '/') return '/';
-    if (pathKind(v) !== 'list') return '/';
+    if (typeof v !== 'string' || v.charAt(0) !== '/' || v.charAt(1) === '/') return '/';
+    if (/[\u0000-\u001f\u007f\\]/.test(v.split(/[?#]/)[0]) || pathKind(v) !== 'list') return '/';
     var u;
     try { u = new URL(v, LIST_BASE); } catch (e) { return '/'; }
     return u.origin === LIST_BASE && pathKind(u.pathname) === 'list' ? v : '/';

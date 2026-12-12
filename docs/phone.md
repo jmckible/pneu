@@ -1664,7 +1664,8 @@ iOS paints over them.
   the same thread (a link, the Home Screen, after the pairing page)
   doesn't. Every list URL a link or a history step is made of passes
   `tri.listURL`, which now refuses a backslash or control character
-  anywhere (a parser drops a tab and reads `\` as `/`) and requires the
+  in the path (a parser drops a tab and reads `\` as `/`; H6 narrowed
+  this from anywhere, which cost a search its text) and requires the
   string to resolve to its own origin and an index path; the desk's
   remembered list (`from`) goes through it too. The resolve check is
   belt and braces: no string that passes the others reaches it with
@@ -1716,3 +1717,46 @@ its id; once its time is up, nothing), `refresh-search`,
 time jumps tens of seconds while one of its requests is held
 unanswered, so `undo-order` holds the frame's clock still, and run.sh's
 virtual budget is 2400 seconds (it costs no wall time).
+
+### Review fixes (H1–H7)
+
+- **H1, no reload under a finger.** Two reloads skipped the wait G4
+  added: a hello saying the tube's stations moved, and an Undo from a
+  thread's toast landing after Search was opened. Every reload of the
+  phone's page but the user's own navigation (Back and forward) now goes
+  through `phoneReload`: what it has to say is said at once, and the page
+  reloads, carrying the toast with its Undo for the time left, once no
+  sheet, search or chooser is open and writes have been quiet two
+  seconds.
+- **H2, a refresh in flight rechecks.** The split's refresh checked for a
+  sheet before fetching but not before putting the answer in; a sheet
+  opened meanwhile now defers it too. A phone wide enough to split (none
+  at phone widths) is the only one that refreshes in place, so the corpus
+  doesn't reach this one.
+- **H3, Tab is the browser's on the phone.** Tab was the desk's pane
+  switch, which on a narrow list opens the selected thread, so a
+  keyboard never reached a row's Actions. The phone's page leaves Tab
+  alone.
+- **H4, an Undo that storage refused still works.** The page keeps its
+  own entries in memory as well (bounded as the stack is), so the toast's
+  Undo on the page that did it works when the tab refused to store them.
+  A thread's action whose toast the tab won't keep for the list stays on
+  the thread and says it there, Undo and all; Back is the way on.
+- **H5, Changed elsewhere keeps the toast's deadline.** It started ten
+  fresh seconds; it now shows for what is left, or the toast goes at once.
+- **H6, a search keeps its own text (the desk too).** G3's refusal of a
+  backslash or control character anywhere turned a search for `a\b`
+  (a pasted URL keeps the backslash in `location.search`) into the inbox
+  on the way back. The refusal is the path's alone; the query is the
+  search's text, and the whole must still resolve to its own origin and
+  an index path. The path refusal, like the origin check, is belt and
+  braces: the path must be one of the index paths exactly, which no
+  backslash or control character is.
+- **H7, the tests that couldn't fail.** Back is tested from the note a
+  real row tap leaves (`back-tapped`), and the strip's ids change between
+  the presses and their requests (`strip-star`).
+
+Cases: `hello-stations`, `tab`, `no-storage-list`, `no-storage-thread`,
+`conflict-late`, `conflict-left` (the toast's time read off the timer it
+sets: the frame's clock runs in coarse steps) and `back-tapped`.
+

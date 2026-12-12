@@ -388,8 +388,9 @@ and build order; this file is the working contract. Read PLAN.md before touching
   the function its key calls, so it sends what the key sends. The desk's
   pages don't change with them (`TestHarnessThreadPage` pins both). A
   phone toast's Undo takes back its own entry by id, never the newest;
-  a list, its sheets and the chooser aren't drawn again under a finger
-  (`touchHolds`); Back steps through history only on this entry's
+  a list, its sheets and the chooser aren't drawn again, nor the page
+  reloaded, under a finger (`touchHolds`, `phoneReload`: a new reload on
+  the phone goes through it); Tab is the browser's; Back steps through history only on this entry's
   `history.state.fromList`; and every remembered list URL made a link
   or fetched passes `tri.listURL`.
   `/events` there renews the listener's

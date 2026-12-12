@@ -2108,6 +2108,9 @@ body { margin: 0; font: 13px monospace; }
         const b = D.querySelector('#strip button[data-act="star"]');
         await tap(b);
         await tap(b);
+        // The page's ids move on before either runs (a patch, say): each
+        // press sends the ids it was pressed on.
+        D.querySelector('main.thread').dataset.msgids = 'h1%40hostile.test h2%40hostile.test h9%40hostile.test';
         W.__gates.s1();
         await sleep(1500);
         const t = posts('/tag');
@@ -2260,6 +2263,141 @@ body { margin: 0; font: 13px monospace; }
       if (W.__mark === 1) fails.push('the list never reloaded once the sheet closed');
     });
 
+    // A hello saying the tube's stations moved (a restart turned attention
+    // on or off) reloads the page, but not under a search being typed: it
+    // waits for search to close, as a change does.
+    await run('hello-stations', listHTML, live({}), async ({ W, D, tap, fails }) => {
+      await hello(W);
+      W.__mark = 1;
+      await tap(D.querySelector('#bar button.find'));
+      const find = D.getElementById('find');
+      const input = find.querySelector('input[name=q]');
+      input.value = 'quarterly';
+      W.__es.listeners.hello({ data: JSON.stringify({ epoch, gen: 1, accounts: [], stations: !D.querySelector('#tube a[data-station="7"]') }) });
+      await sleep(3000);
+      if (W.__mark !== 1) throw new Error('the page reloaded under the search being typed');
+      if (!find.open || input.value !== 'quarterly') fails.push('the search lost what was typed: ' + input.value);
+      await tap(find.querySelector('button.cancel'));
+      await sleep(4000);
+      if (W.__mark === 1) fails.push('the page never reloaded once search closed');
+    });
+
+    // Tab on the phone is the browser's: from a row's Actions it is not
+    // taken for the desk's pane switch (which would open the row), and
+    // the next stop is the next row's Actions.
+    await run('tab', listHTML, {}, async ({ W, D, row, opened, fails }) => {
+      const first = row(1).querySelector('button.acts'), next = row(2).querySelector('button.acts');
+      first.focus();
+      const ev = new W.KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true });
+      first.dispatchEvent(ev);
+      await sleep(500);
+      if (ev.defaultPrevented) fails.push('Tab was taken from the browser');
+      if (opened() !== 'about:srcdoc') fails.push('Tab opened ' + opened());
+      const stops = [...D.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
+        .filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest('dialog:not([open]), [hidden]') && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true })));
+      const i = stops.indexOf(first);
+      if (i < 0 || stops[i + 1] !== next) fails.push('after row a1\'s Actions Tab reaches ' + (stops[i + 1] ? stops[i + 1].outerHTML.slice(0, 80) : 'nothing'));
+    });
+
+    // The tab's storage refusing every write: an action's Undo on the
+    // page that did it still undoes it, by its id; and a thread's action,
+    // whose toast can't be handed to the list, is said on the thread,
+    // Undo and all, which stays put for Back.
+    await run('no-storage-list', listHTML, { noStorage: true }, async ({ D, row, hold, tap, item, posts, status, fails }) => {
+      await hold(row(1), 700);
+      await tap(item('archive'));
+      if (!status().startsWith('Archived: ')) throw new Error('the toast says ' + status());
+      const btn = D.querySelector('#status button.undo');
+      if (!btn) throw new Error('no Undo');
+      await tap(btn);
+      await sleep(800);
+      const u = posts('/tag').filter((b) => b.get('action') === 'undo');
+      if (u.length !== 1 || u[0].get('id') !== 'ef56') fails.push('the Undo posted ' + u.map(String).join(' | '));
+    });
+    await run('no-storage-thread', threadHTML, { opened: '/', noStorage: true }, async ({ W, D, tap, posts, status, fails }) => {
+      let backs = 0;
+      W.history.back = () => { backs++; };
+      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      await tap(D.querySelector('#strip button[data-act="archive"]'));
+      await sleep(800);
+      if (backs) fails.push('it left with its toast unkept');
+      if (!status().startsWith('Archived: ')) throw new Error('the thread says ' + status());
+      const btn = D.querySelector('#status button.undo');
+      if (!btn) throw new Error('no Undo on the thread');
+      await tap(btn);
+      await sleep(800);
+      const u = posts('/tag').filter((b) => b.get('action') === 'undo');
+      if (u.length !== 1 || u[0].get('id') !== 'ef56') fails.push('the Undo posted ' + u.map(String).join(' | '));
+      if (!D.querySelector('#bar a.back')) fails.push('no Back');
+    });
+
+    // Changed elsewhere keeps the toast's deadline: past it, the toast
+    // goes at once; with some seconds left, it stays those, not ten.
+    // The frame's clock is held, so the deadline is what's tested; search
+    // is open, so the change doesn't reload the list under it.
+    const conflictCase = (id, after, check) => run(id, listHTML, live({ '/tag': [{ body: ok }] }), async (c) => {
+      const { W, D, row, hold, tap, item, status, fails } = c;
+      await hello(W);
+      await hold(row(1), 700);
+      await tap(item('archive'));
+      const st = D.getElementById('status');
+      if (!st.classList.contains('show') || !status().startsWith('Archived: ')) throw new Error('no toast: ' + status());
+      await tap(D.querySelector('#bar button.find'));
+      const t0 = W.Date.now();
+      W.Date.now = () => t0 + after;
+      // The timers the page sets from here on, by length: the frame's
+      // clock runs in coarse steps, so a toast's time is read off its timer.
+      const set = W.setTimeout, timers = c.timers = [];
+      W.setTimeout = function (f, ms) { timers.push(ms); return set.apply(this, arguments); };
+      W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
+      await check(c, st);
+    });
+    await conflictCase('conflict-late', 20000, async ({ status, fails }, st) => {
+      await sleep(100);
+      if (st.classList.contains('show') || status().startsWith('Changed elsewhere')) fails.push('past its time the toast says ' + status());
+    });
+    await conflictCase('conflict-left', 5000, async ({ status, fails, timers }, st) => {
+      if (!st.classList.contains('show') || !status().startsWith('Changed elsewhere')) throw new Error('no conflict toast: ' + status());
+      // The archive's toast was set for 10s, before t0; 5s on, less than
+      // 5s are left, and that is the conflict toast's time.
+      if (!timers.some((ms) => ms > 0 && ms <= 5000) || timers.some((ms) => ms >= 8000)) fails.push('the conflict toast\'s timers: ' + JSON.stringify(timers));
+    });
+
+    // Back after a real tap on a row: the note openRow leaves (its time
+    // included) is what the thread page claims. The frame's own names
+    // stand in for the server's: srcdoc for the thread's path, /later for
+    // the list's.
+    {
+      const fails = [];
+      out.textContent = 'pending: page-phone-back-tapped';
+      let P = await phonePage(listHTML, bodies, { frames: true, freshStorage: true });
+      try {
+        if (P.error) throw new Error(P.error);
+        await sleep(1000);
+        const li = P.D.querySelector('li.row[data-thread="00000000000000a1"]');
+        li.dataset.url = 'about:blank#opened-00000000000000a1';
+        const r = li.getBoundingClientRect(), p = { clientX: r.left + 20, clientY: r.top + r.height / 2 };
+        const ptr = (type) => li.dispatchEvent(new P.W.PointerEvent(type, Object.assign({ bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 }, p)));
+        ptr('pointerdown');
+        ptr('pointerup');
+        li.dispatchEvent(new P.W.MouseEvent('click', Object.assign({ bubbles: true, cancelable: true, detail: 1, button: 0 }, p)));
+        await sleep(500);
+        const note = JSON.parse(sessionStorage.getItem('pneu:from') || 'null');
+        if (!note || note.thread !== 'about:blank#opened-00000000000000a1' || typeof note.at !== 'number') throw new Error('the tap left ' + JSON.stringify(note));
+        P.frame.remove();
+        sessionStorage.setItem('pneu:from', JSON.stringify(Object.assign({}, note, { thread: 'srcdoc', list: '/later' })));
+        P = await phonePage(threadHTML, bodies, { frames: true });
+        if (P.error) throw new Error(P.error);
+        await sleep(500);
+        const back = P.D.querySelector('#bar a.back');
+        if (!back || new P.W.URL(back.href).pathname !== '/later') fails.push('back: ' + (back && back.href));
+        if (!P.W.history.state || P.W.history.state.fromList !== '/later') fails.push('history.state ' + JSON.stringify(P.W.history.state));
+        if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
+      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      if (P && P.frame) P.frame.remove();
+      results.push({ id: 'page-phone-back-tapped', pass: fails.length === 0, fails });
+    }
+
     // Whoever can only click (VoiceOver, a keyboard): each row has an
     // Actions button, named for the row, drawn nowhere, which opens the
     // same sheet for that row; the row itself is not opened.
@@ -2366,6 +2504,11 @@ body { margin: 0; font: 13px monospace; }
     if (options && options.store) Object.keys(options.store).forEach(function (k) { sessionStorage.setItem(k, options.store[k]); });
     if (options && typeof options.opened === 'string') {
       sessionStorage.setItem('pneu:from', JSON.stringify({ list: options.opened, thread: location.pathname, at: Date.now() }));
+    }
+    // options.noStorage: the tab's storage refuses every write from here on
+    // (private browsing, a full quota).
+    if (options && options.noStorage) {
+      Storage.prototype.setItem = function () { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
     }
     if (options && options.frames) {
       window.requestAnimationFrame = function (f) { return window.setTimeout(function () { f(performance.now()); }, 16); };

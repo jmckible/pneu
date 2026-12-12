@@ -1361,6 +1361,8 @@
     return fetchMain(url, 'list').then(function (got) {
       if (seq !== listSeq) return;
       if (sent && tri.refreshStale(sent, quiet())) { if (onStale) onStale(); return; }
+      // A sheet opened while it was fetching: its row stays the list's.
+      if (sent && touchHolds()) { touchDeferred = true; return; }
       if (typeof want === 'function') want = want();
       // A refresh of the same list: rows it didn't have are new mail.
       var before = sent && L.shown && L.shown.url === url ? L.shown.keys : null;
@@ -1640,11 +1642,24 @@
   // epoch and gen place the entry for undoConflicts.
   function remember(resp, account, thread, prev) {
     if (!resp.id) return '';
-    saveStack(tri.push(loadStack(), {
+    var e = {
       id: resp.id, action: resp.action, account: account, thread: thread, prev: prev, at: Date.now(),
       epoch: resp.epoch, gen: resp.gen,
-    }));
+    };
+    saveStack(tri.push(loadStack(), e));
+    if (touch) pageUndo(e);
     return resp.id;
+  }
+
+  // pageUndos: on the phone, this page's own entries, by id, in case the
+  // tab's storage refused them (private mode, a full quota): the toast's
+  // Undo on this page still works. An entry leaves when it is undone, by
+  // any path. Bounded as the stack is.
+  var pageUndos = Object.create(null), pageUndoOrder = [];
+  function pageUndo(e) {
+    pageUndos[e.id] = e;
+    pageUndoOrder.push(e.id);
+    if (pageUndoOrder.length > tri.UNDO_CAP) delete pageUndos[pageUndoOrder.shift()];
   }
 
   // ---- status line --------------------------------------------------------
@@ -1754,8 +1769,16 @@
   // undoes this window's action (last writer wins); the toast says so.
   // The phone's names the entry its toast showed.
   function undoConflict(id, until) {
-    flash(touch ? 'Changed elsewhere · Undo takes yours back anyway' : 'changed elsewhere · z undoes yours anyway', '', touch ? undoAction(id, until) : { label: 'Undo', run: undo });
-    undoShown = touch ? id : true;
+    if (!touch) {
+      flash('changed elsewhere · z undoes yours anyway', '', { label: 'Undo', run: undo });
+      undoShown = true;
+      return;
+    }
+    // The phone's keeps its own deadline: what is left of it, or gone.
+    var left = until - Date.now();
+    if (!(left > 0)) { if (statusEl) statusEl.className = ''; statusUndo = null; return; }
+    flash('Changed elsewhere · Undo takes yours back anyway', '', undoAction(id, until), left);
+    undoShown = id;
   }
 
   // fail says a write failed. On a client, one that never reached the
@@ -1802,10 +1825,12 @@
   // flashLater hands text to the next page's status line; undo (the
   // phone's, whose toast is its only undo: {id, until}) puts that Undo on
   // it there, for the time it has left.
+  // It answers whether the tab kept it.
   function flashLater(text, at, kind, undo) {
     var v = { text: text, at: at || Date.now(), kind: kind };
     if (undo) v.undo = { id: undo.id, until: undo.until };
-    storage(function (s) { s.setItem(FLASH_KEY, JSON.stringify(v)); });
+    var json = JSON.stringify(v);
+    return storage(function (s) { s.setItem(FLASH_KEY, json); return s.getItem(FLASH_KEY) === json; }) === true;
   }
 
   function flashStored() {
@@ -1994,6 +2019,7 @@
     if (!row && tri.removes(e.action, L.root.dataset.view)) {
       if (split) { refreshList(); return; }
       if (primary !== 'list') return;
+      if (touch) { phoneReload('Undid ' + e.action); return; }
       flashLater('Undid ' + e.action);
       location.reload();
     }
@@ -2091,8 +2117,16 @@
         done(action, undoable);
         return;
       }
-      if (touch) flashLater(touch.doneText(tri.label(action), subjectOf(root.querySelector(':scope > h1'))), 0, '', undoable ? undoAction(undoable).undo : null);
-      else flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
+      if (touch) {
+        var subject = subjectOf(root.querySelector(':scope > h1'));
+        // The tab won't keep the toast for the list: it is said here,
+        // Undo and all, and Back is the way on.
+        if (!flashLater(touch.doneText(tri.label(action), subject), 0, '', undoable ? undoAction(undoable).undo : null)) {
+          if (T.root === root) leaving = false;
+          done(action, undoable, subject);
+          return;
+        }
+      } else flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
       leave();
     }, function (err) {
       if (T.root === root) leaving = false;
@@ -2168,9 +2202,10 @@
     var only = typeof id === 'string' ? id : null;
     enqueue(function () {
       var p = only ? tri.take(loadStack(), only) : tri.pop(loadStack());
-      var e = p.entry;
+      var e = p.entry || (only && pageUndos[only]) || null;
       if (!e) { flash('Nothing to undo'); return; }
-      saveStack(p.stack);
+      delete pageUndos[e.id];
+      if (p.entry) saveStack(p.stack);
       return tag('undo', { id: e.id }).then(function (resp) {
         if (resp.undid === 'attention' || resp.undid === 'rule') { attnUndone(e, resp); return; }
         if (L.root) undoOnList(e);
@@ -2187,6 +2222,7 @@
           case 'dropped': failed('Undo', err); return; // for good: what's under it is next
         }
         saveStack(tri.push(loadStack(), e)); // e.g. still locked: z can try again
+        if (touch) pageUndo(e);
         fail('Undo', err);
       });
     });
@@ -2345,6 +2381,7 @@
   function reloadList(text) {
     if (split) { refreshList(); return; }
     if (primary !== 'list') return;
+    if (touch) { phoneReload(text); return; }
     flashLater(text);
     location.reload();
   }
@@ -2862,8 +2899,9 @@
     var inFrame = !!(t && t.ownerDocument && t.ownerDocument !== document);
     // A key typed inside a mail frame: the thread pane has the keys.
     if (split && T.root && inFrame) setFocus('thread');
-    // Tab inside a mail frame walks its links, as the browser does.
-    if (e.key === 'Tab' && inFrame) return;
+    // Tab inside a mail frame walks its links, as the browser does; on the
+    // phone Tab is always the browser's (a keyboard reaches a row's Actions).
+    if (e.key === 'Tab' && (inFrame || touch)) return;
     if (t && t.nodeType === 1 && t.closest('input, textarea, select, [contenteditable]')) {
       if (e.key === 'Escape') t.blur();
       return;
@@ -2919,10 +2957,35 @@
     return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open]');
   }
   function touchReleased() {
-    if (!touchDeferred || touchHolds()) return;
-    touchDeferred = false;
+    if (touchHolds() || !(touchDeferred || reloadWanted)) return;
     lastKey = Date.now();
-    setTimeout(function () { if (split) refreshList(); else reloadWhenQuiet(); }, 0);
+    if (touchDeferred) {
+      touchDeferred = false;
+      setTimeout(function () { if (split) refreshList(); else reloadWhenQuiet(); }, 0);
+    }
+    if (reloadWanted) setTimeout(reloadSoon, 0);
+  }
+
+  // phoneReload is every reload of the phone's page but the user's own
+  // navigation: text, if any, is said now, and the page reloads, carrying
+  // the toast (its Undo for the time left), once no finger is in the middle
+  // of something (touchReleased) and writes have gone quiet, as
+  // reloadWhenQuiet waits.
+  var reloadWanted = false, reloadSoonTimer = 0;
+  function phoneReload(text) {
+    if (text) flash(text);
+    reloadWanted = true;
+    reloadSoon();
+  }
+  function reloadSoon() {
+    clearTimeout(reloadSoonTimer);
+    if (!reloadWanted || touchHolds()) return;
+    var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
+    if (inflight > 0) wait = Math.max(wait, 500);
+    if (wait > 0) { reloadSoonTimer = setTimeout(reloadSoon, wait); return; }
+    reloadWanted = false;
+    carryFlash();
+    location.reload();
   }
   var heldViews = []; // this window's own events, waiting on its writes (onView)
 
@@ -2987,7 +3050,8 @@
     var tubeEl = document.getElementById('tube');
     if (tubeEl && tri.stationsMoved(h, hasStation('7'), storage(function (s) { return s.getItem(STATIONS_KEY); }))) {
       storage(function (s) { s.setItem(STATIONS_KEY, h.epoch); });
-      location.reload();
+      if (touch) phoneReload();
+      else location.reload();
       return;
     }
     if (h.link) setLink(h.link);
