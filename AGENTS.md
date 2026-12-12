@@ -356,14 +356,33 @@ and build order; this file is the working contract. Read PLAN.md before touching
   what net/http still answers itself is listed in docs/phone.md, Q8.
   Every request goes through
   `web.PhoneHandler`: Host exactly `<name>:<port>`, `Sec-Fetch-Site`
-  `same-origin` or `none`, Origin exactly the listener's on anything but
+  `same-origin`, or `none` only on a GET or HEAD top-level navigation
+  (`phoneSite`; same-site and cross-site never, navigations included),
+  Origin exactly the listener's on anything but
   GET and HEAD, `Identify`, then the `__Host-pneu-phone` cookie (Secure,
   HttpOnly, SameSite=Strict, its SHA-256 the record's, constant time) on
   every route but the `Pairing` ones; a navigation without it gets the
   pairing form or the one-tap page, never a redirect. A route is on the
-  phone only by its own `Phone` or `PhoneOnly` flag (none of the desk's
-  is yet: no mail, app, `/events` or `/static/` route may be reachable
-  there before docs/phone.md step 3), and the phone's writer maps a phone
+  phone only by its own `Phone` or `PhoneOnly` flag, each one a choice
+  docs/phone.md "As built: step 3b" names with its reason
+  (`TestListenerRoutes` pins the three listeners' sets by name; never
+  `/open`, the reauth routes or `/theme.css`; compose and `/send` wait on
+  the phone's send being designed). The phone's page (`Page.Phone`,
+  `data-phone`) links no desk theme, ignores SSE `theme`, shows a reauth
+  as `pneu account auth` at the server, and loads `resume.js`, which owns
+  its one stream: on a load, a back-forward restore or a return from
+  hidden it closes any stream, opens one, and refreshes or syncs nothing
+  before that stream's hello, and a refresh armed while it was hidden
+  waits for that hello too. `/events` there renews the listener's
+  write timeout (`Hub.WriteWait`, `web.PhoneWriteWait`) before each
+  write, so only a stalled write ends it. On the phone `/tag` refuses
+  `thread=` and an undo without its id (the page sends the ids it
+  rendered, one action one request, and past 500 sends nothing and says
+  so: no batching), a `none` navigation reaches only a page, HEAD only a
+  page, a static file or a part, and `/sync` and a first pull's Retry
+  take an account at most once per `PhoneSyncGap`, their answers saying
+  what was queued and, with nothing, the seconds until it may be
+  (docs/phone.md "As built: step 3b", review fixes). The phone's writer maps a phone
   route's `app` and `compose` to `phone-app` and `phone-compose` and answers only those,
   `phone-pair`, `data`, `part-sandbox` and `static-svg`; `part-pdf` and any
   other class a fixed 500. `Checker` with `Phone` holds the phone's answers

@@ -328,3 +328,91 @@ test('undoOutcome: what a failed undo did to its entry', () => {
   assert.equal(T.undoOutcome(500, 'constructor'), 'later');
   assert.equal(T.undoOutcome(409, 'toString'), 'gone');
 });
+
+// A list row's and a thread page's dataset, as list.html and thread.html
+// render them, with n messages in the thread (all matched).
+function entries(n) {
+  const ids = Array.from({ length: n }, (_, i) => 'm' + i + '%40example.com').join(' ');
+  return {
+    'list row': { account: 'personal', thread: '0000000000000abc', msgids: ids, threadIds: ids },
+    'thread page': { account: 'personal', thread: '0000000000000abc', msgids: ids, unreadIds: ids },
+  };
+}
+const ACTIONS = ['archive', 'trash', 'spam', 'star', 'unstar', 'unread', 'read'];
+
+test('the phone: one request with the rendered ids, never a thread, from either entry point', () => {
+  for (const [where, src] of Object.entries(entries(500))) {
+    for (const action of ACTIONS) {
+      const opts = T.phoneTag(T.writeArgs(action, src, true));
+      assert.ok(opts, `${where} ${action} at 500`);
+      const p = new URLSearchParams(T.body(action, opts));
+      assert.equal(p.get('thread'), null, `${where} ${action}`);
+      assert.equal(p.get('account'), 'personal');
+      assert.equal(p.get('ids').split(' ').length, 500, `${where} ${action}`);
+    }
+  }
+});
+
+test('the phone: past the cap it sends nothing, from either entry point', () => {
+  for (const [where, src] of Object.entries(entries(501))) {
+    for (const action of ACTIONS) {
+      assert.equal(T.phoneTag(T.writeArgs(action, src, true)), null, `${where} ${action} at 501`);
+    }
+  }
+  assert.match(T.TOO_MANY, /desk/);
+});
+
+test('the desk: as before, the thread with every write, the thread alone past the cap', () => {
+  for (const n of [500, 501]) {
+    for (const [where, src] of Object.entries(entries(n))) {
+      for (const action of ACTIONS) {
+        const p = new URLSearchParams(T.body(action, T.writeArgs(action, src, false)));
+        assert.equal(p.get('thread'), src.thread, `${where} ${action} ${n}`);
+        const alone = n > 500 && ['archive', 'trash', 'spam'].includes(action);
+        assert.equal(p.get('ids'), alone ? null : src.msgids, `${where} ${action} ${n}`);
+      }
+    }
+  }
+});
+
+test('the phone: a list row unstars every message it stands for', () => {
+  // A search that matched one of the thread's two flagged messages.
+  const row = { account: 'personal', thread: 't', msgids: 'b', threadIds: 'a b' };
+  assert.deepEqual(T.phoneTag(T.writeArgs('unstar', row, true)), { account: 'personal', ids: ['a', 'b'] });
+  // Star and unread stay on what matched.
+  assert.deepEqual(T.phoneTag(T.writeArgs('star', row, true)), { account: 'personal', ids: ['b'] });
+  assert.deepEqual(T.phoneTag(T.writeArgs('unread', row, true)), { account: 'personal', ids: ['b'] });
+});
+
+test('pullRefresh: the first hello never refreshes; later events and hellos do, spaced', () => {
+  const pulling = { name: 'p', state: 'pulling', progress: { phase: 'content' } };
+  const P = T.PULL_REFRESH;
+  // A document's first hello during a download: no refresh, the clock
+  // set (every page starts at 0: no reload loop on load).
+  assert.deepEqual(T.pullRefresh(pulling, true, 1e6, 0), { refresh: false, last: 1e6 });
+  // Events after it: one a period, not before.
+  assert.deepEqual(T.pullRefresh(pulling, false, 1e6 + 1000, 1e6), { refresh: false, last: 1e6 });
+  assert.deepEqual(T.pullRefresh(pulling, false, 1e6 + P + 1, 1e6), { refresh: true, last: 1e6 + P + 1 });
+  // A stream reconnecting every 15s: its hellos keep the deadline, and
+  // the list still refreshes once a period.
+  let last = T.pullRefresh(pulling, true, 0, 0).last;
+  const refreshed = [];
+  for (let t = 15000; t <= 90000; t += 15000) {
+    const d = T.pullRefresh(pulling, false, t, last);
+    last = d.last;
+    if (d.refresh) refreshed.push(t);
+  }
+  assert.deepEqual(refreshed, [30000, 60000, 90000]);
+  // Nothing outside a download's content phase.
+  for (const a of [null, { name: 'p', state: 'ready' }, { name: 'p', state: 'pulling', progress: { phase: 'ids' } }]) {
+    assert.deepEqual(T.pullRefresh(a, false, 1e6, 0), { refresh: false, last: 0 });
+  }
+  // A clock that went back refreshes rather than waiting it out.
+  assert.equal(T.pullRefresh(pulling, false, 1000, 1e6).refresh, true);
+});
+
+test('spacedLine: a plain line for a sync the server held off', () => {
+  assert.equal(T.spacedLine(40), 'Synced a moment ago. Again in 40 seconds.');
+  assert.equal(T.spacedLine(1), 'Synced a moment ago. Again in 1 second.');
+  assert.equal(T.spacedLine(undefined), 'Synced a moment ago. Again in 1 second.');
+});

@@ -318,6 +318,24 @@ func (s *Server) retryPull(w http.ResponseWriter, r *http.Request) {
 		tagFail(w, http.StatusConflict, "no first pull to start")
 		return
 	}
+	// A phone's Retry is spaced with its syncs (PhoneSyncGap), and its
+	// answer says whether the pull was queued and, if not, in how many
+	// seconds it may be.
+	if _, phone := phoneOf(r); phone {
+		ok, left := s.phoneSyncs.take(acct.Name)
+		ans := struct {
+			OK     bool `json:"ok"`
+			Queued bool `json:"queued"`
+			Wait   int  `json:"wait,omitempty"`
+		}{OK: true, Queued: ok}
+		if ok {
+			s.Syncer.SyncNow(acct.Name)
+		} else {
+			ans.Wait = waitSeconds(left)
+		}
+		tagJSON(w, http.StatusOK, ans)
+		return
+	}
 	s.Syncer.SyncNow(acct.Name)
 	tagJSON(w, http.StatusOK, struct {
 		OK bool `json:"ok"`

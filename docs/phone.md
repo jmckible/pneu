@@ -1161,3 +1161,265 @@ script fetches (`/body`, `/part` and the like). With same-site refused
 outright, a cross-site navigation cookieless, and mail unable to link to
 the app, the navigations that reach those routes come from the app's own
 pages.
+
+## As built: step 3b
+
+The app's routes on the phone listener. A paired phone with its session
+now gets the inbox at `/`, where the paired page was; the pairing form,
+the number page and the one-tap page are unchanged. `TestListenerRoutes`
+pins loopback's, the peer's and the phone's route sets by name (the first
+two exactly as they were), walks every route of the table through the
+phone's handler, and `TestPhoneAffirmative` shows a route added without
+`Phone` doesn't exist there.
+
+**On the phone,** each for a reason:
+
+- **The nine index views** (`/`, Later, Noise, Starred, Sent, All, Spam,
+  Trash, `/search`): reading is what the phone is for. The tube's stations
+  are links, so every view is a tap away.
+- **`/t/{account}/{thread}`, `/body/…`, `/part/…` and its `/zip` listing:**
+  the thread page and the reads its script and the attachment viewer make.
+  `/part` keeps step 3a's rules (a PDF a sandboxed attachment).
+- **`/static/`:** the page's scripts, stylesheet and favicon.
+- **`/events`:** the server's hub itself, as designed. Each of its writes
+  gets the listener's write timeout of its own (`web.PhoneWriteWait`,
+  which `phone.WriteTimeout` is), renewed before every write, so a stalled
+  write still ends the stream within 30 seconds and an idle one, kept
+  alive by the 25-second comment, doesn't. Tested over HTTP/1.1 and
+  HTTP/2 against a shortened timeout.
+- **`POST /tag`** (archive, trash, spam, star, unread, read, undo): the
+  writes the page already makes. Opening a thread marks it read, as on
+  the desk; the rest have no touch control yet (3c), and the route is the
+  same whatever starts the write. On the phone a write names only
+  messages, never a thread, and an undo names its write (review fixes,
+  below).
+- **`POST /sync`:** a load or a return to the app asks for one (below),
+  as the desk's return to the window does, spaced on the server
+  (`PhoneSyncGap`).
+- **`POST /attention`, `GET /attention/{account}/{msgid}`, `POST
+  /attention/rule`:** the correction the design gives a row control.
+- **`POST /accounts/{account}/pull`:** the account strip's Retry now on a
+  stopped first download, a button the phone's page shows and a tap
+  reaches. It only queues the pull that retries by itself anyway.
+
+**Not on the phone:**
+
+- **`/open`** (its nonce launch is the desk's) and **the reauth routes**
+  (their consent ends at the server's own port 8080), as designed. The
+  page on the phone shows a reauth account's line as the command to run
+  at the server, `pneu account auth <name>`, with no Reconnect or Cancel.
+- **`/theme.css`:** the design served the server's own, but the later
+  decision is the phone's own light and dark. The phone's page doesn't
+  link the sheet and ignores SSE `theme`, so app.css's own
+  `prefers-color-scheme` palette applies, and nothing of the desk's
+  config reaches the phone.
+- **Compose, reply, `/send`, `/addresses`:** the design doesn't answer two
+  things a send on the phone raises. A send is idempotent on the draft id
+  compose.js keeps in localStorage; whether an installed app's storage
+  survives eviction is device check 2, and a lost id resends. And iOS
+  suspends a backgrounded app with a `POST /send` in flight (up to five
+  minutes): what the phone shows for a send whose page was suspended or
+  killed under it, and how it finds the recorded outcome, is undesigned.
+  There is no entry to compose on the phone either (3c).
+- **The unsubscribe preview, result and action:** no control on the phone
+  reaches them (the design's list of controls has none), and a mailto
+  unsubscribe is a send, with the question above.
+- **`/gmail/…` and `GET /status`:** nothing on the phone's page asks for
+  them; `/gmail` is the `v` key alone.
+
+**The guard** is step 2's, rules tightened: `Sec-Fetch-Site: none` is
+admitted only on a GET or HEAD top-level navigation (the Home Screen
+launch), as the design says, and with a session only to a page (review
+fixes, A6); a fetch, a POST, a frame or a stream must be `same-origin`. `same-site` and `cross-site` were already refused
+outright, navigations included, before `Identify` (deviation 6): stricter
+than the desk's `fromElsewhere`, which lets a cross-site navigation reach
+`/open`. The phone has no `/open`, and a navigation another app started
+is the one-tap page's question (device check 7), so no desk rule is
+needed here. Origin, Host, `Identify` and the `__Host-` cookie are
+unchanged; `X-Pneu-Window` is still only a hint. Writes from the phone go
+through the same handlers as the desk's, so a first pull's read-only
+refusal, the view generation and its `view` event to every stream hold
+both ways (`TestPhoneWrites`). In the web tests every answer the phone's
+writer gives, refusals before the guard included, is checked with
+`Checker{Phone: true}` and the listener's origin.
+
+**The page on the phone** (`Page.Phone`, `data-phone`): the listener's
+origin from `Server.origin`, parts-only frames (3a), no theme link,
+`resume.js`, and the desk's markup otherwise. The desk's and a peer's
+pages are byte for byte as before (the hostile harness's checked-in pages
+still match).
+
+**Coming back (P8):** `resume.js` (node-tested) holds the phone's one
+stream. A pageshow from the back-forward cache, or becoming visible after
+being hidden, closes it and opens another; nothing is refreshed and no
+sync is asked for until that stream's hello, which reconciles the list
+and the open thread against its generation, and only then the return's
+sync goes out (at most one per 20 seconds across the app's pages, counted
+once the server says it queued one). A load goes the same way: a Home
+Screen app opened cold has no `pneu open` to ask for its sync; one
+loaded in the background waits until it is first shown. A refresh armed
+before the page went hidden waits for the new hello, which re-arms it if
+anything is still stale. Both events
+of one return open one stream, in either order; a hello from a stream
+already closed is dropped. On the phone the desk's own return (the
+focus sync, the back-forward cache's reload by stored generation) is not
+wired. The desk is unchanged: only the phone's page loads resume.js.
+
+**Layout:** at 390 CSS pixels in portrait, triage.js's layout is one pane
+with the tube folded to its icons; a list is a page, a thread is a page,
+and the tube's stations go between them. Seen in Chromium at that width
+on the fixture (scripts/screenshot, the desk's page, which lays out the
+same): a thread reads well. A list row keeps its sender column and cuts
+the subject to a few characters, so a list reads by sender and date
+alone; that is the row's phone layout, 3c's with the row controls. Also
+for 3c: the key bar along the bottom names keys a touch screen has none
+of, and nothing but the tube leads back from a thread, since a Home
+Screen app has no back button.
+
+**For 3c:** the row's phone layout and its controls (a press-and-hold
+sheet), the thread's actions as controls, a tappable undo beyond the
+toast's button, entries for search, compose and sync details, the key
+bar's place on a phone, a way back from a thread, and compose itself
+once its questions are answered.
+
+Device checks this step depends on, on the iPhone (Verify on the
+device's numbers in brackets):
+
+1. Open pneu from the Home Screen and see the inbox in the phone's light
+   or dark, with no request refused: `Sec-Fetch-Site` arrives on every
+   request, `none` on the launch [7].
+2. Open a thread with an HTML body and an image attachment, and see the
+   body framed and sized, and the image inline [15].
+3. Leave the app open for a minute and see it stay current: archive a
+   message on the desk and see it leave the phone's inbox.
+4. Switch to another app for a minute, come back, and see the page catch
+   up (archive something on the desk meanwhile) with no reload flash and
+   one stream (Settings, Safari, Advanced, Web Inspector from a Mac, if at
+   hand).
+5. Tap a station in the tube to go back from a thread; note whether the
+   edge swipe goes back too.
+6. Close the app from the app switcher, reopen it, and see the inbox
+   without the pairing page [12].
+7. Open a PDF attachment, then long-press its link and open it from the
+   menu: a navigation that menu starts may arrive as `none`, which only a
+   page may take now (A6); if it does, it gets a 403, and the viewer's own
+   tap still works.
+8. During an account's first download, leave the inbox open for a minute:
+   it refreshes about every 20 seconds, never in a loop (A2).
+
+### Review fixes (A1–A8)
+
+A review of the step found no way to mail without the cookie and a live
+phone; these change what the phone may ask for and how its page asks.
+
+- **A1, a write names what the page rendered.** tag.go resolves `thread=`
+  to the thread's messages as they are now, so a reply that arrived after
+  the render goes with it: archive, trash or spam of a thread past 500
+  ids sends `thread=` alone, and unstar with `thread=` takes every flagged
+  message in the thread. On the phone `/tag` refuses any `thread=` (400),
+  and the page sends exactly the ids it rendered, one action one request
+  (B1–B3 below). The desk is unchanged: it sends `thread=`
+  with every write, so its unstar always takes the thread's flagged
+  messages as they are, and its removal of a thread past 500 ids is the
+  thread form.
+- **A2, a hello's accounts don't refresh.** Every page started its
+  download clock at zero and took hello's accounts as news, so during a
+  first download's content phase every hello refreshed the list; in one
+  pane a refresh reloads the document and the next page's hello did it
+  again, a reload loop. That was the desk's too, in any window narrow
+  enough for one pane (a split refreshes in place: one extra fetch per
+  stream, no loop). Now the document's first hello sets the clock and
+  refreshes nothing, since the page was just drawn, on both
+  (`triage.js` `pullRefresh`; B5 below).
+- **A3, a phone's syncs are spaced on the server.** The engine coalesces a
+  burst into one more run but not a steady stream, so a page asking
+  during every run would run gmi back to back, past a failing account's
+  backoff, against the Gmail quota. A phone's `/sync` and a first pull's
+  Retry take an account at most once a minute (`PhoneSyncGap`); one
+  inside it is answered as taken and neither queues nor announces
+  anything. The desk's `/sync`, `pneu open` and the engine's own schedule
+  are not spaced.
+- **A4, declined: account errors reach the phone as text.** A lock
+  failure's path, gmi's last line and a reauth error show in the phone's
+  account strip and its `/events`, as on the desk. The rule against
+  server text is a client daemon's: it must not trust or relay another
+  machine's words. The phone is the owner's own paired device, served by
+  the server itself, reading their mail. Everything is still rendered as
+  plain text.
+- **A5, an undo names its write.** Without an id the server undoes the
+  newest entry on its ring, which may be the desk's. On the phone `/tag`
+  refuses an undo with no id (400). The desk's page always sends the id
+  of the entry it pops; the server's id-less undo stays for the desk.
+- **A6, launches reach pages; HEAD reaches what may be HEADed.** A `none`
+  navigation with a session reaches only a page (the nine views and the
+  thread), not a preview that takes a slot and issues a token, a part or
+  a stream; without one it gets the gate, whose link is the path asked
+  for only when that is a page. net/http answers HEAD with the GET
+  handler, so HEAD reaches only a page, a static file or a part, and
+  anything else gets 405 before any work. Device check 7 covers a
+  long-pressed attachment link, which may arrive as `none`.
+- **A7, a stale page neither loses its sync nor refreshes early.** The
+  sync's time was recorded as it went out, so a hello's reload that
+  cancelled it left the next page holding off for 20 seconds; it is
+  recorded once the server says it queued one (B6), so a sync a
+  navigation cut short is still owed (the server's spacing absorbs one
+  that got through unanswered). A refresh timer armed before the page went hidden could
+  fire on restore ahead of the new hello; on the phone every refresh
+  waits for the current stream's hello (`resume.js` `settled`).
+- **A8, the deadline tests measure the deadline.** The hub's per-write
+  wait is injectable (`Hub.WriteWait`), and the tests run it and the
+  listener's timeout at 200ms and watch six of them, so a stream that
+  renewed only at its start fails; a phone that stops reading ends its
+  stream within the wait, with no listener timeout behind it (bounded,
+  B8).
+
+### Review fixes (B1–B8)
+
+- **B1–B3, no batching: one action, one request, one undo.** The batches
+  A1 brought were broken three ways: past 500 ids the desk's thread-only
+  form met the phone's refusal of threads and sent no ids at all; a
+  failed middle batch left mail changed while the page said only that it
+  failed, and taking back a read batch marked unread mail read; and a
+  merged undo could push its own first id, and the desk's history, off
+  the server's 20-entry ring, say "Undid" over a failure, and reconcile
+  only the first answer. A thread or a selection of more than 500
+  rendered messages is too rare to carry that, so batching is gone. On
+  the phone a write is one request with the ids its page rendered and
+  one undo id; past 500 the page sends nothing and says "Too many
+  messages for the phone: do this at the desk." The arguments come from
+  one function for the list row and the thread page (`triage.js`
+  `writeArgs`, `phoneTag`), tested from both at 500 and 501.
+- **B4, a row's unstar clears the thread.** A row's matched ids are only
+  what its search matched, so unstar from a search matching one of two
+  flagged messages cleared one, and the row's star with it. On the phone
+  a row's unstar names the row's `data-thread-ids`, every message it
+  stands for.
+- **B5, reconnects don't starve a download's refreshes.** Every hello
+  reset the clock, and a first download's progress doesn't move the view
+  generation, so a page reconnecting every 15 seconds kept its first list
+  for the whole download. Only the document's first hello sets the clock
+  without refreshing; a later hello is an `account` event like any
+  other, and the refresh deadline holds across reconnects.
+- **B6, a held-off sync says so.** Counting held-off accounts as accepted
+  made the page record a sync that hadn't happened (a return at 59
+  seconds suppressed one at 61 the server would have taken), left R's
+  Checking… up with nothing coming, and made Retry silently do nothing.
+  The phone's `/sync` answer names the accounts it queued and, with none,
+  `wait`, the seconds until one may be; `/accounts/{a}/pull` answers
+  `queued` and `wait` likewise. The page counts a sync only when one was
+  queued, asks again after `wait`, ends Checking… for what wasn't queued,
+  and says "Synced a moment ago. Again in N seconds." for R or Retry held
+  off. The desk's answers are unchanged.
+- **B7, a page loaded hidden waits to be shown.** `resume.js` started as
+  if showing, so a page loaded in the background took its hello, refreshed
+  and synced before it was ever seen, and then didn't reconnect when
+  first shown. It starts from `document.hidden`, and a hidden page opens
+  its stream when it is first shown.
+- **B8, the stall test has an upper bound.** HTTP/2 must end within a
+  second of the deadline. HTTP/1.1 is allowed five seconds more: on the
+  failed write net/http closes the connection, and crypto/tls's Close
+  sends close_notify under a fixed five-second deadline of its own, which
+  a socket the phone stopped reading waits out. A stalled HTTP/1.1 stream
+  therefore holds its handler up to 35 seconds in production. The test
+  also pins `NewHub`'s defaults (a 30-second write wait, a 25-second
+  heartbeat) before it shortens them.

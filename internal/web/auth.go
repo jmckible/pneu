@@ -63,7 +63,7 @@ type Auth struct {
 	clearArmed atomic.Bool
 
 	// check sees every response's final headers (policyWriter); tests only.
-	check func(rt *Route, status int, h http.Header, r *http.Request)
+	check func(rt *Route, status int, h http.Header, r *http.Request, phone bool)
 }
 
 // ArmClearSite is the control socket's reset-window (docs/client.md,

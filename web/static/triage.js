@@ -367,7 +367,67 @@
     return hello.stations !== hasStations && done !== hello.epoch;
   }
 
+  // writeArgs is the POST /tag opts for action from what the page
+  // rendered: src is a list row's or a thread page's dataset (account,
+  // thread, msgids, and a row's threadIds). Archive, trash and spam act on
+  // the whole thread (a row's threadIds; a thread page's msgids are its
+  // whole thread); star, unread and read on msgids, a row's matched
+  // messages. On the desk, unstar's thread lets the server take every
+  // flagged message in it, and a removal past MAX_IDS sends the thread id
+  // alone (removeArgs). On the phone (phone set) a write names only what
+  // was rendered, never a thread (tag.go refuses it there): unstar takes a
+  // row's threadIds, every message the row stands for, so a search that
+  // matched one of two flagged messages still clears the thread.
+  function writeArgs(action, src, phone) {
+    var remove = action === 'archive' || action === 'trash' || action === 'spam';
+    if (!phone) {
+      if (remove) return removeArgs(src.account, src.threadIds || src.msgids, src.thread);
+      return { account: src.account, ids: src.msgids, thread: src.thread };
+    }
+    var ids = remove || action === 'unstar' ? src.threadIds || src.msgids : src.msgids;
+    return { account: src.account, ids: ids };
+  }
+
+  // TOO_MANY is what the phone says instead of sending a write past the
+  // server's cap (phoneTag).
+  var TOO_MANY = 'Too many messages for the phone: do this at the desk.';
+
+  // phoneTag is opts as the phone sends them: the account and the ids,
+  // nothing else; null when the ids are more than one request takes, and
+  // the phone sends nothing (one action is one request, one undo).
+  function phoneTag(opts) {
+    var ids = splitIds(Array.isArray(opts.ids) ? opts.ids.join(' ') : opts.ids);
+    if (ids.length > MAX_IDS) return null;
+    return { account: opts.account, ids: ids };
+  }
+
+  // spacedLine is what the phone says when the server held its sync off
+  // (PhoneSyncGap): it synced a moment ago, and may again in wait seconds.
+  function spacedLine(wait) {
+    var n = Math.max(1, Math.ceil(Number(wait) || 1));
+    return 'Synced a moment ago. Again in ' + n + (n === 1 ? ' second.' : ' seconds.');
+  }
+
+  // PULL_REFRESH spaces a first download's refreshes, which show mail as
+  // it lands, newest first.
+  var PULL_REFRESH = 20000;
+
+  // pullRefresh decides whether account view a, an `account` event at
+  // now, refreshes the list, last being when one last did: {refresh,
+  // last}. The document's first hello (first set) sets the clock and
+  // never refreshes: the page was just drawn, and a reload a first hello
+  // caused would draw a page whose first hello did it again. A later
+  // hello, a stream reconnecting, is an event like any other, so a page
+  // that reconnects often still refreshes on time.
+  function pullRefresh(a, first, now, last) {
+    if (!a || a.state !== 'pulling' || !a.progress || a.progress.phase !== 'content') return { refresh: false, last: last };
+    if (first) return { refresh: false, last: now };
+    if (now - last > PULL_REFRESH || now < last) return { refresh: true, last: now };
+    return { refresh: false, last: last };
+  }
+
   var T = {
+    writeArgs: writeArgs, TOO_MANY: TOO_MANY, phoneTag: phoneTag, spacedLine: spacedLine, PULL_REFRESH: PULL_REFRESH, pullRefresh: pullRefresh,
     UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, undoOutcome: undoOutcome, body: body, removeArgs: removeArgs, splitIds: splitIds, decodeId: decodeId,
     nextIndex: nextIndex, push: push, pop: pop, parse: parse, removes: removes, skip: skip,
     retryAfter: retryAfter, label: label, verb: verb,

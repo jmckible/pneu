@@ -12,6 +12,9 @@ import (
 // Hub fans server events out to every open /events stream.
 type Hub struct {
 	Heartbeat time.Duration
+	// WriteWait is each write's own deadline on the phone listener
+	// (PhoneWriteWait; tests shorten it).
+	WriteWait time.Duration
 
 	mu      sync.Mutex
 	clients map[chan []byte]struct{}
@@ -19,7 +22,7 @@ type Hub struct {
 }
 
 func NewHub() *Hub {
-	return &Hub{Heartbeat: 25 * time.Second, clients: map[chan []byte]struct{}{}, closed: make(chan struct{})}
+	return &Hub{Heartbeat: 25 * time.Second, WriteWait: PhoneWriteWait, clients: map[chan []byte]struct{}{}, closed: make(chan struct{})}
 }
 
 // Broadcast sends `event: name` with payload as JSON data. A client whose
@@ -92,15 +95,30 @@ func (h *Hub) unsubscribe(c chan []byte) {
 	h.mu.Unlock()
 }
 
+// PhoneWriteWait bounds each write to a phone (the phone listener's
+// WriteTimeout): a lease bounds who, not how long a write to a suspended
+// phone may stall (docs/phone.md, "Requests"). A stream, which outlives
+// it, renews it before every write instead (Serve).
+const PhoneWriteWait = 30 * time.Second
+
 // Serve streams c, already subscribed (Server.subscribe): subscribed
 // before the preamble, so once the client sees ": open" no broadcast can be
 // missed. first, the stream's hello, goes out ahead of anything queued.
+// On the phone listener each write gets WriteWait of its own: a stalled
+// one still ends the stream, an idle stream doesn't.
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, c chan []byte, first []byte) {
 	defer h.unsubscribe(c)
 	rc := http.NewResponseController(w)
+	_, phone := phoneOf(r)
+	renew := func() {
+		if phone {
+			rc.SetWriteDeadline(time.Now().Add(h.WriteWait))
+		}
+	}
 	hdr := w.Header()
 	hdr.Set("Content-Type", "text/event-stream")
 	hdr.Set("X-Accel-Buffering", "no")
+	renew()
 	w.WriteHeader(http.StatusOK)
 	if _, err := fmt.Fprint(w, ": open\n\n"); err != nil {
 		return
@@ -126,6 +144,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, c chan []byte, first
 			}
 			msg = m
 		}
+		renew()
 		if _, err := w.Write(msg); err != nil {
 			return
 		}

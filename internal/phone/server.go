@@ -33,8 +33,9 @@ const (
 	Reconcile  = peer.Reconcile
 	CloseWait  = peer.CloseWait
 	// WriteTimeout bounds every response's writing: a lease bounds who,
-	// not how long a write to a suspended phone may stall (P8).
-	WriteTimeout = 30 * time.Second
+	// not how long a write to a suspended phone may stall (P8). /events
+	// renews it before each of its writes (web.Hub.Serve).
+	WriteTimeout = web.PhoneWriteWait
 	IdleTimeout  = 60 * time.Second
 	// JoinWait bounds how long Close waits for admissions, handlers and
 	// pairing writes to finish before it gives up on releasing
@@ -292,12 +293,15 @@ func (s *Server) contain(where string) {
 	}
 }
 
+// errInternal answers a call that panicked.
+var errInternal = errors.New("phone: internal error; the phone listener has stopped")
+
 // containErr is contain for a method that returns an error: the panic
 // becomes one, so the control socket answers it.
 func (s *Server) containErr(where string, err *error) {
 	if r := recover(); r != nil {
 		log.Printf("phone: panic in %s: %v\n%s; the phone listener stops", where, r, debug.Stack())
-		*err = errors.New("phone: internal error; the phone listener has stopped")
+		*err = errInternal
 		go s.Close()
 	}
 }
@@ -423,15 +427,34 @@ func (s *Server) guard(fn func() error) error {
 	go func() {
 		defer s.ctl.Done()
 		var err error
-		defer func() { done <- err }()
-		defer s.containErr("control call", &err)
+		panicked := false
+		// A panic's answer is in done before its Close starts, so the
+		// caller hears "internal error", not the shutdown it caused.
+		defer func() {
+			done <- err
+			if panicked {
+				go s.Close()
+			}
+		}()
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("phone: panic in control call: %v\n%s; the phone listener stops", r, debug.Stack())
+				err = errInternal
+				panicked = true
+			}
+		}()
 		err = fn()
 	}()
 	select {
 	case err := <-done:
 		return err
 	case <-s.ctx.Done():
-		return errClosing
+		select {
+		case err := <-done:
+			return err
+		default:
+			return errClosing
+		}
 	}
 }
 

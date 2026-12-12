@@ -281,7 +281,16 @@ func TestNoPathLogged(t *testing.T) {
 	h.waitState(control.PhoneListening)
 	buf := captureLog(t)
 	const marker = "MARKERp4th"
-	resp, _ := do(t, h.client(false), req("GET", "/x/../"+marker+"//", "", session, nav))
+	// A launch reaches pages only (step 3b), so this one is refused before
+	// the mux; a navigation from the app's own page reaches the redirect.
+	if resp, _ := do(t, h.client(false), req("GET", "/x/../"+marker+"//", "", session, nav)); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("launch: %d", resp.StatusCode)
+	}
+	inApp := func(r *http.Request) {
+		r.Header.Set("Sec-Fetch-Mode", "navigate")
+		r.Header.Set("Sec-Fetch-Dest", "document")
+	}
+	resp, _ := do(t, h.client(false), req("GET", "/x/../"+marker+"//", "", session, inApp))
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("%d", resp.StatusCode)
 	}

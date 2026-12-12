@@ -8,6 +8,11 @@
 
   var Pneu = (window.Pneu = window.Pneu || {});
   var body = document.body;
+  // The phone listener's page (base.html data-phone; docs/phone.md, "As
+  // built: step 3b"): its own light and dark, no desk theme to follow, its
+  // stream reopened on every return (resume.js), and what only the
+  // server's terminal can do named as such.
+  var phone = 'phone' in body.dataset;
   var origin = body.dataset.origin || location.origin;
   // The phone (docs/phone.md, "Mail on an HTTPS origin"): its frames load
   // their message's parts and data: only, with no click-to-load.
@@ -1378,7 +1383,7 @@
   var refreshTimer = 0;
   function refreshList() {
     clearTimeout(refreshTimer);
-    if (!split || !L.root) return;
+    if (!split || !L.root || unsettled()) return;
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0) wait = Math.max(wait, 500);
     if (wait > 0) { refreshTimer = setTimeout(refreshList, wait); return; }
@@ -1535,6 +1540,18 @@
   // tag POSTs one action. A 503 "locked" (a gmi pull holds the Xapian write
   // lock) is retried once after Retry-After; anything else not ok rejects.
   function tag(action, opts) {
+    if (phone && action !== 'undo') {
+      // The phone names exactly the messages it rendered, never a thread,
+      // in one request with one undo id; past the server's cap it sends
+      // nothing and says so (tri.phoneTag).
+      var p = tri.phoneTag(opts || {});
+      if (!p) {
+        var err = new Error(tri.TOO_MANY);
+        err.plain = true;
+        return Promise.reject(err);
+      }
+      opts = p;
+    }
     return write('/tag', function () { return tri.body(action, opts); });
   }
 
@@ -1680,6 +1697,7 @@
   // server says so (safe to press again), and one whose outcome is unknown
   // says the next hello will show the truth (onHello reconciles by gen).
   function fail(what, err) {
+    if (err && err.plain) { flash(err.message, 'error'); return; }
     var lt = err && err.link && lk && lk.failText(err.link, linkInfo);
     if (lt) { flash(lt, 'error'); return; }
     flash(what + ' failed: ' + (err && err.message || 'network error'), 'error');
@@ -1772,16 +1790,12 @@
     if (h.shown && split) show(h.el.dataset.url, { history: 'replace' });
   }
 
-  // rowArgs: star and unread act on the row's matched messages (data-msgids);
-  // on Starred those are only the flagged ones.
-  function rowArgs(row) {
-    return { account: row.dataset.account, ids: row.dataset.msgids, thread: row.dataset.thread };
-  }
-
-  // Archive, trash and spam act on the whole thread (data-thread-ids), as on the
-  // thread page.
-  function rowRemoveArgs(row) {
-    return tri.removeArgs(row.dataset.account, row.dataset.threadIds || row.dataset.msgids, row.dataset.thread);
+  // rowArgs: what action on a list row names (tri.writeArgs). Star and
+  // unread act on the row's matched messages (data-msgids; on Starred only
+  // the flagged ones); archive, trash and spam on the whole thread
+  // (data-thread-ids), as on the thread page.
+  function rowArgs(action, row) {
+    return tri.writeArgs(action, row.dataset, phone);
   }
 
   function listRemove(action) {
@@ -1791,7 +1805,7 @@
     if (why) { flash(why); return; }
     var prev = classes(row);
     var h = tri.removes(action, L.root.dataset.view) ? takeRow(L.sel) : null;
-    enqueue(function () { return tag(action, rowRemoveArgs(row)); }).then(function (resp) {
+    enqueue(function () { return tag(action, rowArgs(action, row)); }).then(function (resp) {
       var undoable = remember(resp, row.dataset.account, row.dataset.thread, prev);
       if (h && undoable) held[resp.id] = h;
       done(action, undoable);
@@ -1810,7 +1824,7 @@
     var action;
     enqueue(function () {
       action = pick(row);
-      return tag(action, rowArgs(row)).then(function (resp) {
+      return tag(action, rowArgs(action, row)).then(function (resp) {
         var prev = classes(row);
         if (action === 'star') setFlag(row, true);
         if (action === 'unstar') setFlag(row, false);
@@ -1863,13 +1877,9 @@
   // queue gets to them.
   var leaving = false;
 
-  function threadArgs(root) {
-    return { account: root.dataset.account, ids: root.dataset.msgids, thread: root.dataset.thread };
-  }
-
-  // Past the server's id cap archive/trash/spam send the thread id alone.
-  function threadRemoveArgs(root) {
-    return tri.removeArgs(root.dataset.account, root.dataset.msgids, root.dataset.thread);
+  // threadArgs: what action on the open thread names (tri.writeArgs).
+  function threadArgs(action, root) {
+    return tri.writeArgs(action, root.dataset, phone);
   }
 
   function threadState(arts) {
@@ -1924,7 +1934,7 @@
     }
     leaving = true;
     var prev = threadState(T.items);
-    var args = threadRemoveArgs(root);
+    var args = threadArgs(action, root);
     var inSplit = split && !!L.root;
     enqueue(function () { return tag(action, args); }).then(function (resp) {
       var undoable = remember(resp, root.dataset.account, root.dataset.thread, prev);
@@ -1948,7 +1958,7 @@
     enqueue(function () {
       var prev = threadState(arts);
       action = prev.flagged ? 'unstar' : 'star';
-      return tag(action, threadArgs(root)).then(function (resp) {
+      return tag(action, threadArgs(action, root)).then(function (resp) {
         applyChanges(resp.ids, resp.changes, arts);
         syncRow(root, arts);
         done(action, remember(resp, root.dataset.account, root.dataset.thread, prev));
@@ -2499,7 +2509,14 @@
   // Checking… from the keypress until those syncs end, and the SSE `sync`
   // event re-renders the list if the pull brought anything.
   function syncNow() {
-    postSync(true).catch(function (err) { fail('Sync', err); });
+    postSync(true).then(function (data) {
+      // The phone's answer names what was queued (sync.go): an account
+      // the server held off gets no Checking…, and with none queued the
+      // line says when it may.
+      if (!phone || !data || !Array.isArray(data.queued)) return;
+      lineAskedOnly(data.queued);
+      if (!data.queued.length) flash(tri.spacedLine(data.wait));
+    }).catch(function (err) { fail('Sync', err); });
   }
 
   // postSync asks for a sync; shown (R) puts Checking… on the line until
@@ -2510,6 +2527,7 @@
       .then(function (res) {
         return res.json().catch(function () { return null; }).then(function (data) {
           if (!res.ok || !data || !data.ok) throw tagError(res, data);
+          return data;
         });
       })
       .catch(function (err) { if (shown) lineAsked(); throw err; });
@@ -2541,12 +2559,44 @@
     postSync(false).catch(function () { /* the next tick, or R, tries again */ });
   }
 
-  window.addEventListener('blur', leftWindow);
-  window.addEventListener('focus', returnedToWindow);
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) leftWindow();
-    else returnedToWindow();
-  });
+  // The phone's return is resume.js's: a sync only after the new
+  // stream's hello (phoneBack).
+  if (!phone) {
+    window.addEventListener('blur', leftWindow);
+    window.addEventListener('focus', returnedToWindow);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) leftWindow();
+      else returnedToWindow();
+    });
+  }
+
+  // phoneBack is the phone's load or return, once the stream it opened
+  // has said hello and the page has reconciled from it: the line, and the
+  // sync the desk's return (or `pneu open`) asks for, quietly. At most one
+  // per RETURN_SYNC_GAP across the app's pages (sessionStorage), since on
+  // the phone every page load is one, counted only once the server
+  // answered (resume.js syncer).
+  var PHONE_SYNC_KEY = 'pneu:phone-sync';
+  var phoneSync = phone && Pneu.resume ? Pneu.resume.syncer({
+    last: function () { return Number(storage(function (s) { return s.getItem(PHONE_SYNC_KEY); })) || 0; },
+    ack: function (t) { storage(function (s) { s.setItem(PHONE_SYNC_KEY, String(t)); }); },
+    post: function () {
+      return postSync(false).then(function (data) {
+        return { queued: !!(data && Array.isArray(data.queued) && data.queued.length), wait: data && data.wait };
+      });
+    },
+    later: function (f, ms) { return setTimeout(f, ms); },
+    now: Date.now,
+  }, RETURN_SYNC_GAP) : null;
+  function phoneBack() {
+    renderLine();
+    if (phoneSync) phoneSync();
+  }
+
+  // unsettled: on the phone, the page is hidden or its stream hasn't said
+  // hello since it came back, and a refresh armed before then waits for
+  // it (resume.js settled): the hello decides what is stale.
+  function unsettled() { return !!(resume && !resume.settled()); }
 
   var keys = (Pneu.keys = {
     list: {
@@ -2727,6 +2777,7 @@
     renderAccounts(); // a client's reauth line differs
   }
 
+  var helloSeen = false; // the document's first hello is in (tri.pullRefresh)
   var STATIONS_KEY = 'pneu:stations-reload'; // the epoch a tube mismatch last reloaded for
 
   function onHello(h) {
@@ -2739,7 +2790,9 @@
     if (h.link) setLink(h.link);
     if (tube) tube.setCount('7', tube.laterCount(h.status));
     heldViews = []; // hello counts them
-    (h.accounts || []).forEach(accountEvent);
+    var first = !helloSeen;
+    helloSeen = true;
+    (h.accounts || []).forEach(function (a) { accountEvent(a, first); });
     var at = tri.viewLabel(h.epoch, h.gen);
     if (!at) return;
     needList(at);
@@ -2791,7 +2844,7 @@
   var refetchSeq = 0;
   function refetchThread() {
     var root = T.root, url = T.url;
-    if (!root || !url || T.pending) return;
+    if (!root || !url || T.pending || unsettled()) return;
     var seq = ++refetchSeq, shownAt = showSeq;
     fetchMain(url, 'thread').then(function (got) {
       if (seq !== refetchSeq || shownAt !== showSeq || T.root !== root || T.pending) return;
@@ -2916,6 +2969,7 @@
 
   function reloadWhenQuiet() {
     clearTimeout(reloadTimer);
+    if (unsettled()) return;
     if (split) { refreshList(); return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0) wait = Math.max(wait, 500);
@@ -2942,7 +2996,6 @@
   var accounts = Object.create(null);  // name -> the server's account view
   var acctOrder = [];
   var pullRefreshAt = 0;
-  var PULL_REFRESH = 20000;
 
   (function () {
     var list = null;
@@ -3040,7 +3093,10 @@
         if (a.failures > 0) {
           text('download stopped' + (a.error ? ' (' + a.error + ')' : '') + '; it retries by itself', 'bad');
           p.appendChild(acctButton('Retry now', function () {
-            acctPost(a.name, 'pull').catch(function (err) { fail('Retry', err); });
+            acctPost(a.name, 'pull').then(function (data) {
+              // The phone's Retry may be held off (accounts.go): say when.
+              if (phone && data && data.queued === false) flash(tri.spacedLine(data.wait));
+            }).catch(function (err) { fail('Retry', err); });
           }));
         } else {
           text('waiting to download');
@@ -3054,11 +3110,18 @@
         text(describePull(a.progress) + ' · read-only until it finishes');
         break;
       case 'reauth':
-        if (a.authing) {
+        if (a.authing && phone) {
+          text('reconnecting at the server');
+        } else if (a.authing) {
           text('waiting for you to allow access in the Google window');
           p.appendChild(acctButton('Cancel', function () {
             acctPost(a.name, 'reauth/cancel').catch(function (err) { fail('Cancel', err); });
           }));
+        } else if (phone) {
+          // Consent waits on the server's own port 8080: not from a phone.
+          text('Gmail access expired or was revoked. Run ', 'bad');
+          p.appendChild(el('code', null, 'pneu account auth ' + word(a.name)));
+          text(' at the server.');
         } else if (lk && lk.reauthHelp(a.name, linkInfo)) {
           // A client: consent can't run from this page (409 reauth-on-server).
           var help = lk.reauthHelp(a.name, linkInfo);
@@ -3082,18 +3145,20 @@
     acctEl.replaceChildren.apply(acctEl, lines);
   }
 
-  function accountEvent(a) {
+  // accountEvent takes an account's view, from SSE `account` or a hello;
+  // first: from the document's first hello.
+  function accountEvent(a, first) {
     if (!a || !a.name) return;
     var was = accounts[a.name];
     if (!was) acctOrder.push(a.name);
     accounts[a.name] = a;
     renderAccounts();
     lineNews(a);
-    // New mail lands newest first while a pull downloads: show it now and then.
-    if (a.state === 'pulling' && a.progress && a.progress.phase === 'content' && Date.now() - pullRefreshAt > PULL_REFRESH) {
-      pullRefreshAt = Date.now();
-      reloadWhenQuiet();
-    }
+    // New mail lands newest first while a pull downloads: show it now and
+    // then, never on the document's first hello (tri.pullRefresh).
+    var d = tri.pullRefresh(a, !!first, Date.now(), pullRefreshAt);
+    pullRefreshAt = d.last;
+    if (d.refresh) reloadWhenQuiet();
   }
 
   renderAccounts();
@@ -3287,6 +3352,14 @@
     renderLine();
   }
 
+  // lineAskedOnly ends R's Checking… for every account but those the
+  // server queued (the phone's answer, which may hold some off).
+  function lineAskedOnly(queued) {
+    Object.keys(asked).forEach(function (n) { if (asked[n] === 'sent' && queued.indexOf(n) < 0) delete asked[n]; });
+    if (!queued.length) { askedAt = 0; clearTimeout(askTimer); }
+    renderLine();
+  }
+
   function lineAsked() {
     askedAt = 0;
     clearTimeout(askTimer);
@@ -3404,47 +3477,71 @@
   if (markEl) markEl.addEventListener('click', function () { if (markHot) showSyncInfo(); else playEgg(); });
   renderLine();
 
+  // The phone's stream (resume.js): reopened on every return, the page
+  // reconciled from its hello before anything else.
+  var resume = phone && Pneu.resume && window.EventSource ? Pneu.resume.create({
+    open: function (helloed) {
+      var es = new EventSource('/events');
+      events = es;
+      wireEvents(es, helloed);
+      return es;
+    },
+    close: function (es) {
+      es.close();
+      if (events === es) events = null;
+    },
+    hello: onHello,
+    back: phoneBack,
+  }, document.hidden) : null;
+
   function openEvents() {
     if (events || !window.EventSource) return;
+    if (resume) { resume.start(); return; }
     // Reconnects are the browser's; each new stream opens with hello.
     events = new EventSource('/events');
-    events.addEventListener('hello', whenReady(function (e) {
+    wireEvents(events, onHello);
+  }
+
+  // wireEvents listens on stream es; hello(h) takes each of its hellos.
+  function wireEvents(es, hello) {
+    es.addEventListener('hello', whenReady(function (e) {
       var h = null;
       try { h = JSON.parse(e.data); } catch (err) { return; }
-      if (h) onHello(h);
+      if (h) hello(h);
     }));
-    events.addEventListener('view', whenReady(function (e) {
+    es.addEventListener('view', whenReady(function (e) {
       var ev = null;
       try { ev = JSON.parse(e.data); } catch (err) { return; }
       if (ev && typeof ev.epoch === 'string' && typeof ev.gen === 'number') onView(ev);
     }));
-    events.addEventListener('syncing', function (e) {
+    es.addEventListener('syncing', function (e) {
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
       syncEvent(d.account, true);
     });
     // A sync's end, for the status line; one that pulled something is
     // also a `view`, which refreshes.
-    events.addEventListener('sync', function (e) {
+    es.addEventListener('sync', function (e) {
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
       if (d && d.op !== 'push') syncEvent(d.account, false);
     });
     // The bar's counts: the Later station shows its unread.
-    events.addEventListener('status', function (e) {
+    es.addEventListener('status', function (e) {
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
       if (tube) tube.setCount('7', tube.laterCount(d));
     });
-    events.addEventListener('theme', reloadTheme);
+    // The desk's theme; the phone keeps its own light and dark.
+    if (!phone) es.addEventListener('theme', reloadTheme);
     // A client daemon's own: its link to the server changed.
-    events.addEventListener('link', function (e) {
+    es.addEventListener('link', function (e) {
       try { setLink(JSON.parse(e.data)); } catch (err) { /* ignore */ }
     });
-    events.addEventListener('account', function (e) {
-      try { accountEvent(JSON.parse(e.data)); } catch (err) { /* ignore */ }
+    es.addEventListener('account', function (e) {
+      try { accountEvent(JSON.parse(e.data), false); } catch (err) { /* ignore */ }
     });
-    events.addEventListener('auth', function (e) {
+    es.addEventListener('auth', function (e) {
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
       if (d.ok) flash(d.account + ' reconnected to Gmail');
@@ -3460,7 +3557,9 @@
     // Back to a page that left by a search: its field, marked sent, would
     // otherwise stay open (and hold off the list's reloads) for good.
     if (e.persisted) closeSearchField();
-    if (e.persisted && gen() !== genAtHide) {
+    // The phone's stream is gone too: the hello of the one resume.js
+    // opens decides what is stale, not this window's stored generation.
+    if (e.persisted && !resume && gen() !== genAtHide) {
       if (split && L.root) refreshList();
       else if (primary === 'list') { location.reload(); return; }
     }
@@ -3484,5 +3583,10 @@
     readOnOpen();
   }
   ready.then(initSplit);
+  if (resume) {
+    window.addEventListener('pagehide', function () { resume.pagehide(); });
+    window.addEventListener('pageshow', function (e) { resume.pageshow(e.persisted); });
+    document.addEventListener('visibilitychange', function () { resume.visibility(document.hidden); });
+  }
   openEvents(); // every page: sync refreshes lists, theme restyles any page
 })();

@@ -106,48 +106,69 @@ func doPhone(h http.Handler, method, target, body string, mods ...func(*http.Req
 	return w
 }
 
+// The listeners' route sets, each pinned by name (docs/phone.md, "As
+// built: step 3b"). Loopback's and the peer's are what they were before
+// mail came to the phone; the phone's is each route chosen for it.
+var (
+	loopbackServes = []string{
+		"GET /open", "GET /static/", "GET /events", "GET /theme.css",
+		"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search",
+		"GET /t/{account}/{thread}", "GET /gmail/{account}/{thread}", "GET /body/{account}/{msgid}",
+		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
+		"POST /tag", "POST /sync", "GET /status",
+		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send", "GET /addresses",
+		"GET /unsubscribe/{account}/{msgid}", "GET /unsubscribe-result/{token}", "POST /unsubscribe",
+		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
+		"POST /accounts/{account}/pull", "POST /accounts/{account}/reauth", "POST /accounts/{account}/reauth/cancel",
+	}
+	peerServes = []string{
+		"GET /static/", "GET /events",
+		"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search",
+		"GET /t/{account}/{thread}", "GET /gmail/{account}/{thread}", "GET /body/{account}/{msgid}",
+		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
+		"POST /tag", "POST /sync", "GET /status",
+		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send", "GET /addresses",
+		"GET /unsubscribe/{account}/{msgid}", "GET /unsubscribe-result/{token}", "POST /unsubscribe",
+		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
+		"POST /accounts/{account}/pull", "POST /accounts/{account}/reauth", "POST /accounts/{account}/reauth/cancel",
+		"GET /peer/hello",
+	}
+	phoneServes = []string{
+		"GET /static/", "GET /events",
+		"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search",
+		"GET /t/{account}/{thread}", "GET /body/{account}/{msgid}",
+		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
+		"POST /tag", "POST /sync",
+		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
+		"POST /accounts/{account}/pull",
+		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css",
+	}
+)
+
+// served is the table's patterns mux matches as themselves.
+func served(mux *http.ServeMux) []string {
+	var out []string
+	for _, rt := range Routes {
+		key := rt.Method + " " + rt.Pattern
+		if _, pat := mux.Handler(httptest.NewRequest(rt.Method, samplePath(rt.Pattern), nil)); pat == key {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 // The table three ways, each pinned: what loopback serves, what a peer
 // serves, and what a phone serves. A route is on the phone only by its
-// own flag, and in this step only the phone's own four are: no mail, no
-// app page, no /events, no /static/.
+// own flag.
 func TestListenerRoutes(t *testing.T) {
 	s := phoneServer(t)
-	// The patterns each mux matches: the phone's page shares the inbox's
-	// "/", which the handler walk below tells apart.
-	served := func(mux *http.ServeMux) map[string]bool {
-		out := map[string]bool{}
-		for _, rt := range Routes {
-			key := rt.Method + " " + rt.Pattern
-			if _, pat := mux.Handler(httptest.NewRequest(rt.Method, samplePath(rt.Pattern), nil)); pat == key {
-				out[key] = true
-			}
-		}
-		return out
-	}
-	all := map[string]bool{}
-	for _, rt := range Routes {
-		if !rt.PhoneOnly {
-			all[rt.Method+" "+rt.Pattern] = true
-		}
-	}
-	except := func(drop ...string) map[string]bool {
-		out := maps.Clone(all)
-		for _, d := range drop {
-			if !out[d] {
-				t.Fatalf("%s isn't in the table", d)
-			}
-			delete(out, d)
-		}
-		return out
-	}
-	client := []string{"GET /client/link", "POST /client/retry", "GET /client/static/"}
-	for name, c := range map[string]struct{ got, want map[string]bool }{
-		"loopback": {served(s.serveRoutes()), except(append(client, "GET /peer/hello")...)},
-		"peer":     {served(s.peerRoutes()), except(append(client, "GET /open", "GET /theme.css")...)},
-		"phone":    {served(s.phoneRoutes()), map[string]bool{"GET /{$}": true, "POST /phone/pair": true, "POST /phone/pair/continue": true, "GET /phone/pair.css": true}},
+	for name, c := range map[string]struct{ got, want []string }{
+		"loopback": {served(s.serveRoutes()), loopbackServes},
+		"peer":     {served(s.peerRoutes()), peerServes},
+		"phone":    {served(s.phoneRoutes()), phoneServes},
 	} {
-		if !maps.Equal(c.got, c.want) {
-			t.Errorf("%s serves:\n got %v\nwant %v", name, slices.Sorted(maps.Keys(c.got)), slices.Sorted(maps.Keys(c.want)))
+		if !slices.Equal(c.got, c.want) {
+			t.Errorf("%s serves:\n got %q\nwant %q", name, c.got, c.want)
 		}
 	}
 	var phoneOnly []string
@@ -155,55 +176,92 @@ func TestListenerRoutes(t *testing.T) {
 		if rt.PhoneOnly {
 			phoneOnly = append(phoneOnly, rt.Method+" "+rt.Pattern)
 		}
-	}
-	if !slices.Equal(phoneOnly, []string{"GET /{$}", "POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css"}) {
-		t.Errorf("PhoneOnly routes %v", phoneOnly)
-	}
-	for _, rt := range Routes {
-		if rt.Phone {
-			t.Errorf("%s %s is on the phone: no mail or app route is, in this step", rt.Method, rt.Pattern)
-		}
-		if rt.PhoneOnly && (rt.Local || rt.Upstream || rt.PeerOnly || rt.ClientOnly) {
+		if rt.PhoneOnly && (rt.Local || rt.Upstream || rt.PeerOnly || rt.ClientOnly || rt.Phone) {
 			t.Errorf("%s %s: a phone route with another listener's flag", rt.Method, rt.Pattern)
 		}
+		if rt.Phone && (rt.PeerOnly || rt.ClientOnly || rt.Pairing) {
+			t.Errorf("%s %s: on the phone and %+v", rt.Method, rt.Pattern, rt)
+		}
+	}
+	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css"}) {
+		t.Errorf("PhoneOnly routes %v", phoneOnly)
 	}
 
 	// And through the handler, with a live session: every route of the
-	// table that isn't the phone's answers as something else (404, 405,
-	// or the phone's own page for the inbox's "/"), never as itself.
+	// table that isn't the phone's answers as something else (404 or
+	// 405), never as itself; every phone route answers as itself.
 	f := pairedPhone()
 	var mu sync.Mutex
 	var answered []*Route
 	check := s.Auth.check
-	s.Auth.check = func(rt *Route, status int, h http.Header, r *http.Request) {
-		check(rt, status, h, r)
+	s.Auth.check = func(rt *Route, status int, h http.Header, r *http.Request, phone bool) {
+		check(rt, status, h, r, phone)
+		if !phone {
+			t.Errorf("%s %s: answered by the desk's writer", r.Method, r.URL)
+		}
 		mu.Lock()
 		answered = append(answered, rt)
 		mu.Unlock()
 	}
 	h := s.PhoneHandler(f)
-	for i := range Routes {
-		rt := &Routes[i]
-		if onPhone(rt) {
-			continue
-		}
+	ask := func(rt *Route) (*httptest.ResponseRecorder, []*Route) {
 		mu.Lock()
 		answered = nil
 		mu.Unlock()
-		w := doPhone(h, rt.Method, samplePath(rt.Pattern), "", withPhoneCookie(phoneToken))
+		target := samplePath(rt.Pattern)
+		if rt.Pattern == "/events" {
+			// A stream: a request already over gets its hello and ends.
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			w := doPhone(h, rt.Method, target, "", withPhoneCookie(phoneToken), func(r *http.Request) { *r = *r.WithContext(ctx) })
+			mu.Lock()
+			defer mu.Unlock()
+			return w, answered
+		}
+		w := doPhone(h, rt.Method, target, "", withPhoneCookie(phoneToken))
 		mu.Lock()
-		got := answered
-		mu.Unlock()
-		if len(got) != 1 || got[0] == rt || got[0] != nil && !got[0].PhoneOnly {
-			t.Errorf("%s %s on the phone: %d answered by %v", rt.Method, rt.Pattern, w.Code, got)
+		defer mu.Unlock()
+		return w, answered
+	}
+	for i := range Routes {
+		rt := &Routes[i]
+		w, got := ask(rt)
+		if onPhone(rt) != (len(got) == 1 && got[0] == rt) {
+			t.Errorf("%s %s on the phone (Phone %v): %d answered by %v", rt.Method, rt.Pattern, onPhone(rt), w.Code, got)
+		}
+		if !onPhone(rt) && w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s %s on the phone: %d", rt.Method, rt.Pattern, w.Code)
 		}
 		if p := w.Header().Get(PolicyHeader); !phoneClass(Policy(p)) {
 			t.Errorf("%s %s on the phone: class %q", rt.Method, rt.Pattern, p)
 		}
 	}
-	for _, p := range []string{"/static/app.js", "/events", "/theme.css", "/open?nonce=x", "/t/personal/0001", "/status", "/peer/hello", "/client/link", "/sw.js"} {
+	for _, p := range []string{"/theme.css", "/open?nonce=x", "/status", "/compose", "/gmail/personal/0001", "/peer/hello", "/client/link", "/sw.js"} {
 		if w := doPhone(h, "GET", p, "", withPhoneCookie(phoneToken)); w.Code != http.StatusNotFound {
 			t.Errorf("phone GET %s: %d", p, w.Code)
+		}
+	}
+	for _, p := range []string{"/send", "/unsubscribe", "/accounts/personal/reauth", "/accounts/personal/reauth/cancel"} {
+		if w := doPhone(h, "POST", p, "", withPhoneCookie(phoneToken)); w.Code != http.StatusNotFound {
+			t.Errorf("phone POST %s: %d", p, w.Code)
+		}
+	}
+}
+
+// A route added to the table tomorrow without Phone doesn't exist on the
+// phone listener; with it, it does.
+func TestPhoneAffirmative(t *testing.T) {
+	s := phoneServer(t)
+	hit := 0
+	tomorrow := Route{Method: "GET", Pattern: "/tomorrow", Types: jsonTypes, Cache: CacheNoStore,
+		Handler: handler(func(_ *Server, w http.ResponseWriter, _ *http.Request) { hit++; tagJSON(w, 200, struct{}{}) })}
+	for _, phone := range []bool{false, true} {
+		tomorrow.Phone = phone
+		h := s.phoneHandler(pairedPhone(), append(slices.Clone(Routes), tomorrow))
+		before := hit
+		w := doPhone(h, "GET", "/tomorrow", "", withPhoneCookie(phoneToken))
+		if got := w.Code == http.StatusOK && hit == before+1; got != phone {
+			t.Errorf("Phone %v: %d, handler ran %v", phone, w.Code, hit != before)
 		}
 	}
 }
@@ -262,13 +320,13 @@ func TestPhoneGuard(t *testing.T) {
 	f.ok = true
 	f.mu.Unlock()
 
-	// The session: the paired page.
+	// The session: the inbox, as the phone's app page.
 	w := doPhone(h, "GET", "/", "", session, navigate)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "paired with pneu as <strong>iphone</strong>") || !maps.Equal(pinned(w.Header()), wantHeaders(PolicyPhonePair, CacheNoStore)) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `<main class="list" data-view="inbox"`) || !maps.Equal(pinned(w.Header()), wantHeaders(PolicyPhoneApp, CacheNoStore)) {
 		t.Fatalf("home: %d %v\n%s", w.Code, w.Header(), w.Body)
 	}
-	if strings.Contains(w.Body.String(), "<script") || w.Header().Get("Strict-Transport-Security") != "" {
-		t.Fatal("a phone page with script, or HSTS")
+	if w.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatal("HSTS")
 	}
 	// Another phone's cookie, a planted one beside ours, or none.
 	for name, mods := range map[string][]func(*http.Request){
@@ -285,11 +343,11 @@ func TestPhoneGuard(t *testing.T) {
 			t.Errorf("%s, a fetch: %d", name, w.Code)
 		}
 	}
-	if w := doPhone(h, "GET", "/", "", withPhoneCookie(strings.Repeat("0", 64)), session, navigate); w.Code != 200 || !strings.Contains(w.Body.String(), "paired with pneu") {
+	if w := doPhone(h, "GET", "/", "", withPhoneCookie(strings.Repeat("0", 64)), session, navigate); w.Code != 200 || !strings.Contains(w.Body.String(), `data-view="inbox"`) {
 		t.Fatalf("a planted cookie beside the session: %d", w.Code)
 	}
-	// The tap page's link is a local path, or "/".
-	for _, p := range []string{"/%2f%2fevil.example", "//evil.example/x"} {
+	// The tap page's link is a local page, or "/".
+	for _, p := range []string{"/%2f%2fevil.example", "//evil.example/x", "/attention/personal/x", "/events", "/part/personal/x/2"} {
 		w := doPhone(h, "GET", p, "", navigate)
 		if !strings.Contains(w.Body.String(), `href="/"`) {
 			t.Errorf("tap link for %q:\n%s", p, w.Body)

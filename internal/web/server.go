@@ -103,6 +103,8 @@ type Server struct {
 	pages  map[string]*template.Template // "base", "list", "thread"
 	now    func() time.Time
 	undo   undoRing
+	// phoneSyncs spaces a phone's sync requests per account (sync.go).
+	phoneSyncs phoneSpacing
 	// userNames caches each account's user.name for the list's "me".
 	userNames sync.Map
 	// oldest caches each paged list query's oldest date at a view
@@ -253,6 +255,11 @@ type Page struct {
 	// nothing else, with no click-to-load: on its https origin, https:
 	// would reach pneu itself.
 	PartsOnly bool
+	// Phone: the page is the phone listener's (docs/phone.md, "As built:
+	// step 3b"). It keeps the phone's own light and dark (app.css's, no
+	// desk theme), comes back from a suspension through resume.js, and
+	// names the server for what only the server's terminal can do.
+	Phone bool
 }
 
 // NavLink is one station on the tube, the left column.
@@ -315,7 +322,7 @@ func (p Page) Searching() bool { return p.View == "search" && strings.TrimSpace(
 func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
 	_, phone := phoneOf(r)
 	return Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
-		Attention: s.attnAny(), LaterUnread: s.laterUnread(), PartsOnly: phone}
+		Attention: s.attnAny(), LaterUnread: s.laterUnread(), PartsOnly: phone, Phone: phone}
 }
 
 // laterUnread is the last status doc's attention.later, 0 without one.

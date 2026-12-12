@@ -1132,8 +1132,14 @@ Then run audit items 11 and 12 and report them.
 
 Server only, optional, any time after the install: serves pneu to one
 paired phone over your tailnet, as a Home Screen app (docs/phone.md). In
-this version the phone pairs and shows that it is paired; mail comes to it
-in a later one.
+this version the phone reads mail: the inbox and every other view, threads
+and their attachments, kept current while the app is open and brought up
+to date each time it comes back to the front. Opening a thread marks it
+read, as on the desk. Archiving, starring, attention and the rest are
+there for a keyboard but have no touch control yet, and writing mail
+isn't on the phone at all: both come in later versions. Remote images
+never load on the phone, and its colours follow the phone's own light or
+dark setting, not the desk's theme.
 
 **Agents:** confirm with the human first, and say what it does and what
 it makes public:
@@ -1191,6 +1197,9 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   codes or three wrong numbers end the pairing (`pneu phone remove
   <name>`, then `add` again). So does a pneu restart before Continue: the
   pairing lives in the running pneu's memory, and `add` says so.
+- **On the phone,** what only the server can do stays there: an account
+  that needs reconnecting to Gmail says to run `pneu account auth <name>`
+  at the server.
 - **Paired phones** are listed with `pneu phone list`. `pneu phone remove
   <name>` signs the phone out: it closes the phone's connections before it
   says done, and a copied cookie is worthless after it. If it says

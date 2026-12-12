@@ -104,13 +104,27 @@ func (s *Server) tag(w http.ResponseWriter, r *http.Request) {
 	}
 	f := r.PostForm
 	action := f.Get("action")
+	// On the phone a write names exactly what its page rendered: messages,
+	// never a thread for the server to resolve (a reply that came after the
+	// render would go with it), and an undo names the write it reverts,
+	// never "the newest", which may be the desk's (docs/phone.md, "As
+	// built: step 3b").
+	_, phone := phoneOf(r)
 	if action == "undo" {
+		if phone && f.Get("id") == "" {
+			tagFail(w, http.StatusBadRequest, "undo names its write")
+			return
+		}
 		s.undoTag(w, r, f.Get("id"))
 		return
 	}
 	act, ok := tagActions[action]
 	if !ok {
 		tagFail(w, http.StatusBadRequest, "unknown action")
+		return
+	}
+	if phone && f.Has("thread") {
+		tagFail(w, http.StatusBadRequest, "a write names messages, not a thread")
 		return
 	}
 	acct, ok := s.byName[f.Get("account")]

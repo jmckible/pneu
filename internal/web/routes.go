@@ -39,12 +39,12 @@ type Route struct {
 	// listeners leave them out. They're Local, with no server Handler.
 	ClientOnly bool
 	// Phone routes are served on the phone listener too (docs/phone.md,
-	// "Requests"). Affirmative: a route added without it doesn't exist
-	// there. None is yet: mail comes to the phone in a later step.
+	// "Requests" and "As built: step 3b"). Affirmative: a route added
+	// without it doesn't exist there, and each one that has it is a
+	// choice the doc names.
 	Phone bool
-	// PhoneOnly routes exist only on the phone listener: its pairing and
-	// its one page. Loopback, the peer listener and a client daemon leave
-	// them out, so their patterns may repeat another listener's.
+	// PhoneOnly routes exist only on the phone listener: its pairing.
+	// Loopback, the peer listener and a client daemon leave them out.
 	PhoneOnly bool
 	// Pairing routes are served on the phone listener to a paired node
 	// that holds no session yet; every other phone route needs one.
@@ -122,8 +122,9 @@ var (
 	phonePageTypes = map[Policy][]string{PolicyPhonePair: {"text/html"}, PolicyData: {"text/plain"}}
 )
 
+// listRoute is an index view, on the phone too: reading is what it is for.
 func listRoute(pattern, view, title, fixed string) Route {
-	return Route{Method: "GET", Pattern: pattern, Types: pageTypes, Cache: CacheNoStore,
+	return Route{Method: "GET", Pattern: pattern, Phone: true, Types: pageTypes, Cache: CacheNoStore,
 		Handler: func(s *Server) http.Handler { return s.list(view, title, fixed) }}
 }
 
@@ -135,13 +136,21 @@ func handler(f func(*Server, http.ResponseWriter, *http.Request)) func(*Server) 
 
 // Routes is the route table. A new route goes here with its classes, or
 // it doesn't exist: New registers nothing else.
+//
+// Not on the phone (docs/phone.md, "As built: step 3b"): /open, whose
+// nonce launch is the desk's; the reauth routes, whose consent ends at the
+// server's own port 8080; compose, reply, /send and /addresses, until the
+// phone's send is designed; unsubscribe, /gmail and /status, which no
+// control on the phone reaches; /theme.css, the desk's theme where the
+// phone keeps its own light and dark.
 var Routes = []Route{
 	{Method: "GET", Pattern: "/open", Local: true, Types: redirectTypes, Location: LocLocal, Cache: CacheNoStore,
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.Auth.Open) }},
-	{Method: "GET", Pattern: "/static/", Cache: CacheRevalidate,
+	{Method: "GET", Pattern: "/static/", Phone: true, Cache: CacheRevalidate,
 		Types:   map[Policy][]string{PolicyData: {"text/css", "text/javascript", "application/javascript", "text/plain"}, PolicyStaticSVG: {"image/svg+xml"}},
 		Handler: func(s *Server) http.Handler { return s.static }},
-	{Method: "GET", Pattern: "/events", Local: true, Upstream: true, Cache: CacheNoStore,
+	// On the phone, the server's hub itself: no client daemon between.
+	{Method: "GET", Pattern: "/events", Local: true, Upstream: true, Phone: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/event-stream", "text/plain"}}, Handler: handler((*Server).events)},
 	{Method: "GET", Pattern: "/theme.css", Local: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Handler: handler((*Server).theme)},
@@ -158,15 +167,15 @@ var Routes = []Route{
 	// verbatim (list never combines them with ?q=), so no outer parens.
 	listRoute("/all", "all", "All Mail", "not tag:spam and not tag:trash"),
 	listRoute("/search", "search", "Search", ""),
-	{Method: "GET", Pattern: "/t/{account}/{thread}", Types: pageTypes, Cache: CacheNoStore, Handler: handler((*Server).thread)},
+	{Method: "GET", Pattern: "/t/{account}/{thread}", Phone: true, Types: pageTypes, Cache: CacheNoStore, Handler: handler((*Server).thread)},
 	{Method: "GET", Pattern: "/gmail/{account}/{thread}", Types: redirectTypes, Location: LocGmail, Cache: CacheNoStore, Handler: handler((*Server).gmail)},
 	// {msgid} is one path segment: callers url.PathEscape it ('/' is legal in a Message-ID).
-	{Method: "GET", Pattern: "/body/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).body)},
-	{Method: "GET", Pattern: "/part/{account}/{msgid}/{n}", Types: partTypes, Disposition: DispPart, Dest: DestSVGImage, Cache: CacheNoStore, Handler: handler((*Server).part)},
-	{Method: "GET", Pattern: "/part/{account}/{msgid}/{n}/zip", Types: jsonTypes, Cache: CacheNoStore, Wait: time.Minute, Handler: handler((*Server).partZip)},
+	{Method: "GET", Pattern: "/body/{account}/{msgid}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).body)},
+	{Method: "GET", Pattern: "/part/{account}/{msgid}/{n}", Phone: true, Types: partTypes, Disposition: DispPart, Dest: DestSVGImage, Cache: CacheNoStore, Handler: handler((*Server).part)},
+	{Method: "GET", Pattern: "/part/{account}/{msgid}/{n}/zip", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: time.Minute, Handler: handler((*Server).partZip)},
 	// Waits on the Xapian lock up to notmuch.TagTimeout.
-	{Method: "POST", Pattern: "/tag", Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).tag)},
-	{Method: "POST", Pattern: "/sync", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).syncNow)},
+	{Method: "POST", Pattern: "/tag", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).tag)},
+	{Method: "POST", Pattern: "/sync", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).syncNow)},
 	{Method: "GET", Pattern: "/status", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).status)},
 	{Method: "GET", Pattern: "/reply/{account}/{msgid}", Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).reply)},
 	{Method: "GET", Pattern: "/compose", Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).compose)},
@@ -181,10 +190,10 @@ var Routes = []Route{
 	// Attention's corrections (correct.go): the user's verdict on a thread,
 	// a sender's preview ({msgid} as for /body; DNS and a body read, as
 	// unsubscribe's), and the rule made from its token.
-	{Method: "POST", Pattern: "/attention", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).attnSet)},
-	{Method: "GET", Pattern: "/attention/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).attnPreview)},
-	{Method: "POST", Pattern: "/attention/rule", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).attnRule)},
-	{Method: "POST", Pattern: "/accounts/{account}/pull", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).retryPull)},
+	{Method: "POST", Pattern: "/attention", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).attnSet)},
+	{Method: "GET", Pattern: "/attention/{account}/{msgid}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).attnPreview)},
+	{Method: "POST", Pattern: "/attention/rule", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).attnRule)},
+	{Method: "POST", Pattern: "/accounts/{account}/pull", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).retryPull)},
 	{Method: "POST", Pattern: "/accounts/{account}/reauth", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).reauth)},
 	{Method: "POST", Pattern: "/accounts/{account}/reauth/cancel", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).reauthCancel)},
 	{Method: "GET", Pattern: "/peer/hello", PeerOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).peerHello)},
@@ -195,11 +204,10 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/client/retry", Local: true, ClientOnly: true, Types: jsonTypes, Cache: CacheNoStore},
 	{Method: "GET", Pattern: "/client/static/", Local: true, ClientOnly: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/javascript", "text/plain"}}},
-	// The phone listener's (docs/phone.md, "Pairing"; phone.go): its one
-	// page until mail comes to it, the pairing form's two posts, and their
-	// stylesheet. The pairing form itself and the one-tap page are the
-	// gate's, at whatever path a navigation without a session asked for.
-	{Method: "GET", Pattern: "/{$}", PhoneOnly: true, Types: phonePageTypes, Cache: CacheNoStore, Handler: handler((*Server).phoneHome)},
+	// The phone listener's own (docs/phone.md, "Pairing"; phone.go): the
+	// pairing form's two posts and their stylesheet. The pairing form
+	// itself and the one-tap page are the gate's, at whatever path a
+	// navigation without a session asked for.
 	{Method: "POST", Pattern: "/phone/pair", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Cache: CacheNoStore, Handler: handler((*Server).phonePair)},
 	{Method: "POST", Pattern: "/phone/pair/continue", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Location: LocLocal, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneContinue)},

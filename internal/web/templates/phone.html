@@ -38,9 +38,6 @@
 <p>Opened from outside pneu.</p>
 <p><a class="button" href="{{.Href}}">Continue to pneu</a></p>
 <p class="aside">If this page keeps coming back, this browser isn't paired: pair it again at the server with <code>pneu phone add</code>.</p>
-{{- else if eq .Kind "home"}}
-<p>This phone is paired with pneu as <strong>{{.Name}}</strong>.</p>
-<p class="aside">Mail comes to it in a later version.</p>
 {{- else}}
 <p>{{.Message}}</p>
 {{- end}}

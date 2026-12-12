@@ -1,6 +1,7 @@
 package phone
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -128,7 +129,7 @@ func TestSNIRefused(t *testing.T) {
 
 // Pairing, end to end through web's handler: the form, the code (single
 // use), the number confirmed at the terminal, the CLI's paired generation,
-// Continue's cookie, the paired page.
+// Continue's cookie, the inbox.
 func TestPairingEndToEnd(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "http1", true: "h2"}[h2], func(t *testing.T) {
@@ -220,13 +221,18 @@ func TestPairingEndToEnd(t *testing.T) {
 			if SHA(tok) != conf.Session {
 				t.Fatalf("cookie %v", resp.Header.Values("Set-Cookie"))
 			}
-			resp, body = do(t, c, req("GET", "/", "", nav, func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) }))
-			if resp.StatusCode != 200 || !strings.Contains(body, "paired with pneu as <strong>iphone</strong>") {
-				t.Fatalf("home: %d\n%s", resp.StatusCode, body)
+			cookie := func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) }
+			resp, body = do(t, c, req("GET", "/", "", nav, cookie))
+			if resp.StatusCode != 200 || resp.Header.Get("Pneu-Policy") != "phone-app" || !strings.Contains(body, `data-view="inbox"`) ||
+				!strings.Contains(body, `data-origin="https://`+hostPort+`"`) {
+				t.Fatalf("home: %d %v\n%s", resp.StatusCode, resp.Header, body)
 			}
-			// No mail route, no app asset.
-			for _, p := range []string{"/static/app.js", "/events", "/t/personal/x", "/theme.css"} {
-				if resp, _ := do(t, c, req("GET", p, "", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) })); resp.StatusCode != 404 {
+			// The app's assets; never the desk's theme or launch.
+			if resp, _ := do(t, c, req("GET", "/static/app.js", "", cookie)); resp.StatusCode != 200 || resp.Header.Get("Pneu-Policy") != "data" {
+				t.Errorf("/static/app.js: %d", resp.StatusCode)
+			}
+			for _, p := range []string{"/theme.css", "/open"} {
+				if resp, _ := do(t, c, req("GET", p, "", cookie)); resp.StatusCode != 404 {
 					t.Errorf("%s: %d", p, resp.StatusCode)
 				}
 			}
@@ -717,4 +723,56 @@ func httptestRequest() *http.Request {
 	r, _ := http.NewRequest("GET", "https://"+hostPort+"/", nil)
 	r.TLS = &tls.ConnectionState{ServerName: domain}
 	return r
+}
+
+// /events on the real listener, over HTTP/1.1 and HTTP/2: the server's
+// hub, its hello first, alive through several of the listener's write
+// timeouts (scaled down here with the hub's WriteWait), since each of its
+// writes renews its own deadline (web.Hub.Serve).
+func TestEventsOutliveWriteTimeout(t *testing.T) {
+	const wait = 200 * time.Millisecond
+	for _, h2 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "http1", true: "h2"}[h2], func(t *testing.T) {
+			ws, err := web.New(nil, "pneu.localhost:7317", "0123456789abcdef0123456789abcdef")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws.Hub.Heartbeat = 40 * time.Millisecond
+			ws.Hub.WriteWait = wait
+			h := newHarness(t, func(s *Server) http.Handler { return ws.PhoneHandler(s) })
+			h.s.hs.WriteTimeout = wait
+			h.s.hs.ReadTimeout = wait
+			h.start()
+			tok := "5d0b9a3c7e1f2a4b6c8d0e2f4a6b8c0d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b"
+			h.pairPhone("iphone", tok)
+			h.waitState(control.PhoneListening)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			r := req("GET", "/events", "", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) }).WithContext(ctx)
+			resp, err := h.client(h2).Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 || (resp.ProtoMajor == 2) != h2 || resp.Header.Get("Content-Type") != "text/event-stream" {
+				t.Fatalf("%d %s %v", resp.StatusCode, resp.Proto, resp.Header)
+			}
+			rd := bufio.NewReader(resp.Body)
+			var lines []string
+			start, pings := time.Now(), 0
+			for time.Since(start) < 6*wait {
+				line, err := rd.ReadString('\n')
+				if err != nil {
+					t.Fatalf("%s: the stream ended after %v, %d pings: %v", resp.Proto, time.Since(start), pings, err)
+				}
+				lines = append(lines, line)
+				if line == ": ping\n" {
+					pings++
+				}
+			}
+			if len(lines) < 3 || lines[0] != ": open\n" || lines[2] != "event: hello\n" || pings < 10 {
+				t.Fatalf("%s: %d pings, %q", resp.Proto, pings, lines[:min(len(lines), 4)])
+			}
+		})
+	}
 }

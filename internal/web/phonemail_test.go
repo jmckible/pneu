@@ -10,26 +10,7 @@ import (
 )
 
 // The groundwork for mail on the phone (docs/phone.md, "As built: step
-// 3a"). No mail route is on the phone yet (TestListenerRoutes), so these
-// tests serve the phone handler a copy of the table with the thread and
-// part routes flagged, the way the step that adds them will.
-func phoneMailRoutes(t *testing.T) []Route {
-	t.Helper()
-	routes := make([]Route, len(Routes))
-	copy(routes, Routes)
-	flagged := 0
-	for i := range routes {
-		switch routes[i].Method + " " + routes[i].Pattern {
-		case "GET /t/{account}/{thread}", "GET /part/{account}/{msgid}/{n}":
-			routes[i].Phone = true
-			flagged++
-		}
-	}
-	if flagged != 2 {
-		t.Fatalf("flagged %d routes", flagged)
-	}
-	return routes
-}
+// 3a"), on the routes step 3b put there.
 
 // phoneGet is a phone GET with the session, a fetch unless mods say
 // otherwise.
@@ -166,7 +147,7 @@ func TestCheckerPhoneClasses(t *testing.T) {
 // framed. On the desk it is still the one frameable answer.
 func TestPhonePart(t *testing.T) {
 	s := newServer(t)
-	h := s.phoneHandler(pairedPhone(), phoneMailRoutes(t))
+	h := s.PhoneHandler(pairedPhone())
 	pdf := survey1 + "5"
 	navigation := func(site string) func(*http.Request) {
 		return func(r *http.Request) {
@@ -181,13 +162,12 @@ func TestPhonePart(t *testing.T) {
 		mods   []func(*http.Request)
 		code   int
 	}{
-		"fetch":                  {"GET", nil, 200},
-		"range":                  {"GET", []func(*http.Request){header("Range", "bytes=0-99")}, 206},
-		"navigation":             {"GET", []func(*http.Request){navigation("same-origin")}, 200},
-		"navigation from a link": {"GET", []func(*http.Request){navigation("none")}, 200},
-		"frame":                  {"GET", []func(*http.Request){header("Sec-Fetch-Dest", "iframe")}, 200},
-		"embed":                  {"GET", []func(*http.Request){header("Sec-Fetch-Dest", "embed")}, 200},
-		"head":                   {"HEAD", nil, 200},
+		"fetch":      {"GET", nil, 200},
+		"range":      {"GET", []func(*http.Request){header("Range", "bytes=0-99")}, 206},
+		"navigation": {"GET", []func(*http.Request){navigation("same-origin")}, 200},
+		"frame":      {"GET", []func(*http.Request){header("Sec-Fetch-Dest", "iframe")}, 200},
+		"embed":      {"GET", []func(*http.Request){header("Sec-Fetch-Dest", "embed")}, 200},
+		"head":       {"HEAD", nil, 200},
 	} {
 		w := doPhone(h, c.method, pdf, "", append([]func(*http.Request){withPhoneCookie(phoneToken)}, c.mods...)...)
 		if w.Code != c.code || !maps.Equal(pinned(w.Header()), want) || w.Header().Get("Content-Type") != "application/pdf" ||
@@ -197,6 +177,10 @@ func TestPhonePart(t *testing.T) {
 		if c.code == 206 && (w.Body.Len() != 100 || !strings.HasPrefix(w.Header().Get("Content-Range"), "bytes 0-99/")) {
 			t.Errorf("%s: %d bytes %q", name, w.Body.Len(), w.Header().Get("Content-Range"))
 		}
+	}
+	// A navigation another app started reaches pages only (step 3b).
+	if w := doPhone(h, "GET", pdf, "", withPhoneCookie(phoneToken), navigation("none")); w.Code != http.StatusForbidden {
+		t.Errorf("navigation from a link: %d", w.Code)
 	}
 	// The desk's answer is unchanged.
 	w := do(s, "GET", pdf, withCookie)
@@ -220,7 +204,7 @@ var attachLinkRE = regexp.MustCompile(`<a href="(/part/[^"]+)"( target="_blank" 
 // peer's pages are unchanged.
 func TestPhoneThreadAttachments(t *testing.T) {
 	s := newServer(t)
-	h := s.phoneHandler(pairedPhone(), phoneMailRoutes(t))
+	h := s.PhoneHandler(pairedPhone())
 	thread := threadURL(t, s, "/all", "Survey files for lot 14")
 	w := phoneGet(h, thread)
 	page := w.Body.String()

@@ -40,9 +40,9 @@ const (
 	// to, so a sandbox with nothing to load. Not PolicyPart: that one is
 	// the part route's, with img-src 'self' the favicon doesn't need.
 	PolicyStaticSVG Policy = "static-svg"
-	// PolicyPhonePair is the phone listener's pages until mail comes to it
-	// (docs/phone.md, "Requests"): the pairing form, the number, the
-	// one-tap page and the paired page. No script, nothing to load but its
+	// PolicyPhonePair is the phone listener's own pages (docs/phone.md,
+	// "Requests"): the pairing form, the number and the one-tap page. No
+	// script, nothing to load but its
 	// own stylesheet, forms that post only to itself, and Referrer-Policy
 	// same-origin as compose's, so the form's POST carries its Origin.
 	PolicyPhonePair Policy = "phone-pair"
@@ -186,8 +186,9 @@ type policyWriter struct {
 	untyped bool
 	// clearSite: this response carries ClearSiteData (Auth.ArmClearSite).
 	clearSite bool
-	// check sees every response once its headers are final; tests only.
-	check func(rt *Route, status int, h http.Header, r *http.Request)
+	// check sees every response once its headers are final, and whether
+	// the phone's writer answered it; tests only.
+	check func(rt *Route, status int, h http.Header, r *http.Request, phone bool)
 	// phone: the phone listener's writer, where a class answers as its
 	// phoneTwin and only phoneClass answers; refused, a response the
 	// handler built under another class (its body is dropped for a fixed
@@ -266,7 +267,7 @@ func (w *policyWriter) WriteHeader(code int) {
 	}
 	h.Set("Cache-Control", string(cache))
 	if w.check != nil {
-		w.check(w.route, code, h, w.r)
+		w.check(w.route, code, h, w.r, w.phone)
 	}
 	w.ResponseWriter.WriteHeader(code)
 	if w.refused {

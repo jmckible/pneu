@@ -53,11 +53,17 @@ func checkResponses(t *testing.T, s *Server) {
 		a, ok := s.byName[name]
 		return a.Email, ok
 	}}
-	s.Auth.check = func(rt *Route, status int, h http.Header, r *http.Request) {
+	s.Auth.check = func(rt *Route, status int, h http.Header, r *http.Request, phone bool) {
 		c := c
-		if p, ok := phoneOf(r); ok {
-			// The phone listener's answers: its twins, its origin.
-			c.Phone, c.Origin = true, p.origin
+		if p, ok := phoneOf(r); ok != phone && ok {
+			t.Errorf("%s %s: a phone's request answered by another listener's writer", r.Method, r.URL)
+		} else if phone {
+			// The phone listener's answers, its refusals before the guard
+			// admits anything included: its twins, its origin.
+			c.Phone, c.Origin = true, "https://"+r.Host
+			if ok {
+				c.Origin = p.origin
+			}
 		}
 		if err := c.Check(rt, status, h, r); err != nil {
 			pattern := "(unrouted)"

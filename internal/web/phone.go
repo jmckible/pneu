@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 )
 
@@ -138,18 +139,21 @@ func phoneSession(r *http.Request, id PhoneID) bool {
 
 // PhoneHandler is the phone listener's guard and its routes (docs/phone.md,
 // "Requests"), in order: Host exactly the certificate's name and port;
-// Sec-Fetch-Site same-origin, or none for a navigation the user started;
+// Sec-Fetch-Site same-origin, or none for a GET or HEAD navigation the
+// user started (a Home Screen launch), so nothing another site or app
+// started, same-site or cross-site, gets past it;
 // Origin exactly the listener's on anything but GET and HEAD; the
-// connection a live phone's (Identify); then the session cookie, which
-// every route but the pairing ones needs. A navigation without a session
+// connection a live phone's (Identify); HEAD only on a page, a static
+// file or a part; then the session cookie, which every route but the
+// pairing ones needs, and with it a none navigation reaches only a page
+// (phonePageRoute). A navigation without a session
 // gets the gate's page in place: the pairing form for a phone being
 // paired, the one-tap page for a paired one. Only Phone and PhoneOnly
 // routes exist here, and only phoneClass answers.
 func (s *Server) PhoneHandler(g PhoneGuard) http.Handler { return s.phoneHandler(g, Routes) }
 
 // phoneHandler is PhoneHandler over a route table: Routes, or a test's
-// copy of it that puts mail routes on the phone ahead of the step that
-// does (docs/phone.md, "Build order").
+// copy of it with a route added (TestPhoneAffirmative).
 func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 	mux := routeMux(routes, onPhone, func(rt *Route) http.Handler { return routed(rt, rt.Handler(s)) })
 	table := map[string]*Route{}
@@ -170,7 +174,7 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 			return
 		}
-		if site := r.Header.Get("Sec-Fetch-Site"); site != "same-origin" && site != "none" {
+		if !phoneSite(r) {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
@@ -187,14 +191,26 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), phoneKey{}, phoneReq{g: g, id: id, origin: origin}))
 		w.r = r // the check sees a phone's answer as one
 		_, pat := mux.Handler(r)
-		switch rt := table[pat]; {
+		rt := table[pat]
+		if r.Method == http.MethodHead && !phoneHead(rt) {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// A navigation the user started reaches a page and nothing else: a
+		// preview's slot and token, a part, a stream are the page's own
+		// fetches. Without a session it gets the gate, which does no work.
+		launch := r.Header.Get("Sec-Fetch-Site") == "none" && !phonePageRoute(rt)
+		switch session := phoneSession(r, id); {
+		case launch && (session || rt != nil && rt.Pairing):
+			http.Error(w, "open pneu from its Home Screen app", http.StatusForbidden)
+			return
 		case rt != nil && rt.Pairing:
-		case phoneSession(r, id):
+		case session:
 			if Navigation(r) && g.TakeClearSite(id) {
 				w.clearSite = true
 			}
 		case (r.Method == http.MethodGet || r.Method == http.MethodHead) && Navigation(r):
-			s.phoneGate(w, r, id, origin)
+			s.phoneGate(w, r, id, origin, phonePageRoute(rt))
 			w.finish()
 			return
 		default:
@@ -204,6 +220,38 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		mux.ServeHTTP(w, r)
 		w.finish()
 	})
+}
+
+// phoneSite reports whether r says it came from the phone's own pages:
+// Sec-Fetch-Site same-origin, or none on a GET or HEAD top-level
+// navigation, which is what the user starts (the Home Screen launch, a
+// URL typed in). A fetch, a form or a subresource is same-origin or it is
+// another site's: a page on another port of this name is same-site and
+// gets the strict cookie, and nothing from there is the phone's own.
+func phoneSite(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin":
+		return true
+	case "none":
+		return (r.Method == http.MethodGet || r.Method == http.MethodHead) && Navigation(r)
+	}
+	return false
+}
+
+// phonePageRoute reports whether rt answers an app page: the only routes a
+// navigation the user started (Sec-Fetch-Site none) may reach. Anything
+// else, a preview that takes a slot and issues a token or a stream, is
+// the page's own fetch, same-origin.
+func phonePageRoute(rt *Route) bool {
+	return rt != nil && rt.Method == http.MethodGet && rt.Location == LocNone && slices.Contains(rt.Types[PolicyApp], "text/html")
+}
+
+// phoneHead reports whether HEAD may reach rt on the phone. net/http hands
+// a HEAD to the GET handler, which does all its work; only a page, a
+// static file or a part, which a browser may HEAD, are worth that. A
+// preview, a listing or /events never are.
+func phoneHead(rt *Route) bool {
+	return phonePageRoute(rt) || rt != nil && rt.Method == http.MethodGet && (rt.Pattern == "/static/" || rt.Disposition == DispPart)
 }
 
 // PhoneError refuses a request on the phone listener before PhoneHandler
@@ -216,12 +264,11 @@ func (s *Server) PhoneError(rw http.ResponseWriter, r *http.Request, msg string,
 
 // phonePage is phone.html's data.
 type phonePage struct {
-	Kind    string // pair | number | tap | home | message
+	Kind    string // pair | number | tap | message
 	Message string
 	Number  string
 	Attempt string
 	Href    string
-	Name    string
 }
 
 func (s *Server) renderPhone(w http.ResponseWriter, status int, p phonePage) {
@@ -235,17 +282,17 @@ func (s *Server) renderPhone(w http.ResponseWriter, status int, p phonePage) {
 
 // phoneGate answers a navigation without a session: a phone being paired
 // gets the pairing form, a paired one the one-tap page, a link to the
-// path it asked for. A strict cookie isn't sent on a navigation another
+// path it asked for when that is a page ("/" otherwise). A strict cookie isn't sent on a navigation another
 // app started; the tap makes it a same-site one. Never an automatic
 // redirect: the tap is what keeps Strict meaning something.
-func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin string) {
+func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin string, page bool) {
 	w.route = &phoneGate
 	if !id.Paired {
 		s.renderPhone(w, http.StatusOK, phonePage{Kind: "pair"})
 		return
 	}
 	href := "/"
-	if base, err := url.Parse(origin + "/"); err == nil {
+	if base, err := url.Parse(origin + "/"); page && err == nil {
 		if u, err := localLocation(r.URL.RequestURI(), base); err == nil {
 			if lu, err := url.Parse(u); err == nil {
 				href = lu.RequestURI()
@@ -331,12 +378,6 @@ func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.renderPhone(w, http.StatusGone, phonePage{Kind: "message", Message: "This pairing isn't this browser's, or has ended. Run pneu phone add again at the server."})
 	}
-}
-
-// phoneHome is the phone's one page while it has no mail: it is paired.
-func (s *Server) phoneHome(w http.ResponseWriter, r *http.Request) {
-	p, _ := phoneOf(r)
-	s.renderPhone(w, http.StatusOK, phonePage{Kind: "home", Name: p.id.Name})
 }
 
 // phoneCSS is the phone pages' stylesheet.
