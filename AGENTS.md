@@ -248,7 +248,18 @@ and build order; this file is the working contract. Read PLAN.md before touching
   its full handshake (Go checks the client's CertificateVerify after
   VerifyConnection), under the lock a reload takes. Each connection holds a
   60s whois lease, renewed by a 10s sweep whatever it carries, and is closed
-  with all its streams when the lease lapses or whois refuses. Every request
+  with all its streams when the lease lapses or whois refuses. A lease
+  runs on two clocks (`peer.Clock`, lease.go): the wall clock, which a
+  suspend can't stretch, and the awake monotonic one, which a backward
+  step can't; it has lapsed when either says so, and its time left is
+  the smaller, at registration, `Identify`, the sweep and the timer. A
+  lease runs from a reading taken before the whois that grants it,
+  admission's or a renewal's; a renewal answered after the old lease ran
+  out closes, never extends; the sweep closes a lapsed connection under
+  its lock, asking whois nothing, and a renewal rechecks its lease under
+  the lock as it takes its reading. A wake (`Woke`) closes every
+  connection, and a handshake whose whois came before it doesn't
+  register. Every request
   goes through `web.PeerHandler`: the peer is looked up afresh
   (`Identify`), Host must be a listener address, there's no cookie, Origin
   or nonce, `Page.Origin` is the peer record's (`Server.origin`, never a
@@ -289,8 +300,11 @@ and build order; this file is the working contract. Read PLAN.md before touching
   the name (`GetCertificate` and `VerifyConnection`), HTTP/2 or 1.1, a
   server write timeout (a timed-out write closes the socket at once).
   Its clock is the wall clock without Go's monotonic reading (it stops
-  in suspend): every lease and pairing deadline is made and compared on
-  it (a lapsed lease is never renewed), and a wake (`Woke`, from the
+  in suspend): every pairing deadline is made and compared on it.
+  Leases run on `peer.Clock` as the peer listener's do (both clocks,
+  from before the whois that grants them, a lapsed one closed by the
+  sweep without whois, never renewed; an accept whose lease lapsed
+  during its whois gets no TLS), and a wake (`Woke`, from the
   wake watch) closes every connection and ends every pairing in
   progress; a reload that then completes one of them answers
   `interrupted <name>`, and `add` says to remove and add again.
@@ -386,7 +400,9 @@ and build order; this file is the working contract. Read PLAN.md before touching
   a suggested command shows `<account>` for anything else.
   Sleep (`internal/wake`, docs/client.md "Waking from sleep"): every Go
   timer stops in suspend, so the link, the client's status.json and a
-  server's status.json and sync watch for a wall-clock jump instead;
+  server's status.json, sync, peer listener and phone listener watch for
+  a wall-clock jump instead (a server's wake closes its clients'
+  connections, which redial as after any drop);
   on one the session goes and the link says `starting`, and stays so
   through transient failures for `link.Waking` (the page shows a
   welcome-back progress page off `State.Asleep`). A request that

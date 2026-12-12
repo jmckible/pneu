@@ -737,7 +737,7 @@ each with its reason:
 14. **`KeyExpiry` and `Expired`** are read into status, for self and peers;
     nothing uses them until sending (step 5).
 
-### Review fixes (Q1–Q12, T1–T10, U1–U6, V1–V6)
+### Review fixes (Q1–Q12, T1–T10, U1–U6, V1–V6, W1–W3, X1–X3)
 
 Codex reviewed the first build (Q) and then the fixes (T); every finding
 is fixed, each with a test that fails without it. Where a later fix
@@ -883,8 +883,9 @@ changed an earlier one, the earlier item says what is true now.
   fixtures now use invented IDs and addresses).
 - **U1. A sleep ends what it would have stretched.** Go's monotonic
   clock stops in suspend, so the listener's clock is the wall clock
-  without it (`Round(0)`), and every lease and pairing deadline is made
-  from it and compared with it at admission, renewal and use. The wake
+  without it (`Round(0)`), and every pairing deadline is made from it
+  and compared with it; a lease runs on it and on the awake monotonic
+  clock both (W1), at admission, renewal and use. The wake
   watch (`internal/wake`) calls `Woke`: every connection, those still in
   their handshake included, is revoked and closed (the phone reconnects
   through whois), and every pairing in progress ends, in the pairing
@@ -921,7 +922,7 @@ changed an earlier one, the earlier item says what is true now.
   certificate loop starts a new name with no backoff, retry or renewal
   time carried over.
 - **V1. A lapsed lease is never renewed.** A renewal whose whois answers
-  after the lease ran out on the wall clock (a sleep while it was asked,
+  after the lease ran out (a sleep while it was asked,
   before the wake watch saw it) closes the connection instead.
 - **V2. A pairing a wake interrupted says so.** A wake that drops a
   confirmed pairing's token remembers that pairing's session hash. A
@@ -960,6 +961,38 @@ changed an earlier one, the earlier item says what is true now.
   error nor a reply this build reads ends `add` with "the running pneu is
   another version than this command; update pneu, or restart it", never
   showing the reply and never asking for the number again.
+
+The peer listener's review (W1–W3) found the same lease arithmetic here,
+and it is fixed the same way, with the peer listener's `peer.Clock`:
+
+- **W1. A wall clock stepped back doesn't stretch a lease.** A lease
+  has a wall-clock deadline (a suspend) and an awake-monotonic one (a
+  backward step), and has lapsed when either has passed; its time left
+  is the smaller, at registration, `Identify`, the sweep and the timer.
+  Pairing deadlines stay on the wall clock alone.
+- **W2. A lease runs from before its whois.** The accept's whois and
+  each renewal's take their reading before asking, and the renewal
+  compares the old lease and dates the new one from one reading under
+  the lock, so a suspend while whois is asked comes out of the lease.
+- **W3. The sweep doesn't ask about a lapsed lease.** It revokes lapsed
+  connections in its locked scan and closes them after, asking whois
+  only about leases it can still renew.
+
+The second pass (X1–X5; X4 and X5 were tests):
+
+- **X1. Declined: a pairing code's ten minutes are wall-clock time
+  alone,** so a clock stepped back could stretch them. The code is
+  single-use, works only from the node it was issued to, has five
+  tries, and still needs the number confirmed at the server's terminal;
+  its expiry is persisted as wall time so a restart can honour it.
+- **X2. No TLS on a stale whois.** `verify` refuses a connection whose
+  lease, dated from before the accept's whois, has already lapsed (a
+  suspend while it was asked), instead of marking it verified; the
+  admission's cleanup gives its places back.
+- **X3. A renewal rechecks before it asks.** A renewal takes its reading
+  under the lock as it starts, after waiting its turn behind
+  `maxRenewals`: a connection revoked meanwhile isn't asked about, and
+  one whose lease lapsed meanwhile is closed without asking.
 
 Device checks for this step, on the iPhone, in order. Verify on the
 device's numbers are in brackets.

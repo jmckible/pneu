@@ -56,11 +56,18 @@ type Server struct {
 
 	// Timing, the package constants outside tests.
 	lease, renewBelow, sweep, reconcile, closeWait time.Duration
+	// clock is what leases run on (lease.go): the wall clock, so one
+	// never outlives a sleep, and the awake monotonic clock, so a wall
+	// clock stepped back never stretches one.
+	clock Clock
 	// listen binds an address; net.Listen outside tests.
 	listen func(network, addr string) (net.Listener, error)
 	// beforeRegister runs between a handshake's whois and its
 	// registration; tests only (the remove-versus-handshake race).
 	beforeRegister func()
+	// beforeRenew runs as a renewal starts, before its reading; tests
+	// only (a lease that lapses between the sweep's scan and its renewal).
+	beforeRenew func()
 
 	// mu orders the live generation, the connection registry, the
 	// listeners and the node's own identity. A connection is registered
@@ -73,6 +80,9 @@ type Server struct {
 	lns    map[netip.Addr]*boundListener
 	conns  map[*conn]struct{}
 	closed bool
+	// wakes counts Woke calls: a handshake whose whois came before the
+	// latest one doesn't register.
+	wakes uint64
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -100,6 +110,7 @@ func New(cfg Config) *Server {
 	s := &Server{
 		api: cfg.API, port: cfg.Port, id: cfg.Identity, store: cfg.Store,
 		lease: Lease, renewBelow: RenewBelow, sweep: Sweep, reconcile: Reconcile, closeWait: CloseWait,
+		clock:  SystemClock(),
 		listen: net.Listen,
 		peers:  File{Peers: []Record{}},
 		lns:    map[netip.Addr]*boundListener{},
@@ -241,6 +252,23 @@ func (s *Server) revokeLocked(drop func(*conn) bool) []*conn {
 		}
 	}
 	return out
+}
+
+// Woke is the wake watch's (internal/wake): the machine slept, and every
+// lease and timer stood still while the wall clock ran. Every connection
+// is revoked and closed, and a handshake whose whois came before this
+// doesn't register, so a client redials and passes whois afresh. Nothing
+// is retired here: a removal waiting on a connection still waits for its
+// handlers to return.
+func (s *Server) Woke() {
+	s.mu.Lock()
+	s.wakes++
+	drop := s.revokeLocked(func(*conn) bool { return true })
+	s.mu.Unlock()
+	for _, c := range drop {
+		c.Close()
+	}
+	log.Printf("peer: woke; closed %d connection(s)", len(drop))
 }
 
 // awaitFinished waits until each connection is finished (retire), bounded
@@ -487,6 +515,7 @@ func (s *Server) admit(c *conn, cs tls.ConnectionState) error {
 		rec = *r
 	}
 	self := s.self
+	wakes := s.wakes
 	s.mu.Unlock()
 	if r == nil {
 		log.Printf("peer: refused %s: unpaired key", c.remote.Addr())
@@ -496,14 +525,17 @@ func (s *Server) admit(c *conn, cs tls.ConnectionState) error {
 		log.Printf("peer %s: refused %s: tailscale isn't running", rec.Name, c.remote.Addr())
 		return errPeer
 	}
+	// The lease runs from before the whois that grants it: a suspend
+	// while it's asked comes out of the lease, not after it.
+	asked := s.clock.Now()
 	if err := s.whois(c.remote, rec.Node, self.user); err != nil {
 		log.Printf("peer %s: refused %s: %v", rec.Name, c.remote.Addr(), err)
 		return errPeer
 	}
 	// The lease runs from this check, not from registration: a client
 	// holding the key can stall the rest of its handshake.
-	c.rec, c.spki, c.user = rec, spki, self.user // not yet shared: only this handshake has c
-	c.expiry = time.Now().Add(s.lease)
+	c.rec, c.spki, c.user, c.wakes = rec, spki, self.user, wakes // not yet shared: only this handshake has c
+	c.lease = asked.Add(s.lease)
 	return nil
 }
 
@@ -521,12 +553,17 @@ func (s *Server) register(c *conn) error {
 	case c.spki == "", s.closed, r == nil, !sameRecord(*r, c.rec), s.self == nil, s.self.user != c.user, s.lns[c.local] == nil:
 		log.Printf("peer %s: refused %s: unpaired or unlistened during its handshake", c.rec.Name, c.remote.Addr())
 		return errPeer
+	case c.wakes != s.wakes:
+		log.Printf("peer %s: refused %s: the machine slept during its handshake", c.rec.Name, c.remote.Addr())
+		return errPeer
 	}
-	left := time.Until(c.expiry)
+	left := c.lease.Left(s.clock.Now())
 	if left <= 0 {
 		log.Printf("peer %s: refused %s: its whois lease ran out during the handshake", c.rec.Name, c.remote.Addr())
 		return errPeer
 	}
+	// The timer is only the prompt close while awake: it stops in suspend,
+	// and the wall-clock checks (Identify, the sweep) decide.
 	c.timer = time.AfterFunc(left, func() { s.expire(c) })
 	c.registered = true
 	s.conns[c] = struct{}{}
@@ -584,7 +621,7 @@ func (s *Server) expire(c *conn) {
 		s.mu.Unlock()
 		return
 	}
-	if left := time.Until(c.expiry); left > 0 {
+	if left := c.lease.Left(s.clock.Now()); left > 0 {
 		c.timer.Reset(left) // renewed meanwhile
 		s.mu.Unlock()
 		return
@@ -608,30 +645,80 @@ func (s *Server) sweepLoop() {
 	}
 }
 
-// sweepOnce renews every connection with less than renewBelow left,
+// renewable takes a renewal's reading under mu, before its whois: a
+// connection revoked since the sweep's scan isn't asked about, and one
+// whose lease lapsed meanwhile is closed without asking.
+func (s *Server) renewable(c *conn) (Instant, bool) {
+	s.mu.Lock()
+	asked := s.clock.Now()
+	lapsed := !c.revoked && c.lease.Lapsed(asked)
+	if lapsed {
+		c.revoked = true
+	}
+	revoked := c.revoked
+	s.mu.Unlock()
+	if lapsed {
+		log.Printf("peer %s: lease expired; closing its connection from %s", c.rec.Name, c.remote.Addr())
+		c.Close()
+	}
+	return asked, !revoked
+}
+
+// sweepOnce closes every connection whose lease has lapsed, without
+// asking anything, and renews every other with less than renewBelow left,
 // whatever it carries (R5, N9). A whois that refuses closes at once; one
-// that fails leaves the lease to run out.
+// that fails leaves the lease to run out; and a lease that lapsed while
+// whois was asked (a sleep in between) closes, never extends. A renewed
+// lease runs from before the whois that granted it.
 func (s *Server) sweepOnce() {
 	s.mu.Lock()
-	var due []*conn
+	var due, lapsed []*conn
+	now := s.clock.Now()
 	for c := range s.conns {
-		if !c.revoked && time.Until(c.expiry) < s.renewBelow {
+		if c.revoked {
+			continue
+		}
+		switch left := c.lease.Left(now); {
+		case left <= 0:
+			c.revoked = true
+			lapsed = append(lapsed, c)
+		case left < s.renewBelow:
 			due = append(due, c)
 		}
 	}
 	self := s.self
 	s.mu.Unlock()
+	for _, c := range lapsed {
+		log.Printf("peer %s: lease expired; closing its connection from %s", c.rec.Name, c.remote.Addr())
+		c.Close()
+	}
 	if self == nil {
 		return // leases run out; reconcile closes the rest
 	}
 	var wg sync.WaitGroup
 	for _, c := range due {
 		wg.Go(func() {
+			if s.beforeRenew != nil {
+				s.beforeRenew()
+			}
+			asked, ok := s.renewable(c)
+			if !ok {
+				return
+			}
 			err := s.whois(c.remote, c.rec.Node, self.user)
 			s.mu.Lock()
+			now := s.clock.Now()
+			next := asked.Add(s.lease)
+			if !c.revoked && c.lease.Lapsed(now) {
+				c.revoked = true
+				s.mu.Unlock()
+				log.Printf("peer %s: lease ran out before its renewal; closing its connection from %s", c.rec.Name, c.remote.Addr())
+				c.Close()
+				return
+			}
 			if err == nil && !c.revoked && s.self != nil && s.self.user == self.user {
-				c.expiry = time.Now().Add(s.lease)
-				c.timer.Reset(s.lease)
+				c.lease = next
+				c.timer.Reset(next.Left(now))
 				s.mu.Unlock()
 				return
 			}
@@ -665,7 +752,7 @@ func (s *Server) Identify(r *http.Request) (name, origin string, ok bool) {
 	spki := SPKI(r.TLS.PeerCertificates[0])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !c.registered || c.revoked || c.spki != spki || !time.Now().Before(c.expiry) {
+	if !c.registered || c.revoked || c.spki != spki || c.lease.Lapsed(s.clock.Now()) {
 		return "", "", false
 	}
 	rec := s.peers.Lookup(spki)
@@ -731,8 +818,9 @@ type conn struct {
 	revoked    bool
 	rec        Record // set by admit, during the handshake
 	spki       string
-	user       int64 // the tailnet user admit checked against
-	expiry     time.Time
+	user       int64    // the tailnet user admit checked against
+	wakes      uint64   // s.wakes when admit asked whois
+	lease      Deadline // from before the whois that granted it
 	timer      *time.Timer
 
 	// A registered connection stays in s.conns until finished: net/http is

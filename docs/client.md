@@ -637,6 +637,21 @@ When the link isn't up, page requests get a local page (with
   heartbeat slept with everything else). A server rewrites its
   status.json on waking and syncs every account 15s later, once the
   network is back (a sync into a dead network would count as a failure).
+  Its peer listener's leases run on two clocks (`peer.Clock`): the wall
+  clock, which keeps time through a suspend, and the awake monotonic
+  clock, which a wall clock stepped back can't move; a lease has lapsed
+  when either says so, at registration, `Identify`, the sweep and its
+  timer. It runs from a reading taken before the whois that grants it,
+  so a suspend while whois is asked comes out of the lease; a renewal
+  whose whois answers after the old lease ran out closes the connection
+  rather than extend it; and the sweep closes a lapsed connection
+  without waiting on whois. On waking it closes
+  every client connection, and a handshake whose whois came before the
+  wake doesn't register (`peer.Server.Woke`), so each client redials
+  through whois. A removal waiting on a connection still waits for its
+  handlers. To the client that is any dropped connection: a safe request
+  is retried once on a fresh connection and a page loads as usual; a
+  mutation in flight at that moment is never retried and says `unknown`.
 - **Starting settles.** A request that finds the link `starting` (just
   started, just woken, reconnecting) waits up to 5s for it before it's
   answered as down: nothing has left the machine, so this holds for a

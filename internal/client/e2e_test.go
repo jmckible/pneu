@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +45,14 @@ func (serverTS) WhoIs(_ context.Context, addr netip.AddrPort) (tailscale.WhoIs, 
 // peer port.
 func realServer(t *testing.T, keys linktest.Keys) (int, *web.Server) {
 	t.Helper()
+	port, srv, _ := realPeerServer(t, keys, serverTS{}, nil)
+	return port, srv
+}
+
+// realPeerServer is realServer on api, its handler wrapped by wrap when
+// given, also giving the peer listener.
+func realPeerServer(t *testing.T, keys linktest.Keys, api tailscale.API, wrap func(http.Handler) http.Handler) (int, *web.Server, *peer.Server) {
+	t.Helper()
 	env := testmail.Setup(t)
 	var accounts []notmuch.Account
 	for _, a := range env.Accounts {
@@ -54,8 +63,13 @@ func realServer(t *testing.T, keys linktest.Keys) (int, *web.Server) {
 		t.Fatal(err)
 	}
 	store := peer.Store{Dir: keys.ServerDir}
-	ps := peer.New(peer.Config{API: serverTS{}, Port: 0, Identity: keys.Server, Store: store,
-		Handler: func(g *peer.Server) http.Handler { return srv.PeerHandler(g) }})
+	ps := peer.New(peer.Config{API: api, Port: 0, Identity: keys.Server, Store: store,
+		Handler: func(g *peer.Server) http.Handler {
+			if wrap != nil {
+				return wrap(srv.PeerHandler(g))
+			}
+			return srv.PeerHandler(g)
+		}})
 	ps.Start()
 	t.Cleanup(func() { ps.Close() })
 	deadline := time.Now().Add(3 * time.Second)
@@ -79,7 +93,82 @@ func realServer(t *testing.T, keys linktest.Keys) (int, *web.Server) {
 	l.Unlock()
 	_, port, _ := strings.Cut(ps.Addrs()[0], ":")
 	n, _ := strconv.Atoi(port)
-	return n, srv
+	return n, srv, ps
+}
+
+// countingTS is serverTS counting whois calls: each is a handshake (the
+// sweep's renewals are 10s away).
+type countingTS struct {
+	serverTS
+	whois *atomic.Int32
+}
+
+func (c countingTS) WhoIs(ctx context.Context, addr netip.AddrPort) (tailscale.WhoIs, error) {
+	c.whois.Add(1)
+	return c.serverTS.WhoIs(ctx, addr)
+}
+
+// The server wakes (peer.Server.Woke closes every client connection). A
+// mutation held in its handler across the wake ran once and is answered
+// unknown, never retried; the next page load goes up on a connection
+// handshaken after the wake and is the server's page, not the error page.
+func TestServerWake(t *testing.T) {
+	keys := linktest.NewKeys(t)
+	var whois, tags atomic.Int32
+	entered := make(chan string, 1)
+	release := make(chan struct{})
+	var getFrom atomic.Value
+	wrap := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == "POST" && r.URL.Path == "/tag":
+				tags.Add(1)
+				entered <- r.RemoteAddr
+				<-release // a write that outlives its request's cancellation
+			case r.Method == "GET" && r.URL.Path == "/":
+				getFrom.Store(r.RemoteAddr)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	port, _, ps := realPeerServer(t, keys, countingTS{whois: &whois}, wrap)
+	r := newRig(t, keys, port, nil)
+	r.waitUp()
+	type answer struct {
+		resp *http.Response
+		body string
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		resp, body := r.do(r.req("POST", "/tag", "archive=1", nil))
+		answered <- answer{resp, body}
+	}()
+	postFrom := <-entered
+	before := whois.Load()
+	ps.Woke()
+	var a answer
+	select {
+	case a = <-answered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the mutation wasn't answered after the wake")
+	}
+	close(release)
+	if a.resp.Header.Get(LinkHeader) != Unknown {
+		t.Fatalf("the mutation cut by the wake: %d %v %q", a.resp.StatusCode, a.resp.Header, a.body)
+	}
+	resp, body := r.get("/", nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `data-origin="`+testOrigin+`"`) {
+		t.Fatalf("a page after the server's wake: %d %v\n%.300s", resp.StatusCode, resp.Header, body)
+	}
+	if whois.Load() == before {
+		t.Fatal("no handshake since the wake")
+	}
+	if from, _ := getFrom.Load().(string); from == "" || from == postFrom {
+		t.Fatalf("the page went up on %q, the mutation's connection was %q", from, postFrom)
+	}
+	if n := tags.Load(); n != 1 {
+		t.Fatalf("the mutation's handler ran %d times", n)
+	}
 }
 
 // The whole path: a browser through the client's Auth, the proxy, the

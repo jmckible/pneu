@@ -93,11 +93,14 @@ type Server struct {
 
 	// now is the clock, the wall clock without Go's monotonic reading
 	// (review U1): the monotonic clock stops in suspend, so a deadline
-	// stored or compared with it would outlive a sleep. Every deadline
-	// here (a lease, a pairing's ten minutes) is made from now and
-	// compared with now. listen binds an address (net.Listen outside
-	// tests); writeFile writes the pairing file (writeAtomic outside tests).
+	// stored or compared with it would outlive a sleep. A pairing's ten
+	// minutes are made from now and compared with now. A lease runs on
+	// clock, the wall and awake monotonic clocks both (peer.Clock; review
+	// W1), so a wall clock stepped back doesn't stretch one either.
+	// listen binds an address (net.Listen outside tests); writeFile
+	// writes the pairing file (writeAtomic outside tests).
 	now       func() time.Time
+	clock     peer.Clock
 	listen    func(network, addr string) (net.Listener, error)
 	writeFile func(path string, b []byte) error
 	// Test hooks: afterLock runs once Start holds daemon.lock, afterWhois
@@ -186,6 +189,7 @@ func New(cfg Config) *Server {
 		certTimeout: tailscale.CertTimeout, lockWait: daemonLockWait, joinWait: JoinWait,
 		maxConns: MaxConns, maxPerNode: MaxPerNode, maxRenewals: MaxRenewals,
 		now:       func() time.Time { return time.Now().Round(0) },
+		clock:     peer.SystemClock(),
 		listen:    net.Listen,
 		writeFile: writeAtomic,
 		file:      File{Phones: []Record{}},
@@ -1378,6 +1382,9 @@ func (s *Server) whoisAtAccept(c *conn) error {
 	if self == nil {
 		return errPhone
 	}
+	// The lease runs from before the whois that grants it (W2): a
+	// suspend while it's asked comes out of the lease.
+	asked := s.clock.Now()
 	ctx, cancel := context.WithTimeout(s.ctx, tailscale.CallTimeout)
 	w, err := s.api.WhoIs(ctx, c.remote)
 	cancel()
@@ -1395,12 +1402,12 @@ func (s *Server) whoisAtAccept(c *conn) error {
 		log.Printf("phone %s: refused %s: %v", rec.Name, c.remote.Addr(), err)
 		return errPhone
 	}
-	return s.verify(c, rec, self.user)
+	return s.verify(c, rec, self.user, asked)
 }
 
 // verify moves c's reservation to the node, under mu: the record still the
 // one whois matched, and the node under its own bound.
-func (s *Server) verify(c *conn, rec Record, user int64) error {
+func (s *Server) verify(c *conn, rec Record, user int64, asked peer.Instant) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.file.Lookup(rec.Name)
@@ -1410,10 +1417,14 @@ func (s *Server) verify(c *conn, rec Record, user int64) error {
 	case s.countLocked(rec.Node) >= s.maxPerNode:
 		log.Printf("phone %s: refused %s: %d connections from it already", rec.Name, c.remote.Addr(), s.maxPerNode)
 		return errPhone
+	case asked.Add(s.lease).Lapsed(s.clock.Now()):
+		// A suspend while whois was asked: no TLS on a stale answer (X2).
+		log.Printf("phone %s: refused %s: its whois lease ran out before the handshake", rec.Name, c.remote.Addr())
+		return errPhone
 	}
-	// The lease runs from this check, not from registration. name and
+	// The lease runs from the whois, not from registration. name and
 	// node never change after this; rec does only under mu.
-	c.name, c.node, c.rec, c.user, c.expiry, c.verified = rec.Name, rec.Node, rec, user, s.now().Add(s.lease), true
+	c.name, c.node, c.rec, c.user, c.lease, c.verified = rec.Name, rec.Node, rec, user, asked.Add(s.lease), true
 	return nil
 }
 
@@ -1477,7 +1488,7 @@ func (s *Server) register(c *conn) error {
 		log.Printf("phone %s: refused %s: removed, changed or unlistened during its handshake", c.name, c.remote.Addr())
 		return errPhone
 	}
-	left := c.expiry.Sub(s.now())
+	left := c.lease.Left(s.clock.Now())
 	if left <= 0 {
 		log.Printf("phone %s: refused %s: its whois lease ran out during the handshake", c.name, c.remote.Addr())
 		return errPhone
@@ -1509,7 +1520,7 @@ func (s *Server) lapsed(c *conn) bool {
 	if !c.registered || c.revoked {
 		return false
 	}
-	if left := c.expiry.Sub(s.now()); left > 0 {
+	if left := c.lease.Left(s.clock.Now()); left > 0 {
 		c.timer.Reset(left) // renewed meanwhile
 		return false
 	}
@@ -1538,9 +1549,13 @@ func (s *Server) sweepLoop() {
 // connections.
 func (s *Server) sweepOnce() {
 	s.retryLedger()
-	stale, due, self := s.sweepCollect()
+	stale, lapsed, due, self := s.sweepCollect()
 	for _, c := range stale {
 		log.Printf("phone %s: its pairing's time is up; closing its connection from %s", c.name, c.remote.Addr())
+		c.Close()
+	}
+	for _, c := range lapsed {
+		log.Printf("phone %s: lease expired; closing its connection from %s", c.name, c.remote.Addr())
 		c.Close()
 	}
 	if self == nil {
@@ -1559,7 +1574,10 @@ func (s *Server) sweepOnce() {
 	wg.Wait()
 }
 
-func (s *Server) sweepCollect() (stale, due []*conn, self *selfInfo) {
+// sweepCollect revokes, under mu, the connections whose pairing's time is
+// up and those whose lease has lapsed (W3: closed without asking whois
+// anything), and lists the rest due for renewal.
+func (s *Server) sweepCollect() (stale, lapsed, due []*conn, self *selfInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.at("sweep")
@@ -1570,17 +1588,29 @@ func (s *Server) sweepCollect() (stale, due []*conn, self *selfInfo) {
 		r := s.file.Lookup(c.name)
 		return r == nil || !s.liveLocked(*r)
 	})
+	now := s.clock.Now()
 	for c := range s.conns {
-		if !c.revoked && c.expiry.Sub(s.now()) < s.renewBelow {
+		if c.revoked {
+			continue
+		}
+		switch left := c.lease.Left(now); {
+		case left <= 0:
+			c.revoked = true
+			lapsed = append(lapsed, c)
+		case left < s.renewBelow:
 			due = append(due, c)
 		}
 	}
-	return stale, due, s.self
+	return stale, lapsed, due, s.self
 }
 
 // renew asks whois about c's remote address again; c.node and c.remote
 // never change, so nothing here reads what a reload writes.
 func (s *Server) renew(c *conn, user int64) {
+	asked, ok := s.renewable(c) // a renewed lease runs from here (W2)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, tailscale.CallTimeout)
 	w, err := s.api.WhoIs(ctx, c.remote)
 	cancel()
@@ -1590,7 +1620,7 @@ func (s *Server) renew(c *conn, user int64) {
 	} else {
 		err = fmt.Errorf("whois: %w", err)
 	}
-	switch s.renewed(c, user, err, definitive) {
+	switch s.renewed(c, user, err, definitive, asked) {
 	case renewLapsed:
 		log.Printf("phone %s: lease ran out before its renewal; closing its connection from %s", c.name, c.remote.Addr())
 		c.Close()
@@ -1602,6 +1632,26 @@ func (s *Server) renew(c *conn, user int64) {
 	}
 }
 
+// renewable takes a renewal's reading under mu, before its whois: a
+// connection revoked while the renewal waited its turn isn't asked
+// about, and one whose lease lapsed meanwhile is closed without asking
+// (X3).
+func (s *Server) renewable(c *conn) (peer.Instant, bool) {
+	s.mu.Lock()
+	asked := s.clock.Now()
+	lapsed := !c.revoked && c.lease.Lapsed(asked)
+	if lapsed {
+		c.revoked = true
+	}
+	revoked := c.revoked
+	s.mu.Unlock()
+	if lapsed {
+		log.Printf("phone %s: lease expired; closing its connection from %s", c.name, c.remote.Addr())
+		c.Close()
+	}
+	return asked, !revoked
+}
+
 type renewOutcome int
 
 const (
@@ -1611,19 +1661,20 @@ const (
 	renewLapsed                      // the lease ran out first: close now
 )
 
-func (s *Server) renewed(c *conn, user int64, err error, definitive bool) renewOutcome {
+func (s *Server) renewed(c *conn, user int64, err error, definitive bool, asked peer.Instant) renewOutcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.at("renew")
+	now, next := s.clock.Now(), asked.Add(s.lease) // one reading for both checks (W2)
 	switch {
-	case !c.revoked && !s.now().Before(c.expiry):
+	case !c.revoked && c.lease.Lapsed(now):
 		// The lease ran out while whois was asked (a sleep in between,
 		// say): a lapsed lease is never extended (review V1).
 		c.revoked = true
 		return renewLapsed
 	case err == nil && !c.revoked && s.self != nil && s.self.user == user:
-		c.expiry = s.now().Add(s.lease)
-		c.timer.Reset(s.lease)
+		c.lease = next
+		c.timer.Reset(next.Left(now))
 		return renewDone
 	case err != nil && definitive && !c.revoked:
 		c.revoked = true
@@ -1647,7 +1698,7 @@ func (s *Server) Identify(r *http.Request) (web.PhoneID, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !c.registered || c.revoked || !s.now().Before(c.expiry) || s.pair == nil || r.TLS.ServerName != s.pair.Domain || c.domain != s.pair.Domain {
+	if !c.registered || c.revoked || c.lease.Lapsed(s.clock.Now()) || s.pair == nil || r.TLS.ServerName != s.pair.Domain || c.domain != s.pair.Domain {
 		return web.PhoneID{}, false
 	}
 	rec := s.file.Lookup(c.name)
@@ -1695,7 +1746,7 @@ type conn struct {
 	revoked    bool
 	rec        Record
 	user       int64
-	expiry     time.Time
+	lease      peer.Deadline // from before the whois that granted it
 	timer      *time.Timer
 
 	// A registered connection stays in s.conns until finished: net/http is

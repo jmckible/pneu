@@ -335,6 +335,9 @@ func serve(args []string) error {
 		if pm != nil {
 			pm.Woke() // waits wakeSync itself before pulling again
 		}
+		if ps != nil {
+			ps.Woke() // its leases stood still too: clients redial through whois
+		}
 		if phs != nil {
 			phs.Woke(asleep) // every lease and pairing timer stood still
 		}

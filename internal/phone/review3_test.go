@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
+	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/web"
 )
@@ -26,6 +27,15 @@ func (j *jumpClock) now() time.Time {
 }
 
 func (j *jumpClock) jump(d time.Duration) { j.off.Add(int64(d)) }
+
+// lease is the lease clock on the same wall clock: jump moves the wall
+// clock alone, forward as a suspend does (the awake monotonic clock
+// stopped) or backward as a step does (it ran on).
+func (j *jumpClock) lease() peer.Clock {
+	return peer.Clock{Wall: j.now, Mono: func() time.Duration { return time.Since(testStart) }}
+}
+
+var testStart = time.Now()
 
 // U1: the clock is the wall clock without Go's monotonic reading, which
 // stops in suspend; so is every deadline made from it.
@@ -42,14 +52,7 @@ func TestWallClockDeadlines(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tc.Close()
-	h.waitConns(1)
-	h.s.mu.Lock()
-	defer h.s.mu.Unlock()
-	for c := range h.s.conns {
-		if strings.Contains(c.expiry.String(), "m=") {
-			t.Fatalf("a lease with a monotonic reading: %s", c.expiry)
-		}
-	}
+	h.waitConns(1) // leases: peer.TestDeadline
 }
 
 // U1: a lease is checked at use against the wall clock: after a jump past
@@ -59,7 +62,7 @@ func TestClockJump(t *testing.T) {
 	t.Run("lease", func(t *testing.T) {
 		h := newHarness(t, nil)
 		var clk jumpClock
-		h.s.now = clk.now
+		h.s.now, h.s.clock = clk.now, clk.lease()
 		h.start()
 		h.pairPhone("iphone", token)
 		h.waitState(control.PhoneListening)

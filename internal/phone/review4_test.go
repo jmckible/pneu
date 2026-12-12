@@ -22,7 +22,7 @@ import (
 func TestRenewalAfterLapse(t *testing.T) {
 	h := newHarness(t, nil)
 	var clk jumpClock
-	h.s.now = clk.now
+	h.s.now, h.s.clock = clk.now, clk.lease()
 	h.s.renewBelow = 2 * h.s.lease // every sweep renews
 	h.start()
 	h.pairPhone("iphone", token)
