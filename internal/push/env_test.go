@@ -239,7 +239,9 @@ func (e *env) until(what string, cond func() bool) {
 }
 
 // pump advances both clocks by step until cond, giving up after limit
-// of fake time.
+// of fake time. Wait with it, not eventually, for anything past a
+// deadline: code reads Now and then arms After, and a step taken between
+// the two arms it a step late, so time must go on moving as it would.
 func (e *env) pump(what string, step, limit time.Duration, cond func() bool) {
 	e.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -262,6 +264,22 @@ func (e *env) is(account, st, reason string) func() bool {
 		p := e.state(account)
 		return p.State == st && p.Reason == reason
 	}
+}
+
+// watched reports whether account's worker has recorded a renewal. The
+// fake holds the watch, and publishes its message, before the worker has
+// the answer, so a pull can deliver that message first: delivering
+// doesn't imply watched.
+func (e *env) watched(account string) bool {
+	e.m.mu.Lock()
+	w := e.m.workers[account]
+	e.m.mu.Unlock()
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.f.watched
 }
 
 // subCalls counts requests of op on account's subscription.

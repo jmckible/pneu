@@ -221,7 +221,9 @@ func TestWakePastWatchExpiry(t *testing.T) {
 	e := newEnv(t, "personal")
 	e.f.PullHold = 0
 	e.start()
-	e.until("delivering", e.is("personal", control.PushDelivering, ""))
+	e.until("delivering, watched", func() bool {
+		return e.is("personal", control.PushDelivering, "")() && e.watched("personal")
+	})
 	refreshes := e.f.Calls(google.OpRefresh)
 	e.clock.wall.Advance(8 * 24 * time.Hour) // suspended: Go's timers didn't move
 	e.m.Woke()
@@ -236,12 +238,13 @@ func TestWakePastWatchExpiry(t *testing.T) {
 	if n := len(e.f.Requests()); n != calls {
 		t.Fatalf("%d requests during the settle", n-calls)
 	}
-	e.advance(time.Second, time.Second)
-	e.eventually("renewed", func() bool { return e.watchCalls("personal") == 2 })
+	e.pump("renewed", time.Second, time.Minute, func() bool { return e.watchCalls("personal") == 2 })
 	e.eventually("not failing", func() bool { return e.state("personal").State != control.PushFailing })
-	if e.f.Calls(google.OpRefresh) < refreshes+2 {
-		t.Fatal("access tokens kept across the wake")
-	}
+	// The pulls are admitted with the renewal, not before it: the owner's
+	// refresh may still be on its way.
+	e.pump("both tokens refreshed after the wake", time.Second, time.Minute, func() bool {
+		return e.f.Calls(google.OpRefresh) >= refreshes+2
+	})
 }
 
 // A wake cancels requests in flight: a stalled renewal and held pulls end
@@ -277,20 +280,26 @@ func TestOldEpochDiscarded(t *testing.T) {
 		}
 	}
 	wakeOn.Store(google.OpWatch)
+	// Pulls are held until that wake cuts them: the watch publishes its
+	// message before it answers, and a pull that had it first would be
+	// acted on, rightly, before the wake.
+	e.f.Fail(google.OpPull, googletest.Failure{Stall: true, Times: -1})
 	m.Start()
 	t.Cleanup(m.Stop)
 	res, _ := google.Resource("personal")
 	e.eventually("the watch answered", func() bool { return e.watchCalls("personal") == 1 })
-	time.Sleep(50 * time.Millisecond)
+	// The health tick, and the watch and each pull in admit: every answer
+	// from before the wake has been looked at, and no pull cut by it can
+	// return after the next one is armed.
+	e.eventually("waiting out the settle", func() bool { return e.clock.mono.Waiters() == Pulls+2 })
 	if p := e.state("personal"); p.State != control.PushStarting {
 		t.Fatalf("a renewal from before the wake counted: %+v", p)
 	}
-	// The pull that had the message was cut by the wake; after the
-	// settle it's delivered on a fresh token.
-	e.f.Redeliver(res)
+	e.f.ClearFailures()
+	// After the settle the watch's message is pulled on a fresh token,
+	// and a wake cuts that pull.
 	wakeOn.Store(google.OpPull)
-	e.advance(15*time.Second, time.Second)
-	e.eventually("a pull answered across the wake", func() bool { return wakeOn.Load().(google.Op) == "" })
+	e.pump("a pull answered across the wake", time.Second, time.Minute, func() bool { return wakeOn.Load().(google.Op) == "" })
 	time.Sleep(50 * time.Millisecond)
 	if e.nudges.count("personal") != 0 || e.f.Acked(res) != 0 {
 		t.Fatalf("a pull from before the wake was acted on: %d nudges, %d acked", e.nudges.count("personal"), e.f.Acked(res))
@@ -298,8 +307,7 @@ func TestOldEpochDiscarded(t *testing.T) {
 	e.f.Redeliver(res)
 	wakeOn.Store(google.OpRefresh)
 	m.owner.forget()
-	e.advance(15*time.Second, time.Second)
-	e.eventually("refresh across a wake", func() bool { return wakeOn.Load().(google.Op) == "" })
+	e.pump("refresh across a wake", time.Second, time.Minute, func() bool { return wakeOn.Load().(google.Op) == "" })
 	e.advance(15*time.Second, time.Second)
 	e.until("delivered after the settle", func() bool { return e.nudges.count("personal") >= 1 && e.f.Acked(res) >= 1 })
 	e.until("watched", func() bool { return e.state("personal").State == control.PushDelivering })
@@ -622,7 +630,9 @@ func TestWakeCutsAck(t *testing.T) {
 func TestWakeRenewsWatch(t *testing.T) {
 	e := newEnv(t, "personal")
 	e.start()
-	e.until("delivering", e.is("personal", control.PushDelivering, ""))
+	e.until("delivering, watched", func() bool {
+		return e.is("personal", control.PushDelivering, "")() && e.watched("personal")
+	})
 	e.clock.wall.Advance(time.Hour) // a short suspend
 	e.m.Woke()
 	e.advance(14*time.Second, time.Second)
@@ -630,18 +640,8 @@ func TestWakeRenewsWatch(t *testing.T) {
 	if n := e.watchCalls("personal"); n != 1 {
 		t.Fatalf("renewed during the settle: %d", n)
 	}
-	e.advance(time.Second, time.Second)
-	deadline := time.Now().Add(5 * time.Second)
-	for e.watchCalls("personal") != 2 {
-		if time.Now().After(deadline) {
-			e.m.mu.Lock()
-			su := e.m.settleUntil
-			e.m.mu.Unlock()
-			t.Fatalf("not renewed after the settle: %d calls, state %+v, settleUntil %v now %v mono %v waiters %d logs %q",
-				e.watchCalls("personal"), e.state("personal"), su, e.clock.Now(), e.clock.mono.Now(), e.clock.mono.Waiters(), e.logged())
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	// Within a minute: the renewal the sleep had scheduled is a day off.
+	e.pump("renewed after the settle", time.Second, time.Minute, func() bool { return e.watchCalls("personal") == 2 })
 }
 
 // A worker with watch and pulls fine but no message yet is listening
