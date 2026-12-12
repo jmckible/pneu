@@ -45,6 +45,21 @@ afterwards. If headless Chromium fails to start there, look for a long
   `HOME` pointed at a directory holding that theme's `colors.toml` under
   `.local/state/omarchy/current/theme/`.
 
+## The phone's pages
+
+`scripts/phoneshot OUTDIR SHOTS.json` captures the phone's pages as the
+phone listener serves them: headless Chromium at each shot's size, 3×,
+mobile, touch emulation, an iPhone's safe-area insets, light or dark. The
+server is `TestPhonePreview` (`internal/web`), the phone listener's
+handler behind a stand-in guard over TLS on a random loopback port, on
+the fixture with attention on for personal. A shot can tap or hold an
+element, scroll or run a line of script first:
+
+```json
+[{"name": "inbox", "path": "/", "size": "390x844", "scheme": "dark"},
+ {"name": "sheet", "path": "/", "steps": [{"hold": "li.row:nth-child(2)"}]}]
+```
+
 ## The fake mail
 
 The mail is `testdata/mail`: Robin Hale's two accounts, `personal`

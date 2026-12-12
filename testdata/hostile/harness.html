@@ -292,6 +292,7 @@ body { margin: 0; font: 13px monospace; }
     for (const res of await pageChecks()) results.push(res);
     for (const res of await guessPageChecks()) results.push(res);
     for (const res of await phonePageChecks()) results.push(res);
+    for (const res of await phoneTouchChecks()) results.push(res);
     const pwned = window.__pwned;
     const appWide = document.documentElement.scrollWidth > window.innerWidth;
     const summary = {
@@ -1826,6 +1827,480 @@ body { margin: 0; font: 13px monospace; }
     return results;
   }
 
+  // phoneTouchChecks: the phone's touch controls (touch.js, app.js; docs/
+  // phone.md "As built: step 3c") on its own pages (app-phone-list.html,
+  // app-phone-thread.html) at a phone's width. A finger is pointer events
+  // of type touch and the click a lift makes, dispatched as WebKit's
+  // and Chromium's touch input produce them; a row's URL is made a
+  // blank page's, so an open is seen and asks the harness server nothing.
+  async function phoneTouchChecks() {
+    const results = [];
+    const listHTML = await (await fetch('app-phone-list.html')).text();
+    const threadHTML = await (await fetch('app-phone-thread.html')).text();
+    if (!listHTML.includes('data-phone') || !threadHTML.includes('data-phone')) throw new Error('the phone pages are not the phone\'s');
+    const epoch = '00000000000000e1';
+    const a1 = 'h1%40hostile.test h2%40hostile.test';
+    const a2 = 'h3%40hostile.test';
+    const ok = { ok: true, action: 'archive', id: 'ef56', account: 'personal', ids: [], changes: ['-inbox'], epoch, gen: 1 };
+    const undone = { ok: true, action: 'undo', undid: 'archive', id: 'ef56', account: 'personal', ids: [], changes: ['+inbox'], epoch, gen: 1 };
+    const set = { ok: true, action: 'attention', id: 'cd34', account: 'personal', ids: ['h3%40hostile.test'], level: 'later', epoch, gen: 1 };
+    const bodies = { '/body/personal/h2@hostile.test': { html: '<!DOCTYPE html><html><body><p>phone</p></body></html>', cids: {} } };
+    const run = async (id, html, extra, fn) => {
+      const fails = [], skips = [];
+      out.textContent = 'pending: page-phone-' + id;
+      const P = await phonePage(html, bodies, Object.assign({ frames: true, freshStorage: true, pages: { '/': listHTML },
+        answers: { '/tag': [{ body: ok }, { body: undone }], '/attention': [{ body: set }] } }, extra));
+      try {
+        if (P.error) throw new Error(P.error);
+        const { W, D } = P;
+        // A row opened is about:blank: no request leaves the frame.
+        for (const li of D.querySelectorAll('li.row')) li.dataset.url = 'about:blank#opened-' + li.dataset.thread;
+        const opened = () => P.frame.contentWindow.location.href;
+        const row = (n) => D.querySelector('li.row[data-thread="00000000000000a' + n + '"]');
+        const at = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+        const ptr = (type, el, p) => el.dispatchEvent(new W.PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7,
+          pointerType: 'touch', isPrimary: true, clientX: p.x, clientY: p.y, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }));
+        const click = (el) => el.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
+        // A finger held still on el for ms, then lifted, and the click the lift makes.
+        const hold = async (el, ms) => {
+          const p = at(el);
+          ptr('pointerdown', el, p);
+          await sleep(ms);
+          ptr('pointerup', el, p);
+          click(el);
+          await sleep(300);
+        };
+        // A tap on a control: down, up, its click.
+        const tap = async (el) => {
+          const p = at(el);
+          ptr('pointerdown', el, p);
+          ptr('pointerup', el, p);
+          click(el);
+          await sleep(300);
+        };
+        const sheet = () => { const d = D.getElementById('sheet'); return d && d.open ? d : null; };
+        const item = (act) => sheet() && sheet().querySelector('button[data-act="' + act + '"]');
+        const posts = (u) => W.__fetches.filter((f) => f.url === u && f.method === 'POST').map((f) => new URLSearchParams(f.body));
+        const status = () => (D.getElementById('status') || {}).textContent || '';
+        // The page settles first: a scroll under a held finger (the
+        // cursor row scrolled into view as it loads) is no hold.
+        await sleep(1000);
+        await fn({ W, D, P, row, at, ptr, click, hold, tap, sheet, item, posts, status, opened, fails, skips });
+        if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
+      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      P.frame.remove();
+      // skipped: a check that never ran (skips names why), never a pass.
+      results.push({ id: 'page-phone-' + id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes: [], skips });
+    };
+
+    // A tap opens the row; a hold opens its sheet and never the row, and
+    // the sheet's Archive posts the row's whole thread as rendered, by id,
+    // never a thread. The lift that ends the hold picks nothing.
+    await run('hold', listHTML, {}, async ({ W, D, row, hold, tap, sheet, item, posts, status, opened, fails }) => {
+      await hold(row(1), 1500);
+      if (!sheet()) throw new Error('a hold opened no sheet');
+      if (opened() !== 'about:srcdoc') fails.push('the hold opened the row: ' + opened());
+      const acts = [...sheet().querySelectorAll('button[data-act]')].map((b) => b.dataset.act).join();
+      if (acts !== 'archive,trash,star,read,spam,attention') fails.push('the sheet offers ' + acts);
+      if (!sheet().textContent.includes('Your pull request was reviewed')) fails.push('the sheet names ' + sheet().textContent);
+      if (!['none'].includes(W.getComputedStyle(row(1)).userSelect || W.getComputedStyle(row(1)).webkitUserSelect)) fails.push('rows are selectable');
+      // The finger still down from the hold lifts over an item: a click
+      // with no press on the sheet acts on nothing.
+      item('archive').dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
+      await sleep(600);
+      if (posts('/tag').length || !sheet()) fails.push('the hold\'s own lift picked an item');
+      await tap(item('archive'));
+      await sleep(1500);
+      const t = posts('/tag');
+      if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') {
+        fails.push('archive posted ' + t.map(String).join(' | '));
+      }
+      if (sheet()) fails.push('the sheet stayed open');
+      if (!status().startsWith('Archived: Your pull request was reviewed')) fails.push('the toast says ' + status());
+      if (/z to undo/.test(status())) fails.push('the phone\'s toast names a key');
+      // A press lifted before the hold is a tap: it opens the row.
+      // (Lifted at once: the frame's clock here runs in coarse steps, so
+      // a short wait could outlast the hold.)
+      await tap(row(2));
+      await sleep(500);
+      if (opened() !== 'about:blank#opened-00000000000000a2') fails.push('a tap opened ' + opened());
+    });
+
+    // A finger that moves, or a page that scrolls under a still one, is a
+    // scroll, never a hold; a tap outside the sheet closes it.
+    await run('scroll', listHTML, {}, async ({ W, D, row, at, ptr, click, sheet, hold, opened, fails }) => {
+      const p = at(row(1));
+      // Each on its own, so neither stands in for the other. At once: the
+      // frame's clock may step past the hold in any wait.
+      // A finger that moves past the slop, and no cancel: no hold.
+      ptr('pointerdown', row(1), p);
+      ptr('pointermove', row(1), { x: p.x, y: p.y - 30 });
+      await sleep(1500);
+      if (sheet()) fails.push('a moving finger opened the sheet');
+      ptr('pointerup', row(1), { x: p.x, y: p.y - 30 });
+      // The browser cancelling a still finger (it took the touch): no hold.
+      ptr('pointerdown', row(1), p);
+      ptr('pointercancel', row(1), p);
+      await sleep(1500);
+      if (sheet()) fails.push('a cancelled finger opened the sheet');
+      // A second finger, on the bar, while one holds a row: no hold.
+      ptr('pointerdown', row(1), p);
+      const bar = D.querySelector('#bar .views');
+      bar.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, pointerId: 8,
+        pointerType: 'touch', isPrimary: false, clientX: 20, clientY: 20, button: 0, buttons: 1 }));
+      await sleep(1500);
+      if (sheet()) fails.push('a second finger on the bar left the hold to fire');
+      bar.dispatchEvent(new W.PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, pointerId: 8,
+        pointerType: 'touch', isPrimary: false, clientX: 20, clientY: 20, button: 0, buttons: 0 }));
+      ptr('pointerup', row(1), p);
+      await sleep(300);
+      ptr('pointerdown', row(1), p);
+      W.dispatchEvent(new W.Event('scroll'));
+      await sleep(1500);
+      ptr('pointerup', row(1), p);
+      if (sheet()) fails.push('a scroll under a still finger opened the sheet');
+      if (opened() !== 'about:srcdoc') fails.push('a scroll opened the row');
+      await hold(row(1), 1500);
+      const d = sheet();
+      if (!d) throw new Error('a hold opened no sheet');
+      // The backdrop: the dialog itself, outside its box.
+      ptr('pointerdown', d, { x: 5, y: 5 });
+      ptr('pointerup', d, { x: 5, y: 5 });
+      click(d);
+      await sleep(400);
+      if (sheet()) fails.push('a tap outside left the sheet open');
+    });
+
+    // The toast says what was done, and a tap anywhere on it (here, its
+    // text) undoes it by its id alone.
+    await run('toast-undo', listHTML, {}, async ({ W, D, row, hold, tap, item, posts, status, fails }) => {
+      await hold(row(1), 1500);
+      await tap(item('archive'));
+      await sleep(1500);
+      const st = D.getElementById('status');
+      if (!st.classList.contains('show')) throw new Error('no toast: ' + status());
+      const r = st.getBoundingClientRect();
+      const hit = D.elementFromPoint(r.left + 12, r.top + r.height / 2);
+      if (!hit || !st.contains(hit)) throw new Error('the toast\'s text is not under the finger: ' + (hit && hit.outerHTML.slice(0, 60)));
+      await tap(hit);
+      await sleep(1500);
+      const undo = posts('/tag').filter((b) => b.get('action') === 'undo');
+      if (undo.length !== 1 || undo[0].get('id') !== 'ef56' || undo[0].has('ids') || undo[0].has('thread')) fails.push('the toast posted ' + undo.map(String).join(' | '));
+      if (!status().startsWith('Undid')) fails.push('after the undo: ' + status());
+    });
+
+    // Past the phone's cap: the sheet's Archive posts nothing and says so.
+    const many = Array.from({ length: 501 }, (_, i) => 'm' + i + '%40hostile.test').join(' ');
+    const big = listHTML.replace('data-thread-ids="' + a1 + '"', 'data-thread-ids="' + many + '"');
+    if (big === listHTML) throw new Error('could not grow row a1');
+    await run('hold-501', big, {}, async ({ row, hold, tap, item, posts, status, fails }) => {
+      await hold(row(1), 1500);
+      await tap(item('archive'));
+      await sleep(1200);
+      if (posts('/tag').length) fails.push('501 ids posted');
+      if (!status().includes('Too many messages for the phone')) fails.push('status: ' + status());
+      if (!row(1) || row(1).classList.contains('leaving')) fails.push('the row was taken out');
+    });
+
+    // The attention correction from the sheet: the chooser opens on the
+    // row, and a tapped level writes the row's ids.
+    await run('attention', listHTML, {}, async ({ D, row, hold, tap, item, posts, fails }) => {
+      await hold(row(2), 1500);
+      await tap(item('attention'));
+      await sleep(2500); // the chooser arms once drawn
+      const dlg = D.getElementById('attn');
+      if (!dlg || !dlg.open) throw new Error('no chooser');
+      const later = [...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent));
+      await tap(later);
+      await sleep(1500);
+      const p = posts('/attention');
+      if (p.length !== 1 || p[0].get('ids') !== 'h3%40hostile.test' || p[0].get('level') !== 'later' || p[0].get('account') !== 'personal' || p[0].has('thread')) {
+        fails.push('attention posted ' + p.map(String).join(' | '));
+      }
+    });
+
+    // The bar's Sync: one POST /sync, and the phone's answer said; Search
+    // opens its field at 16px (iOS zooms in on a smaller one).
+    await run('sync', listHTML, { answers: { '/sync': [{ body: { ok: true, queued: [], wait: 12 } }] } }, async ({ W, D, tap, posts, status, fails }) => {
+      await tap(D.querySelector('#bar button.resync'));
+      await sleep(1200);
+      if (posts('/sync').length !== 1) fails.push('POST /sync ×' + posts('/sync').length);
+      if (status() !== 'Synced a moment ago. Again in 12 seconds.') fails.push('status: ' + status());
+      await tap(D.querySelector('#bar button.find'));
+      const find = D.getElementById('find');
+      const input = find && find.querySelector('input[name=q]');
+      if (!find || !find.open || D.activeElement !== input) fails.push('search did not open on its field');
+      else if (W.getComputedStyle(input).fontSize !== '16px') fails.push('the field is ' + W.getComputedStyle(input).fontSize);
+    });
+
+    // iOS's own long-press callout on a row: off. Only an engine that
+    // implements -webkit-touch-callout can say; one that doesn't records
+    // the check as skipped (run.sh pins which), never as passed.
+    await run('callout', listHTML, {}, async ({ W, row, fails, skips }) => {
+      if (!W.CSS.supports('-webkit-touch-callout', 'none')) { skips.push('-webkit-touch-callout: not implemented in this engine'); return; }
+      const v = W.getComputedStyle(row(1)).getPropertyValue('-webkit-touch-callout');
+      if (v !== 'none') fails.push('the row keeps iOS\'s callout: ' + v);
+    });
+
+    // live: a page showing, its stream open and past its hello, as a
+    // phone's in hand is; the return's sync answered.
+    const live = (answers) => ({ visible: true, answers: Object.assign({ '/sync': [{ body: { ok: true, queued: [], wait: 0 } }] }, answers) });
+    const hello = async (W) => {
+      if (!W.__es) throw new Error('the page opened no stream');
+      W.__es.listeners.hello({ data: JSON.stringify({ epoch, gen: 1, accounts: [] }) });
+      await sleep(300);
+    };
+
+    // A toast's Undo takes back the action it names, never a later one:
+    // A archived, B's archive held unanswered, A's toast tapped, B's
+    // answer released. The undo that goes out is A's.
+    const okA = Object.assign({}, ok, { id: 'aa01' });
+    const okB = Object.assign({}, ok, { id: 'bb02' });
+    const undoneA = Object.assign({}, undone, { id: 'aa01' });
+    await run('undo-order', listHTML, { answers: { '/tag': [{ body: okA }, { body: okB, gate: 'b' }, { body: undoneA }] } },
+      async ({ W, D, row, hold, tap, item, posts, status, fails }) => {
+        // The frame's wall clock jumps tens of seconds here while a request
+        // is held unanswered; held still, so what is checked is which
+        // entry the Undo names, not its time (handoff checks the time).
+        const t0 = W.Date.now();
+        W.Date.now = () => t0;
+        await hold(row(1), 700);
+        await tap(item('archive'));
+        if (!status().startsWith('Archived: Your pull request was reviewed')) throw new Error('no toast for A: ' + status());
+        const st = D.getElementById('status');
+        const r = st.getBoundingClientRect();
+        const toastA = D.elementFromPoint(r.left + 12, r.top + r.height / 2);
+        if (!toastA || !toastA.matches('button.undo')) throw new Error('A\'s toast has no Undo under the finger: ' + (toastA && toastA.outerHTML.slice(0, 80)));
+        await hold(row(2), 700);
+        await tap(item('archive'));
+        if (!W.__gates || !W.__gates.b) throw new Error('B was not sent');
+        // A's Undo, tapped (its toast's timer may have run by now: the
+        // button is A's either way).
+        await tap(toastA);
+        await sleep(300);
+        W.__gates.b();
+        await sleep(1500);
+        const undos = posts('/tag').filter((b) => b.get('action') === 'undo');
+        if (undos.length !== 1 || undos[0].get('id') !== 'aa01') fails.push('the toast undid ' + undos.map(String).join(' | '));
+      });
+
+    // A thread refetched from elsewhere redraws the strip, and the strip
+    // sends what its button said when it was pressed, on the messages the
+    // page showed then: Unstar pressed twice is two unstars, never an
+    // unstar and then a star.
+    const flaggedThread = threadHTML.replace('class="message collapsed" data-account="personal" data-msgid="h1@hostile.test"',
+      'class="message collapsed flagged" data-account="personal" data-msgid="h1@hostile.test"');
+    if (flaggedThread === threadHTML) throw new Error('could not flag h1 in the phone thread');
+    const unstar = (id) => ({ ok: true, action: 'unstar', id, account: 'personal', ids: ['h1%40hostile.test'], changes: ['-flagged'], epoch, gen: 3 });
+    await run('strip-star', threadHTML, live({ '/tag': [{ body: unstar('ab01'), gate: 's1' }, { body: unstar('ab02') }] }),
+      async ({ W, D, tap, posts, fails }) => {
+        await hello(W);
+        const star = D.querySelector('#strip button[data-act="star"]');
+        if (star.textContent !== 'Star') throw new Error('the strip starts ' + star.textContent);
+        W.__pages = { srcdoc: flaggedThread };
+        W.__serverGen = 2;
+        W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
+        await sleep(1200);
+        delete W.__pages;
+        if (star.isConnected ? star.textContent !== 'Unstar' : D.querySelector('#strip button[data-act="star"]').textContent !== 'Unstar') {
+          fails.push('after a refetch the strip says ' + D.querySelector('#strip button[data-act="star"]').textContent);
+        }
+        const b = D.querySelector('#strip button[data-act="star"]');
+        await tap(b);
+        await tap(b);
+        W.__gates.s1();
+        await sleep(1500);
+        const t = posts('/tag');
+        if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar taps posted ' + t.map(String).join(' | '));
+      });
+
+    // Back from a thread the list opened: history.back, so the list comes
+    // back as it was left, scroll and all. The tap's note is claimed into
+    // this history entry as the page loads and is gone from the tab.
+    await run('back', threadHTML, { opened: '/later' }, async ({ W, D, tap, posts, fails }) => {
+      const back = D.querySelector('#bar a.back');
+      if (!back || new W.URL(back.href).pathname !== '/later') throw new Error('back: ' + (back && back.href));
+      if (!W.history.state || W.history.state.fromList !== '/later') fails.push('history.state ' + JSON.stringify(W.history.state));
+      if (W.sessionStorage.getItem('pneu:from') !== null) fails.push('the tap\'s note was left in the tab');
+      let backs = 0, prevented = null;
+      W.history.back = () => { backs++; };
+      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      W.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a.back')) { prevented = e.defaultPrevented; e.preventDefault(); } });
+      await tap(back);
+      if (backs !== 1 || prevented !== true) fails.push('back to the list it came from: history.back ×' + backs + ', prevented ' + prevented);
+      await tap(D.querySelector('#strip button[data-act="star"]'));
+      await sleep(1500);
+      const t = posts('/tag');
+      if (t.length !== 1 || t[0].get('action') !== 'star' || t[0].get('ids') !== a1 || t[0].has('thread')) fails.push('star posted ' + t.map(String).join(' | '));
+    });
+
+    // A thread opened directly: a note in the tab naming this thread from
+    // long ago vouches for nothing, and the last list remembered is a
+    // backslash path a URL parser would take to another host. Back is a
+    // plain link to the inbox, on this origin; history is left alone.
+    await run('back-direct', threadHTML, { store: { 'pneu.view': '/\\evil.example/x', 'pneu:from': JSON.stringify({ list: '/later', thread: 'srcdoc', at: 1 }) } },
+      async ({ W, D, P, tap, fails }) => {
+        const back = D.querySelector('#bar a.back');
+        const u = back && new W.URL(back.href);
+        if (!u || u.origin !== new URL(location.href).origin || u.pathname !== '/' || u.search) fails.push('back: ' + (back && back.href));
+        if (W.history.state && 'fromList' in W.history.state) fails.push('history.state ' + JSON.stringify(W.history.state));
+        let backs = 0, prevented = null;
+        W.history.back = () => { backs++; };
+        Object.defineProperty(W.history, 'length', { value: 3, configurable: true });
+        W.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a.back')) { prevented = e.defaultPrevented; e.preventDefault(); } });
+        await tap(back);
+        if (backs || prevented !== false) fails.push('back with nothing of ours behind it: history.back ×' + backs + ', prevented ' + prevented);
+      });
+
+    // A tap's note naming a list a URL parser would take to another host
+    // ("/\" reads as "//"): no provenance, and no such link.
+    await run('back-hostile', threadHTML, { opened: '/\\evil.example/later' }, async ({ W, D, tap, fails }) => {
+      const back = D.querySelector('#bar a.back');
+      const u = back && new W.URL(back.href);
+      if (!u || u.origin !== new URL(location.href).origin || u.pathname !== '/') fails.push('back: ' + (back && back.href));
+      if (W.history.state && 'fromList' in W.history.state) fails.push('history.state ' + JSON.stringify(W.history.state));
+      // Nor does one in the entry's state, however it got there.
+      W.history.replaceState({ fromList: '/\\evil.example/later' }, '');
+      let backs = 0;
+      W.history.back = () => { backs++; };
+      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      W.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a.back')) e.preventDefault(); });
+      await tap(back);
+      if (backs) fails.push('history.back on a hostile fromList');
+    });
+
+    // The thread's action handed to the list it goes back to keeps its
+    // Undo, for the toast's whole time: past the four seconds a plain
+    // line lasts, the list's toast still undoes that action by its id;
+    // once its time is up, the line says nothing and offers nothing.
+    {
+      const fails = [];
+      out.textContent = 'pending: page-phone-handoff';
+      let P = await phonePage(threadHTML, bodies, { frames: true, freshStorage: true, opened: '/', answers: { '/tag': [{ body: ok }] } });
+      try {
+        if (P.error) throw new Error(P.error);
+        await sleep(1000);
+        let backs = 0;
+        P.W.history.back = () => { backs++; };
+        Object.defineProperty(P.W.history, 'length', { value: 2, configurable: true });
+        const arch = P.D.querySelector('#strip button[data-act="archive"]');
+        arch.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
+        arch.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
+        await sleep(1500);
+        if (backs !== 1) throw new Error('the archive did not go back: ' + backs);
+        const stored = JSON.parse(P.W.sessionStorage.getItem('pneu:flash') || 'null');
+        if (!stored || !stored.undo || stored.undo.id !== 'ef56' || !(stored.undo.until - Date.now() > 7000)) fails.push('handed over ' + JSON.stringify(stored));
+        P.frame.remove();
+        await sleep(3000); // with the load, past a plain line's four seconds
+        P = await phonePage(listHTML, bodies, { frames: true, answers: { '/tag': [{ body: undone }] } });
+        if (P.error) throw new Error(P.error);
+        await sleep(500);
+        const st = P.D.getElementById('status');
+        const btn = st && st.querySelector('button.undo');
+        if (!st || !st.classList.contains('show') || !btn) throw new Error('the list\'s toast has no Undo: ' + (st && st.outerHTML.slice(0, 200)));
+        if (!st.textContent.startsWith('Archived: ')) fails.push('the list\'s toast says ' + st.textContent);
+        btn.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
+        btn.click();
+        await sleep(1500);
+        const undos = P.W.__fetches.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
+        if (undos.length !== 1 || undos[0].get('action') !== 'undo' || undos[0].get('id') !== 'ef56') fails.push('the handed-over Undo posted ' + undos.map(String).join(' | '));
+        P.frame.remove();
+        // Its time up: nothing to show, nothing to tap.
+        const late = JSON.stringify({ text: 'Archived: Late', at: Date.now() - 1000, kind: '', undo: { id: 'ef56', until: Date.now() - 1 } });
+        P = await phonePage(listHTML, bodies, { frames: true, store: { 'pneu:flash': late } });
+        if (P.error) throw new Error(P.error);
+        await sleep(500);
+        const st2 = P.D.getElementById('status');
+        if (st2 && (st2.classList.contains('show') || st2.querySelector('button.undo'))) fails.push('an Undo past its time: ' + st2.outerHTML.slice(0, 200));
+        if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
+      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      if (P && P.frame) P.frame.remove();
+      results.push({ id: 'page-phone-handoff', pass: fails.length === 0, fails });
+    }
+
+    // A list drawn again while a finger is in the middle of something
+    // takes nothing away: with search open and typed in, a change from
+    // elsewhere waits; once it closes, the list reloads. A row's sheet
+    // stays up over the list as it was, and its pick acts on the row as
+    // held; the reload comes after.
+    const change = (W, gen) => {
+      W.__es.listeners.view({ data: JSON.stringify({ epoch, gen, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a2' }] }) });
+    };
+    await run('refresh-search', listHTML, live({}), async ({ W, D, tap, fails }) => {
+      await hello(W);
+      W.__mark = 1;
+      await tap(D.querySelector('#bar button.find'));
+      const find = D.getElementById('find');
+      const input = find.querySelector('input[name=q]');
+      input.value = 'quarterly';
+      change(W, 2);
+      await sleep(3000);
+      if (W.__mark !== 1) throw new Error('the list reloaded under the search being typed');
+      if (!find.open || input.value !== 'quarterly') fails.push('the search lost what was typed: ' + input.value);
+      await tap(find.querySelector('button.cancel'));
+      await sleep(4000);
+      if (W.__mark === 1) fails.push('the list never reloaded once search closed');
+    });
+    await run('refresh-sheet', listHTML, live({ '/tag': [{ body: ok }] }), async ({ W, D, row, hold, tap, sheet, item, posts, fails }) => {
+      await hello(W);
+      W.__mark = 1;
+      await hold(row(1), 1500);
+      if (!sheet()) throw new Error('a hold opened no sheet');
+      change(W, 2);
+      await sleep(3000);
+      if (W.__mark !== 1) throw new Error('the list reloaded under the sheet');
+      if (!sheet()) fails.push('the sheet went');
+      // This document's requests, kept: the reload that follows the
+      // write replaces the frame's.
+      const sent = W.__fetches;
+      await tap(item('archive'));
+      const t = sent.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
+      if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1) fails.push('archive posted ' + t.map(String).join(' | '));
+      await sleep(4000);
+      if (W.__mark === 1) fails.push('the list never reloaded once the sheet closed');
+    });
+
+    // Whoever can only click (VoiceOver, a keyboard): each row has an
+    // Actions button, named for the row, drawn nowhere, which opens the
+    // same sheet for that row; the row itself is not opened.
+    await run('acts', listHTML, {}, async ({ W, D, row, tap, sheet, item, posts, opened, fails }) => {
+      const b = row(2).querySelector('button.acts');
+      if (!b) throw new Error('row a2 has no Actions button');
+      if (b.getAttribute('aria-label') !== 'Actions: Another thread') fails.push('its name: ' + b.getAttribute('aria-label'));
+      const r = b.getBoundingClientRect();
+      if (r.width > 1 || r.height > 1) fails.push('it is drawn: ' + r.width + 'x' + r.height);
+      b.focus();
+      if (D.activeElement !== b) fails.push('it takes no focus');
+      b.click(); // a keyboard's or an assistive click: no pointer, detail 0
+      await sleep(500);
+      if (!sheet()) throw new Error('no sheet');
+      if (opened() !== 'about:srcdoc') fails.push('it opened the row: ' + opened());
+      if (!sheet().textContent.includes('Another thread')) fails.push('the sheet names ' + sheet().textContent);
+      await tap(item('archive'));
+      await sleep(1500);
+      const t = posts('/tag');
+      if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a2) fails.push('archive posted ' + t.map(String).join(' | '));
+    });
+    return results;
+  }
+
+  // phonePage loads a phone page into a same-origin frame a phone wide.
+  async function phonePage(html, bodies, options) {
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:fixed;left:0;top:0;z-index:20;border:0;background:#fff;width:390px;height:700px';
+    const shim = '<script>(' + pageShim.toString() + ')(' + JSON.stringify(bodies).replace(/</g, '\\u003c') + ', ' + JSON.stringify(options || {}).replace(/</g, '\\u003c') + ')<\/script>';
+    f.srcdoc = html.replace('<head>', '<head>' + shim);
+    const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+    document.body.appendChild(f);
+    await loaded;
+    const W = f.contentWindow, D = f.contentDocument;
+    for (let i = 0; i < 100; i++) {
+      if (W.Pneu && W.Pneu.keys && W.Pneu.touch && D.querySelector('main')) return { frame: f, W, D };
+      await sleep(50);
+    }
+    return { frame: f, W, D, error: 'the phone page never ran its scripts' + (W.__errors ? ': ' + W.__errors.join(' | ') : '') };
+  }
+
   // threadPage loads app-thread.html into a same-origin frame of the
   // layout's width, the network stood in for (pageShim), and waits for the
   // HTML message's body and chip.
@@ -1878,6 +2353,20 @@ body { margin: 0; font: 13px monospace; }
     // options.freshStorage: nothing an earlier page left in this origin's
     // sessionStorage (the undo stack, the list's cursor).
     if (options && options.freshStorage) sessionStorage.clear();
+    // options.store: items the tab holds as the page loads; options.opened:
+    // the list a tap on its row opened this page from, a moment ago
+    // (app.js openRow).
+    // options.visible: the page is showing, as a phone's in hand is
+    // (a headless frame reports itself hidden, and the phone's page opens
+    // its stream only once shown: resume.js).
+    if (options && options.visible) {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return false; } });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'visible'; } });
+    }
+    if (options && options.store) Object.keys(options.store).forEach(function (k) { sessionStorage.setItem(k, options.store[k]); });
+    if (options && typeof options.opened === 'string') {
+      sessionStorage.setItem('pneu:from', JSON.stringify({ list: options.opened, thread: location.pathname, at: Date.now() }));
+    }
     if (options && options.frames) {
       window.requestAnimationFrame = function (f) { return window.setTimeout(function () { f(performance.now()); }, 16); };
     }

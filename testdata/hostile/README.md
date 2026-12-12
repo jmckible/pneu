@@ -277,6 +277,31 @@ carries harness-only cases that need the live port:
   and a Markdown attachment in the viewer, each framed with exactly its own
   message's prefix and `data:` and no button. The desk page is the control:
   `https:` on the body, the same prefix and the button in the viewer.
+- `page-phone-hold`, `-scroll`, `-toast-undo`, `-hold-501`, `-attention`,
+  `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-back`, `-back-direct`,
+  `-back-hostile`, `-handoff`, `-refresh-search`, `-refresh-sheet`, `-acts`:
+  the phone's touch controls (docs/phone.md "As built: step
+  3c") on `app-phone-list.html` and `app-phone-thread.html`, the two pages as the
+  phone listener renders them (`TestHarnessThreadPage` generates them with the
+  desk's), at 390px. A finger is touch `PointerEvent`s and the click its lift
+  makes, dispatched; a row's URL is made `about:blank#…`, so an open is seen
+  and asks the server nothing. A hold opens the row's sheet and never the
+  row, the hold's own lift picks nothing, and Archive posts the row's whole
+  thread by id, never `thread`; a moving finger or a scroll under a still one
+  opens nothing; the point under the toast's text undoes by id alone; past 500
+  ids nothing is posted; the attention chooser opens from the sheet and writes
+  the row's ids; Sync posts once and says the held-off sentence, and search's
+  field is 16px; Back follows history only when the list opened the thread.
+  A move and a cancel each end a press on their own, and so does a second
+  finger on the bar. A toast's Undo takes back the action it names though a
+  later one finished first; two presses on the strip's Unstar are two
+  unstars, and a refetch redraws it; a stale note or a backslash list gives
+  a plain link to the inbox and no history step; a thread's action handed to
+  the list keeps its Undo past four seconds and none past its time; a
+  change from elsewhere waits while search or a row's sheet is open; a
+  row's hidden Actions button opens its sheet. Both engines run all of them
+  but `page-phone-callout`: neither implements `-webkit-touch-callout`, so
+  it is skipped in both, pinned in run.sh's inventories, never passed.
 
 `harness-pixel.svg` stands in for a message part. A phone case (`appOrigin:
 "https"`) renders for the https server as its app origin, standing in for the
@@ -297,9 +322,9 @@ verdict) and, where they never run, records the checks that observe through one
 never a pass, excluded from the count and printed one by one; the net log and
 the servers' logs are the evidence that nothing loaded. run.sh pins the
 capability per engine and the exact inventory of skipped (case, check) pairs:
-Chromium must run the listeners and skip nothing; WebKit must skip exactly the
-three frame-key page checks whole and the violation or key checks of nine cases,
-no more and no fewer. A case with any recorded failure fails the run, skipped or
+Chromium must run the listeners and skip only `page-phone-callout`; WebKit must
+skip exactly that, the three frame-key page checks whole and the violation or key
+checks of nine cases, no more and no fewer. A case with any recorded failure fails the run, skipped or
 not. A case's
 `engines` entry overrides an expectation for one engine, with its reason (55).
 

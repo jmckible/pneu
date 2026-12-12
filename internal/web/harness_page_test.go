@@ -11,21 +11,25 @@ import (
 	"github.com/jmckible/pneu/internal/gmi"
 )
 
-var updateHarness = flag.Bool("update-harness", false, "rewrite testdata/hostile/app-thread.html and app-list.html")
+var updateHarness = flag.Bool("update-harness", false, "rewrite testdata/hostile/app-thread.html, app-list.html and the phone's two")
 
 // harnessPage is the thread page the hostile harness runs app.js on
 // (testdata/hostile/app-thread.html): base.html and thread.html as the
 // server renders them, for a two-message thread whose first message has a
 // text body with a sign-in link and whose last has an HTML body, both in
 // a sorted inbox. harnessList is the inbox it is in, beside it in the
-// split (app-list.html). They are checked in so the harness needs no
-// server; this test fails when the templates change until they are
-// regenerated with
+// split (app-list.html). app-phone-thread.html and app-phone-list.html
+// are the same two as the phone listener renders them (Page.Phone), the
+// list's second row starred and its first unread, for the touch cases.
+// They are checked in so the harness needs no server; this test fails
+// when the templates change until they are regenerated with
 //
 //	go test ./internal/web -run TestHarnessThreadPage -update-harness
 const (
-	harnessPage = "../../testdata/hostile/app-thread.html"
-	harnessList = "../../testdata/hostile/app-list.html"
+	harnessPage      = "../../testdata/hostile/app-thread.html"
+	harnessList      = "../../testdata/hostile/app-list.html"
+	harnessPhonePage = "../../testdata/hostile/app-phone-thread.html"
+	harnessPhoneList = "../../testdata/hostile/app-phone-list.html"
 )
 
 func TestHarnessThreadPage(t *testing.T) {
@@ -99,7 +103,19 @@ func TestHarnessThreadPage(t *testing.T) {
 	if want := bytes.Replace(b.Bytes(), []byte(`<body data-origin=`), []byte(`<body data-images="parts" data-origin=`), 1); !bytes.Equal(pb.Bytes(), want) {
 		t.Fatal("the phone's thread page differs from the desk's by more than data-images")
 	}
-	for path, want := range map[string][]byte{harnessPage: b.Bytes(), harnessList: lb.Bytes()} {
+	// The phone's: its listener's origin, parts only, and its page.
+	data.Origin, data.Phone = "https://host.tailnet-example.ts.net:7321", true
+	var tb bytes.Buffer
+	if err := pages["thread"].ExecuteTemplate(&tb, "base", data); err != nil {
+		t.Fatal(err)
+	}
+	list.Origin, list.PartsOnly, list.Phone = data.Origin, true, true
+	list.Rows[0].Class, list.Rows[1].Class = "row unread", "row flagged"
+	var plb bytes.Buffer
+	if err := pages["list"].ExecuteTemplate(&plb, "base", list); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string][]byte{harnessPage: b.Bytes(), harnessList: lb.Bytes(), harnessPhonePage: tb.Bytes(), harnessPhoneList: plb.Bytes()} {
 		if *updateHarness {
 			if err := os.WriteFile(path, want, 0o644); err != nil {
 				t.Fatal(err)

@@ -71,6 +71,19 @@ test('undo stack push/pop with cap', () => {
   assert.equal(T.push(null, { id: 'a', action: 'x' }).length, 1);
 });
 
+test('take: the entry a toast names, never another', () => {
+  const st = [{ id: 'a1', action: 'archive' }, { id: 'b2', action: 'archive' }, { id: 'c3', action: 'star' }];
+  const p = T.take(st, 'a1');
+  assert.equal(p.entry.id, 'a1');
+  assert.deepEqual(p.stack.map((e) => e.id), ['b2', 'c3'], 'the rest, in order');
+  assert.equal(st.length, 3, 'take is pure');
+  const gone = T.take(p.stack, 'a1');
+  assert.equal(gone.entry, null, 'already taken: nothing, not the newest');
+  assert.deepEqual(gone.stack.map((e) => e.id), ['b2', 'c3']);
+  assert.equal(T.take(null, 'a1').entry, null);
+  assert.equal(T.take(st, 'b2').stack.length, 2);
+});
+
 test('parse drops junk', () => {
   assert.deepEqual(T.parse(null), []);
   assert.deepEqual(T.parse('{'), []);
@@ -152,6 +165,17 @@ test('listURL: only a same-origin index view, else the inbox', () => {
   for (const v of [null, undefined, '', 'starred', '//evil.example/', '/\\evil.example', '/t/p/ab', '/compose', 42]) {
     assert.equal(T.listURL(v), '/', String(v));
   }
+});
+
+test('listURL: nothing a URL parser reads as another origin', () => {
+  // Each resolves elsewhere, or isn't a list, once a parser has dropped
+  // a tab or newline, read \ as /, or taken a scheme.
+  for (const v of ['/\\evil.example', '//evil.example', '/\t/evil.example', '/\n/evil.example', '/\r/evil', '/%09/evil', 'javascript:alert(1)',
+    'https://evil.example/', '/search?q=a\\b', '/later\u0000', '/later\u007f', ' /later', '/later/../t/p/x', '/./later/..//evil']) {
+    assert.equal(T.listURL(v), '/', JSON.stringify(v));
+  }
+  assert.equal(T.listURL('/search?q=from%3Akai%20b&page=2'), '/search?q=from%3Akai%20b&page=2');
+  assert.equal(T.listURL('/later'), '/later');
 });
 
 test('historyOp: opens push, the pane moving on by itself replaces', () => {

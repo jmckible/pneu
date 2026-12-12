@@ -208,7 +208,9 @@ url="http://127.0.0.1:$port/testdata/hostile/harness.html?https=$sport&engine=$e
 if [[ $engine == chromium ]]; then
   # The time budget is virtual (it passes only while the page is idle, so it
   # costs no wall time): the app-document checks after the cases wait on many
-  # timers, and the page is dumped when it runs out.
+  # timers, and the page is dumped when it runs out. A frame's clock jumps
+  # tens of seconds while one of its requests is held unanswered, so the
+  # cases that hold one spend it fast; the phone's took it past 1200s.
   # Every other name resolves to nothing: case 38 names real receipt-tracker
   # hosts, and a leak must show up in the net log without reaching them.
   "$chromium" --headless=new --disable-gpu --no-sandbox \
@@ -216,7 +218,7 @@ if [[ $engine == chromium ]]; then
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
-    --virtual-time-budget=1200000 --log-net-log="$tmp/net.json" \
+    --virtual-time-budget=2400000 --log-net-log="$tmp/net.json" \
     --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
     echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
   netin="$tmp/net.json"
@@ -375,9 +377,11 @@ if res["appScrollsHorizontally"]:
 ok = res["pass"]
 
 # Whether the app's listeners on a mail frame run is the engine's, and
-# pinned: Chromium runs them (so it may skip nothing), WebKit doesn't (so
-# it skips exactly the checks that observe through one). A change either
-# way fails here rather than passing quietly.
+# pinned: Chromium runs them (so it skips none of those checks), WebKit
+# doesn't (so it skips exactly the checks that observe through one). A
+# change either way fails here rather than passing quietly. Neither
+# implements -webkit-touch-callout (iOS's WebKit does), so neither can
+# check the rows turn it off.
 listeners = {"chromium": True, "webkit": False}[engine]
 print("frame listeners run:", res.get("frameListeners"), "(expected", str(listeners) + ")")
 if res.get("frameListeners") is not listeners:
@@ -389,7 +393,8 @@ whole = [c["id"] for c in res["cases"] if c.get("skipped")]
 # anything missing from it or added to it fails, as does a case that is
 # wholly skipped but shouldn't be.
 why = ": listeners on a frame without allow-scripts never run in this engine"
-inventory = {"chromium": set(), "webkit": {
+callout = ("page-phone-callout", "-webkit-touch-callout: not implemented in this engine")
+inventory = {"chromium": {callout}, "webkit": {callout} | {
     (cid, "CSP violation events" + why) for cid in (
         "14-tracking-pixel", "67-phone-redirect-to-app", "69-attachment-html", "69-phone-attachment-html",
         "70-attachment-markdown", "70-phone-attachment-markdown", "harness-remote-off", "harness-phone-remote")} | {
@@ -479,7 +484,8 @@ if background:
 def requested(log):
     return [m.group(1) for m in re.finditer(r'"[A-Z]+ (\S+) HTTP/[\d.]+"', log)]
 harness = {"/testdata/hostile/" + f for f in
-           ("harness.html", "cases.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html")}
+           ("harness.html", "cases.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html",
+            "app-phone-thread.html", "app-phone-list.html")}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
 stray = [p for p in requested(http_log)

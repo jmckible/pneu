@@ -215,6 +215,9 @@ and build order; this file is the working contract. Read PLAN.md before touching
   on an install without them. Keep it passing when INSTALL.md changes.
   `scripts/screenshot` captures the app on the fixture mail for the README
   and marketing (docs/screenshots.md); never screenshot a real inbox.
+  `scripts/phoneshot` does the same for the phone's pages, at phone sizes
+  with touch and iOS's insets, behind `TestPhonePreview` (a stand-in
+  guard on a random loopback port, never the real listener).
   `scripts/ctaeval <account> [N]` is the one tool that reads real mail on
   purpose: it runs o's button heuristic over the account's recent HTML
   bodies read-only, in Chromium with all network blocked, bodies handed over
@@ -378,7 +381,18 @@ and build order; this file is the working contract. Read PLAN.md before touching
   its one stream: on a load, a back-forward restore or a return from
   hidden it closes any stream, opens one, and refreshes or syncs nothing
   before that stream's hello, and a refresh armed while it was hidden
-  waits for that hello too. `/events` there renews the listener's
+  waits for that hello too. Its controls are touch, not keys (`touch.js`,
+  the bar, the views and search sheets, a held row's sheet, the thread's
+  strip; docs/phone.md "As built: step 3c"): every phone-only rule is
+  under `{{if .Phone}}` and `body[data-phone]`, and each control calls
+  the function its key calls, so it sends what the key sends. The desk's
+  pages don't change with them (`TestHarnessThreadPage` pins both). A
+  phone toast's Undo takes back its own entry by id, never the newest;
+  a list, its sheets and the chooser aren't drawn again under a finger
+  (`touchHolds`); Back steps through history only on this entry's
+  `history.state.fromList`; and every remembered list URL made a link
+  or fetched passes `tri.listURL`.
+  `/events` there renews the listener's
   write timeout (`Hub.WriteWait`, `web.PhoneWriteWait`) before each
   write, so only a stalled write ends it. On the phone `/tag` refuses
   `thread=` and an undo without its id (the page sends the ids it

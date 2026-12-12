@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .Phone}}<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">{{else}}<meta name="viewport" content="width=device-width, initial-scale=1">{{end}}
 <title>{{if and .Title (ne .Title "pneu")}}{{.Title}} · {{end}}pneu</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 {{if .Phone}}<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="pneu">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="/phone/icon.png?v=5484d2dc">
 {{end}}<link rel="stylesheet" href="/static/app.css">
 {{if not .Phone}}<link rel="stylesheet" href="/theme.css">
@@ -24,10 +25,11 @@
 <script src="/static/attn.js"></script>
 <script src="/static/compose.js"></script>
 {{if .Phone}}<script src="/static/resume.js"></script>
+<script src="/static/touch.js"></script>
 {{end}}<script src="/static/app.js" defer></script>
 </head>
 <body {{if .PartsOnly}}data-images="parts" {{end}}data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}"{{if .Phone}} data-phone{{end}}>
-<div id="accounts" {{.Accounts}} aria-live="polite"></div>
+{{if .Phone}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
 <nav id="tube" aria-label="Views">
 <button id="mark" type="button" aria-label="pneu"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg></button>
 <div class="line"><span class="main">
@@ -44,9 +46,31 @@
 <p class="keys" data-for="compose"><span class="h"><kbd>ctrl+⏎</kbd>send</span><span class="h"><kbd>esc</kbd>discard</span></p>
 <div class="wright"><div id="status" role="status" aria-live="polite"></div></div>
 </footer>
-</body>
+{{if .Phone}}{{template "phone-sheets" .}}{{end}}</body>
 </html>
 {{end}}
+{{/* The phone's bar (docs/phone.md "As built: step 3c"): on a list, the
+   view it shows, which opens the views; on a thread, the way back. Then
+   the sync line, search and sync. The tube and the key bar aren't shown
+   on the phone (app.css). */}}
+{{define "phone-bar"}}<header id="bar">
+{{- if .View}}<button class="views" type="button" aria-haspopup="dialog" aria-controls="views">{{with .Here}}<svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{if eq .View "search"}}{{template "search-ico"}}{{else}}{{template "station-ico" .View}}{{end}}</svg><span class="nm">{{.Name}}</span>{{end}}<span class="sr-only">, views</span></button>
+{{- else}}<a class="back" href="/"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><path d="M8.8 2.5 4.3 7l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Back</a>{{end}}
+<button class="line" type="button" aria-label="Sync details"></button>
+<button class="find" type="button" aria-haspopup="dialog" aria-controls="find" aria-label="Search"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "search-ico"}}</svg></button>
+<button class="resync" type="button" aria-label="Sync now"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7a5 5 0 0 1-8.9 3.1"/><path d="M2 7a5 5 0 0 1 8.9-3.1"/><path d="M11.2 1.2v2.9H8.3"/><path d="M2.8 12.8V9.9h2.9"/></g></svg></button>
+</header>
+{{end}}
+{{/* The phone's dialogs: the views (the tube's stations, by touch), the
+   search field, and on a thread the action strip. app.js opens them. */}}
+{{define "phone-sheets"}}<dialog id="views" class="sheet" aria-label="Views"><div class="box"><nav class="items" aria-label="Views">
+{{- range .MainLine}}{{template "phone-station" .}}{{end}}<hr>{{range .Bins}}{{template "phone-station" .}}{{end -}}
+</nav><button class="item cancel" type="button">Close</button></div></dialog>
+<dialog id="find" class="sheet top" aria-label="Search mail"><form class="box" action="/search" method="get" role="search"><input type="search" name="q" value="{{.Query}}" placeholder="Search mail" aria-label="Search mail" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"><button class="item cancel" type="button">Cancel</button></form></dialog>
+{{if not .View}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="archive">Archive</button><button type="button" data-act="trash">Trash</button><button type="button" data-act="star">Star</button><button type="button" data-act="unread">Unread</button><button type="button" data-act="more" aria-haspopup="dialog">More</button></nav>
+{{end}}{{end}}
+{{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if .Unread}}{{template "station-count" .Unread}}{{end}}</a>{{end}}
+{{define "search-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="6" cy="6" r="4.2"/><path d="M9.1 9.1 12.6 12.6"/></g>{{end}}
 {{/* A station on the tube; the active one carries the capsule (app.css
    .cap, which the view transition moves between pages). The title names
    it when the column is folded to its digits. */}}

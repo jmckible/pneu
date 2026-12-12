@@ -65,6 +65,17 @@
     return { entry: stack[stack.length - 1], stack: stack.slice(0, -1) };
   }
 
+  // take is pop for one entry, by id (a toast's own undo): the entry
+  // and the stack without it, or no entry and the stack as it was. It
+  // never falls back to another entry.
+  function take(stack, id) {
+    stack = Array.isArray(stack) ? stack : [];
+    for (var i = stack.length - 1; i >= 0; i--) {
+      if (stack[i] && stack[i].id === id) return { entry: stack[i], stack: stack.slice(0, i).concat(stack.slice(i + 1)) };
+    }
+    return { entry: null, stack: stack };
+  }
+
   // parse reads a stored stack, dropping anything malformed.
   function parse(json) {
     var v;
@@ -182,11 +193,19 @@
     return Object.prototype.hasOwnProperty.call(LIST_PATHS, path) ? 'list' : null;
   }
 
-  // listURL vets the remembered view (sessionStorage pneu.view) before it
-  // is fetched: a same-origin index view, else the inbox.
+  // listURL vets a remembered list (sessionStorage) before it is fetched
+  // or made a link: a same-origin index view, else the inbox. No
+  // backslash or control character anywhere: a URL parser drops a tab
+  // or newline and reads \ as /, so "/\t/x" and "/\x" are other hosts.
+  // It must also resolve, against any origin (LIST_BASE stands in for
+  // the page's), to that same origin and an index path.
+  var LIST_BASE = 'https://pneu.invalid';
   function listURL(v) {
-    if (typeof v !== 'string' || v.charAt(0) !== '/' || v.charAt(1) === '/' || v.charAt(1) === '\\') return '/';
-    return pathKind(v) === 'list' ? v : '/';
+    if (typeof v !== 'string' || /[\u0000-\u001f\u007f\\]/.test(v) || v.charAt(0) !== '/' || v.charAt(1) === '/') return '/';
+    if (pathKind(v) !== 'list') return '/';
+    var u;
+    try { u = new URL(v, LIST_BASE); } catch (e) { return '/'; }
+    return u.origin === LIST_BASE && pathKind(u.pathname) === 'list' ? v : '/';
   }
 
   // historyOp is how showing next changes history from the current URL:
@@ -463,7 +482,7 @@
     phoneTag: phoneTag, deskTag: deskTag, spacedLine: spacedLine,
     PULL_REFRESH: PULL_REFRESH, pullRefresh: pullRefresh,
     UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, DESK_MAX_IDS: DESK_MAX_IDS, undoOutcome: undoOutcome, body: body, splitIds: splitIds, decodeId: decodeId,
-    nextIndex: nextIndex, push: push, pop: pop, parse: parse, removes: removes, skip: skip,
+    nextIndex: nextIndex, push: push, pop: pop, take: take, parse: parse, removes: removes, skip: skip,
     sameIds: sameIds, uncertainLine: uncertainLine, NOTHING_LEFT: NOTHING_LEFT,
     retryAfter: retryAfter, label: label, verb: verb,
     SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp, restoreIndex: restoreIndex,

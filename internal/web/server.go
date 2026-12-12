@@ -316,6 +316,20 @@ func (p Page) Bins() []NavLink {
 // shows it.
 func (p Page) Searching() bool { return p.View == "search" && strings.TrimSpace(p.Query) != "" }
 
+// Here is the view the phone's bar names: the active station, or a
+// search by its query.
+func (p Page) Here() NavLink {
+	for _, l := range p.Nav() {
+		if l.Active {
+			return l
+		}
+	}
+	if p.Searching() {
+		return NavLink{View: "search", Name: p.Query}
+	}
+	return NavLink{View: "search", Name: "Search"}
+}
+
 // page is base.html's data for r; at is the label read before the page's
 // query. Origin is the request's (Server.origin): a peer's pages run in the
 // client's origin, a phone's in the phone listener's.

@@ -19,6 +19,7 @@
   var partsOnly = body.dataset.images === 'parts';
   var panes = document.getElementById('panes');
   var tube = Pneu.tube || null; // tube.js, in <head>
+  var touch = phone ? Pneu.touch || null : null; // touch.js, the phone's page only
   var lastKey = 0;
   var tri = Pneu.triage || null; // base.html loads triage.js; see `ready` below
   // The list's motion (motion.js); without it every change is instant.
@@ -283,7 +284,9 @@
       return;
     }
     storage(function (s) {
-      s.setItem(FROM_KEY, JSON.stringify({ list: location.pathname + location.search, thread: row.dataset.url }));
+      var v = { list: location.pathname + location.search, thread: row.dataset.url };
+      if (touch) v.at = Date.now(); // the phone's thread page claims it once, at once (claimOpened)
+      s.setItem(FROM_KEY, JSON.stringify(v));
     });
     location.href = row.dataset.url;
   }
@@ -292,7 +295,7 @@
   function from() {
     var v = null;
     try { v = JSON.parse(storage(function (s) { return s.getItem(FROM_KEY); })); } catch (e) { /* none */ }
-    if (!v || typeof v.list !== 'string' || v.list.charAt(0) !== '/' || v.list.charAt(1) === '/') return null;
+    if (!v || typeof v.list !== 'string' || !tri || tri.listURL(v.list) !== v.list) return null;
     v.here = v.thread === location.pathname;
     return v;
   }
@@ -333,10 +336,14 @@
       }
       var row = e.target.closest('li.row');
       if (!row || e.target.closest('a')) return;
+      // The phone's row's own Actions button: the sheet a hold opens, for
+      // whoever can only click (VoiceOver, a keyboard, Switch Control).
+      if (touch && e.target.closest('button.acts')) { rowSheet(row); return; }
       if (L.cursor) L.cursor.settle();
       select(L, L.items.indexOf(row), false, 'glide');
       openRow(); // a click is an open, as Enter is
     });
+    if (touch) touch.hold(root, 'li.row', rowSheet);
   }
 
   // ---- the tube ------------------------------------------------------------
@@ -411,6 +418,7 @@
   var searchForm = null;
 
   function openSearch() {
+    if (phone && openFind()) return;
     var stop = navEl && navEl.querySelector('.q');
     if (!stop) return;
     if (searchForm) { searchForm.querySelector('input').focus(); return; }
@@ -1384,6 +1392,7 @@
   function refreshList() {
     clearTimeout(refreshTimer);
     if (!split || !L.root || unsettled()) return;
+    if (touchHolds()) { touchDeferred = true; return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0) wait = Math.max(wait, 500);
     if (wait > 0) { refreshTimer = setTimeout(refreshList, wait); return; }
@@ -1626,15 +1635,16 @@
   function saveStack(st) { storage(function (s) { s.setItem(UNDO_KEY, JSON.stringify(st)); }); }
 
   // remember records an action the server can undo (resp.id is absent when
-  // nothing was written, e.g. unstar with nothing flagged).
+  // nothing was written, e.g. unstar with nothing flagged), and answers its
+  // id, or '' when there is nothing to undo.
   // epoch and gen place the entry for undoConflicts.
   function remember(resp, account, thread, prev) {
-    if (!resp.id) return false;
+    if (!resp.id) return '';
     saveStack(tri.push(loadStack(), {
       id: resp.id, action: resp.action, account: account, thread: thread, prev: prev, at: Date.now(),
       epoch: resp.epoch, gen: resp.gen,
     }));
-    return true;
+    return resp.id;
   }
 
   // ---- status line --------------------------------------------------------
@@ -1643,17 +1653,27 @@
   var statusTimer = 0;
   var statusAt = 0;
   var statusKind;
+  var statusText = '';
+  // statusUndo: the phone's toast's undo, {id, until}, while it shows one.
+  var statusUndo = null;
 
-  // carryFlash hands a visible status line to the page about to load.
+  // carryFlash hands a visible status line to the page about to load; the
+  // phone's undo goes with it, for the time it has left.
   function carryFlash() {
-    if (statusEl && statusEl.classList.contains('show')) flashLater(statusEl.textContent, statusAt, statusKind);
+    if (!statusEl || !statusEl.classList.contains('show')) return;
+    // The phone's text without its button's label; the desk's as it was.
+    if (touch) flashLater(statusText, statusAt, statusKind, statusUndo);
+    else flashLater(statusEl.textContent, statusAt, statusKind);
   }
 
-  function flash(text, kind, action) {
+  // flash shows text on the status line for its kind's time, or ms.
+  function flash(text, kind, action, ms) {
     // Link hints own the line while up; anything else that writes it ends
     // them first, so Enter is never armed for a destination not shown.
     if (Pneu.actions && Pneu.actions.yieldStatus) Pneu.actions.yieldStatus();
     undoShown = false;
+    statusUndo = null;
+    statusText = text;
     if (!statusEl) {
       statusEl = document.createElement('div');
       statusEl.id = 'status';
@@ -1671,12 +1691,14 @@
       btn.textContent = action.label;
       btn.addEventListener('click', function () { statusEl.className = ''; action.run(); });
       statusEl.appendChild(btn);
+      if (action.undo) statusUndo = action.undo;
     }
     statusEl.className = 'show' + (kind ? ' ' + kind : '');
     statusAt = Date.now();
     statusKind = kind;
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(function () { statusEl.className = ''; }, kind === 'error' ? 6000 : action ? 8000 : 4000);
+    statusTimer = setTimeout(function () { statusEl.className = ''; statusUndo = null; },
+      ms > 0 ? ms : kind === 'error' ? 6000 : action ? (phone ? PHONE_UNDO_MS : 8000) : 4000);
   }
 
   Pneu.flash = flash; // compose.js: "Draft restored"
@@ -1698,16 +1720,42 @@
 
   var undoShown = false; // the line shows an undo toast (done)
 
-  function done(action, undoable) {
-    flash(tri.label(action) + (undoable ? ' · z to undo' : ''), '', undoable ? { label: 'Undo', run: undo } : null);
+  // undoHint: the desk's toast names z; the phone has the button alone.
+  function undoHint(undoable) { return undoable && !touch ? ' · z to undo' : ''; }
+
+  // undoAction is a toast's Undo. The desk's is z's, the newest entry.
+  // The phone's undoes the entry id names and nothing else, until its
+  // time is up (until, ms since the epoch: it may be carried to another
+  // page): a later action, finished first, is never what it takes back.
+  function undoAction(id, until) {
+    if (!touch) return { label: 'Undo', run: undo };
+    until = until || Date.now() + PHONE_UNDO_MS;
+    return {
+      label: 'Undo',
+      undo: { id: id, until: until },
+      run: whenReady(function () {
+        if (Date.now() >= until) { flash('Too late to undo'); return; }
+        undo(id);
+      }),
+    };
+  }
+
+  // done says action was done. The phone's toast names what it was done
+  // to (subject) and has no keys to mention: a tap anywhere on it undoes.
+  // undoable is remember's answer: the entry's id, or ''.
+  function done(action, undoable, subject) {
+    var text = touch ? touch.doneText(tri.label(action), subject) : tri.label(action) + undoHint(undoable);
+    flash(text, '', undoable ? undoAction(undoable) : null);
     undoShown = undoable;
+    stripSync();
   }
 
   // undoConflict: another window wrote the thread z would undo. z still
   // undoes this window's action (last writer wins); the toast says so.
-  function undoConflict() {
-    flash('changed elsewhere · z undoes yours anyway', '', { label: 'Undo', run: undo });
-    undoShown = true;
+  // The phone's names the entry its toast showed.
+  function undoConflict(id, until) {
+    flash(touch ? 'Changed elsewhere · Undo takes yours back anyway' : 'changed elsewhere · z undoes yours anyway', '', touch ? undoAction(id, until) : { label: 'Undo', run: undo });
+    undoShown = touch ? id : true;
   }
 
   // fail says a write failed. On a client, one that never reached the
@@ -1751,14 +1799,28 @@
     if (L.root && L.root.dataset.view === 'starred') reloadWhenQuiet();
   }
 
-  function flashLater(text, at, kind) {
-    storage(function (s) { s.setItem(FLASH_KEY, JSON.stringify({ text: text, at: at || Date.now(), kind: kind })); });
+  // flashLater hands text to the next page's status line; undo (the
+  // phone's, whose toast is its only undo: {id, until}) puts that Undo on
+  // it there, for the time it has left.
+  function flashLater(text, at, kind, undo) {
+    var v = { text: text, at: at || Date.now(), kind: kind };
+    if (undo) v.undo = { id: undo.id, until: undo.until };
+    storage(function (s) { s.setItem(FLASH_KEY, JSON.stringify(v)); });
   }
 
   function flashStored() {
     var v = storage(function (s) { var x = s.getItem(FLASH_KEY); s.removeItem(FLASH_KEY); return x; });
     try { v = JSON.parse(v); } catch (e) { return; }
-    if (v && typeof v.text === 'string' && Date.now() - v.at < 4000) flash(v.text, v.kind);
+    if (!v || typeof v.text !== 'string') return;
+    var u = touch && v.undo, left = 0;
+    if (u && typeof u.id === 'string' && /^[0-9a-f]{1,64}$/.test(u.id) && typeof u.until === 'number') left = u.until - Date.now();
+    if (left > 0) {
+      flash(v.text, v.kind, undoAction(u.id, u.until), left);
+      undoShown = u.id;
+      return;
+    }
+    if (u || !(Date.now() - v.at < 4000)) return; // an undo whose time is up says nothing
+    flash(v.text, v.kind);
   }
 
   // ---- list triage --------------------------------------------------------
@@ -1867,7 +1929,7 @@
       var undoable = remember(resp, row.dataset.account, row.dataset.thread, prev);
       if (h && undoable && !other) held[resp.id] = h;
       if (undoable && other) guessed[resp.id] = true;
-      done(action, undoable);
+      done(action, undoable, subjectOf(row));
       if (other) reloadWhenQuiet();
     }, function (err) {
       if (h) putRow(h);
@@ -1879,7 +1941,7 @@
   // chosen when the request runs, so s s pressed fast stars then unstars.
   // A refetch replaces the list's rows, never patches them, so row's ids
   // are still the ones it was rendered with.
-  function listToggle(pick, unread) {
+  function listToggle(pick, unread, data) {
     var row = cur(L);
     if (!row) return;
     if (unread) noRead[rowId(row.dataset.account, row.dataset.thread)] = true;
@@ -1887,12 +1949,13 @@
     enqueue(function () {
       action = pick(row);
       var prev = classes(row);
-      return tag(action, rowArgs(action, row)).then(function (resp) {
+      return tag(action, data ? tri.tagArgs(action, data, 'row', phone) : rowArgs(action, row)).then(function (resp) {
         if (action === 'star') setFlag(row, true);
         if (action === 'unstar') setFlag(row, false);
         if (action === 'unread') row.classList.add('unread');
+        if (action === 'read') row.classList.remove('unread'); // the phone's sheet
         if (inPane(row)) applyResp(resp, T.items);
-        done(action, remember(resp, row.dataset.account, row.dataset.thread, prev));
+        done(action, remember(resp, row.dataset.account, row.dataset.thread, prev), subjectOf(row));
         if (action === 'unstar') starredChanged();
       }, function (err) {
         failed(tri.verb(action), err);
@@ -1992,6 +2055,11 @@
   // history.back() only when the list opened this thread (then it's the
   // previous entry); a restored list reloads itself if stale (pageshow).
   function leave() {
+    if (touch) {
+      if (openedFrom() && history.length > 1) history.back();
+      else location.href = storedView();
+      return;
+    }
     var f = from();
     if (f && f.here && history.length > 1) history.back();
     else location.href = storedView();
@@ -2023,7 +2091,8 @@
         done(action, undoable);
         return;
       }
-      flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
+      if (touch) flashLater(touch.doneText(tri.label(action), subjectOf(root.querySelector(':scope > h1'))), 0, '', undoable ? undoAction(undoable).undo : null);
+      else flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
       leave();
     }, function (err) {
       if (T.root === root) leaving = false;
@@ -2033,19 +2102,24 @@
 
   // threadStar stars or unstars the open thread: which is decided when the
   // request runs (s s stars then unstars), on the messages the pane showed
-  // at the keypress, whatever a refetch draws there since.
-  function threadStar() {
-    var root = T.root, arts = T.items;
+  // at the keypress, whatever a refetch draws there since. The phone's
+  // strip passes what its button said and the pane it was pressed on
+  // (snap: {verb, root, arts, msgids}), so a press does what it said.
+  function threadStar(snap) {
+    snap = snap && snap.root ? snap : null;
+    var root = snap ? snap.root : T.root, arts = snap ? snap.arts : T.items;
     if (!root || paneBusy()) return;
-    var src = { account: root.dataset.account, msgids: root.dataset.msgids };
+    var src = { account: root.dataset.account, msgids: snap ? snap.msgids : root.dataset.msgids };
     var action;
     enqueue(function () {
       var prev = threadState(arts);
-      action = prev.flagged ? 'unstar' : 'star';
+      action = snap ? snap.verb : prev.flagged ? 'unstar' : 'star';
       return tag(action, tri.tagArgs(action, src, 'thread', phone)).then(function (resp) {
         applyResp(resp, arts);
+        // The phone's pane drawn again since the press: its copy too.
+        if (snap && T.root && T.root !== root && T.root.dataset.thread === root.dataset.thread && T.root.dataset.account === root.dataset.account) applyResp(resp, T.items);
         syncRow(root, arts, src.msgids);
-        done(action, remember(resp, root.dataset.account, root.dataset.thread, prev));
+        done(action, remember(resp, root.dataset.account, root.dataset.thread, prev), subjectOf(root.querySelector(':scope > h1')));
         if (action === 'unstar') starredChanged();
       }, function (err) {
         failed(tri.verb(action), err);
@@ -2061,7 +2135,7 @@
       return tag('unread', { account: root.dataset.account, ids: a.dataset.msgid }).then(function (resp) {
         applyResp(resp, arts);
         syncRow(root, arts);
-        done('unread', remember(resp, root.dataset.account, root.dataset.thread, prev));
+        done('unread', remember(resp, root.dataset.account, root.dataset.thread, prev), subjectOf(root.querySelector(':scope > h1')));
       }, function (err) {
         failed('Mark unread', err);
       });
@@ -2088,9 +2162,12 @@
 
   // ---- undo ---------------------------------------------------------------
 
-  function undo() {
+  // undo takes back the newest entry (z), or with id (the phone's toast)
+  // that entry alone: if it is gone, nothing.
+  function undo(id) {
+    var only = typeof id === 'string' ? id : null;
     enqueue(function () {
-      var p = tri.pop(loadStack());
+      var p = only ? tri.take(loadStack(), only) : tri.pop(loadStack());
       var e = p.entry;
       if (!e) { flash('Nothing to undo'); return; }
       saveStack(p.stack);
@@ -2102,6 +2179,7 @@
         }
         if (e.action === 'star' || e.action === 'unstar') starredChanged();
         flash('Undid ' + e.action);
+        stripSync();
       }, function (err) {
         if (err && err.spent) { refetchAll(); flash(tri.NOTHING_LEFT); return; }
         switch (tri.undoOutcome(err.status, err.undo)) {
@@ -2168,7 +2246,10 @@
       rule: attnRule,
       flash: flash,
       linkText: function (out) { return lk && out ? lk.reachText(out, linkInfo) : null; },
-      onClose: function () { if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); },
+      onClose: function () {
+        if (back && back.isConnected && back.focus) back.focus({ preventScroll: true });
+        if (touch) touchReleased();
+      },
     });
   }
 
@@ -2219,7 +2300,7 @@
       setAttn(id.account, id.thread, level, 'user');
       var undoable = remember(resp, id.account, id.thread, prev);
       var text = Pneu.attn.doneText(resp);
-      flash(text + (undoable ? ' · z to undo' : ''), '', undoable ? { label: 'Undo', run: undo } : null);
+      flash(text + undoHint(undoable), '', undoable ? undoAction(undoable) : null);
       undoShown = undoable;
     }, function (err) {
       if (h) putRow(h);
@@ -2241,7 +2322,7 @@
     }).then(function (resp) {
       var undoable = remember(resp, id.account, id.thread, null);
       var text = Pneu.attn.doneText(resp, p);
-      flash(text + (undoable ? ' · z to undo' : ''), '', undoable ? { label: 'Undo', run: undo } : null);
+      flash(text + undoHint(undoable), '', undoable ? undoAction(undoable) : null);
       undoShown = undoable;
     }, function (err) {
       fail('Making the rule', err);
@@ -2825,6 +2906,24 @@
   // showing, `theme` restyles it.
   var events = null;
   var reloadTimer = 0;
+
+  // touchHolds: on the phone, something a finger is in the middle of (a
+  // search being typed, the views, a row's sheet, the attention chooser)
+  // that the list drawn again would take away. A reload or a refresh
+  // waits for it to close (touchReleased), and then for the write that
+  // close may have started, as after a key.
+  var touchDeferred = false;
+  function touchHolds() {
+    if (!touch) return false;
+    if (touch.active()) return true;
+    return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open]');
+  }
+  function touchReleased() {
+    if (!touchDeferred || touchHolds()) return;
+    touchDeferred = false;
+    lastKey = Date.now();
+    setTimeout(function () { if (split) refreshList(); else reloadWhenQuiet(); }, 0);
+  }
   var heldViews = []; // this window's own events, waiting on its writes (onView)
 
   // openRef is the thread the pane shows, or is opening.
@@ -2834,14 +2933,25 @@
     return T.root ? { account: T.root.dataset.account, thread: T.root.dataset.thread } : null;
   }
 
+  function newlyConflicted(before, after, id) {
+    var was = tri.take(before, id).entry, now = tri.take(after, id).entry;
+    return !!(now && now.conflict && was && !was.conflict);
+  }
+
   function onView(ev) {
     // A thread z would undo was written elsewhere since.
     var stack = loadStack();
     var marked = tri.undoConflicts(stack, ev, windowId);
     if (marked !== stack) {
       saveStack(marked);
-      var top = marked[marked.length - 1];
-      if (top && top.conflict && !stack[stack.length - 1].conflict && undoShown && statusEl && statusEl.classList.contains('show')) undoConflict();
+      var shownUndo = statusEl && statusEl.classList.contains('show') ? statusUndo : null;
+      if (touch) {
+        // The phone's toast: the entry it names, if that one turned.
+        if (shownUndo && newlyConflicted(stack, marked, shownUndo.id)) undoConflict(shownUndo.id, shownUndo.until);
+      } else {
+        var top = marked[marked.length - 1];
+        if (top && top.conflict && !stack[stack.length - 1].conflict && undoShown && statusEl && statusEl.classList.contains('show')) undoConflict();
+      }
     }
     var d = tri.viewDecision(ev, { id: windowId, applied: appliedGens, pending: inflight, open: openRef() });
     if (d.act === 'hold') { heldViews.push(ev); return; }
@@ -2944,6 +3054,7 @@
       if (threadBusy()) { threadChanged(); return; } // something started meanwhile
       if (patchThread(root, got.main)) {
         T.label = got.label;
+        stripSync();
         if (tri.behind(T.label, T.need)) threadChanged();
         return;
       }
@@ -2974,6 +3085,7 @@
       }
       scroller = split ? got.main : document.scrollingElement;
       if (scroller) scroller.scrollTop = top;
+      stripSync();
       if (tri.behind(T.label, T.need)) threadChanged();
     }).catch(function () {
       // Gone, or the server is: say so, and try again on the next change.
@@ -3063,6 +3175,7 @@
   function reloadWhenQuiet() {
     clearTimeout(reloadTimer);
     if (unsettled()) return;
+    if (touchHolds()) { touchDeferred = true; return; } // run when it closes (touchReleased)
     if (split) { refreshList(); return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0) wait = Math.max(wait, 500);
@@ -3308,6 +3421,7 @@
   var lineNudge = lineEl && lineEl.querySelector('.nudge');
   var markEl = document.getElementById('mark');
   var lineLive = document.getElementById('sync-live');
+  var barLine = phone ? document.querySelector('#bar .line') : null;
   var syncEvery = (Number(lineEl && lineEl.dataset.every) || 120) * 1000;
   var busySince = Object.create(null); // account -> when it last said queued or running
   var askedAt = 0;    // an R the server hasn't answered with news
@@ -3386,6 +3500,11 @@
     var st = lineState();
     lineEl.dataset.state = st.state;
     lineText.textContent = st.text;
+    if (barLine) {
+      barLine.dataset.state = st.state;
+      barLine.textContent = st.text;
+      barLine.setAttribute('aria-label', (st.text || 'Sync') + ' · details');
+    }
     // A client's version nudge, a muted tail (link.js; none on a server).
     var nudge = lk ? lk.nudge(linkInfo) : '';
     if (lineNudge) lineNudge.textContent = nudge;
@@ -3566,6 +3685,7 @@
   }
 
   if (lineEl) lineEl.addEventListener('click', showSyncInfo);
+  if (barLine) barLine.addEventListener('click', showSyncInfo);
   // The mark: the details when sync is in trouble, else the easter egg.
   if (markEl) markEl.addEventListener('click', function () { if (markHot) showSyncInfo(); else playEgg(); });
   renderLine();
@@ -3659,6 +3779,181 @@
     flashStored();
   });
 
+  // ---- the phone's touch controls (touch.js; docs/phone.md "As built:
+  // step 3c") ---------------------------------------------------------------
+  // A row held opens its sheet; the bar opens the views and search and
+  // asks for a sync; a thread has its strip and its way back. Every write
+  // goes through the same functions the keys call, so the phone sends
+  // exactly what its keys would: the ids the page rendered, one action one
+  // request, nothing past the cap.
+
+  // PHONE_UNDO_MS: how long the phone's undo toast stays, to be reached.
+  var PHONE_UNDO_MS = 10000;
+
+  function subjectOf(el) {
+    var s = el && el.querySelector('.subject');
+    return s ? s.textContent : '';
+  }
+
+  // rowSheet opens row's actions. What it acts on is taken now, from the
+  // row as held: its account and the ids it was rendered with. The list
+  // isn't drawn again while the sheet is up (touchHolds), so the row is
+  // still the list's when a pick runs; if it has gone all the same (an
+  // undo put the list back), the pick does nothing and says so.
+  function rowSheet(row) {
+    if (!L.root || L.items.indexOf(row) < 0) return;
+    select(L, L.items.indexOf(row), false);
+    var held = { el: row, data: { account: row.dataset.account, threadIds: row.dataset.threadIds, msgids: row.dataset.msgids } };
+    touch.sheet({
+      label: 'Actions',
+      title: subjectOf(row),
+      items: touch.rowActions({
+        flagged: row.classList.contains('flagged'), unread: row.classList.contains('unread'), attn: !!row.dataset.attn,
+      }, L.root.dataset.view),
+      pick: whenReady(function (act) { rowAct(act, held); }),
+      closed: touchReleased,
+    });
+  }
+
+  function rowAct(act, held) {
+    var row = held.el, i = L.items.indexOf(row);
+    if (i < 0 || row.dataset.account !== held.data.account) { flash('The list changed: nothing done'); return; }
+    select(L, i, false);
+    if (act === 'attention') attnChoose(null, 'list');
+    else if (act === 'star' || act === 'unstar' || act === 'unread' || act === 'read') listToggle(function () { return act; }, act === 'unread', held.data);
+    else listRemove(act, tri.tagArgs(act, held.data, 'row', phone));
+  }
+
+  var barEl = touch ? document.getElementById('bar') : null;
+  var stripEl = touch ? document.getElementById('strip') : null;
+
+  // stripSync draws the strip for the thread as it is: Star or Unstar,
+  // and only what the phone may send from the list it was opened from.
+  function stripSync() {
+    if (!stripEl || !T.root) return;
+    var root = T.root, inView = root.dataset.in || '';
+    var star = stripEl.querySelector('[data-act=star]');
+    var flagged = threadState(T.items).flagged;
+    if (star) { star.textContent = flagged ? 'Unstar' : 'Star'; star.dataset.verb = flagged ? 'unstar' : 'star'; }
+    var arch = stripEl.querySelector('[data-act=archive]');
+    if (arch) arch.hidden = inView === 'trash' || inView === 'spam';
+    var trash = stripEl.querySelector('[data-act=trash]');
+    if (trash) trash.hidden = !!tri && !!tri.skip('trash', inView, true);
+    var more = stripEl.querySelector('[data-act=more]');
+    if (more) more.hidden = !!tri && !touch.threadMore(inView, !!root.dataset.attn).length;
+  }
+
+  if (stripEl) stripEl.addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]');
+    if (!b || !T.root) return;
+    var act = b.dataset.act;
+    if (act === 'archive' || act === 'trash') whenReady(function () { threadRemove(act); })();
+    else if (act === 'star') {
+      // What the button says, on what the page shows, now.
+      var snap = { verb: b.dataset.verb === 'unstar' ? 'unstar' : 'star', root: T.root, arts: T.items, msgids: T.root.dataset.msgids };
+      whenReady(function () { threadStar(snap); })();
+    }
+    else if (act === 'unread') whenReady(threadUnread)();
+    else if (act === 'more') whenReady(function () {
+      touch.sheet({
+        label: 'More actions',
+        title: subjectOf(T.root.querySelector(':scope > h1')),
+        items: touch.threadMore(T.root.dataset.in || '', !!T.root.dataset.attn),
+        pick: function (pick) {
+          if (pick === 'spam') threadRemove('spam');
+          else if (pick === 'attention') attnChoose(null, 'thread');
+        },
+      });
+    })();
+  });
+
+  // The bar's sheets: the views (stations, by touch) and search. A tap on
+  // the backdrop closes either; touch.armed holds off the finger that
+  // opened it.
+  var viewsEl = touch ? document.getElementById('views') : null;
+  var findEl = touch ? document.getElementById('find') : null;
+  [viewsEl, findEl].forEach(function (d) {
+    if (!d) return;
+    touch.armed(d, function (e) { if (e.target.closest('button.cancel')) { d.close(); touchReleased(); } });
+    d.addEventListener('close', touchReleased); // Esc, the backdrop, a station
+  });
+
+  // An undo toast whose time ran out while the page slept (timers stop in
+  // the background and in the back-forward cache) goes as it wakes.
+  function expireToast() {
+    if (statusUndo && Date.now() >= statusUndo.until && statusEl) { statusEl.className = ''; statusUndo = null; }
+  }
+  if (touch) {
+    window.addEventListener('pageshow', expireToast);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) expireToast(); });
+  }
+
+  function openFind() {
+    if (!findEl || findEl.open) return !!findEl;
+    findEl.showModal();
+    var input = findEl.querySelector('input');
+    input.focus();
+    input.select();
+    return true;
+  }
+
+  if (findEl) findEl.querySelector('form').addEventListener('submit', function (e) {
+    if (!findEl.querySelector('input').value.trim()) { e.preventDefault(); findEl.close(); }
+  });
+
+  if (barEl) barEl.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    if (b.classList.contains('views') && viewsEl) {
+      viewsEl.showModal();
+      var here = viewsEl.querySelector('[aria-current]');
+      if (here) here.focus({ preventScroll: true });
+    } else if (b.classList.contains('find')) openFind();
+    else if (b.classList.contains('resync')) syncNow();
+  });
+
+  // Back: to the list this thread was opened from, as it was left (the
+  // history entry before this one, so its scroll comes back), else a link
+  // to the last list viewed. Only this history entry says the list opened
+  // it (history.state.fromList, which claimOpened writes once, as the
+  // page loads, from what the list's tap left in the tab a moment
+  // before): a stored path alone would vouch for a later visit to the
+  // same thread whose entry before it is the pairing page, or nothing.
+  // Every list URL a link is made of passes tri.listURL.
+  var PHONE_FROM_MS = 30000;
+  function claimOpened() {
+    var st = history.state;
+    if (st && typeof st.fromList === 'string') return;
+    var v = null;
+    try { v = JSON.parse(storage(function (s) { return s.getItem(FROM_KEY); })); } catch (e) { /* none */ }
+    storage(function (s) { s.removeItem(FROM_KEY); });
+    var age = v && typeof v.at === 'number' ? Date.now() - v.at : -1;
+    if (!v || v.thread !== location.pathname || !(age >= 0 && age < PHONE_FROM_MS)) return;
+    if (typeof v.list !== 'string' || tri.listURL(v.list) !== v.list) return;
+    history.replaceState(Object.assign({}, st, { fromList: v.list }), '');
+  }
+
+  // openedFrom is the list this entry was opened from, or null.
+  function openedFrom() {
+    var st = history.state;
+    if (!st || typeof st.fromList !== 'string') return null;
+    var v = tri.listURL(st.fromList);
+    return v === st.fromList ? v : null;
+  }
+
+  var backEl = barEl && barEl.querySelector('a.back');
+  if (backEl) {
+    claimOpened();
+    backEl.href = openedFrom() || storedView();
+    backEl.addEventListener('click', function (e) {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      if (openedFrom() && history.length > 1) {
+        e.preventDefault();
+        history.back();
+      }
+    });
+  }
+
   setPrimary(primary); // also shows the footer's keys
   if (primary === 'list') storage(function (s) { s.setItem(VIEW_KEY, L.url); });
   if (L.root) {
@@ -3674,6 +3969,7 @@
     T.url = location.pathname;
     initThread(T.root);
     readOnOpen();
+    stripSync();
   }
   ready.then(initSplit);
   if (resume) {

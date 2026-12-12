@@ -1,0 +1,38 @@
+#!/bin/bash
+# Screenshot the phone's pages on the fixture mail, as a phone shows them:
+# headless Chromium at a phone's size and 3x, mobile, touch, iOS's insets
+# (docs/phone.md "As built: step 3c").
+#
+#   scripts/phoneshot OUTDIR SHOTS.json
+#
+# SHOTS.json is scripts/phoneshot.mjs's list of shots. The server is
+# TestPhonePreview: the phone listener's handler behind a stand-in guard,
+# over TLS on a random loopback port, on the fixture mail with attention
+# on for personal; never the real listener, never real mail.
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+(($# == 2)) || { sed -n '6p' "$0" | sed 's/^# *//' >&2; exit 2; }
+out=$(realpath -m "$1") spec=$(realpath "$2")
+mkdir -p "$out"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/pneu-phoneshot.XXXXXX")
+server=
+cleanup() {
+	touch "$dir/stop"
+	[[ -n $server ]] && wait "$server" 2>/dev/null
+	rm -rf "$dir"
+}
+trap cleanup EXIT
+
+cd "$REPO"
+PNEU_PHONE_PREVIEW=$dir go test -count=1 -run '^TestPhonePreview$' ./internal/web >"$dir/server.log" 2>&1 &
+server=$!
+for _ in $(seq 600); do
+	[[ -s $dir/origin ]] && break
+	kill -0 "$server" 2>/dev/null || { cat "$dir/server.log" >&2; exit 1; }
+	sleep 0.1
+done
+[[ -s $dir/origin ]] || { echo "phoneshot: the preview server never started" >&2; exit 1; }
+# The cookie is the test's paired phone's (phoneToken in phone_test.go).
+cookie=$(sed -n 's/^\tphoneToken *= *"\([0-9a-f]*\)"$/\1/p' internal/web/phone_test.go)
+PROFILE=$dir/chrome node scripts/phoneshot.mjs "$(cat "$dir/origin")" "$cookie" "$out" "$spec"

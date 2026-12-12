@@ -1479,3 +1479,240 @@ phone; these change what the phone may ask for and how its page asks.
   therefore holds its handler up to 35 seconds in production. The test
   also pins `NewHub`'s defaults (a 30-second write wait, a 25-second
   heartbeat) before it shortens them.
+
+## As built: step 3c, touch
+
+The phone's page gets controls that aren't keys. Everything is on the
+phone's page only: markup under `{{if .Phone}}` (base.html), styles under
+`body[data-phone]` (app.css), the script `touch.js`, which only the
+phone's page loads, and app.js's wiring behind `touch`, which is null on
+the desk. The desk's pages are byte for byte what they were
+(`TestHarnessThreadPage` regenerates both desk harness pages unchanged),
+and `scripts/screenshot` at 1400x900 and 700x900 gives the same pixels
+before and after. No route, policy, CSP or server rule changed; the one
+Go addition is `Page.Here`, the view the bar names.
+
+- **The bar** (`#bar`, topmost): on a list, the view's station icon and
+  name, which opens the views; on a thread, Back. Then the sync line
+  (what the tube's foot says on the desk: Checking…, Updated 3 min ago,
+  a failing account; a tap opens the sync details), Search and Sync.
+  Sync is R: one `POST /sync`, and the phone's answer as 3b made it
+  ("Synced a moment ago. Again in N seconds."). The first pull's Retry
+  is the accounts strip's own button, 44px here.
+- **No tube, no key bar.** The tube is hidden; the views are a sheet
+  (`#views`) of the same stations, icons and Later's count, by touch.
+  Search is a sheet (`#find`) with a GET form to `/search`, its field
+  16px so iOS doesn't zoom. `/` with a hardware keyboard opens it too.
+  The key bar's keys are hidden; its status line is the toast.
+- **Rows** are two lines: the senders, the count and the date, then the
+  subject, wrapping to two lines before it is cut; 44px at least, star,
+  unread weight and the attention accent as on the desk. A tap opens the
+  thread as a click did.
+- **Press and hold** (`touch.js` `hold`, `Press`): pointer events, a 500ms
+  timer, ended by a move past 10px, a `pointercancel` (the browser took
+  the touch for a scroll), any scroll, a lift or a second finger anywhere
+  on the page. The
+  click a hold's lift may make is swallowed (800ms), so a hold never
+  opens the row. Rows set `-webkit-touch-callout: none` and
+  `user-select: none`, and `contextmenu` on a row is cancelled. The sheet
+  (`#sheet`, a modal dialog, focus moved in and given back) names the
+  subject and offers archive, trash, star or unstar, mark read or
+  unread, spam, and Attention… on a sorted row (`rowActions`): only what
+  the phone may send from that view (`triage.js` `skip`), so Trash and
+  Spam offer star and unread alone. Each runs the function its key runs
+  (`listRemove`, `listToggle`, `attnChoose`), so it sends exactly what
+  the key would: the row's rendered ids, one request, nothing past 500
+  ("Too many messages for the phone: do this at the desk."). Attention…
+  opens attn.js's chooser, preview and rule step included. Each row also
+  has an Actions button, never drawn, named for its subject, that opens
+  the same sheet: VoiceOver and a keyboard reach a row's actions without
+  a hold.
+- **Sheets act on a press made on them.** The finger still down from a
+  hold lifts over the sheet; a click whose press didn't go down on the
+  sheet after it opened picks nothing and closes nothing (`armed`). A
+  tap on the backdrop closes it. Picks run at the tap, not on the
+  dialog's `close` event, which comes a task later.
+- **The toast** sits above the home indicator (and the strip): "Archived:
+  subject", with Undo. The button's hit area covers the whole toast, so a
+  tap anywhere on it undoes, by the undo id alone (`action=undo&id=…`),
+  and the one it names: never a later action's. It stays 10 seconds. An
+  archive from a thread carries its toast, Undo and all, to the list it
+  returns to, for the time it has left. Mark read has no undo: the server
+  gives `read` none, as with read-on-open.
+- **The thread** has a strip along the bottom (`#strip`): Archive, Trash,
+  Star or Unstar, Unread, More (Spam, Attention…), 52px tall. Docs said
+  the thread page already repeated its actions in a strip; it didn't, so
+  this is new, and the phone's only. Unread marks the message the cursor
+  is on, as U does. Star says Star or Unstar as the thread is drawn, and
+  a press sends what it said. Back is a real link: to the list the
+  thread was opened from by `history.back()`, so the list comes back
+  where it was scrolled (and initList's restored cursor scrolls it into
+  view if the page was reloaded instead), else to the last list viewed.
+- **Not here:** compose, reply, send and unsubscribe show no entry;
+  selection, notifications, the service worker and the manifest wait for
+  their steps.
+
+### The status bar and the safe areas
+
+`viewport-fit=cover` (the phone's viewport meta only) runs the page edge
+to edge, and whatever is topmost or bottommost pads itself by
+`env(safe-area-inset-*)`: the bar's top padding is the status bar's band,
+the strip, toast and sheets clear the home indicator, the search sheet
+drops below the status bar, and centred dialogs (the chooser, sync
+details) are held inside both insets.
+
+The band behind the status bar is opaque, the bar's own background,
+rather than letting the list scroll under it. Under iOS 26's glass the
+status bar blurs and distorts whatever is beneath it, and text scrolled
+there is unreadable; an opaque band costs nothing, since the bar is there
+anyway, and the clock always sits on one colour. The bar is sticky, so
+scrolled content passes under the bar and its band, never under the
+glass alone.
+
+`apple-mobile-web-app-status-bar-style` is `default`. With
+`black-translucent` the page is drawn under the status bar, as wanted,
+but its text is white, which on the light theme's band would vanish.
+`default` keeps dark-on-light (and light-on-dark where iOS follows the
+appearance), and the page is safe either way it is laid out: if iOS
+keeps the page below the bar, `env(safe-area-inset-top)` is 0 and
+nothing moves; if it draws the page under the bar, as the owner saw, the
+inset is the bar's height and the band fills it.
+
+None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
+bar or its glass. Chromium's inset emulation
+(`Emulation.setSafeAreaInsetsOverride`, 59px top, 34px bottom, what
+`scripts/phoneshot` sets) shows the layout honouring the insets, not how
+iOS paints over them.
+
+### Checked, and how
+
+- **The corpus** (`page-phone-*`, both engines; `callout` skipped in
+  both, below, and the review fixes' cases listed with them): `hold` (a hold
+  opens the sheet and not the row, the hold's own lift picks nothing,
+  Archive posts the row's whole thread by id and never `thread`, the
+  toast names the subject and no key, a press lifted early opens the
+  row), `scroll` (a moving finger, and a scroll under a still one, open
+  nothing; a tap on the backdrop closes the sheet), `toast-undo` (the
+  point under the toast's text undoes, by id only), `hold-501` (nothing
+  posted, the sentence said), `attention` (the chooser from the sheet,
+  a tapped level writes the row's ids), `sync` (one `POST /sync`, the
+  held-off sentence; search opens on a 16px field), `back` (no list
+  behind: the link to the last list; one behind: `history.back()`; the
+  strip's Star posts the page's ids). They run on `app-phone-list.html`
+  and `app-phone-thread.html`, the real templates with `Page.Phone`. A
+  finger is `PointerEvent`s of type touch and the click its lift makes,
+  dispatched; WebKitGTK constructs them as Chromium does, so nothing is
+  Chromium-only. What isn't checked by either: real touch input's event
+  order on iOS, and `-webkit-touch-callout`: neither engine implements
+  it, so `page-phone-callout` runs only where `CSS.supports` says one
+  does, and is recorded skipped in both inventories (run.sh), never
+  passed.
+- **`node --test web/touch.test.js`:** the press (slop, cancel, second
+  finger, the click guard), what a sheet offers per view, the toast's
+  words.
+- **`scripts/phoneshot`** renders the phone's pages on the fixture at
+  phone sizes in headless Chromium: 3x, mobile, touch emulation, iOS's
+  insets, light or dark. Its server is `TestPhonePreview`, the phone
+  listener's handler behind a stand-in guard over TLS on a random
+  loopback port, attention on for personal; never the real listener or
+  real mail.
+
+### On the iPhone (owner's checks)
+
+1. The top of the inbox, of a thread, and of the inbox while scrolling:
+   nothing of pneu's under the status bar, the band one colour with the
+   bar, the clock readable in light and dark.
+2. The bottom: the strip, the toast and a sheet clear the home
+   indicator; the toast's Undo is reachable with a thumb.
+3. Hold a row: the sheet opens after about half a second, no callout,
+   no text selected, no magnifier, and the row doesn't open on release.
+   Scroll the list starting on a row: no sheet.
+4. Tap outside a sheet: it closes. Tap Archive: the toast names it;
+   tap the toast's text: the thread comes back.
+5. Attention… from a sheet on a sorted row: the chooser, a level, the
+   rule step from "This sender, always…".
+6. Back from a thread opened from Later, scrolled down: Later, where it
+   was. Open the same thread again from a link or the Home Screen: Back
+   goes to the last list, and doesn't step back through history.
+7. Search: the field takes focus with the keyboard up and the page
+   doesn't zoom. Sync: Checking…, then the age; again at once: the
+   held-off sentence.
+8. VoiceOver on: swipe to a row's Actions, double-tap: the row's sheet.
+9. Archive from a thread: the list's toast offers Undo until ten
+   seconds after the archive, then goes.
+
+### Review fixes (G1–G9)
+
+- **G1, a toast undoes what it names.** The toast's Undo popped the
+  stack when its turn in the queue came, so a later action finished in
+  between was what it took back. The phone's toast carries the undo id
+  of its action and takes that entry alone (`triage.js` `take`); gone,
+  it does nothing and says so, never another entry. The desk's `z`, and
+  its toast's button, keep newest-first.
+- **G2, the strip does what it says.** Star chose star or unstar when
+  its request ran, so two presses on a visible Star starred and
+  unstarred. A press now sends the verb its button showed, on the ids
+  the page showed then; the strip is redrawn after a refetch, whether it
+  patched the thread or replaced it, and a refetched copy of the thread
+  gets the answer too. Unread doesn't have the shape: it is always
+  unread, on the cursor message.
+- **G3, Back trusts only this history entry.** The list's tap leaves a
+  note in the tab ({list, thread, at}); the thread page claims it as it
+  loads, once, within 30 seconds, for its own path, into
+  `history.state.fromList`, and deletes it. Only that state sends Back
+  through `history.back()`, so a reload keeps it and a later visit to
+  the same thread (a link, the Home Screen, after the pairing page)
+  doesn't. Every list URL a link or a history step is made of passes
+  `tri.listURL`, which now refuses a backslash or control character
+  anywhere (a parser drops a tab and reads `\` as `/`) and requires the
+  string to resolve to its own origin and an index path; the desk's
+  remembered list (`from`) goes through it too. The resolve check is
+  belt and braces: no string that passes the others reaches it with
+  another origin, so no test can tell it is there.
+- **G4, a refresh waits for the finger.** A change from elsewhere
+  reloaded the phone's list under an open search (losing what was
+  typed), the views, the chooser or a row's sheet. The reload, or the
+  split's refresh, now waits while any of them is open and runs once it
+  closes, after the two seconds a key gets, so a pick's write goes out
+  first. A row's sheet keeps the row's account and ids from the hold,
+  and the list isn't drawn again under it, so it acts on what was held;
+  if the row has gone all the same, the pick does nothing and says "The
+  list changed: nothing done". (Kept over the list as it was, rather
+  than closed with a line: nothing is lost that way.)
+- **G5, a handed-over Undo keeps its button and its time.** The thread
+  page handed the list a flag and the list's reload carried only text,
+  so a reloaded toast said Undo with nothing to tap, and the handoff
+  lapsed after four seconds against the promised ten. What is carried is
+  the text, the undo id and an absolute expiry; the list restores the
+  button for the time left, says nothing once it is up, hides a toast
+  whose time ran out while the page slept (on `pageshow` and on
+  becoming visible), and a tap after it says "Too late to undo".
+- **G6, the screenshot driver attaches only to its own browser.**
+  `scripts/phoneshot.mjs` guessed a DevTools port and took the first
+  page answering there. It now launches with `--remote-debugging-port=0`,
+  reads the port from `DevToolsActivePort` in its own new profile, and
+  fails when Chromium exits before or during the run.
+  `scripts/screenshot.mjs` has the same shape and is left for its own
+  change.
+- **G7, a row's actions without a hold.** An assistive click on a row
+  opened the thread, so whoever can only click couldn't reach its
+  actions. Each phone row has an Actions button (above).
+- **G8, a second finger anywhere ends a hold.** Only the list was
+  watched; a finger on the bar left the hold to fire. While a hold is
+  pending the document is watched in the capture phase (and window for
+  scrolls), and both listeners go when it ends.
+- **G9, the corpus records what it can't check.** The callout check
+  passed where the property doesn't exist; it is `page-phone-callout`
+  now, skipped and pinned in both engines' inventories. Movement and
+  `pointercancel` are tested apart, so neither masks the other.
+
+The corpus adds `undo-order` (A archived, B held unanswered, A's toast
+tapped, B released: the undo is A's), `strip-star`, `back` (claimed
+provenance), `back-direct` (a stale note and a backslash list: a plain
+link, no history step), `back-hostile` (a backslash list in the note and
+in the state), `handoff` (past four seconds the list's toast undoes by
+its id; once its time is up, nothing), `refresh-search`,
+`refresh-sheet` and `acts`. A frame's wall clock in Chromium's virtual
+time jumps tens of seconds while one of its requests is held
+unanswered, so `undo-order` holds the frame's clock still, and run.sh's
+virtual budget is 2400 seconds (it costs no wall time).

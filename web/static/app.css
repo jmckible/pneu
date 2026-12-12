@@ -1533,3 +1533,295 @@ body.split #panes[data-focus=thread] main.list ol.cursored > .cursor { border-le
   .row.fresh::after { animation: none; display: none; }
   .empty-mark.draw { animation: none; stroke-dasharray: none; color: color-mix(in srgb, var(--fg) 9%, var(--bg)); }
 }
+
+/* ---- the phone (body[data-phone]; docs/phone.md "As built: step 3c") -- */
+/* Nothing here applies on the desk: every rule is under data-phone, which
+   only the phone listener's pages carry. The page runs edge to edge
+   (viewport-fit=cover, base.html), so whatever is topmost or bottommost
+   pads itself by iOS's safe areas: the bar takes the status bar's band,
+   opaque, so nothing of the page ever scrolls under the status bar; the
+   strip, the toast and the sheets clear the home indicator. --top is
+   where the page's content starts under the bar. No tube and no key bar:
+   the bar names the view and opens the views as a sheet, and a held row
+   opens its actions (touch.js). Controls are at least 44px, and inputs
+   16px, under which iOS zooms in on focus. */
+body[data-phone] {
+  --bar-h: 48px;
+  --strip-h: 52px;
+  --top: calc(var(--bar-h) + env(safe-area-inset-top));
+  display: block;
+  min-height: 100dvh;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  font-size: 15px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+html:has(body[data-phone]) { scroll-padding-top: calc(var(--bar-h) + env(safe-area-inset-top)); }
+body[data-phone] :is(a, button, summary, input, .row) { touch-action: manipulation; }
+body[data-phone] #tube,
+body[data-phone] #keybar .keys { display: none !important; }
+body[data-phone] #panes { --tube-at: 0px; }
+
+body[data-phone] #bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--top);
+  /* The status bar's band is this bar's own top padding: opaque. */
+  padding: env(safe-area-inset-top) 4px 0;
+  margin: 0 calc(-1 * env(safe-area-inset-right)) 0 calc(-1 * env(safe-area-inset-left));
+  padding-left: calc(4px + env(safe-area-inset-left));
+  padding-right: calc(4px + env(safe-area-inset-right));
+  background: var(--bar);
+  border-bottom: 1px solid var(--border);
+}
+body[data-phone] #bar :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  gap: 1ch;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 1ch;
+  color: var(--fg);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #bar :is(button, a):active { background: var(--selection); }
+body[data-phone] #bar .ico { flex: none; width: 20px; height: 20px; }
+body[data-phone] #bar :is(.find, .resync) { justify-content: center; padding: 0; }
+body[data-phone] #bar .views { min-width: 0; flex: 0 1 auto; font-weight: bold; }
+body[data-phone] #bar .views .nm { overflow: hidden; text-overflow: ellipsis; }
+body[data-phone] #bar .back { color: var(--accent); gap: 0.4ch; padding-left: 0.4ch; }
+/* The sync line, quiet, between: what the tube's foot says on the desk. */
+body[data-phone] #bar .line {
+  flex: 1 1 0;
+  min-width: 0;
+  display: block;
+  padding: 0 0.5ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+}
+body[data-phone] #bar .line:empty { visibility: hidden; }
+body[data-phone] #bar .line:is([data-state=error], [data-state=stale], [data-state=link], [data-state=worker]) { color: var(--accent-hot); }
+
+body[data-phone] #accounts { position: sticky; top: var(--top); z-index: 3; background: var(--bg); padding: 6px 1.5ch; }
+body[data-phone] #accounts button { min-height: 44px; margin: 4px 1ch 4px 0; padding: 0 1.5ch; }
+body[data-phone] #accounts .meter { width: 8ch; }
+
+/* The list: a row is two lines, the senders, the count and the date,
+   then the subject, which wraps to two lines before it is cut. */
+body[data-phone] main.list > .pager { top: calc(var(--top) + var(--acc-h)); }
+body[data-phone] main.list > .pager[aria-hidden] { display: none; }
+body[data-phone] main.list > .pager { --pager-h: 44px; }
+body[data-phone] .pager .pg { min-height: 44px; padding: 0 0.5ch; }
+html:has(body[data-phone] main.list > nav.pager) { scroll-padding-top: calc(var(--bar-h) + env(safe-area-inset-top) + var(--acc-h) + 44px); }
+body[data-phone] .row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "authors count date" "subject subject subject";
+  align-items: baseline;
+  gap: 2px 1.5ch;
+  min-height: 44px;
+  max-height: 8em;
+  padding: 9px 1.5ch 10px calc(1.5ch - 3px);
+  white-space: normal;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] .row .authors { grid-area: authors; white-space: nowrap; }
+body[data-phone] .row .date { grid-area: date; font-size: 13px; white-space: nowrap; }
+body[data-phone] .row .subject {
+  grid-area: subject;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+body[data-phone] .row .count { grid-area: count; align-self: center; }
+body[data-phone] .row.pressing { background: var(--selection); }
+@media (hover: none) {
+  body[data-phone] .row:hover { background: transparent; }
+}
+
+/* The thread: the strip along the bottom, in the thumb's reach. */
+body[data-phone] main.thread { padding: 4px 1ch calc(var(--strip-h) + 33vh); margin: 0 auto; }
+body[data-phone] main.thread > h1 { font-size: 17px; }
+body[data-phone] main.thread > h1 > .attn { float: none; display: block; margin: 4px 0 0; line-height: normal; }
+body[data-phone] article.message { scroll-margin-top: calc(var(--top) + 8px); }
+body[data-phone] article.message > header { min-height: 44px; }
+body[data-phone] article.message.collapsed > header { grid-template-columns: 11ch minmax(0, 1fr) auto; padding: 12px 0; }
+body[data-phone] .attachments a { display: inline-block; padding: 10px 0; }
+body[data-phone] #strip {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--bar);
+  border-top: 1px solid var(--border);
+}
+body[data-phone] #strip button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: var(--strip-h);
+  padding: 0 2px;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #strip button[hidden] { display: none; }
+body[data-phone] #strip button:active { background: var(--selection); }
+
+/* The toast: the status line, lifted off the hidden key bar above the
+   home indicator (and the strip). An undo's button covers the whole
+   toast, so a tap anywhere on it undoes. */
+body[data-phone] #keybar {
+  left: 0;
+  right: 0;
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  z-index: 5;
+  height: auto;
+  padding: 0 calc(1.5ch + env(safe-area-inset-right)) 0 calc(1.5ch + env(safe-area-inset-left));
+  background: none;
+  border: 0;
+  pointer-events: none;
+}
+body[data-phone]:has(#strip) #keybar { bottom: calc(env(safe-area-inset-bottom) + var(--strip-h) + 10px); }
+body[data-phone] .wright { margin: 0 auto; max-width: 100%; justify-items: center; }
+body[data-phone] #status {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2ch;
+  min-height: 48px;
+  padding: 8px 1.5ch 8px 2ch;
+  font-size: 15px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--raised);
+  border: 1px solid color-mix(in oklab, var(--fg) 18%, var(--bg));
+  border-radius: 8px;
+  box-shadow: 0 6px 24px -8px rgb(0 0 0 / 0.45);
+}
+body[data-phone] #status:not(.show) { visibility: hidden; }
+body[data-phone] #status.show { pointer-events: auto; }
+body[data-phone] #status button.undo { flex: none; min-height: 32px; margin-left: auto; padding: 0 1.5ch; font-weight: bold; }
+body[data-phone] #status button.undo::after { content: ""; position: absolute; inset: 0; }
+
+/* Sheets: the row's actions and the thread's More (touch.js sheet), the
+   views; up from the bottom, clear of the home indicator. Search drops
+   from the top, under the status bar. */
+body[data-phone] dialog.sheet {
+  width: 100%;
+  max-width: none;
+  max-height: calc(100dvh - env(safe-area-inset-top) - 24px);
+  margin: auto 0 0;
+  padding: 0;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
+  overscroll-behavior: contain;
+}
+body[data-phone] dialog.sheet.top { margin: 0 0 auto; border-top: 0; border-bottom: 1px solid var(--border); border-radius: 0 0 12px 12px; }
+body[data-phone] dialog.sheet::backdrop { background: rgb(0 0 0 / 0.45); }
+body[data-phone] dialog.sheet:focus { outline: none; }
+body[data-phone] dialog.sheet .box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px calc(1.5ch + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(1.5ch + env(safe-area-inset-left));
+}
+body[data-phone] dialog.sheet.top .box { flex-direction: row; align-items: center; gap: 1ch; padding: calc(8px + env(safe-area-inset-top)) calc(1.5ch + env(safe-area-inset-right)) 10px calc(1.5ch + env(safe-area-inset-left)); }
+body[data-phone] dialog.sheet .title {
+  margin: 4px 0 6px;
+  padding: 0 1ch;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body[data-phone] dialog.sheet .items { display: flex; flex-direction: column; gap: 2px; }
+body[data-phone] dialog.sheet .item {
+  display: flex;
+  align-items: center;
+  gap: 1.5ch;
+  min-height: 48px;
+  padding: 0 1.5ch;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  text-decoration: none;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] dialog.sheet .item:active { background: var(--selection); }
+body[data-phone] dialog.sheet .item:focus-visible { outline: 1px dashed var(--accent); outline-offset: -2px; }
+body[data-phone] dialog.sheet .item.cancel { justify-content: center; margin-top: 6px; color: var(--muted); background: var(--raised); }
+body[data-phone] dialog.sheet.top .item.cancel { flex: none; margin: 0; }
+body[data-phone] dialog.sheet hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px dashed var(--border); }
+body[data-phone] dialog.sheet .station .ico { flex: none; width: 20px; height: 20px; color: var(--muted); }
+body[data-phone] dialog.sheet .station[aria-current] { color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, var(--bg)); font-weight: bold; }
+body[data-phone] dialog.sheet .station[aria-current] .ico { color: var(--accent); }
+body[data-phone] dialog.sheet .station .ct { margin-left: auto; color: var(--accent); }
+body[data-phone] dialog.sheet input[type=search] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  padding: 0 1.5ch;
+  font: 16px var(--font);
+  color: var(--fg);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+body[data-phone] dialog.sheet input[type=search]:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+
+/* The other dialogs (the attention chooser, sync details, the viewer)
+   stay centred, inside the safe areas, their buttons thumb-sized. */
+body[data-phone] dialog:not(.sheet):modal {
+  top: env(safe-area-inset-top);
+  bottom: env(safe-area-inset-bottom);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px);
+}
+/* No keys to show on the phone: the buttons are the way. */
+body[data-phone] dialog:is(#attn, #unsub) kbd { display: none; }
+body[data-phone] dialog#attn ol.levels button { min-height: 48px; grid-template-columns: minmax(0, 14ch) minmax(0, 1fr); gap: 1ch; align-items: center; }
+body[data-phone] dialog:is(#unsub, #attn) .actions button { min-height: 44px; padding: 0 1.5ch; }
+/* A row's Actions: the sheet a hold opens, for whoever can only click
+   (VoiceOver, a keyboard). Never drawn; the row shows its focus. */
+body[data-phone] .row { position: relative; }
+body[data-phone] .row > .acts {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+body[data-phone] .row:has(> .acts:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
