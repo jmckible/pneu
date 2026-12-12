@@ -20,7 +20,7 @@ import (
 const (
 	serverNode = "nSERVER1CNTRL"
 	clientNode = "nCLIENT1CNTRL"
-	ourUser    = int64(131792011117475)
+	ourUser    = int64(424242424242)
 )
 
 // fakeAPI is tailscaled: a status, and a whois that by default vouches for

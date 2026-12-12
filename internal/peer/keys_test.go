@@ -95,7 +95,7 @@ func TestParseAddRequest(t *testing.T) {
 	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	good := selfSigned(t, p256, &p256.PublicKey)
 	other := selfSigned(t, p256, &p256.PublicKey)
-	base := map[string]any{"name": "macbook", "node": "nV6M3oJKo721CNTRL", "origin": "http://pneu.localhost:7317", "cert": good}
+	base := map[string]any{"name": "macbook", "node": "nLAPTOP1CNTRL", "origin": "http://pneu.localhost:7317", "cert": good}
 	with := func(k string, v any) string {
 		m := map[string]any{}
 		for kk, vv := range base {
@@ -111,7 +111,7 @@ func TestParseAddRequest(t *testing.T) {
 
 	req, r, err := ParseAddRequest(strings.NewReader(with("name", "macbook")))
 	c, _ := ParseCertPEM(good)
-	if err != nil || req.Name != "macbook" || r.SPKI != SPKI(c) || r.Node != "nV6M3oJKo721CNTRL" || r.Origin != "http://pneu.localhost:7317" {
+	if err != nil || req.Name != "macbook" || r.SPKI != SPKI(c) || r.Node != "nLAPTOP1CNTRL" || r.Origin != "http://pneu.localhost:7317" {
 		t.Fatalf("good: %+v %+v %v", req, r, err)
 	}
 

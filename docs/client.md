@@ -63,7 +63,7 @@ both `accounts` and `server`.
 
 // client (laptop)
 { "port": 7317,
-  "server": { "ssh": "server", "node": "nxzXSZ2TfK11CNTRL", "port": 7320 } }
+  "server": { "ssh": "server", "node": "nSERVER1CNTRL", "port": 7320 } }
 ```
 
 `server.ssh` is the SSH target the user typed at pairing. The server's

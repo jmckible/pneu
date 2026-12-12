@@ -27,7 +27,7 @@ import (
 const (
 	ServerNode = "nSERVER1CNTRL"
 	ClientNode = "nCLIENT1CNTRL"
-	User       = int64(131792011117475)
+	User       = int64(424242424242)
 )
 
 // API is the client's tailscaled: Running, the server's node online at

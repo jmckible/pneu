@@ -70,7 +70,7 @@ func hashOf(gen uint64, peers []Record) string {
 
 var (
 	nameRE = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$`)
-	// Tailscale's stable node IDs are short alphanumerics ("nxzXSZ2TfK11CNTRL").
+	// Tailscale's stable node IDs are short alphanumerics ("nSERVER1CNTRL").
 	nodeRE = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
 	spkiRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
