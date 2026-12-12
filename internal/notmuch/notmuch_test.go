@@ -511,3 +511,103 @@ func TestOldestMatch(t *testing.T) {
 		t.Error("a bad query isn't an error")
 	}
 }
+
+// A group's Where is judged as its line runs: a line sees the lines before
+// it, and a message that doesn't match is left alone.
+func TestTagGroupsWhere(t *testing.T) {
+	a := setup(t)
+	ctx := context.Background()
+	err := a.TagGroups(ctx, []TagGroup{
+		{Changes: []string{"+x"}, IDs: []string{"a1@example.com"}},
+		{Changes: []string{"+y"}, IDs: []string{"a1@example.com", weirdID}, Where: "tag:x"},
+		{Changes: []string{"+z"}, IDs: []string{weirdID}, Where: "tag:inbox and not tag:x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.MessageTags(ctx, IDsQuery([]string{"a1@example.com", weirdID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a1, w := got["a1@example.com"], got[weirdID]; !slices.Contains(a1, "y") || slices.Contains(w, "y") || !slices.Contains(w, "z") {
+		t.Fatalf("tags %v", got)
+	}
+}
+
+// MessageTags counts Spam and Trash, and reads while another process holds
+// the write lock (a gmi pull): it never waits on it.
+func TestMessageTags(t *testing.T) {
+	a := setup(t)
+	ctx := context.Background()
+	if err := a.Tag(ctx, []string{"+trash"}, []string{weirdID}); err != nil {
+		t.Fatal(err)
+	}
+	release := holdLock(t, a)
+	defer release()
+	c, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	got, err := a.MessageTags(c, IDsQuery([]string{weirdID, "a1@example.com", "nobody@example.com"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !slices.Contains(got[weirdID], "trash") || !slices.Contains(got["a1@example.com"], "inbox") {
+		t.Fatalf("tags %v", got)
+	}
+}
+
+// A tag write killed on its deadline commits nothing, even under an
+// inherited XAPIAN_FLUSH_THRESHOLD that would have Xapian commit every
+// 100 changes: the write sets its own. The wrapper hands notmuch the
+// first 300 lines and then holds its stdin open, so the deadline's
+// SIGKILL lands mid-batch.
+func TestTagKilledCommitsNothing(t *testing.T) {
+	a := setup(t)
+	dir := t.TempDir()
+	mail := filepath.Join(filepath.Dir(a.ConfigPath), "mail", "cur")
+	var ids []string
+	for i := range 400 {
+		id := fmt.Sprintf("bulk%d@example.com", i)
+		ids = append(ids, id)
+		msg := fmt.Sprintf("From: b@example.com\nTo: me@example.com\nSubject: bulk %d\nDate: Mon, 01 Jan 2024 10:00:00 +0000\nMessage-ID: <%s>\n\nb\n", i, id)
+		if err := os.WriteFile(filepath.Join(mail, fmt.Sprintf("bulk%d:2,", i)), []byte(msg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.run(context.Background(), nil, "new", "--quiet"); err != nil {
+		t.Fatal(err)
+	}
+	real, err := exec.LookPath(Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "notmuch")
+	body := `#!/bin/sh
+fifo=` + dir + `/fifo
+rm -f "$fifo"; mkfifo "$fifo"
+exec 3<&0
+( head -n 300 <&3; exec sleep 30 </dev/null 3<&- ) >"$fifo" 2>/dev/null &
+echo $! >` + dir + `/feeder
+exec "` + real + `" "$@" <"$fifo" 3<&-
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(filepath.Join(dir, "feeder")); err == nil {
+			exec.Command("kill", strings.TrimSpace(string(b))).Run()
+		}
+	})
+	t.Setenv("XAPIAN_FLUSH_THRESHOLD", "100")
+	saved := Binary
+	Binary = script
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err = a.Tag(ctx, []string{"+killed"}, ids)
+	cancel()
+	Binary = saved
+	if !errors.Is(err, ErrLocked) {
+		t.Fatalf("want the deadline's ErrLocked, got %v", err)
+	}
+	if n, err := a.Count(context.Background(), "tag:killed", false); err != nil || n != 0 {
+		t.Fatalf("a killed write committed %d messages (%v)", n, err)
+	}
+}

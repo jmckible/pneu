@@ -668,7 +668,7 @@ and build order; this file is the working contract. Read PLAN.md before touching
   within 30 minutes before `Options.Now`, and confirmed by notmuch just
   before the commit. Later verdicts carry it; a re-decision may remove
   it, and nothing ever adds one. pneu's own inbox writes are quiet in
-  memory: `web.Server.applyTag` calls `Engine.Quiet` before any write
+  memory: `web.Server.quiet` calls `Engine.Quiet` before any write
   adding `inbox`, and `Quiet` never waits on the store or fails. A
   verdict dropped within the hour of its making goes quiet too.
   Inventing an arrival is the failure to avoid; losing one is accepted.
@@ -700,7 +700,8 @@ and build order; this file is the working contract. Read PLAN.md before touching
   execs gmi with the lock fd inherited, so gmi holds the lock for its own life.
 - lieer semantics that matter (verified against upstream docs): tags `inbox`,
   `unread`, `flagged`, `trash`, `spam`, `sent`, `draft` map to labels. Archive is
-  `-inbox`. Trash is `+trash -inbox` — only one of inbox/spam/trash may be set.
+  `-inbox`. Only one of inbox/spam/trash may be set, so trash is `+trash -inbox
+  -spam` and spam `+spam -inbox -trash`.
   `gmi send -t` reads RFC822 from stdin. Push refuses, without `-f`, any
   message whose Gmail historyId is above lieer's last pull ("remote has
   changed, will not update"), and the pull that follows overwrites the local

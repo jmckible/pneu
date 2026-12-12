@@ -216,7 +216,7 @@ if [[ $engine == chromium ]]; then
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
-    --virtual-time-budget=300000 --log-net-log="$tmp/net.json" \
+    --virtual-time-budget=1200000 --log-net-log="$tmp/net.json" \
     --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
     echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
   netin="$tmp/net.json"

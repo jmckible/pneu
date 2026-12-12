@@ -53,7 +53,12 @@ func realServer(t *testing.T, keys linktest.Keys) (int, *web.Server) {
 // given, also giving the peer listener.
 func realPeerServer(t *testing.T, keys linktest.Keys, api tailscale.API, wrap func(http.Handler) http.Handler) (int, *web.Server, *peer.Server) {
 	t.Helper()
-	env := testmail.Setup(t)
+	return realPeerServerOn(t, testmail.Setup(t), keys, api, wrap)
+}
+
+// realPeerServerOn is realPeerServer on env's mail.
+func realPeerServerOn(t *testing.T, env testmail.Env, keys linktest.Keys, api tailscale.API, wrap func(http.Handler) http.Handler) (int, *web.Server, *peer.Server) {
+	t.Helper()
 	var accounts []notmuch.Account
 	for _, a := range env.Accounts {
 		accounts = append(accounts, notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig, Maildir: filepath.Join(a.Root, "gmail", "mail")})

@@ -139,7 +139,7 @@ func (s *Server) attnSet(w http.ResponseWriter, r *http.Request) {
 	if s.attnRefused(w, acct, known) {
 		return
 	}
-	ids, err := parseIDs(f.Get("ids"))
+	ids, err := parseIDs(f.Get("ids"), maxTagIDs)
 	if err != nil {
 		tagFail(w, http.StatusBadRequest, err.Error())
 		return

@@ -12,36 +12,23 @@ const qesc = (s) => encodeURIComponent(s)
 
 test('body: form fields as tag.go reads them', () => {
   const ids = qesc('northwind/app/pull/4821@codehost.example') + ' ' + qesc('a+b@x.example');
-  const f = new URLSearchParams(T.body('archive', { account: 'work', ids, thread: '0000000000000abc' }));
+  const f = new URLSearchParams(T.body('archive', { account: 'work', ids }));
   assert.equal(f.get('action'), 'archive');
   assert.equal(f.get('account'), 'work');
-  assert.equal(f.get('thread'), '0000000000000abc');
   // The form layer hands the server the escaped tokens unchanged; PathUnescape then decodes them.
   assert.equal(f.get('ids'), ids);
   assert.deepEqual(f.get('ids').split(' ').map(decodeURIComponent),
     ['northwind/app/pull/4821@codehost.example', 'a+b@x.example']);
 });
 
-test('body: ids as array or messy string, no thread when absent', () => {
+test('body: ids as array or messy string, never a thread', () => {
   const f = new URLSearchParams(T.body('read', { account: 'p', ids: '  a%40x  b%40x ' }));
   assert.equal(f.get('ids'), 'a%40x b%40x');
-  assert.equal(f.has('thread'), false);
   assert.equal(new URLSearchParams(T.body('star', { account: 'p', ids: ['a', 'b'] })).get('ids'), 'a b');
-  // No ids at all: the field is left out (tag.go then reads thread= for archive/trash).
-  assert.equal(T.body('archive', { account: 'p', thread: 'ab' }), 'action=archive&account=p&thread=ab');
-});
-
-test('removeArgs: ids up to the cap, the thread alone past it', () => {
-  const few = Array.from({ length: T.MAX_IDS }, (_, i) => 'm' + i + '%40x').join(' ');
-  assert.deepEqual(T.removeArgs('p', few, 'ab'), { account: 'p', ids: few, thread: 'ab' });
-  const many = few + ' extra%40x';
-  assert.deepEqual(T.removeArgs('p', many, 'ab'), { account: 'p', thread: 'ab' });
-  const f = new URLSearchParams(T.body('trash', T.removeArgs('p', many, 'ab')));
-  assert.equal(f.has('ids'), false);
-  assert.equal(f.get('thread'), 'ab');
-  // Without a thread id there is nothing to fall back to: send the ids (the server refuses).
-  assert.deepEqual(T.removeArgs('p', many, ''), { account: 'p', ids: many, thread: '' });
-  assert.equal(T.MAX_IDS, 500);
+  // A thread in the opts never reaches the form: the server would take
+  // the thread as it is now, not as the page rendered it.
+  assert.equal(T.body('archive', { account: 'p', ids: 'a', thread: 'ab' }), 'action=archive&account=p&ids=a');
+  assert.equal(T.body('archive', { account: 'p', thread: 'ab' }), 'action=archive&account=p');
 });
 
 test('body: undo carries only action and id', () => {
@@ -116,14 +103,39 @@ test('retryAfter', () => {
   assert.equal(T.retryAfter('600'), 10000);
 });
 
-test('skip: trash is a no-op in trash and refused in spam', () => {
-  assert.equal(T.skip('trash', 'trash'), 'Already in trash');
-  assert.ok(T.skip('trash', 'spam'));
-  for (const v of ['inbox', 'starred', 'all', 'search', '', undefined]) assert.equal(T.skip('trash', v), '');
-  for (const v of ['spam', 'trash']) assert.equal(T.skip('archive', v), '');
-  assert.equal(T.skip('spam', 'spam'), 'Already in spam');
-  assert.ok(T.skip('spam', 'trash'));
-  for (const v of ['inbox', 'starred', 'all', 'search', '', undefined]) assert.equal(T.skip('spam', v), '');
+test('skip: a no-op in its own view; a move between Spam and Trash on the desk, refused on the phone', () => {
+  for (const phone of [false, true]) {
+    assert.equal(T.skip('trash', 'trash', phone), 'Already in trash');
+    assert.equal(T.skip('spam', 'spam', phone), 'Already in spam');
+    for (const v of ['inbox', 'starred', 'all', 'search', '', undefined]) {
+      assert.equal(T.skip('trash', v, phone), '');
+      assert.equal(T.skip('spam', v, phone), '');
+    }
+    for (const v of ['spam', 'trash']) assert.equal(T.skip('archive', v, phone), '');
+  }
+  assert.equal(T.skip('trash', 'spam', false), '');
+  assert.equal(T.skip('spam', 'trash', false), '');
+  assert.ok(T.skip('trash', 'spam', true));
+  assert.ok(T.skip('spam', 'trash', true));
+});
+
+test('sameIds: the same messages, in any order or form', () => {
+  assert.ok(T.sameIds('a%40x b%40x', ['b%40x', 'a%40x']));
+  assert.ok(T.sameIds('a%40x', 'a@x'));
+  assert.ok(!T.sameIds('a%40x b%40x', 'a%40x'));
+  assert.ok(!T.sameIds('a%40x', 'a%40x c%40x'));
+  assert.ok(!T.sameIds('a%40x', 'b%40x'));
+  assert.ok(T.sameIds('', []));
+  // An id can be any name, an inherited one included.
+  assert.ok(!T.sameIds('a%40example.org', 'a%40example.org __proto__'));
+  assert.ok(!T.sameIds('a%40example.org __proto__', 'a%40example.org'));
+  assert.ok(!T.sameIds('constructor', 'toString'));
+  assert.ok(T.sameIds('__proto__ constructor', ['constructor', '__proto__']));
+});
+
+test('uncertainLine and NOTHING_LEFT are plain sentences', () => {
+  assert.equal(T.uncertainLine('Archive'), 'Archive may have partly applied; the list is refreshed.');
+  assert.match(T.NOTHING_LEFT, /^Nothing left to undo there/);
 });
 
 test('pathKind: threads, index views, everything else', () => {
@@ -339,11 +351,12 @@ function entries(n) {
   };
 }
 const ACTIONS = ['archive', 'trash', 'spam', 'star', 'unstar', 'unread', 'read'];
+const KIND = { 'list row': 'row', 'thread page': 'thread' };
 
 test('the phone: one request with the rendered ids, never a thread, from either entry point', () => {
   for (const [where, src] of Object.entries(entries(500))) {
     for (const action of ACTIONS) {
-      const opts = T.phoneTag(T.writeArgs(action, src, true));
+      const opts = T.phoneTag(T.writeArgs(action, src, KIND[where]));
       assert.ok(opts, `${where} ${action} at 500`);
       const p = new URLSearchParams(T.body(action, opts));
       assert.equal(p.get('thread'), null, `${where} ${action}`);
@@ -356,32 +369,80 @@ test('the phone: one request with the rendered ids, never a thread, from either 
 test('the phone: past the cap it sends nothing, from either entry point', () => {
   for (const [where, src] of Object.entries(entries(501))) {
     for (const action of ACTIONS) {
-      assert.equal(T.phoneTag(T.writeArgs(action, src, true)), null, `${where} ${action} at 501`);
+      assert.equal(T.phoneTag(T.writeArgs(action, src, KIND[where])), null, `${where} ${action} at 501`);
     }
   }
   assert.match(T.TOO_MANY, /desk/);
+  assert.equal(T.MAX_IDS, 500);
 });
 
-test('the desk: as before, the thread with every write, the thread alone past the cap', () => {
-  for (const n of [500, 501]) {
+test('the desk: the rendered ids in one request up to its cap, never a thread', () => {
+  assert.equal(T.DESK_MAX_IDS, 5000);
+  for (const n of [500, 501, T.DESK_MAX_IDS]) {
     for (const [where, src] of Object.entries(entries(n))) {
       for (const action of ACTIONS) {
-        const p = new URLSearchParams(T.body(action, T.writeArgs(action, src, false)));
-        assert.equal(p.get('thread'), src.thread, `${where} ${action} ${n}`);
-        const alone = n > 500 && ['archive', 'trash', 'spam'].includes(action);
-        assert.equal(p.get('ids'), alone ? null : src.msgids, `${where} ${action} ${n}`);
+        const opts = T.deskTag(T.writeArgs(action, src, KIND[where]));
+        assert.ok(opts, `${where} ${action} at ${n}`);
+        const p = new URLSearchParams(T.body(action, opts));
+        assert.deepEqual([...p.keys()], ['action', 'account', 'ids'], `${where} ${action} ${n}`);
+        assert.equal(p.get('ids'), src.msgids, `${where} ${action} ${n}`);
       }
     }
   }
 });
 
-test('the phone: a list row unstars every message it stands for', () => {
+test('the desk: past its cap it sends nothing, from either entry point', () => {
+  for (const [where, src] of Object.entries(entries(T.DESK_MAX_IDS + 1))) {
+    for (const action of ACTIONS) {
+      assert.equal(T.deskTag(T.writeArgs(action, src, KIND[where])), null, `${where} ${action} past the cap`);
+    }
+  }
+  assert.match(T.TOO_MANY_DESK, /^Too many messages for one action: 5,000 is the most\.$/);
+});
+
+test('a list row unstars every message it rendered, star and unread what matched', () => {
   // A search that matched one of the thread's two flagged messages.
   const row = { account: 'personal', thread: 't', msgids: 'b', threadIds: 'a b' };
-  assert.deepEqual(T.phoneTag(T.writeArgs('unstar', row, true)), { account: 'personal', ids: ['a', 'b'] });
-  // Star and unread stay on what matched.
-  assert.deepEqual(T.phoneTag(T.writeArgs('star', row, true)), { account: 'personal', ids: ['b'] });
-  assert.deepEqual(T.phoneTag(T.writeArgs('unread', row, true)), { account: 'personal', ids: ['b'] });
+  for (const cap of [T.phoneTag, T.deskTag]) {
+    assert.deepEqual(cap(T.writeArgs('unstar', row, 'row')), { account: 'personal', ids: ['a', 'b'] });
+    assert.deepEqual(cap(T.writeArgs('archive', row, 'row')), { account: 'personal', ids: ['a', 'b'] });
+    assert.deepEqual(cap(T.writeArgs('star', row, 'row')), { account: 'personal', ids: ['b'] });
+    assert.deepEqual(cap(T.writeArgs('unread', row, 'row')), { account: 'personal', ids: ['b'] });
+  }
+  // The thread page's msgids are its whole thread as shown.
+  const page = { account: 'personal', thread: 't', msgids: 'a b c' };
+  assert.deepEqual(T.deskTag(T.writeArgs('unstar', page, 'thread')), { account: 'personal', ids: ['a', 'b', 'c'] });
+});
+
+test('a row without its whole thread sends nothing for a whole-thread action, never its matched ids', () => {
+  for (const threadIds of [undefined, '', '  ']) {
+    const row = { account: 'personal', thread: 't', msgids: 'b', threadIds };
+    for (const action of ['archive', 'trash', 'spam', 'unstar']) {
+      assert.equal(T.writeArgs(action, row, 'row'), null, `${action} ${JSON.stringify(threadIds)}`);
+      for (const phone of [false, true]) {
+        assert.deepEqual(T.tagArgs(action, row, 'row', phone), { refuse: T.NO_THREAD_IDS });
+      }
+    }
+    // What a row's matched ids are for still goes.
+    assert.deepEqual(T.tagArgs('star', row, 'row', false), { account: 'personal', ids: ['b'] });
+  }
+  // A thread page names its messages in msgids.
+  assert.deepEqual(T.tagArgs('archive', { account: 'p', msgids: 'a b' }, 'thread', false), { account: 'p', ids: ['a', 'b'] });
+  assert.match(T.NO_THREAD_IDS, /reload/);
+});
+
+test('tagArgs: past the cap, the sentence instead of a request, desk and phone', () => {
+  for (const n of [T.DESK_MAX_IDS + 1, 20000]) {
+    for (const [where, src] of Object.entries(entries(n))) {
+      for (const action of ACTIONS) {
+        assert.deepEqual(T.tagArgs(action, src, KIND[where], false), { refuse: T.TOO_MANY_DESK }, `${where} ${action} ${n}`);
+        assert.deepEqual(T.tagArgs(action, src, KIND[where], true), { refuse: T.TOO_MANY }, `${where} ${action} ${n}`);
+      }
+    }
+  }
+  const src = entries(T.DESK_MAX_IDS)['list row'];
+  assert.equal(T.tagArgs('archive', src, 'row', false).ids.length, T.DESK_MAX_IDS);
+  assert.deepEqual(T.tagArgs('archive', src, 'row', true), { refuse: T.TOO_MANY });
 });
 
 test('pullRefresh: the first hello never refreshes; later events and hellos do, spaced', () => {

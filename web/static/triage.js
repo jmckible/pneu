@@ -7,12 +7,16 @@
   // The server's undoDepth (tag.go). Both hold only undoable actions (read-on-
   // open is on neither), so an id this stack keeps is still on the server.
   var UNDO_CAP = 20;
-  var MAX_IDS = 500; // tag.go's maxTagIDs
+  var MAX_IDS = 500; // tag.go's maxTagIDs: the phone's cap
+  var DESK_MAX_IDS = 5000; // tag.go's maxDeskIDs
 
-  // body builds the urlencoded form tag.go reads. ids are passed through as
-  // the page carries them (data-msgids: url.QueryEscape'd, data-msgid:
-  // url.PathEscape'd); the server PathUnescapes each token after the form
-  // layer has undone URLSearchParams' own encoding.
+  // body builds the urlencoded form tag.go reads: the action, the account
+  // and the ids the page rendered, never a thread (the server would take
+  // the thread as it is now, a reply that came after the render with it).
+  // ids are passed through as the page carries them (data-msgids:
+  // url.QueryEscape'd, data-msgid: url.PathEscape'd); the server
+  // PathUnescapes each token after the form layer has undone
+  // URLSearchParams' own encoding.
   function body(action, opts) {
     opts = opts || {};
     var p = new URLSearchParams();
@@ -25,16 +29,7 @@
     var ids = Array.isArray(opts.ids) ? opts.ids.join(' ') : String(opts.ids || '');
     ids = ids.trim().split(/\s+/).filter(Boolean).join(' ');
     if (ids) p.set('ids', ids);
-    if (opts.thread) p.set('thread', opts.thread);
     return p.toString();
-  }
-
-  // removeArgs is the POST /tag opts for archive, trash or spam of a whole thread:
-  // its ids, or, past the server's id cap, the thread id alone (the one case
-  // tag.go resolves thread:X itself).
-  function removeArgs(account, ids, thread) {
-    if (splitIds(ids).length > MAX_IDS && thread) return { account: account, thread: thread };
-    return { account: account, ids: ids, thread: thread };
   }
 
   // splitIds turns a data-msgids value into its tokens.
@@ -93,20 +88,45 @@
   }
 
   // skip is why action must not be sent from view ('' to send it): trash in
-  // trash or spam in spam changes nothing, and either in the other's view
-  // would leave spam and trash both set, which lieer forbids (one of
-  // inbox/spam/trash). view is a list's data-view or a thread's data-in.
-  function skip(action, view) {
+  // trash or spam in spam changes nothing. Either from the other's view is
+  // a move (the server's trash takes spam off, and spam trash, so one of
+  // inbox/spam/trash holds, as lieer needs) on the desk; the phone's page
+  // still refuses it. view is a list's data-view or a thread's data-in.
+  function skip(action, view, phone) {
     if (action === 'trash') {
       if (view === 'trash') return 'Already in trash';
-      if (view === 'spam') return 'Spam can\'t be trashed here; Gmail deletes it after 30 days';
+      if (view === 'spam' && phone) return 'Spam can\'t be trashed here; Gmail deletes it after 30 days';
     }
     if (action === 'spam') {
       if (view === 'spam') return 'Already in spam';
-      if (view === 'trash') return 'Trash can\'t be marked spam here';
+      if (view === 'trash' && phone) return 'Trash can\'t be marked spam here';
     }
     return '';
   }
+
+  // sameIds says whether a and b (space-separated strings or arrays of
+  // escaped ids) name the same messages.
+  function sameIds(a, b) {
+    function set(x) {
+      var o = Object.create(null); // keyed by Message-ID: "__proto__" is an id too
+      splitIds(Array.isArray(x) ? x.join(' ') : x).forEach(function (id) { o[decodeId(id)] = true; });
+      return o;
+    }
+    var sa = set(a), sb = set(b);
+    var ka = Object.keys(sa), kb = Object.keys(sb);
+    return ka.length === kb.length && ka.every(function (k) { return sb[k] === true; });
+  }
+
+  // uncertainLine is what the page says when a write failed and may have
+  // partly applied (tag.go uncertain): it is never retried, and the
+  // panes are fetched again.
+  function uncertainLine(what) {
+    return what + ' may have partly applied; the list is refreshed.';
+  }
+
+  // NOTHING_LEFT: an undo found every message it would restore changed
+  // since, and restored none.
+  var NOTHING_LEFT = 'Nothing left to undo there: that mail has changed since.';
 
   // retryAfter reads a Retry-After header in seconds, bounded.
   function retryAfter(v) {
@@ -368,38 +388,50 @@
   }
 
   // writeArgs is the POST /tag opts for action from what the page
-  // rendered: src is a list row's or a thread page's dataset (account,
-  // thread, msgids, and a row's threadIds). Archive, trash and spam act on
-  // the whole thread (a row's threadIds; a thread page's msgids are its
-  // whole thread); star, unread and read on msgids, a row's matched
-  // messages. On the desk, unstar's thread lets the server take every
-  // flagged message in it, and a removal past MAX_IDS sends the thread id
-  // alone (removeArgs). On the phone (phone set) a write names only what
-  // was rendered, never a thread (tag.go refuses it there): unstar takes a
-  // row's threadIds, every message the row stands for, so a search that
-  // matched one of two flagged messages still clears the thread.
-  function writeArgs(action, src, phone) {
-    var remove = action === 'archive' || action === 'trash' || action === 'spam';
-    if (!phone) {
-      if (remove) return removeArgs(src.account, src.threadIds || src.msgids, src.thread);
-      return { account: src.account, ids: src.msgids, thread: src.thread };
-    }
-    var ids = remove || action === 'unstar' ? src.threadIds || src.msgids : src.msgids;
+  // rendered: src is a list row's dataset (kind 'row': account, msgids,
+  // threadIds) or a thread page's (kind 'thread': account, msgids, every
+  // message it shows). Archive, trash, spam and unstar act on the whole
+  // thread as rendered (a row's threadIds, a thread page's msgids), so a
+  // search that matched one of two flagged messages still clears the
+  // thread; star, unread and read on msgids, a row's matched messages.
+  // null when a row doesn't carry its whole thread: never its matched ids
+  // in its place. Desk and phone alike: one request, one undo, never a
+  // thread.
+  function writeArgs(action, src, kind) {
+    var whole = action === 'archive' || action === 'trash' || action === 'spam' || action === 'unstar';
+    var ids = whole && kind === 'row' ? src.threadIds : src.msgids;
+    if (whole && !splitIds(ids).length) return null;
     return { account: src.account, ids: ids };
   }
 
-  // TOO_MANY is what the phone says instead of sending a write past the
-  // server's cap (phoneTag).
-  var TOO_MANY = 'Too many messages for the phone: do this at the desk.';
+  // tagArgs is what a page sends for action on src (writeArgs), held to
+  // the cap (phone's or desk's), or {refuse: the sentence it says instead
+  // of sending anything}.
+  function tagArgs(action, src, kind, phone) {
+    var w = writeArgs(action, src || {}, kind);
+    if (!w) return { refuse: NO_THREAD_IDS };
+    var c = phone ? phoneTag(w) : deskTag(w);
+    return c || { refuse: phone ? TOO_MANY : TOO_MANY_DESK };
+  }
 
-  // phoneTag is opts as the phone sends them: the account and the ids,
-  // nothing else; null when the ids are more than one request takes, and
-  // the phone sends nothing (one action is one request, one undo).
-  function phoneTag(opts) {
+  var NO_THREAD_IDS = 'This row doesn\u2019t list its thread\u2019s messages: reload the page and try again.';
+
+  // What the page says instead of sending a write past the server's cap
+  // (capTag): the phone's sends the user to the desk.
+  var TOO_MANY = 'Too many messages for the phone: do this at the desk.';
+  var TOO_MANY_DESK = 'Too many messages for one action: 5,000 is the most.';
+
+  // capTag is opts as a page sends them: the account and the ids, nothing
+  // else; null when the ids are more than one request takes (max), and the
+  // page sends nothing (one action is one request, one undo).
+  function capTag(opts, max) {
     var ids = splitIds(Array.isArray(opts.ids) ? opts.ids.join(' ') : opts.ids);
-    if (ids.length > MAX_IDS) return null;
+    if (ids.length > max) return null;
     return { account: opts.account, ids: ids };
   }
+
+  function phoneTag(opts) { return capTag(opts, MAX_IDS); }
+  function deskTag(opts) { return capTag(opts, DESK_MAX_IDS); }
 
   // spacedLine is what the phone says when the server held its sync off
   // (PhoneSyncGap): it synced a moment ago, and may again in wait seconds.
@@ -427,9 +459,12 @@
   }
 
   var T = {
-    writeArgs: writeArgs, TOO_MANY: TOO_MANY, phoneTag: phoneTag, spacedLine: spacedLine, PULL_REFRESH: PULL_REFRESH, pullRefresh: pullRefresh,
-    UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, undoOutcome: undoOutcome, body: body, removeArgs: removeArgs, splitIds: splitIds, decodeId: decodeId,
+    writeArgs: writeArgs, tagArgs: tagArgs, TOO_MANY: TOO_MANY, TOO_MANY_DESK: TOO_MANY_DESK, NO_THREAD_IDS: NO_THREAD_IDS,
+    phoneTag: phoneTag, deskTag: deskTag, spacedLine: spacedLine,
+    PULL_REFRESH: PULL_REFRESH, pullRefresh: pullRefresh,
+    UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, DESK_MAX_IDS: DESK_MAX_IDS, undoOutcome: undoOutcome, body: body, splitIds: splitIds, decodeId: decodeId,
     nextIndex: nextIndex, push: push, pop: pop, parse: parse, removes: removes, skip: skip,
+    sameIds: sameIds, uncertainLine: uncertainLine, NOTHING_LEFT: NOTHING_LEFT,
     retryAfter: retryAfter, label: label, verb: verb,
     SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp, restoreIndex: restoreIndex,
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,

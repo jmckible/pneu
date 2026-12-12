@@ -1371,10 +1371,13 @@ phone; these change what the phone may ask for and how its page asks.
   ids sends `thread=` alone, and unstar with `thread=` takes every flagged
   message in the thread. On the phone `/tag` refuses any `thread=` (400),
   and the page sends exactly the ids it rendered, one action one request
-  (B1–B3 below). The desk is unchanged: it sends `thread=`
-  with every write, so its unstar always takes the thread's flagged
-  messages as they are, and its removal of a thread past 500 ids is the
-  thread form.
+  (B1–B3 below). The desk was unchanged then: it sent `thread=`
+  with every write, so its unstar took the thread's flagged messages as
+  they were, and its removal of a thread past 500 ids was the thread
+  form. It has since followed (SPEC.md, Thread page "Actions"): it sends
+  no thread, its unstar takes the flagged among the ids it rendered, one
+  write takes up to 5,000 ids, and `/tag` refuses a thread without ids
+  everywhere.
 - **A2, a hello's accounts don't refresh.** Every page started its
   download clock at zero and took hello's accounts as news, so during a
   first download's content phase every hello refreshed the list; in one

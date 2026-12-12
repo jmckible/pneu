@@ -56,8 +56,14 @@ func (e *Error) Unwrap() error { return e.Err }
 var ErrLocked = errors.New("notmuch: database write lock held")
 
 func (a Account) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	return a.runEnv(ctx, nil, stdin, args...)
+}
+
+// runEnv is run with env added last (the last value of a key wins).
+// ctx's end kills notmuch with SIGKILL (exec.CommandContext's default).
+func (a Account) runEnv(ctx context.Context, env []string, stdin io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, Binary, args...)
-	cmd.Env = append(os.Environ(), "NOTMUCH_CONFIG="+a.ConfigPath)
+	cmd.Env = append(append(os.Environ(), "NOTMUCH_CONFIG="+a.ConfigPath), env...)
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -232,6 +238,33 @@ func (a Account) MessageIDsPage(ctx context.Context, query string, opts SearchOp
 		return nil, err
 	}
 	return out, nil
+}
+
+// AllMessageIDs is MessageIDs counting every message: none is left out for
+// search.exclude_tags (spam and trash), as a query naming its own ids
+// needs.
+func (a Account) AllMessageIDs(ctx context.Context, query string) ([]string, error) {
+	var out []string
+	if err := a.runJSON(ctx, &out, "search", "--format=json", "--output=messages", "--sort=newest-first", "--exclude=false", "--", query); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MessageTags is every message matching query with its tags, Spam and
+// Trash included (no search.exclude_tags), from one `notmuch show` without
+// bodies: a read, which never waits on the write lock (`notmuch dump`
+// does).
+func (a Account) MessageTags(ctx context.Context, query string) (map[string][]string, error) {
+	msgs, err := a.Headers(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	got := make(map[string][]string, len(msgs))
+	for _, m := range msgs {
+		got[m.ID] = m.Tags
+	}
+	return got, nil
 }
 
 // IDsQuery is a query matching exactly the given Message-IDs.
@@ -643,32 +676,68 @@ func isLockErr(stderr string) bool {
 		strings.Contains(stderr, "Unable to get write lock")
 }
 
+// TagGroup is tag changes and the messages they apply to. Where, when
+// set, is a query each message must also match, judged by notmuch as its
+// line runs, under the write lock (a line's query sees the lines before
+// it): a message that doesn't match is left as it is.
+type TagGroup struct {
+	Changes []string
+	IDs     []string
+	Where   string
+}
+
+// FlushThreshold is the XAPIAN_FLUSH_THRESHOLD every tag write runs with,
+// whatever the environment says: far above a write's size, so Xapian
+// commits only when notmuch closes the database. A write killed on its
+// deadline (SIGKILL, run) then commits nothing; one that fails on its own
+// still closes the database and commits what it did.
+const FlushThreshold = "1000000"
+
 // Tag applies changes ("+inbox", "-unread") to exactly the given messages.
+func (a Account) Tag(ctx context.Context, changes []string, messageIDs []string) error {
+	return a.TagGroups(ctx, []TagGroup{{Changes: changes, IDs: messageIDs}})
+}
+
+// TagGroups applies each group's changes to exactly its messages, in one
+// `notmuch tag --batch` run (a line a message, on stdin).
 //
 // Xapian has one writer. notmuch built with retry_lock (the Arch package is)
 // blocks until the lock frees; other builds fail with "already locked", which
 // is retried with backoff. Either way the wait is bounded by ctx or TagTimeout,
-// and running out returns ErrLocked. Killing notmuch while it waits for the
-// lock is safe: nothing has been written.
-func (a Account) Tag(ctx context.Context, changes []string, messageIDs []string) error {
-	if len(changes) == 0 || len(messageIDs) == 0 {
-		return nil
-	}
-	var ops strings.Builder
-	for _, c := range changes {
-		if len(c) < 2 || (c[0] != '+' && c[0] != '-') {
-			return fmt.Errorf("notmuch: bad tag change %q", c)
-		}
-		ops.WriteByte(c[0])
-		ops.WriteString(encodeTag(c[1:]))
-		ops.WriteByte(' ')
-	}
+// and running out returns ErrLocked. Killing notmuch is safe while it
+// waits for the lock and, with FlushThreshold, while it writes: nothing is
+// committed. An error of notmuch's own mid-batch (a line it refuses) is
+// another matter: it closes the database, committing the lines before,
+// and may go on to later ones. A caller that must know reads the messages
+// again.
+func (a Account) TagGroups(ctx context.Context, groups []TagGroup) error {
 	var batch bytes.Buffer
-	for _, id := range messageIDs {
-		if id == "" || strings.ContainsAny(id, "\r\n\x00") {
-			return fmt.Errorf("notmuch: bad message id %q", id)
+	for _, g := range groups {
+		if len(g.Changes) == 0 {
+			continue
 		}
-		fmt.Fprintf(&batch, "%s-- %s\n", ops.String(), idQuery(id))
+		var ops strings.Builder
+		for _, c := range g.Changes {
+			if len(c) < 2 || (c[0] != '+' && c[0] != '-') {
+				return fmt.Errorf("notmuch: bad tag change %q", c)
+			}
+			ops.WriteByte(c[0])
+			ops.WriteString(encodeTag(c[1:]))
+			ops.WriteByte(' ')
+		}
+		for _, id := range g.IDs {
+			if id == "" || strings.ContainsAny(id, "\r\n\x00") {
+				return fmt.Errorf("notmuch: bad message id %q", id)
+			}
+			q := idQuery(id)
+			if g.Where != "" {
+				q += " and (" + g.Where + ")"
+			}
+			fmt.Fprintf(&batch, "%s-- %s\n", ops.String(), q)
+		}
+	}
+	if batch.Len() == 0 {
+		return nil
 	}
 
 	if _, ok := ctx.Deadline(); !ok {
@@ -678,7 +747,7 @@ func (a Account) Tag(ctx context.Context, changes []string, messageIDs []string)
 	}
 	delay := 50 * time.Millisecond
 	for {
-		_, err := a.run(ctx, bytes.NewReader(batch.Bytes()), "tag", "--batch")
+		_, err := a.runEnv(ctx, []string{"XAPIAN_FLUSH_THRESHOLD=" + FlushThreshold}, bytes.NewReader(batch.Bytes()), "tag", "--batch")
 		if err == nil {
 			return nil
 		}

@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"sync"
@@ -87,13 +88,36 @@ func (s *Server) viewLabel() viewLabel {
 // list and open thread.
 func (s *Server) ViewChanged() { s.viewChanged("", nil) }
 
+// MaxViewThreads and MaxViewData bound the threads a `view` names, by
+// count and by their encoded size: a client daemon drops a view naming more
+// than MaxViewThreads, and any event past client.MaxEvent (64 KiB, this and
+// the event's other fields and framing). One write can name more (5,000
+// messages in as many threads); its view then names none, which every page
+// reads as "anything may have changed".
+const (
+	MaxViewThreads = 1000
+	MaxViewData    = 60 << 10
+)
+
+// ViewThreads is threads as a view may name them: all of them, or nil past
+// MaxViewThreads or MaxViewData.
+func ViewThreads(threads []ThreadRef) []ThreadRef {
+	if len(threads) > MaxViewThreads {
+		return nil
+	}
+	if b, err := json.Marshal(threads); err != nil || len(b) > MaxViewData {
+		return nil
+	}
+	return threads
+}
+
 // viewChanged bumps the generation and broadcasts `view`, returning the new
 // label (the writing page's response carries it).
 func (s *Server) viewChanged(from string, threads []ThreadRef) viewLabel {
 	s.view.mu.Lock()
 	defer s.view.mu.Unlock()
 	s.view.gen++
-	s.Hub.Broadcast("view", ViewEvent{Epoch: s.view.epoch, Gen: s.view.gen, From: from, Threads: threads})
+	s.Hub.Broadcast("view", ViewEvent{Epoch: s.view.epoch, Gen: s.view.gen, From: from, Threads: ViewThreads(threads)})
 	return viewLabel{s.view.epoch, s.view.gen}
 }
 

@@ -49,12 +49,12 @@ const (
 	// maxAccounts bounds hello's account set and status.json's accounts;
 	// maxSenders the status doc's sender names; maxText every string in
 	// the status doc, maxEventText the longer ones relayed to pages (an
-	// account's last error). maxThreads bounds a view's thread list.
+	// account's last error). A view's thread list is bounded by the
+	// server's own web.MaxViewThreads, so no valid write is dropped.
 	maxAccounts  = 16
 	maxSenders   = 5
 	maxText      = 128
 	maxEventText = 512
-	maxThreads   = 1000
 	// StreamMin and StreamMax bound the upstream stream's reconnect
 	// backoff; Healthy is how long a stream must last before it resets:
 	// a valid hello alone doesn't, or a server could hello, flood, and be
@@ -948,7 +948,7 @@ func rawString(raw json.RawMessage) (string, bool) {
 // cleanView holds a view to shape: from a window id or nothing, threads
 // bounded, each in a set account with a notmuch thread id.
 func cleanView(e web.ViewEvent, set map[string]bool) (web.ViewEvent, bool) {
-	if e.From != "" && !windowRE.MatchString(e.From) || len(e.Threads) > maxThreads {
+	if e.From != "" && !windowRE.MatchString(e.From) || len(e.Threads) > web.MaxViewThreads {
 		return web.ViewEvent{}, false
 	}
 	v := web.ViewEvent{Epoch: e.Epoch, Gen: e.Gen, From: e.From}

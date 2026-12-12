@@ -658,16 +658,59 @@ it unknown and uncached. An unpaged list never asks.
   mailto as a body click does), `Esc` closes; scrolling, resizing or moving
   the cursor closes them. docs/actions.md.
 - **Actions** (`a` `#` `!` `s`) apply to the whole thread and return to the
-  list at the same cursor position.
+  list at the same cursor position. "The whole thread" is the messages the
+  page rendered (a row's `data-thread-ids`, the thread page's
+  `data-msgids`), never the thread as it is when the write lands: a reply
+  that arrived since is left as it is. A key typed in the thread pane of
+  the split takes the pane's messages, at the keypress, not its row's.
+  Star takes the newest of them; unstar every flagged one. One action is
+  one request and one `z`: the desk sends up to 5,000 ids (the phone 500),
+  and past that, or for a row that doesn't list its whole thread, sends
+  nothing and says so. `POST /tag` refuses a thread without ids. The
+  server reads those ids' tags first (Spam and Trash counted); if the
+  action would change none, it writes nothing and offers no `z`.
+  Otherwise it writes the action's whole move to every id the account
+  holds, in one batch: archive `-inbox`, trash `+trash -inbox -spam`,
+  spam `+spam -inbox -trash`, star `+flagged`; unstar `-flagged` only to
+  the ids the read found flagged, so its replay after a sync can't clear
+  a star a pull brought in on another message. A
+  message already so is left untouched (notmuch skips it), and whatever
+  a pull changed since the page rendered, the message ends in one of
+  inbox, spam or trash. `z` puts back what the read said the action
+  changed, message by message (a sent reply archived with its thread
+  stays out of the inbox; trash from Spam goes back to Spam), and only on
+  a message still as the action left it: every tag it added still there,
+  every tag it removed still gone, and, where it puts mail back in a
+  mailbox, in no other. notmuch judges that inside the write, so a
+  message moved meanwhile is skipped, never resurrected. Once that write
+  succeeds it is noted for the sync replay at once, for every message it
+  was given; a read after it decides only what the answer names: what
+  was restored, and if nothing was, the `z` is spent and the page says
+  "Nothing left to undo there: that mail has changed since" and fetches
+  again. Known limits: a write that lands between the read and ours can
+  make the undo record slightly off (it then restores a little less, or
+  skips a message), though the write itself is never off; and a pull
+  that changes a message between the undo's write and its replay can
+  see the replay apply the undo again, as before this change.
+  A write that fails is read back. If none of its changes holds, it is
+  a plain failure (`locked`, retried once, when a pull held the
+  database). If some hold, ours or another writer's, or the read fails,
+  it is `uncertain`: no `z`, no sync replay, an unnamed `view`, and the
+  page says the action may have partly applied, fetches again and never
+  retries. An undo that fails that way is dropped; one that failed plainly
+  stays for `z` again. A write naming more threads than a `view`
+  carries (1,000, or 60 KiB) sends an unnamed one, which every page
+  takes as "anything may have changed".
 - **Reply** is an inline box under the last message: `r` (all) or `R` (sender) opens it with the
   quote prefilled, `Ctrl+Enter` sends, `Esc` discards with confirmation if
   non-empty. Sending pulls, and the sent message appears in the thread.
-- **Spam** is `+spam -inbox` only, undone by `-spam +inbox`. Gmail's
-  classifier takes the signal; there is no block (the API has none, and a
-  filter needs a scope lieer doesn't ask for). Use `Open in Gmail` to block.
-- **Trash from the Spam view, and spam from the Trash view,** are refused
-  client-side because lieer allows only one of inbox/spam/trash; supporting
-  them needs variants that also drop the other tag, with undo restoring it.
+- **Spam** is `+spam -inbox -trash`, undone by putting back what it
+  changed. Gmail's classifier takes the signal; there is no block (the
+  API has none, and a filter needs a scope lieer doesn't ask for). Use
+  `Open in Gmail` to block.
+- **Trash from the Spam view, and spam from the Trash view,** move the
+  mail on the desk (trash takes `spam` off, spam takes `trash`), and `z`
+  moves it back. The phone's page still refuses them.
 
 ## Compose page
 

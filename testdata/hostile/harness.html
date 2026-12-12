@@ -1167,6 +1167,287 @@ body { margin: 0; font: 13px monospace; }
     for (const layout of ['narrow', 'split']) results.push(await viewChecks(pageHTML, plain, layout));
     results.push(await pushChecks(pageHTML, plain));
     results.push(...await attnChecks(pageHTML));
+    results.push(...await triageChecks(pageHTML));
+    return results;
+  }
+
+  // triageChecks: what a triage key posts (app.js listRemove, threadRemove,
+  // listToggle; triage.js tagArgs). The ids are taken where the key was
+  // typed, at the keypress: the thread pane's messages in the split, not
+  // its row's, which may differ (a spam message the pane hides, a reply the
+  // row was rendered before). A row past the cap, or without its whole
+  // thread, sends nothing and says so. An unstar on Starred fetches the
+  // list again.
+  async function triageChecks(pageHTML) {
+    const results = [];
+    const listHTML = await (await fetch('app-list.html')).text();
+    const bodies = { '/body/personal/h2@hostile.test': { html: '<!DOCTYPE html><html><body><p>triage</p><p style="height:400px">tall</p></body></html>', cids: {} } };
+    const epoch = '00000000000000e1';
+    const pane = 'h1%40hostile.test h2%40hostile.test';
+    const rowA1 = 'data-thread-ids="' + pane + '"';
+    if (!listHTML.includes(rowA1)) throw new Error('app-list.html: row a1 has no data-thread-ids');
+    // Row a1 as rendered before the pane: a spam message h9 the pane hides,
+    // and no h2 (the reply came after the row).
+    const stale = listHTML.replace(rowA1, 'data-thread-ids="h1%40hostile.test h9%40hostile.test"');
+    const many = (n) => Array.from({ length: n }, (_, i) => 'm' + i + '%40hostile.test').join(' ');
+    const rowA2 = 'data-thread-ids="h3%40hostile.test"';
+    if (!listHTML.includes(rowA2)) throw new Error('app-list.html: row a2 has no data-thread-ids');
+    const ok = { ok: true, action: 'archive', id: 'ef56', account: 'personal', ids: [], changes: ['-inbox'], epoch, gen: 7 };
+    const run = async (id, layout, list, fn, extra) => {
+      const fails = [];
+      out.textContent = 'pending: page-triage-' + id;
+      const pages = { '/': list, srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML, '/starred': list };
+      const P = await threadPage(extra && extra.thread || pageHTML, layout, bodies,
+        Object.assign({ noChip: true, frames: true, freshStorage: true, pages, answers: { '/tag': [{ body: ok }] } }, extra && extra.options));
+      try {
+        if (P.error) throw new Error(P.error);
+        const { W, D } = P;
+        const press = (target, k) => {
+          const o = { key: k, code: k.length === 1 ? 'Key' + k.toUpperCase() : k, bubbles: true, cancelable: true };
+          target.dispatchEvent(new W.KeyboardEvent('keydown', o));
+          target.dispatchEvent(new W.KeyboardEvent('keyup', o));
+        };
+        const tags = () => W.__fetches.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
+        const rows = () => [...D.querySelectorAll('main.list li.row:not(.leaving):not(.removing)')].map((li) => li.dataset.thread);
+        if (layout === 'split') {
+          for (let i = 0; i < 60 && rows().length < 2; i++) await sleep(50);
+          if (rows().length < 2) throw new Error('the list pane: ' + rows().join());
+        }
+        await fn({ W, D, press, tags, rows, fails });
+        if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
+      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      P.frame.remove();
+      results.push({ id: 'page-triage-' + id, pass: fails.length === 0, fails });
+    };
+    const status = (D) => (D.getElementById('status') || {}).textContent || '';
+
+    // Typed in the thread pane: the pane's messages. Typed in the list:
+    // the row's whole thread as it was rendered.
+    for (const [key, action] of [['a', 'archive'], ['t', 'trash'], ['!', 'spam']]) {
+      await run('split-pane-' + action, 'split', stale, async ({ D, press, tags, fails }) => {
+        press(D.querySelector('main.thread'), key);
+        await sleep(1500);
+        const t = tags();
+        if (t.length !== 1 || t[0].get('action') !== action || t[0].get('ids') !== pane || t[0].has('thread')) {
+          fails.push(key + ' in the pane posted ' + t.map(String).join(' | '));
+        }
+      });
+    }
+    await run('split-list-archive', 'split', stale, async ({ D, press, tags, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'a');
+      await sleep(1500);
+      const t = tags();
+      if (t.length !== 1 || t[0].get('ids') !== 'h1%40hostile.test h9%40hostile.test') fails.push('a in the list posted ' + t.map(String).join(' | '));
+    });
+
+    // Past the cap, or without its whole thread: nothing posted, the row
+    // kept, and the page says why.
+    const rowCases = [
+      ['5001', listHTML.replace(rowA2, 'data-thread-ids="' + many(5001) + '"'), 'a', '5,000 is the most'],
+      ['20000', listHTML.replace(rowA2, 'data-thread-ids="' + many(20000) + '"'), 'a', '5,000 is the most'],
+      ['no-thread-ids', listHTML.replace(rowA2, ''), 'a', 'reload the page'],
+      ['no-thread-ids-unstar', listHTML.replace(rowA2, '').replace('<li class="row" data-account="personal" data-thread="00000000000000a2"', '<li class="row flagged" data-account="personal" data-thread="00000000000000a2"'), 's', 'reload the page'],
+    ];
+    for (const [id, list, key, says] of rowCases) {
+      if (list === listHTML) throw new Error('triage ' + id + ': the list page was not changed');
+      await run('row-' + id, 'split', list, async ({ D, press, tags, rows, fails }) => {
+        press(D.querySelector('main.thread'), 'h');
+        await sleep(300);
+        press(D.body, 'j');
+        await sleep(300);
+        const sel = D.querySelector('main.list li.row.selected');
+        if (!sel || sel.dataset.thread !== '00000000000000a2') throw new Error('j selected ' + (sel && sel.dataset.thread));
+        press(D.body, key);
+        await sleep(1200);
+        if (tags().length) fails.push(key + ' posted ' + tags().map((b) => b.get('ids').split(' ').length + ' ids').join());
+        if (!rows().includes('00000000000000a2')) fails.push('the row was taken out');
+        if (!status(D).includes(says)) fails.push('status: ' + status(D));
+      });
+    }
+    // A thread page past the cap (narrow: the page alone).
+    const bigThread = pageHTML.replace('data-msgids="' + pane + '"', 'data-msgids="' + pane + ' ' + many(4999) + '"');
+    if (bigThread === pageHTML) throw new Error('triage: could not grow the thread page');
+    await run('thread-5001', 'narrow', listHTML, async ({ D, press, tags, fails }) => {
+      press(D.querySelector('main.thread'), 'a');
+      await sleep(1200);
+      if (tags().length) fails.push('a on a 5,001-message thread posted');
+      if (!status(D).includes('5,000 is the most')) fails.push('status: ' + status(D));
+    }, { thread: bigThread });
+
+    // A write that failed and may have partly applied (uncertain): never
+    // sent again, nothing for z to undo, the list fetched again rather
+    // than the row put back as if nothing happened, and one plain sentence.
+    const uncertain = { ok: false, error: 'uncertain', epoch, gen: 7 };
+    await run('uncertain', 'split', listHTML, async ({ W, D, press, tags, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'j');
+      await sleep(300);
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
+      const before = lists();
+      W.__serverGen = 7; // the server's pages show whatever landed
+      press(D.body, 'a');
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      if (tags().length !== 1) fails.push('posts after an uncertain answer: ' + tags().length);
+      if (lists() === before) fails.push('the list was not fetched again after an uncertain write');
+      if (status(D) !== 'Archive may have partly applied; the list is refreshed.') fails.push('status: ' + status(D));
+      press(D.body, 'z');
+      await sleep(1500);
+      if (tags().some((b) => b.get('action') === 'undo')) fails.push('z posted an undo for an uncertain write');
+      if (!status(D).includes('Nothing to undo')) fails.push('z said: ' + status(D));
+    }, { options: { answers: { '/tag': [{ status: 500, body: uncertain }] } } });
+
+    // An undo that found its mail changed since (spent): it says so, the
+    // row isn't put back from the page's copy, and the list is fetched again.
+    const spent = { ok: false, error: 'Nothing left to undo there: that mail has changed since', undo: 'gone', spent: true };
+    await run('undo-spent', 'split', listHTML, async ({ W, D, press, tags, rows, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'j');
+      await sleep(300);
+      press(D.body, 'a');
+      await sleep(1500);
+      if (rows().includes('00000000000000a2')) throw new Error('a left the row');
+      // Trashed elsewhere since: the server's Inbox doesn't have it.
+      W.__pages = Object.assign({}, W.__pages, { '/': listHTML.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML });
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
+      const before = lists();
+      press(D.body, 'z');
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      const undo = tags().find((b) => b.get('action') === 'undo');
+      if (!undo || undo.get('id') !== 'ef56') fails.push('z posted ' + (undo && undo.toString()));
+      if (status(D) !== 'Nothing left to undo there: that mail has changed since.') fails.push('status: ' + status(D));
+      if (lists() === before) fails.push('the list was not fetched again after a spent undo');
+      if (rows().includes('00000000000000a2')) fails.push('the row was put back');
+      press(D.body, 'z');
+      await sleep(1200);
+      if (tags().filter((b) => b.get('action') === 'undo').length !== 1) fails.push('a second z posted another undo');
+    }, { options: { answers: { '/tag': [{ body: Object.assign({}, ok, { ids: ['h3%40hostile.test'] }) }, { status: 409, body: spent }] } } });
+
+    // D5: s s in the pane, the second queued behind the first's slow
+    // write: it unstars the messages the pane showed at the keypress, not
+    // those a refetch drew there meanwhile.
+    const grown = pageHTML.replace('data-msgids="' + pane + '"', 'data-msgids="' + pane + ' h4%40hostile.test"');
+    if (grown === pageHTML) throw new Error('triage: could not grow the thread page\'s ids');
+    const starOK = { ok: true, action: 'star', id: 'aa01', account: 'personal', ids: ['h2%40hostile.test'], changes: ['+flagged'], epoch, gen: 3 };
+    const unstarOK = { ok: true, action: 'unstar', id: 'aa02', account: 'personal', ids: ['h2%40hostile.test'], changes: ['-flagged'], epoch, gen: 6 };
+    await run('pane-star-ids', 'split', listHTML, async ({ W, D, press, tags, fails }) => {
+      const root = () => D.querySelector('main.thread');
+      const gated = () => !!(W.__gates && W.__gates.slow);
+      press(root(), 's'); // held at the server
+      for (const end = performance.now() + 3000; performance.now() < end && !gated();) await sleep(50);
+      if (!gated()) throw new Error('s posted nothing');
+      press(root(), 's');
+      // Another window wrote the thread; its page now lists a reply.
+      W.__pages = { '/': listHTML, srcdoc: grown, '/t/personal/00000000000000a1': grown };
+      W.__serverGen = 5;
+      W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 5, threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
+      const patched = () => /h4%40/.test(root() && root().dataset.msgids || '');
+      for (const end = performance.now() + 5000; performance.now() < end && !patched();) await sleep(50);
+      if (!patched()) throw new Error('the refetch did not patch data-msgids: ' + root().dataset.msgids);
+      W.__gates.slow();
+      for (const end = performance.now() + 5000; performance.now() < end && tags().length < 2;) await sleep(50);
+      const t = tags();
+      if (t.length !== 2 || t[1].get('action') !== 'unstar' || t[1].get('ids') !== pane) fails.push('s s posted ' + t.map(String).join(' | '));
+    }, { options: { answers: { '/tag': [{ body: starOK, gate: 'slow' }, { body: unstarOK }] } } });
+
+    // D6: archive typed in the pane, whose messages aren't the row's: the
+    // row leaves at once, and the list is fetched again once the write
+    // is in, so a thread the server still has in Inbox comes back.
+    await run('pane-row-mismatch', 'split', stale, async ({ W, D, press, tags, rows, fails }) => {
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
+      const before = lists();
+      press(D.querySelector('main.thread'), 'a');
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      const t = tags();
+      if (t.length !== 1 || t[0].get('ids') !== pane) fails.push('a posted ' + t.map(String).join(' | '));
+      if (lists() === before) fails.push('the list was not fetched again');
+      if (!rows().includes('00000000000000a1')) fails.push('the row the server still lists stayed out: ' + rows().join());
+    });
+
+    // E4: z after such a removal fetches the list rather than putting the
+    // guessed row back beside the one the refetch brought: one row.
+    const undoArchive = { ok: true, action: 'undo', undid: 'archive', id: 'ef56', account: 'personal', ids: [], changes: ['+inbox'], epoch, gen: 8 };
+    await run('pane-row-mismatch-undo', 'split', stale, async ({ W, D, press, tags, rows, fails }) => {
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
+      let before = lists();
+      press(D.querySelector('main.thread'), 'a');
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      const a1 = () => rows().filter((t) => t === '00000000000000a1').length;
+      if (a1() !== 1) throw new Error('the refetch should list a1 once: ' + rows().join());
+      before = lists();
+      press(D.querySelector('main.thread') || D.body, 'z');
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      if (!tags().some((b) => b.get('action') === 'undo')) fails.push('z posted no undo');
+      if (a1() !== 1) fails.push('rows after z: ' + rows().join());
+      if (lists() === before) fails.push('the list was not fetched again after z');
+    }, { options: { answers: { '/tag': [{ body: ok }, { body: undoArchive }] } } });
+
+    // E5: unstar in the pane, whose messages aren't the row's: the row
+    // isn't painted from the pane (it also stands for a flagged h9), the
+    // list is fetched again and keeps its star.
+    const flaggedStale = stale.replace('<li class="row" data-account="personal" data-thread="00000000000000a1"', '<li class="row flagged" data-account="personal" data-thread="00000000000000a1"');
+    const flaggedPane = pageHTML.replace('<article class="message collapsed" data-account="personal" data-msgid="h2@hostile.test"', '<article class="message collapsed flagged" data-account="personal" data-msgid="h2@hostile.test"');
+    if (flaggedStale === stale || flaggedPane === pageHTML) throw new Error('triage: could not flag the row or the pane');
+    const unstarPane = { ok: true, action: 'unstar', id: 'ab79', account: 'personal', ids: ['h2%40hostile.test'], changes: ['-flagged'], epoch, gen: 7 };
+    await run('pane-unstar-row', 'split', flaggedStale, async ({ W, D, press, tags, fails }) => {
+      const row = () => D.querySelector('main.list li.row[data-thread="00000000000000a1"]:not(.leaving):not(.removing)');
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
+      const before = lists();
+      W.__pages = { '/': flaggedStale, srcdoc: flaggedPane, '/t/personal/00000000000000a1': flaggedPane };
+      press(D.querySelector('main.thread'), 's');
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      const t = tags();
+      if (t.length !== 1 || t[0].get('action') !== 'unstar' || t[0].get('ids') !== pane) fails.push('s posted ' + t.map(String).join(' | '));
+      if (lists() === before) fails.push('the list was not fetched again');
+      if (!row() || !row().classList.contains('flagged')) fails.push('the row lost its star');
+    }, { thread: flaggedPane, options: { answers: { '/tag': [{ body: unstarPane }] } } });
+
+    // Trash from the Spam list on the desk: sent (the server takes spam
+    // off), and the row leaves.
+    const spamList = listHTML.replace('<main class="list" data-view="inbox">', '<main class="list" data-view="spam">');
+    await run('spam-trash', 'split', spamList, async ({ D, press, tags, rows, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'j');
+      await sleep(300);
+      press(D.body, 't');
+      await sleep(1500);
+      const t = tags();
+      if (t.length !== 1 || t[0].get('action') !== 'trash' || t[0].get('ids') !== 'h3%40hostile.test') fails.push('t posted ' + t.map(String).join(' | '));
+      if (rows().includes('00000000000000a2')) fails.push('the row stayed on Spam');
+    }, { options: { answers: { '/tag': [{ body: Object.assign({}, ok, { action: 'trash', changes: ['+trash', '-inbox', '-spam'] }) }] } } });
+
+    // Unstar on Starred: the list is fetched again, and a row with no flag
+    // left goes.
+    const starred = listHTML.replace('<main class="list" data-view="inbox">', '<main class="list" data-view="starred">')
+      .replace('<li class="row" data-account="personal" data-thread="00000000000000a2"', '<li class="row flagged" data-account="personal" data-thread="00000000000000a2"');
+    const unstar = { ok: true, action: 'unstar', id: 'ab78', account: 'personal', ids: ['h3%40hostile.test'], changes: ['-flagged'], epoch, gen: 7 };
+    await run('starred-unstar', 'split', starred, async ({ W, D, press, tags, rows, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'j');
+      await sleep(300);
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && (f.url === '/' || f.url === '/starred')).length;
+      const before = lists();
+      W.__pages = Object.assign({}, W.__pages, { '/': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), '/starred': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML });
+      press(D.body, 's');
+      // Bounded by the clock: under virtual time a sleep here may run long.
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      const t = tags();
+      if (t.length !== 1 || t[0].get('action') !== 'unstar' || t[0].get('ids') !== 'h3%40hostile.test') fails.push('s posted ' + t.map(String).join(' | '));
+      if (lists() === before) fails.push('Starred was not fetched again after the unstar');
+      if (rows().includes('00000000000000a2')) fails.push('the unstarred row stayed on Starred');
+    }, { options: { answers: { '/tag': [{ body: unstar }] } } });
     return results;
   }
 
@@ -1613,7 +1894,8 @@ body { margin: 0; font: 13px monospace; }
     // own pages, as text/html, labeled at window.__serverGen (window.__pages,
     // when the harness sets it, in their place); options.tag: POST /tag's
     // answer; options.answers: a url's JSON answers ({status, body}) in
-    // turn, the last repeating.
+    // turn, the last repeating. An answer with a gate is held until the
+    // harness calls window.__gates[gate]().
     window.__fetches = [];
     var answered = {};
     window.fetch = function (url, init) {
@@ -1626,7 +1908,12 @@ body { margin: 0; font: 13px monospace; }
       if (answers && Object.prototype.hasOwnProperty.call(answers, u)) {
         var n = answered[u] = (answered[u] || 0) + 1;
         var a = answers[u][Math.min(n, answers[u].length) - 1];
-        return Promise.resolve(new Response(JSON.stringify(a.body), { status: a.status || 200, headers: { 'Content-Type': 'application/json' } }));
+        var resp = function () { return new Response(JSON.stringify(a.body), { status: a.status || 200, headers: { 'Content-Type': 'application/json' } }); };
+        if (a.gate && n <= answers[u].length) {
+          window.__gates = window.__gates || {};
+          return new Promise(function (resolve) { window.__gates[a.gate] = function () { resolve(resp()); }; });
+        }
+        return Promise.resolve(resp());
       }
       var pages = window.__pages || (options && options.pages);
       if (pages && Object.prototype.hasOwnProperty.call(pages, u)) {

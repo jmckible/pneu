@@ -318,7 +318,7 @@ func TestTagTrashUndo(t *testing.T) {
 		t.Fatalf("sso ids %q", sso.MsgIDs)
 	}
 	resp := tagOK(t, f.s, form("account", "work", "ids", esc(sso.MsgIDs...), "action", "trash"))
-	if !slices.Equal(resp.Changes, []string{"+trash", "-inbox"}) {
+	if !slices.Equal(resp.Changes, []string{"+trash", "-inbox", "-spam"}) {
 		t.Fatalf("changes %v", resp.Changes)
 	}
 	for _, id := range sso.MsgIDs {
@@ -353,7 +353,7 @@ func TestTagSpamUndo(t *testing.T) {
 	v := f.env.Account(t, "work")
 	sso := find(t, rows(t, f.s, "/"), "[northwind/app] SSO")
 	resp := tagOK(t, f.s, form("account", "work", "ids", esc(sso.MsgIDs...), "action", "spam"))
-	if !slices.Equal(resp.Changes, []string{"+spam", "-inbox"}) || resp.ID == "" {
+	if !slices.Equal(resp.Changes, []string{"+spam", "-inbox", "-trash"}) || resp.ID == "" {
 		t.Fatalf("changes %v, undo id %q", resp.Changes, resp.ID)
 	}
 	for _, id := range sso.MsgIDs {
@@ -394,7 +394,7 @@ func TestTagStar(t *testing.T) {
 	// Oldest first in the request: the server picks by date, not position.
 	req := slices.Clone(all)
 	slices.Reverse(req)
-	resp := tagOK(t, f.s, form("account", "personal", "ids", esc(req...), "action", "star", "thread", cabin.Thread))
+	resp := tagOK(t, f.s, form("account", "personal", "ids", esc(req...), "action", "star"))
 	if !slices.Equal(resp.IDs, []string{url.QueryEscape(newest)}) {
 		t.Fatalf("starred %v want %s", resp.IDs, newest)
 	}
@@ -417,37 +417,63 @@ func TestTagStar(t *testing.T) {
 func TestTagUnstar(t *testing.T) {
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
-	k := find(t, rows(t, f.s, "/"), "Kitchen quote")
 	p.Notmuch(t, "tag", "+flagged", "--", testmail.QuoteID(kitchen1))
+	k := find(t, rows(t, f.s, "/"), "Kitchen quote")
+	if !slices.Equal(k.ThreadIDs, []string{kitchen1, kitchen2}) {
+		t.Fatalf("thread ids %q", k.ThreadIDs)
+	}
+	// A flagged reply that came after the page was drawn.
+	late := addReply(t, p, kitchen2, "kitchen-late@delgadobuild.example", "+flagged")
 
-	// The view sent only the newest id; unstar still clears the whole thread.
-	resp := tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "unstar", "thread", k.Thread))
+	// The row's unstar names the thread as it rendered (data-thread-ids):
+	// both of its flagged messages go, the late reply stays starred. A
+	// thread beside the ids (a page from before) selects nothing.
+	resp := tagOK(t, f.s, form("account", "personal", "ids", esc(k.ThreadIDs...), "action", "unstar", "thread", k.Thread))
 	if got := slices.Sorted(slices.Values(resp.IDs)); !slices.Equal(got, strings.Fields(esc(kitchen1, kitchen2))) {
 		t.Fatalf("unstarred %v", resp.IDs)
 	}
 	if has(t, p, kitchen1, "flagged") || has(t, p, kitchen2, "flagged") {
 		t.Fatal("flag left behind")
 	}
-	if rs := rows(t, f.s, "/starred"); slices.ContainsFunc(rs, func(r listRow) bool { return strings.HasPrefix(r.Subject, "Kitchen") }) {
-		t.Fatal("kitchen still starred")
+	if !has(t, p, late, "flagged") {
+		t.Fatal("unstar took a reply the page never rendered")
 	}
-	// Nothing flagged: ok, no write, no push, nothing to undo.
-	none := tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "unstar", "thread", k.Thread))
+	// Nothing flagged among them: ok, no write, no push, nothing to undo.
+	none := tagOK(t, f.s, form("account", "personal", "ids", esc(k.ThreadIDs...), "action", "unstar"))
 	if none.ID != "" || len(none.IDs) != 0 {
 		t.Fatalf("no-op unstar %+v", none)
 	}
 	if f.sync.count("personal") != 1 {
 		t.Fatalf("pushes %v", f.sync.pushes)
 	}
+	// Undo puts back exactly what the unstar took.
 	undo := tagOK(t, f.s, form("action", "undo"))
-	if undo.Undid != "unstar" || !has(t, p, kitchen1, "flagged") || !has(t, p, kitchen2, "flagged") {
+	if undo.Undid != "unstar" || !has(t, p, kitchen1, "flagged") || !has(t, p, kitchen2, "flagged") || !has(t, p, late, "flagged") {
 		t.Fatalf("undo %+v", undo)
 	}
-	// Without thread=, unstar clears the flagged among the given ids only.
+	// Fewer ids, fewer messages: the flagged among the given ids only.
 	resp = tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "unstar"))
 	if !slices.Equal(resp.IDs, []string{url.QueryEscape(kitchen2)}) || !has(t, p, kitchen1, "flagged") || has(t, p, kitchen2, "flagged") {
 		t.Fatalf("id-scoped unstar %+v", resp)
 	}
+}
+
+// addReply files a new message replying to parent in a's maildir with
+// the given tag changes, as a sync bringing it in after a page was drawn
+// would, and returns its id.
+func addReply(t *testing.T, a testmail.Account, parent, id string, tags ...string) string {
+	t.Helper()
+	msg := fmt.Sprintf("From: late@reply.example\nTo: robin@hale.example\nSubject: Re: late\nDate: Tue, 2 Jun 2026 09:00:00 +0000\nMessage-ID: <%s>\nIn-Reply-To: <%s>\nReferences: <%s>\n\nlate reply\n", id, parent, parent)
+	if err := os.WriteFile(filepath.Join(a.Root, "gmail", "mail", "cur", "late-"+strings.ReplaceAll(id, "@", "_")+":2,"), []byte(msg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.Notmuch(t, "new", "--quiet")
+	a.Notmuch(t, append(append([]string{"tag", "+inbox"}, tags...), "--", testmail.QuoteID(id))...)
+	var threads []string
+	if err := json.Unmarshal(a.Notmuch(t, "search", "--format=json", "--output=threads", "--", testmail.QuoteID(id)+" or "+testmail.QuoteID(parent)), &threads); err != nil || len(threads) != 1 {
+		t.Fatalf("the reply isn't in its parent's thread: %q %v", threads, err)
+	}
+	return id
 }
 
 var unreadAttrRE = regexp.MustCompile(`<main class="thread" data-account="([^"]*)" data-thread="([^"]*)" data-msgids="([^"]*)" data-unread-ids="([^"]*)"[^>]*>`)
@@ -611,7 +637,7 @@ func TestTagAuth(t *testing.T) {
 
 func TestTagBadRequests(t *testing.T) {
 	f := newTagFixture(t)
-	many := make([]string, maxTagIDs+1)
+	many := make([]string, maxDeskIDs+1)
 	for i := range many {
 		many[i] = fmt.Sprintf("m%d@example.com", i)
 	}
@@ -627,7 +653,8 @@ func TestTagBadRequests(t *testing.T) {
 		"bad escape":      form("account", "personal", "ids", "a%zzb@x", "action", "archive"),
 		"long id":         form("account", "personal", "ids", esc(strings.Repeat("x", maxIDBytes-1)+"@y"), "action", "archive"),
 		"too many ids":    form("account", "personal", "ids", esc(many...), "action", "archive"),
-		"bad thread":      form("account", "personal", "ids", esc(kitchen1), "action", "unstar", "thread", "x or tag:inbox"),
+		"thread alone":    form("account", "personal", "thread", "0000000000000abc", "action", "archive"),
+		"empty thread":    form("account", "personal", "ids", " ", "thread", "", "action", "archive"),
 		"star missing":    form("account", "personal", "ids", esc("nope@example.com"), "action", "star"),
 		"star elsewhere":  form("account", "work", "ids", esc(kitchen1), "action", "star"),
 	}
@@ -641,11 +668,11 @@ func TestTagBadRequests(t *testing.T) {
 		t.Fatalf("pushes %v", f.sync.pushes)
 	}
 	// A bare '+' is a literal plus (PathUnescape), never a space.
-	if r := tagOK(t, f.s, form("account", "personal", "ids", "a+b@x", "action", "archive")); !slices.Equal(r.IDs, []string{"a%2Bb%40x"}) {
-		t.Fatalf("plus id %v", r.IDs)
+	if ids, err := parseIDs("a+b@x a%2Bb%40x", maxDeskIDs); err != nil || !slices.Equal(ids, []string{"a+b@x"}) {
+		t.Fatalf("plus id %q %v", ids, err)
 	}
 	// The limits themselves are allowed.
-	tagOK(t, f.s, form("account", "personal", "ids", esc(many[:maxTagIDs]...), "action", "archive"))
+	tagOK(t, f.s, form("account", "personal", "ids", esc(many[:maxDeskIDs]...), "action", "archive"))
 	tagOK(t, f.s, form("account", "personal", "ids", esc(strings.Repeat("x", maxIDBytes-2)+"@y"), "action", "archive"))
 }
 
@@ -690,6 +717,7 @@ func TestStatus(t *testing.T) {
 func bigThread(t *testing.T, a testmail.Account, n int) (string, []string) {
 	t.Helper()
 	dir := filepath.Join(a.Root, "gmail", "mail", "cur")
+	start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	var ids []string
 	for i := range n {
 		id := fmt.Sprintf("big-%03d@thread.example", i)
@@ -698,7 +726,8 @@ func bigThread(t *testing.T, a testmail.Account, n int) (string, []string) {
 		if i > 0 {
 			hdr = "In-Reply-To: <big-000@thread.example>\nReferences: <big-000@thread.example>\n"
 		}
-		msg := fmt.Sprintf("From: a@thread.example\nTo: robin@hale.example\nSubject: big\nDate: Mon, 1 Jun 2026 10:%02d:%02d +0000\nMessage-ID: <%s>\n%s\nbody %d\n", i/60, i%60, id, hdr, i)
+		date := start.Add(time.Duration(i) * time.Second).Format(time.RFC1123Z)
+		msg := fmt.Sprintf("From: a@thread.example\nTo: robin@hale.example\nSubject: big\nDate: %s\nMessage-ID: <%s>\n%s\nbody %d\n", date, id, hdr, i)
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("big%04d:2,S", i)), []byte(msg), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -734,52 +763,92 @@ func countingNotmuch(t *testing.T) func() int {
 	}
 }
 
-func TestTagThreadTooLongForIDs(t *testing.T) {
+// A thread of maxDeskIDs messages is one write from the desk: the ids the
+// page rendered, one notmuch run, one undo entry. A thread stands for
+// nothing: alone it is refused, and a reply that came after the render is
+// left as it is.
+func TestTagLargeThread(t *testing.T) {
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
-	thread, ids := bigThread(t, p, 600)
+	thread, ids := bigThread(t, p, maxDeskIDs)
+	r := find(t, rows(t, f.s, "/"), "big")
+	if r.Thread != thread || len(r.ThreadIDs) != maxDeskIDs {
+		t.Fatalf("row %s with %d ids", r.Thread, len(r.ThreadIDs))
+	}
+	late := addReply(t, p, ids[0], "big-late@thread.example")
+	inbox := func() string {
+		return strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "thread:"+thread+" and tag:inbox")))
+	}
 	count := countingNotmuch(t)
 
-	// Explicit ids stay capped.
-	if w := post(f.s, form("account", "personal", "ids", esc(ids...), "action", "archive")); w.Code != http.StatusBadRequest {
-		t.Fatalf("600 explicit ids: %d", w.Code)
-	}
-	// thread= alone is only for archive and trash.
-	for _, action := range []string{"star", "unstar", "read", "unread"} {
-		if w := post(f.s, form("account", "personal", "thread", thread, "action", action)); w.Code != http.StatusBadRequest {
+	// A thread alone, for any action, writes nothing.
+	for action := range tagActions {
+		if w := post(f.s, form("account", "personal", "thread", thread, "action", action)); w.Code != http.StatusBadRequest ||
+			strings.TrimSpace(w.Body.String()) != `{"ok":false,"error":"a write names messages, not a thread"}` {
 			t.Fatalf("%s by thread: %d %s", action, w.Code, w.Body)
 		}
 	}
-	if w := post(f.s, form("account", "personal", "thread", "00000000deadbeef", "action", "archive")); w.Code != http.StatusBadRequest {
-		t.Fatalf("unknown thread: %d", w.Code)
+	// One more id than a write takes: refused whole.
+	if w := post(f.s, form("account", "personal", "ids", esc(append(slices.Clone(ids), late)...), "action", "archive")); w.Code != http.StatusBadRequest {
+		t.Fatalf("%d ids: %d", maxDeskIDs+1, w.Code)
+	}
+	if n := count(); n != 0 || inbox() != fmt.Sprint(maxDeskIDs+1) || len(f.sync.noted("personal")) != 0 {
+		t.Fatalf("a refused write wrote: %d runs, %s in the inbox", n, inbox())
 	}
 
-	before := count()
-	resp := tagOK(t, f.s, form("account", "personal", "thread", thread, "action", "archive"))
-	if len(resp.IDs) != 600 || resp.ID == "" {
-		t.Fatalf("archived %d ids, undo id %q", len(resp.IDs), resp.ID)
+	for _, c := range []struct{ action, tag string }{{"archive", ""}, {"spam", "spam"}, {"trash", "trash"}} {
+		before, ring := count(), len(f.s.undo.entries)
+		w := post(f.s, form("account", "personal", "ids", strings.Join(escapeIDs(r.ThreadIDs), " "), "action", c.action))
+		var resp tagResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.IDs) != maxDeskIDs || resp.ID == "" {
+			t.Fatalf("%s: %d, %d ids, undo id %q", c.action, w.Code, len(resp.IDs), resp.ID)
+		}
+		if n := count() - before; n != 1 {
+			t.Errorf("%s: %d notmuch tag runs, want 1", c.action, n)
+		}
+		if len(f.s.undo.entries) != ring+1 {
+			t.Errorf("%s: %d undo entries added", c.action, len(f.s.undo.entries)-ring)
+		}
+		// Only the late reply is still in the inbox.
+		if inbox() != "1" || !has(t, p, late, "inbox") || has(t, p, late, "spam") || has(t, p, late, "trash") {
+			t.Fatalf("%s: %s in the inbox, the late reply's tags %v", c.action, inbox(), tagsOf(t, p, late))
+		}
+		if c.tag != "" {
+			if n := strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and tag:"+c.tag))); n != fmt.Sprint(maxDeskIDs) {
+				t.Fatalf("%s reached %s", c.action, n)
+			}
+		}
+		before = count()
+		u := tagOK(t, f.s, form("action", "undo", "id", resp.ID))
+		if u.Undid != c.action || len(u.IDs) != maxDeskIDs || count()-before != 1 {
+			t.Fatalf("undo %s: %d ids, %d runs", c.action, len(u.IDs), count()-before)
+		}
+		if inbox() != fmt.Sprint(maxDeskIDs+1) || strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and (tag:spam or tag:trash)"))) != "0" {
+			t.Fatalf("undo %s left %s in the inbox", c.action, inbox())
+		}
 	}
-	if n := count() - before; n != 2 {
-		t.Errorf("%d tag invocations for 600 ids, want 2 batches", n)
-	}
-	if n := p.Notmuch(t, "count", "--", "subject:big and tag:inbox"); strings.TrimSpace(string(n)) != "0" {
-		t.Fatalf("%s still in inbox", n)
-	}
-	if got := f.sync.noted("personal"); len(got) != 600 {
+	if got := f.sync.noted("personal"); len(got) != 6*maxDeskIDs {
 		t.Fatalf("NoteWrite saw %d ids", len(got))
 	}
-	tagOK(t, f.s, form("action", "undo"))
-	if n := p.Notmuch(t, "count", "--", "subject:big and tag:inbox"); strings.TrimSpace(string(n)) != "600" {
-		t.Fatalf("undo restored %s", n)
+
+	// Past what a body holds: a plain refusal, nothing written.
+	huge := strings.Repeat(strings.Repeat("x", 900)+" ", maxDeskBody/900+1)
+	before := count()
+	if w := post(f.s, form("account", "personal", "ids", huge, "action", "archive")); w.Code != http.StatusRequestEntityTooLarge ||
+		strings.TrimSpace(w.Body.String()) != `{"ok":false,"error":"too many messages for one write"}` {
+		t.Fatalf("huge body: %d %s", w.Code, w.Body)
 	}
-	tagOK(t, f.s, form("account", "personal", "thread", thread, "action", "spam"))
-	if n := p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and tag:spam and not tag:inbox"); strings.TrimSpace(string(n)) != "600" {
-		t.Fatalf("spam reached %s", n)
+	if count() != before {
+		t.Fatal("an oversized write ran notmuch")
 	}
-	tagOK(t, f.s, form("action", "undo"))
-	tagOK(t, f.s, form("account", "personal", "thread", thread, "action", "trash"))
-	if n := p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and tag:trash and not tag:inbox"); strings.TrimSpace(string(n)) != "600" {
-		t.Fatalf("trash reached %s", n)
+
+	// The phone's cap is its own: 500, and past it nothing.
+	h := f.s.PhoneHandler(pairedPhone())
+	if w := phonePost(h, "/tag", form("account", "personal", "ids", esc(ids[:maxTagIDs+1]...), "action", "archive")); w.Code != http.StatusBadRequest {
+		t.Fatalf("phone %d ids: %d %s", maxTagIDs+1, w.Code, w.Body)
+	}
+	if w := phonePost(h, "/tag", form("account", "personal", "ids", esc(ids[:maxTagIDs]...), "action", "archive")); w.Code != http.StatusOK {
+		t.Fatalf("phone %d ids: %d %s", maxTagIDs, w.Code, w.Body)
 	}
 }
 

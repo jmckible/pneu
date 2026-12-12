@@ -158,7 +158,7 @@ func TestViewGenSend(t *testing.T) {
 // account views as of subscribing.
 func TestHelloSnapshot(t *testing.T) {
 	f := newTagFixture(t)
-	tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen1), "action", "read"))
+	tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "read"))
 	f.s.Launch() // every account queued
 	c, h := f.s.subscribe()
 	defer f.s.Hub.unsubscribe(c)
@@ -233,12 +233,12 @@ func TestPageLabelBeforeQuery(t *testing.T) {
 		before := genOf(f.s)
 		f.s.onLabel = func() {
 			f.s.onLabel = nil
-			tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "unread"))
+			tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "read"))
 		}
 		body := getOK(t, f.s, target)
 		if !strings.Contains(body, `data-gen="`+strconv.FormatUint(before, 10)+`"`) || genOf(f.s) != before+1 {
 			t.Fatalf("%s: labeled after the write (gen now %d)", target, genOf(f.s))
 		}
-		tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "read"))
+		tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "unread"))
 	}
 }

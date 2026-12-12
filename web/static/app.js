@@ -1518,6 +1518,9 @@
   var lastTag = parseInt(storage(function (s) { return s.getItem(LAST_TAG_KEY); }), 10) || 0;
   var queue = Promise.resolve();
   var held = {}; // action id -> {el, index}: rows this page removed, for undo
+  // action id -> true: a removal whose ids weren't its row's (listRemove);
+  // its row was a guess, so its undo fetches the list instead.
+  var guessed = {};
 
   function enqueue(fn) {
     var p = queue.then(function () { return ready; }).then(fn);
@@ -1529,30 +1532,42 @@
 
   // tagError is a failed write's error; err.link is a client daemon's
   // Pneu-Link outcome when the server's answer never came (fail says it).
+  // err.uncertain: the write failed and may have partly applied (tag.go
+  // uncertain): nothing of it is recorded, and its unnamed view is
+  // err.epoch/gen. err.spent: an undo found its mail changed since and
+  // restored nothing.
   function tagError(res, data) {
     var err = new Error((data && data.error) || 'HTTP ' + res.status);
     err.status = res.status;
     err.undo = data && typeof data.undo === 'string' ? data.undo : '';
     err.link = lk ? lk.outcome(res.headers, data) : '';
+    err.uncertain = !!(data && data.error === 'uncertain');
+    err.spent = !!(data && data.spent === true);
+    err.epoch = data && data.epoch;
+    err.gen = data && data.gen;
     return err;
   }
 
   // tag POSTs one action. A 503 "locked" (a gmi pull holds the Xapian write
   // lock) is retried once after Retry-After; anything else not ok rejects.
+  // A write names exactly the messages the page rendered, never a thread,
+  // in one request with one undo id; past the server's cap (the phone's
+  // or the desk's), or for a row without its whole thread, it sends
+  // nothing and says so (opts.refuse, from tri.tagArgs).
   function tag(action, opts) {
-    if (phone && action !== 'undo') {
-      // The phone names exactly the messages it rendered, never a thread,
-      // in one request with one undo id; past the server's cap it sends
-      // nothing and says so (tri.phoneTag).
-      var p = tri.phoneTag(opts || {});
-      if (!p) {
-        var err = new Error(tri.TOO_MANY);
-        err.plain = true;
-        return Promise.reject(err);
-      }
+    opts = opts || {};
+    if (action !== 'undo') {
+      var p = opts.refuse ? null : phone ? tri.phoneTag(opts) : tri.deskTag(opts);
+      if (!p) return Promise.reject(plainError(opts.refuse || (phone ? tri.TOO_MANY : tri.TOO_MANY_DESK)));
       opts = p;
     }
     return write('/tag', function () { return tri.body(action, opts); });
+  }
+
+  function plainError(text) {
+    var err = new Error(text);
+    err.plain = true;
+    return err;
   }
 
   // write POSTs a form (body(), built once triage.js is in) to one of the
@@ -1569,6 +1584,8 @@
           body: body,
         }).then(function (res) {
           return res.json().catch(function () { return null; }).then(function (data) {
+            // Only "locked" is sent again: it wrote nothing. An uncertain
+            // write never is.
             if (res.status === 503 && data && data.error === 'locked' && !retried) {
               flash('Mail database busy, retrying…');
               return sleep(tri.retryAfter(res.headers.get('Retry-After'))).then(function () { return attempt(true); });
@@ -1703,6 +1720,37 @@
     flash(what + ' failed: ' + (err && err.message || 'network error'), 'error');
   }
 
+  // failed says a write failed. One that may have partly applied
+  // (err.uncertain) has nothing to undo and is never retried: the panes
+  // are fetched again, since the page can't tell what shows.
+  function failed(what, err) {
+    if (!err || !err.uncertain) { fail(what, err); return; }
+    refetchAt(err);
+    flash(tri.uncertainLine(what), 'error');
+  }
+
+  // refetchAll fetches the list and the open thread again, whatever they
+  // show: nothing was written to label them by.
+  function refetchAll() {
+    if (L.root) reloadWhenQuiet();
+    if (T.root) threadChanged();
+  }
+
+  // refetchAt fetches the list, and the open thread, again unless they
+  // already show the write labeled err.epoch/gen.
+  function refetchAt(err) {
+    var at = tri.viewLabel(err.epoch, err.gen);
+    if (!at) return;
+    needList(at);
+    if (openRef()) needThread(at);
+  }
+
+  // starredChanged: a star changed on Starred, whose rows are what is
+  // starred: the list is fetched again.
+  function starredChanged() {
+    if (L.root && L.root.dataset.view === 'starred') reloadWhenQuiet();
+  }
+
   function flashLater(text, at, kind) {
     storage(function (s) { s.setItem(FLASH_KEY, JSON.stringify({ text: text, at: at || Date.now(), kind: kind })); });
   }
@@ -1792,31 +1840,45 @@
 
   // rowArgs: what action on a list row names (tri.writeArgs). Star and
   // unread act on the row's matched messages (data-msgids; on Starred only
-  // the flagged ones); archive, trash and spam on the whole thread
-  // (data-thread-ids), as on the thread page.
+  // the flagged ones); archive, trash, spam and unstar on the whole thread
+  // as rendered (data-thread-ids), as on the thread page.
   function rowArgs(action, row) {
-    return tri.writeArgs(action, row.dataset, phone);
+    return tri.tagArgs(action, row.dataset, 'row', phone);
   }
 
-  function listRemove(action) {
+  // listRemove archives, trashes or spams the cursor row's thread: the ids
+  // are taken at the keypress, the row's, or args when the thread pane
+  // beside it is what the key was typed in (threadRemove): the messages
+  // that pane shows, which may not be the row's.
+  function listRemove(action, args) {
     var row = cur(L);
     if (!row) return;
-    var why = tri.skip(action, L.root.dataset.view);
+    var why = tri.skip(action, L.root.dataset.view, phone);
     if (why) { flash(why); return; }
+    // The pane's messages may not be the row's (a reply the row's render
+    // didn't have, or the other way round): the row's leaving is then a
+    // guess, and the list is fetched again once the write is in.
+    var other = !!args && !tri.sameIds(args.ids, row.dataset.threadIds);
+    args = args || rowArgs(action, row);
+    if (args.refuse) { flash(args.refuse, 'error'); return; }
     var prev = classes(row);
     var h = tri.removes(action, L.root.dataset.view) ? takeRow(L.sel) : null;
-    enqueue(function () { return tag(action, rowArgs(action, row)); }).then(function (resp) {
+    enqueue(function () { return tag(action, args); }).then(function (resp) {
       var undoable = remember(resp, row.dataset.account, row.dataset.thread, prev);
-      if (h && undoable) held[resp.id] = h;
+      if (h && undoable && !other) held[resp.id] = h;
+      if (undoable && other) guessed[resp.id] = true;
       done(action, undoable);
+      if (other) reloadWhenQuiet();
     }, function (err) {
       if (h) putRow(h);
-      fail(tri.verb(action), err);
+      failed(tri.verb(action), err);
     });
   }
 
   // listToggle runs star/unstar or unread on the selected row. The action is
   // chosen when the request runs, so s s pressed fast stars then unstars.
+  // A refetch replaces the list's rows, never patches them, so row's ids
+  // are still the ones it was rendered with.
   function listToggle(pick, unread) {
     var row = cur(L);
     if (!row) return;
@@ -1824,13 +1886,16 @@
     var action;
     enqueue(function () {
       action = pick(row);
+      var prev = classes(row);
       return tag(action, rowArgs(action, row)).then(function (resp) {
-        var prev = classes(row);
         if (action === 'star') setFlag(row, true);
         if (action === 'unstar') setFlag(row, false);
         if (action === 'unread') row.classList.add('unread');
-        if (inPane(row)) applyChanges(resp.ids, resp.changes, T.items);
+        if (inPane(row)) applyResp(resp, T.items);
         done(action, remember(resp, row.dataset.account, row.dataset.thread, prev));
+        if (action === 'unstar') starredChanged();
+      }, function (err) {
+        failed(tri.verb(action), err);
       });
     }).catch(function (err) { fail(tri.verb(action || 'star'), err); });
   }
@@ -1850,6 +1915,7 @@
   }
 
   function undoOnList(e) {
+    if (guessed[e.id]) { delete guessed[e.id]; reloadWhenQuiet(); return; }
     var h = held[e.id];
     if (h) {
       delete held[e.id];
@@ -1877,9 +1943,9 @@
   // queue gets to them.
   var leaving = false;
 
-  // threadArgs: what action on the open thread names (tri.writeArgs).
+  // threadArgs: what action on the open thread names (tri.tagArgs).
   function threadArgs(action, root) {
-    return tri.writeArgs(action, root.dataset, phone);
+    return tri.tagArgs(action, root.dataset, 'thread', phone);
   }
 
   function threadState(arts) {
@@ -1890,17 +1956,28 @@
   }
 
   // syncRow mirrors a thread's read/star state onto its list row, if listed.
-  function syncRow(root, arts) {
+  // With ids (what the pane wrote for), a row that lists other messages is
+  // not painted from the pane, whose state isn't the row's: the list is
+  // fetched again.
+  function syncRow(root, arts, ids) {
     var row = root && rowFor({ thread: root.dataset.thread, account: root.dataset.account });
     if (!row) return;
+    if (ids !== undefined && !tri.sameIds(ids, row.dataset.threadIds)) { reloadWhenQuiet(); return; }
     var st = threadState(arts);
     row.classList.toggle('unread', st.unread);
     setFlag(row, st.flagged);
   }
 
+  // applyResp mirrors what a response wrote onto the articles it names:
+  // each group's changes on its ids.
+  function applyResp(resp, arts) {
+    var gs = Array.isArray(resp.groups) ? resp.groups : [{ ids: resp.ids, changes: resp.changes }];
+    gs.forEach(function (g) { if (g) applyChanges(g.ids, g.changes, arts); });
+  }
+
   // applyChanges mirrors a response's tag changes onto the articles it named.
   function applyChanges(ids, changes, arts) {
-    var set = {};
+    var set = Object.create(null); // keyed by Message-ID: no inherited names
     (ids || []).forEach(function (id) { set[tri.decodeId(id)] = true; });
     arts.forEach(function (a) {
       if (!set[tri.decodeId(a.dataset.msgid)]) return;
@@ -1926,15 +2003,18 @@
   function threadRemove(action) {
     if (!T.root || paneBusy()) return;
     var root = T.root;
-    var why = tri.skip(action, root.dataset.in);
+    var why = tri.skip(action, root.dataset.in, phone);
     if (why) { flash(why); return; }
+    // The key was typed in the thread: it acts on the messages the pane
+    // shows, taken now, whichever path takes the row.
+    var args = threadArgs(action, root);
+    if (args.refuse) { flash(args.refuse, 'error'); return; }
     if (split && L.root) {
       var row = rowFor({ thread: root.dataset.thread, account: root.dataset.account });
-      if (row) { select(L, L.items.indexOf(row)); listRemove(action); return; }
+      if (row) { select(L, L.items.indexOf(row)); listRemove(action, args); return; }
     }
     leaving = true;
     var prev = threadState(T.items);
-    var args = threadArgs(action, root);
     var inSplit = split && !!L.root;
     enqueue(function () { return tag(action, args); }).then(function (resp) {
       var undoable = remember(resp, root.dataset.account, root.dataset.thread, prev);
@@ -1947,21 +2027,28 @@
       leave();
     }, function (err) {
       if (T.root === root) leaving = false;
-      fail(tri.verb(action), err);
+      failed(tri.verb(action), err);
     });
   }
 
+  // threadStar stars or unstars the open thread: which is decided when the
+  // request runs (s s stars then unstars), on the messages the pane showed
+  // at the keypress, whatever a refetch draws there since.
   function threadStar() {
     var root = T.root, arts = T.items;
     if (!root || paneBusy()) return;
+    var src = { account: root.dataset.account, msgids: root.dataset.msgids };
     var action;
     enqueue(function () {
       var prev = threadState(arts);
       action = prev.flagged ? 'unstar' : 'star';
-      return tag(action, threadArgs(action, root)).then(function (resp) {
-        applyChanges(resp.ids, resp.changes, arts);
-        syncRow(root, arts);
+      return tag(action, tri.tagArgs(action, src, 'thread', phone)).then(function (resp) {
+        applyResp(resp, arts);
+        syncRow(root, arts, src.msgids);
         done(action, remember(resp, root.dataset.account, root.dataset.thread, prev));
+        if (action === 'unstar') starredChanged();
+      }, function (err) {
+        failed(tri.verb(action), err);
       });
     }).catch(function (err) { fail(tri.verb(action || 'star'), err); });
   }
@@ -1972,9 +2059,11 @@
     enqueue(function () {
       var prev = threadState(arts);
       return tag('unread', { account: root.dataset.account, ids: a.dataset.msgid }).then(function (resp) {
-        applyChanges(resp.ids, resp.changes, arts);
+        applyResp(resp, arts);
         syncRow(root, arts);
         done('unread', remember(resp, root.dataset.account, root.dataset.thread, prev));
+      }, function (err) {
+        failed('Mark unread', err);
       });
     }).catch(function (err) { fail('Mark unread', err); });
   }
@@ -1990,9 +2079,11 @@
     enqueue(function () {
       return tag('read', args);
     }).then(function (resp) {
-      applyChanges(resp.ids, resp.changes, arts);
+      applyResp(resp, arts);
       syncRow(root, arts);
-    }, function (err) { fail('Mark read', err); });
+    }, function (err) {
+      failed('Mark read', err);
+    });
   }
 
   // ---- undo ---------------------------------------------------------------
@@ -2007,13 +2098,15 @@
         if (resp.undid === 'attention' || resp.undid === 'rule') { attnUndone(e, resp); return; }
         if (L.root) undoOnList(e);
         if (T.root && e.thread === T.root.dataset.thread && e.account === T.root.dataset.account) {
-          applyChanges(resp.ids, resp.changes, T.items);
+          applyResp(resp, T.items);
         }
+        if (e.action === 'star' || e.action === 'unstar') starredChanged();
         flash('Undid ' + e.action);
       }, function (err) {
+        if (err && err.spent) { refetchAll(); flash(tri.NOTHING_LEFT); return; }
         switch (tri.undoOutcome(err.status, err.undo)) {
           case 'gone': flash('Nothing to undo (the server no longer has it)', 'error'); return;
-          case 'dropped': fail('Undo', err); return; // for good: what's under it is next
+          case 'dropped': failed('Undo', err); return; // for good: what's under it is next
         }
         saveStack(tri.push(loadStack(), e)); // e.g. still locked: z can try again
         fail('Undo', err);
@@ -2854,7 +2947,7 @@
         if (tri.behind(T.label, T.need)) threadChanged();
         return;
       }
-      var open = {}, quotes = {};
+      var open = Object.create(null), quotes = Object.create(null); // by Message-ID
       T.items.forEach(function (a) {
         open[a.dataset.msgid] = !a.classList.contains('collapsed');
         if (quoteFolds(a).some(function (d) { return d.open; })) quotes[a.dataset.msgid] = true;

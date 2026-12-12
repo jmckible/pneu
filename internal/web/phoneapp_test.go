@@ -412,7 +412,7 @@ func TestPhoneTagNamesMessages(t *testing.T) {
 	}
 
 	// The desk's latest write is out of the phone's reach without its id.
-	desk := tagOK(t, f.s, form("action", "archive", "account", "personal", "thread", k.Thread))
+	desk := tagOK(t, f.s, form("action", "archive", "account", "personal", "ids", strings.Join(escapeIDs(k.ThreadIDs), " ")))
 	if w := phonePost(h, "/tag", form("action", "undo")); w.Code != http.StatusBadRequest {
 		t.Fatalf("phone undo without an id: %d %s", w.Code, w.Body)
 	}

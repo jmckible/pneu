@@ -663,8 +663,8 @@ open or didn't meet the code, this is what was taken and why.
   and the key that confirms is swallowed through its keyup, repeats
   included), `s` for the sender, Esc or `q` to close. It does nothing on
   a row or thread without `data-attn`, and `?` leaves it out unless the
-  tube has Later. A thread with more than 500 inbox messages (`/tag`'s
-  id limit) isn't offered `1`–`4`; the sender rule still is.
+  tube has Later. A thread with more than 500 inbox messages (`/attention`'s
+  id limit, the phone's `/tag`'s) isn't offered `1`–`4`; the sender rule still is.
 - **On a thread page alone** (no list beside it) a correction keeps the
   thread open, where archive leaves it: the mark changes, and the list
   reloads when you go back, as after any write.
@@ -1242,9 +1242,9 @@ open or didn't meet the code, this is what was taken and why.
   - its verdict was dropped (KeepOut, eviction at the cap, an undo that
     removes a correction) within an hour of being made (`At`). The write
     that drops it lists it.
-  - pneu itself returns it to the inbox. `web.Server.applyTag` is the one
-    path for every tag write, undo included, and before any write adding
-    `inbox` it calls `Engine.Quiet` with the ids. `Quiet` only touches
+  - pneu itself returns it to the inbox. Every tag write, undo included,
+    goes through `web.Server.quiet` before it is written, which calls
+    `Engine.Quiet` with the ids of any write adding `inbox`. `Quiet` only touches
     memory: it never waits on a store write and never fails, whatever the
     account's health.
   An id is quiet for an hour (`QuietFor`). The list holds at most 500;

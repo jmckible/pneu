@@ -60,7 +60,7 @@
    `#` trash (`+trash -inbox` — lieer allows only one of inbox/spam/trash), `s` star
    (±flagged), `U` mark unread, `z` undo, `/` search. Opening a thread removes
    `unread`. Archive and trash act on the whole thread; star acts on the newest
-   message, unstar clears every flagged message in the thread. Every action sends
+   message, unstar clears every flagged message the view rendered. Every action sends
    the explicit message-id list the view rendered, never `thread:X` — a reply that
    landed after render must not be swept up, and notmuch thread ids change on
    merge. Undo is the inverse tag op. The tag change lands in notmuch immediately;
