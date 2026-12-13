@@ -179,11 +179,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	hs := &http.Server{
-		Handler:           srv,
-		ReadHeaderTimeout: 10 * time.Second,
-		// No WriteTimeout: /events streams indefinitely.
-	}
+	hs := loopbackServer(srv)
 	hs.RegisterOnShutdown(srv.Hub.Close)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -464,6 +460,7 @@ func newPhoneServer(cfg config.Config, srv *web.Server) *phone.Server {
 		Store:   phone.Store{Dir: phone.Dir(state)},
 		Handler: func(g *phone.Server) http.Handler { return srv.PhoneHandler(g) },
 		Refuse:  srv.PhoneError,
+		Contact: cfg.Phone.VAPIDContact(),
 	})
 }
 
@@ -507,6 +504,7 @@ func startPhone(phs *phone.Server, ctl *control.Server) bool {
 func phoneHandlers(h *control.Handler, phs *phone.Server) {
 	if phs != nil {
 		h.PhonesReload, h.PhoneConfirm, h.PhoneState, h.PhoneReset = phs.Reload, phs.Confirm, phs.State, phs.Reset
+		h.NotifyPending, h.NotifyConfirm, h.NotifyTest = phs.NotifyPending, phs.NotifyConfirm, phs.NotifyTest
 		h.PhonesOff = phs.Off
 	}
 }
@@ -809,4 +807,12 @@ func runGmi(args []string) error {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "NOTMUCH_CONFIG=") })
 	env = append(env, "NOTMUCH_CONFIG="+a.NotmuchConfig)
 	return syscall.Exec(bin, append([]string{"gmi"}, fs.Args()[1:]...), env)
+}
+
+// loopbackServer is the http.Server for pneu.localhost, the server's and
+// the client daemon's: every request reaches h, OPTIONS * included
+// (net/http would answer that one itself, 200, ahead of the gate and
+// Auth). No WriteTimeout: /events streams indefinitely.
+func loopbackServer(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, DisableGeneralOptionsHandler: true}
 }

@@ -451,10 +451,29 @@ only *pending*:
 1. The server sends it one notification: "pneu" and a six-digit number,
    no mail in it.
 2. `pneu phone confirm <name>` at the server's terminal asks for the
-   number. Only a device that received the notification can show it.
+   number. The number travels only in that notification.
 3. Confirmed, it becomes the active subscription and the old one is
    deleted. Until then the old one stays active and mail goes there.
    Three wrong numbers or ten minutes discard the pending one.
+
+**What the confirmation establishes, and what it doesn't.** It proves
+the path works end to end, and it stops a subscription posted by
+anything that can't also draw on the phone's screen. It doesn't prove
+who asked for the subscription. Script running in the phone origin,
+with notification permission granted, can show a notification through
+the existing registration: having posted its own device's subscription,
+it can relay that device's number into a notification on the owner's
+phone that looks like pneu's, and the owner then confirms the attacker's
+endpoint. No separate origin is available to show the number from (iOS
+gives push only to the installed app's own origin), so this is a limit,
+not something built around. That adversary can already read the mail;
+what it gains is notifications continuing after the script is gone,
+until the owner turns notifications off or removes the phone. So `pneu
+phone confirm` says what it is confirming before it asks for the
+number: the phone's first subscription, or a replacement for the one
+confirmed on a date, and a replacement the owner didn't cause by
+reinstalling or resetting the app is a reason to answer no and run
+`pneu phone remove`.
 
 Notifications still carry sender and subject: one that says only "new
 mail" is what this is replacing. The page re-sends its current
@@ -781,7 +800,11 @@ changed an earlier one, the earlier item says what is true now.
   node are set once, before it is shared; the record (which a completed
   pairing replaces) is read only under the lock. A `-race` test renews
   while pairings complete.
-- **Q8. net/http's own answers.** `DisableGeneralOptionsHandler` is set;
+- **Q8. net/http's own answers.** `DisableGeneralOptionsHandler` is set
+  (and on the loopback server and the client daemon's, `loopbackServer`,
+  and the peer listener, where net/http's own 200 to `OPTIONS *` on
+  HTTP/1 came ahead of the worker gate and Auth; `TestLoopbackServerGate`
+  sends it at the real `http.Server`);
   `OPTIONS *` reaches the phone handler, which refuses it (400) through
   the phone's policy writer, as is a request on no registered connection
   (`track` answers through `web`'s `PhoneError`, or closes without an
@@ -2124,3 +2147,361 @@ and 8):
   honours `Topic` and `Urgency`, and what it says with `Retry-After`.
 - **That Apple's addresses pass the check** from this machine's
   resolver (they should: public unicast).
+
+## As built: step 5a
+
+The smallest whole path to a confirmed subscription on the phone: the
+worker, the page's control, `subs.json`, the confirmation, and a test
+notification. No mail notifies yet: arrival-driven notifications, the
+ledgers, the account-sick notification and the digest are step 5b.
+
+**No manifest.** The phone keeps the Home Screen app it has, made from
+pages that carry `apple-mobile-web-app-capable` and the touch icon. The
+WebKit announcement of Web Push for Home Screen apps (webkit.org, iOS
+16.4) says a site added to the Home Screen is saved as a bookmark only
+"if there is no manifest file configured to request web app behavior
+(and no `meta` tag marking the site as web app capable)", and that "a web
+app that has been added to the Home Screen can request permission to
+receive push notifications". So the meta tag already makes this a Home
+Screen web app, and nothing there says push needs a manifest. Moderately
+sure: it is documentation, not the device, and the owner's check 1
+below settles it. If the sheet says notifications need the Home Screen
+app while it is open from the Home Screen, a manifest is the fix, and iOS
+takes a Home Screen app's settings when it is added: delete the app,
+add it again and pair again.
+
+### The worker
+
+- **`/phone/push/worker.js`**, a `PhoneOnly` route with the new `Worker`
+  flag, class `phone-worker` (`default-src 'none'`), `no-store`,
+  `text/javascript`, never `Service-Worker-Allowed`. The script is
+  `internal/web/templates/phone-worker.js`, embedded.
+- **Only it answers `Service-Worker`.** `WorkerGate` runs first in each
+  listener's outer handler (`Auth.Middleware`, so loopback and the client
+  daemon; `PeerHandler`; the phone handler), before the host check,
+  `/open`, the phone's gate page and the mux's own redirects: a request
+  carrying `Service-Worker` goes on only on the phone listener, as a GET
+  of exactly `/phone/push/worker.js` as sent (no query, not even an empty
+  `?`; no other spelling of the path) with one `Service-Worker: script`,
+  and is 404 otherwise. A worker is keyed by its script URL, so an alias
+  would be a second script a page could register. Past the gate, the
+  phone's gate page is never the answer to one (no session is a 403), and
+  `routed()`, which wraps every listener's routes, answers 404 to one on
+  any route but the worker's, and to the worker's route without it.
+  `Checker` holds every answer to the same rule and holds `phone-worker`
+  to that route and `text/javascript` (`TestWorkerGate` through each
+  listener's outer handler, the client daemon's in
+  `TestRefusedLocally`; `TestServiceWorkerRefused`: every route of the
+  table through `routed`, and loopback, peer and phone handlers).
+- **`worker-src`** on `phone-app` and `phone-compose` is the worker's
+  absolute URL, built from the guard's host (`https://<name>:<port>/phone/push/worker.js`:
+  a path without a trailing slash matches that file alone). The desk's,
+  the link's and a phone writer that doesn't know its origin stay
+  `'none'`.
+- **The script:** `install` (`skipWaiting`), `push` (one notification
+  from a `{v: 1, title, body, tag, path, badge}` payload; text without
+  control characters, title 64 and body 400 code points; a tag only as
+  `^[a-z0-9-]{1,64}$`; anything else shows "Something new in pneu.", so
+  every push shows one), `notificationclick` (`openWindow` of `/` or a
+  path exactly `/t/<ValidName>/<thread id>` on its own origin; the pages
+  are outside the scope, so there is no window of the worker's to
+  navigate), `pushsubscriptionchange` (nothing to do from a worker
+  without network; the next open hands the new subscription over), and
+  a `message` answering the page's policy probe. No fetch handler and
+  no network: `TestPhoneWorkerScript` fails on `fetch`, `importScripts`,
+  `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`, storage,
+  `eval(` or any URL, and pins the listeners; `web/notify.test.js` runs
+  the script against a stand-in global (payloads, bounds, clicks).
+- **The policy probe** (device check 6): the worker reports whether
+  `new Function` throws, which it does only under its own policy. The
+  sheet adds a warning if it doesn't.
+- **Found by the corpus:** the script's control-character class held a
+  literal U+2028, a line terminator inside a regular expression literal,
+  so the script didn't parse. Both engines refused to register it; it is
+  ` ` now, and the node test parses the file.
+
+### The page
+
+- **Where:** the views sheet gains a Notifications item (a bell and the
+  state's word), which opens a sheet of its own: the state in words, the
+  command to run at the server when there is one, one button, and Close
+  (`notify.js`, `drawNotify` in app.js; phone pages only, the desk's
+  pinned unchanged).
+- **States:** off (Turn on notifications), waiting (the number is on its
+  way, or sent: `pneu phone confirm <name>`), on (`pneu phone test
+  <name>`), broken (Set up again), unavailable, and the page's own: not
+  a Home Screen app or no Push API, denied in Settings, one more tap
+  needed, and "this phone no longer holds its subscription" (the server
+  has one, the browser none).
+- **Turning on, inside the tap:** `Notification.requestPermission()` and
+  `register(worker.js, {scope: /phone/push/, updateViaCache: 'none'})`
+  both start before any wait (iOS wants the prompt from the gesture);
+  then, once the worker is active, `pushManager.subscribe` with the
+  server's key, and the subscription posted with `ask=tap`. If WebKit
+  refuses the subscribe as outside the gesture while permission is
+  granted, the button becomes Finish turning on, a second tap.
+- **Turning off:** unsubscribe, unregister, `POST
+  /phone/notify/unsubscribe`; the server deletes the phone's
+  subscriptions.
+- **Each open:** the scoped tripwire (every registration that isn't
+  exactly the allowed script at the allowed scope, in every populated
+  slot, active, waiting and installing alike, is unregistered, one at a
+  time, each `unregister()` awaited (`link.unregisterAll`); the sync
+  line says it was removed only when every one answered true, else that
+  one couldn't be removed, with `pneu phone reset` at the server; the
+  desk's page does the same with Reset window data), then
+  `registration.update()`, the policy probe, and the current
+  subscription posted with `ask=open`, which is a no-op when it is the
+  same one. The page clears the app badge.
+- **The calls** (`PhoneOnly`, phone handler checks, the session cookie,
+  `data` class, `no-store`): `GET /phone/notify/state`, `POST
+  /phone/notify/subscribe` (urlencoded, exactly `endpoint`, `p256dh`,
+  `auth`, `key`, `ask` once each, no query, 4 KiB; `ParseSubscription`
+  is the only way in) and `POST /phone/notify/unsubscribe`. They live
+  outside `/phone/push/` so the scope holds no route. The view never
+  carries the endpoint or keys: state, name, the server's public key,
+  whether a number was sent, whether an active one stands, a wait.
+
+### The server
+
+- **`phone/subs.json`**, the daemon's own, with `phones.json`'s file
+  rules (temp, fsync, rename, fsync dir; 0600; parsed by token, every
+  subscription re-parsed through `ParseSubscription`). Per pairing:
+  name, the session hash it was made under, the next version, the last
+  pending's time, the UTC day and how many pending ones were made that
+  day, when a number was last confirmed in this pairing (kept through
+  off), an active subscription and at most one pending, each with its
+  version and the VAPID key's fingerprint. A
+  pending one adds a salt, the number's salted SHA-256, tries, expiry
+  and whether it was sent. The record lives as long as the pairing:
+  turning notifications off, a 404 or 410, a discard or a restart leaves
+  it, so versions never repeat (a late answer for an old version can't
+  land on its replacement) and the gap and the day's count hold. A file
+  pneu can't read leaves notifications unavailable until a restart and
+  is never written over. Its cap is 256 KiB, above what sixteen phones
+  each with an active and a pending subscription at every bound encode
+  to (`TestSubsFileCap`, about 85 KiB; 64 KiB, the first cap, was too
+  small); a write past it is refused before the file is touched. The
+  file carries a format version, now 2, and any change to its format
+  is a new version: a build reads only its own and refuses any other,
+  so no build reads one format as another. (Version 1 was a
+  development format, never run against a phone, and no migration
+  reads it.)
+- **A clock that ran ahead.** The last pending's time and the day are
+  kept through off and restarts, so a clock stepped back holds the gap
+  and the later day's count, within bounds: a last time more than a
+  minute ahead (two gaps) holds nothing, and a day more than one day
+  ahead counts as today with none made. Counting it as now would not
+  do: nothing rewrites it until a pending one is made, so the 30
+  seconds would start again at every try. The next pending one
+  rewrites both (`TestNotifyFutureClock`).
+- **`phone/vapid.pem`** from `webpush.LoadOrCreateKey` at first need (the
+  state call, a subscription, a test), not at start. Loading it drops
+  every subscription made under another fingerprint.
+- **A subscription the page hands over:** one that doesn't parse is
+  refused, logging only the push host; one made under another key is
+  409 and the page subscribes again; the same as the pending or the
+  active one is a no-op. `ask=open` never makes a first pending one (an
+  unconfirmed subscription doesn't buzz at every open), only a rotation
+  of an active one. Anything else becomes the pending one, at most one
+  new pending every 30 seconds and ten a UTC day per pairing (429 with
+  the wait; past the day's ten, until the next UTC day, and the sheet
+  says so in hours), the old pending's send cancelled.
+- **The confirmation** is written before it is sent: "pneu", "Your
+  number for pneu phone confirm: NNNNNN", tag `pneu-confirm`, path `/`,
+  nothing of any mail. Before each transmission, the first and every
+  retry, the record's node must be in tailscaled's status with an
+  address and an unexpired key, and whois of that address must pass
+  `peer.CheckWhoIs` ("Before every send"); in doubt it waits and tries
+  again. After that check the send's pairing must still be paired in
+  the live generation as the session it was taken under, and its
+  version still the pending one, or nothing goes. TTL is what is left
+  of the ten minutes after those checks, so a slow check or a suspend
+  never sends an expired number (under a second left, it isn't sent).
+  Outcomes: 201 sent; 404 or 410 deletes the pending one; 401 or 403
+  once more, then failed; 400 failed; 429, 5xx, network and address
+  failures again after `Retry-After` or a backoff (5 s doubling to a
+  minute), if a second of the ten minutes is left after the wait.
+  A wake (the wake watch's `Woke`, as for pairing) cancels every send
+  in flight, the confirmation's and a test's (a TTL worked out before a
+  suspend may have run out under it), and discards every pending
+  subscription and its number, in memory even if the file can't be
+  written then; the phone turns notifications off and on for a new
+  one. A number that reaches the phone late, whatever the cause, is
+  still refused by its expiry: the ten minutes are on the wall clock.
+  Failed shows as broken on the page.
+- **A restart or a wake ends a confirmation in progress**, and the
+  owner turns notifications off and on again in the app for a new
+  number. A pending subscription on file at start is another process's
+  (a wake or a discard it couldn't write, a stop mid-try) and is never
+  confirmable: the start discards every one before confirmation can be
+  asked for, and if that can't be written they are refused in memory
+  all the same; the file is read once, at start, so they stay refused
+  until a write carries their absence (`TestNotifyRestartEndsPending`,
+  `TestNotifyWake` through a restart).
+- **Nothing is written after `Close` begins** (`nclosed`, checked
+  under `nmu` by the one writer, `saveSubsLocked`): once daemon.lock
+  goes the file may be a successor's. Every other writer is joined by
+  `Close` first (page calls with their connections, sends by
+  `closeSends`, control calls by the control join); a wake isn't, and
+  one that resumes after `Close` changes nothing
+  (`TestNotifyWakeAfterClose`).
+- **`pneu phone confirm <name>`**: first it asks the daemon (control
+  `phone-notify-pending <name>`, answered `none` or `pending <version>
+  <unix seconds of the last confirmation in this pairing, 0 for never>
+  <whether that one is still active, 0|1>`, read strictly) what the
+  number would confirm, before asking anything, so a stopped daemon is
+  found first; the command reads no file. The phone's first
+  subscription goes straight to the number. Any other, after a
+  confirmation in this pairing (replacing the active one, or after it
+  was turned off or dropped, which "first" never hides since the date
+  is kept through off), takes a yes, with the line that one the owner
+  didn't cause by reinstalling or resetting the app or turning
+  notifications off and on is a reason to answer no and run `pneu
+  phone remove` (above, "What the confirmation establishes"). Each
+  number goes as `phone-notify-confirm <name> <version> <six digits>`
+  (all checked before any handler), the version the one described;
+  the daemon refuses a number for any other version, untried and
+  unjudged ("run pneu phone confirm again"), so what was shown is what
+  is promoted. Each try is written as taken before it is judged; a
+  pending one whose three tries are on file (a stop after the last
+  reservation, a discard not written) is refused before any comparison
+  and discarded; three wrong or ten minutes discard the pending one;
+  right makes it active and deletes the old one. The number crosses the
+  socket once, from the terminal; it is never logged or stored but as
+  its salted hash. A control call's value and error come back together
+  through one channel (`guarded`). Once the number's line is written,
+  any answer short of one (pneu stopping first, the socket's
+  `unknown`; or a reply lost or late, since a slow fsync can promote
+  after the two-second deadline) is `ErrOutcomeUnknown`: the command
+  says the number for version N may or may not have been taken, and
+  that `pneu phone list` shows the phone on version N if it was
+  (`TestNotifyConfirmClosing`, `TestConfirmNotifyReplyLost`). Pairing's
+  `phone-confirm` hasn't this shape: the daemon's right answer commits
+  nothing durable (the pairing is written by `pneu phone add` itself,
+  after the answer), so a lost reply leaves the phone unpaired; the
+  command shows the error and asks for the number again, and a right
+  one answers again with the same session.
+- **`pneu phone test <name>`** (control `phone-notify-test <name>`):
+  "Test notification: pneu reaches this phone.", tag `pneu-test`, badge
+  1, to the active subscription, after the same checks, again before
+  its one retry. 404 or 410 deletes it; 401 or 403 once more, then
+  broken; 400 broken; a busy service says when to try. No page can ask
+  for one.
+- **`pneu phone list`** gains NOTIFICATIONS (off, waiting, on, broken,
+  the active version as "(version N)", and ", a number for version P
+  waiting until HH:MM"), read from `subs.json`.
+- **Removal:** every send, the confirmation's and the terminal's test,
+  is in a registry by pairing (name and session) and version from before
+  its first transmission until it has finished, cancelled or not. A
+  reload that removes a phone, or re-pairs it under another session,
+  deletes its subscriptions and cancels and joins every send of that
+  pairing before `phones-reload` is acknowledged; one that outlives the
+  wait fails the reload, and a reload repeated after it joins it again
+  (`TestNotifyRevocationJoins`). `Close` does the same for every send.
+  `pneu phone remove` says so.
+- **Contact:** `"phone": {"port": N, "contact": "…"}`, validated by
+  `internal/webpush/contact` (the rule moved out of `webpush` so config
+  can use it without importing the sender); empty means
+  `https://pneu.mckible.com/`, the project's URL, never a mail address.
+- **Logs** name the phone and the push host; never the endpoint, keys,
+  number or anything Apple wrote.
+
+### Checked, and how
+
+- Go tests under `-race`: `internal/phone/notify_test.go` against
+  `webpushtest` and `tailscaletest` (the confirmation, tries and expiry,
+  spent tries after a failed discard and a restart, removal joining a
+  stalled send and a send that ignores its cancellation, the counters
+  kept through off, a 410 and a restart, the day's cap, the checks
+  before a retry and the TTL after a slow whois, `Retry-After` timed
+  and past the expiry, `Close`, another key, every send outcome, the
+  node check, the page's refusals, `subs.json`'s rules and cap,
+  concurrency, a wake during a stalled send, the pending description
+  and its version, Close during a blocked reservation, a clock that
+  ran ahead), `internal/web/notify_test.go` (the worker route, every
+  route refusing `Service-Worker`, the script, the three calls, the
+  policy; `Checker` holds a worker answer to the gate's own rule, so a
+  queried or respelled worker URL answered 200 fails it),
+  `internal/control` and `cmd/pneu` for the commands, and
+  `TestLoopbackServerGate` at the real `http.Server`.
+- **The hostile corpus** gains a load of its own, `harness.html
+  ?only=workers`, in both engines. It runs in real time (Chromium's
+  virtual time doesn't wait on the worker process, and its clock ran out
+  under the registration), its load event held by a frame run.sh's
+  server answers once the results are written. run.sh's harness origin
+  plays the worker gate, serving the shipped script with the headers
+  the phone listener sends (`worker-headers.json`, pinned by
+  `TestHarnessWorkerHeaders`), and gate first as the listener does: a
+  query or any other spelling is 404 ahead of everything, and the
+  worker's own fetch without the harness's cookie (the session) is 403.
+  Eight checks, passing in Chromium and WebKitGTK 2.54, none skipped:
+  only the one script registers (others 404, a scope wider than its
+  directory refused); `worker.js?x` doesn't register and the gate saw
+  it asked for as a worker; without the cookie the worker doesn't
+  register (run.sh checks the gate refused both); the shipped worker's
+  probe finds its policy applied; a probe worker under that policy has
+  `fetch`, `importScripts` and eval refused (and run.sh fails the run if
+  either target reaches the server); under the phone page's own policy,
+  a page can register only that script at that scope and make no
+  dedicated worker; the desk's page unregisters everything; the phone's
+  page leaves exactly the allowed registration and says so. WebKit's
+  service worker API refuses a srcdoc document (registration is a
+  SecurityError there, and it sees no registrations), so these checks
+  load their pages at real URLs, the shim put in by run.sh's server.
+  In Chromium an `update()` never settles while the harness holds its
+  load event (likely why; not verified), so nothing there waits on one.
+- Screenshots: `scripts/phoneshot` with a shot's `init` script standing
+  in for the registration and subscription headless Chromium can't
+  make; `TestPhonePreview`'s guard answers the calls.
+
+### On the iPhone (owner's checks)
+
+In order; each answers a "Verify on the device" item. pneu must be
+running the new build, and the phone open from its Home Screen icon.
+
+1. **Turn on (1).** Views → Notifications: it says Off with "Turn on
+   notifications". Tap it: iOS asks to allow notifications; allow. A
+   failure: the sheet says notifications need pneu opened from its Home
+   Screen icon (iOS doesn't treat the app as a web app: see "No
+   manifest" above), or no prompt appears (the request didn't count as
+   the tap's).
+2. **The scope (3) and the host (4).** The sheet goes to Waiting, and
+   the server's log has "a new subscription on web.push.apple.com is
+   pending". A failure: "wouldn't subscribe (…)" (iOS refuses a
+   registration whose scope holds no page: this design goes back to
+   review), or the server refuses the subscription and logs another
+   host (add it to `webpush.Hosts` once seen).
+3. **The number (5).** Within a minute a notification: "pneu", "Your
+   number for pneu phone confirm: NNNNNN". The log says the push service
+   accepted it. A failure: the log says "the push service refused
+   pneu's key twice" (likely the `sub` contact: set `"contact"` to a
+   `mailto:` address, restart, and turn notifications off and on), or
+   "refused it (<code>)" with another code; the sheet says Broken.
+4. **Confirm.** `pneu phone confirm iphone`: it says it confirms
+   iphone's first subscription (on a phone confirmed before, even one
+   turned off since, it says when and asks for a yes); type the
+   number: it says confirmed; the sheet says On on its next open. `pneu phone list` says
+   on.
+5. **The worker's policy (6).** The On sheet has no warning about the
+   worker's policy. A warning means WebKit doesn't apply a worker
+   script's response policy: stop and report it.
+6. **A test and the badge (9).** `pneu phone test iphone`: "sent", and the
+   phone shows "Test notification: pneu reaches this phone." with a 1 on
+   the app's icon. Opening pneu clears the 1. A failure: no badge (the
+   worker can't badge), or it stays after opening (the page can't).
+7. **The click.** Tap a test notification: pneu opens at the inbox, in
+   the Home Screen app. (Which window opens and whether the cookie rides
+   along is check 10, with step 5b's notifications that name a thread.)
+8. **Off.** Views → Notifications → Turn notifications off: Off; `pneu
+   phone list` says off; `pneu phone test iphone` says the phone has no
+   confirmed subscription.
+   Turn it on again and confirm (steps 1 to 4) before the next; within
+   30 seconds of the last it says to wait.
+9. **Reset (13).** `pneu phone reset iphone`, then open pneu: the sheet
+   says this phone no longer holds its subscription (storage and the
+   worker were cleared). A failure: it still says On, with no
+   subscription lost (Clear-Site-Data doesn't reach an installed app's
+   worker). Turn it on again to finish: `pneu phone confirm iphone` now
+   says the new subscription replaces the one confirmed today; answer
+   yes, then the number.

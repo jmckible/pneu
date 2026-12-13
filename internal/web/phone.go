@@ -164,6 +164,10 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 	}
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w := &policyWriter{ResponseWriter: rw, r: r, check: s.Auth.check, phone: true}
+		if !WorkerGate(r, true) {
+			http.NotFound(w, r)
+			return
+		}
 		if r.RequestURI == "*" {
 			// OPTIONS * (net/http's own answer is off on the phone listener).
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -174,6 +178,7 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 			return
 		}
+		w.worker = "https://" + host + PhoneWorkerPath
 		_, pat := mux.Handler(r)
 		rt := table[pat]
 		// The icon's exemption is for its own spelling: the mux names a
@@ -213,7 +218,7 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 			if Navigation(r) && g.TakeClearSite(id) {
 				w.clearSite = true
 			}
-		case (r.Method == http.MethodGet || r.Method == http.MethodHead) && Navigation(r):
+		case (r.Method == http.MethodGet || r.Method == http.MethodHead) && Navigation(r) && !hasWorkerHeader(r):
 			s.phoneGate(w, r, id, origin, phonePageRoute(rt))
 			w.finish()
 			return

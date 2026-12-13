@@ -146,7 +146,10 @@ func (a *Auth) sessionOK(r *http.Request) bool {
 func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w := &policyWriter{ResponseWriter: rw, r: r, check: a.check}
-
+		if !WorkerGate(r, false) {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Host != a.Host {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 			return

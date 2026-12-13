@@ -212,6 +212,27 @@ func TestPhone(t *testing.T) {
 			t.Errorf("%s: %+v %v, want port %d", body, c.Phone, err, want)
 		}
 	}
+	// The VAPID contact: the project's URL by default, never an address;
+	// one given is held to the webpush package's rule (contact.Valid).
+	for body, want := range map[string]string{
+		`{` + acct + `,"phone":{}}`:                                      "https://pneu.mckible.com/",
+		`{` + acct + `,"phone":{"contact":"https://example.com/pneu"}}`:  "https://example.com/pneu",
+		`{` + acct + `,"phone":{"contact":"mailto:ops@example.com"}}`:    "mailto:ops@example.com",
+		`{` + acct + `,"phone":{"contact":"http://example.com/"}}`:       "",
+		`{` + acct + `,"phone":{"contact":"https://example.com:8443/"}}`: "",
+		`{` + acct + `,"phone":{"contact":"mailto:ops%0A@example.com"}}`: "",
+		`{` + acct + `,"phone":{"contact":"ops@example.com"}}`:           "",
+		`{` + acct + `,"phone":{"contact":"https://user@example.com/"}}`: "",
+	} {
+		os.WriteFile(p, []byte(body), 0o600)
+		c, err := Load(p)
+		switch {
+		case want == "" && err == nil:
+			t.Errorf("%s: accepted", body)
+		case want != "" && (err != nil || c.Phone.VAPIDContact() != want):
+			t.Errorf("%s: %+v %v, want %s", body, c.Phone, err, want)
+		}
+	}
 	// A client's config with a phone block is refused, so a client daemon
 	// never reaches a phone listener.
 	os.WriteFile(p, []byte(`{"server":{"ssh":"server","node":"n1","port":7320},"phone":{}}`), 0o600)

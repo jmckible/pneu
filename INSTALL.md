@@ -1208,6 +1208,31 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   stored data the next time it opens pneu; it does not sign the phone out.
   A reset is held in memory only, so a pneu restart before that visit
   forgets it.
+- **Notifications** (this version: the confirmation and a test only; mail
+  doesn't notify yet). They go through Apple's push service: pneu sends
+  each one, encrypted to the phone, to `web.push.apple.com` over HTTPS,
+  so this machine needs outbound HTTPS to it. Apple learns this
+  machine's address, the phone's subscription, and when; never what a
+  notification says. On the phone, in pneu (from the Home Screen, not
+  Safari): the views button, Notifications, Turn on notifications, and
+  allow them. The phone then gets a notification with a six-digit
+  number; at the server's terminal:
+
+  ```sh
+  pneu phone confirm <name>    # asks for the number; three wrong, or ten minutes, and the phone turns them on again
+  pneu phone test <name>       # one test notification, "Test notification: pneu reaches this phone."
+  ```
+
+  Until it is confirmed, the phone's subscription receives nothing else.
+  `pneu phone list` shows each phone's notification state. Turning them
+  off in the app unsubscribes the phone and tells the server; `pneu
+  phone remove` deletes its subscriptions too. A notification's sender
+  contact (VAPID `sub`, which Apple sees) is this project's URL; to give
+  your own, an `https://` URL or a `mailto:` address, add
+  `"contact": "…"` to the `phone` block and restart. The server's push
+  key is `~/.local/state/pneu/phone/vapid.pem`, made at first need and
+  never replaced: deleting it turns every phone's notifications off
+  until each turns them on again.
 - **Tailnet ACL (recommended, not relied on),** as for the peer port: a
   grant that lets only your own devices reach it, such as
   `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["tcp:7321"]}`,

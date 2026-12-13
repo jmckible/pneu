@@ -120,9 +120,12 @@ func New(cfg Config) *Server {
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true) // and only HTTP/2: the client's transport speaks nothing else (R17)
 	s.hs = &http.Server{
-		Handler:           s.track(cfg.Handler(s)),
-		Protocols:         protos,
-		ReadHeaderTimeout: 10 * time.Second,
+		Handler:   s.track(cfg.Handler(s)),
+		Protocols: protos,
+		// OPTIONS * goes to the handler, behind its gate and checks,
+		// instead of net/http answering it.
+		DisableGeneralOptionsHandler: true,
+		ReadHeaderTimeout:            10 * time.Second,
 		// No WriteTimeout: /events streams; the lease bounds a connection.
 		ConnContext: func(ctx context.Context, nc net.Conn) context.Context {
 			if c := asConn(nc); c != nil {

@@ -312,7 +312,16 @@ func TestPanicCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer open.Close()
-			h.waitConns(1)
+			// Registered, not just pending: the client's handshake ends
+			// before the server's, and an injection armed while open is
+			// still pending fires on open's own registration.
+			deadline := time.Now().Add(5 * time.Second)
+			for p, c := h.counts(); p != 0 || c != 1; p, c = h.counts() {
+				if time.Now().After(deadline) {
+					t.Fatalf("%d pending and %d connections", p, c)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
 			armed.Store(true)
 			var fresh net.Conn
 			switch where {

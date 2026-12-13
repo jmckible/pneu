@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -367,7 +366,7 @@ func serveClient(cfg config.Config, listen string) error {
 	if err != nil {
 		return err
 	}
-	hs := &http.Server{Handler: c.d, ReadHeaderTimeout: 10 * time.Second}
+	hs := loopbackServer(c.d)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := auth.StartLaunch(launchPath); err != nil {

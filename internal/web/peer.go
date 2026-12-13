@@ -51,6 +51,10 @@ func (s *Server) PeerHandler(g PeerGuard) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set(ProtocolHeader, strconv.Itoa(Protocol))
 		w := &policyWriter{ResponseWriter: rw, r: r, check: s.Auth.check}
+		if !WorkerGate(r, false) {
+			http.NotFound(w, r)
+			return
+		}
 		if !g.HostOK(r.Host) {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 			return

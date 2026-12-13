@@ -114,12 +114,35 @@
   }
 
   // workerLine is the status line while a service worker was found on
-  // the origin (both modes; docs/client.md R4): app.js has unregistered it,
-  // but whatever it served may still be running, so the line holds until
-  // the window is reset. n: how many registrations; null for none.
-  function workerLine(n) {
-    if (!(n > 0)) return null;
-    return { state: 'worker', text: 'A service worker was removed from this window · Reset window data (bar menu)' };
+  // the origin (both modes; docs/client.md R4), or on the phone one that
+  // isn't its own (docs/phone.md, "The service worker"): app.js or
+  // notify.js has asked to unregister it, and whatever it served may
+  // still be running, so the line holds until the window is reset, on
+  // the phone from the server's terminal. w is unregisterAll's outcome,
+  // {removed, failed}; null for none found. One that wasn't removed is
+  // said as such.
+  function workerLine(w, phone) {
+    var removed = w && w.removed > 0 ? w.removed : 0, failed = w && w.failed > 0 ? w.failed : 0;
+    if (!removed && !failed) return null;
+    var where = phone ? 'this app' : 'this window';
+    var fix = phone ? 'pneu phone reset at the server' : 'Reset window data (bar menu)';
+    if (failed) return { state: 'worker', text: 'A service worker on ' + where + " couldn't be removed · " + fix };
+    return { state: 'worker', text: 'A service worker was removed from ' + where + ' · ' + fix };
+  }
+
+  // unregisterAll asks each registration to unregister, one at a time,
+  // and resolves with how many said they were removed and how many
+  // refused (false) or failed: never a removal it didn't see.
+  function unregisterAll(regs) {
+    var out = { removed: 0, failed: 0 };
+    return (regs || []).reduce(function (p, r) {
+      return p.then(function () {
+        return new Promise(function (resolve) { resolve(r.unregister()); }).then(function (ok) {
+          if (ok === true) out.removed++;
+          else out.failed++;
+        }, function () { out.failed++; });
+      });
+    }, Promise.resolve()).then(function () { return out; });
   }
 
   // accountWord is an account name as a suggested command may show it:
@@ -158,7 +181,7 @@
     return !!err && err.status === 409 && err.message === 'reauth-on-server';
   }
 
-  var api = { remoteName: remoteName, reauthHelp: reauthHelp, reauthRefused: reauthRefused, nudge: nudge, updateText: updateText, accountWord: accountWord, lineState: lineState, outcome: outcome, failText: failText, reachText: reachText, reasonText: reasonText, details: details, workerLine: workerLine };
+  var api = { remoteName: remoteName, reauthHelp: reauthHelp, reauthRefused: reauthRefused, nudge: nudge, updateText: updateText, accountWord: accountWord, lineState: lineState, outcome: outcome, failText: failText, reachText: reachText, reasonText: reasonText, details: details, workerLine: workerLine, unregisterAll: unregisterAll };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else (root.Pneu = root.Pneu || {}).link = api;
 })(this);

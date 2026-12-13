@@ -54,6 +54,11 @@ type Route struct {
 	// user adds the page, so its GET may come with no Sec-Fetch-Site, or
 	// with none, and is still never served to another site's request.
 	Icon bool
+	// Worker is the phone's one service worker script (PhoneWorkerPath;
+	// docs/phone.md, "As built: step 5a"): the only route that answers a
+	// request carrying Service-Worker, and it answers nothing else.
+	// Every other route, on every listener, refuses one (routed).
+	Worker bool
 	// Types are the policy classes the route may answer with, each with
 	// the parsed media types allowed under it. anyInert is any type /part
 	// may serve (never an active one; SVG only per Dest).
@@ -220,6 +225,14 @@ var Routes = []Route{
 		Handler: handler((*Server).phoneCSS)},
 	{Method: "GET", Pattern: PhoneIconPath, PhoneOnly: true, Pairing: true, Icon: true, Types: map[Policy][]string{PolicyData: {"image/png", "text/plain"}}, Cache: CacheRevalidate,
 		Handler: handler((*Server).phoneIcon)},
+	// Notifications (notify.go; docs/phone.md, "As built: step 5a"): the
+	// worker script, under its own class, and the page's state,
+	// subscribe and unsubscribe, outside the worker's scope.
+	{Method: "GET", Pattern: PhoneWorkerPath, PhoneOnly: true, Worker: true, Cache: CacheNoStore,
+		Types: map[Policy][]string{PolicyPhoneWorker: {"text/javascript"}, PolicyData: {"text/plain"}}, Handler: handler((*Server).phoneWorker)},
+	{Method: "GET", Pattern: "/phone/notify/state", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifyState)},
+	{Method: "POST", Pattern: "/phone/notify/subscribe", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifySubscribe)},
+	{Method: "POST", Pattern: "/phone/notify/unsubscribe", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifyUnsubscribe)},
 }
 
 // onLoopback and onPeer say which of a server's listeners serves a
@@ -296,14 +309,52 @@ func Navigation(r *http.Request) bool {
 }
 
 // routed tells the middleware's writer which route answers, for its cache
-// rule and the check.
+// rule and the check. A request carrying Service-Worker (a browser
+// fetching a worker script, or updating one) is refused on every route
+// but the worker's, which answers only that: a page's script can make
+// itself a worker only from a URL that answers one (docs/phone.md, "The
+// service worker"). Every listener's routes come through here; the mux's
+// own 404 and 405 answer one for any path outside the table.
 func routed(rt *Route, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if pw := findPolicyWriter(w); pw != nil {
 			pw.route = rt
 		}
+		if hasWorkerHeader(r) != rt.Worker || rt.Worker && !WorkerGate(r, true) {
+			http.NotFound(w, r)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// WorkerGate is the first check on every listener, ahead of any
+// shortcut, gate page, auth or the mux's redirects: a request carrying
+// Service-Worker goes on only on the phone listener, as a GET of exactly
+// PhoneWorkerPath as sent (no query, not even an empty one) with one
+// Service-Worker header saying "script". A worker is keyed by its script
+// URL, so an alias (a query, another spelling of the path) would be a
+// second script a page could register. False is answered 404.
+func WorkerGate(r *http.Request, phone bool) bool {
+	if !hasWorkerHeader(r) {
+		return true
+	}
+	u := r.URL
+	return phone && r.Method == http.MethodGet && u.Opaque == "" && u.EscapedPath() == PhoneWorkerPath &&
+		u.RawQuery == "" && !u.ForceQuery && workerScript(r)
+}
+
+// hasWorkerHeader: r carries Service-Worker, with any value.
+func hasWorkerHeader(r *http.Request) bool {
+	_, ok := r.Header["Service-Worker"]
+	return ok
+}
+
+// workerScript reports whether r is a browser's fetch of a service
+// worker script: exactly one Service-Worker header, "script".
+func workerScript(r *http.Request) bool {
+	v := r.Header.Values("Service-Worker")
+	return len(v) == 1 && v[0] == "script"
 }
 
 // staticHandler serves the embedded assets with a strong ETag each (their
@@ -379,7 +430,7 @@ func (c Checker) classTypes(rt *Route, p Policy) ([]string, bool) {
 		p = PolicyApp
 	case c.Phone && p == PolicyPhoneCompose:
 		p = PolicyCompose
-	case !c.Phone && (p == PolicyPhoneApp || p == PolicyPhoneCompose || p == PolicyPhonePair):
+	case !c.Phone && (p == PolicyPhoneApp || p == PolicyPhoneCompose || p == PolicyPhonePair || p == PolicyPhoneWorker):
 		return nil, false
 	}
 	allowed, ok := rt.Types[p]
@@ -461,6 +512,12 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 	}
 	if mt == "image/svg+xml" && p == PolicyData {
 		return errors.New("SVG without a sandbox")
+	}
+	if r != nil && status < 400 && (hasWorkerHeader(r) != rt.Worker || rt.Worker && !WorkerGate(r, c.Phone)) {
+		return errors.New("a Service-Worker request answered off the worker route, or the worker route answered another")
+	}
+	if p == PolicyPhoneWorker && (!rt.Worker || mt != "text/javascript") {
+		return errors.New("the worker's class off the worker route")
 	}
 	if mt == "image/svg+xml" && rt.Dest == DestSVGImage && r.Header.Get("Sec-Fetch-Dest") != "image" {
 		return errors.New("SVG outside an image destination")

@@ -61,13 +61,40 @@ test('reachText: a failed read names the server; nothing without an outcome', ()
   assert.equal(L.reachText('not-sent', null), "Can't reach the server.");
 });
 
-test('workerLine: only with a registration found, in both modes', () => {
-  assert.equal(L.workerLine(0), null);
+test('workerLine: only with a registration found, in both modes, saying what happened', () => {
+  assert.equal(L.workerLine(null), null);
   assert.equal(L.workerLine(undefined), null);
-  assert.equal(L.workerLine(NaN), null);
-  const w = L.workerLine(2);
+  assert.equal(L.workerLine({ removed: 0, failed: 0 }), null);
+  assert.equal(L.workerLine({ removed: NaN, failed: -1 }), null);
+  const w = L.workerLine({ removed: 2, failed: 0 });
   assert.equal(w.state, 'worker');
-  assert.match(w.text, /Reset window data/);
+  assert.equal(w.text, 'A service worker was removed from this window · Reset window data (bar menu)');
+  // The phone's remedy is at the server's terminal.
+  const p = L.workerLine({ removed: 1, failed: 0 }, true);
+  assert.equal(p.state, 'worker');
+  assert.equal(p.text, 'A service worker was removed from this app · pneu phone reset at the server');
+  // One that wasn't removed is never said to be.
+  assert.equal(L.workerLine({ removed: 1, failed: 1 }).text, "A service worker on this window couldn't be removed · Reset window data (bar menu)");
+  assert.equal(L.workerLine({ removed: 0, failed: 1 }, true).text, "A service worker on this app couldn't be removed · pneu phone reset at the server");
+});
+
+test('unregisterAll: each awaited, a false or a rejection counted as not removed', async () => {
+  const order = [];
+  const reg = (name, answer) => ({
+    unregister() {
+      order.push(name + ' asked');
+      return new Promise((resolve, reject) => setTimeout(() => {
+        order.push(name + ' answered');
+        answer === 'reject' ? reject(new Error('no')) : resolve(answer);
+      }, 5));
+    },
+  });
+  const throws = { unregister() { throw new Error('sync'); } };
+  const out = await L.unregisterAll([reg('a', true), reg('b', false), reg('c', 'reject'), throws, reg('d', true)]);
+  assert.deepEqual(JSON.parse(JSON.stringify(out)), { removed: 2, failed: 3 });
+  // One at a time, each answered before the next is asked.
+  assert.deepEqual(order, ['a asked', 'a answered', 'b asked', 'b answered', 'c asked', 'c answered', 'd asked', 'd answered']);
+  assert.deepEqual(JSON.parse(JSON.stringify(await L.unregisterAll(null))), { removed: 0, failed: 0 });
 });
 
 test('accountWord: a plain name, else <account>', () => {

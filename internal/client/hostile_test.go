@@ -401,6 +401,12 @@ func TestRefusedLocally(t *testing.T) {
 		{"GET", "/tag", nil, 405},
 		{"DELETE", "/t/a/b", nil, 405},
 		{"GET", "/static/app.js", map[string]string{"Service-Worker": "script"}, 404},
+		// Service-Worker is refused ahead of everything, /open and the
+		// cookie included (web.WorkerGate); the phone's worker isn't here.
+		{"GET", "/phone/push/worker.js", map[string]string{"Service-Worker": "script"}, 404},
+		{"GET", "/open?nonce=x", map[string]string{"Service-Worker": "script", "Cookie": ""}, 404},
+		{"GET", "/", map[string]string{"Service-Worker": "script", "Cookie": ""}, 404},
+		{"GET", "/t/a/b", map[string]string{"Service-Worker": "script", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, 404},
 		{"GET", "/", map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"}, 400},
 		// Auth first: no cookie, or a POST without our Origin.
 		{"GET", "/", map[string]string{"Cookie": ""}, 403},

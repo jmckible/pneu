@@ -6,7 +6,9 @@
 //
 // shots.json is a list of {name, path, size: "WxH", scheme: "light" |
 // "dark", steps}; a step is {wait: ms}, {tap: selector}, {hold: selector}
-// (a touch held 700ms), {scroll: px} or {js: expression}. Each shot
+// (a touch held 700ms), {scroll: px} or {js: expression}. A shot's init
+// is a script run in each new document ahead of the page's own (a
+// stand-in for a browser API headless Chromium lacks). Each shot
 // writes <outdir>/<name>.png. PROFILE is a throwaway profile directory,
 // new for this run.
 //
@@ -80,6 +82,8 @@ try {
     const ins = await send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, topMax: 59, bottom: 34, bottomMax: 34, left: 0, leftMax: 0, right: 0, rightMax: 0 } });
     if (ins.error && !s.quiet) console.error('note: no safe-area emulation:', ins.error.message);
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: s.scheme || 'light' }] });
+    let init = null;
+    if (s.init) init = (await send('Page.addScriptToEvaluateOnNewDocument', { source: s.init })).result?.identifier;
     if (s.path) {
       await send('Page.navigate', { url: origin + s.path });
       await sleep(s.load || 1800);
@@ -91,6 +95,7 @@ try {
       else if (st.scroll) { await evaluate(`window.scrollBy(0, ${Number(st.scroll)})`); await sleep(300); }
       else if (st.js) { const v = await evaluate(st.js); if (v !== undefined) console.log(s.name + ':', JSON.stringify(v)); }
     }
+    if (init) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: init });
     const r = await send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(`${outdir}/${s.name}.png`, Buffer.from(r.result.data, 'base64'));
     console.log(`${outdir}/${s.name}.png`);

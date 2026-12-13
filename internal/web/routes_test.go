@@ -65,11 +65,14 @@ func wantHeaders(p Policy, c CacheRule) map[string]string {
 		h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		h["Referrer-Policy"] = "same-origin"
 	case PolicyPhoneApp:
-		// worker-src 'none' until the worker step names its one script.
-		h["Content-Security-Policy"] = "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src 'none'"
+		// worker-src names the one worker script, on the listener's
+		// origin (the tests' phoneOrigin), and nothing else.
+		h["Content-Security-Policy"] = "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src https://host.tailnet-example.ts.net:7321/phone/push/worker.js"
 	case PolicyPhoneCompose:
-		h["Content-Security-Policy"] = "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src 'none'"
+		h["Content-Security-Policy"] = "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src https://host.tailnet-example.ts.net:7321/phone/push/worker.js"
 		h["Referrer-Policy"] = "same-origin"
+	case PolicyPhoneWorker:
+		h["Content-Security-Policy"] = "default-src 'none'"
 	}
 	return h
 }

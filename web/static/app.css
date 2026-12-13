@@ -1787,6 +1787,24 @@ body[data-phone] dialog.sheet .station .ico { flex: none; width: 20px; height: 2
 body[data-phone] dialog.sheet .station[aria-current] { color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, var(--bg)); font-weight: bold; }
 body[data-phone] dialog.sheet .station[aria-current] .ico { color: var(--accent); }
 body[data-phone] dialog.sheet .station .ct { margin-left: auto; color: var(--accent); }
+/* Notifications (notify.js): the views item names the state; the sheet
+   says it in words, shows what to run at the server, and has one button. */
+body[data-phone] dialog.sheet .notify-open .nstate { margin-left: auto; color: var(--muted); }
+body[data-phone] dialog.sheet .ntext { margin: 0 0 8px; padding: 0 1ch; line-height: 1.45; }
+body[data-phone] dialog.sheet .ncmd { margin: 0 0 10px; padding: 0 1ch; }
+body[data-phone] dialog.sheet .ncmd code {
+  display: block;
+  padding: 10px 1.5ch;
+  font: 15px var(--font);
+  color: var(--fg);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+body[data-phone] dialog.sheet .nact { justify-content: center; font-weight: bold; color: var(--accent); background: color-mix(in oklab, var(--accent) 12%, var(--bg)); }
 body[data-phone] dialog.sheet input[type=search] {
   flex: 1 1 auto;
   min-width: 0;

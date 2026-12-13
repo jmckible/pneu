@@ -46,8 +46,9 @@ and build order; this file is the working contract. Read PLAN.md before touching
   `pneu push init` and `pneu account push <name> [--reconsent|--off]` set
   up push sync (INSTALL.md "Instant mail"; below), the same way;
   `pneu peer add --stdin|list|remove` pairs other machines' clients (below);
-  `pneu phone init|add|list|remove|reset` sets up and pairs a phone, at
-  the server's terminal (a client refuses with the SSH command; below);
+  `pneu phone init|add|list|remove|reset|confirm|test` sets up and pairs
+  a phone and confirms and tests its notifications, at the server's
+  terminal (a client refuses with the SSH command; below);
   `pneu client pair <ssh-target>|unpair` makes this machine one (below);
   `pneu agent [-print]` and `pneu reset-window` are the bar menu's Fix with
   agent and Reset window data (docs/client.md "As built: step 6"; the
@@ -110,9 +111,11 @@ and build order; this file is the working contract. Read PLAN.md before touching
   `/part` agree).
 - Security headers come only from the policy classes (`policy.go`: `app`,
   `compose`, `data`, `part-sandbox`, `part-pdf`, `static-svg`,
-  `phone-pair`, `phone-app`, `phone-compose`; the last two are what `app`
-  and `compose` become on the phone listener, with the same headers until
-  the worker step names its one script in `worker-src`), applied at
+  `phone-pair`, `phone-app`, `phone-compose`, `phone-worker`; `phone-app`
+  and `phone-compose` are what `app` and `compose` become on the phone
+  listener, their `worker-src` the one worker script's absolute URL,
+  built from the guard's host; `phone-worker` is `default-src 'none'`,
+  that script's alone), applied at
   the final header write (1xx writes are swallowed) and named in
   `Pneu-Policy` (and the process in `Pneu-Instance`, pneu update's
   readiness check); SVG is never `data`; a handler picks one with `usePolicy`
@@ -235,9 +238,10 @@ and build order; this file is the working contract. Read PLAN.md before touching
   load must pass both. The app page's policy (`web.AppCSP`, the `app` and
   `compose` classes) is therefore exactly `script-src 'self'; object-src
   'none'; base-uri 'none'; worker-src 'none'`: a second script wall that
-  names nothing the frame needs, and no service worker (one would outlive
-  the page and any fix). Never add `default-src`, `img-src`, `style-src` or
-  `font-src` to it.
+  names nothing the frame needs, and no service worker on the desk or the
+  link (one would outlive the page and any fix). Never add `default-src`,
+  `img-src`, `style-src` or `font-src` to it. The phone's twins differ
+  only in naming the phone's one worker in `worker-src` (below).
 - `/open?nonce=N` takes a single-use nonce from `~/.local/state/pneu/launch`,
   written by the server at startup and rotated on every successful open. The
   install token stays in the token file and the cookie; never log or print it.
@@ -258,8 +262,11 @@ and build order; this file is the working contract. Read PLAN.md before touching
   bounded), `update-checked` (a client's daemon only: reread skew.json),
   `peers-reload <gen> <hash>`
   (a client's daemon refuses it), `phones-reload <gen> <hash>`,
-  `phone-confirm <name> <six digits>`, `phone-state` and `phone-reset
-  <name>` (the phone listener, below; a client's daemon refuses them all,
+  `phone-confirm <name> <six digits>`, `phone-state`, `phone-reset
+  <name>`, `phone-notify-pending <name>`, `phone-notify-confirm <name>
+  <version> <six digits>` and
+  `phone-notify-test <name>` (the phone listener, below; a client's
+  daemon refuses them all,
   a server without one answers `phones off`), `push-reload <gen> <hash>` and
   `push-state <account>` (push sync, below; a client's daemon answers
   push off), whose only arguments are a decimal generation and 64 hex
@@ -355,8 +362,10 @@ and build order; this file is the working contract. Read PLAN.md before touching
   categories, record names, TCP addresses and route-table patterns, never
   a request's path or an error from crypto/tls or net/http's `ErrorLog`
   (they can quote the peer's bytes).
-  `OPTIONS *` reaches the handler (`DisableGeneralOptionsHandler`);
-  what net/http still answers itself is listed in docs/phone.md, Q8.
+  `OPTIONS *` reaches the handler (`DisableGeneralOptionsHandler`, set
+  on every pneu `http.Server`: the loopback one is `loopbackServer`,
+  where net/http's own 200 would come ahead of the worker gate and
+  Auth); what net/http still answers itself is listed in docs/phone.md, Q8.
   Every request goes through
   `web.PhoneHandler`: Host exactly `<name>:<port>`, `Sec-Fetch-Site`
   `same-origin`, or `none` only on a GET or HEAD top-level navigation
@@ -417,6 +426,62 @@ and build order; this file is the working contract. Read PLAN.md before touching
   LocalAPI and a CA), never the real tailscaled. `pneu phone reset` arms
   `Clear-Site-Data` (cache, storage) for the next visit, in memory only;
   it is not a sign-out (`remove` is).
+  The phone origin has exactly one service worker (docs/phone.md "The
+  service worker" and "As built: step 5a"): `/phone/push/worker.js`, the
+  one route with the `Worker` flag, scope `/phone/push/`, class
+  `phone-worker`, never `Service-Worker-Allowed`. `WorkerGate`, first in
+  every listener's outer handler (ahead of the host check, `/open`, the
+  phone's gate page and the mux's redirects), answers 404 to a request
+  carrying `Service-Worker` unless it is the phone listener's GET of
+  exactly that path as sent (no query, not even `?`) with one
+  `Service-Worker: script`; `routed()` refuses it on every other route
+  and the worker's route without it; `Checker` holds every answer to it
+  by the gate's own rule. The script has no fetch handler and
+  touches no network or storage (`TestPhoneWorkerScript` reads it);
+  a click opens only `/` or an exact thread path on its own origin. The
+  desk's page unregisters every registration; the phone's
+  (`notify.js`) unregisters every one but that script at that scope in
+  every populated slot, each awaited (`link.unregisterAll`), and says
+  what happened: removed only on a true answer. A subscription comes in only through `ParseSubscription`
+  (`/phone/notify/*`, `PhoneOnly`), and a new or changed one is only
+  pending until `pneu phone confirm` takes the six-digit number its one
+  notification carried (no mail in it; three wrong or ten minutes
+  discard it, a spent one refused before any comparison; the number
+  never logged, stored only as a salted hash). The command reads no
+  file: the daemon describes the pending version and when the pairing
+  last confirmed one (kept through off), the command says it and asks
+  a yes for anything but a first, and each number names that version;
+  the daemon refuses any other untried. A wake cancels every send and
+  discards every pending number, as it ends pairings, and a start
+  discards every pending one on file (another process's is never
+  confirmable; refused in memory if the discard can't be written).
+  Nothing writes subs.json once `Close` has begun (`nclosed` in
+  `saveSubsLocked`). Once the number is sent, any answer short of one,
+  a lost or late reply included, is `ErrOutcomeUnknown`, and the
+  command names the version `pneu phone list` shows. The number proves the
+  notification reached the phone's screen, not who asked for the
+  subscription: script in the phone origin can relay its own device's
+  number into a notification on the owner's phone, so the confirmation
+  doesn't hold against it, and what that gains is notifications after
+  the script is gone, until they are turned off or the phone removed
+  (docs/phone.md, "Accepting a subscription"). `phone/subs.json` is the
+  daemon's own, with `phones.json`'s file rules, refused whole past its
+  cap and never written past it; a pairing's record (versions, the
+  30-second gap, 10 new pending a UTC day, the last confirmation)
+  lives as long as the pairing, a last time or day far ahead of the
+  clock bounded. Its format carries a version, and any format change
+  is a new one; a build reads only its own. Every send, the terminal's test included, is in a registry
+  by pairing and version until it has finished; a removal or re-pairing
+  deletes the phone's subscriptions and cancels and joins its sends
+  before the reload's ack, a reload repeated after a timeout included,
+  and `Close` joins them all. Before every transmission, each retry
+  included, the phone's node must be current in tailscaled and pass
+  whois, and then the send's pairing and version must still be live;
+  a confirmation's TTL is what is left after those checks. No page can trigger a send; `pneu phone test` is the
+  terminal's. Endpoints, keys, the VAPID key and numbers never reach a
+  log, the control socket, status.json or a page (the phone's own state
+  carries none of them). The corpus checks the worker in both engines in
+  a real-time load of its own (`harness.html?only=workers`).
 - The client daemon (`internal/client`, `internal/link`; docs/client.md "As
   built: step 5a") serves pneu.localhost behind the same `Auth`, answers
   `/open`, `/theme.css` and `/events` itself, and proxies only routes in

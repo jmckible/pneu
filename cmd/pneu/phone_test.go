@@ -313,7 +313,7 @@ func TestPhoneRemove(t *testing.T) {
 		write(t, e)
 		var got uint64
 		phoneDaemon(t, e, control.Handler{PhonesReload: func(g uint64, _ string) error { got = g; return nil }})
-		if err := e.remove("iphone"); err != nil || got != 2 || !strings.Contains(out.String(), "is live and its connections are closed") {
+		if err := e.remove("iphone"); err != nil || got != 2 || !strings.Contains(out.String(), "is live, its connections are closed and its notification subscriptions deleted") {
 			t.Fatalf("%v %d\n%s", err, got, out)
 		}
 		if err := e.remove("iphone"); err == nil {
@@ -758,5 +758,135 @@ func TestNodeLabel(t *testing.T) {
 		if got := nodeLabel(tailscale.PeerStatus{DNSName: c.dns, HostName: c.host}); got != c.want {
 			t.Errorf("nodeLabel(%q, %q) = %q, want %q", c.dns, c.host, got, c.want)
 		}
+	}
+}
+
+// pneu phone confirm: the number asked for until right, or three wrong;
+// pneu phone test: the daemon's outcome in words.
+// Before the number, confirm says what the daemon says it confirms: a
+// first subscription goes straight to the number; one after any earlier
+// confirmation in the pairing (still active, or turned off since) takes
+// a yes, and says when a no is the answer. The number goes for the
+// version described. A stopped daemon is found before anything is asked.
+func TestPhoneNotifyConfirmSays(t *testing.T) {
+	type sent struct {
+		version uint64
+		number  string
+	}
+	run := func(p control.NotifyPending, input ...string) (string, []sent, error) {
+		var got []sent
+		e, _, out := testPhoneEnv(t, input...)
+		phoneDaemon(t, e, control.Handler{
+			NotifyPending: func(string) (control.NotifyPending, error) { return p, nil },
+			NotifyConfirm: func(name string, version uint64, number string) (int, error) {
+				got = append(got, sent{version, number})
+				return 0, nil
+			},
+			PhoneState: listeningOn(phDomain),
+		})
+		err := e.confirmNotify(context.Background(), "iphone")
+		return out.String(), got, err
+	}
+	out, got, err := run(control.NotifyPending{Version: 5}, "123456")
+	if err != nil || !strings.Contains(out, "This confirms iphone's first subscription for notifications.") || strings.Contains(out, "[y/N]") ||
+		len(got) != 1 || got[0] != (sent{5, "123456"}) {
+		t.Fatalf("first: %v %v\n%s", err, got, out)
+	}
+	on := time.Date(2026, 3, 4, 12, 0, 0, 0, time.Local)
+	for _, active := range []bool{true, false} {
+		for _, c := range []struct {
+			answer string
+			ok     bool
+		}{{"n", false}, {"", false}, {"yes", true}, {"y", true}} {
+			out, got, err := run(control.NotifyPending{Version: 7, Confirmed: on, Active: active}, c.answer, "123456")
+			says := "replacing the one confirmed on 2026-03-04"
+			if !active {
+				says = "One was confirmed for this pairing on 2026-03-04 and later turned off or dropped."
+			}
+			if !strings.Contains(out, says) || !strings.Contains(out, "answer no and run pneu phone remove iphone") {
+				t.Fatalf("%v %q: %s", active, c.answer, out)
+			}
+			if (err == nil) != c.ok || (len(got) == 1) != c.ok || c.ok && got[0].version != 7 {
+				t.Fatalf("%v %q: %v, sent %v", active, c.answer, err, got)
+			}
+			if !c.ok && !strings.Contains(err.Error(), "pneu phone remove iphone") {
+				t.Fatalf("%q: %v", c.answer, err)
+			}
+		}
+	}
+	// Nothing waiting: no number asked for.
+	if _, got, err := run(control.NotifyPending{}, "123456"); err == nil || !strings.Contains(err.Error(), "no notification number is waiting") || len(got) != 0 {
+		t.Fatalf("%v %v", err, got)
+	}
+	// No daemon: refused before anything is asked.
+	e, _, buf := testPhoneEnv(t, "y", "123456")
+	if err := e.confirmNotify(context.Background(), "iphone"); err == nil || !strings.Contains(err.Error(), "pneu isn't running") || strings.Contains(buf.String(), "Number in") || strings.Contains(buf.String(), "[y/N]") {
+		t.Fatalf("%v\n%s", err, buf)
+	}
+}
+
+func TestPhoneNotifyConfirmAndTest(t *testing.T) {
+	e, _, out := testPhoneEnv(t, "12 34 56", "abc", "000000", "654321")
+	var got []string
+	phoneDaemon(t, e, control.Handler{
+		NotifyPending: func(string) (control.NotifyPending, error) { return control.NotifyPending{Version: 1}, nil },
+		NotifyConfirm: func(name string, version uint64, number string) (int, error) {
+			got = append(got, name+" "+number)
+			if number == "654321" {
+				return 0, nil
+			}
+			return 2, control.ErrWrongNumber
+		},
+		NotifyTest: func(name string) error {
+			if name == "ipad" {
+				return errors.New("ipad has no active subscription: turn notifications on in the app")
+			}
+			return nil
+		},
+		PhoneState: listeningOn(phDomain),
+	})
+	if err := e.confirmNotify(context.Background(), "iphone"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if strings.Join(got, ",") != "iphone 123456,iphone 000000,iphone 654321" {
+		t.Fatalf("sent %q", got)
+	}
+	if !strings.Contains(out.String(), "Six digits") || !strings.Contains(out.String(), "2 more tries") || !strings.Contains(out.String(), "confirmed:") {
+		t.Fatalf("%s", out)
+	}
+	out.Reset()
+	if err := e.testNotify("iphone"); err != nil || !strings.Contains(out.String(), "sent: the push service accepted it") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := e.testNotify("ipad"); err == nil || !strings.Contains(err.Error(), "not sent: ipad has no active subscription") {
+		t.Fatalf("%v", err)
+	}
+	for _, bad := range []string{"Bad Name", "../x"} {
+		if err := e.testNotify(bad); err == nil {
+			t.Errorf("%q", bad)
+		}
+		if err := e.confirmNotify(context.Background(), bad); err == nil {
+			t.Errorf("%q", bad)
+		}
+	}
+
+	e2, _, _ := testPhoneEnv(t, "000000")
+	phoneDaemon(t, e2, control.Handler{
+		NotifyPending: func(string) (control.NotifyPending, error) { return control.NotifyPending{Version: 1}, nil },
+		NotifyConfirm: func(string, uint64, string) (int, error) { return 0, control.ErrWrongNumber }, PhoneState: listeningOn(phDomain)})
+	if err := e2.confirmNotify(context.Background(), "iphone"); err == nil || !strings.Contains(err.Error(), "three wrong numbers") {
+		t.Fatalf("%v", err)
+	}
+	eu, _, _ := testPhoneEnv(t, "123456")
+	phoneDaemon(t, eu, control.Handler{
+		NotifyPending: func(string) (control.NotifyPending, error) { return control.NotifyPending{Version: 7}, nil },
+		NotifyConfirm: func(string, uint64, string) (int, error) { return 0, control.ErrOutcomeUnknown }, PhoneState: listeningOn(phDomain)})
+	if err := eu.confirmNotify(context.Background(), "iphone"); err == nil || !strings.Contains(err.Error(), "the number for version 7 may or may not have been taken") ||
+		!strings.Contains(err.Error(), "pneu phone list shows iphone on version 7 if it was") || strings.Contains(err.Error(), "not confirmed") {
+		t.Fatalf("unknown: %v", err)
+	}
+	e3, _, _ := testPhoneEnv(t, "000000")
+	if err := e3.confirmNotify(context.Background(), "iphone"); err == nil {
+		t.Fatal("confirmed with no daemon")
 	}
 }

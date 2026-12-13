@@ -22,6 +22,7 @@ import (
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/web"
+	"github.com/jmckible/pneu/internal/webpush"
 )
 
 // The listener's timing: the peer link's leases and reconcile (docs/phone.md,
@@ -71,6 +72,11 @@ type Config struct {
 	// finished): web's PhoneError, so it too goes through the phone's
 	// policy writer.
 	Refuse func(w http.ResponseWriter, r *http.Request, msg string, code int)
+	// Contact is the VAPID contact every push carries (config's
+	// phone.contact, or its default). NewSender, if set, makes the push
+	// sender in its place (tests: webpushtest's client).
+	Contact   string
+	NewSender func(key *webpush.Key) (Sender, error)
 }
 
 // Server is the phone listener: one TLS listener per tailnet address of
@@ -174,6 +180,26 @@ type Server struct {
 	closeOnce sync.Once
 	closeDone chan struct{}
 	closeErr  error
+
+	// Notifications (notify.go): nmu orders subs.json (nsubs, read at
+	// Start: nread; unreadable: nbroken, and then never written), the
+	// VAPID key and its sender (made at first need), and the sends in
+	// flight, each until it has finished (nsends, joined through nwg);
+	// nclosed: Close has begun, and none starts.
+	nmu       sync.Mutex
+	nsubs     subsMap
+	nread     bool
+	nbroken   bool
+	nkey      *webpush.Key
+	nsender   Sender
+	nsends    map[*sendJob]struct{}
+	nclosed   bool
+	nwg       sync.WaitGroup
+	newSender func(*webpush.Key) (Sender, error)
+	writeSubs func(path string, b []byte) error
+	// nbackoff and nbackoffMax space a confirmation's retries; ntestWait
+	// bounds pneu phone test's send; nwindow is NotifyWindow.
+	nbackoff, nbackoffMax, ntestWait, nwindow time.Duration
 }
 
 type selfInfo struct {
@@ -207,6 +233,17 @@ func New(cfg Config) *Server {
 		ckick:     make(chan struct{}, 1),
 		stop:      make(chan struct{}),
 		closeDone: make(chan struct{}),
+		nsubs:     subsMap{},
+		nsends:    map[*sendJob]struct{}{},
+		writeSubs: writeAtomic,
+		nbackoff:  sendBackoffMin, nbackoffMax: sendBackoffMax, ntestWait: control.NotifyTimeout - 3*time.Second, nwindow: NotifyWindow,
+	}
+	s.newSender = cfg.NewSender
+	if s.newSender == nil {
+		contact := cfg.Contact
+		s.newSender = func(k *webpush.Key) (Sender, error) {
+			return webpush.New(webpush.Options{Key: k, Contact: contact, Now: s.now})
+		}
 	}
 	protos := new(http.Protocols)
 	protos.SetHTTP1(true)
@@ -352,6 +389,7 @@ func (s *Server) Start() (err error) {
 		s.afterLock()
 	}
 	s.loadTries()
+	s.loadSubs()
 	f, err := s.store.Load()
 	switch {
 	case errors.Is(err, ErrNoPhones):
@@ -371,6 +409,10 @@ func (s *Server) Start() (err error) {
 	if !s.markStarted() {
 		return errors.New("phone: closed")
 	}
+	if err := s.pruneSubs(s.closeWait); err != nil {
+		log.Printf("phone: notifications: %v", err)
+	}
+	s.recoverSubs()
 	return nil
 }
 
@@ -420,18 +462,31 @@ var errClosing = errors.New("phone: the listener is shutting down")
 // control socket's own Close, and the mail shutdown behind it, never wait
 // on the phone; and Close's join waits for fn itself, within its bound.
 func (s *Server) guard(fn func() error) error {
+	_, err := guarded(s, func() (struct{}, error) { return struct{}{}, fn() })
+	return err
+}
+
+// guarded is guard for a call with a value: the value and the error come
+// back together, through the channel, so a caller that has gone on at
+// Close never reads what the call still writes.
+func guarded[T any](s *Server, fn func() (T, error)) (T, error) {
+	var zero T
 	if !s.enterControl() {
-		return errClosing
+		return zero, errClosing
 	}
-	done := make(chan error, 1)
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
 	go func() {
 		defer s.ctl.Done()
-		var err error
+		var res result
 		panicked := false
 		// A panic's answer is in done before its Close starts, so the
 		// caller hears "internal error", not the shutdown it caused.
 		defer func() {
-			done <- err
+			done <- res
 			if panicked {
 				go s.Close()
 			}
@@ -439,21 +494,21 @@ func (s *Server) guard(fn func() error) error {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("phone: panic in control call: %v\n%s; the phone listener stops", r, debug.Stack())
-				err = errInternal
+				res = result{zero, errInternal}
 				panicked = true
 			}
 		}()
-		err = fn()
+		res.v, res.err = fn()
 	}()
 	select {
-	case err := <-done:
-		return err
+	case res := <-done:
+		return res.v, res.err
 	case <-s.ctx.Done():
 		select {
-		case err := <-done:
-			return err
+		case res := <-done:
+			return res.v, res.err
 		default:
-			return errClosing
+			return zero, errClosing
 		}
 	}
 }
@@ -557,6 +612,9 @@ func (s *Server) closeAll(deadline time.Time) bool {
 		return false
 	}
 	s.hs.Close()
+	if !s.closeSends(deadline) {
+		return false
+	}
 	return s.join(deadline)
 }
 
@@ -657,6 +715,12 @@ func (s *Server) reload(gen uint64, hash string) error {
 	wait, err := s.apply(f, false)
 	if werr := s.awaitFinished(wait); werr != nil {
 		return werr
+	}
+	// A removed or re-paired phone's subscriptions are deleted, and its
+	// send cancelled and joined, before the ack (docs/phone.md,
+	// "Revocation", 3 and 4).
+	if perr := s.pruneSubs(s.closeWait); perr != nil {
+		return perr
 	}
 	return err
 }
@@ -867,7 +931,8 @@ func (s *Server) Woke(asleep time.Duration) {
 		c.Close()
 	}
 	ended := s.endPairings()
-	log.Printf("phone: woke after %v asleep; closed %d connection(s), ended %d pairing(s)", asleep.Round(time.Second), len(drop), ended)
+	pending := s.wakeSends()
+	log.Printf("phone: woke after %v asleep; closed %d connection(s), ended %d pairing(s), discarded %d pending notification subscription(s)", asleep.Round(time.Second), len(drop), ended, pending)
 	s.kickReconcile()
 	s.kickCert()
 }

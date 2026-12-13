@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -29,7 +30,23 @@ const (
 	// PhoneReset, as "phone-reset <name>", arms Clear-Site-Data for that
 	// phone's next navigation (ResetPhone).
 	PhoneReset Command = "phone-reset"
+	// PhoneNotifyPending, as "phone-notify-pending <name>", says what a
+	// number would confirm (PendingNotify; docs/phone.md, "Accepting a
+	// subscription").
+	PhoneNotifyPending Command = "phone-notify-pending"
+	// PhoneNotifyConfirm, as "phone-notify-confirm <name> <version>
+	// <number>", is the number a pending subscription's notification
+	// showed, for the version phone-notify-pending described
+	// (ConfirmNotify; docs/phone.md, "As built: step 5a").
+	PhoneNotifyConfirm Command = "phone-notify-confirm"
+	// PhoneNotifyTest, as "phone-notify-test <name>", sends the phone's
+	// active subscription one fixed-text notification (TestNotify).
+	PhoneNotifyTest Command = "phone-notify-test"
 )
+
+// NotifyTimeout bounds phone-notify-test at both ends: one push and its
+// retry with a fresh token, each within webpush's own timeout.
+const NotifyTimeout = 15 * time.Second
 
 // The phone listener's states: listening, or the closed reason it isn't
 // (docs/phone.md, "The certificate").
@@ -76,6 +93,73 @@ func ValidPhoneNumber(n string) bool {
 // Confirmed is the daemon's answer to a phone-confirm: the SHA-256 (hex)
 // of the session token the phone will hold, or, for a wrong number, how
 // many tries are left (0: the pairing has ended).
+// NotifyPending is phone-notify-pending's answer: the pending
+// subscription's version (0: no number is waiting), when a number was
+// last confirmed in the phone's pairing (zero: never), and whether that
+// subscription is still the active one.
+type NotifyPending struct {
+	Version   uint64
+	Confirmed time.Time
+	Active    bool
+}
+
+// maxNotifyVersion bounds a version on the socket (the daemon's are far
+// below it).
+const maxNotifyVersion = 1 << 53
+
+// parseNotifyVersion reads a version as written: decimal, 1 up to
+// maxNotifyVersion, no leading zero.
+func parseNotifyVersion(s string) (uint64, bool) {
+	v, err := strconv.ParseUint(s, 10, 64)
+	return v, err == nil && v >= 1 && v <= maxNotifyVersion && strconv.FormatUint(v, 10) == s
+}
+
+// encodePending is p as the daemon writes it: "none", or "pending
+// <version> <confirmed unix seconds, 0 for never> <active 0|1>".
+func encodePending(p NotifyPending) (string, bool) {
+	if p.Version == 0 {
+		return "none", true
+	}
+	at := int64(0)
+	if !p.Confirmed.IsZero() {
+		at = p.Confirmed.Unix()
+	}
+	active := "0"
+	if p.Active {
+		active = "1"
+	}
+	line := fmt.Sprintf("pending %d %d %s", p.Version, at, active)
+	_, err := parsePending(line)
+	return line, err == nil
+}
+
+// parsePending reads encodePending's line strictly: a confirmation time
+// from 2020 to 5000, active only with one.
+func parsePending(line string) (NotifyPending, error) {
+	if line == "none" {
+		return NotifyPending{}, nil
+	}
+	f := strings.Split(line, " ")
+	if len(f) != 4 || f[0] != "pending" {
+		return NotifyPending{}, ErrProtocol
+	}
+	v, ok := parseNotifyVersion(f[1])
+	at, err := strconv.ParseInt(f[2], 10, 64)
+	switch {
+	case !ok || err != nil || strconv.FormatInt(at, 10) != f[2] || (f[3] != "0" && f[3] != "1"):
+		return NotifyPending{}, ErrProtocol
+	case at != 0 && (at < 1577836800 || at > 95617584000):
+		return NotifyPending{}, ErrProtocol
+	case at == 0 && f[3] == "1":
+		return NotifyPending{}, ErrProtocol
+	}
+	p := NotifyPending{Version: v, Active: f[3] == "1"}
+	if at != 0 {
+		p.Confirmed = time.Unix(at, 0)
+	}
+	return p, nil
+}
+
 type Confirmed struct {
 	Session string
 	Left    int
@@ -87,6 +171,12 @@ type Confirmed struct {
 
 // ErrWrongNumber: the number isn't the one the phone shows.
 var ErrWrongNumber = errors.New("control: that isn't the number the phone shows")
+
+// ErrOutcomeUnknown: the number was sent and no answer says what became
+// of it: the daemon began to stop first (on the socket, "unknown"), or
+// the reply was lost or late (a slow fsync can promote after the
+// deadline). The number may or may not have been taken.
+var ErrOutcomeUnknown = errors.New("control: pneu stopped before it answered")
 
 // The replies' fixed text.
 const (
@@ -188,6 +278,59 @@ func (s *Server) answerPhone(cmd Command) (reply string, handled bool) {
 			return "ok " + st + " " + domain, true
 		}
 		return "ok " + st, true
+	}
+	if name, ok := strings.CutPrefix(line, string(PhoneNotifyPending)+" "); ok {
+		switch {
+		case !ValidPhoneName(name):
+			return "error bad phone-notify-pending", true
+		case s.h.Client || s.h.NotifyPending == nil || s.phonesOff():
+			return off()
+		}
+		p, err := s.h.NotifyPending(name)
+		if err != nil {
+			return "error " + oneLine(err.Error()), true
+		}
+		reply, ok := encodePending(p)
+		if !ok {
+			return "error phone-notify-pending: no description", true
+		}
+		return reply, true
+	}
+	if args, ok := strings.CutPrefix(line, string(PhoneNotifyConfirm)+" "); ok {
+		f := strings.Split(args, " ")
+		var version uint64
+		ok := len(f) == 3
+		if ok {
+			version, ok = parseNotifyVersion(f[1])
+		}
+		switch {
+		case !ok || !ValidPhoneName(f[0]) || !ValidPhoneNumber(f[2]):
+			return "error bad phone-notify-confirm", true
+		case s.h.Client || s.h.NotifyConfirm == nil || s.phonesOff():
+			return off()
+		}
+		left, err := s.h.NotifyConfirm(f[0], version, f[2])
+		switch {
+		case errors.Is(err, ErrWrongNumber):
+			return "wrong " + strconv.Itoa(max(0, min(left, PhoneTries))), true
+		case errors.Is(err, ErrOutcomeUnknown):
+			return "unknown", true
+		case err != nil:
+			return "error " + oneLine(err.Error()), true
+		}
+		return "ok", true
+	}
+	if name, ok := strings.CutPrefix(line, string(PhoneNotifyTest)+" "); ok {
+		switch {
+		case !ValidPhoneName(name):
+			return "error bad phone-notify-test", true
+		case s.h.Client || s.h.NotifyTest == nil || s.phonesOff():
+			return off()
+		}
+		if err := s.h.NotifyTest(name); err != nil {
+			return "error " + oneLine(err.Error()), true
+		}
+		return "ok", true
 	}
 	if name, ok := strings.CutPrefix(line, string(PhoneReset)+" "); ok {
 		switch {
@@ -334,4 +477,83 @@ func resetPhone(path, name string, uid int) error {
 		return nil
 	}
 	return phoneError(PhoneReset, reply)
+}
+
+// PendingNotify asks what a number would confirm for name.
+func PendingNotify(path, name string) (NotifyPending, error) {
+	return pendingNotify(path, name, uidSelf())
+}
+
+func pendingNotify(path, name string, uid int) (NotifyPending, error) {
+	if !ValidPhoneName(name) {
+		return NotifyPending{}, errors.New("control: bad phone name")
+	}
+	reply, err := exchange(path, string(PhoneNotifyPending)+" "+name, Timeout, uid)
+	if err != nil {
+		return NotifyPending{}, err
+	}
+	if strings.HasPrefix(reply, "error ") {
+		return NotifyPending{}, phoneError(PhoneNotifyPending, reply)
+	}
+	return parsePending(reply)
+}
+
+// ConfirmNotify sends the number a pending subscription's notification
+// showed on name, for the pending version PendingNotify described.
+// ErrWrongNumber carries the tries left (0: the pending subscription is
+// discarded).
+func ConfirmNotify(path, name string, version uint64, number string) (left int, err error) {
+	return confirmNotify(path, name, version, number, uidSelf())
+}
+
+func confirmNotify(path, name string, version uint64, number string, uid int) (int, error) {
+	if !ValidPhoneName(name) || !ValidPhoneNumber(number) || version == 0 || version > maxNotifyVersion {
+		return 0, errors.New("control: bad phone name, version or number")
+	}
+	reply, err := exchange(path, string(PhoneNotifyConfirm)+" "+name+" "+strconv.FormatUint(version, 10)+" "+number, Timeout, uid)
+	if errors.Is(err, errReplyLost) {
+		return 0, fmt.Errorf("%w (%v)", ErrOutcomeUnknown, err)
+	}
+	if err != nil {
+		return 0, err
+	}
+	switch reply {
+	case "ok":
+		return 0, nil
+	case "unknown":
+		return 0, ErrOutcomeUnknown
+	}
+	if n, ok := strings.CutPrefix(reply, "wrong "); ok {
+		left, err := strconv.Atoi(n)
+		if err == nil && left >= 0 && left <= PhoneTries && strconv.Itoa(left) == n {
+			return left, ErrWrongNumber
+		}
+	}
+	if !strings.HasPrefix(reply, "error ") {
+		return 0, ErrProtocol
+	}
+	return 0, phoneError(PhoneNotifyConfirm, reply)
+}
+
+// SendTestNotification asks the daemon to send name's active subscription one
+// fixed-text notification, and waits up to NotifyTimeout for the outcome.
+func SendTestNotification(path, name string) error {
+	return sendTestNotification(path, name, uidSelf())
+}
+
+func sendTestNotification(path, name string, uid int) error {
+	if !ValidPhoneName(name) {
+		return errors.New("control: bad phone name")
+	}
+	reply, err := exchange(path, string(PhoneNotifyTest)+" "+name, NotifyTimeout, uid)
+	if err != nil {
+		return err
+	}
+	if reply == "ok" {
+		return nil
+	}
+	if !strings.HasPrefix(reply, "error ") {
+		return ErrProtocol
+	}
+	return phoneError(PhoneNotifyTest, reply)
 }

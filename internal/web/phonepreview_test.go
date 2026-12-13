@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,10 +17,61 @@ import (
 // browser it's mapped for.
 type previewPhone struct {
 	*fakePhone
-	host string
+	host   string
+	notify *previewNotify
 }
 
 func (p previewPhone) Host() string { return p.host }
+
+// previewNotify answers the page's notification calls for screenshots:
+// off until a subscription is posted, then the state its endpoint's last
+// path segment names (waiting or on: a shot's init script stands in for
+// the browser's registration and subscription, which headless Chromium
+// can't make); "daily" is refused as past the day's new subscriptions.
+type previewNotify struct {
+	mu    sync.Mutex
+	state string
+}
+
+func (p previewPhone) view(id PhoneID) NotifyView {
+	p.notify.mu.Lock()
+	defer p.notify.mu.Unlock()
+	st := p.notify.state
+	if st == "" {
+		st = NotifyOff
+	}
+	v := NotifyView{State: st, Name: id.Name, Key: "B" + strings.Repeat("A", 86), Active: st == NotifyOn}
+	if st == NotifyWaiting {
+		v.Sent = "sent"
+	}
+	return v
+}
+
+func (p previewPhone) NotifyState(id PhoneID) NotifyView { return p.view(id) }
+
+func (p previewPhone) Subscribe(id PhoneID, s NotifySub) (NotifyView, error) {
+	p.notify.mu.Lock()
+	switch s.Endpoint[strings.LastIndexByte(s.Endpoint, '/')+1:] {
+	case NotifyWaiting:
+		p.notify.state = NotifyWaiting
+	case NotifyOn:
+		p.notify.state = NotifyOn
+	case "daily":
+		p.notify.mu.Unlock()
+		v := p.view(id)
+		v.Wait = 5*3600 + 1200
+		return v, ErrNotifyWait
+	}
+	p.notify.mu.Unlock()
+	return p.view(id), nil
+}
+
+func (p previewPhone) Unsubscribe(id PhoneID) (NotifyView, error) {
+	p.notify.mu.Lock()
+	p.notify.state = NotifyOff
+	p.notify.mu.Unlock()
+	return p.view(id), nil
+}
 
 // TestPhonePreview serves the phone's pages on fixture mail for a browser
 // to look at (scripts/phoneshot, docs/phone.md "As built: step 3c"), only
@@ -37,7 +90,7 @@ func TestPhonePreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := "pneu-preview.test:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-	srv := httptest.NewUnstartedServer(s.PhoneHandler(previewPhone{pairedPhone(), host}))
+	srv := httptest.NewUnstartedServer(s.PhoneHandler(previewPhone{pairedPhone(), host, &previewNotify{}}))
 	srv.Listener.Close()
 	srv.Listener = ln
 	srv.EnableHTTP2 = true

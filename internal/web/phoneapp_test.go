@@ -554,11 +554,16 @@ func TestPhoneNavigationAndHead(t *testing.T) {
 	if !slices.Equal(gotHeads, heads) {
 		t.Errorf("HEAD reaches %q, want %q", gotHeads, heads)
 	}
-	// Same-origin GETs still reach every phone GET route (the page's own fetches).
+	// Same-origin GETs still reach every phone GET route (the page's own
+	// fetches; the worker's, a worker script fetch).
 	for _, rt := range routes {
 		if onPhone(&rt) && rt.Method == "GET" {
 			hit = ""
-			if doPhone(h, "GET", samplePath(rt.Pattern), "", withSession); hit != rt.Method+" "+rt.Pattern {
+			if doPhone(h, "GET", samplePath(rt.Pattern), "", withSession, func(r *http.Request) {
+				if rt.Worker {
+					r.Header.Set("Service-Worker", "script")
+				}
+			}); hit != rt.Method+" "+rt.Pattern {
 				t.Errorf("same-origin GET %s didn't reach it", rt.Pattern)
 			}
 		}

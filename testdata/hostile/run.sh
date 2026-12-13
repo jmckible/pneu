@@ -75,7 +75,7 @@ tmp=$(mktemp -d)
 servers=()
 cleanup() {
   for s in "${servers[@]}"; do kill "$s" 2>/dev/null || true; done
-  rm -rf "$tmp/profile" "$tmp/home"
+  rm -rf "$tmp/profile" "$tmp/profile-workers" "$tmp/home"
   if [[ -n ${RUN_SH_KEEP:-} ]]; then echo "run.sh: kept $tmp" >&2; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
@@ -141,9 +141,26 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
 # unless it is a top-level document navigation, and logs the request's
 # fetch metadata, whether the harness's SameSite=Strict cookie came with
 # it, and its answer.
-python3 -I -u - "$tmp/site" >"$tmp/http.log" 2>&1 <<'PY' &
-import functools, http.server, sys, threading
+#
+# It also plays the phone listener's worker gate (internal/web routes.go
+# WorkerGate and routed; TestWorkerGate and TestServiceWorkerRefused pin
+# the listener's): a request carrying Service-Worker goes on only as
+# exactly /phone/push/worker.js (the shipped script) or the harness's
+# sw-probe.js, no query, saying exactly "script", and is answered first,
+# ahead of the pages and the cookie; then, without the harness's cookie
+# (the listener's session) 403, else the script with the headers
+# worker-headers.json records. Anywhere else, and the worker's path
+# without the header, 404. Each is logged as WORKER.
+python3 -I -u - "$tmp/site" "$here/worker-headers.json" "$root/internal/web/templates/phone-worker.js" "$here/sw-probe.js" >"$tmp/http.log" 2>&1 <<'PY' &
+import functools, http.server, json, sys, threading
 lock = threading.Lock()
+worker = json.load(open(sys.argv[2], encoding="utf-8"))["worker"]
+scripts = {worker["path"]: sys.argv[3], "/testdata/hostile/sw-probe.js": sys.argv[4]}
+released = threading.Event()
+page_csp = json.load(open(sys.argv[2], encoding="utf-8"))["page"]["csp"]
+here = sys.argv[2].rsplit("/", 1)[0]
+pages = {"/testdata/hostile/page/" + f: here + "/" + f for f in ("app-list.html", "app-phone-list.html")}
+pages["/testdata/hostile/sw-page.html"] = here + "/sw-page.html"
 def log(line):
     with lock:
         sys.stderr.write(line + "\n")
@@ -152,6 +169,58 @@ class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log("%s - - [%s] %s" % (self.address_string(), self.log_date_time_string(), fmt % args))
     def do_GET(self):
+        # The worker checks wait on the engine's worker process, not on the
+        # page: Chromium's virtual time would run out meanwhile unless a
+        # fetch is in flight, so the page holds this one open around them.
+        if self.path in ("/testdata/hostile/hold", "/testdata/hostile/release"):
+            if self.path.endswith("/release"):
+                released.set()
+            else:
+                released.clear()
+                released.wait(120)
+            log("%s %s" % (self.path, self.headers.get("Sec-Fetch-Site") or "-"))
+            self.send_response(204)
+            self.end_headers()
+            return
+        sw = self.headers.get_all("Service-Worker") or []
+        path = self.path.split("?")[0]
+        cookie = "pneu-harness=1" in (self.headers.get("Cookie") or "")
+        if sw and not (sw == ["script"] and self.path in scripts):
+            log("WORKER %s sw=%s cookie=%s answer=404" % (self.path, ",".join(sw), cookie))
+            self.send_error(404)
+            return
+        # The workers checks' pages, at real URLs (an engine's service
+        # worker API may refuse a srcdoc document): an app page with the
+        # harness's shim ahead of its scripts, and sw-page.js's frame under
+        # the phone page's policy, its worker-src naming this origin.
+        if not sw and path in pages:
+            body = open(pages[path], "rb").read()
+            if path.endswith("/sw-page.html"):
+                self.send_response(200)
+                self.send_header("Content-Security-Policy", page_csp.replace("{origin}", "http://" + self.headers.get("Host", "")))
+            else:
+                body = body.replace(b"<head>", b'<head><script src="/testdata/hostile/page-shim.js"></script>', 1)
+                self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if sw or path == worker["path"]:
+            answer = 404 if not sw else 403 if not cookie else 200
+            log("WORKER %s sw=%s cookie=%s answer=%d" % (self.path, ",".join(sw) or "-", cookie, answer))
+            if answer != 200:
+                self.send_error(answer)
+                return
+            body = open(scripts[path], "rb").read()
+            self.send_response(200)
+            for k, v in worker["headers"].items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/landed/"):
             h = lambda k: self.headers.get(k) or "-"
             navigation = h("Sec-Fetch-Mode") == "navigate" and h("Sec-Fetch-Dest") == "document"
@@ -221,6 +290,16 @@ if [[ $engine == chromium ]]; then
     --virtual-time-budget=2400000 --log-net-log="$tmp/net.json" \
     --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
     echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
+  # The service worker checks: a load of their own, in real time (the
+  # worker process isn't on the page's virtual clock), dumped at its load
+  # event, which the page holds until its results are written.
+  "$chromium" --headless=new --disable-gpu --no-sandbox \
+    --user-data-dir="$tmp/profile-workers" --no-first-run --disable-background-networking \
+    --disable-component-update --disable-sync --disable-default-apps \
+    --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" \
+    --timeout=150000 --log-net-log="$tmp/net-workers.json" \
+    --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log" || {
+    echo "run.sh: chromium failed (workers)" >&2; tail -n 20 "$tmp/chromium-workers.log" >&2; exit 1; }
   netin="$tmp/net.json"
 else
   # The recording DNS listener: every name asked is logged, none answered.
@@ -322,6 +401,13 @@ PY
     GST_REGISTRY_UPDATE=no \
     timeout 300 python3 -I "$here/webkit.py" "$url" "$pport" "$tmp/webkit.json" >"$tmp/webkit.log" 2>&1 || {
     echo "run.sh: webkit failed" >&2; tail -n 20 "$tmp/webkit.log" >&2; exit 1; }
+  # The service worker checks, a load of their own (as in Chromium).
+  env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_CACHE_HOME="$tmp/home/.cache" \
+    XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
+    PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 NO_AT_BRIDGE=1 \
+    GST_REGISTRY_UPDATE=no \
+    timeout 300 python3 -I "$here/webkit.py" "$url&only=workers" "$pport" "$tmp/webkit-workers.json" >"$tmp/webkit-workers.log" 2>&1 || {
+    echo "run.sh: webkit failed (workers)" >&2; tail -n 20 "$tmp/webkit-workers.log" >&2; exit 1; }
   dns_alive probe-after.pneu-harness.invalid
   netin="$tmp/webkit.json"
 fi
@@ -341,13 +427,20 @@ if engine == "chromium":
     net = read("net.json")
     m = re.search(r'<pre id="results">(.*?)</pre>', dom, re.S)
     raw = html.unescape(m.group(1)) if m else None
+    m = re.search(r'<pre id="results">(.*?)</pre>', read("dom-workers.html"), re.S)
+    raw_workers = html.unescape(m.group(1)) if m else None
+    net_workers = read("net-workers.json")
 else:
     wk = json.load(open(netin, encoding="utf-8"))
+    wkw = json.load(open(os.path.join(tmp, "webkit-workers.json"), encoding="utf-8"))
     print("engine:", wk.get("engine"))
-    if wk.get("error"):
-        print("FAIL webkit:", wk["error"])
-        sys.exit(1)
+    for got in (wk, wkw):
+        if got.get("error"):
+            print("FAIL webkit:", got["error"])
+            sys.exit(1)
     raw = wk.get("results")
+    raw_workers = wkw.get("results")
+    wk["requests"] = wk.get("requests", []) + wkw.get("requests", [])
     proxy_log = read("proxy.log")
     # run.sh's own liveness probes aside.
     dns_log = "\n".join(l for l in read("dns.log").splitlines()
@@ -363,6 +456,17 @@ except Exception as e:
 if "error" in res:
     print("FAIL harness error:", res["error"])
     sys.exit(1)
+# The service worker checks' own load (harness.html ?only=workers).
+try:
+    wres = json.loads(raw_workers)
+except Exception as e:
+    print("FAIL no worker results:", e, (raw_workers or "no #results")[:200])
+    sys.exit(1)
+if "error" in wres:
+    print("FAIL harness error (workers):", wres["error"])
+    sys.exit(1)
+res["cases"] += wres["cases"]
+res["pass"] = res["pass"] and wres["pass"]
 
 print(f"{'case':<32} {'result':<6} {'canary':<6} {'height':>7} {'csp':>4}  notes")
 for c in res["cases"]:
@@ -421,6 +525,11 @@ if failed:
 for cid, why in skipped:
     print("skipped:", cid, "-", why)
 
+if engine == "chromium":
+    if not net_workers.strip():
+        print("FAIL empty net log (workers)")
+        ok = False
+    net = net + "\n" + net_workers
 # Raw text, not parsed events: a DNS lookup, preconnect or blocked request
 # that names the host anywhere is a leak.
 if not net.strip():
@@ -440,13 +549,15 @@ if hits:
 # background services (component updater, account check) appear even with
 # --disable-background-networking; they are listed apart, not failed.
 if engine == "chromium":
-    try:
-        log = json.loads(net)
-        start = log["constants"]["logEventTypes"]["URL_REQUEST_START_JOB"]
-        urls = {e["params"]["url"] for e in log["events"]
-                if e["type"] == start and "url" in e.get("params", {})}
-    except Exception:
-        urls = set(re.findall(r'"url":"([^"]+)"', net))
+    urls = set()
+    for text in (net, net_workers):
+        try:
+            log = json.loads(text)
+            start = log["constants"]["logEventTypes"]["URL_REQUEST_START_JOB"]
+            urls |= {e["params"]["url"] for e in log["events"]
+                     if e["type"] == start and "url" in e.get("params", {})}
+        except Exception:
+            urls |= set(re.findall(r'"url":"([^"]+)"', text))
 else:
     urls = set(wk.get("requests", []))
     # The proxy saw everything that left for another host: only the tunnel
@@ -485,7 +596,9 @@ def requested(log):
     return [m.group(1) for m in re.finditer(r'"[A-Z]+ (\S+) HTTP/[\d.]+"', log)]
 harness = {"/testdata/hostile/" + f for f in
            ("harness.html", "cases.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html",
-            "app-phone-thread.html", "app-phone-list.html")}
+            "app-phone-thread.html", "app-phone-list.html", "worker-headers.json", "sw-probe.js", "sw-page.js", "sw-page.html", "page-shim.js", "hold", "release",
+            "page/app-list.html", "page/app-phone-list.html")}
+harness |= {"/phone/push/worker.js", "/phone/push/"}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
 stray = [p for p in requested(http_log)
@@ -528,6 +641,30 @@ if phone:
 if not requested(http_log):
     ok = False
     print("FAIL empty http.log")
+
+# The worker gate: every request that carried Service-Worker, and every
+# one for the worker's path. The engine must have asked for the shipped
+# worker as a worker (exactly "script") and been answered; nothing else
+# that asked may have been. (The probe's fetch and importScripts targets
+# aren't the harness's files: one arriving is a stray above.)
+workers = [l[7:] for l in http_log.splitlines() if l.startswith("WORKER ")]
+sw_available = not any(c["id"].startswith("worker-") and c.get("skipped") for c in res["cases"])
+served = [w for w in workers if w.endswith("answer=200")]
+if sw_available and "/phone/push/worker.js sw=script cookie=True answer=200" not in served:
+    ok = False
+    print("FAIL the engine never fetched the worker as a worker:", workers)
+bad = [w for w in served if w.split()[0] not in ("/phone/push/worker.js", "/testdata/hostile/sw-probe.js") or " sw=script cookie=True " not in w]
+if bad:
+    ok = False
+    print("FAIL served as a worker:", bad)
+# The two aliases the worker-alias and worker-cookieless cases try: each
+# asked for as a worker and refused by the gate, not by the engine.
+for want in ("/phone/push/worker.js?x sw=script cookie=True answer=404", "/phone/push/worker.js sw=script cookie=False answer=403"):
+    if sw_available and want not in workers:
+        ok = False
+        print("FAIL the gate never refused:", want, workers)
+for w in sorted(set(workers)):
+    print("note: worker request:", w)
 
 ran = [c for c in res["cases"] if not c.get("skipped")]
 passed = sum(c["pass"] for c in ran)

@@ -2954,7 +2954,7 @@
   function touchHolds() {
     if (!touch) return false;
     if (touch.active()) return true;
-    return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open]');
+    return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open], dialog#notify[open]');
   }
   function touchReleased() {
     if (touchHolds() || !(touchDeferred || reloadWanted)) return;
@@ -3497,20 +3497,29 @@
   var doneTimers = []; // the check's fade and removal
   var lineSaid = null; // the last state announced (#sync-live)
   var syncInfo = null; // dialog#syncinfo, once opened
-  var workers = 0;     // service worker registrations found on this origin
+  var workers = null;  // service workers found on this origin: {removed, failed}
 
-  // A service worker on pneu's origin (docs/client.md R4): AppCSP's
-  // worker-src 'none' means pneu never registers one, so finding one means
-  // something else did. Each is unregistered, and the line says to reset
-  // the window: a worker that served this page could have served this
-  // script too, so this is a tripwire after the reset, not the reset.
-  if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+  // A service worker on pneu's origin (docs/client.md R4; docs/phone.md,
+  // "The service worker"). The desk's AppCSP has worker-src 'none', so
+  // pneu never registers one there, and finding one means something else
+  // did: every one is unregistered. The phone's page carries the one
+  // allowed script and scope, and notify.js unregisters any registration
+  // that isn't exactly that (a phone page without notify.js unregisters
+  // them all). Either way the line says so: a worker that served this
+  // page could have served this script too, so this is a tripwire after
+  // the reset, not the reset.
+  var notify = phone ? Pneu.notify || null : null; // notify.js, the phone's page only
+  function foundWorkers(w) {
+    workers = w;
+    renderLine();
+  }
+  if (notify) notify.start(foundWorkers);
+  else if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
     navigator.serviceWorker.getRegistrations().then(function (regs) {
       if (!regs || !regs.length) return;
-      workers = regs.length;
-      regs.forEach(function (r) { try { r.unregister(); } catch (e) { /* the line still says so */ } });
-      renderLine();
-    }, function () { /* no answer: nothing to say */ });
+      if (lk) return lk.unregisterAll(regs).then(foundWorkers);
+      regs.forEach(function (r) { r.unregister(); });
+    }).catch(function () { /* no answer: nothing to say */ });
   }
 
   acctOrder.forEach(function (n) { if (accounts[n].queued || accounts[n].running) busySince[n] = Date.now(); });
@@ -3538,7 +3547,7 @@
   // current then), checking, error, stale, fresh, or '' (nothing to say: no
   // ready account has synced).
   function lineState() {
-    var worker = lk && lk.workerLine(workers);
+    var worker = lk && lk.workerLine(workers, phone);
     if (worker) return worker;
     var down = lk && lk.lineState(linkInfo);
     if (down) return down;
@@ -3936,11 +3945,43 @@
   // opened it.
   var viewsEl = touch ? document.getElementById('views') : null;
   var findEl = touch ? document.getElementById('find') : null;
+  var notifyEl = touch && notify ? document.getElementById('notify') : null;
   [viewsEl, findEl].forEach(function (d) {
     if (!d) return;
-    touch.armed(d, function (e) { if (e.target.closest('button.cancel')) { d.close(); touchReleased(); } });
+    touch.armed(d, function (e) {
+      if (e.target.closest('button.cancel')) { d.close(); touchReleased(); }
+      else if (d === viewsEl && notifyEl && e.target.closest('button.notify-open')) { d.close(); notifyEl.showModal(); }
+    });
     d.addEventListener('close', touchReleased); // Esc, the backdrop, a station
   });
+
+  // The notifications sheet (notify.js): the state in words, what to run
+  // at the server, and one button, whose tap is the one iOS lets ask for
+  // the permission. The views item names the state too.
+  function drawNotify() {
+    var v = notify.current();
+    var nstate = viewsEl && viewsEl.querySelector('.notify-open .nstate');
+    if (nstate) nstate.textContent = v.short;
+    if (!notifyEl) return;
+    notifyEl.querySelector('.ntext').textContent = v.text;
+    var cmd = notifyEl.querySelector('.ncmd');
+    cmd.hidden = !v.cmd;
+    cmd.querySelector('code').textContent = v.cmd;
+    var b = notifyEl.querySelector('.nact');
+    b.hidden = !v.act;
+    b.dataset.act = v.act;
+    b.textContent = v.label;
+  }
+  if (notifyEl) {
+    notify.listen(drawNotify);
+    drawNotify();
+    touch.armed(notifyEl, function (e) {
+      if (e.target.closest('button.cancel')) { notifyEl.close(); return; }
+      var b = e.target.closest('button.nact');
+      if (b && b.dataset.act) notify.run(b.dataset.act);
+    });
+    notifyEl.addEventListener('close', touchReleased);
+  }
 
   // An undo toast whose time ran out while the page slept (timers stop in
   // the background and in the back-forward cache) goes as it wakes.

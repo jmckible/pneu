@@ -309,6 +309,42 @@ carries harness-only cases that need the live port:
   but `page-phone-callout`: neither implements `-webkit-touch-callout`, so
   it is skipped in both, pinned in run.sh's inventories, never passed.
 
+- `worker-only-script`, `-alias`, `-own-policy`, `-cookieless`,
+  `-policy-blocks`, `-page-policy`, `-desk-unregisters`,
+  `-phone-tripwire`: the phone's one service worker
+  (docs/phone.md "As built: step 5a"), in a second load of their own,
+  `harness.html?only=workers`, in real time: the worker runs in the
+  engine's worker process, which Chromium's virtual time doesn't wait
+  for. That load's event is held by a frame run.sh's server answers
+  (`hold`) once the page has written its results and asked (`release`),
+  so `--dump-dom` dumps after them. run.sh's harness origin plays the
+  phone listener's worker gate, first, as the listener does: a request
+  carrying `Service-Worker` goes on only as exactly
+  `/phone/push/worker.js` (the shipped script) or `sw-probe.js`, no
+  query, saying exactly `script` (404 otherwise); then without the
+  harness's cookie (the listener's session) 403, else the script with
+  the headers `worker-headers.json` records (`TestHarnessWorkerHeaders`
+  pins it to what the listener sends). The worker's path without the
+  header is 404. Each is logged for run.sh, which fails the run if the
+  shipped worker was never fetched as a worker, anything else was
+  served as one, or the gate never refused `worker.js?x` and the
+  cookieless fetch. The checks: only that script registers (a page's
+  own script and a scope wider than its directory don't); the worker's
+  path with a query doesn't, and the registration there stays; without
+  the cookie the worker doesn't register; the shipped
+  worker's probe finds eval refused under its policy; `sw-probe.js`,
+  under the same headers, has `fetch`, `importScripts` and eval refused
+  (its targets aren't the harness's files, so one arriving is a stray);
+  `sw-page.html`, served under the phone page's own policy, can register
+  only that script at its scope and make no dedicated worker; the desk's
+  `app-list.html` unregisters everything; the phone's
+  `app-phone-list.html` leaves exactly the allowed registration and says
+  so. WebKit's service worker API refuses a srcdoc document, so these
+  pages load at real URLs (`/testdata/hostile/page/<file>`), run.sh's
+  server putting `page-shim.js` (the harness's `pageShim`) ahead of their
+  scripts. In Chromium an `update()` never settles while the load is
+  held, so the phone check is last and nothing waits on one.
+
 `harness-pixel.svg` stands in for a message part. A phone case (`appOrigin:
 "https"`) renders for the https server as its app origin, standing in for the
 phone's HTTPS listener, and files name the app origin as `http://app.origin`.

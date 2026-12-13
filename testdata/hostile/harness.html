@@ -165,6 +165,29 @@ body { margin: 0; font: 13px monospace; }
   let frameListeners = true;
   const noListeners = 'listeners on a frame without allow-scripts never run in this engine';
 
+  // ?only=workers: the service worker checks alone, in a load of their
+  // own (run.sh's second). They wait on the engine's worker process, which
+  // Chromium's virtual time doesn't wait for, so that load runs in real
+  // time, its load event held by a frame run.sh's server answers only
+  // once the page asks it to (the results are written first).
+  if (params.get('only') === 'workers') {
+    const hold = document.createElement('iframe');
+    hold.src = '/testdata/hostile/hold';
+    hold.style.display = 'none';
+    document.body.appendChild(hold);
+    let summary;
+    try {
+      const results = await workerChecks();
+      summary = { engine, pass: results.every((r) => !(r.fails || []).length && (r.pass || r.skipped)), cases: results };
+    } catch (e) {
+      summary = { pass: false, error: String(e && e.stack || e) };
+    }
+    out.textContent = JSON.stringify(summary, null, 1);
+    document.body.dataset.done = '1';
+    await fetch('/testdata/hostile/release', { cache: 'no-store' }).catch(() => {});
+    return;
+  }
+
   try {
     try { localStorage.clear(); } catch (e) { /* the link cases report missing */ }
     frameListeners = await probeFrameListeners();
@@ -2422,6 +2445,249 @@ body { margin: 0; font: 13px monospace; }
     return results;
   }
 
+  // workerChecks: the phone's one service worker (docs/phone.md "As
+  // built: step 5a"). run.sh's harness origin answers a request carrying
+  // Service-Worker only at /phone/push/worker.js (the shipped script) and
+  // at sw-probe.js, each with the headers the phone listener sends
+  // (worker-headers.json, which internal/web's TestHarnessWorkerHeaders
+  // pins), and refuses it everywhere else, as the listener does; it logs
+  // each such request for run.sh. What these check is the engine's half:
+  // that it asks with the header, holds a worker to its script's own
+  // policy, holds a page to worker-src and the script's directory, and
+  // that the pages' tripwires leave what they should.
+  async function workerChecks() {
+    const results = [];
+    const o = window.origin;
+    const S = navigator.serviceWorker;
+    const W_SCRIPT = o + '/phone/push/worker.js', W_SCOPE = o + '/phone/push/';
+    const check = async (id, fn) => {
+      const fails = [], notes = [], skips = [];
+      out.textContent = 'pending: ' + id;
+      if (!S || typeof S.register !== 'function') skips.push('service workers: not available in this engine');
+      else {
+        try { await fn(fails, notes, skips); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      }
+      results.push({ id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes, skips });
+    };
+    const clear = async () => {
+      for (const r of await S.getRegistrations()) await r.unregister();
+    };
+    const regs = async () => (await S.getRegistrations()).map((r) => {
+      const w = r.active || r.waiting || r.installing;
+      return r.scope + ' ' + (w ? w.scriptURL : '-');
+    }).sort();
+    const active = (r) => r.active ? Promise.resolve(r) : new Promise((resolve, reject) => {
+      const w = r.installing || r.waiting;
+      const t = setTimeout(() => reject(new Error('never activated')), 10000);
+      w.addEventListener('statechange', () => {
+        if (w.state === 'activated') { clearTimeout(t); resolve(r); }
+        if (w.state === 'redundant') { clearTimeout(t); reject(new Error('redundant')); }
+      });
+    });
+    const reply = (r, msg, want) => new Promise((resolve) => {
+      const t = setTimeout(() => { S.removeEventListener('message', on); resolve(null); }, 5000);
+      const on = (e) => {
+        if (!e.data || e.data.probe !== want) return;
+        clearTimeout(t);
+        S.removeEventListener('message', on);
+        resolve(e.data);
+      };
+      S.addEventListener('message', on);
+      if (S.startMessages) S.startMessages();
+      r.active.postMessage(msg);
+    });
+    const tryRegister = async (script, scope) => {
+      try {
+        const r = await S.register(o + script, { scope: o + scope, updateViaCache: 'none' });
+        return r;
+      } catch (e) {
+        return 'refused: ' + e.name;
+      }
+    };
+    // realPage loads an app page at a real URL, run.sh's server putting
+    // the harness's shim (page-shim.js, this page's pageShim) ahead of
+    // its scripts.
+    const realPage = async (file, options) => {
+      window.__pageShimSrc = pageShim.toString();
+      window.__pageShimOpts = options;
+      const f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;left:0;top:0;z-index:20;border:0;background:#fff;width:390px;height:700px';
+      const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 5000); });
+      f.src = '/testdata/hostile/page/' + file;
+      document.body.appendChild(f);
+      await loaded;
+      const W = f.contentWindow, D = f.contentDocument;
+      for (let i = 0; i < 100; i++) {
+        if (W.Pneu && W.Pneu.keys && D.querySelector('main')) return { frame: f, W, D };
+        await sleep(50);
+      }
+      return { frame: f, W, D, error: 'the page never ran its scripts' + (W.__errors ? ': ' + W.__errors.join(' | ') : '') };
+    };
+    if (S) await clear().catch(() => {});
+
+    // Only the one script answers as a worker: the shipped worker
+    // registers at its scope; a page's own script, answered 404 to a
+    // worker's fetch, doesn't; nor does the worker at a scope wider than
+    // its directory (no Service-Worker-Allowed is ever sent).
+    await check('worker-only-script', async (fails, notes) => {
+      const ok = await tryRegister('/phone/push/worker.js', '/phone/push/');
+      if (typeof ok === 'string') fails.push('the worker: ' + ok);
+      else {
+        await active(ok);
+        if (ok.scope !== W_SCOPE || ok.active.scriptURL !== W_SCRIPT) fails.push('registered as ' + ok.scope + ' ' + ok.active.scriptURL);
+      }
+      for (const [script, scope] of [['/static/app.js', '/static/'], ['/web/static/notify.js', '/web/static/'], ['/phone/push/worker.js', '/'], ['/phone/push/', '/phone/push/']]) {
+        const r = await tryRegister(script, scope);
+        if (typeof r !== 'string') { fails.push(script + ' at ' + scope + ' registered'); await r.unregister(); }
+        else notes.push(script + ' at ' + scope + ': ' + r);
+      }
+      const left = await regs();
+      if (left.join() !== W_SCOPE + ' ' + W_SCRIPT) fails.push('registrations: ' + left.join(' | '));
+    });
+
+    // A worker is keyed by its script URL: the worker's own path with a
+    // query is another script a page could register, and the gate
+    // refuses it as a worker's fetch (run.sh checks the gate saw it).
+    // The registration already there stays as it was.
+    await check('worker-alias', async (fails, notes) => {
+      for (const script of ['/phone/push/worker.js?x']) {
+        const r = await tryRegister(script, '/phone/push/');
+        if (typeof r !== 'string') fails.push(script + ' registered');
+        else notes.push(script + ': ' + r);
+      }
+      const left = await regs();
+      if (left.join() !== W_SCOPE + ' ' + W_SCRIPT) fails.push('registrations: ' + left.join(' | '));
+    });
+
+    // The shipped worker runs under its own policy: its probe finds eval
+    // refused (the page's sheet warns otherwise).
+    await check('worker-own-policy', async (fails, notes) => {
+      const r = (await S.getRegistrations()).find((x) => x.scope === W_SCOPE);
+      if (!r || !r.active) { fails.push('no active worker to ask'); return; }
+      const got = await reply(r, { probe: 'policy' }, 'policy');
+      if (!got) fails.push('no answer to the policy probe');
+      else if (got.applied !== true) fails.push('the worker runs without its policy: ' + JSON.stringify(got));
+      else notes.push('policy applied');
+    });
+
+    // Without the session cookie the worker's own fetch is refused
+    // (403, the listener's no session): never a page in its place.
+    await check('worker-cookieless', async (fails, notes) => {
+      await clear();
+      document.cookie = 'pneu-harness=; SameSite=Strict; path=/; max-age=0';
+      let r;
+      try {
+        r = await tryRegister('/phone/push/worker.js', '/phone/push/');
+      } finally {
+        document.cookie = 'pneu-harness=1; SameSite=Strict; path=/';
+      }
+      if (typeof r !== 'string') { fails.push('registered without the cookie'); await r.unregister(); }
+      else notes.push(r);
+      const left = await regs();
+      if (left.length) fails.push('left registered: ' + left.join(' | '));
+    });
+
+    // A worker served with that policy can reach nothing: fetch and
+    // importScripts are refused (run.sh fails the run if either target
+    // reached the server), and so is eval.
+    await check('worker-policy-blocks', async (fails, notes) => {
+      const r = await tryRegister('/testdata/hostile/sw-probe.js', '/testdata/hostile/sw-probe/');
+      if (typeof r === 'string') { fails.push('the probe: ' + r); return; }
+      await active(r);
+      const got = await reply(r, { go: 1 }, 'harness');
+      await r.unregister();
+      if (!got) { fails.push('no answer from the probe'); return; }
+      for (const k of ['imported', 'evaluated', 'fetched']) {
+        if (!/^blocked: /.test(got[k])) fails.push(k + ': ' + got[k]);
+      }
+      notes.push(JSON.stringify(got));
+    });
+
+    // Under the phone page's own policy (its worker-src naming the one
+    // script), a page's script can register only that script, only at
+    // its directory, and can make no dedicated worker.
+    await check('worker-page-policy', async (fails, notes) => {
+      await clear();
+      const f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;left:0;top:0;width:10px;height:10px;border:0';
+      f.src = '/testdata/hostile/sw-page.html';
+      document.body.appendChild(f);
+      let got = null;
+      for (let i = 0; i < 200; i++) {
+        got = f.contentWindow && f.contentWindow.__sw;
+        if (got && got.done) break;
+        await sleep(50);
+      }
+      f.remove();
+      if (!got || !got.done) { fails.push('the page never finished: ' + JSON.stringify(got)); return; }
+      if (got.none) { fails.push('no service workers in the frame'); return; }
+      for (const k of ['other', 'probe', 'wide']) if (!/^refused: /.test(got[k])) fails.push(k + ': ' + got[k]);
+      if (got.allowed !== 'registered ' + W_SCOPE) fails.push('allowed: ' + got.allowed);
+      if (!/^refused: /.test(got.dedicated)) fails.push('dedicated worker: ' + got.dedicated);
+      const csp = got.violations.filter((v) => /^worker-src /.test(v));
+      if (csp.length < 2) fails.push('worker-src violations: ' + got.violations.join(' | '));
+      notes.push('other: ' + got.other, 'probe: ' + got.probe, 'wide: ' + got.wide, 'dedicated: ' + got.dedicated, 'violations: ' + got.violations.length);
+      const left = await regs();
+      if (left.length) fails.push('left registered: ' + left.join(' | '));
+    });
+
+    // The desk's page unregisters every registration, the phone's one
+    // included.
+    await check('worker-desk-unregisters', async (fails) => {
+      await clear();
+      const r = await tryRegister('/phone/push/worker.js', '/phone/push/');
+      if (typeof r === 'string') { fails.push('the worker: ' + r); return; }
+      const narrow = await tryRegister('/phone/push/worker.js', '/phone/push/x/');
+      if (typeof narrow === 'string') { fails.push('the narrow one: ' + narrow); return; }
+      const P = await realPage('app-list.html', { frames: true, freshStorage: true, holdUnregister: true });
+      const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
+      // Nothing is said while an unregister() is unanswered.
+      for (let i = 0; i < 100 && !P.W.__unregisterAsked; i++) await sleep(50);
+      if (!P.W.__unregisterAsked) fails.push('the desk asked no unregister');
+      await sleep(300);
+      if (says(/service worker/)) fails.push('the desk spoke before the unregister answered');
+      P.W.__releaseUnregister();
+      let left = await regs();
+      for (let i = 0; i < 100 && left.length; i++) { await sleep(50); left = await regs(); }
+      if (left.length) fails.push('left registered: ' + left.join(' | '));
+      // Said removed only once every unregister() answered true.
+      const removed = /was removed from this window · Reset window data/;
+      for (let i = 0; i < 100 && !says(removed); i++) await sleep(50);
+      if (!says(removed)) fails.push('the desk says nothing of it, or not that it was removed');
+      P.frame.remove();
+    });
+
+    // The phone's page removes everything but the one script at its one
+    // scope, says so, and keeps that one.
+    await check('worker-phone-tripwire', async (fails, notes) => {
+      await clear();
+      for (const scope of ['/phone/push/', '/phone/push/x/']) {
+        const r = await tryRegister('/phone/push/worker.js', scope);
+        if (typeof r === 'string') { fails.push(scope + ': ' + r); return; }
+        await active(r);
+      }
+      const P = await realPage('app-phone-list.html', { frames: true, freshStorage: true, holdUnregister: true });
+      const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
+      for (let i = 0; i < 100 && !P.W.__unregisterAsked; i++) await sleep(50);
+      if (!P.W.__unregisterAsked) fails.push('the page asked no unregister');
+      await sleep(300);
+      if (says(/service worker/)) fails.push('the page spoke before the unregister answered');
+      P.W.__releaseUnregister();
+      let left = await regs();
+      for (let i = 0; i < 100 && left.length !== 1; i++) { await sleep(50); left = await regs(); }
+      if (left.join() !== W_SCOPE + ' ' + W_SCRIPT) fails.push('registrations: ' + left.join(' | '));
+      const removed = /was removed from this app · pneu phone reset at the server/;
+      for (let i = 0; i < 100 && !says(removed); i++) await sleep(50);
+      if (!says(removed)) fails.push('the page says nothing of the stray, or not that it was removed');
+      if (P.W.__errors && P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
+      P.frame.remove();
+      // No clear(): the page's update() is queued ahead of any unregister,
+      // and in this harness Chromium never runs an update job (likely the
+      // held load event), so this check is last and waits on none.
+    });
+    return results;
+  }
+
   // phonePage loads a phone page into a same-origin frame a phone wide.
   async function phonePage(html, bodies, options) {
     const f = document.createElement('iframe');
@@ -2491,6 +2757,21 @@ body { margin: 0; font: 13px monospace; }
     // options.freshStorage: nothing an earlier page left in this origin's
     // sessionStorage (the undo stack, the list's cursor).
     if (options && options.freshStorage) sessionStorage.clear();
+    // options.holdUnregister: every registration's unregister() waits,
+    // unanswered, until the harness calls __releaseUnregister (then it
+    // runs, and later ones run at once), so a check can see what the page
+    // says while the answer is outstanding.
+    if (options && options.holdUnregister && window.ServiceWorkerRegistration) {
+      var unregister = ServiceWorkerRegistration.prototype.unregister, held = [], released = false;
+      window.__unregisterAsked = 0;
+      window.__releaseUnregister = function () { released = true; held.splice(0).forEach(function (f) { f(); }); };
+      ServiceWorkerRegistration.prototype.unregister = function () {
+        var reg = this;
+        window.__unregisterAsked++;
+        var go = released ? Promise.resolve() : new Promise(function (resolve) { held.push(resolve); });
+        return go.then(function () { return unregister.call(reg); });
+      };
+    }
     // options.store: items the tab holds as the page loads; options.opened:
     // the list a tap on its row opened this page from, a moment ago
     // (app.js openRow).

@@ -17,8 +17,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/mail"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/peer"
+	"github.com/jmckible/pneu/internal/webpush/contact"
 )
 
 // KeyFile is the VAPID key's file in the phone directory
@@ -459,48 +458,12 @@ func (k *Key) authorization(aud string, now time.Time, sub string) (string, erro
 }
 
 // MaxContact bounds the VAPID contact.
-const MaxContact = 256
+const MaxContact = contact.Max
 
-// validContact: RFC 8292's sub, a mailto: or https: URI. pneu's is the
-// project's URL (docs/phone.md, a decision), and comes from config: only
-// printable ASCII, exactly as net/url writes it back; an https URL with a
-// non-empty host name, no port, no userinfo, no fragment; or mailto: with
-// one plain address (net/mail reads it as itself), judged as its escapes
-// decode, every escape well formed, no control, space or non-ASCII byte
-// once decoded, and no query.
-func validContact(s string) bool {
-	if s == "" || len(s) > MaxContact {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] <= ' ' || s[i] >= 0x7f {
-			return false
-		}
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.String() != s || u.User != nil || u.Fragment != "" {
-		return false
-	}
-	switch u.Scheme {
-	case "https":
-		return u.Hostname() != "" && u.Port() == "" && u.Opaque == ""
-	case "mailto":
-		// net/url leaves an opaque part's escapes unchecked, and the
-		// mailbox is what they decode to: that is what is judged.
-		box, err := url.PathUnescape(u.Opaque)
-		if err != nil {
-			return false
-		}
-		for i := 0; i < len(box); i++ {
-			if box[i] <= ' ' || box[i] >= 0x7f {
-				return false
-			}
-		}
-		a, err := mail.ParseAddress(box)
-		return err == nil && a.Name == "" && a.Address == box && u.RawQuery == "" && !u.ForceQuery
-	}
-	return false
-}
+// validContact: RFC 8292's sub, a mailto: or https: URI (contact.Valid,
+// the one rule config.json is held to too). pneu's is the project's URL
+// (docs/phone.md, a decision), and comes from config.
+func validContact(s string) bool { return contact.Valid(s) }
 
 // --- Topic -----------------------------------------------------------
 

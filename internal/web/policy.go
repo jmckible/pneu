@@ -48,20 +48,37 @@ const (
 	PolicyPhonePair Policy = "phone-pair"
 	// PolicyPhoneApp and PolicyPhoneCompose are PolicyApp and
 	// PolicyCompose on the phone listener (docs/phone.md, "Requests"):
-	// its writer maps a route's class to its twin at the header write. The
-	// design gives the twins worker-src naming the one worker script; until
-	// that script exists, with its own policy and the refusal of every
-	// other Service-Worker request, they keep AppCSP's 'none', so nothing
-	// on the phone's origin can become a worker before then.
+	// its writer maps a route's class to its twin at the header write.
+	// They are AppCSP with worker-src naming the one worker script, by
+	// its absolute URL on the listener's own origin (PhoneAppCSP), and
+	// nothing else: the only script on the phone's origin that can
+	// become a worker (docs/phone.md, "As built: step 5a").
 	PolicyPhoneApp     Policy = "phone-app"
 	PolicyPhoneCompose Policy = "phone-compose"
+	// PolicyPhoneWorker is the worker script's own (PhoneWorkerPath): a
+	// worker runs under the policy its script arrived with, so
+	// default-src 'none' leaves it no fetch, importScripts, connection
+	// or eval, whatever its code says.
+	PolicyPhoneWorker Policy = "phone-worker"
 )
 
 // phonePairCSP is PolicyPhonePair's policy.
 const phonePairCSP = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
-// phoneAppCSP is the phone twins' policy (AppCSP until the worker step).
-const phoneAppCSP = AppCSP
+// PhoneAppCSP is the phone twins' policy for a listener whose worker
+// script is at worker (its absolute URL, PhoneWorkerPath on the
+// listener's origin): AppCSP with worker-src naming that URL alone, a
+// path with no trailing slash, which matches only itself. With no worker
+// URL (a writer that doesn't know its origin), AppCSP itself.
+func PhoneAppCSP(worker string) string {
+	if worker == "" {
+		return AppCSP
+	}
+	return "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src " + worker
+}
+
+// phoneWorkerCSP is PolicyPhoneWorker's policy.
+const phoneWorkerCSP = "default-src 'none'"
 
 // phoneTwin is the class p answers as on the phone listener: an app page
 // as phone-app, a form as phone-compose, anything else as itself.
@@ -82,7 +99,7 @@ func phoneTwin(p Policy) Policy {
 // attachment (docs/phone.md, "Mail on an HTTPS origin").
 func phoneClass(p Policy) bool {
 	switch p {
-	case PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyData, PolicyPart, PolicyStaticSVG:
+	case PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyPhoneWorker, PolicyData, PolicyPart, PolicyStaticSVG:
 		return true
 	}
 	return false
@@ -121,7 +138,11 @@ const ClearSiteData = `"cache", "storage"`
 var errPolicy = errors.New("unknown policy class")
 
 // Apply replaces h's security headers with p's complete set.
-func (p Policy) Apply(h http.Header) error {
+func (p Policy) Apply(h http.Header) error { return p.apply(h, "") }
+
+// apply is Apply on a listener whose worker script is at worker (the
+// phone's; "" elsewhere, where the twins never answer).
+func (p Policy) apply(h http.Header, worker string) error {
 	if !p.valid() {
 		return errPolicy
 	}
@@ -153,10 +174,12 @@ func (p Policy) Apply(h http.Header) error {
 		h.Set("Content-Security-Policy", phonePairCSP)
 		h.Set("Referrer-Policy", "same-origin")
 	case PolicyPhoneApp:
-		h.Set("Content-Security-Policy", phoneAppCSP)
+		h.Set("Content-Security-Policy", PhoneAppCSP(worker))
 	case PolicyPhoneCompose:
-		h.Set("Content-Security-Policy", phoneAppCSP)
+		h.Set("Content-Security-Policy", PhoneAppCSP(worker))
 		h.Set("Referrer-Policy", "same-origin")
+	case PolicyPhoneWorker:
+		h.Set("Content-Security-Policy", phoneWorkerCSP)
 	}
 	h.Set(PolicyHeader, string(p))
 	h.Set(InstanceHeader, control.Instance())
@@ -165,7 +188,7 @@ func (p Policy) Apply(h http.Header) error {
 
 func (p Policy) valid() bool {
 	switch p {
-	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG, PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose:
+	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG, PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyPhoneWorker:
 		return true
 	}
 	return false
@@ -194,6 +217,9 @@ type policyWriter struct {
 	// handler built under another class (its body is dropped for a fixed
 	// 500).
 	phone, refused bool
+	// worker: the phone listener's worker script URL, which its twins'
+	// worker-src names (PhoneAppCSP); "" elsewhere.
+	worker string
 }
 
 func (w *policyWriter) WriteHeader(code int) {
@@ -257,7 +283,7 @@ func (w *policyWriter) WriteHeader(code int) {
 		// drops the part's type and keeps its disposition).
 		h.Del("Content-Disposition")
 	}
-	p.Apply(h)
+	p.apply(h, w.worker)
 	if w.clearSite {
 		h.Set("Clear-Site-Data", ClearSiteData)
 	}

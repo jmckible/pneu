@@ -7,7 +7,8 @@
 // One request line per connection, one reply line. Commands are a fixed
 // set; the only arguments are peers-reload's, push-reload's and
 // phones-reload's decimal generation and hex hash, push-state's account
-// name, and the phone commands' phone name and six-digit number,
+// name, and the phone commands' phone name and six-digit number (pairing's
+// and a subscription's confirmation),
 // validated to exactly that shape before any handler runs (docs/client.md,
 // "The control socket"; docs/push.md D4; docs/phone.md).
 package control
@@ -217,7 +218,16 @@ type Handler struct {
 	PhoneState func() (state, domain string)
 	// PhoneReset arms Clear-Site-Data for a paired phone's next navigation.
 	PhoneReset func(name string) error
-	// PhonesOff, when it says so, makes the four phone commands answer as
+	// NotifyPending describes what a number would confirm. Quick.
+	NotifyPending func(name string) (NotifyPending, error)
+	// NotifyConfirm checks the number a pending subscription's
+	// notification showed, for that pending version only: nil, or
+	// ErrWrongNumber with the tries left. Quick: no network.
+	NotifyConfirm func(name string, version uint64, number string) (left int, err error)
+	// NotifyTest sends the phone's active subscription a fixed-text
+	// notification; within NotifyTimeout.
+	NotifyTest func(name string) error
+	// PhonesOff, when it says so, makes the phone commands answer as
 	// a daemon without a phone listener does: its listener failed to start
 	// (docs/phone.md, V5).
 	PhonesOff func() bool
@@ -349,6 +359,9 @@ func (s *Server) handle(c *net.UnixConn) {
 	default:
 		if strings.HasPrefix(line, string(PeersReload)+" ") || strings.HasPrefix(line, string(PushReload)+" ") || strings.HasPrefix(line, string(PhonesReload)+" ") {
 			c.SetDeadline(time.Now().Add(ReloadTimeout))
+		}
+		if strings.HasPrefix(line, string(PhoneNotifyTest)+" ") {
+			c.SetDeadline(time.Now().Add(NotifyTimeout))
 		}
 		reply = s.answer(Command(line))
 	}
@@ -858,7 +871,11 @@ func sendLine(path, line string, timeout time.Duration, uid int) (string, error)
 	}
 	reply, err := readLine(uc)
 	if err != nil {
-		return "", fmt.Errorf("control: reading the reply: %w", err)
+		return "", fmt.Errorf("control: reading the reply: %w: %w", errReplyLost, err)
 	}
 	return reply, nil
 }
+
+// errReplyLost: the request line was written and no whole reply came
+// (a timeout, an EOF): the daemon may have acted on it.
+var errReplyLost = errors.New("no reply after the request was sent")

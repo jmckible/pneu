@@ -20,16 +20,20 @@ func phoneGet(h http.Handler, target string, mods ...func(*http.Request)) *httpt
 
 func header(k, v string) func(*http.Request) { return func(r *http.Request) { r.Header.Set(k, v) } }
 
-// The phone's classes: the twins carry exactly the desk's page policy
-// today (worker-src 'none' until the worker step names its script), and
+// The phone's classes: the twins carry the desk's page policy with
+// worker-src naming the one worker script on the listener's origin, and
 // the phone's writer maps a route's class to its twin and refuses
 // part-pdf, the desk's one frameable answer. The desk's writer is
-// unchanged.
+// unchanged. A phone writer that doesn't know its origin names no
+// worker at all.
 func TestPhoneWriterClasses(t *testing.T) {
 	onPhoneRoute := &Route{Method: "GET", Pattern: "/t/{account}/{thread}", Phone: true}
 	write := func(phone bool, p Policy, ctype string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		w := &policyWriter{ResponseWriter: rec, r: httptest.NewRequest("GET", "/", nil), phone: phone, route: onPhoneRoute}
+		if phone {
+			w.worker = phoneOrigin + PhoneWorkerPath
+		}
 		if p != "" {
 			usePolicy(w, p)
 		}
@@ -49,6 +53,7 @@ func TestPhoneWriterClasses(t *testing.T) {
 		{PolicyPart, PolicyPart, PolicyPart, "image/png"},
 		{PolicyStaticSVG, PolicyStaticSVG, PolicyStaticSVG, "image/svg+xml"},
 		{PolicyPhonePair, PolicyPhonePair, PolicyPhonePair, "text/html; charset=utf-8"},
+		{PolicyPhoneWorker, PolicyPhoneWorker, PolicyPhoneWorker, "text/javascript; charset=utf-8"},
 	} {
 		for _, phone := range []bool{true, false} {
 			want := c.desk

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jmckible/pneu/internal/webpush/contact"
 )
 
 // Account is one Gmail account: its own lieer dir and its own notmuch database.
@@ -213,8 +215,23 @@ type Peer struct {
 }
 
 // Phone is the phone listener's block; a port of 0 is DefaultPhonePort.
+// Contact is the VAPID contact (RFC 8292's sub) every Web Push request
+// carries to the push service: an https URL or a mailto: URI, held to
+// contact.Valid; absent, contact.Default, the project's URL, never the
+// user's address (docs/phone.md, "As built: step 5a").
 type Phone struct {
-	Port int `json:"port"`
+	Port    int    `json:"port"`
+	Contact string `json:"contact,omitempty"`
+}
+
+// VAPIDContact is the contact Web Push sends: the block's, or
+// contact.Default. Resolved here, not written into config.json, so the
+// default stays the project's.
+func (p Phone) VAPIDContact() string {
+	if p.Contact == "" {
+		return contact.Default
+	}
+	return p.Contact
 }
 
 // DefaultPhonePort is the phone listener's port when the block names none.
@@ -361,6 +378,9 @@ func (c Config) normalize() (Config, error) {
 		}
 		if ph.Port < 1 || ph.Port > 65535 || ph.Port == c.Port || c.Peer != nil && ph.Port == c.Peer.Port {
 			return Config{}, fmt.Errorf("config: bad phone port %d", ph.Port)
+		}
+		if ph.Contact != "" && !contact.Valid(ph.Contact) {
+			return Config{}, errors.New("config: phone: contact must be an https URL (https://example.com/) or a mailto: address, printable ASCII, at most 256 bytes")
 		}
 		c.Phone = &ph
 	}

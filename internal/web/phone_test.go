@@ -145,6 +145,7 @@ var (
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull",
 		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png",
+		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
 	}
 )
 
@@ -186,7 +187,8 @@ func TestListenerRoutes(t *testing.T) {
 			t.Errorf("%s %s: on the phone and %+v", rt.Method, rt.Pattern, rt)
 		}
 	}
-	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png"}) {
+	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png",
+		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe"}) {
 		t.Errorf("PhoneOnly routes %v", phoneOnly)
 	}
 

@@ -26,9 +26,10 @@
 <script src="/static/compose.js"></script>
 {{if .Phone}}<script src="/static/resume.js"></script>
 <script src="/static/touch.js"></script>
+<script src="/static/notify.js"></script>
 {{end}}<script src="/static/app.js" defer></script>
 </head>
-<body {{if .PartsOnly}}data-images="parts" {{end}}data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}"{{if .Phone}} data-phone{{end}}>
+<body {{if .PartsOnly}}data-images="parts" {{end}}data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}"{{if .Phone}} data-worker="/phone/push/worker.js" data-worker-scope="/phone/push/" data-phone{{end}}>
 {{if .Phone}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
 <nav id="tube" aria-label="Views">
 <button id="mark" type="button" aria-label="pneu"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg></button>
@@ -61,11 +62,14 @@
 <button class="resync" type="button" aria-label="Sync now"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7a5 5 0 0 1-8.9 3.1"/><path d="M2 7a5 5 0 0 1 8.9-3.1"/><path d="M11.2 1.2v2.9H8.3"/><path d="M2.8 12.8V9.9h2.9"/></g></svg></button>
 </header>
 {{end}}
-{{/* The phone's dialogs: the views (the tube's stations, by touch), the
-   search field, and on a thread the action strip. app.js opens them. */}}
+{{/* The phone's dialogs: the views (the tube's stations, by touch, and
+   below them Notifications), the search field, notifications (notify.js
+   fills in its state and its one button), and on a thread the action
+   strip. app.js opens them. */}}
 {{define "phone-sheets"}}<dialog id="views" class="sheet" aria-label="Views"><div class="box"><nav class="items" aria-label="Views">
 {{- range .MainLine}}{{template "phone-station" .}}{{end}}<hr>{{range .Bins}}{{template "phone-station" .}}{{end -}}
-</nav><button class="item cancel" type="button">Close</button></div></dialog>
+</nav><hr><button class="item station notify-open" type="button" aria-haspopup="dialog" aria-controls="notify"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 10V6.4a3.6 3.6 0 0 1 7.2 0V10l1.2 1.4H2.2z"/><path d="M5.8 12.9h2.4"/></g></svg><span class="nm">Notifications</span><span class="nstate"></span></button><button class="item cancel" type="button">Close</button></div></dialog>
+<dialog id="notify" class="sheet" aria-label="Notifications"><div class="box"><p class="title">Notifications</p><p class="ntext" role="status"></p><p class="ncmd" hidden><code></code></p><button class="item nact" type="button" hidden></button><button class="item cancel" type="button">Close</button></div></dialog>
 <dialog id="find" class="sheet top" aria-label="Search mail"><form class="box" action="/search" method="get" role="search"><input type="search" name="q" value="{{.Query}}" placeholder="Search mail" aria-label="Search mail" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"><button class="item cancel" type="button">Cancel</button></form></dialog>
 {{if not .View}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="archive">Archive</button><button type="button" data-act="trash">Trash</button><button type="button" data-act="star">Star</button><button type="button" data-act="unread">Unread</button><button type="button" data-act="more" aria-haspopup="dialog">More</button></nav>
 {{end}}{{end}}

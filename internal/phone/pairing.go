@@ -314,16 +314,7 @@ func (s *Server) EnterCode(id web.PhoneID, typed string) web.PairEntry {
 // into the record; three wrong ones end the pairing. Each try is written
 // as reserved before it is judged.
 func (s *Server) Confirm(name, number string) (control.Confirmed, error) {
-	var c control.Confirmed
-	err := s.guard(func() error {
-		var err error
-		c, err = s.confirm(name, number)
-		return err
-	})
-	if errors.Is(err, errClosing) {
-		return control.Confirmed{}, err
-	}
-	return c, err
+	return guarded(s, func() (control.Confirmed, error) { return s.confirm(name, number) })
 }
 
 func (s *Server) confirm(name, number string) (control.Confirmed, error) {

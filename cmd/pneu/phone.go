@@ -27,7 +27,7 @@ import (
 	"github.com/jmckible/pneu/internal/web"
 )
 
-const phoneUsage = "usage: pneu phone init [<certificate name>] | add <name> | list | remove <name> | reset <name>"
+const phoneUsage = "usage: pneu phone init [<certificate name>] | add <name> | list | remove <name> | reset <name> | confirm <name> | test <name>"
 
 // phoneAPI is the tailscaled the phone commands ask: status with peers,
 // to list a pairing's candidates, and whois, to check each.
@@ -99,6 +99,10 @@ func phoneCmd(args []string) error {
 		return env.remove(fs.Arg(0))
 	case verb == "reset" && n == 1:
 		return env.reset(fs.Arg(0))
+	case verb == "confirm" && n == 1:
+		return env.confirmNotify(ctx, fs.Arg(0))
+	case verb == "test" && n == 1:
+		return env.testNotify(fs.Arg(0))
 	}
 	return usageError{phoneUsage}
 }
@@ -106,7 +110,7 @@ func phoneCmd(args []string) error {
 // phoneOnClient is every phone verb on a client: phones pair with the
 // server, whose listener they reach; run it there.
 func phoneOnClient(target, verb string) error {
-	if !slices.Contains([]string{"init", "add", "list", "remove", "reset"}, verb) {
+	if !slices.Contains([]string{"init", "add", "list", "remove", "reset", "confirm", "test"}, verb) {
 		return usageError{phoneUsage}
 	}
 	return fmt.Errorf("this machine is a client of %s: a phone pairs with the server. Run it there: %s '~/.local/bin/pneu phone %s ...'",
@@ -629,7 +633,7 @@ func (e *phoneEnv) remove(name string) error {
 	}
 	switch e.apply(snap.Generation, snap.Hash) {
 	case "live":
-		fmt.Fprintf(e.stdout, "removed %s (node %s): generation %d is live and its connections are closed\n", rec.Name, rec.Node, snap.Generation)
+		fmt.Fprintf(e.stdout, "removed %s (node %s): generation %d is live, its connections are closed and its notification subscriptions deleted\n", rec.Name, rec.Node, snap.Generation)
 	case "next-start":
 		fmt.Fprintf(e.stdout, "removed %s (node %s): generation %d applies when pneu next starts\n", rec.Name, rec.Node, snap.Generation)
 	default:
@@ -713,20 +717,146 @@ func (e *phoneEnv) list() error {
 		fmt.Fprintf(e.stdout, "no phones (generation %d)\n", f.Generation)
 		return nil
 	}
+	notes, nerr := e.store.Notifications(f.File, e.now())
 	tw := tabwriter.NewWriter(e.stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tNODE\tSTATE\tADDED")
+	fmt.Fprintln(tw, "NAME\tNODE\tSTATE\tADDED\tNOTIFICATIONS")
 	for _, r := range f.Phones {
 		state := string(r.State)
 		if r.State == phone.Pairing {
 			state += " until " + r.Expires.Local().Format("15:04")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Name, r.Node, state, r.Added.Local().Format("2006-01-02 15:04"))
+		note := "-"
+		if r.State == phone.Paired {
+			note = notes[r.Name].Words()
+			if nerr != nil {
+				note = "unknown"
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Node, state, r.Added.Local().Format("2006-01-02 15:04"), note)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 	fmt.Fprintf(e.stdout, "generation %d, %d phone(s)\n", f.Generation, len(f.Phones))
+	if nerr != nil {
+		fmt.Fprintf(e.stderr, "pneu phone: notifications: %v\n", nerr)
+	}
+	for _, r := range f.Phones {
+		if n := notes[r.Name]; r.State == phone.Paired && n.Waiting {
+			fmt.Fprintf(e.stdout, "%s: a notification number is waiting: pneu phone confirm %s\n", r.Name, r.Name)
+		}
+	}
 	return nil
+}
+
+// confirmNotify asks for the number a pending subscription's
+// notification showed on the phone, until the daemon takes one or the
+// tries run out (docs/phone.md, "Accepting a subscription").
+func (e *phoneEnv) confirmNotify(ctx context.Context, name string) error {
+	if !control.ValidPhoneName(name) {
+		return fmt.Errorf("%q isn't a phone name", name)
+	}
+	if e.sockErr != nil {
+		return fmt.Errorf("confirm needs the running pneu, through its control socket: %w", e.sockErr)
+	}
+	pend, err := e.sayWhatIsConfirmed(ctx, name)
+	if err != nil {
+		return err
+	}
+	for {
+		ans, err := e.ask(ctx, "Number in the notification on "+name+": ")
+		if err != nil {
+			return fmt.Errorf("not confirmed: %w", err)
+		}
+		ans = strings.ReplaceAll(ans, " ", "")
+		if !control.ValidPhoneNumber(ans) {
+			fmt.Fprintln(e.stdout, "Six digits, as the notification shows them.")
+			continue
+		}
+		left, err := control.ConfirmNotify(e.socket, name, pend.Version, ans)
+		switch {
+		case err == nil:
+			fmt.Fprintf(e.stdout, "confirmed: notifications for %s go to this subscription. pneu phone test %s sends one now.\n", name, name)
+			return nil
+		case errors.Is(err, control.ErrWrongNumber) && left == 0:
+			return errors.New("not confirmed: three wrong numbers discard the subscription; turn notifications off and on again in the app")
+		case errors.Is(err, control.ErrWrongNumber):
+			fmt.Fprintf(e.stdout, "That isn't the number; %d more %s.\n", left, map[bool]string{true: "try", false: "tries"}[left == 1])
+		case errors.Is(err, control.ErrOutcomeUnknown):
+			return fmt.Errorf("no answer from pneu (it may have stopped, or been slow): the number for version %d may or may not have been taken; once pneu answers, pneu phone list shows %s on version %d if it was", pend.Version, name, pend.Version)
+		default:
+			return notifyCmdError(err, "phone-notify-confirm")
+		}
+	}
+}
+
+// notifyCmdError is a notification command's failure in words.
+func notifyCmdError(err error, cmd string) error {
+	switch {
+	case errors.Is(err, control.ErrProtocol):
+		return errors.New("not confirmed: the running pneu is another version than this command; update pneu, or restart it (systemctl --user restart pneu)")
+	case errors.Is(err, control.ErrNotRunning):
+		return errors.New("not confirmed: pneu isn't running")
+	case errors.Is(err, control.ErrPhonesOff):
+		return errors.New("not confirmed: the running pneu has no phone listener")
+	}
+	return fmt.Errorf("not confirmed: %s", strings.TrimPrefix(err.Error(), "control: "+cmd+": "))
+}
+
+// sayWhatIsConfirmed asks the daemon what a number would confirm and
+// says so before the number is asked for: the phone's first
+// subscription, or one after a subscription confirmed earlier in this
+// pairing (replacing it, or after it was turned off or dropped), which
+// takes a yes. The number proves the notification reached the phone's
+// screen, not who asked for it (docs/phone.md, "Accepting a
+// subscription"). A daemon that isn't running is found here, before
+// anything is asked.
+func (e *phoneEnv) sayWhatIsConfirmed(ctx context.Context, name string) (control.NotifyPending, error) {
+	p, err := control.PendingNotify(e.socket, name)
+	switch {
+	case err != nil:
+		return p, notifyCmdError(err, "phone-notify-pending")
+	case p.Version == 0:
+		return p, fmt.Errorf("no notification number is waiting for %s: turn notifications on in the app first", name)
+	case p.Confirmed.IsZero():
+		fmt.Fprintf(e.stdout, "This confirms %s's first subscription for notifications.\n", name)
+		return p, nil
+	case p.Active:
+		fmt.Fprintf(e.stdout, "This confirms a new subscription for %s, replacing the one confirmed on %s.\n", name, p.Confirmed.Local().Format("2006-01-02"))
+	default:
+		fmt.Fprintf(e.stdout, "This confirms a new subscription for %s. One was confirmed for this pairing on %s and later turned off or dropped.\n", name, p.Confirmed.Local().Format("2006-01-02"))
+	}
+	fmt.Fprintf(e.stdout, "Reinstalling or resetting pneu on the phone, or turning its notifications off and on, makes one; if you did none of these, answer no and run pneu phone remove %s.\n", name)
+	ans, err := e.ask(ctx, "Confirm it? [y/N]: ")
+	if err != nil {
+		return p, fmt.Errorf("not confirmed: %w", err)
+	}
+	if a := strings.ToLower(strings.TrimSpace(ans)); a != "y" && a != "yes" {
+		return p, fmt.Errorf("not confirmed. If you didn't make the new subscription, pneu phone remove %s signs the phone out", name)
+	}
+	return p, nil
+}
+
+// testNotify sends the phone's active subscription one fixed-text
+// notification, so the path can be checked without waiting for mail.
+func (e *phoneEnv) testNotify(name string) error {
+	if !control.ValidPhoneName(name) {
+		return fmt.Errorf("%q isn't a phone name", name)
+	}
+	if e.sockErr != nil {
+		return fmt.Errorf("test needs the running pneu, through its control socket: %w", e.sockErr)
+	}
+	err := control.SendTestNotification(e.socket, name)
+	switch {
+	case err == nil:
+		fmt.Fprintf(e.stdout, "sent: the push service accepted it. %s should show \"Test notification: pneu reaches this phone.\" (accepted is all the protocol says: Focus or a dead phone can still keep it from showing)\n", name)
+		return nil
+	case errors.Is(err, control.ErrNotRunning):
+		return errors.New("pneu isn't running")
+	case errors.Is(err, control.ErrProtocol):
+		return errors.New("the running pneu is another version than this command; update pneu, or restart it (systemctl --user restart pneu)")
+	}
+	return fmt.Errorf("not sent: %s", strings.TrimPrefix(err.Error(), "control: phone-notify-test: "))
 }
 
 // reset arms Clear-Site-Data ("cache", "storage") for the phone's next
