@@ -443,9 +443,10 @@ order, steps 1 to 5; each "As built" section there says what was taken
 and why). A session picking this up starts here.
 
 **Next: the inbox pass** (docs/inbox.md, decided 2026-12-13 after a day
-of living on the phone; designed, reviewed once at design; piece 1, the
-GitHub rule, is built and reviewed, pieces 2 to 5 are not: each "As
-built" section at the doc's end says what was taken).
+of living on the phone; designed, reviewed once at design; pieces 1 and
+2, the GitHub rule and the inbox in sections, are built and reviewed,
+pieces 3 to 5 are not: each "As built" section at the doc's end says
+what was taken).
 The levels are right and close to invisible in use, so before anything
 new: the GitHub rule tells a bot from a person and an event from a
 comment; Inbox is Now, then Today, with Later and Noise folded at its
@@ -498,6 +499,11 @@ Loose ends, none blocking:
 - `push.TestWakeCancelsInFlight` and `client.TestEventsEndToEnd` each
   failed once under heavy load and were not investigated.
 - The phone's page refuses Trash from Spam and Spam from Trash.
+- Inbox over two accounts where one isn't sorted can skip or repeat a
+  thread across a page boundary when three or more of that account's
+  threads share a timestamp there: its prefix comes in notmuch's order
+  and the merge breaks the tie by thread. Older than the sections
+  (docs/inbox.md "As built: 2", R1); the fix is to fetch through the tie.
 - The desk's Undo toast takes back the newest action, not its own (the
   phone's takes its own).
 - A real suspend and resume of the server has never been tested; the
