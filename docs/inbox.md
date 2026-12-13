@@ -278,6 +278,41 @@ faults. Found sound: exclusive list membership, row selection over
 non-row items, the cross-site guards and single-use tokens, and that no
 re-decision can buzz.
 
+## Where it lands
+
+Names as of 2026-12-13, for an implementer's brief; a moved function is
+found by its name.
+
+- **1.** `internal/attention`: `judge.decide` (decide.go; the GitHub
+  case, `githubNow`), `headers` and `readHeaders` (sender.go; From's
+  display name is dropped there), `githubCcReason`, `githubOwner`,
+  `decideOne` and `plan` (engine.go; where the id is known, and where
+  `OwnersRev` queues a re-decision), `File.Revision` (store.go),
+  `modelable` and `input` (modelrun.go; the inline text).
+  Tests: `TestGitHubNow`, `TestGitHubOwnersChange`, `TestDecide`.
+- **2.** `internal/web`: `attnViews`, `inboxSnap`, `readInbox`, `pick`
+  (attention.go), `merged` and `list` (read.go), `Nav` and `laterUnread`
+  (server.go), `templates/list.html` (the row, `data-attn`),
+  `templates/base.html` (`station-ico`). The page: app.js's list code
+  (`listRemove`, `listToggle`, the undo's re-insert), triage.js's
+  reconcile. Tests: `TestAttentionLists`, `TestAttentionPaging`,
+  `TestAttentionBound`, `TestListPageBound`, `TestAttentionTube`.
+- **3.** `templates/base.html` (`phone-bar`, `phone-sheets`, `#strip`),
+  touch.js (`VERBS`, `rowActions`, `sheet`, `threadMore`), app.js
+  (`rowSheet`, `rowAct`, `stripSync`), app.css from the phone block's
+  opening comment to the end. `web/touch.test.js`; the harness pages
+  (`TestHarnessThreadPage -update-harness`); `scripts/phoneshot`.
+- **4.** attn.js (`chooser`, `sender`, `preview`, `binding`, `raises`),
+  app.js (`attnChoose`, `attnSet`, `attnRule`), `internal/web/correct.go`
+  (`attnSet`, `attnPreview`, `attnPreviewJSON`, `attnRule`, `undoAttn`),
+  the engine's `Preview`, `CreateRule` and `Apply`, `earlier` and
+  `earlierQuery` (modelrun.go). Tests: `web/attn.test.js`, `TestAttnSet`,
+  `TestAttnRule`, `TestAttnPreviewNoSender`, `TestUndoOutcomes`.
+- **5.** `internal/web/tag.go` (the `/tag` handler, `maxTagIDs`,
+  `maxDeskIDs`, the undo ring, `undoTag`), triage.js (`tagArgs`,
+  `capTag`), `Verdict.same` (attention.go), `list` in read.go for the
+  why-line's fields. No entry in `routes.go` changes.
+
 ## Order
 
 1 stands alone and is the server's. 2 before 3 to 5 only because they
