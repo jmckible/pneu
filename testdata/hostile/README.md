@@ -186,12 +186,18 @@ carries harness-only cases that need the live port:
   removed after the call (DOMPurify's hooks are global).
 - After the cases, checks of the sinks that put sender data into the app's own
   document, run in an app-shaped document (`#app`: a thread pane, the key bar
-  and status line, the shipping `app.css`, `mailframe.js` and `actions.js`),
-  with `window.open` intercepted, each reported like a case:
+  and status line, the shipping `app.css`, `actions.js`, `trackers.js` and
+  `mailframe.js`), with `window.open` intercepted, each reported like a case:
   `app-chip-sinks` (every chip the corpus yields contains only the chip's own
   elements and attributes, 46's markup shown as text, and its destination
   stays inside the chip and the pane at 600px and 180px, wrapping rather than
-  clipped); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
+  clipped); `app-blocked-sinks` (the blocked chip for every case that
+  dropped an image, and an awkward list with a 300-letter host, a bidi
+  control and markup: only the chip's own elements and attributes, each
+  hostname drawn as text with controls visible, each name trackers.js's
+  for its host, the chip and its list inside the header and the pane at
+  600px and 180px; 38's seven names and its unnamed `tracker.invalid`
+  pinned); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
   nothing, a repeat does nothing, the next `o` opens); `app-hints-positioning`
   (fixed, absolute, transformed, negative-margin and huge links, 3-letter
   labels, and 2px slivers on each edge of the clip: every label's box inside

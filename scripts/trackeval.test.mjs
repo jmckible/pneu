@@ -22,11 +22,11 @@ test('the server: the page and the scripts, no body route, its own Host only', a
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
   try {
-    for (const p of ['/', '/eval.js', '/static/mailframe.js', '/static/purify.min.js']) {
+    for (const p of ['/', '/eval.js', '/static/trackers.js', '/static/mailframe.js', '/static/purify.min.js']) {
       assert.equal((await get(port, p)).status, 200, p);
     }
     const page = await get(port, '/eval.js');
-    assert.match(page.body, /^window\.evalOne = function pageEval\(html\)/);
+    assert.match(page.body, /^window\.Pneu = window\.Pneu \|\| \{\};\nwindow\.evalOne = function pageEval\(html\)/);
     assert.ok(!/fetch\(|XMLHttpRequest|console\./.test(page.body), 'the page fetches and logs nothing: bodies come over the pipe');
     for (const p of ['/body/0', '/bodies/manifest.json', '/manifest.json', '/0000.html', '/profile/', '/static/../../bodies/0000.html', '/static/actions.js', '/static/app.js']) {
       assert.equal((await get(port, p)).status, 404, p);

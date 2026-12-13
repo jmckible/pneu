@@ -652,6 +652,15 @@ it unknown and uncached. An unpaged list never asks.
   words around its links (the one link left after footers, or the one
   whose line says "verify", "sign in" and the like), the link outlined in
   place. docs/actions.md.
+- **Blocked images.** An HTML body whose frame dropped receipt pixels (a
+  read-receipt tool's host, or a remote image too small or hidden to be
+  read) says so in its header, after the `o` chip: `blocked · Mailtrack
+  pixel`, up to three names joined, else a count, `blocked · 3 hidden
+  images`. It says what pneu did, never what the sender is; names come
+  only from pneu's own table (web/static/trackers.js). Hovering or
+  focusing it lists every service and hostname. Not a control: no key,
+  nothing to click. Held mail (spam, trash) shows it too.
+  docs/trackers.md.
 - **Link hints** (`L`): labels over every visible http(s)/mailto link in the
   message's body, drawn by the app over the frame. Typing a label selects it
   and shows the full destination on the status line; `Enter` opens it (a

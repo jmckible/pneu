@@ -721,8 +721,8 @@ article.message > header > .cta:focus { outline: none; }
    primary); the next o opens. */
 article.message > header > .cta.reveal { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .cta .redirect { margin-left: 1ch; color: var(--muted); }
-.cta bdi.untrusted, #status bdi.untrusted { unicode-bidi: isolate; }
-.cta .ctl, #status .ctl {
+.cta bdi.untrusted, .blocked bdi.untrusted, #status bdi.untrusted { unicode-bidi: isolate; }
+.cta .ctl, .blocked .ctl, #status .ctl {
   color: var(--accent);
   border: 1px dashed color-mix(in oklab, var(--accent) 50%, var(--bg));
   border-radius: 2px;
@@ -736,6 +736,49 @@ article.message.collapsed > header > .cta { display: none; }
    dialogs stack above it), on the cursor message only. */
 article.message > header > .cta.guess { border-style: dashed; border-color: color-mix(in oklab, var(--accent) 45%, var(--bg)); }
 .cta .tag { flex: none; font-size: 12px; color: var(--muted); }
+/* What mailframe.js removed from the body (actions.js blockedChip): the o
+   chip's box, quieter, on its own line after it. Not a control; hover or
+   focus shows the full list over the top of the body, as wide as the
+   header at most, hostnames drawn as the chip draws sender strings. */
+article.message > header:has(> .blocked) { position: relative; }
+article.message > header > .blocked {
+  grid-column: 1 / -1;
+  justify-self: start;
+  max-width: 100%;
+  margin: 2px 0 0;
+  padding: 0 0.75ch;
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+article.message > header > .blocked:hover,
+article.message > header > .blocked:focus { border-color: var(--accent); outline: none; }
+article.message.collapsed > header > .blocked { display: none; }
+.blocked .blist {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  top: calc(100% - 6px);
+  left: 0;
+  right: 0;
+  max-width: 60ch;
+  box-sizing: border-box;
+  padding: 4px 0.75ch;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.blocked:hover .blist, .blocked:focus .blist { display: block; }
+.blocked .blist > span { display: block; }
+.blocked .bhead, .blocked .bcount { color: var(--muted); }
+.blocked .bname { margin-right: 1ch; }
 /* A text body's guess (actions.js textGuess) is our own markup: its link
    is marked in place, on the cursor message only. */
 article.message.selected > .body[data-kind=text] a[data-pick] {

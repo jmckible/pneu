@@ -208,7 +208,8 @@ function loadDOM() {
     createElement: (t) => new FakeEl(t),
     createTextNode: (t) => ({ textContent: t }),
   };
-  const win = { addEventListener() {}, removeEventListener() {}, open() {} };
+  // The compiled trackers table, as mailframe.js leaves it on Pneu.
+  const win = { addEventListener() {}, removeEventListener() {}, open() {}, Pneu: { trackerRules: require('./static/mailframe.js').shippedTrackers() } };
   // fetch: each call waits for the test to answer it.
   const fetch = (url, opts) => new Promise((resolve, reject) => {
     calls.push({ url, opts });
@@ -455,6 +456,11 @@ test('redirector: the explicit list, host or subdomain', () => {
   assert.equal(A.redirector('https://notlist-manage.com/x'), false);
   assert.equal(A.redirector('https://list-manage.com.evil.example/x'), false);
   assert.equal(A.redirector('%%'), false);
+  // From trackers.js: the redirectors trackeval found.
+  for (const h of ['ct.sendgrid.net', 'r.awstrack.me', 'trk.klclick.com', 'd1.hs-sales-engage.com', 'click.pstmrk.it', 'grvlnk.com', 'link.mail.beehiiv.com']) {
+    assert.equal(A.redirector('https://' + h + '/x'), true, h);
+  }
+  assert.equal(A.redirector('https://mail.beehiiv.com/x'), false);
 });
 
 test('chipParts: name, destination with a non-default port, redirect', () => {
@@ -463,6 +469,22 @@ test('chipParts: name, destination with a non-default port, redirect', () => {
   assert.equal(A.chipParts({ url: 'https://x.us2.list-manage.com/c', name: 'n' }).redirect, true);
   assert.equal(A.chipParts({ url: 'javascript:x', name: 'n' }), null);
   assert.equal(A.chipParts(null), null);
+});
+
+test('blockedSummary: what pneu did, names only when three or fewer and all named', () => {
+  const e = (name, images = 1, host = 'h.example') => ({ name, hosts: [host], hostsMore: 0, images });
+  assert.equal(A.blockedSummary([], 0, 0), null);
+  assert.equal(A.blockedSummary(null, 0, 0), null);
+  assert.equal(A.blockedSummary([e('Mailtrack')], 0, 1), 'blocked · Mailtrack pixel');
+  assert.equal(A.blockedSummary([e('Mailtrack', 2)], 0, 2), 'blocked · Mailtrack pixels');
+  assert.equal(A.blockedSummary([e('Mailtrack'), e('Yesware')], 0, 2), 'blocked · Mailtrack and Yesware pixels');
+  assert.equal(A.blockedSummary([e('Mailtrack'), e('Yesware'), e('Klaviyo')], 0, 3), 'blocked · Mailtrack, Yesware and Klaviyo pixels');
+  assert.equal(A.blockedSummary([e('A'), e('B'), e('C'), e('D')], 0, 4), 'blocked · 4 hidden images');
+  assert.equal(A.blockedSummary([e(null)], 0, 1), 'blocked · 1 hidden image');
+  assert.equal(A.blockedSummary([e('Mailtrack'), e(null, 2)], 0, 3), 'blocked · 3 hidden images');
+  assert.equal(A.blockedSummary([e('Mailtrack')], 2, 9), 'blocked · 9 hidden images');
+  // A host is never part of the line.
+  assert.ok(!A.blockedSummary([e(null, 1, 'evil.example')], 0, 1).includes('evil'));
 });
 
 test('browserCheck: a user name in the address is refused', () => {
@@ -558,6 +580,28 @@ test('chip: o, the name and destination as isolated text, controls drawn, redire
   assert.equal(e.stopped, true, 'not a header click');
   assert.equal(opened, 1);
   assert.equal(D.A.chip({ url: 'javascript:x', name: 'n' }, () => {}), null);
+});
+
+test('blockedChip: the line, then names and hostnames as isolated text, controls drawn, not a control', () => {
+  const D = loadDOM();
+  const blocked = [
+    { name: 'Mailtrack', hosts: ['mltrk.io', 'x.mltrk.io'], hostsMore: 2, images: 4 },
+    { name: null, hosts: ['evil‮example.test'], hostsMore: 0, images: 1 },
+  ];
+  const c = D.A.blockedChip(blocked, 1, 6);
+  assert.equal(c.tagName, 'SPAN');
+  assert.equal(c.className, 'blocked');
+  assert.equal(c.tabIndex, 0, 'focus shows the list');
+  assert.equal(c.children[0].textContent, 'blocked · 6 hidden images');
+  assert.equal(c.children[1].textContent, 'Removed before showing this message:' +
+    'Mailtrackmltrk.io, x.mltrk.io and 2 more · 4 images' +
+    'evil\\u{202E}example.test · 1 image' + 'and 1 more');
+  const hosts = c.all((n) => n.tagName === 'BDI');
+  assert.deepEqual(hosts.map((b) => b.className), ['untrusted host', 'untrusted host', 'untrusted host']);
+  assert.equal(c.all((n) => n.tagName === 'BUTTON' || n.tagName === 'KBD').length, 0);
+  assert.equal(c.dispatch('click', {}).stopped, true, 'not a header click');
+  assert.equal(D.A.blockedChip([{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 1 }], 0, 1).children[0].textContent, 'blocked · Mailtrack pixel');
+  assert.equal(D.A.blockedChip([], 0, 0), null);
 });
 
 test('openAction: re-checked at open time', () => {

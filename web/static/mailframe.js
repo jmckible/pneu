@@ -30,7 +30,8 @@
 //
 // Remote images load by default (app.js passes remoteImages except for spam
 // and trash, which keep click-to-load). What that gives away is the open, so
-// the obvious beacons go first: every URL on a read-receipt tool's host, and
+// the obvious beacons go first: every URL on a read-receipt tool's host
+// (a drop entry of trackers.js, which must load before this file), and
 // every remote <img> that is too small or hidden to be meant for reading
 // (38). That is a courtesy, not a wall — a sender who hosts the pixel on
 // their own domain at 8x8 still learns the open.
@@ -104,8 +105,136 @@
     return key(u) === key(o);
   }
 
+  // ---- pure: the trackers table (web/static/trackers.js) ---------------------
+  // docs/trackers.md. The table is ours, but it is checked as strictly as
+  // input: a malformed entry would otherwise widen what a host match takes,
+  // or put an unexpected string into the app document as a name. Nothing
+  // renders without a table that passes (assemble throws).
+  //
+  // A host entry matches the host itself and any subdomain; '#' is any run
+  // of digits, none included (HubSpot's and Kit's numbered families). Hosts
+  // are compared lowercased with trailing dots dropped.
+  var TRACKER_LIMITS = { sources: 2000, pixels: 512, redirectors: 256 };
+  // At least two labels, a letters-only last one, at most one '#'.
+  var TRACKER_HOST = /^(?=.{4,253}$)(?!.*#.*#)(?:[a-z0-9#](?:[a-z0-9#-]{0,61}[a-z0-9#])?\.)+[a-z]{2,63}$/;
+  var TRACKER_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9 .&'+-]{0,38}[A-Za-z0-9.])?$/;
+
+  function plainObject(v) {
+    return v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
+  }
+  function onlyKeys(o, keys, what) {
+    Object.keys(o).forEach(function (k) {
+      if (keys.indexOf(k) < 0) throw new Error('trackers.js: unknown key ' + JSON.stringify(k) + ' in ' + what);
+    });
+  }
+  function hostRule(h, what, seen) {
+    if (typeof h !== 'string' || !TRACKER_HOST.test(h)) throw new Error('trackers.js: bad host in ' + what + ': ' + JSON.stringify(h));
+    if (seen[h]) throw new Error('trackers.js: ' + h + ' twice in ' + what);
+    seen[h] = true;
+    return new RegExp('(?:^|\\.)' + h.replace(/\./g, '\\.').replace('#', '[0-9]*') + '$');
+  }
+  function normHost(h) {
+    return String(h).toLowerCase().replace(/\.+$/, '');
+  }
+
+  // checkTrackers validates the table (Pneu.trackers) and returns its
+  // compiled form, frozen: pixel(host) is the longest matching pixel
+  // entry as {name, drop}, or null; redirector(host) whether a redirector
+  // entry matches. Throws on anything but exactly the shape trackers.js
+  // has. strip and unwrap are empty until docs/trackers.md step 3 defines
+  // their entries.
+  function checkTrackers(t) {
+    if (!plainObject(t)) throw new Error('trackers.js: no table');
+    var keys = ['sources', 'pixels', 'redirectors', 'strip', 'unwrap'];
+    onlyKeys(t, keys, 'the table');
+    keys.forEach(function (k) {
+      if (!(k in t)) throw new Error('trackers.js: no ' + k);
+    });
+    if (typeof t.sources !== 'string' || !t.sources || t.sources.length > TRACKER_LIMITS.sources) throw new Error('trackers.js: bad sources');
+    ['pixels', 'redirectors', 'strip', 'unwrap'].forEach(function (k) {
+      if (!Array.isArray(t[k]) || t[k].length > (TRACKER_LIMITS[k] || 0)) throw new Error('trackers.js: bad ' + k);
+    });
+    var pixelSeen = Object.create(null), redirSeen = Object.create(null);
+    var pixels = t.pixels.map(function (p, i) {
+      var what = 'pixels[' + i + ']';
+      if (!plainObject(p)) throw new Error('trackers.js: ' + what + ' is not an object');
+      onlyKeys(p, ['host', 'name', 'drop'], what);
+      if (typeof p.name !== 'string' || !TRACKER_NAME.test(p.name)) throw new Error('trackers.js: bad name in ' + what);
+      if ('drop' in p && p.drop !== true) throw new Error('trackers.js: drop in ' + what + ' is not true');
+      return { re: hostRule(p.host, what, pixelSeen), len: p.host.length, hit: Object.freeze({ name: p.name, drop: p.drop === true }) };
+    });
+    var redirs = t.redirectors.map(function (h, i) { return hostRule(h, 'redirectors[' + i + ']', redirSeen); });
+    return Object.freeze({
+      sources: t.sources,
+      pixel: function (host) {
+        var h = normHost(host), best = null;
+        for (var i = 0; i < pixels.length; i++) {
+          if ((!best || pixels[i].len > best.len) && pixels[i].re.test(h)) best = pixels[i];
+        }
+        return best ? best.hit : null;
+      },
+      redirector: function (host) {
+        var h = normHost(host);
+        return redirs.some(function (re) { return re.test(h); });
+      },
+    });
+  }
+
+  // trackersFromSource reads trackers.js's text as node and the Go side
+  // do: first line exactly 'Pneu.trackers =', last line ';', strict JSON
+  // between. Throws if it isn't.
+  var TRACKERS_FIRST = 'Pneu.trackers =';
+  function trackersFromSource(text) {
+    var s = String(text);
+    if (/\r/.test(s)) throw new Error('trackers.js: CR in the file');
+    var lines = s.replace(/\n$/, '').split('\n');
+    if (lines.length < 3 || lines[0] !== TRACKERS_FIRST || lines[lines.length - 1] !== ';') throw new Error('trackers.js: framing');
+    return JSON.parse(lines.slice(1, -1).join('\n'));
+  }
+
+  // blockedList is what the chip shows of a message's dropped images
+  // (drops: one {host, name} per image URL, in the order found): named
+  // services first, one entry per name, then unnamed hosts, one per host;
+  // at most BLOCKED_MAX entries, more the number past that. An entry is
+  // {name (trackers.js's, or null), hosts (at most BLOCKED_HOSTS of them),
+  // hostsMore, images}.
+  var BLOCKED_MAX = 8, BLOCKED_HOSTS = 3;
+  function blockedList(drops) {
+    var named = [], unnamed = [], by = Object.create(null);
+    drops.forEach(function (d) {
+      var k = d.name ? 'n ' + d.name : 'h ' + d.host;
+      var e = by[k];
+      if (!e) {
+        e = by[k] = { name: d.name || null, hosts: [], hostsMore: 0, images: 0 };
+        (d.name ? named : unnamed).push(e);
+      }
+      e.images++;
+      if (e.hosts.indexOf(d.host) >= 0) return;
+      if (e.hosts.length < BLOCKED_HOSTS) e.hosts.push(d.host);
+      else if (!(by['x ' + k + ' ' + d.host])) {
+        by['x ' + k + ' ' + d.host] = true;
+        e.hostsMore++;
+      }
+    });
+    var all = named.concat(unnamed);
+    return { blocked: all.slice(0, BLOCKED_MAX), more: Math.max(0, all.length - BLOCKED_MAX) };
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = { cspFor: cspFor, partBaseFor: partBaseFor, appLink: appLink };
+    var nodeTable = null;
+    module.exports = {
+      cspFor: cspFor, partBaseFor: partBaseFor, appLink: appLink,
+      checkTrackers: checkTrackers, trackersFromSource: trackersFromSource, blockedList: blockedList,
+      // The shipped table, read and checked once (node only: tests, and
+      // actions.js's redirector under node).
+      shippedTrackers: function () {
+        if (!nodeTable) {
+          var file = require('path').join(__dirname, 'trackers.js');
+          nodeTable = checkTrackers(trackersFromSource(require('fs').readFileSync(file, 'utf8')));
+        }
+        return nodeTable;
+      },
+    };
     return;
   }
 
@@ -190,68 +319,38 @@
       /^\d+\.\d+\.\d+\.\d+$/.test(h);
   }
 
-  // Read-receipt tools: hosts that serve nothing but open pixels, so every
-  // image from them goes (38) and none of it is ever content. Bulk senders'
-  // hosts (list-manage.com, sendgrid.net, HubSpot's marketing CDN) are left
-  // off on purpose: the same hosts carry the logos, and blocking them breaks
-  // the mail. So are tools whose pixel sits on a path of their main domain
-  // (Mailtrack's mailtrack.io/trace, Saleshandy, Polymail, ContactMonkey,
-  // NetHunt): a host rule would take their signature logos too. A match is
-  // the host itself or any subdomain of it.
-  //
-  // Sources, fetched 2026-09-24: OneClickLab/ugly-email-trackers list.txt
-  // (last changed 2022-05-24), leavemealone-app/email-trackers trackers.txt
-  // (2021-07-23), trockerapp/trocker chrome/lists.js (2026-01-26).
-  var RECEIPT_HOSTS = [
-    'mltrk.io',                       // Mailtrack
-    'r.superhuman.com',               // Superhuman
-    't.yesware.com',                  // Yesware
-    'mailfoogae.appspot.com',         // Streak
-    'bl-1.com',                       // Bananatag
-    'track.mixmax.com', 'email.mixmax.com', // Mixmax
-    'tracking.cirrusinsight.com',     // Cirrus Insight
-    'email81.com',                    // GetNotify
-    'outrch.com',                     // Outreach
-    'salesloftlinks.com',             // Salesloft
-    'closeml.com',                    // Close
-    'mailstat.us',                    // Boomerang
-    'yamm-track.appspot.com',         // Yet Another Mail Merge
-    'track.gmass.co', 'gmtrack.net',  // GMass
-    't.mailpgn.com',                  // Pigeon
-    'signaldomn.online',              // Snov.io
-    'infinite-stream-5194.herokuapp.com', // PersistIQ
-    'tracking.vocus.io',              // Vocus
-    'pixel.watch',                    // Trocker lists it as "CM"
-    'track.getsidekick.com', 't.hubspotemail.net', // HubSpot Sales (Sidekick)
-  ];
-  // HubSpot Sales also rotates through numbered and spelled-out families of
-  // t.* hosts (Trocker's list, 'SK').
-  (function () {
-    function pad(i) { return (i < 10 ? '0' : '') + i; }
-    var i;
-    for (i = 1; i <= 12; i++) RECEIPT_HOSTS.push('t.sidekickopen' + pad(i) + '.com');
-    for (i = 1; i <= 5; i++) RECEIPT_HOSTS.push('t.sigopn' + pad(i) + '.com');
-    for (i = 1; i <= 13; i++) RECEIPT_HOSTS.push('t.strk' + pad(i) + '.email');
-    ['uno', 'dos', 'tres', 'quatro', 'cinco'].forEach(function (n) { RECEIPT_HOSTS.push('t.senal' + n + '.com'); });
-    ['una', 'due', 'tre', 'quattro', 'cinque'].forEach(function (n) { RECEIPT_HOSTS.push('t.signale' + n + '.com'); });
-    ['un', 'deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf', 'dix'].forEach(function (n) {
-      RECEIPT_HOSTS.push('t.signaux' + n + '.com');
-    });
-  })();
+  // The trackers table (trackers.js, loaded first), checked once. Without
+  // a valid one nothing renders: assemble throws TRACKERS_ERROR.
+  var TRACKERS = null, TRACKERS_ERROR = null;
+  try { TRACKERS = checkTrackers(Pneu.trackers); } catch (e) { TRACKERS_ERROR = e; }
+  // actions.js's redirector reads the same compiled table.
+  Pneu.trackerRules = TRACKERS;
 
+  // Read-receipt tools: a pixel entry with drop serves nothing but open
+  // pixels, so every image from it goes (38) and none of it is ever
+  // content. Bulk senders' content hosts are labels only (no drop): the
+  // same hosts carry the logos, and blocking them breaks the mail. So are
+  // tools whose pixel sits on a path of their main domain (Mailtrack's
+  // mailtrack.io/trace, Saleshandy, Polymail, ContactMonkey, NetHunt): a
+  // host rule would take their signature logos too.
   function receiptHost(h) {
-    h = String(h).toLowerCase().replace(/\.$/, '');
-    for (var i = 0; i < RECEIPT_HOSTS.length; i++) {
-      var d = RECEIPT_HOSTS[i];
-      if (h === d || h.slice(-d.length - 1) === '.' + d) return true;
-    }
-    return false;
+    var p = TRACKERS.pixel(h);
+    return !!(p && p.drop);
   }
 
   // dropped records a receipt pixel postProcess removes (assemble's
-  // trackers): by host (receiptHost) or by shape (invisible).
-  function dropped(ctx, host, why) {
-    ctx.trackers.push({ host: String(host).toLowerCase().replace(/\.+$/, ''), why: why });
+  // trackers and blocked): by host (receiptHost) or by shape (invisible).
+  // url is the image's URL as resolved, so an image checked in several
+  // passes (src, then the attribute walk, then CSS) counts once.
+  function dropped(ctx, host, why, url) {
+    host = String(host).toLowerCase().replace(/\.+$/, '');
+    var p = TRACKERS.pixel(host);
+    var t = { host: host, why: why, name: p ? p.name : null };
+    ctx.trackers.push(t);
+    if (!ctx.dropURLs[url]) {
+      ctx.dropURLs[url] = true;
+      ctx.drops.push(t);
+    }
   }
 
   // cid:X → part URL, null for a cid with no part, undefined for not-a-cid.
@@ -295,7 +394,7 @@
     }
     if (localHost(u.hostname)) return null;
     if (receiptHost(u.hostname)) {
-      dropped(ctx, u.hostname, 'host');
+      dropped(ctx, u.hostname, 'host', u.href);
       return null;
     }
     return v;
@@ -585,7 +684,8 @@
         if (v !== null && isRemote(v, ctx)) first = v;
       }
       if (first !== null && invisible(el, root)) {
-        dropped(ctx, new URL(first, ctx.base).hostname, 'shape');
+        var fu = new URL(first, ctx.base);
+        dropped(ctx, fu.hostname, 'shape', fu.href);
         removeEl.call(el);
       }
     });
@@ -853,6 +953,7 @@
     Object.keys(cids).forEach(function (k) {
       try { parts[new URL(cids[k], base).href] = true; } catch (e) { /* skip */ }
     });
+    if (!TRACKERS) throw TRACKERS_ERROR;
     var ctx = {
       cids: cids, origin: origin, base: base, parts: parts,
       partBase: partBaseFor(opts.partBase, origin, !!opts.partsOnly),
@@ -860,6 +961,7 @@
       partsOnly: !!opts.partsOnly,
       colors: false, // set by postProcess: the mail declares its own colors
       trackers: [], // receipt pixels postProcess removed (dropped)
+      drops: [], dropURLs: Object.create(null), // the same, once per URL
     };
 
     // JSON-LD (docs/actions.md, Primary link): read out of the very document
@@ -915,11 +1017,13 @@
       if (trackers.length < TRACKERS_MAX) trackers.push(t);
       else more++;
     });
+    var b = blockedList(ctx.drops);
 
     return {
       srcdoc: '<!DOCTYPE html>' + root.outerHTML, csp: csp, remote: remote,
       colors: ctx.colors, sheet: !themed, action: action, ldBlocks: ld.length, folded: folded,
       trackers: trackers, trackersMore: more,
+      blocked: b.blocked, blockedMore: b.more, blockedImages: ctx.drops.length,
     };
   }
 
@@ -1003,7 +1107,8 @@
     })();
   }
 
-  // renderMailFrame(html, cids, origin, opts) → { frame, remote, colors, sheet, action, folded, trackers, trackersMore }
+  // renderMailFrame(html, cids, origin, opts) → { frame, remote, colors, sheet, action, folded,
+  //   trackers, trackersMore, blocked, blockedMore, blockedImages }
   //   html    raw message HTML (untrusted)
   //   cids    { "<content-id without brackets>": "/part/…/n" }
   //   origin  the app origin, for img-src and the same-origin checks
@@ -1033,10 +1138,17 @@
   // {url, name} (actions.js declaredAction; null without actions.js loaded),
   // for the o chip; ldBlocks how many blocks were captured (the harness);
   // folded whether a quote was folded. trackers is the receipt pixels removed
-  // (38), [{ host, why: 'host' | 'shape' }]: host lowercased without trailing
-  // dots, a shape drop's the first of its URLs that classified as remote;
-  // deduped by (host, why) in the order found, at most 64, trackersMore the
-  // number past that.
+  // (38), [{ host, why: 'host' | 'shape', name }]: host lowercased without
+  // trailing dots, a shape drop's the first of its URLs that classified as
+  // remote; name the matching trackers.js pixel entry's, else null; deduped
+  // by (host, why) in the order found, at most 64, trackersMore the number
+  // past that (scripts/trackeval reads these). blocked is the same drops
+  // for display (blockedList): named services first, then unnamed hosts,
+  // at most 8, blockedMore the entries past that, blockedImages the number
+  // of distinct image URLs removed. The thread header's chip
+  // (actions.js blockedChip) draws it; names come only from trackers.js.
+  // Throws, rendering nothing, if trackers.js was missing or invalid when
+  // this file loaded.
   Pneu.renderMailFrame = function (html, cids, origin, opts) {
     opts = opts || {};
     var built = assemble(html, cids, origin, opts);
@@ -1061,6 +1173,7 @@
       frame: frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
       action: built.action, ldBlocks: built.ldBlocks, folded: built.folded,
       trackers: built.trackers, trackersMore: built.trackersMore,
+      blocked: built.blocked, blockedMore: built.blockedMore, blockedImages: built.blockedImages,
     };
   };
 

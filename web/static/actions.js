@@ -283,13 +283,20 @@
     return one && { url: one.url, name: cap(one.name, NAME_CAP).text };
   }
 
-  // Click-tracking redirectors known to sit in front of the real page. Any
-  // host may redirect; these are the ones the chip says so for.
-  var REDIRECTORS = ['list-manage.com', 'sendgrid.net', 'mandrillapp.com', 'mailchi.mp'];
+  // trackerRules is trackers.js's table as mailframe.js checked it, or
+  // null before mailframe.js has loaded one (then nothing is labelled).
+  function trackerRules() {
+    if (typeof module === 'object' && module.exports) return require('./mailframe.js').shippedTrackers();
+    return (root.Pneu && root.Pneu.trackerRules) || null;
+  }
+
+  // Click-tracking redirectors known to sit in front of the real page
+  // (trackers.js redirectors). Any host may redirect; these are the ones
+  // the chip says so for.
   function redirector(raw) {
-    var h;
-    try { h = new URL(String(raw)).hostname.toLowerCase().replace(/\.+$/, ''); } catch (e) { return false; }
-    return REDIRECTORS.some(function (d) { return h === d || h.slice(-d.length - 1) === '.' + d; });
+    var h, R = trackerRules();
+    try { h = new URL(String(raw)).hostname; } catch (e) { return false; }
+    return !!(R && R.redirector(h));
   }
 
   // chipParts is what the chip draws for action: the name (capped by
@@ -300,6 +307,22 @@
     var dest = destination(action.url);
     if (!dest) return null;
     return { name: String(action.name || ''), dest: cap(dest, CAPS.destination).text, redirect: redirector(action.url) };
+  }
+
+  // blockedSummary is the blocked chip's own line for mailframe.js's
+  // blocked list (blocked, more, images): what pneu did, never what the
+  // sender is (docs/trackers.md, R16). Up to three named services and
+  // nothing else: their names, from trackers.js only. Otherwise a count of
+  // the images removed. null when nothing was.
+  function blockedSummary(blocked, more, images) {
+    if (!Array.isArray(blocked) || !blocked.length) return null;
+    var n = Math.max(images | 0, blocked.length);
+    var names = blocked.map(function (e) { return e.name; });
+    if (!more && names.length <= 3 && names.every(function (x) { return typeof x === 'string' && x; })) {
+      var list = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+      return 'blocked · ' + list + (n === 1 ? ' pixel' : ' pixels');
+    }
+    return 'blocked · ' + n + (n === 1 ? ' hidden image' : ' hidden images');
   }
 
   // ---- button heuristic (o, tier 2) -----------------------------------------
@@ -686,7 +709,7 @@
     segments: segments, visible: visible, cap: cap, CAPS: CAPS, WHOLE: WHOLE,
     browserCheck: browserCheck, destination: destination, Arming: Arming, previewURL: previewURL,
     dialogKey: dialogKey,
-    LD: LD, declaredAction: declaredAction, redirector: redirector, chipParts: chipParts,
+    LD: LD, declaredAction: declaredAction, redirector: redirector, chipParts: chipParts, blockedSummary: blockedSummary,
     CTA: CTA, ctaText: ctaText, textPick: textPick, ctaScore: ctaScore, ctaRank: ctaRank, contrast: contrast, over: over,
     HINT_ALPHABET: HINT_ALPHABET, HINT_MAX: HINT_MAX, hintLabels: hintLabels, intersect: intersect,
     hintURL: hintURL, hintKey: hintKey, placeLabel: placeLabel, inside: inside, primaryKey: primaryKey, usable: usable,
@@ -1262,6 +1285,38 @@
     });
     return b;
   }
+
+  // blockedChip is the header's note of what mailframe.js removed from the
+  // body (its blocked, blockedMore, blockedImages), or null if nothing
+  // was: `blocked · Mailtrack pixel`, and on hover or focus the full list,
+  // names (trackers.js's) and hostnames. A hostname is the mail's: each is
+  // a field like the o chip's. Not a control: no key, nothing to click.
+  var HOST_CAP = 253;
+  function blockedChip(blocked, more, images) {
+    var line = blockedSummary(blocked, more, images);
+    if (!line) return null;
+    var c = el('span', 'blocked');
+    c.tabIndex = 0;
+    c.appendChild(el('span', 'bsum', line));
+    var list = el('span', 'blist');
+    list.appendChild(el('span', 'bhead', 'Removed before showing this message:'));
+    blocked.forEach(function (e) {
+      var row = el('span', 'bentry');
+      if (e.name) row.appendChild(el('span', 'bname', e.name));
+      e.hosts.forEach(function (h, i) {
+        if (i) row.appendChild(document.createTextNode(', '));
+        row.appendChild(field(h, { cls: 'host', cap: HOST_CAP }));
+      });
+      if (e.hostsMore) row.appendChild(el('span', 'bcount', ' and ' + e.hostsMore + ' more'));
+      row.appendChild(el('span', 'bcount', ' · ' + e.images + (e.images === 1 ? ' image' : ' images')));
+      list.appendChild(row);
+    });
+    if (more) list.appendChild(el('span', 'bentry bcount', 'and ' + more + ' more'));
+    c.appendChild(list);
+    c.addEventListener('click', function (e) { e.stopPropagation(); }); // not a header click: no fold
+    return c;
+  }
+  A.blockedChip = blockedChip;
 
   // openAction opens the action a chip carries, re-checked now; returns
   // the check (ok, url | reason).

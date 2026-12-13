@@ -14,9 +14,12 @@ body { margin: 0; font: 13px monospace; }
 <!-- The same files the app serves, by relative path: this page tests the
      shipping assembly, not a copy of it. Served from the repo root by run.sh. -->
 <script src="../../web/static/purify.min.js"></script>
-<script src="../../web/static/mailframe.js"></script>
-<!-- declaredAction, which mailframe.js calls for the o action (46–53). -->
+<!-- declaredAction, which mailframe.js calls for the o action (46–53).
+     First, so Pneu exists for trackers.js, the table mailframe.js checks
+     as it loads. -->
 <script src="../../web/static/actions.js"></script>
+<script src="../../web/static/trackers.js"></script>
+<script src="../../web/static/mailframe.js"></script>
 <!-- The attachment viewer's Markdown (70): marked, and viewer.js's
      markdownHTML, as the viewer renders a Markdown attachment. -->
 <script src="../../web/static/marked.umd.js"></script>
@@ -240,6 +243,7 @@ body { margin: 0; font: 13px monospace; }
       runs.push({
         c, html, appOrigin, frame: built.frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
         action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, loaded,
+        drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0 },
       });
     }
     for (const r of runs) r.loaded = await r.loaded;
@@ -433,6 +437,71 @@ body { margin: 0; font: 13px monospace; }
             if (!(name.clientWidth < name.scrollWidth || name.clientWidth === 0)) fails.push('long destination: the name did not give way');
           }
         }
+        pane.style.width = '';
+      }
+      header.replaceChildren(from);
+      if (W.__pwned !== undefined) fails.push('pwned in the app document: ' + W.__pwned);
+    });
+
+    // The blocked chip (actions.js blockedChip) for every case that dropped
+    // an image, and a list made to be awkward: only the chip's own elements
+    // reach this document, hostnames as text with controls drawn, names only
+    // trackers.js's; it stays in its header at 600px and 180px. 38's names
+    // and unnamed host are pinned.
+    await check('app-blocked-sinks', async (fails) => {
+      const OWN = { SPAN: ['class', 'tabindex'], BDI: ['class'] };
+      const r38 = runs.find((r) => r.c.id.startsWith('38'));
+      const names = r38 ? r38.drops.list.map((e) => e.name) : [];
+      for (const n of ['Mailtrack', 'Superhuman', 'Yesware', 'Bananatag', 'Mixmax', 'GMass', 'HubSpot Sales']) {
+        if (!names.includes(n)) fails.push('38: ' + n + ' not named in ' + JSON.stringify(names));
+      }
+      if (!r38 || !r38.drops.list.some((e) => e.name === null && e.hosts[0] === 'tracker.invalid')) fails.push('38: tracker.invalid not listed unnamed');
+      if (r38 && (r38.drops.list.length !== 8 || r38.drops.more !== 0)) fails.push('38: ' + r38.drops.list.length + ' entries, ' + r38.drops.more + ' more');
+      const table = W.Pneu.trackerRules;
+      if (!table) fails.push('no trackers table in the app document');
+      const odd = {
+        list: [{ name: 'Mailtrack', hosts: ['a'.repeat(300) + '.example', 'b.example'], hostsMore: 5, images: 9 },
+          { name: null, hosts: ['evil\u202Egpj.example'], hostsMore: 0, images: 1 },
+          { name: null, hosts: ['<img src=x onerror=top.__pwned=1>'], hostsMore: 0, images: 1 }],
+        more: 4, images: 30,
+      };
+      const lists = runs.filter((r) => r.drops.list.length).map((r) => [r.c.id, r.drops]).concat([['awkward', odd]]);
+      for (const [id, d] of lists) {
+        const c = A.blockedChip(d.list, d.more, d.images);
+        if (!c) { fails.push(id + ': no chip'); continue; }
+        header.replaceChildren(from, c);
+        for (const n of [c, ...c.querySelectorAll('*')]) {
+          const ok = OWN[n.tagName];
+          if (!ok) { fails.push(id + ': element ' + n.localName + ' in the chip'); continue; }
+          for (const a of n.attributes) if (!ok.includes(a.name)) fails.push(id + ': attribute ' + n.localName + '[' + a.name + ']');
+        }
+        if (header.querySelector('img, svg, math, script, iframe, object, embed, style, link')) fails.push(id + ': markup in the header');
+        const hosts = [...c.querySelectorAll('bdi.host')].map((b) => b.textContent);
+        const want = d.list.flatMap((e) => e.hosts.map((h) => A.visible(A.cap(h, 253).text)));
+        if (JSON.stringify(hosts) !== JSON.stringify(want)) fails.push(id + ': hosts drawn as ' + JSON.stringify(hosts));
+        const svcs = [...c.querySelectorAll('.bname')].map((s) => s.textContent);
+        if (JSON.stringify(svcs) !== JSON.stringify(d.list.filter((e) => e.name).map((e) => e.name))) fails.push(id + ': names drawn as ' + JSON.stringify(svcs));
+        // A case's names are the table's for its hosts.
+        if (id !== 'awkward') {
+          for (const e of d.list) {
+            const hit = e.hosts.length ? table.pixel(e.hosts[0]) : null;
+            if ((hit ? hit.name : null) !== e.name) fails.push(id + ': ' + e.hosts[0] + ' named ' + e.name);
+          }
+        }
+        // The list as hover or focus shows it.
+        const list = c.querySelector('.blist');
+        list.style.display = 'block';
+        for (const w of [600, 180]) {
+          pane.style.width = w + 'px';
+          await frames(1);
+          const cr = c.getBoundingClientRect(), hr = header.getBoundingClientRect();
+          const lr = list.getBoundingClientRect();
+          if (cr.right > hr.right + 0.5) fails.push(id + '@' + w + ': chip ' + box(cr) + ' past its header ' + box(hr));
+          if (!(lr.height > 0)) fails.push(id + '@' + w + ': the list does not show');
+          if (lr.right > hr.right + 0.5 || lr.left < hr.left - 0.5) fails.push(id + '@' + w + ': list ' + box(lr) + ' past its header ' + box(hr));
+          if (pane.scrollWidth > pane.clientWidth + 1) fails.push(id + '@' + w + ': pane scrolls sideways');
+        }
+        list.style.display = '';
         pane.style.width = '';
       }
       header.replaceChildren(from);
@@ -844,8 +913,9 @@ body { margin: 0; font: 13px monospace; }
       'body { overflow: hidden; } main.thread { --col: 110ch; --tube-at: 0px; position: absolute; left: 0; top: 0; width: 600px; height: 360px;' +
       ' overflow-y: auto; padding-bottom: 0; box-sizing: border-box; } .filler { height: 900px; }</style>' +
       '<script src="' + origin + '/web/static/purify.min.js"><\/script>' +
-      '<script src="' + origin + '/web/static/mailframe.js"><\/script>' +
       '<script src="' + origin + '/web/static/actions.js"><\/script>' +
+      '<script src="' + origin + '/web/static/trackers.js"><\/script>' +
+      '<script src="' + origin + '/web/static/mailframe.js"><\/script>' +
       '</head><body><main class="thread"><article class="message"><header><span class="from">Sender</span></header>' +
       '<div class="body" data-kind="html"></div></article><div class="filler"></div></main>' +
       '<footer id="keybar"><div id="status"></div></footer></body></html>';

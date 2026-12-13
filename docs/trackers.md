@@ -2,7 +2,7 @@
 
 Design, 2026-12-13. Reviewed adversarially (Codex, 2026-12-13) before any
 code but step 1's; the numbered notes (R1…) point at that review's
-findings. Step 1 is built; nothing else is.
+findings. Steps 1 and 2 are built; nothing else is.
 
 ## What a sender learns today, and what this changes
 
@@ -167,6 +167,32 @@ error. Vendor-level facts only; the output itself stays out of the repo.
   rule already drops what they would.
 - Held mail (spam, trash) reports the same way: the chip says what the
   message carries, whether or not images were asked for.
+
+**As built.** `web/static/trackers.js` holds the table: `sources`,
+`pixels` (`{host, name}`, `drop: true` on the receipt hosts and on
+trackeval's pixel-only hosts), `redirectors`, and `strip` and `unwrap`
+empty until step 3. It loads before mailframe.js everywhere (base.html,
+app.js `loadMailFrame`, the hostile harness, the eval pages, which make
+`Pneu` first). mailframe.js checks it as it loads (`checkTrackers`:
+exactly the known keys, hosts at most one `#` and of a conservative
+pattern, names a short plain-text pattern, bounded sizes, no duplicate
+host) and `assemble` throws without a valid one; actions.js's
+`redirector` reads the same compiled table (`Pneu.trackerRules`). A
+match takes the longest pixel entry, so `mandrillapp.com` is Mailchimp
+Transactional and not a label. `trackers` entries gain `name`;
+`blocked` (`blockedList`) groups the drops by name, then by host, each
+with up to three hosts and an image count, eight entries at most, with
+`blockedMore`, and `blockedImages` the distinct image URLs removed. The
+chip (actions.js `blockedChip`, app.js `setBlocked`) is a focusable span
+after the `o` chip: up to three names and nothing unnamed reads
+`blocked · Mailtrack pixel`, otherwise `blocked · N hidden images`; on
+hover or focus a list over the top of the body, no wider than the
+header, names as text and each hostname a field as the `o` chip draws
+one. Not drawn for attachments in the viewer.
+Tests: web/trackers.test.js and web/trackers_test.go (the framing),
+actions.test.js (the line and the chip), hostile `app-blocked-sinks`.
+The fixture's Weekend Reader issue carries a Substack pixel and an
+unnamed 1×1, so the chip shows on the fixture.
 
 ## 3. Links
 
@@ -407,9 +433,9 @@ the fetcher then too.
 ## Where it stands (2026-12-13)
 
 - **Built:** step 1 (`ae1bb0f`): trackeval, and mailframe.js returning
-  `trackers`. Run on both real accounts; findings above.
-- **Next:** step 2 (trackers.js with the entries above, names, the
-  `blocked` chip), then step 3 (`cleanLink`), then 4a.
+  `trackers`. Run on both real accounts; findings above. Step 2:
+  trackers.js with the entries above, names, the `blocked` chip.
+- **Next:** step 3 (`cleanLink`, filling `strip` and `unwrap`), then 4a.
 - **Method:** one fresh Opus agent per piece from a brief naming this
   file and the files it touches; one Codex pass after each build, a
   second only where the first finds something at the mail frame, the

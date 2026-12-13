@@ -792,14 +792,20 @@
 
   function loadMailFrame() {
     // mailframe.js is its own file so the hostile harness can load exactly
-    // this code; fetch it here if the page didn't include it.
+    // this code; fetch it here if the page didn't include it, after the
+    // trackers table it checks as it loads (trackers.js).
     if (Pneu.renderMailFrame) return Promise.resolve();
-    return new Promise(function (resolve, reject) {
-      var s = document.createElement('script');
-      s.src = '/static/mailframe.js';
-      s.onload = resolve;
-      s.onerror = reject;
-      document.head.appendChild(s);
+    var load = function (src) {
+      return new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+    };
+    return (Pneu.trackers ? Promise.resolve() : load('/static/trackers.js')).then(function () {
+      return load('/static/mailframe.js');
     });
   }
 
@@ -864,6 +870,7 @@
     mail.declared = built.action;
     setGuess(article, mail, null);
     setChip(article, built.action);
+    setBlocked(article, built);
     if (!mail.onLoad) {
       mail.onLoad = function () {
         // The fold's state outlives a repaint (theme, remote images). toggle
@@ -961,8 +968,20 @@
     var old = header.querySelector(':scope > .cta');
     if (old) old.remove();
     var c = action ? Pneu.actions.chip(action, function () { openChip(article, null); }) : null;
-    if (c) header.appendChild(c);
+    if (c) header.insertBefore(c, header.querySelector(':scope > .blocked'));
     syncKeybar();
+  }
+
+  // setBlocked puts what mailframe.js removed from the body (its blocked
+  // list) in the header, after the o chip, or takes an old note away.
+  // Held mail (spam, trash) shows it too: it says what the message carries.
+  function setBlocked(article, built) {
+    var header = article.querySelector(':scope > header');
+    if (!header || !Pneu.actions || !Pneu.actions.blockedChip) return;
+    var old = header.querySelector(':scope > .blocked');
+    if (old) old.remove();
+    var c = Pneu.actions.blockedChip(built.blocked, built.blockedMore, built.blockedImages);
+    if (c) header.appendChild(c);
   }
 
   // rethemeFrames repaints every loaded body in the new theme's colors. A

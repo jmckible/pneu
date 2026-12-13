@@ -31,7 +31,7 @@ import { createServer as serve, inBrowser, staticFile } from './evalbrowser.mjs'
 
 const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:">
-<script src="/static/purify.min.js"></script><script src="/static/mailframe.js"></script><script src="/eval.js"></script>
+<script src="/static/purify.min.js"></script><script src="/eval.js"></script><script src="/static/trackers.js"></script><script src="/static/mailframe.js"></script>
 </head><body></body></html>`;
 
 // pageEval runs in the page, as evalOne (its source is served, never
@@ -130,14 +130,16 @@ function pageEval(html) {
 }
 /* eslint-enable */
 
-// createServer serves the page, eval.js and the two shipping scripts, and
+// createServer serves the page, eval.js and the three shipping scripts, and
 // nothing else: no route reads the temp dir. A request whose Host isn't
 // the server's own address (a rebinding page in another browser) gets 403.
 export function createServer() {
   return serve({
     '/': { type: 'text/html; charset=utf-8', body: PAGE },
-    '/eval.js': { type: 'text/javascript', body: 'window.evalOne = ' + pageEval.toString() + ';' },
+    // Pneu first: trackers.js, which follows, assigns into it.
+    '/eval.js': { type: 'text/javascript', body: 'window.Pneu = window.Pneu || {};\nwindow.evalOne = ' + pageEval.toString() + ';' },
     '/static/purify.min.js': staticFile('purify.min.js'),
+    '/static/trackers.js': staticFile('trackers.js'),
     '/static/mailframe.js': staticFile('mailframe.js'),
   });
 }
