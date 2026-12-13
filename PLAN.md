@@ -443,7 +443,9 @@ order, steps 1 to 5; each "As built" section there says what was taken
 and why). A session picking this up starts here.
 
 **Next: the inbox pass** (docs/inbox.md, decided 2026-12-13 after a day
-of living on the phone; designed, reviewed once at design, not built).
+of living on the phone; designed, reviewed once at design; piece 1, the
+GitHub rule, is built and reviewed, pieces 2 to 5 are not: each "As
+built" section at the doc's end says what was taken).
 The levels are right and close to invisible in use, so before anything
 new: the GitHub rule tells a bot from a person and an event from a
 comment; Inbox is Now, then Today, with Later and Noise folded at its

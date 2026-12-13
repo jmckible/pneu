@@ -431,6 +431,12 @@ attention Later and Noise. Same template, different query. Paginated
   same in place of "No older mail"). Its rows carry `data-attn`, the
   thread's attention, only for an account that is cut, and a thread at
   `now` has its sender in the accent; nothing else about a row changes.
+  What puts mail at a level is docs/attention.md "Deciding"; for
+  GitHub's notices (docs/inbox.md, 1): an event with no words of its own
+  (merged, closed, reopened, assigned, unassigned) is Noise, a bot's
+  notice is `today` at most and never interrupts, under your rule too,
+  and a person's is `now` only as before (a mention, review request or
+  assignment in a repository whose owner you named).
   Its `data-oldest` is empty, so its pager shows the span without the
   timeline. A page past 10,000, on any list, is past the end: empty,
   with only a way back.
