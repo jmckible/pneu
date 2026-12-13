@@ -1,0 +1,34 @@
+#!/bin/bash
+# Count what your own recent mail tracks you with, privately (docs/trackers.md,
+# section 1).
+#
+#   scripts/trackeval <account> [N=300] > summary.json
+#
+# Takes the account's N most recent HTML bodies (as the thread view renders
+# them), assembles each through the shipping mailframe.js with remote images
+# on, in headless Chromium with all network blocked, and prints one JSON
+# object: per image host, the messages that reference it, the receipt
+# pixels dropped by host and by shape, and the remote images kept; per link
+# host, messages, links and the query parameter names whose value is a URL;
+# parameter names by how many senders use them. Hostnames, parameter names
+# and counts only, never a value, a path, a subject, an address or a sender
+# domain. A hostname can itself identify the recipient, so rare ones (and
+# rare names) are counted together as "(other)" (scripts/trackeval.mjs).
+#
+# Reads the account's notmuch database only (NOTMUCH_CONFIG from
+# ~/.config/pneu/config.json, or TRACKEVAL_CONFIG), through ctaeval's
+# extractor: nothing is tagged, synced or written to the maildir. Bodies go
+# to a 0700 temp dir in $TMPDIR, removed on exit, interrupt and SIGTERM
+# included, exactly as ctaeval's (scripts/evalrun.bash); a SIGKILL to this
+# script can leave the dir (trackeval.*, 0700) behind. CHROMIUM=/path
+# overrides the browser.
+set -euo pipefail
+
+name=trackeval
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=scripts/evalrun.bash
+source "$REPO/scripts/evalrun.bash"
+
+run go -C "$REPO" build -o "$dir/trackeval" ./internal/testmail/cmd/ctaeval
+run "$dir/trackeval" -config "$config" -account "$account" -n "$n" -out "$dir/bodies"
+run node "$REPO/scripts/trackeval.mjs" "$dir"

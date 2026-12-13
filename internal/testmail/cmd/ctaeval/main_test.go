@@ -306,8 +306,15 @@ func TestScript(t *testing.T) {
 }
 
 // A SIGTERM mid-run reaches every step: the browser's whole process group
-// is gone and the temp dir removed when the script exits.
+// is gone and the temp dir removed when the script exits. Both scripts:
+// they share the wrapper (scripts/evalrun.bash).
 func TestScriptSignal(t *testing.T) {
+	for _, name := range []string{"ctaeval", "trackeval"} {
+		t.Run(name, func(t *testing.T) { scriptSignal(t, name) })
+	}
+}
+
+func scriptSignal(t *testing.T, name string) {
 	if testing.Short() {
 		t.Skip("launches headless chromium")
 	}
@@ -324,8 +331,8 @@ func TestScriptSignal(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(cfgPath, b, 0o600)
 	tmp := t.TempDir()
-	cmd := exec.Command("../../../../scripts/ctaeval", "personal", "50")
-	cmd.Env = append(os.Environ(), "CTAEVAL_CONFIG="+cfgPath, "TMPDIR="+tmp)
+	cmd := exec.Command("../../../../scripts/"+name, "personal", "50")
+	cmd.Env = append(os.Environ(), strings.ToUpper(name)+"_CONFIG="+cfgPath, "TMPDIR="+tmp)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +340,7 @@ func TestScriptSignal(t *testing.T) {
 	var dir string
 	deadline := time.Now().Add(60 * time.Second)
 	for dir == "" && time.Now().Before(deadline) {
-		if m, _ := filepath.Glob(filepath.Join(tmp, "ctaeval.*", "profile")); len(m) > 0 {
+		if m, _ := filepath.Glob(filepath.Join(tmp, name+".*", "profile")); len(m) > 0 {
 			dir = filepath.Dir(m[0])
 		} else {
 			time.Sleep(20 * time.Millisecond)
@@ -460,6 +467,12 @@ func TestExtractorSignal(t *testing.T) {
 // A SIGTERM to the script during extraction reaches the whole step:
 // notmuch and anything it started are gone, and so is the temp dir.
 func TestScriptSignalDuringExtraction(t *testing.T) {
+	for _, name := range []string{"ctaeval", "trackeval"} {
+		t.Run(name, func(t *testing.T) { scriptSignalDuringExtraction(t, name) })
+	}
+}
+
+func scriptSignalDuringExtraction(t *testing.T, name string) {
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
@@ -470,8 +483,8 @@ func TestScriptSignalDuringExtraction(t *testing.T) {
 	}
 	path, marker, started := stubNotmuch(t, false)
 	tmp := t.TempDir()
-	cmd := exec.Command("../../../../scripts/ctaeval", "p", "5")
-	cmd.Env = append(os.Environ(), "PATH="+path, "CTAEVAL_CONFIG="+stubConfig(t), "TMPDIR="+tmp)
+	cmd := exec.Command("../../../../scripts/"+name, "p", "5")
+	cmd.Env = append(os.Environ(), "PATH="+path, strings.ToUpper(name)+"_CONFIG="+stubConfig(t), "TMPDIR="+tmp)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +495,7 @@ func TestScriptSignalDuringExtraction(t *testing.T) {
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 {
 		t.Errorf("exit: %v", err)
 	}
-	if left, _ := filepath.Glob(filepath.Join(tmp, "ctaeval.*")); len(left) > 0 {
+	if left, _ := filepath.Glob(filepath.Join(tmp, name+".*")); len(left) > 0 {
 		t.Errorf("temp dir left behind: %v", left)
 	}
 	if s := survivors(marker); s != "" {

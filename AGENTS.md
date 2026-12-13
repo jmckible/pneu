@@ -169,12 +169,14 @@ here does, and a new area rule goes there, not here.
   `scripts/phoneshot` does the same for the phone's pages, at phone sizes
   with touch and iOS's insets, behind `TestPhonePreview` (a stand-in
   guard on a random loopback port, never the real listener).
-  `scripts/ctaeval <account> [N]` is the one tool that reads real mail on
-  purpose: it runs o's button heuristic over the account's recent HTML
-  bodies read-only, in Chromium with all network blocked, bodies handed over
-  the DevTools pipe (never HTTP), and never prints message content beyond
-  link labels and hosts, nor an error's own words (docs/actions.md,
-  "Evaluating it"). Keep it that way; test it on the fixture only.
+  `scripts/ctaeval <account> [N]` and its twin `scripts/trackeval`
+  (counted hosts and parameter names, docs/trackers.md) are the two tools
+  that read real mail on purpose: ctaeval runs o's button heuristic over
+  the account's recent HTML bodies read-only, in Chromium with all network
+  blocked, bodies handed over the DevTools pipe (never HTTP), and never
+  prints message content beyond link labels and hosts, nor an error's own
+  words (docs/actions.md, "Evaluating it"). Keep it that way; test them on
+  the fixture only.
 - The Arch notmuch is built with `retry_lock`, so a contended `notmuch tag`
   blocks rather than failing; `Tag()` bounds the wait with a deadline and
   returns `ErrLocked`. A long `gmi pull` stalls triage on that account for the

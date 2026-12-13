@@ -248,6 +248,12 @@
     return false;
   }
 
+  // dropped records a receipt pixel postProcess removes (assemble's
+  // trackers): by host (receiptHost) or by shape (invisible).
+  function dropped(ctx, host, why) {
+    ctx.trackers.push({ host: String(host).toLowerCase().replace(/\.+$/, ''), why: why });
+  }
+
   // cid:X → part URL, null for a cid with no part, undefined for not-a-cid.
   // The scheme is case-insensitive (15's CID:); the id is RFC 2392
   // URL-encoded, so try it raw and decoded.
@@ -288,7 +294,10 @@
       return mine && ctx.partBase && u.pathname.indexOf(ctx.partBase) === 0 ? v : null;
     }
     if (localHost(u.hostname)) return null;
-    if (receiptHost(u.hostname)) return null;
+    if (receiptHost(u.hostname)) {
+      dropped(ctx, u.hostname, 'host');
+      return null;
+    }
     return v;
   }
 
@@ -564,16 +573,21 @@
 
     // Receipt pixels by shape, before anything counts them as remote. The
     // src and srcset are classified exactly as below; data:, cid: and part
-    // images are never removed.
+    // images are never removed. The drop is recorded under the host of the
+    // first URL that classified as remote.
     all(root, 'img').forEach(function (el) {
       var src = getAttr.call(el, 'src'), srcset = getAttr.call(el, 'srcset');
       var urls = srcset ? parseSrcset(srcset).map(function (c) { return c.url; }) : [];
       if (src !== null) urls.push(src);
-      var fetches = urls.some(function (u) {
-        var v = imageURL(u, ctx);
-        return v !== null && isRemote(v, ctx);
-      });
-      if (fetches && invisible(el, root)) removeEl.call(el);
+      var first = null;
+      for (var i = 0; i < urls.length && first === null; i++) {
+        var v = imageURL(urls[i], ctx);
+        if (v !== null && isRemote(v, ctx)) first = v;
+      }
+      if (first !== null && invisible(el, root)) {
+        dropped(ctx, new URL(first, ctx.base).hostname, 'shape');
+        removeEl.call(el);
+      }
     });
 
     // Images and everything else that fetches as an image under img-src.
@@ -828,6 +842,8 @@
     'details.pneu-qfold>summary::-webkit-details-marker{display:none}' +
     'details.pneu-qfold>summary:hover{opacity:1}';
 
+  var TRACKERS_MAX = 64;
+
   // Builds the srcdoc string. Exposed for tests; callers want renderMailFrame.
   function assemble(html, cids, origin, opts) {
     opts = opts || {};
@@ -843,6 +859,7 @@
       remoteImages: !!opts.remoteImages && !opts.partsOnly,
       partsOnly: !!opts.partsOnly,
       colors: false, // set by postProcess: the mail declares its own colors
+      trackers: [], // receipt pixels postProcess removed (dropped)
     };
 
     // JSON-LD (docs/actions.md, Primary link): read out of the very document
@@ -890,9 +907,19 @@
       head.insertBefore(el, head.firstChild);
     });
 
+    var trackers = [], seen = Object.create(null), more = 0;
+    ctx.trackers.forEach(function (t) {
+      var k = t.why + ' ' + t.host;
+      if (seen[k]) return;
+      seen[k] = true;
+      if (trackers.length < TRACKERS_MAX) trackers.push(t);
+      else more++;
+    });
+
     return {
       srcdoc: '<!DOCTYPE html>' + root.outerHTML, csp: csp, remote: remote,
       colors: ctx.colors, sheet: !themed, action: action, ldBlocks: ld.length, folded: folded,
+      trackers: trackers, trackersMore: more,
     };
   }
 
@@ -976,7 +1003,7 @@
     })();
   }
 
-  // renderMailFrame(html, cids, origin, opts) → { frame, remote, colors, sheet, action, folded }
+  // renderMailFrame(html, cids, origin, opts) → { frame, remote, colors, sheet, action, folded, trackers, trackersMore }
   //   html    raw message HTML (untrusted)
   //   cids    { "<content-id without brackets>": "/part/…/n" }
   //   origin  the app origin, for img-src and the same-origin checks
@@ -1005,7 +1032,11 @@
   // the frame's class. action is the message's declared JSON-LD action,
   // {url, name} (actions.js declaredAction; null without actions.js loaded),
   // for the o chip; ldBlocks how many blocks were captured (the harness);
-  // folded whether a quote was folded.
+  // folded whether a quote was folded. trackers is the receipt pixels removed
+  // (38), [{ host, why: 'host' | 'shape' }]: host lowercased without trailing
+  // dots, a shape drop's the first of its URLs that classified as remote;
+  // deduped by (host, why) in the order found, at most 64, trackersMore the
+  // number past that.
   Pneu.renderMailFrame = function (html, cids, origin, opts) {
     opts = opts || {};
     var built = assemble(html, cids, origin, opts);
@@ -1029,6 +1060,7 @@
     return {
       frame: frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
       action: built.action, ldBlocks: built.ldBlocks, folded: built.folded,
+      trackers: built.trackers, trackersMore: built.trackersMore,
     };
   };
 

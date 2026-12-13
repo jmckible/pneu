@@ -60,6 +60,33 @@ or a subject:
 AGENTS.md calls ctaeval "the one tool that reads real mail on purpose";
 that sentence becomes two tools.
 
+**As built.** `scripts/trackeval <account> [N=300]` prints one JSON
+object: `messages`, `errors`, `blockedRequests`, `trackersMore`;
+`imageHosts` (per host: `messages`, `droppedHost`, `droppedShape`, and
+`kept`, remote image URLs left in the assembled document from img src and
+srcset, poster, background and CSS `url()`); `linkHosts` (per host of a
+surviving http(s) link: `messages`, `links`, `urlParams`, parameter names
+whose value decoded once is an absolute http(s) URL, with counts);
+`params` (per name: `senders`, distinct From domains counted and never
+listed, and `links`); each list at most 200 with a `…More` count. The
+drops come from mailframe.js itself: `postProcess` records each removal
+and `assemble` returns `trackers` (`{host, why: 'host' | 'shape'}`,
+deduped, at most 64) and `trackersMore`, so a drop is counted once per
+message. A hostname can itself identify the recipient (a subdomain made
+for one person), so rare ones are aggregated: a host is printed only if
+seen in 2 or more messages, a name only if it came from a `name=value`
+pair, matches `^[A-Za-z][A-Za-z0-9_.-]{0,39}$` and 2 or more senders use
+it; everything else is counted as `(other)`. Bodies are assembled with
+remote images on and then only parsed (DOMParser), never put in a frame.
+Shared with ctaeval and under its contract (docs/actions.md, "Evaluating
+it"): the extractor (internal/testmail/cmd/ctaeval, built as
+`trackeval`), the wrapper's temp dir and process supervision
+(scripts/evalrun.bash), and the local server and Chromium over the
+DevTools pipe with all network blocked (scripts/evalbrowser.mjs). Code:
+scripts/trackeval, scripts/trackeval.mjs; tests in trackeval.test.mjs
+and internal/testmail/cmd/ctaeval/trackeval_test.go, on the fixture and
+invented bodies only. `TRACKEVAL_CONFIG` overrides the config path.
+
 ## 2. Say who tracked
 
 `postProcess` records what it removes instead of only removing it:

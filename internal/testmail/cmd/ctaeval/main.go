@@ -1,5 +1,6 @@
 // Command ctaeval is the read-only half of scripts/ctaeval (docs/actions.md,
-// "Evaluating it"): it writes the N most recent HTML bodies of one account,
+// "Evaluating it") and of scripts/trackeval (docs/trackers.md), which
+// builds it as trackeval, the name its messages then carry: it writes the N most recent HTML bodies of one account,
 // exactly as the thread view would render them, into a directory for the
 // browser half, with each one's sender domain and nothing else.
 //
@@ -53,8 +54,18 @@ type Entry struct {
 	Domain string `json:"domain"`
 }
 
+// prog is the name messages carry: trackeval when built as that, else
+// ctaeval.
+func prog() string {
+	if filepath.Base(os.Args[0]) == "trackeval" {
+		return "trackeval"
+	}
+	return "ctaeval"
+}
+
 func main() {
 	log.SetFlags(0)
+	p := prog()
 	def, _ := config.DefaultPath()
 	cfgPath := flag.String("config", def, "pneu config")
 	name := flag.String("account", "", "account name")
@@ -62,15 +73,15 @@ func main() {
 	out := flag.String("out", "", "directory to create for the bodies")
 	flag.Parse()
 	if *name == "" || *out == "" || *n <= 0 {
-		log.Fatal("usage: ctaeval -account NAME -out DIR [-n N] [-config PATH]")
+		log.Fatal("usage: " + p + " -account NAME -out DIR [-n N] [-config PATH]")
 	}
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
-		log.Fatal("ctaeval: cannot read the pneu config")
+		log.Fatal(p + ": cannot read the pneu config")
 	}
 	a, ok := cfg.Account(*name)
 	if !ok {
-		log.Fatal("ctaeval: no such account in the pneu config")
+		log.Fatal(p + ": no such account in the pneu config")
 	}
 	acct := notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig}
 	// A signal cancels the context every notmuch run is started with, so
@@ -80,13 +91,13 @@ func main() {
 	got, err := Extract(ctx, acct, *n, *out)
 	if ctx.Err() != nil {
 		stop()
-		fmt.Fprintln(os.Stderr, "ctaeval: interrupted")
+		fmt.Fprintln(os.Stderr, p+": interrupted")
 		os.Exit(130)
 	}
 	if err != nil {
-		log.Fatal("ctaeval: " + err.Error())
+		log.Fatal(p + ": " + err.Error())
 	}
-	fmt.Fprintf(os.Stderr, "ctaeval: %d HTML bodies from %s\n", len(got), a.Name)
+	fmt.Fprintf(os.Stderr, "%s: %d HTML bodies from %s\n", p, len(got), a.Name)
 }
 
 // Extract writes up to n HTML bodies of acct, newest first, into dir
