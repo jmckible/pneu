@@ -3059,6 +3059,9 @@
     heldViews = []; // hello counts them
     var first = !helloSeen;
     helloSeen = true;
+    // The phone's page came back to the front (every return opens a new
+    // stream): what the notifications sheet says is asked for again.
+    if (notify && !first) notify.returned();
     (h.accounts || []).forEach(function (a) { accountEvent(a, first); });
     var at = tri.viewLabel(h.epoch, h.gen);
     if (!at) return;
@@ -3950,7 +3953,7 @@
     if (!d) return;
     touch.armed(d, function (e) {
       if (e.target.closest('button.cancel')) { d.close(); touchReleased(); }
-      else if (d === viewsEl && notifyEl && e.target.closest('button.notify-open')) { d.close(); notifyEl.showModal(); }
+      else if (d === viewsEl && notifyEl && e.target.closest('button.notify-open')) { d.close(); notify.returned(); notifyEl.showModal(); }
     });
     d.addEventListener('close', touchReleased); // Esc, the backdrop, a station
   });

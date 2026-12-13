@@ -162,3 +162,54 @@ test('the worker: a push shows one bounded notification; a click opens only its 
     assert.equal(click(bad), o0 + '/', String(bad));
   }
 });
+
+test('returned: the state is asked for again each time the page comes back', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const src = fs.readFileSync(require('node:path').join(__dirname, 'static/notify.js'), 'utf8');
+  let cleared = 0, asked = [], next = null;
+  const window = {
+    navigator: { serviceWorker: { register() {} }, clearAppBadge: () => { cleared++; return Promise.resolve(); } },
+    PushManager: function () {},
+    Notification: { permission: 'granted' },
+  };
+  const fetch = (url, o) => { asked.push([url, o && o.method || 'GET']); return next(); };
+  vm.runInNewContext(src, { window, fetch, Object, Promise, URL, URLSearchParams });
+  const N = window.Pneu.notify;
+  let drawn = 0;
+  N.listen(() => { drawn++; });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const says = (v) => () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(v) });
+
+  // The page loaded while the number was waiting.
+  next = says({ state: 'waiting', name: 'iphone', sent: 'sent' });
+  N.returned();
+  await settle();
+  assert.equal(N.current().short, 'Waiting');
+  // The number was confirmed at the terminal while the app sat behind;
+  // coming back (or opening the sheet) says so without a reload.
+  next = says({ state: 'on', name: 'iphone' });
+  N.returned();
+  await settle();
+  assert.equal(N.current().short, 'On');
+  assert.equal(N.current().cmd, 'pneu phone test iphone');
+  assert.equal(drawn, 2);
+  assert.equal(cleared, 2);
+  assert.deepEqual(asked, [['/phone/notify/state', 'GET'], ['/phone/notify/state', 'GET']]);
+
+  // A refusal, an answer that isn't a state and a failed fetch change
+  // nothing and say nothing: the stream's own line speaks for the link.
+  for (const bad of [
+    () => Promise.resolve({ ok: false, status: 403, json: () => Promise.resolve({ state: 'off' }) }),
+    says({ nope: true }),
+    says(null),
+    () => Promise.reject(new Error('offline')),
+  ]) {
+    next = bad;
+    N.returned();
+    await settle();
+    assert.equal(N.current().short, 'On');
+    assert.doesNotMatch(N.current().text, /reach|couldn't/i);
+  }
+  assert.equal(drawn, 2);
+});

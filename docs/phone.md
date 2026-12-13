@@ -2481,8 +2481,11 @@ running the new build, and the phone open from its Home Screen icon.
 4. **Confirm.** `pneu phone confirm iphone`: it says it confirms
    iphone's first subscription (on a phone confirmed before, even one
    turned off since, it says when and asks for a yes); type the
-   number: it says confirmed; the sheet says On on its next open. `pneu phone list` says
-   on.
+   number: it says confirmed; the sheet says On when pneu next comes to
+   the front or the sheet is opened (the page asks for the state again
+   at each return's hello and as the sheet opens; found on the device:
+   at first it asked only when the page loaded, and an installed app
+   coming back isn't loaded again). `pneu phone list` says on.
 5. **The worker's policy (6).** The On sheet has no warning about the
    worker's policy. A warning means WebKit doesn't apply a worker
    script's response policy: stop and report it.

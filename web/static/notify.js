@@ -206,6 +206,31 @@
       .then(changed);
   }
 
+  function clearBadge() {
+    if (root.navigator && typeof root.navigator.clearAppBadge === 'function') {
+      root.navigator.clearAppBadge().catch(function () { /* the badge is a hint */ });
+    }
+  }
+
+  // returned runs each time the page comes back to the front (its
+  // stream's hello, app.js) and as the sheet opens. An installed app
+  // that comes back isn't loaded again, and the answer can have changed
+  // at the server's terminal while it sat behind: a number confirmed, a
+  // phone reset. The badge is the page's to clear. A failure says
+  // nothing (the stream's own line does), and nothing is asked while a
+  // step of the page's own is under way: its answer is the newer one.
+  function returned() {
+    clearBadge();
+    if (opts.busy) return;
+    fetch('/phone/notify/state', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (v) {
+      if (!v || typeof v.state !== 'string' || opts.busy) return;
+      state = v;
+      changed();
+    }).catch(function () { /* the next return asks again */ });
+  }
+
   // post hands the server sub (ask: open, as the page opens; tap, the
   // user's Turn on).
   function post(sub, ask) {
@@ -317,9 +342,7 @@
   // onStray hears, once they have answered, how many stray registrations
   // were removed and how many weren't ({removed, failed}).
   function start(onStray) {
-    if (root.navigator && typeof root.navigator.clearAppBadge === 'function') {
-      root.navigator.clearAppBadge().catch(function () { /* the badge is a hint */ });
-    }
+    clearBadge();
     if (!sw || typeof sw.getRegistrations !== 'function') { fetchState(); return; }
     sw.addEventListener('message', function (e) {
       if (e.data && e.data.probe === 'policy' && typeof e.data.applied === 'boolean') {
@@ -357,6 +380,7 @@
   N.run = run;
   N.current = current;
   N.refresh = fetchState;
+  N.returned = returned;
   N.listen = function (f) { listeners.push(f); };
   (root.Pneu = root.Pneu || {}).notify = N;
 })(typeof window !== 'undefined' ? window : this);
