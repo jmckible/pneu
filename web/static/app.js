@@ -79,9 +79,10 @@
 
   // label: the view generation a pane was rendered at; need: what it must
   // be at least, from hello and `view` (onView). A pane behind its need is
-  // fetched again.
+  // fetched again. T.wrote: the newest generation a write this page made
+  // on the open thread succeeded at (wroteOpen).
   var L = { root: document.querySelector('main.list'), items: [], sel: -1, url: location.pathname + location.search, title: document.title, label: null, need: null, render: 0 };
-  var T = { root: document.querySelector('main.thread'), items: [], sel: -1, url: null, pending: null, abort: null, label: null, need: null };
+  var T = { root: document.querySelector('main.thread'), items: [], sel: -1, url: null, pending: null, abort: null, label: null, need: null, wrote: null };
   var primary = T.root ? 'thread' : L.root ? 'list' : null;
   var focus = primary;
   var split = false;
@@ -1304,7 +1305,7 @@
     // A new thread: what the old one had to catch up on is moot, and this
     // fetch starts after every event so far. One arriving before it lands
     // sets need (onView).
-    T.need = null;
+    T.need = T.wrote = null;
     fetchMain(url, 'thread').then(function (got) {
       if (seq !== showSeq) return;
       T.pending = null;
@@ -1368,7 +1369,7 @@
     T.items = [];
     T.sel = -1;
     T.url = null;
-    T.label = T.need = null;
+    T.label = T.need = T.wrote = null;
     syncKeybar();
     setFocus('list');
     setURL(L.url, false);
@@ -2040,6 +2041,7 @@
         if (action === 'unread') row.classList.add('unread');
         if (action === 'read') row.classList.remove('unread'); // the phone's sheet
         if (inPane(row)) applyResp(resp, T.items);
+        wroteOpen(row.dataset.account, row.dataset.thread, resp);
         done(action, remember(resp, row.dataset.account, row.dataset.thread, prev), subjectOf(row));
         if (action === 'unstar') starredChanged();
       }, function (err) {
@@ -2124,6 +2126,15 @@
   function applyResp(resp, arts) {
     var gs = Array.isArray(resp.groups) ? resp.groups : [{ ids: resp.ids, changes: resp.changes }];
     gs.forEach(function (g) { if (g) applyChanges(g.ids, g.changes, arts); });
+  }
+
+  // wroteOpen: a write this page made on account's thread succeeded with
+  // resp. If that is the open thread, a refetch rendered before it is
+  // refused (refetchThread).
+  function wroteOpen(account, thread, resp) {
+    var at = resp && tri.viewLabel(resp.epoch, resp.gen);
+    if (!at || !T.root || T.root.dataset.account !== account || T.root.dataset.thread !== thread) return;
+    if (!T.wrote || tri.behind(T.wrote, at)) T.wrote = at;
   }
 
   // applyChanges mirrors a response's tag changes onto the articles it named.
@@ -2213,6 +2224,7 @@
       action = snap ? snap.verb : prev.flagged ? 'unstar' : 'star';
       return tag(action, tri.tagArgs(action, src, 'thread', phone)).then(function (resp) {
         applyResp(resp, arts);
+        wroteOpen(src.account, root.dataset.thread, resp);
         // The phone's pane drawn again since the press: its copy too.
         if (snap && T.root && T.root !== root && T.root.dataset.thread === root.dataset.thread && T.root.dataset.account === root.dataset.account) applyResp(resp, T.items);
         syncRow(root, arts, src.msgids);
@@ -2231,6 +2243,7 @@
       var prev = threadState(arts);
       return tag('unread', { account: root.dataset.account, ids: a.dataset.msgid }).then(function (resp) {
         applyResp(resp, arts);
+        wroteOpen(root.dataset.account, root.dataset.thread, resp);
         syncRow(root, arts);
         done('unread', remember(resp, root.dataset.account, root.dataset.thread, prev), subjectOf(root.querySelector(':scope > h1')));
       }, function (err) {
@@ -2251,6 +2264,7 @@
       return tag('read', args);
     }).then(function (resp) {
       applyResp(resp, arts);
+      wroteOpen(args.account, root.dataset.thread, resp);
       syncRow(root, arts);
     }, function (err) {
       failed('Mark read', err);
@@ -2270,6 +2284,7 @@
       delete pageUndos[e.id];
       if (p.entry) saveStack(p.stack);
       return tag('undo', { id: e.id }).then(function (resp) {
+        wroteOpen(e.account, e.thread, resp);
         if (resp.undid === 'attention' || resp.undid === 'rule') { attnUndone(e, resp); return; }
         if (L.root) { undoOnList(e); sectionsMoved(); }
         if (T.root && e.thread === T.root.dataset.thread && e.account === T.root.dataset.account) {
@@ -2398,6 +2413,7 @@
     enqueue(function () {
       return write('/attention', function () { return Pneu.attn.body(id.account, id.ids, level); });
     }).then(function (resp) {
+      wroteOpen(id.account, id.thread, resp);
       setAttn(id.account, id.thread, level, 'user');
       var undoable = remember(resp, id.account, id.thread, prev);
       var text = Pneu.attn.doneText(resp);
@@ -3188,6 +3204,7 @@
     fetchMain(url, 'thread').then(function (got) {
       if (seq !== refetchSeq || shownAt !== showSeq || T.root !== root || T.pending) return;
       if (threadBusy()) { threadChanged(); return; } // something started meanwhile
+      if (tri.predates(got.label, T.wrote)) { threadChanged(); return; }
       if (patchThread(root, got.main)) {
         T.label = got.label;
         stripSync();

@@ -291,7 +291,8 @@ carries harness-only cases that need the live port:
   message's prefix and `data:` and no button. The desk page is the control:
   `https:` on the body, the same prefix and the button in the viewer.
 - `page-phone-hold`, `-scroll`, `-toast-undo`, `-hold-501`, `-attention`,
-  `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-back`, `-back-direct`,
+  `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-strip-icons`,
+  `-strip-unsorted`, `-strip-stale`, `-back`, `-back-direct`,
   `-back-hostile`, `-handoff`, `-refresh-search`, `-refresh-sheet`, `-hello-stations`,
   `-tab`, `-no-storage-list`, `-no-storage-thread`, `-conflict-late`,
   `-conflict-left`, `-back-tapped`, `-acts`:

@@ -615,3 +615,31 @@ regenerate unchanged.
   `page-phone-strip-unsorted` (no level button; More is Spam), `strip-star`
   (named and filled after a refetch) and `hold` (each item's icon, and
   Attention…'s the row's level), in both engines.
+
+### Review fixes
+
+- **P1** A thread refetch sent before a write this page made on that
+  thread, and answered after it, put the old state back (Today over a
+  correction to Later, Star over an Unstar), and the write's own event is
+  skipped, so nothing fetched again. Each write's success on the open
+  thread records its generation (`T.wrote`, app.js `wroteOpen`: star,
+  unread, mark read on open, a list row's toggle in the pane, undo, a
+  correction), and `refetchThread` refuses an answer rendered before it
+  (`tri.predates`: same epoch, older generation) and fetches again. A
+  generation, not send time: an answer sent before the write but rendered
+  after it is taken. The same on the desk, where the race was the same.
+  `page-phone-strip-stale` holds a refetch, corrects, releases it, and
+  ends on Later after one more fetch.
+- **P2** Not taken here: the chooser ignoring a click with no pointerdown
+  (a screen reader's), and its `tabIndex = -1` buttons, are the chooser as
+  it was; piece 4 rebuilds it and takes them there.
+- **P3** Not taken: a phone page wide enough for the split opens a thread
+  in place with no strip. Older than the icons, and no phone's width
+  splits; it goes in PLAN.md's loose ends.
+- **P4** `page-phone-strip-icons` checks the level the correction settles
+  on, not one it showed for a moment; `strip-star` checks the strip ends
+  on an unfilled Star named Star once both unstars answered.
+- **P5** `page-phone-strip-icons` checks each strip button is 44px both
+  ways, and each icon is `aria-hidden="true"` with a shape that has a box;
+  `web/touch.test.js` checks every name in the set has a `station-ico`
+  branch with a shape that draws.

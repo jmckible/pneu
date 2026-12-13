@@ -2276,6 +2276,9 @@ body { margin: 0; font: 13px monospace; }
         await sleep(1500);
         const t = posts('/tag');
         if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar taps posted ' + t.map(String).join(' | '));
+        // Both answered: the thread is unstarred, and the strip says so.
+        const end = D.querySelector('#strip button[data-act="star"]');
+        if (says(end) !== 'Star' || filled(end)) fails.push('once both answered the strip says ' + says(end) + (filled(end) ? ', filled' : ', unfilled'));
       });
 
     // The strip is icons, each named by its word, cloned from the one set;
@@ -2290,7 +2293,18 @@ body { margin: 0; font: 13px monospace; }
       if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,Attention: Today:inbox,More:more') fails.push('the strip is ' + got);
       const bs = [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden);
       if (bs.some((b) => b.textContent.trim() !== '')) fails.push('the strip has words drawn');
-      if (bs.some((b) => b.getBoundingClientRect().height < 44)) fails.push('a strip button under 44px');
+      for (const b of bs) {
+        const r = b.getBoundingClientRect();
+        if (r.width < 44 || r.height < 44) fails.push(b.dataset.act + ' is ' + Math.round(r.width) + '×' + Math.round(r.height) + 'px');
+        // An icon is drawn: hidden from the reader, with a shape in it
+        // that has a box of its own.
+        const svg = b.querySelector('svg.ico');
+        const shapes = svg ? [...svg.querySelectorAll('path, circle, rect, line, polyline, polygon, ellipse')] : [];
+        const box = svg && svg.getBBox();
+        if (!svg || svg.getAttribute('aria-hidden') !== 'true' || !shapes.length || !(box.width > 0 && box.height > 0)) {
+          fails.push(b.dataset.act + '\'s icon draws nothing: ' + (svg ? svg.outerHTML.slice(0, 120) : 'none'));
+        }
+      }
       const lvl = D.querySelector('#strip button[data-act="level"]');
       const arch = D.querySelector('#strip button[data-act="archive"]');
       if (W.getComputedStyle(lvl).color === W.getComputedStyle(arch).color) fails.push('the level is not set apart: ' + W.getComputedStyle(lvl).color);
@@ -2309,7 +2323,42 @@ body { margin: 0; font: 13px monospace; }
       mo.disconnect();
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('level') !== 'later' || p[0].get('ids') !== a1 || p[0].has('thread')) fails.push('attention posted ' + p.map(String).join(' | '));
-      if (!seen.includes('Attention: Later:later')) fails.push('after Later the level button was ' + seen.join(' then ') + '; fetched ' + W.__fetches.map((f) => f.method + ' ' + f.url).join(', '));
+      // Where it settled, not a moment on the way.
+      if (lvlNow() !== 'Attention: Later:later') fails.push('after Later the level button is ' + lvlNow() + ' (was ' + seen.join(' then ') + '); fetched ' + W.__fetches.map((f) => f.method + ' ' + f.url).join(', '));
+    });
+
+    // A refetch sent before a correction and answered after it is older
+    // than the correction: refused, and fetched again. Another window's
+    // event (gen 2) starts a refetch, held; Later is chosen and answers
+    // at 3; the held answer, still Today, comes. The strip ends on Later,
+    // and the server's page at 3 is what fetched it.
+    const laterThread = threadHTML.replace(' data-attn="today" data-attn-by="none"', ' data-attn="later" data-attn-by="user"');
+    if (laterThread === threadHTML) throw new Error('could not move the phone thread to Later');
+    await run('strip-stale', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'], gen: 3 }) }] }), async ({ W, D, tap, posts, fails }) => {
+      await hello(W);
+      const lvlNow = () => { const b = D.querySelector('#strip button[data-act="level"]'); return (b.hidden ? '-' : '') + b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || { dataset: {} }).dataset.ico); };
+      const pages = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === 'srcdoc').length;
+      W.__pages = { srcdoc: threadHTML };
+      W.__serverGen = 2;
+      W.__holdPage = 'srcdoc';
+      W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
+      await sleep(300);
+      if (pages() !== 1 || !W.__gates || !W.__gates.page) throw new Error('the event fetched the thread ' + pages() + ' times');
+      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await sleep(2500);
+      const dlg = D.getElementById('attn');
+      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
+      await sleep(1500);
+      if (posts('/attention').length !== 1) throw new Error('attention posted ' + posts('/attention').length + ' times');
+      if (lvlNow() !== 'Attention: Later:later') throw new Error('the correction drew ' + lvlNow());
+      W.__pages = { srcdoc: laterThread };
+      W.__serverGen = 3;
+      W.__gates.page();
+      await sleep(1500);
+      delete W.__pages;
+      if (lvlNow() !== 'Attention: Later:later') fails.push('after the older answer the level button is ' + lvlNow());
+      if (pages() !== 2) fails.push('the thread was fetched ' + pages() + ' times, not again once');
     });
     const unsorted = threadHTML.replace(' data-attn="today" data-attn-by="none" data-attn-ids="h1%40hostile.test h2%40hostile.test"', '');
     if (unsorted === threadHTML) throw new Error('could not unsort the phone thread');
@@ -2990,7 +3039,9 @@ body { margin: 0; font: 13px monospace; }
     // when the harness sets it, in their place); options.tag: POST /tag's
     // answer; options.answers: a url's JSON answers ({status, body}) in
     // turn, the last repeating. An answer with a gate is held until the
-    // harness calls window.__gates[gate]().
+    // harness calls window.__gates[gate](); so is the next page at the URL
+    // window.__holdPage names, labeled as of its request, until
+    // window.__gates.page().
     window.__fetches = [];
     var answered = {};
     window.fetch = function (url, init) {
@@ -3013,7 +3064,13 @@ body { margin: 0; font: 13px monospace; }
       var pages = window.__pages || (options && options.pages);
       if (pages && Object.prototype.hasOwnProperty.call(pages, u)) {
         var html = pages[u].replace(/data-gen="\d+"/, 'data-gen="' + (window.__serverGen || 0) + '"');
-        return Promise.resolve(new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } }));
+        var page = function () { return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } }); };
+        if (window.__holdPage === u) {
+          window.__holdPage = null;
+          window.__gates = window.__gates || {};
+          return new Promise(function (resolve) { window.__gates.page = function () { resolve(page()); }; });
+        }
+        return Promise.resolve(page());
       }
       if (options && options.tag && u === '/tag') {
         return Promise.resolve(new Response(JSON.stringify(options.tag), { status: 200, headers: { 'Content-Type': 'application/json' } }));

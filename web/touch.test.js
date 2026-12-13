@@ -116,6 +116,17 @@ test('every icon named is in the page\'s one set, and the set is drawn once', ()
   for (const n of want) assert.ok(names.includes(n), n + ' is not in phone-icons');
   for (const n of names) assert.ok(want.has(n), n + ' is in phone-icons and nothing shows it');
   assert.equal((base.match(/\{\{template "phone-icons"\}\}/g) || []).length, 1, 'the set is rendered once');
+  // Each is drawn: its station-ico branch has a shape with geometry, not
+  // an empty branch that still yields an svg with the right name.
+  const ico = base.slice(base.indexOf('{{define "station-ico"}}'));
+  const branches = ico.slice(0, ico.indexOf('{{- end}}')).split(/\{\{- (?:else )?if eq \. /).slice(1);
+  const drawn = Object.fromEntries(branches.map((b) => [JSON.parse(b.slice(0, b.indexOf('}}'))), b.slice(b.indexOf('}}') + 2)]));
+  for (const n of names) {
+    assert.ok(Object.prototype.hasOwnProperty.call(drawn, n), n + ' has no station-ico branch');
+    const shapes = [...drawn[n].matchAll(/<(path|circle)\b([^>]*)>/g)];
+    assert.ok(shapes.some(([, tag, attrs]) => tag === 'path' ? /\bd="[^"\s]/.test(attrs) : parseFloat((/\br="([^"]*)"/.exec(attrs) || [])[1]) > 0),
+      n + '\'s branch draws nothing');
+  }
 });
 
 test('the thread\'s More: spam where it may go; attention is the strip\'s', () => {

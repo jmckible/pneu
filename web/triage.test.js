@@ -316,6 +316,20 @@ test('behind and advance: labels against what a pane must show', () => {
   assert.equal(T.advance(l, { ...ev(6, me), epoch: 'e2' }), l);
 });
 
+test('predates: a thread refetched before this page\'s write on it succeeded is refused', () => {
+  const wrote = { epoch: 'e1', gen: 3 }; // the correction's answer
+  // Sent at 2 on another window's event, answered after the correction.
+  assert.equal(T.predates({ epoch: 'e1', gen: 2 }, wrote), true);
+  // Sent after it, or rendered once it had landed: taken.
+  assert.equal(T.predates({ epoch: 'e1', gen: 3 }, wrote), false);
+  assert.equal(T.predates({ epoch: 'e1', gen: 4 }, wrote), false);
+  // No write on the thread yet, or a page without a label: taken.
+  assert.equal(T.predates({ epoch: 'e1', gen: 2 }, null), false);
+  assert.equal(T.predates(null, wrote), false);
+  // The server restarted since the write: what it answers is what it holds.
+  assert.equal(T.predates({ epoch: 'e2', gen: 1 }, wrote), false);
+});
+
 test('undoConflicts: another window writing the thread after the entry', () => {
   const stack = [
     { id: 'a1', action: 'archive', account: 'personal', thread: kitchen.thread, epoch: 'e1', gen: 4 },

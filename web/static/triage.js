@@ -321,6 +321,15 @@
     return label;
   }
 
+  // predates says a thread fetched again, rendered at label, was rendered
+  // before a write this page made on that thread succeeded at wrote: drawn,
+  // it would put back what the write changed, and the write's own event is
+  // skipped, so nothing would fetch it again. Of another epoch it is not:
+  // the server restarted since, and the answer is what it holds now.
+  function predates(label, wrote) {
+    return !!(label && wrote && label.epoch === wrote.epoch && label.gen < wrote.gen);
+  }
+
   // names says ev touches ref ({account, thread}); an event without
   // threads (a sync) may have touched anything.
   function names(ev, ref) {
@@ -538,7 +547,7 @@
     retryAfter: retryAfter, label: label, verb: verb,
     SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp, restoreIndex: restoreIndex, savedCursor: savedCursor,
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,
-    viewLabel: viewLabel, behind: behind, advance: advance, names: names, appliedKey: appliedKey,
+    viewLabel: viewLabel, behind: behind, advance: advance, predates: predates, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,
     putBack: putBack, stationsMoved: stationsMoved, section: section, homeBefore: homeBefore, spanEnds: spanEnds,
   };
