@@ -431,6 +431,21 @@ attention Later and Noise. Same template, different query. Paginated
   same in place of "No older mail"). Its rows carry `data-attn`, the
   thread's attention, only for an account that is cut, and a thread at
   `now` has its sender in the accent; nothing else about a row changes.
+  With an account cut, Inbox is in sections (docs/inbox.md, 2): its
+  threads at `now` first, then the rest (`today`, and every thread of an
+  account that isn't cut), each newest first, ordered so before the page
+  is cut, so a `now` thread is on the first page however old. Each
+  section on a page has a header, an `<li>` that isn't a row (its icon
+  and name, no count), which keys, the cursor and the pager never see.
+  Under every Inbox page, outside the rows and drawn on an empty one too,
+  Later and Noise are folded: a link each, while it holds anything, with
+  its icon, the first authors of its newest three threads, every thread
+  it holds, read or not (`N+` when an inbox was over the bound), and on
+  the desk its key. After an archive, an undo or a correction, done or
+  put back, a sectioned Inbox takes the server's page again (in place
+  beside a thread, a reload on its own or on the phone), the cursor where
+  the patch left it; the plain list patches itself as before. The Later
+  station keeps its unread count.
   What puts mail at a level is docs/attention.md "Deciding"; for
   GitHub's notices (docs/inbox.md, 1): an event with no words of its own
   (merged, closed, reopened, assigned, unassigned) is Noise, a bot's

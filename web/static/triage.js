@@ -380,6 +380,35 @@
     });
   }
 
+  // section is the part of a sectioned Inbox (docs/inbox.md, 2) a row is
+  // in, by its data-attn: 'now', or 'today' for every other row.
+  function section(attn) { return attn === 'now' ? 'now' : 'today'; }
+
+  // homeBefore is where a row taken from a sectioned Inbox goes back: before
+  // before, the row now in its slot (null: at the end), unless before
+  // opens another section, whose header the row then goes before, so it
+  // stays under its own. Headers are never taken in place, so its own is
+  // still there.
+  function homeBefore(before, attn) {
+    var h = before && before.previousElementSibling;
+    if (h && h.classList.contains('sec') && h.dataset.sec !== section(attn)) return h;
+    return before;
+  }
+
+  // spanEnds is the newest and oldest of a page's rows' dates (RFC 3339):
+  // the first and last row on a list by date, anywhere on a sectioned
+  // Inbox, whose Now comes before Today whatever their dates.
+  function spanEnds(isos) {
+    var newest = null, oldest = null, hi = -Infinity, lo = Infinity;
+    (isos || []).forEach(function (iso) {
+      var t = Date.parse(iso);
+      if (!(t === t)) return;
+      if (t > hi) { hi = t; newest = iso; }
+      if (t < lo) { lo = t; oldest = iso; }
+    });
+    return { newest: newest, oldest: oldest };
+  }
+
   // putBack: an undone removal's row goes back in place only on the list
   // page it was taken from; on any other (the split paged on since), the
   // list is fetched again and the thread lands where the server puts it.
@@ -491,7 +520,7 @@
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,
     viewLabel: viewLabel, behind: behind, advance: advance, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,
-    putBack: putBack, stationsMoved: stationsMoved,
+    putBack: putBack, stationsMoved: stationsMoved, section: section, homeBefore: homeBefore, spanEnds: spanEnds,
   };
   if (typeof module === 'object' && module.exports) module.exports = T;
   else (root.Pneu = root.Pneu || {}).triage = T;

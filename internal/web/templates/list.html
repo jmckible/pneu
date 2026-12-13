@@ -1,4 +1,4 @@
-{{define "content"}}<main class="list" data-view="{{.View}}"{{if .Paged}} data-paged data-oldest="{{.OldestISO}}"{{end}}{{with .Unsorted}} data-unsorted="{{.}}"{{end}}>
+{{define "content"}}<main class="list" data-view="{{.View}}"{{if .Paged}} data-paged data-oldest="{{.OldestISO}}"{{end}}{{with .Unsorted}} data-unsorted="{{.}}"{{end}}{{if .Sections}} data-sections{{end}}>
 {{- if .Paged}}
 <nav class="pager" aria-label="Pages">{{if .Prev}}<a class="pg prev" rel="prev" href="{{.Prev}}"><kbd>&lt;</kbd>newer</a>{{else}}<span class="pg prev" aria-disabled="true"><kbd>&lt;</kbd>newer</span>{{end}}<span class="pmid"><span class="pspan"></span><span class="tl" aria-hidden="true" hidden><span class="tnow">now</span><span class="ptrack"><span class="pseg"></span><span class="pdot"></span></span><span class="tend"></span></span></span>{{if .Next}}<a class="pg next" rel="next" href="{{.Next}}">older<kbd>&gt;</kbd></a>{{else}}<span class="pg next" aria-disabled="true">older<kbd>&gt;</kbd></span>{{end}}</nav>
 {{- else}}
@@ -9,11 +9,21 @@
 {{- end}}
 <ol>
 {{- range .Rows}}
+{{- with .Section}}
+<li class="sec" data-sec="{{.Key}}"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .Icon}}</svg>{{.Name}}</li>
+{{- end}}
 <li class="{{.Class}}" data-account="{{.Account}}" data-thread="{{.Thread}}" data-url="{{.URL}}" data-msgids="{{.MsgIDs}}" data-thread-ids="{{.ThreadIDs}}" data-gmail="{{.Gmail}}"{{if .Attn}} data-attn="{{.Attn}}" data-attn-by="{{.AttnBy}}" data-attn-msg="{{.AttnMsg}}"{{end}}><span class="authors"{{if ne .Authors .AllAuthors}} title="{{.AllAuthors}}"{{end}}>{{.Authors}}</span> <span class="subject">{{.Subject}}</span>{{if gt .Total 1}} <span class="count">{{.Total}}</span>{{end}} <span class="date"><time datetime="{{.ISO}}" title="{{.Title}}">{{.Date}}</time></span>{{if $.Phone}}<button type="button" class="acts" aria-label="Actions: {{.Subject}}">Actions</button>{{end}}</li>
 {{- end}}
 </ol>
 {{- with .Unsorted}}
 <p class="note unsorted">Mail before {{.}} isn't sorted here · <a href="/all">All</a> has it</p>
+{{- end}}
+{{- with .Fold}}
+<nav class="fold" aria-label="Later and Noise">
+{{- range .}}
+<a href="{{.Href}}" data-fold="{{.View}}"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span><span class="who">{{.Authors}}</span><span class="n"><span class="sr-only">, threads </span>{{.Count}}{{if .More}}+{{end}}</span>{{if not $.Phone}}<kbd>{{.Key}}</kbd>{{end}}</a>
+{{- end}}
+</nav>
 {{- end}}
 {{- if .Empty}}
 <svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg>

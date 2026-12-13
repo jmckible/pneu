@@ -12,6 +12,7 @@ import (
 	"context"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -245,20 +246,107 @@ func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attentio
 	}
 }
 
-// pick is the snapshot's threads at one of levels, newest first, at most
-// limit, with their levels.
+// pick is the snapshot's threads at one of levels in the lists' order
+// (listOrder), at most limit, with their levels. The whole order is applied
+// before the prefix is taken: a prefix cut by time alone would drop a now
+// thread older than the page's today ones.
 func (in *inboxSnap) pick(levels []attention.Level, limit int) ([]notmuch.ThreadSummary, []attention.Level) {
-	var ts []notmuch.ThreadSummary
-	var ls []attention.Level
-	for i, t := range in.threads {
-		if len(ts) == limit {
-			break
-		}
-		if slices.Contains(levels, in.levels[i]) {
-			ts, ls = append(ts, t), append(ls, in.levels[i])
+	var at []int
+	for i, l := range in.levels {
+		if slices.Contains(levels, l) {
+			at = append(at, i)
 		}
 	}
+	slices.SortStableFunc(at, func(a, b int) int {
+		return listOrder(in.levels[a], in.levels[b], in.threads[a], in.threads[b], 0)
+	})
+	at = at[:min(limit, len(at))]
+	ts, ls := make([]notmuch.ThreadSummary, len(at)), make([]attention.Level, len(at))
+	for j, i := range at {
+		ts[j], ls[j] = in.threads[i], in.levels[i]
+	}
 	return ts, ls
+}
+
+// listOrder is every list's order (docs/inbox.md, 2): on Inbox the threads
+// at now, then the rest, each newest first; then account (byAccount, the
+// accounts' order of a and b compared), then thread. Any level but now,
+// none included (an unsorted account's thread), is in the second part, so
+// a list of one level, or of none, is by time alone.
+func listOrder(la, lb attention.Level, a, b notmuch.ThreadSummary, byAccount int) int {
+	return cmp.Or(
+		cmp.Compare(section(la), section(lb)),
+		cmp.Compare(b.Timestamp, a.Timestamp),
+		byAccount,
+		strings.Compare(a.Thread, b.Thread),
+	)
+}
+
+// section is the part of Inbox a thread's level puts it in: 0 now, 1
+// today, an unsorted account's or another list's thread included.
+func section(l attention.Level) int {
+	if l == attention.Now {
+		return 0
+	}
+	return 1
+}
+
+// foldRow is Later's or Noise's row under Inbox (docs/inbox.md, 2): a
+// link to the list with its icon, the first authors of its newest threads,
+// and how many threads it holds (Count, "1,234"; More, some inbox was over
+// snapBound, so the list holds what was sorted and there may be more).
+type foldRow struct {
+	View, Name, Href, Key string
+	Authors               string
+	Count                 string
+	More                  bool
+}
+
+// foldAuthors is how many of a folded list's newest threads name their
+// first author.
+const foldAuthors = 3
+
+// fold is the rows under Inbox for Later and Noise: each from the
+// snapshots Inbox's rows came from (snaps, by account), so the two agree,
+// counting every thread in the list, read or not. A list with nothing has
+// no row.
+func (s *Server) fold(snaps map[string]*inboxSnap, selves map[string]self) []foldRow {
+	var out []foldRow
+	for _, f := range []struct {
+		level           attention.Level
+		view, name, key string
+	}{{attention.Later, "later", "Later", "7"}, {attention.Never, "noise", "Noise", "8"}} {
+		n, more := 0, false
+		var newest []notmuch.ThreadSummary
+		for _, a := range s.Accounts {
+			in := snaps[a.Name]
+			if in == nil {
+				continue
+			}
+			more = more || in.cut > 0
+			for _, l := range in.levels {
+				if l == f.level {
+					n++
+				}
+			}
+			ts, _ := in.pick([]attention.Level{f.level}, foldAuthors)
+			newest = append(newest, ts...)
+		}
+		if n == 0 {
+			continue
+		}
+		slices.SortStableFunc(newest, func(a, b notmuch.ThreadSummary) int {
+			return listOrder(f.level, f.level, a, b, cmp.Compare(s.order[a.Account], s.order[b.Account]))
+		})
+		var names []string
+		for _, t := range newest[:min(foldAuthors, len(newest))] {
+			if all := authorList(t.Authors, selves[t.Account]); len(all) > 0 && !slices.Contains(names, all[0]) {
+				names = append(names, all[0])
+			}
+		}
+		out = append(out, foldRow{View: f.view, Name: f.name, Href: "/" + f.view, Key: f.key, Authors: strings.Join(names, ", "), Count: commas(n), More: more})
+	}
+	return out
 }
 
 // unreadTally is an account's unread inbox by attention: each unread

@@ -1,7 +1,7 @@
 # The inbox pass
 
-Decided 2026-12-13, after a day of living on the phone. Piece 1 is built
-(As built, at the end); the rest is not. The
+Decided 2026-12-13, after a day of living on the phone. Pieces 1 and 2
+are built (As built, at the end); the rest is not. The
 levels (docs/attention.md) are right in direction and close to invisible
 in use: the inbox is one list by date, Later and Noise sit behind a
 sheet, nothing empties them, and a correction fixes one thread and
@@ -428,3 +428,59 @@ was taken and why.
 - **C7** The tests compare exact read counts, judge a healthy message
   after the failing one, and check the second start moves neither
   `revision` nor `ownersRev`.
+
+## As built: 2, the inbox in sections
+
+`attention.go` (`pick`, `listOrder`, `section`, `fold`, `foldRow`),
+`read.go` (`merged`, `list`, `listSection`, `authorList`), `list.html`
+(`data-sections`, the header `<li class="sec">`, `<nav class="fold">`),
+`base.html` (a `now` bell in `station-ico`), app.js (`sectioned`,
+`sectionsMoved`, `putRow`, `takeRow`, `updatePager`), triage.js
+(`section`, `homeBefore`, `spanEnds`) and app.css. Where the design left
+a choice open or didn't meet the code, this is what was taken and why.
+
+- **One order for every list.** `listOrder` is section (now, then the
+  rest), newest first, account, thread; `pick` sorts a snapshot's threads
+  at the list's levels by it before taking the prefix, and `merged` sorts
+  the prefixes by it. Later and Noise are one section, so their order is
+  what it was, ties included; so is every list with no account cut, whose
+  threads all have no level. Sorting a snapshot per request is up to
+  20,000 comparisons' worth, cheap beside the scan it is cut from.
+- **Whether Inbox is cut** is settled before the search, from the
+  accounts sorted, so a page past the end of an uncut Inbox is the plain
+  page too. `data-sections` on the list says the page is sectioned; a
+  plain Inbox's markup is byte for byte what it was.
+- **Headers.** Now has the bell (Noise's, unstruck: no station has one),
+  Today the Inbox tray; Now's header is in the accent, as its senders are.
+  The mockups' counts are left out, as the text says.
+- **The fold** is a `<nav>` after the rows and the unsorted note. A
+  thread's first author is the first name in its author list, `me` for
+  the account's own, each name once: three threads from one sender name
+  them once. Past the bound the count is what was sorted with a `+`
+  (`1,204+`), since the list holds exactly that many; the design's
+  `20,000+` is that rule at its extreme. Its screen reader text is
+  `, threads N`, as a station's is `, unread N`. On the phone a chevron
+  ends the row (CSS only, under `body[data-phone]`).
+- **Taken again.** After an archive, trash or spam that took a row, any
+  undo on the list, and a correction, each also when it failed and was
+  put back, a sectioned Inbox asks for the server's page through the
+  paths a refresh already takes: beside a thread the pane is fetched in
+  place (`refreshList`, cursor on its thread); alone on the desk the page
+  reloads once writes go quiet, carrying the toast, and on the phone
+  through `phoneReload`, which waits for the finger. Until then the
+  in-place patch stands: a row put back goes under its own header
+  (`homeBefore`), and a leaving row whose successor is past a header
+  doesn't pull the cursor into its slot. The cursor ends where the patch
+  left it, on the row that took the removed one's place.
+- **The cursor's start** is the remembered slot as on every list; on a
+  fresh Inbox that is the first row, the newest `now` thread. Headers are
+  not in `L.items`, so nothing can land on one.
+- **The pager's span** on a sectioned page is its rows' newest and
+  oldest dates (`spanEnds`), not its first and last rows'; Now's rows can
+  be older than Today's.
+- **Tests**: `TestInboxSections`, `TestInboxNowBeforePrefix` (with two a
+  page, a time-only prefix would put a today thread beside Quillmate and
+  push Kitchen back), `TestInboxPlainUnchanged`, `TestInboxFold`,
+  `TestInboxFoldEmpty`, `TestInboxFoldBound`, `TestInboxFoldEscaped`, the
+  attention lists' expected orders, and `section`, `homeBefore` and
+  `spanEnds` in `web/triage.test.js`.

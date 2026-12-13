@@ -512,6 +512,42 @@ main.list ol { list-style: none; margin: 0; padding: 0; }
   border-left-color: var(--accent);
 }
 
+/* Inbox in sections (docs/inbox.md, 2): a header over each section's
+   rows, an <li> that isn't a row; Now's in the accent, as its senders are.
+   Under the rows, Later and Noise folded: a link each, its newest senders
+   and every thread it holds. */
+main.list li.sec {
+  display: flex;
+  align-items: center;
+  gap: 0.8ch;
+  padding: 10px 1ch 3px calc(1ch + 3px);
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border);
+}
+main.list ol > li.sec:first-child, main.list ol > .cursor:first-child + li.sec { padding-top: 6px; }
+main.list li.sec[data-sec=now] { color: var(--accent); }
+main.list li.sec .ico { flex: none; width: 12px; height: 12px; }
+main.list > .fold { margin-top: 18px; border-top: 1px solid var(--border); }
+main.list > .fold > a {
+  display: flex;
+  align-items: center;
+  gap: 1.5ch;
+  padding: 4px 1ch 4px calc(1ch + 3px);
+  color: var(--fg);
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+main.list > .fold > a:hover { background: color-mix(in srgb, var(--selection) 50%, transparent); }
+main.list > .fold > a:focus-visible { outline: 1px dashed var(--accent); outline-offset: -2px; }
+.fold .ico { flex: none; width: 12px; height: 12px; color: var(--muted); }
+.fold .nm { flex: none; }
+.fold .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.fold .n { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fold kbd { flex: none; font: inherit; color: var(--accent); }
+
 /* The pager row (list.html .pager), on every list at the same height, so
    switching between a paged and an unpaged view never moves a row; an
    unpaged list's is empty, its background and rule only. A paged list's:
@@ -1700,6 +1736,34 @@ body[data-phone] .row .subject {
 }
 body[data-phone] .row .count { grid-area: count; align-self: center; }
 body[data-phone] .row.pressing { background: var(--selection); }
+body[data-phone] main.list li.sec { gap: 1ch; padding: 16px 1.5ch 6px; font-size: 12px; }
+body[data-phone] main.list ol > li.sec:first-child, body[data-phone] main.list ol > .cursor:first-child + li.sec { padding-top: 12px; }
+body[data-phone] main.list li.sec .ico { width: 14px; height: 14px; }
+body[data-phone] main.list > .fold { margin-top: 24px; }
+body[data-phone] main.list > .fold > a { min-height: 52px; padding: 0 1.5ch; -webkit-tap-highlight-color: transparent; }
+body[data-phone] main.list > .fold > a:active { background: var(--selection); }
+body[data-phone] .fold .ico { width: 20px; height: 20px; }
+body[data-phone] .fold .who { font-size: 13px; }
+body[data-phone] .fold .n {
+  min-width: 3ch;
+  padding: 1px 0.8ch;
+  font-size: 13px;
+  text-align: center;
+  color: var(--fg);
+  background: var(--raised);
+  border-radius: 8px;
+}
+/* The phone's way on, as its Back's way back. */
+body[data-phone] .fold > a::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 0 2px;
+  border: solid var(--muted);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
 @media (hover: none) {
   body[data-phone] .row:hover { background: transparent; }
 }

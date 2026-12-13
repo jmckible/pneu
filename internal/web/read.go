@@ -56,7 +56,21 @@ type row struct {
 	Attn    attention.Level
 	AttnBy  string
 	AttnMsg string
+	// Section, on a sectioned Inbox, is the header drawn above the first
+	// row of each section on the page: nil on every other row.
+	Section *listSection
 }
+
+// listSection is a sectioned Inbox's header (docs/inbox.md, 2): an <li>
+// that isn't a row, its icon (Icon, a station-ico name) and its name.
+type listSection struct {
+	Key, Name, Icon string
+}
+
+var (
+	sectionNow   = &listSection{Key: "now", Name: "Now", Icon: "now"}
+	sectionToday = &listSection{Key: "today", Name: "Today", Icon: "inbox"}
+)
 
 type listPage struct {
 	Page
@@ -73,6 +87,11 @@ type listPage struct {
 	// inbox was over snapBound: the date before which its mail isn't in
 	// Inbox, Later or Noise (All has it).
 	Unsorted string
+	// Sections: the page is Inbox with some account sorted by attention,
+	// in sections (rows' Section) with Later and Noise folded under it
+	// (Fold) and taken again from the server after a change on it.
+	Sections bool
+	Fold     []foldRow
 }
 
 // OldestISO is Oldest as data-oldest: RFC 3339 in the server's zone, as
@@ -116,6 +135,7 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 			m := s.merged(r, query, page, attnViews[view])
 			threads, more, errs := m.threads, m.more, m.errs
 			selves := s.selves(r.Context())
+			data.Sections = view == "inbox" && m.cut
 			var to map[string]string
 			if view == "sent" {
 				to = s.sentTo(r.Context(), threads, selves)
@@ -131,7 +151,16 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 					rw.AttnBy, id = s.attnBy(t.Account, matchedIDs(t.Query[0]), rw.Attn)
 					rw.AttnMsg = url.PathEscape(id)
 				}
+				if n := len(data.Rows); data.Sections && (n == 0 || section(data.Rows[n-1].Attn) != section(rw.Attn)) {
+					rw.Section = sectionToday
+					if section(rw.Attn) == 0 {
+						rw.Section = sectionNow
+					}
+				}
 				data.Rows = append(data.Rows, rw)
+			}
+			if data.Sections {
+				data.Fold = s.fold(m.snaps, selves)
 			}
 			if len(errs) > 0 {
 				data.Err = errors.Join(errs...).Error()
@@ -181,10 +210,12 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 // attention ("account/thread"), for an account sorted by it; cut says
 // attention cut the list, so it isn't query's every thread. unsorted, when
 // some sorted account's inbox is over snapBound, is the date before which
-// its mail isn't in any of the attention lists.
+// its mail isn't in any of the attention lists. snaps are the snapshots
+// the sorted accounts' threads came from, by account.
 type mergedList struct {
 	threads  []notmuch.ThreadSummary
 	levels   map[string]attention.Level
+	snaps    map[string]*inboxSnap
 	more     bool
 	cut      bool
 	unsorted int64
@@ -204,7 +235,8 @@ func pageInRange(page, per int) bool {
 // merged runs query on every account, newest first. Each account returns
 // its first (page+1)*PerPage+1 threads, so the merged slice for this page is
 // exact and one extra says whether a next page exists. Ties break on account
-// order, then thread id.
+// order, then thread id. On Inbox a sorted account's threads at now come
+// first (listOrder), each account's prefix taken in that order too.
 //
 // levels non-nil makes it one of the attention lists (attnViews): an account
 // sorted by attention gives its first threads at those levels from its
@@ -213,7 +245,12 @@ func pageInRange(page, per int) bool {
 // shows today (Inbox) and none to the others.
 func (s *Server) merged(r *http.Request, query string, page int, levels []attention.Level) mergedList {
 	per := s.PerPage
-	out := mergedList{cut: levels != nil}
+	sorted := make([]bool, len(s.Accounts))
+	for i, a := range s.Accounts {
+		sorted[i] = levels != nil && s.attnActive(a.Name)
+	}
+	// With no account sorted Inbox is tag:inbox, as it always was.
+	out := mergedList{cut: levels != nil && (slices.Contains(sorted, true) || !slices.Contains(levels, attention.Today))}
 	if !pageInRange(page, per) {
 		return out
 	}
@@ -221,23 +258,20 @@ func (s *Server) merged(r *http.Request, query string, page int, levels []attent
 	type result struct {
 		threads []notmuch.ThreadSummary
 		levels  []attention.Level
-		sorted  bool
-		cut     int64
+		snap    *inboxSnap
 		err     error
 	}
 	results := make([]result, len(s.Accounts))
 	var wg sync.WaitGroup
 	for i, a := range s.Accounts {
 		switch {
-		case levels != nil && s.attnActive(a.Name):
-			results[i].sorted = true
+		case sorted[i]:
 			wg.Go(func() {
 				res := &results[i]
 				v, _, err := s.scan(r.Context(), a, scanInbox)
 				if res.err = err; err == nil {
-					in := v.(*inboxSnap)
-					res.threads, res.levels = in.pick(levels, limit)
-					res.cut = in.cut
+					res.snap = v.(*inboxSnap)
+					res.threads, res.levels = res.snap.pick(levels, limit)
 				}
 			})
 		case levels != nil && !slices.Contains(levels, attention.Today):
@@ -248,7 +282,11 @@ func (s *Server) merged(r *http.Request, query string, page int, levels []attent
 		}
 	}
 	wg.Wait()
-	var all []notmuch.ThreadSummary
+	type leveled struct {
+		t notmuch.ThreadSummary
+		l attention.Level
+	}
+	var all []leveled
 	for i, a := range s.Accounts {
 		res := results[i]
 		if res.err != nil {
@@ -256,28 +294,33 @@ func (s *Server) merged(r *http.Request, query string, page int, levels []attent
 			out.errs = append(out.errs, res.err)
 			continue
 		}
-		all = append(all, res.threads...)
-		for j, l := range res.levels {
-			if out.levels == nil {
-				out.levels = map[string]attention.Level{}
+		for j, t := range res.threads {
+			var l attention.Level
+			if j < len(res.levels) {
+				l = res.levels[j]
+				if out.levels == nil {
+					out.levels = map[string]attention.Level{}
+				}
+				out.levels[a.Name+"/"+t.Thread] = l
 			}
-			out.levels[a.Name+"/"+res.threads[j].Thread] = l
+			all = append(all, leveled{t, l})
 		}
-		out.unsorted = max(out.unsorted, res.cut)
+		if res.snap != nil {
+			if out.snaps == nil {
+				out.snaps = map[string]*inboxSnap{}
+			}
+			out.snaps[a.Name] = res.snap
+			out.unsorted = max(out.unsorted, res.snap.cut)
+		}
 	}
-	if levels != nil && !slices.ContainsFunc(results, func(r result) bool { return r.sorted }) && slices.Contains(levels, attention.Today) {
-		out.cut = false // no account sorted: Inbox is tag:inbox, as it always was
-	}
-	slices.SortStableFunc(all, func(a, b notmuch.ThreadSummary) int {
-		return cmp.Or(
-			cmp.Compare(b.Timestamp, a.Timestamp),
-			cmp.Compare(s.order[a.Account], s.order[b.Account]),
-			strings.Compare(a.Thread, b.Thread),
-		)
+	slices.SortStableFunc(all, func(a, b leveled) int {
+		return listOrder(a.l, b.l, a.t, b.t, cmp.Compare(s.order[a.t.Account], s.order[b.t.Account]))
 	})
 	start, end := page*per, (page+1)*per
 	out.more = len(all) > end
-	out.threads = all[min(start, len(all)):min(end, len(all))]
+	for _, x := range all[min(start, len(all)):min(end, len(all))] {
+		out.threads = append(out.threads, x.t)
+	}
 	return out
 }
 
@@ -350,7 +393,10 @@ func (s *Server) selves(ctx context.Context) map[string]self {
 // authors is notmuch's author list (matched, then "| " and unmatched;
 // names only, or the address when a sender gave none) with the account's
 // own name shown as "me", once, as Gmail does.
-func authors(list string, me self) string {
+func authors(list string, me self) string { return strings.Join(authorList(list, me), ", ") }
+
+// authorList is authors' names, in order.
+func authorList(list string, me self) []string {
 	var out []string
 	seenMe := false
 	for _, half := range strings.Split(list, "| ") {
@@ -367,7 +413,7 @@ func authors(list string, me self) string {
 			out = append(out, n)
 		}
 	}
-	return strings.Join(out, ", ")
+	return out
 }
 
 // sentTo is the Sent view's name column, "To: …" from each thread's newest

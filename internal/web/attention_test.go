@@ -140,10 +140,31 @@ var (
 	}
 )
 
+// nowOrder is the fixture's threads at now, newest first: Inbox's first
+// section.
+var nowOrder = []string{
+	"personal: Your Quillmate sign-in link",
+	"personal: Kitchen quote - revised",
+}
+
+// nowFirst is keys in Inbox's order: the threads at now, then the rest,
+// each in the order given.
+func nowFirst(keys []string) []string {
+	var now, rest []string
+	for _, k := range keys {
+		if slices.Contains(nowOrder, k) {
+			now = append(now, k)
+		} else {
+			rest = append(rest, k)
+		}
+	}
+	return append(now, rest...)
+}
+
 func attnInbox() []string {
-	return slices.DeleteFunc(slices.Clone(inboxOrder), func(k string) bool {
+	return nowFirst(slices.DeleteFunc(slices.Clone(inboxOrder), func(k string) bool {
 		return slices.Contains(laterOrder, k) || slices.Contains(noiseOrder, k)
-	})
+	}))
 }
 
 func TestAttentionLists(t *testing.T) {
@@ -269,7 +290,7 @@ func sortedBoth() (inbox, later, noise []string) {
 			inbox = append(inbox, k)
 		}
 	}
-	return
+	return nowFirst(inbox), later, noise
 }
 
 // listPages pages through path to its end, checking each page as it goes.
@@ -358,6 +379,7 @@ func TestAttentionBound(t *testing.T) {
 			want = append(want, k)
 		}
 	}
+	want = nowFirst(want)
 	lines := 0
 	got := listPages(t, s, "/", func(target, body string) {
 		if unsortedRE.MatchString(body) {

@@ -771,6 +771,11 @@
     if (!pg || !tube) return;
     var n = L.items.length;
     var newest = n ? rowISO(L.items[0]) : null, oldest = n ? rowISO(L.items[n - 1]) : null;
+    if (sectioned()) {
+      var ends = tri.spanEnds(L.items.map(rowISO));
+      newest = ends.newest;
+      oldest = ends.oldest;
+    }
     var now = Date.now();
     var when = pg.querySelector('.pspan');
     if (when) when.textContent = tube.span(newest, oldest, now);
@@ -1897,10 +1902,12 @@
     clearSelection();
     L.items.splice(i, 1);
     var n = tri.nextIndex(i, L.items.length);
+    // A section's header between them: the next row doesn't move into the slot.
+    var stay = n === i && !(el.nextElementSibling && el.nextElementSibling.classList.contains('sec'));
     if (anim) {
       if (n === i) rowInView(el); // the slot the next row moves into
       if (n >= 0) select(L, n, n !== i, 'keep');
-      mo.leave(el, L.cursor, n >= 0 ? { row: L.items[n], stay: n === i } : null);
+      mo.leave(el, L.cursor, n >= 0 ? { row: L.items[n], stay: stay } : null);
       if (n < 0) mo.draw(L.root.querySelector('.empty-mark'));
     } else {
       el.classList.add('removing');
@@ -1925,6 +1932,7 @@
     h.el.classList.remove('removing', 'leaving');
     var before = L.items[i] || null;
     var ol = L.root.querySelector('ol');
+    if (sectioned()) before = tri.homeBefore(before, h.el.dataset.attn);
     if (before) before.parentNode.insertBefore(h.el, before);
     else ol.appendChild(h.el);
     clearSelection();
@@ -1975,10 +1983,26 @@
       if (undoable && other) guessed[resp.id] = true;
       done(action, undoable, subjectOf(row));
       if (other) reloadWhenQuiet();
+      if (h) sectionsMoved();
     }, function (err) {
-      if (h) putRow(h);
+      if (h) { putRow(h); sectionsMoved(); }
       failed(tri.verb(action), err);
     });
+  }
+
+  // sectioned: the list is Inbox in sections, with Later and Noise folded
+  // under it (list.html data-sections; docs/inbox.md, 2).
+  function sectioned() { return !!(L.root && L.root.hasAttribute('data-sections')); }
+
+  // sectionsMoved takes a sectioned Inbox from the server again after a
+  // change on it, done or put back: patched in place it could keep a
+  // header over nothing, a row under the wrong one, or a stale fold. The
+  // plain list's patch stands. The cursor is where the patch left it,
+  // which the refetch keeps (cursorWant, or the slot initList restores).
+  function sectionsMoved() {
+    if (!sectioned()) return;
+    if (touch && !split) phoneReload();
+    else reloadWhenQuiet();
   }
 
   // listToggle runs star/unstar or unread on the selected row. The action is
@@ -2227,7 +2251,7 @@
       if (p.entry) saveStack(p.stack);
       return tag('undo', { id: e.id }).then(function (resp) {
         if (resp.undid === 'attention' || resp.undid === 'rule') { attnUndone(e, resp); return; }
-        if (L.root) undoOnList(e);
+        if (L.root) { undoOnList(e); sectionsMoved(); }
         if (T.root && e.thread === T.root.dataset.thread && e.account === T.root.dataset.account) {
           applyResp(resp, T.items);
         }
@@ -2339,7 +2363,8 @@
   }
 
   // attnSet is act 1: the thread's own level. On a list the row leaves
-  // when its level isn't the list's (Later off Inbox, as archive does).
+  // when its level isn't the list's (Later off Inbox, as archive does); a
+  // sectioned Inbox is taken again, the row's section and the fold moved.
   function attnSet(id, level) {
     if (Pneu.attn.splitIds(id.ids).length > Pneu.attn.MAX_IDS) return; // the chooser never offers it
     var prev = { attn: id.level, by: id.by };
@@ -2357,8 +2382,9 @@
       var text = Pneu.attn.doneText(resp);
       flash(text + undoHint(undoable), '', undoable ? undoAction(undoable) : null);
       undoShown = undoable;
+      sectionsMoved();
     }, function (err) {
-      if (h) putRow(h);
+      if (h) { putRow(h); sectionsMoved(); }
       fail('Attention', err);
     });
   }

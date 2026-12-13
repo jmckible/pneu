@@ -511,3 +511,40 @@ test('spacedLine: a plain line for a sync the server held off', () => {
   assert.equal(T.spacedLine(1), 'Synced a moment ago. Again in 1 second.');
   assert.equal(T.spacedLine(undefined), 'Synced a moment ago. Again in 1 second.');
 });
+
+test('section: now, and today for every other row', () => {
+  assert.equal(T.section('now'), 'now');
+  for (const a of ['today', 'later', 'never', '', undefined]) assert.equal(T.section(a), 'today');
+});
+
+// A row or a header as homeBefore reads them.
+const li = (cls, data, prev) => ({ classList: { contains: (c) => c === cls }, dataset: data || {}, previousElementSibling: prev || null });
+
+test('homeBefore: a row goes back under its own header', () => {
+  const nowHead = li('sec', { sec: 'now' });
+  const todayHead = li('sec', { sec: 'today' }, li('row', { attn: 'now' }, nowHead));
+  const firstToday = li('row', { attn: 'today' }, todayHead);
+  // The last Now row's slot is the first Today row: it goes before Today's header.
+  assert.equal(T.homeBefore(firstToday, 'now'), todayHead);
+  // A Today row there stays under it.
+  assert.equal(T.homeBefore(firstToday, 'today'), firstToday);
+  assert.equal(T.homeBefore(firstToday, ''), firstToday);
+  // The first Now row's slot: under the Now header already.
+  const firstNow = li('row', { attn: 'now' }, nowHead);
+  assert.equal(T.homeBefore(firstNow, 'now'), firstNow);
+  // Between two rows, or at the end, as on a plain list.
+  const mid = li('row', { attn: 'today' }, li('row', { attn: 'today' }));
+  assert.equal(T.homeBefore(mid, 'now'), mid);
+  assert.equal(T.homeBefore(null, 'now'), null);
+});
+
+test('spanEnds: by date, wherever the rows are', () => {
+  // Now's rows first, older than Today's.
+  const isos = ['2026-07-08T09:00:00-07:00', '2026-10-12T10:00:00-07:00', '2026-04-22T08:00:00-07:00', '2026-09-21T12:00:00-07:00'];
+  assert.deepEqual(T.spanEnds(isos), { newest: isos[1], oldest: isos[2] });
+  // Zones differ: compared as instants.
+  assert.deepEqual(T.spanEnds(['2026-11-01T01:30:00-08:00', '2026-11-01T01:45:00-07:00']),
+    { newest: '2026-11-01T01:30:00-08:00', oldest: '2026-11-01T01:45:00-07:00' });
+  assert.deepEqual(T.spanEnds([null, 'nope']), { newest: null, oldest: null });
+  assert.deepEqual(T.spanEnds([]), { newest: null, oldest: null });
+});
