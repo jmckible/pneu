@@ -1,7 +1,8 @@
 # Trackers: pixels, links and the image proxy
 
-Design, 2026-12-13. Not built, and not yet reviewed: each piece below gets
-its Codex design pass before code, as docs/actions.md did.
+Design, 2026-12-13. Reviewed adversarially (Codex, 2026-12-13) before any
+code but step 1's; the numbered notes (R1…) point at that review's
+findings. Step 1 is built; nothing else is.
 
 ## What a sender learns today, and what this changes
 
@@ -22,12 +23,16 @@ ours; nothing a message says about itself is shown as a tracker's name.
   message's HTML means; where it must guess (prefetch, below), a wrong
   guess costs a click or a wasted GET, never a leak or a request the
   reader's browser makes.
-- **One table, one file: `web/static/trackers.json`.** Receipt hosts with
+- **One table, one file: `web/static/trackers.js`.** Receipt hosts with
   names, path rules, parameters, unwrap rules, redirectors; sources and
-  fetch dates inside it. mailframe.js and actions.js read it (it joins the
-  lazy load at `loadMailFrame`), the prefetcher reads the same bytes
-  through the embed, node tests `require` it. `RECEIPT_HOSTS` and
-  `REDIRECTORS` move into it, HubSpot's numbered families written out.
+  fetch dates inside it. Its first line is `Pneu.trackers =`, its last
+  `;`, and what lies between is strict JSON: a script like any other
+  under `/static/` (no new media type for the route table or the client's
+  `Admit`, no fetch to await; R11), which the prefetcher decodes from the
+  embed and node tests load. A Go test and a node test hold the framing.
+  mailframe.js renders nothing without a table that validates.
+  `RECEIPT_HOSTS` and `REDIRECTORS` move into it, HubSpot's numbered
+  families written out.
 - **A rule is added from evidence in the user's own mail** (`trackeval`,
   below), not from upstream lists: two of the three we drew on stopped
   changing in 2021 and 2022.
@@ -35,12 +40,26 @@ ours; nothing a message says about itself is shown as a tracker's name.
   a GET can spend a magic link, confirm a subscription or unsubscribe. They
   stay labelled `(redirect)`.
 - **After the proxy there is one image policy, on the desk and the phone:**
-  `img-src <origin>/img/<account>/<msgid>/ <origin>/part/<account>/<msgid>/ data:`.
+  `img-src <origin>/img/<account>/<gen>/ <origin>/part/<account>/<msgid>/ data:`.
   No scheme source anywhere, `remoteImages` and its `https:` are deleted,
-  and a remote URL the proxy doesn't hold fails closed under CSP.
-- **Opening a message never causes a fetch to a host the mail chose.**
-  `GET /img` serves the cache or 404. The server fetches only at arrival
-  (prefetch) or on a POST the page sends when the reader asks.
+  and a remote URL the proxy doesn't hold fails closed under CSP. Each
+  prefix is built from exactly two validated, already-escaped segments
+  that survive URL normalisation; one that isn't names nothing, on the
+  desk too (today's desk fallback to all of `/part/` goes; R9).
+- **Opening a message never causes a fetch to a host the mail chose,**
+  once that message arrived under the proxy. `GET /img` serves the cache
+  or 404. The server fetches at arrival (prefetch), or on a POST the page
+  sends: when the reader asks, or by itself only for mail that predates
+  the proxy or was evicted (Jordan's second decision).
+- **Whether a message is new is Gmail's word, never the message's.** Its
+  file time is Gmail's internalDate (lieer sets it; the attention engine's
+  arrival rests on the same fact). The Date header is the sender's (R2).
+- **What prefetch costs is stated, not hidden.** A message can make the
+  server send a cookieless GET to any public https URL when it arrives,
+  with nobody reading. Type checks come after the request, so they bound
+  what is stored, not what was asked. That is what Gmail's own image proxy
+  and Apple's do for every sender; the budgets below bound how much (R3,
+  R4).
 
 ## 1. `scripts/trackeval <account> [N]`
 
@@ -87,21 +106,22 @@ scripts/trackeval, scripts/trackeval.mjs; tests in trackeval.test.mjs
 and internal/testmail/cmd/ctaeval/trackeval_test.go, on the fixture and
 invented bodies only. `TRACKEVAL_CONFIG` overrides the config path.
 
-## 2. Say who tracked
+## 2. Say what was blocked
 
-`postProcess` records what it removes instead of only removing it:
+`postProcess` records what it removes (built with step 1: `trackers`,
+`{host, why: 'host' | 'shape'}`). This step names them and shows them.
 
-```js
-// ctx.trackers: [{ name: 'Mailtrack' | null, host: 'mltrk.io', why: 'host' | 'path' | 'shape' }]
-// assemble() returns it deduped by host, capped at 8, with the overflow count.
-```
-
-- `name` comes from trackers.json only. A shape-only drop has no name and
-  shows its host, drawn the way the `o` chip draws a destination (capped,
-  controls visible); there is no public-suffix list, so it is the full
-  hostname.
-- The chip sits with the `o` chip in the message header: `tracked ·
-  Mailtrack`, or `tracked · 3` with the list on focus. Thread pane only: a
+- The chip says what pneu did, not what the sender is: `blocked ·
+  Mailtrack pixel`, `blocked · 3 hidden images`. A sender can reference a
+  listed host without using the service, or a hundred invented
+  subdomains; "tracked by" would be a claim a sender can forge (R16).
+- Named services first, deduplicated by name; then unnamed hosts,
+  deduplicated by host; eight shown, the rest a count. `name` comes from
+  trackers.js only. A shape-only drop has no name and shows its hostname
+  (no public-suffix list), through the text-only field renderer the `o`
+  chip uses (capped, controls visible). Nothing of the message's reaches
+  the app document any other way.
+- It sits with the `o` chip in the message header, thread pane only: a
   list row would need the server to judge HTML.
 - Path rules join the host rules in `imageURL`, for bulk senders whose
   pixel shares a host with their logos. Each is `{host, path, name}`, the
@@ -119,26 +139,34 @@ One pure function beside `appLink`, tested under `node --test`:
 // url === raw, byte for byte, when nothing applies.
 ```
 
-- **Strip by text, not by `URLSearchParams`.** Split the query on `&`, drop
-  the pairs whose name is listed, join the rest untouched. Re-serialising
-  re-encodes the parameters that stay (`%20` to `+`), which breaks signed
-  URLs.
-- **Two lists.** Analytics for the destination site (`utm_*`, `fbclid`,
-  `gclid`, `msclkid`, `igshid`): stripped everywhere. Recipient identifiers
-  (`mc_eid`, `_hsenc`, `mkt_tok`, `vero_id`): stripped except on their own
-  vendor's hosts, where they are how a preferences or unsubscribe page
-  knows who is asking. Each entry is `{param, keepOn: [hosts]}`.
-- **Unwrap only when the destination is in the URL**: `{host, path, param}`
-  entries (Google's `/url?q=`, Outlook Safe Links' `?url=`, and whatever
-  trackeval finds). At most twice. The result goes back through `LINK_OK`
-  and `appLink`, or a wrapper is a way to link into the app; a result that
-  fails leaves the original link as it was. This gives the sender nothing:
-  they could have written the destination themselves.
-- **Where it runs:** the link loop in `postProcess`, after the existing
-  checks, and on the declared action's URL in actions.js. The frame's DOM
-  is what the heuristic, the hints and the open-time recheck read, so they
-  agree by construction; the JSON-LD URL is captured before sanitizing and
-  needs the same call, or the chip and the body link disagree.
+The order is fixed (R14):
+
+1. **Unwrap**, at most twice. A rule is `{host, path, param}`. It applies
+   only when `param` occurs exactly once in the query and its value,
+   percent-decoded once, is an absolute `http:` or `https:` URL. Never
+   `mailto:`, never a second decode, `+` left alone. Each result must pass
+   the consumer's own checks (below) or the link stays exactly as it was.
+2. **Strip**, from the final URL's query only, never its fragment, by
+   text: split on `&`, drop the pairs whose name is listed, join the rest
+   untouched. Re-serialising through `URLSearchParams` re-encodes the
+   parameters that stay, which breaks signed URLs.
+3. **Recheck** with the consumer's full checks, and store that URL. What
+   is shown, what is rechecked at open and what opens are the one string.
+
+- **Two parameter lists.** Analytics for the destination site (`utm_*`,
+  `fbclid`, `gclid`, `msclkid`, `igshid`): stripped everywhere. Recipient
+  identifiers (`mc_eid`, `_hsenc`, `mkt_tok`, `vero_id`): stripped except
+  on their own vendor's hosts, where they are how a preferences or
+  unsubscribe page knows who is asking. Each entry is `{param, keepOn}`.
+- **Consumers.** A frame link: `LINK_OK` and `appLink`, in the link loop
+  of `postProcess`. The declared action: actions.js runs its agreement
+  checks on the URLs as the message wrote them, so two declarations that
+  differ are still a disagreement, and only then cleans the one that
+  won, through `declaredAction`'s own URL checks, which are stricter than
+  `LINK_OK`. The heuristic, the hints and the open-time recheck read the
+  frame's DOM, which already holds the cleaned link.
+- Unwrapping gives the sender nothing: they could have written the
+  destination themselves, and it meets the same checks.
 - **Not plain-text bodies.** `textbody.go` linkifies in Go, so cleaning
   there is a second implementation of the table's semantics, and a
   text/plain URL is at least shown in full. Revisit if trackeval says it
@@ -156,99 +184,176 @@ lieer and one-click unsubscribe; modelled on `internal/unsub/oneclick.go`
 (resolve once, vet every address, dial the pinned one) and
 `internal/webpush/dial.go` (`controlPublic` at the socket).
 
-- https, port 443, IPv4, every resolved address public; no proxy from the
-  environment, no cookies, no Referer, no Accept-Language, one constant
-  User-Agent.
-- Redirects by hand, three at most, each hop vetted the same way. This is
+- **The URL contract, on every hop, before DNS** (R6): unsub's `webURLOK`
+  (no userinfo, no IP literal or address in disguise, a plain host),
+  `https`, port 443, at most 2,048 bytes, and not a receipt host, a path
+  rule or a redirector of trackers.js. Then every resolved address public
+  IPv4, the dial pinned to it on a fresh transport, TLS for the URL's
+  name.
+- No proxy from the environment, no cookies, no Referer, no
+  Accept-Language, no compression, one constant User-Agent.
+- Redirects by hand, three at most: exactly one `Location`, resolved
+  against the URL that answered, then the whole contract again. This is
   what closes the two gaps mailframe.js admits to: a public name that
   resolves to the LAN, and an accepted host that bounces to a tracker.
-- A 200 whose bytes sniff (`http.DetectContentType`) as PNG, JPEG, GIF or
-  WebP and whose header agrees. Never SVG. Bytes are stored and served as
-  they came; nothing is re-encoded.
-- Caps: 8 MiB an image, 60 images and 24 MiB a message, four fetches at
-  once, two a host, one deadline over DNS to body.
+- A 200, not partial, whose bytes sniff (`http.DetectContentType`) as
+  PNG, JPEG, GIF or WebP and whose header agrees. Never SVG. Bytes are
+  stored as they came; the type served is ours, never the remote's
+  header.
+- **Budgets** (R4), counted per hop and for failures too, shared by
+  prefetch and the POST: 8 MiB an image; 60 URLs and 24 MiB a message;
+  four fetches at once, two a host; one deadline over DNS to body; and
+  per account and overall, a requests-per-hour and bytes-per-hour ceiling
+  (config). Past a ceiling, work is dropped, not queued: the message is
+  recorded as scanned with those images unfetched, and they wait for a
+  click.
 - A URL and a host are mail content: never logged. Failures are categories
-  (`refused-address`, `type`, `size`, `timeout`…), as unsub's are.
+  (`refused-address`, `type`, `size`, `timeout`, `budget`…), as unsub's
+  are.
 
-### 4b. The cache and the routes
+### 4b. The ledger, the cache and the routes
 
-`$XDG_CACHE_HOME/pneu/img/<account>/<sha256(msgid)>/`: `index.json` (URL →
-n, type, size, or a failure category so a dead URL isn't retried on every
-open) and the files `n`. Per message, no sharing between messages: the
-route and the CSP are per message like `/part`, and a newsletter's logo
-stored twice is cheaper than a ledger of who may read what. A size budget
-(config, 1 GiB) evicts whole messages, oldest first.
+**The ledger** (`$XDG_STATE_HOME/pneu/img/<account>`) outlives the cache
+and is what says a message was handled (R1): the proxy's start time for
+the account, written once, and one line per generation prefetched.
+Eviction deletes bytes and never a ledger line, so an evicted message is
+never prefetched again.
+
+**A generation** is `sha256(message-id, sha256(the HTML part's bytes))`,
+hex: the body the page will render, not the id a sender can reuse (R7).
+
+**A message's state** is a function of the ledger and Gmail's time, not
+of how far the prefetcher has got (R2), so opening a message a second
+after it syncs can't race it:
+
+| State | When | On open |
+|---|---|---|
+| `legacy` | file time before the account's proxy start | the page POSTs by itself |
+| `evicted` | in the ledger, bytes gone | the page POSTs by itself |
+| `pending` | file time after the start, not in the ledger | cache only; the control shows |
+| `scanned` | in the ledger, bytes present | cache only; the control shows for what's unmapped |
+| `held` | spam or trash, whatever else | nothing until the click |
+
+**The cache**, `$XDG_CACHE_HOME/pneu/img/<account>/<gen>/`, 0700:
+`index.json` (URL → n, type, size, or a failure category so a dead URL
+isn't retried on every open) and files `0`, `1`…. An entry is written to
+a temp name and renamed, then the index the same way; numbers are never
+reused; prefetch, POST and eviction take one lock per generation. Per
+message, nothing shared between messages. A size budget (config, 1 GiB)
+evicts whole generations, oldest first.
 
 ```go
-{Method: "GET",  Pattern: "/img/{account}/{msgid}/{n}", Phone: true, Types: imgTypes /* part-sandbox, the four raster types */, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).img)},
-{Method: "POST", Pattern: "/img/{account}/{msgid}",     Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: time.Minute, Handler: handler((*Server).imgLoad)},
+{Method: "GET",  Pattern: "/img/{account}/{gen}/{n}", Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).img)},
+{Method: "POST", Pattern: "/img/{account}/{msgid}",   Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).imgLoad)},
 ```
 
-- `GET` never fetches. `DestImage` is new: only `Sec-Fetch-Dest: image`,
-  so a proxied file is never a document.
-- `POST` takes the URLs the page found (at most 100), fetches the ones the
-  index lacks, and answers the new map. It is the only way an open leads
-  to a fetch, and it is the page's, with the usual Host and Origin checks.
-- `/body` grows the map, the way it carries `cids`:
+- **`GET` never fetches.** `gen` is 64 hex digits and `n` a canonical
+  decimal below the per-message cap, both parsed before any path is
+  built; only a file the committed index names is served. The answer is
+  the image class `/part` uses, one of the four types, no disposition,
+  nothing of the remote's headers, never a redirect or a partial; an
+  error is `text/plain` under `data`.
+- **`DestImage` is enforced twice** (R10): the handler refuses any
+  request whose `Sec-Fetch-Dest` isn't `image` before reading a file,
+  and `Checker.Check` refuses a raster answer to any other destination,
+  so a client's `Admit` holds a wrong upstream to it too.
+- **`POST` is bound to the message** (R5). The account and message must
+  exist; the body is JSON, at most 100 URLs
+  and 64 KiB, with the generation the page rendered, which must be the
+  message's current one. A URL is accepted only if it occurs in the
+  entity-decoded text of that message's HTML part (or of the attachment
+  part the request names) and passes the fetcher's contract. So the page,
+  or a paired client, can ask only for what the message itself contains,
+  within the same budgets. What that leaves an authenticated caller: the
+  choice of *when* a message's own images are fetched.
+- **`POST` answers within the default wait** (R12): it starts what the
+  index lacks, waits a few seconds, and answers the map so far with
+  `more: true` if work remains. Work in flight is coalesced, so asking
+  again costs nothing; the page asks until `more` is false or a bounded
+  number of times, then re-renders once.
+- `/body` carries the state and the map, the way it carries `cids`:
 
 ```json
-{"html": "…", "cids": {…}, "hold": false,
- "images": {"https://cdn.example/logo.png": "/img/work/%3Cid%3E/0"}, "scanned": true}
+{"html": "…", "cids": {…}, "hold": false, "gen": "9f2c…", "state": "scanned",
+ "images": {"https://cdn.example/logo.png": "/img/work/9f2c…/0"}}
 ```
+
+Neither route is on the phone until 4d (below).
 
 ### 4c. The frame
 
-- `imageURL` maps a remote URL through `images` exactly as it maps `cid:`
-  through `cids`; the mapped paths join `ctx.parts`, so a message that
-  writes an `/img/` path itself is dropped as any same-origin URL is.
-  `srcset` candidates and CSS `url()` map the same way (`rewriteCssCids` is
-  the pattern); what isn't mapped stays remote and CSP refuses it.
-- Unmapped remote images are counted, as `remote` is today, and the
-  existing click-to-load control becomes "load N images": it POSTs the
-  URLs and re-renders into the same frame. Spam and trash start there
-  (`hold`), as now.
-- A message never scanned (`scanned: false`: older than the proxy, or
-  evicted) and not held loads on open, by the same POST. That is today's
-  behaviour for old mail, through the server. A scanned message's unmapped
-  images wait for the click, so a URL hidden from the scanner can't be
-  turned into an open signal.
+- **Classify, drop, then map** (R13). `imageURL` and the shape test run
+  on the URLs as the message wrote them, exactly as today, and every drop
+  happens first. Only then are the surviving remote URLs looked up in
+  `images` and rewritten, in `src`, `srcset` and CSS `url()`
+  (`rewriteCssCids` is the pattern). Mapped output never goes back
+  through classification and never joins `ctx.parts`: an `/img/` path a
+  message writes itself is a same-origin URL and is dropped as one (R9).
+  The list of URLs to POST is the survivors that had no mapping, built in
+  that same last pass, never while validating a declaration that may yet
+  be discarded.
+- What isn't mapped stays remote and CSP refuses it. Unmapped images are
+  counted, as `remote` is today, and the click-to-load control becomes
+  "load N images": it POSTs and re-renders into the same frame.
 - HTML and Markdown attachments (viewer.js) use the same POST against
-  their message, never prefetch.
-- Hostile corpus: `remoteImages` goes from the harness; the cases rendered
-  with it (35, 38–41, 67) are re-pinned against the one policy; run.sh's
-  invariant becomes "no request to any host but the app's", in both
-  engines. Case 67's redirect moves to the fetcher's Go tests; `Auth`'s
-  rule stays.
+  their message and part, on a click, never by themselves.
+- Hostile corpus (R17): `remoteImages` goes from the harness; the cases
+  rendered with it (35, 38–41, 67) are re-pinned against the one policy.
+  run.sh keeps its exact request-path assertions and gains: per-message
+  image fixtures, no request to any other host, no `/img` path outside
+  the case's own generation, no POST the case didn't ask for. Case 67's
+  browser redirect stays as a case (an `/img` answer can't redirect; a
+  remote one can't be reached) beside the fetcher's Go tests; prefix
+  matching is tested with encoded slashes, percent signs, dot segments
+  and a sibling generation, on both origins, in both engines.
 
-4a to 4c ship without 4d: every image then loads through the server at
-open. Sender still learns the open's time, nothing else; the phone gets
-remote images.
+4a to 4c ship without 4d, on the desk only: every message is `legacy`
+until an account has a proxy start, so every image loads through the
+server at open. The sender still learns the open's time, nothing else.
 
-### 4d. Prefetch at arrival
+### 4d. Prefetch at arrival, and the phone
 
-- After each sync (`gmi.Options.OnSynced`), per account: inbox, not spam,
-  dated within two days, with no cache directory yet. The directory is the
-  ledger; a first pull's ten years are never prefetched.
-- The server finds URLs without parsing HTML (there is no parser in the
-  stdlib and no sanitizer on the server, by rule): `https` URLs in
-  `src=`, `srcset=`, `background=`, `poster=` and `url(…)`, entity-decoded.
-  Never `href`. It will disagree with the browser; that is priced in
-  above. An extra URL is one cookieless GET within the caps, which every
-  mail client's image loading already offers a sender.
-- It skips trackers.json's receipt hosts and path rules, so a read-receipt
-  tool sees no open at all. An unlisted pixel is fetched once at arrival
-  and never again: the sender learns the mail was delivered to a client
-  that prefetches (Apple's Mail Privacy Protection gives the same answer),
-  not whether or when it was read.
-- A key the browser can't match (the two URL serialisers differ on odd
-  input) is a miss, healed by the click, which stores the page's spelling.
+- **Starting it** writes the account's proxy start to the ledger. From
+  then, a message Gmail received after that moment is `pending` until
+  prefetched and never loads by itself.
+- **The queue.** `OnSynced` only enqueues the account; a single worker
+  (bounded queue, dropped when full, re-found on the next sync) does the
+  work, so a sync never waits on a fetch. Per account: messages not in
+  spam or trash whose file time is after the proxy start and whose
+  generation isn't in the ledger. Not only the inbox: mail a filter
+  archives would otherwise be `pending` for ever.
+- **Finding URLs without parsing HTML** (R3). There is no parser in the
+  stdlib and no sanitizer on the server, by rule. A tag tokenizer, not a
+  regex: it skips comments, `script`, `textarea`, `title`, `template`,
+  `noscript` and `xmp`, reads attributes with their quoting, and takes
+  `https` URLs only from `img[src|srcset]`, `source[srcset]`,
+  `video[poster]`, `[background]`, `style` attributes and `<style>` text
+  (`url(…)`), entity-decoded. Never an `href`. Input it can't read
+  unambiguously (an unterminated quote or comment) ends the scan there.
+  It will still disagree with the browser; a miss waits for a click, an
+  extra is one GET inside the budgets.
+- It skips trackers.js's receipt hosts, path rules and redirectors (the
+  fetcher's contract does), so a read-receipt tool sees no open at all.
+  An unlisted pixel is fetched once at arrival and never again: the
+  sender learns the mail reached a client that prefetches, not whether
+  or when it was read.
+- The ledger line is written when the pass for a generation ends, fetched
+  or not, budget or not.
+- **The phone comes here, not at 4c** (R8). Before prefetch, images on
+  the phone would be an open signal the phone doesn't give today. With
+  it, both `/img` routes gain `Phone: true`, and the rule in AGENTS.md
+  and docs/phone.md ("parts-only… no click-to-load") is rewritten in the
+  same commit to the one policy above: this message's parts, this
+  generation's images, `data:`, never a scheme source, and the "load N
+  images" control. docs/phone.md's threat model for an HTTPS origin is
+  amended with it: nothing in the policy names a host but the
+  listener's own.
 
 ## Order
 
 1 before 2 and 3: the tables come from it. 2 and 3 are independent of each
 other and of 4. Inside 4: 4a, then 4b and 4c together (the route is
-useless without the frame), then 4d. docs/phone.md's "No remote images on
-the phone" ends at 4c.
+useless without the frame), then 4d, which brings the phone.
 
 New area file `docs/agents/trackers.md` and its AGENTS.md row with 4a;
 AGENTS.md's Shape paragraph ("pneu itself talks to Google only…") gains
