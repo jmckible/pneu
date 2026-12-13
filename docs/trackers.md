@@ -23,8 +23,8 @@ ours; nothing a message says about itself is shown as a tracker's name.
   message's HTML means; where it must guess (prefetch, below), a wrong
   guess costs a click or a wasted GET, never a leak or a request the
   reader's browser makes.
-- **One table, one file: `web/static/trackers.js`.** Receipt hosts with
-  names, path rules, parameters, unwrap rules, redirectors; sources and
+- **One table, one file: `web/static/trackers.js`.** Pixel hosts with
+  names, parameters, unwrap rules, redirectors; sources and
   fetch dates inside it. Its first line is `Pneu.trackers =`, its last
   `;`, and what lies between is strict JSON: a script like any other
   under `/static/` (no new media type for the route table or the client's
@@ -106,6 +106,39 @@ scripts/trackeval, scripts/trackeval.mjs; tests in trackeval.test.mjs
 and internal/testmail/cmd/ctaeval/trackeval_test.go, on the fixture and
 invented bodies only. `TRACKEVAL_CONFIG` overrides the config path.
 
+### What it showed (2026-12-13)
+
+500 recent bodies from each of two accounts, every one assembled without
+error. Vendor-level facts only; the output itself stays out of the repo.
+
+- **The host list did almost nothing: one match in 1,000 bodies.** Every
+  other pixel went by shape. HubSpot Sales, the list's largest family,
+  now sends from `hs-sales-engage.com`, which the list doesn't have.
+- **Shape misses some.** Kit's open hosts (`open.convertkit-mail#.com`,
+  `open.kit-mail#.com`) served images that were kept: a pixel with no
+  declared size. Those need `drop` entries, and they are the case for
+  the proxy, which doesn't depend on recognising anything.
+- **Hosts that served only dropped images**, so `drop` entries: HubSpot
+  Sales (`hs-sales-engage.com`), SendGrid (`ct.sendgrid.net`), Amazon SES
+  (`awstrack.me`), Klaviyo (`klclick.com`), Postmark (`pstmrk.it`),
+  Mailchimp Transactional (`mandrillapp.com`), beehiiv
+  (`link.mail.beehiiv.com`), Substack (`eotrx.substackcdn.com`), Groove
+  (`grvlnk.com`), Gong (`email-composer-webhooks.gong.io`), Google
+  Analytics (`analytics.google.com`).
+- **Hosts that serve content too**, so labels: Amazon, GitHub, Freshdesk,
+  Intercom (`intercom-mail.com`), Front, Square, GetResponse, Bloomreach
+  (`cdn.exponea.com`), Wix, Mailchimp (`list-manage.com`).
+- **Links are mostly opaque.** In one account `utm_*` is on about 80 of
+  3,500 links, while single senders' opaque redirectors carry hundreds
+  each. Stripping is cheap and small; the honest gain is the label.
+  Redirectors to add: `ct.sendgrid.net`, `awstrack.me`, `klclick.com`,
+  `hs-sales-engage.com`, `pstmrk.it`, `grvlnk.com`,
+  `link.mail.beehiiv.com`.
+- **Unwrap candidates with volume:** Amazon's own click links (`U` on
+  `www.amazon.com`), Amazon SES (`/L0/` on `awstrack.me`), Barracuda
+  (`a` on `linkprotect.cudasvc.com`). Proofpoint's `urldefense.com`
+  appears but encodes its target its own way; left labelled.
+
 ## 2. Say what was blocked
 
 `postProcess` records what it removes (built with step 1: `trackers`,
@@ -123,10 +156,15 @@ invented bodies only. `TRACKEVAL_CONFIG` overrides the config path.
   the app document any other way.
 - It sits with the `o` chip in the message header, thread pane only: a
   list row would need the server to judge HTML.
-- Path rules join the host rules in `imageURL`, for bulk senders whose
-  pixel shares a host with their logos. Each is `{host, path, name}`, the
-  path a prefix or a fixed pattern, taken from what trackeval shows. They
-  mostly name what the shape rule already drops.
+- **Two kinds of entry, no path rules.** `{host, name, drop: true}`: the
+  host serves nothing but pixels, so every image from it goes, whatever
+  its shape (today's receipt hosts, and the senders' tools trackeval
+  found serving only dropped images). `{host, name}`: a label for a shape
+  drop on a host that also serves content, which removes nothing. A host
+  matches itself and its subdomains; `#` in an entry is any run of
+  digits, for the numbered families. Path rules are out: trackeval may
+  not print a path, so one could never rest on evidence, and the shape
+  rule already drops what they would.
 - Held mail (spam, trash) reports the same way: the chip says what the
   message carries, whether or not images were asked for.
 
@@ -141,8 +179,9 @@ One pure function beside `appLink`, tested under `node --test`:
 
 The order is fixed (R14):
 
-1. **Unwrap**, at most twice. A rule is `{host, path, param}`. It applies
-   only when `param` occurs exactly once in the query and its value,
+1. **Unwrap**, at most twice. A `param` rule applies only when the
+   parameter occurs exactly once in the query and its value (an `after`
+   rule: that one path segment),
    percent-decoded once, is an absolute `http:` or `https:` URL. Never
    `mailto:`, never a second decode, `+` left alone. Each result must pass
    the consumer's own checks (below) or the link stays exactly as it was.
@@ -153,11 +192,17 @@ The order is fixed (R14):
 3. **Recheck** with the consumer's full checks, and store that URL. What
    is shown, what is rechecked at open and what opens are the one string.
 
-- **Two parameter lists.** Analytics for the destination site (`utm_*`,
-  `fbclid`, `gclid`, `msclkid`, `igshid`): stripped everywhere. Recipient
-  identifiers (`mc_eid`, `_hsenc`, `mkt_tok`, `vero_id`): stripped except
-  on their own vendor's hosts, where they are how a preferences or
-  unsubscribe page knows who is asking. Each entry is `{param, keepOn}`.
+- **The strip list is what the evidence holds:** `utm_*` (an entry is a
+  name, or a prefix ending in `*`), stripped everywhere. Recipient
+  identifiers (`mc_eid`, `_hsenc`, `mkt_tok`) didn't appear in 1,000
+  bodies; when one does, it needs a `keepOn` list of its own vendor's
+  hosts, where it is how a preferences or unsubscribe page knows who is
+  asking. Not built until then.
+- **Two unwrap shapes:** `{host, param}` (the destination is that query
+  parameter) and `{host, after}` (it is the path segment after a fixed
+  prefix, as Amazon SES writes it after `/L0/`). No rule for any host: a
+  `url=` parameter is as often a share link's payload as a redirect's
+  target.
 - **Consumers.** A frame link: `LINK_OK` and `appLink`, in the link loop
   of `postProcess`. The declared action: actions.js runs its agreement
   checks on the URLs as the message wrote them, so two declarations that
@@ -186,8 +231,8 @@ lieer and one-click unsubscribe; modelled on `internal/unsub/oneclick.go`
 
 - **The URL contract, on every hop, before DNS** (R6): unsub's `webURLOK`
   (no userinfo, no IP literal or address in disguise, a plain host),
-  `https`, port 443, at most 2,048 bytes, and not a receipt host, a path
-  rule or a redirector of trackers.js. Then every resolved address public
+  `https`, port 443, at most 2,048 bytes, and not a `drop` host or a
+  redirector of trackers.js. Then every resolved address public
   IPv4, the dial pinned to it on a fresh transport, TLS for the URL's
   name.
 - No proxy from the environment, no cookies, no Referer, no
@@ -332,7 +377,7 @@ server at open. The sender still learns the open's time, nothing else.
   unambiguously (an unterminated quote or comment) ends the scan there.
   It will still disagree with the browser; a miss waits for a click, an
   extra is one GET inside the budgets.
-- It skips trackers.js's receipt hosts, path rules and redirectors (the
+- It skips trackers.js's `drop` hosts and redirectors (the
   fetcher's contract does), so a read-receipt tool sees no open at all.
   An unlisted pixel is fetched once at arrival and never again: the
   sender learns the mail reached a client that prefetches, not whether
@@ -358,6 +403,17 @@ useless without the frame), then 4d, which brings the phone.
 New area file `docs/agents/trackers.md` and its AGENTS.md row with 4a;
 AGENTS.md's Shape paragraph ("pneu itself talks to Google only…") gains
 the fetcher then too.
+
+## Where it stands (2026-12-13)
+
+- **Built:** step 1 (`ae1bb0f`): trackeval, and mailframe.js returning
+  `trackers`. Run on both real accounts; findings above.
+- **Next:** step 2 (trackers.js with the entries above, names, the
+  `blocked` chip), then step 3 (`cleanLink`), then 4a.
+- **Method:** one fresh Opus agent per piece from a brief naming this
+  file and the files it touches; one Codex pass after each build, a
+  second only where the first finds something at the mail frame, the
+  policy classes or the fetcher.
 
 ## Decided (Jordan, 2026-12-13)
 
