@@ -444,9 +444,10 @@ and why). A session picking this up starts here.
 
 **Next: the inbox pass** (docs/inbox.md, decided 2026-12-13 after a day
 of living on the phone; designed, reviewed once at design; pieces 1 to
-3, the GitHub rule, the inbox in sections and the phone's icons, are
-built and reviewed, pieces 4 and 5 are not: each "As built" section at
-the doc's end says what was taken).
+4, the GitHub rule, the inbox in sections, the phone's icons and the
+correction chooser, are built and reviewed, piece 5 (the why-line and
+Archive all) is not: each "As built" section at the doc's end says what
+was taken).
 The levels are right and close to invisible in use, so before anything
 new: the GitHub rule tells a bot from a person and an event from a
 comment; Inbox is Now, then Today, with Later and Noise folded at its
