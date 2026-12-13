@@ -293,40 +293,77 @@ lieer and one-click unsubscribe; modelled on `internal/unsub/oneclick.go`
 
 **As built.** `ParseTable(trackers.js bytes)` gives a `*Table` (`Drop`,
 `Redirector`) or none; `New(table, Limits)` a `*Fetcher`, one for every
-account, refusing everything with `no-table` when the table is nil.
-`Check(url)` is the contract alone, for the POST's and prefetch's own
-vetting. `Fetch(ctx, account, budget, url)` returns a `Result`: `Cat`,
-and on `ok` the bytes as they came and our `Type`. `NewMessageBudget(urls,
-bytes)` starts from what the message has used, and `Used()` reads it back
-for the index. `DefaultLimits()` is 2,000 requests and 512 MiB an hour an
-account, 4,000 and 1 GiB overall; a zero field takes its default, and
-nothing in `internal/config` sets them yet. The categories are
-`refused-address` (not https, not a plain DNS name, over 2,048 bytes, or
-an answer that isn't public IPv4), `refused-port`, `refused-listed` (a
-drop host or a redirector), `no-table`, `budget`, `busy` (the caller gave
-up waiting for a slot), `redirect` (a fourth, or not exactly one
-`Location`), `partial` (a 206 or a `Content-Range`), `encoding`, `size`,
-`type`, `http-4xx` and the like, and unsub's transport categories
+account, refusing everything with `no-table` when the table is nil or is
+not one `ParseTable` made. `Check(url)` is the contract alone, for the
+POST's and prefetch's own vetting. `Fetch(ctx, account, budget, url)`
+returns a `Result`: `Cat`, and on `ok` the bytes as they came and our
+`Type`. `NewMessageBudget(urls, bytes)` starts from what the message has
+used, and `Used()` reads it back for the index; its bytes include those
+reserved by reads still in flight, so it is exact once the message's
+fetches have returned. `DefaultLimits()` is 2,000 requests and 512 MiB an
+hour an account, 4,000 and 1 GiB overall; a zero field takes its default,
+and nothing in `internal/config` sets them yet. The categories are
+`refused-address` (not https, not a plain DNS name, over 2,048 bytes as
+given or as Go writes it, or an answer that isn't public IPv4),
+`refused-port`, `refused-listed` (a drop host or a redirector),
+`no-table`, `budget`, `busy` (the caller gave up waiting for a slot),
+`redirect` (a fourth, or not exactly one `Location`, or one that is empty
+or only a fragment), `partial` (a 206 or a `Content-Range`), `encoding`,
+`size`, `type`, `http-4xx` and the like, and unsub's transport categories
 (`timeout`, `tls`, `dns`, `connect`, `protocol`), named by
-`unsub.ErrCategory`, exported for it with `unsub.WebURLOK`. Where the
-design was silent: a URL refused by the contract spends nothing, so a
-message full of listed pixels doesn't starve its images; anything that
-reaches DNS spends one of the message's 60 URLs. A redirect's hop spends
-a request of both hourly ceilings and its bytes, but no URL of the
+`unsub.ErrCategory`, exported for it with `unsub.WebURLOK`. An answer
+with trailers, declared or not, is `protocol`: they are headers no check
+has seen. The table matches ASCII host names only; a host with any other
+byte matches nothing, which is all the contract lets through anyway.
+
+Each hop owns its connection. The fetcher dials the pinned address and
+runs the TLS handshake itself, offering only `http/1.1`, under the fetch's
+context and with its deadline on the socket, and hands the connection to
+a transport made for that one request, which can get no other. The
+connection reads nothing before the request is being written, so bytes a
+server sends first never reach the line Go's transport logs them on. When
+the hop is over (a redirect, a refusal, an error or the body read) the
+fetcher closes the socket, before it releases the host slot, so Go's
+transport never drains an unread body: nothing is read from a sender's
+server after a fetch has given up its slot, and nothing the meter didn't
+count comes over the wire beyond what the kernel and TLS had buffered.
+
+Where the design was silent: a URL refused by the contract spends
+nothing, so a message full of listed pixels doesn't starve its images,
+and neither does giving up on a slot. Before waiting for slots a fetch
+is refused with `budget`, spending nothing, if the message or an hourly
+ceiling is already spent. Once it holds them, just before DNS, one atomic
+admission spends one of the message's 60 URLs and a request of both
+hourly ceilings, refusing if any request or byte budget is spent; so
+anything that reaches DNS spends one of the message's URLs, a request is
+counted in the hour it is made, and what another fetch spent while this
+one waited counts. A redirect's hop is admitted the same way once it
+holds its host slot, a request of both hourly ceilings but no URL of the
 message: counting hops there would leave a newsletter behind a CDN
-redirect half its images, and a message is still bounded at 240 requests.
-Bytes are reserved before each read from the message's, the account's
-and the overall budget at once, so concurrent fetches never overshoot
-one together; a known length past what is left is refused unread. The
-hourly windows are fixed: an hour from the first request in each. The
-deadline, 30 seconds, starts once a fetch holds one of the four overall
-slots and one of its first host's two; waiting for those is bounded by
-the caller's context alone. A redirect's wait for its next host's slot
-is inside the deadline. The overall slot is always taken first and a
-host's is never held while waiting, so a redirect onto a busy host can't
-deadlock. `Content-Type` must be exactly one header whose media type is
-the sniffed one, so `image/jpg` is refused. An empty body sniffs as text
-and is `type`. Code: `internal/imgproxy`; the shared host vectors are
+redirect half its images, and a message is still bounded at 240
+requests. A redirect's body is never read. No byte is read without a
+reservation from the message's, the account's and the overall budget at
+once, so concurrent fetches never overshoot one together. With a
+declared length the read stops there: a length past what is left is
+refused unread, and one that is exactly what is left succeeds. Without
+one, a body that reaches the end of any byte budget is `budget`, even if
+it would have ended there: the ceiling is strict and never passed by a
+byte, and only another byte would tell the end from more. A read that
+finds a budget's last bytes reserved by another read in flight is
+refused the same way. The hourly windows are fixed: an hour from the
+first thing spent in each, and a refused attempt starts none. A rollover
+makes a new window; a read's bytes belong to the hour that reserved
+them, and what it doesn't use goes back to that hour's windows, never
+the next's. The deadline, 30 seconds, starts once a fetch holds one of
+the four overall slots and one of its first host's two; waiting for
+those is bounded by the caller's context alone. A redirect's wait for
+its next host's slot is inside the deadline. The overall slot is always
+taken first and a host's is never held while waiting, so a redirect onto
+a busy host can't deadlock. `Content-Type` must be exactly one header
+whose media type is the sniffed one, so `image/jpg` is refused. An empty
+body sniffs as text and is `type`. A fetched image is bytes whose first
+bytes sniff as one of four types, not a validated image. Code:
+`internal/imgproxy`; the shared host vectors are
 `testdata/trackers/vectors.json`, read by its `TestVectors` and by
 web/trackers.test.js.
 

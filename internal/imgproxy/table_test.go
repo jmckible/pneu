@@ -104,3 +104,26 @@ func TestTableFraming(t *testing.T) {
 		t.Error("nil table matched")
 	}
 }
+
+// TestNonASCIIHosts: the matcher's domain is ASCII host names, all either
+// caller passes. A host with any other byte matches nothing, rather than
+// what Go's Unicode lowercasing makes of it (mailframe.js's differs).
+func TestNonASCIIHosts(t *testing.T) {
+	tab := shipped(t)
+	for ascii, other := range map[string]string{
+		"pixel.watch":     "pİxel.watch",     // İ: Go lowers it to i
+		"mltrk.io":        "mltrK.io",        // the Kelvin sign: Go lowers it to k
+		"MLTRK.IO":        "MLTRK.IO",        //
+		"list-manage.com": "lİst-manage.com", // a redirector
+	} {
+		if !tab.Drop(ascii) && !tab.Redirector(ascii) {
+			t.Errorf("%s: no match", ascii)
+		}
+		if tab.Drop(other) || tab.Redirector(other) {
+			t.Errorf("%q matched", other)
+		}
+	}
+	if h, ok := normHost("A.Example.COM.."); !ok || h != "a.example.com" {
+		t.Errorf("normHost: %q %v", h, ok)
+	}
+}

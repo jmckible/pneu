@@ -10,32 +10,44 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   through its `Fetch`; nothing else gains a fetch of mail's URLs.
 - The contract holds on every hop, before DNS: `https`, `unsub.WebURLOK`
   (no userinfo, no IP literal in any spelling), port absent or 443, at most
-  2,048 bytes, and not a `drop` host or a redirector of trackers.js. Then
-  every A answer is `unsub.PublicIPv4` (no IPv6 at all), the first is dialled,
-  pinned, on a transport made for that hop alone, and the dialer's
-  `Control` (`controlPublic`) checks the socket's address again. A redirect
-  is followed by hand, three at most, and its target meets the whole
-  contract again with a fresh resolve. The request is a GET with one
-  constant User-Agent and `Accept`: no cookie, Referer, Accept-Language or
-  compression.
+  2,048 bytes as given and as Go writes it, and not a `drop` host or a
+  redirector of trackers.js. Then every A answer is `unsub.PublicIPv4` (no
+  IPv6), the first is dialled, pinned, and `controlPublic` checks the
+  socket's address again. Redirects are followed by hand, three at most,
+  each target held to the whole contract with a fresh resolve. A GET with
+  one constant User-Agent and `Accept`; no cookie, Referer or compression.
+- Each hop owns its connection, as webpush's sends do: the fetcher dials
+  and runs the handshake (ALPN `http/1.1` only) under the fetch's context
+  and deadline, and a transport made for that one request gets it once
+  (`DialTLSContext`, `req.Close`). It reads nothing before the first write
+  (Go logs, quoted, bytes that come before a request) and ignores the
+  transport's deadlines. The fetcher closes the raw socket when the hop is
+  over, before it releases the host slot: never let a transport dial for a
+  hop, or drain one (Go drains up to 256 KiB of an unread body).
 - No config, environment variable or exported knob moves an address, adds
   a host or loosens the contract; `Limits` sets only the hourly ceilings.
   Tests replace resolve, dial, the address policy, TLS roots and the clock
   through the `Fetcher`'s unexported fields, and never reach a real host:
-  httptest TLS servers on loopback only. `controlPublic` is tested directly.
+  TLS servers on loopback only. `controlPublic` is tested directly.
 - A URL, a host and a Go error are mail content: none reaches a log, a page
   or status.json. The package logs nothing; a fetch returns the image or a
   category constant, and no exported function returns an error that could
   carry a URL (`*url.Error` does). Keep it so when wiring it in.
 - What is kept is the bytes as they came and our type for them (PNG, JPEG,
   GIF or WebP, sniffed, the header agreeing), never the remote's header and
-  never SVG.
-- Budgets are spent per hop and on failure, and past a ceiling a fetch
-  returns `budget` at once; nothing queues but the wait for a slot, which
-  the caller's context bounds.
+  never SVG. They are bytes whose first bytes sniff so, not a validated
+  image (`GIF89a` and then anything passes): whatever serves them keeps
+  our type, `nosniff` and the image-destination check, and nothing else
+  treats them as safe.
+- Budgets are spent per hop and on failure. A hop is admitted atomically
+  once its slots are held, just before DNS, so a wait spends nothing; past
+  a ceiling a fetch returns `budget` at once, and only a slot is waited
+  for. No byte is read without a reservation, and a refund goes to the
+  hourly window that lent it.
 - The table is trackers.js, the one file: Go reads its bytes
   (`ParseTable`), never a copy. `ParseTable` and mailframe.js's
   `checkTrackers` accept the same tables and give the same answer for
-  every host; testdata/trackers/vectors.json holds them together, read by
+  every ASCII host name, all either caller passes (Go's matches no other);
+  testdata/trackers/vectors.json holds them together, read by
   `TestVectors` and web/trackers.test.js. A change to either matcher or
   validator changes both and gains a vector.

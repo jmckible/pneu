@@ -1,10 +1,13 @@
 package imgproxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,9 +47,13 @@ type env struct {
 	f   *Fetcher
 
 	mu      sync.Mutex
-	answers map[string][]netip.Addr
+	to      string                    // where the dial to 127.0.0.1:443 goes
+	rcvbuf  int                       // the dialled socket's receive buffer, when set
+	answers map[string][]netip.Addr   // a host's answer, every lookup
+	next    map[string][][]netip.Addr // a host's answers, one a lookup, before answers
 	queried []string
 	dialed  []string
+	conns   []*trackConn
 	reqs    []*http.Request
 	now     time.Time
 
@@ -53,7 +61,8 @@ type env struct {
 }
 
 func newEnv(t *testing.T, h http.HandlerFunc) *env {
-	e := &env{t: t, answers: map[string][]netip.Addr{}, now: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)}
+	e := &env{t: t, answers: map[string][]netip.Addr{}, next: map[string][][]netip.Addr{},
+		now: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)}
 	e.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.hits.Add(1)
 		e.mu.Lock()
@@ -61,9 +70,43 @@ func newEnv(t *testing.T, h http.HandlerFunc) *env {
 		e.mu.Unlock()
 		h(w, r)
 	}))
-	t.Cleanup(e.srv.Close)
+	e.to = e.srv.Listener.Addr().String()
+	// Closing the connections first ends a handler held on a gate when a
+	// test fails before opening it: Close waits for every handler.
+	t.Cleanup(func() { e.srv.CloseClientConnections(); e.srv.Close() })
 	e.f = e.fetcher(shipped(t), Limits{})
 	return e
+}
+
+// gate is a channel handlers wait on (held), and its opener, which the
+// test's cleanup also runs.
+func gate(t *testing.T) (chan struct{}, func()) {
+	ch := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(ch) }) }
+	t.Cleanup(open)
+	return ch, open
+}
+
+// held waits for ch, or reports false once the request is gone.
+func held(r *http.Request, ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
+}
+
+// trackConn is a dialled socket that records whether it was closed.
+type trackConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func (c *trackConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
 }
 
 func (e *env) fetcher(tab *Table, l Limits) *Fetcher {
@@ -72,6 +115,10 @@ func (e *env) fetcher(tab *Table, l Limits) *Fetcher {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.queried = append(e.queried, host)
+		if q := e.next[strings.ToLower(host)]; len(q) > 0 {
+			e.next[strings.ToLower(host)] = q[1:]
+			return q[0], nil
+		}
 		if a, ok := e.answers[strings.ToLower(host)]; ok {
 			if a == nil {
 				return nil, errors.New("no such host")
@@ -83,13 +130,29 @@ func (e *env) fetcher(tab *Table, l Limits) *Fetcher {
 	f.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		e.mu.Lock()
 		e.dialed = append(e.dialed, network+" "+addr)
+		to, rcvbuf := e.to, e.rcvbuf
 		e.mu.Unlock()
 		if network != "tcp4" || addr != "127.0.0.1:443" {
-			return nil, errors.New("test dialer: unexpected address")
+			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("test dialer: unexpected address")}
 		}
 		// Only the port moves: httptest can't listen on 443.
 		var d net.Dialer
-		return d.DialContext(ctx, "tcp4", e.srv.Listener.Addr().String())
+		if rcvbuf > 0 {
+			d.Control = func(_, _ string, rc syscall.RawConn) error {
+				var err error
+				rc.Control(func(fd uintptr) { err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, rcvbuf) })
+				return err
+			}
+		}
+		c, err := d.DialContext(ctx, "tcp4", to)
+		if err != nil {
+			return nil, err
+		}
+		tc := &trackConn{Conn: c}
+		e.mu.Lock()
+		e.conns = append(e.conns, tc)
+		e.mu.Unlock()
+		return tc, nil
 	}
 	f.allowed = func(a netip.Addr) bool { return a == public || unsub.PublicIPv4(a) }
 	f.tls = e.srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
@@ -119,12 +182,98 @@ func (e *env) fetch(raw string) Result {
 
 func (e *env) waitHits(n int32) {
 	e.t.Helper()
+	e.waitFor(func() bool { return e.hits.Load() >= n }, "hits")
+}
+
+func (e *env) waitFor(cond func() bool, what string) {
+	e.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for e.hits.Load() < n {
+	for !cond() {
 		if time.Now().After(deadline) {
-			e.t.Fatalf("%d hits, waited for %d", e.hits.Load(), n)
+			e.t.Fatalf("waited for %s", what)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// waiting is how many fetches hold or wait for host's slots.
+func (e *env) waiting(host string) int {
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	if hs := e.f.hosts[host]; hs != nil {
+		return hs.users
+	}
+	return 0
+}
+
+// spentIn reads a window under the fetcher's lock.
+func (e *env) spentIn(w *window) (int, int64) {
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	return w.reqs, w.bytes
+}
+
+// windows are the account's window and the overall one, as they are.
+func (e *env) windows(account string) (*window, *window) {
+	e.f.mu.Lock()
+	defer e.f.mu.Unlock()
+	return e.f.accounts[account], e.f.all
+}
+
+func (e *env) queriesFor(host string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, q := range e.queried {
+		if q == host {
+			n++
+		}
+	}
+	return n
+}
+
+// rawTLS answers on a loopback listener of its own, with the env's
+// certificate, in place of httptest's server: serve runs on each
+// connection after its handshake. The env's dial goes there.
+func (e *env) rawTLS(serve func(*tls.Conn)) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { ln.Close() })
+	cfg := e.srv.TLS.Clone()
+	e.mu.Lock()
+	e.to = ln.Addr().String()
+	e.mu.Unlock()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				tc := tls.Server(c, cfg)
+				tc.SetDeadline(time.Now().Add(5 * time.Second))
+				if tc.Handshake() == nil {
+					serve(tc)
+				}
+			}()
+		}
+	}()
+}
+
+// readHead reads a request's head off c.
+func readHead(c io.Reader) bool {
+	br := bufio.NewReader(c)
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return false
+		}
+		if line == "\r\n" {
+			return true
+		}
 	}
 }
 
@@ -153,10 +302,38 @@ func redirectTo(code int, loc string) http.HandlerFunc {
 	}
 }
 
+// heldImage answers a PNG with no declared length once ch opens, and says
+// nothing before: no header, so nothing is reserved while it waits.
+func heldImage(ch chan struct{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if held(r, ch) {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(pngBytes)
+			w.(http.Flusher).Flush()
+		}
+	}
+}
+
+// heldBody sends a PNG's header at once and its body, no length
+// declared, once ch opens: the reader reserves and waits.
+func heldBody(ch chan struct{}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		if held(r, ch) {
+			w.Write(pngBytes)
+		}
+	}
+}
+
 func TestContractRefusedBeforeDNS(t *testing.T) {
 	e := newEnv(t, image("image/png", pngBytes))
 	long := "https://example.com/" + strings.Repeat("a", maxURLBytes-len("https://example.com/")+1)
+	// Short as sent by the sender, over the limit as Go writes it.
+	spaces := "https://example.com/" + strings.Repeat(" ", 700)
 	cases := map[string]string{
+		spaces:                                  CatRefusedAddress,
 		"https://a@example.com/x":               CatRefusedAddress,
 		"https://93.184.216.34/x":               CatRefusedAddress,
 		"https://127.1/x":                       CatRefusedAddress,
@@ -217,6 +394,17 @@ func TestNoTable(t *testing.T) {
 	}
 	if r := e.fetch("https://example.com/x.png"); r.Cat != CatNoTable {
 		t.Errorf("Fetch: %q", r.Cat)
+	}
+	if q, _ := e.counts(); q != 0 {
+		t.Errorf("%d queries", q)
+	}
+	// A table ParseTable didn't make is none.
+	e.f = e.fetcher(&Table{}, Limits{})
+	if c := e.f.Check("https://mltrk.io/p.gif"); c != CatNoTable {
+		t.Errorf("zero Table, Check: %q", c)
+	}
+	if r := e.fetch("https://example.com/x.png"); r.Cat != CatNoTable {
+		t.Errorf("zero Table, Fetch: %q", r.Cat)
 	}
 	if q, _ := e.counts(); q != 0 {
 		t.Errorf("%d queries", q)
@@ -292,12 +480,15 @@ func TestRequestHeaders(t *testing.T) {
 	if r.Method != "GET" || r.Host != "img.example.com" || r.URL.RequestURI() != "/a/b.png?w=1" || r.ProtoMajor != 1 {
 		t.Errorf("request %s %s %s %s", r.Method, r.Host, r.URL.RequestURI(), r.Proto)
 	}
+	if r.TLS == nil || r.TLS.ServerName != "img.example.com" || r.TLS.NegotiatedProtocol != "http/1.1" {
+		t.Errorf("TLS %+v", r.TLS)
+	}
 	var names []string
 	for k := range r.Header {
 		names = append(names, k)
 	}
 	slices.Sort(names)
-	// Connection: close is the transport's, from DisableKeepAlives.
+	// Connection: close is the transport's, from req.Close.
 	if !slices.Equal(names, []string{"Accept", "Connection", "User-Agent"}) {
 		t.Errorf("headers %v", r.Header)
 	}
@@ -421,47 +612,64 @@ func TestRedirects(t *testing.T) {
 		"/ip":     redirectTo(302, "https://127.0.0.1/png"),
 		"/long":   redirectTo(302, "/"+strings.Repeat("a", maxURLBytes)),
 		"/none":   func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(302) },
+		"/empty":  redirectTo(302, ""),
+		"/frag":   redirectTo(302, "#x"),
 		"/two": func(w http.ResponseWriter, r *http.Request) {
 			w.Header()["Location"] = []string{"/png", "/png"}
 			w.WriteHeader(302)
 		},
 		"/c0": redirectTo(302, "/c1"), "/c1": redirectTo(302, "/c2"), "/c2": redirectTo(302, "/c3"), "/c3": image("image/png", pngBytes),
 		"/d0": redirectTo(302, "/d1"), "/d1": redirectTo(302, "/d2"), "/d2": redirectTo(302, "/d3"), "/d3": redirectTo(302, "/d4"),
-		"/d4": image("image/png", pngBytes),
+		"/d4":   image("image/png", pngBytes),
+		"/flip": redirectTo(302, "/png"),
 	}))
 	e.answers["lan.example.com"] = []netip.Addr{netip.MustParseAddr("192.168.1.10")}
+	ex, cdn, pin := "example.com", "cdn.example.com", "tcp4 127.0.0.1:443"
 	type want struct {
 		cat   string
 		hits  int32
-		path  string // the last request's
-		hosts []string
+		path  string   // the last request's
+		hosts []string // every lookup, in order
+		dials []string // nil: one to the pinned answer per request
 	}
-	for path, w := range map[string]want{
-		"/dir/a":  {CatOK, 2, "/dir/b?x=1", []string{"example.com", "example.com"}},
-		"/301":    {CatOK, 2, "/png", nil},
-		"/302":    {CatOK, 2, "/png", nil},
-		"/303":    {CatOK, 2, "/png", nil},
-		"/307":    {CatOK, 2, "/png", nil},
-		"/308":    {CatOK, 2, "/png", nil},
-		"/cdn":    {CatOK, 2, "/png", []string{"example.com", "cdn.example.com"}},
-		"/scheme": {CatOK, 2, "/png", []string{"example.com", "cdn.example.com"}},
-		"/lan":    {CatRefusedAddress, 1, "/lan", []string{"example.com", "lan.example.com"}},
-		"/listed": {CatRefusedListed, 1, "/listed", []string{"example.com"}},
-		"/redir":  {CatRefusedListed, 1, "/redir", []string{"example.com"}},
-		"/http":   {CatRefusedAddress, 1, "/http", []string{"example.com"}},
-		"/port":   {CatRefusedPort, 1, "/port", []string{"example.com"}},
-		"/ip":     {CatRefusedAddress, 1, "/ip", []string{"example.com"}},
-		"/long":   {CatRefusedAddress, 1, "/long", []string{"example.com"}},
-		"/none":   {CatRedirect, 1, "/none", nil},
-		"/two":    {CatRedirect, 1, "/two", nil},
-		"/c0":     {CatOK, 4, "/c3", nil},
-		"/d0":     {CatRedirect, 4, "/d3", nil},
-	} {
+	cases := map[string]want{
+		"/dir/a":  {CatOK, 2, "/dir/b?x=1", []string{ex, ex}, nil},
+		"/301":    {CatOK, 2, "/png", []string{ex, ex}, nil},
+		"/302":    {CatOK, 2, "/png", []string{ex, ex}, nil},
+		"/303":    {CatOK, 2, "/png", []string{ex, ex}, nil},
+		"/307":    {CatOK, 2, "/png", []string{ex, ex}, nil},
+		"/308":    {CatOK, 2, "/png", []string{ex, ex}, nil},
+		"/cdn":    {CatOK, 2, "/png", []string{ex, cdn}, nil},
+		"/scheme": {CatOK, 2, "/png", []string{ex, cdn}, nil},
+		"/lan":    {CatRefusedAddress, 1, "/lan", []string{ex, "lan.example.com"}, nil},
+		"/listed": {CatRefusedListed, 1, "/listed", []string{ex}, nil},
+		"/redir":  {CatRefusedListed, 1, "/redir", []string{ex}, nil},
+		"/http":   {CatRefusedAddress, 1, "/http", []string{ex}, nil},
+		"/port":   {CatRefusedPort, 1, "/port", []string{ex}, nil},
+		"/ip":     {CatRefusedAddress, 1, "/ip", []string{ex}, nil},
+		"/long":   {CatRefusedAddress, 1, "/long", []string{ex}, nil},
+		"/none":   {CatRedirect, 1, "/none", []string{ex}, nil},
+		"/empty":  {CatRedirect, 1, "/empty", []string{ex}, nil},
+		"/frag":   {CatRedirect, 1, "/frag", []string{ex}, nil},
+		"/two":    {CatRedirect, 1, "/two", []string{ex}, nil},
+		"/c0":     {CatOK, 4, "/c3", []string{ex, ex, ex, ex}, nil},
+		"/d0":     {CatRedirect, 4, "/d3", []string{ex, ex, ex, ex}, nil},
+		// The answer changes between lookups: one lookup a hop, and each
+		// hop dials its own answer.
+		"https://flip.example.com/flip": {CatConnect, 1, "/flip", []string{"flip.example.com", "flip.example.com"},
+			[]string{pin, "tcp4 1.1.1.1:443"}},
+	}
+	for path, w := range cases {
 		e.hits.Store(0)
 		e.mu.Lock()
 		e.reqs, e.queried, e.dialed = nil, nil, nil
+		e.next["flip.example.com"] = [][]netip.Addr{{public}, {netip.MustParseAddr("1.1.1.1")}}
 		e.mu.Unlock()
-		r := e.fetch("https://example.com" + path)
+		raw := path
+		if !strings.HasPrefix(raw, "https://") {
+			raw = "https://example.com" + path
+		}
+		r := e.fetch(raw)
 		if r.Cat != w.cat || e.hits.Load() != w.hits {
 			t.Errorf("%s: %q after %d requests, want %q after %d", path, r.Cat, e.hits.Load(), w.cat, w.hits)
 			continue
@@ -470,12 +678,24 @@ func TestRedirects(t *testing.T) {
 		if last := e.reqs[len(e.reqs)-1]; last.URL.RequestURI() != w.path {
 			t.Errorf("%s: last request %s", path, last.URL.RequestURI())
 		}
-		if w.hosts != nil && !slices.Equal(e.queried, w.hosts) {
-			t.Errorf("%s: resolved %v", path, e.queried)
+		if !slices.Equal(e.queried, w.hosts) {
+			t.Errorf("%s: resolved %v, want %v", path, e.queried, w.hosts)
 		}
-		// One fresh resolve per hop, and a dial only for what was allowed.
-		if len(e.dialed) != int(w.hits) {
-			t.Errorf("%s: %d dials", path, len(e.dialed))
+		dials := w.dials
+		if dials == nil {
+			dials = slices.Repeat([]string{pin}, int(w.hits))
+		}
+		if !slices.Equal(e.dialed, dials) {
+			t.Errorf("%s: dialed %v, want %v", path, e.dialed, dials)
+		}
+		// Each request's TLS named the host it went to.
+		for _, q := range e.reqs {
+			if q.TLS == nil || q.TLS.ServerName != q.Host {
+				t.Errorf("%s: SNI for %s: %+v", path, q.Host, q.TLS)
+			}
+		}
+		if path == "/cdn" && (e.reqs[0].TLS.ServerName != ex || e.reqs[1].TLS.ServerName != cdn) {
+			t.Errorf("/cdn: SNI %s then %s", e.reqs[0].TLS.ServerName, e.reqs[1].TLS.ServerName)
 		}
 		e.mu.Unlock()
 	}
@@ -484,16 +704,12 @@ func TestRedirects(t *testing.T) {
 func TestDeadline(t *testing.T) {
 	defer func(d time.Duration) { fetchWait = d }(fetchWait)
 	fetchWait = 300 * time.Millisecond
-	release := make(chan struct{})
-	defer close(release)
+	release, _ := gate(t)
 	e := newEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Write(pngBytes[:20])
 		w.(http.Flusher).Flush()
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
+		held(r, release)
 	})
 	start := time.Now()
 	if r := e.fetch("https://example.com/stall"); r.Cat != CatTimeout {
@@ -504,17 +720,59 @@ func TestDeadline(t *testing.T) {
 	}
 }
 
-func TestMessageBudget(t *testing.T) {
+// TestDeadlineOverChain: one deadline over every hop, though each hop
+// alone is well inside it.
+func TestDeadlineOverChain(t *testing.T) {
+	defer func(d time.Duration) { fetchWait = d }(fetchWait)
+	fetchWait = 500 * time.Millisecond
+	slow := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(200 * time.Millisecond):
+				next(w, r)
+			case <-r.Context().Done():
+			}
+		}
+	}
 	e := newEnv(t, routes(map[string]http.HandlerFunc{
-		"/png":   image("image/png", pngBytes),
-		"/html":  image("image/png", htmlBytes),
-		"/redir": redirectTo(302, "/png"),
+		"/s0": slow(redirectTo(302, "/s1")), "/s1": slow(redirectTo(302, "/s2")),
+		"/s2": slow(redirectTo(302, "/s3")), "/s3": slow(image("image/png", pngBytes)),
+	}))
+	start := time.Now()
+	if r := e.fetch("https://example.com/s0"); r.Cat != CatTimeout {
+		t.Errorf("chain past the deadline: %q", r.Cat)
+	}
+	if d := time.Since(start); d > fetchWait+time.Second {
+		t.Errorf("took %v", d)
+	}
+	if n := e.hits.Load(); n < 2 || n > 3 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestMessageBudget(t *testing.T) {
+	png := int64(len(pngBytes))
+	e := newEnv(t, routes(map[string]http.HandlerFunc{
+		"/png":  image("image/png", pngBytes),
+		"/html": image("image/png", htmlBytes),
+		"/redir": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "/png")
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(302)
+			w.Write(bytes.Repeat([]byte("x"), 1000))
+		},
 		"/chunked": func(w http.ResponseWriter, r *http.Request) {
 			image("image/png", pngBytes)(w, r)
 			w.(http.Flusher).Flush()
 		},
 	}))
 	ctx := context.Background()
+	used := func(m *MessageBudget, urls int, b int64, what string) {
+		t.Helper()
+		if u, n := m.Used(); u != urls || n != b {
+			t.Errorf("%s: used %d URLs %d bytes, want %d and %d", what, u, n, urls, b)
+		}
+	}
 
 	m := NewMessageBudget(MaxURLs-1, 0)
 	if r := e.f.Fetch(ctx, "work", m, "https://example.com/png"); r.Cat != CatOK {
@@ -523,48 +781,186 @@ func TestMessageBudget(t *testing.T) {
 	if r := e.f.Fetch(ctx, "work", m, "https://example.com/png"); r.Cat != CatBudget {
 		t.Errorf("61st: %q", r.Cat)
 	}
-	if u, b := m.Used(); u != MaxURLs || b != int64(len(pngBytes)) || e.hits.Load() != 1 {
-		t.Errorf("used %d URLs %d bytes, %d requests", u, b, e.hits.Load())
+	used(m, MaxURLs, png, "60 URLs")
+	if e.hits.Load() != 1 {
+		t.Errorf("%d requests", e.hits.Load())
 	}
 
 	// Failures spend: a 404 a URL, a wrong type its bytes. A redirect's hop
-	// spends no URL of the message, but its bytes count.
+	// spends no URL of the message, and its body is never read.
 	m = NewMessageBudget(0, 0)
 	e.f.Fetch(ctx, "work", m, "https://example.com/missing")
 	e.f.Fetch(ctx, "work", m, "https://example.com/html")
-	e.f.Fetch(ctx, "work", m, "https://example.com/redir")
-	if u, b := m.Used(); u != 3 || b != int64(len(htmlBytes)+len(pngBytes)) {
-		t.Errorf("used %d URLs %d bytes", u, b)
+	if r := e.f.Fetch(ctx, "work", m, "https://example.com/redir"); r.Cat != CatOK {
+		t.Errorf("redirect with a body: %q", r.Cat)
 	}
+	used(m, 3, int64(len(htmlBytes))+png, "failures")
 
-	// Bytes: a known length past what is left is refused unread; an unknown
-	// one is cut where the budget ends.
+	// A known length past what is left is refused unread.
 	m = NewMessageBudget(0, MaxMessageBytes-50)
 	hits := e.hits.Load()
-	if r := e.f.Fetch(ctx, "work", m, "https://example.com/png"); r.Cat != CatBudget {
+	if r := e.f.Fetch(ctx, "work", m, "https://example.com/png"); r.Cat != CatBudget || e.hits.Load() != hits+1 {
 		t.Errorf("over the message's bytes: %q", r.Cat)
 	}
-	if _, b := m.Used(); b != MaxMessageBytes-50 || e.hits.Load() != hits+1 {
-		t.Errorf("read %d", b)
-	}
+	used(m, 1, MaxMessageBytes-50, "known length")
+	// An unknown one is cut where the budget ends, and not a byte past it.
 	if r := e.f.Fetch(ctx, "work", m, "https://example.com/chunked"); r.Cat != CatBudget {
 		t.Errorf("chunked over the message's bytes: %q", r.Cat)
 	}
-	if _, b := m.Used(); b < MaxMessageBytes {
-		t.Errorf("chunked read only %d", b)
-	}
+	used(m, 2, MaxMessageBytes, "unknown length")
 	hits = e.hits.Load()
 	if r := e.f.Fetch(ctx, "work", m, "https://example.com/png"); r.Cat != CatBudget || e.hits.Load() != hits {
 		t.Errorf("spent message: %q", r.Cat)
 	}
-	// Exactly what is left is enough.
-	m = NewMessageBudget(0, MaxMessageBytes-int64(len(pngBytes)))
-	if r := e.f.Fetch(ctx, "work", m, "https://example.com/chunked"); r.Cat != CatOK {
+	used(m, 2, MaxMessageBytes, "spent")
+
+	// A declared length that is exactly what is left is enough.
+	m = NewMessageBudget(0, MaxMessageBytes-png)
+	if r := e.f.Fetch(ctx, "work", m, "https://example.com/png"); r.Cat != CatOK {
 		t.Errorf("exact fit: %q", r.Cat)
 	}
+	used(m, 1, MaxMessageBytes, "exact fit")
+	// Without one, reaching the end of the budget is past it: the body may
+	// have ended there, but only another byte would say so.
+	m = NewMessageBudget(0, MaxMessageBytes-png)
+	if r := e.f.Fetch(ctx, "work", m, "https://example.com/chunked"); r.Cat != CatBudget {
+		t.Errorf("exact fit, no length: %q", r.Cat)
+	}
+	used(m, 1, MaxMessageBytes, "exact fit, no length")
+
 	if r := e.f.Fetch(ctx, "work", nil, "https://example.com/png"); r.Cat != CatBudget {
 		t.Errorf("nil budget: %q", r.Cat)
 	}
+}
+
+// TestConcurrentReaders: readers sharing one nearly spent message budget
+// together never spend past it.
+func TestConcurrentReaders(t *testing.T) {
+	release, open := gate(t)
+	e := newEnv(t, heldImage(release))
+	m := NewMessageBudget(0, MaxMessageBytes-150)
+	results := make(chan string, 4)
+	for _, h := range []string{"a", "b", "c", "d"} {
+		go func() {
+			results <- e.f.Fetch(context.Background(), "work", m, "https://"+h+".example.com/held").Cat
+		}()
+	}
+	e.waitHits(4)
+	open()
+	ok := 0
+	for range 4 {
+		switch c := <-results; c {
+		case CatOK:
+			ok++
+		case CatBudget:
+		default:
+			t.Errorf("reader: %q", c)
+		}
+	}
+	// Never past the ceiling. A reader that finds the last bytes reserved
+	// by another is refused, and the other may give some back, so less can
+	// be spent; never less than the image that came whole.
+	if u, b := m.Used(); ok > 1 || u != 4 || b > MaxMessageBytes || b < MaxMessageBytes-150+int64(ok*len(pngBytes)) {
+		t.Errorf("%d images, used %d URLs %d bytes", ok, u, b)
+	}
+}
+
+// TestAdmission: a fetch is admitted once it holds its slots, just before
+// DNS, so what was spent while it waited counts.
+func TestAdmission(t *testing.T) {
+	slow, openSlow := gate(t)
+	body, openBody := gate(t)
+	e := newEnv(t, routes(map[string]http.HandlerFunc{
+		"/slow": heldImage(slow),
+		"/held": heldImage(body),
+		"/png":  image("image/png", pngBytes),
+	}))
+	ctx := context.Background()
+	png := int64(len(pngBytes))
+
+	// A spent message starts no hourly window.
+	if r := e.f.Fetch(ctx, "work", NewMessageBudget(MaxURLs, 0), "https://example.com/png"); r.Cat != CatBudget {
+		t.Errorf("spent: %q", r.Cat)
+	}
+	if a, all := e.windows("work"); a != nil || all != nil {
+		t.Error("a refusal started a window")
+	}
+
+	// One fetch holds a slot of b and another its second; a third, on the
+	// same message, waits. The second spends the message's last bytes, and
+	// the third is refused once it has a slot, before DNS.
+	m := NewMessageBudget(0, MaxMessageBytes-png)
+	filler := make(chan string, 1)
+	go func() { filler <- e.fetch("https://b.example.com/slow").Cat }()
+	e.waitHits(1)
+	second := make(chan string, 1)
+	go func() { second <- e.f.Fetch(ctx, "work", m, "https://b.example.com/held").Cat }()
+	e.waitHits(2)
+	third := make(chan string, 1)
+	go func() { third <- e.f.Fetch(ctx, "work", m, "https://b.example.com/png").Cat }()
+	e.waitFor(func() bool { return e.waiting("b.example.com") == 3 }, "the third to wait")
+	openBody()
+	if c := <-second; c != CatBudget {
+		t.Errorf("second: %q", c)
+	}
+	if c := <-third; c != CatBudget {
+		t.Errorf("third: %q", c)
+	}
+	if n := e.queriesFor("b.example.com"); n != 2 {
+		t.Errorf("%d lookups of b", n)
+	}
+	if u, b := m.Used(); u != 1 || b != MaxMessageBytes {
+		t.Errorf("used %d URLs %d bytes", u, b)
+	}
+	openSlow()
+	if c := <-filler; c != CatOK {
+		t.Errorf("filler: %q", c)
+	}
+
+}
+
+// TestRedirectAdmission: a redirect's hop waits for b while another fetch
+// spends the message; the hop is refused, with no lookup and no request.
+func TestRedirectAdmission(t *testing.T) {
+	slow, openSlow := gate(t)
+	e := newEnv(t, routes(map[string]http.HandlerFunc{
+		"/slow": heldImage(slow),
+		"/png":  image("image/png", pngBytes),
+		"/to-b": redirectTo(302, "https://b.example.com/png"),
+	}))
+	ctx := context.Background()
+	png := int64(len(pngBytes))
+	m := NewMessageBudget(0, MaxMessageBytes-png)
+	fillers := make(chan string, 2)
+	for range 2 {
+		go func() { fillers <- e.fetch("https://b.example.com/slow").Cat }()
+	}
+	e.waitHits(2)
+	redirected := make(chan string, 1)
+	go func() { redirected <- e.f.Fetch(ctx, "work", m, "https://a.example.com/to-b").Cat }()
+	e.waitFor(func() bool { return e.waiting("b.example.com") == 3 }, "the redirect to wait")
+	if r := e.f.Fetch(ctx, "work", m, "https://c.example.com/png"); r.Cat != CatOK {
+		t.Errorf("spender: %q", r.Cat)
+	}
+	openSlow()
+	if c := <-redirected; c != CatBudget {
+		t.Errorf("redirect: %q", c)
+	}
+	for range 2 {
+		if c := <-fillers; c != CatOK {
+			t.Errorf("filler: %q", c)
+		}
+	}
+	if n := e.queriesFor("b.example.com"); n != 2 || e.hits.Load() != 4 {
+		t.Errorf("%d lookups of b, %d requests", n, e.hits.Load())
+	}
+	e.mu.Lock()
+	for _, q := range e.reqs {
+		if q.Host == "b.example.com" && q.URL.Path == "/png" {
+			t.Error("the redirect's hop was requested")
+		}
+	}
+	e.mu.Unlock()
 }
 
 func TestHourlyRequests(t *testing.T) {
@@ -640,12 +1036,9 @@ func TestHourlyBytes(t *testing.T) {
 }
 
 func TestConcurrency(t *testing.T) {
-	release := make(chan struct{})
+	release, open := gate(t)
 	e := newEnv(t, routes(map[string]http.HandlerFunc{
-		"/slow": func(w http.ResponseWriter, r *http.Request) {
-			<-release
-			image("image/png", pngBytes)(w, r)
-		},
+		"/slow": heldImage(release),
 		"/png":  image("image/png", pngBytes),
 		"/to-b": redirectTo(302, "https://b.example.com/png"),
 	}))
@@ -677,6 +1070,10 @@ func TestConcurrency(t *testing.T) {
 	// of its first host, and finishes once the host frees one.
 	start("https://a.example.com/to-b")
 	e.waitHits(4)
+	e.waitFor(func() bool { return e.waiting("b.example.com") == 4 }, "the redirect to wait for b")
+	if n := e.waiting("a.example.com"); n != 0 {
+		t.Errorf("the redirect holds a's slot while it waits: %d", n)
+	}
 	// Four overall: with all four taken, a fifth gives up when its caller does.
 	short, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	if r := e.f.Fetch(short, "work", NewMessageBudget(0, 0), "https://d.example.com/png"); r.Cat != CatBusy {
@@ -686,7 +1083,7 @@ func TestConcurrency(t *testing.T) {
 	if n := e.hits.Load(); n != 4 {
 		t.Errorf("%d requests", n)
 	}
-	close(release)
+	open()
 	wg.Wait()
 	close(results)
 	for c := range results {
@@ -702,32 +1099,367 @@ func TestConcurrency(t *testing.T) {
 }
 
 func TestConcurrencyOverall(t *testing.T) {
-	release := make(chan struct{})
-	e := newEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		<-release
-		image("image/png", pngBytes)(w, r)
-	})
+	release, open := gate(t)
+	e := newEnv(t, heldImage(release))
 	var wg sync.WaitGroup
+	results := make(chan string, 4)
 	for _, h := range []string{"a", "b", "c", "d"} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if r := e.fetch("https://" + h + ".example.com/slow"); r.Cat != CatOK {
-				t.Errorf("%s: %q", h, r.Cat)
-			}
+			results <- e.fetch("https://" + h + ".example.com/slow").Cat
 		}()
 	}
 	e.waitHits(4)
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	if r := e.f.Fetch(ctx, "work", NewMessageBudget(0, 0), "https://e.example.com/slow"); r.Cat != CatBusy {
+	// Giving up on a slot spends nothing.
+	m := NewMessageBudget(3, 1000)
+	if r := e.f.Fetch(ctx, "work", m, "https://e.example.com/slow"); r.Cat != CatBusy {
 		t.Errorf("fifth host: %q", r.Cat)
+	}
+	if u, b := m.Used(); u != 3 || b != 1000 {
+		t.Errorf("busy spent: %d URLs %d bytes", u, b)
 	}
 	if n := e.hits.Load(); n != 4 {
 		t.Errorf("%d requests at once", n)
 	}
-	close(release)
+	open()
 	wg.Wait()
+	close(results)
+	for c := range results {
+		if c != CatOK {
+			t.Errorf("after release: %q", c)
+		}
+	}
+}
+
+// TestHourlyRefunds: a read that reserved in one hour and finishes in
+// the next gives back what it didn't use to the hour that lent it, so the
+// new hour's spending stands. The account's and the overall window start
+// half an hour apart.
+func TestHourlyRefunds(t *testing.T) {
+	first, openFirst := gate(t)
+	second, openSecond := gate(t)
+	png := int64(len(pngBytes))
+	e := newEnv(t, routes(map[string]http.HandlerFunc{
+		"/png":    image("image/png", pngBytes),
+		"/first":  heldBody(first),
+		"/second": heldBody(second),
+	}))
+	ctx := context.Background()
+	get := func(path string) string {
+		return e.f.Fetch(ctx, "work", NewMessageBudget(0, 0), "https://example.com"+path).Cat
+	}
+	start := func(path string) chan string {
+		c := make(chan string, 1)
+		go func() { c <- get(path) }()
+		return c
+	}
+	// 9:00: another account starts the overall window.
+	if c := e.f.Fetch(ctx, "personal", NewMessageBudget(0, 0), "https://example.com/png").Cat; c != CatOK {
+		t.Fatalf("personal: %q", c)
+	}
+	// 9:30: work's window starts, and a read reserves and waits.
+	e.advance(30 * time.Minute)
+	a := start("/first")
+	e.waitFor(func() bool {
+		w, _ := e.windows("work")
+		if w == nil {
+			return false
+		}
+		_, b := e.spentIn(w)
+		return b > 0
+	}, "the read to reserve")
+	acct, oldAll := e.windows("work")
+	// 10:05: the overall window has rolled, work's hasn't.
+	e.advance(35 * time.Minute)
+	if c := get("/png"); c != CatOK {
+		t.Fatalf("10:05: %q", c)
+	}
+	openFirst()
+	if c := <-a; c != CatOK {
+		t.Fatalf("held read: %q", c)
+	}
+	w, all := e.windows("work")
+	if w != acct || all == oldAll {
+		t.Fatal("windows didn't roll as staggered")
+	}
+	if r, b := e.spentIn(all); r != 1 || b != png {
+		t.Errorf("new overall window: %d requests %d bytes, want 1 and %d", r, b, png)
+	}
+	if r, b := e.spentIn(acct); r != 2 || b != 2*png {
+		t.Errorf("work's window: %d requests %d bytes, want 2 and %d", r, b, 2*png)
+	}
+	if r, b := e.spentIn(oldAll); r != 2 || b != 2*png {
+		t.Errorf("old overall window: %d requests %d bytes, want 2 and %d", r, b, 2*png)
+	}
+
+	// 10:20: a read reserves in work's 9:30 window and the 10:05 one; at
+	// 10:35 work's rolls and the overall doesn't.
+	e.advance(15 * time.Minute)
+	c := start("/second")
+	e.waitFor(func() bool { _, b := e.spentIn(acct); return b > 2*png }, "the second read to reserve")
+	e.advance(15 * time.Minute)
+	if c := get("/png"); c != CatOK {
+		t.Fatalf("10:35: %q", c)
+	}
+	openSecond()
+	if r := <-c; r != CatOK {
+		t.Fatalf("second held read: %q", r)
+	}
+	w, all2 := e.windows("work")
+	if w == acct || all2 != all {
+		t.Fatal("windows didn't roll as staggered")
+	}
+	if r, b := e.spentIn(w); r != 1 || b != png {
+		t.Errorf("new work window: %d requests %d bytes, want 1 and %d", r, b, png)
+	}
+	if r, b := e.spentIn(acct); r != 3 || b != 3*png {
+		t.Errorf("old work window: %d requests %d bytes, want 3 and %d", r, b, 3*png)
+	}
+	if r, b := e.spentIn(all); r != 3 || b != 3*png {
+		t.Errorf("overall window: %d requests %d bytes, want 3 and %d", r, b, 3*png)
+	}
+}
+
+func TestTrailers(t *testing.T) {
+	e := newEnv(t, routes(map[string]http.HandlerFunc{
+		"/declared": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Trailer", "Content-Range")
+			w.Write(pngBytes)
+			w.(http.Flusher).Flush()
+			w.Header().Set("Content-Range", "bytes 0-107/1000")
+		},
+		"/undeclared": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(pngBytes)
+			w.(http.Flusher).Flush()
+			w.Header().Set(http.TrailerPrefix+"Content-Type", "text/html")
+		},
+		"/none": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(pngBytes)
+			w.(http.Flusher).Flush()
+		},
+	}))
+	for path, want := range map[string]string{"/declared": CatProtocol, "/undeclared": CatProtocol, "/none": CatOK} {
+		if r := e.fetch("https://example.com" + path); r.Cat != want {
+			t.Errorf("%s: %q, want %q", path, r.Cat, want)
+		}
+	}
+}
+
+// TestHopClosed: an answer refused unread, its body long, chunked and
+// with no Connection: close, isn't drained: the fetch closes the socket
+// before it returns, and the server gets out no more than the sockets'
+// buffers hold, far below the 256 KiB Go's transport would drain.
+func TestHopClosed(t *testing.T) {
+	for name, c := range map[string]struct{ head, cat string }{
+		"redirect": {"HTTP/1.1 302 Found\r\nLocation: https://pixel.watch/o.gif\r\n", CatRefusedListed},
+		"refused":  {"HTTP/1.1 404 Not Found\r\nContent-Type: image/png\r\n", "http-4xx"},
+		"type":     {"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip\r\n", CatEncoding},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, nil)
+			e.rcvbuf = 4096
+			wrote := make(chan int, 1)
+			chunk := []byte("1000\r\n" + strings.Repeat("a", 4096) + "\r\n")
+			e.rawTLS(func(tc *tls.Conn) {
+				tc.NetConn().(*net.TCPConn).SetWriteBuffer(4096)
+				if !readHead(tc) {
+					wrote <- -1
+					return
+				}
+				if _, err := io.WriteString(tc, c.head+"Transfer-Encoding: chunked\r\n\r\n"); err != nil {
+					wrote <- -1
+					return
+				}
+				n := 0
+				for n < 4<<20 {
+					k, err := tc.Write(chunk)
+					n += k
+					if err != nil {
+						break
+					}
+				}
+				wrote <- n
+			})
+			if r := e.fetch("https://example.com/x"); r.Cat != c.cat {
+				t.Errorf("%q, want %q", r.Cat, c.cat)
+			}
+			e.mu.Lock()
+			for _, conn := range e.conns {
+				if !conn.closed.Load() {
+					t.Error("a socket open after Fetch returned")
+				}
+			}
+			e.mu.Unlock()
+			select {
+			case n := <-wrote:
+				if n < 0 || n > 64<<10 {
+					t.Errorf("server wrote %d bytes after the head", n)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("the server is still writing")
+			}
+		})
+	}
+}
+
+// TestUnsolicitedNotLogged: bytes a server sends before any request never
+// reach the standard logger, which Go's transport would hand them to,
+// quoted. The one test that touches the global logger: not parallel.
+func TestUnsolicitedNotLogged(t *testing.T) {
+	var buf syncBuffer
+	defer func(w io.Writer, flags int) { log.SetOutput(w); log.SetFlags(flags) }(log.Writer(), log.Flags())
+	log.SetOutput(&buf)
+	e := newEnv(t, nil)
+	e.rawTLS(func(tc *tls.Conn) {
+		io.WriteString(tc, "unsolicited secret.example.com\r\n\r\n")
+		io.Copy(io.Discard, tc)
+	})
+	for range 20 {
+		if r := e.fetch("https://example.com/x"); r.Cat != CatProtocol {
+			t.Errorf("%q", r.Cat)
+		}
+	}
+	if s := buf.String(); s != "" {
+		t.Errorf("logged: %s", s)
+	}
+}
+
+// TestHopConnWaitsForWrite is the property the test above can only
+// sample, the transport's race being narrow: what the server sends first
+// is read only once the request is being written.
+func TestHopConnWaitsForWrite(t *testing.T) {
+	e := newEnv(t, nil)
+	e.rawTLS(func(tc *tls.Conn) {
+		io.WriteString(tc, "early")
+		io.Copy(io.Discard, tc)
+	})
+	connect := func() *hopConn {
+		c, err := e.f.connect(context.Background(), "example.com", "127.0.0.1:443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	read := func(c *hopConn) chan error {
+		done := make(chan error, 1)
+		go func() {
+			b := make([]byte, 5)
+			_, err := io.ReadFull(c, b)
+			if err == nil && string(b) != "early" {
+				err = errors.New("read " + string(b))
+			}
+			done <- err
+		}()
+		return done
+	}
+	c := connect()
+	done := read(c)
+	select {
+	case err := <-done:
+		t.Fatalf("read before any write: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	c.Write([]byte("GET"))
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	c.Close()
+	// Closed before any write, a read ends without reading.
+	c = connect()
+	done = read(c)
+	c.Close()
+	if err := <-done; !errors.Is(err, net.ErrClosed) {
+		t.Errorf("read after close: %v", err)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// TestCancelConnect: the caller's cancellation ends a fetch in its dial
+// and in its TLS handshake, which the fetch runs itself under its own
+// context, and leaves no slot taken.
+func TestCancelConnect(t *testing.T) {
+	clean := func(e *env) {
+		t.Helper()
+		if n := len(e.f.global); n != 0 {
+			t.Errorf("%d overall slots taken", n)
+		}
+		e.f.mu.Lock()
+		if n := len(e.f.hosts); n != 0 {
+			t.Errorf("%d hosts in the map", n)
+		}
+		e.f.mu.Unlock()
+	}
+	fetch := func(e *env) string {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(100*time.Millisecond, cancel)
+		start := time.Now()
+		r := e.f.Fetch(ctx, "work", NewMessageBudget(0, 0), "https://example.com/x.png")
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("took %v", d)
+		}
+		return r.Cat
+	}
+
+	e := newEnv(t, image("image/png", pngBytes))
+	e.f.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: ctx.Err()}
+	}
+	if c := fetch(e); c != CatTimeout {
+		t.Errorf("dial: %q", c)
+	}
+	clean(e)
+
+	// A server that accepts and never answers the handshake.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	gone := make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.Copy(io.Discard, c)
+		close(gone)
+	}()
+	e = newEnv(t, image("image/png", pngBytes))
+	e.to = ln.Addr().String()
+	if c := fetch(e); c != CatTimeout {
+		t.Errorf("handshake: %q", c)
+	}
+	clean(e)
+	select {
+	case <-gone:
+	case <-time.After(2 * time.Second):
+		t.Error("the socket outlived the fetch")
+	}
 }
 
 func TestControlPublic(t *testing.T) {

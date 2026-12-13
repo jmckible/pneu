@@ -16,6 +16,7 @@ import (
 type Table struct {
 	pixels []pixelRule
 	redirs []*regexp.Regexp
+	ok     bool // ParseTable made it: New refuses any other
 }
 
 type pixelRule struct {
@@ -112,6 +113,7 @@ func compile(v any) (*Table, error) {
 	if !drops || len(tab.redirs) == 0 {
 		return nil, errTable
 	}
+	tab.ok = true
 	return tab, nil
 }
 
@@ -142,18 +144,30 @@ func hostRule(v any, seen map[string]bool) (*regexp.Regexp, bool) {
 	return regexp.MustCompile(`(?:^|\.)` + strings.Replace(regexp.QuoteMeta(h), "#", "[0-9]*", 1) + `$`), true
 }
 
-func normHost(h string) string {
-	return strings.TrimRight(strings.ToLower(h), ".")
+// normHost lowercases an ASCII host name and drops its trailing dots. A
+// host with any byte past ASCII is no host name, and the table names
+// none: Unicode case mappings differ between Go and JavaScript.
+func normHost(h string) (string, bool) {
+	b := []byte(h)
+	for i, c := range b {
+		switch {
+		case c >= 0x80:
+			return "", false
+		case 'A' <= c && c <= 'Z':
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return strings.TrimRight(string(b), "."), true
 }
 
 // Drop reports whether the longest pixel entry matching host (of two as
 // long, a drop entry) is a drop entry: a host that serves nothing but
 // pixels.
 func (t *Table) Drop(host string) bool {
-	if t == nil {
+	h, ok := normHost(host)
+	if t == nil || !ok {
 		return false
 	}
-	h := normHost(host)
 	var best *pixelRule
 	for i := range t.pixels {
 		p := &t.pixels[i]
@@ -169,10 +183,10 @@ func (t *Table) Drop(host string) bool {
 
 // Redirector reports whether a redirector entry matches host.
 func (t *Table) Redirector(host string) bool {
-	if t == nil {
+	h, ok := normHost(host)
+	if t == nil || !ok {
 		return false
 	}
-	h := normHost(host)
 	for _, re := range t.redirs {
 		if re.MatchString(h) {
 			return true

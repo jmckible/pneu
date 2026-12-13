@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -37,7 +38,7 @@ const (
 	CatNoTable        = "no-table"        // the fetcher has no valid trackers table
 	CatBudget         = "budget"          // a message, hourly or byte budget is spent
 	CatBusy           = "busy"            // the caller gave up waiting for a slot
-	CatRedirect       = "redirect"        // a fourth redirect, or not exactly one Location
+	CatRedirect       = "redirect"        // a fourth redirect, or not exactly one Location, or one empty or only a fragment
 	CatPartial        = "partial"         // 206, or a 200 with Content-Range
 	CatEncoding       = "encoding"        // a Content-Encoding other than identity
 	CatSize           = "size"            // over MaxImageBytes
@@ -65,7 +66,11 @@ const (
 // shorter one.
 var fetchWait = 30 * time.Second
 
-var errBudget = errors.New("imgproxy: budget")
+var (
+	errBudget  = errors.New("imgproxy: budget")
+	errOneConn = errors.New("imgproxy: a hop has one connection")
+	errProto   = errors.New("imgproxy: a protocol other than HTTP/1.1")
+)
 
 // Result is a fetch's outcome: on CatOK the bytes as they came and our
 // type for them, never the remote's header.
@@ -93,7 +98,7 @@ type Fetcher struct {
 	mu       sync.Mutex
 	hosts    map[string]*hostSlots
 	accounts map[string]*window
-	all      window
+	all      *window
 }
 
 type hostSlots struct {
@@ -101,8 +106,12 @@ type hostSlots struct {
 	users int
 }
 
-// New makes a fetcher. A nil table refuses every URL with CatNoTable.
+// New makes a fetcher. A nil table, or one ParseTable didn't make,
+// refuses every URL with CatNoTable.
 func New(t *Table, l Limits) *Fetcher {
+	if t != nil && !t.ok {
+		t = nil
+	}
 	d := &net.Dialer{Control: controlPublic}
 	return &Fetcher{
 		table:  t,
@@ -153,21 +162,27 @@ func (f *Fetcher) check(raw string) (*url.URL, string) {
 	if h := u.Hostname(); f.table.Drop(h) || f.table.Redirector(h) {
 		return nil, CatRefusedListed
 	}
+	// What is sent is the URL as Go writes it, which escapes what the
+	// sender left raw.
+	if len(u.String()) > maxURLBytes {
+		return nil, CatRefusedAddress
+	}
 	return u, CatOK
 }
 
 // Fetch fetches one image of a message for account, spending its budget.
-// A refusal by the URL contract spends nothing; anything that gets as far
-// as DNS spends one of the message's URLs, a request of the hourly
-// ceilings for each hop, and every byte read, whether or not it ends in
-// an image. Past a ceiling it returns CatBudget at once. Waiting for a
-// slot is bounded by ctx alone.
+// A refusal by the URL contract spends nothing, and neither does giving up
+// on a slot. A hop is admitted once its slots are held, just before DNS:
+// the first spends one of the message's URLs, and every hop a request of
+// the hourly ceilings; every byte read is spent, whether or not it ends
+// in an image. Past a ceiling it returns CatBudget at once. Waiting for
+// the first slots is bounded by ctx alone.
 func (f *Fetcher) Fetch(ctx context.Context, account string, m *MessageBudget, rawURL string) Result {
 	u, cat := f.check(rawURL)
 	if cat != CatOK {
 		return Result{Cat: cat}
 	}
-	if m == nil || !f.startURL(account, m) {
+	if m == nil || f.spent(account, m) {
 		return Result{Cat: CatBudget}
 	}
 	select {
@@ -182,8 +197,14 @@ func (f *Fetcher) Fetch(ctx context.Context, account string, m *MessageBudget, r
 	if !ok {
 		return Result{Cat: CatBusy}
 	}
+	if !f.admit(account, m, true) {
+		release()
+		return Result{Cat: CatBudget}
+	}
 	dctx, cancel := context.WithTimeout(ctx, fetchWait)
 	defer cancel()
+	// done closes the hop's socket, always before its host slot is
+	// released: nothing is read from a sender's server after that.
 	for hop := 0; ; hop++ {
 		resp, done, cat := f.request(dctx, u)
 		if cat != CatOK {
@@ -199,7 +220,7 @@ func (f *Fetcher) Fetch(ctx context.Context, account string, m *MessageBudget, r
 		locs := resp.Header.Values("Location")
 		done()
 		release()
-		if hop == maxRedirects || len(locs) != 1 {
+		if hop == maxRedirects || len(locs) != 1 || locs[0] == "" || locs[0][0] == '#' {
 			return Result{Cat: CatRedirect}
 		}
 		next, err := u.Parse(locs[0])
@@ -209,11 +230,12 @@ func (f *Fetcher) Fetch(ctx context.Context, account string, m *MessageBudget, r
 		if u, cat = f.check(next.String()); cat != CatOK {
 			return Result{Cat: cat}
 		}
-		if !f.startHop(account) {
-			return Result{Cat: CatBudget}
-		}
 		if release, ok = f.hostSlot(dctx, u.Hostname()); !ok {
 			return Result{Cat: CatTimeout}
+		}
+		if !f.admit(account, m, false) {
+			release()
+			return Result{Cat: CatBudget}
 		}
 	}
 }
@@ -228,7 +250,7 @@ func redirect(code int) bool {
 
 // hostSlot waits for one of a host's maxPerHost slots.
 func (f *Fetcher) hostSlot(ctx context.Context, host string) (func(), bool) {
-	host = normHost(host)
+	host, _ = normHost(host) // ASCII: the contract has passed it
 	f.mu.Lock()
 	hs := f.hosts[host]
 	if hs == nil {
@@ -254,8 +276,11 @@ func (f *Fetcher) hostSlot(ctx context.Context, host string) (func(), bool) {
 }
 
 // request makes one hop: resolve once, refuse unless every answer is
-// allowed, and GET over a transport made for this hop alone, dialling
-// only the first answer.
+// allowed, dial the first and run the TLS handshake on it here, under
+// ctx (a transport detaches its own dials from the request's context),
+// and GET over a transport made for this hop alone that has that one
+// connection and can get no other. The returned func closes the socket
+// and then the rest; on an error request has done that itself.
 func (f *Fetcher) request(ctx context.Context, u *url.URL) (*http.Response, func(), string) {
 	host := u.Hostname()
 	addrs, err := f.resolve(ctx, host)
@@ -273,8 +298,60 @@ func (f *Fetcher) request(ctx context.Context, u *url.URL) (*http.Response, func
 			return nil, nil, CatRefusedAddress
 		}
 	}
-	pinned := netip.AddrPortFrom(addrs[0].Unmap(), 443).String()
+	conn, err := f.connect(ctx, host, netip.AddrPortFrom(addrs[0].Unmap(), 443).String())
+	if err != nil {
+		return nil, nil, unsub.ErrCategory(ctx, err)
+	}
+	slot := new(atomic.Pointer[hopConn])
+	slot.Store(conn)
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errOneConn
+		},
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			if c := slot.Swap(nil); c != nil {
+				return c, nil
+			}
+			return nil, errOneConn
+		},
+		MaxResponseHeaderBytes: maxRespHeader,
+		DisableKeepAlives:      true,
+		DisableCompression:     true,
+	}
+	fail := func() { conn.Close(); tr.CloseIdleConnections() }
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		fail()
+		return nil, nil, CatRefusedAddress
+	}
+	req.Header = http.Header{"User-Agent": {UserAgent}, "Accept": {accept}}
+	// The read loop neither drains a closed body nor keeps the connection.
+	req.Close = true
+	// RoundTrip, not a Client: no jar, no Referer, and no redirect followed
+	// but by the loop in Fetch.
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		fail()
+		return nil, nil, unsub.ErrCategory(ctx, err)
+	}
+	return resp, func() { conn.Close(); resp.Body.Close(); tr.CloseIdleConnections() }, CatOK
+}
 
+// connect dials addr, the pinned answer, and runs the TLS handshake for
+// host offering HTTP/1.1 alone, both under ctx, with ctx's deadline on
+// the socket.
+func (f *Fetcher) connect(ctx context.Context, host, addr string) (*hopConn, error) {
+	raw, err := f.dial(ctx, "tcp4", addr)
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if err := raw.SetDeadline(dl); err != nil {
+			raw.Close()
+			return nil, err
+		}
+	}
 	var tc *tls.Config
 	if f.tls != nil {
 		tc = f.tls.Clone()
@@ -282,33 +359,66 @@ func (f *Fetcher) request(ctx context.Context, u *url.URL) (*http.Response, func
 		tc = &tls.Config{}
 	}
 	tc.ServerName = host
+	tc.NextProtos = []string{"http/1.1"}
 	tc.MinVersion = tls.VersionTLS12
-	tr := &http.Transport{
-		Proxy: nil,
-		// The name is ignored: DNS was answered once, above, and vetted.
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return f.dial(ctx, "tcp4", pinned)
-		},
-		TLSClientConfig:        tc,
-		MaxResponseHeaderBytes: maxRespHeader,
-		DisableKeepAlives:      true,
-		DisableCompression:     true,
+	c := tls.Client(raw, tc)
+	if err := c.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		tr.CloseIdleConnections()
-		return nil, nil, CatRefusedAddress
+	if p := c.ConnectionState().NegotiatedProtocol; p != "" && p != "http/1.1" {
+		raw.Close()
+		return nil, errProto
 	}
-	req.Header = http.Header{"User-Agent": {UserAgent}, "Accept": {accept}}
-	// RoundTrip, not a Client: no jar, no Referer, and no redirect followed
-	// but by the loop in Fetch.
-	resp, err := tr.RoundTrip(req)
-	if err != nil {
-		tr.CloseIdleConnections()
-		return nil, nil, unsub.ErrCategory(ctx, err)
-	}
-	return resp, func() { resp.Body.Close(); tr.CloseIdleConnections() }, CatOK
+	return &hopConn{tc: c, raw: raw, wrote: make(chan struct{}), closed: make(chan struct{})}, nil
 }
+
+// hopConn is a hop's connection as its transport sees it.
+//
+//   - Nothing is read before the first write. The transport starts
+//     reading as soon as it has the connection, before it counts the
+//     request it will send, and logs, quoted, bytes that arrive in that
+//     gap (persistConn.readLoopPeekFailLocked). Once a write has begun
+//     the transport is expecting an answer, and what arrives is read as
+//     one.
+//   - Deadlines are the fetch's, on the socket: the transport's
+//     Set*Deadline calls change nothing.
+//   - Close closes the socket without TLS's close_notify, whose write
+//     would take a deadline of its own.
+type hopConn struct {
+	tc        *tls.Conn
+	raw       net.Conn
+	wrote     chan struct{}
+	wroteOnce sync.Once
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (c *hopConn) Read(p []byte) (int, error) {
+	select {
+	case <-c.wrote:
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
+	return c.tc.Read(p)
+}
+
+func (c *hopConn) Write(p []byte) (int, error) {
+	c.wroteOnce.Do(func() { close(c.wrote) })
+	return c.tc.Write(p)
+}
+
+func (c *hopConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.raw.Close()
+}
+
+func (c *hopConn) LocalAddr() net.Addr                  { return c.raw.LocalAddr() }
+func (c *hopConn) RemoteAddr() net.Addr                 { return c.raw.RemoteAddr() }
+func (c *hopConn) SetDeadline(time.Time) error          { return nil }
+func (c *hopConn) SetReadDeadline(time.Time) error      { return nil }
+func (c *hopConn) SetWriteDeadline(time.Time) error     { return nil }
+func (c *hopConn) ConnectionState() tls.ConnectionState { return c.tc.ConnectionState() }
 
 // answer judges a non-redirect answer and reads its body.
 func (f *Fetcher) answer(ctx context.Context, account string, m *MessageBudget, resp *http.Response) Result {
@@ -323,18 +433,26 @@ func (f *Fetcher) answer(ctx context.Context, account string, m *MessageBudget, 
 			return Result{Cat: CatEncoding}
 		}
 	}
+	// Trailers are headers no check above has seen. Go moves a chunked
+	// answer's declared Trailer into resp.Trailer and keeps any other's.
+	if len(resp.Trailer) > 0 || len(resp.Header.Values("Trailer")) > 0 {
+		return Result{Cat: CatProtocol}
+	}
 	if resp.ContentLength > MaxImageBytes {
 		return Result{Cat: CatSize}
 	}
 	if resp.ContentLength > f.remaining(account, m) {
 		return Result{Cat: CatBudget}
 	}
-	body, err := io.ReadAll(io.LimitReader(&meter{f: f, account: account, m: m, r: resp.Body}, MaxImageBytes+1))
+	body, err := io.ReadAll(io.LimitReader(&meter{f: f, account: account, m: m, r: resp.Body, left: resp.ContentLength}, MaxImageBytes+1))
 	if err != nil {
 		if errors.Is(err, errBudget) {
 			return Result{Cat: CatBudget}
 		}
 		return Result{Cat: unsub.ErrCategory(ctx, err)}
+	}
+	if len(resp.Trailer) > 0 {
+		return Result{Cat: CatProtocol}
 	}
 	if len(body) > MaxImageBytes {
 		return Result{Cat: CatSize}
@@ -355,31 +473,43 @@ func (f *Fetcher) answer(ctx context.Context, account string, m *MessageBudget, 
 	return Result{Cat: CatOK, Type: typ, Body: body}
 }
 
-// meter spends the byte budgets as a body is read, reserving each read
-// before it happens.
+// meter spends the byte budgets as a body is read: nothing is read but
+// what a reservation covers. With a declared length it stops there and
+// says EOF itself, so a body that fits exactly never asks for more.
+// Without one, a read that fills a reservation a budget cut short ends
+// the body as errBudget, even if the body would have ended there: the
+// ceiling is never passed by a byte, and telling the end from one byte
+// more would take reading it.
 type meter struct {
 	f       *Fetcher
 	account string
 	m       *MessageBudget
 	r       io.Reader
+	left    int64 // of the declared length; negative for none
 }
 
 func (r *meter) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	n := r.f.reserve(r.account, r.m, int64(len(p)))
-	if n == 0 {
-		// Spent: a body that has ended is still whole, one byte more isn't.
-		var b [1]byte
-		k, err := r.r.Read(b[:])
-		if k > 0 {
-			r.f.charge(r.account, r.m, int64(k))
-			return 0, errBudget
+	want := int64(len(p))
+	if r.left >= 0 {
+		if r.left == 0 {
+			return 0, io.EOF
 		}
-		return 0, err
+		want = min(want, r.left)
 	}
-	k, err := r.r.Read(p[:n])
-	r.f.refund(r.account, r.m, n-int64(k))
+	res := r.f.reserve(r.account, r.m, want)
+	if res.n == 0 {
+		return 0, errBudget
+	}
+	k, err := r.r.Read(p[:res.n])
+	r.f.refund(res, r.m, res.n-int64(k))
+	if r.left >= 0 {
+		r.left -= int64(k)
+	}
+	if res.n < want && int64(k) == res.n {
+		return k, errBudget
+	}
 	return k, err
 }
