@@ -71,10 +71,21 @@ func TestReloadOffJoins(t *testing.T) {
 	if p := e.state("personal"); p.State != control.PushOff || p.Generation != snap.Generation {
 		t.Fatalf("after off: %+v", p)
 	}
+	e.m.mu.Lock()
+	n := len(e.m.draining)
+	e.m.mu.Unlock()
+	if n != 0 {
+		t.Fatal("acked with a worker still draining")
+	}
+	// Joined, so nothing of personal's can call again. The fake logs a
+	// request when its handler runs, and one sent before the ack can land
+	// after it: at most one per loop, as each has one request out at a
+	// time. A worker that outlived the join would pull every fake second.
 	pulls, watches := e.subCalls(google.OpPull, "personal"), e.watchCalls("personal")
 	e.advance(WatchEvery+time.Hour, time.Minute)
-	if e.subCalls(google.OpPull, "personal") != pulls || e.watchCalls("personal") != watches {
-		t.Fatal("called Google for an off account after the ack")
+	if e.subCalls(google.OpPull, "personal") > pulls+Pulls || e.watchCalls("personal") > watches+1 {
+		t.Fatalf("called Google for an off account after the ack: pulls %d -> %d, watches %d -> %d",
+			pulls, e.subCalls(google.OpPull, "personal"), watches, e.watchCalls("personal"))
 	}
 	e.m.mu.Lock()
 	same := e.m.workers["work"] == work

@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -280,6 +281,17 @@ func (e *env) watched(account string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.f.watched
+}
+
+// refreshes counts token refreshes made with the refresh token tok.
+func (e *env) refreshes(tok string) int {
+	n := 0
+	for _, r := range e.f.Requests() {
+		if r.Op == google.OpRefresh && strings.Contains(string(r.Body), "refresh_token="+url.QueryEscape(tok)) {
+			n++
+		}
+	}
+	return n
 }
 
 // subCalls counts requests of op on account's subscription.

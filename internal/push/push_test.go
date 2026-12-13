@@ -351,12 +351,16 @@ func TestOwnerRefreshAheadAndScopes(t *testing.T) {
 	if n := ownerRefreshes(); n != 1 {
 		t.Fatalf("%d owner refreshes for 4 pulls: want one shared", n)
 	}
-	e.advance(googletest.TokenLife-RefreshAhead-10*time.Second, time.Minute)
+	// The token was fetched between Epoch and now: the wait for delivering
+	// moves the clock, by more than a few seconds on a loaded machine. So
+	// the margins are taken from those bounds, not from now.
+	got := e.clock.Now()
+	e.advance(googletest.Epoch.Add(googletest.TokenLife-RefreshAhead-10*time.Second).Sub(got), time.Minute)
 	time.Sleep(50 * time.Millisecond)
 	if n := ownerRefreshes(); n != 1 {
 		t.Fatalf("refreshed with more than 5 minutes left: %d", n)
 	}
-	e.advance(20*time.Second, time.Second)
+	e.advance(got.Add(googletest.TokenLife-RefreshAhead+10*time.Second).Sub(e.clock.Now()), time.Second)
 	e.eventually("refreshed ahead", func() bool { return ownerRefreshes() == 2 })
 	time.Sleep(50 * time.Millisecond)
 	if n := ownerRefreshes(); n != 2 {
@@ -424,7 +428,14 @@ func TestMailboxInvalidGrantStopsOne(t *testing.T) {
 	e.start()
 	e.until("watched", func() bool { return e.watchCalls("personal") == 1 && e.watchCalls("work") == 1 })
 	e.f.Revoke(e.addr["personal"])
-	e.pump("personal reauth", time.Hour, WatchEvery+2*time.Hour, e.is("personal", control.PushReauth, control.ReasonMailboxReauth))
+	// Steps well inside a token's hour: a step of an hour between a token
+	// and its use or its ID token's check kills it, and every pull fails.
+	// Once the renewal has asked for a token, its invalid_grant needs no
+	// more fake time, only real.
+	e.pump("personal's renewal asks for a token", 10*time.Minute, WatchEvery+2*time.Hour, func() bool {
+		return e.refreshes(e.mbx["personal"]) == 2
+	})
+	e.eventually("personal reauth", e.is("personal", control.PushReauth, control.ReasonMailboxReauth))
 	time.Sleep(50 * time.Millisecond)
 	pulls := e.subCalls(google.OpPull, "personal")
 	workPulls := e.subCalls(google.OpPull, "work")
