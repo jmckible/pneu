@@ -123,15 +123,16 @@ func (f *Fetcher) over(m *MessageBudget, a, all *window, url bool) bool {
 		r >= f.limits.Requests || b >= f.limits.Bytes
 }
 
-// spent reports whether a fetch would be refused now, spending nothing:
-// the check before waiting for a slot.
-func (f *Fetcher) spent(account string, m *MessageBudget) bool {
+// spent reports whether a hop would be refused now, spending nothing:
+// the check before waiting for a slot, a fetch's first hop (url) or a
+// redirect's.
+func (f *Fetcher) spent(account string, m *MessageBudget, url bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	a, all := f.current(account, f.now())
-	return f.over(m, a, all, true)
+	return f.over(m, a, all, url)
 }
 
 // admit is a hop's admission, once its slots are held and just before
@@ -170,10 +171,12 @@ func (f *Fetcher) remaining(account string, m *MessageBudget) int64 {
 }
 
 // reservation is bytes taken from all three byte budgets before a read,
-// and the hourly windows they came from.
+// and the hourly windows they came from; last when it left one of the
+// budgets at zero.
 type reservation struct {
 	n      int64
 	a, all *window
+	last   bool
 }
 
 // reserve takes up to want bytes of all three byte budgets; refund gives
@@ -190,7 +193,8 @@ func (f *Fetcher) reserve(account string, m *MessageBudget, want int64) reservat
 	a, all := f.current(account, now)
 	_, ab := a.spent()
 	_, b := all.spent()
-	n := min(want, MaxMessageBytes-m.bytes, f.limits.AccountBytes-ab, f.limits.Bytes-b)
+	left := min(MaxMessageBytes-m.bytes, f.limits.AccountBytes-ab, f.limits.Bytes-b)
+	n := min(want, left)
 	if n <= 0 {
 		return reservation{}
 	}
@@ -198,7 +202,7 @@ func (f *Fetcher) reserve(account string, m *MessageBudget, want int64) reservat
 	m.bytes += n
 	a.bytes += n
 	all.bytes += n
-	return reservation{n: n, a: a, all: all}
+	return reservation{n: n, a: a, all: all, last: n == left}
 }
 
 func (f *Fetcher) refund(r reservation, m *MessageBudget, n int64) {

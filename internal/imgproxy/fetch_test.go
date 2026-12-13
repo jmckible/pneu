@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/unsub"
@@ -408,6 +409,14 @@ func TestNoTable(t *testing.T) {
 	}
 	if q, _ := e.counts(); q != 0 {
 		t.Errorf("%d queries", q)
+	}
+	// The fetcher keeps its own copy: overwriting the caller's table later
+	// changes nothing.
+	tab = shipped(t)
+	f := New(tab, Limits{})
+	*tab = Table{}
+	if c := f.Check("https://mltrk.io/p.gif"); c != CatRefusedListed {
+		t.Errorf("overwritten table, Check: %q", c)
 	}
 }
 
@@ -833,6 +842,43 @@ func TestMessageBudget(t *testing.T) {
 	}
 }
 
+// TestMeterExactFit: with no declared length, a body that takes the last
+// byte of a budget is errBudget whether the reader says EOF with those
+// bytes or after them, and the budget stops exactly at its ceiling. One
+// that ends short of it is a body.
+func TestMeterExactFit(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), 512)
+	for name, c := range map[string]struct {
+		r    io.Reader
+		size int64
+		want error
+	}{
+		"with EOF": {iotest.DataErrReader(bytes.NewReader(body)), 512, errBudget},
+		"then EOF": {bytes.NewReader(body), 512, errBudget},
+		"short":    {iotest.DataErrReader(bytes.NewReader(body[:511])), 511, io.EOF},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := New(shipped(t), Limits{})
+			m := NewMessageBudget(0, MaxMessageBytes-512)
+			mt := &meter{f: f, account: "work", m: m, r: c.r, left: -1}
+			p := make([]byte, 512)
+			var got int64
+			var err error
+			for err == nil {
+				var k int
+				k, err = mt.Read(p)
+				got += int64(k)
+			}
+			if err != c.want || got != c.size {
+				t.Errorf("read %d bytes, %v; want %d, %v", got, err, c.size, c.want)
+			}
+			if _, b := m.Used(); b != MaxMessageBytes-512+c.size {
+				t.Errorf("used %d bytes, want %d", b, MaxMessageBytes-512+c.size)
+			}
+		})
+	}
+}
+
 // TestConcurrentReaders: readers sharing one nearly spent message budget
 // together never spend past it.
 func TestConcurrentReaders(t *testing.T) {
@@ -961,6 +1007,32 @@ func TestRedirectAdmission(t *testing.T) {
 		}
 	}
 	e.mu.Unlock()
+}
+
+// TestRedirectSpentBeforeWait: a redirect whose hourly requests are spent
+// is refused before it waits for its next host's slot, with no lookup.
+func TestRedirectSpentBeforeWait(t *testing.T) {
+	slow, _ := gate(t)
+	e := newEnv(t, routes(map[string]http.HandlerFunc{
+		"/slow": heldImage(slow),
+		"/to-b": redirectTo(302, "https://b.example.com/png"),
+	}))
+	e.f = e.fetcher(shipped(t), Limits{AccountRequests: 1})
+	ctx := context.Background()
+	for _, acct := range []string{"f1", "f2"} {
+		go e.f.Fetch(ctx, acct, NewMessageBudget(0, 0), "https://b.example.com/slow")
+	}
+	e.waitHits(2)
+	start := time.Now()
+	if r := e.f.Fetch(ctx, "work", NewMessageBudget(0, 0), "https://a.example.com/to-b"); r.Cat != CatBudget {
+		t.Errorf("redirect: %q", r.Cat)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if n := e.queriesFor("b.example.com"); n != 2 {
+		t.Errorf("%d lookups of b", n)
+	}
 }
 
 func TestHourlyRequests(t *testing.T) {
@@ -1243,10 +1315,26 @@ func TestTrailers(t *testing.T) {
 			w.Write(pngBytes)
 			w.(http.Flusher).Flush()
 		},
+		"/redirect": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "https://example.com/png")
+			w.Header().Set("Trailer", "Content-Range")
+			w.WriteHeader(302)
+			w.Write([]byte("moved"))
+			w.(http.Flusher).Flush()
+			w.Header().Set("Content-Range", "bytes 0-107/1000")
+		},
+		"/png": image("image/png", pngBytes),
 	}))
-	for path, want := range map[string]string{"/declared": CatProtocol, "/undeclared": CatProtocol, "/none": CatOK} {
+	for path, want := range map[string]string{"/declared": CatProtocol, "/undeclared": CatProtocol, "/none": CatOK, "/redirect": CatProtocol} {
 		if r := e.fetch("https://example.com" + path); r.Cat != want {
 			t.Errorf("%s: %q, want %q", path, r.Cat, want)
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, q := range e.reqs {
+		if q.URL.Path == "/png" {
+			t.Error("a redirect declaring trailers was followed")
 		}
 	}
 }
@@ -1335,46 +1423,76 @@ func TestUnsolicitedNotLogged(t *testing.T) {
 // is read only once the request is being written.
 func TestHopConnWaitsForWrite(t *testing.T) {
 	e := newEnv(t, nil)
+	early := make(chan struct{}, 2)
 	e.rawTLS(func(tc *tls.Conn) {
-		io.WriteString(tc, "early")
+		if _, err := io.WriteString(tc, "early"); err == nil {
+			early <- struct{}{}
+		}
 		io.Copy(io.Discard, tc)
 	})
+	within := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("waited for %s", what)
+		}
+	}
+	// connect returns once the server has sent its early bytes, so a read
+	// that didn't wait for a write would find them.
 	connect := func() *hopConn {
+		t.Helper()
 		c, err := e.f.connect(context.Background(), "example.com", "127.0.0.1:443")
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { c.Close() })
+		within(early, "the server's early bytes")
 		return c
 	}
-	read := func(c *hopConn) chan error {
-		done := make(chan error, 1)
+	read := func(c *hopConn) (<-chan struct{}, chan error) {
+		started, done := make(chan struct{}), make(chan error, 1)
 		go func() {
 			b := make([]byte, 5)
+			close(started)
 			_, err := io.ReadFull(c, b)
 			if err == nil && string(b) != "early" {
 				err = errors.New("read " + string(b))
 			}
 			done <- err
 		}()
-		return done
+		return started, done
+	}
+	ended := func(done chan error) error {
+		t.Helper()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("the read never ended")
+			return nil
+		}
 	}
 	c := connect()
-	done := read(c)
+	started, done := read(c)
+	within(started, "the reader")
+	// No signal says the reader is blocked rather than not yet reading:
+	// it has this long to read what it mustn't.
 	select {
 	case err := <-done:
 		t.Fatalf("read before any write: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	c.Write([]byte("GET"))
-	if err := <-done; err != nil {
+	if err := ended(done); err != nil {
 		t.Error(err)
 	}
-	c.Close()
 	// Closed before any write, a read ends without reading.
 	c = connect()
-	done = read(c)
+	started, done = read(c)
+	within(started, "the reader")
 	c.Close()
-	if err := <-done; !errors.Is(err, net.ErrClosed) {
+	if err := ended(done); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("read after close: %v", err)
 	}
 }
@@ -1398,7 +1516,8 @@ func (s *syncBuffer) String() string {
 
 // TestCancelConnect: the caller's cancellation ends a fetch in its dial
 // and in its TLS handshake, which the fetch runs itself under its own
-// context, and leaves no slot taken.
+// context, and leaves no slot taken. It cancels only once the fetch is in
+// the stage.
 func TestCancelConnect(t *testing.T) {
 	clean := func(e *env) {
 		t.Helper()
@@ -1411,24 +1530,35 @@ func TestCancelConnect(t *testing.T) {
 		}
 		e.f.mu.Unlock()
 	}
-	fetch := func(e *env) string {
+	fetch := func(e *env, entered <-chan struct{}) string {
+		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		time.AfterFunc(100*time.Millisecond, cancel)
-		start := time.Now()
-		r := e.f.Fetch(ctx, "work", NewMessageBudget(0, 0), "https://example.com/x.png")
-		if d := time.Since(start); d > 2*time.Second {
-			t.Errorf("took %v", d)
+		res := make(chan string, 1)
+		go func() { res <- e.f.Fetch(ctx, "work", NewMessageBudget(0, 0), "https://example.com/x.png").Cat }()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the fetch never reached the stage")
 		}
-		return r.Cat
+		cancel()
+		select {
+		case c := <-res:
+			return c
+		case <-time.After(2 * time.Second):
+			t.Fatal("the fetch outlived its cancellation")
+			return ""
+		}
 	}
 
 	e := newEnv(t, image("image/png", pngBytes))
+	dialing := make(chan struct{}, 1)
 	e.f.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		dialing <- struct{}{}
 		<-ctx.Done()
 		return nil, &net.OpError{Op: "dial", Net: network, Err: ctx.Err()}
 	}
-	if c := fetch(e); c != CatTimeout {
+	if c := fetch(e, dialing); c != CatTimeout {
 		t.Errorf("dial: %q", c)
 	}
 	clean(e)
@@ -1439,19 +1569,23 @@ func TestCancelConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	gone := make(chan struct{})
+	hello, gone := make(chan struct{}, 1), make(chan struct{})
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
 		defer c.Close()
+		// A TLS record's header: the ClientHello has begun.
+		if _, err := io.ReadFull(c, make([]byte, 5)); err == nil {
+			hello <- struct{}{}
+		}
 		io.Copy(io.Discard, c)
 		close(gone)
 	}()
 	e = newEnv(t, image("image/png", pngBytes))
 	e.to = ln.Addr().String()
-	if c := fetch(e); c != CatTimeout {
+	if c := fetch(e, hello); c != CatTimeout {
 		t.Errorf("handshake: %q", c)
 	}
 	clean(e)

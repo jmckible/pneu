@@ -107,14 +107,17 @@ type hostSlots struct {
 }
 
 // New makes a fetcher. A nil table, or one ParseTable didn't make,
-// refuses every URL with CatNoTable.
+// refuses every URL with CatNoTable. The fetcher keeps its own copy of
+// the table, so a caller that later overwrites *t changes nothing.
 func New(t *Table, l Limits) *Fetcher {
-	if t != nil && !t.ok {
-		t = nil
+	var tab *Table
+	if t != nil && t.ok {
+		c := *t
+		tab = &c
 	}
 	d := &net.Dialer{Control: controlPublic}
 	return &Fetcher{
-		table:  t,
+		table:  tab,
 		limits: l.withDefaults(),
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
@@ -182,7 +185,7 @@ func (f *Fetcher) Fetch(ctx context.Context, account string, m *MessageBudget, r
 	if cat != CatOK {
 		return Result{Cat: cat}
 	}
-	if m == nil || f.spent(account, m) {
+	if m == nil || f.spent(account, m, true) {
 		return Result{Cat: CatBudget}
 	}
 	select {
@@ -211,6 +214,14 @@ func (f *Fetcher) Fetch(ctx context.Context, account string, m *MessageBudget, r
 			release()
 			return Result{Cat: cat}
 		}
+		// Trailers are headers no check has seen, on any answer. Go moves a
+		// chunked answer's declared Trailer into resp.Trailer and keeps any
+		// other's; an undeclared one is seen only once a body is read.
+		if len(resp.Trailer) > 0 || len(resp.Header.Values("Trailer")) > 0 {
+			done()
+			release()
+			return Result{Cat: CatProtocol}
+		}
 		if !redirect(resp.StatusCode) {
 			r := f.answer(dctx, account, m, resp)
 			done()
@@ -229,6 +240,9 @@ func (f *Fetcher) Fetch(ctx context.Context, account string, m *MessageBudget, r
 		}
 		if u, cat = f.check(next.String()); cat != CatOK {
 			return Result{Cat: cat}
+		}
+		if f.spent(account, m, false) {
+			return Result{Cat: CatBudget}
 		}
 		if release, ok = f.hostSlot(dctx, u.Hostname()); !ok {
 			return Result{Cat: CatTimeout}
@@ -433,11 +447,6 @@ func (f *Fetcher) answer(ctx context.Context, account string, m *MessageBudget, 
 			return Result{Cat: CatEncoding}
 		}
 	}
-	// Trailers are headers no check above has seen. Go moves a chunked
-	// answer's declared Trailer into resp.Trailer and keeps any other's.
-	if len(resp.Trailer) > 0 || len(resp.Header.Values("Trailer")) > 0 {
-		return Result{Cat: CatProtocol}
-	}
 	if resp.ContentLength > MaxImageBytes {
 		return Result{Cat: CatSize}
 	}
@@ -476,10 +485,11 @@ func (f *Fetcher) answer(ctx context.Context, account string, m *MessageBudget, 
 // meter spends the byte budgets as a body is read: nothing is read but
 // what a reservation covers. With a declared length it stops there and
 // says EOF itself, so a body that fits exactly never asks for more.
-// Without one, a read that fills a reservation a budget cut short ends
-// the body as errBudget, even if the body would have ended there: the
-// ceiling is never passed by a byte, and telling the end from one byte
-// more would take reading it.
+// Without one, a read that fills a reservation that took a budget's last
+// byte ends the body as errBudget, even if the reader says EOF with those
+// bytes: the ceiling is never passed by a byte, telling the end from one
+// byte more would take reading it, and the answer mustn't depend on how
+// the sender framed its last chunk.
 type meter struct {
 	f       *Fetcher
 	account string
@@ -508,7 +518,7 @@ func (r *meter) Read(p []byte) (int, error) {
 	if r.left >= 0 {
 		r.left -= int64(k)
 	}
-	if res.n < want && int64(k) == res.n {
+	if int64(k) == res.n && (res.n < want || (r.left < 0 && res.last)) {
 		return k, errBudget
 	}
 	return k, err

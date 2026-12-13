@@ -41,9 +41,16 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   treats them as safe.
 - Budgets are spent per hop and on failure. A hop is admitted atomically
   once its slots are held, just before DNS, so a wait spends nothing; past
-  a ceiling a fetch returns `budget` at once, and only a slot is waited
-  for. No byte is read without a reservation, and a refund goes to the
-  hourly window that lent it.
+  a ceiling a fetch, or a redirect before it waits for its next host,
+  returns `budget` at once, and only a slot is waited for. No byte is
+  read without a reservation, and a refund goes to the hourly window that
+  lent it. With no declared length, a body that takes a byte budget's
+  last byte is `budget`, whether or not it ended there. The byte budgets
+  count the decoded response body: headers (16 KiB at most an answer)
+  and chunk framing are not counted.
+- Declared trailers are `protocol` on any answer, a redirect included,
+  before its status is looked at. An undeclared one is seen only on a
+  body that is read, so never on a redirect's.
 - The table is trackers.js, the one file: Go reads its bytes
   (`ParseTable`), never a copy. `ParseTable` and mailframe.js's
   `checkTrackers` accept the same tables and give the same answer for
