@@ -551,8 +551,7 @@ the fetcher with 4b, when the daemon first calls it.
   evidence says the proxy is what matters and links are about 2%):
   1. **Step 3, shrunk,** as one piece with the items owed above: `utm_*`
      and the three unwrap rules (Amazon's `U`, SES's `/L0/`, Barracuda's
-     `a`). It waits for Jordan's answer below; without one, only the
-     owed items are built.
+     `a`). Jordan's fourth decision, below.
   2. **4b and 4c,** once the inbox pass has landed: they change read.go,
      app.js and the harness pages it is changing.
   3. **4d,** prefetch and the phone.
@@ -574,10 +573,14 @@ the fetcher with 4b, when the daemon first calls it.
      the only way to see how often; loosen it only from that count.
 - **Also owed:** the corpus test should not be cacheable (below), and
   AGENTS.md still gives the bare `go test ./testdata/hostile`.
-- **Jordan's, not yet answered** (the first decides step 3): whether to
-  build link cleaning at all, or only the owed fixes; and whether the
-  chip should count layout spacers ("hidden images") or only named
-  services, after a day of real mail.
+- **Jordan's, not yet answered:** whether the chip should count layout
+  spacers ("hidden images") or only named services, after a day of real
+  mail. Asked for a recommendation, the 4a session gave: named services
+  only on the chip's line, the other hidden images kept in its hover
+  list, and no chip for a message that has only unnamed ones. Since
+  step 2 named the large senders' tools, a named chip still appears on
+  most bulk mail, and a count that is on nearly every HTML message says
+  nothing. If taken, it rides with step 3, which edits the same code.
 - **Method:** one fresh Opus agent per piece, in its own git worktree
   (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
@@ -603,3 +606,6 @@ the fetcher with 4b, when the daemon first calls it.
 2. **Old and evicted mail loads on open,** through the proxy (4c).
 3. **An agent may run trackeval on real mail** and read its output, which
    stays hosts, counts and parameter names.
+4. **Link cleaning is built, shrunk** (step 3): `utm_*` stripped and the
+   three unwrap rules the evidence holds, with the fixes owed from
+   step 2's second review.
