@@ -432,6 +432,78 @@ Each step needs the one before.
 Not planned: drafted replies, and any archive, trash or unsubscribe a person
 didn't ask for.
 
+### Where it stands
+
+Paused 2026-12-12 with steps 1 to 4 built, reviewed and running: verdicts
+and rules, the model command, the phone listener with its touch pages, and
+Web Push through to notifications about mail (docs/phone.md's own build
+order, steps 1 to 5; each "As built" section there says what was taken
+and why). A session picking this up starts here.
+
+Not built:
+
+- **The digest** (step 5 here, step 6 in docs/phone.md): one notification
+  at a fixed hour, its own ledger beside `buzzed.json` and `sick.json`.
+  Designed, not started.
+- **Sending from the phone.** Compose and `/send` stay off the phone
+  listener until a phone send is designed; unsubscribe on the phone waits
+  on the same design.
+- **After the digest,** as above: waiting on a reply, the line of what a
+  message wants. Also named in docs/attention.md "Not built": a sweep of
+  Later or Noise, `codex` as a backend.
+
+Built, and owed a check on a real iPhone (the lists are docs/phone.md's
+"On the iPhone (owner's checks)" under each step; what was confirmed on
+the device is recorded there):
+
+- Step 3c, the touch controls: the top bar against iOS's blurred status
+  area, press-and-hold, Undo, Back, search with the keyboard up.
+- Step 3b, mail: images and a PDF, live updates, catching up after the
+  app was in the background, a link opened from another app.
+- Step 5a, the rest: notifications off and on again, `pneu phone reset`.
+- Step 5b, all of it: a real buzz, its tap opening the thread signed in,
+  whether a repeat replaces without a second alert (tag and Topic), the
+  sick-account notification.
+
+The owner's to decide:
+
+- Whether `pneu phone confirm` stays. Its number doesn't hold against
+  script running in the phone's own origin (docs/phone.md, "Accepting a
+  subscription"); it proves the path and stops anything that can't draw
+  on the phone's screen.
+- Whether a GitHub notice at `now` buzzes the phone (it does: one line
+  in `attention.Verdict.Buzzes`).
+- The phone's taste choices: words on the thread's strip, the 500 ms
+  hold, 15 px text, the 10-second toast.
+
+Loose ends, none blocking:
+
+- `push.TestWakeCancelsInFlight` and `client.TestEventsEndToEnd` each
+  failed once under heavy load and were not investigated.
+- The phone's page refuses Trash from Spam and Spam from Trash.
+- The desk's Undo toast takes back the newest action, not its own (the
+  phone's takes its own).
+- A real suspend and resume of the server has never been tested; the
+  wake paths are tested against a stepped clock.
+- A client machine needs `pneu update` to meet this build.
+- From the second review of the buzz (docs/phone.md "As built: step 5b",
+  its review fixes), each judged safe to leave:
+  - Turning notifications off, or confirming a replacement, waits five
+    seconds for the old subscription's sends and then answers anyway. A
+    send still unwinding is cancelled and its last check refuses to
+    transmit, so nothing goes out; only the "joined" claim is early.
+  - A wake resets the arrival queue and the failing clocks after it has
+    joined the old sends, not at the generation change: an arrival
+    queued during that join can be dropped, or a failure from before the
+    sleep counted.
+  - A sick notification checks its observation before the build, not in
+    the final check, so one can cross a recovery by that window.
+  - `phone-notify-confirm` waits two seconds on the control socket and a
+    replacement's join can take five: the command can say "outcome
+    unknown" for a confirmation that succeeded.
+  - The 30-minute failing clock is wall time; a clock stepped back
+    delays the alert. The listener's awake clock would fit.
+
 ## Build order
 
 1. **Substrate** — OAuth clients, `gmi init` both accounts, full pull, one notmuch
