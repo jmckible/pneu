@@ -221,6 +221,8 @@
   goes, so the inbox is usable minutes in, and progress (phase, exact total
   after listing, "complete back to <date>") comes from lieer's own output —
   the resume file only records that a pull is unfinished.
+- **Trackers.** Naming blocked pixels, cleaning links and the image proxy
+  below are designed together in docs/trackers.md (2026-12-13, not built).
 - **Image proxy.** At sync time the server fetches every remote image in new
   inbox mail and serves it from the app origin, as Apple Mail Privacy
   Protection does: every open looks like the same prefetch, so open tracking
