@@ -129,7 +129,7 @@ func classify(index int, raw string) Item {
 		}
 	case it.Web:
 		u, err := url.Parse(raw)
-		if err != nil || !webURLOK(u) {
+		if err != nil || !WebURLOK(u) {
 			return it
 		}
 		it.URL = u
@@ -138,10 +138,10 @@ func classify(index int, raw string) Item {
 	return it
 }
 
-// webURLOK: an http(s) URL with a plain DNS host: no userinfo, no IP
+// WebURLOK: an http(s) URL with a plain DNS host: no userinfo, no IP
 // literal (in any spelling a resolver might accept), no percent-encoding
-// or non-ASCII in the host.
-func webURLOK(u *url.URL) bool {
+// or non-ASCII in the host. internal/imgproxy holds every hop to it too.
+func WebURLOK(u *url.URL) bool {
 	s := strings.ToLower(u.Scheme)
 	if (s != "http" && s != "https") || u.Opaque != "" || u.User != nil || u.Host == "" {
 		return false

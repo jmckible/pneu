@@ -125,7 +125,7 @@ func NewClient() *Client {
 // maxOneClicks run at once), DNS, connect, TLS, headers and body.
 func (c *Client) OneClick(ctx context.Context, rawURL string) string {
 	u, err := url.Parse(rawURL)
-	if err != nil || strings.ToLower(u.Scheme) != "https" || !webURLOK(u) {
+	if err != nil || strings.ToLower(u.Scheme) != "https" || !WebURLOK(u) {
 		return CatRefusedAddress
 	}
 	if p := u.Port(); p != "" && p != "443" {
@@ -198,7 +198,7 @@ func (c *Client) OneClick(ctx context.Context, rawURL string) string {
 	req.Header.Set("User-Agent", UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
-		return errCategory(ctx, err)
+		return ErrCategory(ctx, err)
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, maxRespBody))
 	resp.Body.Close()
@@ -208,8 +208,9 @@ func (c *Client) OneClick(ctx context.Context, rawURL string) string {
 	return "http-" + strconv.Itoa(resp.StatusCode/100) + "xx"
 }
 
-// errCategory names a transport error's category without keeping the error.
-func errCategory(ctx context.Context, err error) string {
+// ErrCategory names a transport error's category without keeping the
+// error; internal/imgproxy's transport failures are named by it too.
+func ErrCategory(ctx context.Context, err error) string {
 	var ne net.Error
 	switch {
 	case ctx.Err() != nil, errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():

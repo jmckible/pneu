@@ -291,6 +291,45 @@ lieer and one-click unsubscribe; modelled on `internal/unsub/oneclick.go`
   (`refused-address`, `type`, `size`, `timeout`, `budget`…), as unsub's
   are.
 
+**As built.** `ParseTable(trackers.js bytes)` gives a `*Table` (`Drop`,
+`Redirector`) or none; `New(table, Limits)` a `*Fetcher`, one for every
+account, refusing everything with `no-table` when the table is nil.
+`Check(url)` is the contract alone, for the POST's and prefetch's own
+vetting. `Fetch(ctx, account, budget, url)` returns a `Result`: `Cat`,
+and on `ok` the bytes as they came and our `Type`. `NewMessageBudget(urls,
+bytes)` starts from what the message has used, and `Used()` reads it back
+for the index. `DefaultLimits()` is 2,000 requests and 512 MiB an hour an
+account, 4,000 and 1 GiB overall; a zero field takes its default, and
+nothing in `internal/config` sets them yet. The categories are
+`refused-address` (not https, not a plain DNS name, over 2,048 bytes, or
+an answer that isn't public IPv4), `refused-port`, `refused-listed` (a
+drop host or a redirector), `no-table`, `budget`, `busy` (the caller gave
+up waiting for a slot), `redirect` (a fourth, or not exactly one
+`Location`), `partial` (a 206 or a `Content-Range`), `encoding`, `size`,
+`type`, `http-4xx` and the like, and unsub's transport categories
+(`timeout`, `tls`, `dns`, `connect`, `protocol`), named by
+`unsub.ErrCategory`, exported for it with `unsub.WebURLOK`. Where the
+design was silent: a URL refused by the contract spends nothing, so a
+message full of listed pixels doesn't starve its images; anything that
+reaches DNS spends one of the message's 60 URLs. A redirect's hop spends
+a request of both hourly ceilings and its bytes, but no URL of the
+message: counting hops there would leave a newsletter behind a CDN
+redirect half its images, and a message is still bounded at 240 requests.
+Bytes are reserved before each read from the message's, the account's
+and the overall budget at once, so concurrent fetches never overshoot
+one together; a known length past what is left is refused unread. The
+hourly windows are fixed: an hour from the first request in each. The
+deadline, 30 seconds, starts once a fetch holds one of the four overall
+slots and one of its first host's two; waiting for those is bounded by
+the caller's context alone. A redirect's wait for its next host's slot
+is inside the deadline. The overall slot is always taken first and a
+host's is never held while waiting, so a redirect onto a busy host can't
+deadlock. `Content-Type` must be exactly one header whose media type is
+the sniffed one, so `image/jpg` is refused. An empty body sniffs as text
+and is `type`. Code: `internal/imgproxy`; the shared host vectors are
+`testdata/trackers/vectors.json`, read by its `TestVectors` and by
+web/trackers.test.js.
+
 ### 4b. The ledger, the cache and the routes
 
 **The ledger** (`$XDG_STATE_HOME/pneu/img/<account>`) outlives the cache

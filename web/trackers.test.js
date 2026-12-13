@@ -145,3 +145,14 @@ test('blockedList: named first, one per name; then hosts; at most 8; images coun
   assert.equal(many.more, 3);
   assert.deepEqual(M.blockedList([]), { blocked: [], more: 0 });
 });
+
+test('the shared vectors: the same answers internal/imgproxy gives (testdata/trackers/vectors.json)', () => {
+  const V = JSON.parse(fs.readFileSync(path.join(__dirname, '../testdata/trackers/vectors.json'), 'utf8'));
+  const answer = (R, h) => ({ host: h, drop: !!(R.pixel(h) && R.pixel(h).drop), redirector: R.redirector(h) });
+  const shipped = M.shippedTrackers();
+  assert.ok(V.shipped.length > 20);
+  for (const v of V.shipped) assert.deepEqual(answer(shipped, v.host), v, v.host);
+  const synthetic = M.checkTrackers(V.synthetic.table);
+  for (const v of V.synthetic.hosts) assert.deepEqual(answer(synthetic, v.host), v, v.host);
+  for (const b of V.bad) assert.throws(() => M.checkTrackers(b.table), /trackers\.js/, b.why);
+});
