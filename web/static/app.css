@@ -1313,9 +1313,20 @@ dialog#attn ol.levels li.cur button { border-left: 3px solid var(--accent); back
 dialog#attn ol.levels li.cur .who { color: var(--fg); }
 dialog#attn ol.levels li.off button { opacity: 0.5; cursor: default; }
 dialog#attn .actions kbd { margin-right: 1ch; }
+/* The chooser in two: what varies in length (the binding, its note, the
+   recent mail) scrolls in its own region, above a foot (the levels, the
+   scope, the notes, Close) that stays in view, so a level is never
+   pickable with its scope out of sight. */
+dialog#attn .about { flex: 1 1 auto; min-height: 4.5em; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; }
+dialog#attn .about > * { flex: none; }
+dialog#attn .foot { flex: none; display: flex; flex-direction: column; gap: 8px; }
+dialog#attn .notes { display: flex; flex-direction: column; gap: 4px; max-height: 6.5em; overflow: auto; }
 /* What a rule binds, then the mail claiming the sender: its subjects are
-   the sender's text, one line each, the date beside. */
+   the sender's text, one line each, the date beside. Each sender value is
+   its own field inside the page's words. */
 dialog#attn .binding { display: flex; flex-direction: column; gap: 4px; }
+dialog#attn .dest .what { min-width: 0; color: var(--fg); }
+dialog#attn .dest bdi.untrusted { display: inline; }
 dialog#attn .signed { color: var(--muted); }
 dialog#attn .recent ol { list-style: none; margin: 2px 0 0; padding: 0; }
 dialog#attn .recent li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2ch; }

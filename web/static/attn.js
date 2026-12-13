@@ -85,42 +85,52 @@
 
   // scopeOf is the scope a level acts in now: 'always', 'thread', or ''
   // while none can (the preview not yet drawn and the thread not picked,
-  // or neither offered). Always only with a drawn preview's token.
+  // or neither offered). Always only with a drawn preview's token. A
+  // thread too large to set is never a reason to start at always: where
+  // the default would be the thread, nothing acts until the user picks
+  // always.
   function scopeOf(ident, st) {
     st = st || {};
     var rule = ruleOffered(st), thread = threadOffered(ident);
     var want = st.scope || (rule ? scopeDefault(st.preview) : st.loading ? '' : 'thread');
     if (want === 'always' && rule) return 'always';
     if (want === 'thread' && thread) return 'thread';
-    if (rule && !thread) return 'always';
     if (thread && !rule && !st.loading) return 'thread';
     return '';
   }
 
-  // flip is the scope s moves to, or null for none: the other one, or the
-  // thread while the preview is still being read.
+  // flip is the scope s moves to, or null for none: the other one, or,
+  // with none yet, the thread, else always.
   function flip(ident, st) {
     var now = scopeOf(ident, st);
     if (now === 'always' && threadOffered(ident)) return 'thread';
     if (now === 'thread' && ruleOffered(st)) return 'always';
     if (now === '' && threadOffered(ident)) return 'thread';
+    if (now === '' && ruleOffered(st)) return 'always';
     return null;
   }
 
-  // nowWhere is what Now does under a rule from p: for this message, held
-  // at Today unless it is verified; for later mail, Now when it verifies,
-  // never for a list nothing signed or a GitHub bot (decide.go).
-  function nowWhere(p) {
-    if (p.bot) return 'held at Today: a GitHub bot never interrupts';
-    if (raises(p)) return WHERE.now;
-    if (p.from) return 'held at Today here (not verified); Now for its later mail that verifies';
-    return 'held at Today: nothing on this list can reach Now';
+  // nowLines is what Now does under a rule from p, two things apart: this
+  // message, and the later mail the rule matches (decide.go). A list
+  // nothing signed comes first: nothing on it is ever raised, a bot's or
+  // a person's. capped is the server's word that this message held.
+  function nowLines(p, capped) {
+    if (p.list && !raises(p)) return ['Nothing on this list can reach Now', 'this message stays at Today'];
+    if (p.bot) {
+      return ['This message: Today, a GitHub bot never interrupts',
+        'later mail: this bot’s notices stay at Today; ' + (p.list ? 'the list’s' : 'this address’s') + ' verified mail from people goes to Now'];
+    }
+    var here = raises(p) && !capped ? 'This message: Now' : 'This message: Today (not verified)';
+    return [here, 'later mail: Now when ' + (p.list ? 'from and signed by' : 'signed by') + ' the sender’s domain, else Today'];
   }
 
+  function nowWhere(p, capped) { return nowLines(p, capped).join('; ') + '.'; }
+
   // chooser is what the dialog draws for ident in state st: {title,
-  // binding, recent, loading, choices (the levels), scopes, scope, notes}.
-  // A choice is {key, act: 'pick', level, label, where, cur, who, off}; a
-  // scope {act: 'scope', to, label, on, off}.
+  // binding, recent, loading, now (what Now does under always, or ''),
+  // choices (the levels), scopes, scope, notes}. A choice is {key, act:
+  // 'pick', level, label, where, lines, cur, who, off}; a scope {act:
+  // 'scope', to, label, on, off}.
   function chooser(ident, st) {
     st = st || {};
     var p = ruleOffered(st) ? st.preview : null;
@@ -130,9 +140,13 @@
     var cur = level(ident.level);
     var notes = [];
     var choices = [];
+    var label = p && p.list ? 'This list, always' : 'This sender, always';
     if (thread || p || st.loading) {
       LEVELS.forEach(function (l, i) {
-        var c = { key: String(i + 1), act: 'pick', level: l, label: NAMES[l], where: scope === 'always' && l === 'now' ? nowWhere(p) : WHERE[l], off: !scope };
+        var c = { key: String(i + 1), act: 'pick', level: l, label: NAMES[l], where: WHERE[l], off: !scope };
+        // Under always, Now's row says this message's part; the line
+        // under the scope says both (now).
+        if (scope === 'always' && l === 'now') { c.lines = nowLines(p); c.where = c.lines[0]; }
         if (l === cur) {
           var b = by(ident.by);
           c.cur = true;
@@ -143,24 +157,25 @@
     }
     var scopes = [];
     if (p || st.loading) {
-      scopes.push({ act: 'scope', to: 'always', label: p && p.list ? 'This list, always' : 'This sender, always', on: scope === 'always', off: !p });
+      scopes.push({ act: 'scope', to: 'always', label: label, on: scope === 'always', off: !p });
     }
     if (scopes.length || thread) scopes.push({ act: 'scope', to: 'thread', label: 'Just this thread', on: scope === 'thread', off: !thread });
     if (n > MAX_IDS) {
-      notes.push({ text: 'This thread has ' + n + ' messages in the inbox, more than ' + MAX_IDS + ' can be set at once: it can’t be set as one.', bad: true });
+      notes.push({ parts: ['This thread has ' + n + ' messages in the inbox, more than ' + MAX_IDS + ' can be set at once: it can’t be set as one.' +
+        (p && !scope ? ' To make a rule instead, pick “' + label + '”.' : '')], bad: true });
     }
     if (st.noSender) {
-      notes.push({ text: 'No single sender to make a rule for: the message has more than one From, or copies of it disagree.' + (thread ? ' Only this thread can be set.' : ''), bad: true });
+      notes.push({ parts: ['No single sender to make a rule for: the message has more than one From, or copies of it disagree.' + (thread ? ' Only this thread can be set.' : '')], bad: true });
     }
-    if (st.error) notes.push({ text: 'Couldn’t read the sender: ' + st.error + (thread ? '. Only this thread can be set.' : ''), bad: true, untrusted: true });
-    if (scope === 'always' && p.current && p.current.by === 'user') notes.push({ text: 'Your own choice on this message stays; the rule decides the rest.' });
+    if (st.error) notes.push({ parts: ['Couldn’t read the sender: ', V(st.error, 300), thread ? '. Only this thread can be set.' : ''], bad: true });
+    if (scope === 'always' && p.current && p.current.by === 'user') notes.push({ parts: ['Your own choice on this message stays; the rule decides the rest.'] });
     var bind = null;
     if (p) {
       var v = verification(p);
       bind = { matches: binding(p), sender: v.line, note: v.note, bad: !p.verified };
     }
     return {
-      title: 'Attention', binding: bind, recent: p && p.recent ? p.recent : null, loading: !!st.loading,
+      title: 'Attention', binding: bind, recent: p && p.recent ? p.recent : null, loading: !!st.loading, now: scope === 'always' ? nowWhere(p) : '',
       choices: choices, scopes: scopes, scope: scope, flip: flip(ident, st), notes: notes,
     };
   }
@@ -203,6 +218,12 @@
   var RECENT = 5;
 
   function bounded(v, n) { return typeof v === 'string' && Array.from(v).length <= n ? v : null; }
+
+  // A line the chooser draws is parts: the page's own words as strings, and
+  // each value the sender wrote as V, its own untrusted field, bounded by
+  // itself, never by the line it sits in. plain is a line's text.
+  function V(v, cap) { return { v: String(v == null ? '' : v), cap: cap }; }
+  function plain(parts) { return (parts || []).map(function (x) { return typeof x === 'string' ? x : x.v; }).join(''); }
 
   // recentOf checks the preview's recent mail: null (none shown) unless it
   // is at most RECENT {subject, date}, each bounded. The sender's text,
@@ -262,51 +283,51 @@
   // the address that names no list, or every message carrying the list's
   // id, signed or not (decide.go matchRule).
   function binding(p) {
-    if (p.from) return 'mail from ' + p.from + ' that names no list, signed or not';
-    return 'mail on the list ' + p.list + ', signed or not';
+    if (p.from) return ['mail from ', V(p.from, CAP.from), ' that names no list, signed or not'];
+    return ['mail on the list ', V(p.list, CAP.list), ', signed or not'];
   }
-
-  // short is the binding as the status line names it.
-  function short(p) { return p.from ? 'mail from ' + p.from : 'the list ' + p.list; }
 
   // verification says whether this message's sender is verified, and what
   // can be raised to Now: quieter levels apply to everything the rule
   // matches; Now only to mail signed by the domain, and never when this
-  // message wasn't (docs/attention.md A4).
+  // message wasn't (docs/attention.md A4). The domain is named once a line.
   function verification(p) {
-    var d = p.from ? domainOf(p.from) : p.domain;
+    var d = V(p.from ? domainOf(p.from) : p.domain, CAP.domain);
     if (p.from && p.verified) {
       return {
-        line: 'this message is signed by ' + d + ' (verified)',
-        note: 'Quieter levels apply to all of it. Only mail signed by ' + d + ' can be raised to Now; the rest from this address gets no more than Today.',
+        line: ['this message is signed by ', d, ' (verified)'],
+        note: ['Quieter levels apply to all of it. Only mail signed by ', d, ' can be raised to Now; the rest from this address gets no more than Today.'],
       };
     }
     if (p.from) {
       return {
-        line: 'this message isn’t signed by ' + d + ' (not verified)',
-        note: 'Not verified: Now holds this message at Today. Quieter levels apply to all mail from this address; only its mail signed by ' + d + ' can reach Now.',
+        line: ['this message isn’t signed by ', d, ' (not verified)'],
+        note: ['Not verified: Now holds this message at Today. Quieter levels apply to all mail from this address; only its mail signed by ', d, ' can reach Now.'],
       };
     }
     if (p.verified && p.domain) {
       return {
-        line: 'this message is from ' + d + ', signed by ' + d + ' (verified)',
-        note: 'Quieter levels apply to the whole list. Only its mail from ' + d + ' signed by ' + d + ' can be raised to Now; the rest gets no more than Today.',
+        line: ['this message is from and signed by ', d, ' (verified)'],
+        note: ['Quieter levels apply to the whole list. Only its mail from and signed by ', d, ' can be raised to Now; the rest gets no more than Today.'],
       };
     }
     return {
-      line: 'no signature by the sender covers the list (not verified)',
-      note: 'Not verified: a rule can make this list quieter, but nothing on it can be raised to Now.',
+      line: ['no signature by the sender covers the list (not verified)'],
+      note: ['Not verified: a rule can make this list quieter, but nothing on it can be raised to Now.'],
     };
   }
 
   // ---- words for the status line -------------------------------------------
 
   // doneText says which was made: a rule, or this thread's correction.
+  // It names no sender: the line is plain text, and the chooser showed the
+  // binding.
   function doneText(resp, p) {
-    var name = NAMES[level(resp && resp.level)] || '';
+    var l = level(resp && resp.level);
+    var name = NAMES[l] || '';
     if (resp && resp.action === 'rule') {
-      var held = !resp.capped ? '' : p && p.bot ? ' (held at Today: a GitHub bot never interrupts)' : ' (this message held at Today: not verified)';
-      return 'Always ' + name + ' for ' + short(p) + held;
+      var what = 'Always ' + name + ' for this ' + (p && p.list ? 'list' : 'sender');
+      return l === 'now' && p ? what + '. ' + nowWhere(p, resp.capped === true) : what;
     }
     return 'Attention: ' + name + ', this thread';
   }
@@ -339,7 +360,7 @@
   var A = {
     LEVELS: LEVELS, NAMES: NAMES, WHERE: WHERE, MAX_IDS: MAX_IDS, level: level, by: by, mark: mark, leaves: leaves, sorted: sorted,
     senderOf: senderOf, chooser: chooser, scopeOf: scopeOf, scopeDefault: scopeDefault, keymap: keymap, closes: closes, Hold: Hold, preview: preview,
-    raises: raises, binding: binding, verification: verification, doneText: doneText, undoText: undoText, body: body,
+    raises: raises, binding: binding, verification: verification, nowLines: nowLines, plain: plain, doneText: doneText, undoText: undoText, body: body,
     previewURL: previewURL, splitIds: splitIds,
   };
   if (typeof module === 'object' && module.exports) {
@@ -514,6 +535,17 @@
     return p;
   }
 
+  // line draws parts into a new element: the page's words as text, each
+  // sender value its own untrusted field.
+  function line(tag, cls, parts) {
+    var e = el(tag, cls);
+    parts.forEach(function (x) {
+      if (typeof x === 'string') { if (x) e.appendChild(document.createTextNode(x)); }
+      else e.appendChild(X().field(x.v, { cap: x.cap }));
+    });
+    return e;
+  }
+
   // levelIcon is the phone's icon for level l, from the one set; null on
   // the desk, whose chooser is words and keys.
   function levelIcon(l) {
@@ -526,7 +558,10 @@
 
   // draw replaces the dialog's content with the chooser for C's state, its
   // keys keymap's. trigger: the key or answer that moved it on (undefined
-  // for the first draw: the opening key's arming stands).
+  // for the first draw: the opening key's arming stands). What varies in
+  // length (the binding, its note, the recent mail) scrolls in its own
+  // region; the levels and the scope are its fixed foot, so the scope a
+  // level acts in is in view whenever a level is.
   function draw(trigger) {
     var c = C;
     var d = ensureDialog();
@@ -534,21 +569,21 @@
     c.downArmed = false;
     var focused = d.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : '';
     var phase = c.phase = chooser(c.ident, c.state);
-    var kids = [el('h2', null, phase.title), subjectLine(c)];
+    var top = el('div', 'about');
+    top.tabIndex = 0;
+    [el('h2', null, phase.title), subjectLine(c)].forEach(function (x) { top.appendChild(x); });
     // What a rule would bind, before any level that could make it.
     if (phase.binding) {
       var b = el('div', 'binding');
       var dest = el('p', 'dest');
       dest.appendChild(el('span', 'label', 'Matches'));
-      dest.appendChild(X().field(phase.binding.matches, { cap: 400 }));
+      dest.appendChild(line('span', 'what', phase.binding.matches));
       b.appendChild(dest);
-      var who = el('p', 'signed');
-      who.appendChild(X().field(phase.binding.sender, { cap: 400 }));
-      b.appendChild(who);
-      b.appendChild(el('p', 'note' + (phase.binding.bad ? ' bad' : ''), phase.binding.note));
-      kids.push(b);
+      b.appendChild(line('p', 'signed', phase.binding.sender));
+      b.appendChild(line('p', 'note' + (phase.binding.bad ? ' bad' : ''), phase.binding.note));
+      top.appendChild(b);
     } else if (phase.loading) {
-      kids.push(el('p', 'note reading', 'Reading the sender…'));
+      top.appendChild(el('p', 'note reading', 'Reading the sender…'));
     }
     if (phase.recent) {
       var r = el('section', 'recent');
@@ -558,14 +593,15 @@
         var ol = el('ol');
         phase.recent.forEach(function (m) {
           var li = el('li');
-          li.appendChild(X().field(m.subject || '(no subject)', { cap: 200 }));
-          li.appendChild(el('span', 'date', m.date));
+          li.appendChild(X().field(m.subject || '(no subject)', { cap: CAP.subject }));
+          li.appendChild(X().field(m.date, { cap: CAP.date, cls: 'date' }));
           ol.appendChild(li);
         });
         r.appendChild(ol);
       }
-      kids.push(r);
+      top.appendChild(r);
     }
+    var kids = [];
     var map = keymap(phase);
     c.fns = {};
     Object.keys(map).forEach(function (k) { c.fns[k] = function (e) { act(c, map[k], e); }; });
@@ -597,19 +633,18 @@
       });
       kids.push(sc);
     }
-    if (phone() && phase.scope === 'always' && phase.choices.length) {
-      kids.push(el('p', 'note nowline', 'Now: ' + phase.choices[0].where));
+    if (phase.now && phase.choices.length) kids.push(el('p', 'note nowline', 'Now: ' + phase.now));
+    if (phase.notes.length) {
+      var notes = el('div', 'notes');
+      phase.notes.forEach(function (n) { notes.appendChild(line('p', 'note' + (n.bad ? ' bad' : ''), n.parts)); });
+      kids.push(notes);
     }
-    phase.notes.forEach(function (n) {
-      var p = el('p', 'note' + (n.bad ? ' bad' : ''));
-      if (n.untrusted) p.appendChild(X().field(n.text, { cap: 300 }));
-      else p.textContent = n.text;
-      kids.push(p);
-    });
     var bar = el('div', 'actions');
     bar.appendChild(button(c, { act: 'close' }, [el('kbd', '', 'Esc'), el('span', 'name', 'Close')], 'close'));
     kids.push(bar);
-    d.replaceChildren.apply(d, kids);
+    var foot = el('div', 'foot');
+    kids.forEach(function (x) { foot.appendChild(x); });
+    d.replaceChildren(top, foot);
     if (!d.open) d.showModal();
     var again = focused && d.querySelector('button[data-k="' + focused + '"]');
     (again || d).focus({ preventScroll: true });

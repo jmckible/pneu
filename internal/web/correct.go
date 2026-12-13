@@ -202,7 +202,7 @@ type attnCurrent struct {
 // server's reading of the headers decide reads: GitHub's mail offers the
 // thread first, and a bot's is held at today under a rule at now. Recent
 // is the mail claiming the sender, apart from the binding and the token:
-// null when the lookup failed, never a reason to fail the preview. No
+// null when no lookup ran or it failed, never a reason to fail the preview. No
 // sender (Reason "no-sender"), no token: only the thread's own correction
 // is offered.
 type attnPreviewJSON struct {
@@ -229,13 +229,15 @@ type attnRecent struct {
 // preview's own.
 const recentWait = 5 * time.Second
 
-// attnRecentOf is the preview's recent field for id: nil when the lookup
-// fails, which nothing logs (it would be the sender's mail).
+// attnRecentOf is the preview's recent field for id: nil (null) when no
+// lookup ran (no single From, the message gone between reads) or it
+// failed, which nothing logs (it would be the sender's mail); empty only
+// for a search that ran and found none.
 func (s *Server) attnRecentOf(ctx context.Context, account, id string) []attnRecent {
 	ctx, cancel := context.WithTimeout(ctx, recentWait)
 	defer cancel()
 	got, err := s.Attention.Recent(ctx, account, id)
-	if err != nil {
+	if err != nil || got == nil {
 		return nil
 	}
 	now := s.now()

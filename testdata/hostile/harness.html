@@ -1626,7 +1626,7 @@ body { margin: 0; font: 13px monospace; }
     // pv: the preview both messages answer with; null for none in the
     // bodies, so extra's answers (gated, say) give it.
     const run = async (id, layout, extra, fn, pv) => {
-      const fails = [];
+      const fails = [], skips = [];
       out.textContent = 'pending: page-attn-' + id;
       const answer = pv === undefined ? preview : pv;
       const P = await threadPage(pageHTML, layout, Object.assign(answer ? {
@@ -1649,11 +1649,12 @@ body { margin: 0; font: 13px monospace; }
           await sleep(2500);
           if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
         };
-        await fn({ W, D, key, press, dlg, posts, open, fails });
+        await fn({ W, D, P, key, press, dlg, posts, open, fails, skips });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
       P.frame.remove();
-      results.push({ id: 'page-attn-' + id, pass: fails.length === 0, fails });
+      // skipped: a check that never ran (skips names why), never a pass.
+      results.push({ id: 'page-attn-' + id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes: [], skips });
     };
 
     // m typed in the HTML message's frame, the cursor on the other: the
@@ -1687,6 +1688,12 @@ body { margin: 0; font: 13px monospace; }
       recent: [{ subject: markup[0], date: 'Sep 19' }, { subject: markup[1], date: 'Sep 12' }],
     };
     const ruled = { ok: true, action: 'rule', id: 'ef56', account: 'personal', level: 'later', epoch, gen: 8 };
+    const drawnBefore = (a, b) => !!(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const longPv = {
+      list: 'l'.repeat(242) + '.long.example', domain: ('\u202e' + 'a'.repeat(60) + '.').repeat(4).slice(0, 240) + '.tail.example',
+      verified: true, token: 'f'.repeat(32), current: { attention: 'today', by: 'auto' },
+      recent: Array.from({ length: 5 }, (_, i) => ({ subject: String(i) + 'w'.repeat(199), date: 'Sep ' + (19 - i) })),
+    };
     await run('recent-markup', 'narrow', { answers: { '/attention/rule': [{ body: ruled }] } }, async ({ W, D, dlg, posts, open, press, fails }) => {
       await open();
       const d = dlg();
@@ -1698,8 +1705,9 @@ body { margin: 0; font: 13px monospace; }
       });
       if (d.querySelector('.recent :is(img, b, script)')) fails.push('markup parsed in the recent mail: ' + d.querySelector('.recent').innerHTML);
       if (W.__xss) fails.push('a subject ran script');
-      const order = [...d.children].map((n) => n.className || n.tagName.toLowerCase());
-      if (!(order.indexOf('binding') >= 0 && order.indexOf('binding') < order.indexOf('levels'))) fails.push('the binding is not drawn before the levels: ' + order.join());
+      if (!drawnBefore(d.querySelector('.binding'), d.querySelector('ol.levels'))) fails.push('the binding is not drawn before the levels');
+      const dates = [...d.querySelectorAll('.recent li > :last-child')].map((x) => x.matches('bdi.untrusted.date') ? x.textContent : '-');
+      if (dates.join() !== 'Sep 19,Sep 12') fails.push('the dates, each its own untrusted field: ' + dates.join());
       if (!d.querySelector('.binding').textContent.includes('mail from news@weekend.example that names no list, signed or not')) fails.push('binding: ' + d.querySelector('.binding').textContent);
       const on = d.querySelector('.scope button.on');
       if (!on || on.textContent !== 'This sender, always') fails.push('the scope starts at ' + (on && on.textContent));
@@ -1710,8 +1718,50 @@ body { margin: 0; font: 13px monospace; }
       if (r.length !== 1 || body.get('token') !== 'd'.repeat(32) || body.get('level') !== 'later' || [...body.keys()].length !== 2) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
       if (posts('/attention').length) fails.push('a thread correction as well');
       const status = D.getElementById('status').textContent;
-      if (!status.startsWith('Always Later for mail from news@weekend.example')) fails.push('status: ' + status);
+      if (!status.startsWith('Always Later for this sender') || status.includes('weekend.example')) fails.push('status: ' + status);
     }, signed);
+
+    // A short window, a binding at its longest and five long subjects:
+    // the variable part scrolls, the levels and the scope stay inside the
+    // dialog's visible box when it arms, and a level then acts. Each
+    // sender value is its own untrusted field: a 253-character signing
+    // domain carrying a right-to-left override is named once in the
+    // verification line, drawn whole with its control as an escape, and
+    // "(verified)" is the page's text after it.
+    await run('long-binding', 'narrow', { answers: { '/attention/rule': [{ body: ruled }] } }, async ({ W, D, P, dlg, posts, press, fails, skips }) => {
+      P.frame.style.height = '320px';
+      await sleep(600);
+      press(D.querySelector('main.thread'), 'm');
+      await sleep(2500);
+      const d = dlg();
+      if (!d || !d.open) throw new Error('m opened no chooser');
+      const signedLine = d.querySelector('.binding .signed');
+      const vals = signedLine ? [...signedLine.querySelectorAll('bdi.untrusted')] : [];
+      if (vals.length !== 1) fails.push('the verification line names ' + vals.length + ' values');
+      else {
+        if (!vals[0].querySelector('.ctl')) fails.push('the override drawn as itself: ' + vals[0].outerHTML.slice(0, 120));
+        if (!vals[0].textContent.endsWith('.tail.example')) fails.push('the domain cut: …' + vals[0].textContent.slice(-40));
+        const last = signedLine.lastChild;
+        if (!last || last.nodeType !== 3 || last.data !== ' (verified)') fails.push('the line ends ' + (last ? JSON.stringify(last.textContent) : 'empty'));
+        if (!signedLine.textContent.startsWith('this message is from and signed by ')) fails.push('the line: ' + signedLine.textContent.slice(0, 60));
+      }
+      const list = d.querySelector('.binding .dest bdi.untrusted');
+      if (!list || list.textContent !== longPv.list) fails.push('the list drawn as ' + (list ? list.textContent.length + ' characters' : 'nothing'));
+      const box = d.getBoundingClientRect();
+      if (!(box.height > 0)) { skips.push('layout: this engine measured no dialog'); return; }
+      const about = d.querySelector('.about');
+      if (!(about.scrollHeight > about.clientHeight + 1)) fails.push('nothing to scroll at this size: the case tests nothing');
+      for (const el of [...d.querySelectorAll('ol.levels button'), d.querySelector('.scope')]) {
+        const r = el.getBoundingClientRect();
+        if (r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5 || r.top < 0 || r.bottom > W.innerHeight + 0.5 || !(r.height > 0)) {
+          fails.push((el.dataset.k || el.className) + ' outside the visible box: ' + Math.round(r.top) + '–' + Math.round(r.bottom) + ' in ' + Math.round(box.top) + '–' + Math.round(box.bottom));
+        }
+      }
+      press(d, '3');
+      await sleep(1200);
+      const r = posts('/attention/rule');
+      if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'f'.repeat(32)) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
+    }, longPv);
 
     // A slow preview: no level acts until either the binding is drawn or
     // the thread is picked. 3 while it is read writes nothing; s picks the
@@ -1752,6 +1802,122 @@ body { margin: 0; font: 13px monospace; }
       press(dlg(), '3');
       await sleep(1200);
       if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length);
+    }, null);
+
+    // The arming transitions, the frames run by the harness (heldFrames):
+    // nothing is armed until two frames after a draw. A level's key or
+    // click before the preview is released writes nothing, armed or not;
+    // nor between the redraw that draws the binding and its arming; nor a
+    // pointer that went down before that arming and comes up after it.
+    // Armed, 3 makes the rule from the token drawn.
+    const held = (answers) => ({ frames: false, heldFrames: true, answers });
+    const twoFrames = async (W) => { W.__frame(); await sleep(50); W.__frame(); await sleep(50); };
+    await run('arming', 'narrow', held(Object.assign({ '/attention': [{ body: set }], '/attention/rule': [{ body: ruled }] }, gated('pv'))),
+      async ({ W, D, dlg, posts, press, fails }) => {
+        const writes = () => posts('/attention').length + posts('/attention/rule').length;
+        const level = () => dlg().querySelector('button[data-k="level-later"]');
+        const clickWith = (el, detail) => el.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail, button: 0 }));
+        const pointer = (type, el) => el.dispatchEvent(new W.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 3, pointerType: 'mouse',
+          isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
+        press(D.querySelector('main.thread'), 'm');
+        await sleep(1200);
+        if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
+        // Before the preview, unarmed and then armed.
+        press(dlg(), '3');
+        clickWith(level(), 0);
+        await twoFrames(W);
+        press(dlg(), '3');
+        clickWith(level(), 0);
+        await sleep(600);
+        if (!dlg()) throw new Error('a level closed the chooser before the preview');
+        if (writes()) fails.push('a level before the preview wrote ×' + writes());
+        // The preview lands: drawn, not armed.
+        W.__gates.pv();
+        await sleep(1200);
+        if (!dlg() || !dlg().querySelector('.binding')) throw new Error('the binding not drawn once read');
+        const on = dlg().querySelector('.scope button.on');
+        if (!on || on.textContent !== 'This sender, always') fails.push('the preview drew the scope ' + (on && on.textContent));
+        press(dlg(), '3');
+        clickWith(level(), 0);
+        await sleep(600);
+        if (writes()) fails.push('a level between the redraw and its arming wrote ×' + writes());
+        // Down before arming, up after.
+        const b = level();
+        pointer('pointerdown', b);
+        await twoFrames(W);
+        pointer('pointerup', b);
+        clickWith(b, 1);
+        await sleep(600);
+        if (writes()) fails.push('a pointer down before arming acted on its click after ×' + writes());
+        if (!dlg()) throw new Error('the chooser closed before it armed');
+        press(dlg(), '3');
+        await sleep(1200);
+        const r = posts('/attention/rule');
+        if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'd'.repeat(32) || posts('/attention').length) {
+          fails.push('armed, 3 wrote: rule ' + r.map((x) => x.body).join(' | ') + ', thread ×' + posts('/attention').length);
+        }
+      }, null);
+
+    // Just this thread before the preview answers, the frames the
+    // harness's: s, its redraw armed, then 3 sets the thread; the preview
+    // landing after writes nothing more.
+    await run('arming-thread', 'narrow', held(Object.assign({ '/attention': [{ body: set }], '/attention/rule': [{ body: ruled }] }, gated('pv'))),
+      async ({ W, D, dlg, posts, press, fails }) => {
+        press(D.querySelector('main.thread'), 'm');
+        await sleep(1200);
+        if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
+        await twoFrames(W);
+        press(dlg(), 's');
+        await sleep(300);
+        press(dlg(), '3');
+        await sleep(600);
+        if (posts('/attention').length || posts('/attention/rule').length) fails.push('3 wrote before the redraw for s armed');
+        await twoFrames(W);
+        press(dlg(), '3');
+        await sleep(1200);
+        if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length + ', rule ×' + posts('/attention/rule').length);
+        const body = posts('/attention')[0] && new URLSearchParams(posts('/attention')[0].body);
+        if (!body || body.get('level') !== 'later' || body.has('token')) fails.push('posted ' + (body && body.toString()));
+        W.__gates.pv();
+        await sleep(1200);
+        await twoFrames(W);
+        if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('the preview landing wrote more');
+        if (dlg()) fails.push('a chooser drawn again by the late preview');
+      }, null);
+
+    // Opened on A, closed, opened again as B; B's preview answered before
+    // A's. Each open has its own token: B's rule carries B's, and A's
+    // late answer changes nothing.
+    const pvA = Object.assign({}, signed, { from: 'first@weekend.example', token: 'a'.repeat(32), recent: [] });
+    const pvB = Object.assign({}, signed, { from: 'second@weekend.example', token: 'b'.repeat(32), recent: [] });
+    const both2 = [{ body: pvA, gate: 'a' }, { body: pvB, gate: 'b' }];
+    await run('reopen', 'narrow', held({ '/attention/rule': [{ body: ruled }],
+      '/attention/personal/h1%40hostile.test': both2, '/attention/personal/h2%40hostile.test': both2 }),
+    async ({ W, D, dlg, posts, press, fails }) => {
+      const pane = D.querySelector('main.thread');
+      press(pane, 'm');
+      await sleep(1200);
+      if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
+      await twoFrames(W);
+      press(dlg(), 'Escape');
+      await sleep(300);
+      if (dlg()) throw new Error('Escape left the chooser open');
+      press(pane, 'm');
+      await sleep(1200);
+      if (!dlg() || !dlg().open) throw new Error('m opened no second chooser');
+      const asked = W.__fetches.filter((f) => f.url.startsWith('/attention/personal/')).map((f) => f.url);
+      if (asked.length !== 2 || asked[0] !== asked[1]) throw new Error('previews asked: ' + asked.join());
+      W.__gates.b();
+      await sleep(1200);
+      W.__gates.a();
+      await sleep(1200);
+      const bind = dlg() && dlg().querySelector('.binding');
+      if (!bind || !bind.textContent.includes('second@weekend.example') || bind.textContent.includes('first@')) fails.push('binding: ' + (bind && bind.textContent));
+      await twoFrames(W);
+      press(dlg(), '3');
+      await sleep(1200);
+      const r = posts('/attention/rule');
+      if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'b'.repeat(32)) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
     }, null);
 
     // A held 3: one write, the repeats and the keyup swallowed, never the
@@ -2477,8 +2643,10 @@ body { margin: 0; font: 13px monospace; }
       if (icons !== 'now,inbox,later,noise') fails.push('the levels\' icons: ' + icons);
       const out = [...dlg.querySelectorAll('button')].filter((b) => b.tabIndex !== 0);
       if (out.length) fails.push('out of the tab order: ' + out.map((b) => b.dataset.k).join());
-      const order = [...dlg.children].map((n) => n.className || n.tagName.toLowerCase());
-      if (!(order.indexOf('binding') >= 0 && order.indexOf('binding') < order.indexOf('levels'))) fails.push('drawn in the order ' + order.join());
+      const bind = dlg.querySelector('.binding'), lv = dlg.querySelector('ol.levels');
+      if (!(bind && lv && (bind.compareDocumentPosition(lv) & Node.DOCUMENT_POSITION_FOLLOWING))) fails.push('the binding is not drawn before the levels');
+      const nowline = dlg.querySelector('.nowline');
+      if (!nowline || !nowline.textContent.includes('This message: Now') || !nowline.textContent.includes('later mail:')) fails.push('the line under always: ' + (nowline && nowline.textContent));
       const rec = dlg.querySelector('.recent bdi.untrusted');
       if (!rec || rec.textContent !== '<b>Issue 112</b>' || dlg.querySelector('.recent b')) fails.push('the recent mail: ' + (rec ? rec.outerHTML : 'none'));
       const on = () => (dlg.querySelector('.scope button.on') || {}).textContent;
@@ -2490,6 +2658,83 @@ body { margin: 0; font: 13px monospace; }
       await sleep(1500);
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('level') !== 'later' || posts('/attention/rule').length) fails.push('attention posted ' + p.map(String).join(' | ') + ', rules ' + posts('/attention/rule').length);
+    });
+
+    // On the phone, the frames the harness's (heldFrames): a tap on a level
+    // before the preview is released writes nothing, armed or not; nor one
+    // between the redraw that draws the binding and its arming; nor a
+    // finger down before that arming and up after it. Armed, a tap on
+    // Later makes the rule from the token drawn.
+    const rule = { ok: true, action: 'rule', id: 'ef57', account: 'personal', level: 'later', epoch, gen: 2 };
+    const gatedPv = [{ body: signedPv, gate: 'pv' }];
+    await run('chooser-arming', threadHTML, Object.assign(live({ '/attention/rule': [{ body: rule }],
+      '/attention/personal/h1%40hostile.test': gatedPv, '/attention/personal/h2%40hostile.test': gatedPv }), { frames: false, heldFrames: true }),
+    async ({ W, D, at, ptr, tap, posts, fails }) => {
+      const twoFrames = async () => { W.__frame(); await sleep(50); W.__frame(); await sleep(50); };
+      const writes = () => posts('/attention').length + posts('/attention/rule').length;
+      await hello(W);
+      await twoFrames();
+      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await sleep(1200);
+      const dlg = D.getElementById('attn');
+      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      const later = () => dlg.querySelector('ol.levels button[data-k="level-later"]');
+      await tap(later());
+      await twoFrames();
+      await tap(later());
+      if (writes()) fails.push('a tap before the preview wrote ×' + writes());
+      W.__gates.pv();
+      await sleep(1200);
+      if (!dlg.querySelector('.binding')) throw new Error('the binding not drawn once read');
+      await tap(later());
+      if (writes()) fails.push('a tap between the redraw and its arming wrote ×' + writes());
+      const b = later(), p = at(b);
+      ptr('pointerdown', b, p);
+      await twoFrames();
+      ptr('pointerup', b, p);
+      b.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
+      await sleep(600);
+      if (writes()) fails.push('a finger down before arming acted on its lift after ×' + writes());
+      await tap(later());
+      await sleep(1200);
+      const r = posts('/attention/rule');
+      if (r.length !== 1 || r[0].get('token') !== 'e'.repeat(32) || r[0].get('level') !== 'later' || posts('/attention').length) {
+        fails.push('armed, Later wrote: rule ' + r.map(String).join(' | ') + ', thread ×' + posts('/attention').length);
+      }
+    });
+
+    // A short phone screen, a binding at its longest and five long
+    // subjects: the variable part scrolls, and the levels and the scope
+    // stay inside the dialog's visible box once it is armed.
+    const longPhone = {
+      list: 'l'.repeat(242) + '.long.example', domain: ('\u202e' + 'a'.repeat(60) + '.').repeat(4).slice(0, 240) + '.tail.example',
+      verified: true, token: 'e'.repeat(32), current: null,
+      recent: Array.from({ length: 5 }, (_, i) => ({ subject: String(i) + 'w'.repeat(199), date: 'Sep ' + (19 - i) })),
+    };
+    await run('chooser-short', threadHTML, live({ '/attention/rule': [{ body: rule }],
+      '/attention/personal/h1%40hostile.test': [{ body: longPhone }], '/attention/personal/h2%40hostile.test': [{ body: longPhone }] }),
+    async ({ W, D, P, tap, posts, fails, skips }) => {
+      P.frame.style.height = '480px';
+      await sleep(600);
+      await hello(W);
+      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await sleep(2500);
+      const dlg = D.getElementById('attn');
+      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      const box = dlg.getBoundingClientRect();
+      if (!(box.height > 0)) { skips.push('layout: this engine measured no dialog'); return; }
+      const about = dlg.querySelector('.about');
+      if (!(about.scrollHeight > about.clientHeight + 1)) fails.push('nothing to scroll at this size: the case tests nothing');
+      for (const el of [...dlg.querySelectorAll('ol.levels button, .scope button')]) {
+        const r = el.getBoundingClientRect();
+        if (r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5 || r.top < 0 || r.bottom > W.innerHeight + 0.5 || !(r.height > 0)) {
+          fails.push(el.dataset.k + ' outside the visible box: ' + Math.round(r.top) + '–' + Math.round(r.bottom) + ' in ' + Math.round(box.top) + '–' + Math.round(box.bottom));
+        }
+      }
+      await tap(dlg.querySelector('ol.levels button[data-k="level-later"]'));
+      await sleep(1200);
+      const r = posts('/attention/rule');
+      if (r.length !== 1 || r[0].get('token') !== 'e'.repeat(32)) fails.push('rule posted ' + r.map(String).join(' | '));
     });
 
     // Back from a thread the list opened: history.back, so the list comes
@@ -3105,7 +3350,8 @@ body { margin: 0; font: 13px monospace; }
     }
     // Under virtual time no rendering step runs: options.frames stands a
     // timer in for requestAnimationFrame, so a dialog that arms once drawn
-    // (actions.js Arming) arms.
+    // (actions.js Arming) arms; options.heldFrames (below) leaves the
+    // steps to the harness.
     // options.freshStorage: nothing an earlier page left in this origin's
     // sessionStorage (the undo stack, the list's cursor).
     if (options && options.freshStorage) sessionStorage.clear();
@@ -3145,6 +3391,14 @@ body { margin: 0; font: 13px monospace; }
     }
     if (options && options.frames) {
       window.requestAnimationFrame = function (f) { return window.setTimeout(function () { f(performance.now()); }, 16); };
+    }
+    // options.heldFrames: the harness runs the frames instead, each
+    // window.__frame() one rendering step (the callbacks asked for before
+    // it), so a check can act between a redraw and its arming.
+    if (options && options.heldFrames) {
+      var due = [];
+      window.requestAnimationFrame = function (f) { due.push(f); return due.length; };
+      window.__frame = function () { due.splice(0).forEach(function (f) { f(performance.now()); }); };
     }
     window.__opens = [];
     window.open = function (url, target, features) { window.__opens.push([String(url), target, features]); return null; };

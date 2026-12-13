@@ -545,6 +545,7 @@ func TestRecent(t *testing.T) {
 	f.deliver("w1", "w1@x", at("w1@x", win, "s w1", now.Add(-30*24*time.Hour)))
 	f.deliver("w2", "w2@x", at("w2@x", win, "s w2", now.Add(-30*24*time.Hour-time.Minute)))
 	f.deliver("big", "big@x", at("big@x", "big@big.example", strings.Repeat("é", 250), now.Add(-time.Hour)))
+	f.deliver("old", "old@x", at("old@x", "old@old.example", "s old", now.Add(-31*24*time.Hour)))
 	f.deliver("two", "two@x", "From: a@shop.example, b@shop.example\nTo: robin@hale.example\nSubject: two\nDate: "+
 		now.Add(-time.Hour).Format(time.RFC1123Z)+"\nMessage-ID: <two@x>\n\nHello.\n")
 	e := f.engine(Options{})
@@ -573,8 +574,15 @@ func TestRecent(t *testing.T) {
 	if s := subjects("big@x"); len([]rune(s)) != RecentSubject {
 		t.Errorf("a long subject kept %d runes", len([]rune(s)))
 	}
+	// No lookup possible is nil; one that ran and found none is empty.
 	if got, err := e.Recent(ctx, "personal", "two@x"); got != nil || err != nil {
 		t.Errorf("no one From: %+v %v", got, err)
+	}
+	if got, err := e.Recent(ctx, "personal", "gone@x"); got != nil || err != nil {
+		t.Errorf("a message not in the database: %+v %v", got, err)
+	}
+	if got, err := e.Recent(ctx, "personal", "old@x"); got == nil || len(got) != 0 || err != nil {
+		t.Errorf("a search that found none: %#v %v", got, err)
 	}
 	got, err := e.Recent(ctx, "personal", "me@x")
 	if err != nil || got[0].Timestamp != now.Add(-time.Hour).Unix() {

@@ -279,7 +279,8 @@ if [[ $engine == chromium ]]; then
   # costs no wall time): the app-document checks after the cases wait on many
   # timers, and the page is dumped when it runs out. A frame's clock jumps
   # tens of seconds while one of its requests is held unanswered, so the
-  # cases that hold one spend it fast; the phone's took it past 1200s.
+  # cases that hold one spend it fast; the phone's took it past 1200s, and
+  # the chooser's arming cases (held previews) past 2400s.
   # Every other name resolves to nothing: case 38 names real receipt-tracker
   # hosts, and a leak must show up in the net log without reaching them.
   "$chromium" --headless=new --disable-gpu --no-sandbox \
@@ -287,7 +288,7 @@ if [[ $engine == chromium ]]; then
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
-    --virtual-time-budget=2400000 --log-net-log="$tmp/net.json" \
+    --virtual-time-budget=4800000 --log-net-log="$tmp/net.json" \
     --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
     echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
   # The service worker checks: a load of their own, in real time (the
@@ -399,14 +400,14 @@ PY
     XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 NO_AT_BRIDGE=1 \
     GST_REGISTRY_UPDATE=no \
-    timeout 300 python3 -I "$here/webkit.py" "$url" "$pport" "$tmp/webkit.json" >"$tmp/webkit.log" 2>&1 || {
+    timeout 480 python3 -I "$here/webkit.py" "$url" "$pport" "$tmp/webkit.json" >"$tmp/webkit.log" 2>&1 || {
     echo "run.sh: webkit failed" >&2; tail -n 20 "$tmp/webkit.log" >&2; exit 1; }
   # The service worker checks, a load of their own (as in Chromium).
   env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_CACHE_HOME="$tmp/home/.cache" \
     XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
     PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 NO_AT_BRIDGE=1 \
     GST_REGISTRY_UPDATE=no \
-    timeout 300 python3 -I "$here/webkit.py" "$url&only=workers" "$pport" "$tmp/webkit-workers.json" >"$tmp/webkit-workers.log" 2>&1 || {
+    timeout 480 python3 -I "$here/webkit.py" "$url&only=workers" "$pport" "$tmp/webkit-workers.json" >"$tmp/webkit-workers.log" 2>&1 || {
     echo "run.sh: webkit failed (workers)" >&2; tail -n 20 "$tmp/webkit-workers.log" >&2; exit 1; }
   dns_alive probe-after.pneu-harness.invalid
   netin="$tmp/webkit.json"

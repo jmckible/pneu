@@ -24,7 +24,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 
 url, proxy_port, out_path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-deadline_s = 240
+deadline_s = 420
 
 # A broadway display with no client has no resolution: WebKit would scale
 # by it (a device pixel ratio of -1/96). 96 dpi is 1:1.

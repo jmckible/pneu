@@ -646,8 +646,9 @@ regenerate unchanged.
 
 ## As built: 4, the correction chooser
 
-attn.js (`chooser`, `scopeOf`, `scopeDefault`, `flip`, `nowWhere`,
-`recentOf`, `preview`, the dialog's `draw` and `askPreview`), app.js (the
+attn.js (`chooser`, `scopeOf`, `scopeDefault`, `flip`, `nowLines`,
+`recentOf`, `preview`, `V` and `plain`, the dialog's `draw`, `line` and
+`askPreview`), app.js (the
 `?` line; `attnSet` and `attnRule` unchanged but for the words),
 `correct.go` (`attnPreviewJSON`'s `github`, `bot` and `recent`,
 `attnRecentOf`, `Capped` for a bot), the engine's `Preview` (`GitHub`,
@@ -667,6 +668,12 @@ and why.
   a rule or a thread correction by how fast the DNS answered, and would
   switch the scope under a finger. A `3` typed before either is dropped,
   as any key before the chooser has armed already is.
+- **A thread too large to set** (more inbox messages than the 500 one
+  correction takes) never makes always the default by itself. A
+  verified binding that isn't GitHub's starts at always as anywhere; any
+  other leaves no scope selected, the levels dimmed, and the note saying
+  why the thread can't be set and to pick always; `s` or its button
+  picks it, and only then does a level make the rule.
 - **Each redraw arms again** (`rearm`): the preview arriving, `s`, a tap
   on a scope. So the rule is never armed until two frames after its
   binding is on screen, and a level never acts on a scope drawn after the
@@ -688,22 +695,49 @@ and why.
   most). The page takes it whole or not at all (`recentOf`): anything
   out of bounds is none, never a refused preview. The handler asks only
   after `Preview` found one sender and the token was issued, within 5
-  seconds of its own; a failure is `"recent": null` (the section isn't
-  drawn) and is logged nowhere, `[]` is "None". A list's preview still
+  seconds of its own. `"recent": null` (the section isn't drawn) when no
+  lookup ran (`Recent`'s nil: no single From, the message gone between
+  reads) or it failed, which is logged nowhere; `[]`, drawn as "None",
+  only for a search that ran and found none. A list's preview still
   carries no From; its recent mail is its From's. Drawn under "Mail
-  claiming this sender, last 30 days", each subject through
-  `actions.field`, the `untrusted` wrapper.
+  claiming this sender, last 30 days", each subject and each date its
+  own field through `actions.field`, the `untrusted` wrapper.
+- **Sender values** are each their own field. A line the chooser draws
+  is parts (`V`): the page's words as text, and each address, list id,
+  domain and error its own `untrusted` field between them, bounded by
+  its own cap (the preview's, so never cut), never by the line's. The
+  signing domain is named once a line (a verified list's is "from and
+  signed by"), so "(verified)" and the statement around it are always
+  the page's text, whole.
 - **Wording.** "This list, always" for a list binding, as the mockup has
   it; "This sender, always" otherwise. The unverified address's note was
   wrong for the rule (it said a rule could never raise the address): it
   now says this message holds at Today and only mail signed by the
-  domain can reach Now. The status line for the thread is `Attention:
-  Later, this thread`; a bot's capped rule says a bot never interrupts.
+  domain can reach Now. Under always, Now's words (`nowLines`) say two
+  things apart, this message and the later mail the rule matches, in a
+  line under the scope on both screens; Now's row says this message's
+  part alone, so the foot stays short. A
+  list nothing signed says first that nothing on it can reach Now,
+  whoever sent it; a GitHub bot's message stays at Today, as do the
+  bot's later notices, while the list's (or the address's) verified
+  mail from people goes to Now; otherwise this message is Now or held at
+  Today (not verified), and later mail Now when signed by the sender's
+  domain. The status line for the thread is `Attention: Later, this
+  thread`; for a rule `Always Later for this sender` (or list), naming
+  no sender, since the line is plain text and the chooser drew the
+  binding; at Now it adds the same two parts, this message's from the
+  server's `capped`.
+- **Layout.** The title, subject, binding, its note and the recent mail
+  are a region of their own that scrolls (`.about`, in the tab order, at
+  least 4.5em); the levels, the scope, Now's line, the notes and Close
+  are the dialog's foot, always in view, so a level never acts with its
+  scope out of sight. Below a window of about 360px the foot alone
+  fills the dialog and Close is what scrolls.
 - **The phone** has the desk's dialog with the levels four across, each
   its list's icon (`touch.icon`, `levelIcon`, `aria-hidden`) over its
-  name, the scope two buttons side by side, and a line under them saying
-  what Now does under always; the binding's longer note is the desk's
-  alone (CSS under `body[data-phone]`). The mockup's Unsubscribe row is
+  name, the scope two buttons side by side, and Now's line under them,
+  as on the desk; the binding's longer note is the desk's alone (CSS
+  under `body[data-phone]`). The mockup's Unsubscribe row is
   not built: unsubscribing on the phone is outside this pass.
 - **P2 from piece 3.** A choice acts on a click while armed when the
   pointer went down armed or the click has `detail` 0 (a screen reader's,
@@ -723,7 +757,41 @@ and why.
   verified sender's `3` posts the token and the level alone, the status
   says a rule), `page-attn-slow-preview` (a gated preview: `3` writes
   nothing, `s` then `3` sets the thread, the landing preview keeps it),
-  `page-attn-failed-preview`, and `page-phone-chooser` (the set's icons,
-  the tab order, the order drawn, detail-0 clicks). The older chooser
-  cases' preview is GitHub's mail, as the server would say, so they stay
-  thread corrections.
+  `page-attn-failed-preview`, `page-attn-long-binding` and
+  `page-phone-chooser-short` (a short window, the longest binding, five
+  long subjects: the levels and the scope inside the dialog's visible
+  box once armed; the domain with an override once, whole, escaped),
+  `page-attn-arming`, `page-attn-arming-thread`, `page-attn-reopen` and
+  `page-phone-chooser-arming` (the frames held by the harness:
+  `heldFrames`), and `page-phone-chooser` (the set's icons, the tab
+  order, the order drawn, detail-0 clicks, Now's line). The older
+  chooser cases' preview is GitHub's mail, as the server would say, so
+  they stay thread corrections. The new cases hold previews, which
+  spends Chromium's virtual clock and WebKit's real one: run.sh's
+  budget is 4,800 virtual seconds and WebKit's deadline 420 (the
+  baseline was already at 234 of 240).
+
+### Review fixes
+
+- **Q1** A thread over the id cap no longer forces always: an unverified
+  or GitHub binding leaves no scope until the user picks always, and the
+  note says why the thread can't be set (node tests for an unsigned
+  address, an unsigned list and a verified GitHub list at 500 and 501).
+- **Q2** Now's words under always say this message and later mail
+  apart, the unsigned list first, a verified GitHub bot's notices at
+  Today and the list's verified people at Now, on both screens and in
+  the status line.
+- **Q3** Every sender value is its own untrusted field, dates included;
+  the domain is named once a line and bounded by itself, so the mark is
+  never cut (a node test and `page-attn-long-binding`: 253 characters
+  and a right-to-left override). The status line names no sender.
+- **Q4** The variable part scrolls in its own region above a fixed foot
+  (`page-attn-long-binding`, `page-phone-chooser-short`).
+- **Q5** `"recent": null` when no lookup ran, `[]` only for a search that
+  found none (`TestRecent`, `TestAttnPreviewRecent`).
+- **Q6** The arming transitions under frames the harness steps: a level
+  before the preview, between the redraw and arming, a pointer across
+  the arming, a thread correction before the answer, and two opens
+  answered in reverse.
+- **Q7** The bot cap is tested on a verified GitHub bot, with a verified
+  person on the same list as the control.

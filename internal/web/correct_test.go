@@ -51,7 +51,7 @@ func newCorrectFixture(t *testing.T, prep ...func(dir string)) *correctFixture {
 	}
 	record := unsubtest.KeyRecord(key.Public().(ed25519.PublicKey))
 	v := &unsub.Verifier{LookupTXT: func(_ context.Context, name string) ([]string, error) {
-		if name == "k1._domainkey.signed.example." {
+		if name == "k1._domainkey.signed.example." || name == "k1._domainkey.github.com." {
 			return []string{record}, nil
 		}
 		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
@@ -88,7 +88,13 @@ func (f *correctFixture) msg(id string, lines ...string) string {
 }
 
 func (f *correctFixture) sign(msg string) string {
-	return unsubtest.Sign(msg, f.key, "signed.example", "k1", "from:to:subject:date:message-id:list-id")
+	return f.signAs(msg, "signed.example")
+}
+
+// signAs signs msg for domain, whose key the fixture's DNS answers too
+// (signed.example and github.com).
+func (f *correctFixture) signAs(msg, domain string) string {
+	return unsubtest.Sign(msg, f.key, domain, "k1", "from:to:subject:date:message-id:list-id")
 }
 
 // run runs the engine's passes until the test ends.
@@ -504,6 +510,14 @@ func (failingRecent) Recent(context.Context, string, string) ([]attention.Recent
 	return nil, errors.New("notmuch failed")
 }
 
+// noRecent is the engine whose recent-mail lookup couldn't run: no single
+// From, or the message gone between reads.
+type noRecent struct{ *attention.Engine }
+
+func (noRecent) Recent(context.Context, string, string) ([]attention.RecentMail, error) {
+	return nil, nil
+}
+
 // The preview carries the mail claiming the sender as its own field,
 // apart from the binding and the token: newest first, itself among it,
 // bounded, the sender's subjects as data. GitHub's mail and a bot's are
@@ -523,8 +537,11 @@ func TestAttnPreviewRecent(t *testing.T) {
 	f.deliver("old", "old@x", f.sign(at("old@x", "news@signed.example", "Issue 0", 31*24*time.Hour)))
 	f.deliver("mk", "mk@x", at("mk@x", "shop@unsigned.example", markup, time.Hour))
 	f.deliver("l1", "l1@x", f.sign(at("l1@x", "list@signed.example", "Team notes", time.Hour, "List-Id: Team <team.signed.example>")))
-	f.deliver("gh", "gh@x", at("gh@x", `"tidy-bot[bot]" <notifications@github.com>`, "Nightly report", time.Hour,
-		"List-Id: example-org/widgets <widgets.example-org.github.com>", "X-GitHub-Reason: subscribed"))
+	f.deliver("gh", "gh@x", f.signAs(at("gh@x", `"tidy-bot[bot]" <notifications@github.com>`, "Nightly report", time.Hour,
+		"List-Id: example-org/widgets <widgets.example-org.github.com>", "X-GitHub-Reason: subscribed"), "github.com"))
+	f.deliver("ghp", "ghp@x", f.signAs(at("ghp@x", `"Avery Quill" <notifications@github.com>`, "Re: the parser", time.Hour,
+		"List-Id: example-org/widgets <widgets.example-org.github.com>", "X-GitHub-Reason: subscribed"), "github.com"))
+	f.deliver("lone", "lone@x", f.sign(at("lone@x", "lone@signed.example", "Once", 31*24*time.Hour)))
 
 	code, p := getPreview(t, s, "personal", "n2@x")
 	var subj []string
@@ -550,13 +567,26 @@ func TestAttnPreviewRecent(t *testing.T) {
 		t.Errorf("list: %+v", p)
 	}
 	// GitHub's mail, a bot's: said by the server, and a rule at now is
-	// held at today for it, signed or not.
+	// held at today for it, though it verified. A person on the same list,
+	// verified, isn't.
 	_, pg := getPreview(t, s, "personal", "gh@x")
-	if !pg.GitHub || !pg.Bot || pg.Token == "" {
+	if !pg.GitHub || !pg.Bot || !pg.Verified || pg.List != "widgets.example-org.github.com" || pg.Domain != "github.com" || pg.Token == "" {
 		t.Fatalf("github: %+v", pg)
 	}
 	if r := attnOK(t, makeRule(s, pg.Token, "now")); !r.Capped {
-		t.Errorf("a bot's rule at now, not capped: %+v", r)
+		t.Errorf("a verified bot's rule at now, not capped: %+v", r)
+	}
+	_, pp := getPreview(t, s, "personal", "ghp@x")
+	if !pp.GitHub || pp.Bot || !pp.Verified || pp.List != "widgets.example-org.github.com" || pp.Domain != "github.com" || pp.Token == "" {
+		t.Fatalf("github person: %+v", pp)
+	}
+	if r := attnOK(t, makeRule(s, pp.Token, "now")); r.Capped {
+		t.Errorf("a verified person's rule at now, capped: %+v", r)
+	}
+	// A search that ran and found none is [], not null.
+	w = do(s, "GET", "/attention/personal/"+url.PathEscape("lone@x"), withCookie)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"recent":[]`) {
+		t.Errorf("none found: %d %s", w.Code, w.Body)
 	}
 	// No sender: no recent mail either.
 	f.deliver("two", "two@x", f.sign(f.msg("two@x", "From: a@signed.example", "From: b@signed.example")))
@@ -571,6 +601,12 @@ func TestAttnPreviewRecent(t *testing.T) {
 		t.Fatalf("failed lookup: %d %s", w.Code, w.Body)
 	}
 	attnOK(t, makeRule(s, pf.Token, "later"))
+	// A lookup that couldn't run: null too, never "None".
+	s.Attention = noRecent{f.e}
+	w = do(s, "GET", "/attention/personal/"+url.PathEscape("n2@x"), withCookie)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"recent":null`) || !strings.Contains(w.Body.String(), `"token":"`) {
+		t.Fatalf("no lookup: %d %s", w.Code, w.Body)
+	}
 }
 
 // The same acts through the peer listener: no cookie, no Origin.

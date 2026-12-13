@@ -16,6 +16,9 @@ const verified = P({ from: 'news@example.org', verified: true, current: { attent
 const unverified = P({ from: 'shop@example.net', verified: false });
 const thread = { ids: 'a%40x b%40x', msgid: 'b%40x', level: 'today', by: 'auto' };
 const levels = (ph) => ['1', '2', '3', '4'].map((k) => pick(ph, k) && pick(ph, k).level);
+const text = A.plain;
+// The sender values of a line, in order.
+const values = (parts) => parts.filter((x) => typeof x !== 'string').map((x) => x.v);
 
 test('the chooser: a verified sender starts at always; 1–4 pick, s flips, Esc and q close', () => {
   const ph = A.chooser(thread, { preview: verified });
@@ -30,8 +33,8 @@ test('the chooser: a verified sender starts at always; 1–4 pick, s flips, Esc 
     assert.equal(Object.prototype.hasOwnProperty.call(A.keymap(ph), k), false, k);
   }
   // What it binds, drawn with it.
-  assert.equal(ph.binding.matches, 'mail from news@example.org that names no list, signed or not');
-  assert.equal(ph.binding.sender, 'this message is signed by example.org (verified)');
+  assert.equal(text(ph.binding.matches), 'mail from news@example.org that names no list, signed or not');
+  assert.equal(text(ph.binding.sender), 'this message is signed by example.org (verified)');
   assert.deepEqual(ph.scopes.map((x) => [x.to, x.label, x.on, x.off]), [['always', 'This sender, always', true, false], ['thread', 'Just this thread', false, false]]);
   // The current level, marked with who decided.
   const cur = ph.choices.filter((c) => c.cur);
@@ -48,6 +51,7 @@ test('the chooser: a verified sender starts at always; 1–4 pick, s flips, Esc 
   assert.equal(th.scope, 'thread');
   assert.deepEqual(pick(th, 's'), { act: 'scope', to: 'always' });
   assert.equal(pick(th, '1').where, 'Inbox, counted on the bar');
+  assert.equal(pick(th, '1').lines, undefined);
 });
 
 test('the chooser: the default scope is always only for a verified binding that is not GitHub’s', () => {
@@ -92,25 +96,47 @@ test('the chooser: no sender, a failed or refused preview, offer the thread alon
   assert.equal(pick(ph, 's'), undefined);
   assert.equal(pick(ph, '3').act, 'pick');
   assert.deepEqual(ph.scopes.map((x) => x.to), ['thread']);
-  assert.match(ph.notes[0].text, /^No single sender .* Only this thread can be set\.$/);
+  assert.match(text(ph.notes[0].parts), /^No single sender .* Only this thread can be set\.$/);
   const err = A.chooser({ ids: 'a%40x', msgid: 'a%40x', level: 'today' }, { error: 'busy' });
   assert.equal(err.scope, 'thread');
   assert.equal(pick(err, 's'), undefined);
   assert.equal(pick(err, '2').level, 'today');
-  assert.deepEqual(err.notes, [{ text: 'Couldn’t read the sender: busy. Only this thread can be set.', bad: true, untrusted: true }]);
+  assert.equal(text(err.notes[0].parts), 'Couldn’t read the sender: busy. Only this thread can be set.');
+  // The error's words are a value of their own, never the page's.
+  assert.deepEqual(values(err.notes[0].parts), ['busy']);
+  assert.equal(err.notes[0].bad, true);
   // A preview without a token is no rule.
   assert.equal(A.scopeOf(thread, { preview: Object.assign({}, verified, { token: '' }) }), 'thread');
 });
 
-test('the chooser: past 500 inbox messages only the rule is offered', () => {
-  const at = A.chooser({ ids: ids(500), msgid: 'm1%40x', level: 'today' }, { preview: unverified });
-  assert.equal(at.scope, 'thread');
-  assert.equal(at.notes.length, 0);
-  const over = A.chooser({ ids: ids(501), msgid: 'm1%40x', level: 'today' }, { preview: unverified });
+test('the chooser: past 500 inbox messages a binding that defaults to the thread acts only once always is picked', () => {
+  const ulist = P({ list: 'team.example.org', verified: false });
+  const gh = P({ list: 'widgets.example-org.github.com', domain: 'github.com', verified: true, github: true });
+  for (const [name, p] of [['an unsigned address', unverified], ['an unsigned list', ulist], ['a verified GitHub list', gh]]) {
+    const at = A.chooser({ ids: ids(500), msgid: 'm1%40x', level: 'today' }, { preview: p });
+    assert.equal(at.scope, 'thread', name);
+    assert.equal(at.notes.length, 0, name);
+    const st = { preview: p };
+    const over = A.chooser({ ids: ids(501), msgid: 'm1%40x', level: 'today' }, st);
+    assert.equal(over.scope, '', name);
+    for (const k of ['1', '2', '3', '4']) assert.equal(pick(over, k), undefined, name + ' ' + k);
+    assert.ok(over.choices.every((c) => c.off), name);
+    assert.deepEqual(over.scopes.map((x) => [x.to, x.on, x.off]), [['always', false, false], ['thread', false, true]], name);
+    assert.match(text(over.notes[0].parts), /501 messages .* can’t be set as one\. To make a rule instead, pick “This (sender|list), always”\.$/, name);
+    // s (or the button) picks always; then a level makes the rule.
+    assert.deepEqual(pick(over, 's'), { act: 'scope', to: 'always' }, name);
+    const picked = A.chooser({ ids: ids(501), msgid: 'm1%40x', level: 'today' }, Object.assign({}, st, { scope: 'always' }));
+    assert.equal(picked.scope, 'always', name);
+    assert.equal(pick(picked, '3').level, 'later', name);
+    assert.equal(pick(picked, 's'), undefined, name);
+    assert.doesNotMatch(text(picked.notes[0].parts), /To make a rule/, name);
+  }
+  // A verified binding that isn't GitHub's still starts at always.
+  const over = A.chooser({ ids: ids(501), msgid: 'm1%40x', level: 'today' }, { preview: verified });
   assert.equal(over.scope, 'always');
   assert.equal(pick(over, 's'), undefined);
   assert.equal(over.scopes[1].off, true);
-  assert.match(over.notes[0].text, /501 messages .* can’t be set as one/);
+  assert.match(text(over.notes[0].parts), /501 messages .* can’t be set as one\.$/);
   // Nothing at all when the sender can't be read either.
   const none = A.chooser({ ids: ids(501), msgid: 'm1%40x' }, { noSender: true });
   assert.deepEqual(none.choices, []);
@@ -119,39 +145,81 @@ test('the chooser: past 500 inbox messages only the rule is offered', () => {
   assert.equal(A.chooser({ ids: ids(501), msgid: 'm1%40x' }, { loading: true }).scope, '');
 });
 
-test('the chooser: what Now does under the rule', () => {
-  const now = (p) => pick(A.chooser(thread, { preview: p, scope: 'always' }), '1').where;
-  assert.equal(now(verified), 'Inbox, counted on the bar');
-  assert.equal(now(unverified), 'held at Today here (not verified); Now for its later mail that verifies');
-  assert.equal(now(P({ list: 'team.example.org', verified: false })), 'held at Today: nothing on this list can reach Now');
-  assert.equal(now(P({ list: 'team.example.org', domain: 'example.org', verified: true })), 'Inbox, counted on the bar');
-  assert.equal(now(P({ list: 'widgets.example-org.github.com', domain: 'github.com', verified: true, github: true, bot: true })),
-    'held at Today: a GitHub bot never interrupts');
+test('the chooser: what Now does under the rule, this message and later mail apart', () => {
+  const now = (p) => pick(A.chooser(thread, { preview: p, scope: 'always' }), '1');
+  assert.deepEqual(now(verified).lines, ['This message: Now', 'later mail: Now when signed by the sender’s domain, else Today']);
+  // The row says this message's part; the line under the scope both.
+  assert.equal(now(verified).where, 'This message: Now');
+  assert.equal(A.chooser(thread, { preview: verified }).now, 'This message: Now; later mail: Now when signed by the sender’s domain, else Today.');
+  assert.equal(A.chooser(thread, { preview: verified, scope: 'thread' }).now, '');
+  assert.deepEqual(now(unverified).lines, ['This message: Today (not verified)', 'later mail: Now when signed by the sender’s domain, else Today']);
+  assert.deepEqual(now(P({ list: 'team.example.org', domain: 'example.org', verified: true })).lines,
+    ['This message: Now', 'later mail: Now when from and signed by the sender’s domain, else Today']);
+  // A list nothing signed: that first, a bot's or not.
+  const unsigned = ['Nothing on this list can reach Now', 'this message stays at Today'];
+  assert.deepEqual(now(P({ list: 'team.example.org', verified: false })).lines, unsigned);
+  assert.deepEqual(now(P({ list: 'widgets.example-org.github.com', verified: false, github: true, bot: true })).lines, unsigned);
+  // A verified repository's list from a bot: the bot's notices stay at
+  // Today, the list's verified mail from people goes to Now.
+  assert.deepEqual(now(P({ list: 'widgets.example-org.github.com', domain: 'github.com', verified: true, github: true, bot: true })).lines,
+    ['This message: Today, a GitHub bot never interrupts', 'later mail: this bot’s notices stay at Today; the list’s verified mail from people goes to Now']);
+  assert.deepEqual(now(P({ from: 'notifications@github.com', verified: true, github: true, bot: true })).lines,
+    ['This message: Today, a GitHub bot never interrupts', 'later mail: this bot’s notices stay at Today; this address’s verified mail from people goes to Now']);
   // In the thread's scope, Now is the thread's own.
   assert.equal(pick(A.chooser(thread, { preview: unverified }), '1').where, 'Inbox, counted on the bar');
   // The user's own verdict on the message stays under a rule.
   const mine = A.chooser(thread, { preview: P({ from: 'news@example.org', verified: true, current: { attention: 'later', by: 'user' } }) });
-  assert.match(mine.notes[0].text, /Your own choice on this message stays/);
+  assert.match(text(mine.notes[0].parts), /Your own choice on this message stays/);
 });
 
 test('the binding: what a rule matches, and what can reach Now', () => {
   const ph = A.chooser(thread, { preview: verified });
-  assert.match(ph.binding.note, /^Quieter levels apply to all of it\. Only mail signed by example\.org can be raised to Now/);
+  assert.match(text(ph.binding.note), /^Quieter levels apply to all of it\. Only mail signed by example\.org can be raised to Now/);
   assert.equal(ph.binding.bad, false);
   // A list rule matches the List-Id whoever signed it; Now only for mail
   // the domain signed.
   const list = A.chooser(thread, { preview: P({ list: 'team.example.org', domain: 'example.org', verified: true }) }).binding;
-  assert.equal(list.matches, 'mail on the list team.example.org, signed or not');
-  assert.equal(list.sender, 'this message is from example.org, signed by example.org (verified)');
-  assert.match(list.note, /^Quieter levels apply to the whole list\. Only its mail from example\.org signed by example\.org can be raised to Now/);
+  assert.equal(text(list.matches), 'mail on the list team.example.org, signed or not');
+  assert.equal(text(list.sender), 'this message is from and signed by example.org (verified)');
+  assert.match(text(list.note), /^Quieter levels apply to the whole list\. Only its mail from and signed by example\.org can be raised to Now/);
   const ulist = A.chooser(thread, { preview: P({ list: 'team.example.org', verified: false }) }).binding;
-  assert.equal(ulist.matches, 'mail on the list team.example.org, signed or not');
-  assert.equal(ulist.sender, 'no signature by the sender covers the list (not verified)');
-  assert.match(ulist.note, /nothing on it can be raised to Now/);
+  assert.equal(text(ulist.matches), 'mail on the list team.example.org, signed or not');
+  assert.equal(text(ulist.sender), 'no signature by the sender covers the list (not verified)');
+  assert.match(text(ulist.note), /nothing on it can be raised to Now/);
   assert.equal(ulist.bad, true);
   const ufrom = A.chooser(thread, { preview: unverified }).binding;
-  assert.equal(ufrom.sender, 'this message isn’t signed by example.net (not verified)');
-  assert.match(ufrom.note, /Now holds this message at Today\. .* only its mail signed by example\.net can reach Now/);
+  assert.equal(text(ufrom.sender), 'this message isn’t signed by example.net (not verified)');
+  assert.match(text(ufrom.note), /Now holds this message at Today\. .* only its mail signed by example\.net can reach Now/);
+});
+
+test('the binding: each sender value its own field, whole, once a line; the mark never cut', () => {
+  // A domain at its 253 code points, carrying a right-to-left override.
+  const domain = ('\u202e' + 'a'.repeat(60) + '.').repeat(4).slice(0, 240) + '.tail.example';
+  assert.equal(Array.from(domain).length, 253);
+  const list = 'l'.repeat(255);
+  const p = P({ list, domain, verified: true });
+  assert.notEqual(p, null);
+  const b = A.chooser(thread, { preview: p }).binding;
+  for (const [name, parts] of [['matches', b.matches], ['sender', b.sender], ['note', b.note]]) {
+    // The page's words are strings with no sender text in them; each value
+    // stands alone, bounded by its own cap, not the line's.
+    for (const x of parts) {
+      if (typeof x === 'string') assert.ok(!x.includes('\u202e') && !x.includes('tail.example') && !x.includes('lll'), name + ': ' + x);
+      else assert.ok(Array.from(x.v).length <= x.cap, name);
+    }
+  }
+  assert.deepEqual(values(b.matches), [list]);
+  assert.deepEqual(values(b.sender), [domain]);
+  assert.deepEqual(values(b.note), [domain]);
+  // The statement and its mark are the page's, after the value.
+  assert.equal(b.sender[b.sender.length - 1], ' (verified)');
+  assert.equal(b.sender[0], 'this message is from and signed by ');
+  // An address: its domain named once, as its own value.
+  const from = 'x@' + domain;
+  const f = A.chooser(thread, { preview: P({ from, verified: false }) }).binding;
+  assert.deepEqual(values(f.matches), [from]);
+  assert.deepEqual(values(f.sender), [domain]);
+  assert.equal(f.sender[f.sender.length - 1], ' (not verified)');
 });
 
 test('the recent mail: its own field, bounded, or none', () => {
@@ -262,12 +330,22 @@ test('preview: anything else is refused', () => {
 
 test('status lines', () => {
   assert.equal(A.doneText({ action: 'attention', level: 'later' }), 'Attention: Later, this thread');
+  // A rule's names no sender; at Now it says what the chooser said.
   const p = A.preview({ from: 'shop@example.net', verified: false, token: tok });
-  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, p), 'Always Now for mail from shop@example.net (this message held at Today: not verified)');
+  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, p),
+    'Always Now for this sender. This message: Today (not verified); later mail: Now when signed by the sender’s domain, else Today.');
   const bot = A.preview({ list: 'w.o.github.com', domain: 'github.com', verified: true, github: true, bot: true, token: tok });
-  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, bot), 'Always Now for the list w.o.github.com (held at Today: a GitHub bot never interrupts)');
+  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, bot),
+    'Always Now for this list. This message: Today, a GitHub bot never interrupts; later mail: this bot’s notices stay at Today; the list’s verified mail from people goes to Now.');
+  const ubot = A.preview({ list: 'w.o.github.com', verified: false, github: true, bot: true, token: tok });
+  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, ubot), 'Always Now for this list. Nothing on this list can reach Now; this message stays at Today.');
+  // The server's word that this message held wins over the page's reading.
+  const v = A.preview({ from: 'news@example.org', verified: true, token: tok });
+  assert.match(A.doneText({ action: 'rule', level: 'now', capped: true }, v), /This message: Today/);
+  assert.match(A.doneText({ action: 'rule', level: 'now' }, v), /This message: Now/);
   const l = A.preview({ list: 'team.example.org', verified: false, token: tok });
-  assert.equal(A.doneText({ action: 'rule', level: 'never' }, l), 'Always Never for the list team.example.org');
+  assert.equal(A.doneText({ action: 'rule', level: 'never' }, l), 'Always Never for this list');
+  for (const x of [p, bot, ubot, v, l]) assert.doesNotMatch(A.doneText({ action: 'rule', level: 'now' }, x), /example|github\.com|w\.o\./);
   assert.equal(A.undoText('attention', { ids: ['a', 'b'] }), 'Undid the attention change');
   assert.equal(A.undoText('attention', { ids: [], kept: 2 }), 'Changed since; left as it is');
   assert.equal(A.undoText('attention', { ids: ['a'], kept: 1 }), 'Undid the attention change · 1 message changed since kept');

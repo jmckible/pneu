@@ -201,10 +201,16 @@ them here if they're wrong.
   token, the thread sets its inbox messages as your verdict. The scope
   starts at always only for a verified binding (the address, or a list
   its signature covers) on mail that isn't GitHub's; otherwise at the
-  thread, always still offered. Under always, Now says what it will do:
-  held at Today for this message when it isn't verified (Now for later
-  mail from the address that verifies), never Now for a list nothing
-  signed, and held at Today for a GitHub bot. Until the preview has
+  thread, always still offered. Under always, Now says what it will do,
+  this message and later mail apart: for a list nothing signed, first
+  that nothing on it can reach Now; for a GitHub bot, this message and
+  the bot's later notices at Today, the list's verified mail from people
+  at Now; otherwise this message at Now, or held at Today when it isn't
+  verified, and later mail at Now when the sender's domain signed it.
+  The binding, its note and the recent mail scroll on their own; the
+  levels and the scope stay in view below them. Each sender value
+  (address, list, domain, subject, date) is its own field among the
+  page's words, never cut by the line it is in. Until the preview has
   drawn, no level acts unless the thread was picked (`s` or a tap); a
   preview that failed, was refused, or found no single sender offers
   the thread alone and says why. On Inbox, Later or Noise a row whose
@@ -212,10 +218,12 @@ them here if they're wrong.
   toast and `z` (whose undo fetches the list again rather than putting
   the row back); a rule moves threads through the next pass, and a
   thread with your own verdict keeps it. The status line says which was
-  made (`Attention: Later, this thread`, `Always Later for mail from
-  …`), and `z` takes back either. A thread with more than 500 inbox
-  messages can't be set as one: the chooser says so and offers the rule
-  alone. Like the unsubscribe dialog: nothing acts until it has drawn
+  made (`Attention: Later, this thread`, `Always Later for this sender`,
+  naming no sender, and at Now what it does), and `z` takes back either.
+  A thread with more than 500 inbox messages can't be set as one: the
+  chooser says so and offers the rule alone, already chosen only where
+  always is the default; otherwise no level acts until always is picked.
+  Like the unsubscribe dialog: nothing acts until it has drawn
   and `m` is up, a redraw (the preview arriving, `s`) arms again, repeats
   are ignored, every key is the dialog's, Esc or `q` closes; the key
   that confirms is held through its keyup, so a held `3` never becomes

@@ -90,9 +90,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `bot` are the server's reading of the headers decide reads, never the
   page's. Its `recent` (`Engine.Recent`) is apart from the binding and
   the token: at most five, 30 days back from the engine's clock, a
-  subject 200 runes, from the local database only, null on a failure
-  that is never logged and never fails the preview, drawn by
-  `textContent`. It is not `earlier`: the model's 14 days, its contract
+  subject 200 runes, from the local database only, null when no lookup
+  ran or on a failure that is never logged and never fails the preview
+  (`[]` only for a search that found none), drawn by `textContent`.
+  Every sender value the chooser draws is its own `untrusted` field
+  among the page's words, never spliced into them. It is not `earlier`: the model's 14 days, its contract
   and what leaves the machine don't change with it. Both
   refuse as tag writes do, plus attention off or unhealthy, undo
   through the tag ring (`Engine.Apply`; a failed undo answers `undo`
