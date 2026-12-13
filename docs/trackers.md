@@ -2,7 +2,7 @@
 
 Design, 2026-12-13. Reviewed adversarially (Codex, 2026-12-13) before any
 code but step 1's; the numbered notes (R1…) point at that review's
-findings. Steps 1 and 2 are built; nothing else is.
+findings. Steps 1, 2 and 4a are built; nothing else is.
 
 ## What a sender learns today, and what this changes
 
@@ -522,14 +522,16 @@ useless without the frame), then 4d, which brings the phone.
 
 New area file `docs/agents/trackers.md` and its AGENTS.md row with 4a;
 AGENTS.md's Shape paragraph ("pneu itself talks to Google only…") gains
-the fetcher then too.
+the fetcher with 4b, when the daemon first calls it.
 
 ## Where it stands (2026-12-13)
 
 - **Built:** step 1 (`ae1bb0f`): trackeval, and mailframe.js returning
   `trackers`. Run on both real accounts; findings above. Step 2
   (`0ed9199`, review fixes `49e9203`): trackers.js with the entries
-  above, names, the `blocked` chip.
+  above, names, the `blocked` chip. Step 4a (`994f0f1`, review fixes
+  `8caab08` and `a5c47e6`): `internal/imgproxy`, the fetcher, with
+  docs/agents/trackers.md and its AGENTS.md row. Nothing calls it yet.
 - **Owed from step 2's second review,** none of it a hole in the frame,
   to go into step 3's brief since it edits the same loop:
   1. A `<picture>` with two images, one hidden: removing the hidden one
@@ -547,28 +549,51 @@ the fetcher then too.
   listed; it was removed with the image.
 - **Next, in this order** (it differs from the section numbers: the
   evidence says the proxy is what matters and links are about 2%):
-  1. **4a, the fetcher.** A package of its own, no overlap with the
-     inbox pass (docs/inbox.md) another session is landing on main.
-  2. **Step 3, shrunk,** as one piece with the items owed above: `utm_*`
+  1. **Step 3, shrunk,** as one piece with the items owed above: `utm_*`
      and the three unwrap rules (Amazon's `U`, SES's `/L0/`, Barracuda's
-     `a`).
-  3. **4b and 4c,** once the inbox pass has landed: they change read.go,
+     `a`). It waits for Jordan's answer below; without one, only the
+     owed items are built.
+  2. **4b and 4c,** once the inbox pass has landed: they change read.go,
      app.js and the harness pages it is changing.
-  4. **4d,** prefetch and the phone.
+  3. **4d,** prefetch and the phone.
+- **Owed to 4b from 4a,** since 4b is the first thing to construct a
+  fetcher:
+  1. The hourly ceilings are `imgproxy.Limits` with defaults; config.json
+     doesn't set them yet.
+  2. AGENTS.md's Shape paragraph ("pneu itself talks to Google only…")
+     gains the fetcher when the daemon first calls it, not before.
+  3. `MessageBudget.Used()` counts bytes reserved by reads still in
+     flight, so the index records it only once a message's fetches have
+     returned.
+  4. A fetched image is bytes that sniff as one of four types, not a
+     validated image: `/img` serves our type with `nosniff` and the
+     image-destination check, as designed.
+  5. `Content-Type` must be exactly the sniffed type, so an image served
+     as `image/jpg` or `binary/octet-stream` (object storage's default)
+     is `type` and doesn't load. The failure category in the index is
+     the only way to see how often; loosen it only from that count.
 - **Also owed:** the corpus test should not be cacheable (below), and
   AGENTS.md still gives the bare `go test ./testdata/hostile`.
-- **Jordan's, not yet answered** (neither blocks 4a): whether to build
-  link cleaning at all, or only the owed fixes; and whether the chip
-  should count layout spacers ("hidden images") or only named services,
-  after a day of real mail.
+- **Jordan's, not yet answered** (the first decides step 3): whether to
+  build link cleaning at all, or only the owed fixes; and whether the
+  chip should count layout spacers ("hidden images") or only named
+  services, after a day of real mail.
 - **Method:** one fresh Opus agent per piece, in its own git worktree
   (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
   second only where the first finds something at the mail frame, the
-  policy classes or the fetcher. Run the corpus as `go test -count=1
-  ./testdata/hostile`: its served files are read by the browsers, not by
-  the test, and a cached pass was reported right after mailframe.js
-  changed.
+  policy classes or the fetcher. 4a took both passes and two fix rounds,
+  each a fresh agent from a brief naming the review file. Codex's
+  sandbox can neither write `/tmp` nor open a loopback socket, so it
+  reviews Go by reading and the test runs are ours. A package that
+  talks to a host mail chose owns its connection from the first brief
+  (dial and handshake itself, one connection to a transport made for the
+  request, no read before the first write, the socket closed by us):
+  both of 4a's serious findings were Go's transport draining a closed
+  body and logging bytes sent before a request. Run the corpus as
+  `go test -count=1 ./testdata/hostile`: its served files are read by
+  the browsers, not by the test, and a cached pass was reported right
+  after mailframe.js changed.
 
 ## Decided (Jordan, 2026-12-13)
 
