@@ -442,13 +442,33 @@ the fetcher then too.
 ## Where it stands (2026-12-13)
 
 - **Built:** step 1 (`ae1bb0f`): trackeval, and mailframe.js returning
-  `trackers`. Run on both real accounts; findings above. Step 2:
-  trackers.js with the entries above, names, the `blocked` chip.
+  `trackers`. Run on both real accounts; findings above. Step 2
+  (`0ed9199`, review fixes `49e9203`): trackers.js with the entries
+  above, names, the `blocked` chip.
+- **Owed from step 2's second review,** none of it a hole in the frame,
+  to go into step 3's brief since it edits the same loop:
+  1. A `<picture>` with two images, one hidden: removing the hidden one
+     takes the sources the visible one was using. Remove a picture's
+     sources only when no image of it survives.
+  2. Two shapes still count as a blocked pixel without loading as an
+     image: `background` on an element that doesn't draw one (only
+     `body`, `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th` do),
+     and a picture `<source>` with no image beside it.
+  3. `app-blocked-sinks` passes with the list's `overflow-y` hidden
+     (assert the computed value and that `scrollTop` moves), and its
+     redraw check builds both chips itself (drive app.js's own
+     click-to-load on a held fixture and compare the header's chips).
+  Declined: a CSS background on an image that is itself removed is not
+  listed; it was removed with the image.
 - **Next:** step 3 (`cleanLink`, filling `strip` and `unwrap`), then 4a.
-- **Method:** one fresh Opus agent per piece from a brief naming this
+- **Method:** one fresh Opus agent per piece, in its own git worktree
+  (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
   second only where the first finds something at the mail frame, the
-  policy classes or the fetcher.
+  policy classes or the fetcher. Run the corpus as `go test -count=1
+  ./testdata/hostile`: its served files are read by the browsers, not by
+  the test, and a cached pass was reported right after mailframe.js
+  changed.
 
 ## Decided (Jordan, 2026-12-13)
 
