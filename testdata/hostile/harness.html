@@ -2056,6 +2056,11 @@ body { margin: 0; font: 13px monospace; }
       if (opened() !== 'about:srcdoc') fails.push('the hold opened the row: ' + opened());
       const acts = [...sheet().querySelectorAll('button[data-act]')].map((b) => b.dataset.act).join();
       if (acts !== 'archive,trash,star,read,spam,attention') fails.push('the sheet offers ' + acts);
+      // Each item is its word with its icon beside it, cloned from the
+      // page's one set; Attention… shows the row's level by its list's.
+      const icos = [...sheet().querySelectorAll('button[data-act]')].map((b) => b.textContent + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
+      const lvl = { now: 'now', today: 'inbox', later: 'later', never: 'noise' }[row(1).dataset.attn];
+      if (icos !== 'Archive:archive,Trash:trash,Star:starred,Mark read:read,Spam:spam,Attention…:' + lvl) fails.push('the sheet draws ' + icos);
       if (!sheet().textContent.includes('Your pull request was reviewed')) fails.push('the sheet names ' + sheet().textContent);
       if (!['none'].includes(W.getComputedStyle(row(1)).userSelect || W.getComputedStyle(row(1)).webkitUserSelect)) fails.push('rows are selectable');
       // The finger still down from the hold lifts over an item: a click
@@ -2250,15 +2255,17 @@ body { margin: 0; font: 13px monospace; }
       async ({ W, D, tap, posts, fails }) => {
         await hello(W);
         const star = D.querySelector('#strip button[data-act="star"]');
-        if (star.textContent !== 'Star') throw new Error('the strip starts ' + star.textContent);
+        const says = (b) => b.getAttribute('aria-label');
+        // Filled is the star's fill drawn, not none.
+        const filled = (b) => { const g = b.querySelector('svg.ico g'); return !!g && W.getComputedStyle(g).fill !== 'none'; };
+        if (says(star) !== 'Star' || filled(star)) throw new Error('the strip starts ' + says(star) + (filled(star) ? ', filled' : ''));
         W.__pages = { srcdoc: flaggedThread };
         W.__serverGen = 2;
         W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
         await sleep(1200);
         delete W.__pages;
-        if (star.isConnected ? star.textContent !== 'Unstar' : D.querySelector('#strip button[data-act="star"]').textContent !== 'Unstar') {
-          fails.push('after a refetch the strip says ' + D.querySelector('#strip button[data-act="star"]').textContent);
-        }
+        const now = D.querySelector('#strip button[data-act="star"]');
+        if (says(now) !== 'Unstar' || !filled(now)) fails.push('after a refetch the strip says ' + says(now) + (filled(now) ? ', filled' : ', unfilled'));
         const b = D.querySelector('#strip button[data-act="star"]');
         await tap(b);
         await tap(b);
@@ -2270,6 +2277,50 @@ body { margin: 0; font: 13px monospace; }
         const t = posts('/tag');
         if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar taps posted ' + t.map(String).join(' | '));
       });
+
+    // The strip is icons, each named by its word, cloned from the one set;
+    // the thread's level is its list's icon, in the accent, and a tap on
+    // it opens the chooser. An unsorted thread has no level button, and
+    // More holds Spam alone.
+    const stripOf = (D) => [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden)
+      .map((b) => b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
+    await run('strip-icons', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }] }), async ({ W, D, tap, posts, fails }) => {
+      await hello(W);
+      const got = stripOf(D);
+      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,Attention: Today:inbox,More:more') fails.push('the strip is ' + got);
+      const bs = [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden);
+      if (bs.some((b) => b.textContent.trim() !== '')) fails.push('the strip has words drawn');
+      if (bs.some((b) => b.getBoundingClientRect().height < 44)) fails.push('a strip button under 44px');
+      const lvl = D.querySelector('#strip button[data-act="level"]');
+      const arch = D.querySelector('#strip button[data-act="archive"]');
+      if (W.getComputedStyle(lvl).color === W.getComputedStyle(arch).color) fails.push('the level is not set apart: ' + W.getComputedStyle(lvl).color);
+      if (D.querySelectorAll('svg.ico[data-ico]').length !== bs.length) fails.push('set icons drawn outside the strip');
+      await tap(lvl);
+      await sleep(2500);
+      const dlg = D.getElementById('attn');
+      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      // A level chosen there is the button's once the write answers.
+      const seen = [];
+      const lvlNow = () => { const b = D.querySelector('#strip button[data-act="level"]'); return (b.hidden ? '-' : '') + b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || { dataset: {} }).dataset.ico); };
+      const mo = new W.MutationObserver(() => { const v = lvlNow(); if (seen[seen.length - 1] !== v) seen.push(v); });
+      mo.observe(D.getElementById('strip'), { subtree: true, childList: true, attributes: true });
+      await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
+      await sleep(1500);
+      mo.disconnect();
+      const p = posts('/attention');
+      if (p.length !== 1 || p[0].get('level') !== 'later' || p[0].get('ids') !== a1 || p[0].has('thread')) fails.push('attention posted ' + p.map(String).join(' | '));
+      if (!seen.includes('Attention: Later:later')) fails.push('after Later the level button was ' + seen.join(' then ') + '; fetched ' + W.__fetches.map((f) => f.method + ' ' + f.url).join(', '));
+    });
+    const unsorted = threadHTML.replace(' data-attn="today" data-attn-by="none" data-attn-ids="h1%40hostile.test h2%40hostile.test"', '');
+    if (unsorted === threadHTML) throw new Error('could not unsort the phone thread');
+    await run('strip-unsorted', unsorted, live({}), async ({ W, D, tap, sheet, fails }) => {
+      await hello(W);
+      const got = stripOf(D);
+      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,More:more') fails.push('the strip is ' + got);
+      await tap(D.querySelector('#strip button[data-act="more"]'));
+      const acts = sheet() ? [...sheet().querySelectorAll('button[data-act]')].map((b) => b.dataset.act + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join() : null;
+      if (acts !== 'spam:spam') fails.push('More offers ' + acts);
+    });
 
     // Back from a thread the list opened: history.back, so the list comes
     // back as it was left, scroll and all. The tap's note is claimed into

@@ -2353,8 +2353,9 @@
   }
 
   // attnMark shows the thread's attention at its title's end, quietly:
-  // "later · by you".
+  // "later · by you"; on the phone, the strip's level button too.
   function attnMark(root) {
+    if (root && root === T.root) stripSync();
     var h1 = root && root.querySelector(':scope > h1');
     if (!h1 || !Pneu.attn) return;
     var m = h1.querySelector(':scope > .attn');
@@ -3953,7 +3954,7 @@
       label: 'Actions',
       title: subjectOf(row),
       items: touch.rowActions({
-        flagged: row.classList.contains('flagged'), unread: row.classList.contains('unread'), attn: !!row.dataset.attn,
+        flagged: row.classList.contains('flagged'), unread: row.classList.contains('unread'), attn: row.dataset.attn || '',
       }, L.root.dataset.view),
       pick: whenReady(function (act) { rowAct(act, held); }),
       closed: touchReleased,
@@ -3972,20 +3973,28 @@
   var barEl = touch ? document.getElementById('bar') : null;
   var stripEl = touch ? document.getElementById('strip') : null;
 
-  // stripSync draws the strip for the thread as it is: Star or Unstar,
-  // and only what the phone may send from the list it was opened from.
+  // stripSync draws the strip for the thread as it is: its icons, Star or
+  // Unstar (filled), the thread's level while its account sorts it, and
+  // only what the phone may send from the list it was opened from.
   function stripSync() {
     if (!stripEl || !T.root) return;
     var root = T.root, inView = root.dataset.in || '';
-    var star = stripEl.querySelector('[data-act=star]');
     var flagged = threadState(T.items).flagged;
-    if (star) { star.textContent = flagged ? 'Unstar' : 'Star'; star.dataset.verb = flagged ? 'unstar' : 'star'; }
-    var arch = stripEl.querySelector('[data-act=archive]');
-    if (arch) arch.hidden = inView === 'trash' || inView === 'spam';
-    var trash = stripEl.querySelector('[data-act=trash]');
-    if (trash) trash.hidden = !!tri && !!tri.skip('trash', inView, true);
-    var more = stripEl.querySelector('[data-act=more]');
-    if (more) more.hidden = !!tri && !touch.threadMore(inView, !!root.dataset.attn).length;
+    var level = Pneu.attn ? Pneu.attn.level(root.dataset.attn) : null;
+    Array.prototype.forEach.call(stripEl.querySelectorAll('button[data-act]'), function (b) {
+      var act = b.dataset.act;
+      if (act === 'star') {
+        b.dataset.verb = flagged ? 'unstar' : 'star';
+        b.setAttribute('aria-label', flagged ? 'Unstar' : 'Star');
+      } else if (act === 'archive') b.hidden = inView === 'trash' || inView === 'spam';
+      else if (act === 'trash') b.hidden = !!tri && !!tri.skip('trash', inView, true);
+      else if (act === 'more') b.hidden = !!tri && !touch.threadMore(inView).length;
+      else if (act === 'level') {
+        b.hidden = !level;
+        b.setAttribute('aria-label', level ? 'Attention: ' + Pneu.attn.NAMES[level] : 'Attention');
+      }
+      touch.setIcon(b, act === 'level' ? touch.levelIcon(level) : touch.ICONS[act]);
+    });
   }
 
   if (stripEl) stripEl.addEventListener('click', function (e) {
@@ -3999,15 +4008,13 @@
       whenReady(function () { threadStar(snap); })();
     }
     else if (act === 'unread') whenReady(threadUnread)();
+    else if (act === 'level') whenReady(function () { attnChoose(null, 'thread'); })();
     else if (act === 'more') whenReady(function () {
       touch.sheet({
         label: 'More actions',
         title: subjectOf(T.root.querySelector(':scope > h1')),
-        items: touch.threadMore(T.root.dataset.in || '', !!T.root.dataset.attn),
-        pick: function (pick) {
-          if (pick === 'spam') threadRemove('spam');
-          else if (pick === 'attention') attnChoose(null, 'thread');
-        },
+        items: touch.threadMore(T.root.dataset.in || ''),
+        pick: function (pick) { if (pick === 'spam') threadRemove('spam'); },
       });
     })();
   });

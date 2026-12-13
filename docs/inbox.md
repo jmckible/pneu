@@ -1,6 +1,6 @@
 # The inbox pass
 
-Decided 2026-12-13, after a day of living on the phone. Pieces 1 and 2
+Decided 2026-12-13, after a day of living on the phone. Pieces 1 to 3
 are built (As built, at the end); the rest is not. The
 levels (docs/attention.md) are right in direction and close to invisible
 in use: the inbox is one list by date, Later and Noise sit behind a
@@ -563,3 +563,55 @@ a choice open or didn't meet the code, this is what was taken and why.
   wide and the window narrowed before the fetch (the header goes); a
   narrow list page's archive (the toast's Undo works through the fetch);
   one archive, split and narrow, one list fetch.
+
+## As built: 3, icons on the phone
+
+`base.html` (`phone-icons`, `phone-ico`, four new names in
+`station-ico`, `#strip`), touch.js (`ICONS`, `LEVEL_ICONS`, `levelIcon`,
+`icon`, `setIcon`, `rowActions`, `threadMore`, `sheet`), app.js
+(`stripSync`, `rowSheet`, the strip's click, `attnMark`) and app.css's
+phone block. Nothing on the desk changed: the desk's harness pages
+regenerate unchanged.
+
+- **The one set** is a `<template id="icons">` in `phone-sheets`, so on
+  every phone page and only there: one `<svg class="ico" data-ico>` per
+  name, each drawn by `station-ico`, so in the stations' stroke. Star,
+  Trash, Spam and the levels are the stations' own (`starred`, `trash`,
+  `spam`; `now`, `inbox`, `later`, `noise` for now, today, later and
+  never, as the section headers and the fold use them). Archive, the
+  unread envelope with its dot, the open envelope for Mark read, and
+  More's three dots are new names in `station-ico`, which no station
+  renders. touch.js `icon` clones by name and `setIcon` puts one at the
+  front of a button; nothing builds an icon. `web/touch.test.js` reads
+  base.html and holds the set to exactly the names `ICONS` and
+  `LEVEL_ICONS` use, each once.
+- **The strip's buttons are empty in the markup**, each named by its
+  word in `aria-label` (they had no `title`, so none was added);
+  `stripSync`, which already set Star or Unstar, gives each its icon. A
+  phone page without app.js shows an empty strip where it showed words;
+  drawing the icons in the markup as well would have been the set twice.
+- **The level button** is in the markup on every thread, `hidden`;
+  `stripSync` shows it from `main.thread`'s `data-attn` (`attn.level`),
+  named `Attention: Today` and so on: the word More's item had, and the
+  level, as Star's name says its state. `attnMark` calls `stripSync`, so
+  a correction, its undo's refetch and any other refetch redraw it. A tap
+  is `attnChoose(null, 'thread')`, the chooser More's Attention… opened.
+  The thread's `Attn` level isn't read in base.html: there `.Attn` is the
+  thread page's level and every other page's bool.
+- **More** is Spam alone, hidden where the phone refuses spam (Trash,
+  Spam), as before; `threadMore` takes no `attn`.
+- **Colours.** The strip's icons are `--fg` (the words were `--accent`),
+  so the level, in `--accent`, stands apart, as the mockup draws it. Star
+  is filled (`fill: currentColor` on the icon's group) while the thread is
+  starred, and so is a sheet's Unstar item. In a sheet the icons are
+  `--muted`, as the views' stations are, and Attention… shows the row's
+  level by its list's icon in `--accent`. Unread shows no state: its word
+  never did. Icons are 20px, as the bar's and the views'; the buttons
+  keep their 52px and the strip its home-indicator inset.
+- **Tests**: the corpus's `page-phone-strip-icons` (the strip's names and
+  icons in order, no words drawn, 44px at least, the level set apart, no
+  set icon outside the strip, the level's tap opens the chooser, Later
+  chosen there redraws it as `Attention: Later` with the clock),
+  `page-phone-strip-unsorted` (no level button; More is Spam), `strip-star`
+  (named and filled after a refetch) and `hold` (each item's icon, and
+  Attention…'s the row's level), in both engines.

@@ -1,9 +1,12 @@
 // node --test web/touch.test.js — the phone's touch decisions
 // (web/static/touch.js, docs/phone.md "As built: step 3c"): what a press
-// is, what a row's sheet and the thread's More offer, what the toast says.
+// is, what a row's sheet and the thread's More offer and with which icons,
+// what the toast says.
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const T = require('./static/touch.js');
 
 test('a still finger held past the timer is a hold, once; its click is swallowed', () => {
@@ -80,20 +83,46 @@ test('a hold\'s click is swallowed only within the guard', () => {
 test('a row\'s sheet offers what the phone may send from the view', () => {
   const ids = (st, v) => T.rowActions(st, v).map((x) => x.id).join();
   assert.equal(ids({}, 'inbox'), 'archive,trash,star,unread,spam');
-  assert.equal(ids({ flagged: true, unread: true, attn: true }, 'inbox'), 'archive,trash,unstar,read,spam,attention');
+  assert.equal(ids({ flagged: true, unread: true, attn: 'today' }, 'inbox'), 'archive,trash,unstar,read,spam,attention');
   assert.equal(ids({}, 'trash'), 'star,unread', 'trash in Trash is nothing, spam from it refused');
   assert.equal(ids({}, 'spam'), 'star,unread', 'spam in Spam is nothing, trash from it refused');
   assert.equal(ids({}, 'search'), 'archive,trash,star,unread,spam');
   assert.equal(ids(undefined, 'starred'), 'archive,trash,star,unread,spam');
-  for (const it of T.rowActions({ attn: true }, 'inbox')) assert.equal(typeof it.label, 'string');
+  for (const it of T.rowActions({ attn: 'later' }, 'inbox')) assert.equal(typeof it.label, 'string');
 });
 
-test('the thread\'s More: spam where it may go, attention where sorted', () => {
-  const ids = (v, a) => T.threadMore(v, a).map((x) => x.id).join();
-  assert.equal(ids('', false), 'spam');
-  assert.equal(ids('', true), 'spam,attention');
-  assert.equal(ids('trash', true), 'attention');
-  assert.equal(ids('spam', false), '');
+test('each item has its icon beside its word, attention its row\'s level', () => {
+  const icos = (st) => T.rowActions(st, 'inbox').map((x) => x.id + ':' + x.ico).join();
+  assert.equal(icos({ attn: 'now' }), 'archive:archive,trash:trash,star:starred,unread:unread,spam:spam,attention:now');
+  assert.equal(icos({ flagged: true, unread: true, attn: 'today' }), 'archive:archive,trash:trash,unstar:starred,read:read,spam:spam,attention:inbox');
+  assert.equal(T.rowActions({ attn: 'later' }, 'inbox').pop().ico, 'later');
+  assert.equal(T.rowActions({ attn: 'never' }, 'inbox').pop().ico, 'noise');
+  assert.equal(T.rowActions({ attn: 'bogus' }, 'inbox').pop().ico, '', 'no level it knows: the word alone');
+  assert.equal(T.threadMore('')[0].ico, 'spam');
+});
+
+test('a level\'s icon is its list\'s', () => {
+  assert.deepEqual(['now', 'today', 'later', 'never'].map(T.levelIcon), ['now', 'inbox', 'later', 'noise']);
+  for (const l of [undefined, '', 'inbox', 'toString', '__proto__']) assert.equal(T.levelIcon(l), '');
+  for (const id of ['archive', 'trash', 'star', 'unread', 'more']) assert.equal(typeof T.ICONS[id], 'string');
+});
+
+test('every icon named is in the page\'s one set, and the set is drawn once', () => {
+  const base = fs.readFileSync(path.join(__dirname, '..', 'internal', 'web', 'templates', 'base.html'), 'utf8');
+  const set = base.slice(base.indexOf('{{define "phone-icons"}}'));
+  const names = [...set.slice(0, set.indexOf('{{end}}')).matchAll(/\{\{-? ?template "phone-ico" "([a-z]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(names).size, names.length, 'an icon twice in the set');
+  const want = new Set([...Object.values(T.ICONS), ...['now', 'today', 'later', 'never'].map(T.levelIcon)]);
+  for (const n of want) assert.ok(names.includes(n), n + ' is not in phone-icons');
+  for (const n of names) assert.ok(want.has(n), n + ' is in phone-icons and nothing shows it');
+  assert.equal((base.match(/\{\{template "phone-icons"\}\}/g) || []).length, 1, 'the set is rendered once');
+});
+
+test('the thread\'s More: spam where it may go; attention is the strip\'s', () => {
+  const ids = (v) => T.threadMore(v).map((x) => x.id).join();
+  assert.equal(ids(''), 'spam');
+  assert.equal(ids('trash'), '');
+  assert.equal(ids('spam'), '');
 });
 
 test('the toast says what was done, and to what', () => {

@@ -93,7 +93,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   the bar, the views and search sheets, a held row's sheet, the thread's
   strip; docs/phone.md "As built: step 3c"): every phone-only rule is
   under `{{if .Phone}}` and `body[data-phone]`, and each control calls
-  the function its key calls, so it sends what the key sends. The desk's
+  the function its key calls, so it sends what the key sends. Their
+  icons are one set (base.html `phone-icons`, each a `station-ico`),
+  cloned by touch.js `icon`: never one built in JS or drawn a second
+  time in the markup (docs/inbox.md "As built: 3"). The desk's
   pages don't change with them (`TestHarnessThreadPage` pins both). A
   phone toast's Undo takes back its own entry by id, never the newest;
   a list, its sheets and the chooser aren't drawn again, nor the page

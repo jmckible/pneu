@@ -1576,7 +1576,9 @@ Go addition is `Page.Here`, the view the bar names.
 - **The thread** has a strip along the bottom (`#strip`): Archive, Trash,
   Star or Unstar, Unread, More (Spam, Attention…), 52px tall. Docs said
   the thread page already repeated its actions in a strip; it didn't, so
-  this is new, and the phone's only. Unread marks the message the cursor
+  this is new, and the phone's only. Its words are icons now, each word
+  the button's name, and Attention… left More for the thread's level
+  (docs/inbox.md "3. Icons on the phone"). Unread marks the message the cursor
   is on, as U does. Star says Star or Unstar as the thread is drawn, and
   a press sends what it said. Back is a real link: to the list the
   thread was opened from by `history.back()`, so the list comes back

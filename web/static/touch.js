@@ -11,9 +11,13 @@
 // opened: the finger still down from the hold lifts over it, and that
 // lift must neither pick an item nor count as a tap outside.
 //
-// The pure half (Press, rowActions, threadMore, doneText) runs under
-// node (web/touch.test.js); app.js wires the rest to the page, as it
-// does attn.js's chooser.
+// The pure half (Press, rowActions, threadMore, levelIcon, doneText)
+// runs under node (web/touch.test.js); app.js wires the rest to the
+// page, as it does attn.js's chooser.
+//
+// The strip's buttons and the sheets' items show icons cloned from the
+// page's one set (base.html phone-icons, by station-ico name); none is
+// built here.
 (function (root) {
   'use strict';
 
@@ -109,14 +113,29 @@
     unread: 'Mark unread', read: 'Mark read', attention: 'Attention…',
   };
 
-  function item(id) { return { id: id, label: VERBS[id] }; }
+  // ICONS: each write's icon in the set; LEVEL_ICONS a level's, its
+  // list's (Inbox's tray for today, Noise's struck bell for never).
+  var ICONS = {
+    archive: 'archive', trash: 'trash', spam: 'spam', star: 'starred', unstar: 'starred',
+    unread: 'unread', read: 'read', more: 'more',
+  };
+  var LEVEL_ICONS = { now: 'now', today: 'inbox', later: 'later', never: 'noise' };
+
+  function levelIcon(level) {
+    return typeof level === 'string' && own.call(LEVEL_ICONS, level) ? LEVEL_ICONS[level] : '';
+  }
+
+  function item(id, ico) {
+    return { id: id, label: VERBS[id], ico: ico || (own.call(ICONS, id) ? ICONS[id] : '') };
+  }
 
   // rowActions is what a row's sheet offers, in order: st is the row as
-  // drawn ({flagged, unread, attn: its account sorts it}), view the
-  // list's data-view. A write the phone's page would refuse from this
-  // view (tri.skip: trash in Trash, spam in Spam, either from the other)
-  // isn't offered, and neither is archive where nothing is in the inbox
-  // (Trash, Spam): an item is always something that happens.
+  // drawn ({flagged, unread, attn: its level while its account sorts it,
+  // whose icon Attention… shows}), view the list's data-view. A write
+  // the phone's page would refuse from this view (tri.skip: trash in
+  // Trash, spam in Spam, either from the other) isn't offered, and
+  // neither is archive where nothing is in the inbox (Trash, Spam): an
+  // item is always something that happens.
   function rowActions(st, view) {
     st = st || {};
     var out = [];
@@ -125,17 +144,15 @@
     out.push(item(st.flagged ? 'unstar' : 'star'));
     out.push(item(st.unread ? 'read' : 'unread'));
     if (!tri.skip('spam', view, true)) out.push(item('spam'));
-    if (st.attn) out.push(item('attention'));
+    if (st.attn) out.push(item('attention', levelIcon(st.attn)));
     return out;
   }
 
   // threadMore is the thread's More sheet: what its strip has no room
   // for. inView is the thread's data-in (the list it was opened from).
-  function threadMore(inView, attn) {
-    var out = [];
-    if (!tri.skip('spam', inView, true)) out.push(item('spam'));
-    if (attn) out.push(item('attention'));
-    return out;
+  // Attention is the strip's own level button.
+  function threadMore(inView) {
+    return tri.skip('spam', inView, true) ? [] : [item('spam')];
   }
 
   // doneText is the toast after a write: what was done, and to what.
@@ -146,7 +163,8 @@
 
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, Press: Press,
-    VERBS: VERBS, rowActions: rowActions, threadMore: threadMore, doneText: doneText,
+    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon,
+    doneText: doneText,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = T;
@@ -162,6 +180,28 @@
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
     return e;
+  }
+
+  // icon is a copy of the set's icon called name, or null.
+  function icon(name) {
+    var set = document.getElementById('icons');
+    if (!set || !set.content) return null;
+    var found = null;
+    Array.prototype.some.call(set.content.children, function (s) {
+      if (s.getAttribute('data-ico') === name) found = s;
+      return !!found;
+    });
+    return found ? found.cloneNode(true) : null;
+  }
+
+  // setIcon makes e's leading icon the set's name, or takes it away for
+  // ''; one already showing it is left alone.
+  function setIcon(e, name) {
+    var had = e.firstElementChild && e.firstElementChild.matches('svg.ico') ? e.firstElementChild : null;
+    if (had && had.getAttribute('data-ico') === name) return;
+    var now = name ? icon(name) : null;
+    if (had) had.remove();
+    if (now) e.insertBefore(now, e.firstChild);
   }
 
   // hold makes every sel inside box a press-and-hold target: onHold(el)
@@ -249,8 +289,9 @@
 
   // sheet opens the actions sheet: o.label names it to a screen reader,
   // o.title is drawn at its top as text (a subject), o.items its buttons
-  // ({id, label}); o.pick(id) runs after it has closed, o.closed() when it
-  // has gone either way. One at a time.
+  // ({id, label, ico}: the word, its icon beside it); o.pick(id) runs
+  // after it has closed, o.closed() when it has gone either way. One at
+  // a time.
   var open = null;
   function sheet(o) {
     if (open) open.close();
@@ -266,6 +307,7 @@
       var b = el('button', 'item', it.label);
       b.type = 'button';
       b.dataset.act = it.id;
+      if (it.ico) setIcon(b, it.ico);
       list.appendChild(b);
     });
     box.appendChild(list);
@@ -300,6 +342,8 @@
     return handle;
   }
 
+  T.icon = icon;
+  T.setIcon = setIcon;
   T.hold = hold;
   T.armed = armed;
   T.sheet = sheet;

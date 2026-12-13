@@ -1768,7 +1768,10 @@ body[data-phone] .fold > a::after {
   body[data-phone] .row:hover { background: transparent; }
 }
 
-/* The thread: the strip along the bottom, in the thumb's reach. */
+/* The thread: the strip along the bottom, in the thumb's reach, as icons
+   (docs/inbox.md "3. Icons on the phone"; the set is base.html
+   phone-icons). The thread's level is in the accent; Star is filled once
+   the thread is starred, as an Unstar item in a sheet is. */
 body[data-phone] main.thread { padding: 4px 1ch calc(var(--strip-h) + 33vh); margin: 0 auto; }
 body[data-phone] main.thread > h1 { font-size: 17px; }
 body[data-phone] main.thread > h1 > .attn { float: none; display: block; margin: 4px 0 0; line-height: normal; }
@@ -1789,16 +1792,22 @@ body[data-phone] #strip {
 }
 body[data-phone] #strip button {
   flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-width: 0;
   height: var(--strip-h);
   padding: 0 2px;
-  color: var(--accent);
+  color: var(--fg);
   background: transparent;
   border: 0;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #strip button[hidden] { display: none; }
+body[data-phone] #strip .ico { flex: none; width: 20px; height: 20px; }
+body[data-phone] #strip button[data-act=level] { color: var(--accent); }
+body[data-phone] :is(#strip [data-verb=unstar], dialog.sheet .item[data-act=unstar]) .ico g { fill: currentColor; }
 body[data-phone] #strip button:active { background: var(--selection); }
 
 /* The toast: the status line, lifted off the hidden key bar above the
@@ -1894,7 +1903,8 @@ body[data-phone] dialog.sheet .item:focus-visible { outline: 1px dashed var(--ac
 body[data-phone] dialog.sheet .item.cancel { justify-content: center; margin-top: 6px; color: var(--muted); background: var(--raised); }
 body[data-phone] dialog.sheet.top .item.cancel { flex: none; margin: 0; }
 body[data-phone] dialog.sheet hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px dashed var(--border); }
-body[data-phone] dialog.sheet .station .ico { flex: none; width: 20px; height: 20px; color: var(--muted); }
+body[data-phone] dialog.sheet :is(.station, [data-act]) .ico { flex: none; width: 20px; height: 20px; color: var(--muted); }
+body[data-phone] dialog.sheet .item[data-act=attention] .ico { color: var(--accent); }
 body[data-phone] dialog.sheet .station[aria-current] { color: var(--accent); background: color-mix(in oklab, var(--accent) 10%, var(--bg)); font-weight: bold; }
 body[data-phone] dialog.sheet .station[aria-current] .ico { color: var(--accent); }
 body[data-phone] dialog.sheet .station .ct { margin-left: auto; color: var(--accent); }
