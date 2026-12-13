@@ -329,35 +329,50 @@ wants in place of its subject.
 ## As built: 1, the GitHub rule
 
 `decide.go` (`event`, `githubEventID`, `githubEventLine`, `HeaderRules`),
-`sender.go` (`FromName`, `bot`), `engine.go` (`judgeFor`, `text`, the
-deferral in `decideOne`, `plan`) and the verdict file's `headerRules`.
+`sender.go` (`headers.Bot`), `engine.go` (`judgeFor`, `text`, the
+deferral in `pass` and the pass `Run` schedules after it, `plan`'s
+`bumped`) and the verdict file's `headerRules`.
 Where the design left a choice open or didn't meet the code, this is what
 was taken and why.
 
 - **The patterns** are fixed regular expressions, case as GitHub writes
-  them. The id, as notmuch gives it: `owner/repo/issues/N/issue_event/N@github.com`
-  or the same with `pull`. The line, trimmed: `Merged #N into ` and a
-  word, `Closed #N` or `Reopened #N` alone or followed by a space or a
-  full stop, `Assigned #N to ` and a word, `Unassigned ` and a word. The
-  fixture mail has no GitHub notice (its one review request is from a
-  stand-in host), so they are written from this doc and GitHub's
-  wording as known, not checked against real mail. A pattern that misses
-  GitHub's real line only leaves an event where the rule put it before.
+  them. The id, as notmuch gives it: `owner/repo/issue/N/issue_event/N@github.com`
+  (singular: an issue's comments are under `issues/N`, and the plural
+  never carries `issue_event`) or the same with `pull`. The line,
+  trimmed: `Merged #N into ` and a word, `Closed #N` or `Reopened #N`
+  alone or followed by a space or a full stop, `Assigned #N to ` and a
+  word, `Unassigned ` and a word. Checked against the owner's own
+  notices, by shape only: the two id shapes, and every event-shaped id's
+  first line either one of these or an `@` mention (a review request and
+  the like, rightly not an event). `Unassigned` wasn't seen and is kept
+  from the design. A pattern that misses GitHub's real line only leaves
+  an event where the rule put it before.
 - **Every file.** notmuch shows one file's text, and no wrapper picks
   another, so a message with more than one file is never an event. The
-  id is notmuch's, which every file shares.
+  id is notmuch's, which every file shares. The lookup that reads the
+  text must name exactly one file as well: `fileKey` compacts names that
+  differ only in directory or flags, so its match alone can't say so.
 - **The text** is `Mail.Message` and `notmuch.PlainPart`, the model's
   input's, taken only when the files notmuch shows are the ones deciding
   read. Anything else, a lookup that failed included, defers: that one
   message keeps the verdict it has (none, read as `today`, when it is
-  new) and comes round on the next pass, with no backoff. The log says
+  new) and the pass goes on. A quiet account may see no kick for hours,
+  so `Run` schedules a pass after one that deferred: 30 seconds (the
+  retry floor), doubling to an hour while passes keep deferring, cleared
+  by a whole pass that deferred nothing; in memory, as a restart passes
+  anyway. The log says
   only that a notice's text didn't read, never the id or the error, which
   can carry the id.
 - **A bot's name** is From's display name as `net/mail` decodes it,
   trimmed. GitHub quotes it (`"tidy-bot[bot]" <…>`); unquoted, `[` isn't
   allowed in a name, From doesn't parse, and the mail is unverified bulk,
-  `later`, as before. Copies of one message that differ in From's name
-  now disagree, and so are unverified.
+  `later`, as before. `readHeaders` keeps no name, only `Bot`: From at
+  `github.com` and its name ending `[bot]`. Copies of one message agree
+  as they did, whatever their names, except GitHub copies that differ on
+  being a bot, which disagree and so are unverified.
+- **A known correspondent** is never a GitHub bot: the owner may have
+  written to `notifications@github.com`, and a bot's signed mail with no
+  reason or bulk header would otherwise be `now` by that branch.
 - **The model** takes a bot's verdict as it takes any rule's that isn't
   final (`modelable`): its answer's kind replaces `notification`, and
   `checkAnswer` refuses `now`, so its answer is `today`, `later` or
@@ -368,7 +383,12 @@ was taken and why.
   were decided under, absent (0) in a file from before. A build whose
   `HeaderRules` differs, higher or lower, takes the owners' path once:
   a new revision, `ownersRev` moved to it, every automatic verdict on
-  `github.com` mail decided again in full, the rest only re-stamped. The
+  `github.com` mail decided again in full, the rest only re-stamped. A
+  verdict one revision behind, when that revision is the bump
+  (`bumped`), is re-stamped even under a user's rule, with no
+  verification: the rules haven't changed since it, and deciding it
+  again would let a DNS failure hold the rule's `now` at `today`. One
+  further behind is decided as before. The
   design said higher; either way keeps verdicts matching the running
   build across a rollback and a return. A new file is born at the
   current version, having nothing to decide again. A re-decision keeps
@@ -380,8 +400,31 @@ was taken and why.
   does after its first pass here. The account is `store-unreadable`,
   attention off, the file untouched, until this build is back, as with
   `arrived` (As built: arrival). Read from the parser, not run.
-- **Tests**: `TestGitHubEvents` (each pattern, the review request, the
-  words without the id or not first, two files, which messages are
-  read), `TestGitHubBots` (and a rule at `now`), `TestGitHubBotModel`,
-  `TestGitHubTextDefers`, `TestGitHubHeaderRules`, and a bot in
+- **Tests**: `TestGitHubEvents` (each pattern, both id shapes and the
+  plural that isn't one, the review request, the words without the id or
+  not first, two files, exactly which messages are read),
+  `TestGitHubBots` (and a rule at `now`), `TestGitHubBotNotKnown`,
+  `TestGitHubBotAgreement`, `TestGitHubBotModel`, `TestGitHubTextDefers`,
+  `TestGitHubTextOneFile`, `TestGitHubDeferWakes`,
+  `TestGitHubHeaderRules`, `TestGitHubHeaderRulesKeepARule`, and a bot in
   `TestGitHubNow`.
+
+### Review fixes
+
+- **F1** The event id is `issue/N` or `pull/N`; the build had `issues`,
+  which misses every event on an issue. The plural is pinned as not one.
+- **F2** The patterns checked against real notices by shape (above).
+- **C1** A GitHub bot is never promoted by the known-correspondent
+  branch.
+- **C2** A pass that deferred schedules another, 30 seconds doubling to
+  an hour; before, a deferred notice waited for an unrelated kick.
+- **C3** The bump re-stamps a ruled verdict on other mail instead of
+  deciding it again (`bumped`).
+- **C4** `headers` keeps `Bot`, not the name: copies that differ only in
+  a display name agree again, outside GitHub entirely.
+- **C5** The text lookup must name exactly one file.
+- **C6** Not taken: a file at `revision` `maxRev-1` can't take the bump,
+  unreachable in use and the owners path has always had it.
+- **C7** The tests compare exact read counts, judge a healthy message
+  after the failing one, and check the second start moves neither
+  `revision` nor `ownersRev`.

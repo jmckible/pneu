@@ -106,7 +106,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 - GitHub's rule (decide.go; docs/inbox.md "As built: 1"): the event test
   reads only notmuch's id and the first non-empty line of
   `notmuch.PlainPart`'s text, only for mail verified under `github.com`
-  with an event-shaped id, and can only lower, to `never`; a failed read
-  defers that message (`errDefer`), never the pass or the account. A bot
-  is never `now`, a rule's included. Any change to how `decide` judges
-  GitHub's mail moves `HeaderRules`, or stored verdicts keep the old rule.
+  with an event-shaped id, and from exactly one file, and can only
+  lower, to `never`; a failed read defers that message (`errDefer`),
+  never the pass or the account, and `Run` schedules the pass that
+  retries it. A bot (`headers.Bot`, the one bit of From's name kept) is
+  never `now`, by a rule or as a known correspondent. Any change to how
+  `decide` judges GitHub's mail moves `HeaderRules`, or stored verdicts
+  keep the old rule; the bump re-decides only GitHub's mail.

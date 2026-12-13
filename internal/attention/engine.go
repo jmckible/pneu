@@ -108,10 +108,14 @@ const (
 	// retryFirst is the wait after a verification failed for now; each
 	// further failure waits four times as long, MaxTries in all.
 	retryFirst = 5 * time.Minute
-	// retryFloor keeps a due retry that a pass couldn't take (the account
-	// read-only, its file unreadable) from spinning the worker.
-	retryFloor = 30 * time.Second
+	// deferMax caps the wait for a pass after one that deferred.
+	deferMax = time.Hour
 )
+
+// retryFloor keeps a due retry that a pass couldn't take (the account
+// read-only, its file unreadable) from spinning the worker, and is the
+// first wait after a pass that deferred. A variable for tests.
+var retryFloor = 30 * time.Second
 
 var (
 	// ErrOff: attention is off for the account, or there is no such account.
@@ -283,8 +287,10 @@ func (e *Engine) loadLocked(a *acct) bool {
 	return true
 }
 
-// Run runs each account's passes until ctx ends: on a kick, and when a
-// verification that failed for now is due again.
+// Run runs each account's passes until ctx ends: on a kick, when a
+// verification that failed for now is due again, and after a pass that
+// deferred a message (errDefer): retryFloor first, doubling to deferMax
+// while passes keep deferring.
 func (e *Engine) Run(ctx context.Context) {
 	if e.lock == nil {
 		return
@@ -295,11 +301,18 @@ func (e *Engine) Run(ctx context.Context) {
 			wg.Go(func() { e.runModel(ctx, a) })
 		}
 		wg.Go(func() {
+			var again time.Duration // after a pass that deferred
 			for {
 				var due <-chan time.Time
 				var t *time.Timer
+				wait := again
 				if at := a.nextRetry(); !at.IsZero() {
-					t = time.NewTimer(max(at.Sub(e.now()), retryFloor))
+					if r := max(at.Sub(e.now()), retryFloor); wait == 0 || r < wait {
+						wait = r
+					}
+				}
+				if wait > 0 {
+					t = time.NewTimer(wait)
 					due = t.C
 				}
 				select {
@@ -313,7 +326,12 @@ func (e *Engine) Run(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				e.pass(ctx, a)
+				switch deferred, whole := e.pass(ctx, a); {
+				case deferred || !whole && again > 0:
+					again = min(max(2*again, retryFloor), deferMax)
+				case whole:
+					again = 0
+				}
 			}
 		})
 	}
@@ -638,6 +656,9 @@ type candidate struct {
 	// rules for GitHub's mail last changed, so GitHub's mail is decided
 	// again in full.
 	owners bool
+	// bumped: that change is all that moved the revision since the
+	// verdict, so a user's rule over other mail is as it was.
+	bumped bool
 }
 
 type decided struct {
@@ -680,7 +701,9 @@ func (a *acct) inbox(ctx context.Context) ([]inboxMessage, error) {
 // pass is docs/attention.md "The pass": stamp or drop the verdicts of mail
 // out of the inbox, judge the unjudged inbox messages newest first, and
 // judge again the automatic verdicts that are due. It only reads mail.
-func (e *Engine) pass(ctx context.Context, a *acct) {
+// deferred: it left a message undecided for errDefer; whole: it reached
+// the end of the inbox.
+func (e *Engine) pass(ctx context.Context, a *acct) (deferred, whole bool) {
 	if e.lock == nil || (e.readOnly != nil && e.readOnly(a.name)) {
 		return
 	}
@@ -728,6 +751,13 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 		}
 		im := byID[c.id]
 		d, ok, err := e.decideOne(ctx, j, a, c, im, now)
+		if errors.Is(err, errDefer) {
+			// One unreadable notice mustn't fail the account: it keeps the
+			// verdict it has and comes round again (Run).
+			log.Printf("attention %s: %v", a.name, errDefer)
+			deferred = true
+			continue
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				e.mailFailed(ctx, a, err)
@@ -756,6 +786,7 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 	if a.cls != nil {
 		signal(a.modelKick)
 	}
+	return deferred, true
 }
 
 // judgeFor is what a pass decides account a's mail with, under rules at
@@ -773,7 +804,8 @@ func (e *Engine) text(ctx context.Context, a *acct, id, files string) (string, e
 	if err != nil {
 		return "", err
 	}
-	if fileKey(msg.Filename) != files {
+	// fileKey compacts names alike: the count is checked as well.
+	if len(msg.Filename) != 1 || fileKey(msg.Filename) != files {
 		return "", errLeft
 	}
 	if p := notmuch.PlainPart(msg.Body); p != nil {
@@ -783,16 +815,17 @@ func (e *Engine) text(ctx context.Context, a *acct, id, files string) (string, e
 }
 
 // decideOne judges one candidate from its files; ok false when there is
-// nothing to commit (a file gone, nothing changed, or its text deferred).
+// nothing to commit (a file gone, or nothing changed). errDefer: its
+// text didn't read.
 func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, im inboxMessage, now time.Time) (decided, bool, error) {
 	m, err := readMessage(a.maildir, im.files)
 	if err != nil {
 		return decided{}, false, nil // gone under a pull: it comes round again
 	}
 	defer m.close()
-	if c.revOnly {
+	if c.revOnly || c.bumped {
 		github := c.owners && m.h.From != "" && m.h.domain() == "github.com"
-		if _, ok := matchRule(j.rules, m.h); !ok && !github {
+		if _, ruled := matchRule(j.rules, m.h); !github && (c.bumped || !ruled) {
 			v := *c.expect
 			v.Rev = j.rev
 			return decided{c.id, c.expect, v, false}, true, nil
@@ -805,12 +838,6 @@ func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, i
 		kept = c.expect.Kept
 	}
 	v, temporary, err := j.decide(ctx, c.id, m, kept)
-	if errors.Is(err, errDefer) {
-		// One unreadable notice mustn't fail the account: it keeps the
-		// verdict it has and comes round again.
-		log.Printf("attention %s: %v", a.name, errDefer)
-		return decided{}, false, nil
-	}
 	if err != nil {
 		return decided{}, false, err
 	}
@@ -954,7 +981,9 @@ func (e *Engine) plan(a *acct, inbox []inboxMessage, now time.Time) ([]candidate
 		case v.Files != m.key:
 			cands = append(cands, candidate{id: m.id, expect: &v})
 		case v.Rev < rev:
-			cands = append(cands, candidate{id: m.id, expect: &v, revOnly: !v.Ruled, owners: v.Rev < a.file.OwnersRev})
+			owners := v.Rev < a.file.OwnersRev
+			bumped := owners && rev == a.file.OwnersRev && v.Rev == rev-1
+			cands = append(cands, candidate{id: m.id, expect: &v, revOnly: !v.Ruled, owners: owners, bumped: bumped})
 		case !v.Retry.IsZero() && !now.Before(v.Retry):
 			cands = append(cands, candidate{id: m.id, expect: &v})
 		}

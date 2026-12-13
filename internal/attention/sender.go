@@ -25,9 +25,11 @@ type headers struct {
 	// From is the one From mailbox, lowercased; "" unless the message has
 	// exactly one From header holding exactly one mailbox.
 	From string
-	// FromName is that mailbox's display name as decoded, trimmed; "" with
-	// none.
-	FromName string
+	// Bot: From is at github.com and its display name, decoded and
+	// trimmed, ends in [bot], as every GitHub App's does and no person's
+	// (docs/inbox.md, 1). No other part of the name is kept, so copies
+	// that differ only in it still agree.
+	Bot bool
 	// List is the one List-Id's id, lowercased; "" unless exactly one
 	// List-Id that parses. HasList is any List-Id at all.
 	List    string
@@ -50,10 +52,6 @@ type headers struct {
 }
 
 func (h headers) bulk() bool { return h.HasList || h.Unsub || h.Precedence }
-
-// bot: From's display name ends in [bot], as every GitHub App's does and
-// no person's (docs/inbox.md, 1).
-func (h headers) bot() bool { return strings.HasSuffix(h.FromName, "[bot]") }
 
 // domain is the From address's domain.
 func (h headers) domain() string {
@@ -84,7 +82,8 @@ func readHeaders(h *unsub.Header) headers {
 	if from := h.Values("From"); len(from) == 1 && oneMailbox(from[0]) {
 		if a, err := addressParser.Parse(from[0]); err == nil {
 			if addr := strings.ToLower(a.Address); validAddress(addr) {
-				out.From, out.FromName = addr, strings.TrimSpace(a.Name)
+				out.From = addr
+				out.Bot = out.domain() == "github.com" && strings.HasSuffix(strings.TrimSpace(a.Name), "[bot]")
 			}
 		}
 	}

@@ -38,14 +38,15 @@ type judge struct {
 const HeaderRules = 1
 
 // errDefer: a GitHub notice's text, needed for the event test, didn't
-// read. That message waits for the next pass with the verdict it has; the
-// pass goes on.
+// read. That message keeps the verdict it has until a later pass, which
+// Run schedules; the pass goes on.
 var errDefer = errors.New("attention: a notice's text didn't read")
 
 // githubEventID is the Message-ID GitHub gives an event on an issue or a
-// pull request (notmuch's, without angle brackets). A review request has
-// it too; only the text tells them apart.
-var githubEventID = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/(?:issues|pull)/[1-9][0-9]{0,9}/issue_event/[1-9][0-9]{0,19}@github\.com$`)
+// pull request (notmuch's, without angle brackets): issue/N or pull/N,
+// singular, where an issue's comments are under issues/N. A review
+// request has it too; only the text tells them apart.
+var githubEventID = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/(?:issue|pull)/[1-9][0-9]{0,9}/issue_event/[1-9][0-9]{0,19}@github\.com$`)
 
 // githubEventLine is the first line of GitHub's own text for an event
 // with nothing else to say: merged, closed, reopened, assigned, unassigned.
@@ -140,7 +141,7 @@ func (j judge) decide(ctx context.Context, id string, m *message, kept bool) (v 
 			}
 			// A GitHub bot never interrupts, under a rule made for its
 			// repository's people too.
-			if !raise || h.domain() == "github.com" && h.bot() {
+			if !raise || h.Bot {
 				level = Today
 			}
 		}
@@ -171,7 +172,7 @@ func (j judge) decide(ctx context.Context, id string, m *message, kept bool) (v 
 				return Verdict{}, false, err
 			case event:
 				return verdict(KindNotification, Never, true), false, nil
-			case h.bot():
+			case h.Bot:
 				// Not final: a model places it among today, later and never.
 				return verdict(KindNotification, level, false), false, nil
 			case found.GitHub && githubNow[h.GitHubCc] && j.github[githubOwner(h.List, h.ListName)]:
@@ -180,7 +181,9 @@ func (j judge) decide(ctx context.Context, id string, m *message, kept bool) (v 
 			return verdict(KindNotification, level, true), false, nil
 		}
 	}
-	if h.From != "" && !j.own(h.From) && !h.HasList && !h.Unsub && !h.Precedence && !h.Auto {
+	// A GitHub bot is no correspondent, whatever the user has written to
+	// its address.
+	if h.From != "" && !j.own(h.From) && !h.Bot && !h.HasList && !h.Unsub && !h.Precedence && !h.Auto {
 		known, err := j.known(ctx, h.From)
 		if err != nil {
 			return Verdict{}, false, err

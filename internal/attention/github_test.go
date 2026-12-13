@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -63,8 +64,11 @@ func TestGitHubEvents(t *testing.T) {
 		{ev(4), f.gh(ev(4), tidyBot, "assign", "\n  \nReopened #12.\n", false), Never, true, true},
 		{ev(5), f.gh(ev(5), tidyBot, "assign", "Assigned #12 to @lee.\n", false), Never, true, true},
 		{ev(6), f.gh(ev(6), tidyBot, "assign", "Unassigned @lee.\n", false), Never, true, true},
-		{"example-org/widgets/issues/7/issue_event/6@github.com",
-			f.gh("example-org/widgets/issues/7/issue_event/6@github.com", lee, "subscribed", "Closed #7 as not planned.\n", false), Never, true, true},
+		{"example-org/widgets/issue/7/issue_event/6@github.com",
+			f.gh("example-org/widgets/issue/7/issue_event/6@github.com", lee, "subscribed", "Closed #7 as not planned.\n", false), Never, true, true},
+		// GitHub's events are under issue/N; issues/N is a comment's.
+		{"example-org/widgets/issues/7/issue_event/8@github.com",
+			f.gh("example-org/widgets/issues/7/issue_event/8@github.com", lee, "subscribed", "Closed #7 as not planned.\n", false), Later, true, false},
 		// A review request has the event's id and not its words.
 		{ev(7), f.gh(ev(7), tidyBot, "review_requested", "@tidy-bot requested your review on: example-org/widgets#12 Tidy the docs.\n", false), Today, false, true},
 		{ev(8), f.gh(ev(8), lee, "review_requested", "@lee requested your review on: example-org/widgets#12 Tidy the docs.\n", false), Now, true, true},
@@ -96,8 +100,12 @@ func TestGitHubEvents(t *testing.T) {
 		if v.Attention != c.level || v.Final != c.final {
 			t.Errorf("%s: %+v, want %s final=%v", c.id, v, c.level, c.final)
 		}
-		if n := texts(); (n == 1) != c.read {
-			t.Errorf("%s: %d texts read", c.id, n)
+		wantRead := 0
+		if c.read {
+			wantRead = 1
+		}
+		if n := texts(); n != wantRead {
+			t.Errorf("%s: %d texts read, want %d", c.id, n, wantRead)
 		}
 	}
 	if v := f.decide(e, ev(14)); v.Attention != Today || v.Final {
@@ -181,16 +189,20 @@ func TestGitHubBotModel(t *testing.T) {
 // account stays healthy, and the next pass decides it.
 func TestGitHubTextDefers(t *testing.T) {
 	f := newFixture(t)
+	// Newest first: o2, the notice, o1.
+	f.deliver("d0", "o1@x", f.msg("o1@x", "From: shop@shop.example"))
 	f.deliver("d1", ev(1), f.gh(ev(1), tidyBot, "author", "Merged #12 into main.\n", false))
-	f.deliver("d2", "o1@x", f.msg("o1@x", "From: shop@shop.example"))
+	f.deliver("d2", "o2@x", f.msg("o2@x", "From: shop@shop.example"))
 	e := f.engine(Options{})
 	f.mail.breakMessage(ev(1), true)
 	f.pass(e)
 	if v, ok := e.Verdict("personal", ev(1)); ok {
 		t.Errorf("decided without its text: %+v", v)
 	}
-	if _, ok := e.Verdict("personal", "o1@x"); !ok {
-		t.Error("the pass stopped")
+	for _, id := range []string{"o1@x", "o2@x"} {
+		if _, ok := e.Verdict("personal", id); !ok {
+			t.Errorf("%s: the pass stopped", id)
+		}
 	}
 	if h := e.Health("personal"); h != HealthOK {
 		t.Errorf("health %s", h)
@@ -305,5 +317,148 @@ func TestGitHubHeaderRules(t *testing.T) {
 	f.pass(e)
 	if n := len(f.lookups()); n != 0 {
 		t.Errorf("decided again: %d lookups", n)
+	}
+	if again, err := load(f.dir, "personal"); err != nil || again.Revision != fl.Revision || again.OwnersRev != fl.OwnersRev {
+		t.Errorf("the next start moved the file: %+v, was %+v (%v)", again, fl, err)
+	}
+}
+
+// The rules' bump leaves a user's rule over other mail as it was: its
+// verdict moves to the new revision without asking the verifier, which
+// would fail for now and hold the rule's now at today.
+func TestGitHubHeaderRulesKeepARule(t *testing.T) {
+	f := newFixture(t)
+	f.deliver("r1", "r1@x", f.sign(f.msg("r1@x", "From: news@news.example"), "news.example"))
+	e := f.engine(Options{})
+	p, err := e.Preview(context.Background(), "personal", "r1@x")
+	if err != nil || p.From != "news@news.example" {
+		t.Fatalf("preview %+v %v", p, err)
+	}
+	if _, err := e.CreateRule(p, Now); err != nil {
+		t.Fatal(err)
+	}
+	f.pass(e)
+	if v, _ := e.Verdict("personal", "r1@x"); v.Attention != Now || !v.Ruled || !v.Verified {
+		t.Fatalf("under the rule: %+v", v)
+	}
+	e.Close()
+	fl, err := load(f.dir, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl.HeaderRules = 0
+	if err := save(f.dir, "personal", fl); err != nil {
+		t.Fatal(err)
+	}
+
+	f.slow["news.example"] = true
+	f.lookups()
+	e = f.engine(Options{})
+	f.pass(e)
+	if l := f.lookups(); len(l) != 0 {
+		t.Errorf("the verifier was asked: %v", l)
+	}
+	v, _ := e.Verdict("personal", "r1@x")
+	if v.Attention != Now || !v.Ruled || !v.Verified || v.Rev != fl.Revision+1 {
+		t.Errorf("after the bump: %+v", v)
+	}
+}
+
+// A GitHub bot is no correspondent: written to, its signed mail with no
+// reason or bulk header still isn't now.
+func TestGitHubBotNotKnown(t *testing.T) {
+	f := newFixture(t)
+	f.mail.sent = append(f.mail.sent, "notifications@github.com")
+	f.deliver("k1", "b1@x", f.sign(f.msg("b1@x", "From: "+tidyBot), "github.com"))
+	f.deliver("k2", "p1@x", f.sign(f.msg("p1@x", "From: "+lee), "github.com"))
+	e := f.engine(Options{})
+	want(t, "a bot written to", f.decide(e, "b1@x"), KindNone, Today, false, false)
+	want(t, "a person written to", f.decide(e, "p1@x"), KindPerson, Now, true, true)
+}
+
+// Copies agree on a sender's name except where it makes a GitHub bot.
+func TestGitHubBotAgreement(t *testing.T) {
+	f := newFixture(t)
+	both := func(name, id, from1, from2, domain string) {
+		m := f.msg(id, "From: "+from1)
+		f.deliver(name+"a", id, f.sign(m, domain))
+		f.deliver(name+"b", id, f.sign(strings.Replace(m, "From: "+from1, "From: "+from2, 1), domain))
+	}
+	both("n", "p1@x", "Lee Park <friend@friend.example>", "Lee <friend@friend.example>", "friend.example")
+	both("g", "p2@x", lee, "Lee <notifications@github.com>", "github.com")
+	both("b", "b1@x", lee, tidyBot, "github.com")
+	for id, agree := range map[string]bool{"p1@x": true, "p2@x": true, "b1@x": false} {
+		m, err := readMessage(f.nm.Maildir, f.files(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(m.copies) != 2 || m.agree != agree {
+			t.Errorf("%s: %d copies, agree %v, want %v", id, len(m.copies), m.agree, agree)
+		}
+		m.close()
+	}
+	e := f.engine(Options{})
+	want(t, "a correspondent by two names", f.decide(e, "p1@x"), KindPerson, Now, true, true)
+}
+
+// The text is read only from the one file deciding read: a second that
+// fileKey can't tell from it defers the notice.
+func TestGitHubTextOneFile(t *testing.T) {
+	f := newFixture(t)
+	f.deliver("t1", ev(1), f.gh(ev(1), tidyBot, "author", "Merged #12 into main.\n", false))
+	one := f.files(ev(1))
+	name, _, _ := strings.Cut(filepath.Base(one[0]), ":")
+	two := append(slices.Clone(one), filepath.Join(filepath.Dir(filepath.Dir(one[0])), "new", name))
+	if fileKey(two) != fileKey(one) {
+		t.Fatal("fileKey tells the two apart")
+	}
+	f.mail.filenames = func([]string) []string { return two }
+	e := f.engine(Options{})
+	f.pass(e)
+	if v, ok := e.Verdict("personal", ev(1)); ok {
+		t.Errorf("read from two files: %+v", v)
+	}
+	f.mail.filenames = nil
+	f.pass(e)
+	if v, _ := e.Verdict("personal", ev(1)); v.Attention != Never {
+		t.Errorf("one file: %+v", v)
+	}
+}
+
+// A pass that deferred schedules another itself: the notice is decided
+// once its text reads, with no kick.
+func TestGitHubDeferWakes(t *testing.T) {
+	defer func(d time.Duration) { retryFloor = d }(retryFloor)
+	retryFloor = 20 * time.Millisecond
+	f := newFixture(t)
+	f.deliver("w1", ev(1), f.gh(ev(1), tidyBot, "author", "Merged #12 into main.\n", false))
+	f.mail.breakMessage(ev(1), true)
+	reads := make(chan struct{}, 1)
+	f.mail.onMessage = func() { signal(reads) }
+	e := f.engine(Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { e.Run(ctx); close(stopped) }()
+	defer func() { cancel(); <-stopped }()
+	e.Kick("personal")
+	// The kicked pass, then one it scheduled.
+	for i := range 2 {
+		select {
+		case <-reads:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("pass %d never read the notice", i+1)
+		}
+	}
+	f.mail.breakMessage(ev(1), false)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if v, ok := e.Verdict("personal", ev(1)); ok {
+			if v.Attention != Never {
+				t.Errorf("decided %+v", v)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no pass after the text read again")
+		}
 	}
 }

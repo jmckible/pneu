@@ -56,6 +56,8 @@ type fakeKnown struct {
 	// onIDs, if set, runs as Headers is asked for an id query; onSent as
 	// Recipients is asked for.
 	onIDs, onSent func()
+	// filenames, if set, rewrites the files Message answers with.
+	filenames func([]string) []string
 }
 
 var errDatabase = errors.New("notmuch: database locked")
@@ -70,7 +72,11 @@ func (f *fakeKnown) Message(ctx context.Context, id string) (notmuch.Message, er
 	if broken {
 		return notmuch.Message{}, errDatabase
 	}
-	return f.Account.Message(ctx, id)
+	m, err := f.Account.Message(ctx, id)
+	if err == nil && f.filenames != nil {
+		m.Filename = f.filenames(m.Filename)
+	}
+	return m, err
 }
 
 func (f *fakeKnown) Headers(ctx context.Context, query string) ([]notmuch.Message, error) {
