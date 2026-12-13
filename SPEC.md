@@ -442,10 +442,12 @@ attention Later and Noise. Same template, different query. Paginated
   its icon, the first authors of its newest three threads, every thread
   it holds, read or not (`N+` when an inbox was over the bound), and on
   the desk its key. After an archive, an undo or a correction, done or
-  put back, a sectioned Inbox takes the server's page again (in place
-  beside a thread, a reload on its own or on the phone), the cursor where
-  the patch left it; the plain list patches itself as before. The Later
-  station keeps its unread count.
+  put back, a sectioned Inbox fetches its list again in place, in every
+  layout and on the phone, never reloading (the URL, the toast and its
+  Undo, an open or maximized pane stay), once writes, keys and a finger
+  are quiet; the cursor stays on its row, by account and thread, else in
+  its slot. The plain list patches itself as before. The Later station
+  keeps its unread count.
   What puts mail at a level is docs/attention.md "Deciding"; for
   GitHub's notices (docs/inbox.md, 1): an event with no words of its own
   (merged, closed, reopened, assigned, unassigned) is Noise, a bot's

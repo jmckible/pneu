@@ -73,8 +73,8 @@ func TestInboxSections(t *testing.T) {
 			t.Errorf("%s has sections", p)
 		}
 	}
-	// Paged: a header only over its own rows on the page; the cursor's
-	// first row is the first now thread.
+	// Paged: a header only over its own rows on the page, and the first
+	// page's first row is the first now thread.
 	s.PerPage = 3
 	pages := [][]string{}
 	listPages(t, s, "/", func(target, b string) { pages = append(pages, items(t, b)) })
@@ -104,9 +104,12 @@ func TestInboxNowBeforePrefix(t *testing.T) {
 	}
 }
 
-// With no account sorted, Inbox is the plain list, its markup what it was
-// with attention off: no headers, no fold, no data-sections. An account
-// sorted but unhealthy is unsorted.
+// With no account sorted (here one is on but unhealthy) Inbox is the
+// plain list: the markup attention off renders, with no headers, no fold
+// and no data-sections. That this is the markup from before sections is
+// testdata/hostile/app-list.html's to say: a plain list as the template
+// renders it, checked in before them and still current
+// (TestHarnessThreadPage).
 func TestInboxPlainUnchanged(t *testing.T) {
 	s, f := attnFixture(t)
 	s.Attention = nil
@@ -125,6 +128,40 @@ func TestInboxPlainUnchanged(t *testing.T) {
 		s.Attention = f
 		if got := mainRE.FindString(getOK(t, s, page)); got != before {
 			t.Errorf("%s changed:\n%s\nvs\n%s", page, got, before)
+		}
+	}
+}
+
+// Paging a sectioned Inbox, one account sorted and one not, at every page
+// size, reads every thread exactly once, in the order of the whole list,
+// and only the sorted account's rows carry data-attn.
+func TestInboxPagingMixed(t *testing.T) {
+	s, _ := attnFixture(t)
+	defer func(c int) { snapChunk = c }(snapChunk)
+	snapChunk = 1
+	want := attnInbox()
+	for per := 1; per <= len(want)+1; per++ {
+		s.PerPage = per
+		var got []listRow
+		listPages(t, s, "/", func(target, body string) {
+			if !strings.Contains(body, "data-sections") {
+				t.Errorf("per %d, %s: not sectioned", per, target)
+			}
+			got = append(got, rows(t, s, target)...)
+		})
+		if k := keys(got); !slices.Equal(k, want) {
+			t.Errorf("per %d paged:\n got %q\nwant %q", per, k, want)
+		}
+		seen := map[string]bool{}
+		for _, r := range got {
+			id := r.Account + "/" + r.Thread
+			if seen[id] {
+				t.Errorf("per %d: %s twice", per, id)
+			}
+			seen[id] = true
+			if (r.Attn != "") != (r.Account == "personal") {
+				t.Errorf("per %d: %s data-attn %q", per, id, r.Attn)
+			}
 		}
 	}
 }

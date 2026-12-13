@@ -253,6 +253,15 @@
     return Math.min(j, n - 1);
   }
 
+  // savedCursor is the cursor placement a list page stored in the tab
+  // (thread, account, slot, as strings): the saved thread only with its
+  // account, since two accounts' databases can hold the same thread id;
+  // without one, the slot.
+  function savedCursor(thread, account, slot) {
+    var i = parseInt(slot, 10) || 0;
+    return thread && account ? { thread: thread, account: account, index: i } : { index: i };
+  }
+
   // cycle is the pane Tab (dir 1) or Shift+Tab (dir -1) hands the keys to
   // from active; with no active pane, the list.
   var PANES = ['list', 'thread'];
@@ -384,15 +393,21 @@
   // in, by its data-attn: 'now', or 'today' for every other row.
   function section(attn) { return attn === 'now' ? 'now' : 'today'; }
 
-  // homeBefore is where a row taken from a sectioned Inbox goes back: before
-  // before, the row now in its slot (null: at the end), unless before
-  // opens another section, whose header the row then goes before, so it
-  // stays under its own. Headers are never taken in place, so its own is
-  // still there.
+  // homeBefore is where a row taken from a sectioned Inbox goes back:
+  // before before, the row now in its slot (null: at the end), when that
+  // row is in the row's own section. In the other one, a Now row goes
+  // before the header that opens Today, and a Today row after it, so each
+  // stays under its own. A row is put back only into the render it left
+  // (putBack), so its section's header is still there.
   function homeBefore(before, attn) {
-    var h = before && before.previousElementSibling;
-    if (h && h.classList.contains('sec') && h.dataset.sec !== section(attn)) return h;
-    return before;
+    if (!before || section(before.dataset.attn) === section(attn)) return before;
+    var n;
+    if (section(attn) === 'now') {
+      for (n = before.previousElementSibling; n; n = n.previousElementSibling) if (n.classList.contains('sec')) return n;
+      return before;
+    }
+    for (n = before.nextElementSibling; n; n = n.nextElementSibling) if (n.classList.contains('sec')) return n.nextElementSibling;
+    return null;
   }
 
   // spanEnds is the newest and oldest of a page's rows' dates (RFC 3339):
@@ -410,10 +425,15 @@
   }
 
   // putBack: an undone removal's row goes back in place only on the list
-  // page it was taken from; on any other (the split paged on since), the
-  // list is fetched again and the thread lands where the server puts it.
-  function putBack(held, url) {
-    return !!held && typeof held.url === 'string' && held.url === url;
+  // page it was taken from (now.url); on any other (the split paged on
+  // since), the list is fetched again and the thread lands where the server
+  // puts it. On a sectioned Inbox only into the render it left (now.render):
+  // one fetched since may have dropped the header it sat under, and is
+  // fetched again instead. Never beside a row of the same thread
+  // (now.listed: a reply brought it back first).
+  function putBack(held, now) {
+    if (!held || !now || typeof held.url !== 'string' || held.url !== now.url || now.listed) return false;
+    return !now.sectioned || held.render === now.render;
   }
 
   // undoOutcome is what a failed undo did to its entry (tag.go
@@ -516,7 +536,7 @@
     nextIndex: nextIndex, push: push, pop: pop, take: take, parse: parse, removes: removes, skip: skip,
     sameIds: sameIds, uncertainLine: uncertainLine, NOTHING_LEFT: NOTHING_LEFT,
     retryAfter: retryAfter, label: label, verb: verb,
-    SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp, restoreIndex: restoreIndex,
+    SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp, restoreIndex: restoreIndex, savedCursor: savedCursor,
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,
     viewLabel: viewLabel, behind: behind, advance: advance, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,

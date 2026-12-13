@@ -198,6 +198,20 @@ test('historyOp: opens push, the pane moving on by itself replaces', () => {
   assert.equal(T.historyOp('/t/p/a', '', true), 'none');
 });
 
+test('savedCursor: a saved thread only with its account, else the slot', () => {
+  const rows = [{ thread: 'a', account: 'p' }, { thread: 'b', account: 'p' }, { thread: 'b', account: 'w' }];
+  // The same thread id in two accounts' databases: the saved account's row.
+  assert.equal(T.restoreIndex(rows, T.savedCursor('b', 'w', '0')), 2);
+  assert.equal(T.restoreIndex(rows, T.savedCursor('b', 'p', '2')), 1);
+  // Saved without an account (an older tab's): the slot, never a guess.
+  assert.deepEqual(T.savedCursor('b', null, '0'), { index: 0 });
+  assert.equal(T.restoreIndex(rows, T.savedCursor('b', '', '0')), 0);
+  // Paging cleared the thread and its account: the slot it set.
+  assert.equal(T.restoreIndex(rows, T.savedCursor(null, null, '1000000')), 2);
+  assert.deepEqual(T.savedCursor(null, null, null), { index: 0 });
+  assert.deepEqual(T.savedCursor('a', 'p', 'x'), { thread: 'a', account: 'p', index: 0 });
+});
+
 test('restoreIndex: same thread if still listed, else same slot', () => {
   const rows = [{ thread: 'a', account: 'p' }, { thread: 'b', account: 'p' }, { thread: 'b', account: 'w' }];
   assert.equal(T.restoreIndex(rows, { thread: 'b', account: 'w', index: 0 }), 2);
@@ -344,12 +358,22 @@ test('threadPatch: ids are data, not prototype keys', () => {
 });
 
 test('putBack: an undone row goes back only on the page it left', () => {
-  const h = { el: {}, index: 3, url: '/later' };
-  assert.equal(T.putBack(h, '/later'), true);
-  assert.equal(T.putBack(h, '/later?page=1'), false, 'the split paged on: refetch');
-  assert.equal(T.putBack(h, '/'), false);
-  assert.equal(T.putBack({ el: {}, index: 3 }, '/'), false);
-  assert.equal(T.putBack(null, '/'), false);
+  const h = { el: {}, index: 3, url: '/later', render: 2 };
+  assert.equal(T.putBack(h, { url: '/later', render: 2 }), true);
+  assert.equal(T.putBack(h, { url: '/later', render: 5 }), true, 'a plain list keeps its patch across a refresh');
+  assert.equal(T.putBack(h, { url: '/later?page=1', render: 2 }), false, 'the split paged on: refetch');
+  assert.equal(T.putBack(h, { url: '/', render: 2 }), false);
+  assert.equal(T.putBack({ el: {}, index: 3 }, { url: '/' }), false);
+  assert.equal(T.putBack(null, { url: '/' }), false);
+  assert.equal(T.putBack(h, null), false);
+});
+
+test('putBack: a sectioned Inbox only into the render it left, and never a second copy', () => {
+  const h = { el: {}, index: 0, url: '/', render: 4 };
+  assert.equal(T.putBack(h, { url: '/', render: 4, sectioned: true }), true);
+  assert.equal(T.putBack(h, { url: '/', render: 5, sectioned: true }), false, 'fetched since: its header may be gone');
+  assert.equal(T.putBack(h, { url: '/', render: 4, sectioned: true, listed: true }), false, 'a reply brought it back first');
+  assert.equal(T.putBack(h, { url: '/', render: 4, listed: true }), false);
 });
 
 test('stationsMoved: a tube the hello disagrees with reloads, once per epoch', () => {
@@ -517,25 +541,36 @@ test('section: now, and today for every other row', () => {
   for (const a of ['today', 'later', 'never', '', undefined]) assert.equal(T.section(a), 'today');
 });
 
-// A row or a header as homeBefore reads them.
-const li = (cls, data, prev) => ({ classList: { contains: (c) => c === cls }, dataset: data || {}, previousElementSibling: prev || null });
+// A list's <ol> as homeBefore reads it: specs are 'now' or 'today' for a
+// header, 'now:' or 'today:' (or ':' for an unsorted account's) for a row.
+function ol(...specs) {
+  const els = specs.map((sp) => {
+    const sec = !sp.includes(':');
+    return { classList: { contains: (c) => c === (sec ? 'sec' : 'row') }, dataset: sec ? { sec: sp } : { attn: sp.split(':')[0] || undefined } };
+  });
+  els.forEach((e, i) => { e.previousElementSibling = els[i - 1] || null; e.nextElementSibling = els[i + 1] || null; });
+  return els;
+}
 
 test('homeBefore: a row goes back under its own header', () => {
-  const nowHead = li('sec', { sec: 'now' });
-  const todayHead = li('sec', { sec: 'today' }, li('row', { attn: 'now' }, nowHead));
-  const firstToday = li('row', { attn: 'today' }, todayHead);
+  const [, n1, todayHead, t1, t2] = ol('now', 'now:', 'today', 'today:', ':');
   // The last Now row's slot is the first Today row: it goes before Today's header.
-  assert.equal(T.homeBefore(firstToday, 'now'), todayHead);
-  // A Today row there stays under it.
-  assert.equal(T.homeBefore(firstToday, 'today'), firstToday);
-  assert.equal(T.homeBefore(firstToday, ''), firstToday);
+  assert.equal(T.homeBefore(t1, 'now'), todayHead);
+  // A Today row there stays under it; an unsorted account's row is Today's.
+  assert.equal(T.homeBefore(t1, 'today'), t1);
+  assert.equal(T.homeBefore(t1, ''), t1);
+  assert.equal(T.homeBefore(t2, undefined), t2);
   // The first Now row's slot: under the Now header already.
-  const firstNow = li('row', { attn: 'now' }, nowHead);
-  assert.equal(T.homeBefore(firstNow, 'now'), firstNow);
-  // Between two rows, or at the end, as on a plain list.
-  const mid = li('row', { attn: 'today' }, li('row', { attn: 'today' }));
-  assert.equal(T.homeBefore(mid, 'now'), mid);
+  assert.equal(T.homeBefore(n1, 'now'), n1);
+  // A Now row whose slot is deep in Today (rows taken out of order): still
+  // above Today's header, never between two Today rows.
+  assert.equal(T.homeBefore(t2, 'now'), todayHead);
+  // A Today row whose slot is in Now: right under Today's header.
+  assert.equal(T.homeBefore(n1, 'today'), t1);
   assert.equal(T.homeBefore(null, 'now'), null);
+  // Today's header last: the row goes at the end, after it.
+  const [, n2] = ol('now', 'now:', 'today');
+  assert.equal(T.homeBefore(n2, 'today'), null);
 });
 
 test('spanEnds: by date, wherever the rows are', () => {

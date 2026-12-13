@@ -435,8 +435,9 @@ was taken and why.
 `read.go` (`merged`, `list`, `listSection`, `authorList`), `list.html`
 (`data-sections`, the header `<li class="sec">`, `<nav class="fold">`),
 `base.html` (a `now` bell in `station-ico`), app.js (`sectioned`,
-`sectionsMoved`, `putRow`, `takeRow`, `updatePager`), triage.js
-(`section`, `homeBefore`, `spanEnds`) and app.css. Where the design left
+`sectionsMoved`, `refreshList`, `loadList`, `putRow`, `takeRow`,
+`undoOnList`, `updatePager`), triage.js (`section`, `homeBefore`,
+`putBack`, `savedCursor`, `spanEnds`) and app.css. Where the design left
 a choice open or didn't meet the code, this is what was taken and why.
 
 - **One order for every list.** `listOrder` is section (now, then the
@@ -449,7 +450,9 @@ a choice open or didn't meet the code, this is what was taken and why.
 - **Whether Inbox is cut** is settled before the search, from the
   accounts sorted, so a page past the end of an uncut Inbox is the plain
   page too. `data-sections` on the list says the page is sectioned; a
-  plain Inbox's markup is byte for byte what it was.
+  plain Inbox's markup is byte for byte what it was:
+  `testdata/hostile/app-list.html`, a plain list checked in before
+  sections, is still what the template renders (`TestHarnessThreadPage`).
 - **Headers.** Now has the bell (Noise's, unstruck: no station has one),
   Today the Inbox tray; Now's header is in the accent, as its senders are.
   The mockups' counts are left out, as the text says.
@@ -461,26 +464,102 @@ a choice open or didn't meet the code, this is what was taken and why.
   `20,000+` is that rule at its extreme. Its screen reader text is
   `, threads N`, as a station's is `, unread N`. On the phone a chevron
   ends the row (CSS only, under `body[data-phone]`).
-- **Taken again.** After an archive, trash or spam that took a row, any
-  undo on the list, and a correction, each also when it failed and was
-  put back, a sectioned Inbox asks for the server's page through the
-  paths a refresh already takes: beside a thread the pane is fetched in
-  place (`refreshList`, cursor on its thread); alone on the desk the page
-  reloads once writes go quiet, carrying the toast, and on the phone
-  through `phoneReload`, which waits for the finger. Until then the
-  in-place patch stands: a row put back goes under its own header
-  (`homeBefore`), and a leaving row whose successor is past a header
-  doesn't pull the cursor into its slot. The cursor ends where the patch
-  left it, on the row that took the removed one's place.
+- **Taken again.** After an archive, trash or spam that took a row or
+  closed a thread beside the list, any undo on the list, and a
+  correction, each also when it failed and was put back, a sectioned
+  Inbox fetches its list again in place, in every layout: beside a
+  thread, on its own page wide or narrow, maximized, and on the phone. It
+  never reloads. The first build reloaded a list page on its own and the
+  phone's, and the review found what that cost: a maximized list's URL is
+  its thread's, so the reload opened it again and read it; the narrow
+  desk's toast came back without its Undo; the phone's reload didn't wait
+  for its stream's hello; and a refresh armed in the split was dropped
+  when the window narrowed before it ran. Now `sectionsMoved` asks
+  (`sectionsAsked`), and the ask stands until a list fetched after it
+  lands (`loadList`, `sectionsDone`), whatever held it off meanwhile: a
+  write in flight or a key in the last two seconds, a finger
+  (`touchHolds`, taken up again by `touchReleased`), the phone's page
+  unsettled (taken up again by its hello), or a layout change. One
+  `refreshList` timer carries it with every other in-place refresh, so an
+  archive is one fetch; a list page on its own that a view event is
+  about to reload anyway lets the reload take it. The fetch is the one
+  the split already makes (`fetchMain`, server-rendered, parsed and
+  adopted), so the URL, the toast and an open or maximized pane are
+  untouched; the scroll offset is the pane's in the split and the
+  document's otherwise. A maximized list's other refreshes go in place
+  too, for the same URL. Until the fetch lands the in-place patch
+  stands: a row put back goes under its own header (`homeBefore`), and a
+  leaving row whose successor is past a header doesn't pull the cursor
+  into its slot. After it the cursor is on the same row, by account and
+  thread, else in the same slot (`cursorWant`).
+- **Undo** puts a held row back on a sectioned Inbox only into the render
+  it was taken from (`putBack`, `L.render`) and only while no row of its
+  thread is listed; once the list has been fetched since, the header it
+  sat under may be gone, so the undo just asks for the fetch, as it
+  always does after.
 - **The cursor's start** is the remembered slot as on every list; on a
   fresh Inbox that is the first row, the newest `now` thread. Headers are
-  not in `L.items`, so nothing can land on one.
+  not in `L.items`, so nothing can land on one. The remembered row is its
+  thread and its account (`:a` beside the thread and the slot in the
+  tab's storage, `savedCursor`): two accounts' databases can hold the
+  same thread id. A thread saved without an account falls back to the
+  slot.
 - **The pager's span** on a sectioned page is its rows' newest and
   oldest dates (`spanEnds`), not its first and last rows'; Now's rows can
   be older than Today's.
 - **Tests**: `TestInboxSections`, `TestInboxNowBeforePrefix` (with two a
   page, a time-only prefix would put a today thread beside Quillmate and
-  push Kitchen back), `TestInboxPlainUnchanged`, `TestInboxFold`,
-  `TestInboxFoldEmpty`, `TestInboxFoldBound`, `TestInboxFoldEscaped`, the
-  attention lists' expected orders, and `section`, `homeBefore` and
-  `spanEnds` in `web/triage.test.js`.
+  push Kitchen back), `TestInboxPlainUnchanged` (no account sorted renders
+  what attention off does; the markup's history is app-list.html's),
+  `TestInboxPagingMixed`, `TestInboxFold`, `TestInboxFoldEmpty`,
+  `TestInboxFoldBound`, `TestInboxFoldEscaped`, the attention lists'
+  expected orders, and `section`, `homeBefore`, `putBack`, `savedCursor`
+  and `spanEnds` in `web/triage.test.js`. The refetch itself is app.js
+  and has no browser test of its own; the review's scenarios were run by
+  hand in headless Chromium on the fixture (below).
+
+### Review fixes
+
+- **R1** Not taken: a mixed-account Inbox can skip or repeat threads at a
+  page boundary when an unsorted account has three or more threads with
+  one timestamp there (its prefix comes in notmuch's order, with no
+  thread tiebreak, before the merge sorts by thread). Inherited from the
+  plain list, which does the same at the same boundary; fetching through
+  the tie is its own change, in PLAN.md's loose ends.
+- **R2** Archiving, trashing or spamming a thread open beside Inbox that
+  has no row there (a Later or Noise thread) fetches the list again, so
+  the fold's count and senders move.
+- **R3** The remembered row carries its account, and paging clears it with
+  the thread.
+- **R4**, **R5**, **R7**, **R8** One in-place fetch in every layout
+  (Taken again, above): no reload of a maximized list's thread URL, the
+  phone's waits for its stream's hello and a finger, a refresh armed
+  before the layout changed still runs, and the narrow desk's toast keeps
+  its Undo.
+- **R6** Undo puts a row back only into the render it left and never
+  beside its own thread's row; `homeBefore` puts a Now row whose slot is
+  among Today's rows above Today's header, and a Today row whose slot is
+  among Now's right under it.
+- **R9** Not taken: the tie order is section, time, account, thread where
+  the design said thread before account. Only equal times across accounts
+  differ, the order is still total and the same in `pick` and `merged`,
+  and one comparator's tail for every list is worth more than the
+  wording.
+- **R10** Not taken: a page past the 10,000-page limit has no fold; it is
+  past the end by rule and nothing links to it.
+- **R11** Not taken: a cutoff with timestamp zero hides the `+` and the
+  unsorted note, as the bound's own note always has; a 20,000th thread
+  with no usable date isn't worth a second field.
+- **R12** `TestInboxPlainUnchanged` says what it checks and leaves the
+  markup's history to app-list.html; `TestInboxPagingMixed` pages a sorted
+  and an unsorted account (distinct times within each) at every page
+  size, each thread once, `data-attn` only on the sorted account's rows;
+  `TestInboxSections` no longer claims to check the cursor. Run by hand in
+  headless Chromium on the fixture, each passing: a Later thread archived
+  beside Inbox (the fold's count drops, no navigation); a maximized list
+  over an open thread marked unread, another row archived (no
+  navigation, the thread stays unread); the only Now row archived, the
+  fetch, undo (one copy, under a Now header); the last Now row archived
+  wide and the window narrowed before the fetch (the header goes); a
+  narrow list page's archive (the toast's Undo works through the fetch);
+  one archive, split and narrow, one list fetch.

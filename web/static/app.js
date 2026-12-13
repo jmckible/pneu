@@ -80,7 +80,7 @@
   // label: the view generation a pane was rendered at; need: what it must
   // be at least, from hello and `view` (onView). A pane behind its need is
   // fetched again.
-  var L = { root: document.querySelector('main.list'), items: [], sel: -1, url: location.pathname + location.search, title: document.title, label: null, need: null };
+  var L = { root: document.querySelector('main.list'), items: [], sel: -1, url: location.pathname + location.search, title: document.title, label: null, need: null, render: 0 };
   var T = { root: document.querySelector('main.thread'), items: [], sel: -1, url: null, pending: null, abort: null, label: null, need: null };
   var primary = T.root ? 'thread' : L.root ? 'list' : null;
   var focus = primary;
@@ -112,6 +112,7 @@
     if (c === L) {
       storage(function (s) {
         s.setItem(selKey(), el.dataset.thread || '');
+        s.setItem(selKey() + ':a', el.dataset.account || '');
         s.setItem(selKey() + ':i', String(i));
       });
       updatePager();
@@ -309,6 +310,7 @@
   function initList(root, want, scroll) {
     if (Pneu.attn && L.root) Pneu.attn.cancelFor(L.root);
     L.root = root;
+    L.render++;
     L.items = Array.prototype.slice.call(root.querySelectorAll('li.row'));
     L.sel = -1;
     var ol = root.querySelector('ol');
@@ -317,9 +319,8 @@
     L.shown = { url: L.url, keys: L.items.map(function (r) { return rowId(r.dataset.account, r.dataset.thread); }) };
     if (!want) {
       // A thread triaged away from its own page is gone: keep its slot.
-      var saved = storage(function (s) { return s.getItem(selKey()); });
-      var slot = parseInt(storage(function (s) { return s.getItem(selKey() + ':i'); }), 10) || 0;
-      want = saved ? { thread: saved, index: slot } : { index: slot };
+      var saved = storage(function (s) { return [s.getItem(selKey()), s.getItem(selKey() + ':a'), s.getItem(selKey() + ':i')]; }) || [];
+      want = tri ? tri.savedCursor(saved[0], saved[1], saved[2]) : null;
     }
     var start = tri ? tri.restoreIndex(L.items.map(rowKey), want) : 0;
     select(L, start, scroll !== undefined ? scroll : start > 0);
@@ -1374,36 +1375,39 @@
     document.title = L.title || 'pneu';
   }
 
-  // loadList (re)fills the left pane: the list already there (sync, bfcache,
-  // resize) or the remembered view. The scroll offset survives a refresh.
-  // want is a cursor placement or a function returning one, read when the
-  // answer lands. sent (a refresh) is quiet() as of the request: if keys or
-  // tag writes moved since, the answer is stale and onStale runs instead.
+  // loadList (re)fills the list: the split's left pane (the list already
+  // there, sync, bfcache, resize, or the remembered view), or in place on
+  // its own page. The scroll offset survives a refresh. want is a cursor
+  // placement or a function returning one, read when the answer lands.
+  // sent (a refresh) is quiet() as of the request: if keys or tag writes
+  // moved since, or a finger is on the list, the answer is stale and
+  // onStale runs instead.
   function loadList(want, sent, onStale) {
     var url = L.root ? L.url : tri.paneView(history.state, storage(function (s) { return s.getItem(VIEW_KEY); }));
-    var seq = ++listSeq;
+    var seq = ++listSeq, asked = sectionsAsked;
     return fetchMain(url, 'list').then(function (got) {
       if (seq !== listSeq) return;
-      if (sent && tri.refreshStale(sent, quiet())) { if (onStale) onStale(); return; }
-      // A sheet opened while it was fetching: its row stays the list's.
-      if (sent && touchHolds()) { touchDeferred = true; return; }
+      if (sent && (tri.refreshStale(sent, quiet()) || touchHolds())) { if (onStale) onStale(); return; }
       if (typeof want === 'function') want = want();
       // A refresh of the same list: rows it didn't have are new mail.
       var before = sent && L.shown && L.shown.url === url ? L.shown.keys : null;
-      var top = L.root ? L.root.scrollTop : 0;
+      var sc = split || !L.root ? null : document.scrollingElement;
+      var top = sc ? sc.scrollTop : L.root ? L.root.scrollTop : 0;
       if (L.root) L.root.replaceWith(got.main);
       else panes.insertBefore(got.main, panes.firstChild);
       L.url = url;
       L.label = got.label;
       if (got.title) L.title = got.title;
+      if (sectionsDone < asked) sectionsDone = asked;
       markNav(url);
       initList(got.main, want, false);
-      got.main.scrollTop = top;
+      if (sc) sc.scrollTop = top;
+      else got.main.scrollTop = top;
       var row = cur(L);
       if (row) rowInView(row);
       if (before && moving()) mo.arrive(L.items, mo.freshRows(before, L.shown.keys), L.sel, L.cursor);
       // Rendered before a change this window has since heard of: again.
-      if (tri.behind(L.label, L.need)) refreshList();
+      if (tri.behind(L.label, L.need)) reloadWhenQuiet();
     }).catch(function (err) {
       if (seq === listSeq) fail('Loading the list', err);
     });
@@ -1411,13 +1415,19 @@
 
   function quiet() { return { lastKey: lastKey, lastTag: lastTag, inflight: inflight }; }
 
-  // refreshList re-renders the split's list in place once nothing is
-  // happening (SSE sync, bfcache restore, an undo whose row isn't here), and
-  // tries again if something happened while it was fetching.
+  // refreshList re-renders the list in place once nothing is happening
+  // (SSE sync, bfcache restore, an undo whose row isn't here), and tries
+  // again if something happened while it was fetching: the split's, a
+  // maximized one (its page's URL may be a thread's), and a sectioned
+  // Inbox anywhere while its change waits (sectionsMoved). A list page on
+  // its own otherwise reloads (reloadWhenQuiet), and while that reload is
+  // coming it takes the change too.
   var refreshTimer = 0;
   function refreshList() {
     clearTimeout(refreshTimer);
-    if (!split || !L.root || unsettled()) return;
+    refreshTimer = 0;
+    if (!L.root || unsettled()) return;
+    if (!split && !maxed && (!sectionsWanted() || (reloadTimer && primary === 'list'))) return;
     if (touchHolds()) { touchDeferred = true; return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0) wait = Math.max(wait, 500);
@@ -1448,6 +1458,7 @@
       if (!split) {
         storage(function (s) {
           s.removeItem('pneu:sel:' + url);
+          s.removeItem('pneu:sel:' + url + ':a');
           s.setItem('pneu:sel:' + url + ':i', String(index));
         });
         location.assign(url);
@@ -1921,7 +1932,7 @@
       if (n >= 0) advance();
       else clearThread();
     }
-    return { el: el, index: i, shown: wasShown, url: L.url };
+    return { el: el, index: i, shown: wasShown, url: L.url, render: L.render };
   }
 
   // putRow re-inserts a row taken by takeRow at its old position and selects
@@ -1997,12 +2008,18 @@
   // sectionsMoved takes a sectioned Inbox from the server again after a
   // change on it, done or put back: patched in place it could keep a
   // header over nothing, a row under the wrong one, or a stale fold. The
-  // plain list's patch stands. The cursor is where the patch left it,
-  // which the refetch keeps (cursorWant, or the slot initList restores).
+  // plain list's patch stands. It is one in-place fetch in every layout,
+  // never a reload, so the URL, the toast and its Undo, and an open or
+  // maximized pane stay: asked here, and wanted until a list fetched after
+  // the ask lands (loadList), however the layout, a finger or the phone's
+  // stream held it off meanwhile. The cursor stays on its row, by account
+  // and thread, else in its slot (cursorWant).
+  var sectionsAsked = 0, sectionsDone = 0;
+  function sectionsWanted() { return sectionsDone < sectionsAsked; }
   function sectionsMoved() {
     if (!sectioned()) return;
-    if (touch && !split) phoneReload();
-    else reloadWhenQuiet();
+    sectionsAsked++;
+    refreshList();
   }
 
   // listToggle runs star/unstar or unread on the selected row. The action is
@@ -2045,12 +2062,14 @@
     return null;
   }
 
+  // undoOnList puts the list back after an undo. A sectioned Inbox is
+  // fetched again by undo whatever happens here (sectionsMoved).
   function undoOnList(e) {
-    if (guessed[e.id]) { delete guessed[e.id]; reloadWhenQuiet(); return; }
+    if (guessed[e.id]) { delete guessed[e.id]; if (!sectioned()) reloadWhenQuiet(); return; }
     var h = held[e.id];
     if (h) {
       delete held[e.id];
-      if (tri.putBack(h, L.url)) { putRow(h); return; }
+      if (tri.putBack(h, { url: L.url, render: L.render, sectioned: sectioned(), listed: !!rowFor(e) })) { putRow(h); return; }
     }
     var row = rowFor(e);
     if (row && e.prev) {
@@ -2059,7 +2078,7 @@
       return;
     }
     // Taken on a thread page, or before a reload: the row isn't here to put back.
-    if (!row && tri.removes(e.action, L.root.dataset.view)) {
+    if (!row && tri.removes(e.action, L.root.dataset.view) && !sectioned()) {
       if (split) { refreshList(); return; }
       if (primary !== 'list') return;
       if (touch) { phoneReload('Undid ' + e.action); return; }
@@ -2158,6 +2177,7 @@
       if (inSplit) {
         if (T.root === root) clearThread();
         done(action, undoable);
+        sectionsMoved(); // a Later or Noise thread beside Inbox: the fold moved
         return;
       }
       if (touch) {
@@ -2421,9 +2441,10 @@
     flash(text);
   }
 
-  // reloadList brings the list up to the server: the split's in place, a
-  // list page by reloading (text survives it).
+  // reloadList brings the list up to the server: the split's and a
+  // sectioned Inbox in place, a list page by reloading (text survives it).
   function reloadList(text) {
+    if (sectioned()) { sectionsMoved(); return; }
     if (split) { refreshList(); return; }
     if (primary !== 'list') return;
     if (touch) { phoneReload(text); return; }
@@ -3002,11 +3023,12 @@
     return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open], dialog#notify[open]');
   }
   function touchReleased() {
-    if (touchHolds() || !(touchDeferred || reloadWanted)) return;
+    if (touchHolds() || !(touchDeferred || reloadWanted || sectionsWanted())) return;
+    if (sectionsWanted()) touchDeferred = true;
     lastKey = Date.now();
     if (touchDeferred) {
       touchDeferred = false;
-      setTimeout(function () { if (split) refreshList(); else reloadWhenQuiet(); }, 0);
+      setTimeout(function () { if (split || maxed || sectionsWanted()) refreshList(); else reloadWhenQuiet(); }, 0);
     }
     if (reloadWanted) setTimeout(reloadSoon, 0);
   }
@@ -3108,6 +3130,7 @@
     // stream): what the notifications sheet says is asked for again.
     if (notify && !first) notify.returned();
     (h.accounts || []).forEach(function (a) { accountEvent(a, first); });
+    if (sectionsWanted()) refreshList(); // held off while the page was unsettled
     var at = tri.viewLabel(h.epoch, h.gen);
     if (!at) return;
     needList(at);
@@ -3286,9 +3309,10 @@
 
   function reloadWhenQuiet() {
     clearTimeout(reloadTimer);
+    reloadTimer = 0;
     if (unsettled()) return;
     if (touchHolds()) { touchDeferred = true; return; } // run when it closes (touchReleased)
-    if (split) { refreshList(); return; }
+    if (split || maxed) { refreshList(); return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0) wait = Math.max(wait, 500);
     if (wait <= 0 && !searching()) {
@@ -3296,7 +3320,7 @@
         carryFlash();
         if (mo && L.shown) mo.stash(L.shown.url, L.shown.keys); // the reload tells new mail by it
         location.reload();
-      }
+      } else refreshList(); // a sectioned Inbox's change it held off
       return;
     }
     reloadTimer = setTimeout(reloadWhenQuiet, Math.max(wait, 500));
