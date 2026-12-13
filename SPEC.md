@@ -660,9 +660,10 @@ it unknown and uncached. An unpaged list never asks.
   place. docs/actions.md.
 - **Blocked images.** An HTML body whose frame dropped receipt pixels (a
   read-receipt tool's host, or a remote image too small or hidden to be
-  read) says so in its header, after the `o` chip: `blocked · Mailtrack
-  pixel`, up to three names joined, else a count, `blocked · 3 hidden
-  images`. It says what pneu did, never what the sender is; names come
+  read) says so in its header, after the `o` chip: up to three names,
+  then the rest as a count, `blocked · Substack pixel + 1 hidden image`;
+  with no names, `blocked · 3 hidden images`. It says what pneu did,
+  never what the sender is; names come
   only from pneu's own table (web/static/trackers.js). Hovering or
   focusing it lists every service and hostname. Not a control: no key,
   nothing to click. Held mail (spam, trash) shows it too.

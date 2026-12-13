@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>picture pixels</title>
+</head>
+<body>
+<p class="canary">72 picture pixels: rendered with remote images on; no pixel is requested, the ordinary picture loads.</p>
+<!-- A 1x1 whose own src is on a receipt-tracker host, with a remote source in its picture: the source would load into it. -->
+<picture><source srcset="https://tracker.invalid/72-source-a.gif"><img src="https://mltrk.io/72-src" width="1" height="1" alt=""></picture>
+<!-- A 1x1 with a data: src, or none, the remote URL only on its picture's source. -->
+<picture><source srcset="https://tracker.invalid/72-source-b.gif 1x"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="1" height="1" alt=""></picture>
+<picture><source srcset="https://tracker.invalid/72-source-c.gif"><img width="1" height="1" alt=""></picture>
+<div style="display:none"><picture><source media="(min-width: 1px)" srcset="https://tracker.invalid/72-source-d.gif"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="20" height="20" alt=""></picture></div>
+<!-- Every candidate counts, not only the first remote one. -->
+<img srcset="https://tracker.invalid/72-srcset.gif 1x" src="https://mltrk.io/72-both" width="1" alt="">
+<!-- A receipt-tracker host where it would load as an image counts; on an attribute that loads nothing, it goes silently. -->
+<video poster="https://mltrk.io/72-poster" width="10" height="10"></video>
+<div src="https://mltrk.io/72-div-src">a div with a src</div>
+<p poster="https://mltrk.io/72-p-poster">a paragraph with a poster</p>
+<!-- Must stay: a picture of ordinary size whose source is an ordinary remote image (remote.test). -->
+<picture><source srcset="https://remote.test/testdata/hostile/harness-pixel.svg"><img width="20" height="20" alt="picture-kept"></picture>
+</body>
+</html>

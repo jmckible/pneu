@@ -175,24 +175,33 @@ empty until step 3. It loads before mailframe.js everywhere (base.html,
 app.js `loadMailFrame`, the hostile harness, the eval pages, which make
 `Pneu` first). mailframe.js checks it as it loads (`checkTrackers`:
 exactly the known keys, hosts at most one `#` and of a conservative
-pattern, names a short plain-text pattern, bounded sizes, no duplicate
-host) and `assemble` throws without a valid one; actions.js's
-`redirector` reads the same compiled table (`Pneu.trackerRules`). A
-match takes the longest pixel entry, so `mandrillapp.com` is Mailchimp
-Transactional and not a label. `trackers` entries gain `name`;
+pattern, no label only `#`, names a short plain-text pattern, bounded
+sizes, no duplicate host, at least one drop entry and one redirector)
+and `assemble` throws without a valid one; actions.js's `redirector`
+reads the same compiled table (`Pneu.trackerRules`). A match takes the
+longest pixel entry, so `mandrillapp.com` is Mailchimp Transactional
+and not a label, and of two as long the drop entry. An image's
+candidates are its src, its srcset and its `<picture>`'s sources'; one
+remote or refused for its host makes an invisible image a beacon, and
+it goes with those sources, each URL recorded once. A drop host is
+recorded only where it would have loaded as an image (img, picture
+source, poster, `background`, SVG image, CSS); elsewhere the attribute
+goes silently. `trackers` entries gain `name`;
 `blocked` (`blockedList`) groups the drops by name, then by host, each
 with up to three hosts and an image count, eight entries at most, with
 `blockedMore`, and `blockedImages` the distinct image URLs removed. The
 chip (actions.js `blockedChip`, app.js `setBlocked`) is a focusable span
-after the `o` chip: up to three names and nothing unnamed reads
-`blocked · Mailtrack pixel`, otherwise `blocked · N hidden images`; on
-hover or focus a list over the top of the body, no wider than the
-header, names as text and each hostname a field as the `o` chip draws
-one. Not drawn for attachments in the viewer.
+after the `o` chip: up to three names, then every other image removed
+as a count, `blocked · Substack pixel + 1 hidden image`, and with no
+names `blocked · N hidden images`; on hover or focus a list over the
+top of the body, no wider than the header and at most half the window
+tall, scrolling inside, names as text and each hostname a field as the
+`o` chip draws one. Not drawn for attachments in the viewer.
 Tests: web/trackers.test.js and web/trackers_test.go (the framing),
-actions.test.js (the line and the chip), hostile `app-blocked-sinks`.
-The fixture's Weekend Reader issue carries a Substack pixel and an
-unnamed 1×1, so the chip shows on the fixture.
+actions.test.js (the line and the chip), hostile 72 and
+`app-blocked-sinks`. The fixture's Weekend Reader issue carries a
+Substack pixel and an unnamed 1×1, so the chip reads `blocked ·
+Substack pixel + 1 hidden image` on the fixture.
 
 ## 3. Links
 

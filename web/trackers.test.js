@@ -73,6 +73,12 @@ test('matching: the host and its subdomains, # any run of digits, lowercased, tr
   assert.deepEqual(R.pixel('us1.list-manage.com'), { name: 'Mailchimp', drop: false });
   // The longest match wins.
   assert.deepEqual(R.pixel('mandrillapp.com'), { name: 'Mailchimp Transactional', drop: true });
+  // Of two as long, the drop entry, whichever comes first.
+  const tie = (pixels) => M.checkTrackers({ sources: 's', pixels, redirectors: ['r.example'], strip: [], unwrap: [] });
+  const label = { host: 't1.example', name: 'Label' }, drop = { host: 't#.example', name: 'Drop', drop: true };
+  assert.deepEqual(tie([label, drop]).pixel('x.t1.example'), { name: 'Drop', drop: true });
+  assert.deepEqual(tie([drop, label]).pixel('x.t1.example'), { name: 'Drop', drop: true });
+  assert.deepEqual(tie([label, drop]).pixel('t2.example'), { name: 'Drop', drop: true });
   assert.equal(R.redirector('u1.ct.sendgrid.net'), true);
   assert.equal(R.redirector('EXAMPLE.US1.LIST-MANAGE.COM.'), true);
   assert.equal(R.redirector('list-manage.com.evil.example'), false);
@@ -80,7 +86,7 @@ test('matching: the host and its subdomains, # any run of digits, lowercased, tr
 });
 
 test('the validator refuses anything but the table\'s exact shape', () => {
-  const good = () => ({ sources: 's', pixels: [{ host: 'pixel.example', name: 'Example' }], redirectors: ['r.example'], strip: [], unwrap: [] });
+  const good = () => ({ sources: 's', pixels: [{ host: 'pixel.example', name: 'Example', drop: true }], redirectors: ['r.example'], strip: [], unwrap: [] });
   assert.ok(M.checkTrackers(good()));
   const bad = {
     missing: undefined,
@@ -102,9 +108,13 @@ test('the validator refuses anything but the table\'s exact shape', () => {
     'control name': Object.assign(good(), { pixels: [{ host: 'pixel.example', name: 'E‮' }] }),
     'duplicate host': Object.assign(good(), { pixels: [{ host: 'pixel.example', name: 'A' }, { host: 'pixel.example', name: 'B' }] }),
     'redirector not string': Object.assign(good(), { redirectors: [{ host: 'r.example' }] }),
+    // An emptied table must not pass for one: it would let every pixel load.
+    'no pixels': Object.assign(good(), { pixels: [] }),
+    'no drop entry': Object.assign(good(), { pixels: [{ host: 'pixel.example', name: 'Example' }] }),
+    'no redirectors': Object.assign(good(), { redirectors: [] }),
   };
   for (const h of ['example', 'EXAMPLE.com', '*.example.com', '.example.com', 'example.com.', 'a..example.com', '-a.example.com',
-    'a#b#.example.com', 'example.c0m', '1.2.3.4', 'ex ample.com', 'exa_mple.com', 'example.com/x', 'xn--bcher-kva.example.c', 'a.' + 'b'.repeat(64) + '.com',
+    'a#b#.example.com', '#.example.com', 't.#.example.com', 'example.c0m', '1.2.3.4', 'ex ample.com', 'exa_mple.com', 'example.com/x', 'xn--bcher-kva.example.c', 'a.' + 'b'.repeat(64) + '.com',
     'a.' + 'b.'.repeat(130) + 'com']) {
     bad['host ' + h] = Object.assign(good(), { pixels: [{ host: h, name: 'E' }] });
     bad['redirector ' + h] = Object.assign(good(), { redirectors: [h] });

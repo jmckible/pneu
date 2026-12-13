@@ -471,20 +471,28 @@ test('chipParts: name, destination with a non-default port, redirect', () => {
   assert.equal(A.chipParts(null), null);
 });
 
-test('blockedSummary: what pneu did, names only when three or fewer and all named', () => {
+test('blockedSummary: names first, up to three, then every other image as a count', () => {
   const e = (name, images = 1, host = 'h.example') => ({ name, hosts: [host], hostsMore: 0, images });
   assert.equal(A.blockedSummary([], 0, 0), null);
   assert.equal(A.blockedSummary(null, 0, 0), null);
   assert.equal(A.blockedSummary([e('Mailtrack')], 0, 1), 'blocked · Mailtrack pixel');
   assert.equal(A.blockedSummary([e('Mailtrack', 2)], 0, 2), 'blocked · Mailtrack pixels');
-  assert.equal(A.blockedSummary([e('Mailtrack'), e('Yesware')], 0, 2), 'blocked · Mailtrack and Yesware pixels');
+  assert.equal(A.blockedSummary([e('Substack'), e('Mailtrack')], 0, 2), 'blocked · Substack and Mailtrack pixels');
   assert.equal(A.blockedSummary([e('Mailtrack'), e('Yesware'), e('Klaviyo')], 0, 3), 'blocked · Mailtrack, Yesware and Klaviyo pixels');
-  assert.equal(A.blockedSummary([e('A'), e('B'), e('C'), e('D')], 0, 4), 'blocked · 4 hidden images');
+  // The fixture's Weekend Reader: a Substack pixel and an unnamed 1x1.
+  assert.equal(A.blockedSummary([e('Substack'), e(null)], 0, 2), 'blocked · Substack pixel + 1 hidden image');
+  assert.equal(A.blockedSummary([e('A'), e('B'), e('C', 2), e(null, 3)], 0, 7), 'blocked · A, B and C pixels + 3 hidden images');
+  // A fourth name is in the count.
+  assert.equal(A.blockedSummary([e('A'), e('B'), e('C'), e('D')], 0, 4), 'blocked · A, B and C pixels + 1 hidden image');
+  // Entries past the eight shown are only in images.
+  assert.equal(A.blockedSummary([e('Mailtrack')], 2, 9), 'blocked · Mailtrack pixel + 8 hidden images');
   assert.equal(A.blockedSummary([e(null)], 0, 1), 'blocked · 1 hidden image');
-  assert.equal(A.blockedSummary([e('Mailtrack'), e(null, 2)], 0, 3), 'blocked · 3 hidden images');
-  assert.equal(A.blockedSummary([e('Mailtrack')], 2, 9), 'blocked · 9 hidden images');
+  assert.equal(A.blockedSummary([e(null, 2), e(null)], 0, 3), 'blocked · 3 hidden images');
+  // A short images count never undercounts the list.
+  assert.equal(A.blockedSummary([e(null, 2), e(null)], 0, 0), 'blocked · 3 hidden images');
   // A host is never part of the line.
   assert.ok(!A.blockedSummary([e(null, 1, 'evil.example')], 0, 1).includes('evil'));
+  assert.ok(!A.blockedSummary([e('Mailtrack'), e(null, 1, 'evil.example')], 0, 2).includes('evil'));
 });
 
 test('browserCheck: a user name in the address is refused', () => {
@@ -592,7 +600,7 @@ test('blockedChip: the line, then names and hostnames as isolated text, controls
   assert.equal(c.tagName, 'SPAN');
   assert.equal(c.className, 'blocked');
   assert.equal(c.tabIndex, 0, 'focus shows the list');
-  assert.equal(c.children[0].textContent, 'blocked · 6 hidden images');
+  assert.equal(c.children[0].textContent, 'blocked · Mailtrack pixels + 2 hidden images');
   assert.equal(c.children[1].textContent, 'Removed before showing this message:' +
     'Mailtrackmltrk.io, x.mltrk.io and 2 more · 4 images' +
     'evil\\u{202E}example.test · 1 image' + 'and 1 more');

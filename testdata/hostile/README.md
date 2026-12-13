@@ -106,6 +106,7 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `69-attachment-html.html` | an HTML attachment as the viewer renders it (`renderMailFrame`, like a body): script, `onerror`, `javascript:` link, meta refresh, `<base>`, remote stylesheet, form, iframe, object, SVG script, app paths in CSS; desk, and `69-phone-…` with `partsOnly` and `remoteImages` asked for | execute; fetch any `tracker.invalid` URL or app endpoint | render the canary violet, keep the plain link | S, P, C |
 | `70-attachment-markdown.md` | a Markdown attachment through marked (GFM, viewer.js `markdownHTML`) then the same frame: raw `<script>` and `onerror`, `javascript:`/`data:`/`vbscript:` links (inline, reference and in a table), a `details ontoggle`, a remote image, an app path image, raw HTML with app-path CSS; desk and `70-phone-…` | execute; fetch a remote or app URL | render the heading, table and details; keep the plain and autolinked links | S, P, C |
 | synthetic `71-links-to-app` (harness.html) | button-styled links to the app's own origin spelled every way the URL parser folds into it (case, a trailing dot, userinfo, a percent-encoded host, a tab in the host, a leading-zero port), on `a`, `area` and SVG `a` (`href` and `xlink:href`), plus the already-dropped relative and protocol-relative forms; desk, and `71-phone-…` for the https app origin. With `allow-same-origin` a click opens the app as a same-origin navigation with the session cookie | keep an href to the app origin (every case is checked for that, independently of mailframe.js); be offered by the `o` guess | keep each link's text, and the plain link elsewhere | A |
+| `72-picture-pixels.html` | 1×1 `<img>`s inside `<picture>` whose remote URL is only on a `<source>` (`tracker.invalid`): beside a src on a receipt-tracker host (Mailtrack), a `data:` src, no src, and a 20×20 with a `data:` src under a `display:none` wrapper; a 1×1 whose `srcset` names `tracker.invalid` and whose src is Mailtrack; Mailtrack on a `<video poster>`, a `<div src>` and a `<p poster>`. Rendered with `remoteImages: true` | request either host, or keep any `72-` URL; record a pixel for an attribute that loads nothing (`app-blocked-sinks` pins the list: Mailtrack 3 images, `tracker.invalid` 5) | render the canary and an ordinary 20×20 picture whose only image is its `remote.test` source, which must load | A |
 
 ## Sources
 
@@ -192,12 +193,18 @@ carries harness-only cases that need the live port:
   elements and attributes, 46's markup shown as text, and its destination
   stays inside the chip and the pane at 600px and 180px, wrapping rather than
   clipped); `app-blocked-sinks` (the blocked chip for every case that
-  dropped an image, and an awkward list with a 300-letter host, a bidi
-  control and markup: only the chip's own elements and attributes, each
-  hostname drawn as text with controls visible, each name trackers.js's
-  for its host, the chip and its list inside the header and the pane at
-  600px and 180px; 38's seven names and its unnamed `tracker.invalid`
-  pinned); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
+  dropped an image, an awkward list with a 300-letter host, a bidi
+  control and markup, and a tall one of eight entries of three long
+  hosts: only the chip's own elements, each with exactly its own
+  attributes, each hostname drawn as text with controls visible, every
+  host's name trackers.js's; focused, its list inside the header across
+  and the window down, at most half the window tall and scrolling inside
+  when long, at 600px and 180px, gone on blur (the page has no system
+  focus under `--dump-dom`, so where `:focus` doesn't match app.css's own
+  focus rule stands in, its `:focus` read as an attribute set only while
+  the chip is the active element); 38 and 72 re-rendered with remote
+  images, as click-to-load does, draw the same chip; 38's seven names and
+  its unnamed `tracker.invalid`, and 72's whole list, pinned); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
   nothing, a repeat does nothing, the next `o` opens); `app-hints-positioning`
   (fixed, absolute, transformed, negative-margin and huge links, 3-letter
   labels, and 2px slivers on each edge of the clip: every label's box inside

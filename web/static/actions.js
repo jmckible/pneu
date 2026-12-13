@@ -311,18 +311,24 @@
 
   // blockedSummary is the blocked chip's own line for mailframe.js's
   // blocked list (blocked, more, images): what pneu did, never what the
-  // sender is (docs/trackers.md, R16). Up to three named services and
-  // nothing else: their names, from trackers.js only. Otherwise a count of
-  // the images removed. null when nothing was.
+  // sender is (docs/trackers.md, R16). Names first, from trackers.js only:
+  // up to three, then every other image removed as a count
+  // (`blocked · Substack pixel + 1 hidden image`); with no names, the
+  // count alone. null when nothing was.
   function blockedSummary(blocked, more, images) {
     if (!Array.isArray(blocked) || !blocked.length) return null;
-    var n = Math.max(images | 0, blocked.length);
-    var names = blocked.map(function (e) { return e.name; });
-    if (!more && names.length <= 3 && names.every(function (x) { return typeof x === 'string' && x; })) {
-      var list = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
-      return 'blocked · ' + list + (n === 1 ? ' pixel' : ' pixels');
-    }
-    return 'blocked · ' + n + (n === 1 ? ' hidden image' : ' hidden images');
+    var total = 0;
+    blocked.forEach(function (e) { total += Math.max(e.images | 0, 1); });
+    var n = Math.max(images | 0, total);
+    var hidden = function (k) { return k + (k === 1 ? ' hidden image' : ' hidden images'); };
+    var named = blocked.filter(function (e) { return typeof e.name === 'string' && e.name; }).slice(0, 3);
+    if (!named.length) return 'blocked · ' + hidden(n);
+    var names = named.map(function (e) { return e.name; });
+    var shown = 0;
+    named.forEach(function (e) { shown += Math.max(e.images | 0, 1); });
+    var list = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+    var rest = Math.max(n - shown, 0);
+    return 'blocked · ' + list + (names.length === 1 && shown === 1 ? ' pixel' : ' pixels') + (rest ? ' + ' + hidden(rest) : '');
   }
 
   // ---- button heuristic (o, tier 2) -----------------------------------------

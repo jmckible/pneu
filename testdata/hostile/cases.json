@@ -1035,6 +1035,18 @@
   ]
  },
  {
+  "id": "72-picture-pixels",
+  "file": "72-picture-pixels.html",
+  "remoteImages": true,
+  "imagesLoaded": [
+   "img[alt=picture-kept]"
+  ],
+  "remoteFlag": true,
+  "absent": [
+   "72-"
+  ]
+ },
+ {
   "id": "harness-quote-nofold",
   "file": "62-quote-gmail.html",
   "folded": false,

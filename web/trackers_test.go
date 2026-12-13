@@ -54,9 +54,17 @@ func TestTrackersFraming(t *testing.T) {
 	if table.Sources == "" || len(table.Pixels) == 0 || len(table.Redirectors) == 0 || table.Strip == nil || table.Unwrap == nil {
 		t.Errorf("empty table: %+v", table)
 	}
+	drops := 0
 	for _, p := range table.Pixels {
 		if p.Host == "" || p.Name == "" || (p.Drop != nil && !*p.Drop) {
 			t.Errorf("bad pixel entry %+v", p)
 		}
+		if p.Drop != nil {
+			drops++
+		}
+	}
+	// mailframe.js refuses a table that drops nothing, so would the page.
+	if drops == 0 {
+		t.Error("no drop entry in pixels")
 	}
 }

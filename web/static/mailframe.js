@@ -128,7 +128,8 @@
     });
   }
   function hostRule(h, what, seen) {
-    if (typeof h !== 'string' || !TRACKER_HOST.test(h)) throw new Error('trackers.js: bad host in ' + what + ': ' + JSON.stringify(h));
+    // A label that is only '#' could match an empty one.
+    if (typeof h !== 'string' || !TRACKER_HOST.test(h) || h.split('.').indexOf('#') >= 0) throw new Error('trackers.js: bad host in ' + what + ': ' + JSON.stringify(h));
     if (seen[h]) throw new Error('trackers.js: ' + h + ' twice in ' + what);
     seen[h] = true;
     return new RegExp('(?:^|\\.)' + h.replace(/\./g, '\\.').replace('#', '[0-9]*') + '$');
@@ -139,10 +140,12 @@
 
   // checkTrackers validates the table (Pneu.trackers) and returns its
   // compiled form, frozen: pixel(host) is the longest matching pixel
-  // entry as {name, drop}, or null; redirector(host) whether a redirector
-  // entry matches. Throws on anything but exactly the shape trackers.js
-  // has. strip and unwrap are empty until docs/trackers.md step 3 defines
-  // their entries.
+  // entry as {name, drop} (of two as long, a drop entry), or null;
+  // redirector(host) whether a redirector entry matches. Throws on anything
+  // but exactly the shape trackers.js has, and on a table that would drop
+  // nothing or label no redirector: an emptied table must not pass for one.
+  // strip and unwrap are empty until docs/trackers.md step 3 defines their
+  // entries.
   function checkTrackers(t) {
     if (!plainObject(t)) throw new Error('trackers.js: no table');
     var keys = ['sources', 'pixels', 'redirectors', 'strip', 'unwrap'];
@@ -164,12 +167,16 @@
       return { re: hostRule(p.host, what, pixelSeen), len: p.host.length, hit: Object.freeze({ name: p.name, drop: p.drop === true }) };
     });
     var redirs = t.redirectors.map(function (h, i) { return hostRule(h, 'redirectors[' + i + ']', redirSeen); });
+    if (!pixels.some(function (p) { return p.hit.drop; })) throw new Error('trackers.js: no drop entry in pixels');
+    if (!redirs.length) throw new Error('trackers.js: no redirectors');
     return Object.freeze({
       sources: t.sources,
       pixel: function (host) {
         var h = normHost(host), best = null;
         for (var i = 0; i < pixels.length; i++) {
-          if ((!best || pixels[i].len > best.len) && pixels[i].re.test(h)) best = pixels[i];
+          var p = pixels[i];
+          if (!p.re.test(h)) continue;
+          if (!best || p.len > best.len || (p.len === best.len && p.hit.drop && !best.hit.drop)) best = p;
         }
         return best ? best.hit : null;
       },
@@ -377,27 +384,51 @@
   //   loopback, LAN, localhost → drop (36, 37): IP literals of any range,
   //                 localhost and *.localhost (pneu on other ports too).
   //   receipt tracker host → drop (38), in every place a URL is checked:
-  //                 src, srcset, poster, background, CSS url().
+  //                 src, srcset, poster, background, CSS url(). Recorded
+  //                 (dropped) only with asImage, where the URL would have
+  //                 loaded as an image: anywhere else the attribute goes
+  //                 silently, so a <div src> makes no blocked pixel.
   //   remote      → keep; CSP blocks it unless remoteImages (14). srcset
   //                 candidates are handled by the caller.
-  function imageURL(raw, ctx) {
+  function imageURL(raw, ctx, asImage) {
+    var c = classifyImage(raw, ctx);
+    if (c.receipt && asImage) dropped(ctx, c.receipt.hostname, 'host', c.receipt.href);
+    return c.v;
+  }
+  // classifyImage is imageURL without the record: {v} the URL to keep or
+  // null, and receipt, the parsed URL when it was refused for its host.
+  function classifyImage(raw, ctx) {
     var t = cidTarget(raw, ctx.cids);
-    if (t === null) return null;
+    if (t === null) return { v: null };
     var v = t !== undefined ? String(t) : String(raw).trim();
-    if (t === undefined && /^data:/i.test(v)) return v;
+    if (t === undefined && /^data:/i.test(v)) return { v: v };
     var u;
-    try { u = new URL(v, ctx.base); } catch (e) { return null; }
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    try { u = new URL(v, ctx.base); } catch (e) { return { v: null }; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return { v: null };
     if (u.origin === ctx.origin) {
       var mine = t !== undefined || ctx.parts[u.href];
-      return mine && ctx.partBase && u.pathname.indexOf(ctx.partBase) === 0 ? v : null;
+      return { v: mine && ctx.partBase && u.pathname.indexOf(ctx.partBase) === 0 ? v : null };
     }
-    if (localHost(u.hostname)) return null;
-    if (receiptHost(u.hostname)) {
-      dropped(ctx, u.hostname, 'host', u.href);
-      return null;
-    }
-    return v;
+    if (localHost(u.hostname)) return { v: null };
+    if (receiptHost(u.hostname)) return { v: null, receipt: u };
+    return { v: v };
+  }
+
+  // imageAttr: whether attribute name on el loads its URL as an image
+  // (imageURL's asImage). srcset is pictureSource's or an img's.
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  function imageAttr(el, name) {
+    var n = localOf.call(el), ns = nsOf.call(el);
+    if (name === 'src') return n === 'img' && ns === HTML_NS;
+    if (name === 'poster') return n === 'video' && ns === HTML_NS;
+    if (name === 'background') return true;
+    if (name === 'href' || name === 'xlink:href') return n === 'image' && ns === SVG_NS;
+    return false;
+  }
+  // pictureSource: a <source> its <picture>'s image is chosen from.
+  function pictureSource(el) {
+    var p = parentEl.call(el);
+    return localOf.call(el) === 'source' && nsOf.call(el) === HTML_NS && !!p && localOf.call(p) === 'picture';
   }
 
   function isRemote(url, ctx) {
@@ -470,7 +501,7 @@
         var cp = parseInt(hex, 16);
         return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '�';
       }).replace(/\\([\s\S])/g, '$1');
-      if (imageURL(s, ctx) === null) return false;
+      if (imageURL(s, ctx, true) === null) return false;
     }
     return true;
   }
@@ -670,23 +701,40 @@
   function postProcess(root, ctx) {
     var remote = false;
 
-    // Receipt pixels by shape, before anything counts them as remote. The
-    // src and srcset are classified exactly as below; data:, cid: and part
-    // images are never removed. The drop is recorded under the host of the
-    // first URL that classified as remote.
+    // Receipt pixels by shape, before anything counts them as remote. Every
+    // URL the image could load is a candidate: its src, its srcset, and the
+    // srcset of each <source> of its <picture>, classified exactly as
+    // below. One that is remote, or refused for its host, makes an
+    // invisible image a beacon; data:, cid: and part URLs never do. The
+    // image goes with its picture's sources (the browser would load a
+    // surviving source's candidate into it), and each distinct URL is
+    // recorded once: by host where refused for it, else by shape.
     all(root, 'img').forEach(function (el) {
-      var src = getAttr.call(el, 'src'), srcset = getAttr.call(el, 'srcset');
-      var urls = srcset ? parseSrcset(srcset).map(function (c) { return c.url; }) : [];
+      var pic = parentEl.call(el);
+      var sources = pic && localOf.call(pic) === 'picture' ? all(pic, ':scope > source') : [];
+      var urls = [];
+      var add = function (srcset) {
+        if (srcset) parseSrcset(srcset).forEach(function (c) { urls.push(c.url); });
+      };
+      sources.forEach(function (s) { add(getAttr.call(s, 'srcset')); });
+      add(getAttr.call(el, 'srcset'));
+      var src = getAttr.call(el, 'src');
       if (src !== null) urls.push(src);
-      var first = null;
-      for (var i = 0; i < urls.length && first === null; i++) {
-        var v = imageURL(urls[i], ctx);
-        if (v !== null && isRemote(v, ctx)) first = v;
-      }
-      if (first !== null && invisible(el, root)) {
-        var fu = new URL(first, ctx.base);
-        dropped(ctx, fu.hostname, 'shape', fu.href);
+      var remoteURLs = [], fetches = false;
+      urls.forEach(function (raw) {
+        var c = classifyImage(raw, ctx);
+        if (c.receipt) {
+          dropped(ctx, c.receipt.hostname, 'host', c.receipt.href);
+          fetches = true;
+        } else if (c.v !== null && isRemote(c.v, ctx)) {
+          remoteURLs.push(new URL(c.v, ctx.base));
+          fetches = true;
+        }
+      });
+      if (fetches && invisible(el, root)) {
+        remoteURLs.forEach(function (u) { dropped(ctx, u.hostname, 'shape', u.href); });
         removeEl.call(el);
+        sources.forEach(function (s) { removeEl.call(s); });
       }
     });
 
@@ -697,7 +745,7 @@
         if ((name === 'href' || name === 'xlink:href') && /^(a|area)$/i.test(el.localName)) return;
         var raw = getAttr.call(el, name);
         if (raw === null) return;
-        var v = imageURL(raw, ctx);
+        var v = imageURL(raw, ctx, imageAttr(el, name));
         if (v === null) removeAttr.call(el, name);
         else {
           if (v !== raw) setAttr.call(el, name, v);
@@ -716,9 +764,9 @@
     // candidate, which CSP then blocks, leaving a broken image (24). Until
     // click-to-load, keep only local candidates, so the src shows.
     all(root, '[srcset]').forEach(function (el) {
-      var kept = [];
+      var kept = [], asImage = (localOf.call(el) === 'img' && nsOf.call(el) === HTML_NS) || pictureSource(el);
       parseSrcset(getAttr.call(el, 'srcset')).forEach(function (c) {
-        var v = imageURL(c.url, ctx);
+        var v = imageURL(c.url, ctx, asImage);
         if (v === null) return;
         if (isRemote(v, ctx)) {
           remote = true;
@@ -1139,8 +1187,8 @@
   // for the o chip; ldBlocks how many blocks were captured (the harness);
   // folded whether a quote was folded. trackers is the receipt pixels removed
   // (38), [{ host, why: 'host' | 'shape', name }]: host lowercased without
-  // trailing dots, a shape drop's the first of its URLs that classified as
-  // remote; name the matching trackers.js pixel entry's, else null; deduped
+  // trailing dots, one per URL a removed image could have loaded; name the
+  // matching trackers.js pixel entry's, else null; deduped
   // by (host, why) in the order found, at most 64, trackersMore the number
   // past that (scripts/trackeval reads these). blocked is the same drops
   // for display (blockedList): named services first, then unnamed hosts,

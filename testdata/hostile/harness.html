@@ -444,12 +444,20 @@ body { margin: 0; font: 13px monospace; }
     });
 
     // The blocked chip (actions.js blockedChip) for every case that dropped
-    // an image, and a list made to be awkward: only the chip's own elements
-    // reach this document, hostnames as text with controls drawn, names only
-    // trackers.js's; it stays in its header at 600px and 180px. 38's names
-    // and unnamed host are pinned.
+    // an image, and a list made to be awkward: only the chip's own elements,
+    // each with exactly its own attributes, reach this document, hostnames
+    // as text with controls drawn, every host's name trackers.js's; focus
+    // shows the list, inside its header across and the window down, at
+    // 600px and 180px, scrolling inside when long; click-to-load's re-render
+    // draws the same chip. 38's names and unnamed host and 72's whole list
+    // are pinned.
     await check('app-blocked-sinks', async (fails) => {
-      const OWN = { SPAN: ['class', 'tabindex'], BDI: ['class'] };
+      // Tag and class: the attributes it has, exactly.
+      const OWN = {
+        'SPAN blocked': ['class', 'tabindex'], 'SPAN bsum': ['class'], 'SPAN blist': ['class'],
+        'SPAN bhead': ['class'], 'SPAN bentry': ['class'], 'SPAN bentry bcount': ['class'],
+        'SPAN bname': ['class'], 'SPAN bcount': ['class'], 'SPAN ctl': ['class'], 'BDI untrusted host': ['class'],
+      };
       const r38 = runs.find((r) => r.c.id.startsWith('38'));
       const names = r38 ? r38.drops.list.map((e) => e.name) : [];
       for (const n of ['Mailtrack', 'Superhuman', 'Yesware', 'Bananatag', 'Mixmax', 'GMass', 'HubSpot Sales']) {
@@ -457,53 +465,106 @@ body { margin: 0; font: 13px monospace; }
       }
       if (!r38 || !r38.drops.list.some((e) => e.name === null && e.hosts[0] === 'tracker.invalid')) fails.push('38: tracker.invalid not listed unnamed');
       if (r38 && (r38.drops.list.length !== 8 || r38.drops.more !== 0)) fails.push('38: ' + r38.drops.list.length + ' entries, ' + r38.drops.more + ' more');
+      // 72: every candidate of a removed image counted, once per URL; a
+      // non-image attribute on a drop host removed and not counted.
+      const r72 = runs.find((r) => r.c.id.startsWith('72'));
+      const want72 = { list: [{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 3 },
+        { name: null, hosts: ['tracker.invalid'], hostsMore: 0, images: 5 }], more: 0, images: 8 };
+      if (!r72 || JSON.stringify(r72.drops) !== JSON.stringify(want72)) fails.push('72: drops ' + JSON.stringify(r72 && r72.drops));
       const table = W.Pneu.trackerRules;
-      if (!table) fails.push('no trackers table in the app document');
+      if (!table) { fails.push('no trackers table in the app document'); return; }
+      const longHost = (i, j) => 'h' + i + j + '.' + 'x'.repeat(60) + '.' + 'y'.repeat(60) + '.example';
       const odd = {
         list: [{ name: 'Mailtrack', hosts: ['a'.repeat(300) + '.example', 'b.example'], hostsMore: 5, images: 9 },
-          { name: null, hosts: ['evil\u202Egpj.example'], hostsMore: 0, images: 1 },
+          { name: null, hosts: ['evil‮gpj.example'], hostsMore: 0, images: 1 },
           { name: null, hosts: ['<img src=x onerror=top.__pwned=1>'], hostsMore: 0, images: 1 }],
         more: 4, images: 30,
       };
-      const lists = runs.filter((r) => r.drops.list.length).map((r) => [r.c.id, r.drops]).concat([['awkward', odd]]);
+      // Eight entries of three long hostnames each: past half the window.
+      const tall = {
+        list: Array.from({ length: 8 }, (_, i) => ({ name: null, hosts: [0, 1, 2].map((j) => longHost(i, j)), hostsMore: 2, images: 3 })),
+        more: 3, images: 40,
+      };
+      const lists = runs.filter((r) => r.drops.list.length).map((r) => [r.c.id, r.drops]).concat([['awkward', odd], ['tall', tall]]);
+      // Under --dump-dom the page never has system focus, so :focus matches
+      // nothing though the chip is the active element. Where it doesn't
+      // match, app.css's own focus rule stands in, its :focus read as an
+      // attribute set only while the chip is focused: the rule's selector
+      // and declarations as shipped, never a display forced here.
+      const focusRules = [];
+      for (const sheet of D.styleSheets) {
+        let rules = [];
+        try { rules = [...sheet.cssRules]; } catch (e) { continue; }
+        for (const r of rules) if (r.selectorText && /\.blocked:focus \.blist/.test(r.selectorText)) focusRules.push(r);
+      }
+      if (!focusRules.length) fails.push('app.css has no .blocked:focus .blist rule');
+      const focusAs = D.createElement('style');
+      focusAs.textContent = focusRules.map((r) => r.selectorText.split(',').filter((x) => /:focus(?![-\w])/.test(x))
+        .map((x) => x.replace(/:focus(?![-\w])/g, '[data-harness-focus]')).join(', ') + ' { ' + r.style.cssText + ' }').join('\n');
+      D.head.appendChild(focusAs);
       for (const [id, d] of lists) {
         const c = A.blockedChip(d.list, d.more, d.images);
         if (!c) { fails.push(id + ': no chip'); continue; }
         header.replaceChildren(from, c);
         for (const n of [c, ...c.querySelectorAll('*')]) {
-          const ok = OWN[n.tagName];
-          if (!ok) { fails.push(id + ': element ' + n.localName + ' in the chip'); continue; }
-          for (const a of n.attributes) if (!ok.includes(a.name)) fails.push(id + ': attribute ' + n.localName + '[' + a.name + ']');
+          const k = n.tagName + ' ' + n.getAttribute('class');
+          const ok = OWN[k];
+          if (!ok || (k === 'SPAN blocked') !== (n === c)) { fails.push(id + ': element ' + k + ' in the chip'); continue; }
+          const got = [...n.attributes].map((a) => a.name).sort();
+          if (JSON.stringify(got) !== JSON.stringify(ok)) fails.push(id + ': ' + k + ' has ' + JSON.stringify(got));
         }
+        if (c.getAttribute('tabindex') !== '0') fails.push(id + ': tabindex ' + c.getAttribute('tabindex'));
         if (header.querySelector('img, svg, math, script, iframe, object, embed, style, link')) fails.push(id + ': markup in the header');
         const hosts = [...c.querySelectorAll('bdi.host')].map((b) => b.textContent);
         const want = d.list.flatMap((e) => e.hosts.map((h) => A.visible(A.cap(h, 253).text)));
         if (JSON.stringify(hosts) !== JSON.stringify(want)) fails.push(id + ': hosts drawn as ' + JSON.stringify(hosts));
         const svcs = [...c.querySelectorAll('.bname')].map((s) => s.textContent);
         if (JSON.stringify(svcs) !== JSON.stringify(d.list.filter((e) => e.name).map((e) => e.name))) fails.push(id + ': names drawn as ' + JSON.stringify(svcs));
-        // A case's names are the table's for its hosts.
-        if (id !== 'awkward') {
+        // A case's names are the table's for every one of its hosts.
+        if (id !== 'awkward' && id !== 'tall') {
           for (const e of d.list) {
-            const hit = e.hosts.length ? table.pixel(e.hosts[0]) : null;
-            if ((hit ? hit.name : null) !== e.name) fails.push(id + ': ' + e.hosts[0] + ' named ' + e.name);
+            for (const h of e.hosts) {
+              const hit = table.pixel(h);
+              if ((hit ? hit.name : null) !== e.name) fails.push(id + ': ' + h + ' listed under ' + e.name);
+            }
           }
         }
-        // The list as hover or focus shows it.
+        // Focus shows the list (as hover does); it stays inside the header
+        // across and the window down.
         const list = c.querySelector('.blist');
-        list.style.display = 'block';
+        if (W.getComputedStyle(list).display !== 'none') fails.push(id + ': the list shows unfocused');
+        c.focus();
+        if (D.activeElement !== c) fails.push(id + ': the chip takes no focus');
+        else if (!c.matches(':focus')) c.setAttribute('data-harness-focus', '');
         for (const w of [600, 180]) {
           pane.style.width = w + 'px';
           await frames(1);
           const cr = c.getBoundingClientRect(), hr = header.getBoundingClientRect();
           const lr = list.getBoundingClientRect();
           if (cr.right > hr.right + 0.5) fails.push(id + '@' + w + ': chip ' + box(cr) + ' past its header ' + box(hr));
-          if (!(lr.height > 0)) fails.push(id + '@' + w + ': the list does not show');
+          if (W.getComputedStyle(list).display === 'none' || !(lr.height > 0)) { fails.push(id + '@' + w + ': focus does not show the list'); continue; }
           if (lr.right > hr.right + 0.5 || lr.left < hr.left - 0.5) fails.push(id + '@' + w + ': list ' + box(lr) + ' past its header ' + box(hr));
+          if (lr.top < -0.5 || lr.bottom > W.innerHeight + 0.5) fails.push(id + '@' + w + ': list ' + box(lr) + ' outside the window, ' + W.innerHeight + ' tall');
+          if (lr.height > W.innerHeight / 2 + 1) fails.push(id + '@' + w + ': list ' + lr.height + 'px, past half the window');
+          if (id === 'tall' && !(list.scrollHeight > list.clientHeight + 1)) fails.push(id + '@' + w + ': the long list does not scroll inside');
           if (pane.scrollWidth > pane.clientWidth + 1) fails.push(id + '@' + w + ': pane scrolls sideways');
         }
-        list.style.display = '';
+        c.blur();
+        c.removeAttribute('data-harness-focus');
+        if (D.activeElement === c) fails.push(id + ': the chip kept focus');
+        if (W.getComputedStyle(list).display !== 'none') fails.push(id + ': the list stays after blur');
         pane.style.width = '';
       }
+      // Click-to-load re-renders into the same frame with remote images:
+      // what was removed, so the chip, is the same.
+      for (const r of [r38, r72]) {
+        if (!r) continue;
+        const held = W.Pneu.renderMailFrame(r.html, {}, origin, {});
+        const shown = W.Pneu.renderMailFrame(r.html, {}, origin, { remoteImages: true, frame: held.frame });
+        const draw = (b) => { const c = A.blockedChip(b.blocked, b.blockedMore, b.blockedImages); return c ? c.outerHTML : null; };
+        if (!draw(held) || draw(held) !== draw(shown)) fails.push(r.c.id + ': the re-render draws another chip');
+      }
+      focusAs.remove();
       header.replaceChildren(from);
       if (W.__pwned !== undefined) fails.push('pwned in the app document: ' + W.__pwned);
     });

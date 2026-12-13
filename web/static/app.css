@@ -739,7 +739,8 @@ article.message > header > .cta.guess { border-style: dashed; border-color: colo
 /* What mailframe.js removed from the body (actions.js blockedChip): the o
    chip's box, quieter, on its own line after it. Not a control; hover or
    focus shows the full list over the top of the body, as wide as the
-   header at most, hostnames drawn as the chip draws sender strings. */
+   header at most and half the window tall, scrolling inside, hostnames
+   drawn as the chip draws sender strings. */
 article.message > header:has(> .blocked) { position: relative; }
 article.message > header > .blocked {
   grid-column: 1 / -1;
@@ -766,6 +767,9 @@ article.message.collapsed > header > .blocked { display: none; }
   left: 0;
   right: 0;
   max-width: 60ch;
+  max-height: 50vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
   padding: 4px 0.75ch;
   color: var(--fg);
