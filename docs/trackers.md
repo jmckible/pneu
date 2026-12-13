@@ -460,7 +460,22 @@ the fetcher then too.
      click-to-load on a held fixture and compare the header's chips).
   Declined: a CSS background on an image that is itself removed is not
   listed; it was removed with the image.
-- **Next:** step 3 (`cleanLink`, filling `strip` and `unwrap`), then 4a.
+- **Next, in this order** (it differs from the section numbers: the
+  evidence says the proxy is what matters and links are about 2%):
+  1. **4a, the fetcher.** A package of its own, no overlap with the
+     inbox pass (docs/inbox.md) another session is landing on main.
+  2. **Step 3, shrunk,** as one piece with the items owed above: `utm_*`
+     and the three unwrap rules (Amazon's `U`, SES's `/L0/`, Barracuda's
+     `a`).
+  3. **4b and 4c,** once the inbox pass has landed: they change read.go,
+     app.js and the harness pages it is changing.
+  4. **4d,** prefetch and the phone.
+- **Also owed:** the corpus test should not be cacheable (below), and
+  AGENTS.md still gives the bare `go test ./testdata/hostile`.
+- **Jordan's, not yet answered** (neither blocks 4a): whether to build
+  link cleaning at all, or only the owed fixes; and whether the chip
+  should count layout spacers ("hidden images") or only named services,
+  after a day of real mail.
 - **Method:** one fresh Opus agent per piece, in its own git worktree
   (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
