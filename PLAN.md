@@ -442,17 +442,29 @@ Web Push through to notifications about mail (docs/phone.md's own build
 order, steps 1 to 5; each "As built" section there says what was taken
 and why). A session picking this up starts here.
 
+**Next: the inbox pass** (docs/inbox.md, decided 2026-12-13 after a day
+of living on the phone; designed, reviewed once at design, not built).
+The levels are right and close to invisible in use, so before anything
+new: the GitHub rule tells a bot from a person and an event from a
+comment; Inbox is Now, then Today, with Later and Noise folded at its
+foot, on both screens; the phone's thread strip is icons; a correction
+makes a sender rule by default and shows the sender's recent mail; Later
+and Noise say why each row is there and have Archive all. Its five
+pieces are built in the doc's order, each by a fresh implementer with
+one review after. Reading only: nothing about sending.
+
 Not built:
 
 - **The digest** (step 5 here, step 6 in docs/phone.md): one notification
   at a fixed hour, its own ledger beside `buzzed.json` and `sick.json`.
-  Designed, not started.
+  Designed, not started, and no longer next: decide once Later can be
+  emptied whether it is needed at all.
 - **Sending from the phone.** Compose and `/send` stay off the phone
   listener until a phone send is designed; unsubscribe on the phone waits
   on the same design.
-- **After the digest,** as above: waiting on a reply, the line of what a
-  message wants. Also named in docs/attention.md "Not built": a sweep of
-  Later or Noise, `codex` as a backend.
+- **Later,** as above: waiting on a reply, the line of what a message
+  wants. Also named in docs/attention.md "Not built": `codex` as a
+  backend (the sweep is the inbox pass's Archive all).
 
 Built, and owed a check on a real iPhone (the lists are docs/phone.md's
 "On the iPhone (owner's checks)" under each step; what was confirmed on
@@ -473,8 +485,9 @@ The owner's to decide:
   script running in the phone's own origin (docs/phone.md, "Accepting a
   subscription"); it proves the path and stops anything that can't draw
   on the phone's screen.
-- Whether a GitHub notice at `now` buzzes the phone (it does: one line
-  in `attention.Verdict.Buzzes`).
+- Decided 2026-12-13: a bot's GitHub notice never buzzes (`today` at
+  most), a person's mention or review request does, an event with no
+  words is Noise (docs/inbox.md, 1).
 - The phone's taste choices: words on the thread's strip, the 500 ms
   hold, 15 px text, the 10-second toast.
 

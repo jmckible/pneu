@@ -1,0 +1,291 @@
+# The inbox pass
+
+Decided 2026-12-13, after a day of living on the phone. Not built. The
+levels (docs/attention.md) are right in direction and close to invisible
+in use: the inbox is one list by date, Later and Noise sit behind a
+sheet, nothing empties them, and a correction fixes one thread and
+teaches nothing. This pass makes the sort the shape of the inbox, makes a
+correction a rule by default, and gives the low lists an exit. Reading
+only: compose, send and unsubscribe on the phone stay where docs/phone.md
+left them. The digest (docs/phone.md "The digest") is not next and may
+not be needed once Later can be emptied.
+
+Mockups, drawn over the real pages on the fixture mail, are in
+`docs/mockups/inbox/`: `phone-inbox.png`, `desk-inbox.png`,
+`phone-strip.png`, `phone-correct.png`, `phone-noise.png`. They show
+intent, not pixels; where this text and a mockup differ, the text wins.
+
+## What the day showed
+
+Measured on the owner's two accounts, counts only:
+
+- 58 verdicts in two days, no correction and no rule. Correcting on the
+  phone is a hold, Attention…, a level, then a second step for the rule.
+- Every `now` verdict was a GitHub notice, and every one of those came
+  from one automation bot. Over 30 days that bot sent 93% of the
+  account's GitHub mail. It assigns issues and requests reviews, so its
+  mail arrives with the reasons the GitHub rule sends to `now`.
+- About half of the bot's mail is an event with no words of its own
+  (assigned, closed, merged, reopened).
+- The inbox itself is kept near empty, so Later and Noise are two more
+  places to empty, by hand, one thread at a time.
+
+## 1. GitHub: who sent it, and whether it says anything
+
+The owner's rulings: a bot never interrupts, `today` at most; a person's
+mention or review request is `now`; an event is Noise.
+
+The GitHub case in `decide` (docs/attention.md "Deciding", 4) becomes,
+for mail verified under `github.com`, first match wins:
+
+1. **An event** is `never`, final. An event is a message whose
+   Message-ID has GitHub's event shape (`…/issue_event/…`) and whose first
+   non-empty line of inline text is one of GitHub's own: `Merged #N into
+   …`, `Closed #N…`, `Reopened #N…`, `Assigned #N to …`, `Unassigned …`.
+   Both, by fixed patterns, on every file of the message; anything
+   ambiguous is not an event. A review request ("requested your review
+   on") is not an event.
+2. **A bot** is `today` for the reasons that are `today` now, `later`
+   otherwise, and **not final**: with a model on, the model places it
+   among `today`, `later` and `never` (a question put to the owner up, a
+   status report nobody needs to open down). Never `now`: that is a
+   model's ceiling already, fresh or replayed. A bot is a From whose
+   display name ends in `[bot]`.
+3. **A person** is as the rule is today: `now` under every condition
+   there (the signed Cc reason, the strict List-Id, a named owner), else
+   `today` or `later` by reason, final.
+
+- **Why From's name.** GitHub's signature always covers From (measured:
+  every signature on a fortnight of its mail), every GitHub App's From
+  name ends in `[bot]`, and no person's did. `X-GitHub-Sender` says the
+  same and is unsigned. A person who names themselves `x[bot]` lowers
+  their own mail, which they could do by not sending it.
+- **Why the body's line, and what it is worth.** A merge and a review
+  request share a Message-ID shape and, to a requested reviewer, a
+  reason; only the line tells them apart. It is a heuristic that lowers,
+  not a proof of who wrote the line: the signature covers the raw body,
+  the line is read from notmuch's decoding of it, and a person can type
+  `Closed #12` as a comment. All either new test can do is lower the
+  mail it is in; nothing here can make `now`.
+- **A user's rule still comes first** (a rule on GitHub mail binds the
+  repository's list), with one limit: under a rule at `now`, a bot's mail
+  is held at `today`, as an unverified sender's is. The owner's ruling is
+  that a bot never interrupts, and a rule made for a repository's people
+  shouldn't hand its bot the buzz.
+- **Inputs.** `readHeaders` keeps From's display name (it parses and
+  drops it today); the id is passed down from `decideOne`. The line comes
+  from the same inline text the model's input reads, fetched only for
+  mail already known to be GitHub's, verified and event-shaped. A lookup
+  that fails defers that one message, keeps the verdict it has, and the
+  pass goes on: a failure in `decideOne` otherwise aborts the pass and
+  marks the account unhealthy, which one unreadable notice must not do.
+- **Re-deciding.** Changing `decide` re-decides nothing by itself. The
+  store gains a header-rules version beside `OwnersRev`; when the build's
+  is higher, automatic verdicts on GitHub mail are decided again, once, by
+  the path a change of owners takes. A user's verdict and a user's rule
+  are untouched. A re-decision is never an arrival, whichever way it
+  moves a verdict (docs/attention.md "As built: arrival"), so nothing
+  buzzes.
+- Without a model, a bot's comment stays at the rule's `today` or
+  `later`. The owner's notes are where "a comment that opens *Question
+  for me* is today, a status report is later" goes; nothing about one
+  team's bot is in the code.
+
+## 2. The inbox in sections
+
+`phone-inbox.png`, `desk-inbox.png`. One page, read top to bottom: Now,
+Today, then Later and Noise folded.
+
+- **Order.** On Inbox, threads at `now` come first, then `today`, each
+  newest first. The level is the thread's (docs/attention.md "Threads and
+  lists"), so the order is settled in the snapshot before paging. The
+  whole comparator (level, then time, then thread) is applied inside
+  each account before `pick` takes its prefix, and `merged` sorts the
+  prefixes by the same, then account: a prefix cut by time alone would
+  drop a `now` thread older than the page's `today` ones. Pages stay 50.
+  An account that isn't cut has every thread at `today` for the order
+  only; its rows carry no `data-attn`, as now. With no account cut there
+  are no sections and Inbox is the plain list it is now.
+- **Headers.** A section header is an `<li>` in the list that is not a
+  row: its icon and its name. No count: a total across pages would need a
+  count of every uncut account's inbox as well, and the rows are right
+  there. It shows on a page that has rows of its section. Keys, the
+  cursor, selection and the pager see rows only (row selection already
+  ignores other `<li>`s). The cursor starts on the first row, which is
+  the first `now` thread when there is one.
+- **The fold.** Under every Inbox page, outside the list of rows and
+  drawn even when Inbox is empty (an empty inbox over a full Later is the
+  case it is for): one row each for Later and Noise when it holds
+  anything. Icon, name, the first authors of its newest three threads,
+  the number of threads, and on the desk its key (`7`, `8`). It is a link
+  to the list. The number is **every thread in the list, read or not**:
+  these are piles to clear, and a read newsletter still in Later is still
+  in the pile. It is counted from the same snapshots the rows come from,
+  so the two agree; past the snapshot's 20,000 bound it says `20,000+`.
+- **After a change on the page.** Archiving a row, undoing, or a
+  correction that moves a thread between sections can leave a header
+  over nothing, a row under the wrong header, or a stale fold. A
+  sectioned Inbox therefore takes the server's page again after each of
+  those (and after one that failed and was put back), where the plain
+  list patches itself in place.
+- **The tube keeps its count for now.** The Later station's number is
+  unread threads, from the status doc, and the fold's is all threads,
+  from the snapshot at render. Two numbers for one list on the desk is a
+  wart, taken on purpose for the trial: making the tube's a total means a
+  new field in status.json, through `cleanStatus` and the link, and a
+  client update. If the two numbers grate, that is the fix; the bar's
+  number stays unread `now + today` either way.
+- **Both screens.** The same markup on the desk and the phone; only the
+  fold's key hint is the desk's. The owner asked to try the fold on the
+  desk beside the tube and see.
+- The authors in the fold are sender text: escaped by the template, as a
+  row's are.
+
+## 3. Icons on the phone
+
+`phone-strip.png`. The thread's strip is Archive, Trash, Star, Unread,
+the thread's level, More, as icons. Each keeps its word as the
+accessible name. Star still says which way it will go (filled when the
+thread is starred). The level button shows the thread's level by its
+list's icon (bell for `now`, tray for `today`, clock, struck bell), in the
+accent, only on a thread whose account is sorted; a tap opens the
+correction sheet (4), which leaves More with Spam alone.
+
+The row sheet keeps its words and gains the same icons beside them: a
+menu reads better with both. One icon set, defined once in the phone's
+markup and cloned by `touch.js`, in the stations' own stroke. Phone
+only: under `{{if .Phone}}` and `body[data-phone]`
+(docs/agents/phone.md).
+
+Swiping a row to archive is not in this pass. iOS gives a Home Screen
+app's edge swipes to Back; it wants a trial on the device first.
+
+## 4. Correction leads with the sender
+
+`phone-correct.png`. One surface, one tap. The chooser (attn.js), on
+both screens, opens already holding the rule's preview:
+
+- **What it binds,** exactly as the rule step discloses it today: the
+  address, or the list, with its signing domain or the plain statement
+  that nothing signed it. A list rule's key is the List-Id alone, so a
+  rule made from unsigned mail that names a list binds that list's real
+  mail too; that has to be on screen before a level can be picked, by
+  touch or by key.
+- **Recent mail claiming this address:** up to five subjects with dates,
+  the 30 days before now by the server's clock, newest first, so a sender
+  who sends more than one kind of thing is visible before a rule hides
+  them. It is its own field of the preview (`recent`), apart from the
+  binding and the token, which stay as they are (a list's preview still
+  carries no From). The query is built as `earlier`'s is (words only,
+  one quoted phrase, then an exact comparison of the address); the
+  model's own `earlier` and its contract don't change. Bounded in count
+  and length. From can be forged, so the list is a hint about the
+  sender, never evidence the mail is theirs, and it is worded that way.
+  Subjects are the sender's text: `textContent` in the chooser's
+  `untrusted` wrapper. A lookup that fails shows none.
+- **Four levels**, the current one marked.
+- **Scope:** "This sender, always" or "Just this thread". Picking a
+  level acts at once: with always, `POST /attention/rule` with the
+  preview's token; with just this thread, `POST /attention` as now.
+  - Always is the default only when the binding is verified (the address,
+    or a list its signature covers) and the mail isn't GitHub's. For an
+    unverified binding the default is this thread, and always is still
+    there to choose.
+  - GitHub's mail defaults to this thread: its rule would bind a whole
+    repository's list, people and bots alike, which is the opposite of
+    section 1.
+  - A preview with no sender (`no-sender`, no token), or one that failed
+    or was refused, offers only this thread. A rule is never armed
+    before its binding is drawn, and each drawn preview has one usable
+    token: a retried GET that issued two uses the one it drew.
+  - `now` says what it will do: for this message, held at `today` when
+    the sender isn't verified; for the rule, `now` for later mail from
+    that address that does verify.
+
+Why a rule by default: a sender mostly sends one kind of mail, a rule
+binds an exact address or list and never a domain, and a correction that
+teaches nothing is why none were made. The risk is lopsided. A rule that
+raises fails loudly, as a buzz. A rule that lowers fails silently and is
+final: the model never sees that sender again. The recent subjects and
+the marks in 5 are for that case. A sender who really is mixed gets
+"just this thread" and a line in the owner's notes.
+
+- On the desk `m` opens it, `1`–`4` pick, `s` flips the scope. `m 3`
+  therefore makes a rule where it made a single correction; `z` takes it
+  back, and the status line says which was made.
+- The preview is now fetched on every open, not only at the rule step:
+  a token per open, single use, two minutes. The token store holds 1,024
+  and can refuse; a refusal is the failed preview above, not an error
+  that blocks the correction.
+- The rule reaches the thread it was made from through the next pass,
+  unless that thread has a user's verdict, which still wins.
+
+## 5. Later and Noise: why it is here, and Archive all
+
+`phone-noise.png`.
+
+- **Why.** On Later and Noise each row says what it is and who decided:
+  the kind in a word when the verdict has one, then `model`, `rule`,
+  `your rule` or `you`, both from the one verdict that placed the
+  thread. A row placed by the user's rule is marked in the accent: those
+  are the ones nothing else will ever look at again. This is how Noise
+  earns trust or loses it. A verdict that changes only in who decided
+  (automatic to the user's rule, same level) must still count as a
+  visible change, which `Verdict.same` doesn't today.
+- **Archive all** is the sweep PLAN.md names: one press archives every
+  thread the page drew, with one undo. On the desk `A`, only on Later and
+  Noise.
+  - It sends what the page rendered, per account, the message ids of each
+    row (AGENTS.md: never `thread:X`), and nothing from other pages.
+  - **No new route.** It is one ordinary `POST /tag` archive per account,
+    one after the other, each carrying that account's rows' ids, so every
+    rule an archive already has holds unchanged: the read-only refusal,
+    the lock and its deadline, the id cap (500 on the phone, 5,000 on the
+    desk, checked on the page before anything is sent), the view
+    generation, and above all what happens to a write that failed partway
+    (no undo, no replay). A single request over two accounts was the
+    first design and the review turned it down: it needs an undo entry
+    with several owners, its own time budget on both listeners, and its
+    own answer to a half-committed batch.
+  - **Undo is the page's group.** Each archive returns its own undo id;
+    the page keeps the sweep's ids together, and the toast or `z` takes
+    them back newest first. After one account's archive has succeeded the
+    sweep is never sent again whole: a second account that fails is
+    reported by name, and the first stays archived with its undo.
+  - The page takes the server's list again when the sweep ends, however
+    it ended.
+  - It archives and nothing else: no mark-read, no trash. Never
+    automatic. Noise that archives itself after some days would reopen
+    "a verdict places and buzzes, nothing else" (PLAN.md); it waits until
+    the owner trusts the list.
+
+## The design review
+
+Codex, 2026-12-13, one pass, fifteen findings; all taken except where
+said. In section 1: a failed body lookup defers one message (it would
+have failed the account), the event test is a lowering heuristic needing
+both the id's shape and the line, a bot is held at `today` under a
+user's rule too, and "a re-decision can only lower" was false and beside
+the point. Not taken: clamping a model's answer for a bot to the header's
+level; `later` to `today` is wanted. In section 2: the whole comparator
+before the prefix, no header counts, the fold outside the rows and drawn
+on an empty inbox, the page refetched after a change. In section 4: the
+binding on screen before any level is armed, always as the default only
+for a verified binding and never for GitHub's mail, recent mail as its
+own field, a failed preview leaving the thread correction. In section 5:
+`POST /sweep` dropped for per-account archives, and the why-line's two
+faults. Found sound: exclusive list membership, row selection over
+non-row items, the cross-site guards and single-use tokens, and that no
+re-decision can buzz.
+
+## Order
+
+1 stands alone and is the server's. 2 before 3 to 5 only because they
+share the list's markup. 4 uses 3's icons. Each piece: a fresh
+implementer, the checks its change can affect, one review after.
+
+## Not here
+
+Swipe; the digest; sending or unsubscribing from the phone; the tube's
+counts as totals; Noise expiring by itself; a line of what a message
+wants in place of its subject.
