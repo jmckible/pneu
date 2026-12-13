@@ -516,9 +516,9 @@ derived, and never the user's mail address by default (decision below).
 
 ### Tests
 
-`internal/webpush/pushtest` is a fake push service with failure injection
-and a fake clock, which decrypts with the subscription's private key and
-checks the claims. Never Apple.
+`internal/webpush/webpushtest` is a fake push service with failure
+injection and a fake clock, which decrypts with the subscription's private
+key and checks the claims. Never Apple.
 
 - Payload encryption, with the salt and the sender's key injected,
   reproduces RFC 8291's own example byte for byte.
@@ -1760,3 +1760,367 @@ Cases: `hello-stations`, `tab`, `no-storage-list`, `no-storage-thread`,
 `conflict-late`, `conflict-left` (the toast's time read off the timer it
 sets: the frame's clock runs in coarse steps) and `back-tapped`.
 
+
+## As built: step 4
+
+`internal/webpush`, against its fake, and nothing else: no route, control
+command, worker script, ledger or `subs.json` yet, and the daemon doesn't
+import it. It is everything one send to one subscription needs.
+
+- **`ParseSubscription(endpoint, p256dh, auth)`** is the SSRF wall's
+  first half. The endpoint is read by hand and then must read back the
+  same through `net/url`: at most 2,048 bytes of printable ASCII, exactly
+  `https://`, a host exactly on the list, then a path of RFC 3986
+  unreserved characters in non-empty segments, none `.` or `..`. No
+  userinfo, no port, no query (an empty `?` included), no fragment, no
+  percent-encoding. The request is built from the host constant and that
+  path, never from what a parser made of the input. `p256dh` is 65 bytes
+  and an uncompressed P-256 point (`ecdh.P256().NewPublicKey`), `auth`
+  16 bytes, each unpadded base64url in its canonical form (the
+  alphabet is checked by hand first, because Go's decoder skips CR and
+  LF). A `Subscription` has unexported fields, so only the parser makes
+  one, and the zero value is refused. It prints as its host alone.
+- **The dialer** is the second half. It resolves the push host and
+  refuses the whole dial if any answer isn't public: loopback, RFC 1918,
+  link-local, multicast, unspecified, `100.64.0.0/10` (the tailnet and
+  its resolver), the documentation, benchmarking and reserved blocks,
+  and in IPv6 anything outside `2000::/3` plus 6to4, Teredo, NAT64 and
+  the documentation prefixes, which embed or translate to an IPv4
+  address that could be private. A mapped address is judged as the IPv4
+  address it is. It then connects only to the addresses it checked, port
+  443 (pinned: nothing resolves between the check and the connect), and
+  the socket's `Control` checks the address once more before connect.
+  It refuses a dial for anything but a listed host on 443.
+- **Encryption** is RFC 8291 over one RFC 8188 record, with a fresh
+  sender key and salt each time. Every record is padded to the same
+  3,072 bytes (`Padded`: payload, the `0x02` delimiter, zeros), so every
+  body is 3,174 bytes (`BodySize`) and the largest payload 3,071
+  (`MaxPayload`); `rs` is 4,096.
+- **VAPID:** `Authorization: vapid t=<JWT>, k=<key>`, the JWT's header
+  `{"typ":"JWT","alg":"ES256"}`, claims exactly `aud` (the endpoint's
+  origin), `exp` (12 hours from the client's clock; the bound is 24) and
+  `sub` (`Options.Contact`: an https URL with a host name and no port,
+  or `mailto:` one plain address, judged as its escapes decode: no
+  control, space or non-ASCII byte, so `ops%0A@example.com` is refused;
+  from config, refused otherwise), signed
+  fresh on every send as raw `R || S`.
+- **The send** is one POST: `TTL` (default and most an hour, whole
+  seconds), `Urgency` (default `high`), `Topic` if given,
+  `Content-Encoding: aes128gcm`, `User-Agent: pneu`, no
+  `Accept-Encoding`. The send owns its connection (below): one
+  connection and one `http.Transport` made for it, the transport's
+  `RoundTrip` called directly (an `http.Client` would parse a redirect's
+  `Location` and fail a malformed one as a network error): no redirects,
+  no proxy, normal certificate checks, ten seconds from start to status,
+  response headers capped at 16 KiB. The answer's body is never read,
+  only closed, after the socket. One `Send` puts the body on the wire at
+  most once (below). The ten seconds and the TTL budget both start at
+  `Send`'s entry, so the record's sealing is inside them. 201 is
+  accepted; everything else is `*webpush.Error{Op, Code, After}`: `gone`
+  (404, 410), `too-large` (413), `rate-limited` (429), `unavailable`
+  (5xx), `unauthorized` (401, 403), `bad-request` (400), `redirect` (any
+  3xx, never followed), `network`, `address`, `unknown` (any other
+  status, another 2xx included); before the network, `subscription` and
+  `message`. `After` is `Retry-After` on a 429 or 5xx:
+  delay-seconds, every digit read with saturating arithmetic (leading
+  zeros are zeros; the header's bound is the transport's), or an HTTP
+  date against the clock at the answer, never the signing time; clamped
+  to what is left of this message's TTL, the time since the send's start
+  read on the monotonic clock (a wall clock stepping back can't add to
+  it, and a reading that goes backwards counts as none), so a
+  ten-second message never comes back with more than ten seconds. The
+  service's words never are. A caller's own cancel comes back as
+  `ctx.Err()`, so a revocation joining its sends can tell it from a
+  failure.
+- **The key:** `LoadOrCreateKey(dir)` keeps `vapid.pem` in the phone
+  directory with the peer key's rules (`peer.PrepareDir`: exactly 0700
+  and ours, no symlink; the file regular, ours, exactly 0600, read
+  `O_NOFOLLOW` and `O_NONBLOCK`, at most 4 KiB, one PKCS #8 P-256 PEM
+  block with nothing else, and its DER exactly what `MarshalPEM` writes:
+  `x509.ParsePKCS8PrivateKey` ignores bytes after its ASN.1 objects, outer
+  and inner, so the parsed key is re-encoded and compared). A new key is
+  written to a temp file, fsynced, linked into place and the directory
+  fsynced. It is never replaced: a file it can't read is an error, not a
+  new key, since every subscription is made under it. A crash between
+  the temp file and its removal would leave a copy of the key behind, so
+  every load first removes stale temp files: the names read from the
+  directory, matched by the `.vapid-` prefix literally (a glob would
+  read the directory's own name as a pattern: `phone[1]` would search
+  `phone1`), each removed only if `Lstat` says it is a regular file of
+  ours. Cleanup and creation are one critical section under an flock on
+  `vapid.lock` beside the key (made 0600, never replaced), so one
+  process's cleanup can't take another's temp file mid-write and
+  concurrent first runs end with one key. The directory is opened once,
+  as an `os.Root`, after `peer.PrepareDir`: it must be the directory
+  `Lstat` saw (`os.OpenRoot` follows a final symlink, so a swap shows as
+  another file), 0700 and ours by that descriptor. Everything after is
+  relative to it: the lock, the listing, the temp file (a random name,
+  `O_CREATE|O_EXCL`, which a Root never follows), the link, the
+  removals, the directory's fsync and the read. A directory renamed or
+  replaced while the load waits for the lock changes nothing it does
+  (`TestLoadOrCreateKey`: the path swapped for a directory holding
+  another key and another's temp file while the lock is held; the key
+  lands in the directory that was checked, the other untouched). A Root
+  follows a symlink that stays inside it, so each named file is
+  `Lstat`ed before its open and after it, the second naming the file
+  the descriptor has (regular, ours, exactly 0600), and opened
+  `O_NONBLOCK`. Stale-file
+  removal rather than an unnamed `O_TMPFILE` linked in through
+  `/proc/self/fd`, because it is portable across filesystems and needs
+  no raw `linkat`. `peer.ReadPrivate` and the peer key's load open
+  with `O_NONBLOCK` now, so a FIFO in any of these files' place is
+  refused at once instead of hanging the start.
+  `Key.PublicKey()` is the page's `applicationServerKey`,
+  `Key.Fingerprint()` what `subs.json` will record. The zero `Key` (or a
+  nil one) gives `""` for both and for `Topic`, and an error from
+  `MarshalPEM` and from signing; `New` refuses it.
+- **`webpushtest`** (the design said `pushtest`; renamed because nothing
+  of Web Push is called "push" alone) is a TLS server answering as an
+  allowed host from a CA of its own. A client reaches it only through
+  `internal/webpush/internal/testhook`, which Go's internal rule keeps to
+  this package's tree: it replaces the resolver, the connect after the
+  address check, the TLS roots, and the clock a send's elapsed time is
+  read on (the fake's own when the test leaves `Now` to it, so `Advance`
+  moves both; the real monotonic clock when a test passes its own
+  `Now`). The host list and the address check
+  are not hooks; the fake answers at an address that passes the real
+  check. It decrypts with the subscription's private key in a decryptor
+  written apart from the encryptor, verifies the token (signature as raw
+  `R || S` under `k`, the exact claims, `aud` the request's origin, `exp`
+  ahead of its clock by at most 24 hours, `sub` an https URL with a
+  host or `mailto:` an address, `k` the key the subscription was made
+  under and not the body's key id, which RFC 8292 wants distinct),
+  records each request, and injects any status, `Retry-After`,
+  `Location`, a body that never ends, a dropped answer or a stall. A raw
+  listener beside it does what net/http's server won't on demand: an
+  HTTP/2 `REFUSED_STREAM` or `GOAWAY` for every stream; HTTP/1.1 with
+  unsolicited bytes quoting the request's path after the answer, or an
+  answer sent with TLS 1.2's last flight, before any request; a TLS
+  handshake that starts late; and HTTP/2 over an in-memory pipe that
+  answers with data and then reads nothing (`SetMode`, `RawStreams`,
+  `OpenConns`, which counts the fake's open connections on both
+  listeners). Its own checks are tested against
+  hand-built requests (`TestFakeChecks`), so the oracle can't quietly
+  pass everything.
+
+Decided here, where the design was silent or is read differently:
+
+- **Send sends once.** The design's 401/403 "mint a new token and try
+  once more" and the 429/5xx retries until the TTL belong to the sender
+  in step 5, which has the ledger, the generation to check and the
+  cancellation a removal joins. A token is minted fresh on every send, so
+  the retry after a 401 is only another `Send`.
+- **The Topic key is derived from the VAPID key** (HKDF-SHA-256, its own
+  label), not a second secret file. A new VAPID key already makes every
+  subscription dead, so topics changing with it costs nothing. The
+  alternative is a `topic.key` beside `vapid.pem` with the same rules,
+  and `vapid.pem` doing nothing but sign, as the design's State says.
+  `Key.Topic(account, thread)` is HMAC-SHA-256 over both, length-prefixed,
+  cut to 24 bytes: 32 base64url characters.
+- **The padded size** is 3,072 bytes of the 3,993 a 4,096-byte body
+  allows, leaving room should a service count differently. Step 5 must
+  bound its payload (sender, subject, path, count) to `MaxPayload`; a
+  longer one is refused, never cut here.
+- **`:443` in an endpoint is refused,** though the design allowed it:
+  accepting it means stripping it for `aud`, and a browser's endpoint
+  has no reason to carry it.
+- **Only 201 is accepted.** Another 2xx is `unknown`, which a retry
+  turns into a possible second delivery that the notification's `tag`
+  replaces on the device.
+- **The contact has no default here.** `Options.Contact` is required;
+  the decision is the project's URL, which step 5's config names.
+- **Nothing prints a secret, whatever the verb.** `Key`, `Subscription`
+  and the fake's `Sub`, `Request` and `Fake` implement `fmt.Formatter`
+  on the value (so pointers too): `%d` or `%x` would otherwise walk the
+  fields. fmt calls no method on an unexported field, though, so a `Key`
+  or `Subscription` held in one is printed by reflection. A pointer
+  there prints as an address, except under a verb a pointer doesn't
+  take (`%s`, `%q`): fmt then prints the value again with `%v` as if at
+  the top level (`badVerb`), where a pointer to a struct shows the
+  struct. So each keeps its parts behind an unexported pointer to a
+  pointer, an address under every verb, and `encoding/json` sees no
+  field. The fake's `Sub` and `Request` marshal to JSON as their
+  redacted string; their exported fields still print through another
+  type's unexported field, which holds only invented test values.
+- **One request stream per `Send`, by a guarded `GetBody` and one
+  connection.** Go's
+  transport takes a request again through `GetBody` (HTTP/2 after a
+  `REFUSED_STREAM` or a `GOAWAY`; either protocol when a fresh pooled
+  connection turned out unusable). Review asked for `GetBody` cleared.
+  Cleared, concurrent sends that lose a race for a new HTTP/2 connection
+  fail before writing a byte ("cannot rewind body after connection
+  loss", seen in `TestConcurrentSends`). So `GetBody` hands the body over
+  only while the request's headers haven't been written
+  (`httptrace.WroteHeaders`); after that it refuses and the send fails.
+  A request whose headers were never written was never sent, so its
+  retry is the first transmission, not a replay. And the send's
+  transport has its one connection and no other (`errOneConn`), so a
+  retry that needs a new one fails.
+- **Each send owns its connection.** A transport that dials for itself
+  has three ways to outlast or leak past a send, read in the Go 1.27
+  sources: it starts an HTTP/1 connection's read loop before it counts
+  the request it will send, so bytes the far side sends first reach its
+  idle-connection check, which logs them quoted
+  (`persistConn.readLoopPeekFailLocked`); it detaches a dial from the
+  request's cancellation (`context.WithoutCancel`, so a later request
+  may use it), so a send that gave up mid-handshake can leave a pooled
+  connection nothing was ever sent on; and closing an HTTP/2 body with
+  data buffered takes the connection's write lock and flushes flow
+  control before it looks at any context, which a stalled socket holds.
+  So `Send` dials (the address check as before) and runs the TLS
+  handshake itself, both inside its deadline, sets that deadline on the
+  socket, and gives a transport made for this one request a
+  `DialTLSContext` that yields that connection once. net/http reads the
+  negotiated protocol from the connection's `ConnectionState()`, so
+  HTTP/2 is kept (the wrapper needn't be a `*tls.Conn`: Go 1.27's
+  bundled HTTP/2 takes any `net.Conn`). The wrapper reads nothing until
+  the first write has begun (by then the transport counts an answer, so
+  early bytes are read as the answer, never logged), makes the
+  transport's own deadline calls no-ops (nothing extends the send's), and
+  closes the socket without TLS's close_notify, whose write takes a
+  five-second deadline of its own. `Send` closes the socket once it has
+  the status and headers, before the body, and on every other path. The
+  cost is a TCP and TLS handshake and a transport per send, a few round
+  trips and a few milliseconds of CPU, at a handful of sends an hour.
+  The handshake offers what the transport will speak: the transport is
+  made first and initialized (`CloseIdleConnections` runs its
+  once-only protocol setup, Go 1.27 transport.go 949), and h2 is
+  offered only if that set `TLSNextProto["h2"]`, which
+  `GODEBUG=http2client=0` prevents (setup returns early, line 441); a
+  protocol it didn't offer is refused fixedly, though `crypto/tls`
+  already refuses one (handshake_client.go 1026).
+- **A 201 counts once the body is out.** `RoundTrip` returns at the
+  answer's headers, and a service may answer before it has the body
+  (an HTTP/2 peer withholding credit, an HTTP/1 peer answering early),
+  so closing the socket then could cut the upload short and still say
+  accepted. `Send` waits, within the same deadline, until the body is
+  written and flushed to the socket; if that isn't known in time, or a
+  write failed, the result is `network` (nothing says the service has
+  the message; a retry may deliver it twice, which the notification's
+  `tag` replaces). The signal differs by protocol, read in the Go 1.27
+  sources. HTTP/2: httptrace's `WroteRequest` with no error, fired after
+  `writeRequestBody` returns, which flushes every DATA frame
+  (internal/http2/transport.go 1745–1766, 1351–1366); a body cut short
+  fires it with an error. HTTP/1: not `WroteRequest`, which
+  `Request.write` fires in a defer (request.go 597) before the write
+  loop's final flush (transport.go 2853); instead the connection watches
+  the plaintext the transport writes, above TLS, and the body (last in
+  a request with a Content-Length, 3,174 random bytes) is out when a
+  completed write leaves the stream ending in exactly its bytes. The
+  fake's HTTP/1 mode answers 201 the moment the handshake is done and
+  never reads; its HTTP/2 mode grants no credit and answers each HEADERS
+  at once. Go's client applies a zero credit only if its reader wins a
+  race with its writer (`processSettings` takes the write lock the
+  HEADERS write holds, and a 3 KiB body fits the default window), so
+  that test holds each send to its outcome (body withheld: `network`;
+  body read before the 201 counted: accepted), and
+  `TestAcceptedOnlyOnceSent` drives each HTTP/2 ordering through the
+  trace deterministically.
+- **What net/http can still log on its own, for this client:** read in
+  the Go 1.27 sources. `http.Client`'s one `log.Printf` (a RoundTripper
+  returning both a response and an error) is out of the path, since
+  `RoundTrip` is called directly. The HTTP/1 transport's one is the idle
+  channel's, above, which the read gate keeps from ever seeing a byte:
+  before the first write nothing is read, and after the answer the
+  connection closes (`DisableKeepAlives`). The HTTP/2 client's
+  unconditional lines (a frame before SETTINGS, an unhandled frame
+  type, DATA out of place, an unsolicited DATA frame) name Go types and
+  fixed text, nothing the far side chose. Everything else in the HTTP/2
+  client logs only under `GODEBUG=http2debug=1` or `2`, which prints
+  header values, `:path` and `authorization` included: an operator's
+  own act, and the one known way a capability reaches a log. Don't set
+  it on a server with phones.
+  `crypto/tls` and `net` don't log.
+
+Verified: RFC 8291's example (section 5, appendix A), reproduced byte for
+byte with its sender key and salt injected and no padding: the public
+keys from its private keys, `ecdh_secret`, `PRK_key`, `key_info`, `IKM`,
+`PRK`, `cek_info`, `CEK`, `nonce_info`, `NONCE`, the header, the
+ciphertext, the whole message, and the record opening to its padded
+plaintext. The values were written from the RFC as recalled; that they
+chain through ECDH, two HKDFs and a GCM tag that opens said the recall
+was exact, and review then checked every one against the published
+RFC. The token is verified with `crypto/ecdsa` (and refused as ASN.1),
+and the address and endpoint checks each have a hostile table, a case
+per refusal. Mutation runs killed: the host list
+(any host, and the parse's check alone), the address check (off, no
+CGNAT, no unmapping, the dialer's check alone, `Control` alone),
+redirects followed, a proxy from the environment, the delimiter as
+`0x01`, non-zero padding, no padding, `exp` at 48 hours and in the past,
+`aud` as the whole endpoint and with `:443`, an ASN.1 signature, reading
+the body, any 2xx accepted, non-strict base64, the TTL and payload caps,
+and in the fake each of `exp`'s bounds, `aud`, the signature and the
+delimiter. One survived by design: dropping `parseEndpoint`'s `Port()`
+check, which the exact host match already covers. Review fixes (J1–J8)
+added mutations, each killed: keep-alives on (`TestNothingLogged`, a
+captured standard logger across a normal send, a stall, a trickled
+error body, a refused stream, a GOAWAY and HTTP/1 unsolicited bytes),
+a replay allowed after the headers (`TestOneRequestPerSend`, the raw
+listener counting request streams), `http.Client.Do` in place of
+`RoundTrip` (`TestMalformedLocation`), one byte of the body read (a spy
+body that fails on any `Read`), `After` from the signing time or
+unclamped to the TTL, unsaturated or truncated digits, the DER not
+compared, no stale temp removal, the contact's host and mailbox checks,
+each redacting `Format`, a blocking open in `peer` (a FIFO in a key's
+place), and in the fake the key id and contact checks. The second
+review's (K1–K7), each killed: the read gate off
+(`TestEarlyBytesNotLogged`, 200 sends against an answer sent with TLS
+1.2's last flight, the standard logger captured; without the gate it
+logs the marker on every run tried), the handshake detached from the
+send's context with no socket deadline (`TestTimeoutMidHandshake`: Send
+returns at its deadline and the fake's open connections reach zero
+after its handshake would have finished), the socket never closed and
+the body closed before it (`TestStalledPeerBufferedData`: an HTTP/2 201
+with 16 KiB of DATA over a pipe that then reads nothing; Send returns at
+once), a second connection handed out (`TestTransportShape`), the glob,
+the regular-file check, the lock and the lock file's `O_NOFOLLOW`
+(`TestLoadOrCreateKey`: a directory named `phone[1]` beside a `phone1`
+holding a `.vapid-` file, a symlink and a directory with the prefix,
+eight concurrent first runs ending with one key and no temp file), the
+fake's JSON redaction (`TestFakeFormatRedacts`), elapsed time from
+`Options.Now`, a backward reading not clamped, the 64-byte cap
+(`TestRetryAfterBounded`, `TestRetryAfter`), and the mailbox escape
+check in the package and the fake. The pointer to a pointer was found
+by its test: with one pointer, `%s` of a wrapper struct printed the
+secrets. Two survive, each covered by another layer: the handshake
+detached from the context alone (the socket's deadline still ends it
+on time), and the transport's deadline calls passed through (Go 1.27
+makes them only with `WriteByteTimeout` set, which pneu doesn't). The
+third review's (L1–L6), each killed: cleanup, the link or the key's
+read through the path again, and the opened directory not compared
+with its `Lstat` (`TestLoadOrCreateKey`, the swap and a final symlink),
+either `Lstat` around a named file's open (an in-root symlink), no wait
+for the body, HTTP/1 trusting `WroteRequest`, the HTTP/1 tail unwatched
+or matched as a prefix, a failed write taken as sent or waited out
+(`TestEarly201NotDelivered`, `TestAcceptedOnlyOnceSent`,
+`TestWireTail`), h2 always offered (`TestOfferFollowsTransport`,
+`TestHTTP1WhenTransportHasNoHTTP2`), the encoded mailbox judged and no
+byte check, in the package and the fake, and the zero key's accessors
+(`TestZeroKey`). One survives: the budgets started after sealing, which
+takes microseconds no test can see.
+
+**Known limit, network-specific NAT64.** A NAT64 translation prefix
+other than the well-known `64:ff9b::/96` and `64:ff9b:1::/48` (both
+refused, and tested) sits inside `2000::/3` and passes the address
+check: on a network that uses one, a DNS answer for the push host in
+that prefix can make pneu open a TCP connection to the IPv4 address it
+translates to, a private one included. What that gets an attacker who
+controls the answer: a connection attempt and a TLS ClientHello naming
+the push host, nothing more. The certificate must be valid for that
+name, so no request, no header and no body is ever sent. Discovering
+the local prefixes (RFC 7050) isn't attempted.
+
+Unverified until a real iPhone subscribes (Verify on the device, 4, 5
+and 8):
+
+- **The endpoint's host,** and the characters of its path. Apple's
+  documentation, as recalled, says to allow `*.push.apple.com`; the list
+  is exactly `web.push.apple.com` until the first subscription is seen.
+  A different host or a path character outside the unreserved set is
+  refused as `subscription`, which is how the device check will show it.
+- **The `sub` Apple accepts,** and what it answers to a token it refuses
+  (assumed 403, so `unauthorized`).
+- **That Apple answers 201,** takes `rs` 4,096 and a 3,174-byte body,
+  honours `Topic` and `Urgency`, and what it says with `Retry-After`.
+- **That Apple's addresses pass the check** from this machine's
+  resolver (they should: public unicast).

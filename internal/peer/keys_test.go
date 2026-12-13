@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -171,5 +172,36 @@ func TestParseAddRequest(t *testing.T) {
 	}
 	if _, _, err := ParseAddRequest(strings.NewReader(padded + " ")); err == nil {
 		t.Fatal("over the cap accepted")
+	}
+}
+
+// TestPrivateFIFO: a FIFO where a private file should be is refused at
+// once, through ReadPrivate and through the identity load: the open
+// doesn't wait for a writer.
+func TestPrivateFIFO(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "peer")
+	if err := PrepareDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pin.json", keyFile} {
+		if err := syscall.Mkfifo(filepath.Join(dir, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, load := range map[string]func() error{
+		"ReadPrivate":        func() error { _, err := ReadPrivate(filepath.Join(dir, "pin.json"), 1024); return err },
+		"LoadIdentity":       func() error { _, err := LoadIdentity(dir, keyFile); return err },
+		"LoadOrCreateServer": func() error { _, err := LoadOrCreateServer(dir, "server"); return err },
+	} {
+		done := make(chan error, 1)
+		go func() { done <- load() }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "regular file") {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s hung on a FIFO", name)
+		}
 	}
 }

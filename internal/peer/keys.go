@@ -137,14 +137,11 @@ func LoadIdentity(dir, file string) (Identity, error) {
 // ReadPrivate reads path, which must be a regular file of ours, exactly
 // 0600, not a symlink, and at most max bytes.
 func ReadPrivate(path string, max int64) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openPrivate(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if err := checkPrivate(f, path); err != nil {
-		return nil, err
-	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
 		return nil, err
@@ -155,19 +152,33 @@ func ReadPrivate(path string, max int64) ([]byte, error) {
 	return b, nil
 }
 
+// openPrivate opens path for reading as ReadPrivate's rules say:
+// O_NOFOLLOW, and O_NONBLOCK so that a FIFO (or a device) in the file's
+// place can't hang the open waiting for a writer; checkPrivate then
+// refuses anything but a regular file before a byte is read. On a
+// regular file O_NONBLOCK changes nothing.
+func openPrivate(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPrivate(f, path); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // WritePrivate replaces path with b, 0600, atomically (temp, fsync,
 // rename, fsync the directory).
 func WritePrivate(path string, b []byte) error { return writeAtomic(path, b) }
 
 func loadIdentity(path string) (Identity, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openPrivate(path)
 	if err != nil {
 		return Identity{}, err
 	}
 	defer f.Close()
-	if err := checkPrivate(f, path); err != nil {
-		return Identity{}, err
-	}
 	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
 	if err != nil {
 		return Identity{}, err
