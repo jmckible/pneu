@@ -849,7 +849,7 @@ func (e *phoneEnv) testNotify(name string) error {
 	err := control.SendTestNotification(e.socket, name)
 	switch {
 	case err == nil:
-		fmt.Fprintf(e.stdout, "sent: the push service accepted it. %s should show \"Test notification: pneu reaches this phone.\" (accepted is all the protocol says: Focus or a dead phone can still keep it from showing)\n", name)
+		fmt.Fprintf(e.stdout, "sent: the push service accepted it. %s should show \"Test notification (HH:MM:SS): pneu reaches this phone.\", the time it was sent (accepted is all the protocol says: Focus or a dead phone can still keep it from showing)\n", name)
 		return nil
 	case errors.Is(err, control.ErrNotRunning):
 		return errors.New("pneu isn't running")

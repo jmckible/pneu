@@ -77,6 +77,13 @@ type Config struct {
 	// sender in its place (tests: webpushtest's client).
 	Contact   string
 	NewSender func(key *webpush.Key) (Sender, error)
+	// Mail is what a mail notification says, read at each transmission:
+	// web.ErrNoBuzz when the message no longer buzzes (web's Server.Buzz).
+	// nil: no mail notifications.
+	Mail func(ctx context.Context, account, id string) (web.Buzz, error)
+	// Accounts are the configured accounts: sick.json drops any other at
+	// Start. nil: none dropped.
+	Accounts []string
 }
 
 // Server is the phone listener: one TLS listener per tailnet address of
@@ -197,9 +204,39 @@ type Server struct {
 	nwg       sync.WaitGroup
 	newSender func(*webpush.Key) (Sender, error)
 	writeSubs func(path string, b []byte) error
-	// nbackoff and nbackoffMax space a confirmation's retries; ntestWait
+	// nbackoff and nbackoffMax space a send's retries; ntestWait
 	// bounds pneu phone test's send; nwindow is NotifyWindow.
 	nbackoff, nbackoffMax, ntestWait, nwindow time.Duration
+
+	// The ledgers (ledger.go), under nmu: buzzed.json (bled) and sick.json
+	// (sled), each read at Start (bread, sread) and, unread, never
+	// written; writeLedger writes either (writeAtomic outside tests).
+	bled        []buzzEntry
+	bread       bool
+	sled        sickLedger
+	sread       bool
+	writeLedger func(path string, b []byte) error
+	// What buzzes (buzz.go): mail reads a notification's message;
+	// accounts, if set, are the configured accounts sick.json is held to.
+	// bmu orders the queue Arrived and AccountStatus fill and the
+	// dispatcher empties (bq, the arrivals; bstates, each account's
+	// observations in order; bdrop, arrivals past MaxBuzzQueue; bbusy,
+	// while a dispatch runs), and each account's last observed state
+	// (blast), its generation (sgen) and the start of its failure run
+	// (bfail); it is never held with another lock. wakeGen moves on under
+	// nmu at each wake; queued work carries the one it was queued in.
+	mail     func(ctx context.Context, account, id string) (web.Buzz, error)
+	accounts []string
+	bmu      sync.Mutex
+	bq       []arrival
+	bstates  map[string][]sickObs
+	blast    map[string]Sickness
+	sgen     map[string]*atomic.Uint64
+	bfail    map[string]time.Time
+	wakeGen  atomic.Uint64
+	bdrop    int
+	bbusy    bool
+	bkick    chan struct{}
 }
 
 type selfInfo struct {
@@ -237,6 +274,14 @@ func New(cfg Config) *Server {
 		nsends:    map[*sendJob]struct{}{},
 		writeSubs: writeAtomic,
 		nbackoff:  sendBackoffMin, nbackoffMax: sendBackoffMax, ntestWait: control.NotifyTimeout - 3*time.Second, nwindow: NotifyWindow,
+		writeLedger: writeAtomic,
+		mail:        cfg.Mail,
+		accounts:    cfg.Accounts,
+		bstates:     map[string][]sickObs{},
+		blast:       map[string]Sickness{},
+		sgen:        map[string]*atomic.Uint64{},
+		bfail:       map[string]time.Time{},
+		bkick:       make(chan struct{}, 1),
 	}
 	s.newSender = cfg.NewSender
 	if s.newSender == nil {
@@ -390,6 +435,7 @@ func (s *Server) Start() (err error) {
 	}
 	s.loadTries()
 	s.loadSubs()
+	s.loadLedgers()
 	f, err := s.store.Load()
 	switch {
 	case errors.Is(err, ErrNoPhones):
@@ -450,6 +496,7 @@ func (s *Server) markStarted() bool {
 	s.goLocked("reconcile", s.reconcileLoop)
 	s.goLocked("certificate", s.certLoop)
 	s.goLocked("sweep", s.sweepLoop)
+	s.goLocked("notifications", s.buzzLoop)
 	return true
 }
 
@@ -932,6 +979,7 @@ func (s *Server) Woke(asleep time.Duration) {
 	}
 	ended := s.endPairings()
 	pending := s.wakeSends()
+	s.dropQueued()
 	log.Printf("phone: woke after %v asleep; closed %d connection(s), ended %d pairing(s), discarded %d pending notification subscription(s)", asleep.Round(time.Second), len(drop), ended, pending)
 	s.kickReconcile()
 	s.kickCert()

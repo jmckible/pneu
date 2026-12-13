@@ -84,6 +84,9 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // number and fixed words, nothing of any mail.
 var confirmRE = regexp.MustCompile(`^\{"v":1,"title":"pneu","body":"Your number for pneu phone confirm: (\d{6})","tag":"pneu-confirm","path":"/"\}$`)
 
+// testRE is pneu phone test's payload: fixed words and a time.
+var testRE = regexp.MustCompile(`^\{"v":1,"title":"pneu","body":"Test notification \(\d\d:\d\d:\d\d\): pneu reaches this phone\.","tag":"pneu-test","path":"/","badge":1\}$`)
+
 // number is the number the fake's last delivered request carried.
 func (h *notifyHarness) number(t *testing.T) string {
 	t.Helper()
@@ -135,7 +138,7 @@ func (h *notifyHarness) job() *sendJob {
 	h.s.nmu.Lock()
 	defer h.s.nmu.Unlock()
 	for j := range h.s.nsends {
-		if j.name == "iphone" && !j.test {
+		if j.name == "iphone" && j.kind == jobConfirm {
 			return j
 		}
 	}
@@ -218,8 +221,8 @@ func TestNotifyConfirm(t *testing.T) {
 	}
 	reqs := h.push.Requests()
 	last := reqs[len(reqs)-1]
-	if string(last.Plaintext) != `{"v":1,"title":"pneu","body":"Test notification: pneu reaches this phone.","tag":"pneu-test","path":"/","badge":1}` {
-		t.Fatalf("test sent %q", last.Plaintext)
+	if !testRE.Match(last.Plaintext) || last.Header.Get("Topic") != h.key.Topic("", "test") || last.Header.Get("Urgency") != "high" {
+		t.Fatalf("test sent %q %v", last.Plaintext, last.Header)
 	}
 
 	// The platform rotates it: the page opening hands over the new one,
@@ -683,18 +686,26 @@ type gateSender struct {
 	Sender
 	mu     sync.Mutex
 	before func(n int)
-	times  []time.Time
-	ttls   []time.Duration
+	// fail, if set and it returns an error for the n'th call, is that
+	// call's answer, and nothing is sent.
+	fail  func(n int) error
+	times []time.Time
+	ttls  []time.Duration
 }
 
 func (g *gateSender) Send(ctx context.Context, s webpush.Subscription, m webpush.Message) error {
 	g.mu.Lock()
 	g.times = append(g.times, time.Now())
 	g.ttls = append(g.ttls, m.TTL)
-	n, before := len(g.times), g.before
+	n, before, fail := len(g.times), g.before, g.fail
 	g.mu.Unlock()
 	if before != nil {
 		before(n)
+	}
+	if fail != nil {
+		if err := fail(n); err != nil {
+			return err
+		}
 	}
 	return g.Sender.Send(ctx, s, m)
 }

@@ -603,28 +603,39 @@ A dead server sends nothing, and that looks like no mail.
 
 ## Verify on the device
 
-Recalled from documentation, not tested. Each is checked on the iPhone
-before the step that depends on it is called done.
+Recalled from documentation, not tested, except where an item says
+"Verified". Each is checked on the iPhone before the step that depends
+on it is called done. "Verified" means on the owner's iPhone, iOS, in
+the Home Screen app, on 2026-12-12, with step 5a's build.
 
 1. Web Push works only for a page installed to the Home Screen, and the
-   permission prompt must come from a tap.
+   permission prompt must come from a tap. **Verified:** the prompt came
+   from the tap, in the Home Screen app, with no manifest.
 2. A Home Screen app's cookies and storage are separate from Safari's, and
    whether they survive eviction and a restore.
 3. A subscription can be made on a registration whose scope holds no page.
-   If not, back to review.
-4. The endpoint's host.
-5. What `sub` Apple accepts, and its answer to a bad one.
-6. A worker script's response CSP is applied to the worker.
+   If not, back to review. **Verified:** the subscription on the pageless
+   `/phone/push/` scope works.
+4. The endpoint's host. **Verified:** `web.push.apple.com`.
+5. What `sub` Apple accepts, and its answer to a bad one. **Verified:**
+   Apple accepted the default `https` contact and answered 201. Its
+   answer to a bad one is not tried.
+6. A worker script's response CSP is applied to the worker. **Verified**
+   as far as the page can tell: the worker's policy shows no warning.
 7. `Sec-Fetch-Site` on a Home Screen launch, a link tapped inside the app,
    and a notification's click.
 8. `Topic` replacing an undelivered message, and `tag` replacing a shown
-   one without a second alert.
-9. `setAppBadge` from the worker and from the page.
+   one without a second alert. Not yet tried.
+9. `setAppBadge` from the worker and from the page. **Verified:** the
+   test notification set the badge and opening the app cleared it.
 10. `notificationclick` opening the thread inside the installed app, and
     whether the strict cookie rides along or the one-tap page appears.
+    **Verified for the inbox:** tapping the test notification opened the
+    inbox in the Home Screen app. A thread's tap is not yet tried.
 11. `pushsubscriptionchange` firing, or not.
 12. A server-set `HttpOnly` cookie living its 400 days in an installed app.
 13. `Clear-Site-Data` clearing the installed app's storage and worker.
+    Not yet tried (`pneu phone reset`).
 14. A form POST from the pairing page carrying the real Origin.
 15. The hostile corpus, attachments and the frame sizing in WebKit.
 
@@ -1844,7 +1855,9 @@ import it. It is everything one send to one subscription needs.
   (5xx), `unauthorized` (401, 403), `bad-request` (400), `redirect` (any
   3xx, never followed), `network`, `address`, `unknown` (any other
   status, another 2xx included); before the network, `subscription` and
-  `message`. `After` is `Retry-After` on a 429 or 5xx:
+  `message`. (Since step 5b's review, P2: `not-sent`, no answer with not
+  a byte written to the connection, is told apart from `network`, no
+  answer once the request began to go out.) `After` is `Retry-After` on a 429 or 5xx:
   delay-seconds, every digit read with saturating arithmetic (leading
   zeros are zeros; the header's bound is the transport's), or an HTTP
   date against the clock at the answer, never the signing time; clamped
@@ -2134,17 +2147,16 @@ name, so no request, no header and no body is ever sent. Discovering
 the local prefixes (RFC 7050) isn't attempted.
 
 Unverified until a real iPhone subscribes (Verify on the device, 4, 5
-and 8):
+and 8). Since then (2026-12-12, the owner's iPhone): the host is
+`web.push.apple.com`, its path passed `ParseSubscription`, the default
+`https` contact was accepted, and Apple answered 201 to the
+confirmation and the test, so it takes `rs` 4,096 and the 3,174-byte
+body. Still unverified:
 
-- **The endpoint's host,** and the characters of its path. Apple's
-  documentation, as recalled, says to allow `*.push.apple.com`; the list
-  is exactly `web.push.apple.com` until the first subscription is seen.
-  A different host or a path character outside the unreserved set is
-  refused as `subscription`, which is how the device check will show it.
-- **The `sub` Apple accepts,** and what it answers to a token it refuses
-  (assumed 403, so `unauthorized`).
-- **That Apple answers 201,** takes `rs` 4,096 and a 3,174-byte body,
-  honours `Topic` and `Urgency`, and what it says with `Retry-After`.
+- **What Apple answers to a token it refuses** (assumed 403, so
+  `unauthorized`).
+- **That Apple honours `Topic` and `Urgency`,** and what it says with
+  `Retry-After`.
 - **That Apple's addresses pass the check** from this machine's
   resolver (they should: public unicast).
 
@@ -2163,9 +2175,9 @@ WebKit announcement of Web Push for Home Screen apps (webkit.org, iOS
 (and no `meta` tag marking the site as web app capable)", and that "a web
 app that has been added to the Home Screen can request permission to
 receive push notifications". So the meta tag already makes this a Home
-Screen web app, and nothing there says push needs a manifest. Moderately
-sure: it is documentation, not the device, and the owner's check 1
-below settles it. If the sheet says notifications need the Home Screen
+Screen web app, and nothing there says push needs a manifest. Verified
+on the owner's iPhone (2026-12-12): with no manifest the prompt came,
+and the subscription worked. If the sheet says notifications need the Home Screen
 app while it is open from the Home Screen, a manifest is the fix, and iOS
 takes a Home Screen app's settings when it is added: delete the app,
 add it again and pair again.
@@ -2383,7 +2395,9 @@ add it again and pair again.
   command shows the error and asks for the number again, and a right
   one answers again with the same session.
 - **`pneu phone test <name>`** (control `phone-notify-test <name>`):
-  "Test notification: pneu reaches this phone.", tag `pneu-test`, badge
+  "Test notification: pneu reaches this phone." (since step 5b with the
+  time it was sent, "Test notification (HH:MM:SS): …", and a fixed
+  `Topic`), tag `pneu-test`, badge
   1, to the active subscription, after the same checks, again before
   its one retry. 404 or 410 deletes it; 401 or 403 once more, then
   broken; 400 broken; a busy service says when to try. No page can ask
@@ -2460,6 +2474,12 @@ add it again and pair again.
 In order; each answers a "Verify on the device" item. pneu must be
 running the new build, and the phone open from its Home Screen icon.
 
+Done on the owner's iPhone, 2026-12-12: 1 to 7 (the prompt from the
+tap, the scope and the host, the number, confirmed at the terminal, no
+worker-policy warning, the badge set and cleared, the tap opening the
+inbox in the Home Screen app). Not yet: 8 (off and on again) and 9
+(`pneu phone reset`).
+
 1. **Turn on (1).** Views → Notifications: it says Off with "Turn on
    notifications". Tap it: iOS asks to allow notifications; allow. A
    failure: the sheet says notifications need pneu opened from its Home
@@ -2490,7 +2510,7 @@ running the new build, and the phone open from its Home Screen icon.
    worker's policy. A warning means WebKit doesn't apply a worker
    script's response policy: stop and report it.
 6. **A test and the badge (9).** `pneu phone test iphone`: "sent", and the
-   phone shows "Test notification: pneu reaches this phone." with a 1 on
+   phone shows "Test notification (HH:MM:SS): pneu reaches this phone." with a 1 on
    the app's icon. Opening pneu clears the 1. A failure: no badge (the
    worker can't badge), or it stays after opening (the page can't).
 7. **The click.** Tap a test notification: pneu opens at the inbox, in
@@ -2508,3 +2528,382 @@ running the new build, and the phone open from its Home Screen icon.
    worker). Turn it on again to finish: `pneu phone confirm iphone` now
    says the new subscription replaces the one confirmed today; answer
    yes, then the number.
+
+## As built: step 5b
+
+What buzzes: a notification for mail that arrives at now, and one for
+an account whose mail stops, each to a phone's confirmed (active)
+subscription. Not the digest (step 6), not compose. The worker script,
+the CSP and the policy classes don't change, nor does any route
+(`TestListenerRoutes` is as it was): the payloads fit the worker step
+5a shipped.
+
+### What buzzes, by the code's names
+
+- **The trigger** is attention's, and only a pass's: `Options.OnBuzz`
+  runs after the commit that wrote a message's *first* verdict, naming
+  the messages whose verdict `Buzzes()` (docs/attention.md "Read by the
+  buzz"). Nothing else queues mail: not a correction (`SetUser`,
+  `CreateRule`, `Apply`), a model's answer, a re-decision, a load, a
+  replay or a restart (a restart's catch-up has no arrival: its files
+  predate the cutoff).
+- **`Verdict.Buzzes()`**: `Arrived` set, `Out` zero, not `Kept`, `By ==
+  ByRule`, `Attention == Now`, `Verified`. By rule at now on a verified
+  From is three decisions in `decide`: the user's own rule (`Ruled`),
+  a known correspondent (`KindPerson`), and a GitHub mention, review
+  request or assignment for an owner named in `--github`
+  (`KindNotification`). **GitHub buzzes**: a decision the brief left
+  open. The design's words are "a known correspondent or the user's own
+  rule"; the named owners are the user's own setting, the notice is
+  verified as GitHub's, and `now` means interrupt me, so leaving it out
+  would make the bar's accent say now with no buzz. One line in
+  `Buzzes()` changes it. `ByUser` never buzzes, whatever it says or
+  carries; `ByModel` is never now (the parser and the store refuse it).
+- **Decided once, at the first verdict.** A message whose first verdict
+  was today and which a later rule or a retried verification raises to
+  now has a verdict that `Buzzes()` but never queued one: the user's
+  rule made afterwards is a correction, and a verification that failed
+  for now loses the buzz as arrival loses one. Accepted, as arrival's
+  losses are.
+- **At the moment of sending**, at every transmission, after the node
+  and pairing checks, `Config.Mail` (`web.Server.Buzz`) reads it all
+  again. First the optional reads: the thread, and the badge's scan
+  (bounded at 3 seconds; one that fails or times out leaves the badge
+  out). Last, the message's own: notmuch's `(id:…) and tag:inbox and
+  tag:unread` matching it, then `attention.Engine.BuzzCheck` on the file
+  names notmuch gave, which under the account's lock requires the
+  account healthy and sorted, the verdict `Buzzes()`, its `Files` those
+  names (a sync can put other files under the same Message-ID), and its
+  `Rev` the rules' current revision. A verdict from before a rule change
+  is refused, not decided again there (that means verifying and reading
+  mail, never under that lock); the pass after the change re-decides
+  it, and the buzz in between is lost. The same lookup and check also
+  run first, so a message that doesn't buzz costs no scan. Anything
+  else is `web.ErrNoBuzz` and nothing is sent; the send ends. A thread
+  at now through an older message lends nothing: the check is on the
+  message. Then, the message built, `current` once more, just before
+  the send: a phone that turned notifications off or confirmed a new
+  subscription during the build gets nothing on the old one.
+
+### The payload
+
+`{"v":1,"title":<sender>,"body":<subject>,"tag":<tag>,"path":<path>,"badge":<n>}`,
+built by the server (`phone.mailPayload`), checked against
+`webpush.MaxPayload` (`TestBuzzPayloadBound`: at every bound, four-byte
+sender characters and an all-`<` subject, it fits).
+
+- **title**: From's display name, else its address; **body**: the
+  subject, "(no subject)" when empty. Both `web.buzzText`: valid UTF-8,
+  control and format characters out (a bidi override among them), runs
+  of space one space, 64 and 180 code points with an ellipsis.
+- **path**: `/t/<account>/<thread>`, only when both match their route
+  rules (`config.ValidName`, `threadIDRE`), else `/`; the worker's
+  exact-match rule opens it.
+- **badge**: the unread threads at now across the sorted accounts, from
+  the bar's own tally; omitted when a tally doesn't read whole.
+- **tag**: per message, `m-` and 32 hex of a hash of account and
+  message-id. The brief said the tag is the Topic; that would make a
+  second message in the same thread replace the first without
+  alerting, so it is the message's instead: a retry that delivers twice
+  still replaces itself silently, and another message alerts. The
+  Topic's alphabet (base64url, upper case) isn't the worker's tag
+  pattern either.
+- **Topic**: `Key.Topic(account, thread)`, so the push service keeps
+  only a thread's newest undelivered notification. None when the
+  thread id isn't known. `Urgency: high`; TTL what is left of the hour
+  from the reservation, at most `webpush.MaxTTL`. Nothing about the
+  mail is in a header.
+- `pneu phone test` now carries the time it was made and a fixed Topic
+  (`Key.Topic("", "test")`; no account is empty, so no thread's), so
+  the device check of tag and Topic can tell two tests apart.
+
+### Sending
+
+- **Queued, never waited on.** `Arrived(account, ids)` (attention's
+  `OnBuzz`) and `AccountStatus(account, gmi.Status)` take `bmu` alone,
+  append and signal. One dispatcher goroutine (`buzzLoop`, started with
+  the listener, joined by `Close`) takes the queue.
+- **Bounds:** 64 arrivals waiting (`MaxBuzzQueue`), 8 mail and account
+  sends in flight across phones (`MaxBuzzSends`). Past either the
+  notification is dropped, never reserved, never sent late, and the log
+  says how many. Arrival's own window bounds a burst before this: only
+  mail Gmail received in the half hour before the pass and after the
+  start arrives, so a sync after a long outage, or a restart, brings
+  none.
+- **Reserved before it starts.** For each paired phone whose active
+  subscription isn't broken (never a pending one), the dispatcher adds
+  a `reserved` entry to `buzzed.json` (or the transition's sends to
+  `sick.json`) and writes it; only a written reservation starts a send.
+  An entry already there for that key is skipped: a message buzzes a
+  device at most once, ever. A write that fails sends nothing.
+- **Each send** is a registered job like the confirmation's
+  (`jobMail`, `jobSick`), so a removal, a re-pairing, a wake and `Close`
+  cancel and join it, and so do turning notifications off, a confirmed
+  replacement and a 404/410's deletion (that pairing's sends to its
+  active subscription, joined outside `nmu` within 5 seconds before the
+  call answers; of two sends that hear 404, only the one that deletes
+  joins). A wake moves a wake generation on under `nmu`: an arrival or
+  a state the dispatcher took before it registers no send after it. Before every transmission: the node check, the
+  pairing and the version still the active one and not broken
+  (`current`), then the message built (`transmitBuilt`): the mail read
+  above, or the account's transition still its last.
+- **P11:** 201 accepted; 404 or 410 deletes the active subscription;
+  401 or 403 once more with a fresh token, then broken; 400 broken; 413
+  dropped as a bug, the subscription kept; 429 and 5xx (answered
+  without accepting), an address refusal, and `webpush.CodeNotSent`
+  (no answer, and not a byte of the request written: resolve, dial,
+  TLS, or before the transport's first write) retried after
+  `Retry-After` or the backoff (5 s doubling to a minute) while a second
+  of the hour is left after the wait. No answer once the request began
+  to go out (`CodeNetwork`) is `unknown` at once, never tried again:
+  Apple may have it, and a second copy could show the message twice
+  (its tag replaces one still on screen, not one dismissed). Every
+  outcome goes on the reservation (below).
+
+### An account going sick
+
+- **States** (`phone.Sickness`, `sicknessOf` over `gmi.Status`), only
+  for an account whose first pull completed (mail never flowed
+  otherwise): `reauth` (Gmail refused its token: expired or revoked,
+  the one that matters), `unauthorized` (its credentials are gone),
+  `failing` (every sync failed for `SickAfter`, 30 minutes, from the
+  first failure of the run this listener saw: cleared by a success,
+  started again at a wake, never measured from a last success across a
+  sleep), and
+  `ok` (ready, its last sync succeeded, and one has succeeded in this
+  process). Anything else says nothing. `unconfigured` can't happen to
+  a pulled account.
+- **Fed** at each sync's or re-auth's end (gmi's `OnSynced`, `OnAuth`)
+  and every minute (`watchAccounts` in cmd/pneu: credentials that vanish
+  run no sync, and a failing account's backoff can outlast 30 minutes).
+- **In order.** Each observation is queued in the order it came (8 an
+  account at most, the oldest going first), so ok then reauth again,
+  both before the dispatcher runs, is a recovery and a new transition.
+  A state other than the last observed moves the account's generation
+  on (an atomic the observation and its sends carry): a state already
+  left when the dispatcher records it notifies no one, and a send whose
+  state was left since sends nothing more.
+- **A transition** is a state other than the one `sick.json` last
+  recorded for the account. Into a sick state, it is recorded with its
+  `since` (this process's clock) and one notification reserved for each
+  phone, then sent; the same state again, across a restart too, is
+  nothing; back to `ok` is recorded and sends nothing, so the next
+  sickness is a transition again. `ok` needs a sync that succeeded in
+  this process: gmi's status starts clean at every start, and an
+  account that was sick would otherwise read ok until its first sync
+  and notify again after it. At most `SickDailyCap` (3) transitions an
+  account notify in a UTC day; past it the transition is recorded and
+  logged, unsent. The cap's day is a high-water mark, as a
+  subscription's is: a clock stepped back keeps the day it counted (one
+  more than a day ahead of the clock is let go).
+- **Retired accounts.** At start `sick.json` keeps only the configured
+  accounts (`phone.Config.Accounts`), so old names never hold its 64
+  places; a new account refused for room is logged.
+- **The notification** carries the account's name and fixed words:
+  "Mail for work has stopped: Gmail refused its access, which has
+  expired or been revoked. Run pneu account auth work at the server."
+  (unauthorized: "its Gmail credentials are gone"; failing: "hasn't
+  synced for half an hour. pneu at the server says why."), title
+  `pneu`, path `/`, tag `s-` and a hash of the account (a later one
+  replaces it), Topic `Key.Topic(account, "")`. At each transmission
+  the transition must still be the account's last: one that recovered
+  meanwhile sends nothing.
+
+### The ledgers
+
+Under `phone/`, the daemon's own, with `subs.json`'s discipline (0600 in
+the 0700 directory, `O_NOFOLLOW`, size-capped, parsed by token with
+every key once and nothing else, temp + fsync + rename + fsync dir,
+written only under `nmu`, nothing once `Close` has begun). Each carries
+`"version": 1`; a build reads only its own version. A ledger that
+doesn't read leaves its kind off until a restart reads it, is never
+written over, and `pneu phone list` says "its ledgers don't read".
+
+`buzzed.json`:
+
+```json
+{"version": 1,
+ "entries": [{"phone": "iphone", "session": "<64 hex>", "version": 4,
+              "account": "work", "message": "<64 hex>",
+              "at": "2026-12-12T14:03:00Z", "out": "accepted"}]}
+```
+
+Keyed by (phone, session, subscription version, account, message);
+`message` is a SHA-256 of account and Message-ID, so the file names no
+mail. Kept `BuzzKeep`, a week, from `at`; pruned at each reservation; at
+most 4,096 entries, past which a reservation is refused (never another
+entry dropped for it). A week is far past any second arrival: a message
+arrives only at its first verdict and only within half an hour of
+Gmail's receipt; a wall clock stepped back by more than a week is the
+limit.
+
+`sick.json`:
+
+```json
+{"version": 1,
+ "accounts": [{"account": "work", "state": "reauth",
+               "since": "2026-12-12T14:03:00Z", "day": "2026-12-12", "count": 1,
+               "sends": [{"phone": "iphone", "session": "<64 hex>", "version": 4,
+                          "at": "2026-12-12T14:03:00Z", "out": "accepted"}]}]}
+```
+
+Each account's last transition only, keyed (account, state, since), so
+it is as long as the configured accounts (64 at most); `day` and
+`count` are the cap's. The digest's ledger, step 6, will be a third
+file beside them.
+
+**Outcomes:** `reserved` (no outcome written: may have been sent),
+`accepted` (201, all the protocol says; never "delivered"), `refused`
+(the push service refused it for good), `unsent` (nothing was
+transmitted: the message stopped buzzing, the account recovered, the
+pairing or subscription changed, the hour ran out, cancelled first),
+`unknown` (something was transmitted and no answer says what became of
+it). Nothing in a ledger is ever sent again, whatever its outcome. A
+settle that can't be written leaves `reserved`.
+
+### Visibility
+
+- **`pneu phone list`** adds ", last accepted Dec 12 14:03" to a phone's
+  notifications: the newest accepted entry for that pairing in either
+  ledger (read-only, no daemon). Broken is already there.
+- **Logs** carry fixed words, the phone's name and the account's:
+  "the push service accepted a mail notification for work", "a mail
+  notification for work: unsent (the message no longer buzzes)",
+  "account work is reauth; notifying 1 phone(s)". Never a sender, a
+  subject, a Message-ID, a thread, a path or an endpoint
+  (`TestBuzzPayload` reads the log for each).
+- **status.json** gets nothing.
+
+### Checked, and how
+
+- `internal/phone/buzz_test.go`, under `-race`, against `webpushtest`
+  (which decrypts) and `tailscaletest`, with a table standing in for
+  `Config.Mail`: the exact payload and headers; at most once a device
+  across repeats, a burst and a restart, another message and the same
+  id on another account still sent; a pending-only phone gets nothing,
+  and beside an active one mail goes to the active endpoint; the
+  at-send check before the first try and between a 503 and its retry
+  (unsent), and after a transmission with no answer (unknown); the
+  reservation on file, reserved, at the moment of the send, and
+  nothing sent when it can't be written (mail and sickness); every P11
+  outcome; removal, a wake and `Close` cancelling a stalled send; both
+  bounds; the transitions (never pulled, the same state, a restart,
+  recovery, unauthorized, the day's cap), `sicknessOf`'s table, a
+  recovery before the send; both ledgers' formats and refusals, an
+  unreadable one left alone.
+- `internal/attention/buzz_test.go`: `TestBuzzes` (the predicate) and
+  `TestOnBuzz` (which messages a pass names; above).
+- `internal/web/buzz_test.go`: `Server.Buzz` on the fixture mail (the
+  words, the path, the badge as the bar counts it), refusing a
+  correction, no arrival, an unsorted account, another account, read,
+  archived, and a correction landing during the reads; `buzzText`.
+- `web/notify.test.js`: the shipped worker shows a mail payload and a
+  sickness payload as built, tag, path and badge.
+- **Mutations**, each run against its test: removing the once-a-device
+  check, giving mail to a pending subscription, dropping the at-send
+  read, ignoring a failed reservation (mail), the same-state check, the
+  ok record, the never-pulled rule, the 30 minutes, the daily cap, both
+  bounds, the recovered check, and in attention and web `By == ByRule`,
+  `Verified`, the arrival, the first-verdict-only rule, the start
+  cutoff, the notmuch tags, the post-read verdict check and the sorted
+  check: each fails a test. Two survive, each held by another check:
+  letting a mail job pass `current` with a pending version (a mail job
+  only ever takes the active subscription's endpoint and version, so
+  no pending one is reachable), and ignoring a failed `sick.json`
+  write (the at-send transition check reads the memory a successful
+  write alone sets; with both removed the test fails).
+- The hostile corpus, in both engines, unchanged and passing: the
+  worker script and every policy are as step 5a left them.
+
+### Review fixes (P1…P10)
+
+A review of the first build found ten; each is fixed, tested and
+mutation-checked.
+
+- **P1, mail to a subscription turned off or replaced during the
+  build.** `current` again after the build; `Unsubscribe`, a confirmed
+  replacement and a 404/410 cancel the pairing's sends to its active
+  subscription and join them (`TestBuzzOffDuringBuild`,
+  `TestBuzzRecheckAfterBuild` with a subscription marked broken, which
+  cancels nothing, `TestBuzzGoneCancelsOthers`).
+- **P2, a lost answer shown twice.** `webpush.CodeNotSent` (a new code:
+  nothing written to the connection, read after it is closed) is the
+  only network failure retried; `CodeNetwork` is `unknown` at once
+  (`TestBuzzRecheck`'s lost answer, the message still buzzing, one
+  transmission; `TestBuzzNotSentRetried`; webpush's own tests: nothing
+  resolved and a handshake that times out are `not-sent`, a dropped
+  answer `network`).
+- **P3, a read during the badge's scan.** The message's lookup and
+  `BuzzCheck` are the last reads (`TestBuzz` reads it during the scan).
+- **P4, the verdict joined by Message-ID alone.** `BuzzCheck`
+  (`TestBuzzCheck`: other files, an unverified verdict, a rule change
+  before and after its pass, an unhealthy account).
+- **P5, sends after a wake.** The wake generation; `Woke` joins what it
+  cancelled (`TestBuzzWakeGeneration`; `TestBuzzCancelled` now needs
+  every send ended when the call returns).
+- **P6, observations in order** (`TestSickObservationsInOrder`,
+  `TestSickSuperseded`).
+- **P7, the failing clock** (`TestSickFailingClock`).
+- **P8, the cap across a clock stepped back** (`TestSickCapClockBack`).
+- **P9, retired accounts** (`TestSickRetired`).
+- **P10, a restart over a reservation with no outcome**, both ledgers:
+  no transmission, the reservation intact (`TestRestartOverReservation`,
+  which fails if a start drops reserved entries).
+
+Survived, as equivalent: removing the check that a sickness already
+waiting isn't queued twice (it only saves a dispatch; the ledger's
+same-state check holds).
+
+### On the iPhone (owner's checks)
+
+In order, after steps 1 to 4 of step 5a's checks (notifications on and
+confirmed), with pneu running the new build and the phone's pneu
+opened once from its Home Screen icon. Each answers a "Verify on the
+device" item where it names one.
+
+1. **The test's new words.** `pneu phone test iphone`: the phone shows
+   "Test notification (HH:MM:SS): pneu reaches this phone." with the
+   time it was sent. `pneu phone list` doesn't yet say "last accepted"
+   (tests aren't in a ledger).
+2. **Tag (8).** Lock the phone. `pneu phone test iphone`, then within a
+   minute again. Notification Center holds one pneu test, showing the
+   later time. Note whether the second lit the screen or sounded: the
+   design wants a replaced notification not to alert again, and a mail
+   retry relies on it.
+3. **Topic (8).** Put the phone in Airplane Mode (Wi-Fi off too). Run
+   `pneu phone test iphone` twice, a few seconds apart: both say sent
+   (Apple accepted them). Turn Airplane Mode off: one test arrives,
+   showing the second time. Two arriving means Apple delivers both
+   despite the Topic; that is harmless (the tag replaces), but say so.
+4. **A mail buzz.** On the desk, open a thread from an address you can
+   send from elsewhere, `m`, `s`, and check the dialog says the sender
+   is verified; `1` makes the rule now. Send yourself a new message from
+   that address. Within a sync (30 seconds, or at once with push sync)
+   the phone shows the sender's name and the subject, and pneu's icon
+   shows the number of unread threads at now. The server's log says
+   "the push service accepted a mail notification for <account>", and
+   `pneu phone list` says "last accepted" with the time. No buzz: check
+   the log for "no longer buzzes" (it was read at the desk first, or
+   the account isn't sorted), and that attention is on for the account.
+5. **The click (7, 10).** Tap that notification. Right: pneu opens on
+   that thread inside the Home Screen app, signed in. The one-tap or
+   pairing page instead means the session cookie didn't ride on the
+   notification's navigation (10): report it. "cross-site request
+   refused" means the click's request said neither `none` nor
+   `same-origin` (7): report it. Safari opening instead of the app is
+   also a report.
+6. **Once.** At the desk, mark that message unread again (and archive
+   and return it, if you like): no second buzz. Mail from the same
+   sender in a new message does buzz.
+7. **Not now.** Mail from an address with no rule and that you've never
+   written to: no buzz. Mail from that rule's sender that you open at
+   the desk within the second after it lands may not buzz either: the
+   send is checked against the database just before it goes.
+8. **An account going sick.** Only if you want to see it: at the server,
+   `mv` the account's lieer credentials file (`.credentials.gmailieer.json`
+   in its gmi directory) aside. Within a minute the phone shows "Mail
+   for <account> has stopped: its Gmail credentials are gone. …". Move
+   it back; after the next sync the log says "account <account> is
+   syncing again". Doing it again sends one more (three a day at most).
+   An expired token shows the reauth wording the same way, once, when it
+   happens.

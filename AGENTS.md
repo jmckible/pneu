@@ -482,6 +482,48 @@ and build order; this file is the working contract. Read PLAN.md before touching
   log, the control socket, status.json or a page (the phone's own state
   carries none of them). The corpus checks the worker in both engines in
   a real-time load of its own (`harness.html?only=workers`).
+  What buzzes (`internal/phone/buzz.go`, `ledger.go`; docs/phone.md
+  "As built: step 5b"): mail and an account going sick, only to a
+  pairing's *active* subscription, never a pending one. Mail is queued
+  only by attention's `OnBuzz` (a pass's first verdict that
+  `Verdict.Buzzes()`: arrived, by rule, at now, verified; never a
+  user's or a model's), and at each transmission, after the node and
+  pairing checks, `Config.Mail` (`web.Server.Buzz`) reads it again,
+  its last reads the message's own: notmuch's `tag:inbox and
+  tag:unread` on the id, then `attention.Engine.BuzzCheck` (under the
+  account's lock: healthy and sorted, `Buzzes()`, `Files` the names
+  notmuch gave, `Rev` the current rules'); anything else sends
+  nothing, and `current` is checked again after that build.
+  Sickness is queued, in order, from gmi's `OnSynced`/`OnAuth` and
+  each minute (`AccountStatus`, `sicknessOf`: reauth, unauthorized, or
+  every sync failed for 30 minutes from the first failure seen awake,
+  on a pulled account; a state left since stops its sends) and sent
+  only on a transition from the
+  account's last recorded state (`ok` included), at most three a UTC
+  day an account, carrying its name and fixed words. `Arrived` and
+  `AccountStatus` only queue (bounded, `bmu`, never held with another
+  lock); one dispatcher reserves each send durably, `buzzed.json` by
+  (pairing, version, account, message hash: once a device, ever, kept a
+  week, 4096 at most) or `sick.json` (each account's last transition
+  and its sends), with subs.json's file discipline and versioned
+  formats, before the send starts; a reservation with no outcome is
+  "may have been sent" and nothing in a ledger is sent again. Sends
+  are registered jobs as the confirmation's (removal, re-pairing, a
+  wake, `Close`, turning off, a confirmed replacement and a 404/410
+  cancel and join them; a wake generation stops what was queued before
+  it), at most 8 in flight, 64 arrivals queued; past either an arrival
+  is dropped and logged as a count. P11: 201 accepted, 404/410 deletes
+  the active subscription, 401/403 once more then broken, 400 broken,
+  413 dropped, 429/5xx and `webpush.CodeNotSent` (provably never
+  written) retried within the hour from the reservation; no answer once
+  the request began to go out (`CodeNetwork`) is `unknown`, never
+  retried. Payload:
+  sender's name, subject (plain, bounded), the thread's path, the
+  unread threads at now as badge; tag per message (a retry replaces
+  itself, another message alerts), `Topic` `Key.Topic(account,
+  thread)`, `Urgency: high`. Logs name the phone and the account,
+  never a sender, subject, message-id, path or endpoint; status.json
+  gets nothing; `pneu phone list` shows when one was last accepted.
 - The client daemon (`internal/client`, `internal/link`; docs/client.md "As
   built: step 5a") serves pneu.localhost behind the same `Auth`, answers
   `/open`, `/theme.css` and `/events` itself, and proxies only routes in
@@ -827,7 +869,8 @@ and build order; this file is the working contract. Read PLAN.md before touching
   adding `inbox`, and `Quiet` never waits on the store or fails. A
   verdict dropped within the hour of its making goes quiet too.
   Inventing an arrival is the failure to avoid; losing one is accepted.
-  Nothing reads arrivals yet.
+  The phone's buzz is the one reader (`Verdict.Buzzes`, `OnBuzz`, a
+  pass's first verdict only; docs/attention.md "Read by the buzz").
 - `~/.local/state/pneu/status.json` (0600, tmp+rename) is the bar widget's
   only input: unread inbox threads, five sender first names, per-account sync
   health, onboarding `state` and first-pull `progress`, `running`, `updated`;

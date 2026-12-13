@@ -70,6 +70,12 @@ type Options struct {
 	// OnChange runs after a pass that changed what a list shows, once per
 	// pass. Corrections don't call it: their caller names the threads.
 	OnChange func(account string)
+	// OnBuzz runs after a pass's commit that gave messages their first
+	// verdict with an arrival that buzzes (Verdict.Buzzes), naming them,
+	// on the pass's goroutine with no lock held: it must only queue
+	// (docs/phone.md "What buzzes"). Nothing else calls it: not a
+	// correction, a model's answer, a re-decision or a load.
+	OnBuzz func(account string, ids []string)
 	// OnHealth runs, on a goroutine of its own, whenever an account's
 	// Health changes, whatever changed it: a health that leaves or reaches
 	// ok sorts the account's inbox differently with no verdict changed.
@@ -131,6 +137,7 @@ type Engine struct {
 	own      map[string]bool
 	readOnly func(string) bool
 	onChange func(string)
+	onBuzz   func(string, []string)
 	onHealth func(string)
 	onModel  func(string)
 	dailyCap int
@@ -205,7 +212,7 @@ type acct struct {
 // with HealthStore, and its next pass tries again. Close releases the lock.
 func New(o Options) *Engine {
 	e := &Engine{dir: o.Dir, verifier: o.Verifier, own: map[string]bool{}, readOnly: o.ReadOnly,
-		onChange: o.OnChange, onHealth: o.OnHealth, onModel: o.OnModel, dailyCap: o.DailyCap, now: o.Now, notes: o.Notes, accts: map[string]*acct{}}
+		onChange: o.OnChange, onBuzz: o.OnBuzz, onHealth: o.OnHealth, onModel: o.OnModel, dailyCap: o.DailyCap, now: o.Now, notes: o.Notes, accts: map[string]*acct{}}
 	if e.dailyCap <= 0 {
 		e.dailyCap = DailyCap
 	}
@@ -484,6 +491,29 @@ func (e *Engine) Verdict(account, id string) (Verdict, bool) {
 	return v, ok
 }
 
+// BuzzCheck is a mail notification's last word from attention
+// (docs/phone.md "As built: step 5b"), all under the account's lock: the
+// account healthy and sorted, the message's verdict Buzzes, judged from
+// exactly files (its file names as the database gives them now, which a
+// sync may have changed under the same Message-ID) and under the rules
+// as they stand. A verdict from an older rules revision is refused, not
+// decided again here: deciding means verifying signatures and reading
+// mail, never under this lock, and the pass that follows a rule change
+// re-decides it; losing the buzz in that window is the accepted cost.
+func (e *Engine) BuzzCheck(account, id string, files []string) bool {
+	a, ok := e.accts[account]
+	if !ok || e.lock == nil || len(files) == 0 {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.storeErr || e.healthLocked(a) != HealthOK {
+		return false
+	}
+	v, ok := a.file.Verdicts[id]
+	return ok && v.Buzzes() && v.Files == fileKey(files) && v.Rev == a.file.Revision
+}
+
 // Highest is the highest attention among the messages, an unjudged one
 // counting as Today: a thread's attention, from its inbox messages' ids.
 // With attention off or the file unreadable it is Today, so the thread
@@ -684,9 +714,12 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 			return nil
 		}
 		e.recheck(ctx, a, pending)
-		c, err := e.commit(a, rev, pending)
+		c, buzz, err := e.commit(a, rev, pending)
 		pending = nil
 		changed = changed || c
+		if len(buzz) > 0 && e.onBuzz != nil {
+			e.onBuzz(a.name, buzz)
+		}
 		return err
 	}
 	defer func() { e.changed(a, changed) }()
@@ -925,18 +958,20 @@ func (e *Engine) known(ctx context.Context, a *acct, addr string) (bool, error) 
 // verdict is still exactly the one it saw (none, or one the pass may
 // replace). A user verdict is never replaced, and a model's only replaces
 // a verdict that isn't final, or itself. A first verdict's arrival goes
-// if the message went quiet meanwhile. It reports whether a list changed.
-func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
+// if the message went quiet meanwhile. It reports whether a list changed,
+// and the messages given a first verdict that buzzes, once it is written.
+func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, []string, error) {
 	if e.beforeCommit != nil {
 		e.beforeCommit(a.name)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.storeErr || a.file.Revision != rev {
-		return false, nil
+		return false, nil, nil
 	}
 	next := a.file.clone()
 	n, visible := 0, false
+	var buzz []string
 	now := e.now()
 	for _, d := range ds {
 		cur, has := next.Verdicts[d.id]
@@ -957,14 +992,17 @@ func (e *Engine) commit(a *acct, rev uint64, ds []decided) (bool, error) {
 		next.Verdicts[d.id] = v
 		n++
 		visible = visible || d.visible
+		if !has && v.Buzzes() {
+			buzz = append(buzz, d.id)
+		}
 	}
 	if n == 0 {
-		return false, nil
+		return false, nil, nil
 	}
 	if err := e.writeLocked(a, next); err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return visible, nil
+	return visible, buzz, nil
 }
 
 // --- correction --------------------------------------------------------

@@ -148,6 +148,15 @@ test('the worker: a push shows one bounded notification; a click opens only its 
   assert.deepEqual(badges, []);
   push(JSON.stringify({ v: 1, title: 't', body: 'b', tag: 'pneu-test', path: '/', badge: 1 }));
   assert.deepEqual(badges, [1]);
+  // A mail notification as the server builds it (internal/phone
+  // mailPayload): its tag and thread path pass as they are, and the
+  // badge is the unread threads at now.
+  push(JSON.stringify({ v: 1, title: 'Ada Lovelace', body: 'Lunch on Friday?', tag: 'm-0123456789abcdef0123456789abcdef', path: '/t/work/00000000000000a1', badge: 3 }));
+  assert.deepEqual(JSON.parse(JSON.stringify(shown.pop())), ['Ada Lovelace', { body: 'Lunch on Friday?', data: { path: '/t/work/00000000000000a1' }, tag: 'm-0123456789abcdef0123456789abcdef' }]);
+  assert.deepEqual(badges, [1, 3]);
+  // An account's sickness: its tag, the inbox.
+  push(JSON.stringify({ v: 1, title: 'pneu', body: 'Mail for work has stopped.', tag: 's-0123456789abcdef0123456789abcdef', path: '/' }));
+  assert.equal(shown.pop()[1].tag, 's-0123456789abcdef0123456789abcdef');
 
   const click = (path) => {
     let closed = false;

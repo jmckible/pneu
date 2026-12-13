@@ -188,6 +188,10 @@ func serve(args []string) error {
 	// Attention's passes are kicked by every sync that changed something
 	// (OnSynced, below); att is set before the engine runs.
 	var att *attention.Engine
+	// The phone listener, not yet started (it starts beside the control
+	// socket, below), exists before the sync engine and attention: their
+	// callbacks queue its notifications (docs/phone.md "What buzzes").
+	phs := newPhoneServer(cfg, srv)
 
 	// The server owns every unattended gmi run (PLAN.md item 12). A sync that
 	// changed nothing doesn't refresh the view.
@@ -230,6 +234,7 @@ func serve(args []string) error {
 			}
 			srv.StatusChanged()
 			srv.AccountChanged(account)
+			phoneAccount(phs, srv, account)
 		},
 		// A first pull's progress: SSE `account` every report, the status
 		// file when the bar's figure moves.
@@ -241,6 +246,7 @@ func serve(args []string) error {
 			}
 			srv.Hub.Broadcast("auth", web.AuthEvent{Account: account, OK: err == nil, Error: msg})
 			srv.AccountChanged(account)
+			phoneAccount(phs, srv, account)
 		},
 	})
 	if err != nil {
@@ -249,7 +255,11 @@ func serve(args []string) error {
 	srv.Syncer = syncer
 	srv.SyncInterval = syncer.Interval()
 	attDone := make(chan struct{})
-	if att = newAttention(cfg, filepath.Dir(cfgPath), accounts, syncer, srv); att != nil {
+	var onBuzz func(string, []string)
+	if phs != nil {
+		onBuzz = phs.Arrived
+	}
+	if att = newAttention(cfg, filepath.Dir(cfgPath), accounts, syncer, srv, onBuzz); att != nil {
 		defer att.Close()
 		srv.Attention = att
 		att.KickAll()
@@ -280,7 +290,6 @@ func serve(args []string) error {
 	// lands while we start is answered, and starts after it: without the
 	// socket no removal could be acknowledged, so no peer listener.
 	ps := newPeerServer(cfg, srv)
-	phs := newPhoneServer(cfg, srv)
 	ctl := listenControl(srv, ps, phs, pm)
 	if ctl != nil {
 		defer ctl.Close() // an early return; Close again is harmless
@@ -313,6 +322,7 @@ func serve(args []string) error {
 	}
 	if startPhone(phs, ctl) {
 		defer phs.Close()
+		go watchAccounts(ctx, phs, srv, accounts, time.Minute)
 	}
 	// Bound, so a launcher that reads the nonce now will find a server.
 	if err := srv.Auth.StartLaunch(launchPath); err != nil {
@@ -461,7 +471,49 @@ func newPhoneServer(cfg config.Config, srv *web.Server) *phone.Server {
 		Handler: func(g *phone.Server) http.Handler { return srv.PhoneHandler(g) },
 		Refuse:  srv.PhoneError,
 		Contact: cfg.Phone.VAPIDContact(),
+		Mail:    srv.Buzz,
+		// srv.Accounts is every configured account (none is nil).
+		Accounts: accountNames(srv.Accounts),
 	})
+}
+
+func accountNames(as []notmuch.Account) []string {
+	out := make([]string, 0, len(as))
+	for _, a := range as {
+		out = append(out, a.Name)
+	}
+	return out
+}
+
+// watchAccounts hands the phone listener every account's status each
+// minute, besides each run's end: an account whose credentials vanish
+// runs no sync to report it, and a failing one's backoff can outlast
+// phone.SickAfter. The phone records only transitions, so the repeats
+// cost nothing.
+func watchAccounts(ctx context.Context, phs *phone.Server, srv *web.Server, accounts []notmuch.Account, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		for _, a := range accounts {
+			phoneAccount(phs, srv, a.Name)
+		}
+	}
+}
+
+// phoneAccount hands the phone listener an account's sync status after a
+// run or a re-auth, for its account notifications; it only queues.
+func phoneAccount(phs *phone.Server, srv *web.Server, account string) {
+	if phs == nil || srv.Syncer == nil {
+		return
+	}
+	if st, err := srv.Syncer.Status(account); err == nil {
+		phs.AccountStatus(account, st)
+	}
 }
 
 // closePhone starts the phone listener's Close on its own goroutine; the
@@ -557,7 +609,7 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) *push.Manager {
 // newAttention builds the attention engine for the accounts that have it
 // on (docs/attention.md); nil when none does. The owner's notes are read
 // from cfgDir, config.json's directory, once, if any account has a model.
-func newAttention(cfg config.Config, cfgDir string, accounts []notmuch.Account, syncer *gmi.Engine, srv *web.Server) *attention.Engine {
+func newAttention(cfg config.Config, cfgDir string, accounts []notmuch.Account, syncer *gmi.Engine, srv *web.Server, onBuzz func(string, []string)) *attention.Engine {
 	var on []attention.Account
 	var own []string
 	models := modelFinder{notesPath: filepath.Join(cfgDir, model.NotesFile)}
@@ -588,6 +640,7 @@ func newAttention(cfg config.Config, cfgDir string, accounts []notmuch.Account, 
 			return err == nil && st.State != "" && (!st.Pulled || st.State == gmi.StatePulling)
 		},
 		OnChange: srv.AttentionChanged,
+		OnBuzz:   onBuzz,
 		OnHealth: srv.AttentionHealth,
 		OnModel:  srv.AccountChanged,
 		Notes:    attention.Notes{Used: models.notes != "", Reason: models.notesCode},

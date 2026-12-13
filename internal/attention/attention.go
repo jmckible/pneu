@@ -130,6 +130,18 @@ type Verdict struct {
 	Retry time.Time
 }
 
+// Buzzes is docs/phone.md "What buzzes": the message arrived (its first
+// verdict found it new), it is in the inbox as this verdict knows it, and
+// it is now by rule on a verified sender. By rule at now is one of three
+// decisions, each on a verified From: the user's own rule, a known
+// correspondent, or a GitHub notice for an owner the user named. A user
+// verdict is a correction and never buzzes, whatever it says or carries;
+// a model's is never now. Kept mail never arrived.
+func (v Verdict) Buzzes() bool {
+	return !v.Arrived.IsZero() && v.Out.IsZero() && !v.Kept &&
+		v.By == ByRule && v.Attention == Now && v.Verified
+}
+
 // same reports whether two verdicts say the same thing to a list: kind,
 // attention, who, final, verified.
 func (v Verdict) same(w Verdict) bool {

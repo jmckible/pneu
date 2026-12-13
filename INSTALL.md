@@ -1208,8 +1208,7 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   stored data the next time it opens pneu; it does not sign the phone out.
   A reset is held in memory only, so a pneu restart before that visit
   forgets it.
-- **Notifications** (this version: the confirmation and a test only; mail
-  doesn't notify yet). They go through Apple's push service: pneu sends
+- **Notifications.** They go through Apple's push service: pneu sends
   each one, encrypted to the phone, to `web.push.apple.com` over HTTPS,
   so this machine needs outbound HTTPS to it. Apple learns this
   machine's address, the phone's subscription, and when; never what a
@@ -1220,11 +1219,34 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
 
   ```sh
   pneu phone confirm <name>    # asks for the number; three wrong, or ten minutes, and the phone turns them on again
-  pneu phone test <name>       # one test notification, "Test notification: pneu reaches this phone."
+  pneu phone test <name>       # one test notification, "Test notification (HH:MM:SS): pneu reaches this phone."
   ```
 
   Until it is confirmed, the phone's subscription receives nothing else.
-  `pneu phone list` shows each phone's notification state. Turning them
+  Once it is, the phone buzzes for **new mail at now** and for **an
+  account whose mail stopped**, nothing else:
+  - mail that arrives while pneu runs, unread, on an account with
+    attention on ([Sorting mail](#sorting-mail)), at now by a rule on a
+    verified sender: someone you have written to, a sender or list you
+    gave your own rule at now, or a GitHub mention, review request or
+    assignment on a repository owner named with `--github`. The
+    notification shows the sender's name and the subject; tapping it
+    opens the thread; the app's badge is the unread threads at now.
+    Mail that came while pneu was stopped, mail you corrected to now
+    yourself, and mail already read at the desk never buzz. A message
+    buzzes a phone once, ever.
+  - an account whose Gmail access expired or was revoked, whose
+    credentials are gone, or whose syncs have all failed for half an
+    hour: one notification for each time it goes into that state (at
+    most three a day an account), naming the account and nothing else.
+
+  To see one: give a sender you can mail from elsewhere a rule at now
+  (in pneu on the desk, `m` on one of their threads, `s` for the
+  sender, then `1` for Now; the dialog must say the sender is verified,
+  or the rule stops at Today),
+  then send yourself mail from that address. `pneu phone list` shows
+  each phone's notification state and when the push service last
+  accepted one for it. Turning them
   off in the app unsubscribes the phone and tells the server; `pneu
   phone remove` deletes its subscriptions too. A notification's sender
   contact (VAPID `sub`, which Apple sees) is this project's URL; to give

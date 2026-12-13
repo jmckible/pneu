@@ -223,7 +223,7 @@ func TestAddressRefused(t *testing.T) {
 		t.Fatal("a request arrived")
 	}
 	f.Resolve()
-	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
+	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNotSent) // nothing resolved: nothing went out
 	f.Resolve(webpushtest.PublicAddr)
 	if err := c.Send(context.Background(), s.Subscription, webpush.Message{}); err != nil {
 		t.Fatal(err)
@@ -533,7 +533,7 @@ func TestTimeoutMidHandshake(t *testing.T) {
 	c := f.NewClient(t, webpush.Options{Timeout: timeout})
 	f.SetMode(webpushtest.ModeSlowHandshake)
 	start := time.Now()
-	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
+	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNotSent) // in the handshake: nothing of the request went out
 	if el := time.Since(start); el > timeout+150*time.Millisecond {
 		t.Fatalf("Send took %v past a %v timeout", el-timeout, timeout)
 	}

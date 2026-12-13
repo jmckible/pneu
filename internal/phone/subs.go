@@ -446,6 +446,11 @@ type Notification struct {
 	Waiting bool   // a pending subscription waits for its number
 	Pending uint64 // its version
 	Until   time.Time
+	// Accepted is when the push service last accepted a mail or account
+	// notification for this pairing (the ledgers'); Unread: a ledger
+	// didn't read, so that isn't known.
+	Accepted time.Time
+	Unread   bool
 }
 
 // Words is n for the list's column, with the versions pneu phone confirm
@@ -460,6 +465,12 @@ func (n Notification) Words() string {
 	}
 	if n.Waiting {
 		w += ", a number for version " + strconv.FormatUint(n.Pending, 10) + " waiting until " + n.Until.Local().Format("15:04")
+	}
+	switch {
+	case n.Unread:
+		w += ", its ledgers don't read"
+	case !n.Accepted.IsZero():
+		w += ", last accepted " + n.Accepted.Local().Format("Jan 2 15:04")
 	}
 	return w
 }
@@ -480,12 +491,13 @@ func (s Store) Notifications(f File, now time.Time) (map[string]Notification, er
 	if err != nil {
 		return out, fmt.Errorf("%s isn't one pneu wrote: %w", SubsFile, err)
 	}
+	accepted, lerr := s.LastAccepted()
 	for _, r := range f.Phones {
 		p := m[r.Name]
 		if r.State != Paired || p == nil || !equalHex(p.Session, r.Session) {
 			continue
 		}
-		var n Notification
+		n := Notification{Accepted: accepted[r.Name+"\x00"+p.Session], Unread: lerr != nil}
 		switch {
 		case p.Active != nil && p.Active.Broken:
 			n.State = "broken"

@@ -48,6 +48,7 @@ func (noCorrections) Notes(string) attention.Notes { return attention.Notes{} }
 func (noCorrections) Verdict(string, string) (attention.Verdict, bool) {
 	return attention.Verdict{}, false
 }
+func (noCorrections) BuzzCheck(string, string, []string) bool { return false }
 func (noCorrections) SetUser(string, []string, attention.Level) (attention.Inverse, error) {
 	return attention.Inverse{}, attention.ErrOff
 }

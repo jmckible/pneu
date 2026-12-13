@@ -63,6 +63,10 @@ type Attention interface {
 	// Verdict is one message's, if it has one: who decided a thread's
 	// level (data-attn-by) and the preview's current verdict.
 	Verdict(account, id string) (attention.Verdict, bool)
+	// BuzzCheck is a mail notification's check at its send: the account
+	// sorted and healthy, the verdict Buzzes, judged from exactly files
+	// and under the current rules (attention.Engine.BuzzCheck).
+	BuzzCheck(account, id string, files []string) bool
 	// The corrections (correct.go): the user's verdict on messages a page
 	// rendered, the preview a rule is made from and the rule, and undoing
 	// either.

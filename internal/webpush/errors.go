@@ -17,6 +17,11 @@ const (
 	CodeSubscription Code = "subscription" // not a subscription ParseSubscription returned
 	CodeMessage      Code = "message"      // payload over MaxPayload, a TTL, urgency or topic out of bounds
 	CodeAddress      Code = "address"      // the push host resolved to an address that isn't public
+	// No answer, and not a byte of the request was written to the
+	// connection (resolve, dial, TLS, or a failure before the transport's
+	// first write): it provably never left, so trying again can't send
+	// it twice. Anything after the first write is CodeNetwork.
+	CodeNotSent Code = "not-sent"
 
 	// The push service's answer.
 	CodeGone         Code = "gone"         // 404 or 410: the subscription is dead; delete that version
@@ -26,12 +31,12 @@ const (
 	CodeUnauthorized Code = "unauthorized" // 401 or 403: our VAPID key or token was refused
 	CodeBadRequest   Code = "bad-request"  // 400: the request was refused as malformed
 	CodeRedirect     Code = "redirect"     // a 3xx, never followed
-	CodeNetwork      Code = "network"      // no answer: resolve, dial, TLS, timeout, a cut connection
+	CodeNetwork      Code = "network"      // no answer after the request began to go out: it may have arrived
 	CodeUnknown      Code = "unknown"      // anything else, a 2xx other than 201 included
 )
 
 // Codes are every Code.
-var Codes = []Code{CodeSubscription, CodeMessage, CodeAddress, CodeGone, CodeTooLarge,
+var Codes = []Code{CodeSubscription, CodeMessage, CodeAddress, CodeNotSent, CodeGone, CodeTooLarge,
 	CodeRateLimited, CodeUnavailable, CodeUnauthorized, CodeBadRequest, CodeRedirect,
 	CodeNetwork, CodeUnknown}
 

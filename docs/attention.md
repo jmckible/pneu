@@ -337,8 +337,8 @@ never its path), whether the notes are in use, and any off reason.
 ## Not built
 
 A sweep of Later or Noise, the digest, waiting-on-reply, the one-line
-"what it wants", `codex` as a backend. Anything that reads an arrival:
-the phone's buzz (docs/phone.md, step 4) is its first consumer.
+"what it wants", `codex` as a backend. The phone's buzz reads arrivals
+(docs/phone.md "As built: step 5b"; "As built: arrival" below).
 
 ## As built: step 1, the core
 
@@ -1186,10 +1186,10 @@ declined.
 `internal/attention/arrival.go` (the rule, the quiet list, `Quiet`,
 the recheck), the pass, commit and write path in `engine.go`,
 `Verdict.Arrived`, and one call in `internal/web/tag.go`. It records
-arrivals; nothing reads them yet. The phone's buzz (docs/phone.md "What
-buzzes") will be the first. No callback, event, route, page or
-status.json field carries an arrival, and the link protocol, status.json
-and the account view don't change. The design went through two reviews
+arrivals. (When it was built nothing read them; the phone's buzz now
+does: "Read by the buzz" below.) No event, route, page or status.json
+field carries an arrival, and the link protocol, status.json and the
+account view don't change. The design went through two reviews
 and two simplifications (R…, S… below). Where the brief left a choice
 open or didn't meet the code, this is what was taken and why.
 
@@ -1261,6 +1261,47 @@ open or didn't meet the code, this is what was taken and why.
   unchanged after a pass). Attention is off for that account until the
   newer build is back, with nothing lost. A file with no arrival yet
   reads in either build.
+
+### Read by the buzz
+
+The phone's mail notifications (docs/phone.md "As built: step 5b") are
+the first reader, through two names here and nothing else:
+
+- **`Verdict.Buzzes()`**: an arrival (`Arrived` set), in the inbox as
+  the verdict knows it (`Out` zero), not `Kept`, `By` rule, `Attention`
+  now, `Verified`. By rule at now on a verified From is one of three
+  decisions: the user's own rule (`Ruled`; a list rule only where its
+  domain's signature covers List-Id, which `decide` requires before it
+  raises), a known correspondent (`KindPerson`), or a GitHub mention,
+  review request or assignment for an owner named in `--github`
+  (`KindNotification`). A user verdict never buzzes, whatever level or
+  arrival it carries: it is a correction. A model's is never now.
+- **`Options.OnBuzz`**: called by a pass after the commit that wrote a
+  message's *first* verdict when that verdict `Buzzes()`, naming those
+  messages, on the pass's goroutine with no lock held (the phone only
+  queues). Nothing else calls it: not `SetUser`, `CreateRule`, `Apply`,
+  a model's answer (`commitAnswer` discards it), a re-decision or a
+  load. So a rule made after a message arrived, or a verification that
+  failed for now and succeeded later, raises its verdict to one that
+  `Buzzes()` without buzzing: the buzz is decided once, at the first
+  verdict, and losing one is accepted as arrival's own losses are.
+- The phone asks again at the moment of each transmission
+  (`web.Server.Buzz`: notmuch's `tag:inbox and tag:unread` on the id,
+  then **`Engine.BuzzCheck`**, its last reads), so a correction, a read
+  or an archive at the desk before the send stops it. `BuzzCheck`,
+  under the account's lock: the account healthy and sorted, the verdict
+  `Buzzes()`, its `Files` the file names notmuch gives now (a sync can
+  put other files under the same Message-ID), and its `Rev` the rules'
+  current revision. A verdict from before a rule change is refused
+  rather than decided again under the lock (that means verifying
+  signatures and reading mail); the pass after the change re-decides
+  it, and a buzz due in between is lost (`TestBuzzCheck`).
+
+`TestOnBuzz` holds the set (a known correspondent and the user's rule
+buzz; an unverified correspondent, an unknown sender, read mail, mail
+from before the window, quiet mail, a second pass, a correction to now,
+a rule made afterwards and a restart's catch-up don't), and `TestBuzzes`
+the predicate.
 
 ### Review fixes (R1…R9)
 

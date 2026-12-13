@@ -53,17 +53,36 @@ type Sender interface {
 }
 
 // sendJob is a send in flight: a pending subscription's confirmation,
-// or pneu phone test's. It is in the registry (nsends) from before its
-// first transmission until it has finished, cancelled or not, so a
-// revocation finds and joins it however often it asks.
+// pneu phone test's, a mail notification or an account's sickness
+// (buzz.go). It is in the registry (nsends) from before its first
+// transmission until it has finished, cancelled or not, so a revocation
+// finds and joins it however often it asks. Only a confirmation goes to
+// a pending subscription; every other kind only to the active one.
 type sendJob struct {
 	name, session string
 	version       uint64
-	test          bool
+	kind          jobKind
 	ctx           context.Context
 	cancel        context.CancelFunc
 	done          chan struct{}
+
+	// A mail notification's account and message, or a sickness's
+	// account, state and since; the key it was reserved under.
+	account, msg string
+	state        Sickness
+	since        time.Time
+	obs          sickObs
+	key          *webpush.Key
 }
+
+type jobKind int
+
+const (
+	jobConfirm jobKind = iota
+	jobTest
+	jobMail
+	jobSick
+)
 
 // errNotifyOff: notifications can't be had (no key, or subs.json can't
 // be read or written).
@@ -494,22 +513,30 @@ func (s *Server) Unsubscribe(id web.PhoneID) (v web.NotifyView, err error) {
 	if !id.Paired || !s.running() {
 		return v, web.ErrNotifyUnavailable
 	}
+	v, jobs, err := s.unsubscribeLocked(id, v)
+	s.joinCancelled(jobs, "notifications were turned off")
+	return v, err
+}
+
+// unsubscribeLocked is Unsubscribe under nmu; the sends it cancelled are
+// joined after.
+func (s *Server) unsubscribeLocked(id web.PhoneID, v web.NotifyView) (web.NotifyView, []*sendJob, error) {
 	s.nmu.Lock()
 	defer s.nmu.Unlock()
 	k, _, kerr := s.keyLocked()
 	if kerr != nil {
-		return v, web.ErrNotifyUnavailable
+		return v, nil, web.ErrNotifyUnavailable
 	}
 	if p := s.entryLocked(id); p != nil && (p.Active != nil || p.Pending != nil) {
 		next := s.nsubs.clone()
 		next[id.Name].Active, next[id.Name].Pending = nil, nil
 		if err := s.saveSubsLocked(next); err != nil {
-			return s.viewLocked(id, k), web.ErrNotifyUnavailable
+			return s.viewLocked(id, k), nil, web.ErrNotifyUnavailable
 		}
 		log.Printf("phone %s: notifications turned off on the phone", id.Name)
 	}
 	s.cancelConfirmLocked(id.Name)
-	return s.viewLocked(id, k), nil
+	return s.viewLocked(id, k), s.cancelActiveLocked(id.Name, nil), nil
 }
 
 // newNumber is a six-digit number, its salt and their hash.
@@ -548,32 +575,66 @@ func confirmPayload(number string) []byte {
 	return b
 }
 
-// testPayload is `pneu phone test`'s, fixed; it sets the badge to 1,
-// which the page clears when it opens.
-func testPayload() []byte {
+// testPayload is `pneu phone test`'s: fixed words and the time it was
+// made (the server's local time, to the second), so two tests can be told
+// apart on the phone (the device check of tag and Topic replacing one);
+// it sets the badge to 1, which the page clears when it opens.
+func testPayload(at time.Time) []byte {
 	one := 1
-	b, _ := json.Marshal(payload{V: 1, Title: "pneu", Body: "Test notification: pneu reaches this phone.", Tag: "pneu-test", Path: "/", Badge: &one})
+	b, _ := json.Marshal(payload{V: 1, Title: "pneu", Body: "Test notification (" + at.Local().Format("15:04:05") + "): pneu reaches this phone.", Tag: "pneu-test", Path: "/", Badge: &one})
 	return b
 }
+
+// testTopic is every test's Topic: no account is "", so it is no
+// thread's, and a newer test replaces an undelivered older one.
+func testTopic(k *webpush.Key) string { return k.Topic("", "test") }
 
 // cancelConfirmLocked cancels name's confirmation sends; each stays in
 // the registry until it has finished.
 func (s *Server) cancelConfirmLocked(name string) {
 	for j := range s.nsends {
-		if j.name == name && !j.test {
+		if j.name == name && j.kind == jobConfirm {
 			j.cancel()
 		}
 	}
 }
 
+// cancelActiveLocked cancels name's sends to its active subscription
+// (mail, an account's, a test), all but keep, and returns them for the
+// caller to join once it has let nmu go.
+func (s *Server) cancelActiveLocked(name string, keep *sendJob) []*sendJob {
+	var jobs []*sendJob
+	for j := range s.nsends {
+		if j.name == name && j.kind != jobConfirm && j != keep {
+			j.cancel()
+			jobs = append(jobs, j)
+		}
+	}
+	return jobs
+}
+
+// activeJoinWait bounds how long turning notifications off, a confirmed
+// replacement, a deletion and a wake wait for the sends they cancelled.
+// A cancelled send stops at its next step, and current() refuses it
+// before any transmission in any case.
+const activeJoinWait = 5 * time.Second
+
+// joinCancelled joins jobs cancelled for why, within activeJoinWait,
+// logging one that outlasts it.
+func (s *Server) joinCancelled(jobs []*sendJob, why string) {
+	if !s.joinJobs(jobs, activeJoinWait) {
+		log.Printf("phone: a notification send still running %v after %s", activeJoinWait, why)
+	}
+}
+
 // newJobLocked registers a send for name's subscription version under
 // session; nil once Close has begun.
-func (s *Server) newJobLocked(name, session string, version uint64, test bool) *sendJob {
+func (s *Server) newJobLocked(name, session string, version uint64, kind jobKind) *sendJob {
 	if s.nclosed {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	j := &sendJob{name: name, session: session, version: version, test: test, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	j := &sendJob{name: name, session: session, version: version, kind: kind, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.nsends[j] = struct{}{}
 	s.nwg.Add(1)
 	return j
@@ -593,7 +654,7 @@ func (s *Server) finishJob(j *sendJob) {
 // until the push service accepts it, refuses it for good, or its ten
 // minutes end; cancelled by a newer pending one, a removal or Close.
 func (s *Server) startConfirmLocked(name, session string, version uint64, sub webpush.Subscription, snd Sender, number string, expires time.Time) {
-	j := s.newJobLocked(name, session, version, false)
+	j := s.newJobLocked(name, session, version, jobConfirm)
 	if j == nil {
 		return
 	}
@@ -614,7 +675,7 @@ var (
 // current reports whether j may still transmit: not cancelled, its
 // pairing paired in the live generation as the session it was taken
 // under, and its version still the pending one (a confirmation) or the
-// active one, not marked broken (a test).
+// active one, not marked broken (every other kind).
 func (s *Server) current(j *sendJob) bool {
 	s.nmu.Lock()
 	defer s.nmu.Unlock()
@@ -625,10 +686,10 @@ func (s *Server) current(j *sendJob) bool {
 	if p == nil || !equalHex(p.Session, j.session) {
 		return false
 	}
-	if j.test {
-		return p.Active != nil && p.Active.Version == j.version && !p.Active.Broken
+	if j.kind == jobConfirm {
+		return p.Pending != nil && p.Pending.Version == j.version
 	}
-	return p.Pending != nil && p.Pending.Version == j.version
+	return p.Active != nil && p.Active.Version == j.version && !p.Active.Broken
 }
 
 // transmit is every transmission, the first and each retry: the node
@@ -637,9 +698,28 @@ func (s *Server) current(j *sendJob) bool {
 // so a slow check or a suspend never sends a message past expires (zero:
 // none, a test's five minutes).
 func (s *Server) transmit(ctx context.Context, j *sendJob, sub webpush.Subscription, snd Sender, payload []byte, expires time.Time) error {
+	return s.transmitBuilt(ctx, j, sub, snd, expires, func(context.Context) (webpush.Message, error) {
+		return webpush.Message{Payload: payload}, nil
+	})
+}
+
+// transmitBuilt is transmit with the message built after the checks, so
+// what it says is read as late as it can be (a mail notification's
+// at-send check); build's error is returned untransmitted.
+func (s *Server) transmitBuilt(ctx context.Context, j *sendJob, sub webpush.Subscription, snd Sender, expires time.Time, build func(context.Context) (webpush.Message, error)) error {
 	if !s.nodeLive(ctx, j.name) {
 		return errNodeDoubt
 	}
+	if !s.current(j) {
+		return errStale
+	}
+	m, err := build(ctx)
+	if err != nil {
+		return err
+	}
+	// Again after the build, which may have taken seconds: a phone that
+	// turned notifications off, or confirmed a new subscription, meanwhile
+	// gets nothing on the old one.
 	if !s.current(j) {
 		return errStale
 	}
@@ -649,9 +729,10 @@ func (s *Server) transmit(ctx context.Context, j *sendJob, sub webpush.Subscript
 		if left < time.Second {
 			return errLate
 		}
-		ttl = left.Truncate(time.Second)
+		ttl = min(left.Truncate(time.Second), webpush.MaxTTL)
 	}
-	return snd.Send(ctx, sub, webpush.Message{Payload: payload, TTL: ttl, Urgency: webpush.UrgencyHigh})
+	m.TTL, m.Urgency = ttl, webpush.UrgencyHigh
+	return snd.Send(ctx, sub, m)
 }
 
 func (s *Server) sendConfirm(j *sendJob, sub webpush.Subscription, snd Sender, number string, expires time.Time) {
@@ -687,7 +768,7 @@ func (s *Server) sendConfirm(j *sendJob, sub webpush.Subscription, snd Sender, n
 			}
 			s.settlePending(j, SentFailed, "the push service refused pneu's key twice")
 			return
-		case code == webpush.CodeRateLimited || code == webpush.CodeUnavailable || code == webpush.CodeNetwork || code == webpush.CodeAddress:
+		case code == webpush.CodeRateLimited || code == webpush.CodeUnavailable || code == webpush.CodeNetwork || code == webpush.CodeNotSent || code == webpush.CodeAddress:
 			var we *webpush.Error
 			if errors.As(err, &we) && we.After > wait {
 				wait = we.After
@@ -853,6 +934,16 @@ func (s *Server) notifyConfirm(name string, version uint64, number string) (int,
 	if !s.running() {
 		return 0, errors.New("the phone listener isn't running, or is still starting")
 	}
+	var jobs []*sendJob
+	left, err := s.notifyConfirmLocked(name, version, number, &jobs)
+	s.joinCancelled(jobs, "a new subscription was confirmed")
+	return left, err
+}
+
+// notifyConfirmLocked is notifyConfirm under nmu; a confirmation that
+// replaces the active subscription puts the sends to the old one, which
+// it cancelled, in jobs.
+func (s *Server) notifyConfirmLocked(name string, version uint64, number string, jobs *[]*sendJob) (int, error) {
 	s.nmu.Lock()
 	defer s.nmu.Unlock()
 	if !s.nread || s.nbroken {
@@ -903,6 +994,7 @@ func (s *Server) notifyConfirm(name string, version uint64, number string) (int,
 		return 0, errNoTry
 	}
 	s.cancelConfirmLocked(name)
+	*jobs = s.cancelActiveLocked(name, nil)
 	log.Printf("phone %s: the notification number was confirmed; its subscription is active", name)
 	return 0, nil
 }
@@ -931,18 +1023,30 @@ func (s *Server) NotifyTest(name string) error {
 // its number with it; the phone turns notifications on again.
 func (s *Server) wakeSends() int {
 	s.at("wake-sends")
+	n, jobs := s.wakeSendsLocked()
+	s.joinCancelled(jobs, "a wake")
+	return n
+}
+
+// wakeSendsLocked is wakeSends under nmu: the wake generation moves on, so
+// nothing queued before it registers a send after it, and every send is
+// cancelled and returned for joining.
+func (s *Server) wakeSendsLocked() (int, []*sendJob) {
 	s.nmu.Lock()
 	defer s.nmu.Unlock()
 	if s.nclosed {
 		// Close has begun: its own cancels and joins every send, and the
 		// file may already be a successor's.
-		return 0
+		return 0, nil
 	}
+	s.wakeGen.Add(1)
+	var jobs []*sendJob
 	for j := range s.nsends {
 		j.cancel()
+		jobs = append(jobs, j)
 	}
 	if !s.nread || s.nbroken {
-		return 0
+		return 0, jobs
 	}
 	next := s.nsubs.clone()
 	n := dropPendings(next)
@@ -951,7 +1055,7 @@ func (s *Server) wakeSends() int {
 		// ahead of the file until the next write carries it.
 		s.nsubs = next
 	}
-	return n
+	return n, jobs
 }
 
 func (s *Server) notifyTest(name string) error {
@@ -959,14 +1063,14 @@ func (s *Server) notifyTest(name string) error {
 		return errors.New("the phone listener isn't running, or is still starting")
 	}
 	s.nmu.Lock()
-	_, snd, err := s.keyLocked()
+	key, snd, err := s.keyLocked()
 	var a sub
 	var j *sendJob
 	p := s.nsubs[name]
 	found := err == nil && p != nil && p.Active != nil && s.keeps(name, p.Session)
 	if found && !p.Active.Broken {
 		a = *p.Active
-		j = s.newJobLocked(name, p.Session, a.Version, true)
+		j = s.newJobLocked(name, p.Session, a.Version, jobTest)
 	}
 	broken := found && p.Active.Broken
 	s.nmu.Unlock()
@@ -987,9 +1091,11 @@ func (s *Server) notifyTest(name string) error {
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, s.ntestWait)
 	defer cancel()
-	err = s.transmit(ctx, j, sub, snd, testPayload(), time.Time{})
+	msg := webpush.Message{Payload: testPayload(s.now()), Topic: testTopic(key)}
+	build := func(context.Context) (webpush.Message, error) { return msg, nil }
+	err = s.transmitBuilt(ctx, j, sub, snd, time.Time{}, build)
 	if webpush.CodeOf(err) == webpush.CodeUnauthorized {
-		err = s.transmit(ctx, j, sub, snd, testPayload(), time.Time{}) // once more, with a fresh token
+		err = s.transmitBuilt(ctx, j, sub, snd, time.Time{}, build) // once more, with a fresh token
 	}
 	var we *webpush.Error
 	switch code := webpush.CodeOf(err); {
@@ -1011,7 +1117,7 @@ func (s *Server) notifyTest(name string) error {
 		return errors.New("the push service refused the request (400); notifications are marked broken")
 	case (code == webpush.CodeRateLimited || code == webpush.CodeUnavailable) && errors.As(err, &we):
 		return fmt.Errorf("the push service is busy (%s); try again in %v", code, max(we.After, time.Second).Round(time.Second))
-	case code == webpush.CodeNetwork || code == webpush.CodeAddress:
+	case code == webpush.CodeNetwork || code == webpush.CodeNotSent || code == webpush.CodeAddress:
 		return fmt.Errorf("couldn't reach the push service (%s)", code)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return errors.New("no answer from the push service in time")
@@ -1032,16 +1138,25 @@ func activeOf(m subsMap, j *sendJob) *phoneSubs {
 // dropActive deletes j's version, if it is still the active one of j's
 // pairing.
 func (s *Server) dropActive(j *sendJob) {
+	s.joinCancelled(s.dropActiveLocked(j), "a subscription was deleted")
+}
+
+// dropActiveLocked deletes j's version and cancels the pairing's other
+// sends to it. Only the send that deletes it joins them, so two sends
+// that both hear 404 never wait on each other.
+func (s *Server) dropActiveLocked(j *sendJob) []*sendJob {
 	s.nmu.Lock()
 	defer s.nmu.Unlock()
 	if activeOf(s.nsubs, j) == nil {
-		return
+		return nil
 	}
 	next := s.nsubs.clone()
 	next[j.name].Active = nil
-	if s.saveSubsLocked(next) == nil {
-		log.Printf("phone %s: the push service says the active subscription is gone; deleted", j.name)
+	if s.saveSubsLocked(next) != nil {
+		return nil
 	}
+	log.Printf("phone %s: the push service says the active subscription is gone; deleted", j.name)
+	return s.cancelActiveLocked(j.name, j)
 }
 
 // markBroken marks j's version broken, if it is still the active one of

@@ -243,6 +243,7 @@ func (c *Client) exchangeTLS(ctx context.Context, host string, req *http.Request
 	if err != nil {
 		return nil, nil, err
 	}
+	conn.started = &w.started
 	if conn.ConnectionState().NegotiatedProtocol == "h2" {
 		w.h2.Store(true)
 	} else {
@@ -277,6 +278,7 @@ type sendConn struct {
 	tc        *tls.Conn
 	raw       net.Conn
 	w         *wire // HTTP/1: watches what is written for the body's end
+	started   *atomic.Bool
 	wrote     chan struct{}
 	wroteOnce sync.Once
 	closed    chan struct{}
@@ -297,6 +299,10 @@ func (c *sendConn) Read(p []byte) (int, error) {
 }
 
 func (c *sendConn) Write(p []byte) (int, error) {
+	// Before the bytes go: a write that has begun may have put some out.
+	if c.started != nil {
+		c.started.Store(true)
+	}
 	c.wroteOnce.Do(func() { close(c.wrote) })
 	n, err := c.tc.Write(p)
 	if err == nil && c.w != nil {
@@ -327,6 +333,10 @@ func (c *sendConn) Write(p []byte) (int, error) {
 // A WroteRequest with an error, either protocol, means the body did not
 // all go out (lost: closed at once, without waiting the deadline out).
 type wire struct {
+	// started: the transport has begun a write on the connection (any
+	// byte, HTTP/2's preface included). Read once the connection is
+	// closed, false proves nothing of the request went out.
+	started  atomic.Bool
 	body     []byte
 	h2       atomic.Bool
 	mu       sync.Mutex
@@ -491,6 +501,11 @@ func (c *Client) Send(ctx context.Context, s Subscription, m Message) error {
 		}
 		if errors.Is(err, errAddress) {
 			return fail(OpSend, CodeAddress)
+		}
+		// exchange has closed the connection: no write can begin after
+		// this read.
+		if !w.started.Load() {
+			return fail(OpSend, CodeNotSent)
 		}
 		return fail(OpSend, CodeNetwork)
 	}
