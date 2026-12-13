@@ -92,7 +92,10 @@ if [[ ${1:-} == __inner ]]; then
 			local last='' line shown=-5
 			for _ in $(seq $(($2 * 10))); do
 				[[ $(state) == "$1" ]] && return 0
-				line=$(pneu account status "$ACCT" 2>/dev/null | head -1)
+				# awk reads to the end: head would close the pipe after one
+				# line, and under pipefail a pneu still writing dies of
+				# SIGPIPE and takes the rehearsal with it (exit 141).
+				line=$(pneu account status "$ACCT" 2>/dev/null | awk 'NR == 1')
 				# Every new state, and progress at most every 5 seconds.
 				if [[ $line != "$last" && (${line%% ·*} != "${last%% ·*}" || $SECONDS -ge $((shown + 5))) ]]; then
 					note "$line"
