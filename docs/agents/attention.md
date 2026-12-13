@@ -103,3 +103,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   Inventing an arrival is the failure to avoid; losing one is accepted.
   The phone's buzz is the one reader (`Verdict.Buzzes`, `OnBuzz`, a
   pass's first verdict only; docs/attention.md "Read by the buzz").
+- GitHub's rule (decide.go; docs/inbox.md "As built: 1"): the event test
+  reads only notmuch's id and the first non-empty line of
+  `notmuch.PlainPart`'s text, only for mail verified under `github.com`
+  with an event-shaped id, and can only lower, to `never`; a failed read
+  defers that message (`errDefer`), never the pass or the account. A bot
+  is never `now`, a rule's included. Any change to how `decide` judges
+  GitHub's mail moves `HeaderRules`, or stored verdicts keep the old rule.

@@ -4,6 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jmckible/pneu/internal/unsub"
@@ -22,6 +25,59 @@ type judge struct {
 	own      func(addr string) bool
 	github   map[string]bool
 	now      time.Time
+	// text is a message's inline text as the model's input reads it
+	// (notmuch.PlainPart), only while it has the files deciding read
+	// (files, a fileKey); "" when it has none.
+	text func(ctx context.Context, id, files string) (string, error)
+}
+
+// HeaderRules is the version of decide's rules for GitHub's mail. A store
+// whose verdicts were decided under another has its automatic verdicts on
+// GitHub's mail decided again, once, as a change of owners does (plan).
+// 1: events and bots (docs/inbox.md, 1).
+const HeaderRules = 1
+
+// errDefer: a GitHub notice's text, needed for the event test, didn't
+// read. That message waits for the next pass with the verdict it has; the
+// pass goes on.
+var errDefer = errors.New("attention: a notice's text didn't read")
+
+// githubEventID is the Message-ID GitHub gives an event on an issue or a
+// pull request (notmuch's, without angle brackets). A review request has
+// it too; only the text tells them apart.
+var githubEventID = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/(?:issues|pull)/[1-9][0-9]{0,9}/issue_event/[1-9][0-9]{0,19}@github\.com$`)
+
+// githubEventLine is the first line of GitHub's own text for an event
+// with nothing else to say: merged, closed, reopened, assigned, unassigned.
+var githubEventLine = regexp.MustCompile(`^(?:Merged #[1-9][0-9]{0,9} into \S.*|Closed #[1-9][0-9]{0,9}(?:[ .].*)?|Reopened #[1-9][0-9]{0,9}(?:[ .].*)?|Assigned #[1-9][0-9]{0,9} to \S.*|Unassigned \S.*)$`)
+
+// firstLine is text's first line with anything but space in it, trimmed.
+func firstLine(text string) string {
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// event is docs/inbox.md 1's test, for mail already verified under
+// github.com: GitHub's event shape in the id, and GitHub's own words in
+// the first line of the text, by fixed patterns. A message with more than
+// one file isn't one: notmuch shows one file's text, and every file must
+// pass. It can only lower: neither half proves who wrote the line.
+func (j judge) event(ctx context.Context, id string, m *message) (bool, error) {
+	if !githubEventID.MatchString(id) || len(m.copies) != 1 || !m.agree {
+		return false, nil
+	}
+	text, err := j.text(ctx, id, m.key)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, fmt.Errorf("%w: %w", errDefer, err)
+	}
+	return githubEventLine.MatchString(firstLine(text)), nil
 }
 
 // githubNow are the reasons GitHub puts in the Cc that make a notice now
@@ -47,13 +103,13 @@ func matchRule(rules []Rule, h headers) (Rule, bool) {
 
 // decide is docs/attention.md "Deciding", steps 2 to 6 (a user verdict,
 // step 1, is never handed to it): the user's rule, mail kept read, GitHub,
-// a known correspondent, bulk headers, otherwise. kept says the message
-// was read when pneu first judged it (Verdict.Kept). The sender is
-// verified only where the answer can raise attention. temporary says a
-// verification it needed failed for now: the verdict is what an
-// unverified sender gets, and the pass asks again later. Errors are ctx's
-// or the known set unreadable: no verdict.
-func (j judge) decide(ctx context.Context, m *message, kept bool) (v Verdict, temporary bool, err error) {
+// a known correspondent, bulk headers, otherwise. id is the message's,
+// kept says it was read when pneu first judged it (Verdict.Kept). The
+// sender is verified only where the answer can raise attention. temporary
+// says a verification it needed failed for now: the verdict is what an
+// unverified sender gets, and the pass asks again later. Errors are ctx's,
+// the known set unreadable, or errDefer: no verdict.
+func (j judge) decide(ctx context.Context, id string, m *message, kept bool) (v Verdict, temporary bool, err error) {
 	h := m.h
 	var found sigs
 	check := func() error {
@@ -82,7 +138,9 @@ func (j judge) decide(ctx context.Context, m *message, kept bool) (v Verdict, te
 			if r.From == "" {
 				raise = found.List && r.Domain != "" && r.Domain == h.domain()
 			}
-			if !raise {
+			// A GitHub bot never interrupts, under a rule made for its
+			// repository's people too.
+			if !raise || h.domain() == "github.com" && h.bot() {
 				level = Today
 			}
 		}
@@ -99,9 +157,6 @@ func (j judge) decide(ctx context.Context, m *message, kept bool) (v Verdict, te
 		if err := check(); err != nil {
 			return Verdict{}, false, err
 		}
-		if found.From && found.GitHub && githubNow[h.GitHubCc] && j.github[githubOwner(h.List, h.ListName)] {
-			return verdict(KindNotification, Now, true), false, nil
-		}
 		if found.From {
 			// The reason header, else the Cc's: GitHub sends either.
 			reason := cmp.Or(h.GitHub, h.GitHubCc)
@@ -109,6 +164,18 @@ func (j judge) decide(ctx context.Context, m *message, kept bool) (v Verdict, te
 			switch reason {
 			case "review_requested", "mention", "assign", "author", "approval_requested", "security_alert", "invitation":
 				level = Today
+			}
+			event, err := j.event(ctx, id, m)
+			switch {
+			case err != nil:
+				return Verdict{}, false, err
+			case event:
+				return verdict(KindNotification, Never, true), false, nil
+			case h.bot():
+				// Not final: a model places it among today, later and never.
+				return verdict(KindNotification, level, false), false, nil
+			case found.GitHub && githubNow[h.GitHubCc] && j.github[githubOwner(h.List, h.ListName)]:
+				return verdict(KindNotification, Now, true), false, nil
 			}
 			return verdict(KindNotification, level, true), false, nil
 		}

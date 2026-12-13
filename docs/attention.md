@@ -92,7 +92,13 @@ In this order; the first that answers wins.
    first verdict keeps that verdict. Kept is never an arrival and never
    `now`.
 4. **GitHub.** A message verified under `github.com` with a GitHub reason:
-   kind `notification`. It is `now` only when all of these hold: the one
+   kind `notification`, first match wins (docs/inbox.md, 1, and its "As
+   built"). **An event** (GitHub's event shape in the Message-ID and one
+   of its own first lines, `Merged #N into …`, `Closed #N…` and the
+   like, in the inline text) is `never`, final. **A bot** (From's display
+   name ends in `[bot]`) is the reason's `today` or `later` below, not
+   final, so a model places it, and never `now`. **A person**: it is
+   `now` only when all of these hold: the one
    signature that verified From also covers Cc and List-Id; the Cc holds
    exactly one `@noreply.github.com` reason mailbox, and it is `mention`,
    `review_requested` or `assign`; the List-Id's id parses strictly as
@@ -102,8 +108,9 @@ In this order; the first that answers wins.
    `X-GitHub-Reason`, or the Cc's reason when there is no header:
    `review_requested`, `mention`, `assign`, `author`,
    `approval_requested`, `security_alert` and `invitation` are `today`,
-   every other reason `later`. Final. When the named owners change, the
-   automatic verdicts on GitHub's mail are decided again; a user's never. Anyone can @mention anyone on a
+   every other reason `later`. Final. When the named owners or these
+   rules change (`HeaderRules`), the automatic verdicts on GitHub's mail
+   are decided again; a user's never. Anyone can @mention anyone on a
    public repository, so `now` is limited to owners the user named, and
    to what the signature covers: the reason in an unsigned header, or a
    Cc or List-Id added after signing, could be anyone's.
@@ -154,7 +161,9 @@ A message that isn't final goes to the model when the account has one
   its signature covers List-Id, so a genuine message re-sent with another
   list's header can't borrow that list's rule); otherwise it is capped at
   `today`. So nobody can borrow a rule to buzz,
-  and borrowing one to be quieter only quiets the borrower.
+  and borrowing one to be quieter only quiets the borrower. A GitHub
+  bot's mail (From at `github.com`, its name ending `[bot]`) is held at
+  `today` under a rule at `now` as well: a bot never interrupts.
 - Rules come only from the user. A model's verdict never becomes one: at
   about a thirtieth of a cent a message there is nothing to save, and a
   sender who could train a rule could suppress someone else's mail by
@@ -1272,9 +1281,9 @@ the first reader, through two names here and nothing else:
   now, `Verified`. By rule at now on a verified From is one of three
   decisions: the user's own rule (`Ruled`; a list rule only where its
   domain's signature covers List-Id, which `decide` requires before it
-  raises), a known correspondent (`KindPerson`), or a GitHub mention,
-  review request or assignment for an owner named in `--github`
-  (`KindNotification`). A user verdict never buzzes, whatever level or
+  raises), a known correspondent (`KindPerson`), or a person's GitHub
+  mention, review request or assignment for an owner named in `--github`
+  (`KindNotification`; never a bot's or an event). A user verdict never buzzes, whatever level or
   arrival it carries: it is a correction. A model's is never now.
 - **`Options.OnBuzz`**: called by a pass after the commit that wrote a
   message's *first* verdict when that verdict `Buzzes()`, naming those

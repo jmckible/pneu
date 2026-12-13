@@ -51,17 +51,20 @@ var maxVerdicts = 50_000
 func Dir(stateDir string) string { return filepath.Join(stateDir, "attention") }
 
 // File is one account's verdicts and rules. Revision counts the rules'
-// changes and the GitHub owners'; an automatic verdict records the one it
-// was decided under. Owners is the fingerprint of the account's GitHub
-// owners the verdicts were decided for (ownersPrint; "" for none), and
-// OwnersRev the revision at which they last changed: a verdict decided
-// before it is decided again in full.
+// changes, the GitHub owners' and the header rules'; an automatic verdict
+// records the one it was decided under. Owners is the fingerprint of the
+// account's GitHub owners the verdicts were decided for (ownersPrint; ""
+// for none), HeaderRules the version of the rules for GitHub's mail they
+// were decided under (0 in a file from before it), and OwnersRev the
+// revision at which either last changed: a verdict on GitHub's mail
+// decided before it is decided again in full.
 type File struct {
-	Revision  uint64
-	Owners    string
-	OwnersRev uint64
-	Verdicts  map[string]Verdict // by message-id
-	Rules     []Rule
+	Revision    uint64
+	Owners      string
+	OwnersRev   uint64
+	HeaderRules uint64
+	Verdicts    map[string]Verdict // by message-id
+	Rules       []Rule
 }
 
 func (f File) clone() File {
@@ -97,7 +100,8 @@ func load(dir, account string) (File, error) {
 	if !config.ValidName(account) {
 		return File{}, errors.New("attention: bad account name")
 	}
-	empty := File{Verdicts: map[string]Verdict{}}
+	// A new store has no verdict to decide again.
+	empty := File{HeaderRules: HeaderRules, Verdicts: map[string]Verdict{}}
 	if err := checkDir(dir); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return empty, nil
@@ -366,6 +370,8 @@ func parse(b []byte) (File, error) {
 			f.Owners, err = strictjson.String(dec, ownersLen)
 		case "ownersRev":
 			f.OwnersRev, err = strictjson.Uint(dec, maxRev-1)
+		case "headerRules":
+			f.HeaderRules, err = strictjson.Uint(dec, 1000)
 		case "verdicts":
 			err = strictjson.Object(dec, func(id string) error {
 				if !validID(id) {
@@ -563,13 +569,15 @@ type wireListRule struct {
 // encode is f's bytes: deterministic (encoding/json sorts map keys).
 func encode(f File) ([]byte, error) {
 	w := struct {
-		Version   int                    `json:"version"`
-		Revision  uint64                 `json:"revision"`
-		Owners    string                 `json:"owners,omitempty"`
-		OwnersRev uint64                 `json:"ownersRev,omitempty"`
-		Verdicts  map[string]wireVerdict `json:"verdicts"`
-		Rules     []any                  `json:"rules"`
-	}{Version: Version, Revision: f.Revision, Owners: f.Owners, OwnersRev: f.OwnersRev, Verdicts: map[string]wireVerdict{}, Rules: []any{}}
+		Version     int                    `json:"version"`
+		Revision    uint64                 `json:"revision"`
+		Owners      string                 `json:"owners,omitempty"`
+		OwnersRev   uint64                 `json:"ownersRev,omitempty"`
+		HeaderRules uint64                 `json:"headerRules,omitempty"`
+		Verdicts    map[string]wireVerdict `json:"verdicts"`
+		Rules       []any                  `json:"rules"`
+	}{Version: Version, Revision: f.Revision, Owners: f.Owners, OwnersRev: f.OwnersRev, HeaderRules: f.HeaderRules,
+		Verdicts: map[string]wireVerdict{}, Rules: []any{}}
 	for id, v := range f.Verdicts {
 		wv := wireVerdict{Kind: string(v.Kind), Attention: string(v.Attention), By: string(v.By), Final: v.Final, Verified: v.Verified,
 			At: formatTime(v.At), Files: v.Files, Rev: v.Rev, Ruled: v.Ruled, Kept: v.Kept, Prompt: v.Prompt, Tries: v.Tries}

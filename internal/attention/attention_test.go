@@ -225,10 +225,7 @@ func (f *fixture) decide(e *Engine, id string) Verdict {
 	a.mu.Lock()
 	rules, rev := a.file.Rules, a.file.Revision
 	a.mu.Unlock()
-	j := judge{verifier: e.verifier, rules: rules, rev: rev, now: f.now(), github: a.github,
-		own:   func(addr string) bool { return e.own[addr] },
-		known: func(ctx context.Context, addr string) (bool, error) { return e.known(ctx, a, addr) }}
-	v, _, err := j.decide(context.Background(), m, false)
+	v, _, err := e.judgeFor(a, rules, rev, f.now()).decide(context.Background(), id, m, false)
 	if err != nil {
 		f.t.Fatal(err)
 	}

@@ -261,6 +261,12 @@ func TestGitHubNow(t *testing.T) {
 			t.Errorf("%s: %+v, want a final notification", c.id, v)
 		}
 	}
+	// A bot, everything else holding, is today and left to a model.
+	bot := strings.Replace(msg("g23@x", mention), "From: Someone <", `From: "tidy-bot[bot]" <`, 1)
+	f.deliver("g99", "g23@x", unsubtest.Sign(bot, f.key, "github.com", "k1", full))
+	if v := f.decide(e, "g23@x"); v.Attention != Today || v.Kind != KindNotification || v.Final {
+		t.Errorf("a bot: %+v", v)
+	}
 	// No owner named: nothing from GitHub is now.
 	e.accts["personal"].github = map[string]bool{}
 	if v := f.decide(e, "g1@x"); v.Attention != Today || v.Kind != KindNotification || !v.Final {

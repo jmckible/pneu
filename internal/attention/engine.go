@@ -634,8 +634,9 @@ type candidate struct {
 	// engine's start, so (unless it is kept) its files' time decides
 	// whether it arrived.
 	arrive bool
-	// owners: the verdict was decided before the GitHub owners last
-	// changed, so GitHub's mail is decided again in full.
+	// owners: the verdict was decided before the GitHub owners or the
+	// rules for GitHub's mail last changed, so GitHub's mail is decided
+	// again in full.
 	owners bool
 }
 
@@ -703,9 +704,7 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 	if err != nil {
 		return
 	}
-	j := judge{verifier: e.verifier, rules: rules, rev: rev, now: now, github: a.github,
-		own:   func(addr string) bool { return e.own[addr] },
-		known: func(ctx context.Context, addr string) (bool, error) { return e.known(ctx, a, addr) }}
+	j := e.judgeFor(a, rules, rev, now)
 
 	changed := false
 	var pending []decided
@@ -759,8 +758,32 @@ func (e *Engine) pass(ctx context.Context, a *acct) {
 	}
 }
 
+// judgeFor is what a pass decides account a's mail with, under rules at
+// rev.
+func (e *Engine) judgeFor(a *acct, rules []Rule, rev uint64, now time.Time) judge {
+	return judge{verifier: e.verifier, rules: rules, rev: rev, now: now, github: a.github,
+		own:   func(addr string) bool { return e.own[addr] },
+		known: func(ctx context.Context, addr string) (bool, error) { return e.known(ctx, a, addr) },
+		text:  func(ctx context.Context, id, files string) (string, error) { return e.text(ctx, a, id, files) }}
+}
+
+// text is judge.text for account a.
+func (e *Engine) text(ctx context.Context, a *acct, id, files string) (string, error) {
+	msg, err := a.mail.Message(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if fileKey(msg.Filename) != files {
+		return "", errLeft
+	}
+	if p := notmuch.PlainPart(msg.Body); p != nil {
+		return p.Content, nil
+	}
+	return "", nil
+}
+
 // decideOne judges one candidate from its files; ok false when there is
-// nothing to commit (a file gone, or nothing changed).
+// nothing to commit (a file gone, nothing changed, or its text deferred).
 func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, im inboxMessage, now time.Time) (decided, bool, error) {
 	m, err := readMessage(a.maildir, im.files)
 	if err != nil {
@@ -781,7 +804,13 @@ func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, i
 	if c.expect != nil {
 		kept = c.expect.Kept
 	}
-	v, temporary, err := j.decide(ctx, m, kept)
+	v, temporary, err := j.decide(ctx, c.id, m, kept)
+	if errors.Is(err, errDefer) {
+		// One unreadable notice mustn't fail the account: it keeps the
+		// verdict it has and comes round again.
+		log.Printf("attention %s: %v", a.name, errDefer)
+		return decided{}, false, nil
+	}
 	if err != nil {
 		return decided{}, false, err
 	}
@@ -864,11 +893,12 @@ func (e *Engine) plan(a *acct, inbox []inboxMessage, now time.Time) ([]candidate
 	}
 	next := a.file.clone()
 	dirty := false
-	if next.Owners != a.owners {
-		// The GitHub owners changed: a new revision, which every automatic
-		// verdict is behind, and GitHub's mail decided again under it.
+	if next.Owners != a.owners || next.HeaderRules != HeaderRules {
+		// The GitHub owners or the rules for GitHub's mail changed: a new
+		// revision, which every automatic verdict is behind, and GitHub's
+		// mail decided again under it.
 		next.Revision++
-		next.Owners, next.OwnersRev = a.owners, next.Revision
+		next.Owners, next.OwnersRev, next.HeaderRules = a.owners, next.Revision, HeaderRules
 		dirty = true
 	}
 	for id, v := range next.Verdicts {

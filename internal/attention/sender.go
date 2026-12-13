@@ -25,6 +25,9 @@ type headers struct {
 	// From is the one From mailbox, lowercased; "" unless the message has
 	// exactly one From header holding exactly one mailbox.
 	From string
+	// FromName is that mailbox's display name as decoded, trimmed; "" with
+	// none.
+	FromName string
 	// List is the one List-Id's id, lowercased; "" unless exactly one
 	// List-Id that parses. HasList is any List-Id at all.
 	List    string
@@ -48,6 +51,10 @@ type headers struct {
 
 func (h headers) bulk() bool { return h.HasList || h.Unsub || h.Precedence }
 
+// bot: From's display name ends in [bot], as every GitHub App's does and
+// no person's (docs/inbox.md, 1).
+func (h headers) bot() bool { return strings.HasSuffix(h.FromName, "[bot]") }
+
 // domain is the From address's domain.
 func (h headers) domain() string {
 	return h.From[strings.LastIndexByte(h.From, '@')+1:]
@@ -65,9 +72,9 @@ func (h headers) key() string {
 	return ""
 }
 
-// addressParser leaves an unknown charset's bytes as they are: only the
-// address is read, and a display name pneu can't decode mustn't make a
-// sender unparseable.
+// addressParser leaves an unknown charset's bytes as they are: a display
+// name pneu can't decode mustn't make a sender unparseable, and the name
+// is read only for its [bot] suffix.
 var addressParser = &mail.AddressParser{WordDecoder: &mime.WordDecoder{
 	CharsetReader: func(_ string, r io.Reader) (io.Reader, error) { return r, nil },
 }}
@@ -77,7 +84,7 @@ func readHeaders(h *unsub.Header) headers {
 	if from := h.Values("From"); len(from) == 1 && oneMailbox(from[0]) {
 		if a, err := addressParser.Parse(from[0]); err == nil {
 			if addr := strings.ToLower(a.Address); validAddress(addr) {
-				out.From = addr
+				out.From, out.FromName = addr, strings.TrimSpace(a.Name)
 			}
 		}
 	}
@@ -282,6 +289,7 @@ type sigs struct{ From, List, GitHub bool }
 // never verified. close it.
 type message struct {
 	h      headers
+	key    string // fileKey of the files it was read from
 	copies []copyFile
 	agree  bool
 	// sigsDisagree: the copies verified differently.
@@ -304,7 +312,7 @@ func readMessage(maildir string, files []string) (*message, error) {
 	if len(files) == 0 {
 		return nil, errGone
 	}
-	m := &message{agree: len(files) <= maxFiles}
+	m := &message{agree: len(files) <= maxFiles, key: fileKey(files)}
 	for i, name := range files[:min(len(files), maxFiles)] {
 		f, err := unsub.Open(maildir, name)
 		if err != nil {
