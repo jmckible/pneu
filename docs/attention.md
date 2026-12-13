@@ -199,6 +199,11 @@ Two acts, both POST with the usual checks, both undoable with `z`.
   message is verified. The rule is made only from that preview's token, as
   unsubscribe's preview-then-act works (single use, two minutes). The
   inverse removes it or restores the one it replaced.
+- Since the inbox pass the two acts are one chooser that fetches the
+  preview on every open, shows the mail claiming the sender, and picks
+  the scope by default (docs/inbox.md "4. Correction leads with the
+  sender" and "As built: 4"); where the step-1 text below says the
+  preview is asked for with `s`, that is what changed.
 - A pass commits a verdict only if, under the account's mutex, the message
   still has none or a non-final one, and the rules haven't changed since
   the pass read them. A correction always wins.

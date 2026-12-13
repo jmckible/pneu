@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -494,6 +495,82 @@ func TestAttnPreviewNoSender(t *testing.T) {
 	if code, _ := getPreview(t, s, "personal", "two@x"); code != 409 {
 		t.Errorf("read-only preview: %d", code)
 	}
+}
+
+// failingRecent is the engine with a recent-mail lookup that fails.
+type failingRecent struct{ *attention.Engine }
+
+func (failingRecent) Recent(context.Context, string, string) ([]attention.RecentMail, error) {
+	return nil, errors.New("notmuch failed")
+}
+
+// The preview carries the mail claiming the sender as its own field,
+// apart from the binding and the token: newest first, itself among it,
+// bounded, the sender's subjects as data. GitHub's mail and a bot's are
+// the server's to say. A lookup that fails leaves the preview whole.
+func TestAttnPreviewRecent(t *testing.T) {
+	f := newCorrectFixture(t)
+	s := f.s
+	now := time.Now()
+	at := func(id, from, subject string, d time.Duration, extra ...string) string {
+		return strings.Join(append([]string{"From: " + from}, extra...), "\n") + "\nTo: robin@hale.example\nSubject: " + subject +
+			"\nDate: " + now.Add(-d).Format(time.RFC1123Z) + "\nMessage-ID: <" + id + ">\n\nHello.\n"
+	}
+	markup := `<img src=x onerror="alert(1)"><b>Sale</b>`
+	for i := 1; i <= 6; i++ {
+		f.deliver(fmt.Sprintf("n%d", i), fmt.Sprintf("n%d@x", i), f.sign(at(fmt.Sprintf("n%d@x", i), "News <news@signed.example>", fmt.Sprintf("Issue %d", 10-i), time.Duration(i)*24*time.Hour)))
+	}
+	f.deliver("old", "old@x", f.sign(at("old@x", "news@signed.example", "Issue 0", 31*24*time.Hour)))
+	f.deliver("mk", "mk@x", at("mk@x", "shop@unsigned.example", markup, time.Hour))
+	f.deliver("l1", "l1@x", f.sign(at("l1@x", "list@signed.example", "Team notes", time.Hour, "List-Id: Team <team.signed.example>")))
+	f.deliver("gh", "gh@x", at("gh@x", `"tidy-bot[bot]" <notifications@github.com>`, "Nightly report", time.Hour,
+		"List-Id: example-org/widgets <widgets.example-org.github.com>", "X-GitHub-Reason: subscribed"))
+
+	code, p := getPreview(t, s, "personal", "n2@x")
+	var subj []string
+	for _, r := range p.Recent {
+		subj = append(subj, r.Subject)
+		if r.Date == "" {
+			t.Errorf("no date: %+v", r)
+		}
+	}
+	if code != 200 || len(p.Token) != 32 || p.From != "news@signed.example" || strings.Join(subj, ",") != "Issue 9,Issue 8,Issue 7,Issue 6,Issue 5" || p.GitHub || p.Bot {
+		t.Fatalf("recent: %d %+v", code, p)
+	}
+	// The sender's markup is a string in the JSON, never anything else.
+	w := do(s, "GET", "/attention/personal/"+url.PathEscape("mk@x"), withCookie)
+	if strings.Contains(w.Body.String(), "<img") {
+		t.Errorf("markup unescaped in the JSON: %s", w.Body)
+	}
+	if _, p := getPreview(t, s, "personal", "mk@x"); len(p.Recent) != 1 || p.Recent[0].Subject != markup || p.Verified {
+		t.Errorf("markup subject: %+v", p)
+	}
+	// A list's preview still names no From; its recent mail is From's.
+	if _, p := getPreview(t, s, "personal", "l1@x"); p.From != "" || p.List != "team.signed.example" || len(p.Recent) != 1 || p.Recent[0].Subject != "Team notes" {
+		t.Errorf("list: %+v", p)
+	}
+	// GitHub's mail, a bot's: said by the server, and a rule at now is
+	// held at today for it, signed or not.
+	_, pg := getPreview(t, s, "personal", "gh@x")
+	if !pg.GitHub || !pg.Bot || pg.Token == "" {
+		t.Fatalf("github: %+v", pg)
+	}
+	if r := attnOK(t, makeRule(s, pg.Token, "now")); !r.Capped {
+		t.Errorf("a bot's rule at now, not capped: %+v", r)
+	}
+	// No sender: no recent mail either.
+	f.deliver("two", "two@x", f.sign(f.msg("two@x", "From: a@signed.example", "From: b@signed.example")))
+	if _, p := getPreview(t, s, "personal", "two@x"); p.Reason != "no-sender" || p.Recent != nil {
+		t.Errorf("no sender: %+v", p)
+	}
+	// A failed lookup: null, and the preview and its token stand.
+	s.Attention = failingRecent{f.e}
+	w = do(s, "GET", "/attention/personal/"+url.PathEscape("n2@x"), withCookie)
+	var pf attnPreviewJSON
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &pf) != nil || pf.Token == "" || pf.Recent != nil || !strings.Contains(w.Body.String(), `"recent":null`) {
+		t.Fatalf("failed lookup: %d %s", w.Code, w.Body)
+	}
+	attnOK(t, makeRule(s, pf.Token, "later"))
 }
 
 // The same acts through the peer listener: no cookie, no Origin.

@@ -78,12 +78,22 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   run the test binary as a fake CLI (`model/fake_test.go`, hard-linked,
   never a symlink), never the real one.
 - Attention corrections (`internal/web/correct.go`, `web/static/attn.js`;
-  docs/attention.md "Correction"): `POST /attention` makes the ids the
-  page rendered (only the account's inbox messages exactly among them)
-  `user` verdicts. A rule comes only from the user, only through a
-  preview's token (`GET /attention/{account}/{msgid}`, single use, two
-  minutes; its own slots, taken before any lookup; `POST
-  /attention/rule` takes the token and a level, never a sender). Both
+  docs/attention.md "Correction", docs/inbox.md "As built: 4"): `POST
+  /attention` makes the ids the page rendered (only the account's inbox
+  messages exactly among them) `user` verdicts. A rule comes only from
+  the user, only through a preview's token (`GET
+  /attention/{account}/{msgid}`, single use, two minutes; its own slots,
+  taken before any lookup; `POST /attention/rule` takes the token and a
+  level, never a sender). The chooser fetches the preview on every open
+  and arms a rule only once its binding is drawn; before that a level
+  acts only on the thread the user picked. The preview's `github` and
+  `bot` are the server's reading of the headers decide reads, never the
+  page's. Its `recent` (`Engine.Recent`) is apart from the binding and
+  the token: at most five, 30 days back from the engine's clock, a
+  subject 200 runes, from the local database only, null on a failure
+  that is never logged and never fails the preview, drawn by
+  `textContent`. It is not `earlier`: the model's 14 days, its contract
+  and what leaves the machine don't change with it. Both
   refuse as tag writes do, plus attention off or unhealthy, undo
   through the tag ring (`Engine.Apply`; a failed undo answers `undo`
   `gone` | `later` | `dropped`, and only `later` stays on the ring), and

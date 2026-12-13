@@ -184,30 +184,47 @@ them here if they're wrong.
   a lock) stays on the stack for `z` to try again; one that failed for
   good, or that the server no longer has, goes.
 - **Attention chooser (`m`).** A small modal for the cursor row (list) or
-  the open thread, bound to it when `m` is pressed: the subject, then the
-  four levels on `1`–`4` (Now, Today, Later, Never), each with where it
-  puts the thread, the current one marked with who decided it (`set by
-  you`, `your rule`, `the model`, `pneu`, or `not judged yet`). A level
-  key sets the thread (its inbox messages become your verdict) and
-  closes; on Inbox, Later or Noise a row whose level the list doesn't
-  show leaves it as archive's does, with the same toast and `z` (whose
-  undo fetches the list again rather than putting the row back). A
-  thread with more than 500 inbox messages can't be set as one: the
-  chooser says so and offers the sender alone. `s` asks for the sender
-  and shows, before anything is saved, everything a rule matches (`mail
-  from a@example.com that names no list, signed or not`, or `mail on
-  the list x.example.org, signed or not`), whether this message's sender
-  is verified, and, apart, what can be raised to Now: only mail signed
-  by the domain, and nothing when this message wasn't (Now shows as
-  `held at Today`). `1`–`4` there make the rule. A message with no
-  single sender offers the thread alone and says why. Like the
-  unsubscribe dialog: nothing acts until it has drawn and `m` (or `s`)
-  is up, repeats are ignored, every key is the dialog's, Esc or `q`
-  closes; the key that confirms is held through its keyup, so a held
-  `3` never becomes the view key. A cursor move, a re-render of its list
-  or thread, or a repaint of its message's frame cancels it, and a
-  thread gone from the page by the time a level is picked gets nothing
-  written. Sender text is drawn as text, controls as escapes.
+  the open thread, bound to it when `m` is pressed, that leads with the
+  sender (docs/inbox.md 4). It asks for the rule's preview on every open
+  (a token per open) and draws, before any level that could make a rule:
+  everything the rule matches (`mail from a@example.com that names no
+  list, signed or not`, or `mail on the list x.example.org, signed or
+  not`) and whether this message's sender is verified; then up to five
+  subjects with dates of the mail claiming that sender in the last 30
+  days, drawn as the sender's text, a hint and never proof (From can be
+  forged); then the four levels on `1`–`4` (Now, Today, Later, Never),
+  each with where it puts the thread, the current one marked with who
+  decided it (`set by you`, `your rule`, `the model`, `pneu`, or `not
+  judged yet`); then the scope, `s` flipping it: "This sender, always"
+  ("This list, always" for a list) or "Just this thread". A level acts at
+  once in the scope shown: always makes the rule from the preview's
+  token, the thread sets its inbox messages as your verdict. The scope
+  starts at always only for a verified binding (the address, or a list
+  its signature covers) on mail that isn't GitHub's; otherwise at the
+  thread, always still offered. Under always, Now says what it will do:
+  held at Today for this message when it isn't verified (Now for later
+  mail from the address that verifies), never Now for a list nothing
+  signed, and held at Today for a GitHub bot. Until the preview has
+  drawn, no level acts unless the thread was picked (`s` or a tap); a
+  preview that failed, was refused, or found no single sender offers
+  the thread alone and says why. On Inbox, Later or Noise a row whose
+  level the list doesn't show leaves it as archive's does, with the same
+  toast and `z` (whose undo fetches the list again rather than putting
+  the row back); a rule moves threads through the next pass, and a
+  thread with your own verdict keeps it. The status line says which was
+  made (`Attention: Later, this thread`, `Always Later for mail from
+  …`), and `z` takes back either. A thread with more than 500 inbox
+  messages can't be set as one: the chooser says so and offers the rule
+  alone. Like the unsubscribe dialog: nothing acts until it has drawn
+  and `m` is up, a redraw (the preview arriving, `s`) arms again, repeats
+  are ignored, every key is the dialog's, Esc or `q` closes; the key
+  that confirms is held through its keyup, so a held `3` never becomes
+  the view key. A cursor move, a re-render of its list or thread, or a
+  repaint of its message's frame cancels it, and a thread gone from the
+  page by the time a level is picked gets nothing written. Sender text is
+  drawn as text, controls as escapes. On the phone the levels are the
+  list icons over their names, every button is in the tab order, and a
+  click with no pointer before it (a screen reader's) acts once armed.
 - **Key footer.** A bar across the bottom lists the keys for the pane that
   has them (list, thread, or compose) on the left: each hint is its key in
   the accent (leaning toward fg) and its label muted, about `2ch` apart,

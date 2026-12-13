@@ -1,19 +1,23 @@
-// attn.js — correcting attention (docs/attention.md "Correction"): m opens
-// a chooser for the cursor thread (list) or the open thread, the four
-// levels on 1–4, the current one marked with who decided it. Choosing one
-// is the thread's own correction (app.js POSTs it, the dialog is gone by
-// then). s asks the server what a rule for the sender would match and
-// shows it, with whether the sender is verified, before anything is saved;
-// 1–4 there make the rule from that preview's token. The dialog follows
-// docs/actions.md: showModal, armed only once drawn and the key that
-// opened it is up, repeats ignored, every key its own, and the key that
-// confirms is swallowed through its keyup (hold). Everything from the
-// server goes in through textContent.
+// attn.js — correcting attention (docs/attention.md "Correction",
+// docs/inbox.md 4): m opens a chooser for the cursor thread (list) or the
+// open thread that leads with the sender. It asks the server at once what a
+// rule would bind (the preview), and draws that, the mail claiming the
+// sender, the four levels (1–4; the current one marked with who decided)
+// and the scope: this sender (or list), always, or just this thread (s
+// flips it). A level acts at once in the scope shown: the rule from the
+// preview's token, or the thread's own correction (app.js POSTs either,
+// the dialog is gone by then). A rule is offered only once its binding is
+// drawn; until the preview answers, a level acts only when the user has
+// picked the thread. The dialog follows docs/actions.md: showModal, armed
+// only once drawn and the key that opened it is up, repeats ignored, every
+// key its own, and the key that confirms is swallowed through its keyup
+// (hold). Everything from the server goes in through textContent.
 //
-// The pure half decides what each phase offers (chooser, sender), the keys
-// that pick it (keymap) and the held key (Hold); the dialog only draws and
-// dispatches what they return. It runs under node (web/attn.test.js); the
-// DOM half needs actions.js (Arming, dialogKey, field).
+// The pure half decides what the chooser offers (chooser, scopeOf), the
+// keys that pick it (keymap) and the held key (Hold); the dialog only draws
+// and dispatches what they return. It runs under node (web/attn.test.js);
+// the DOM half needs actions.js (Arming, dialogKey, field), and on the
+// phone touch.js (icon).
 (function (root) {
   'use strict';
 
@@ -53,10 +57,10 @@
     try { return decodeURIComponent(String(s).replace(/\+/g, ' ')); } catch (e) { return String(s); }
   }
 
-  // senderOf is the message whose sender s previews on a thread: the one m
-  // was typed in (its frame), else the cursor message, if it is one of the
-  // thread's inbox messages (ids, as data-attn-ids carries them); else the
-  // newest of those. Raw ids in, a raw id (or '') out.
+  // senderOf is the message whose sender the chooser previews on a thread:
+  // the one m was typed in (its frame), else the cursor message, if it is
+  // one of the thread's inbox messages (ids, as data-attn-ids carries
+  // them); else the newest of those. Raw ids in, a raw id (or '') out.
   function senderOf(ids, framed, cursor) {
     var list = splitIds(ids).map(decode);
     if (framed != null && list.indexOf(framed) >= 0) return framed;
@@ -64,24 +68,71 @@
     return list.length ? list[list.length - 1] : '';
   }
 
-  // ---- the phases ----------------------------------------------------------
-  // A phase is {title, notes: [{text, bad}], choices: [{key, act, level,
-  // label, where, cur, who}]}; act is 'set' (the thread), 'sender' (ask
-  // for the preview) or 'rule'.
+  // ---- the chooser ---------------------------------------------------------
+  // ident is {ids, msgid, level, by}; state is what the open has learned:
+  // {loading (the preview asked, not answered), preview (preview()'s, with
+  // a token), noSender, error (text), scope (the user's pick, 'always' or
+  // 'thread', or none)}.
 
-  // chooser is the first phase for ident ({ids, msgid, level, by}); state
-  // carries what the sender preview found ({noSender, error}).
-  function chooser(ident, state) {
-    state = state || {};
-    var notes = [];
-    var choices = [];
+  function ruleOffered(st) { return !!(st && st.preview && st.preview.token); }
+  function threadOffered(ident) { var n = splitIds(ident.ids).length; return n > 0 && n <= MAX_IDS; }
+
+  // scopeDefault is the scope a drawn preview starts in: always only for a
+  // binding that is verified (the address, or a list its signature
+  // covers) and not GitHub's, whose rule would bind a repository's people
+  // and bots alike.
+  function scopeDefault(p) { return p && p.token && p.verified && !p.github ? 'always' : 'thread'; }
+
+  // scopeOf is the scope a level acts in now: 'always', 'thread', or ''
+  // while none can (the preview not yet drawn and the thread not picked,
+  // or neither offered). Always only with a drawn preview's token.
+  function scopeOf(ident, st) {
+    st = st || {};
+    var rule = ruleOffered(st), thread = threadOffered(ident);
+    var want = st.scope || (rule ? scopeDefault(st.preview) : st.loading ? '' : 'thread');
+    if (want === 'always' && rule) return 'always';
+    if (want === 'thread' && thread) return 'thread';
+    if (rule && !thread) return 'always';
+    if (thread && !rule && !st.loading) return 'thread';
+    return '';
+  }
+
+  // flip is the scope s moves to, or null for none: the other one, or the
+  // thread while the preview is still being read.
+  function flip(ident, st) {
+    var now = scopeOf(ident, st);
+    if (now === 'always' && threadOffered(ident)) return 'thread';
+    if (now === 'thread' && ruleOffered(st)) return 'always';
+    if (now === '' && threadOffered(ident)) return 'thread';
+    return null;
+  }
+
+  // nowWhere is what Now does under a rule from p: for this message, held
+  // at Today unless it is verified; for later mail, Now when it verifies,
+  // never for a list nothing signed or a GitHub bot (decide.go).
+  function nowWhere(p) {
+    if (p.bot) return 'held at Today: a GitHub bot never interrupts';
+    if (raises(p)) return WHERE.now;
+    if (p.from) return 'held at Today here (not verified); Now for its later mail that verifies';
+    return 'held at Today: nothing on this list can reach Now';
+  }
+
+  // chooser is what the dialog draws for ident in state st: {title,
+  // binding, recent, loading, choices (the levels), scopes, scope, notes}.
+  // A choice is {key, act: 'pick', level, label, where, cur, who, off}; a
+  // scope {act: 'scope', to, label, on, off}.
+  function chooser(ident, st) {
+    st = st || {};
+    var p = ruleOffered(st) ? st.preview : null;
+    var scope = scopeOf(ident, st);
+    var thread = threadOffered(ident);
     var n = splitIds(ident.ids).length;
     var cur = level(ident.level);
-    if (n > MAX_IDS) {
-      notes.push({ text: 'This thread has ' + n + ' messages in the inbox, more than ' + MAX_IDS + ' can be set at once: it can’t be set as one.', bad: true });
-    } else if (n > 0) {
+    var notes = [];
+    var choices = [];
+    if (thread || p || st.loading) {
       LEVELS.forEach(function (l, i) {
-        var c = { key: String(i + 1), act: 'set', level: l, label: NAMES[l], where: WHERE[l] };
+        var c = { key: String(i + 1), act: 'pick', level: l, label: NAMES[l], where: scope === 'always' && l === 'now' ? nowWhere(p) : WHERE[l], off: !scope };
         if (l === cur) {
           var b = by(ident.by);
           c.cur = true;
@@ -90,41 +141,41 @@
         choices.push(c);
       });
     }
-    if (state.noSender) {
-      notes.push({ text: 'No single sender to make a rule for: the message has more than one From, or copies of it disagree.' + (choices.length ? ' Only this thread can be set.' : ''), bad: true });
-    } else if (ident.msgid) {
-      choices.push({ key: 's', act: 'sender', label: 'This sender, always…', where: 'a rule for whoever sent it' });
+    var scopes = [];
+    if (p || st.loading) {
+      scopes.push({ act: 'scope', to: 'always', label: p && p.list ? 'This list, always' : 'This sender, always', on: scope === 'always', off: !p });
     }
-    if (state.error) notes.push({ text: 'Couldn’t read the sender: ' + state.error, bad: true, untrusted: true });
-    return { title: 'Attention', notes: notes, choices: choices };
-  }
-
-  // sender is the phase that shows a preview (p, from preview()) before a
-  // rule is made from it.
-  function sender(p) {
-    var v = verification(p);
-    var notes = [{ text: v.note, bad: !p.verified }];
-    if (p.current && p.current.by === 'user') notes.push({ text: 'Your own choice on this message stays; the rule decides the rest.' });
-    notes.push({ text: 'Nothing is saved until you pick a level.' });
-    var choices = LEVELS.map(function (l, i) {
-      var where = l === 'now' && !raises(p) ? 'held at Today: not verified' : WHERE[l];
-      return { key: String(i + 1), act: 'rule', level: l, label: NAMES[l], where: where };
-    });
+    if (scopes.length || thread) scopes.push({ act: 'scope', to: 'thread', label: 'Just this thread', on: scope === 'thread', off: !thread });
+    if (n > MAX_IDS) {
+      notes.push({ text: 'This thread has ' + n + ' messages in the inbox, more than ' + MAX_IDS + ' can be set at once: it can’t be set as one.', bad: true });
+    }
+    if (st.noSender) {
+      notes.push({ text: 'No single sender to make a rule for: the message has more than one From, or copies of it disagree.' + (thread ? ' Only this thread can be set.' : ''), bad: true });
+    }
+    if (st.error) notes.push({ text: 'Couldn’t read the sender: ' + st.error + (thread ? '. Only this thread can be set.' : ''), bad: true, untrusted: true });
+    if (scope === 'always' && p.current && p.current.by === 'user') notes.push({ text: 'Your own choice on this message stays; the rule decides the rest.' });
+    var bind = null;
+    if (p) {
+      var v = verification(p);
+      bind = { matches: binding(p), sender: v.line, note: v.note, bad: !p.verified };
+    }
     return {
-      title: 'This sender, always', matches: binding(p), sender: v.line,
-      message: p.current ? mark(p.current.level, p.current.by) : 'today · not judged yet', notes: notes, choices: choices,
+      title: 'Attention', binding: bind, recent: p && p.recent ? p.recent : null, loading: !!st.loading,
+      choices: choices, scopes: scopes, scope: scope, flip: flip(ident, st), notes: notes,
     };
   }
 
-  // keymap is a phase's keys: each choice's, and Escape and q to close.
+  // keymap is a phase's keys: each level's while it can act, s while there
+  // is a scope to flip to, and Escape and q to close.
   function keymap(phase) {
     var m = { Escape: { act: 'close' }, q: { act: 'close' } };
-    (phase.choices || []).forEach(function (c) { m[c.key] = c; });
+    (phase.choices || []).forEach(function (c) { if (!c.off) m[c.key] = c; });
+    if (phase.flip) m.s = { act: 'scope', to: phase.flip };
     return m;
   }
 
   // closes says acting on c ends the dialog (its key is then held).
-  function closes(c) { return !!c && (c.act === 'set' || c.act === 'rule' || c.act === 'close'); }
+  function closes(c) { return !!c && (c.act === 'pick' || c.act === 'close'); }
 
   // Hold swallows the key that confirmed, repeats and all, until its keyup:
   // the dialog has closed on the keydown, and a held 3 must not go on to
@@ -147,17 +198,40 @@
   // ---- the sender ----------------------------------------------------------
 
   var TOKEN = /^[0-9a-f]{32}$/;
-  var CAP = { from: 320, list: 255, domain: 253 };
+  var CAP = { from: 320, list: 255, domain: 253, subject: 200, date: 16 };
+  // correct.go's recent mail: attention.RecentMax.
+  var RECENT = 5;
 
   function bounded(v, n) { return typeof v === 'string' && Array.from(v).length <= n ? v : null; }
 
+  // recentOf checks the preview's recent mail: null (none shown) unless it
+  // is at most RECENT {subject, date}, each bounded. The sender's text,
+  // drawn only as text.
+  function recentOf(r) {
+    if (!Array.isArray(r) || r.length > RECENT) return null;
+    var out = [];
+    for (var i = 0; i < r.length; i++) {
+      var m = r[i];
+      if (!m || typeof m !== 'object') return null;
+      var subject = bounded(m.subject, CAP.subject), date = bounded(m.date, CAP.date);
+      if (subject === null || date === null) return null;
+      out.push({ subject: subject, date: date });
+    }
+    return out;
+  }
+
   // preview checks GET /attention/{account}/{msgid}'s answer and returns
   // it as {current: {level, by} | null, from, list, domain, verified,
-  // token, noSender}, or null when it isn't one. A rule needs a token and
-  // exactly one of from or list; anything else offers none.
+  // github, bot, token, recent, noSender}, or null when it isn't one. A
+  // rule needs a token and exactly one of from or list; anything else
+  // offers none. Recent mail that isn't what it should be is none, never
+  // a refused preview.
   function preview(d) {
     if (!d || typeof d !== 'object') return null;
-    var out = { current: null, from: '', list: '', domain: '', verified: d.verified === true, token: '', noSender: false };
+    var out = {
+      current: null, from: '', list: '', domain: '', verified: d.verified === true, github: d.github === true, bot: d.bot === true,
+      token: '', recent: null, noSender: false,
+    };
     if (d.current != null) {
       var l = d.current && level(d.current.attention);
       if (!l) return null;
@@ -171,6 +245,7 @@
     if (from === null || list === null || domain === null || !(from === '') === !(list === '') || (from && domain)) return null;
     if (typeof d.token !== 'string' || !TOKEN.test(d.token)) return null;
     out.from = from; out.list = list; out.domain = domain; out.token = d.token;
+    out.recent = recentOf(d.recent);
     return out;
   }
 
@@ -179,9 +254,8 @@
     return i < 0 ? '' : String(addr).slice(i + 1);
   }
 
-  // raises says a rule from p can ever put mail at Now (decide.go): a From
-  // rule for mail signed by From's domain, a list rule only with a
-  // signing domain, and either only when this message showed it verified.
+  // raises says a rule from p at Now puts this message at Now (decide.go):
+  // it is verified, for a list by the signing domain the rule records.
   function raises(p) { return p.verified && (p.from ? true : !!p.domain); }
 
   // binding is what a rule from p matches, in full: every message from
@@ -210,7 +284,7 @@
     if (p.from) {
       return {
         line: 'this message isn’t signed by ' + d + ' (not verified)',
-        note: 'Not verified: a rule can make this address quieter, but not raise it to Now (Now holds at Today).',
+        note: 'Not verified: Now holds this message at Today. Quieter levels apply to all mail from this address; only its mail signed by ' + d + ' can reach Now.',
       };
     }
     if (p.verified && p.domain) {
@@ -227,12 +301,14 @@
 
   // ---- words for the status line -------------------------------------------
 
+  // doneText says which was made: a rule, or this thread's correction.
   function doneText(resp, p) {
     var name = NAMES[level(resp && resp.level)] || '';
     if (resp && resp.action === 'rule') {
-      return 'Always ' + name + ' for ' + short(p) + (resp.capped ? ' (held at Today: not verified)' : '');
+      var held = !resp.capped ? '' : p && p.bot ? ' (held at Today: a GitHub bot never interrupts)' : ' (this message held at Today: not verified)';
+      return 'Always ' + name + ' for ' + short(p) + held;
     }
-    return 'Attention: ' + name;
+    return 'Attention: ' + name + ', this thread';
   }
 
   function undoText(action, resp) {
@@ -262,7 +338,7 @@
 
   var A = {
     LEVELS: LEVELS, NAMES: NAMES, WHERE: WHERE, MAX_IDS: MAX_IDS, level: level, by: by, mark: mark, leaves: leaves, sorted: sorted,
-    senderOf: senderOf, chooser: chooser, sender: sender, keymap: keymap, closes: closes, Hold: Hold, preview: preview,
+    senderOf: senderOf, chooser: chooser, scopeOf: scopeOf, scopeDefault: scopeDefault, keymap: keymap, closes: closes, Hold: Hold, preview: preview,
     raises: raises, binding: binding, verification: verification, doneText: doneText, undoText: undoText, body: body,
     previewURL: previewURL, splitIds: splitIds,
   };
@@ -276,7 +352,7 @@
   // ---- the dialog ------------------------------------------------------------
   // One at a time, bound when m is pressed to ident: {kind: 'list' |
   // 'thread', el (the row or the thread), article (the message whose sender
-  // s previews, on a thread), account, ids (the ids to set), msgid (that
+  // is previewed, on a thread), account, ids (the ids to set), msgid (that
   // message's, url.PathEscape'd), level, by, subject}. ctx (app.js):
   //   live(ident)                ident is still what the page shows
   //   set(ident, level)          the thread's correction; the dialog is closed
@@ -288,6 +364,7 @@
   var C = null;
   var hold = new Hold();
   var X = function () { return root.Pneu.actions; };
+  function phone() { return !!document.body && document.body.hasAttribute('data-phone'); }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -296,13 +373,17 @@
     return e;
   }
 
+  // open draws the chooser and asks for the preview: every open its own,
+  // and its own token.
   function open(ident, e, ctx) {
     if (C || !ident || (e && e.repeat) || !X()) return;
-    var c = C = { ident: ident, ctx: ctx, arm: null, dlg: null, fns: {}, abort: null, state: {} };
+    var c = C = { ident: ident, ctx: ctx, arm: null, dlg: null, fns: {}, abort: null, state: {}, phase: null };
     c.arm = new (X().Arming)(e ? { code: e.code, key: e.key } : null);
     c.onBlur = function () { if (C === c && !c.arm.armed()) cancel(); };
     window.addEventListener('blur', c.onBlur);
-    draw(chooser(ident, c.state));
+    if (ident.msgid) c.state.loading = true;
+    draw();
+    if (ident.msgid) askPreview(c);
   }
 
   function cancel() {
@@ -342,17 +423,26 @@
 
   window.addEventListener('blur', function () { hold.clear(); });
 
-  // act runs choice ch, picked by key event e (null for a click).
+  // act runs choice ch, picked by key event e (null for a click). A level
+  // acts in the scope drawn, and only while that scope can.
   function act(c, ch, e) {
     if (C !== c) return;
+    if (ch.act === 'scope') {
+      if (!ch.to || ch.to === c.phase.scope) return;
+      if (ch.to === 'always' ? !ruleOffered(c.state) : !threadOffered(c.ident)) return;
+      c.state.scope = ch.to;
+      draw(e || null);
+      return;
+    }
+    var scope = c.phase.scope;
+    if (ch.act === 'pick' && (ch.off || !scope)) return;
     if (closes(ch) && e) hold.start(e);
     if (ch.act === 'close') { cancel(); return; }
-    if (ch.act === 'sender') { askSender(e); return; }
-    var ident = c.ident, ctx = c.ctx, p = c.preview;
+    var ident = c.ident, ctx = c.ctx, p = c.state.preview;
     cancel();
     if (ctx.live && !ctx.live(ident)) { ctx.flash('That thread is no longer open: nothing was changed'); return; }
-    if (ch.act === 'set') ctx.set(ident, ch.level);
-    else if (ch.act === 'rule') ctx.rule(ident, p, ch.level);
+    if (scope === 'always') ctx.rule(ident, p, ch.level);
+    else ctx.set(ident, ch.level);
   }
 
   function ensureDialog() {
@@ -387,16 +477,20 @@
     return d;
   }
 
-  // button is one choice: it acts on a click only when the pointer went
-  // down while armed, and on Enter/Space only armed, as actions.js's do.
-  function button(c, ch, kids) {
+  // button is one choice: it acts on a click only while armed, and only
+  // when the pointer went down while armed or the click came with no
+  // pointer at all (a screen reader's, detail 0), as touch.js armed's do;
+  // on Enter/Space only armed. k names it, to keep focus on it through a
+  // redraw. On the phone it is in the tab order.
+  function button(c, ch, kids, k) {
     var b = el('button');
     b.type = 'button';
-    b.tabIndex = -1;
-    kids.forEach(function (k) { b.appendChild(k); });
+    b.tabIndex = phone() ? 0 : -1;
+    b.dataset.k = k;
+    kids.forEach(function (x) { if (x) b.appendChild(x); });
     b.addEventListener('click', function (e) {
       e.stopPropagation();
-      var ok = C === c && c.downArmed && c.arm.armed();
+      var ok = C === c && c.arm.armed() && (c.downArmed || e.detail === 0);
       c.downArmed = false;
       if (ok) act(c, ch, null);
     });
@@ -420,65 +514,113 @@
     return p;
   }
 
-  // draw replaces the dialog's content with phase, its keys keymap's.
-  // trigger: the key that moved it on (undefined: the opening key's
-  // arming stands).
-  function draw(phase, trigger) {
+  // levelIcon is the phone's icon for level l, from the one set; null on
+  // the desk, whose chooser is words and keys.
+  function levelIcon(l) {
+    var T = root.Pneu.touch;
+    if (!phone() || !T || !T.icon) return null;
+    var i = T.icon(T.levelIcon(l));
+    if (i) i.setAttribute('aria-hidden', 'true');
+    return i;
+  }
+
+  // draw replaces the dialog's content with the chooser for C's state, its
+  // keys keymap's. trigger: the key or answer that moved it on (undefined
+  // for the first draw: the opening key's arming stands).
+  function draw(trigger) {
     var c = C;
     var d = ensureDialog();
     if (trigger !== undefined) rearm(c, trigger);
     c.downArmed = false;
+    var focused = d.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : '';
+    var phase = c.phase = chooser(c.ident, c.state);
     var kids = [el('h2', null, phase.title), subjectLine(c)];
-    if (phase.matches) {
+    // What a rule would bind, before any level that could make it.
+    if (phase.binding) {
+      var b = el('div', 'binding');
       var dest = el('p', 'dest');
       dest.appendChild(el('span', 'label', 'Matches'));
-      dest.appendChild(X().field(phase.matches, { cap: 400 }));
-      kids.push(dest);
-      var dl = el('dl');
-      [['Sender', X().field(phase.sender, { cap: 400 })], ['Message', document.createTextNode(phase.message)]].forEach(function (r) {
-        dl.appendChild(el('dt', null, r[0]));
-        var dd = el('dd');
-        dd.appendChild(r[1]);
-        dl.appendChild(dd);
-      });
-      kids.push(dl);
+      dest.appendChild(X().field(phase.binding.matches, { cap: 400 }));
+      b.appendChild(dest);
+      var who = el('p', 'signed');
+      who.appendChild(X().field(phase.binding.sender, { cap: 400 }));
+      b.appendChild(who);
+      b.appendChild(el('p', 'note' + (phase.binding.bad ? ' bad' : ''), phase.binding.note));
+      kids.push(b);
+    } else if (phase.loading) {
+      kids.push(el('p', 'note reading', 'Reading the sender…'));
     }
-    (phase.notes || []).forEach(function (n) {
+    if (phase.recent) {
+      var r = el('section', 'recent');
+      r.appendChild(el('p', 'label', 'Mail claiming this sender, last 30 days'));
+      if (!phase.recent.length) r.appendChild(el('p', 'note', 'None'));
+      else {
+        var ol = el('ol');
+        phase.recent.forEach(function (m) {
+          var li = el('li');
+          li.appendChild(X().field(m.subject || '(no subject)', { cap: 200 }));
+          li.appendChild(el('span', 'date', m.date));
+          ol.appendChild(li);
+        });
+        r.appendChild(ol);
+      }
+      kids.push(r);
+    }
+    var map = keymap(phase);
+    c.fns = {};
+    Object.keys(map).forEach(function (k) { c.fns[k] = function (e) { act(c, map[k], e); }; });
+    if (phase.choices.length) {
+      var lv = el('ol', 'levels');
+      phase.choices.forEach(function (ch) {
+        var li = el('li', [ch.cur ? 'cur' : '', ch.off ? 'off' : ''].join(' ').trim());
+        var where = el('span', 'where', ch.where || '');
+        if (ch.who) where.appendChild(el('span', 'who', ' · ' + ch.who));
+        var btn = button(c, ch, [levelIcon(ch.level), el('kbd', '', ch.key), el('span', 'name', ch.label), where], 'level-' + ch.level);
+        if (ch.off) btn.setAttribute('aria-disabled', 'true');
+        if (ch.cur) btn.setAttribute('aria-current', 'true');
+        li.appendChild(btn);
+        lv.appendChild(li);
+      });
+      kids.push(lv);
+    }
+    if (phase.scopes.length) {
+      var sc = el('div', 'scope');
+      sc.setAttribute('role', 'group');
+      sc.setAttribute('aria-label', 'Scope');
+      if (phase.flip) sc.appendChild(el('kbd', '', 's'));
+      phase.scopes.forEach(function (ch) {
+        var btn = button(c, ch, [el('span', 'name', ch.label)], 'scope-' + ch.to);
+        btn.setAttribute('aria-pressed', ch.on ? 'true' : 'false');
+        if (ch.off) btn.setAttribute('aria-disabled', 'true');
+        if (ch.on) btn.className = 'on';
+        sc.appendChild(btn);
+      });
+      kids.push(sc);
+    }
+    if (phone() && phase.scope === 'always' && phase.choices.length) {
+      kids.push(el('p', 'note nowline', 'Now: ' + phase.choices[0].where));
+    }
+    phase.notes.forEach(function (n) {
       var p = el('p', 'note' + (n.bad ? ' bad' : ''));
       if (n.untrusted) p.appendChild(X().field(n.text, { cap: 300 }));
       else p.textContent = n.text;
       kids.push(p);
     });
-    var map = keymap(phase);
-    c.fns = {};
-    Object.keys(map).forEach(function (k) { c.fns[k] = function (e) { act(c, map[k], e); }; });
-    if (phase.choices && phase.choices.length) {
-      var ol = el('ol', 'levels');
-      phase.choices.forEach(function (ch) {
-        var li = el('li', (ch.cur ? 'cur' : '') + (ch.act === 'sender' ? 'rule' : ''));
-        var where = el('span', 'where', ch.where || '');
-        if (ch.who) where.appendChild(el('span', 'who', ' · ' + ch.who));
-        li.appendChild(button(c, ch, [el('kbd', '', ch.key), el('span', 'name', ch.label), where]));
-        ol.appendChild(li);
-      });
-      kids.push(ol);
-    }
-    if (phase.loading) kids.push(el('p', 'note', phase.loading));
     var bar = el('div', 'actions');
-    bar.appendChild(button(c, { act: 'close' }, [el('kbd', '', 'Esc'), el('span', 'name', 'Close')]));
+    bar.appendChild(button(c, { act: 'close' }, [el('kbd', '', 'Esc'), el('span', 'name', 'Close')], 'close'));
     kids.push(bar);
     d.replaceChildren.apply(d, kids);
     if (!d.open) d.showModal();
-    d.focus({ preventScroll: true });
+    var again = focused && d.querySelector('button[data-k="' + focused + '"]');
+    (again || d).focus({ preventScroll: true });
     var arm = c.arm;
     requestAnimationFrame(function () { requestAnimationFrame(function () { arm.rendered(); }); });
   }
 
-  // askSender asks for the preview: what a rule would match, and whether
-  // the sender is verified.
-  function askSender(e) {
-    var c = C;
-    draw({ title: 'This sender, always', notes: [], choices: [], loading: 'Reading the sender…' }, e);
+  // askPreview asks what a rule would bind, whether the sender is
+  // verified, and the mail claiming the sender. A failure, a refusal or no
+  // single sender leaves this thread alone to set.
+  function askPreview(c) {
     c.abort = new AbortController();
     fetch(previewURL(c.ident.account, c.ident.msgid), {
       credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: c.abort.signal,
@@ -497,18 +639,16 @@
     }).then(function (p) {
       if (C !== c) return;
       c.abort = null;
-      if (p.noSender) {
-        c.state.noSender = true;
-        draw(chooser(c.ident, c.state), null);
-        return;
-      }
-      c.preview = p;
-      draw(sender(p), null);
+      c.state.loading = false;
+      if (p.noSender) c.state.noSender = true;
+      else c.state.preview = p;
+      draw(null);
     }).catch(function (err) {
       if (C !== c || (c.abort && c.abort.signal.aborted)) return;
       c.abort = null;
+      c.state.loading = false;
       c.state.error = err && err.message || 'network error';
-      draw(chooser(c.ident, c.state), null);
+      draw(null);
     });
   }
 

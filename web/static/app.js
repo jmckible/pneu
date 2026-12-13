@@ -2512,7 +2512,7 @@
       ['!', 'Mark as spam'],
       ['s', 'Star / unstar'],
       ['U', 'Mark unread'],
-      ['m', 'Attention: 1–4 sets the thread (now, today, later, never) · s for the sender, always'],
+      ['m', 'Attention: 1–4 picks a level (now, today, later, never) · s flips between the sender, always, and just this thread'],
       ['z', 'Undo'],
       ['S', 'Sync now'],
       ['r', 'Reply all (thread)'],

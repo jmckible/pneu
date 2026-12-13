@@ -55,6 +55,9 @@ func (noCorrections) SetUser(string, []string, attention.Level) (attention.Inver
 func (noCorrections) Preview(context.Context, string, string) (attention.Preview, error) {
 	return attention.Preview{}, attention.ErrOff
 }
+func (noCorrections) Recent(context.Context, string, string) ([]attention.RecentMail, error) {
+	return nil, attention.ErrOff
+}
 func (noCorrections) CreateRule(attention.Preview, attention.Level) (attention.Inverse, error) {
 	return attention.Inverse{}, attention.ErrOff
 }

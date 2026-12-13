@@ -1619,15 +1619,19 @@ body { margin: 0; font: 13px monospace; }
     const epoch = '00000000000000e1', thread = '00000000000000a1';
     const both = ['h1%40hostile.test', 'h2%40hostile.test'];
     const set = { ok: true, action: 'attention', id: 'cd34', account: 'personal', ids: both, level: 'later', epoch, gen: 7 };
-    const preview = { from: 'notifications@github.com', verified: true, token: 'c'.repeat(32), current: { attention: 'today', by: 'auto' } };
+    // GitHub's mail, as the server says it: the chooser starts at the thread.
+    const preview = { from: 'notifications@github.com', verified: true, github: true, token: 'c'.repeat(32), current: { attention: 'today', by: 'auto' } };
     const pages = { '/': listHTML, srcdoc: pageHTML, ['/t/personal/' + thread]: pageHTML };
     const opts = (extra) => Object.assign({ noChip: true, frames: true, freshStorage: true, pages, answers: { '/attention': [{ body: set }] } }, extra || {});
-    const run = async (id, layout, extra, fn) => {
+    // pv: the preview both messages answer with; null for none in the
+    // bodies, so extra's answers (gated, say) give it.
+    const run = async (id, layout, extra, fn, pv) => {
       const fails = [];
       out.textContent = 'pending: page-attn-' + id;
-      const P = await threadPage(pageHTML, layout, Object.assign({
-        '/attention/personal/h1%40hostile.test': preview, '/attention/personal/h2%40hostile.test': preview,
-      }, bodies), opts(extra));
+      const answer = pv === undefined ? preview : pv;
+      const P = await threadPage(pageHTML, layout, Object.assign(answer ? {
+        '/attention/personal/h1%40hostile.test': answer, '/attention/personal/h2%40hostile.test': answer,
+      } : {}, bodies), opts(extra));
       try {
         if (P.error) throw new Error(P.error);
         const { W, D } = P;
@@ -1652,8 +1656,8 @@ body { margin: 0; font: 13px monospace; }
       results.push({ id: 'page-attn-' + id, pass: fails.length === 0, fails });
     };
 
-    // m typed in the HTML message's frame, the cursor on the other: s
-    // previews the frame's sender.
+    // m typed in the HTML message's frame, the cursor on the other: the
+    // chooser previews the frame's sender, once, as it opens.
     if (!frameListeners) results.push({ id: 'page-attn-frame-sender', pass: false, skipped: true, fails: [], notes: [], skips: ['m typed in a frame: ' + noListeners] });
     else await run('frame-sender', 'narrow', {}, async ({ W, D, press, dlg, open, fails }) => {
       const pane = D.querySelector('main.thread');
@@ -1671,6 +1675,84 @@ body { margin: 0; font: 13px monospace; }
       if (!text.includes('mail from notifications@github.com that names no list, signed or not')) fails.push('preview says ' + text);
       press(dlg(), 'Escape');
     });
+
+    // The chooser leads with the sender: what a rule binds is drawn before
+    // the levels, and the mail claiming the sender is the sender's text,
+    // drawn as text in the untrusted wrapper, markup and all, never
+    // parsed. A verified sender's chooser starts at always: 3 makes the
+    // rule from the preview's token, and the status line says a rule.
+    const markup = ['<img src=x onerror="window.__xss=1">Sale', '<b>bold</b> & <script>window.__xss=2<\/script>'];
+    const signed = {
+      from: 'news@weekend.example', verified: true, token: 'd'.repeat(32), current: { attention: 'today', by: 'auto' },
+      recent: [{ subject: markup[0], date: 'Sep 19' }, { subject: markup[1], date: 'Sep 12' }],
+    };
+    const ruled = { ok: true, action: 'rule', id: 'ef56', account: 'personal', level: 'later', epoch, gen: 8 };
+    await run('recent-markup', 'narrow', { answers: { '/attention/rule': [{ body: ruled }] } }, async ({ W, D, dlg, posts, open, press, fails }) => {
+      await open();
+      const d = dlg();
+      const items = [...d.querySelectorAll('.recent li')];
+      if (items.length !== 2) throw new Error('recent mail drawn: ' + d.innerHTML.slice(0, 300));
+      items.forEach((li, i) => {
+        const b = li.querySelector('bdi.untrusted');
+        if (!b || b.textContent !== markup[i]) fails.push('subject ' + i + ' drawn as ' + (b ? JSON.stringify(b.textContent) : 'no untrusted field'));
+      });
+      if (d.querySelector('.recent :is(img, b, script)')) fails.push('markup parsed in the recent mail: ' + d.querySelector('.recent').innerHTML);
+      if (W.__xss) fails.push('a subject ran script');
+      const order = [...d.children].map((n) => n.className || n.tagName.toLowerCase());
+      if (!(order.indexOf('binding') >= 0 && order.indexOf('binding') < order.indexOf('levels'))) fails.push('the binding is not drawn before the levels: ' + order.join());
+      if (!d.querySelector('.binding').textContent.includes('mail from news@weekend.example that names no list, signed or not')) fails.push('binding: ' + d.querySelector('.binding').textContent);
+      const on = d.querySelector('.scope button.on');
+      if (!on || on.textContent !== 'This sender, always') fails.push('the scope starts at ' + (on && on.textContent));
+      press(d, '3');
+      await sleep(1200);
+      const r = posts('/attention/rule');
+      const body = r[0] && new URLSearchParams(r[0].body);
+      if (r.length !== 1 || body.get('token') !== 'd'.repeat(32) || body.get('level') !== 'later' || [...body.keys()].length !== 2) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
+      if (posts('/attention').length) fails.push('a thread correction as well');
+      const status = D.getElementById('status').textContent;
+      if (!status.startsWith('Always Later for mail from news@weekend.example')) fails.push('status: ' + status);
+    }, signed);
+
+    // A slow preview: no level acts until either the binding is drawn or
+    // the thread is picked. 3 while it is read writes nothing; s picks the
+    // thread, and 3 then sets it; the preview landing after leaves the
+    // thread the user picked.
+    const gated = (g) => ({ '/attention/personal/h1%40hostile.test': [{ body: signed, gate: g }], '/attention/personal/h2%40hostile.test': [{ body: signed, gate: g }] });
+    await run('slow-preview', 'narrow', { answers: Object.assign({ '/attention': [{ body: set }] }, gated('pv')) }, async ({ W, D, dlg, posts, open, press, fails }) => {
+      await open();
+      if (!dlg().querySelector('.reading')) fails.push('no word that the sender is being read');
+      if (dlg().querySelector('.binding')) fails.push('a binding drawn before the preview');
+      press(dlg(), '3');
+      await sleep(600);
+      if (!dlg()) throw new Error('3 closed the chooser before the preview');
+      if (posts('/attention').length || posts('/attention/rule').length) fails.push('3 wrote before the preview or a pick');
+      press(dlg(), 's');
+      await sleep(1200);
+      const on = dlg().querySelector('.scope button.on');
+      if (!on || on.textContent !== 'Just this thread') fails.push('s picked ' + (on && on.textContent));
+      W.__gates.pv();
+      await sleep(1200);
+      const still = dlg() && dlg().querySelector('.scope button.on');
+      if (!still || still.textContent !== 'Just this thread') fails.push('the preview moved the scope to ' + (still && still.textContent));
+      if (!dlg().querySelector('.binding')) fails.push('the binding not drawn once read');
+      press(dlg(), '3');
+      await sleep(1200);
+      if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length + ', rule ×' + posts('/attention/rule').length);
+      const status = D.getElementById('status').textContent;
+      if (!status.startsWith('Attention: Later, this thread')) fails.push('status: ' + status);
+    }, null);
+
+    // A failed preview leaves the thread: 3 sets it, and nothing else is
+    // offered.
+    await run('failed-preview', 'narrow', { answers: { '/attention': [{ body: set }] } }, async ({ D, dlg, posts, open, press, fails }) => {
+      await open();
+      const scopes = [...dlg().querySelectorAll('.scope button')].map((b) => b.textContent + (b.getAttribute('aria-disabled') === 'true' ? ':off' : ''));
+      if (scopes.join() !== 'Just this thread') fails.push('scopes: ' + scopes.join());
+      if (!dlg().textContent.includes('Couldn’t read the sender')) fails.push('the failure unsaid: ' + dlg().textContent);
+      press(dlg(), '3');
+      await sleep(1200);
+      if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length);
+    }, null);
 
     // A held 3: one write, the repeats and the keyup swallowed, never the
     // view key 3 (Sent).
@@ -2369,6 +2451,45 @@ body { margin: 0; font: 13px monospace; }
       await tap(D.querySelector('#strip button[data-act="more"]'));
       const acts = sheet() ? [...sheet().querySelectorAll('button[data-act]')].map((b) => b.dataset.act + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join() : null;
       if (acts !== 'spam:spam') fails.push('More offers ' + acts);
+    });
+
+    // The chooser on the phone leads with the sender: the binding above the
+    // levels, the levels the set's icons (cloned, hidden from the reader),
+    // the mail claiming the sender drawn as text, every button in the tab
+    // order. A click with nothing before it (a screen reader's, detail 0)
+    // acts once the chooser is armed. A verified sender starts at always;
+    // Just this thread, then Later, writes the thread alone.
+    const signedPv = { from: 'news@weekend.example', verified: true, token: 'e'.repeat(32), current: null,
+      recent: [{ subject: '<b>Issue 112</b>', date: 'Sep 19' }] };
+    await run('chooser', threadHTML, live({
+      '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }],
+      '/attention/personal/h1%40hostile.test': [{ body: signedPv }], '/attention/personal/h2%40hostile.test': [{ body: signedPv }],
+    }), async ({ W, D, tap, posts, fails }) => {
+      await hello(W);
+      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await sleep(2500);
+      const dlg = D.getElementById('attn');
+      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      const icons = [...dlg.querySelectorAll('ol.levels button')].map((b) => {
+        const i = b.querySelector('svg.ico');
+        return i && i.getAttribute('aria-hidden') === 'true' && i.querySelector('path, circle, rect, line, polyline, polygon, ellipse') ? i.dataset.ico : '-';
+      }).join();
+      if (icons !== 'now,inbox,later,noise') fails.push('the levels\' icons: ' + icons);
+      const out = [...dlg.querySelectorAll('button')].filter((b) => b.tabIndex !== 0);
+      if (out.length) fails.push('out of the tab order: ' + out.map((b) => b.dataset.k).join());
+      const order = [...dlg.children].map((n) => n.className || n.tagName.toLowerCase());
+      if (!(order.indexOf('binding') >= 0 && order.indexOf('binding') < order.indexOf('levels'))) fails.push('drawn in the order ' + order.join());
+      const rec = dlg.querySelector('.recent bdi.untrusted');
+      if (!rec || rec.textContent !== '<b>Issue 112</b>' || dlg.querySelector('.recent b')) fails.push('the recent mail: ' + (rec ? rec.outerHTML : 'none'));
+      const on = () => (dlg.querySelector('.scope button.on') || {}).textContent;
+      if (on() !== 'This sender, always') fails.push('the scope starts at ' + on());
+      dlg.querySelector('.scope button[data-k="scope-thread"]').click();
+      await sleep(1200);
+      if (on() !== 'Just this thread') fails.push('a click with no pointer left the scope at ' + on());
+      dlg.querySelector('ol.levels button[data-k="level-later"]').click();
+      await sleep(1500);
+      const p = posts('/attention');
+      if (p.length !== 1 || p[0].get('level') !== 'later' || posts('/attention/rule').length) fails.push('attention posted ' + p.map(String).join(' | ') + ', rules ' + posts('/attention/rule').length);
     });
 
     // Back from a thread the list opened: history.back, so the list comes

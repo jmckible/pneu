@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/notmuch"
@@ -112,8 +113,8 @@ type attnResponse struct {
 	Account string          `json:"account"`
 	IDs     []string        `json:"ids,omitempty"` // the messages set, url.QueryEscape'd
 	Level   attention.Level `json:"level"`
-	// Capped: a rule at now for a sender that isn't verified; it holds at
-	// today.
+	// Capped: a rule at now for a sender that isn't verified, or for a
+	// GitHub bot; this message holds at today.
 	Capped bool   `json:"capped,omitempty"`
 	Epoch  string `json:"epoch"`
 	Gen    uint64 `json:"gen"`
@@ -197,16 +198,52 @@ type attnCurrent struct {
 // attnPreviewJSON is GET /attention/{account}/{msgid}: what a rule made
 // from this message would bind (From, or List and the signing Domain,
 // "" when no signature by From's domain covered List-Id), whether its
-// sender is verified, and its verdict now. No sender (Reason
-// "no-sender"), no token: only the thread's own correction is offered.
+// sender is verified, and its verdict now. GitHub and Bot are the
+// server's reading of the headers decide reads: GitHub's mail offers the
+// thread first, and a bot's is held at today under a rule at now. Recent
+// is the mail claiming the sender, apart from the binding and the token:
+// null when the lookup failed, never a reason to fail the preview. No
+// sender (Reason "no-sender"), no token: only the thread's own correction
+// is offered.
 type attnPreviewJSON struct {
 	Current  *attnCurrent `json:"current"` // null: not judged yet, today
 	From     string       `json:"from,omitempty"`
 	List     string       `json:"list,omitempty"`
 	Domain   string       `json:"domain,omitempty"`
 	Verified bool         `json:"verified"`
+	GitHub   bool         `json:"github,omitempty"`
+	Bot      bool         `json:"bot,omitempty"`
 	Token    string       `json:"token,omitempty"`
 	Reason   string       `json:"reason,omitempty"`
+	Recent   []attnRecent `json:"recent"`
+}
+
+// attnRecent is one message claiming the sender: its subject (at most
+// attention.RecentSubject runes) and its date as a list row shows one.
+type attnRecent struct {
+	Subject string `json:"subject"`
+	Date    string `json:"date"`
+}
+
+// recentWait bounds the lookup of the mail claiming the sender, inside the
+// preview's own.
+const recentWait = 5 * time.Second
+
+// attnRecentOf is the preview's recent field for id: nil when the lookup
+// fails, which nothing logs (it would be the sender's mail).
+func (s *Server) attnRecentOf(ctx context.Context, account, id string) []attnRecent {
+	ctx, cancel := context.WithTimeout(ctx, recentWait)
+	defer cancel()
+	got, err := s.Attention.Recent(ctx, account, id)
+	if err != nil {
+		return nil
+	}
+	now := s.now()
+	out := make([]attnRecent, 0, len(got))
+	for _, m := range got {
+		out = append(out, attnRecent{Subject: m.Subject, Date: shortDate(time.Unix(m.Timestamp, 0).Local(), now)})
+	}
+	return out
 }
 
 // attnPreview handles GET /attention/{account}/{msgid}, the msgid one path
@@ -275,6 +312,8 @@ func (s *Server) attnPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.From, out.List, out.Domain, out.Verified, out.Token = p.From, p.List, p.Domain, p.Verified, tok
+	out.GitHub, out.Bot = p.GitHub, p.Bot
+	out.Recent = s.attnRecentOf(ctx, acct.Name, id)
 	tagJSON(w, http.StatusOK, out)
 }
 
@@ -318,7 +357,7 @@ func (s *Server) attnRule(w http.ResponseWriter, r *http.Request) {
 	at := s.attnChanged(r, acct, []string{p.Message}, inv)
 	id := s.undo.pushAttn("rule", inv, []string{p.Message})
 	tagJSON(w, http.StatusOK, attnResponse{OK: true, Action: "rule", ID: id, Account: acct.Name, Level: level,
-		Capped: level == attention.Now && !p.Verified, Epoch: at.Epoch, Gen: at.Gen})
+		Capped: level == attention.Now && (!p.Verified || p.Bot), Epoch: at.Epoch, Gen: at.Gen})
 }
 
 // undoAttn reverts a correction (the undo ring's attention entry) where

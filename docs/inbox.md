@@ -1,6 +1,6 @@
 # The inbox pass
 
-Decided 2026-12-13, after a day of living on the phone. Pieces 1 to 3
+Decided 2026-12-13, after a day of living on the phone. Pieces 1 to 4
 are built (As built, at the end); the rest is not. The
 levels (docs/attention.md) are right in direction and close to invisible
 in use: the inbox is one list by date, Later and Noise sit behind a
@@ -643,3 +643,87 @@ regenerate unchanged.
   ways, and each icon is `aria-hidden="true"` with a shape that has a box;
   `web/touch.test.js` checks every name in the set has a `station-ico`
   branch with a shape that draws.
+
+## As built: 4, the correction chooser
+
+attn.js (`chooser`, `scopeOf`, `scopeDefault`, `flip`, `nowWhere`,
+`recentOf`, `preview`, the dialog's `draw` and `askPreview`), app.js (the
+`?` line; `attnSet` and `attnRule` unchanged but for the words),
+`correct.go` (`attnPreviewJSON`'s `github`, `bot` and `recent`,
+`attnRecentOf`, `Capped` for a bot), the engine's `Preview` (`GitHub`,
+`Bot`) and `Recent`, `fromQuery` (modelrun.go) and app.css. No route
+changed; `routes.go`'s entry for the preview was already `data` JSON
+with no shape of its own, and `Admit` passes it as it did. Where the
+design left a choice open or didn't meet the code, this is what was taken
+and why.
+
+- **Before the preview.** A level acts only in a scope that is drawn. While
+  the preview is read the scope is neither: no level acts, the levels are
+  drawn dimmed, and "This sender, always" is offered but off. `s`, or a
+  tap on "Just this thread", picks the thread, and a level then acts at
+  once, as the design allows; when the preview lands a scope the user
+  picked stays. The other reading, the thread by default until the
+  preview lands and then always for a verified sender, would make `m 3`
+  a rule or a thread correction by how fast the DNS answered, and would
+  switch the scope under a finger. A `3` typed before either is dropped,
+  as any key before the chooser has armed already is.
+- **Each redraw arms again** (`rearm`): the preview arriving, `s`, a tap
+  on a scope. So the rule is never armed until two frames after its
+  binding is on screen, and a level never acts on a scope drawn after the
+  key went down.
+- **GitHub's mail** is From at `github.com` or a List-Id under it, read
+  by `Preview` off the headers `decide` reads, wider than decide's own
+  GitHub case: defaulting to the thread is the cautious side, and a
+  forged From at github.com gains nothing by it. **A bot** is
+  `headers.Bot`. Both are the preview's booleans, never the page's
+  reading of sender text. `Capped` in the rule's answer is now also true
+  for a bot's rule at now.
+- **Recent mail** is `Engine.Recent`: notmuch's From of the message, read
+  and compared as `earlier` does (`senderOf`), the query `fromQuery`, which
+  `earlierQuery` now calls with its own window (its output is unchanged,
+  `TestEarlierQuery`). The 30 days end at the engine's clock; the message
+  itself is among them (the mockup draws it; a sender with one message
+  shows one line); any tags, as `earlier`. Five at most, a subject cut to
+  200 runes on the server, the date `shortDate`'s as a list row's (16 at
+  most). The page takes it whole or not at all (`recentOf`): anything
+  out of bounds is none, never a refused preview. The handler asks only
+  after `Preview` found one sender and the token was issued, within 5
+  seconds of its own; a failure is `"recent": null` (the section isn't
+  drawn) and is logged nowhere, `[]` is "None". A list's preview still
+  carries no From; its recent mail is its From's. Drawn under "Mail
+  claiming this sender, last 30 days", each subject through
+  `actions.field`, the `untrusted` wrapper.
+- **Wording.** "This list, always" for a list binding, as the mockup has
+  it; "This sender, always" otherwise. The unverified address's note was
+  wrong for the rule (it said a rule could never raise the address): it
+  now says this message holds at Today and only mail signed by the
+  domain can reach Now. The status line for the thread is `Attention:
+  Later, this thread`; a bot's capped rule says a bot never interrupts.
+- **The phone** has the desk's dialog with the levels four across, each
+  its list's icon (`touch.icon`, `levelIcon`, `aria-hidden`) over its
+  name, the scope two buttons side by side, and a line under them saying
+  what Now does under always; the binding's longer note is the desk's
+  alone (CSS under `body[data-phone]`). The mockup's Unsubscribe row is
+  not built: unsubscribing on the phone is outside this pass.
+- **P2 from piece 3.** A choice acts on a click while armed when the
+  pointer went down armed or the click has `detail` 0 (a screen reader's,
+  `button.click()`), as touch.js `armed` does; the opening tap's click
+  comes before the dialog exists. On the phone every button has
+  `tabIndex` 0 (the desk keeps -1: keys are its way), and a redraw keeps
+  focus on the button it was on (`data-k`).
+- **Tests.** `web/attn.test.js` (the scopes and their defaults, loading,
+  failure and no sender, the 500 cap, Now's words, the binding, recent
+  bounds, the status lines); `TestRecent` (the window, the exact From,
+  itself, tags, the cut); `TestGitHubBots` (the booleans);
+  `TestAttnPreviewRecent` (order and bound through the handler, markup
+  as a JSON string, a list, GitHub's bot and its capped rule, no sender,
+  a failed lookup leaving the token usable). The corpus, both engines:
+  `page-attn-recent-markup` (markup in subjects stays text in the
+  untrusted wrapper and runs nothing, the binding above the levels, a
+  verified sender's `3` posts the token and the level alone, the status
+  says a rule), `page-attn-slow-preview` (a gated preview: `3` writes
+  nothing, `s` then `3` sets the thread, the landing preview keeps it),
+  `page-attn-failed-preview`, and `page-phone-chooser` (the set's icons,
+  the tab order, the order drawn, detail-0 clicks). The older chooser
+  cases' preview is GitHub's mail, as the server would say, so they stay
+  thread corrections.

@@ -72,6 +72,9 @@ type Attention interface {
 	// either.
 	SetUser(account string, ids []string, level attention.Level) (attention.Inverse, error)
 	Preview(ctx context.Context, account, id string) (attention.Preview, error)
+	// Recent is the mail claiming a message's sender, beside its preview
+	// (attention.Engine.Recent).
+	Recent(ctx context.Context, account, id string) ([]attention.RecentMail, error)
 	CreateRule(p attention.Preview, level attention.Level) (attention.Inverse, error)
 	Apply(inv attention.Inverse) (attention.Undone, error)
 }

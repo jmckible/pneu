@@ -1186,6 +1186,13 @@ type Preview struct {
 	List     string
 	Domain   string
 	Verified bool
+	// GitHub: From is at github.com or the List-Id is under it, read off
+	// the headers decide reads. Its rule would bind a repository's list,
+	// people and bots alike (docs/inbox.md, 4).
+	GitHub bool
+	// Bot: From is a GitHub bot (headers.Bot), held at today under a rule
+	// at now.
+	Bot bool
 }
 
 // Preview reads the message's files and verifies its sender. A message
@@ -1223,7 +1230,8 @@ func (e *Engine) Preview(ctx context.Context, account, id string) (Preview, erro
 	if m.sigsDisagree {
 		return Preview{}, ErrNoSender
 	}
-	p := Preview{Account: account, Message: id}
+	p := Preview{Account: account, Message: id, Bot: m.h.Bot,
+		GitHub: (m.h.From != "" && m.h.domain() == "github.com") || strings.HasSuffix(m.h.List, ".github.com")}
 	if m.h.HasList {
 		p.List, p.Verified = m.h.List, s.List
 		if s.List {
@@ -1233,6 +1241,72 @@ func (e *Engine) Preview(ctx context.Context, account, id string) (Preview, erro
 		p.From, p.Verified = m.h.From, s.From
 	}
 	return p, nil
+}
+
+// Recent mail: what the chooser shows of the mail claiming a message's
+// sender (docs/inbox.md, 4). Apart from earlier, which is the model's.
+const (
+	RecentMax     = 5
+	RecentWindow  = 30 * 24 * time.Hour
+	RecentSubject = 200 // runes of a subject kept
+)
+
+// RecentMail is one message claiming the sender: its date and subject.
+type RecentMail struct {
+	Timestamp int64
+	Subject   string
+}
+
+// Recent is the date and subject of up to RecentMax messages, the message
+// itself among them, whose From is the message's From address (notmuch's
+// From read and compared as earlier does), dated in the RecentWindow
+// before now, newest first, any tags; nil when that From isn't one
+// mailbox. The caller asks only once Preview found one sender. It reads
+// the account's database alone, and says nothing of who sent any of it:
+// From can be forged.
+func (e *Engine) Recent(ctx context.Context, account, id string) ([]RecentMail, error) {
+	a, err := e.acct(account)
+	if err != nil {
+		return nil, err
+	}
+	if !validID(id) {
+		return nil, errors.New("attention: bad message-id")
+	}
+	msgs, err := a.mail.Headers(ctx, notmuch.IDsQuery([]string{id}))
+	if err != nil {
+		return nil, err
+	}
+	from := ""
+	for _, m := range msgs {
+		if m.ID == id {
+			from = senderOf(m.Headers["From"])
+		}
+	}
+	at := e.now().Unix()
+	since := at - int64(RecentWindow/time.Second)
+	q := fromQuery(from, since, at)
+	if q == "" {
+		return nil, nil
+	}
+	got, err := a.mail.Recent(ctx, q, earlierAsk)
+	if err != nil {
+		return nil, err
+	}
+	out := []RecentMail{}
+	for _, m := range got {
+		if len(out) == RecentMax {
+			break
+		}
+		if m.Timestamp > at || m.Timestamp < since || senderOf(m.Headers["From"]) != from {
+			continue
+		}
+		subj := m.Headers["Subject"]
+		if r := []rune(subj); len(r) > RecentSubject {
+			subj = string(r[:RecentSubject])
+		}
+		out = append(out, RecentMail{Timestamp: m.Timestamp, Subject: subj})
+	}
+	return out, nil
 }
 
 // CreateRule makes the rule p describes, at level, replacing the rule for

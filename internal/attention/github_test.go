@@ -141,8 +141,11 @@ func TestGitHubBots(t *testing.T) {
 	want(t, "a person's report", f.decide(e, "p3@x"), KindNotification, Later, true, true)
 
 	p, err := e.Preview(context.Background(), "personal", "p3@x")
-	if err != nil || p.List != "widgets.example-org.github.com" || p.Domain != "github.com" {
+	if err != nil || p.List != "widgets.example-org.github.com" || p.Domain != "github.com" || !p.GitHub || p.Bot {
 		t.Fatalf("preview %+v %v", p, err)
+	}
+	if pb, err := e.Preview(context.Background(), "personal", "b2@x"); err != nil || !pb.GitHub || !pb.Bot {
+		t.Fatalf("a bot's preview %+v %v", pb, err)
 	}
 	if _, err := e.CreateRule(p, Now); err != nil {
 		t.Fatal(err)

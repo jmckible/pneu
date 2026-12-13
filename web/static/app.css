@@ -1311,8 +1311,20 @@ dialog#attn ol.levels button:hover { border-color: var(--border); }
 dialog#attn ol.levels .where { color: var(--muted); }
 dialog#attn ol.levels li.cur button { border-left: 3px solid var(--accent); background: color-mix(in oklab, var(--accent) 8%, var(--bg)); }
 dialog#attn ol.levels li.cur .who { color: var(--fg); }
-dialog#attn ol.levels li.rule { margin-top: 6px; }
+dialog#attn ol.levels li.off button { opacity: 0.5; cursor: default; }
 dialog#attn .actions kbd { margin-right: 1ch; }
+/* What a rule binds, then the mail claiming the sender: its subjects are
+   the sender's text, one line each, the date beside. */
+dialog#attn .binding { display: flex; flex-direction: column; gap: 4px; }
+dialog#attn .signed { color: var(--muted); }
+dialog#attn .recent ol { list-style: none; margin: 2px 0 0; padding: 0; }
+dialog#attn .recent li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2ch; }
+dialog#attn .recent li bdi.untrusted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+dialog#attn .recent .date { color: var(--muted); }
+/* The scope: a rule or this thread, the one a level acts in marked. */
+dialog#attn .scope { display: flex; flex-wrap: wrap; align-items: center; gap: 1ch; }
+dialog#attn .scope button.on { border-color: var(--accent); background: color-mix(in oklab, var(--accent) 8%, var(--bg)); }
+dialog#attn .scope button[aria-disabled=true] { opacity: 0.5; cursor: default; }
 
 /* The attachment viewer (viewer.js): near-fullscreen, dressed as the help
    overlay. Its header is a title row; the stage scrolls. */
@@ -1948,7 +1960,31 @@ body[data-phone] dialog:not(.sheet):modal {
 }
 /* No keys to show on the phone: the buttons are the way. */
 body[data-phone] dialog:is(#attn, #unsub) kbd { display: none; }
-body[data-phone] dialog#attn ol.levels button { min-height: 48px; grid-template-columns: minmax(0, 14ch) minmax(0, 1fr); gap: 1ch; align-items: center; }
+/* The chooser's levels: four across, each its list's icon over its name,
+   the current one in the accent; what each does is the desk's words. */
+body[data-phone] dialog#attn ol.levels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+body[data-phone] dialog#attn ol.levels button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 6px 0;
+  text-align: center;
+  background: var(--raised);
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+body[data-phone] dialog#attn ol.levels .where { display: none; }
+body[data-phone] dialog#attn ol.levels .ico { flex: none; width: 20px; height: 20px; }
+body[data-phone] dialog#attn ol.levels li.cur button { color: var(--accent); border: 1px solid var(--accent); background: color-mix(in oklab, var(--accent) 10%, var(--bg)); }
+/* The scope, side by side; what Now does is the line under it, so the
+   binding's longer note is the desk's alone. */
+body[data-phone] dialog#attn .scope { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+body[data-phone] dialog#attn .scope button { min-height: 44px; padding: 4px 1ch; white-space: normal; border-radius: 8px; }
+body[data-phone] dialog#attn .binding .note { display: none; }
+body[data-phone] dialog#attn :is(ol.levels, .scope, .actions) button:focus-visible { outline: 1px dashed var(--accent); outline-offset: 1px; }
 body[data-phone] dialog:is(#unsub, #attn) .actions button { min-height: 44px; padding: 0 1.5ch; }
 /* A row's Actions: the sheet a hold opens, for whoever can only click
    (VoiceOver, a keyboard). Never drawn; the row shows its focus. */

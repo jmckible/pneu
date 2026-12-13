@@ -557,19 +557,24 @@ func (e *Engine) earlier(ctx context.Context, a *acct, id, from string, at int64
 }
 
 // earlierQuery is the notmuch query for mail from addr dated in the
-// earlierWindow up to at. The address goes in as a phrase of its words
-// alone (letters and digits; everything else separates them), so nothing
-// in it is ever query syntax: a quote, a parenthesis, an operator or a
-// wildcard can't widen or break the query. A phrase can match a longer
-// address too; the caller compares each From exactly. "" for no address,
-// no date, or an address with no words.
+// earlierWindow up to at (fromQuery).
 func earlierQuery(addr string, at int64) string {
+	return fromQuery(addr, at-int64(earlierWindow/time.Second), at)
+}
+
+// fromQuery is the notmuch query for mail from addr dated from since to
+// at. The address goes in as a phrase of its words alone (letters and
+// digits; everything else separates them), so nothing in it is ever query
+// syntax: a quote, a parenthesis, an operator or a wildcard can't widen or
+// break the query. A phrase can match a longer address too; the caller
+// compares each From exactly. "" for no address, no date, or an address
+// with no words.
+func fromQuery(addr string, since, at int64) string {
 	words := strings.FieldsFunc(addr, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	if len(words) == 0 || at <= 0 {
 		return ""
 	}
-	from := at - int64(earlierWindow/time.Second)
-	return `from:"` + strings.Join(words, " ") + `" and date:@` + strconv.FormatInt(from, 10) + "..@" + strconv.FormatInt(at, 10)
+	return `from:"` + strings.Join(words, " ") + `" and date:@` + strconv.FormatInt(since, 10) + "..@" + strconv.FormatInt(at, 10)
 }
 
 // senderOf is a From value's one mailbox address, its local part exactly

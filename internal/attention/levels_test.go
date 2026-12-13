@@ -522,6 +522,69 @@ func TestEarlierQuery(t *testing.T) {
 	}
 }
 
+// The chooser's recent mail: up to five claiming the message's one From
+// address, itself among them, in the 30 days before now, newest first, any
+// tags, the From compared exactly; subjects bounded. The model's earlier
+// is untouched by it (TestEarlier, TestEarlierQuery).
+func TestRecent(t *testing.T) {
+	f := newFixture(t)
+	at := func(id, from, subject string, d time.Time) string {
+		return "From: " + from + "\nTo: robin@hale.example\nSubject: " + subject +
+			"\nDate: " + d.Format(time.RFC1123Z) + "\nMessage-ID: <" + id + ">\n\nHello.\n"
+	}
+	now := f.now()
+	from := "Shop <orders@shop.example>"
+	for i := 1; i <= 6; i++ {
+		f.deliver(fmt.Sprintf("r%d", i), fmt.Sprintf("r%d@x", i), at(fmt.Sprintf("r%d@x", i), from, fmt.Sprintf("s r%d", i), now.Add(-time.Duration(i)*24*time.Hour)))
+	}
+	f.acct.Notmuch(t, "tag", "-inbox", "+trash", "--", testmail.QuoteID("r1@x"))
+	f.deliver("me", "me@x", at("me@x", from, "s me", now.Add(-time.Hour)))
+	f.deliver("long", "long@x", at("long@x", "big.orders@shop.example", "s long", now.Add(-time.Minute)))
+	f.deliver("ahead", "ahead@x", at("ahead@x", from, "s ahead", now.Add(time.Hour)))
+	win := "w@win.example"
+	f.deliver("w1", "w1@x", at("w1@x", win, "s w1", now.Add(-30*24*time.Hour)))
+	f.deliver("w2", "w2@x", at("w2@x", win, "s w2", now.Add(-30*24*time.Hour-time.Minute)))
+	f.deliver("big", "big@x", at("big@x", "big@big.example", strings.Repeat("é", 250), now.Add(-time.Hour)))
+	f.deliver("two", "two@x", "From: a@shop.example, b@shop.example\nTo: robin@hale.example\nSubject: two\nDate: "+
+		now.Add(-time.Hour).Format(time.RFC1123Z)+"\nMessage-ID: <two@x>\n\nHello.\n")
+	e := f.engine(Options{})
+	ctx := context.Background()
+	subjects := func(id string) string {
+		t.Helper()
+		got, err := e.Recent(ctx, "personal", id)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		var s []string
+		for _, m := range got {
+			s = append(s, m.Subject)
+		}
+		return strings.Join(s, ",")
+	}
+	if s := subjects("me@x"); s != "s me,s r1,s r2,s r3,s r4" {
+		t.Errorf("recent %q", s)
+	}
+	if s := subjects("r6@x"); s != "s me,s r1,s r2,s r3,s r4" {
+		t.Errorf("from an older message, the same %q", s)
+	}
+	if s := subjects("w1@x"); s != "s w1" {
+		t.Errorf("the window %q", s)
+	}
+	if s := subjects("big@x"); len([]rune(s)) != RecentSubject {
+		t.Errorf("a long subject kept %d runes", len([]rune(s)))
+	}
+	if got, err := e.Recent(ctx, "personal", "two@x"); got != nil || err != nil {
+		t.Errorf("no one From: %+v %v", got, err)
+	}
+	got, err := e.Recent(ctx, "personal", "me@x")
+	if err != nil || got[0].Timestamp != now.Add(-time.Hour).Unix() {
+		t.Errorf("dates: %+v %v", got, err)
+	}
+	if _, err := e.Recent(ctx, "nobody", "me@x"); err == nil {
+		t.Error("an unknown account")
+	}
+}
+
 // The model's input carries the earlier mail end to end.
 func TestModelEarlierInput(t *testing.T) {
 	f := newFixture(t)
