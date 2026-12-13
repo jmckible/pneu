@@ -443,10 +443,10 @@ order, steps 1 to 5; each "As built" section there says what was taken
 and why). A session picking this up starts here.
 
 **Next: the inbox pass** (docs/inbox.md, decided 2026-12-13 after a day
-of living on the phone; designed, reviewed once at design; pieces 1 and
-2, the GitHub rule and the inbox in sections, are built and reviewed,
-pieces 3 to 5 are not: each "As built" section at the doc's end says
-what was taken).
+of living on the phone; designed, reviewed once at design; pieces 1 to
+3, the GitHub rule, the inbox in sections and the phone's icons, are
+built and reviewed, pieces 4 and 5 are not: each "As built" section at
+the doc's end says what was taken).
 The levels are right and close to invisible in use, so before anything
 new: the GitHub rule tells a bot from a person and an event from a
 comment; Inbox is Now, then Today, with Later and Noise folded at its
@@ -491,14 +491,17 @@ The owner's to decide:
 - Decided 2026-12-13: a bot's GitHub notice never buzzes (`today` at
   most), a person's mention or review request does, an event with no
   words is Noise (docs/inbox.md, 1).
-- The phone's taste choices: words on the thread's strip, the 500 ms
-  hold, 15 px text, the 10-second toast.
+- The phone's taste choices: icons on the thread's strip (words until
+  docs/inbox.md 3), the 500 ms hold, 15 px text, the 10-second toast.
 
 Loose ends, none blocking:
 
 - `push.TestWakeCancelsInFlight` and `client.TestEventsEndToEnd` each
   failed once under heavy load and were not investigated.
 - The phone's page refuses Trash from Spam and Spam from Trash.
+- A phone-listener page wide enough for the split opens a thread in
+  place with no strip: the list's document has none. Ordinary phone
+  widths never split (docs/inbox.md "As built: 3", P3).
 - Inbox over two accounts where one isn't sorted can skip or repeat a
   thread across a page boundary when three or more of that account's
   threads share a timestamp there: its prefix comes in notmuch's order
