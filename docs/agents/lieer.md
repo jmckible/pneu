@@ -1,0 +1,75 @@
+# lieer, sync, onboarding and sending: working notes for agents
+
+Part of the working contract: AGENTS.md is the index and the rules that hold
+everywhere, and this file is its detail for `internal/gmi`, the sync engine, the first pull and Reconnect, `/send` and `SendLog`, `pneu gmi`.
+Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
+
+- `pneu gmi <account> <args>` takes the account's flock (the engine's lock,
+  waiting up to 10 minutes), sets `NOTMUCH_CONFIG`, cds to the lieer dir, and
+  execs gmi with the lock fd inherited, so gmi holds the lock for its own life.
+- lieer semantics that matter (verified against upstream docs): tags `inbox`,
+  `unread`, `flagged`, `trash`, `spam`, `sent`, `draft` map to labels. Archive is
+  `-inbox`. Only one of inbox/spam/trash may be set, so trash is `+trash -inbox
+  -spam` and spam `+spam -inbox -trash`.
+  `gmi send -t` reads RFC822 from stdin. Push refuses, without `-f`, any
+  message whose Gmail historyId is above lieer's last pull ("remote has
+  changed, will not update"), and the pull that follows overwrites the local
+  tags. Pushing a message is such a change, so pneu's debounced push runs
+  `gmi sync`, not `gmi push` (`gmi.OpPush`): its pull moves the historyId
+  past our own change, and reading then trashing a message still sticks.
+  Never `-f`: it would undo real remote changes.
+- lieer pushes messages whose notmuch lastmod is above its stored lastmod. A
+  full pull (not the usual partial one) ends by storing the database revision
+  at its end, so a tag written during that sync is never pushed, and any
+  pull sets messages with Gmail history to their remote labels, overwriting
+  a write made while it ran. The engine records every tag write
+  (`Engine.NoteWrite(account, changes, ids)`, called after each) and after a
+  sync or push re-applies the ones made during it, or all it carried if lieer
+  refused part of its push, then re-marks them with `+pneu-touch`
+  `-pneu-touch` (a no-op re-apply doesn't bump lastmod) and pushes. Only
+  pneu's own changes are replayed, never whole tag sets. Each repository
+  ignores the tag (`gmi set --ignore-tags-local pneu-touch`, which
+  `pneu account add` runs). lieer's refusal lines are logged.
+- Onboarding (docs/onboarding.md): `gmi.FileState` reads an account's state
+  from lieer's files (credentials are only stat'ed, never read). The engine
+  runs the first pull itself (`firstPull`): `--resume` when a resume file
+  exists, mail/tmp emptied first (unless lieer's own fcntl `.lock` is held),
+  no timeout but a 10-minute watchdog that counts reads (`/proc/<pid>/io`)
+  as well as output, SIGINT on shutdown, progress parsed from lieer's non-TTY
+  output. Any run whose output says `invalid_grant` wraps `ErrReauth`; only
+  then does the app offer Reconnect. Reconnect runs `gmi pull -t` first and
+  stops there if the credentials work. Otherwise it runs
+  `gmi auth -f -c <client JSON>` with `BROWSER=true` and hands the printed
+  consent URL, which must be Google's, to the page. lieer's consent server is
+  fixed at localhost:8080 and binds without SO_REUSEADDR, so a connection
+  still in TIME_WAIT fails it for a minute; `CheckAuthPort` binds the same
+  way. The test suite binds 8080 too: never run it while a real consent
+  (an install's step 5, a Reconnect) is waiting. Every gmi run pneu starts
+  sets `PYTHONUNBUFFERED=1`: its output is a pipe, and lines pneu acts on
+  (the consent URL, progress) must arrive while gmi runs. It also sets
+  `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1` over any inherited values
+  (`gmi.PythonEnv`), so the ASCII markers pneu matches read as written.
+- `gmi send` prints its "receiving content" bar and then "message sent
+  successfully: <gmail id>" only after the Gmail API accepted the message; a
+  failure after that is the local copy's, and the message must not be resent
+  (`gmi.Result.Accepted`).
+- A send is idempotent on its draft id, the form's `message_id`, which
+  compose.js keeps with the localStorage draft (a second copy in the
+  sessionStorage marker; the submit is blocked if localStorage won't keep
+  it). `SendLog` (`$XDG_STATE_HOME/pneu/sends/`, dir 0700, files 0600,
+  temp + fsync + rename + fsync dir) holds a reservation for (account, id,
+  payload hash) before gmi is handed anything, then the result: accepted,
+  accepted-no-local-copy, unknown, or rejected. Only rejected frees the id,
+  and only a failure that proves nothing went out is rejected: `ErrBusy`
+  (gmi never started) or `gmi.Result.NotSent` (lieer exited on its own
+  before its "sending message" line, from a scan of the whole output
+  stream, never the tail). After that line, anything short of acceptance
+  is unknown, whatever HTTP error follows. A reservation with no result is
+  unknown too: "may have been sent", never resent. Same id and hash gets
+  the recorded answer; a different hash is refused. The hash is the
+  server's, over what it sends. Records are kept 30 days from the last
+  submit (`SendKeep`; a replay refreshes it); a submitted draft keeps its
+  id until discarded. Mailto unsubscribes use the same log, keyed by
+  account, message and mailto. Known limit: httplib2 (lieer's transport)
+  resends a POST whose connection dropped, so one `gmi send` can send
+  twice; that is lieer's, not patched here.

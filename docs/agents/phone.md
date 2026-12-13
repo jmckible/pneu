@@ -1,0 +1,225 @@
+# The phone: working notes for agents
+
+Part of the working contract: AGENTS.md is the index and the rules that hold
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `touch.js`, `notify.js`, `resume.js`, `phone-worker.js`), `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`.
+Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
+
+- The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
+  and 2"; only with `"phone": {"port": N}` in a server's config, never a
+  client's, and only with the control socket up and `phone/daemon.lock`
+  held, from its start until `Close` has joined every admission and
+  handler and control call and fenced the pairing file, within 5s of
+  `Close` being called (it marks itself closing and cancels the
+  listener's own I/O before taking any lock a stalled call could hold,
+  and a control call returns at once once it begins), past which the lock is
+  kept until the process exits: the commands decide "no daemon" only by
+  taking that lock, never from a silent socket; and nothing is served,
+  reloads included, until the pairing file and the first generation are
+  read; a phones.json it can't read fails the start and lets the lock
+  go, and a failed start answers the phone commands as phones off) binds this node's own
+  tailnet addresses, reconciled every 10s, never a wildcard, and only
+  while it holds a certificate for the name the user consented to
+  (`phones.json`'s `consent`, written only by `pneu phone init` after it
+  says the name goes into Certificate Transparency logs and gets a yes).
+  The daemon asks tailscaled for a certificate (`tailscale.Cert`, the
+  only call that reaches Let's Encrypt; never from a test, never for
+  another name) only for that name while `CertDomains` lists it, outside
+  any handshake, and serves it from memory only after `ParsePair`; an
+  expiry, the name leaving `CertDomains` or the consent changing closes
+  everything (a consent change within the reload, before its ack). It is
+  `listening` only with a listener installed for the name (`phone-state`
+  names it), else a closed code such as `bind-failed`. whois runs on the
+  TCP remote address at accept, before a
+  byte of TLS is read or written, and admits only a live record's node
+  passing `peer.CheckWhoIs`, within the bounds (32 connections in all and
+  8 a source address, taken at accept before whois; 8 a node, after it;
+  each place given back once on every exit); then TLS 1.3, no session tickets, SNI exactly
+  the name (`GetCertificate` and `VerifyConnection`), HTTP/2 or 1.1, a
+  server write timeout (a timed-out write closes the socket at once).
+  Its clock is the wall clock without Go's monotonic reading (it stops
+  in suspend): every pairing deadline is made and compared on it.
+  Leases run on `peer.Clock` as the peer listener's do (both clocks,
+  from before the whois that grants them, a lapsed one closed by the
+  sweep without whois, never renewed; an accept whose lease lapsed
+  during its whois gets no TLS), and a wake (`Woke`, from the
+  wake watch) closes every connection and ends every pairing in
+  progress; a reload that then completes one of them answers
+  `interrupted <name>`, and `add` says to remove and add again.
+  Leases, the sweep, `Identify` (the same record in the live generation)
+  and the registry are the peer listener's (a whois with no node at the
+  address revokes at once; renewals 4 at once); a removal or any change
+  to a record closes its connections, those still in their handshake
+  (`pending`) included (but pairing completing, which carries them over
+  as the paired record), and `phones-reload` is acknowledged only once
+  they, and every connection revoked earlier, and their handlers are
+  finished. A connection's name and node are
+  set before it is shared and never change; anything else on it is read
+  under the lock. Every goroutine the package starts and every control
+  method recovers a panic and closes the listener, never the daemon;
+  every lock there is released by a defer, and an admission's socket by
+  a deferred cleanup until registration takes it. Logs carry fixed
+  categories, record names, TCP addresses and route-table patterns, never
+  a request's path or an error from crypto/tls or net/http's `ErrorLog`
+  (they can quote the peer's bytes).
+  `OPTIONS *` reaches the handler (`DisableGeneralOptionsHandler`, set
+  on every pneu `http.Server`: the loopback one is `loopbackServer`,
+  where net/http's own 200 would come ahead of the worker gate and
+  Auth); what net/http still answers itself is listed in docs/phone.md, Q8.
+  Every request goes through
+  `web.PhoneHandler`: Host exactly `<name>:<port>`, `Sec-Fetch-Site`
+  `same-origin`, or `none` only on a GET or HEAD top-level navigation
+  (`phoneSite`; same-site and cross-site never, navigations included),
+  Origin exactly the listener's on anything but
+  GET and HEAD, `Identify`, then the `__Host-pneu-phone` cookie (Secure,
+  HttpOnly, SameSite=Strict, its SHA-256 the record's, constant time) on
+  every route but the `Pairing` ones; a navigation without it gets the
+  pairing form or the one-tap page, never a redirect. The Home Screen
+  icon (`/phone/icon.png`, the route's `Icon` flag; docs/phone.md "As
+  built: the Home Screen icon") is the one route served without
+  `Sec-Fetch-Site` or on a `none` that isn't a page: iOS reads it itself
+  when the page is added and keeps it for good, so the pages link it by
+  the file's hash; never give another route that. A route is on the
+  phone only by its own `Phone` or `PhoneOnly` flag, each one a choice
+  docs/phone.md "As built: step 3b" names with its reason
+  (`TestListenerRoutes` pins the three listeners' sets by name; never
+  `/open`, the reauth routes or `/theme.css`; compose and `/send` wait on
+  the phone's send being designed). The phone's page (`Page.Phone`,
+  `data-phone`) links no desk theme, ignores SSE `theme`, shows a reauth
+  as `pneu account auth` at the server, and loads `resume.js`, which owns
+  its one stream: on a load, a back-forward restore or a return from
+  hidden it closes any stream, opens one, and refreshes or syncs nothing
+  before that stream's hello, and a refresh armed while it was hidden
+  waits for that hello too. Its controls are touch, not keys (`touch.js`,
+  the bar, the views and search sheets, a held row's sheet, the thread's
+  strip; docs/phone.md "As built: step 3c"): every phone-only rule is
+  under `{{if .Phone}}` and `body[data-phone]`, and each control calls
+  the function its key calls, so it sends what the key sends. The desk's
+  pages don't change with them (`TestHarnessThreadPage` pins both). A
+  phone toast's Undo takes back its own entry by id, never the newest;
+  a list, its sheets and the chooser aren't drawn again, nor the page
+  reloaded, under a finger (`touchHolds`, `phoneReload`: a new reload on
+  the phone goes through it); Tab is the browser's; Back steps through history only on this entry's
+  `history.state.fromList`; and every remembered list URL made a link
+  or fetched passes `tri.listURL`.
+  `/events` there renews the listener's
+  write timeout (`Hub.WriteWait`, `web.PhoneWriteWait`) before each
+  write, so only a stalled write ends it. On the phone `/tag` refuses
+  `thread=` and an undo without its id (the page sends the ids it
+  rendered, one action one request, and past 500 sends nothing and says
+  so: no batching), a `none` navigation reaches only a page, HEAD only a
+  page, a static file or a part, and `/sync` and a first pull's Retry
+  take an account at most once per `PhoneSyncGap`, their answers saying
+  what was queued and, with nothing, the seconds until it may be
+  (docs/phone.md "As built: step 3b", review fixes). The phone's writer maps a phone
+  route's `app` and `compose` to `phone-app` and `phone-compose` and answers only those,
+  `phone-pair`, `data`, `part-sandbox` and `static-svg`; `part-pdf` and any
+  other class a fixed 500. `Checker` with `Phone` holds the phone's answers
+  to the same mapping. Pairing's counts
+  (`phone/pairing`, the daemon's own file) are written as reserved before
+  a try is judged and its outcome before it is answered (an open try or
+  a pairing without counts at start is over); codes, numbers, attempts and tokens are never logged or
+  stored but as hashes, and only the token's hash crosses the control
+  socket. `phones.json` has push state's file discipline (dir 0700,
+  files 0600, `O_NOFOLLOW`, parsed by token, generation and hash,
+  `phones.lock` never replaced). Tests use `tailscaletest` (a fake
+  LocalAPI and a CA), never the real tailscaled. `pneu phone reset` arms
+  `Clear-Site-Data` (cache, storage) for the next visit, in memory only;
+  it is not a sign-out (`remove` is).
+  The phone origin has exactly one service worker (docs/phone.md "The
+  service worker" and "As built: step 5a"): `/phone/push/worker.js`, the
+  one route with the `Worker` flag, scope `/phone/push/`, class
+  `phone-worker`, never `Service-Worker-Allowed`. `WorkerGate`, first in
+  every listener's outer handler (ahead of the host check, `/open`, the
+  phone's gate page and the mux's redirects), answers 404 to a request
+  carrying `Service-Worker` unless it is the phone listener's GET of
+  exactly that path as sent (no query, not even `?`) with one
+  `Service-Worker: script`; `routed()` refuses it on every other route
+  and the worker's route without it; `Checker` holds every answer to it
+  by the gate's own rule. The script has no fetch handler and
+  touches no network or storage (`TestPhoneWorkerScript` reads it);
+  a click opens only `/` or an exact thread path on its own origin. The
+  desk's page unregisters every registration; the phone's
+  (`notify.js`) unregisters every one but that script at that scope in
+  every populated slot, each awaited (`link.unregisterAll`), and says
+  what happened: removed only on a true answer. A subscription comes in only through `ParseSubscription`
+  (`/phone/notify/*`, `PhoneOnly`), and a new or changed one is only
+  pending until `pneu phone confirm` takes the six-digit number its one
+  notification carried (no mail in it; three wrong or ten minutes
+  discard it, a spent one refused before any comparison; the number
+  never logged, stored only as a salted hash). The command reads no
+  file: the daemon describes the pending version and when the pairing
+  last confirmed one (kept through off), the command says it and asks
+  a yes for anything but a first, and each number names that version;
+  the daemon refuses any other untried. A wake cancels every send and
+  discards every pending number, as it ends pairings, and a start
+  discards every pending one on file (another process's is never
+  confirmable; refused in memory if the discard can't be written).
+  Nothing writes subs.json once `Close` has begun (`nclosed` in
+  `saveSubsLocked`). Once the number is sent, any answer short of one,
+  a lost or late reply included, is `ErrOutcomeUnknown`, and the
+  command names the version `pneu phone list` shows. The number proves the
+  notification reached the phone's screen, not who asked for the
+  subscription: script in the phone origin can relay its own device's
+  number into a notification on the owner's phone, so the confirmation
+  doesn't hold against it, and what that gains is notifications after
+  the script is gone, until they are turned off or the phone removed
+  (docs/phone.md, "Accepting a subscription"). `phone/subs.json` is the
+  daemon's own, with `phones.json`'s file rules, refused whole past its
+  cap and never written past it; a pairing's record (versions, the
+  30-second gap, 10 new pending a UTC day, the last confirmation)
+  lives as long as the pairing, a last time or day far ahead of the
+  clock bounded. Its format carries a version, and any format change
+  is a new one; a build reads only its own. Every send, the terminal's test included, is in a registry
+  by pairing and version until it has finished; a removal or re-pairing
+  deletes the phone's subscriptions and cancels and joins its sends
+  before the reload's ack, a reload repeated after a timeout included,
+  and `Close` joins them all. Before every transmission, each retry
+  included, the phone's node must be current in tailscaled and pass
+  whois, and then the send's pairing and version must still be live;
+  a confirmation's TTL is what is left after those checks. No page can trigger a send; `pneu phone test` is the
+  terminal's. Endpoints, keys, the VAPID key and numbers never reach a
+  log, the control socket, status.json or a page (the phone's own state
+  carries none of them). The corpus checks the worker in both engines in
+  a real-time load of its own (`harness.html?only=workers`).
+  What buzzes (`internal/phone/buzz.go`, `ledger.go`; docs/phone.md
+  "As built: step 5b"): mail and an account going sick, only to a
+  pairing's *active* subscription, never a pending one. Mail is queued
+  only by attention's `OnBuzz` (a pass's first verdict that
+  `Verdict.Buzzes()`: arrived, by rule, at now, verified; never a
+  user's or a model's), and at each transmission, after the node and
+  pairing checks, `Config.Mail` (`web.Server.Buzz`) reads it again,
+  its last reads the message's own: notmuch's `tag:inbox and
+  tag:unread` on the id, then `attention.Engine.BuzzCheck` (under the
+  account's lock: healthy and sorted, `Buzzes()`, `Files` the names
+  notmuch gave, `Rev` the current rules'); anything else sends
+  nothing, and `current` is checked again after that build.
+  Sickness is queued, in order, from gmi's `OnSynced`/`OnAuth` and
+  each minute (`AccountStatus`, `sicknessOf`: reauth, unauthorized, or
+  every sync failed for 30 minutes from the first failure seen awake,
+  on a pulled account; a state left since stops its sends) and sent
+  only on a transition from the
+  account's last recorded state (`ok` included), at most three a UTC
+  day an account, carrying its name and fixed words. `Arrived` and
+  `AccountStatus` only queue (bounded, `bmu`, never held with another
+  lock); one dispatcher reserves each send durably, `buzzed.json` by
+  (pairing, version, account, message hash: once a device, ever, kept a
+  week, 4096 at most) or `sick.json` (each account's last transition
+  and its sends), with subs.json's file discipline and versioned
+  formats, before the send starts; a reservation with no outcome is
+  "may have been sent" and nothing in a ledger is sent again. Sends
+  are registered jobs as the confirmation's (removal, re-pairing, a
+  wake, `Close`, turning off, a confirmed replacement and a 404/410
+  cancel and join them; a wake generation stops what was queued before
+  it), at most 8 in flight, 64 arrivals queued; past either an arrival
+  is dropped and logged as a count. P11: 201 accepted, 404/410 deletes
+  the active subscription, 401/403 once more then broken, 400 broken,
+  413 dropped, 429/5xx and `webpush.CodeNotSent` (provably never
+  written) retried within the hour from the reservation; no answer once
+  the request began to go out (`CodeNetwork`) is `unknown`, never
+  retried. Payload:
+  sender's name, subject (plain, bounded), the thread's path, the
+  unread threads at now as badge; tag per message (a retry replaces
+  itself, another message alerts), `Topic` `Key.Topic(account,
+  thread)`, `Urgency: high`. Logs name the phone and the account,
+  never a sender, subject, message-id, path or endpoint; status.json
+  gets nothing; `pneu phone list` shows when one was last accepted.
