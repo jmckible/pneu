@@ -889,8 +889,9 @@ server at open. The sender still learns the open's time, nothing else.
 ### Settled for 4d before the build (2026-12-14)
 
 Where the section above is silent, or where building it showed a hole:
-the design the build is held to. It wins over the bullets above where
-they differ, and each difference says why.
+the design the build is held to, after its design review (Codex,
+2026-12-14; the notes D1… point at that review's findings). It wins over
+the bullets above where they differ, and each difference says why.
 
 - **One rule over the rest: a pass fetches for a message only the first
   time a pass sees it, and only if it is then `pending`.** notmuch can
@@ -899,23 +900,49 @@ they differ, and each difference says why.
   would let a message a pass once failed on, or one held as spam at
   arrival, be fetched for when the reader next touches it, which is the
   open's time by another road. The ledger therefore gains a second line,
-  `seen <64 hex>` (`sha256` of the Message-ID): a pass has handled this
-  message, whatever came of it. A seen message is never looked at again.
-  An older build ignores the line.
-- **Starting it** (Jordan, decision 6): by itself. A pass on an account
-  with no start writes `start <now>` before anything else; an account
-  added later gets its start at its first pass. Nothing starts while the
-  account's first pull hasn't completed (`Server.readOnly`'s test), and a
-  start that can't be read stays unreadable: no pass, every message
-  `pending`. No command, no config key.
+  `seen <64 hex>` (`sha256` of the Message-ID): a pass has claimed this
+  message, whatever comes of it. **The claim is written, and synced,
+  before anything is fetched for the message** (D1), and a seen message
+  is never looked at again. A claim that can't be written ends the
+  account's pass there, with nothing fetched for that message and the
+  cursor where it was. So a crash, a shutdown or a failed write leaves
+  the message it was working on claimed and `pending`: the control, a
+  click. An older build ignores the line.
+- **What a fetch's time tells** (D3). A pass follows a sync, and a sync
+  follows the timer (every 30 seconds), Google's push, or the reader
+  opening or focusing the app. So a sender who watches the fetch learns
+  when a sync ran after the mail reached Gmail, and for mail a pass was
+  late to (a backlog, a listing that failed, a restart) that can be the
+  moment the app was opened. It is never a function of which message
+  was opened: a push that only carries our own tag writes kicks nothing,
+  and a seen message is never fetched for again. Accepted, and inherent
+  in fetching at arrival when arrival is the sync.
+- **Starting it** (Jordan, decision 6): by itself. Before the worker
+  runs any pass it writes `start <now>` for every account that is ready
+  and has none, so one account's long pass doesn't leave another without
+  its start (D8); an account that becomes ready later gets its start
+  before the next pass of any account. Ready is the account's first
+  pull completed (`Server.readOnly`'s test). Mail that came before the
+  start is `legacy`, as it is today, however long the start took to be
+  written. A start that can't be read stays unreadable: no pass, every
+  message `pending`. No command, no config key.
+- **A ledger write that fails is uncertain, not absent** (D7):
+  `appendLine` can have written a whole line before its sync failed. So
+  after any failed append the store reads the file again under its lock
+  and takes what it says (a start that is there counts, a second is
+  never appended, a file it then can't read is `bad`: `pending`), for
+  `start`, `seen` and generation lines alike. Memory is what the file
+  says before the next answer.
 - **Code.** `internal/prefetch` (new, stdlib only): the queue, the
   worker, the pass and the tokenizer (`scan.go`). It fetches nothing and
   runs no notmuch itself: mail comes through an interface `*web.Server`
   implements (the body it hands over is `analyze`'s, the bytes `/body`
-  sends, so the generation is the page's), and the cache through
-  `*imgstore.Store`, which gains `Prefetch`, the `seen` lines and the
-  cursor. `cmd/pneu` wires it beside the store; a client daemon and a
-  server whose store didn't open have none.
+  sends, so the generation is the page's; it reads through
+  `notmuch.Account`, never `Server.message`, which logs a Message-ID and
+  an error), and the cache through `*imgstore.Store`, which gains
+  `Prefetch`, the `seen` lines and the cursor. `cmd/pneu` wires it
+  beside the store; a client daemon and a server whose store didn't open
+  have none.
 - **The queue.** One flag per account and one worker for all of them.
   `Kick(account)` sets the flag and never blocks; a kick during the
   account's pass leaves it set, so the pass runs once more. That is the
@@ -923,49 +950,83 @@ they differ, and each difference says why.
   every account, and from `OnSynced` for a sync, a pull, or a push whose
   pull brought something (`r.Changed`): never for a push that only
   carried our own tag writes, so a keystroke starts no pass. The worker
-  runs under the server's context and is joined at shutdown; a panic in
-  a message's step is recovered there and counts as a failed try.
+  runs under the server's context and is joined at shutdown, before the
+  store closes; a panic in a message's step is recovered there and
+  counts as a failed try.
 - **The cursor** is the account's notmuch revision (`uuid` and
   `lastmod`) as read before a pass listed its messages, kept by the store
   in `<StateDir>/.at/<account>` (0600 in a 0700 directory, temp and
   rename, `O_NOFOLLOW`; `.at` is no account's name). A pass lists the ids
   with `lastmod:<cursor>..`, spam and trash included. With no cursor, one
-  that doesn't parse, or one of another database (`uuid`), it lists every
-  message: a sweep, once, which costs notmuch reads and fetches only for
-  unseen mail that came under the proxy. So the first pass after the
-  start is a sweep, and there is no ordering between writing the start
-  and reading a revision to get wrong. The cursor moves only when the
-  pass got through its whole list; a pass ended by shutdown or a notmuch
-  failure while listing leaves it, and the next kick lists again (what it
-  already handled is seen).
-- **A pass, per message id,** in this order: seen → skip, with no
-  notmuch call. Else its files' newest time (`imgstore.Newest`, read
-  from headers fetched a hundred ids to a call): before the start →
-  skip, unmarked (old mail whose tags change costs a stat, and the
-  ledger doesn't grow with it). A time that can't be read → marked seen,
-  nothing fetched: the page calls it `pending`, and a pass that can't
-  say it arrived under the proxy doesn't invent that it did. At or after
-  the start (`>=`, the comparison `State` makes) → the message is read
-  whole; no HTML body → marked seen. Else its generation and its state,
-  by the function `/body` uses (`Server.imgState`): `held` → marked
-  seen, no index, no generation line (taken out of spam later it is
-  `pending`: the control, and never `evicted`); `scanned` or `evicted` →
-  marked seen; `pending` → `Store.Prefetch` with the tokenizer's URLs,
-  then marked seen. A step that fails (notmuch, the disk) is tried once
-  more at the end of the pass and then marked seen as it is: `pending`,
-  a click. Only shutdown leaves a message unmarked.
+  that doesn't parse, one of another database (`uuid`), or one ahead of
+  the database's revision (D9), it lists every message: a sweep, which
+  costs notmuch reads and fetches only for unseen mail that came under
+  the proxy. So the first pass after the start is a sweep, and there is
+  no ordering between writing the start and reading a revision to get
+  wrong. The cursor moves only when the pass got through its whole list;
+  a pass ended by shutdown, a claim that couldn't be written, or a
+  notmuch failure while listing leaves it, and the next kick lists again
+  (what was claimed is seen).
+- **A pass** lists its ids, drops the seen ones with no notmuch call,
+  and reads the rest's headers a hundred ids to a call (an id the answer
+  lacks is gone: skipped). Then, per message, in this order:
+  1. Its files' newest time (`imgstore.Newest`), readable and before the
+     start → skipped, unclaimed: old mail whose tags change costs a
+     stat, and the ledger doesn't grow with it.
+  2. Otherwise it is **claimed** (`seen`, synced), and that is all for:
+     a time that can't be read (the page calls it `pending`; a pass that
+     can't say it arrived under the proxy doesn't invent that it did),
+     and spam or trash by the headers' tags. Held messages are claimed
+     for the whole list before any message is fetched for, so the
+     window in which a reader could take one out of spam ahead of the
+     pass is the listing, not the pass's fetches (D2).
+  3. The rest are read whole, one at a time. **One observation
+     decides** (D9): the newest time of that read's own file list, and
+     its tags, are what the state is worked out from, by the function
+     `/body` uses, handed that time and not left to read it again. A
+     time now unreadable or before the start, a message now held, no
+     HTML body, or a generation already in the ledger (`scanned`,
+     `evicted`) → nothing more. `pending` → `Store.Prefetch` with the
+     tokenizer's URLs, straight after that read.
+  A step that fails (notmuch, the store) is tried once more at the end
+  of the same pass and then left: claimed, `pending`, a click.
+- **A write of ours that takes a message out of spam or trash claims it
+  first** (D2): beside `Server.quiet`, before notmuch has the write, an
+  undo included, the ids it un-holds are marked seen if they aren't. So
+  a message that was held when it arrived and that no pass had reached
+  is not fetched for because the reader rescued it. If the claim can't
+  be written the tag write goes ahead and a fixed line is logged. What
+  this doesn't cover is a tag changed outside pneu (Gmail's own page)
+  before a pass saw the message: a pass has only the tags it finds, and
+  takes a message it first sees out of spam as one that arrived so.
 - **`Store.Prefetch(ctx, account, gen, content, urls)`** is a `Load`
-  that starts, without `retry`, and waits for every fetch it joined to
-  return, not three seconds: the same `start`, the same occurrence test
-  against the content, the same coalescing with a POST's work, the same
-  budgets and `MaxQueued`. When they have returned it commits the index
-  if the generation has none on disk, an empty one if need be, and only
-  then writes the generation's ledger line; it holds its reference on
-  the generation from the load to the line, so eviction can't take the
-  directory between the two. Shutdown, or a commit or ledger write that
-  fails, ends it with no line. What a budget, a full queue or `busy`
-  left unfetched is not an error: the line is written, and those URLs
-  wait for a click.
+  that starts, without `retry`, and waits, holding no lock, for every
+  call it started or joined to return, not three seconds (D15): the same
+  `start`, the same occurrence test against the content, the same
+  coalescing with a POST's work, the same budgets and `MaxQueued`. Then,
+  under the generation's lock and without letting it go: it commits the
+  index, always (an empty one when nothing was admitted), synced with
+  its directory, and writes the generation's ledger line. Eviction
+  renames a directory only under that lock, so it can't come between
+  the two (D4: a reference alone doesn't stop `evict`); one that came
+  before finds the generation empty in memory, and the commit writes
+  that. The cache is measured and eviction run only after the lock is
+  let go. **No line** if shutdown began, if the commit or the ledger
+  write failed, or if any call it waited for ended in a storage failure
+  (a file or an index that couldn't be written: `run` marks the call so,
+  apart from `budget`, `busy` and a full queue, which are not errors;
+  D6). What a budget, a full queue or `busy` left unfetched waits for a
+  click, and the line is written. A click's retry that starts while
+  `Prefetch` waits is its own call and doesn't hold the line up.
+- **`State` looks under the generation's lock** (D5). An unreadable
+  index is replaced by renaming its directory aside and making an empty
+  one, and between the two the directory isn't there: `State`, which
+  reads that as `evicted`, takes the generation's lock for the look, so
+  no answer is given from inside a replacement. Before 4d nothing was in
+  a ledger and this couldn't matter. A replacement that dies between the
+  rename and the new directory does leave a recorded generation with no
+  directory, and it then reads as `evicted`, as its bytes are in fact
+  gone. Accepted.
 - **What a message's state is while its pass runs:** `pending`, until
   the ledger line. `/body` sends what the index has committed so far
   (it is `dirty` then), so an open mid-pass paints the images already
@@ -973,33 +1034,51 @@ they differ, and each difference says why.
   decision 7): the server starts nothing for `auto` unless the state is
   `legacy` or `evicted`, so this ask only joins the pass's fetches in
   flight (`more` while one it named is running) and the page paints once
-  more when they return. With nothing in flight the answer is immediate
-  and the control stays. A click then is a POST like any other: it joins
-  what is in flight, starts what has no entry, and the pass, when it
-  comes to the message, finds those entries and starts nothing twice.
-  This is piece 2's change to app.js (`startImages`), on the desk and
-  the phone; the handler is unchanged.
+  more when they return. It is a bounded join, the page's existing five
+  asks of three seconds (D12): with nothing in flight the answer is
+  immediate, and past the bound the control stays and a fetch that
+  returns later shows at the next open. A click then is a POST like any
+  other: it joins what is in flight, starts what has no entry, and the
+  pass, when it comes to the message, finds those entries and starts
+  nothing twice. This is piece 2's change to app.js (`startImages`), on
+  the desk and the phone; the handler is unchanged.
 - **The tokenizer** (`prefetch.URLs(html) []string`): one forward pass
-  over the bytes, no regular expression, each byte looked at a bounded
-  number of times; at most 100 distinct URLs, in document order, the
-  scan ending at the hundredth. It aims at what the page's control would
-  ask for (`unmapped`, 4c), so a message a pass handled opens with no
-  control; where it can't tell, it says nothing.
-  - Markup: a comment to `-->`; `<!…>` and `<?…>` to `>`; an end tag to
-    `>`; a start tag's name, ASCII-lowercased, and its attributes: a
-    name, then `=` and a value in double quotes, single quotes or
-    neither (to whitespace or `>`); the first of a repeated name wins.
-    After `script`, `textarea`, `title`, `template`, `noscript`, `xmp`,
-    `iframe`, `noembed` and `noframes` everything to that element's end
-    tag is skipped; `<style>`'s text to `</style` is read as CSS;
-    `plaintext` ends the scan. An unterminated quote, comment or one of
-    those elements ends the scan there, keeping what was found before.
-  - A value is decoded once before use, a reference only when it ends
-    in `;` (`&amp;`, `&#38;`, `&#x26;`, each handed to
-    `html.UnescapeString` alone), then trimmed of ASCII whitespace.
-    Anything else stays as written: in an attribute a browser leaves
-    `&timestamp=` alone, and Go's `UnescapeString` over the whole value
-    would make it `×tamp=`. A `<style>`'s text is not decoded.
+  over the bytes, no regular expression; at most 100 distinct URLs, in
+  document order, the scan ending at the hundredth. Every cursor only
+  advances (D14): a candidate that fails consumes the run it examined,
+  or ends the scan; nothing searches again from inside a run already
+  searched (an `&` to its `;`, a `url(` to its `)`, a raw-text element
+  or a comment to its end, a block to its brace), and a tag's attributes
+  are parsed once, before the pixel and srcset decisions. It aims at
+  what the page's control would ask for (`unmapped`, 4c), so a message
+  a pass handled opens with no control; where it can't tell, it says
+  nothing.
+  - Markup: a comment to `-->`; `<!…>` and `<?…>` to `>`; a start tag's
+    name, ASCII-lowercased, and its attributes: a name, then `=` and a
+    value in double quotes, single quotes or neither (to whitespace or
+    `>`); the first of a repeated name wins. An end tag is read the same
+    way, quotes and all, and gives nothing (D11). After `script`,
+    `textarea`, `title`, `template`, `noscript`, `xmp`, `iframe`,
+    `noembed` and `noframes` everything to that element's end tag is
+    skipped; `<style>`'s text to its end tag is read as CSS; an end tag
+    here is `</` and the name, any case, followed by whitespace, `/` or
+    `>`. `plaintext` ends the scan. An unterminated quote, comment or
+    one of those elements ends the scan there, keeping what was found
+    before.
+  - **A value is decoded as an attribute is, or the candidate is
+    declined** (D10). Go's `html.UnescapeString` decodes as text does:
+    over a whole value it turns `&timestamp=` into `×tamp=`, which no
+    browser does in an attribute, and the image would be kept under a
+    spelling the page never asks for. So, at each `&`: `&amp;` is `&`;
+    `&#…;` and `&#x…;`, digits only, are that character (the one token
+    handed to `html.UnescapeString`, declined if it comes back
+    unchanged); `&` and then letters and digits, none or more, and then
+    `=` stays as written, as does an `&` no letter or digit follows;
+    anything else (another named reference, a name that runs to the
+    value's end or to any other character) declines the candidate: a
+    browser decodes some of those and not others, by a table the
+    standard library doesn't export. Then ASCII whitespace is trimmed.
+    A `<style>`'s text is not decoded.
   - Taken, when the value starts with `https://` (ASCII, any case), is
     at most 2,048 bytes of valid UTF-8 and holds no ASCII whitespace or
     control: `img[src]`; an `img`'s first `srcset` candidate, only when
@@ -1010,9 +1089,12 @@ they differ, and each difference says why.
     a `<source>` (the bullet above listed it; the page as built never
     asks for one, and its picture shows the image's own `src`), never
     an `image-set()` string.
-  - CSS: comments set aside (an unterminated one ends that text),
-    strings outside `url(` skipped with their escapes, an `@font-face`
-    block skipped to its closing brace and an `@import` to its `;`.
+  - CSS (D11): comments set aside (an unterminated one ends that text),
+    strings outside `url(` skipped with their escapes. An at-rule's
+    prelude, from its `@` to its `{` or `;`, gives nothing (`@import`,
+    `@namespace`), and an `@font-face` block is skipped to its closing
+    brace. A declaration whose property starts with `--` gives nothing:
+    the page asks for a custom property's URL only where it is used.
     `url(`, any case, not part of a longer name; its argument quoted or
     bare; one holding a backslash, or bare with whitespace, a quote or
     a parenthesis inside, is not taken.
@@ -1026,10 +1108,9 @@ they differ, and each difference says why.
     guess can be wrong one way, an image the page would have shown,
     which costs a click.
   - It will disagree with the browser (foreign content, a nested
-    `template`, a reference without its `;`). A miss waits for the
-    control; an extra is one GET inside the budgets, to a URL the
-    message wrote, and still passes `start`'s occurrence test or isn't
-    fetched.
+    `template`). A miss waits for the control; an extra is one GET
+    inside the budgets, to a URL the message wrote, and still passes
+    `start`'s occurrence test or isn't fetched.
 - **Logs:** a fixed line naming the account and counts, never a
   Message-ID, a URL or an error's words. Nothing in status.json, no SSE
   event when a pass ends.
@@ -1043,14 +1124,18 @@ they differ, and each difference says why.
   `https://<name>:<port>/img/<account>/<gen>/
   https://<name>:<port>/part/<account>/<msgid>/ data:`: never a scheme
   source, no host but the listener's own with its port, either prefix
-  only when valid, and with no valid part prefix an attachment's frame
-  still names `data:` alone. The page asks as the desk's does: by itself
-  for `legacy` and `evicted` (Jordan, decision 8: the phone as the desk)
-  and, joining only, for `pending`; "Load N images" for the rest; an
-  HTML or Markdown attachment's frame on a tap. `GET /img` there is what
-  it is on the desk: one `Sec-Fetch-Dest: image` or a 403, the canonical
-  path or a 404, a whole 200 under `part-sandbox`, never a redirect, and
-  the phone's `HEAD` and `none`-navigation rules are not widened for it.
+  only when valid. **An attachment's frame with no valid part prefix
+  gets no image base either** (D13), on the desk too: the viewer gives a
+  frame its image base, its control and its ask only once
+  `partBaseFor` has taken the prefix its link gave, so such a frame
+  names `data:` alone, as the rule has it, by construction and not by a
+  mode. The page asks as the desk's does: by itself for `legacy` and
+  `evicted` (Jordan, decision 8: the phone as the desk) and, joining
+  only, for `pending`; "Load N images" for the rest; an HTML or Markdown
+  attachment's frame on a tap. `GET /img` there is what it is on the
+  desk: one `Sec-Fetch-Dest: image` or a 403, the canonical path or a
+  404, a whole 200 under `part-sandbox`, never a redirect, and the
+  phone's `HEAD` and `none`-navigation rules are not widened for it.
   `POST /img` is a phone mutation like `/tag`: the listener's Origin,
   `same-origin`, the cookie. What the threat model gains: a message
   still can't make the browser ask the listener, or anything else on the
@@ -1063,6 +1148,14 @@ they differ, and each difference says why.
   arrived under the proxy still gives none; old and evicted mail now
   tells its sender the open's time from the server's address, as on the
   desk, by decision 8.
+- **Declined at the design review.** The occurrence test's own decoding
+  (`occur.go`, Go's text decoding over the whole content) is left as
+  4b built it: a URL that mixes `&amp;` with a bare `&times…` or
+  another legacy name occurs in neither spelling and loads neither at
+  arrival nor on a click. Changing what a POST may ask for is not this
+  step's. A power cut can still lose an image's bytes behind a synced
+  index (a mapped image that 404s until evicted); only the index and
+  its directory are synced before the line.
 
 ## Order
 
