@@ -420,10 +420,12 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   but `page-phone-callout`: neither implements `-webkit-touch-callout`, so
   it is skipped in both, pinned in run.sh's inventories, never passed.
 
-- `worker-only-script`, `-alias`, `-own-policy`, `-cookieless`,
-  `-policy-blocks`, `-page-policy`, `-desk-unregisters`,
-  `-phone-tripwire`: the phone's one service worker
-  (docs/phone.md "As built: step 5a"), in a second load of their own,
+- `worker-only-script`, `-alias`, `-own-policy`, `-shell-script`,
+  `-cookieless`, `-policy-blocks`, `-shell-policy`, `-page-policy`,
+  `-shell-page-policy`, `-mail-frame`, `-desk-unregisters`,
+  `-phone-tripwire`: the phone's two service workers, push
+  (docs/phone.md "As built: step 5a") and the shell's
+  (docs/phone-local.md "As built: 1b"), in a second load of their own,
   `harness.html?only=workers`, in real time: the worker runs in the
   engine's worker process, which Chromium's virtual time doesn't wait
   for. That load's event is held by a frame run.sh's server answers
@@ -431,30 +433,58 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   so `--dump-dom` dumps after them. run.sh's harness origin plays the
   phone listener's worker gate, first, as the listener does: a request
   carrying `Service-Worker` goes on only as exactly
-  `/phone/push/worker.js` (the shipped script) or `sw-probe.js`, no
-  query, saying exactly `script` (404 otherwise); then without the
-  harness's cookie (the listener's session) 403, else the script with
-  the headers `worker-headers.json` records (`TestHarnessWorkerHeaders`
-  pins it to what the listener sends). The worker's path without the
-  header is 404. Each is logged for run.sh, which fails the run if the
-  shipped worker was never fetched as a worker, anything else was
-  served as one, or the gate never refused `worker.js?x` and the
-  cookieless fetch. The checks: only that script registers (a page's
-  own script and a scope wider than its directory don't); the worker's
-  path with a query doesn't, and the registration there stays; without
-  the cookie the worker doesn't register; the shipped
+  `/phone/push/worker.js` or `/phone/app/worker.js` (the shipped
+  scripts), `sw-probe.js` or `sw-shell-probe.js`, no query, saying
+  exactly `script` (404 otherwise); then without the harness's cookie
+  (the listener's session) 403, else the script with the headers
+  `worker-headers.json` records for its worker (`TestHarnessWorkerHeaders`
+  pins them to what the listener sends): the push worker's
+  (`phone-worker`) for it and `sw-probe.js`, the shell's
+  (`phone-shell-worker`, `no-store`, no `Service-Worker-Allowed`) for it
+  and `sw-shell-probe.js`. The shell's script is its template with a
+  manifest in its mark, as the server writes it, listing one stand-in
+  document, `/phone/app/`, which the server answers with the bytes the
+  manifest names, so the worker installs (its caching is
+  `TestShellWorkerBrowser`'s, not the corpus's). A worker's path without
+  the header is 404. Each is logged for run.sh, which fails the run if
+  either shipped worker was never fetched as a worker, anything else was
+  served as one, or the gate never refused, for each worker, its path
+  with `?x`, the cookieless fetch, and the page's own fetch without the
+  header. The checks: only the push script registers (a page's own
+  script and a scope wider than its directory don't); either worker's
+  path with a query doesn't, the registration there stays, and either
+  path fetched without the header is 404; the shell's script registers
+  at `/phone/app/` beside the push worker, and not at `/`, `/phone/` or
+  `/phone/push/`; without the cookie neither registers; the shipped push
   worker's probe finds eval refused under its policy; `sw-probe.js`,
-  under the same headers, has `fetch`, `importScripts` and eval refused
-  (its targets aren't the harness's files, so one arriving is a stray);
-  `sw-page.html`, served under the phone page's own policy, can register
-  only that script at its scope and make no dedicated worker; the desk's
-  `app-list.html` unregisters everything; the phone's
-  `app-phone-list.html` leaves exactly the allowed registration and says
-  so. WebKit's service worker API refuses a srcdoc document, so these
+  under the push worker's headers, has `fetch`, `importScripts` and eval
+  refused; `sw-shell-probe.js`, under the shell's, has `importScripts`
+  from its own origin and from the https server's (`remote.test`, which
+  the workers load reaches in both engines, so a request that went
+  would be answered), eval, and a `no-cors` fetch of that origin
+  refused, and a fetch of its own origin answered 200 (the targets
+  aren't the harness's files, so one arriving is a stray, and run.sh
+  names any that reached the https server); `sw-page.html`, served under
+  the phone page's own policy, can register only the push script at its
+  scope, not the shell's, and make no dedicated worker, and
+  `sw-shell-page.html`, the same page under the shell's policy (less
+  `frame-ancestors`, which would refuse the harness's frame), can
+  register exactly the two, each at its scope, and nothing else; a mail
+  frame registers neither worker, as assembled (parts-only, as on the
+  phone) and with a `<script>`, an `onerror`, an SVG `onload` and a
+  `<link rel=serviceworker>` written back into its document after
+  assembly under the shipped sandbox, nothing runs (in WebKit a srcdoc
+  document has no service worker API at all, so there that holds twice
+  over); the desk's `app-list.html` unregisters everything, both workers
+  included; the phone's `app-phone-list.html`, with both workers and a
+  stray of each script at a narrower scope (`/phone/push/x/`,
+  `/phone/app/x/`), leaves exactly the two allowed registrations and
+  says it removed the strays. WebKit's service worker API refuses a srcdoc document, so these
   pages load at real URLs (`/testdata/hostile/page/<file>`), run.sh's
   server putting `page-shim.js` (the harness's `pageShim`) ahead of their
   scripts. In Chromium an `update()` never settles while the load is
-  held, so the phone check is last and nothing waits on one.
+  held, so the phone check is last and nothing waits on one. Both engines
+  run every worker check; none is in either inventory.
 
 `harness-pixel.svg` stands in for a message part, served only at
 `/part/personal/m%40hostile.test/harness-pixel.svg` (and a 1×1 GIF for a mapped
@@ -509,7 +539,7 @@ mapped image of a case's or a check's own generation, the one part, else
 Run it with `go test -count=1 ./testdata/hostile` (`./...` skips testdata), which runs
 both engines and skips one that isn't installed, or directly. The test reads
 every file in `testdata` and `web`, the trees run.sh links into the served
-site, and `internal/web/templates`, which holds the worker script its
+site, and `internal/web/templates`, which holds the two worker scripts its
 server answers, so Go's cache keys on what the browsers are served and a
 change there reruns it; `-count=1` reruns it
 regardless;

@@ -14,8 +14,8 @@ import (
 // served reads every file run.sh serves, runs or hands its servers: the
 // trees it links into the served site (testdata, this directory with the
 // harness pages, the cases, run.sh and webkit.py among it, and web, with
-// web/static), and internal/web/templates, which holds the phone's worker
-// script its server answers as the shipped one. The browsers read them,
+// web/static), and internal/web/templates, which holds the phone's two
+// worker scripts its server answers as the shipped ones. The browsers read them,
 // not this process, so without it Go's test cache keys on none of them
 // and replays a pass as (cached) after mailframe.js changes. A file this
 // process opens is part of the cache's key. Only regular files: a FIFO

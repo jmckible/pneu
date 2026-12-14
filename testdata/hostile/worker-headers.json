@@ -5,6 +5,21 @@
  "page": {
   "csp": "script-src 'self'; object-src 'none'; base-uri 'none'; worker-src {origin}/phone/push/worker.js"
  },
+ "shell": {
+  "headers": {
+   "Cache-Control": "no-store",
+   "Content-Security-Policy": "default-src 'none'; connect-src 'self'",
+   "Content-Type": "text/javascript; charset=utf-8",
+   "Cross-Origin-Resource-Policy": "same-origin",
+   "Referrer-Policy": "no-referrer",
+   "X-Content-Type-Options": "nosniff"
+  },
+  "path": "/phone/app/worker.js",
+  "scope": "/phone/app/"
+ },
+ "shellPage": {
+  "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src {origin}/phone/push/worker.js {origin}/phone/app/worker.js; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+ },
  "worker": {
   "headers": {
    "Cache-Control": "no-store",

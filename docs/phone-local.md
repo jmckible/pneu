@@ -775,5 +775,21 @@ a blank page (the case is under "Whole at every launch").
   Chromium fails the test; WebKitGTK's two missing capabilities are
   named skips: the finger (no touch input) and which answers came from
   the worker.
-- **Not yet:** the corpus's worker load doesn't cover the shell's worker
-  (its harness is another branch's now). The store and erase are step 2.
+- **In the corpus:** the hostile corpus's worker load
+  (`harness.html?only=workers`, testdata/hostile/README.md) covers both
+  workers, in Chromium and in WebKitGTK, with no skipped check. Its gate
+  serves the shell's script with the headers the listener sends for it
+  (`phone-shell-worker`, `no-store`, no `Service-Worker-Allowed`; pinned
+  in `worker-headers.json` by `TestHarnessWorkerHeaders`), and its
+  manifest lists a stand-in document, so it installs. The script
+  registers at `/phone/app/` beside the push worker, and nowhere wider.
+  A query, a missing cookie, or no `Service-Worker` header is refused
+  at the gate, as the push worker's is. A probe served under the same
+  policy can fetch its own origin, and nothing else: importScripts
+  (either origin), eval, and a fetch of another origin are refused, and
+  that origin, which would answer, is never asked. Only the shell's
+  policy, not the phone page's, lets a page register the script. A mail
+  frame registers neither worker, as assembled or with the ways in
+  written back after assembly. The desk's page removes both, and the
+  phone's list page keeps both and removes a stray of each at a
+  narrower scope. The store and erase are step 2.

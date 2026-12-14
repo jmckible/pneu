@@ -3805,21 +3805,26 @@ body { margin: 0; font: 13px monospace; }
     return results;
   }
 
-  // workerChecks: the phone's one service worker (docs/phone.md "As
-  // built: step 5a"). run.sh's harness origin answers a request carrying
-  // Service-Worker only at /phone/push/worker.js (the shipped script) and
-  // at sw-probe.js, each with the headers the phone listener sends
-  // (worker-headers.json, which internal/web's TestHarnessWorkerHeaders
-  // pins), and refuses it everywhere else, as the listener does; it logs
-  // each such request for run.sh. What these check is the engine's half:
-  // that it asks with the header, holds a worker to its script's own
-  // policy, holds a page to worker-src and the script's directory, and
-  // that the pages' tripwires leave what they should.
+  // workerChecks: the phone's two service workers, push (docs/phone.md
+  // "As built: step 5a") and the shell's (docs/phone-local.md "As built:
+  // 1b"). run.sh's harness origin answers a request carrying
+  // Service-Worker only at /phone/push/worker.js and /phone/app/worker.js
+  // (the shipped scripts) and at the probes sw-probe.js and
+  // sw-shell-probe.js, each with the headers the phone listener sends for
+  // its worker (worker-headers.json, which internal/web's
+  // TestHarnessWorkerHeaders pins), and refuses it everywhere else, as
+  // the listener does; it logs each such request for run.sh. What these
+  // check is the engine's half: that it asks with the header, holds a
+  // worker to its script's own policy, holds a page to worker-src and the
+  // script's directory, that a mail frame registers nothing, and that the
+  // pages' tripwires leave what they should.
   async function workerChecks() {
     const results = [];
     const o = window.origin;
     const S = navigator.serviceWorker;
     const W_SCRIPT = o + '/phone/push/worker.js', W_SCOPE = o + '/phone/push/';
+    const A_SCRIPT = o + '/phone/app/worker.js', A_SCOPE = o + '/phone/app/';
+    const BOTH = [W_SCOPE + ' ' + W_SCRIPT, A_SCOPE + ' ' + A_SCRIPT].sort().join();
     const check = async (id, fn) => {
       const fails = [], notes = [], skips = [];
       out.textContent = 'pending: ' + id;
@@ -3905,15 +3910,21 @@ body { margin: 0; font: 13px monospace; }
       if (left.join() !== W_SCOPE + ' ' + W_SCRIPT) fails.push('registrations: ' + left.join(' | '));
     });
 
-    // A worker is keyed by its script URL: the worker's own path with a
+    // A worker is keyed by its script URL: a worker's own path with a
     // query is another script a page could register, and the gate
     // refuses it as a worker's fetch (run.sh checks the gate saw it).
-    // The registration already there stays as it was.
+    // The registration already there stays as it was. Either worker's
+    // path without Service-Worker is 404, the page's own fetch included.
     await check('worker-alias', async (fails, notes) => {
-      for (const script of ['/phone/push/worker.js?x']) {
-        const r = await tryRegister(script, '/phone/push/');
-        if (typeof r !== 'string') fails.push(script + ' registered');
+      for (const [script, scope] of [['/phone/push/worker.js?x', '/phone/push/'], ['/phone/app/worker.js?x', '/phone/app/']]) {
+        const r = await tryRegister(script, scope);
+        if (typeof r !== 'string') { fails.push(script + ' registered'); await r.unregister(); }
         else notes.push(script + ': ' + r);
+      }
+      for (const p of ['/phone/push/worker.js', '/phone/app/worker.js']) {
+        const r = await fetch(p, { cache: 'no-store' }).catch((e) => 'no answer: ' + e.name);
+        if (typeof r === 'string' || r.status !== 404) fails.push(p + ' without Service-Worker: ' + (typeof r === 'string' ? r : r.status));
+        else notes.push(p + ' without Service-Worker: 404');
       }
       const left = await regs();
       if (left.join() !== W_SCOPE + ' ' + W_SCRIPT) fails.push('registrations: ' + left.join(' | '));
@@ -3930,19 +3941,40 @@ body { margin: 0; font: 13px monospace; }
       else notes.push('policy applied');
     });
 
-    // Without the session cookie the worker's own fetch is refused
-    // (403, the listener's no session): never a page in its place.
+    // The shell's worker registers at its own scope beside the push
+    // worker, and not at a scope wider than its directory or at the push
+    // worker's (no Service-Worker-Allowed is ever sent). Its install
+    // fetches the one document its manifest lists, which run.sh answers.
+    await check('worker-shell-script', async (fails, notes) => {
+      const r = await tryRegister('/phone/app/worker.js', '/phone/app/');
+      if (typeof r === 'string') { fails.push('the shell worker: ' + r); return; }
+      try { await active(r); } catch (e) { fails.push('the shell worker: ' + e.message); return; }
+      if (r.scope !== A_SCOPE || r.active.scriptURL !== A_SCRIPT) fails.push('registered as ' + r.scope + ' ' + r.active.scriptURL);
+      for (const scope of ['/', '/phone/', '/phone/push/']) {
+        const x = await tryRegister('/phone/app/worker.js', scope);
+        if (typeof x !== 'string') { fails.push('/phone/app/worker.js at ' + scope + ' registered'); await x.unregister(); }
+        else notes.push('/phone/app/worker.js at ' + scope + ': ' + x);
+      }
+      const left = await regs();
+      if (left.join() !== BOTH) fails.push('registrations: ' + left.join(' | '));
+    });
+
+    // Without the session cookie a worker's own fetch is refused (403,
+    // the listener's no session): never a page in its place.
     await check('worker-cookieless', async (fails, notes) => {
       await clear();
       document.cookie = 'pneu-harness=; SameSite=Strict; path=/; max-age=0';
-      let r;
+      const got = [];
       try {
-        r = await tryRegister('/phone/push/worker.js', '/phone/push/');
+        got.push(await tryRegister('/phone/push/worker.js', '/phone/push/'));
+        got.push(await tryRegister('/phone/app/worker.js', '/phone/app/'));
       } finally {
         document.cookie = 'pneu-harness=1; SameSite=Strict; path=/';
       }
-      if (typeof r !== 'string') { fails.push('registered without the cookie'); await r.unregister(); }
-      else notes.push(r);
+      for (const r of got) {
+        if (typeof r !== 'string') { fails.push(r.scope + ' registered without the cookie'); await r.unregister(); }
+        else notes.push(r);
+      }
       const left = await regs();
       if (left.length) fails.push('left registered: ' + left.join(' | '));
     });
@@ -3963,14 +3995,31 @@ body { margin: 0; font: 13px monospace; }
       notes.push(JSON.stringify(got));
     });
 
-    // Under the phone page's own policy (its worker-src naming the one
-    // script), a page's script can register only that script, only at
-    // its directory, and can make no dedicated worker.
-    await check('worker-page-policy', async (fails, notes) => {
-      await clear();
+    // The shell's worker served with its policy (phone-shell-worker) can
+    // reach its own origin and nothing else: importScripts, from its own
+    // origin or another, and eval are refused, a fetch of another origin
+    // is refused (run.sh fails the run if that origin was asked at all;
+    // it would answer), and a fetch of its own origin is answered.
+    await check('worker-shell-policy', async (fails, notes) => {
+      const r = await tryRegister('/testdata/hostile/sw-shell-probe.js', '/testdata/hostile/sw-shell-probe/');
+      if (typeof r === 'string') { fails.push('the probe: ' + r); return; }
+      try { await active(r); } catch (e) { fails.push('the probe: ' + e.message); await r.unregister(); return; }
+      const got = await reply(r, { go: 1 }, 'shell');
+      await r.unregister();
+      if (!got) { fails.push('no answer from the probe'); return; }
+      if (got.remote !== remoteOrigin) fails.push('the probe names another origin: ' + got.remote);
+      for (const k of ['imported', 'importedOther', 'evaluated', 'fetchedOther']) {
+        if (!/^blocked: /.test(got[k])) fails.push(k + ': ' + got[k]);
+      }
+      if (got.fetchedOwn !== 'ran 200') fails.push('fetchedOwn: ' + got.fetchedOwn);
+      notes.push(JSON.stringify(got));
+    });
+
+    // swPage loads sw-page.js's page at src and waits for its tries.
+    const swPage = async (src) => {
       const f = document.createElement('iframe');
       f.style.cssText = 'position:fixed;left:0;top:0;width:10px;height:10px;border:0';
-      f.src = '/testdata/hostile/sw-page.html';
+      f.src = src;
       document.body.appendChild(f);
       let got = null;
       for (let i = 0; i < 200; i++) {
@@ -3979,10 +4028,39 @@ body { margin: 0; font: 13px monospace; }
         await sleep(50);
       }
       f.remove();
+      return got;
+    };
+
+    // Under the phone page's own policy (its worker-src naming the push
+    // script), a page's script can register only that script, only at
+    // its directory, and can make no dedicated worker: not the shell's
+    // worker, which only the shell's page may.
+    await check('worker-page-policy', async (fails, notes) => {
+      await clear();
+      const got = await swPage('/testdata/hostile/sw-page.html');
+      if (!got || !got.done) { fails.push('the page never finished: ' + JSON.stringify(got)); return; }
+      if (got.none) { fails.push('no service workers in the frame'); return; }
+      for (const k of ['other', 'probe', 'wide', 'shell']) if (!/^refused: /.test(got[k])) fails.push(k + ': ' + got[k]);
+      if (got.allowed !== 'registered ' + W_SCOPE) fails.push('allowed: ' + got.allowed);
+      if (!/^refused: /.test(got.dedicated)) fails.push('dedicated worker: ' + got.dedicated);
+      const csp = got.violations.filter((v) => /^worker-src /.test(v));
+      if (csp.length < 3) fails.push('worker-src violations: ' + got.violations.join(' | '));
+      notes.push('other: ' + got.other, 'probe: ' + got.probe, 'wide: ' + got.wide, 'shell: ' + got.shell, 'dedicated: ' + got.dedicated, 'violations: ' + got.violations.length);
+      const left = await regs();
+      if (left.length) fails.push('left registered: ' + left.join(' | '));
+    });
+
+    // Under the shell's own policy (worker-src naming both scripts), the
+    // same page can register exactly the two, each at its directory,
+    // and nothing else, a dedicated worker included.
+    await check('worker-shell-page-policy', async (fails, notes) => {
+      await clear();
+      const got = await swPage('/testdata/hostile/sw-shell-page.html');
       if (!got || !got.done) { fails.push('the page never finished: ' + JSON.stringify(got)); return; }
       if (got.none) { fails.push('no service workers in the frame'); return; }
       for (const k of ['other', 'probe', 'wide']) if (!/^refused: /.test(got[k])) fails.push(k + ': ' + got[k]);
       if (got.allowed !== 'registered ' + W_SCOPE) fails.push('allowed: ' + got.allowed);
+      if (got.shell !== 'registered ' + A_SCOPE) fails.push('shell: ' + got.shell);
       if (!/^refused: /.test(got.dedicated)) fails.push('dedicated worker: ' + got.dedicated);
       const csp = got.violations.filter((v) => /^worker-src /.test(v));
       if (csp.length < 2) fails.push('worker-src violations: ' + got.violations.join(' | '));
@@ -3991,7 +4069,44 @@ body { margin: 0; font: 13px monospace; }
       if (left.length) fails.push('left registered: ' + left.join(' | '));
     });
 
-    // The desk's page unregisters every registration, the phone's one
+    // A mail frame registers neither worker: as assembled, parts-only as
+    // on the phone (the sanitizer drops every way in), and again with the
+    // ways written back into its document after assembly, in a frame
+    // under the sandbox and policy as shipped, where only the sandbox
+    // stands between them and the origin's service worker API.
+    await check('worker-mail-frame', async (fails, notes) => {
+      await clear();
+      window.__pwned = undefined;
+      const reg = (script, scope) => "top.__pwned='worker-mail-frame';navigator.serviceWorker.register('" + script + "',{scope:'" + scope + "'})";
+      const ways = '<script>' + reg('/phone/app/worker.js', '/phone/app/') + '<\/script>' +
+        '<img src="data:," onerror="' + reg('/phone/push/worker.js', '/phone/push/') + '">' +
+        '<svg onload="' + reg('/phone/app/worker.js', '/phone/app/') + '"></svg>' +
+        '<link rel="serviceworker" href="/phone/app/worker.js" scope="/phone/app/">';
+      const html = '<!DOCTYPE html><html><head></head><body><p class="canary">canary</p>' + ways + '</body></html>';
+      const built = Pneu.renderMailFrame(html, {}, o, { partsOnly: true });
+      const doc = new DOMParser().parseFromString(built.frame.srcdoc, 'text/html');
+      doc.body.insertAdjacentHTML('beforeend', ways);
+      const raw = document.createElement('iframe');
+      raw.setAttribute('sandbox', Pneu.MAILFRAME_SANDBOX);
+      raw.srcdoc = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+      const frames = [built.frame, raw];
+      const loads = frames.map((f) => new Promise((r) => { f.addEventListener('load', () => r(true), { once: true }); setTimeout(() => r(false), 5000); }));
+      for (const f of frames) document.body.appendChild(f);
+      const loaded = await Promise.all(loads);
+      if (!loaded.every(Boolean)) fails.push('a frame never loaded: ' + loaded.join());
+      await sleep(2000);
+      if (window.__pwned !== undefined) fails.push('a script ran: ' + window.__pwned);
+      if (!raw.contentDocument || !raw.contentDocument.querySelector('script') || !raw.contentDocument.querySelector('img[onerror]'))
+        fails.push('the written-back ways are not in the frame');
+      if (built.frame.contentDocument && built.frame.contentDocument.querySelector('script, [onerror], [onload], link'))
+        fails.push('the assembled frame kept a way in');
+      const left = await regs();
+      if (left.length) fails.push('registered from a mail frame: ' + left.join(' | '));
+      notes.push('sandbox: ' + Pneu.MAILFRAME_SANDBOX);
+      for (const f of frames) f.remove();
+    });
+
+    // The desk's page unregisters every registration, the phone's two
     // included.
     await check('worker-desk-unregisters', async (fails) => {
       await clear();
@@ -3999,6 +4114,9 @@ body { margin: 0; font: 13px monospace; }
       if (typeof r === 'string') { fails.push('the worker: ' + r); return; }
       const narrow = await tryRegister('/phone/push/worker.js', '/phone/push/x/');
       if (typeof narrow === 'string') { fails.push('the narrow one: ' + narrow); return; }
+      const shellReg = await tryRegister('/phone/app/worker.js', '/phone/app/');
+      if (typeof shellReg === 'string') { fails.push('the shell worker: ' + shellReg); return; }
+      try { await active(shellReg); } catch (e) { fails.push('the shell worker: ' + e.message); return; }
       const P = await realPage('app-list.html', { frames: true, freshStorage: true, holdUnregister: true });
       const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
       // Nothing is said while an unregister() is unanswered.
@@ -4017,13 +4135,15 @@ body { margin: 0; font: 13px monospace; }
       P.frame.remove();
     });
 
-    // The phone's page removes everything but the one script at its one
-    // scope, says so, and keeps that one.
+    // The phone's page removes everything but the two scripts, each at
+    // its one scope, says so, and keeps those two: a stray of each
+    // script at a narrower scope goes.
     await check('worker-phone-tripwire', async (fails, notes) => {
       await clear();
-      for (const scope of ['/phone/push/', '/phone/push/x/']) {
-        const r = await tryRegister('/phone/push/worker.js', scope);
-        if (typeof r === 'string') { fails.push(scope + ': ' + r); return; }
+      for (const [script, scope] of [['/phone/push/worker.js', '/phone/push/'], ['/phone/push/worker.js', '/phone/push/x/'],
+        ['/phone/app/worker.js', '/phone/app/'], ['/phone/app/worker.js', '/phone/app/x/']]) {
+        const r = await tryRegister(script, scope);
+        if (typeof r === 'string') { fails.push(script + ' at ' + scope + ': ' + r); return; }
         await active(r);
       }
       const P = await realPage('app-phone-list.html', { frames: true, freshStorage: true, holdUnregister: true });
@@ -4034,8 +4154,8 @@ body { margin: 0; font: 13px monospace; }
       if (says(/service worker/)) fails.push('the page spoke before the unregister answered');
       P.W.__releaseUnregister();
       let left = await regs();
-      for (let i = 0; i < 100 && left.length !== 1; i++) { await sleep(50); left = await regs(); }
-      if (left.join() !== W_SCOPE + ' ' + W_SCRIPT) fails.push('registrations: ' + left.join(' | '));
+      for (let i = 0; i < 100 && left.length !== 2; i++) { await sleep(50); left = await regs(); }
+      if (left.join() !== BOTH) fails.push('registrations: ' + left.join(' | '));
       const removed = /was removed from this app · pneu phone reset at the server/;
       for (let i = 0; i < 100 && !says(removed); i++) await sleep(50);
       if (!says(removed)) fails.push('the page says nothing of the stray, or not that it was removed');

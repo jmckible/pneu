@@ -448,10 +448,11 @@ func (d *discard) Header() http.Header         { return d.h }
 func (d *discard) Write(b []byte) (int, error) { return len(b), nil }
 func (d *discard) WriteHeader(int)             {}
 
-// The hostile corpus serves the worker, and a phone page's policy, with
-// the headers the phone listener sends (testdata/hostile/worker-headers.json;
-// run.sh's server replays them, the page's worker-src naming the harness's
-// own origin in place of {origin}). Rewritten with -update-harness.
+// The hostile corpus serves the two workers, and a phone page's and the
+// shell's policies, with the headers the phone listener sends
+// (testdata/hostile/worker-headers.json; run.sh's server replays them,
+// each worker-src naming the harness's own origin in place of {origin}).
+// Rewritten with -update-harness.
 func TestHarnessWorkerHeaders(t *testing.T) {
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
@@ -466,13 +467,17 @@ func TestHarnessWorkerHeaders(t *testing.T) {
 	}
 	worker := doPhone(h, "GET", PhoneWorkerPath, "", withSession, sw)
 	page := doPhone(h, "GET", "/", "", withSession, navigate)
-	if worker.Code != 200 || page.Code != 200 {
-		t.Fatalf("worker %d, page %d", worker.Code, page.Code)
+	shell := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw)
+	shellPage := doPhone(h, "GET", PhoneShellPath, "", withSession, navigate)
+	if worker.Code != 200 || page.Code != 200 || shell.Code != 200 || shellPage.Code != 200 {
+		t.Fatalf("worker %d, page %d, shell worker %d, shell %d", worker.Code, page.Code, shell.Code, shellPage.Code)
 	}
 	got, err := json.MarshalIndent(map[string]any{
-		"worker": map[string]any{"path": PhoneWorkerPath, "scope": PhoneWorkerScope, "headers": keep(worker.Header(), phoneOrigin)},
-		"page":   map[string]any{"csp": strings.ReplaceAll(page.Header().Get("Content-Security-Policy"), phoneOrigin, "{origin}")},
-		"desk":   map[string]any{"csp": AppCSP},
+		"worker":    map[string]any{"path": PhoneWorkerPath, "scope": PhoneWorkerScope, "headers": keep(worker.Header(), phoneOrigin)},
+		"page":      map[string]any{"csp": strings.ReplaceAll(page.Header().Get("Content-Security-Policy"), phoneOrigin, "{origin}")},
+		"shell":     map[string]any{"path": PhoneShellWorkerPath, "scope": PhoneShellPath, "headers": keep(shell.Header(), phoneOrigin)},
+		"shellPage": map[string]any{"csp": strings.ReplaceAll(shellPage.Header().Get("Content-Security-Policy"), phoneOrigin, "{origin}")},
+		"desk":      map[string]any{"csp": AppCSP},
 	}, "", " ")
 	if err != nil {
 		t.Fatal(err)

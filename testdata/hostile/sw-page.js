@@ -1,7 +1,9 @@
 // sw-page.js runs in a frame under the phone page's own policy
 // (worker-headers.json's page.csp, its worker-src naming the harness
-// origin's /phone/push/worker.js): what a script on the page can make a
-// worker of. Results in window.__sw, done once every try has settled.
+// origin's /phone/push/worker.js), or, as sw-shell-page.html, under the
+// shell's (shellPage.csp, naming both workers): what a script on the page
+// can make a worker of. Results in window.__sw, done once every try has
+// settled.
 (function () {
   'use strict';
   var out = window.__sw = { done: false, violations: [] };
@@ -38,6 +40,7 @@
     .then(function () { return attempt('probe', '/testdata/hostile/sw-probe.js', '/testdata/hostile/sw-probe/'); })
     .then(function () { return attempt('wide', '/phone/push/worker.js', '/'); })
     .then(function () { return attempt('allowed', '/phone/push/worker.js', '/phone/push/'); })
+    .then(function () { return attempt('shell', '/phone/app/worker.js', '/phone/app/'); })
     .then(function () { return dedicated; })
     .then(function () { out.done = true; });
 })();

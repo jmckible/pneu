@@ -241,8 +241,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a confirmation's TTL is what is left after those checks. No page can trigger a send; `pneu phone test` is the
   terminal's. Endpoints, keys, the VAPID key and numbers never reach a
   log, the control socket, status.json or a page (the phone's own state
-  carries none of them). The corpus checks the worker in both engines in
-  a real-time load of its own (`harness.html?only=workers`).
+  carries none of them). The corpus checks both workers, push and the
+  shell's, in both engines in a real-time load of its own
+  (`harness.html?only=workers`).
   What buzzes (`internal/phone/buzz.go`, `ledger.go`; docs/phone.md
   "As built: step 5b"): mail and an account going sick, only to a
   pairing's *active* subscription, never a pending one. Mail is queued

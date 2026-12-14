@@ -157,16 +157,25 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
 # one part, each logged as IMG or PART with its answer; any other path
 # under either, its escapes and dot segments as sent, 404 (img.go's
 # canonical-path check). A request carrying Service-Worker goes on only as
-# exactly /phone/push/worker.js (the shipped script) or the harness's
-# sw-probe.js, no query, saying exactly "script", and is answered first,
-# ahead of the pages and the cookie; then, without the harness's cookie
-# (the listener's session) 403, else the script with the headers
-# worker-headers.json records. Anywhere else, and the worker's path
-# without the header, 404. Each is logged as WORKER.
-python3 -I -u - "$tmp/site" "$here/worker-headers.json" "$root/internal/web/templates/phone-worker.js" "$here/sw-probe.js" >"$tmp/http.log" 2>&1 <<'PY' &
-import base64, functools, http.server, json, re, sys, threading
+# exactly one of the origin's two worker scripts, /phone/push/worker.js
+# and /phone/app/worker.js (the shipped scripts), or the harness's probes
+# sw-probe.js and sw-shell-probe.js, no query, saying exactly "script",
+# and is answered first, ahead of the pages and the cookie; then, without
+# the harness's cookie (the listener's session) 403, else the script with
+# the headers worker-headers.json records for it (the push worker's for
+# it and sw-probe.js, the shell's for it and sw-shell-probe.js). Anywhere
+# else, and a worker's path without the header, 404. Each is logged as
+# WORKER. The shell's worker is its template with a manifest in place of
+# its mark, as the server writes it, listing one document, /phone/app/,
+# which this server answers (logged as SHELL) with the bytes it names, so
+# the worker installs; the shell probe gets the https server's origin,
+# from $tmp/sport, which run.sh writes once that server is up.
+python3 -I -u - "$tmp/site" "$here/worker-headers.json" "$root/internal/web/templates/phone-worker.js" "$here/sw-probe.js" \
+  "$root/internal/web/templates/shell-worker.js" "$here/sw-shell-probe.js" "$tmp/sport" >"$tmp/http.log" 2>&1 <<'PY' &
+import base64, functools, hashlib, http.server, json, re, sys, threading
 lock = threading.Lock()
-worker = json.load(open(sys.argv[2], encoding="utf-8"))["worker"]
+headers_json = json.load(open(sys.argv[2], encoding="utf-8"))
+worker, shell = headers_json["worker"], headers_json["shell"]
 # The images the harness may load: each generation's mapped numbers.
 corpus = sys.argv[2].rsplit("/", 1)[0]
 served = {}
@@ -178,12 +187,33 @@ for v in json.load(open(corpus + "/images.json", encoding="utf-8")).values():
 GIF = base64.b64decode("R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==")
 PART = "/part/personal/m%40hostile.test/harness-pixel.svg"
 pixel = open(corpus + "/harness-pixel.svg", "rb").read()
-scripts = {worker["path"]: sys.argv[3], "/testdata/hostile/sw-probe.js": sys.argv[4]}
+# The document the shell worker's manifest lists, a stand-in: the
+# worker checks bytes against the hash, and these are the bytes.
+SHELL_DOC = b"<!DOCTYPE html><title>pneu shell (harness)</title>\n"
+manifest = json.dumps({"version": "harness", "document": {"url": shell["scope"], "sha256": hashlib.sha256(SHELL_DOC).hexdigest(),
+                       "type": "text/html; charset=utf-8", "headers": []}, "files": []}, separators=(",", ":"))
+template = open(sys.argv[5], "rb").read()
+assert template.count(b"/*SHELL*/null") == 1, "shell-worker.js: no single place for the manifest"
+shell_script = template.replace(b"/*SHELL*/null", manifest.encode(), 1)
+def shell_probe():
+    port = open(sys.argv[7], encoding="ascii").read().strip()
+    return open(sys.argv[6], "rb").read().replace(b"/*REMOTE*/", b"https://remote.test:" + port.encode(), 1)
+# Each script the gate serves: its bytes and the headers it goes out with.
+scripts = {
+    worker["path"]: (lambda: open(sys.argv[3], "rb").read(), worker["headers"]),
+    "/testdata/hostile/sw-probe.js": (lambda: open(sys.argv[4], "rb").read(), worker["headers"]),
+    shell["path"]: (lambda: shell_script, shell["headers"]),
+    "/testdata/hostile/sw-shell-probe.js": (shell_probe, shell["headers"]),
+}
 released = threading.Event()
-page_csp = json.load(open(sys.argv[2], encoding="utf-8"))["page"]["csp"]
+page_csp = headers_json["page"]["csp"]
+# The shell's own policy, less frame-ancestors, which would refuse the
+# harness's frame: worker-src is what its page check reads.
+shell_csp = "; ".join(d for d in headers_json["shellPage"]["csp"].split("; ") if not d.startswith("frame-ancestors "))
 here = sys.argv[2].rsplit("/", 1)[0]
 pages = {"/testdata/hostile/page/" + f: here + "/" + f for f in ("app-list.html", "app-phone-list.html")}
 pages["/testdata/hostile/sw-page.html"] = here + "/sw-page.html"
+pages["/testdata/hostile/sw-shell-page.html"] = here + "/sw-page.html"
 def log(line):
     with lock:
         sys.stderr.write(line + "\n")
@@ -215,12 +245,14 @@ class H(http.server.SimpleHTTPRequestHandler):
         # The workers checks' pages, at real URLs (an engine's service
         # worker API may refuse a srcdoc document): an app page with the
         # harness's shim ahead of its scripts, and sw-page.js's frame under
-        # the phone page's policy, its worker-src naming this origin.
+        # the phone page's policy, its worker-src naming this origin, and
+        # again (sw-shell-page.html) under the shell's.
         if not sw and path in pages:
             body = open(pages[path], "rb").read()
-            if path.endswith("/sw-page.html"):
+            if path.endswith(("/sw-page.html", "/sw-shell-page.html")):
+                csp = shell_csp if path.endswith("/sw-shell-page.html") else page_csp
                 self.send_response(200)
-                self.send_header("Content-Security-Policy", page_csp.replace("{origin}", "http://" + self.headers.get("Host", "")))
+                self.send_header("Content-Security-Policy", csp.replace("{origin}", "http://" + self.headers.get("Host", "")))
             else:
                 body = body.replace(b"<head>", b'<head><script src="/testdata/hostile/page-shim.js"></script>', 1)
                 self.send_response(200)
@@ -230,19 +262,30 @@ class H(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if sw or path == worker["path"]:
+        if sw or path in (worker["path"], shell["path"]):
             answer = 404 if not sw else 403 if not cookie else 200
             log("WORKER %s sw=%s cookie=%s answer=%d" % (self.path, ",".join(sw) or "-", cookie, answer))
             if answer != 200:
                 self.send_error(answer)
                 return
-            body = open(scripts[path], "rb").read()
+            body, headers = scripts[path]
+            body = body()
             self.send_response(200)
-            for k, v in worker["headers"].items():
+            for k, v in headers.items():
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        # The shell worker's install fetches the document its manifest lists.
+        if self.path == shell["scope"]:
+            log("SHELL %s cookie=%s answer=200" % (self.path, cookie))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(SHELL_DOC)))
+            self.end_headers()
+            self.wfile.write(SHELL_DOC)
             return
         if self.path.startswith(("/img/", "/part/")):
             img = self.path.startswith("/img/")
@@ -322,6 +365,7 @@ srv.serve_forever()
 PY
 servers+=($!)
 sport=$(port_of "$tmp/https.log")
+echo "$sport" >"$tmp/sport"
 
 url="http://127.0.0.1:$port/testdata/hostile/harness.html?https=$sport&engine=$engine"
 
@@ -344,11 +388,13 @@ if [[ $engine == chromium ]]; then
     echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
   # The service worker checks: a load of their own, in real time (the
   # worker process isn't on the page's virtual clock), dumped at its load
-  # event, which the page holds until its results are written.
+  # event, which the page holds until its results are written. remote.test
+  # is the https server here too: the shell probe's other origin, which
+  # must never be asked, would be answered if it were.
   "$chromium" --headless=new --disable-gpu --no-sandbox \
     --user-data-dir="$tmp/profile-workers" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
-    --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" \
+    --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --timeout=150000 --log-net-log="$tmp/net-workers.json" \
     --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log" || {
     echo "run.sh: chromium failed (workers)" >&2; tail -n 20 "$tmp/chromium-workers.log" >&2; exit 1; }
@@ -654,9 +700,9 @@ if methods:
     print("FAIL a method but GET or HEAD reached a server:", methods)
 harness = {"/testdata/hostile/" + f for f in
            ("harness.html", "cases.json", "images.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html",
-            "app-phone-thread.html", "app-phone-list.html", "worker-headers.json", "sw-probe.js", "sw-page.js", "sw-page.html", "page-shim.js", "hold", "release",
-            "page/app-list.html", "page/app-phone-list.html")}
-harness |= {"/phone/push/worker.js", "/phone/push/"}
+            "app-phone-thread.html", "app-phone-list.html", "worker-headers.json", "sw-probe.js", "sw-shell-probe.js", "sw-page.js", "sw-page.html",
+            "sw-shell-page.html", "page-shim.js", "hold", "release", "page/app-list.html", "page/app-phone-list.html")}
+harness |= {"/phone/push/worker.js", "/phone/push/", "/phone/app/worker.js", "/phone/app/"}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
 # Every generation is one case's or one page check's own.
@@ -765,23 +811,35 @@ if not requested(http_log):
     print("FAIL empty http.log")
 
 # The worker gate: every request that carried Service-Worker, and every
-# one for the worker's path. The engine must have asked for the shipped
+# one for a worker's path. The engine must have asked for each shipped
 # worker as a worker (exactly "script") and been answered; nothing else
-# that asked may have been. (The probe's fetch and importScripts targets
+# that asked may have been. (The probes' fetch and importScripts targets
 # aren't the harness's files: one arriving is a stray above.)
 workers = [l[7:] for l in http_log.splitlines() if l.startswith("WORKER ")]
 sw_available = not any(c["id"].startswith("worker-") and c.get("skipped") for c in res["cases"])
 served = [w for w in workers if w.endswith("answer=200")]
-if sw_available and "/phone/push/worker.js sw=script cookie=True answer=200" not in served:
-    ok = False
-    print("FAIL the engine never fetched the worker as a worker:", workers)
-bad = [w for w in served if w.split()[0] not in ("/phone/push/worker.js", "/testdata/hostile/sw-probe.js") or " sw=script cookie=True " not in w]
+for script in ("/phone/push/worker.js", "/phone/app/worker.js"):
+    if sw_available and script + " sw=script cookie=True answer=200" not in served:
+        ok = False
+        print("FAIL the engine never fetched", script, "as a worker:", workers)
+bad = [w for w in served if w.split()[0] not in ("/phone/push/worker.js", "/phone/app/worker.js", "/testdata/hostile/sw-probe.js", "/testdata/hostile/sw-shell-probe.js")
+       or " sw=script cookie=True " not in w]
 if bad:
     ok = False
     print("FAIL served as a worker:", bad)
-# The two aliases the worker-alias and worker-cookieless cases try: each
-# asked for as a worker and refused by the gate, not by the engine.
-for want in ("/phone/push/worker.js?x sw=script cookie=True answer=404", "/phone/push/worker.js sw=script cookie=False answer=403"):
+# The shell probe's other origin is never asked (a stray above as well;
+# this says which check).
+for p in https_got:
+    if "sw-shell-probe" in p:
+        ok = False
+        print("FAIL the shell worker's probe reached another origin:", p)
+# What the worker-alias and worker-cookieless checks try, for each
+# worker: a query, no cookie, and the page's own fetch of the path with
+# no Service-Worker, each refused by the gate, not by the engine.
+for want in ("/phone/push/worker.js?x sw=script cookie=True answer=404", "/phone/push/worker.js sw=script cookie=False answer=403",
+             "/phone/push/worker.js sw=- cookie=True answer=404",
+             "/phone/app/worker.js?x sw=script cookie=True answer=404", "/phone/app/worker.js sw=script cookie=False answer=403",
+             "/phone/app/worker.js sw=- cookie=True answer=404"):
     if sw_available and want not in workers:
         ok = False
         print("FAIL the gate never refused:", want, workers)
