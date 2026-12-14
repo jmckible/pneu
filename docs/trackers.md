@@ -2,7 +2,8 @@
 
 Design, 2026-12-13. Reviewed adversarially (Codex, 2026-12-13) before any
 code but step 1's; the numbered notes (R1…) point at that review's
-findings. Steps 1, 2, 3 and 4a are built; nothing else is.
+findings. Steps 1, 2, 3 and 4a to 4c are built, the proxy on the desk
+only; 4d (prefetch at arrival, and the phone) is not.
 
 ## What a sender learns today, and what this changes
 
@@ -681,8 +682,9 @@ web/mailframe.test.js, web/viewer.test.js, trackeval_test.go, hostile
 
 ### Settled for 4b and 4c before the build (2026-12-14)
 
-Where the two sections above were silent. Design, until "As built"
-replaces it.
+Where the two sections above were silent: the design the build was held
+to, kept as written. Each section's "As built" says what exists, and wins
+where the two differ.
 
 - **Code.** `internal/imgstore` (new, stdlib only) is the ledger, the
   generation, the cache and its index, eviction, and the loader that
@@ -894,7 +896,7 @@ New area file `docs/agents/trackers.md` and its AGENTS.md row with 4a;
 AGENTS.md's Shape paragraph ("pneu itself talks to Google only…") gains
 the fetcher with 4b, when the daemon first calls it.
 
-## Where it stands (2026-12-13)
+## Where it stands (2026-12-14)
 
 - **Built:** step 1 (`ae1bb0f`): trackeval, and mailframe.js returning
   `trackers`. Run on both real accounts; findings above. Step 2
@@ -924,34 +926,63 @@ the fetcher with 4b, when the daemon first calls it.
      other way.
   3. No phone variant of hostile 73; the phone runs the same
      mailframe.js and its pages are in the corpus for everything else.
-  4. Four expressions in mailframe.js were read for backtracking and
-     left, on the builder's judgement alone (the second review looked
-     only at `cleanLink`'s paths and the image loop): `LEN_CSS` sees
-     only values the browser's CSS engine has rewritten; `CSS_STRING`
-     backtracks only on backslashes, which go down the `CSS_OPAQUE`
-     branch first; `substituteSans` is linear; `ATTRIBUTION` and
-     `FORWARD` have the shape, on input capped at 400, 600 and 300
-     characters.
-- **Next, in this order:**
-  1. **4b and 4c** together. The inbox pass has landed (`8c403ee`), so
-     read.go, app.js and the harness pages are free.
-  2. **4d,** prefetch and the phone.
-- **Owed to 4b from 4a,** since 4b is the first thing to construct a
-  fetcher:
-  1. The hourly ceilings are `imgproxy.Limits` with defaults; config.json
-     doesn't set them yet.
-  2. AGENTS.md's Shape paragraph ("pneu itself talks to Google only…")
-     gains the fetcher when the daemon first calls it, not before.
-  3. `MessageBudget.Used()` counts bytes reserved by reads still in
-     flight, so the index records it only once a message's fetches have
-     returned.
-  4. A fetched image is bytes that sniff as one of four types, not a
-     validated image: `/img` serves our type with `nosniff` and the
-     image-destination check, as designed.
-  5. `Content-Type` must be exactly the sniffed type, so an image served
-     as `image/jpg` or `binary/octet-stream` (object storage's default)
-     is `type` and doesn't load. The failure category in the index is
-     the only way to see how often; loosen it only from that count.
+  4. Closed with 4c. Four expressions in mailframe.js had been left on
+     the builder's judgement alone; Codex read them at 4b's design
+     review. `LEN_CSS` was quadratic and `ATTRIBUTION` cubic inside its
+     400 characters, and both are now linear; `CSS_STRING` with
+     `CSS_OPAQUE`, `substituteSans` and `FORWARD` were linear and stay.
+- **Built, 4b and 4c** (design `299360d`; 4b `1f984a6`; 4c `4cae830`;
+  review fixes `0900c4b` and `01205a1`): `internal/imgstore`, the two
+  `/img` routes with `DestImage`, `/body`'s four fields, config's
+  `images` block, the daemon's one fetcher and one store; the frame's one
+  image policy with `remoteImages` gone, the page's ask, "Load N images"
+  and repaint, the viewer's, and the corpus re-pinned with cases 75 to 79
+  and the page checks. On the desk only, and with no account started:
+  every message is `legacy` or `held`, so images load through the server
+  at open, and the sender still learns the open's time until 4d. With
+  4c, `LEN_CSS` and `ATTRIBUTION` are linear (item 4 above: the other
+  three were read by Codex and are linear).
+  What 4a was owed is paid: config sets the ceilings, AGENTS.md's Shape
+  names the fetcher, the index's `used` is reserved before a batch and
+  exact once a generation's fetches have returned, `/img` serves our type under `nosniff` to an
+  image destination, and a `type` failure is in the index to be counted.
+- **Left by 4b and 4c:**
+  1. Neither engine matches a CSP path source segment by segment:
+     Chromium decodes the path and compares by prefix, so `<gen>%2F0` or
+     `..%2F..%2Fstatus` under a base passes the policy (WebKit lets fewer
+     through). No URL of the kind can be in a frame: a same-origin URL
+     is dropped before the map pass, and a mapped value is the base and
+     a canonical decimal or it isn't used. `GET /img` serves only the
+     canonical path; `/part` would serve a message whose Message-ID is
+     this one's and a slash. Case 76 pins what each engine admits, on
+     both origins, so a change shows. The frame's filter is the wall
+     there, the CSP's path the second one, and narrower than it reads.
+  2. A message's 60 URLs and 24 MiB are its generation's for as long as
+     the index lives. Past them an image is answered `retry` and the
+     control stays, and a click then loads nothing more until the
+     generation is evicted. After a crash, or a commit that failed, a
+     generation counts every fetch then in flight at its most, so it
+     may load no more until evicted. Both err toward fetching less.
+  3. A message of more than 100 unmapped images lists the first 100; the
+     rest are listed after the repaint and wait for the control.
+  4. A failed lookup on the POST logs the Message-ID, as every route
+     that takes one does (declined at the second review: not a URL the
+     fetcher was asked for).
+  5. In WebKit the frame's ResizeObserver reports one loop when mapped
+     images arrive (a muted "Script error."). The corpus allows it on
+     case 38's page alone, counted; the sizing is unchanged.
+  6. Under Chromium's virtual clock a thread-page wait that runs to its
+     bound can eat the corpus's whole time budget, so a failing page
+     check may end the run without results. Two checks were rewritten to
+     wait on a state the page reaches; others that wait out a bound have
+     the same weakness.
+  7. `TestSilence` (internal/client) and `TestCleanTmpRespectsLieerLock`
+     (internal/gmi) each failed once in a full `go test ./...` while
+     other sessions' suites ran, and pass alone. Neither is this work's.
+- **Next:** **4d,** prefetch and the phone, its own session. It writes
+  the proxy start, so it is what ends the open's time reaching a sender.
+  From the design review: a pass commits an index, an empty one if need
+  be, before its generation's ledger line; prefetch takes `>= start`.
 - **Method:** one fresh Opus agent per piece, in its own git worktree
   (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
@@ -977,7 +1008,19 @@ the fetcher with 4b, when the daemon first calls it.
   so a linearity check counts work (`picture-linear` counts URL
   constructions); and the harness maps only the literal
   `https://remote.test/`, so a case that respells that origin is
-  testing the harness.
+  testing the harness. 4b and 4c went as two agents, the server first
+  and the frame from its report, on one branch landed together; a
+  design pass, one after the build, a fix round, a second pass that
+  cleared the frame and the Checker and found the store still short,
+  and a second fix round read by the coordinator. What they taught:
+  Codex's service refused the first after-build prompt as a security
+  risk a minute in, and nothing reported it, so word a review as
+  conformance to the written design (what the code must guarantee, not
+  how to break it), run the companion directly and watch its own exit;
+  a store that publishes from memory needs its every answer traced to a
+  committed index; and the server's prefix is taken from its own map
+  values, never rebuilt by the page (Go's `url.PathEscape` is not
+  `encodeURIComponent`).
 
 ## Decided (Jordan, 2026-12-13)
 
