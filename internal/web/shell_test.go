@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jmckible/pneu/internal/control"
 	assets "github.com/jmckible/pneu/web"
 )
 
@@ -49,7 +50,7 @@ func TestPhoneShell(t *testing.T) {
 		}
 	}
 	body := string(page)
-	for _, bad := range []string{"personal", "work", "robin", phoneHost, "host.tailnet", "https:", "data-", mail.view.epoch, empty.view.epoch, "iphone", "ipad", "/static/"} {
+	for _, bad := range []string{"personal", "work", "robin", phoneHost, "host.tailnet", "https:", "data-", mail.view.epoch, empty.view.epoch, "iphone", "ipad", "/static/", control.Instance()} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the shell says %q", bad)
 		}
@@ -130,10 +131,14 @@ func TestPhoneShellGate(t *testing.T) {
 			}
 		}
 	}
-	// The tap page links back to the shell, as it does to any page.
-	w := doPhone(s.PhoneHandler(pairedPhone()), "GET", PhoneShellPath, "", navigate)
-	if !strings.Contains(w.Body.String(), `href="/phone/app/"`) || !strings.Contains(w.Body.String(), "Continue to pneu") {
-		t.Errorf("tap page:\n%s", w.Body)
+	// The tap page links back to the shell: its path alone, whatever
+	// query came with it, one the gate's own link builder would refuse
+	// included.
+	for _, q := range []string{"", "?x=1", "?q=a%2Fb"} {
+		w := doPhone(s.PhoneHandler(pairedPhone()), "GET", PhoneShellPath+q, "", navigate)
+		if !strings.Contains(w.Body.String(), `href="/phone/app/"`) || !strings.Contains(w.Body.String(), "Continue to pneu") {
+			t.Errorf("tap page for %q:\n%s", q, w.Body)
+		}
 	}
 }
 

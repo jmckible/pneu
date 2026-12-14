@@ -519,7 +519,7 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   bytes). It is a page as far as admission goes (`phonePageRoute`): a
   Home Screen launch's `none` navigation and HEAD reach it. Without a
   session a navigation gets the gate as at `/`, and the tap page links
-  back to `/phone/app/`.
+  back to `/phone/app/`, that path alone whatever query came with it.
 - **`phone-shell`** is `default-src 'none'; script-src 'self'; style-src
   'self'; img-src 'self'; connect-src 'self'; manifest-src 'self';
   worker-src <push worker> <shell worker>; base-uri 'none'; form-action
@@ -537,7 +537,9 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   never serves them. Each answers only a query that is exactly
   `v=<the file's lowercase 64-hex SHA-256>`, compared as a string, and
   that answer is pinned (`Versioned`, `pinResponse`,
-  `max-age=31536000, immutable`). Anything else on the path is 404 under
+  `max-age=31536000, immutable`), but for the writer's one exception: an
+  answer that carries a pending reset's `Clear-Site-Data` is `no-store`,
+  as on `/static/`. Anything else on the path is 404 under
   the route's own `no-store`: there is no unpinned way to the file. The
   hash is of the bytes alone, unlike `/static/`'s, because 1b's worker
   checks bytes against it. The answer ignores `Range` and conditionals,

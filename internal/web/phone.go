@@ -323,7 +323,9 @@ func (s *Server) renderPhone(w http.ResponseWriter, status int, p phonePage) {
 // gets the pairing form, a paired one the one-tap page, a link to the
 // path it asked for when that is a page ("/" otherwise). A strict cookie isn't sent on a navigation another
 // app started; the tap makes it a same-site one. Never an automatic
-// redirect: the tap is what keeps Strict meaning something.
+// redirect: the tap is what keeps Strict meaning something. For the
+// shell's path (manifest) the link is that path alone, whatever query
+// came with it: the shell is one URL, the one its worker will answer.
 func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin string, page, manifest bool) {
 	w.route = &phoneGate
 	if !id.Paired {
@@ -331,7 +333,9 @@ func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin 
 		return
 	}
 	href := "/"
-	if base, err := url.Parse(origin + "/"); page && err == nil {
+	if manifest {
+		href = PhoneShellPath
+	} else if base, err := url.Parse(origin + "/"); page && err == nil {
 		if u, err := localLocation(r.URL.RequestURI(), base); err == nil {
 			if lu, err := url.Parse(u); err == nil {
 				href = lu.RequestURI()
