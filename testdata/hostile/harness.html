@@ -646,8 +646,11 @@ body { margin: 0; font: 13px monospace; }
       // held (hold, as spam and trash are), asks on a click and paints the
       // answer's map into the same frame; what was removed, so the
       // header's chip, is the same. 72's and 74's remote images are all a
-      // picture's sources, which are never listed: no control. The page's
-      // origin is the harness's, which serves the images.
+      // picture's sources, which are never listed: no control, and nothing
+      // arrives, so only 38's page has WebKit's ResizeObserver allowance.
+      // Every page's errors and notes are collected whatever path its
+      // checks end on. The page's origin is the harness's, which serves
+      // the images.
       const pageHTML = (await (await fetch('app-thread.html')).text()).replace(/<body data-origin="[^"]*"/, '<body data-origin="' + origin + '"');
       for (const r of [r38, r72, r74]) {
         if (!r) continue;
@@ -655,8 +658,8 @@ body { margin: 0; font: 13px monospace; }
         const body = { html: r.html, cids: {}, hold: true, gen, state: 'held', images: {}, failed: {} };
         const post = '/img/personal/h2@hostile.test';
         const answers = { [post]: [{ body: { gen, images: r.images, failed: {}, more: false } }] };
-        const P = await threadPage(pageHTML, 'narrow', { '/body/personal/h2@hostile.test': body }, { noChip: true, answers, roLoops: RO_LOOPS });
-        try {
+        const P = await threadPage(pageHTML, 'narrow', { '/body/personal/h2@hostile.test': body }, { noChip: true, answers, roLoops: r === r38 ? RO_LOOPS : 0 });
+        const heldChecks = async () => {
           if (P.error) throw new Error(P.error);
           const art = P.D.querySelector('article.message[data-msgid="h2@hostile.test"]');
           const fr = art.querySelector('iframe.mail');
@@ -676,13 +679,13 @@ body { margin: 0; font: 13px monospace; }
           if (P.W.__fetches.some((f) => f.method === 'POST')) fails.push(r.c.id + ': the held body asked by itself');
           if (r !== r38) {
             if (btn) fails.push(r.c.id + ': a control for a picture\'s sources: ' + btn.textContent);
-            continue;
+            return;
           }
-          if (!btn) { fails.push(r.c.id + ': no image control on the held body'); continue; }
+          if (!btn) { fails.push(r.c.id + ': no image control on the held body'); return; }
           if (btn.textContent !== 'Load 1 image') fails.push(r.c.id + ': the control says ' + btn.textContent);
           btn.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
           for (let i = 0; i < 60 && !policy().includes(imgSrc); i++) await sleep(50);
-          if (!policy().includes(imgSrc) || /https:/.test(policy())) { fails.push(r.c.id + ': the control did not repaint: ' + policy()); continue; }
+          if (!policy().includes(imgSrc) || /https:/.test(policy())) { fails.push(r.c.id + ': the control did not repaint: ' + policy()); return; }
           const posts = P.W.__fetches.filter((f) => f.method === 'POST');
           const sent = posts.length === 1 && posts[0].url === post ? JSON.parse(posts[0].body) : null;
           if (!sent || sent.gen !== gen || sent.retry !== true || 'auto' in sent || !sent.urls.length) fails.push(r.c.id + ': asked ' + JSON.stringify(posts.map((f) => [f.url, f.body])));
@@ -690,10 +693,13 @@ body { margin: 0; font: 13px monospace; }
           const shown = chips();
           if (held.length !== 1 || JSON.stringify(held) !== JSON.stringify(shown)) fails.push(r.c.id + ': the header\'s chip before ' + JSON.stringify(held) + ', after ' + JSON.stringify(shown));
           if (nodes().some((n) => n.__harnessHeld)) fails.push(r.c.id + ': the repaint did not redraw the chip');
-          if (P.W.__errors.length) fails.push(r.c.id + ': page errors: ' + P.W.__errors.join(' | '));
+        };
+        try { await heldChecks(); } catch (e) { fails.push(r.c.id + ': harness error: ' + (e && e.stack || e)); }
+        finally {
+          if (P.W && P.W.__errors && P.W.__errors.length) fails.push(r.c.id + ': page errors: ' + P.W.__errors.join(' | '));
           notes.push(...roNote(P.W).map((n) => r.c.id + ': ' + n));
-        } catch (e) { fails.push(r.c.id + ': harness error: ' + (e && e.stack || e)); }
-        finally { P.frame.remove(); }
+          P.frame.remove();
+        }
       }
       focusAs.remove();
       header.replaceChildren(from);
@@ -2810,6 +2816,30 @@ body { margin: 0; font: 13px monospace; }
         if (JSON.stringify(again) !== JSON.stringify(many.slice(1, 39))) fails.push('asked again for ' + again.length + ', the final one ' + again.includes(many[0]));
       });
     }
+    // Forty long URLs again: the first batch's answer gives a final
+    // failure, the second batch fails. The final one stays known all the
+    // same: the control counts the other 39, and the next click asks for
+    // those alone.
+    const longURLs = (id) => Array.from({ length: 40 }, (_, k) => url(id, 'n' + k + '-' + 'x'.repeat(1900)));
+    const longHTML = (urls, canary) => '<!DOCTYPE html><html><body><p class="canary">' + canary + '</p>' +
+      urls.map((u, k) => '<img src="' + u + '" width="8" height="8" alt="n' + k + '">').join('') + '<p style="height:300px">tall</p></body></html>';
+    {
+      const id = 'page-images-final-failed', many = longURLs(id);
+      await run(id, pageHTML, { [BODY]: body(id, id, 'scanned', { html: longHTML(many, 'page images') }) }, { answers: {
+        [POST]: [answer(id, {}, false, { [many[0]]: 'final' }), { status: 500, body: 'failed' }],
+      } }, async (T, fails) => {
+        await T.settle(() => T.control() !== null);
+        if (T.control() !== 'Load 40 images') { fails.push('the control before says ' + T.control()); return; }
+        T.click(T.art.querySelector('button.remote-images'));
+        await T.settle(() => T.posts().length >= 2 && T.control() !== null);
+        if (T.posts().length !== 2) fails.push(T.posts().length + ' POSTs');
+        if (T.control() !== 'Load 39 images') { fails.push('the control after the failed batch says ' + T.control()); return; }
+        T.click(T.art.querySelector('button.remote-images'));
+        await T.settle(() => T.posts().length >= 3 && T.control() !== null);
+        const again = T.posts()[2];
+        if (!again || again.body.urls[0] !== many[1] || again.body.urls.includes(many[0])) fails.push('asked again from ' + (again && again.body.urls.indexOf(many[0])));
+      });
+    }
     // An HTML attachment: no ask until a click on the viewer's control,
     // which names the part and no generation, and paints the answer's.
     const part = '/part/personal/h2%40hostile.test/9';
@@ -2867,6 +2897,64 @@ body { margin: 0; font: 13px monospace; }
         if (!T.policyOf(vf).includes(names(T) + base(id + '-new')) || T.policyOf(vf).includes(base(id))) fails.push('viewer policy ' + T.policyOf(vf));
         if (!T.loadedIn(vf, 'v') || !T.loadedIn(vf, 'w')) fails.push('not loaded: ' + [T.loadedIn(vf, 'v'), T.loadedIn(vf, 'w')]);
         if (T.control(dialog) !== null) fails.push('the viewer control after says ' + T.control(dialog));
+      });
+    }
+    // The viewer's first action, in two batches: the first answer names
+    // the generation, the second batch's 409 says it moved. The 409 is
+    // recovered from all the same, once: the ask again names none, and its
+    // generation's answer maps the last image.
+    const vpost = '/img/personal/h2%40hostile.test';
+    const openViewer = async (T, fails) => {
+      T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
+      let vf = null;
+      await T.settle(() => (vf = T.P.D.querySelector('dialog iframe')) && T.control(T.P.D.querySelector('dialog')) !== null);
+      if (!vf) { fails.push('no viewer frame'); return null; }
+      const dialog = T.P.D.querySelector('dialog');
+      if (T.control(dialog) !== 'Load 40 images') { fails.push('the viewer control says ' + T.control(dialog)); return null; }
+      return { vf, dialog };
+    };
+    {
+      const id = 'page-images-viewer-409-batch', many = longURLs(id);
+      await run(id, withAttachment, { [BODY]: body(id, id, 'scanned', { html: mail(id, 0) }) }, {
+        arrive: true,
+        pages: { [part]: longHTML(many, 'viewer html') },
+        answers: { [vpost]: [answer(id, {}), { status: 409, body: 'gen' }, answer(id + '-new', {}),
+          answer(id + '-new', { [many[39]]: base(id + '-new') + 0 })] },
+      }, async (T, fails) => {
+        const v = await openViewer(T, fails);
+        if (!v) return;
+        // The control is gone while the action runs, the recovery included:
+        // wait for it back, so a missed recovery ends the check at once.
+        T.click(v.dialog.querySelector('button.remote-images'));
+        await T.settle(() => T.control(v.dialog) !== null);
+        const p = T.posts();
+        const gens = p.map((x) => x.body.gen || null);
+        if (JSON.stringify(gens) !== JSON.stringify([null, gen(id), null, gen(id + '-new')])) { fails.push(p.length + ' POSTs, generations ' + JSON.stringify(gens)); return; }
+        await T.settle(() => T.loadedIn(v.vf, 'n39'));
+        if (p.some((x) => x.url !== vpost || x.body.part !== 9 || x.body.retry !== true)) fails.push('asked ' + JSON.stringify(p.map((x) => [x.url, Object.keys(x.body)])));
+        if (!T.loadedIn(v.vf, 'n39')) fails.push('the recovered ask\'s image did not load');
+        if (!T.policyOf(v.vf).includes(names(T) + base(id + '-new'))) fails.push('viewer policy ' + T.policyOf(v.vf));
+        if (T.control(v.dialog) !== 'Load 39 images') fails.push('the viewer control after says ' + T.control(v.dialog));
+      });
+    }
+    // The viewer's batches: a final failure the first answer gives stays
+    // known when the second batch fails, and the next click leaves it out.
+    {
+      const id = 'page-images-viewer-final-failed', many = longURLs(id);
+      await run(id, withAttachment, { [BODY]: body(id, id, 'scanned', { html: mail(id, 0) }) }, {
+        pages: { [part]: longHTML(many, 'viewer html') },
+        answers: { [vpost]: [answer(id, {}, false, { [many[0]]: 'final' }), { status: 500, body: 'failed' }] },
+      }, async (T, fails) => {
+        const v = await openViewer(T, fails);
+        if (!v) return;
+        T.click(v.dialog.querySelector('button.remote-images'));
+        await T.settle(() => T.posts().length >= 2 && T.control(v.dialog) !== null);
+        if (T.posts().length !== 2) fails.push(T.posts().length + ' POSTs');
+        if (T.control(v.dialog) !== 'Load 39 images') { fails.push('the viewer control after the failed batch says ' + T.control(v.dialog)); return; }
+        T.click(v.dialog.querySelector('button.remote-images'));
+        await T.settle(() => T.posts().length >= 3 && T.control(v.dialog) !== null);
+        const again = T.posts()[2];
+        if (!again || again.body.urls[0] !== many[1] || again.body.urls.includes(many[0]) || again.body.gen !== gen(id)) fails.push('asked again ' + JSON.stringify(again && [again.body.gen, again.body.urls.indexOf(many[0])]));
       });
     }
     return results;

@@ -70,11 +70,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   Tests give it a fake fetcher and temp directories, never the real ones.
 - The index is committed `dirty` with the batch's fetches reserved before
   a batch starts (those not yet admitted: an admitted one is in the
-  budget already), and a file is renamed into place before an index names
+  budget already; the bytes of every one in flight at the most a fetch
+  reads), and a file is renamed into place before an index names
   it. Only a number a committed index names is ever served or answered,
   and only through the generation's `os.Root`, at the index's size. An
-  index that is there and couldn't be read removes nothing until its
-  replacement commits.
+  index that is there and couldn't be read is replaced as a unit: its
+  directory renamed aside and removed, an empty one made, never a file
+  written beside what an old index may name.
 - Production writes no ledger line and no start until 4d; only tests call
   `SetStart` and `Record`. A start that can't be read is `pending`, never
   `legacy`.

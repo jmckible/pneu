@@ -164,10 +164,11 @@ type Store struct {
 	ledgers  map[string]*ledger
 
 	// afterIndex runs between Open's index read and its file open;
-	// measured between a generation's measurement and its publication.
-	// Tests only.
+	// measured between a generation's measurement and its publication;
+	// fetching as a worker starts, before its context check. Tests only.
 	afterIndex func()
 	measured   func(key string)
+	fetching   func(u string)
 }
 
 // gen is one generation while something holds it: a request, a fetch in
@@ -185,9 +186,6 @@ type gen struct {
 	// reserve bounds the URLs the budget will have spent once every call
 	// in flight returns: what was spent when they started, and one each.
 	reserve int
-	// unswept: the index on disk couldn't be read (not: wasn't there).
-	// Nothing in the directory is removed until a replacement commits.
-	unswept bool
 }
 
 func (g *gen) key() string { return g.account + "/" + g.name }
@@ -295,8 +293,9 @@ type Ask struct {
 	URLs    []string
 	// Retry starts a URL whose recorded failure is Retry again.
 	Retry bool
-	// Start: false starts nothing and writes nothing, and answers what the
-	// generation has (auto, for a state that doesn't load by itself).
+	// Start: false starts nothing, writes only what loading the generation
+	// does (load), and answers what it has (auto, for a state that doesn't
+	// load by itself).
 	Start bool
 }
 
@@ -330,10 +329,11 @@ func (s *Store) Load(ctx context.Context, a Ask) (Answer, error) {
 	watch := map[string]*call{}
 	answered := map[string]string{}
 	g.mu.Lock()
-	err := s.load(g)
-	wrote := false
+	wrote, err := s.load(g)
 	if err == nil && a.Start {
-		wrote, err = s.start(g, a, urls, watch, answered)
+		var started bool
+		started, err = s.start(g, a, urls, watch, answered)
+		wrote = wrote || started
 	} else if err == nil {
 		for _, u := range urls {
 			if c := g.calls[u]; c != nil {
@@ -489,7 +489,16 @@ func (s *Store) start(g *gen, a Ask, urls []string, watch map[string]*call, answ
 // committed (exact once nothing is in flight), and only then is it done.
 func (s *Store) run(g *gen, u string, c *call) {
 	defer s.wg.Done()
-	res := s.fetch.Fetch(s.ctx, g.account, g.budget, u)
+	if s.fetching != nil {
+		s.fetching(u)
+	}
+	// Shutdown may have begun since start committed: a fetch not begun is
+	// never begun (Fetch could still admit it), and is answered as one the
+	// shutdown ended.
+	var res imgproxy.Result
+	if s.ctx.Err() == nil {
+		res = s.fetch.Fetch(s.ctx, g.account, g.budget, u)
+	}
 	g.mu.Lock()
 	p := g.prior(u)
 	switch {
@@ -608,11 +617,16 @@ func (s *Store) mkGenDir(g *gen) (string, error) {
 	return dir, nil
 }
 
+// fetchMostBytes is the most one fetch reads: one body, to the byte past
+// an image's most that tells it is over (redirects' bodies are never read).
+const fetchMostBytes = imgproxy.MaxImageBytes + 1
+
 // commit writes g's index, temp and rename. With fetches in flight it is
-// dirty, its URLs those spent and those in flight not yet admitted (what a
-// crash leaves stands as reserved); with none, the budget's exact
-// figures. An index its own reader would refuse isn't written. The first
-// commit after an index that couldn't be read sweeps what it left.
+// dirty, its URLs those spent and those in flight not yet admitted, its
+// bytes those spent and each fetch in flight at the most it may read,
+// within the message's budget (what a crash or a failed commit leaves
+// stands as spent); with none, the budget's exact figures. An index its
+// own reader would refuse isn't written.
 func (s *Store) commit(g *gen) error {
 	urls, bytes := g.budget.Used()
 	ix := g.idx
@@ -621,6 +635,7 @@ func (s *Store) commit(g *gen) error {
 	if ix.dirty {
 		g.reserve = min(g.reserve, urls+len(g.calls))
 		ix.usedURLs = min(imgproxy.MaxURLs, max(urls, g.reserve))
+		ix.usedBytes = min(imgproxy.MaxMessageBytes, bytes+int64(len(g.calls))*fetchMostBytes)
 	}
 	b := ix.marshal()
 	if len(b) > maxIndexBytes {
@@ -645,36 +660,42 @@ func (s *Store) commit(g *gen) error {
 		os.Remove(f.Name())
 		return err
 	}
-	if g.unswept && sweep(dir, g.idx) == nil {
-		g.unswept = false
-		g.next = nextNumber(g.idx)
-	}
 	return nil
 }
 
-// load reads g's index once while g is held. None is an empty index, and
-// a file no entry names is removed. One that is there and can't be read
-// (or parsed) is an empty index too, nothing mapped, but nothing is
-// removed and no number present is used until the next commit replaces
-// it: a read that failed once may not fail again. A dirty one is what a
-// crash left: its URLs stand as reserved, its bytes are the larger of
-// what it says and what its entries sum to, and it is written back.
-func (s *Store) load(g *gen) error {
+// load reads g's index once while g is held, and says whether it changed
+// anything on disk. None is an empty index, and a file no entry names is
+// removed. One that is there and can't be read (or parsed) is an empty
+// index too, nothing mapped, and replaced as a unit: the directory is
+// renamed aside, as eviction does, removed, and an empty one made in its
+// place. So a GET that opened the old directory reads only the old files,
+// and no number is given under an index a reader may hold. A dirty one is
+// what a crash or a failed commit left: its URLs stand as reserved, its
+// bytes (each fetch then in flight counted at its most: commit) are the
+// larger of what it says and what its entries sum to, and it is written
+// back.
+func (s *Store) load(g *gen) (bool, error) {
 	if g.loaded {
-		return nil
+		return false, nil
 	}
 	dir := s.genDir(g.account, g.name)
 	g.idx = newIndex()
-	g.unswept = false
-	switch b, err := readIndex(os.DirFS(dir)); {
-	case err == nil:
-		if ix, err := parseIndex(b); err == nil {
+	changed := false
+	b, err := readIndex(os.DirFS(dir))
+	if err == nil {
+		var ix *index
+		if ix, err = parseIndex(b); err == nil {
 			g.idx = ix
-		} else {
-			g.unswept = true
 		}
-	case !errors.Is(err, fs.ErrNotExist):
-		g.unswept = true
+	}
+	switch {
+	case err == nil, errors.Is(err, fs.ErrNotExist):
+		changed = sweep(dir, g.idx)
+	default:
+		if err := s.replace(g); err != nil {
+			return false, err
+		}
+		changed = true
 	}
 	dirty := g.idx.dirty
 	if dirty {
@@ -685,18 +706,25 @@ func (s *Store) load(g *gen) error {
 		g.idx.usedBytes = max(g.idx.usedBytes, min(sum, imgproxy.MaxMessageBytes))
 	}
 	g.next = nextNumber(g.idx)
-	if g.unswept {
-		g.next = numbersPresent(dir)
-	} else {
-		sweep(dir, g.idx)
-	}
 	g.budget = imgproxy.NewMessageBudget(g.idx.usedURLs, g.idx.usedBytes)
 	g.reserve = g.idx.usedURLs
 	g.loaded = true
 	if dirty {
-		return s.commit(g)
+		return true, s.commit(g)
 	}
-	return nil
+	return changed, nil
+}
+
+// replace renames g's directory aside, removes it, and makes an empty one
+// in its place.
+func (s *Store) replace(g *gen) error {
+	aside := filepath.Join(s.cache, g.account, evictPrefix+g.name+"-"+randomHex())
+	if err := os.Rename(s.genDir(g.account, g.name), aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	os.RemoveAll(aside)
+	_, err := s.mkGenDir(g)
+	return err
 }
 
 // nextNumber is the number after the highest the index names.
@@ -710,35 +738,13 @@ func nextNumber(ix *index) int {
 	return n
 }
 
-// numbersPresent is the number after the highest a file in dir has, or
-// none left when dir can't be listed: an index that couldn't be read may
-// name any of them.
-func numbersPresent(dir string) int {
+// sweep removes every file in dir but the index and the images it names,
+// and says whether it removed one. A directory that isn't there, or can't
+// be listed, has nothing swept.
+func sweep(dir string, ix *index) bool {
 	ents, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0
-	}
 	if err != nil {
-		return imgproxy.MaxURLs
-	}
-	n := 0
-	for _, e := range ents {
-		if k, ok := ParseN(e.Name()); ok {
-			n = max(n, k+1)
-		}
-	}
-	return n
-}
-
-// sweep removes every file in dir but the index and the images it names.
-// A directory that isn't there has nothing to sweep.
-func sweep(dir string, ix *index) error {
-	ents, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
+		return false
 	}
 	named := map[string]bool{indexName: true}
 	for _, e := range ix.urls {
@@ -746,12 +752,13 @@ func sweep(dir string, ix *index) error {
 			named[strconv.Itoa(e.n)] = true
 		}
 	}
+	removed := false
 	for _, e := range ents {
-		if !named[e.Name()] && !e.IsDir() {
-			os.Remove(filepath.Join(dir, e.Name()))
+		if !named[e.Name()] && !e.IsDir() && os.Remove(filepath.Join(dir, e.Name())) == nil {
+			removed = true
 		}
 	}
-	return nil
+	return removed
 }
 
 // Maps is a generation's committed maps, for /body: read from disk,

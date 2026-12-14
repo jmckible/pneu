@@ -542,11 +542,14 @@ default) to 2^20 MB or a million requests. Where the design was silent:
 a `GET` whose one `Sec-Fetch-Dest` isn't `image` (none, two, or any
 other) is a 403, and one whose path isn't the canonical spelling of
 what it parses to (an escaped segment) a 404; `HEAD` is served;
-`Range` is ignored. An index that can't be read is no index, its
-generation's budget starts again, and the next POST replaces it; one
-that is there and couldn't be read (an I/O error or a bad parse, not
-absence) has nothing in its directory removed, and no number a file
-there holds used, until that replacement commits. A dirty
+`Range` is ignored. An index that can't be read is no index, and its
+generation's budget starts again; one that is there and couldn't be
+read (an I/O error or a bad parse, not absence) is replaced as a unit
+by the load that meets it, whether or not it starts anything: the
+directory is renamed aside, as eviction does, and removed, and an empty
+one made in its place (still `scanned`, nothing mapped), so a `GET`
+that opened the old directory reads only the old files and no number
+is given under an index a reader may hold. A dirty
 index's unnamed files are removed at load and their numbers may be
 reused: a number is never reused once a committed index has named it,
 and only a named file is ever served or answered: an outcome whose
@@ -555,16 +558,28 @@ are swept at every load whose index reads or isn't there, not only a
 dirty one. A URL no index could hold (empty, over 2,048 bytes, not
 UTF-8) is answered `final`, unrecorded. A dirty index reserves what was
 spent and the fetches in flight not yet admitted, never an admitted one
-twice. A POST that starts nothing writes nothing. The store's context is
-the server's: its fetches end when shutdown begins, nothing starts
-after, and a fetch so cancelled is not recorded. A ledger is read once
+twice; so the count a crash leaves may be high by the fetches then in
+flight (one refused before admission while another runs still counts:
+telling them apart would take the fetcher reporting admission), never
+low. Its bytes are what was spent and each fetch in flight at the most
+one reads (8 MiB and the byte past it that tells a body is over),
+within the 24 MiB, so a generation never spends more than its 24 MiB
+across loads, a crash or a failed commit included. That is
+conservative on purpose: a crash with three fetches in flight leaves
+the generation's bytes spent, and it loads no more until it is
+evicted. A POST that starts nothing writes nothing but what loading
+the generation does (a sweep, a dirty index written back, an
+unreadable one replaced). The store's context is the server's: its
+fetches end when shutdown begins, nothing starts after, a worker checks
+it immediately before it fetches, and a fetch so cancelled, begun or
+not, is not recorded. A ledger is read once
 per process and kept, and read under its lock; a second `start` line
 reads as an unreadable start (`pending`). `Newest` reads at most eight files of a message, and
 past that the file time is unreadable (`pending` once there is a start).
 Eviction runs after each generation's last write, holding no generation
-lock while it looks; a generation is measured again after each write and
-each eviction, under its lock, so no measurement is published after a
-later one.
+lock while it looks; a generation is measured again after each write (a
+load's sweep, rewrite or replacement included) and each eviction, under
+its lock, so no measurement is published after a later one.
 `/body` for a message with no HTML body is unchanged (no frame, no
 generation), and a POST without `part` for one is a 404. `screenshot`
 gives its throwaway server its own `XDG_CACHE_HOME`.
@@ -626,14 +641,18 @@ page paints once more only when an answer maps a URL its map didn't; an
 answer is the generation's whole maps and replaces both, but a `final`
 failure an earlier answer gave stays known for the generation, across
 batches and repaints (`keepFinal`: one answered unrecorded is in only
-its own request's answer). A batch's 60 KiB is the whole request's, its
-envelope at its largest. A failed ask, or a second 409, leaves the
+its own request's answer), and a batch that fails after others
+answered keeps what they answered (`askImages` rejects carrying it, and
+the page and the viewer take it as an answer). A batch's 60 KiB is the
+whole request's, its envelope at its largest. A failed ask, or a second 409, leaves the
 control for another click, which starts again: its own 409 fetches
 `/body` once more. Aborting the thread drops the asks. viewer.js
 (`imagesAsk`) asks only from a server-rendered part link (`POST
-/img/<account>/<msgid>` with `part`) and only on the desk; a 409 there
-drops the stale generation and its maps, paints without them, and asks
-once more, naming none. With 4c, `LEN_CSS` is `cssLength`
+/img/<account>/<msgid>` with `part`) and only on the desk; a 409 there,
+on any batch of the action (the first's second batch included, its
+generation learnt only from the first), drops the stale generation and
+its maps, paints without them, and asks once more, naming none, once an
+action. With 4c, `LEN_CSS` is `cssLength`
 (`^(\d+(?:\.\d+)?|\.\d+)px$`) and `ATTRIBUTION` the function
 `attribution` (a final colon by index; `schrieb` anywhere after the last
 colon before it; else the trailing whitespace stepped over by index and

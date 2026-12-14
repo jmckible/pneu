@@ -1118,8 +1118,10 @@
   // on the next request. Resolves {gen, images, failed}, the generation's
   // whole maps as last answered, with every final failure an earlier
   // answer gave (keepFinal: one answered unrecorded is in only its own
-  // answer), or rejects; a 409 rejects with conflict. A batch's bound is
-  // of the whole request, its envelope at its largest.
+  // answer), or rejects; a 409 rejects with conflict. A rejection after
+  // an answer carries the same as got, as of the last answer, so a final
+  // failure one batch gave isn't lost to a later batch's. A batch's bound
+  // is of the whole request, its envelope at its largest.
   var IMG_REASKS = 5, GEN_SIZED = new Array(65).join('0');
   function askImages(path, ask, urls, signal) {
     var got = { gen: ask.gen || '', images: null, failed: null };
@@ -1152,7 +1154,10 @@
     if (typeof ask.part === 'number') envelope.part = ask.part;
     return Pneu.mailImages.imageBatches(urls, envelope).reduce(function (p, batch) {
       return p.then(function () { return one(batch, 0); });
-    }, Promise.resolve()).then(function () { return got; });
+    }, Promise.resolve()).then(function () { return got; }, function (err) {
+      if (got.failed && err !== null && typeof err === 'object') err.got = got;
+      throw err;
+    });
   }
   Pneu.askImages = askImages; // viewer.js
 
@@ -1192,10 +1197,11 @@
   // loadImages asks for the frame's images (auto: by itself, for those with
   // no entry in failed; else a click, for every counted one, with retry),
   // then paints once more if the map grew. A final failure an answer gave
-  // stays known for the generation (keepFinal), across asks and paints. A
-  // 409 (the body's generation moved) fetches /body again and asks again
-  // from it, once an action (recovered: this is that ask): a second 409
-  // leaves the control, and a click on it starts again.
+  // stays known for the generation (keepFinal), across asks and paints,
+  // and what the batches before a failed one answered is taken as an
+  // answer. A 409 (the body's generation moved) fetches /body again and
+  // asks again from it, once an action (recovered: this is that ask): a
+  // second 409 leaves the control, and a click on it starts again.
   function loadImages(article, div, mail, auto, recovered) {
     if (mail.asking || !mail.gen) return;
     var urls = Pneu.mailImages.imagesToAsk(mail.unmapped, mail.failed, auto);
@@ -1204,15 +1210,22 @@
     var run = mail.asking = {};
     syncImageControl(article, div, mail);
     var signal = mail.signal;
-    askImages(path, { gen: mail.gen, auto: auto, retry: !auto }, urls, signal).then(function (got) {
-      if (!div.isConnected || div.__mail !== mail) return;
+    var take = function (got) {
       var more = grew(mail.images, got.images);
       mail.images = got.images;
       mail.failed = Pneu.mailImages.keepFinal(mail.failed, got.failed, got.images);
       if (more) paintMail(article, mail);
+    };
+    askImages(path, { gen: mail.gen, auto: auto, retry: !auto }, urls, signal).then(function (got) {
+      if (!div.isConnected || div.__mail !== mail) return;
+      take(got);
     }, function (err) {
       if ((signal && signal.aborted) || !div.isConnected || div.__mail !== mail) return null;
-      if (!err.conflict || recovered) return null;
+      if (!err.conflict) {
+        if (err.got && err.got.gen === mail.gen) take(err.got);
+        return null;
+      }
+      if (recovered) return null;
       return fetchBody(div, signal).then(function (data) {
         if (!data || !div.isConnected || div.__mail !== mail) return;
         takeBody(mail, data);

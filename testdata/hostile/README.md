@@ -234,7 +234,9 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   (app-thread.html) held, as spam and trash are: no image source and no
   ask; 38's "Load 1 image" clicked, one POST with `retry` and its
   generation, its map answered: the frame repaints with the generation's
-  image source and no scheme, and the header holds a chip serialized
+  image source and no scheme (only 38's page, where an image arrives,
+  has WebKit's ResizeObserver allowance below; every page's errors are
+  checked whichever way its checks end), and the header holds a chip serialized
   exactly as the one it held before, and another node (the first is
   marked with an expando, so a chip app.js never redrew fails); 72 and 74
   have no control (their remote images are all a picture's sources,
@@ -354,7 +356,8 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   still no scheme; the same prefix and the control in the viewer.
 - `page-images-legacy`, `-evicted`, `-held`, `-pending`, `-scanned`,
   `-rendered-held`, `-more`, `-more-auto`, `-409`, `-409-twice`,
-  `-final-batches`, `-viewer`, `-viewer-409`:
+  `-final-batches`, `-final-failed`, `-viewer`, `-viewer-409`,
+  `-viewer-409-batch`, `-viewer-final-failed`:
   app.js's own ask, control and repaint (docs/trackers.md, 4c, "The page")
   on the desk's thread page, its origin the harness's so the images the
   answers map load from run.sh's server, `/body` and `POST /img` answered by
@@ -371,10 +374,12 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   once more); forty long URLs go in two batches of at most 60 KiB of the
   whole request, and a `final` failure the first batch's answer gives
   stays known after the second's answer and the repaint, never counted or
-  asked for again; an HTML attachment asks only on the viewer's control,
-  naming its part and no generation, and paints the answer's into its
-  frame, and a 409 there drops the stale generation and its maps and asks
-  once more naming none. The checks where mapped images arrive count a
+  asked for again, and stays known when the second batch fails instead,
+  on the page and in the viewer; an HTML attachment asks only on the
+  viewer's control, naming its part and no generation, and paints the
+  answer's into its frame, and a 409 there, on the first action's second
+  batch too (the generation learnt from the first), drops the stale
+  generation and its maps and asks once more naming none. The checks where mapped images arrive count a
   ResizeObserver loop apart from page errors in WebKit alone: it reports
   one (mailframe.js sizing a frame as its images arrive) as a muted
   "Script error." with no source; only that, right after an observer's

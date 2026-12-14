@@ -31,7 +31,8 @@ const maxIndexBytes = (imgproxy.MaxURLs+MaxFailures)*(6*maxURLBytes+len(`"":,`)+
 //	 "used": {"urls":3,"bytes":4096}, "dirty": true}
 //
 // used is what imgproxy.NewMessageBudget starts from. dirty: fetches were
-// in flight when it was written, and used.urls counts them as spent.
+// in flight when it was written, and used counts them as spent (bytes at
+// the most each may read: commit).
 type index struct {
 	urls      map[string]entry
 	usedURLs  int

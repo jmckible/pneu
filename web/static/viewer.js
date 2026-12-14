@@ -498,8 +498,18 @@
       }
       btn.textContent = M.imagesLabel(n);
     }
-    // attempt asks for what the frame counts. A final failure an answer
-    // gave stays known for the generation (keepFinal). A 409 (the
+    // take adopts an answer: the generation's whole maps, a final failure
+    // an earlier answer gave for it kept (keepFinal).
+    function take(got) {
+      var same = got.gen === mail.gen;
+      var grew = !same || Object.keys(got.images).some(function (u) { return !Object.prototype.hasOwnProperty.call(mail.images, u); });
+      mail.failed = same ? M.keepFinal(mail.failed, got.failed, got.images) : got.failed;
+      mail.gen = got.gen;
+      mail.images = got.images;
+      if (grew) paint();
+    }
+    // attempt asks for what the frame counts. What the batches before a
+    // failed one answered is taken as an answer. A 409 on any batch (the
     // attachment's generation moved) drops the generation and its maps,
     // paints without them, and asks once more, naming none; again: this
     // is that ask.
@@ -507,15 +517,13 @@
       var urls = M.imagesToAsk(mail.unmapped, mail.failed, false);
       if (!urls.length) return null;
       return ctx.askImages(ask.path, { gen: mail.gen, part: ask.part, retry: true }, urls, signal).then(function (got) {
-        if (gone()) return;
-        var same = got.gen === mail.gen;
-        var grew = !same || Object.keys(got.images).some(function (u) { return !Object.prototype.hasOwnProperty.call(mail.images, u); });
-        mail.failed = same ? M.keepFinal(mail.failed, got.failed, got.images) : got.failed;
-        mail.gen = got.gen;
-        mail.images = got.images;
-        if (grew) paint();
+        if (!gone()) take(got);
       }, function (err) {
-        if (gone() || !err || !err.conflict || !mail.gen) throw err;
+        if (gone() || !err) throw err;
+        if (!err.conflict) {
+          if (err.got) take(err.got);
+          throw err;
+        }
         mail.gen = '';
         mail.images = {};
         mail.failed = {};

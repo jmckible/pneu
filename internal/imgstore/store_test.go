@@ -148,6 +148,22 @@ func load(t *testing.T, s *Store, a Ask) Answer {
 	return ans
 }
 
+// idle waits until nothing holds a generation: a fetch's worker answers
+// before it lets go, and a load while it holds one reads nothing.
+func idle(t *testing.T, s *Store) {
+	t.Helper()
+	for range 400 {
+		s.mu.Lock()
+		n := len(s.gens)
+		s.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("a generation still held")
+}
+
 func readIndexFile(t *testing.T, s *Store, gen string) *index {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(s.genDir(acct, gen), indexName))
@@ -1060,51 +1076,67 @@ func TestUncommittedNotAnswered(t *testing.T) {
 	}
 }
 
-// An index that couldn't be read (an I/O error, not absence) removes
-// nothing: its images are there once it reads again, and only a
-// replacement's commit sweeps them.
-func TestUnreadableIndexKept(t *testing.T) {
+// An index that couldn't be read (an I/O error, not absence) is replaced
+// as a unit: a GET that opened the directory before reads only the old
+// files, never a number given again under the index it read.
+func TestUnreadableIndexReplaced(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads a file of mode 0")
 	}
 	f := newFake()
 	s := open(t, newDirs(t), f)
+	// u1 and u3 the same length: their images are the same size.
 	u1, u2, u3 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"
+	f.check[u2] = imgproxy.CatRefusedAddress
 	content := page(u1, u2, u3)
-	a := ask(content, u1, u2)
-	if ans := load(t, s, a); len(ans.Images) != 2 {
+	a := ask(content, u1)
+	if ans := load(t, s, a); ans.Images[u1] != 0 {
 		t.Fatalf("%+v", ans)
 	}
+	idle(t, s)
 	dir := s.genDir(acct, a.Gen)
 	ixPath := filepath.Join(dir, indexName)
-	os.Chmod(ixPath, 0)
 	t.Cleanup(func() { os.Chmod(ixPath, 0o600) })
-	if ans := load(t, s, Ask{Account: acct, Gen: a.Gen, Content: content, URLs: []string{u1}}); len(ans.Images) != 0 {
-		t.Errorf("an unreadable index mapped: %+v", ans)
+	s.afterIndex = func() {
+		// Open has read the index naming image 0. The index fails a read;
+		// the load that meets it records only a failure, and the next
+		// fetches u3, which takes the first number its index leaves.
+		os.Chmod(ixPath, 0)
+		if ans := load(t, s, ask(content, u2)); len(ans.Images) != 0 || ans.Failed[u2] != Final {
+			t.Errorf("over an unreadable index: %+v", ans)
+		}
+		if ans := load(t, s, ask(content, u3)); len(ans.Images) != 1 {
+			t.Errorf("%+v", ans)
+		}
+		idle(t, s)
 	}
-	for _, n := range []string{"0", "1"} {
-		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
-			t.Errorf("image %s removed on a read error: %v", n, err)
+	file, _, size, ok := s.Open(acct, a.Gen, 0)
+	s.afterIndex = nil
+	if ok {
+		b := make([]byte, size)
+		file.Read(b)
+		file.Close()
+		if string(b) != string(pngOf(u1)) {
+			t.Errorf("the old index's image 0 served as %q", b)
 		}
 	}
-	os.Chmod(ixPath, 0o600)
-	if images, _ := s.Maps(acct, a.Gen); len(images) != 2 {
-		t.Errorf("readable again: %v", images)
+	// The replacement's own maps, and nothing left aside.
+	if images, failed := s.Maps(acct, a.Gen); len(images) != 1 || failed[u2] != Final {
+		t.Errorf("after the replacement: %v %v", images, failed)
 	}
-	// Unreadable again, and a POST that starts something replaces it:
-	// then what it left goes, and numbers start again.
-	os.Chmod(ixPath, 0)
-	ans := load(t, s, ask(content, u3))
-	if ans.Images[u3] != 0 || len(ans.Images) != 1 {
-		t.Errorf("%+v", ans)
+	ents, _ := os.ReadDir(filepath.Join(s.cache, acct))
+	if len(ents) != 1 || ents[0].Name() != a.Gen {
+		t.Errorf("in the account's directory: %v", ents)
 	}
-	ents, _ := os.ReadDir(dir)
-	var names []string
-	for _, e := range ents {
-		names = append(names, e.Name())
+	// A load that meets an unreadable index and starts nothing still
+	// replaces it, and leaves the directory there: scanned, nothing mapped.
+	os.Chmod(filepath.Join(dir, indexName), 0)
+	if ans := load(t, s, Ask{Account: acct, Gen: a.Gen, Content: content, URLs: []string{u1}}); len(ans.Images)+len(ans.Failed) != 0 {
+		t.Errorf("an unreadable index mapped: %+v", ans)
 	}
-	if !slices.Equal(names, []string{"0", "index.json"}) {
-		t.Errorf("after the replacement: %v", names)
+	ents, err := os.ReadDir(dir)
+	if err != nil || len(ents) != 0 {
+		t.Errorf("not replaced by an empty directory: %v %v", ents, err)
 	}
 }
 
@@ -1208,5 +1240,87 @@ func TestLedgerConcurrent(t *testing.T) {
 	wg.Wait()
 	if st := s.State(acct, Gen("m@example.com", "body", []byte{0}), false, newest); st != Evicted {
 		t.Errorf("%s", st)
+	}
+}
+
+// A dirty index counts each fetch in flight at the most it may read, so
+// what a crash (or a failed commit) leaves can't let the generation spend
+// past its bytes across loads: two in flight hold 16 MiB and two bytes,
+// three the whole budget.
+func TestDirtyBytesReserved(t *testing.T) {
+	d := newDirs(t)
+	f := newFake()
+	s := open(t, d, f, func(o *Options) { o.Wait = 20 * time.Millisecond })
+	gate := f.hold()
+	defer close(gate)
+	us := []string{"https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"}
+	content := page(us...)
+	a := ask(content, us[:2]...)
+	load(t, s, a)
+	if ix := readIndexFile(t, s, a.Gen); !ix.dirty || ix.usedBytes != 2*(imgproxy.MaxImageBytes+1) {
+		t.Errorf("two in flight: %+v", ix)
+	}
+	load(t, s, ask(content, us[2]))
+	if ix := readIndexFile(t, s, a.Gen); ix.usedBytes != imgproxy.MaxMessageBytes {
+		t.Errorf("three in flight: %+v", ix)
+	}
+	// The process ends with them in flight: another store over the same
+	// directories reads what it left, and the generation's bytes are spent.
+	s2 := open(t, d, newFake())
+	load(t, s2, Ask{Account: acct, Gen: a.Gen, Content: content})
+	if ix := readIndexFile(t, s2, a.Gen); ix.dirty || ix.usedBytes != imgproxy.MaxMessageBytes || ix.usedURLs != 3 {
+		t.Errorf("after the crash: %+v", ix)
+	}
+}
+
+// A worker whose store's context ended after the reservation committed
+// never calls Fetch, and its URL is answered retry, unrecorded.
+func TestCancelledBeforeFetch(t *testing.T) {
+	f := newFake()
+	ctx, stop := context.WithCancel(context.Background())
+	s := open(t, newDirs(t), f, func(o *Options) { o.Context = ctx })
+	s.fetching = func(string) { stop() }
+	u := "https://cdn.example.com/1.png"
+	a := ask(page(u), u)
+	if ans := load(t, s, a); ans.Failed[u] != Retry || len(ans.Images) != 0 || ans.More {
+		t.Errorf("%+v", ans)
+	}
+	if n := f.count(u); n != 0 {
+		t.Errorf("fetched %d times after the context ended", n)
+	}
+	s.mu.Lock()
+	queued := s.queued
+	s.mu.Unlock()
+	if queued != 0 {
+		t.Errorf("%d still queued", queued)
+	}
+	if ix := readIndexFile(t, s, a.Gen); len(ix.urls) != 0 || ix.dirty {
+		t.Errorf("recorded: %+v", ix)
+	}
+}
+
+// A load that sweeps, and starts nothing, measures the generation again.
+func TestLoadSweepMeasures(t *testing.T) {
+	d := newDirs(t)
+	u := "https://cdn.example.com/1.png"
+	a := ask(page(u), u)
+	dir := filepath.Join(d.cache, acct, a.Gen)
+	os.MkdirAll(dir, 0o700)
+	ix := newIndex()
+	ix.urls[u] = entry{n: 0, typ: "image/png", size: 10}
+	os.WriteFile(filepath.Join(dir, indexName), ix.marshal(), 0o600)
+	os.WriteFile(filepath.Join(dir, "0"), make([]byte, 10), 0o600)
+	os.WriteFile(filepath.Join(dir, "5"), make([]byte, 5000), 0o600)
+	s := open(t, d, newFake())
+	load(t, s, Ask{Account: acct, Gen: a.Gen, Content: a.Content})
+	if _, err := os.Stat(filepath.Join(dir, "5")); !os.IsNotExist(err) {
+		t.Fatalf("not swept: %v", err)
+	}
+	want, _ := measure(dir)
+	s.mu.Lock()
+	got := s.total
+	s.mu.Unlock()
+	if got != want.bytes {
+		t.Errorf("the cache's total %d, on disk %d", got, want.bytes)
 	}
 }
