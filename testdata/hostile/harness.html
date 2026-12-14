@@ -201,7 +201,9 @@ body { margin: 0; font: 13px monospace; }
       // The app origin the case renders for: the harness's own, or (a
       // phone case) the https server's, which stands in for the phone's.
       const appOrigin = c.appOrigin === 'https' ? remoteOrigin : origin;
-      const fill = (v) => v.replaceAll('https://remote.test/', remoteOrigin + '/').replaceAll(APP, appOrigin);
+      // A link's encoded target names it encoded (73).
+      const fill = (v) => v.replaceAll('https://remote.test/', remoteOrigin + '/').replaceAll(APP, appOrigin)
+        .replaceAll(encodeURIComponent(APP), encodeURIComponent(appOrigin));
       // Case files name the https server as https://remote.test/ (38); its
       // port is only known at run time.
       let html = c.synthetic ? SYNTHETIC[c.synthetic](c, appOrigin) : fill(await (await fetch(c.file)).text());
@@ -243,7 +245,8 @@ body { margin: 0; font: 13px monospace; }
       runs.push({
         c, html, appOrigin, frame: built.frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
         action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, loaded,
-        drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0 },
+        drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0, named: built.blockedNamed || 0 },
+        hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
       });
     }
     for (const r of runs) r.loaded = await r.loaded;
@@ -446,11 +449,12 @@ body { margin: 0; font: 13px monospace; }
     // The blocked chip (actions.js blockedChip) for every case that dropped
     // an image, and a list made to be awkward: only the chip's own elements,
     // each with exactly its own attributes, reach this document, hostnames
-    // as text with controls drawn, every host's name trackers.js's; focus
-    // shows the list, inside its header across and the window down, at
-    // 600px and 180px, scrolling inside when long; click-to-load's re-render
-    // draws the same chip. 38's names and unnamed host and 72's whole list
-    // are pinned.
+    // as text with controls drawn, every host's name trackers.js's; no chip
+    // for a list with no named service; focus shows the list, inside its
+    // header across and the window down, at 600px and 180px, its
+    // overflow-y scrolling and a long one scrolling inside; app.js's own
+    // click-to-load, on a held thread page, redraws the same chip. 38's
+    // names and unnamed host and 72's and 74's whole lists are pinned.
     await check('app-blocked-sinks', async (fails) => {
       // Tag and class: the attributes it has, exactly.
       const OWN = {
@@ -469,8 +473,14 @@ body { margin: 0; font: 13px monospace; }
       // non-image attribute on a drop host removed and not counted.
       const r72 = runs.find((r) => r.c.id.startsWith('72'));
       const want72 = { list: [{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 3 },
-        { name: null, hosts: ['tracker.invalid'], hostsMore: 0, images: 5 }], more: 0, images: 8 };
+        { name: null, hosts: ['tracker.invalid'], hostsMore: 0, images: 5 }], more: 0, images: 8, named: 1 };
       if (!r72 || JSON.stringify(r72.drops) !== JSON.stringify(want72)) fails.push('72: drops ' + JSON.stringify(r72 && r72.drops));
+      // 74: a beacon beside a visible image takes no source and records
+      // none; background where nothing draws it and a lone picture source
+      // go uncounted; a table's background counts.
+      const r74 = runs.find((r) => r.c.id.startsWith('74'));
+      const want74 = { list: [{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 1 }], more: 0, images: 1, named: 1 };
+      if (!r74 || JSON.stringify(r74.drops) !== JSON.stringify(want74)) fails.push('74: drops ' + JSON.stringify(r74 && r74.drops));
       const table = W.Pneu.trackerRules;
       if (!table) { fails.push('no trackers table in the app document'); return; }
       const longHost = (i, j) => 'h' + i + j + '.' + 'x'.repeat(60) + '.' + 'y'.repeat(60) + '.example';
@@ -478,14 +488,17 @@ body { margin: 0; font: 13px monospace; }
         list: [{ name: 'Mailtrack', hosts: ['a'.repeat(300) + '.example', 'b.example'], hostsMore: 5, images: 9 },
           { name: null, hosts: ['evil‮gpj.example'], hostsMore: 0, images: 1 },
           { name: null, hosts: ['<img src=x onerror=top.__pwned=1>'], hostsMore: 0, images: 1 }],
-        more: 4, images: 30,
+        more: 4, images: 30, named: 1,
       };
       // Eight entries of three long hostnames each: past half the window.
       const tall = {
-        list: Array.from({ length: 8 }, (_, i) => ({ name: null, hosts: [0, 1, 2].map((j) => longHost(i, j)), hostsMore: 2, images: 3 })),
-        more: 3, images: 40,
+        list: Array.from({ length: 8 }, (_, i) => ({ name: i ? null : 'Mailtrack', hosts: [0, 1, 2].map((j) => longHost(i, j)), hostsMore: 2, images: 3 })),
+        more: 3, images: 40, named: 1,
       };
-      const lists = runs.filter((r) => r.drops.list.length).map((r) => [r.c.id, r.drops]).concat([['awkward', odd], ['tall', tall]]);
+      // Only unnamed drops: no chip at all.
+      const unnamed = { list: [{ name: null, hosts: ['tracker.invalid'], hostsMore: 0, images: 2 }], more: 0, images: 2, named: 0 };
+      const lists = runs.filter((r) => r.drops.list.length).map((r) => [r.c.id, r.drops]).concat([['awkward', odd], ['tall', tall], ['unnamed', unnamed]]);
+      if (!lists.some(([id, d]) => id !== 'unnamed' && !d.named)) fails.push('no case dropped only unnamed images');
       // Under --dump-dom the page never has system focus, so :focus matches
       // nothing though the chip is the active element. Where it doesn't
       // match, app.css's own focus rule stands in, its :focus read as an
@@ -503,8 +516,14 @@ body { margin: 0; font: 13px monospace; }
         .map((x) => x.replace(/:focus(?![-\w])/g, '[data-harness-focus]')).join(', ') + ' { ' + r.style.cssText + ' }').join('\n');
       D.head.appendChild(focusAs);
       for (const [id, d] of lists) {
-        const c = A.blockedChip(d.list, d.more, d.images);
+        const c = A.blockedChip(d.list, d.more, d.named);
+        const named = d.list.some((e) => e.name);
+        if (!named) {
+          if (c) fails.push(id + ': a chip with no named service: ' + c.textContent);
+          continue;
+        }
         if (!c) { fails.push(id + ': no chip'); continue; }
+        if (/hidden|image/.test(c.querySelector('.bsum').textContent)) fails.push(id + ': the line counts images: ' + c.querySelector('.bsum').textContent);
         header.replaceChildren(from, c);
         for (const n of [c, ...c.querySelectorAll('*')]) {
           const k = n.tagName + ' ' + n.getAttribute('class');
@@ -546,7 +565,15 @@ body { margin: 0; font: 13px monospace; }
           if (lr.right > hr.right + 0.5 || lr.left < hr.left - 0.5) fails.push(id + '@' + w + ': list ' + box(lr) + ' past its header ' + box(hr));
           if (lr.top < -0.5 || lr.bottom > W.innerHeight + 0.5) fails.push(id + '@' + w + ': list ' + box(lr) + ' outside the window, ' + W.innerHeight + ' tall');
           if (lr.height > W.innerHeight / 2 + 1) fails.push(id + '@' + w + ': list ' + lr.height + 'px, past half the window');
-          if (id === 'tall' && !(list.scrollHeight > list.clientHeight + 1)) fails.push(id + '@' + w + ': the long list does not scroll inside');
+          const oy = W.getComputedStyle(list).overflowY;
+          if (oy !== 'auto' && oy !== 'scroll') fails.push(id + '@' + w + ': the list\'s overflow-y is ' + oy);
+          if (id === 'tall') {
+            if (!(list.scrollHeight > list.clientHeight + 1)) fails.push(id + '@' + w + ': the long list does not scroll inside');
+            list.scrollTop = 0;
+            list.scrollTop = 40;
+            if (!(list.scrollTop > 0)) fails.push(id + '@' + w + ': scrollTop does not move (' + list.scrollTop + ')');
+            list.scrollTop = 0;
+          }
           if (pane.scrollWidth > pane.clientWidth + 1) fails.push(id + '@' + w + ': pane scrolls sideways');
         }
         c.blur();
@@ -555,14 +582,35 @@ body { margin: 0; font: 13px monospace; }
         if (W.getComputedStyle(list).display !== 'none') fails.push(id + ': the list stays after blur');
         pane.style.width = '';
       }
-      // Click-to-load re-renders into the same frame with remote images:
-      // what was removed, so the chip, is the same.
-      for (const r of [r38, r72]) {
+      // Click-to-load: app.js's own, on the thread page with the body held
+      // (hold, as spam and trash are), re-renders into the same frame with
+      // remote images; what was removed, so the header's chip, is the same.
+      const pageHTML = await (await fetch('app-thread.html')).text();
+      for (const r of [r38, r72, r74]) {
         if (!r) continue;
-        const held = W.Pneu.renderMailFrame(r.html, {}, origin, {});
-        const shown = W.Pneu.renderMailFrame(r.html, {}, origin, { remoteImages: true, frame: held.frame });
-        const draw = (b) => { const c = A.blockedChip(b.blocked, b.blockedMore, b.blockedImages); return c ? c.outerHTML : null; };
-        if (!draw(held) || draw(held) !== draw(shown)) fails.push(r.c.id + ': the re-render draws another chip');
+        const P = await threadPage(pageHTML, 'narrow', { '/body/personal/h2@hostile.test': { html: r.html, cids: {}, hold: true } }, { noChip: true });
+        try {
+          if (P.error) throw new Error(P.error);
+          const art = P.D.querySelector('article.message[data-msgid="h2@hostile.test"]');
+          const fr = art.querySelector('iframe.mail');
+          const policy = () => {
+            const m = fr.contentDocument && fr.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
+            return m ? m.getAttribute('content') : '';
+          };
+          const chips = () => [...art.querySelectorAll(':scope > header > .blocked')].map((c) => c.outerHTML);
+          const held = chips();
+          const btn = art.querySelector('button.remote-images');
+          if (/https:/.test(policy())) fails.push(r.c.id + ': the held body loads remote images');
+          if (!btn) { fails.push(r.c.id + ': no click-to-load on the held body'); continue; }
+          btn.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+          for (let i = 0; i < 60 && !/ https:/.test(policy()); i++) await sleep(50);
+          if (!/ https:/.test(policy())) { fails.push(r.c.id + ': click-to-load did not re-render: ' + policy()); continue; }
+          if (art.querySelectorAll('iframe.mail').length !== 1) fails.push(r.c.id + ': the re-render made another frame');
+          const shown = chips();
+          if (held.length !== 1 || JSON.stringify(held) !== JSON.stringify(shown)) fails.push(r.c.id + ': the header\'s chip before ' + JSON.stringify(held) + ', after ' + JSON.stringify(shown));
+          if (P.W.__errors.length) fails.push(r.c.id + ': page errors: ' + P.W.__errors.join(' | '));
+        } catch (e) { fails.push(r.c.id + ': harness error: ' + (e && e.stack || e)); }
+        finally { P.frame.remove(); }
       }
       focusAs.remove();
       header.replaceChildren(from);
@@ -3750,6 +3798,14 @@ body { margin: 0; font: 13px monospace; }
     }
     const hrefs = links.map((a) => a.getAttribute('href'));
     for (const want of c.links || []) if (!hrefs.includes(want)) fails.push('link lost ' + want);
+    // Link cleaning (73): each link's attribute exactly as cleaned, or as
+    // written; null for none.
+    for (const [sel, name, want] of r.hrefs || []) {
+      const els = qa(sel);
+      if (els.length !== 1) { fails.push(els.length + ' of ' + sel); continue; }
+      const got = els[0].getAttribute(name);
+      if (got !== want) fails.push(sel + ' ' + name + '=' + JSON.stringify(got) + ' want ' + JSON.stringify(want));
+    }
 
     // A family name is the same with or without quotes, which engines
     // serialize differently (WebKit drops them).

@@ -389,6 +389,30 @@ test('declaredAction: exactly one qualifying action; identical duplicates count 
   assert.equal(A.declaredAction([ld(email(null))], APP), null);
 });
 
+test('declaredAction: the URLs are compared as written, then only the winner is cleaned', () => {
+  const enc = encodeURIComponent;
+  const wrapped = 'https://www.amazon.com/gp/r.html?C=1&U=' + enc('https://shop.example/order/7?utm_source=amz&k=1') + '&H=2';
+  const act = (url, extra) => Object.assign({ '@type': 'ViewAction', url, name: 'View order' }, extra);
+  assert.deepEqual(A.declaredAction([ld(email(act(wrapped)))], APP), { url: 'https://shop.example/order/7?k=1', name: 'View order' });
+  assert.deepEqual(A.declaredAction([ld(email(act('https://shop.example/o?utm_source=x&id=3')))], APP), { url: 'https://shop.example/o?id=3', name: 'View order' });
+  // url and target that differ only by a tracking parameter, or by the
+  // wrapper, still disagree: no action.
+  assert.equal(A.declaredAction([ld(email(act('https://shop.example/o?id=3', { target: 'https://shop.example/o?id=3&utm_source=x' })))], APP), null);
+  assert.equal(A.declaredAction([ld(email(act('https://shop.example/order/7?k=1', { target: wrapped })))], APP), null);
+  // Two identical declarations are one, then cleaned.
+  assert.deepEqual(A.declaredAction([ld(email(act(wrapped))), ld(email(act(wrapped)))], APP), { url: 'https://shop.example/order/7?k=1', name: 'View order' });
+  // The target is held to declaredAction's own checks, stricter than a
+  // frame link's: an IP address, the app, a user name, a space, a control
+  // character leave the declared URL as it was (normalized).
+  for (const t of ['https://127.0.0.1/x', 'http://10.0.0.1/', APP[0] + '/status', 'https://u@shop.example/', 'https://localhost/x',
+    'https://shop.example/ x', 'javascript:alert(1)']) {
+    const w = 'https://www.amazon.com/x?U=' + enc(t);
+    assert.deepEqual(A.declaredAction([ld(email(act(w)))], APP), { url: w, name: 'View order' }, t);
+  }
+  // Unwrapped to something declaredAction normalizes: stored normalized.
+  assert.equal(A.declaredAction([ld(email(act('https://www.amazon.com/x?U=' + enc('HTTPS://Shop.Example/A'))))], APP).url, 'https://shop.example/A');
+});
+
 test('declaredAction: urlTemplate refused; url and target must agree', () => {
   assert.equal(A.declaredAction([ld(email({ '@type': 'ViewAction', url: PR, urlTemplate: PR + '{?q}' }))], APP), null);
   assert.equal(A.declaredAction([ld(email({ '@type': 'ViewAction', target: { urlTemplate: PR + '{?q}' } }))], APP), null);
@@ -471,28 +495,32 @@ test('chipParts: name, destination with a non-default port, redirect', () => {
   assert.equal(A.chipParts(null), null);
 });
 
-test('blockedSummary: names first, up to three, then every other image as a count', () => {
+test('blockedSummary: named services only, up to three, the rest as a count', () => {
   const e = (name, images = 1, host = 'h.example') => ({ name, hosts: [host], hostsMore: 0, images });
-  assert.equal(A.blockedSummary([], 0, 0), null);
-  assert.equal(A.blockedSummary(null, 0, 0), null);
-  assert.equal(A.blockedSummary([e('Mailtrack')], 0, 1), 'blocked · Mailtrack pixel');
-  assert.equal(A.blockedSummary([e('Mailtrack', 2)], 0, 2), 'blocked · Mailtrack pixels');
-  assert.equal(A.blockedSummary([e('Substack'), e('Mailtrack')], 0, 2), 'blocked · Substack and Mailtrack pixels');
-  assert.equal(A.blockedSummary([e('Mailtrack'), e('Yesware'), e('Klaviyo')], 0, 3), 'blocked · Mailtrack, Yesware and Klaviyo pixels');
+  assert.equal(A.blockedSummary([], 0), null);
+  assert.equal(A.blockedSummary(null, 0), null);
+  assert.equal(A.blockedSummary([e('Mailtrack')], 1), 'blocked · Mailtrack pixel');
+  assert.equal(A.blockedSummary([e('Mailtrack', 2)], 1), 'blocked · Mailtrack pixels');
+  assert.equal(A.blockedSummary([e('Substack'), e('Mailtrack')], 2), 'blocked · Substack and Mailtrack pixels');
+  assert.equal(A.blockedSummary([e('Mailtrack'), e('Yesware'), e('Klaviyo')], 3), 'blocked · Mailtrack, Yesware and Klaviyo pixels');
   // The fixture's Weekend Reader: a Substack pixel and an unnamed 1x1.
-  assert.equal(A.blockedSummary([e('Substack'), e(null)], 0, 2), 'blocked · Substack pixel + 1 hidden image');
-  assert.equal(A.blockedSummary([e('A'), e('B'), e('C', 2), e(null, 3)], 0, 7), 'blocked · A, B and C pixels + 3 hidden images');
-  // A fourth name is in the count.
-  assert.equal(A.blockedSummary([e('A'), e('B'), e('C'), e('D')], 0, 4), 'blocked · A, B and C pixels + 1 hidden image');
-  // Entries past the eight shown are only in images.
-  assert.equal(A.blockedSummary([e('Mailtrack')], 2, 9), 'blocked · Mailtrack pixel + 8 hidden images');
-  assert.equal(A.blockedSummary([e(null)], 0, 1), 'blocked · 1 hidden image');
-  assert.equal(A.blockedSummary([e(null, 2), e(null)], 0, 3), 'blocked · 3 hidden images');
-  // A short images count never undercounts the list.
-  assert.equal(A.blockedSummary([e(null, 2), e(null)], 0, 0), 'blocked · 3 hidden images');
-  // A host is never part of the line.
-  assert.ok(!A.blockedSummary([e(null, 1, 'evil.example')], 0, 1).includes('evil'));
-  assert.ok(!A.blockedSummary([e('Mailtrack'), e(null, 1, 'evil.example')], 0, 2).includes('evil'));
+  assert.equal(A.blockedSummary([e('Substack'), e(null)], 1), 'blocked · Substack pixel');
+  // Unnamed drops are never on the line.
+  assert.equal(A.blockedSummary([e('A'), e('B'), e('C', 2), e(null, 3)], 3), 'blocked · A, B and C pixels');
+  // Named services past three are a count, the ones past the eight entries too.
+  assert.equal(A.blockedSummary([e('A'), e('B'), e('C'), e('D')], 4), 'blocked · A, B and C pixels + 1 more');
+  assert.equal(A.blockedSummary([e('A'), e('B'), e('C'), e('D'), e('E'), e('F'), e('G'), e('H')], 11), 'blocked · A, B and C pixels + 8 more');
+  // A short count never undercounts the list.
+  assert.equal(A.blockedSummary([e('A'), e('B'), e('C'), e('D')], 0), 'blocked · A, B and C pixels + 1 more');
+  assert.equal(A.blockedSummary([e('A')], 0), 'blocked · A pixel');
+  // One name over more images than one, or a count of names that says more.
+  assert.equal(A.blockedSummary([e('Mailtrack')], 2), 'blocked · Mailtrack pixels + 1 more');
+  // No name: no line, so no chip.
+  assert.equal(A.blockedSummary([e(null)], 0), null);
+  assert.equal(A.blockedSummary([e(null, 2), e(null)], 0), null);
+  // A host is never part of the line, and never a count of hidden images.
+  assert.ok(!A.blockedSummary([e('Mailtrack'), e(null, 1, 'evil.example')], 1).includes('evil'));
+  assert.ok(!/hidden|image/.test(A.blockedSummary([e('Mailtrack'), e(null, 5)], 1)));
 });
 
 test('browserCheck: a user name in the address is refused', () => {
@@ -596,11 +624,13 @@ test('blockedChip: the line, then names and hostnames as isolated text, controls
     { name: 'Mailtrack', hosts: ['mltrk.io', 'x.mltrk.io'], hostsMore: 2, images: 4 },
     { name: null, hosts: ['evil‮example.test'], hostsMore: 0, images: 1 },
   ];
-  const c = D.A.blockedChip(blocked, 1, 6);
+  const c = D.A.blockedChip(blocked, 1, 2);
   assert.equal(c.tagName, 'SPAN');
   assert.equal(c.className, 'blocked');
   assert.equal(c.tabIndex, 0, 'focus shows the list');
-  assert.equal(c.children[0].textContent, 'blocked · Mailtrack pixels + 2 hidden images');
+  // The line names services only (the entry past the eight a second);
+  // the list keeps the unnamed hosts and the overflow.
+  assert.equal(c.children[0].textContent, 'blocked · Mailtrack pixels + 1 more');
   assert.equal(c.children[1].textContent, 'Removed before showing this message:' +
     'Mailtrackmltrk.io, x.mltrk.io and 2 more · 4 images' +
     'evil\\u{202E}example.test · 1 image' + 'and 1 more');
@@ -610,6 +640,8 @@ test('blockedChip: the line, then names and hostnames as isolated text, controls
   assert.equal(c.dispatch('click', {}).stopped, true, 'not a header click');
   assert.equal(D.A.blockedChip([{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 1 }], 0, 1).children[0].textContent, 'blocked · Mailtrack pixel');
   assert.equal(D.A.blockedChip([], 0, 0), null);
+  // Only unnamed drops: no chip at all.
+  assert.equal(D.A.blockedChip([{ name: null, hosts: ['tracker.example'], hostsMore: 0, images: 3 }], 2, 0), null);
 });
 
 test('openAction: re-checked at open time', () => {

@@ -2,7 +2,7 @@
 
 Design, 2026-12-13. Reviewed adversarially (Codex, 2026-12-13) before any
 code but step 1's; the numbered notes (R1…) point at that review's
-findings. Steps 1, 2 and 4a are built; nothing else is.
+findings. Steps 1, 2, 3 and 4a are built; nothing else is.
 
 ## What a sender learns today, and what this changes
 
@@ -182,26 +182,36 @@ reads the same compiled table (`Pneu.trackerRules`). A match takes the
 longest pixel entry, so `mandrillapp.com` is Mailchimp Transactional
 and not a label, and of two as long the drop entry. An image's
 candidates are its src, its srcset and its `<picture>`'s sources'; one
-remote or refused for its host makes an invisible image a beacon, and
-it goes with those sources, each URL recorded once. A drop host is
-recorded only where it would have loaded as an image (img, picture
-source, poster, `background`, SVG image, CSS); elsewhere the attribute
-goes silently. `trackers` entries gain `name`;
-`blocked` (`blockedList`) groups the drops by name, then by host, each
-with up to three hosts and an image count, eight entries at most, with
-`blockedMore`, and `blockedImages` the distinct image URLs removed. The
-chip (actions.js `blockedChip`, app.js `setBlocked`) is a focusable span
-after the `o` chip: up to three names, then every other image removed
-as a count, `blocked · Substack pixel + 1 hidden image`, and with no
-names `blocked · N hidden images`; on hover or focus a list over the
-top of the body, no wider than the header and at most half the window
-tall, scrolling inside, names as text and each hostname a field as the
-`o` chip draws one. Not drawn for attachments in the viewer.
-Tests: web/trackers.test.js and web/trackers_test.go (the framing),
-actions.test.js (the line and the chip), hostile 72 and
-`app-blocked-sinks`. The fixture's Weekend Reader issue carries a
-Substack pixel and an unnamed 1×1, so the chip reads `blocked ·
-Substack pixel + 1 hidden image` on the fixture.
+remote or refused for its host makes an invisible image a beacon. The
+image goes with its own URLs recorded; its picture's sources go only
+once no image of that picture is left, and only then are their URLs
+recorded (a visible image beside a hidden one keeps the sources it
+loads, step 3); each URL is recorded once. A drop host is recorded only
+where it would have loaded as an image (img, a picture source with an
+image beside it, poster, `background` on the elements that draw one:
+`body`, `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th`, SVG
+image, CSS); elsewhere the attribute goes silently. `trackers` entries
+gain `name`; `blocked` (`blockedList`) groups the drops by name, then by
+host, each with up to three hosts and an image count, eight entries at
+most, with `blockedMore`, `blockedNamed` the named services in all, and
+`blockedImages` the distinct image URLs removed. The chip (actions.js
+`blockedChip`, app.js `setBlocked`) is a focusable span after the `o`
+chip, drawn only when a service is named (Jordan's decision,
+2026-12-13, built with step 3): its line names up to three services and
+counts the rest, `blocked · Substack pixel` (one name, one image),
+`blocked · A pixels`, `blocked · A and B pixels`, `blocked · A, B and C
+pixels + 2 more`, and never counts images; a body that dropped only
+unnamed images has no chip. On hover or focus a list over the top of the
+body, no wider than the header and at most half the window tall,
+scrolling inside: names as text, then each unnamed hostname a field as
+the `o` chip draws one, with its count, then the overflow. Not drawn for
+attachments in the viewer. Tests: web/trackers.test.js and
+web/trackers_test.go (the framing), actions.test.js (the line and the
+chip), hostile 72 and 74 and `app-blocked-sinks` (its list's computed
+`overflow-y` and a moving `scrollTop`; app.js's own click-to-load on a
+held thread page redrawing the same header chip). The fixture's Weekend
+Reader issue carries a Substack pixel and an unnamed 1×1, so the chip
+reads `blocked · Substack pixel` on the fixture.
 
 ## 3. Links
 
@@ -252,6 +262,53 @@ The order is fixed (R14):
   text/plain URL is at least shown in full. Revisit if trackeval says it
   matters.
 - A link the cleaning broke: Open in Gmail has the original.
+
+**As built.** trackers.js's `strip` is `["utm_*"]` and its `unwrap` the
+three rules: `{host: "www.amazon.com", param: "U"}`, `{host:
+"awstrack.me", after: "/L0/"}`, `{host: "linkprotect.cudasvc.com",
+param: "a"}`. A strip entry is a parameter name
+(`^[A-Za-z][A-Za-z0-9_.-]{0,39}$`, trackeval's) or such a prefix ending
+in one `*`, no entry twice, 64 at most. An unwrap entry is exactly
+`host` and one of `param` (a name, no `*`) or `after` (one to eight
+whole path segments of `[A-Za-z0-9_.~-]`, none starting with a dot,
+between slashes), its host held to the pixel entries' rule, no host
+twice, 64 at most. `checkTrackers` compiles them to `strip(name)` and
+`unwrap(host)` (the longest matching rule), and `ParseTable` in
+`internal/imgproxy` checks them identically though it uses neither, so
+the two still accept the same tables (vectors.json gains a `good` list
+of tables both accept beside `bad`).
+
+`cleanLink(raw, rules, ok)` in mailframe.js returns `{url, stripped,
+unwrapped}`, `unwrapped` the first applied rule's host entry, and `url`
+is `raw` byte for byte when nothing applies. Only an absolute `http(s)`
+link is cleaned: the host is `new URL`'s, and the path and query are the
+raw text, so a link holding anything the parser would drop or encode
+inside (a control character or whitespace) is left alone; leading and
+trailing ones, which the parser trims, go. A `param` rule takes the
+query's `&`-separated pairs, each name the undecoded text before its
+first `=`; an `after` rule takes the one segment after its prefix. The
+value is decoded once by `decodeURIComponent` (a throw is a failure, `+`
+stays) and must start `http://` or `https://`, hold no control character
+or whitespace, parse, and pass `ok`. A second unwrap is tried on the
+result; a third level is left as the second gave it. Where the rule
+matches the host but its parameter or prefix isn't there, it doesn't
+apply and stripping goes on; where it is there and the candidate fails
+anything (the parameter twice included), the link is returned as
+written, unstripped. Strip, then recheck with `ok`, or `raw`.
+
+The frame's link loop cleans every `a` and `area` (`href` and SVG
+`xlink:href`) that passed `LINK_OK` and `appLink`, with that same test
+as `ok`, and writes the attribute only if it changed. `declaredAction`
+compares `url` and `target` and duplicates as written, cleans only the
+winner with `ok` its own `ldURL`, and stores what `ldURL` gives for the
+result. The button heuristic, the hints and `o`'s re-check read the
+frame's DOM, so they see the cleaned href without a change of their own
+(read: the guess's `candidate`, `stillPicked` and the hint walk each
+take the anchor's `href` attribute from the frame). trackeval reads the assembled document, so
+it now counts what cleaning leaves: `utm_*` no longer shows in its
+`params`. Tests: web/mailframe.test.js (`cleanLink`), web/trackers.test.js
+(the table and matchers), actions.test.js (`declaredAction`),
+internal/imgproxy `TestVectors`, hostile 73.
 
 ## 4. The image proxy
 

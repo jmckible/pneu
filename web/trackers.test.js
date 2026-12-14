@@ -33,8 +33,14 @@ test('the shipped table validates, and has what docs/trackers.md lists', () => {
   const t = M.trackersFromSource(text);
   const R = M.checkTrackers(t);
   assert.match(R.sources, /trackeval on the author's mail, 2026-12-13/);
-  assert.deepEqual(t.strip, []);
-  assert.deepEqual(t.unwrap, []);
+  // Step 3, shrunk (docs/trackers.md): utm_* and the three unwrap rules
+  // the evidence holds.
+  assert.deepEqual(t.strip, ['utm_*']);
+  assert.deepEqual(t.unwrap, [
+    { host: 'www.amazon.com', param: 'U' },
+    { host: 'awstrack.me', after: '/L0/' },
+    { host: 'linkprotect.cudasvc.com', param: 'a' },
+  ]);
   assert.ok(Object.isFrozen(R));
   assert.equal(M.shippedTrackers(), M.shippedTrackers());
   for (const h of ['ct.sendgrid.net', 'awstrack.me', 'klclick.com', 'hs-sales-engage.com', 'pstmrk.it', 'grvlnk.com',
@@ -85,6 +91,30 @@ test('matching: the host and its subdomains, # any run of digits, lowercased, tr
   assert.equal(R.redirector('click.example.com'), false);
 });
 
+test('link rules: strip by exact name or prefix, case-sensitive; unwrap by the longest host', () => {
+  const R = M.shippedTrackers();
+  for (const n of ['utm_source', 'utm_medium', 'utm_', 'utm_x.y']) assert.equal(R.strip(n), true, n);
+  for (const n of ['UTM_source', 'utm', 'xutm_source', 'utm%5Fsource', '', 'mc_eid']) assert.equal(R.strip(n), false, n);
+  assert.deepEqual(R.unwrap('www.amazon.com'), { host: 'www.amazon.com', param: 'U' });
+  assert.deepEqual(R.unwrap('WWW.AMAZON.COM.'), { host: 'www.amazon.com', param: 'U' });
+  assert.equal(R.unwrap('amazon.com'), null, 'only www.amazon.com and below');
+  assert.equal(R.unwrap('smile.amazon.com'), null);
+  assert.deepEqual(R.unwrap('abc123.r.us-east-1.awstrack.me'), { host: 'awstrack.me', after: '/L0/' });
+  assert.deepEqual(R.unwrap('linkprotect.cudasvc.com'), { host: 'linkprotect.cudasvc.com', param: 'a' });
+  assert.equal(R.unwrap('cudasvc.com'), null);
+  assert.equal(R.unwrap('awstrack.me.evil.example'), null);
+  const T = M.checkTrackers({ sources: 's', pixels: [{ host: 'pixel.example', name: 'E', drop: true }], redirectors: ['r.example'],
+    strip: ['mc_eid', 'a*'], unwrap: [{ host: 'amazon.example', param: 'U' }, { host: 'www.amazon.example', after: '/x/' }, { host: 'r#.example', param: 'u' }] });
+  assert.equal(T.strip('mc_eid'), true);
+  assert.equal(T.strip('mc_eidx'), false, 'an entry without * is exact');
+  assert.equal(T.strip('abc'), true);
+  assert.equal(T.strip('__proto__'), false);
+  assert.deepEqual(T.unwrap('a.www.amazon.example'), { host: 'www.amazon.example', after: '/x/' });
+  assert.deepEqual(T.unwrap('amazon.example'), { host: 'amazon.example', param: 'U' });
+  assert.deepEqual(T.unwrap('r42.example'), { host: 'r#.example', param: 'u' });
+  assert.ok(Object.isFrozen(T.unwrap('r42.example')));
+});
+
 test('the validator refuses anything but the table\'s exact shape', () => {
   const good = () => ({ sources: 's', pixels: [{ host: 'pixel.example', name: 'Example', drop: true }], redirectors: ['r.example'], strip: [], unwrap: [] });
   assert.ok(M.checkTrackers(good()));
@@ -97,8 +127,9 @@ test('the validator refuses anything but the table\'s exact shape', () => {
     'long sources': Object.assign(good(), { sources: 'x'.repeat(2001) }),
     'pixels not array': Object.assign(good(), { pixels: {} }),
     'too many pixels': Object.assign(good(), { pixels: Array.from({ length: 513 }, (_, i) => ({ host: 'p' + i + '.example', name: 'P' })) }),
-    'strip entry': Object.assign(good(), { strip: ['utm_*'] }),
-    'unwrap entry': Object.assign(good(), { unwrap: [{ host: 'a.example', param: 'u' }] }),
+    'strip entry': Object.assign(good(), { strip: ['utm_'.repeat(11)] }),
+    'unwrap entry': Object.assign(good(), { unwrap: [{ host: 'a.example', param: 'u', after: '/x/' }] }),
+    'unwrap inherited': Object.assign(good(), { unwrap: [Object.assign(Object.create({ param: 'u' }), { host: 'a.example' })] }),
     'pixel extra key': Object.assign(good(), { pixels: [{ host: 'pixel.example', name: 'E', path: '/x' }] }),
     'drop false': Object.assign(good(), { pixels: [{ host: 'pixel.example', name: 'E', drop: false }] }),
     'drop string': Object.assign(good(), { pixels: [{ host: 'pixel.example', name: 'E', drop: 'true' }] }),
@@ -139,11 +170,18 @@ test('blockedList: named first, one per name; then hosts; at most 8; images coun
       { name: null, hosts: ['other.test'], hostsMore: 0, images: 1 },
     ],
     more: 0,
+    named: 2,
   });
   const many = M.blockedList(Array.from({ length: 11 }, (_, i) => d('h' + i + '.example')));
   assert.equal(many.blocked.length, 8);
   assert.equal(many.more, 3);
-  assert.deepEqual(M.blockedList([]), { blocked: [], more: 0 });
+  assert.equal(many.named, 0);
+  // named counts every service, the ones past the eight shown too.
+  const services = M.blockedList(Array.from({ length: 10 }, (_, i) => d('h' + i + '.example', 'S' + i)).concat([d('x.example')]));
+  assert.equal(services.blocked.length, 8);
+  assert.equal(services.more, 3);
+  assert.equal(services.named, 10);
+  assert.deepEqual(M.blockedList([]), { blocked: [], more: 0, named: 0 });
 });
 
 test('the shared vectors: the same answers internal/imgproxy gives (testdata/trackers/vectors.json)', () => {
@@ -154,5 +192,7 @@ test('the shared vectors: the same answers internal/imgproxy gives (testdata/tra
   for (const v of V.shipped) assert.deepEqual(answer(shipped, v.host), v, v.host);
   const synthetic = M.checkTrackers(V.synthetic.table);
   for (const v of V.synthetic.hosts) assert.deepEqual(answer(synthetic, v.host), v, v.host);
+  assert.ok(V.good.length >= 5 && V.bad.length >= 50);
+  for (const g of V.good) assert.ok(M.checkTrackers(g.table), g.why);
   for (const b of V.bad) assert.throws(() => M.checkTrackers(b.table), /trackers\.js/, b.why);
 });

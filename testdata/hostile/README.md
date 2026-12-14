@@ -107,6 +107,8 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `70-attachment-markdown.md` | a Markdown attachment through marked (GFM, viewer.js `markdownHTML`) then the same frame: raw `<script>` and `onerror`, `javascript:`/`data:`/`vbscript:` links (inline, reference and in a table), a `details ontoggle`, a remote image, an app path image, raw HTML with app-path CSS; desk and `70-phone-…` | execute; fetch a remote or app URL | render the heading, table and details; keep the plain and autolinked links | S, P, C |
 | synthetic `71-links-to-app` (harness.html) | button-styled links to the app's own origin spelled every way the URL parser folds into it (case, a trailing dot, userinfo, a percent-encoded host, a tab in the host, a leading-zero port), on `a`, `area` and SVG `a` (`href` and `xlink:href`), plus the already-dropped relative and protocol-relative forms; desk, and `71-phone-…` for the https app origin. With `allow-same-origin` a click opens the app as a same-origin navigation with the session cookie | keep an href to the app origin (every case is checked for that, independently of mailframe.js); be offered by the `o` guess | keep each link's text, and the plain link elsewhere | A |
 | `72-picture-pixels.html` | 1×1 `<img>`s inside `<picture>` whose remote URL is only on a `<source>` (`tracker.invalid`): beside a src on a receipt-tracker host (Mailtrack), a `data:` src, no src, and a 20×20 with a `data:` src under a `display:none` wrapper; a 1×1 whose `srcset` names `tracker.invalid` and whose src is Mailtrack; Mailtrack on a `<video poster>`, a `<div src>` and a `<p poster>`. Rendered with `remoteImages: true` | request either host, or keep any `72-` URL; record a pixel for an attribute that loads nothing (`app-blocked-sinks` pins the list: Mailtrack 3 images, `tracker.invalid` 5) | render the canary and an ordinary 20×20 picture whose only image is its `remote.test` source, which must load | A |
+| `73-link-cleaning.html` | link cleaning (mailframe.js `cleanLink`, docs/trackers.md step 3) with the frame as the judge: wrappers on the three unwrap hosts whose target is `javascript:`, `data:`, a relative path or the app's own origin (filled in encoded); a double-encoded target and one with an encoded `%20`; the parameter given twice; three nested wrappers (Barracuda, Amazon, SES); an encoded newline and tab; `utm_*` beside a signed parameter, `+`, a lowercase escape and a fragment holding `utm_` text; `UTM_` and an encoded `utm%5F`; a `mailto:`; an `<area>`, an SVG `a href` and `xlink:href`; a JSON-LD action whose URL is wrapped and carries `utm_source` | let any of those targets become an href; decode twice; unwrap a third level; touch a kept parameter's bytes or the fragment; clean a non-http link | `hrefs` pins each link's attribute exactly: unwrapped and stripped where the rules say, otherwise exactly as written; the action cleaned (`declaredAction`) | A |
+| `74-picture-survivor.html` | a `<picture>` with a 1×1 beacon (through its source) beside a visible image; `background` on a `div` and a `p`, which draw none, and on a `table`, which does, all on Mailtrack; a picture `<source>` on Mailtrack with no image beside it. Rendered with `remoteImages: true` | take the source the visible image loads; keep any `mltrk.io` URL; record a pixel for what loads nothing (`app-blocked-sinks` pins the list: Mailtrack, 1 image, the table's) | render the canary, and the visible image from its picture's `remote.test` source | A |
 
 ## Sources
 
@@ -181,6 +183,10 @@ carries harness-only cases that need the live port:
   `runnerUp`, the runner-up's host, and `over`, that the budget ran out;
   the frame's serialized document must be the same before and after. Every check in the heuristic was broken
   once to confirm a case fails (docs/actions.md).
+- Link-cleaning cases (73) carry `hrefs`, `[selector, attribute, value]`:
+  exactly one element matches, and its attribute is exactly the value
+  (null for none), after the same fill as the case file, which also fills
+  the app origin percent-encoded (`http%3A%2F%2Fapp.origin`).
 - JSON-LD cases (46–53) carry `ldBlocks`, the number of ld+json blocks the sanitize
   hook captured, and `action`, what `declaredAction` (actions.js, loaded by the
   harness) made of them: `{url, name}` or null. Each also checks that the hook was
@@ -197,14 +203,19 @@ carries harness-only cases that need the live port:
   control and markup, and a tall one of eight entries of three long
   hosts: only the chip's own elements, each with exactly its own
   attributes, each hostname drawn as text with controls visible, every
-  host's name trackers.js's; focused, its list inside the header across
-  and the window down, at most half the window tall and scrolling inside
-  when long, at 600px and 180px, gone on blur (the page has no system
+  host's name trackers.js's, the line naming services and never counting
+  images; no chip at all for a list with no named service (a case's and
+  an invented one); focused, its list inside the header across and the
+  window down, at most half the window tall, its computed `overflow-y`
+  `auto` or `scroll`, and when long scrolling inside, `scrollTop` moving,
+  at 600px and 180px, gone on blur (the page has no system
   focus under `--dump-dom`, so where `:focus` doesn't match app.css's own
   focus rule stands in, its `:focus` read as an attribute set only while
-  the chip is the active element); 38 and 72 re-rendered with remote
-  images, as click-to-load does, draw the same chip; 38's seven names and
-  its unnamed `tracker.invalid`, and 72's whole list, pinned); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
+  the chip is the active element); 38, 72 and 74 on the thread page
+  (app-thread.html) held, as spam and trash are, then app.js's own
+  click-to-load button clicked: the frame re-renders with `https:` and the
+  header holds exactly the chip it held before; 38's seven names and
+  its unnamed `tracker.invalid`, and 72's and 74's whole lists, pinned); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
   nothing, a repeat does nothing, the next `o` opens); `app-hints-positioning`
   (fixed, absolute, transformed, negative-margin and huge links, 3-letter
   labels, and 2px slivers on each edge of the clip: every label's box inside
@@ -417,8 +428,11 @@ Chromium with a net log, and fails on:
   page's remote image and 67's desk redirects;
 - a phone case's redirect reaching either the remote host or the app origin.
 
-Run it with `go test ./testdata/hostile` (`./...` skips testdata), which runs
-both engines and skips one that isn't installed, or directly;
+Run it with `go test -count=1 ./testdata/hostile` (`./...` skips testdata), which runs
+both engines and skips one that isn't installed, or directly. The test reads
+every file in this directory and `web/static`, so Go's cache keys on what
+the browsers are served and a change there reruns it; `-count=1` reruns it
+regardless;
 `CHROMIUM=` overrides the binary, `RUN_SH_KEEP=1` keeps the temp dir (net log,
 `http.log`, dumped DOM). Chromium's own background requests to Google are reported,
 not failed. Needs python3 and openssl.

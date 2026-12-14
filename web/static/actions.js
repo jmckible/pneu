@@ -273,14 +273,24 @@
       throw e;
     }
     // Identical duplicates count once, compared before the name is capped:
-    // two names that differ only past the cap are two actions.
+    // two names that differ only past the cap are two actions. The checks
+    // run on the URLs as the message wrote them (two declarations that
+    // differ only in a tracking parameter still disagree); only the one
+    // that won is cleaned (docs/trackers.md step 3), through ldURL again,
+    // and stored as ldURL gives it.
     var one = null;
     for (var i = 0; i < found.length; i++) {
       var r = ldAction(found[i], appOrigins);
       if (!r || (one && (r.url !== one.url || r.name !== one.name))) return null;
       one = r;
     }
-    return one && { url: one.url, name: cap(one.name, NAME_CAP).text };
+    if (!one) return null;
+    var url = one.url, clean = cleaner();
+    if (clean) {
+      var c = clean(url, trackerRules(), function (u) { return ldURL(u, appOrigins) !== null; });
+      if (c.url !== url) url = ldURL(c.url, appOrigins) || url;
+    }
+    return { url: url, name: cap(one.name, NAME_CAP).text };
   }
 
   // trackerRules is trackers.js's table as mailframe.js checked it, or
@@ -288,6 +298,12 @@
   function trackerRules() {
     if (typeof module === 'object' && module.exports) return require('./mailframe.js').shippedTrackers();
     return (root.Pneu && root.Pneu.trackerRules) || null;
+  }
+  // cleaner is mailframe.js's cleanLink, or null before it has loaded
+  // (then nothing is cleaned).
+  function cleaner() {
+    if (typeof module === 'object' && module.exports) return require('./mailframe.js').cleanLink;
+    return (root.Pneu && root.Pneu.cleanLink) || null;
   }
 
   // Click-tracking redirectors known to sit in front of the real page
@@ -310,25 +326,23 @@
   }
 
   // blockedSummary is the blocked chip's own line for mailframe.js's
-  // blocked list (blocked, more, images): what pneu did, never what the
-  // sender is (docs/trackers.md, R16). Names first, from trackers.js only:
-  // up to three, then every other image removed as a count
-  // (`blocked · Substack pixel + 1 hidden image`); with no names, the
-  // count alone. null when nothing was.
-  function blockedSummary(blocked, more, images) {
-    if (!Array.isArray(blocked) || !blocked.length) return null;
-    var total = 0;
-    blocked.forEach(function (e) { total += Math.max(e.images | 0, 1); });
-    var n = Math.max(images | 0, total);
-    var hidden = function (k) { return k + (k === 1 ? ' hidden image' : ' hidden images'); };
-    var named = blocked.filter(function (e) { return typeof e.name === 'string' && e.name; }).slice(0, 3);
-    if (!named.length) return 'blocked · ' + hidden(n);
-    var names = named.map(function (e) { return e.name; });
-    var shown = 0;
-    named.forEach(function (e) { shown += Math.max(e.images | 0, 1); });
-    var list = names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
-    var rest = Math.max(n - shown, 0);
-    return 'blocked · ' + list + (names.length === 1 && shown === 1 ? ' pixel' : ' pixels') + (rest ? ' + ' + hidden(rest) : '');
+  // blocked list (blocked, and named: how many named services it holds in
+  // all, the ones past the eight entries too): what pneu did, never what
+  // the sender is (docs/trackers.md, R16). Names only, from trackers.js:
+  // up to three, the rest as a count (`blocked · Substack pixel`,
+  // `blocked · A, B and C pixels + 2 more`). An image dropped by shape on
+  // an unnamed host is in the list, never on the line. null when no
+  // service is named.
+  function blockedSummary(blocked, named) {
+    if (!Array.isArray(blocked)) return null;
+    var names = blocked.filter(function (e) { return e && typeof e.name === 'string' && e.name; });
+    if (!names.length) return null;
+    var total = Math.max(named | 0, names.length);
+    var shown = names.slice(0, 3).map(function (e) { return e.name; });
+    var list = shown.length === 1 ? shown[0] : shown.slice(0, -1).join(', ') + ' and ' + shown[shown.length - 1];
+    var one = total === 1 && (names[0].images | 0) <= 1;
+    var rest = total - shown.length;
+    return 'blocked · ' + list + (one ? ' pixel' : ' pixels') + (rest > 0 ? ' + ' + rest + ' more' : '');
   }
 
   // ---- button heuristic (o, tier 2) -----------------------------------------
@@ -1293,13 +1307,14 @@
   }
 
   // blockedChip is the header's note of what mailframe.js removed from the
-  // body (its blocked, blockedMore, blockedImages), or null if nothing
-  // was: `blocked · Mailtrack pixel`, and on hover or focus the full list,
-  // names (trackers.js's) and hostnames. A hostname is the mail's: each is
-  // a field like the o chip's. Not a control: no key, nothing to click.
+  // body (its blocked, blockedMore, blockedNamed), or null if no service
+  // it removed is named: `blocked · Mailtrack pixel`, and on hover or
+  // focus the full list, names (trackers.js's), then unnamed hostnames
+  // with their counts. A hostname is the mail's: each is a field like the
+  // o chip's. Not a control: no key, nothing to click.
   var HOST_CAP = 253;
-  function blockedChip(blocked, more, images) {
-    var line = blockedSummary(blocked, more, images);
+  function blockedChip(blocked, more, named) {
+    var line = blockedSummary(blocked, named);
     if (!line) return null;
     var c = el('span', 'blocked');
     c.tabIndex = 0;

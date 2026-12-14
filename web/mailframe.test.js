@@ -87,3 +87,130 @@ test('appLink: the app origin however spelled, on the desk and the phone', () =>
   for (const [origin, urls] of Object.entries(same)) for (const u of urls) assert.equal(M.appLink(u, origin), true, origin + ' ' + JSON.stringify(u));
   for (const [origin, urls] of Object.entries(other)) for (const u of urls) assert.equal(M.appLink(u, origin), false, origin + ' ' + JSON.stringify(u));
 });
+
+// cleanLink (docs/trackers.md step 3): unwrap at most twice, strip by
+// text, recheck; the link exactly as written whenever anything fails.
+const R = M.shippedTrackers();
+const LINK_OK = /^(?:https?:\/\/|mailto:)/i;
+const frameOK = (origin) => (u) => LINK_OK.test(u.trim()) && !M.appLink(u, origin);
+const clean = (raw, ok = frameOK(desk)) => M.cleanLink(raw, R, ok);
+const enc = encodeURIComponent;
+const amazon = (target, rest = '') => 'https://www.amazon.com/gp/r.html?C=ABC&U=' + target + '&H=XYZ' + rest;
+const ses = (segment) => 'https://abc123.r.us-east-1.awstrack.me/L0/' + segment + '/1/0100018c-aaaa/sig=';
+const cuda = (target) => 'https://linkprotect.cudasvc.com/url?a=' + target + '&c=E,1,abc&typo=1';
+const same = (raw, ok) => assert.deepEqual(clean(raw, ok), { url: raw, stripped: [], unwrapped: null }, JSON.stringify(raw));
+
+test('cleanLink: the three unwrap rules', () => {
+  assert.deepEqual(clean(amazon(enc('https://shop.example/item?id=7'))), { url: 'https://shop.example/item?id=7', stripped: [], unwrapped: 'www.amazon.com' });
+  assert.deepEqual(clean(ses('https:%2F%2Fshop.example%2Forder%3Fn=1')), { url: 'https://shop.example/order?n=1', stripped: [], unwrapped: 'awstrack.me' });
+  // Barracuda writes lowercase escapes.
+  assert.deepEqual(clean(cuda('https%3a%2f%2fshop.example%2fdeal')), { url: 'https://shop.example/deal', stripped: [], unwrapped: 'linkprotect.cudasvc.com' });
+  // http: is a link like any other; the destination's own query and
+  // fragment come with it.
+  assert.equal(clean(amazon(enc('http://shop.example/a?b=1#c'))).url, 'http://shop.example/a?b=1#c');
+  // Unwrap, then strip what the destination carries.
+  assert.deepEqual(clean(amazon(enc('https://shop.example/x?utm_source=amz&k=1'))), { url: 'https://shop.example/x?k=1', stripped: ['utm_source'], unwrapped: 'www.amazon.com' });
+  // The host is the parser's: case, a trailing dot, a subdomain.
+  assert.equal(clean('https://WWW.Amazon.COM./x?U=' + enc('https://shop.example/')).url, 'https://shop.example/');
+  // A rule whose parameter or prefix isn't there doesn't apply: the link
+  // is still stripped.
+  assert.deepEqual(clean('https://www.amazon.com/dp/B0?utm_source=a&ref=b'), { url: 'https://www.amazon.com/dp/B0?ref=b', stripped: ['utm_source'], unwrapped: null });
+  assert.deepEqual(clean('https://x.awstrack.me/L1/' + enc('https://shop.example/') + '?utm_medium=e'), { url: 'https://x.awstrack.me/L1/' + enc('https://shop.example/'), stripped: ['utm_medium'], unwrapped: null });
+  // The parameter's name is compared exactly, undecoded.
+  same('https://www.amazon.com/x?u=' + enc('https://shop.example/'));
+  same('https://www.amazon.com/x?%55=' + enc('https://shop.example/'));
+  // Not a rule's host.
+  same('https://amazon.com/x?U=' + enc('https://shop.example/'));
+  same('https://www.amazon.com.evil.example/x?U=' + enc('https://shop.example/'));
+});
+
+test('cleanLink: a candidate that fails any test leaves the link as written, strip included', () => {
+  const fails = [
+    'javascript%3Atop.__pwned%3D1', 'data%3Atext%2Fhtml%2C%3Cb%3Ex', 'mailto%3Aa%40shop.example', '%2Fstatus', '%2F%2Fshop.example%2F',
+    'shop.example%2Fx', 'ftp%3A%2F%2Fshop.example%2F', '', 'https%3A', 'https%3A%2F%2F',
+    // Double-encoded: one decode leaves no URL, and there is never a second.
+    'https%253A%252F%252Fshop.example%252F',
+    // Control characters and whitespace, encoded.
+    enc('https://shop.example/\nx'), enc('https://shop.example/\tx'), enc('https://shop.example/ x'), enc('https://shop.example/ x'),
+    enc('https://shop.example/ x'), enc(' https://shop.example/'), enc('https://shop.example/\u0000'), enc('https://shop.example/\u007f'),
+    // Malformed escapes.
+    'https%3A%2F%2Fshop.example%2F%E0%A4%A', '%ZZ',
+    // The app's own origin, however spelled.
+    enc(desk + '/status'), enc('HTTP://PNEU.LOCALHOST.:7317/'), enc('http://u@pneu.localhost:7317/'),
+    // Unparseable.
+    enc('https://[::1/'), enc('https://shop.example:99999/'),
+  ];
+  for (const t of fails) {
+    same(amazon(t, '&utm_source=x'));
+    same(cuda(t) + '&utm_source=x');
+  }
+  for (const t of ['javascript:x', 'data:text%2Fhtml,x', enc(desk + '/status'), 'https%253A%252F%252Fshop.example', '%2Fstatus', '']) {
+    same(ses(t) + '?utm_source=x');
+  }
+  // The parameter twice, or given without a value.
+  same('https://www.amazon.com/x?U=' + enc('https://a.example/') + '&U=' + enc('https://b.example/') + '&utm_source=x');
+  same('https://www.amazon.com/x?U&utm_source=x');
+  same('https://www.amazon.com/x?U=&utm_source=x');
+  // One decode: %2520 stays %20, never a space.
+  assert.equal(clean(amazon(enc('https://shop.example/a%20b'))).url, 'https://shop.example/a%20b');
+  // '+' is left alone.
+  assert.equal(clean(amazon('https%3A%2F%2Fshop.example%2F%3Fq%3Da+b')).url, 'https://shop.example/?q=a+b');
+  // The consumer's own check decides: here a stricter one refuses the target.
+  const onlyShop = (u) => /^https:\/\/www\.amazon\.com\//.test(u);
+  same(amazon(enc('https://shop.example/')) + '&utm_source=x', onlyShop);
+});
+
+test('cleanLink: at most two unwraps, the third level left as the second result', () => {
+  const inner = ses(enc('https://shop.example/deep?utm_source=s&k=2'));
+  const two = amazon(enc(inner));
+  const three = cuda(enc(two));
+  // Two levels: both unwrapped, then the destination stripped.
+  assert.deepEqual(clean(two), { url: 'https://shop.example/deep?k=2', stripped: ['utm_source'], unwrapped: 'www.amazon.com' });
+  // Three: the Barracuda and Amazon wrappers go; SES's stays as Amazon's
+  // value gave it, its own query (none) stripped of nothing.
+  assert.deepEqual(clean(three), { url: inner, stripped: [], unwrapped: 'linkprotect.cudasvc.com' });
+  // A second level that fails leaves the first untouched too.
+  same(cuda(enc(amazon('javascript%3Ax'))));
+  same(cuda(enc(amazon(enc('https://a.example/')) + '&U=' + enc('https://b.example/'))));
+});
+
+test('cleanLink: strip is text, the rest byte for byte, the fragment never read', () => {
+  const signed = 'https://shop.example/p?utm_source=news&sig=Ab%2Bc%3D%3D&utm_medium=email&x=a+b&e=%7e&&k#frag?utm_campaign=z&utm_x=1';
+  assert.deepEqual(clean(signed), {
+    url: 'https://shop.example/p?sig=Ab%2Bc%3D%3D&x=a+b&e=%7e&&k#frag?utm_campaign=z&utm_x=1',
+    stripped: ['utm_source', 'utm_medium'], unwrapped: null,
+  });
+  // An emptied query loses its '?'; the fragment stays.
+  assert.equal(clean('https://shop.example/p?utm_source=a&utm_medium=b#top').url, 'https://shop.example/p#top');
+  assert.equal(clean('https://shop.example/p?utm_source=a').url, 'https://shop.example/p');
+  assert.equal(clean('https://shop.example/p?utm_source').url, 'https://shop.example/p');
+  // Case-sensitive and undecoded: these stay.
+  same('https://shop.example/p?UTM_source=a&utm%5Fsource=b&xutm_source=c');
+  // A '?' after the '#' is the fragment's.
+  same('https://shop.example/p#a?utm_source=x');
+  // Nothing to strip, no query, a bare '?'.
+  same('https://shop.example/p?q=1');
+  same('https://shop.example/p');
+  same('https://shop.example/p?');
+  // What the parser trims goes; anything it would drop or encode inside
+  // leaves the link alone.
+  assert.equal(clean('  https://shop.example/?utm_x=1\n').url, 'https://shop.example/');
+  same('https://shop.example/?utm_x=1&a=b\tc');
+  same('https://shop.example/?utm_x=1&a=b c');
+  // Only http(s).
+  same('mailto:a@shop.example?subject=hi&utm_source=x');
+  same('ftp://shop.example/?utm_source=x');
+  same('HTTPS:shop.example/?utm_source=x');
+  // Uppercase scheme is still http(s).
+  assert.equal(clean('HTTPS://shop.example/?utm_source=x&a=1').url, 'HTTPS://shop.example/?a=1');
+});
+
+test('cleanLink: the recheck, and inputs that are no link', () => {
+  // A result the consumer refuses is the link as written.
+  same('https://shop.example/?utm_source=x', () => false);
+  // The app's own origin on the phone too.
+  same(amazon(enc(phone + '/status')), frameOK(phone));
+  assert.equal(clean(amazon(enc(phone + '/status'))).url, phone + '/status', 'on the desk it is another host');
+  assert.deepEqual(M.cleanLink(null, R, () => true), { url: null, stripped: [], unwrapped: null });
+  assert.deepEqual(M.cleanLink('https://shop.example/?utm_x=1', null, () => true), { url: 'https://shop.example/?utm_x=1', stripped: [], unwrapped: null });
+});

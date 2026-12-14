@@ -745,13 +745,22 @@ it unknown and uncached. An unpaged list never asks.
   place. docs/actions.md.
 - **Blocked images.** An HTML body whose frame dropped receipt pixels (a
   read-receipt tool's host, or a remote image too small or hidden to be
-  read) says so in its header, after the `o` chip: up to three names,
-  then the rest as a count, `blocked · Substack pixel + 1 hidden image`;
-  with no names, `blocked · 3 hidden images`. It says what pneu did,
+  read) says so in its header, after the `o` chip, when a service it
+  dropped is named: up to three names, the rest as a count, `blocked ·
+  Substack pixel`, `blocked · Mailtrack, Yesware and Klaviyo pixels + 2
+  more`. Images dropped on unnamed hosts are never on the line, and a
+  body that dropped only those has no chip. It says what pneu did,
   never what the sender is; names come
   only from pneu's own table (web/static/trackers.js). Hovering or
-  focusing it lists every service and hostname. Not a control: no key,
-  nothing to click. Held mail (spam, trash) shows it too.
+  focusing it lists every service, then every unnamed hostname with its
+  count. Not a control: no key, nothing to click. Held mail (spam,
+  trash) shows it too. docs/trackers.md.
+- **Cleaned links.** A link in an HTML body loses its `utm_*` parameters,
+  and one through Amazon's, Amazon SES's or Barracuda's click wrapper
+  points at the destination the wrapper names, if that destination is a
+  link the frame would keep anyway; otherwise the link is exactly as the
+  message wrote it. The declared `o` action is cleaned the same way.
+  Plain-text bodies aren't. Open in Gmail has the original.
   docs/trackers.md.
 - **Link hints** (`L`): labels over every visible http(s)/mailto link in the
   message's body, drawn by the app over the frame. Typing a label selects it

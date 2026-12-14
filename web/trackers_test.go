@@ -32,9 +32,13 @@ func TestTrackersFraming(t *testing.T) {
 			Name string `json:"name"`
 			Drop *bool  `json:"drop"`
 		} `json:"pixels"`
-		Redirectors []string          `json:"redirectors"`
-		Strip       []json.RawMessage `json:"strip"`
-		Unwrap      []json.RawMessage `json:"unwrap"`
+		Redirectors []string `json:"redirectors"`
+		Strip       []string `json:"strip"`
+		Unwrap      []struct {
+			Host  string  `json:"host"`
+			Param *string `json:"param"`
+			After *string `json:"after"`
+		} `json:"unwrap"`
 	}
 	if err := dec.Decode(&table); err != nil {
 		t.Fatal(err)
@@ -66,5 +70,10 @@ func TestTrackersFraming(t *testing.T) {
 	// mailframe.js refuses a table that drops nothing, so would the page.
 	if drops == 0 {
 		t.Error("no drop entry in pixels")
+	}
+	for _, u := range table.Unwrap {
+		if u.Host == "" || (u.Param == nil) == (u.After == nil) {
+			t.Errorf("bad unwrap entry %+v", u)
+		}
 	}
 }

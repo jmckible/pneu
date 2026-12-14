@@ -13,6 +13,9 @@ import (
 // contract refuses. Its checks and matching are mailframe.js's
 // (checkTrackers), held to the same answers by the vectors in
 // testdata/trackers/vectors.json, which web/trackers.test.js reads too.
+// The link rules (strip, unwrap) are checked as mailframe.js checks them,
+// so the two accept the same tables, and otherwise unused: cleaning a link
+// is the frame's.
 type Table struct {
 	pixels []pixelRule
 	redirs []*regexp.Regexp
@@ -34,7 +37,11 @@ var (
 	// the length and the one '#' are checked beside it.
 	trackerHost = regexp.MustCompile(`^(?:[a-z0-9#](?:[a-z0-9#-]{0,61}[a-z0-9#])?\.)+[a-z]{2,63}$`)
 	trackerName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9 .&'+-]{0,38}[A-Za-z0-9.])?$`)
-	limits      = map[string]int{"pixels": 512, "redirectors": 256, "strip": 0, "unwrap": 0}
+	// mailframe.js's TRACKER_PARAM, TRACKER_STRIP and TRACKER_AFTER.
+	trackerParam = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,39}$`)
+	trackerStrip = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,39}\*?$`)
+	trackerAfter = regexp.MustCompile(`^/(?:[A-Za-z0-9_~-][A-Za-z0-9_.~-]{0,62}/){1,8}$`)
+	limits       = map[string]int{"pixels": 512, "redirectors": 256, "strip": 64, "unwrap": 64}
 )
 
 const maxSources = 2000
@@ -113,8 +120,44 @@ func compile(v any) (*Table, error) {
 	if !drops || len(tab.redirs) == 0 {
 		return nil, errTable
 	}
+	seen = map[string]bool{}
+	for _, e := range lists["strip"] {
+		s, ok := e.(string)
+		if !ok || !trackerStrip.MatchString(s) || seen[s] {
+			return nil, errTable
+		}
+		seen[s] = true
+	}
+	seen = map[string]bool{}
+	for _, e := range lists["unwrap"] {
+		if !unwrapRule(e, seen) {
+			return nil, errTable
+		}
+	}
 	tab.ok = true
 	return tab, nil
+}
+
+// unwrapRule checks one unwrap entry: exactly host and one of param (a
+// parameter name) or after (a fixed path prefix), the host as a pixel's.
+func unwrapRule(e any, seen map[string]bool) bool {
+	u, ok := e.(map[string]any)
+	if !ok || !onlyKeys(u, "host", "param", "after") || len(u) != 2 {
+		return false
+	}
+	if p, in := u["param"]; in {
+		if s, ok := p.(string); !ok || !trackerParam.MatchString(s) {
+			return false
+		}
+	} else if a, in := u["after"]; in {
+		if s, ok := a.(string); !ok || !trackerAfter.MatchString(s) {
+			return false
+		}
+	} else {
+		return false
+	}
+	_, ok = hostRule(u["host"], seen)
+	return ok
 }
 
 func onlyKeys(m map[string]any, keys ...string) bool {

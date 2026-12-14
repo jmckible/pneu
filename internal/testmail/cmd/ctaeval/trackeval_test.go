@@ -90,7 +90,8 @@ func TestTrackevalBrowserHalfEmpty(t *testing.T) {
 // kept images from src and CSS, unwrap parameters encoded and not, and the
 // rarity rules. A bare query token, a parameter one sender uses (in two
 // messages) and a host one message names are all '(other)'; no value,
-// path or sender domain is printed.
+// path or sender domain is printed. Links are read as the frame leaves
+// them, so utm_source, which it strips, is never counted.
 func TestTrackevalBrowserHalf(t *testing.T) {
 	if testing.Short() {
 		t.Skip("launches headless chromium")
@@ -133,8 +134,7 @@ func TestTrackevalBrowserHalf(t *testing.T) {
 		`{"host":"(other)","messages":1,"links":1,"urlParams":{}}],"linkHostsMore":0,` +
 		`"params":[` +
 		`{"name":"(other)","senders":2,"links":3},` +
-		`{"name":"u","senders":2,"links":2},` +
-		`{"name":"utm_source","senders":2,"links":2}],"paramsMore":0}` + "\n"
+		`{"name":"u","senders":2,"links":2}],"paramsMore":0}` + "\n"
 	if string(out) != want {
 		t.Errorf("got  %s\nwant %s", out, want)
 	}

@@ -986,14 +986,15 @@
   }
 
   // setBlocked puts what mailframe.js removed from the body (its blocked
-  // list) in the header, after the o chip, or takes an old note away.
+  // list) in the header, after the o chip, or takes an old note away; a
+  // body that dropped only unnamed images gets none (blockedChip).
   // Held mail (spam, trash) shows it too: it says what the message carries.
   function setBlocked(article, built) {
     var header = article.querySelector(':scope > header');
     if (!header || !Pneu.actions || !Pneu.actions.blockedChip) return;
     var old = header.querySelector(':scope > .blocked');
     if (old) old.remove();
-    var c = Pneu.actions.blockedChip(built.blocked, built.blockedMore, built.blockedImages);
+    var c = Pneu.actions.blockedChip(built.blocked, built.blockedMore, built.blockedNamed);
     if (c) header.appendChild(c);
   }
 

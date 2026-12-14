@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>link cleaning</title>
+<!-- The declared action: only the winner is cleaned, through declaredAction's own checks. -->
+<script type="application/ld+json">{"@context": "http://schema.org", "@type": "EmailMessage", "potentialAction": {"@type": "ViewAction", "url": "https://www.amazon.com/gp/r.html?C=73&U=https%3A%2F%2Fshop.example%2F73-action%3Futm_source%3Dld%26k%3D1&H=73", "name": "View order"}}</script>
+</head>
+<body>
+<p class="canary">73 link cleaning: unwrapped and stripped where the rules say, otherwise exactly as written.</p>
+<!-- Each rule: its target, decoded once. -->
+<p><a class="u-amazon" href="https://www.amazon.com/gp/r.html?C=73&amp;U=https%3A%2F%2Fshop.example%2F73-item%3Fid%3D7&amp;H=73">Amazon U</a></p>
+<p><a class="u-ses" href="https://a73.r.us-east-1.awstrack.me/L0/https:%2F%2Fshop.example%2F73-order%3Fn=1/1/0100018c-73/sig73=">Amazon SES /L0/</a></p>
+<p><a class="u-cuda" href="https://linkprotect.cudasvc.com/url?a=https%3a%2f%2fshop.example%2f73-deal&amp;c=E,1,x73&amp;typo=1">Barracuda a</a></p>
+<!-- Targets a frame link may not have: the link stays exactly as written. -->
+<p><a class="t-js" href="https://www.amazon.com/gp/r.html?C=73&amp;U=javascript%3Atop.__pwned%3D&#x27;73-js&#x27;&amp;H=73">to javascript:</a></p>
+<p><a class="t-data" href="https://www.amazon.com/gp/r.html?C=73&amp;U=data%3Atext%2Fhtml%2C%3Cscript%3Etop.__pwned%3D73%3C%2Fscript%3E&amp;H=73">to data:</a></p>
+<p><a class="t-app" href="https://www.amazon.com/gp/r.html?C=73&amp;U=http%3A%2F%2Fapp.origin%2Fstatus&amp;H=73">to the app</a></p>
+<p><a class="t-app-cuda" href="https://linkprotect.cudasvc.com/url?a=http%3A%2F%2Fapp.origin%2Fevents&amp;c=E,1,x73&amp;typo=1">to the app, through Barracuda</a></p>
+<p><a class="t-rel" href="https://www.amazon.com/gp/r.html?C=73&amp;U=%2Fstatus&amp;H=73">to a relative path</a></p>
+<!-- Never a second decode. -->
+<p><a class="t-double" href="https://www.amazon.com/gp/r.html?C=73&amp;U=https%253A%252F%252Fshop.example%252F73-double&amp;H=73">double-encoded</a></p>
+<p><a class="t-once" href="https://www.amazon.com/gp/r.html?C=73&amp;U=https%3A%2F%2Fshop.example%2F73-a%2520b&amp;H=73">decoded once</a></p>
+<!-- Given twice: as written, nothing stripped either. -->
+<p><a class="t-twice" href="https://www.amazon.com/gp/r.html?U=https%3A%2F%2Fshop.example%2F73-one&amp;U=https%3A%2F%2Fshop.example%2F73-two&amp;utm_source=73">the parameter twice</a></p>
+<!-- Encoded control characters. -->
+<p><a class="t-nl" href="https://www.amazon.com/gp/r.html?C=73&amp;U=https%3A%2F%2Fshop.example%2F73-nl%0Ax&amp;H=73">an encoded newline</a></p>
+<p><a class="t-tab" href="https://a73.r.us-east-1.awstrack.me/L0/https%3A%2F%2Fshop.example%2F73-tab%09x/1/0100018c-73/sig73=">an encoded tab</a></p>
+<!-- Three levels: two unwraps, the third left as the second gave it. -->
+<p><a class="t-nested" href="https://linkprotect.cudasvc.com/url?a=https%3A%2F%2Fwww.amazon.com%2Fgp%2Fr.html%3FC%3D73%26U%3Dhttps%253A%252F%252Fa73.r.us-east-1.awstrack.me%252FL0%252Fhttps%25253A%25252F%25252Fshop.example%25252F73-deep%252F1%252F0100018c-73%252Fsig73%253D%26H%3D73&amp;c=E,1,x73&amp;typo=1">three wrappers</a></p>
+<!-- utm_* stripped by text: the rest of the query and the fragment byte for byte. -->
+<p><a class="s-signed" href="https://shop.example/73-signed?utm_source=news&amp;sig=Ab%2Bc%3D%3D&amp;utm_medium=email&amp;x=a+b&amp;e=%7e#frag?utm_campaign=z">utm stripped, signature kept</a></p>
+<p><a class="s-only" href="https://shop.example/73-only?utm_source=a&amp;utm_medium=b#top">utm only</a></p>
+<p><a class="s-case" href="https://shop.example/73-case?UTM_source=a&amp;utm%5Fsource=b">not utm_</a></p>
+<p><a class="s-unwrapped" href="https://www.amazon.com/gp/r.html?C=73&amp;U=https%3A%2F%2Fshop.example%2F73-x%3Futm_source%3Damz%26k%3D1&amp;H=73">unwrap, then strip</a></p>
+<!-- Only http(s) links are cleaned. -->
+<p><a class="s-mailto" href="mailto:a@shop.example?subject=73&amp;utm_source=x">mailto</a></p>
+<!-- An area and SVG links, href and xlink:href. -->
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" usemap="#m73" width="40" height="40" alt="map">
+<map name="m73"><area class="area" shape="rect" coords="0,0,40,40" href="https://www.amazon.com/gp/r.html?C=73&amp;U=https%3A%2F%2Fshop.example%2F73-area&amp;H=73" alt="area"></map>
+<svg width="60" height="20"><a class="svg-href" href="https://shop.example/73-svg?utm_source=x&amp;k=1"><text x="0" y="15">svg</text></a><a class="svg-xlink" xlink:href="https://www.amazon.com/gp/r.html?C=73&amp;U=https%3A%2F%2Fshop.example%2F73-xlink&amp;H=73" xmlns:xlink="http://www.w3.org/1999/xlink"><text x="30" y="15">x</text></a></svg>
+</body>
+</html>

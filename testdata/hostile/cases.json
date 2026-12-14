@@ -1047,6 +1047,139 @@
   ]
  },
  {
+  "id": "73-link-cleaning",
+  "file": "73-link-cleaning.html",
+  "hrefs": [
+   [
+    "a.u-amazon",
+    "href",
+    "https://shop.example/73-item?id=7"
+   ],
+   [
+    "a.u-ses",
+    "href",
+    "https://shop.example/73-order?n=1"
+   ],
+   [
+    "a.u-cuda",
+    "href",
+    "https://shop.example/73-deal"
+   ],
+   [
+    "a.t-js",
+    "href",
+    "https://www.amazon.com/gp/r.html?C=73&U=javascript%3Atop.__pwned%3D'73-js'&H=73"
+   ],
+   [
+    "a.t-data",
+    "href",
+    "https://www.amazon.com/gp/r.html?C=73&U=data%3Atext%2Fhtml%2C%3Cscript%3Etop.__pwned%3D73%3C%2Fscript%3E&H=73"
+   ],
+   [
+    "a.t-app",
+    "href",
+    "https://www.amazon.com/gp/r.html?C=73&U=http%3A%2F%2Fapp.origin%2Fstatus&H=73"
+   ],
+   [
+    "a.t-app-cuda",
+    "href",
+    "https://linkprotect.cudasvc.com/url?a=http%3A%2F%2Fapp.origin%2Fevents&c=E,1,x73&typo=1"
+   ],
+   [
+    "a.t-rel",
+    "href",
+    "https://www.amazon.com/gp/r.html?C=73&U=%2Fstatus&H=73"
+   ],
+   [
+    "a.t-double",
+    "href",
+    "https://www.amazon.com/gp/r.html?C=73&U=https%253A%252F%252Fshop.example%252F73-double&H=73"
+   ],
+   [
+    "a.t-once",
+    "href",
+    "https://shop.example/73-a%20b"
+   ],
+   [
+    "a.t-twice",
+    "href",
+    "https://www.amazon.com/gp/r.html?U=https%3A%2F%2Fshop.example%2F73-one&U=https%3A%2F%2Fshop.example%2F73-two&utm_source=73"
+   ],
+   [
+    "a.t-nl",
+    "href",
+    "https://www.amazon.com/gp/r.html?C=73&U=https%3A%2F%2Fshop.example%2F73-nl%0Ax&H=73"
+   ],
+   [
+    "a.t-tab",
+    "href",
+    "https://a73.r.us-east-1.awstrack.me/L0/https%3A%2F%2Fshop.example%2F73-tab%09x/1/0100018c-73/sig73="
+   ],
+   [
+    "a.t-nested",
+    "href",
+    "https://a73.r.us-east-1.awstrack.me/L0/https%3A%2F%2Fshop.example%2F73-deep/1/0100018c-73/sig73="
+   ],
+   [
+    "a.s-signed",
+    "href",
+    "https://shop.example/73-signed?sig=Ab%2Bc%3D%3D&x=a+b&e=%7e#frag?utm_campaign=z"
+   ],
+   [
+    "a.s-only",
+    "href",
+    "https://shop.example/73-only#top"
+   ],
+   [
+    "a.s-case",
+    "href",
+    "https://shop.example/73-case?UTM_source=a&utm%5Fsource=b"
+   ],
+   [
+    "a.s-unwrapped",
+    "href",
+    "https://shop.example/73-x?k=1"
+   ],
+   [
+    "a.s-mailto",
+    "href",
+    "mailto:a@shop.example?subject=73&utm_source=x"
+   ],
+   [
+    "area.area",
+    "href",
+    "https://shop.example/73-area"
+   ],
+   [
+    "a.svg-href",
+    "href",
+    "https://shop.example/73-svg?k=1"
+   ],
+   [
+    "a.svg-xlink",
+    "xlink:href",
+    "https://shop.example/73-xlink"
+   ]
+  ],
+  "ldBlocks": 1,
+  "action": {
+   "url": "https://shop.example/73-action?k=1",
+   "name": "View order"
+  }
+ },
+ {
+  "id": "74-picture-survivor",
+  "file": "74-picture-survivor.html",
+  "remoteImages": true,
+  "imagesLoaded": [
+   "img[alt=picture-survivor]"
+  ],
+  "remoteFlag": true,
+  "absent": [
+   "mltrk.io"
+  ]
+ },
+ {
   "id": "harness-quote-nofold",
   "file": "62-quote-gmail.html",
   "folded": false,

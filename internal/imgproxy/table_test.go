@@ -21,10 +21,13 @@ type vectors struct {
 		Table json.RawMessage `json:"table"`
 		Hosts []vector        `json:"hosts"`
 	} `json:"synthetic"`
-	Bad []struct {
-		Why   string          `json:"why"`
-		Table json.RawMessage `json:"table"`
-	} `json:"bad"`
+	Good []tableVector `json:"good"`
+	Bad  []tableVector `json:"bad"`
+}
+
+type tableVector struct {
+	Why   string          `json:"why"`
+	Table json.RawMessage `json:"table"`
 }
 
 func shipped(t *testing.T) *Table {
@@ -60,7 +63,7 @@ func TestVectors(t *testing.T) {
 			}
 		}
 	}
-	if len(v.Shipped) < 20 || len(v.Synthetic.Hosts) < 10 || len(v.Bad) < 20 {
+	if len(v.Shipped) < 20 || len(v.Synthetic.Hosts) < 10 || len(v.Good) < 5 || len(v.Bad) < 50 {
 		t.Fatal("vectors file too short")
 	}
 	check(shipped(t), v.Shipped)
@@ -69,6 +72,11 @@ func TestVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(syn, v.Synthetic.Hosts)
+	for _, good := range v.Good {
+		if tab, err := ParseTable(frame(good.Table)); tab == nil || err != nil {
+			t.Errorf("%s: refused", good.Why)
+		}
+	}
 	for _, bad := range v.Bad {
 		if tab, err := ParseTable(frame(bad.Table)); tab != nil || err == nil {
 			t.Errorf("%s: accepted", bad.Why)

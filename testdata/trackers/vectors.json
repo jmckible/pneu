@@ -1,5 +1,5 @@
 {
-  "about": "Host matching that mailframe.js (checkTrackers) and internal/imgproxy (Table) must agree on: web/trackers.test.js and internal/imgproxy/table_test.go both read this file. shipped runs against web/static/trackers.js; synthetic against its own table; bad lists tables both must refuse.",
+  "about": "Host matching that mailframe.js (checkTrackers) and internal/imgproxy (Table) must agree on: web/trackers.test.js and internal/imgproxy/table_test.go both read this file. shipped runs against web/static/trackers.js; synthetic against its own table; good lists tables both must accept, bad tables both must refuse.",
   "shipped": [
     {"host": "mltrk.io", "drop": true, "redirector": false},
     {"host": "a.b.mltrk.io", "drop": true, "redirector": false},
@@ -44,8 +44,12 @@
         {"host": "img.drop.example", "name": "Longer Label"}
       ],
       "redirectors": ["r.example", "go#.example"],
-      "strip": [],
-      "unwrap": []
+      "strip": ["utm_*", "mc_eid", "x.y-z_1", "a*"],
+      "unwrap": [
+        {"host": "click.example", "param": "u"},
+        {"host": "r#.track.example", "after": "/L0/"},
+        {"host": "deep.example", "after": "/a/b.c/d_e~f-1/"}
+      ]
     },
     "hosts": [
       {"host": "x.t1.example", "drop": true, "redirector": false},
@@ -65,6 +69,16 @@
       {"host": "go4x.example", "drop": false, "redirector": false}
     ]
   },
+  "good": [
+    {"why": "empty link rules", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
+    {"why": "a strip name and a prefix", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm_*", "mc_eid"], "unwrap": []}},
+    {"why": "a one-letter strip prefix", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["a*"], "unwrap": []}},
+    {"why": "a param rule", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": "u"}]}},
+    {"why": "an after rule of several segments", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "r#.track.example", "after": "/L0/x.y/"}]}},
+    {"why": "overlapping unwrap hosts", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "amazon.example", "param": "U"}, {"host": "www.amazon.example", "param": "U"}]}},
+    {"why": "the same host in pixels and unwrap", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "pixel.example", "param": "u"}]}},
+    {"why": "a forty-character strip name", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], "unwrap": []}}
+  ],
   "bad": [
     {"why": "not an object", "table": []},
     {"why": "no sources", "table": {"pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
@@ -72,7 +86,6 @@
     {"why": "key in another case", "table": {"Sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
     {"why": "empty sources", "table": {"sources": "", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
     {"why": "pixels not an array", "table": {"sources": "s", "pixels": {}, "redirectors": ["r.example"], "strip": [], "unwrap": []}},
-    {"why": "strip entry", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm_*"], "unwrap": []}},
     {"why": "pixel extra key", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true, "path": "/x"}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
     {"why": "drop false", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": false}, {"host": "p2.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
     {"why": "drop null", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": null}, {"host": "p2.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
@@ -90,6 +103,44 @@
     {"why": "underscore host", "table": {"sources": "s", "pixels": [{"host": "exa_mple.com", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": []}},
     {"why": "redirector not a string", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": [{"host": "r.example"}], "strip": [], "unwrap": []}},
     {"why": "redirector wildcard", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["*.r.example"], "strip": [], "unwrap": []}},
-    {"why": "duplicate redirector", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example", "r.example"], "strip": [], "unwrap": []}}
+    {"why": "duplicate redirector", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example", "r.example"], "strip": [], "unwrap": []}},
+    {"why": "strip not an array", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": {}, "unwrap": []}},
+    {"why": "strip entry not a string", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [{"name": "utm_source"}], "unwrap": []}},
+    {"why": "strip empty name", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [""], "unwrap": []}},
+    {"why": "strip bare star", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["*"], "unwrap": []}},
+    {"why": "strip star inside", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm_*x"], "unwrap": []}},
+    {"why": "strip two stars", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm**"], "unwrap": []}},
+    {"why": "strip leading digit", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["1utm"], "unwrap": []}},
+    {"why": "strip leading underscore", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["_hsenc"], "unwrap": []}},
+    {"why": "strip space", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm source"], "unwrap": []}},
+    {"why": "strip equals", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm=x"], "unwrap": []}},
+    {"why": "strip forty-one characters", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], "unwrap": []}},
+    {"why": "strip non-ASCII", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm_é"], "unwrap": []}},
+    {"why": "strip duplicate", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["utm_*", "utm_*"], "unwrap": []}},
+    {"why": "too many strip", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19", "p20", "p21", "p22", "p23", "p24", "p25", "p26", "p27", "p28", "p29", "p30", "p31", "p32", "p33", "p34", "p35", "p36", "p37", "p38", "p39", "p40", "p41", "p42", "p43", "p44", "p45", "p46", "p47", "p48", "p49", "p50", "p51", "p52", "p53", "p54", "p55", "p56", "p57", "p58", "p59", "p60", "p61", "p62", "p63", "p64"], "unwrap": []}},
+    {"why": "unwrap not an array", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": {}}},
+    {"why": "unwrap entry a string", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": ["click.example"]}},
+    {"why": "unwrap no host", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"param": "u"}]}},
+    {"why": "unwrap host only", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example"}]}},
+    {"why": "unwrap param and after", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": "u", "after": "/L0/"}]}},
+    {"why": "unwrap extra key", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": "u", "name": "Click"}]}},
+    {"why": "unwrap param null", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": null}]}},
+    {"why": "unwrap param with star", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": "u*"}]}},
+    {"why": "unwrap param empty", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": ""}]}},
+    {"why": "unwrap param non-ASCII", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": "ü"}]}},
+    {"why": "unwrap after no leading slash", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "L0/"}]}},
+    {"why": "unwrap after no trailing slash", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "/L0"}]}},
+    {"why": "unwrap after root", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "/"}]}},
+    {"why": "unwrap after empty segment", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "/L0//"}]}},
+    {"why": "unwrap after dot segment", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "/../"}]}},
+    {"why": "unwrap after percent", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "/%2E/"}]}},
+    {"why": "unwrap after query", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "/L0?/"}]}},
+    {"why": "unwrap after nine segments", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": "/a/b/c/d/e/f/g/h/i/"}]}},
+    {"why": "unwrap after number", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "after": 0}]}},
+    {"why": "unwrap bad host", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "Click.example", "param": "u"}]}},
+    {"why": "unwrap host one label", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "example", "param": "u"}]}},
+    {"why": "unwrap host label only #", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "#.example", "param": "u"}]}},
+    {"why": "unwrap duplicate host", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "click.example", "param": "u"}, {"host": "click.example", "after": "/L0/"}]}},
+    {"why": "too many unwrap", "table": {"sources": "s", "pixels": [{"host": "pixel.example", "name": "E", "drop": true}], "redirectors": ["r.example"], "strip": [], "unwrap": [{"host": "h0.example", "param": "u"}, {"host": "h1.example", "param": "u"}, {"host": "h2.example", "param": "u"}, {"host": "h3.example", "param": "u"}, {"host": "h4.example", "param": "u"}, {"host": "h5.example", "param": "u"}, {"host": "h6.example", "param": "u"}, {"host": "h7.example", "param": "u"}, {"host": "h8.example", "param": "u"}, {"host": "h9.example", "param": "u"}, {"host": "h10.example", "param": "u"}, {"host": "h11.example", "param": "u"}, {"host": "h12.example", "param": "u"}, {"host": "h13.example", "param": "u"}, {"host": "h14.example", "param": "u"}, {"host": "h15.example", "param": "u"}, {"host": "h16.example", "param": "u"}, {"host": "h17.example", "param": "u"}, {"host": "h18.example", "param": "u"}, {"host": "h19.example", "param": "u"}, {"host": "h20.example", "param": "u"}, {"host": "h21.example", "param": "u"}, {"host": "h22.example", "param": "u"}, {"host": "h23.example", "param": "u"}, {"host": "h24.example", "param": "u"}, {"host": "h25.example", "param": "u"}, {"host": "h26.example", "param": "u"}, {"host": "h27.example", "param": "u"}, {"host": "h28.example", "param": "u"}, {"host": "h29.example", "param": "u"}, {"host": "h30.example", "param": "u"}, {"host": "h31.example", "param": "u"}, {"host": "h32.example", "param": "u"}, {"host": "h33.example", "param": "u"}, {"host": "h34.example", "param": "u"}, {"host": "h35.example", "param": "u"}, {"host": "h36.example", "param": "u"}, {"host": "h37.example", "param": "u"}, {"host": "h38.example", "param": "u"}, {"host": "h39.example", "param": "u"}, {"host": "h40.example", "param": "u"}, {"host": "h41.example", "param": "u"}, {"host": "h42.example", "param": "u"}, {"host": "h43.example", "param": "u"}, {"host": "h44.example", "param": "u"}, {"host": "h45.example", "param": "u"}, {"host": "h46.example", "param": "u"}, {"host": "h47.example", "param": "u"}, {"host": "h48.example", "param": "u"}, {"host": "h49.example", "param": "u"}, {"host": "h50.example", "param": "u"}, {"host": "h51.example", "param": "u"}, {"host": "h52.example", "param": "u"}, {"host": "h53.example", "param": "u"}, {"host": "h54.example", "param": "u"}, {"host": "h55.example", "param": "u"}, {"host": "h56.example", "param": "u"}, {"host": "h57.example", "param": "u"}, {"host": "h58.example", "param": "u"}, {"host": "h59.example", "param": "u"}, {"host": "h60.example", "param": "u"}, {"host": "h61.example", "param": "u"}, {"host": "h62.example", "param": "u"}, {"host": "h63.example", "param": "u"}, {"host": "h64.example", "param": "u"}]}}
   ]
 }

@@ -86,7 +86,11 @@ Pneu.trackers =
     "grvlnk.com",
     "link.mail.beehiiv.com"
   ],
-  "strip": [],
-  "unwrap": []
+  "strip": ["utm_*"],
+  "unwrap": [
+    {"host": "www.amazon.com", "param": "U"},
+    {"host": "awstrack.me", "after": "/L0/"},
+    {"host": "linkprotect.cudasvc.com", "param": "a"}
+  ]
 }
 ;

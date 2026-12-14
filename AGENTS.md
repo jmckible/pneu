@@ -78,7 +78,7 @@ here does, and a new area rule goes there, not here.
   `allow-same-origin` is fine; `allow-scripts` never is — the sandbox is the
   script wall. Never inject message HTML into the app document. Any change to the sanitizer,
   sandbox flags, or CSP is verified against the hostile corpus before merge,
-  in Chromium and in WebKit (the phone's engine): `go test ./testdata/hostile`
+  in Chromium and in WebKit (the phone's engine): `go test -count=1 ./testdata/hostile`
   runs both, WebKit headless in namespaces of its own that reach nothing but
   its loopback (testdata/hostile/README.md), and skips an engine that isn't
   installed. A page on the phone listener renders every mail frame

@@ -58,3 +58,14 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   testdata/trackers/vectors.json holds them together, read by
   `TestVectors` and web/trackers.test.js. A change to either matcher or
   validator changes both and gains a vector.
+- Both validators check `strip` and `unwrap` alike (Go uses neither):
+  a change to an entry's shape changes `checkTrackers` and `ParseTable`
+  together, with `good` and `bad` vectors.
+- Link cleaning is mailframe.js's `cleanLink` and nothing else's, in the
+  fixed order: unwrap (at most twice), strip, recheck with the consumer's
+  own `ok`. A value is decoded once, never twice. Strip works on the
+  query's text, never through `URLSearchParams` or any re-serialisation,
+  and never reads the fragment. Any failure, a second-level one included,
+  leaves the link exactly as written. The frame cleans with `LINK_OK` and
+  `appLink`; `declaredAction` compares what the message wrote and cleans
+  only the winner, with `ldURL`. Plain-text bodies are not cleaned.

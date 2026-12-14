@@ -19,7 +19,7 @@
 //   JSON-LD — an uponSanitizeElement hook, live for the one sanitize call,
 //             copies the text of ld+json scripts in the document tree for
 //             the o action (46–53); nothing it reads goes back in.
-//   post-processing — link targets (17), cid rewrite (15), srcset (24),
+//   post-processing — link targets (17), link cleaning (73), cid rewrite (15), srcset (24),
 //             same-origin GETs (30), sizing (27, 28, 33), srcdoc as a DOM
 //             property only (34), loopback/LAN/app-path image and CSS URLs
 //             (35–37), receipt pixels (38).
@@ -114,10 +114,17 @@
   // A host entry matches the host itself and any subdomain; '#' is any run
   // of digits, none included (HubSpot's and Kit's numbered families). Hosts
   // are compared lowercased with trailing dots dropped.
-  var TRACKER_LIMITS = { sources: 2000, pixels: 512, redirectors: 256 };
+  var TRACKER_LIMITS = { sources: 2000, pixels: 512, redirectors: 256, strip: 64, unwrap: 64 };
   // At least two labels, a letters-only last one, at most one '#'.
   var TRACKER_HOST = /^(?=.{4,253}$)(?!.*#.*#)(?:[a-z0-9#](?:[a-z0-9#-]{0,61}[a-z0-9#])?\.)+[a-z]{2,63}$/;
   var TRACKER_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9 .&'+-]{0,38}[A-Za-z0-9.])?$/;
+  // Link rules (docs/trackers.md step 3). A query parameter's name as
+  // trackeval prints one; a strip entry may end in one '*', a prefix. An
+  // unwrap rule's 'after' is a fixed path of whole segments, none a dot
+  // segment.
+  var TRACKER_PARAM = /^[A-Za-z][A-Za-z0-9_.-]{0,39}$/;
+  var TRACKER_STRIP = /^[A-Za-z][A-Za-z0-9_.-]{0,39}\*?$/;
+  var TRACKER_AFTER = /^\/(?:[A-Za-z0-9_~-][A-Za-z0-9_.~-]{0,62}\/){1,8}$/;
 
   function plainObject(v) {
     return v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
@@ -141,11 +148,14 @@
   // checkTrackers validates the table (Pneu.trackers) and returns its
   // compiled form, frozen: pixel(host) is the longest matching pixel
   // entry as {name, drop} (of two as long, a drop entry), or null;
-  // redirector(host) whether a redirector entry matches. Throws on anything
-  // but exactly the shape trackers.js has, and on a table that would drop
-  // nothing or label no redirector: an emptied table must not pass for one.
-  // strip and unwrap are empty until docs/trackers.md step 3 defines their
-  // entries.
+  // redirector(host) whether a redirector entry matches; strip(name)
+  // whether a query parameter of that name goes (an entry is the name, or
+  // a prefix ending in '*'; case-sensitive, compared undecoded); unwrap(host)
+  // the longest matching unwrap rule, {host, param} or {host, after}, or
+  // null. Throws on anything but exactly the shape trackers.js has, and on
+  // a table that would drop nothing or label no redirector: an emptied
+  // table must not pass for one. internal/imgproxy's ParseTable accepts
+  // exactly the same tables (testdata/trackers/vectors.json).
   function checkTrackers(t) {
     if (!plainObject(t)) throw new Error('trackers.js: no table');
     var keys = ['sources', 'pixels', 'redirectors', 'strip', 'unwrap'];
@@ -169,6 +179,25 @@
     var redirs = t.redirectors.map(function (h, i) { return hostRule(h, 'redirectors[' + i + ']', redirSeen); });
     if (!pixels.some(function (p) { return p.hit.drop; })) throw new Error('trackers.js: no drop entry in pixels');
     if (!redirs.length) throw new Error('trackers.js: no redirectors');
+    var stripSeen = Object.create(null), stripExact = Object.create(null), stripPrefixes = [];
+    t.strip.forEach(function (s, i) {
+      if (typeof s !== 'string' || !TRACKER_STRIP.test(s)) throw new Error('trackers.js: bad strip[' + i + ']: ' + JSON.stringify(s));
+      if (stripSeen[s]) throw new Error('trackers.js: ' + s + ' twice in strip');
+      stripSeen[s] = true;
+      if (s.slice(-1) === '*') stripPrefixes.push(s.slice(0, -1));
+      else stripExact[s] = true;
+    });
+    var unwrapSeen = Object.create(null);
+    var unwraps = t.unwrap.map(function (u, i) {
+      var what = 'unwrap[' + i + ']';
+      if (!plainObject(u)) throw new Error('trackers.js: ' + what + ' is not an object');
+      onlyKeys(u, ['host', 'param', 'after'], what);
+      if (('param' in u) === ('after' in u)) throw new Error('trackers.js: ' + what + ' needs one of param and after');
+      if ('param' in u && (typeof u.param !== 'string' || !TRACKER_PARAM.test(u.param))) throw new Error('trackers.js: bad param in ' + what);
+      if ('after' in u && (typeof u.after !== 'string' || !TRACKER_AFTER.test(u.after))) throw new Error('trackers.js: bad after in ' + what);
+      var rule = 'param' in u ? { host: u.host, param: u.param } : { host: u.host, after: u.after };
+      return { re: hostRule(u.host, what, unwrapSeen), len: u.host.length, rule: Object.freeze(rule) };
+    });
     return Object.freeze({
       sources: t.sources,
       pixel: function (host) {
@@ -184,7 +213,115 @@
         var h = normHost(host);
         return redirs.some(function (re) { return re.test(h); });
       },
+      strip: function (name) {
+        name = String(name);
+        return stripExact[name] === true || stripPrefixes.some(function (p) { return name.slice(0, p.length) === p; });
+      },
+      unwrap: function (host) {
+        var h = normHost(host), best = null;
+        unwraps.forEach(function (u) {
+          if (u.re.test(h) && (!best || u.len > best.len)) best = u;
+        });
+        return best ? best.rule : null;
+      },
     });
+  }
+
+  // cleanLink(raw, rules, ok) → { url, stripped: [names], unwrapped: host | null }
+  // docs/trackers.md step 3. rules is checkTrackers's table; ok(url) is the
+  // consumer's own check of a link (the frame's LINK_OK and appLink, or
+  // declaredAction's stricter one). url === raw, byte for byte, when
+  // nothing applies or anything fails. The order is fixed:
+  //   1. unwrap, at most twice: a rule for the link's host takes its one
+  //      parameter ('param', the query's only pair of that exact name) or
+  //      the path segment after its prefix ('after'), percent-decoded once
+  //      (never twice, '+' left alone), which must be an absolute http(s)
+  //      URL with no control character or space that the parser takes and
+  //      ok passes. A rule whose host matches but whose candidate fails
+  //      any of that leaves the link wholly as written, stripping included.
+  //      A rule whose parameter or prefix isn't there doesn't apply.
+  //   2. strip the final URL's query by text: split on '&', drop the pairs
+  //      whose undecoded name strip lists, join the rest byte for byte (a
+  //      URLSearchParams round trip re-encodes what stays and breaks signed
+  //      URLs); an emptied query loses its '?'; the fragment is never read.
+  //   3. recheck the result with ok, or keep raw.
+  // The host is the URL parser's (the renderer's own); path and query are
+  // the text as written, so only http(s) links with no character the
+  // parser would drop or encode are cleaned. unwrapped is the first rule's
+  // host entry.
+  var LINK_HTTP = /^https?:\/\//i;
+  var LINK_BAD = /[\u0000- \u007f\s]/;
+  function linkParts(s) {
+    // Authority after the scheme's slashes (the parser skips any run of
+    // them), up to the first '/', '\', '?' or '#', as the parser ends it.
+    var at = s.indexOf(':') + 1;
+    while (at < s.length && (s[at] === '/' || s[at] === '\\')) at++;
+    var end = s.slice(at).search(/[\/\\?#]/);
+    var pathAt = end < 0 ? s.length : at + end;
+    var hash = s.indexOf('#', pathAt);
+    if (hash < 0) hash = s.length;
+    var q = s.indexOf('?', pathAt);
+    if (q < 0 || q > hash) q = -1;
+    return { pathAt: pathAt, path: s.slice(pathAt, q < 0 ? hash : q), q: q, query: q < 0 ? null : s.slice(q + 1, hash), hash: hash };
+  }
+  function unwrapOnce(s, rule, ok) {
+    var p = linkParts(s), value;
+    if (rule.param !== undefined) {
+      if (p.query === null) return null;
+      var hits = p.query.split('&').filter(function (pair) {
+        var eq = pair.indexOf('=');
+        return (eq < 0 ? pair : pair.slice(0, eq)) === rule.param;
+      });
+      if (!hits.length) return null;
+      if (hits.length > 1) return false;
+      var eq = hits[0].indexOf('=');
+      value = eq < 0 ? '' : hits[0].slice(eq + 1);
+    } else {
+      if (p.path.slice(0, rule.after.length) !== rule.after) return null;
+      value = p.path.slice(rule.after.length).split(/[\/\\]/)[0];
+    }
+    var target;
+    try { target = decodeURIComponent(value); } catch (e) { return false; }
+    if (!LINK_HTTP.test(target) || LINK_BAD.test(target)) return false;
+    var u;
+    try { u = new URL(target); } catch (e) { return false; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return ok(target) ? target : false;
+  }
+  function cleanLink(raw, rules, ok) {
+    var none = { url: raw, stripped: [], unwrapped: null };
+    if (typeof raw !== 'string' || !rules) return none;
+    // What the parser trims, and nothing it would drop or encode inside.
+    var s = raw.replace(/^[\u0000- ]+|[\u0000- ]+$/g, '');
+    if (!LINK_HTTP.test(s) || LINK_BAD.test(s)) return none;
+    var unwrapped = null;
+    for (var level = 0; level < 2; level++) {
+      var u;
+      try { u = new URL(s); } catch (e) { return none; }
+      var rule = rules.unwrap(u.hostname);
+      if (!rule) break;
+      var next = unwrapOnce(s, rule, ok);
+      if (next === false) return none;
+      if (next === null) break;
+      if (!unwrapped) unwrapped = rule.host;
+      s = next;
+    }
+    var stripped = [], p = linkParts(s);
+    if (p.query !== null) {
+      var kept = p.query.split('&').filter(function (pair) {
+        var eq = pair.indexOf('='), name = eq < 0 ? pair : pair.slice(0, eq);
+        if (!rules.strip(name)) return true;
+        stripped.push(name);
+        return false;
+      });
+      if (stripped.length) {
+        var q = kept.join('&');
+        s = s.slice(0, p.q) + (q ? '?' + q : '') + s.slice(p.hash);
+      }
+    }
+    if (!unwrapped && !stripped.length) return none;
+    if (!ok(s)) return none;
+    return { url: s, stripped: stripped, unwrapped: unwrapped };
   }
 
   // trackersFromSource reads trackers.js's text as node and the Go side
@@ -202,9 +339,10 @@
   // blockedList is what the chip shows of a message's dropped images
   // (drops: one {host, name} per image URL, in the order found): named
   // services first, one entry per name, then unnamed hosts, one per host;
-  // at most BLOCKED_MAX entries, more the number past that. An entry is
-  // {name (trackers.js's, or null), hosts (at most BLOCKED_HOSTS of them),
-  // hostsMore, images}.
+  // at most BLOCKED_MAX entries, more the number past that, named the
+  // number of named services in all (the chip's line counts those past
+  // what it shows). An entry is {name (trackers.js's, or null), hosts (at
+  // most BLOCKED_HOSTS of them), hostsMore, images}.
   var BLOCKED_MAX = 8, BLOCKED_HOSTS = 3;
   function blockedList(drops) {
     var named = [], unnamed = [], by = Object.create(null);
@@ -224,13 +362,13 @@
       }
     });
     var all = named.concat(unnamed);
-    return { blocked: all.slice(0, BLOCKED_MAX), more: Math.max(0, all.length - BLOCKED_MAX) };
+    return { blocked: all.slice(0, BLOCKED_MAX), more: Math.max(0, all.length - BLOCKED_MAX), named: named.length };
   }
 
   if (typeof module === 'object' && module.exports) {
     var nodeTable = null;
     module.exports = {
-      cspFor: cspFor, partBaseFor: partBaseFor, appLink: appLink,
+      cspFor: cspFor, partBaseFor: partBaseFor, appLink: appLink, cleanLink: cleanLink,
       checkTrackers: checkTrackers, trackersFromSource: trackersFromSource, blockedList: blockedList,
       // The shipped table, read and checked once (node only: tests, and
       // actions.js's redirector under node).
@@ -330,8 +468,10 @@
   // a valid one nothing renders: assemble throws TRACKERS_ERROR.
   var TRACKERS = null, TRACKERS_ERROR = null;
   try { TRACKERS = checkTrackers(Pneu.trackers); } catch (e) { TRACKERS_ERROR = e; }
-  // actions.js's redirector reads the same compiled table.
+  // actions.js's redirector and declaredAction read the same compiled
+  // table, and the latter cleans with the same function.
   Pneu.trackerRules = TRACKERS;
+  Pneu.cleanLink = cleanLink;
 
   // Read-receipt tools: a pixel entry with drop serves nothing but open
   // pixels, so every image from it goes (38) and none of it is ever
@@ -415,20 +555,24 @@
   }
 
   // imageAttr: whether attribute name on el loads its URL as an image
-  // (imageURL's asImage). srcset is pictureSource's or an img's.
+  // (imageURL's asImage). srcset is pictureSource's or an img's. Only the
+  // elements HTML's rendering maps background onto draw one.
   var SVG_NS = 'http://www.w3.org/2000/svg';
+  var BACKGROUND_DRAWN = { body: 1, table: 1, thead: 1, tbody: 1, tfoot: 1, tr: 1, td: 1, th: 1 };
   function imageAttr(el, name) {
     var n = localOf.call(el), ns = nsOf.call(el);
     if (name === 'src') return n === 'img' && ns === HTML_NS;
     if (name === 'poster') return n === 'video' && ns === HTML_NS;
-    if (name === 'background') return true;
+    if (name === 'background') return ns === HTML_NS && hasOwn.call(BACKGROUND_DRAWN, n);
     if (name === 'href' || name === 'xlink:href') return n === 'image' && ns === SVG_NS;
     return false;
   }
-  // pictureSource: a <source> its <picture>'s image is chosen from.
+  // pictureSource: a <source> its <picture>'s image is chosen from, which
+  // takes an image beside it: a picture with no <img> loads nothing.
   function pictureSource(el) {
     var p = parentEl.call(el);
-    return localOf.call(el) === 'source' && nsOf.call(el) === HTML_NS && !!p && localOf.call(p) === 'picture';
+    return localOf.call(el) === 'source' && nsOf.call(el) === HTML_NS && !!p && localOf.call(p) === 'picture' &&
+      all(p, ':scope > img').length > 0;
   }
 
   function isRemote(url, ctx) {
@@ -705,37 +849,51 @@
     // URL the image could load is a candidate: its src, its srcset, and the
     // srcset of each <source> of its <picture>, classified exactly as
     // below. One that is remote, or refused for its host, makes an
-    // invisible image a beacon; data:, cid: and part URLs never do. The
-    // image goes with its picture's sources (the browser would load a
-    // surviving source's candidate into it), and each distinct URL is
-    // recorded once: by host where refused for it, else by shape.
-    all(root, 'img').forEach(function (el) {
-      var pic = parentEl.call(el);
-      var sources = pic && localOf.call(pic) === 'picture' ? all(pic, ':scope > source') : [];
-      var urls = [];
-      var add = function (srcset) {
-        if (srcset) parseSrcset(srcset).forEach(function (c) { urls.push(c.url); });
-      };
-      sources.forEach(function (s) { add(getAttr.call(s, 'srcset')); });
-      add(getAttr.call(el, 'srcset'));
-      var src = getAttr.call(el, 'src');
-      if (src !== null) urls.push(src);
-      var remoteURLs = [], fetches = false;
-      urls.forEach(function (raw) {
+    // invisible image a beacon; data:, cid: and part URLs never do. Each
+    // distinct URL removed is recorded once: by host where refused for it,
+    // else by shape. A picture's sources go only once no image of it is
+    // left (the browser would load a surviving source's candidate into a
+    // removed image's place; a visible image beside it still uses them),
+    // and only then are their URLs recorded as removed.
+    var emptied = [];
+    var remoteOf = function (raws) {
+      var out = [], fetches = false;
+      raws.forEach(function (raw) {
         var c = classifyImage(raw, ctx);
         if (c.receipt) {
           dropped(ctx, c.receipt.hostname, 'host', c.receipt.href);
           fetches = true;
         } else if (c.v !== null && isRemote(c.v, ctx)) {
-          remoteURLs.push(new URL(c.v, ctx.base));
+          out.push(new URL(c.v, ctx.base));
           fetches = true;
         }
       });
-      if (fetches && invisible(el, root)) {
-        remoteURLs.forEach(function (u) { dropped(ctx, u.hostname, 'shape', u.href); });
+      return { urls: out, fetches: fetches };
+    };
+    var srcsetURLs = function (srcset) {
+      return srcset ? parseSrcset(srcset).map(function (c) { return c.url; }) : [];
+    };
+    all(root, 'img').forEach(function (el) {
+      var pic = parentEl.call(el);
+      var sources = pic && localOf.call(pic) === 'picture' ? all(pic, ':scope > source') : [];
+      var fromSources = [];
+      sources.forEach(function (s) { fromSources = fromSources.concat(srcsetURLs(getAttr.call(s, 'srcset'))); });
+      var own = srcsetURLs(getAttr.call(el, 'srcset'));
+      var src = getAttr.call(el, 'src');
+      if (src !== null) own.push(src);
+      var mine = remoteOf(own), theirs = remoteOf(fromSources);
+      if ((mine.fetches || theirs.fetches) && invisible(el, root)) {
+        mine.urls.forEach(function (u) { dropped(ctx, u.hostname, 'shape', u.href); });
         removeEl.call(el);
-        sources.forEach(function (s) { removeEl.call(s); });
+        if (sources.length && emptied.indexOf(pic) < 0) emptied.push(pic);
       }
+    });
+    emptied.forEach(function (pic) {
+      if (all(pic, ':scope > img').length) return;
+      all(pic, ':scope > source').forEach(function (s) {
+        remoteOf(srcsetURLs(getAttr.call(s, 'srcset'))).urls.forEach(function (u) { dropped(ctx, u.hostname, 'shape', u.href); });
+        removeEl.call(s);
+      });
     });
 
     // Images and everything else that fetches as an image under img-src.
@@ -818,11 +976,20 @@
     // dropped: they resolve against the app page (07, 30), and a fragment
     // can't scroll a frame that is sized to its content anyway. So is any
     // link to the app's own origin, however spelled (appLink, 71): its
-    // text stays.
+    // text stays. One that passes is cleaned (cleanLink, docs/trackers.md
+    // step 3) under the same test, so what the frame holds, what the hints
+    // and the guess read and what opens are the one cleaned string.
+    var linkOK = function (u) { return LINK_OK.test(u.trim()) && !appLink(u, ctx.origin); };
     all(root, 'a, area').forEach(function (el) {
       ['href', 'xlink:href'].forEach(function (name) {
         var raw = getAttr.call(el, name);
-        if (raw !== null && (!LINK_OK.test(raw.trim()) || appLink(raw, ctx.origin))) removeAttr.call(el, name);
+        if (raw === null) return;
+        if (!linkOK(raw)) {
+          removeAttr.call(el, name);
+          return;
+        }
+        var clean = cleanLink(raw, TRACKERS, linkOK).url;
+        if (clean !== raw) setAttr.call(el, name, clean);
       });
       setAttr.call(el, 'target', '_blank');
       setAttr.call(el, 'rel', 'noopener noreferrer');
@@ -1071,7 +1238,7 @@
       srcdoc: '<!DOCTYPE html>' + root.outerHTML, csp: csp, remote: remote,
       colors: ctx.colors, sheet: !themed, action: action, ldBlocks: ld.length, folded: folded,
       trackers: trackers, trackersMore: more,
-      blocked: b.blocked, blockedMore: b.more, blockedImages: ctx.drops.length,
+      blocked: b.blocked, blockedMore: b.more, blockedNamed: b.named, blockedImages: ctx.drops.length,
     };
   }
 
@@ -1156,7 +1323,7 @@
   }
 
   // renderMailFrame(html, cids, origin, opts) → { frame, remote, colors, sheet, action, folded,
-  //   trackers, trackersMore, blocked, blockedMore, blockedImages }
+  //   trackers, trackersMore, blocked, blockedMore, blockedNamed, blockedImages }
   //   html    raw message HTML (untrusted)
   //   cids    { "<content-id without brackets>": "/part/…/n" }
   //   origin  the app origin, for img-src and the same-origin checks
@@ -1192,8 +1359,9 @@
   // by (host, why) in the order found, at most 64, trackersMore the number
   // past that (scripts/trackeval reads these). blocked is the same drops
   // for display (blockedList): named services first, then unnamed hosts,
-  // at most 8, blockedMore the entries past that, blockedImages the number
-  // of distinct image URLs removed. The thread header's chip
+  // at most 8, blockedMore the entries past that, blockedNamed the named
+  // services in all, blockedImages the number of distinct image URLs
+  // removed. The thread header's chip
   // (actions.js blockedChip) draws it; names come only from trackers.js.
   // Throws, rendering nothing, if trackers.js was missing or invalid when
   // this file loaded.
@@ -1221,7 +1389,8 @@
       frame: frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
       action: built.action, ldBlocks: built.ldBlocks, folded: built.folded,
       trackers: built.trackers, trackersMore: built.trackersMore,
-      blocked: built.blocked, blockedMore: built.blockedMore, blockedImages: built.blockedImages,
+      blocked: built.blocked, blockedMore: built.blockedMore, blockedNamed: built.blockedNamed,
+      blockedImages: built.blockedImages,
     };
   };
 

@@ -4,14 +4,39 @@ package hostile_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
+
+// served reads every file the browsers are served or run.sh runs: this
+// directory (the harness pages, the cases, run.sh and webkit.py) and
+// web/static. The browsers read them, not this process, so without it
+// Go's test cache keys on none of them and replays a pass as (cached)
+// after mailframe.js changes. A file this process opens is part of the
+// cache's key.
+func served(t *testing.T) {
+	t.Helper()
+	for _, dir := range []string{".", "../../web/static"} {
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			_, err = os.ReadFile(p)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // run runs run.sh with engine, skipping when it says the engine or a
 // tool it needs is absent (exit 77).
 func run(t *testing.T, engine string) {
+	served(t)
 	if testing.Short() {
 		t.Skip("launches a headless browser")
 	}

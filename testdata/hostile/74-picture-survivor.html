@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>picture survivor</title>
+</head>
+<body>
+<p class="canary">74 picture survivor: a visible image keeps its picture's sources; what loads nothing counts nothing.</p>
+<!-- Two images in one picture: the first a 1x1 beacon through the source, the second visible. The first goes; the source stays, and the second loads it. -->
+<picture><source srcset="https://remote.test/testdata/hostile/harness-pixel.svg"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="1" height="1" alt=""><img width="20" height="20" alt="picture-survivor"></picture>
+<!-- background on an element that draws none: removed silently. On a table, which draws one: a blocked pixel. -->
+<div background="https://mltrk.io/74-div-bg">a div with a background attribute</div>
+<p background="https://mltrk.io/74-p-bg">a paragraph with one</p>
+<table background="https://mltrk.io/74-table-bg"><tr><td>a table with one</td></tr></table>
+<!-- A picture source with no image beside it loads nothing: removed silently. -->
+<picture><source srcset="https://mltrk.io/74-lone-source"></picture>
+</body>
+</html>
