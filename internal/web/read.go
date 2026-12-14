@@ -698,7 +698,8 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 // folds (renderText for text, data-fold for mailframe.js); the first
 // message's never does, so a forward or a reply to mail not in the thread
 // shows whole. phone: the page is the phone's, whose attachments are
-// what /part serves a phone (partInline, partView).
+// what /part serves a phone (partInline, partView) and whose text body
+// is unwrapped to its width (unwrapLines).
 func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, phone bool) messageView {
 	esc := url.PathEscape(m.ID)
 	prefix := "/part/" + url.PathEscape(acct.Name) + "/" + esc + "/"
@@ -718,7 +719,7 @@ func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, pho
 		class += " me"
 	}
 	when := time.Unix(m.Timestamp, 0).Local()
-	an := analyzeFold(m, fold)
+	an := analyzeFold(m, fold, phone)
 	v := messageView{
 		ID:       m.ID,
 		MsgID:    esc,

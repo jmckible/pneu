@@ -5,6 +5,8 @@ import (
 	"html/template"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // textLine is one logical line of a text/plain body: format=flowed soft
@@ -21,13 +23,15 @@ type textLine struct {
 //
 // This is the only place message content becomes template.HTML.
 func RenderText(s string, flowed, delsp bool) template.HTML {
-	return renderText(s, flowed, delsp, false)
+	return renderText(s, flowed, delsp, false, false)
 }
 
 // renderText is RenderText, and with fold the body's trailing quote
 // (foldStart) goes inside <details class="qfold">, closed, behind a "···"
-// summary: Gmail's trimmed content, for text.
-func renderText(s string, flowed, delsp, fold bool) template.HTML {
+// summary: Gmail's trimmed content, for text. With unwrap (the phone's,
+// for a body known not to be flowed) a hard-wrapped body's paragraphs are
+// joined (unwrapLines).
+func renderText(s string, flowed, delsp, fold, unwrap bool) template.HTML {
 	var lines []textLine
 	if flowed {
 		lines = flowedLines(s, delsp)
@@ -37,6 +41,9 @@ func renderText(s string, flowed, delsp, fold bool) template.HTML {
 	f := -1
 	if fold {
 		f = foldStart(lines)
+	}
+	if unwrap && !flowed {
+		lines, f = unwrapLines(lines, f)
 	}
 	var b strings.Builder
 	depth := 0
@@ -63,6 +70,134 @@ func renderText(s string, flowed, delsp, fold bool) template.HTML {
 		b.WriteString(`</details>`)
 	}
 	return template.HTML(b.String())
+}
+
+const (
+	// A body is unwrapped from a column W of unwrapMin to unwrapMax
+	// characters, and a full line is at least W - unwrapSlack long.
+	unwrapMin   = 60
+	unwrapMax   = 80
+	unwrapSlack = 25
+)
+
+// keepLineRE is a line that starts a list item, a table row or a quote.
+var keepLineRE = regexp.MustCompile(`^(?:[-*+•|>]|[0-9]+[.)])`)
+
+// unwrapLines joins the paragraphs of a body hard-wrapped at a column W
+// (its longest unquoted line of at most unwrapMax characters, at least
+// unwrapMin) back into one line each, and returns the fold's new index.
+// A paragraph (a run of unquoted, non-blank lines) is joined whole or not
+// at all: only with two lines or more, each but its last full (at least
+// W - unwrapSlack long, and the next line's first word wouldn't have fitted
+// on it), and none that keepLine keeps. Nothing from the signature
+// delimiter on is joined. The fold, found on the lines as they came, splits
+// the body in two, each unwrapped on its own.
+func unwrapLines(lines []textLine, fold int) ([]textLine, int) {
+	w := 0
+	for _, l := range lines {
+		if n := runeLen(l.text); l.depth == 0 && n <= unwrapMax {
+			w = max(w, n)
+		}
+	}
+	if w < unwrapMin {
+		return lines, fold
+	}
+	sig := len(lines)
+	for i, l := range lines {
+		if l.depth == 0 && strings.TrimRightFunc(l.text, unicode.IsSpace) == "--" {
+			sig = i
+			break
+		}
+	}
+	if fold < 0 {
+		return unwrapRange(lines, 0, len(lines), sig, w), fold
+	}
+	out := unwrapRange(lines, 0, fold, sig, w)
+	f := len(out)
+	return append(out, unwrapRange(lines, fold, len(lines), sig, w)...), f
+}
+
+// unwrapRange is unwrapLines on lines[lo:hi], sig and the lines past hi
+// read from the whole body.
+func unwrapRange(lines []textLine, lo, hi, sig, w int) []textLine {
+	para := func(i int) bool {
+		return i < hi && i < sig && lines[i].depth == 0 && strings.TrimSpace(lines[i].text) != ""
+	}
+	var out []textLine
+	for i := lo; i < hi; {
+		if !para(i) {
+			out = append(out, lines[i])
+			i++
+			continue
+		}
+		j := i + 1
+		for para(j) {
+			j++
+		}
+		if joinable(lines, i, j, w) {
+			var b strings.Builder
+			for k := i; k < j-1; k++ {
+				b.WriteString(strings.TrimRightFunc(lines[k].text, unicode.IsSpace))
+				b.WriteByte(' ')
+			}
+			b.WriteString(lines[j-1].text)
+			out = append(out, textLine{0, b.String()})
+		} else {
+			out = append(out, lines[i:j]...)
+		}
+		i = j
+	}
+	return out
+}
+
+// joinable says whether the paragraph lines[i:j] was wrapped at w.
+func joinable(lines []textLine, i, j, w int) bool {
+	if j-i < 2 {
+		return false
+	}
+	for k := i; k < j; k++ {
+		if keepLine(lines[k].text) {
+			return false
+		}
+		if k < j-1 {
+			n := runeLen(lines[k].text)
+			next, _, _ := strings.Cut(lines[k+1].text, " ")
+			if n < w-unwrapSlack || n+1+runeLen(next) <= w {
+				return false
+			}
+		}
+	}
+	// A line that is only a link takes its words from the line above it
+	// (actions.js textPick), which therefore stays as it came.
+	for k := j; k < len(lines); k++ {
+		if strings.TrimSpace(lines[k].text) == "" {
+			continue
+		}
+		t := lines[k].text
+		if lines[k].depth == 0 && urlRE.MatchString(t) && !strings.ContainsFunc(urlRE.ReplaceAllString(t, " "), unicode.IsLetter) {
+			return false
+		}
+		break
+	}
+	return true
+}
+
+// keepLine is an unquoted line that is never joined: one that starts with
+// whitespace, a list marker, '|' or '>'; that has a tab or two spaces
+// inside it; that has no letter or digit; or that holds a URL, whose line
+// the app's pick of a message's link reads (actions.js textPick).
+func keepLine(s string) bool {
+	if r, _ := utf8.DecodeRuneInString(s); unicode.IsSpace(r) || keepLineRE.MatchString(s) {
+		return true
+	}
+	t := strings.TrimRightFunc(s, unicode.IsSpace)
+	return strings.ContainsAny(t, "\t") || strings.Contains(t, "  ") || urlRE.MatchString(t) ||
+		!strings.ContainsFunc(t, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+}
+
+// runeLen is s's length in characters, its trailing whitespace left out.
+func runeLen(s string) int {
+	return utf8.RuneCountInString(strings.TrimRightFunc(s, unicode.IsSpace))
 }
 
 var (

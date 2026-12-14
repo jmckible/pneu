@@ -86,11 +86,13 @@ func chooseBody(parts []notmuch.Part) *notmuch.Part {
 // text parts outside multipart/alternative and the text bodies of embedded
 // (forwarded) messages are appended to the rendered text; an embedded
 // message that can't be folded in is offered as a .eml download instead.
-func analyze(m *notmuch.Message) analysis { return analyzeFold(m, false) }
+func analyze(m *notmuch.Message) analysis { return analyzeFold(m, false, false) }
 
 // analyzeFold is analyze, folding the text body's trailing quote when fold
-// (renderText): the thread view's messages after the first.
-func analyzeFold(m *notmuch.Message, fold bool) analysis {
+// (renderText): the thread view's messages after the first. unwrap is the
+// phone's: the message's own text body is joined back into paragraphs
+// (unwrapLines), only when its file says it isn't format=flowed.
+func analyzeFold(m *notmuch.Message, fold, unwrap bool) analysis {
 	var a analysis
 	a.Body = chooseBody(m.Body)
 	if a.Body != nil {
@@ -102,13 +104,13 @@ func analyzeFold(m *notmuch.Message, fold bool) analysis {
 	}
 	var text strings.Builder
 	if a.Kind == "text" {
-		flowed, delsp := false, false
+		flowed, delsp, known := false, false, false
 		// notmuch's JSON drops Content-Type parameters, so format=flowed is only
 		// knowable from the file itself, and only cheaply for a single-part message.
 		if len(m.Body) == 1 && &m.Body[0] == a.Body && len(m.Filename) > 0 {
-			flowed, delsp = flowedParams(m.Filename[0])
+			flowed, delsp, known = flowedParams(m.Filename[0])
 		}
-		text.WriteString(string(renderText(a.Body.Content, flowed, delsp, fold)))
+		text.WriteString(string(renderText(a.Body.Content, flowed, delsp, fold, unwrap && known && !flowed)))
 	}
 	htmlLower := ""
 	if a.Kind == "html" {
@@ -259,22 +261,28 @@ func findPart(m *notmuch.Message, n int) *notmuch.Part {
 	return found
 }
 
-// flowedParams reads the message file's top-level Content-Type.
-func flowedParams(filename string) (flowed, delsp bool) {
+// flowedParams reads the message file's top-level Content-Type. known:
+// the file was read and is text/plain, by its header or, with none in a
+// header read whole, by default.
+func flowedParams(filename string) (flowed, delsp, known bool) {
 	f, err := os.Open(filename)
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	defer f.Close()
 	h, err := textproto.NewReader(bufio.NewReader(f)).ReadMIMEHeader()
 	if err != nil && len(h) == 0 {
-		return false, false
+		return false, false, false
 	}
-	mt, params, err := mime.ParseMediaType(h.Get("Content-Type"))
-	if err != nil || mt != "text/plain" {
-		return false, false
+	ct := h.Get("Content-Type")
+	if ct == "" {
+		return false, false, err == nil
 	}
-	return strings.EqualFold(params["format"], "flowed"), strings.EqualFold(params["delsp"], "yes")
+	mt, params, perr := mime.ParseMediaType(ct)
+	if perr != nil || mt != "text/plain" {
+		return false, false, false
+	}
+	return strings.EqualFold(params["format"], "flowed"), strings.EqualFold(params["delsp"], "yes"), true
 }
 
 var gmailIDRE = regexp.MustCompile(`^[0-9a-f]{8,}$`)
