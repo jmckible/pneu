@@ -602,29 +602,33 @@ the fetcher with 4b, when the daemon first calls it.
   above, names, the `blocked` chip. Step 4a (`994f0f1`, review fixes
   `8caab08` and `a5c47e6`): `internal/imgproxy`, the fetcher, with
   docs/agents/trackers.md and its AGENTS.md row. Nothing calls it yet.
-- **Owed from step 2's second review,** none of it a hole in the frame,
-  to go into step 3's brief since it edits the same loop:
-  1. A `<picture>` with two images, one hidden: removing the hidden one
-     takes the sources the visible one was using. Remove a picture's
-     sources only when no image of it survives.
-  2. Two shapes still count as a blocked pixel without loading as an
-     image: `background` on an element that doesn't draw one (only
-     `body`, `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th` do),
-     and a picture `<source>` with no image beside it.
-  3. `app-blocked-sinks` passes with the list's `overflow-y` hidden
-     (assert the computed value and that `scrollTop` moves), and its
-     redraw check builds both chips itself (drive app.js's own
-     click-to-load on a held fixture and compare the header's chips).
-  Declined: a CSS background on an image that is itself removed is not
-  listed; it was removed with the image.
-- **Next, in this order** (it differs from the section numbers: the
-  evidence says the proxy is what matters and links are about 2%):
-  1. **Step 3, shrunk,** as one piece with the items owed above: `utm_*`
-     and the three unwrap rules (Amazon's `U`, SES's `/L0/`, Barracuda's
-     `a`). Jordan's fourth decision, below.
-  2. **4b and 4c,** once the inbox pass has landed: they change read.go,
-     app.js and the harness pages it is changing.
-  3. **4d,** prefetch and the phone.
+  Step 3, shrunk (`0cf6bb0`, review fixes `d55c0d7`, `80b3e50` and
+  `9f57c98`): `cleanLink`, `utm_*` and the three unwrap rules in
+  trackers.js, the chip naming only services, and what step 2's second
+  review was owed (a picture keeps the sources its visible image loads;
+  `background` and a lone `<source>` count only where they would load;
+  `app-blocked-sinks` asserts the scroll and app.js's own redraw). With
+  it, the nine places mailframe.js and actions.js backtracked
+  quadratically on a message's text are linear (`80b3e50` names the
+  expressions read and left, each bounded by its input), and the corpus
+  test reads what it serves, so Go's cache keys on it.
+- **Left by step 3,** none of it a fetch:
+  1. A hidden image and a visible one that name the same URL: the hidden
+     one goes and is reported, and the visible one still loads the URL.
+     Only a kept `<source>` of the same picture is taken out of the
+     report (section 2, As built). Closing it means comparing every drop
+     against every image that survives; the proxy changes what
+     "blocked" means before that is worth building.
+  2. A `<source>` after its picture's only image is still counted as
+     one the image could load. Declined: an over-report on malformed
+     markup, and ordering logic at the frame risks a wrong guess the
+     other way.
+  3. No phone variant of hostile 73; the phone runs the same
+     mailframe.js and its pages are in the corpus for everything else.
+- **Next, in this order:**
+  1. **4b and 4c** together. The inbox pass has landed (`8c403ee`), so
+     read.go, app.js and the harness pages are free.
+  2. **4d,** prefetch and the phone.
 - **Owed to 4b from 4a,** since 4b is the first thing to construct a
   fetcher:
   1. The hourly ceilings are `imgproxy.Limits` with defaults; config.json
@@ -641,16 +645,6 @@ the fetcher with 4b, when the daemon first calls it.
      as `image/jpg` or `binary/octet-stream` (object storage's default)
      is `type` and doesn't load. The failure category in the index is
      the only way to see how often; loosen it only from that count.
-- **Also owed:** the corpus test should not be cacheable (below), and
-  AGENTS.md still gives the bare `go test ./testdata/hostile`.
-- **Jordan's, not yet answered:** whether the chip should count layout
-  spacers ("hidden images") or only named services, after a day of real
-  mail. Asked for a recommendation, the 4a session gave: named services
-  only on the chip's line, the other hidden images kept in its hover
-  list, and no chip for a message that has only unnamed ones. Since
-  step 2 named the large senders' tools, a named chip still appears on
-  most bulk mail, and a count that is on nearly every HTML message says
-  nothing. If taken, it rides with step 3, which edits the same code.
 - **Method:** one fresh Opus agent per piece, in its own git worktree
   (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
@@ -664,9 +658,19 @@ the fetcher with 4b, when the daemon first calls it.
   request, no read before the first write, the socket closed by us):
   both of 4a's serious findings were Go's transport draining a closed
   body and logging bytes sent before a request. Run the corpus as
-  `go test -count=1 ./testdata/hostile`: its served files are read by
-  the browsers, not by the test, and a cached pass was reported right
-  after mailframe.js changed.
+  `go test -count=1 ./testdata/hostile`: a cached pass was once
+  reported right after mailframe.js changed. The test now reads every
+  tree run.sh serves, so the cache keys on them, and `-count=1` stays
+  the habit. Step 3 took both passes, a fix round and a second, narrower
+  one. What its reviews taught: a regex over a message's text is read
+  for backtracking before it is written (`X+$` not anchored at the
+  start, two optional runs over the same characters), and a replacement
+  is tested against the old expression inline, on a table and on random
+  strings; under Chromium's virtual clock a timer can't see slow script,
+  so a linearity check counts work (`picture-linear` counts URL
+  constructions); and the harness maps only the literal
+  `https://remote.test/`, so a case that respells that origin is
+  testing the harness.
 
 ## Decided (Jordan, 2026-12-13)
 
@@ -679,3 +683,7 @@ the fetcher with 4b, when the daemon first calls it.
 4. **Link cleaning is built, shrunk** (step 3): `utm_*` stripped and the
    three unwrap rules the evidence holds, with the fixes owed from
    step 2's second review.
+5. **The chip names only services.** Its line is the named services,
+   up to three and then a count of the rest; the other hidden images
+   stay in its hover list; a message with only unnamed ones has no chip.
+   Built with step 3.
