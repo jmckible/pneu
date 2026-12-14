@@ -66,7 +66,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   where net/http's own 200 would come ahead of the worker gate and
   Auth); what net/http still answers itself is listed in docs/phone.md, Q8.
   Every request goes through
-  `web.PhoneHandler`: Host exactly `<name>:<port>`, `Sec-Fetch-Site`
+  `web.PhoneHandler`: Host exactly `<name>:<port>`, one `Sec-Fetch-Site`
+  field at most, saying
   `same-origin`, or `none` only on a GET or HEAD top-level navigation
   (`phoneSite`; same-site and cross-site never, navigations included),
   Origin exactly the listener's on anything but

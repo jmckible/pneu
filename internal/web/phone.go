@@ -187,7 +187,9 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		// set on a third route by mistake exempts nothing.
 		home := rt != nil && rt.HomeScreen && r.URL.EscapedPath() == rt.Pattern &&
 			(rt.Pattern == PhoneIconPath || rt.Pattern == PhoneLaunchPath)
-		if !phoneSite(r) && !(home && phoneHomeScreenSite(r)) {
+		// One Sec-Fetch-Site field or none: the checks below read the
+		// first, and a second could say what the first denies.
+		if len(r.Header.Values("Sec-Fetch-Site")) > 1 || !phoneSite(r) && !(home && phoneHomeScreenSite(r)) {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
@@ -257,7 +259,7 @@ func phoneSite(r *http.Request) bool {
 // public files, the same for everyone, and the connection is still a
 // live phone's (Identify).
 func phoneHomeScreenSite(r *http.Request) bool {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead || len(r.Header.Values("Sec-Fetch-Site")) > 1 {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
 	switch r.Header.Get("Sec-Fetch-Site") {
