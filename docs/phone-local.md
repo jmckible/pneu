@@ -412,6 +412,31 @@ rows keep `list.html`'s names (`li.sec[data-sec]`; `li.row` with
 in the shell. The thread page, the sheets, the toast and the attention
 chooser stay that session's, outside the shell.
 
+**The look** is docs/phone-native.md (the design Jordan chose,
+2026-12-14), and the list's part of it is the shell's to draw: the
+view's name as a large title, the sync line under it (where the copy's
+age shows), a small centred title once scrolled, three floating controls
+at the bottom, Now as cards each with its why-line, Today a plain list,
+and an empty inbox that is the mark, then Later and Noise, with no line
+of text. His rulings since: iOS's white and true black for grounds, and
+type that follows the phone's Text Size. Swipe to archive and pull to
+sync wait for this list. The online list (`list.html`) gets the new
+type and colours and none of that chrome: it would be built twice, and
+once thrown away when the shell draws the online list too.
+
+The shell can't link `app.css` (its files are named by hash and its
+policy is `default-src 'none'`), so what both documents need is a file
+both link. The first is `web/static/phone-tokens.css`, the phone's type
+and colour tokens on `body[data-phone]` plus the one root rule that
+makes `rem` follow Text Size, declarations only, written by the session
+building the look and served here as a third shell file; the shell's
+`body` carries `data-phone`. The row sheet, the toast and the attention
+chooser, which the list needs at step 3, are kept by that session in
+blocks that select on their own class names, so they can move to a
+second shared file then. A page transition to a thread needs
+`@view-transition { navigation: auto }` in both documents, so the
+shell's stylesheet carries it once it opens one.
+
 **Reconciling.** `resume.js` keeps its one stream. The local rows wait on
 nothing. Each hello and each view event is a check-in; a hash that
 differs fetches a new snapshot, and one that moves during the fetch
@@ -461,7 +486,10 @@ In a git worktree off main: two other sessions share the checkout
 routes), and both were told what this touches (2026-12-14). Each piece
 is one implementer's brief, verified once, with one Codex pass after it;
 1a and 1c touch a listener's admission, so a second pass is allowed
-there.
+there. Codex declines to assess admission, the worker gate and the
+policy classes, twice asked on 1a, as vulnerability discovery: those
+areas go to an independent reviewer briefed with the contract and the
+diff and told to probe by test, and Codex gets the rest.
 
 **1a. The shell's routes.** `/phone/app/` (the mail-free shell to a
 session, the pairing page without one), `/phone/app/worker.js`, the
@@ -479,7 +507,9 @@ logic yet: the route serves a shell that says so.
 asset is answered only with bytes matching the hash its URL names, from
 cache or network; the page reloads on a new controller. The shell page:
 the copy's store with its erase generation, the shell's own admission
-check, fixture rows drawn as text, "erase this phone's copy". `notify.js`
+check, fixture rows drawn as text, "erase this phone's copy". A shell
+file is a table entry and a line in `shellFiles`; `phone-tokens.css` is
+the third when it exists, and until then the shell uses system colours. `notify.js`
 and app.js's tripwire allow exactly the two script and scope pairs. A
 test reads the shipped worker as `TestPhoneWorkerScript` reads the push
 one (no `importScripts`, no request outside its manifest answered), and
@@ -497,7 +527,9 @@ its hash in the check-in, compared with the page's output on the same
 fixtures. Its row fields are listed under "The design"; the shell's list is the
 first place `ios-design`'s look lands.
 
-**3. Reconciling and actions.**
+**3. Reconciling and actions,** with the list's chrome, the row sheet,
+the toast and the chooser from docs/phone-native.md, swipe to archive
+and pull to sync.
 
 **4. The owner's iPhone,** on a new icon: pair in the app, confirm
 notifications, live with it. `docs/agents/phone.md` is rewritten with
