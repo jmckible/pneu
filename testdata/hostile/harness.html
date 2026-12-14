@@ -3158,7 +3158,8 @@ body { margin: 0; font: 13px monospace; }
     });
 
     // The bar's Sync: one POST /sync, and the phone's answer said; Search
-    // opens its field at 16px (iOS zooms in on a smaller one).
+    // opens its field at 16px at least (iOS zooms in on a smaller one; it
+    // is the body's size above that, docs/phone-native.md "The tokens").
     await run('sync', listHTML, { answers: { '/sync': [{ body: { ok: true, queued: [], wait: 12 } }] } }, async ({ W, D, tap, posts, status, fails }) => {
       await tap(D.querySelector('#bar button.resync'));
       await sleep(1200);
@@ -3168,7 +3169,7 @@ body { margin: 0; font: 13px monospace; }
       const find = D.getElementById('find');
       const input = find && find.querySelector('input[name=q]');
       if (!find || !find.open || D.activeElement !== input) fails.push('search did not open on its field');
-      else if (W.getComputedStyle(input).fontSize !== '16px') fails.push('the field is ' + W.getComputedStyle(input).fontSize);
+      else if (!(parseFloat(W.getComputedStyle(input).fontSize) >= 16)) fails.push('the field is ' + W.getComputedStyle(input).fontSize);
     });
 
     // iOS's own long-press callout on a row: off. Only an engine that

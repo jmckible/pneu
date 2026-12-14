@@ -1,0 +1,88 @@
+/* The phone's tokens (docs/phone-native.md "The tokens"): iOS's grounds,
+   labels and system colours with pneu's one accent, the system font
+   sized by the phone's Text Size, and the shapes. The phone's page links
+   it after app.css; the local inbox's shell links the same file at its
+   own hashed URL, so it is declarations only: no @import, no url().
+   --bg, --fg, --accent and --card stay #rrggbb: the mail frame takes
+   them. Every rung app.css derives on :root is set here, so none is
+   derived on the phone. */
+:root[data-phone] {
+  --bg: #ffffff;
+  --fg: #000000;
+  --accent: #2a6a96;
+  --l2: rgb(60 60 67 / 0.6);
+  --l3: rgb(60 60 67 / 0.3);
+  --sep: rgb(60 60 67 / 0.29);
+  --fill: rgb(120 120 128 / 0.12);
+  --selection: #e5e5ea;
+  --group: #f2f2f7;
+  --card: #ffffff;
+  --sheet: #f2f2f7;
+  --cell: #ffffff;
+  --red: #ff3b30;
+  --orange: #ff9500;
+  --glass: rgb(255 255 255 / 0.8);
+  --glass-edge: rgb(0 0 0 / 0.07);
+
+  --muted: var(--l2);
+  --border: var(--sep);
+  --unread: var(--fg);
+  --bar: var(--bg);
+  --raised: var(--card);
+  --accent-hot: var(--red);
+
+  --font: -apple-system, system-ui, sans-serif;
+  --prose: -apple-system, system-ui, sans-serif;
+  --mono: ui-monospace, Menlo, monospace;
+
+  font-size: 17px;
+
+  --t-large: clamp(31px, 2rem, 40px);
+  --lh-large: 1.21;
+  --t-title2: clamp(19px, 1.2941rem, 28px);
+  --lh-title2: 1.27;
+  --t-title3: clamp(17px, 1.1765rem, 26px);
+  --lh-title3: 1.25;
+  --t-body: clamp(14px, 1rem, 23px);
+  --lh-body: 1.29;
+  --t-sub: clamp(12px, 0.8824rem, 21px);
+  --lh-sub: 1.33;
+  --t-foot: clamp(11px, 0.7647rem, 19px);
+  --lh-foot: 1.38;
+
+  --r-card: 20px;
+  --r-sheet: 34px;
+  --r-cell: 20px;
+  --r-chip: 12px;
+  --float: max(env(safe-area-inset-bottom) - 10px, 12px);
+  --blur: blur(24px) saturate(180%);
+  --lift: 0 0 0 0.5px rgb(0 0 0 / 0.1), 0 2px 6px rgb(0 0 0 / 0.05), 0 10px 28px rgb(0 0 0 / 0.09);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-phone] {
+    --bg: #000000;
+    --fg: #ffffff;
+    --accent: #86aecb;
+    --l2: rgb(235 235 245 / 0.6);
+    --l3: rgb(235 235 245 / 0.3);
+    --sep: rgb(84 84 88 / 0.65);
+    --fill: rgb(120 120 128 / 0.24);
+    --selection: #2c2c2e;
+    --group: #000000;
+    --card: #1c1c1e;
+    --sheet: #1c1c1e;
+    --cell: #2c2c2e;
+    --red: #ff453a;
+    --orange: #ff9f0a;
+    --glass: rgb(54 54 58 / 0.78);
+    --glass-edge: rgb(255 255 255 / 0.14);
+    --lift: none;
+  }
+}
+
+/* WebKit sizes -apple-system-body by the Text Size setting (17px at the
+   default); other engines don't know it and keep the 17px above. */
+@supports (font: -apple-system-body) {
+  :root[data-phone] { font: -apple-system-body; }
+}

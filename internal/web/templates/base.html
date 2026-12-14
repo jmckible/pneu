@@ -1,5 +1,5 @@
 {{define "base"}}<!doctype html>
-<html lang="en">
+<html lang="en"{{if .Phone}} data-phone{{end}}>
 <head>
 <meta charset="utf-8">
 {{if .Phone}}<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">{{else}}<meta name="viewport" content="width=device-width, initial-scale=1">{{end}}
@@ -11,7 +11,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="/phone/icon.png?v=5484d2dc">
 {{template "phone-launch"}}{{end}}<link rel="stylesheet" href="{{static "app.css"}}">
-{{if not .Phone}}<link rel="stylesheet" href="/theme.css">
+{{if .Phone}}<link rel="stylesheet" href="{{static "phone-tokens.css"}}">
+{{else}}<link rel="stylesheet" href="/theme.css">
 {{end}}<link rel="expect" href="#tube" blocking="render">
 <script src="{{static "triage.js"}}"></script>
 <script src="{{static "tube.js"}}"></script>

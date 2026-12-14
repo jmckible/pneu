@@ -315,7 +315,10 @@
     L.items = Array.prototype.slice.call(root.querySelectorAll('li.row'));
     L.sel = -1;
     var ol = root.querySelector('ol');
-    L.cursor = mo && ol ? new mo.Cursor(ol) : null;
+    // No cursor drawn on the phone: no keys move it there. The selection
+    // stays as state (a held row's sheet acts on it), and every reader of
+    // L.cursor takes null.
+    L.cursor = mo && ol && !phone ? new mo.Cursor(ol) : null;
     // What this render showed, for telling new mail in the next (loadList).
     L.shown = { url: L.url, keys: L.items.map(function (r) { return rowId(r.dataset.account, r.dataset.thread); }) };
     if (!want) {
@@ -2075,8 +2078,8 @@
   function takeRow(i) {
     var el = L.items[i];
     var wasShown = split && shown(el);
-    var anim = moving() && L.cursor;
-    if (anim) L.cursor.settle();
+    var anim = moving();
+    if (L.cursor) L.cursor.settle();
     clearSelection();
     L.items.splice(i, 1);
     var n = tri.nextIndex(i, L.items.length);
@@ -2120,8 +2123,8 @@
     var key = rowId(h.el.dataset.account, h.el.dataset.thread);
     if (L.shown && L.shown.keys.indexOf(key) < 0) L.shown.keys.push(key);
     if (mo) mo.undraw(L.root.querySelector('.empty-mark'));
-    if (moving() && L.cursor) {
-      select(L, i, undefined, 'keep');
+    if (moving()) {
+      select(L, i, undefined, L.cursor ? 'keep' : undefined);
       mo.enter(h.el, L.cursor);
     } else {
       select(L, i);
