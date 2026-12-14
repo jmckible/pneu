@@ -220,6 +220,8 @@ What the stylesheets leave open:
   the first two words of the name shown, upper-cased; the address's
   first letter when there is no name; never empty). Decoration,
   `aria-hidden`.
+- **A sender with no name** shows its address as the name on the phone,
+  where the address isn't otherwise drawn.
 - **The level chip** under the subject is ink on `--fill` for now and
   `--l2` on `--fill` otherwise. The strip's level button and the sheet's
   Attention item are in the accent.
@@ -259,21 +261,37 @@ Cross-document view transitions, on the phone only; the desk's
 (`tube-cap`) are untouched. `app.css` already opts every page in and
 turns navigation transitions off under Reduce Motion.
 
+- tube.js's `pageswap` and `pagereveal` handlers skip any transition
+  that isn't the tube's own, a thread's included. On the phone's page
+  (the root's `data-phone`, there before any script runs) both return
+  at once and leave the transition to touch.js; on the desk they are as
+  they were.
 - `main` is the one named part (`view-transition-name: page`, under
-  `data-phone`). The bar, the strip and the toast aren't named: they cut.
+  `data-phone`, and only where the page has one `main`: the split has
+  two). The bar, the strip and the toast aren't named: they cut.
 - The type is set by the page being revealed, in a `pagereveal` listener
-  registered by a script in the head (touch.js: a deferred script can
-  run after the first frame). A thread's path being revealed is `push`.
-  A list being revealed within 5 seconds of a thread's page hiding is
-  `pop`: the thread writes a timestamp to sessionStorage on `pagehide`
-  and the list takes it. Anything else has no type and no animation.
-  The path is judged by `tri.threadPath` (below), not by markup: the
-  body isn't parsed yet.
+  touch.js registers from the head (a deferred script can run after the
+  first frame), from two records in sessionStorage, each read as data
+  and checked:
+  - **push**: the page revealed is a thread (`tri.threadPath` of its
+    path, below; the body isn't parsed yet) and the list's tap, or an
+    advance to the next thread, left its handoff for exactly this path
+    within `PHONE_FROM_MS`. The listener reads the handoff and leaves it
+    for `claimOpened`.
+  - **pop**: the page revealed is a list, and a thread that hid within
+    the last 5 seconds named this list's URL as the one it was opened
+    from. A thread writes that record (`{at, list}`) on `pagehide`; a
+    thread with no list writes none.
+  - Anything else (a forward traversal, a view opened from a thread, a
+    search, a reload) has no type and the listener skips the transition
+    (`skipTransition`). Every reveal removes the pop record.
 - `push`: the old page moves a third to the left and dims, the new one
   comes in from the right edge. `pop` is the reverse. 350ms,
   `cubic-bezier(0.32, 0.72, 0, 1)`.
 - An edge swipe is iOS's own animation; WebKit drops the author's for it
   (seen from Safari 18.4). If the phone shows both, pop is dropped.
+  Whether the transition's layer covers the floating controls while it
+  runs is for the phone to show.
 
 ### Archive opens the next thread
 
@@ -285,22 +303,36 @@ thread of the list it was opened from, and the list after the last.
   at}` for the thread to claim (`FROM_KEY`, `claimOpened`); on the phone
   it also leaves `next`: the thread paths of the rows under the tapped
   one, in order, 50 at most. `claimOpened` keeps `next` in
-  `history.state` beside `fromList`.
+  `history.state` beside `fromList`, so a reload of the thread keeps
+  both, as it keeps `fromList` today.
 - Every path is checked where it is written and again where it is used,
   by `tri.threadPath`: the value itself when it is exactly a thread
-  path as the server makes one, else null. A page never navigates to a
-  string from storage that fails it.
-- After the write succeeds, with a next: the toast is left for the next
-  page as it is today for the list (`flashLater`, Undo and all), a new
-  `FROM_KEY` record is written for the next thread (the same list, the
-  rest of `next`), and the page goes there with `location.replace`, so
-  the entry under it is still the list and Back, the edge swipe and
-  `history.back()` behave as before. With no next, or when the toast
-  can't be left, it is today's path: `leave()`.
+  path as the server makes one (the grammar phone-worker.js holds a
+  notification's path to), else null. A page never navigates to a
+  string from storage or from `history.state` that fails it.
+- **Advancing**, after the write has succeeded, needs all of: a valid
+  `openedFrom()`; a next path; nothing under a finger and no sheet or
+  search open (`touchHolds()`), and the page still showing the thread
+  the write was made on; the next thread answering 200 to a HEAD (a
+  thread merged or deleted since answers 404 with a bare page, which in
+  a Home Screen app has no way back but the edge; one that fails is
+  dropped and the one after it tried, three at most); and three writes
+  to sessionStorage that all took: the undo entry, the toast for the
+  next page (`flashLater`, Undo and all) and a new handoff for the next
+  thread (the same list, the rest of `next`). Then
+  `location.replace(next)`, so the entry under it is still the list and
+  Back, the edge swipe and `history.back()` behave as before.
+- **Not advancing** is today's behaviour exactly: with the toast stored,
+  `leave()` to the list; with it not stored, the thread stays open with
+  its Undo on the page. A hold or an open sheet at the moment the write
+  lands is the second case: nothing is replaced under it.
+- A thread that left the list since it was drawn (archived at the desk
+  a minute ago) but still exists is still next: it opens, and is read,
+  as a tap on its stale row would have done.
 - **Undo** on the next thread's toast takes back its own entry by id, as
   now. The thread returns to its list; the page stays where it is.
-- A thread opened from a notification, a link or a reload has no next:
-  the list, as today. The desk and the split don't change.
+- A thread opened from a notification or a link has no next: the list,
+  as today. The desk and the split don't change.
 
 ### Unwrapping plain text
 
@@ -308,25 +340,62 @@ On the phone, a text/plain body that was hard-wrapped at a column is
 joined back into paragraphs, so it wraps at the phone's width. In Go
 (`textbody.go`), on the lines `plainLines` makes, before `linkify`:
 every byte still goes through `html.EscapeString` and nothing new
-becomes `template.HTML`. A format=flowed body is already joined and is
-left alone. The desk's output doesn't change.
+becomes `template.HTML`. The desk's output doesn't change, and
+`RenderText` keeps its signature and its behaviour.
 
-- **The column** W is the longest line of the body among unquoted lines
-  of at most 80 characters. The body is unwrapped only if W is at least
-  60 and at least three unquoted lines are within 15 of it; else it is
-  left as it is.
-- **A join**: line A takes line B, with one space, when both are
-  unquoted and non-blank, A is at most W and at least W - 25 long, and A
-  plus a space plus B's first word is longer than W (the word didn't
-  fit). 
-- **Never joined**: a line that starts with whitespace, a list marker
-  (`-`, `*`, `+`, `•`, digits then `.` or `)`), `|` or `>`; a line with a
-  tab or a run of two spaces inside it (a table, code); a line with no
-  letters or digits (a rule); the signature delimiter (`-- `) and every
-  line after it; a quoted line.
+- **Which bodies.** Only a message's own top-level text body, where
+  mail.go knows whether it is format=flowed, and only when it isn't: the
+  option goes from `messageView` through `analyzeFold` to that one
+  `renderText` call, and is set only for the phone's page. An inline
+  text part, a forwarded message's text and a body whose format isn't
+  known are left as they are.
+- **The column** W is the longest unquoted line of the body of at most
+  80 characters. Nothing is unwrapped unless W is at least 60.
+- **A full line** is an unquoted line at least W - 25 long that the next
+  line's first word wouldn't have fitted on (its length, a space and
+  that word are longer than W).
+- **A paragraph is unwrapped whole or not at all.** A paragraph is a run
+  of unquoted, non-blank lines. It is joined, each line to the next
+  with one space, only if it has at least two lines, every line but its
+  last is full, and no line in it is one of these: it starts with
+  whitespace, a list marker (`-`, `*`, `+`, `•`, digits then `.` or
+  `)`), `|` or `>`; it has a tab or a run of two spaces inside it; it
+  has no letter or digit; it holds a URL (the app's pick of a message's
+  link reads the words on a link's own line, actions.js `textPick`, so a
+  link's line is never changed). So an address, a list, verse, code, a
+  table and a sign-off run on under a paragraph keep their lines: one
+  short line in the middle leaves the paragraph alone.
+- Nothing from the signature delimiter (`-- `) on is joined, and no
+  quoted line.
 - **The fold** (`foldStart`) is found on the lines as they came; the
-  part before it and the part after are unwrapped separately, so the
-  fold stays where it was.
+  part before it and the part after are unwrapped separately and the
+  fold's index is the first part's new length.
+- A plain-text body is set in the system font at `--t-body` on the
+  phone, `pre-wrap` as now. An HTML mail is drawn as its sender set it:
+  the frame's own default size (mailframe.js, 14px) doesn't follow Text
+  Size. Not ruled; the frame's stylesheet isn't touched here.
+
+### From the review
+
+Codex, 2026-12-14, on the design before any code; twelve findings.
+Taken: not advancing keeps today's stay-and-undo path and advancing
+needs the undo entry stored (1); a next thread is checked before the
+page goes to it (2); tube.js's handlers stand aside on the phone (3);
+nothing advances under a hold or an open sheet (4); a link's line is
+never joined (5); a paragraph is unwrapped whole or not at all, judged
+on the lines as they came (6); only a body known not to be flowed (7);
+a reload keeps `next`, said so (8); push and pop are matched to the
+handoff and to the list a thread came from, everything else skipped
+(9); the plain-text body takes the type tokens (10); a sender with no
+name shows its address on the phone (11); the tokens' selector is an
+exception written into docs/agents/phone.md with the build, and "byte
+for byte" is `TestHarnessThreadPage`'s comparison, which leaves a
+static file's pinned query out: an edit to app.css changes that query
+on the desk's page as any edit does (12). Not taken: making the 404 a
+thread answers on the phone a page with a way back (2, the race
+between the HEAD and the navigation); it is the server's page and the
+edge swipe still leaves it. Left open: whether HTML mail follows Text
+Size (10).
 
 ### Build order
 
