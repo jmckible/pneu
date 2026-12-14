@@ -101,13 +101,41 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   icons are one set (base.html `phone-icons`, each a `station-ico`),
   cloned by touch.js `icon`: never one built in JS or drawn a second
   time in the markup (docs/inbox.md "As built: 3"). The desk's
-  pages don't change with them (`TestHarnessThreadPage` pins both). A
+  pages don't change with them (`TestHarnessThreadPage` pins both, a
+  static file's pinned query left out). The phone's look is iOS's
+  (docs/phone-native.md): its colours, type and shapes are tokens in
+  `web/static/phone-tokens.css`, the one place a phone rule selects on
+  `:root[data-phone]` (the phone's `<html>` carries the attribute too;
+  the local inbox's shell links the same file, so it is declarations
+  only, no `@import`, no `url()`); `--bg`, `--fg`, `--accent` and
+  `--card` stay `#rrggbb` for the mail frame, and `TestLaunchColours`
+  holds the launch images to the file. A phone rule takes a text size
+  only from the type tokens (they follow the phone's Text Size through
+  the root's `font: -apple-system-body`; nothing else sets a size on
+  the root, and a typing field is never under 16px), a colour only from
+  the tokens, a floating control's ground only from `--glass`,
+  `--blur` and `--float-shadow`, and never `!important`. The sheet's,
+  the toast's and the chooser's rules each stay one block that selects
+  on the component's own names. The phone's list draws no cursor: the
+  selection is state, drawn (`keyed`) only while a hardware keyboard
+  moves it. A hard-wrapped plain-text body is unwrapped only on the
+  phone and only when it is known not to be format=flowed
+  (`textbody.go`; every byte still through `linkify`). A
   phone toast's Undo takes back its own entry by id, never the newest;
   a list, its sheets and the chooser aren't drawn again, nor the page
   reloaded, under a finger (`touchHolds`, `phoneReload`: a new reload on
   the phone goes through it); Tab is the browser's; Back steps through history only on this entry's
   `history.state.fromList`; and every remembered list URL made a link
-  or fetched passes `tri.listURL`.
+  or fetched passes `tri.listURL`. Archive, Trash and Spam from a thread
+  open the next thread of the list it was opened from
+  (docs/phone-native.md "Archive opens the next thread"): a thread path
+  from storage or `history.state` is navigated to, fetched or stored
+  only if `tri.threadPath` returns it, at the point of use; the page
+  goes on only by `location.replace`, never under a finger, an open
+  sheet or a hidden page, and never without its undo entry stored.
+  Transitions between a list and a thread are touch.js's
+  (`pagereveal`, typed from the tap's handoff and the thread's pop
+  record); tube.js's handlers return at once on the phone.
   `/events` there renews the listener's
   write timeout (`Hub.WriteWait`, `web.PhoneWriteWait`) before each
   write, so only a stalled write ends it. On the phone `/tag` refuses
