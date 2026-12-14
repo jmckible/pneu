@@ -1,8 +1,10 @@
 # The phone, at home on iOS
 
-Design, 2026-12-14. Chosen by the owner from mock-ups; nothing is built.
-The running phone still looks as [the phone design](phone.md) left it, and
-[its working rules](agents/phone.md) bind every change here. This changes
+Design, 2026-12-14. Chosen by the owner from mock-ups. "The build" below
+is the design of what is being built outside the list, with the owner's
+rulings of the same day; until its "As built" says otherwise the running
+phone looks as [the phone design](phone.md) left it.
+[Its working rules](agents/phone.md) bind every change here. This changes
 the phone's look and some of its touch behaviour. The desk doesn't change.
 
 ## Why
@@ -107,6 +109,244 @@ reopen.
 - **The phone's accessibility settings**: the floating controls go solid
   under Reduce Transparency, and the type follows Text Size if the owner
   says so (recommended, not ruled).
+
+## The build
+
+Design, 2026-12-14, for everything outside the list. Session `ios-design`
+builds it in a worktree; the list is `pwa-assessment`'s, in the local
+inbox's shell.
+
+### Ruled
+
+The owner, 2026-12-14:
+
+- **Grounds**: iOS's white and true black, as drawn.
+- **The empty inbox has no line.** The mark, then Later and Noise, as the
+  desk's empty list is the mark alone.
+- **The type follows the phone's Text Size setting.**
+- **Built now**: page transitions, archive opening the next thread,
+  unwrapping plain text, solid controls under Reduce Transparency.
+- **Waiting** on the shell's list: swipe left to archive, pull to sync.
+
+### What is whose
+
+Settled with `pwa-assessment`, 2026-12-14. The online list (`list.html`
+at `/`) keeps its markup and its two-line rows until the shell draws the
+phone's list: it takes the new type and colour, and none of the list's
+new shapes (large title, scrolled title, floating bottom controls, Now's
+cards, snippet, the fold card). Those are the shell's stylesheet's. The
+bar on a list stays a bar across the top, in the new type.
+
+### The tokens
+
+`web/static/phone-tokens.css`, linked by the phone's page after `app.css`
+and by the shell at its own hashed URL. Declarations only: no `@import`,
+no `url()` (the shell's policy is `style-src 'self'` and its worker hashes
+the file). Its selector is `:root[data-phone]`, so the phone's `<html>`
+carries `data-phone` as its `<body>` does (the desk's bytes don't change:
+the attribute is under `{{if .Phone}}`). The root and not the body,
+because `app.css` derives `--muted`, `--border`, `--bar`, `--raised` and
+`--accent-hot` on `:root` from `--bg` and `--fg`, and `frameTheme`
+(app.js) reads `--bg`, `--fg` and `--accent` off the root for a themed
+mail body. The file sets every one of those rungs itself, in plain
+values.
+
+Colour, light then dark. `--bg`, `--fg`, `--accent` and `--card` stay
+`#rrggbb`: the mail frame takes them.
+
+| Token | Light | Dark | Is |
+|---|---|---|---|
+| `--bg` | `#ffffff` | `#000000` | the page |
+| `--fg` | `#000000` | `#ffffff` | label |
+| `--accent` | `#2a6a96` | `#86aecb` | petit bleu: tinted controls, dots, the bell |
+| `--l2` | `rgb(60 60 67 / 0.6)` | `rgb(235 235 245 / 0.6)` | secondary label; `--muted` is this |
+| `--l3` | `rgb(60 60 67 / 0.3)` | `rgb(235 235 245 / 0.3)` | tertiary: chevrons, the grabber |
+| `--sep` | `rgb(60 60 67 / 0.29)` | `rgb(84 84 88 / 0.65)` | hairlines; `--border` is this |
+| `--fill` | `rgb(120 120 128 / 0.12)` | `rgb(120 120 128 / 0.24)` | chips, fields, pressed controls |
+| `--selection` | `#e5e5ea` | `#2c2c2e` | a pressed row |
+| `--group` | `#f2f2f7` | `#000000` | behind a thread's cards |
+| `--card` | `#ffffff` | `#1c1c1e` | a message; `--raised` is this |
+| `--sheet` | `#f2f2f7` | `#1c1c1e` | a sheet, an alert |
+| `--cell` | `#ffffff` | `#2c2c2e` | a row in a sheet, a choice in an alert |
+| `--red` | `#ff3b30` | `#ff453a` | Trash, Spam; `--accent-hot` is this |
+| `--orange` | `#ff9500` | `#ff9f0a` | a star |
+| `--glass` | `rgb(255 255 255 / 0.8)` | `rgb(54 54 58 / 0.78)` | a floating control's tint |
+| `--glass-edge` | `rgb(0 0 0 / 0.07)` | `rgb(255 255 255 / 0.14)` | its edge |
+
+`--bar` is `--bg`. `--font` and `--prose` are the system font
+(`-apple-system, system-ui, sans-serif`), so every rule of the desk's
+that names them is in it on the phone; `--mono` is
+`ui-monospace, Menlo, monospace`, for a command.
+
+Type follows Text Size by the root: `font-size: 17px`, then under
+`@supports (font: -apple-system-body)` the root's `font` is
+`-apple-system-body`, which WebKit sizes by the setting (17px at the
+default, 14 to 23 across the ordinary sizes, to 53 at the accessibility
+ones) and other engines ignore. Nothing else sets a size on the root.
+Each text size is a token in rem with a floor and a cap, so the layout
+holds at the accessibility sizes and nothing is drawn under 11px:
+
+| Token | At default | Value | Line height |
+|---|---|---|---|
+| `--t-large` | 34 | `clamp(31px, 2rem, 40px)` | 1.21 |
+| `--t-title2` | 22 | `clamp(19px, 1.2941rem, 28px)` | 1.27 |
+| `--t-title3` | 20 | `clamp(17px, 1.1765rem, 26px)` | 1.25 |
+| `--t-body` | 17 | `clamp(14px, 1rem, 23px)` | 1.29 |
+| `--t-sub` | 15 | `clamp(12px, 0.8824rem, 21px)` | 1.33 |
+| `--t-foot` | 13 | `clamp(11px, 0.7647rem, 19px)` | 1.38 |
+
+A field that takes typing is `max(16px, var(--t-body))`: under 16px iOS
+zooms the page on focus. Controls keep their sizes in px (44px to touch,
+the strip's height, an icon's box); text inside them wraps or is cut, it
+doesn't push them.
+
+Shapes the shell shares are tokens too: `--r-card: 20px`, `--r-sheet:
+34px`, `--r-cell: 20px`, `--r-chip: 12px`, `--float: max(env(safe-area-inset-bottom) - 10px, 12px)`
+(a floating control's distance from the bottom), `--blur: blur(24px)
+saturate(180%)`, `--lift` (a floating control's shadow, `none` on a card
+in dark).
+
+### The thread, the sheets, the toast, the dialogs
+
+As "What was chosen" says and the mock stylesheets draw, folded into
+`app.css`'s phone block as rules of its own: no `html body[data-phone]`
+prefix, no `!important`, sizes from the tokens. Where the stylesheets
+disagree with each other the last one layered wins (`notices.css` over
+`now.css` over `native.css` over `type.css`), and this text over all.
+What the stylesheets leave open:
+
+- **The monogram** is markup, under `{{if $.Phone}}` in `thread.html`: a
+  span the server fills with the sender's initials (the first letters of
+  the first two words of the name shown, upper-cased; the address's
+  first letter when there is no name; never empty). Decoration,
+  `aria-hidden`.
+- **The level chip** under the subject is ink on `--fill` for now and
+  `--l2` on `--fill` otherwise. The strip's level button and the sheet's
+  Attention item are in the accent.
+- **A star** is `--orange` where it marks a starred thread (the strip's
+  filled star). Trash and Spam are `--red` in a sheet, ink on the strip.
+- **The band and the fades.** The status bar's band is opaque in the
+  page's ground (`--group` on a thread). Under Back, and above the
+  strip, the page fades into that ground.
+- **A bottom sheet's Cancel** isn't drawn; it stays in the markup for
+  VoiceOver and a keyboard, hidden as `.sr-only` is, and the grabber is
+  decoration: it doesn't drag. Search's Cancel is drawn.
+- **The sheet, the toast and the chooser** each keep their rules in one
+  contiguous block that selects on the component's own names
+  (`dialog.sheet`, `#status`, `dialog#attn`), not on what `base.html`
+  puts around them: the shell's list needs the three at its step 3, and
+  they move to a second shared file then.
+- **The cursor** comes off the phone in app.js: the phone's list never
+  gets `cursored` and draws no `.cursor`, so no rule has to fight the
+  desk's `!important`. The selection stays as state (a held row's sheet
+  acts on it). `/` on a hardware keyboard still opens search.
+- **The other dialogs** (sync details, the viewer) take the alert's
+  ground and radius and are otherwise as they are.
+
+### Reduce Transparency
+
+WebKit doesn't report it: `prefers-reduced-transparency` is in Chromium
+and Firefox, not Safari (webkit.org/b/175497, open). The floating
+controls go solid (`--glass` the card's colour, no `backdrop-filter`)
+under `(prefers-reduced-transparency: reduce)`, for the day WebKit
+does, and under `(prefers-contrast: more)`, which is iOS's Increase
+Contrast and which WebKit does report. On today's iPhone only the
+second does anything.
+
+### Page transitions
+
+Cross-document view transitions, on the phone only; the desk's
+(`tube-cap`) are untouched. `app.css` already opts every page in and
+turns navigation transitions off under Reduce Motion.
+
+- `main` is the one named part (`view-transition-name: page`, under
+  `data-phone`). The bar, the strip and the toast aren't named: they cut.
+- The type is set by the page being revealed, in a `pagereveal` listener
+  registered by a script in the head (touch.js: a deferred script can
+  run after the first frame). A thread's path being revealed is `push`.
+  A list being revealed within 5 seconds of a thread's page hiding is
+  `pop`: the thread writes a timestamp to sessionStorage on `pagehide`
+  and the list takes it. Anything else has no type and no animation.
+  The path is judged by `tri.threadPath` (below), not by markup: the
+  body isn't parsed yet.
+- `push`: the old page moves a third to the left and dims, the new one
+  comes in from the right edge. `pop` is the reverse. 350ms,
+  `cubic-bezier(0.32, 0.72, 0, 1)`.
+- An edge swipe is iOS's own animation; WebKit drops the author's for it
+  (seen from Safari 18.4). If the phone shows both, pop is dropped.
+
+### Archive opens the next thread
+
+On the phone, Archive, Trash and Spam from a thread open the next
+thread of the list it was opened from, and the list after the last.
+
+- **Next** is the row under this thread's in the list as it was drawn
+  when the row was tapped. The list's tap already leaves `{list, thread,
+  at}` for the thread to claim (`FROM_KEY`, `claimOpened`); on the phone
+  it also leaves `next`: the thread paths of the rows under the tapped
+  one, in order, 50 at most. `claimOpened` keeps `next` in
+  `history.state` beside `fromList`.
+- Every path is checked where it is written and again where it is used,
+  by `tri.threadPath`: the value itself when it is exactly a thread
+  path as the server makes one, else null. A page never navigates to a
+  string from storage that fails it.
+- After the write succeeds, with a next: the toast is left for the next
+  page as it is today for the list (`flashLater`, Undo and all), a new
+  `FROM_KEY` record is written for the next thread (the same list, the
+  rest of `next`), and the page goes there with `location.replace`, so
+  the entry under it is still the list and Back, the edge swipe and
+  `history.back()` behave as before. With no next, or when the toast
+  can't be left, it is today's path: `leave()`.
+- **Undo** on the next thread's toast takes back its own entry by id, as
+  now. The thread returns to its list; the page stays where it is.
+- A thread opened from a notification, a link or a reload has no next:
+  the list, as today. The desk and the split don't change.
+
+### Unwrapping plain text
+
+On the phone, a text/plain body that was hard-wrapped at a column is
+joined back into paragraphs, so it wraps at the phone's width. In Go
+(`textbody.go`), on the lines `plainLines` makes, before `linkify`:
+every byte still goes through `html.EscapeString` and nothing new
+becomes `template.HTML`. A format=flowed body is already joined and is
+left alone. The desk's output doesn't change.
+
+- **The column** W is the longest line of the body among unquoted lines
+  of at most 80 characters. The body is unwrapped only if W is at least
+  60 and at least three unquoted lines are within 15 of it; else it is
+  left as it is.
+- **A join**: line A takes line B, with one space, when both are
+  unquoted and non-blank, A is at most W and at least W - 25 long, and A
+  plus a space plus B's first word is longer than W (the word didn't
+  fit). 
+- **Never joined**: a line that starts with whitespace, a list marker
+  (`-`, `*`, `+`, `•`, digits then `.` or `)`), `|` or `>`; a line with a
+  tab or a run of two spaces inside it (a table, code); a line with no
+  letters or digits (a rule); the signature delimiter (`-- `) and every
+  line after it; a quoted line.
+- **The fold** (`foldStart`) is found on the lines as they came; the
+  part before it and the part after are unwrapped separately, so the
+  fold stays where it was.
+
+### Build order
+
+Each a fresh implementer with one brief, in a worktree, verified once.
+A first; B and C on top of A, beside each other; D after both; E from
+the start, beside A (it shares no file with it).
+
+- **A. Tokens and type.** `phone-tokens.css`, the root's `data-phone`
+  and the link, every existing phone rule moved to the tokens, the bar,
+  the online list's retune, the cursor.
+- **B. The thread.** Cards, the monogram, the link chip, the level chip,
+  Back, the strip, the band and the fades; a themed body checked on a
+  card in both appearances.
+- **C. Sheets, toast, dialogs.** Inset sheets, the toast, the chooser
+  and unsubscribe as alerts, the other dialogs, Reduce Transparency.
+- **D. Transitions and the next thread.**
+- **E. Unwrapping plain text.**
+
+A template or a served script changes in every piece, so each ends with
+the harness pages regenerated and the hostile corpus in both engines.
 
 ## Where it lands
 
