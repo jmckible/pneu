@@ -147,6 +147,15 @@ body { margin: 0; font: 13px monospace; }
   // Positive control for the link check: the shipping assembly, then
   // rel=opener put back before srcdoc. The harness must see the popup get an
   // opener and navigate the frame, or the negative case proves nothing.
+  // The frame's one policy (docs/trackers.md, 4c and 4d): this frame's
+  // generation of the image cache, this message's parts, data:, and never
+  // a scheme source, the desk and the phone alike. Without a prefix,
+  // nothing of the app's, on the desk too.
+  function cspWant(appOrigin, imgBase, partBase) {
+    return "default-src 'none'; img-src " + (imgBase ? appOrigin + imgBase + ' ' : '') + (partBase ? appOrigin + partBase + ' ' : '') +
+      "data:; style-src 'unsafe-inline'; font-src data:";
+  }
+
   function renderWithOpener(html, appOrigin) {
     const built = Pneu.assembleMailDocument(html, {}, appOrigin, {});
     const doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
@@ -258,10 +267,18 @@ body { margin: 0; font: 13px monospace; }
       for (const k of Object.keys(c.cids || {})) cids[k] = fill(c.cids[k]);
       const keys = [], blocked = new Set();
       // rerender: painted first with no map, then again with it into the
-      // same frame, as app.js does when an ask comes back.
+      // same frame, as app.js does when an ask comes back. Each paint's
+      // image base is the one the shipped page passes, read off that
+      // paint's own map (app.js paintMail): none for the first.
+      const paintBase = (map) => c.rerender ? Pneu.mailImages.imgBaseOf(map, gen) : imgBase;
+      const firstImages = c.rerender ? {} : images;
+      // The arguments of the assembly the case shows, its last paint's
+      // (sanitize-hook-identical assembles it again from them).
+      const args = (opts) => ({ origin: appOrigin, cids, opts: Object.fromEntries(
+        ['images', 'imgBase', 'partBase', 'theme', 'fold', 'base'].filter((k) => k in opts).map((k) => [k, opts[k]])) });
       const opts = {
-        images: c.rerender ? {} : images,
-        imgBase,
+        images: firstImages,
+        imgBase: paintBase(firstImages),
         partBase: c.partBase,
         theme: c.theme,
         fold: !!c.fold,
@@ -270,6 +287,8 @@ body { margin: 0; font: 13px monospace; }
       // Relative URLs resolve against the app origin, as in the app.
       if (appOrigin !== origin) opts.base = appOrigin + '/';
       let built = c.control ? renderWithOpener(html, appOrigin) : Pneu.renderMailFrame(html, cids, appOrigin, opts);
+      let assembly = c.control ? { origin: appOrigin, cids: {}, opts: {} } : args(opts);
+      let paintedBase = opts.imgBase;
       const section = document.createElement('section');
       section.dataset.case = c.id;
       section.appendChild(built.frame);
@@ -280,12 +299,21 @@ body { margin: 0; font: 13px monospace; }
       let loaded = nextLoad(built.frame);
       (appOrigin !== origin && gen ? await phoneBox() : document.getElementById('frames')).appendChild(section);
       watchViolations(built.frame, blocked);
+      // The first paint's policy, as assembled, before the repaint
+      // replaces it: held to the base the page reads off an empty map
+      // (none), not to what this harness passed.
+      let firstPolicy = null;
       if (c.rerender) {
+        const meta = new DOMParser().parseFromString(built.frame.srcdoc, 'text/html').head.firstElementChild;
+        firstPolicy = { got: meta && meta.getAttribute('content'),
+          want: cspWant(appOrigin, Pneu.mailImages.imgBaseOf(firstImages, gen), c.partBase) };
         // The map came back: re-render into the same frame, as app.js does.
         await loaded;
-        built = Pneu.renderMailFrame(html, cids, appOrigin,
-          { images, imgBase, partBase: c.partBase, theme: c.theme, frame: built.frame,
-            onKeydown: opts.onKeydown, base: opts.base });
+        const again = { images, imgBase: paintBase(images), partBase: c.partBase, theme: c.theme, frame: built.frame,
+          onKeydown: opts.onKeydown, base: opts.base };
+        built = Pneu.renderMailFrame(html, cids, appOrigin, again);
+        assembly = args(again);
+        paintedBase = again.imgBase;
         loaded = nextLoad(built.frame);
         watchViolations(built.frame, blocked);
       }
@@ -318,7 +346,7 @@ body { margin: 0; font: 13px monospace; }
         loaded = Promise.all([loaded, probed]).then((x) => { probeState.loaded = x[1]; return x[0]; });
       }
       runs.push({
-        c, html, appOrigin, fill, images, imgBase, probes, probeState, frame: built.frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
+        c, html, appOrigin, fill, images, imgBase: paintedBase, genBase: imgBase, assembly, firstPolicy, probes, probeState, frame: built.frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
         action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, loaded,
         drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0, named: built.blockedNamed || 0 },
         hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
@@ -1102,14 +1130,16 @@ body { margin: 0; font: 13px monospace; }
     await check('sanitize-hook-identical', async (fails) => {
       const addHook = DOMPurify.addHook;
       for (const r of runs) {
-        const c = r.c;
-        const opts = { images: r.images, imgBase: r.imgBase, partBase: c.partBase, theme: c.theme };
-        const a = Pneu.assembleMailDocument(r.html, c.cids || {}, origin, opts);
-        const again = Pneu.assembleMailDocument(r.html, c.cids || {}, origin, opts);
+        // The arguments the case's shown document was assembled from: its
+        // origin, its CIDs as filled, its bases and options.
+        const c = r.c, { origin: o, cids, opts } = r.assembly;
+        const a = Pneu.assembleMailDocument(r.html, cids, o, opts);
+        const again = Pneu.assembleMailDocument(r.html, cids, o, opts);
         if (a.srcdoc !== again.srcdoc) { fails.push(c.id + ': assembly is not deterministic'); continue; }
+        if (!c.control && a.srcdoc !== r.frame.srcdoc) { fails.push(c.id + ': not the document the case shows'); continue; }
         let b;
         DOMPurify.addHook = function () {};
-        try { b = Pneu.assembleMailDocument(r.html, c.cids || {}, origin, opts); } finally { DOMPurify.addHook = addHook; }
+        try { b = Pneu.assembleMailDocument(r.html, cids, o, opts); } finally { DOMPurify.addHook = addHook; }
         if (a.srcdoc !== b.srcdoc || a.csp !== b.csp) fails.push(c.id + ': differs with the hook installed');
         if (b.ldBlocks !== 0) fails.push(c.id + ': captured without the hook');
       }
@@ -4896,13 +4926,10 @@ body { margin: 0; font: 13px monospace; }
     if (!res.canary) fails.push('canary not rendered');
 
     const head = q('head'), first = head && head.firstElementChild;
-    // One policy (docs/trackers.md, 4c and 4d): this frame's generation of
-    // the image cache, this message's parts, data:, and never a scheme
-    // source, the desk and the phone alike. Without a prefix, nothing of
-    // the app's, on the desk too.
-    const imgs = r.imgBase ? r.appOrigin + r.imgBase + ' ' : '';
-    const parts = c.partBase ? r.appOrigin + c.partBase + ' ' : '';
-    const csp = "default-src 'none'; img-src " + imgs + parts + "data:; style-src 'unsafe-inline'; font-src data:";
+    // One policy (cspWant), for the image base the last paint passed; a
+    // case painted twice is held to it for its first paint too.
+    const csp = cspWant(r.appOrigin, r.imgBase, c.partBase);
+    if (r.firstPolicy && r.firstPolicy.got !== r.firstPolicy.want) fails.push('first paint\'s policy ' + r.firstPolicy.got);
     if (!first || first.localName !== 'meta' || first.getAttribute('http-equiv') !== 'Content-Security-Policy' ||
         first.getAttribute('content') !== csp) fails.push('CSP meta not first in head');
     if (qa('meta').length !== 3) fails.push('foreign meta survived');
@@ -4971,11 +4998,11 @@ body { margin: 0; font: 13px monospace; }
     // this message's parts or this generation's base on the case's own
     // app origin (on the phone's, phone.test), never from anywhere else
     // (docs/trackers.md 4d). run.sh counts what each server was asked.
-    if (r.imgBase) {
+    if (r.genBase) {
       for (const img of qa('img')) {
         if (!(img.complete && img.naturalWidth > 0)) continue;
         const src = img.currentSrc || img.src;
-        if (!(src.startsWith('data:') || src.startsWith(r.appOrigin + r.imgBase) || (c.partBase && src.startsWith(r.appOrigin + c.partBase)))) {
+        if (!(src.startsWith('data:') || src.startsWith(r.appOrigin + r.genBase) || (c.partBase && src.startsWith(r.appOrigin + c.partBase)))) {
           fails.push('an image loaded from outside its bases: ' + src.slice(0, 160));
         }
       }

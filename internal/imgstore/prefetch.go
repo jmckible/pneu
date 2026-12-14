@@ -20,18 +20,24 @@ var (
 // "Settled for 4d"): Load's start, without retry, for urls (the same
 // occurrence test against content, the same coalescing with a POST's
 // work, the same budgets and MaxQueued), and then a wait, holding no
-// lock, for every call it started or joined to return. Then, under the
-// generation's lock and without letting it go, it commits the index,
+// lock, for every call it started or joined to return, a start that
+// failed included (its error is answered once they have). Then, under
+// the generation's lock and without letting it go, it commits the index,
 // always (an empty one when nothing was admitted), synced with its
 // directory, and writes the generation's ledger line: eviction renames a
 // directory only under that lock, so it can't come between the two, and
 // one that came before leaves the generation empty in memory, which the
-// commit writes. The cache is measured and eviction run once the lock is
+// commit writes. The cache is measured under that lock too, so no older
+// measurement is published after a newer one; eviction runs once it is
 // let go.
 //
-// No line, and an error, if shutdown began or ctx ended, if the commit or
-// the ledger write failed, or if a call it waited for ended in a storage
-// failure. What budget, busy or a full queue left unfetched waits for a
+// No line, and an error, if shutdown began or ctx ended before the calls
+// it waited for returned, if the commit failed, or if a call it waited
+// for ended in a storage failure. A shutdown that begins after that last
+// look, during the commit or the append, may find the line written, and
+// it is a true one: the index it follows is committed. A ledger write
+// that fails answers an error, and the line stands if the file then holds
+// it (D7). What budget, busy or a full queue left unfetched waits for a
 // click; the line is written. A click's call that starts while Prefetch
 // waits is its own, and doesn't hold the line up.
 func (s *Store) Prefetch(ctx context.Context, account, name, content string, urls []string) error {
@@ -64,9 +70,9 @@ func (s *Store) Prefetch(ctx context.Context, account, name, content string, url
 	if wrote {
 		s.evict()
 	}
-	if err != nil {
-		return err
-	}
+	// A start whose commit failed has taken back what it would have
+	// started, and left in watch the calls it joined: those are waited
+	// for too.
 	storage := false
 	for _, c := range watch {
 		select {
@@ -75,6 +81,9 @@ func (s *Store) Prefetch(ctx context.Context, account, name, content string, url
 			return ErrStopped
 		}
 		storage = storage || c.storage
+	}
+	if err != nil {
+		return err
 	}
 	if s.prefetched != nil {
 		s.prefetched()

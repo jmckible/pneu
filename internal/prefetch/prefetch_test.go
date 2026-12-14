@@ -46,6 +46,7 @@ type fakeMail struct {
 	frames   []string
 	log      *[]string
 	onSince  func()
+	onFrame  func(id string) // as a read returns
 }
 
 func (m *fakeMail) record(e string) {
@@ -117,6 +118,9 @@ func (m *fakeMail) MailFrame(ctx context.Context, account, id string) (Frame, er
 	if x.html != "" {
 		f.HTML, f.Content, f.Gen, f.State = true, x.html, imgstore.Gen(id, "body", []byte(x.html)), x.state
 	}
+	if m.onFrame != nil {
+		m.onFrame(id)
+	}
 	return f, nil
 }
 
@@ -126,11 +130,15 @@ func (m *fakeMail) framed(id string) bool {
 	return slices.Contains(m.frames, id)
 }
 
-// fakeStore is the ledger, the cursor and Prefetch, in memory.
+// fakeStore is the ledger, the cursor and Prefetch, in memory. start and
+// bad are acct's; others and badOthers the rest's.
 type fakeStore struct {
 	mu           sync.Mutex
 	start        int64
 	bad          bool
+	others       map[string]int64
+	badOthers    map[string]bool
+	startErr     func(account string, t time.Time) error // under mu: may leave what a reread finds
 	seen         map[string]bool
 	cursor       string
 	setCursor    int
@@ -147,7 +155,8 @@ type fakeStore struct {
 func newFakes() (*fakeMail, *fakeStore, *[]string) {
 	log := &[]string{}
 	m := &fakeMail{rev: "db1 10", msgs: map[string]*msg{}, notReady: map[string]bool{}, log: log}
-	s := &fakeStore{start: start.Unix(), seen: map[string]bool{}, claimedBy: map[string]bool{},
+	s := &fakeStore{start: start.Unix(), others: map[string]int64{}, badOthers: map[string]bool{},
+		seen: map[string]bool{}, claimedBy: map[string]bool{},
 		prefetchErr: map[string]int{}, prefetched: map[string][]string{}, gens: map[string]string{}, log: log}
 	return m, s, log
 }
@@ -165,6 +174,9 @@ func (m *fakeMail) add(id string, x *msg) {
 func (s *fakeStore) Start(account string) (int64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if account != acct {
+		return s.others[account], s.badOthers[account]
+	}
 	return s.start, s.bad
 }
 
@@ -173,7 +185,23 @@ func (s *fakeStore) SetStart(account string, t time.Time) error {
 	defer s.mu.Unlock()
 	s.starts = append(s.starts, account)
 	*s.log = append(*s.log, "start "+account)
+	if s.startErr != nil {
+		if err := s.startErr(account, t); err != nil {
+			return err
+		}
+	}
+	if account == acct {
+		s.start = t.Unix()
+	} else {
+		s.others[account] = t.Unix()
+	}
 	return nil
+}
+
+func (s *fakeStore) startsFor(account string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Count(strings.Join(s.starts, "\n")+"\n", account+"\n")
 }
 
 func (s *fakeStore) Seen(account, id string) bool {
@@ -510,6 +538,123 @@ func TestNoPass(t *testing.T) {
 	}
 }
 
+// A ledger that goes bad mid-pass admits nothing: a step that finds it so
+// once its read returns fetches nothing and ends the pass (no retry), and
+// a pass that saw it so at any point, its last retry included, leaves the
+// cursor.
+func TestBadLedgerAdmitsNothing(t *testing.T) {
+	m, s, _ := newFakes()
+	m.add("a", &msg{newest: arrived, timeOK: true, html: img})
+	m.add("b", &msg{newest: arrived, timeOK: true, html: img})
+	m.onFrame = func(id string) {
+		if id == "a" {
+			s.mu.Lock()
+			s.bad = true // another write's reread couldn't read the file
+			s.mu.Unlock()
+		}
+	}
+	r := runPass(t, context.Background(), m, s)
+	if s.count("a") != 0 || m.framed("b") || r.Whole || s.setCursor != 0 || r.Failed != 0 {
+		t.Errorf("bad after the read: %+v, prefetched %d, cursor set %d", r, s.count("a"), s.setCursor)
+	}
+	if n := slices.Index(m.frames, "a"); n < 0 || slices.Contains(m.frames[n+1:], "a") {
+		t.Errorf("read again: %q", m.frames)
+	}
+	// Gone bad during the last retry's Prefetch: the cursor stays.
+	m, s, _ = newFakes()
+	m.add("a", &msg{newest: arrived, timeOK: true, html: img})
+	s.prefetchErr["a"] = 1
+	tries := 0
+	s.prefetchHook = func(_ context.Context, id string) {
+		if tries++; tries == 2 {
+			s.mu.Lock()
+			s.bad = true
+			s.mu.Unlock()
+		}
+	}
+	if r := runPass(t, context.Background(), m, s); r.Whole || s.setCursor != 0 || s.count("a") != 2 {
+		t.Errorf("bad in the last retry: %+v, cursor set %d", r, s.setCursor)
+	}
+}
+
+// No pass runs while a ready account whose ledger can be read has no
+// start: what was kicked stays queued, and the starts are tried again at
+// the next kick, not in a loop. A failed write is taken at what the
+// ledger then says: a line it left, or a ledger it left bad, lets the
+// pass run.
+func TestStartsHoldPasses(t *testing.T) {
+	m, s, _ := newFakes()
+	s.startErr = func(account string, tm time.Time) error {
+		if account == "home" {
+			return errors.New("full")
+		}
+		return nil
+	}
+	p := New(m, s, []string{acct, "home"})
+	passes := make(chan string, 10)
+	p.passed = func(account string, r Report) { passes <- account }
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan struct{})
+	go func() { p.Run(ctx); close(done) }()
+	defer func() { stop(); <-done }()
+	p.Kick(acct)
+	select {
+	case a := <-passes:
+		t.Fatalf("a pass of %s while home has no start", a)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if n := s.startsFor("home"); n != 1 {
+		t.Errorf("home's start tried %d times with no kick since", n)
+	}
+	// The next kick tries again; still failing, still no pass.
+	p.Kick("home")
+	select {
+	case a := <-passes:
+		t.Fatalf("a pass of %s while home has no start", a)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if n := s.startsFor("home"); n != 2 {
+		t.Errorf("home's start tried %d times after a second kick", n)
+	}
+	// A failed write that left its line: the reread's start counts, and
+	// the queue kept acct's pass ahead of home's.
+	s.mu.Lock()
+	s.startErr = func(account string, tm time.Time) error {
+		if account == "home" {
+			s.others["home"] = tm.Unix()
+			return errors.New("sync")
+		}
+		return nil
+	}
+	s.mu.Unlock()
+	p.Kick(acct)
+	for _, want := range []string{acct, "home"} {
+		select {
+		case a := <-passes:
+			if a != want {
+				t.Errorf("pass of %s, want %s", a, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no pass of %s once home's start was there", want)
+		}
+	}
+	// A failed write whose reread finds the ledger bad: no start is owed
+	// there (its mail is pending), and the others' passes run.
+	m2, s2, _ := newFakes()
+	s2.startErr = func(account string, tm time.Time) error {
+		if account == "home" {
+			s2.badOthers["home"] = true
+			return errors.New("sync")
+		}
+		return nil
+	}
+	p2 := New(m2, s2, []string{acct, "home"})
+	if !p2.starts(context.Background()) {
+		t.Error("a bad ledger's account held the passes")
+	}
+}
+
 // Kick never blocks; a kick during a pass runs one more; the worker
 // writes each ready account's start before any pass, and returns when its
 // context ends.
@@ -534,18 +679,13 @@ func TestWorker(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { p.Run(ctx); close(done) }()
-	// First pass: no start yet, so starts() writes one for acct only
-	// (home isn't ready), then the pass finds the fake still without one.
+	// First pass: starts() writes acct's start (home isn't ready), then
+	// the pass runs with it.
 	r := <-passes
-	if r.Ran || !slices.Equal(s.starts, []string{acct}) || (*log)[0] != "start "+acct {
+	if !r.Ran || !slices.Equal(s.starts, []string{acct}) || (*log)[0] != "start "+acct {
 		t.Fatalf("%+v, starts %v", r, s.starts)
 	}
-	s.mu.Lock()
-	s.start = start.Unix()
-	s.mu.Unlock()
-	p.Kick(acct)
-	<-passes // the pass that kicks itself
-	<-passes // the one more
+	<-passes // the one more, kicked during the first
 	select {
 	case r := <-passes:
 		t.Errorf("an extra pass: %+v", r)
@@ -556,12 +696,9 @@ func TestWorker(t *testing.T) {
 	m.mu.Lock()
 	m.notReady["home"] = false
 	m.mu.Unlock()
-	s.mu.Lock()
-	s.start = 0 // the fake answers one start for every account
-	s.mu.Unlock()
 	p.Kick(acct)
 	<-passes
-	if !slices.Contains(s.starts, "home") {
+	if !slices.Equal(s.starts, []string{acct, "home"}) {
 		t.Errorf("home's start not written: %v", s.starts)
 	}
 	stop()

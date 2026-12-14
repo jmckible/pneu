@@ -1001,7 +1001,8 @@ the bullets above where they differ, and each difference says why.
   takes a message it first sees out of spam as one that arrived so.
 - **`Store.Prefetch(ctx, account, gen, content, urls)`** is a `Load`
   that starts, without `retry`, and waits, holding no lock, for every
-  call it started or joined to return, not three seconds (D15): the same
+  call it started or joined to return, not three seconds, a start that
+  failed included (D15): the same
   `start`, the same occurrence test against the content, the same
   coalescing with a POST's work, the same budgets and `MaxQueued`. Then,
   under the generation's lock and without letting it go: it commits the
@@ -1010,13 +1011,19 @@ the bullets above where they differ, and each difference says why.
   renames a directory only under that lock, so it can't come between
   the two (D4: a reference alone doesn't stop `evict`); one that came
   before finds the generation empty in memory, and the commit writes
-  that. The cache is measured and eviction run only after the lock is
-  let go. **No line** if shutdown began, if the commit or the ledger
-  write failed, or if any call it waited for ended in a storage failure
-  (a file or an index that couldn't be written: `run` marks the call so,
-  apart from `budget`, `busy` and a full queue, which are not errors;
-  D6). What a budget, a full queue or `busy` left unfetched waits for a
-  click, and the line is written. A click's retry that starts while
+  that. The cache is measured under that lock too, so no older
+  measurement is published after a newer one; eviction runs only after
+  the lock is let go. **No line** if shutdown began before the calls it
+  waited for returned, if the commit failed, or if any call it waited
+  for ended in a storage failure (a file or an index that couldn't be
+  written: `run` marks the call so, apart from `budget`, `busy` and a
+  full queue, which are not errors; D6). A shutdown that begins after
+  that last check, during the commit or the append, may find the line
+  written, and it is a true one: the index it follows is committed. A
+  ledger write that fails is D7's: it is an error, and a line the failed
+  append left (whole, its sync failing) is what the file says and
+  stands. What a budget, a full queue or `busy` left unfetched waits for
+  a click, and the line is written. A click's retry that starts while
   `Prefetch` waits is its own call and doesn't hold the line up.
 - **`State` looks under the generation's lock** (D5). An unreadable
   index is replaced by renaming its directory aside and making an empty
@@ -1034,8 +1041,9 @@ the bullets above where they differ, and each difference says why.
   decision 7): the server starts nothing for `auto` unless the state is
   `legacy` or `evicted`, so this ask only joins the pass's fetches in
   flight (`more` while one it named is running) and the page paints once
-  more when they return. It is a bounded join, the page's existing five
-  asks of three seconds (D12): with nothing in flight the answer is
+  more when they return. It is a bounded join, the page's existing
+  bound: one ask and up to five more per batch while an answer says
+  `more`, three seconds each (D12): with nothing in flight the answer is
   immediate, and past the bound the control stays and a fetch that
   returns later shows at the next open. A click then is a POST like any
   other: it joins what is in flight, starts what has no entry, and the
@@ -1069,21 +1077,31 @@ the bullets above where they differ, and each difference says why.
     declined** (D10). Go's `html.UnescapeString` decodes as text does:
     over a whole value it turns `&timestamp=` into `×tamp=`, which no
     browser does in an attribute, and the image would be kept under a
-    spelling the page never asks for. So, at each `&`: `&amp;` is `&`;
-    `&#…;` and `&#x…;`, digits only, are that character (the one token
-    handed to `html.UnescapeString`, declined if it comes back
-    unchanged); `&` and then letters and digits, none or more, and then
-    `=` stays as written, as does an `&` no letter or digit follows;
-    anything else (another named reference, a name that runs to the
-    value's end or to any other character) declines the candidate: a
-    browser decodes some of those and not others, by a table the
-    standard library doesn't export. Then ASCII whitespace is trimmed.
-    A `<style>`'s text is not decoded.
+    spelling the page never asks for. So, at each `&`: `&amp;`,
+    `&quot;`, `&apos;`, `&lt;` and `&gt;`, exactly so and with their
+    semicolon, are `&`, `"`, `'`, `<` and `>`: a browser decodes each of
+    these in an attribute whatever follows, so there is no table to
+    disagree with, and it is what lets
+    `style="background:url(&quot;https://…&quot;)"`, common in mail, be
+    read. `&#` and at most seven decimal digits, or `&#x` and at most
+    seven hex digits, then `;`, is that character when it is printable
+    ASCII (0x20 to 0x7E), read here and never handed to
+    `html.UnescapeString` for its range (its accumulator wraps past 32
+    bits). `&` and then letters and digits, none or more, and then `=`
+    stays as written, as does an `&` no letter or digit follows (or `&#`
+    and no digit). Anything else (another named reference, a numeric one
+    longer or outside that range, a name that runs to the value's end or
+    to any other character) declines the candidate: a browser decodes
+    some named references and not others, by a table the standard
+    library doesn't export. Then ASCII whitespace is trimmed. A
+    `<style>`'s text is not decoded. (The five names and the numeric
+    bounds came after the build's review.)
   - Taken, when the value starts with `https://` (ASCII, any case), is
     at most 2,048 bytes of valid UTF-8 and holds no ASCII whitespace or
     control: `img[src]`; an `img`'s first `srcset` candidate, only when
     its `src` is absent or not remote (not `https://`, `http://` or
-    `//`: the lazy-load shape); `video[poster]`; `background` on `body`,
+    `//`: the lazy-load shape); an `<image>` as an `img`, as the parser
+    makes it; `video[poster]`; `background` on `body`,
     `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th`; and `url(…)`
     in a `style` attribute and in `<style>` text. Never an `href`, never
     a `<source>` (the bullet above listed it; the page as built never
@@ -1133,9 +1151,14 @@ the bullets above where they differ, and each difference says why.
   `evicted` (Jordan, decision 8: the phone as the desk) and, joining
   only, for `pending`; "Load N images" for the rest; an HTML or Markdown
   attachment's frame on a tap. `GET /img` there is what it is on the
-  desk: one `Sec-Fetch-Dest: image` or a 403, the canonical path or a
-  404, a whole 200 under `part-sandbox`, never a redirect, and the
-  phone's `HEAD` and `none`-navigation rules are not widened for it.
+  desk: one `Sec-Fetch-Dest: image` or a 403, and a whole 200 under
+  `part-sandbox` only for the canonical path. Any other spelling is
+  never a 200 and never a redirect that leaves: the handler's 404, the
+  mux's 405 for a path that matches only `POST /img`'s pattern (an
+  escaped slash in its last segment), or the phone writer's fixed 500
+  for a path the mux would redirect to its clean spelling (a dot
+  segment, `//`). The phone's `HEAD` and `none`-navigation rules are not
+  widened for it.
   `POST /img` is a phone mutation like `/tag`: the listener's Origin,
   `same-origin`, the cookie. What the threat model gains: a message
   still can't make the browser ask the listener, or anything else on the
@@ -1181,16 +1204,36 @@ The listing is `lastmod:<cursor>..`, open-ended and inclusive (notmuch
 and dropped as seen or old. A header read that fails ends the pass as a
 failed listing does, before anything is claimed; so does a revision that
 doesn't parse. An account with a start that isn't ready (a pull running
-again) gets no pass until a kick finds it ready. A start that becomes
-unreadable mid-pass (a failed ledger write whose reread can't read the
-file) stops the pass, since every message would then read `pending`.
-Step 1's comparison is `imgstore.Before`, the one `State` makes. A
-failed step is tried again after the whole list, and a panic in one is
-recovered as a failed try. The cursor is validated (printable ASCII, at
-most 256 bytes) and not synced: a lost or torn one sweeps. `Prefetch`'s
-synced commit syncs the index, its directory and the account's
-directory; it also stops at the caller's context (`ErrStopped`), and a
-storage failure is `ErrStorage`. `MailHeads` skips an id no page could
+again) gets no pass until a kick finds it ready. No pass of any account
+runs while a ready account whose ledger can be read has no start: the
+worker's `starts` says so after a write it couldn't make (taking the
+reread's word: a line the failed write left counts, and a ledger left
+unreadable owes none), and then what was kicked stays queued and the
+next kick tries the starts again, with no timer and no loop. A ledger
+that becomes unreadable mid-pass (a failed ledger write, the pass's own
+or a tag write's, whose reread can't read the file) stops the pass,
+since every message would then read `pending`: the pass looks before
+each claim, again between a message's whole read and its `Prefetch`
+(an unreadable one there ends the pass and is no try), and before it
+moves the cursor, so a pass that saw it so leaves the cursor; and
+`MarkSeen` claims nothing from such a ledger. Step 1's comparison is
+`imgstore.Before`, the one `State` makes. A failed step is tried again
+after the whole list, and a panic in one is recovered as a failed try.
+The cursor is the revision and a newline, validated (printable ASCII,
+at most 256 bytes, the newline there) and not synced: a lost or torn
+one sweeps, one torn short of its newline being none. A directory entry
+a synced write depends on is synced in its parent: the roots `New`
+makes (and each ancestor it made), a ledger file when an append makes
+it, `.at` when made, and the account's cache directory, through the
+cache root, before a line names a generation under it. Each such
+parent is synced once a process as well, and again whenever it gains
+one of those entries; a sync that fails is tried by the next write. A
+cursor's rename isn't: the file under it isn't synced either.
+`Prefetch`'s synced commit syncs the index, its directory, the
+account's directory and so the cache root; it waits for the calls it
+joined though its own start failed, then answers that failure; it also
+stops at the caller's context (`ErrStopped`), and a storage failure is
+`ErrStorage`. `MailHeads` skips an id no page could
 name (CR, LF or NUL) and chunks its queries as the tag path does. The
 pass logs only when it claimed, failed or was cut short. In the
 tokenizer: a comment's `-->` is looked for from just past `<!`, so
@@ -1199,8 +1242,7 @@ but a letter is a bogus comment to `>`; a `<style>`'s end tag is found
 first and its text then scanned, two forward passes over that one run
 (the work test measures at most five bytes examined per byte of input);
 a style attribute is decoded whole, so a named reference other than
-`&amp;` anywhere in it (`&quot;` round a URL, often) declines every URL
-in it, a miss; an `img` whose `src` declines says nothing of its
+the five anywhere in it declines every URL in it, a miss; an `img` whose `src` declines says nothing of its
 `srcset`; a srcset's first candidate is read as the standard reads one
 (leading whitespace and commas skipped, trailing commas cut); a plain
 number for a pixel is the page's `attrLength` language (digits, a
@@ -1208,9 +1250,11 @@ fraction, `px`), a `width` or `height` present and not plain makes it no
 pixel, and a style names `width` or `height` when it holds either word,
 any case (`max-width` counts); a CSS string ends at its quote, a newline
 or the end, and a quoted `url()` holding an escape is stepped over whole;
-an at-rule's prelude ends at `{`, `;` or `}`; a custom property's
-declaration ends at `;` or the `}` it didn't open, its brackets counted;
-`<image>`, which the parser makes an `img`, is not taken.
+an at-rule's prelude ends at a `{`, `;` or `}` outside every bracket it
+opens, its strings and comments stepped over as a custom property's
+are (one left open runs to the text's end, giving nothing); a custom
+property's declaration ends at `;` or the `}` it didn't open, its
+brackets counted; `<image>` is read as the `img` the parser makes it.
 
 **As built (piece 2: the phone).** Both `/img` routes carry `Phone:
 true` (routes.go), and `/body` sends the image fields wherever the
@@ -1247,7 +1291,36 @@ the harness's origin whose base is `phone.test`'s. run.sh counts each
 generation's images on its own origin's server, and pins 76-phone's
 admitted probes (now `76-phone-img-prefix`, both sources) to the same
 per-engine lists as 76's, Chromium asking its mapped image twice as on
-the desk. No engine's skipped inventory changed.
+the desk. A case painted twice (`harness-phone-remote`,
+`harness-remote-rerender`, `harness-key-forward`) passes each paint the
+image base app.js would, read off that paint's own map with
+`imgBaseOf` (none for the first), and its first paint's policy is held
+to that base before the repaint; `sanitize-hook-identical` assembles
+each case's shown document again from the arguments it was assembled
+with (its origin, CIDs as filled, bases and options) and checks it is
+the one shown; and both servers answer a `HEAD` of `/img` or `/part`
+405 and record it, which fails the run, so no request for either goes
+uncounted. No engine's skipped inventory changed.
+
+**Review fixes (2026-12-14).** After the build's review (Codex), by its
+findings' numbers: 1, a ledger that can't be read admits nothing (the
+step's look before `Prefetch`, the cursor's, `MarkSeen`'s refusal); 2,
+D6 says a shutdown after its last check may find a true line; 3, the
+entries a synced write depends on are synced in their directories; 4,
+no pass runs while a ready account with a readable ledger has no
+start; 5, docs/agents/trackers.md states the failed claim's exception;
+6, `Prefetch` waits for what it joined when its start fails; 7, a
+numeric reference is at most seven digits and printable ASCII; 8, an
+at-rule's prelude is read with its nesting; 9, a twice-painted case
+gets the page's image base for each paint; 10, the hook comparison
+assembles what each case showed; 11, a `HEAD` of `/img` or `/part`
+fails the corpus; 12, D12 and decision 7 count one ask and up to five
+more; 13, P3 and the phone's bullet say what a non-canonical path
+answers, and what `/part` does; 14, a cursor ends in its newline; 15,
+D6 defers to D7 on a failed append; 16, the cache is measured under the
+generation's lock. And two the builder raised: the five named
+references are decoded (D10 as rewritten above), and `<image>` is read
+as an `img`.
 
 ## Order
 
@@ -1408,7 +1481,8 @@ Decided 2026-12-14, before 4d:
    time it is ready. No command and no key to turn it off.
 7. **A page that opens a `pending` message joins its pass:** it asks
    with `auto`, which starts no fetch for `pending`, and paints again
-   when the arrival's own fetches return. Nothing else is drawn.
+   when the arrival's own fetches return (one ask and up to five more
+   per batch while an answer says `more`). Nothing else is drawn.
 8. **The phone behaves as the desk:** old and evicted mail loads at
    open there too, through the server, which tells its sender the
    open's time; the phone gave no such signal before.

@@ -151,48 +151,79 @@ func (p *Prefetcher) next() (string, bool) {
 
 // Run is the worker, until ctx (the server's) ends: nothing starts after
 // it, and it returns once the step in hand has. Its caller joins it
-// before the store closes.
+// before the store closes. No pass runs while a ready account whose
+// ledger can be read has no start: what was kicked stays queued, and the
+// worker waits for the next kick to try the starts again.
 func (p *Prefetcher) Run(ctx context.Context) {
 	for ctx.Err() == nil {
-		account, ok := p.next()
-		if !ok {
+		if p.queued() {
+			// A wake from before this look is answered by it: only a kick
+			// after it tries the starts again.
 			select {
-			case <-ctx.Done():
-				return
 			case <-p.wake:
+			default:
 			}
-			continue
+			ok := p.starts(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if ok {
+				if account, next := p.next(); next {
+					p.run(ctx, account)
+					continue
+				}
+			}
 		}
-		p.starts(ctx)
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return
-		}
-		r := p.pass(ctx, account)
-		if r.Ran && (r.Claimed > 0 || r.Failed > 0 || !r.Whole) {
-			log.Printf("prefetch %s: %d listed, %d claimed, %d prefetched, %d failed, whole %v",
-				account, r.Listed, r.Claimed, r.Prefetched, r.Failed, r.Whole)
-		}
-		if p.passed != nil {
-			p.passed(account, r)
+		case <-p.wake:
 		}
 	}
 }
 
+// run is one account's pass, and its log line.
+func (p *Prefetcher) run(ctx context.Context, account string) {
+	r := p.pass(ctx, account)
+	if r.Ran && (r.Claimed > 0 || r.Failed > 0 || !r.Whole) {
+		log.Printf("prefetch %s: %d listed, %d claimed, %d prefetched, %d failed, whole %v",
+			account, r.Listed, r.Claimed, r.Prefetched, r.Failed, r.Whole)
+	}
+	if p.passed != nil {
+		p.passed(account, r)
+	}
+}
+
+// queued: an account is kicked and waiting for its pass.
+func (p *Prefetcher) queued() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.queue) > 0
+}
+
 // starts writes the proxy's start for every account that is ready and has
 // none, before any pass (D8): one account's long pass doesn't leave
-// another without its start. A start that can't be read stays so.
-func (p *Prefetcher) starts(ctx context.Context) {
+// another without its start. A start that can't be read stays so. It says
+// whether every ready account whose ledger can be read now has a start: a
+// failed write is taken at what the ledger then says (D7), the line it may
+// have left counting.
+func (p *Prefetcher) starts(ctx context.Context) bool {
+	all := true
 	for _, a := range p.accounts {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		if start, bad := p.store.Start(a); start != 0 || bad || !p.mail.AccountReady(a) {
 			continue
 		}
 		if err := p.store.SetStart(a, p.now()); err != nil {
 			log.Printf("prefetch %s: the proxy's start couldn't be written", a)
+			if start, bad := p.store.Start(a); start == 0 && !bad {
+				all = false
+			}
 		}
 	}
+	return all
 }
 
 // parseRevision reads "uuid lastmod".
@@ -298,6 +329,8 @@ func (p *Prefetcher) pass(ctx context.Context, account string) (r Report) {
 		}
 		r.Claimed++
 		switch done, err := p.step(ctx, account, id); {
+		case errors.Is(err, errBadLedger):
+			return r
 		case err != nil:
 			again = append(again, id)
 		case done:
@@ -311,13 +344,17 @@ func (p *Prefetcher) pass(ctx context.Context, account string) (r Report) {
 			return r
 		}
 		switch done, err := p.step(ctx, account, id); {
+		case errors.Is(err, errBadLedger):
+			return r
 		case err != nil:
 			r.Failed++
 		case done:
 			r.Prefetched++
 		}
 	}
-	if ctx.Err() != nil {
+	// A ledger gone bad after the last step's look (its Prefetch's own
+	// write) leaves the cursor too.
+	if ctx.Err() != nil || p.badStart(account) {
 		return r
 	}
 	if err := p.store.SetCursor(account, rev); err != nil {
@@ -327,21 +364,29 @@ func (p *Prefetcher) pass(ctx context.Context, account string) (r Report) {
 	return r
 }
 
-// badStart: the start became unreadable during the pass (a ledger write
-// failed, and the file then couldn't be read). Every message is then
-// pending, so nothing may be fetched for.
+// badStart: the account's ledger can't be read now (a ledger write
+// failed, its own or a tag write's, and the file then couldn't be read).
+// Every message is then pending, so nothing may be fetched for, and a
+// pass that sees it ends with the cursor where it was.
 func (p *Prefetcher) badStart(account string) bool {
 	_, bad := p.store.Start(account)
 	return bad
 }
 
-// errPanic is a step that panicked: a failed try.
-var errPanic = errors.New("prefetch: a step panicked")
+var (
+	// errPanic is a step that panicked: a failed try.
+	errPanic = errors.New("prefetch: a step panicked")
+	// errBadLedger is a step that found the ledger unreadable once its
+	// read returned: the pass ends, and it is no try.
+	errBadLedger = errors.New("prefetch: the ledger can't be read")
+)
 
 // step reads a claimed message whole and, if it is pending, prefetches
 // its body's images. done: a Prefetch finished. One read decides: a time
 // now unreadable or before the start, a message now held, no HTML body, or
-// a generation already in the ledger, and nothing more.
+// a generation already in the ledger, and nothing more. The ledger is
+// looked at once more between that read and Prefetch: a bad one reads as
+// pending (State), and a message isn't fetched for on that answer.
 func (p *Prefetcher) step(ctx context.Context, account, id string) (done bool, err error) {
 	defer func() {
 		if recover() != nil {
@@ -357,6 +402,9 @@ func (p *Prefetcher) step(ctx context.Context, account, id string) (done bool, e
 	}
 	if !f.TimeOK || !f.HTML || f.State != imgstore.Pending {
 		return false, nil
+	}
+	if p.badStart(account) {
+		return false, errBadLedger
 	}
 	if err := p.store.Prefetch(ctx, account, f.Gen, f.Content, URLs(f.Content)); err != nil {
 		return false, err

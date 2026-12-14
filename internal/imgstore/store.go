@@ -163,6 +163,11 @@ type Store struct {
 	ledgerMu sync.Mutex
 	ledgers  map[string]*ledger
 
+	// dirMu guards synced: the directories synced, this process, since
+	// they last gained an entry (owe, settle).
+	dirMu  sync.Mutex
+	synced map[string]bool
+
 	// afterIndex runs between Open's index read and its file open;
 	// measured between a generation's measurement and its publication;
 	// fetching as a worker starts, before its context check; prefetched
@@ -216,7 +221,7 @@ func New(o Options) (*Store, error) {
 		return nil, errors.New("imgstore: needs absolute directories and a fetcher")
 	}
 	for _, d := range []string{o.StateDir, o.CacheDir} {
-		if err := ensureDir(d); err != nil {
+		if err := makeRoot(d); err != nil {
 			return nil, err
 		}
 	}
@@ -224,6 +229,7 @@ func New(o Options) (*Store, error) {
 		state: o.StateDir, cache: o.CacheDir, fetch: o.Fetcher,
 		limit: o.CacheBytes, wait: o.Wait,
 		gens: map[string]*gen{}, sizes: map[string]genSize{}, ledgers: map[string]*ledger{},
+		synced: map[string]bool{},
 	}
 	if s.limit <= 0 {
 		s.limit = DefaultCacheBytes
@@ -251,21 +257,73 @@ func (s *Store) Close() {
 	s.wg.Wait()
 }
 
-// ensureDir makes p, a directory of ours: 0700, not a symlink.
-func ensureDir(p string) error {
+// ensureDir makes p, a directory of ours: 0700, not a symlink. made is
+// each directory it made, p's ancestors included, outermost first.
+func ensureDir(p string) (made []string, err error) {
+	for d := p; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		made = append([]string{d}, made...)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
 	if err := os.MkdirAll(p, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	fi, err := os.Lstat(p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !fi.IsDir() {
-		return errors.New("imgstore: " + p + " isn't a directory")
+		return nil, errors.New("imgstore: " + p + " isn't a directory")
 	}
 	if fi.Mode().Perm() != 0o700 {
-		return os.Chmod(p, 0o700)
+		return made, os.Chmod(p, 0o700)
 	}
+	return made, nil
+}
+
+// makeRoot makes a root of the store's, and syncs the directory that
+// gained each entry it made: a ledger or an index synced under a root a
+// power cut takes back is no more on disk than one never written.
+func makeRoot(p string) error {
+	made, err := ensureDir(p)
+	if err != nil {
+		return err
+	}
+	for _, d := range made {
+		if err := syncDir(filepath.Dir(d)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// owe says dir gained an entry (a ledger file, an account's directory,
+// .at): it is synced again before anything that depends on that entry is
+// taken as written.
+func (s *Store) owe(dir string) {
+	s.dirMu.Lock()
+	defer s.dirMu.Unlock()
+	delete(s.synced, dir)
+}
+
+// settle syncs dir unless it has been, this process, since it last gained
+// an entry; one whose sync fails stays owed. Every directory is synced
+// once a process, so an entry an earlier one made and never synced is
+// covered too.
+func (s *Store) settle(dir string) error {
+	s.dirMu.Lock()
+	defer s.dirMu.Unlock()
+	if s.synced[dir] {
+		return nil
+	}
+	if err := syncDir(dir); err != nil {
+		return err
+	}
+	s.synced[dir] = true
 	return nil
 }
 
@@ -622,7 +680,10 @@ func (s *Store) keep(g *gen, u string, res imgproxy.Result) error {
 }
 
 func (s *Store) mkGenDir(g *gen) (string, error) {
-	if err := os.Mkdir(filepath.Join(s.cache, g.account), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	switch err := os.Mkdir(filepath.Join(s.cache, g.account), 0o700); {
+	case err == nil:
+		s.owe(s.cache)
+	case !errors.Is(err, fs.ErrExist):
 		return "", err
 	}
 	dir := s.genDir(g.account, g.name)
@@ -645,7 +706,8 @@ const fetchMostBytes = imgproxy.MaxImageBytes + 1
 func (s *Store) commit(g *gen) error { return s.commitIndex(g, false) }
 
 // commitIndex is commit, and with synced the index file is synced before
-// its rename and its directory and the account's after it, so a ledger
+// its rename and its directory and the account's after it, and the cache
+// root, which holds the account's directory's entry (settle), so a ledger
 // line written next never names a generation whose index a power cut
 // takes back (Prefetch).
 func (s *Store) commitIndex(g *gen, synced bool) error {
@@ -688,12 +750,16 @@ func (s *Store) commitIndex(g *gen, synced bool) error {
 		if err := syncDir(dir); err != nil {
 			return err
 		}
-		return syncDir(filepath.Dir(dir))
+		if err := syncDir(filepath.Dir(dir)); err != nil {
+			return err
+		}
+		return s.settle(s.cache)
 	}
 	return nil
 }
 
-func syncDir(dir string) error {
+// syncDir is the directory fsync; tests replace it.
+var syncDir = func(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err

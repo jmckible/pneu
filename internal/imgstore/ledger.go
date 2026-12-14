@@ -211,11 +211,15 @@ func (s *Store) Seen(account, msgid string) bool {
 	return s.ledgerLocked(account).seen[seenKey(msgid)]
 }
 
+// errBad is a write to a ledger that can't be read.
+var errBad = errors.New("imgstore: the ledger can't be read")
+
 // MarkSeen claims the messages ids names that aren't claimed yet, in one
 // append, synced, and answers those it claimed: a claim already there was
 // someone else's, and its message isn't this caller's to fetch for. A
 // claim that fails claims nothing the caller may act on; memory is then
-// what the file says (reread), and a claim it holds stands.
+// what the file says (reread), and a claim it holds stands. A ledger that
+// can't be read claims nothing: what it holds can't be told.
 func (s *Store) MarkSeen(account string, ids []string) (fresh []string, err error) {
 	if !config.ValidName(account) {
 		return nil, errName
@@ -223,6 +227,9 @@ func (s *Store) MarkSeen(account string, ids []string) (fresh []string, err erro
 	s.ledgerMu.Lock()
 	defer s.ledgerMu.Unlock()
 	l := s.ledgerLocked(account)
+	if l.bad {
+		return nil, errBad
+	}
 	var lines []string
 	var keys [][sha256.Size]byte
 	took := map[[sha256.Size]byte]bool{}
@@ -250,9 +257,17 @@ func (s *Store) MarkSeen(account string, ids []string) (fresh []string, err erro
 }
 
 // appendLines appends lines to the account's ledger, first cutting off a
-// torn last line, and syncs it.
+// torn last line, and syncs it, and the state directory once a process
+// and whenever this made the file (settle).
 func (s *Store) appendLines(account string, lines []string) error {
-	f, err := os.OpenFile(filepath.Join(s.state, account), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	path := filepath.Join(s.state, account)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	switch {
+	case err == nil:
+		s.owe(s.state)
+	case errors.Is(err, fs.ErrExist):
+		f, err = os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	}
 	if err != nil {
 		return err
 	}
@@ -282,7 +297,10 @@ func (s *Store) appendLines(account string, lines []string) error {
 	if err := s.ledgerFault(true); err != nil {
 		return err
 	}
-	return f.Sync()
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	return s.settle(s.state)
 }
 
 // ledgerFault is the test hook's verdict on a ledger write, before it

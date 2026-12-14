@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -524,9 +525,25 @@ func TestCursor(t *testing.T) {
 		t.Error("a cursor under ..")
 	}
 	path := filepath.Join(d.state, cursorDir, acct)
-	os.WriteFile(path, []byte("x 1\n"), 0o600)
-	if c := s.Cursor(acct); c != "" {
-		t.Errorf("a cursor with a newline: %q", c)
+	if b, _ := os.ReadFile(path); string(b) != "9740c528-7b4d 12\n" {
+		t.Errorf("written %q", b)
+	}
+	// A cursor ends in its newline: one torn short of it is none, so a
+	// pass sweeps rather than list from a shortened revision.
+	for text, want := range map[string]string{
+		"x 1\n":    "x 1",
+		"db1 12":   "",
+		"db1 1":    "",
+		"x 1\n\n":  "",
+		"\n":       "",
+		"x\n1\n":   "",
+		strings.Repeat("x", maxCursor) + "\n":   strings.Repeat("x", maxCursor),
+		strings.Repeat("x", maxCursor+1) + "\n": "",
+	} {
+		os.WriteFile(path, []byte(text), 0o600)
+		if c := s.Cursor(acct); c != want {
+			t.Errorf("%q read as %q", text, c)
+		}
 	}
 	os.Remove(path)
 	target := filepath.Join(d.state, "elsewhere")
@@ -534,5 +551,163 @@ func TestCursor(t *testing.T) {
 	os.Symlink(target, path)
 	if c := s.Cursor(acct); c != "" {
 		t.Errorf("a cursor through a symlink: %q", c)
+	}
+}
+
+// A ledger that can't be read claims nothing: MarkSeen answers an error
+// and writes no line.
+func TestMarkSeenBadLedger(t *testing.T) {
+	d := newDirs(t)
+	os.MkdirAll(d.state, 0o700)
+	path := filepath.Join(d.state, acct)
+	os.WriteFile(path, []byte("start x\n"), 0o600)
+	s := open(t, d, newFake())
+	if _, bad := s.Start(acct); !bad {
+		t.Fatal("not bad")
+	}
+	if fresh, err := s.MarkSeen(acct, []string{"a@x"}); err == nil || fresh != nil {
+		t.Errorf("claimed from a bad ledger: %v %v", fresh, err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "start x\n" {
+		t.Errorf("ledger %q", b)
+	}
+}
+
+// Prefetch waits for the calls it joined though its start failed: the
+// reservation's commit fails with another call's fetch in flight, and
+// the error is answered only once that call has returned (D15).
+func TestPrefetchStartFailsWaits(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
+	u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
+	gate := f.hold(u1)
+	a := ask(page(u1, u2), u1)
+	if ans := load(t, s, a); !ans.More {
+		t.Fatalf("%+v", ans)
+	}
+	ix := filepath.Join(s.genDir(acct, a.Gen), indexName)
+	os.Remove(ix)
+	os.Mkdir(ix, 0o700)
+	done := make(chan error, 1)
+	go func() { done <- s.Prefetch(context.Background(), acct, a.Gen, a.Content, []string{u1, u2}) }()
+	select {
+	case err := <-done:
+		t.Fatalf("returned with a joined call in flight: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	if err := <-done; err == nil || recordedInFile(t, s, a.Gen) {
+		t.Errorf("%v, ledger %q", err, ledgerText(t, s))
+	}
+	if f.count(u2) != 0 {
+		t.Error("a fetch started without its reservation")
+	}
+	os.Remove(ix)
+}
+
+// syncs records each directory synced, in order, from here on; fail, if
+// set, answers for one. Installed before the store opens, so it outlives
+// the store's Close.
+func syncs(t *testing.T, fail func(dir string) error) *[]string {
+	var mu sync.Mutex
+	var got []string
+	old := syncDir
+	syncDir = func(dir string) error {
+		mu.Lock()
+		got = append(got, dir)
+		mu.Unlock()
+		if fail != nil {
+			if err := fail(dir); err != nil {
+				return err
+			}
+		}
+		return old(dir)
+	}
+	t.Cleanup(func() { syncDir = old })
+	return &got
+}
+
+func count(list []string, x string) int {
+	n := 0
+	for _, e := range list {
+		if e == x {
+			n++
+		}
+	}
+	return n
+}
+
+// An entry a write depends on is synced in the directory that holds it:
+// the roots New makes, the ledger file when it is made, an account's
+// cache directory before a line names its generation, and .at. A sync
+// that fails is owed, and tried again by the next write.
+func TestDirEntriesSynced(t *testing.T) {
+	failState := false
+	d := newDirs(t)
+	got := syncs(t, func(dir string) error {
+		if failState && dir == d.state {
+			return errors.New("sync")
+		}
+		return nil
+	})
+	f := newFake()
+	s := open(t, d, f)
+	for _, root := range []string{d.state, d.cache} {
+		for p := root; p != filepath.Dir(filepath.Dir(filepath.Dir(root))); p = filepath.Dir(p) {
+			if count(*got, filepath.Dir(p)) == 0 {
+				t.Errorf("%s made and %s not synced: %q", p, filepath.Dir(p), *got)
+			}
+		}
+	}
+	*got = nil
+	open(t, d, f) // the roots are there: nothing made, nothing synced
+	if len(*got) != 0 {
+		t.Errorf("an existing root's parent synced: %q", *got)
+	}
+	// The ledger file made: the state directory synced, once.
+	if _, err := s.MarkSeen(acct, []string{"a@x"}); err != nil {
+		t.Fatal(err)
+	}
+	s.MarkSeen(acct, []string{"b@x"})
+	if count(*got, d.state) != 1 {
+		t.Errorf("state directory synced %d times: %q", count(*got, d.state), *got)
+	}
+	// Its sync failing: the next write tries it again.
+	failState = true
+	if _, err := s.MarkSeen("home", []string{"a@x"}); err == nil {
+		t.Error("a ledger whose entry isn't synced claimed")
+	}
+	failState = false
+	*got = nil
+	if _, err := s.MarkSeen("home", []string{"b@x"}); err != nil || count(*got, d.state) != 1 {
+		t.Errorf("the owed sync not tried again: %v %q", err, *got)
+	}
+	// A generation's account directory: the cache root synced before the
+	// line.
+	*got = nil
+	s.ledgerFaults = func(written bool) error {
+		if !written {
+			*got = append(*got, "append")
+		}
+		return nil
+	}
+	u := "https://cdn.example.com/1.png"
+	a := ask(page(u), u)
+	if err := prefetch(t, s, a); err != nil {
+		t.Fatal(err)
+	}
+	if i, j := slices.Index(*got, d.cache), slices.Index(*got, "append"); i < 0 || j < i {
+		t.Errorf("cache root not synced before the line: %q", *got)
+	}
+	s.ledgerFaults = nil
+	// .at made: the state directory synced.
+	*got = nil
+	if err := s.SetCursor(acct, "db1 1"); err != nil || count(*got, d.state) != 1 {
+		t.Errorf(".at's entry not synced: %v %q", err, *got)
+	}
+	*got = nil
+	s.SetCursor(acct, "db1 2")
+	if len(*got) != 0 {
+		t.Errorf("a cursor's rename synced: %q", *got)
 	}
 }

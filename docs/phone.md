@@ -339,10 +339,19 @@ filter checks only the first URL, so a redirect reaches the same places.
   are validated (`imgBaseFor`, `partBaseFor`) before they're named. What
   an engine admits beyond them (a percent-escaped slash or dot segment
   under a prefix: Chromium matches a path source on the decoded path)
-  reaches only `GET /img/{account}/{gen}/{n}` or `/part`, both of which
-  answer only their canonical spelling and 404 the rest, never a
-  redirect; the corpus pins those probes per engine on the https origin
-  too (76-phone). On the listener `GET /img` is admitted only as an
+  reaches only `GET /img/{account}/{gen}/{n}` or `/part`, and neither
+  answers it with a redirect that leaves. `/img` answers a 200 only for
+  its canonical spelling, and another never a 200: the handler's 404,
+  the mux's 405 for a path that matches only `POST /img`'s pattern (an
+  escaped slash in its last segment), or the phone writer's fixed 500
+  for a path the mux would redirect to its clean spelling (a dot
+  segment, `//`). `/part` (`loadPart`) doesn't hold a spelling to its
+  canonical one: it takes the Message-ID as the mux decodes it and the
+  number by `strconv.Atoi` (a sign or leading zeros name the same
+  part), answers the part a message by that Message-ID has at that
+  number, and a 404 for anything it can't resolve, the mux's cleaning
+  redirect the writer's 500 there too. The corpus pins those probes per
+  engine on the https origin too (76-phone). On the listener `GET /img` is admitted only as an
   image (`Sec-Fetch-Dest: image`), and `POST /img` only as a same-origin
   mutation with the listener's Origin and the session cookie.
 - **What the phone tells a sender.** Mail the cache already holds tells

@@ -42,7 +42,8 @@
 #     phone's two navigations to one that isn't there (a row's tap, an
 #     archive's next thread), each a GET exactly as often as pinned,
 #   - either server was sent any method but GET or HEAD (the pages' own
-#     POSTs are the harness's shim's, never the network's).
+#     POSTs are the harness's shim's, never the network's), or a HEAD of
+#     /img or /part (405, which the counted IMG and PART lines would miss).
 #
 # WebKit runs in namespaces of its own (unshare: user, network, mount, pid),
 # so it reaches nothing but this loopback: a fresh network namespace with
@@ -323,6 +324,14 @@ class H(http.server.SimpleHTTPRequestHandler):
             self.send_error(403 if refused else 404)
             return
         return super().do_GET()
+    # Nothing of ours HEADs an image or a part, and a HEAD would go
+    # uncounted by the IMG and PART lines: 405, recorded, and the run fails.
+    def do_HEAD(self):
+        if self.path.startswith(("/img/", "/part/")):
+            log("HEAD405 %s host=%s" % (self.path, self.headers.get("Host") or "-"))
+            self.send_error(405)
+            return
+        return super().do_HEAD()
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=sys.argv[1]))
 print(f"Serving HTTP on 127.0.0.1 port {srv.server_address[1]} (http)", flush=True)
 srv.serve_forever()
@@ -396,6 +405,14 @@ class H(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             return
         return super().do_GET()
+    # As the harness origin's: a HEAD of /img or /part is 405, recorded,
+    # and fails the run.
+    def do_HEAD(self):
+        if self.path.startswith(("/img/", "/part/")):
+            log("HEAD405 %s host=%s" % (self.path, self.headers.get("Host") or "-"))
+            self.send_error(405)
+            return
+        return super().do_HEAD()
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=site))
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(cert, key)
@@ -740,6 +757,12 @@ methods = sorted({m + " " + p for m, p in requests_of(http_log) + requests_of(ht
 if methods:
     ok = False
     print("FAIL a method but GET or HEAD reached a server:", methods)
+# The IMG and PART lines count GETs: a HEAD of either, which they wouldn't
+# count, is refused and fails the run.
+heads = [l for l in (http_log + https_log).splitlines() if l.startswith("HEAD405 ")]
+if heads:
+    ok = False
+    print("FAIL a HEAD of /img or /part reached a server:", heads)
 harness = {"/testdata/hostile/" + f for f in
            ("harness.html", "cases.json", "images.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html",
             "app-phone-thread.html", "app-phone-list.html", "worker-headers.json", "sw-probe.js", "sw-shell-probe.js", "sw-page.js", "sw-page.html",

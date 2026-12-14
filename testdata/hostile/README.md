@@ -163,7 +163,11 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
 
 - `harness-remote-off` / `harness-remote-rerender`: a remote image blocked and
   listed; then painted with no map and again with one into the same frame, as
-  app.js does when an ask comes back, loading from the image cache. The remote
+  app.js does when an ask comes back, loading from the image cache. A case
+  painted twice (`rerender`) passes each paint the image base app.js would,
+  read off that paint's own map (`Pneu.mailImages.imgBaseOf`: none for the
+  first paint's empty one), and its first paint's assembled policy is held to
+  that base before the repaint. The remote
   host is `https://remote.test:<port>`: run.sh serves the tree over TLS with a
   throwaway self-signed cert and maps the name to 127.0.0.1
   (`--host-resolver-rules`, `--ignore-certificate-errors`), so that it is an
@@ -267,7 +271,9 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   frame replacement included: every listener and ResizeObserver a session
   added is gone); `sanitize-throw-hook` (a sanitize call that throws still
   removes the capture hook); `sanitize-hook-identical` (every case's assembled
-  document is byte-identical with the capture hook installed and without);
+  document is byte-identical with the capture hook installed and without,
+  assembled from the arguments the case's shown document was, its origin,
+  CIDs as filled, bases and options, and is the document the case shows);
   `picture-linear` (a generated message, two pictures of 2,000 sources and
   2,000 hidden images each, one emptied and one beside a visible image
   whose hidden images' URLs are its sources': assembled with at most ten
@@ -342,9 +348,10 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   harness detects both, which shows the negative case can fail.
 
 - `harness-phone-remote`: `harness-remote-rerender` on the phone's https origin:
-  painted with no map, then again with one into the same frame, the image loads
-  from this generation's base on `phone.test` and its own URL never reaches the
-  https server as `remote.test`.
+  painted with no map (no image base, its policy checked), then again with one
+  into the same frame, the image loads from this generation's base on
+  `phone.test` and its own URL never reaches the https server as
+  `remote.test`.
 - Every case with a generation, either origin: each image that loaded came from
   `data:`, this message's parts or this generation's base on the case's own app
   origin. run.sh says which server was asked.
@@ -560,7 +567,9 @@ mapped image of a case's or a check's own generation, the one part, else
   case's on `phone.test`, the rest on the harness origin), so one case's
   image asked for by another, or twice, or on the other origin, fails;
 - any method but GET or HEAD reaching either server (the pages' POSTs are
-  the shim's).
+  the shim's), or a HEAD of `/img` or `/part` (both servers answer it 405
+  and record it: the counted lines above are GETs, so none goes
+  uncounted).
 
 Run it with `go test -count=1 ./testdata/hostile` (`./...` skips testdata), which runs
 both engines and skips one that isn't installed, or directly. The test reads

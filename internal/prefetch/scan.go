@@ -1,9 +1,6 @@
 package prefetch
 
-import (
-	"html"
-	"unicode/utf8"
-)
+import "unicode/utf8"
 
 // MaxURLs is the most URLs URLs answers: the scan ends at the hundredth.
 const MaxURLs = 100
@@ -308,7 +305,8 @@ func lowerBytes(s string) []byte {
 // element takes what a start tag's attributes give.
 func (s *scanner) element(name string, a attrs) {
 	switch {
-	case name == "img":
+	case name == "img" || name == "image":
+		// The parser makes an <image> an img.
 		if !s.pixel(a) {
 			src, hasSrc := a["src"]
 			remote := false
@@ -439,14 +437,19 @@ func trim(v string) string {
 }
 
 // decode is an attribute value as the parser decodes it, trimmed, or
-// false where that can't be told (D10). At each '&': "&amp;" is '&';
-// "&#" and decimal digits, or "&#x" and hex digits, then ';', is that
-// character; '&' and letters and digits, none or more, then '=' stays as
-// written, as does an '&' no letter or digit follows (and "&#" or "&#x"
-// with no digit); anything else declines: a browser decodes some of those
-// and not others, by a table the standard library doesn't export. Go's
-// html.UnescapeString decodes as text does, which would turn
-// "&timestamp=" into "×tamp=" where no browser does in an attribute.
+// false where that can't be told (D10). At each '&': "&amp;", "&quot;",
+// "&apos;", "&lt;" and "&gt;", exactly so, are their characters (a
+// browser decodes each in an attribute whatever follows it); "&#" and at
+// most maxRefDigits decimal digits, or "&#x" and as many hex digits, then
+// ';', is that character when it is printable ASCII (0x20 to 0x7E); '&'
+// and letters and digits, none or more, then '=' stays as written, as
+// does an '&' no letter or digit follows (and "&#" or "&#x" with no
+// digit); anything else declines: a browser decodes some of those and not
+// others, by a table the standard library doesn't export, and a numeric
+// reference outside that range is a character no URL taken may hold, or
+// one a parser replaces. Go's html.UnescapeString decodes as text does,
+// which would turn "&timestamp=" into "×tamp=" where no browser does in
+// an attribute.
 func (s *scanner) decode(v string) (string, bool) {
 	s.work += len(v)
 	var out []byte
@@ -460,28 +463,25 @@ func (s *scanner) decode(v string) (string, bool) {
 		switch {
 		case j < len(v) && v[j] == '#':
 			k := j + 1
-			hexDigits := k < len(v) && (v[k] == 'x' || v[k] == 'X')
-			if hexDigits {
+			base := 10
+			if k < len(v) && (v[k] == 'x' || v[k] == 'X') {
+				base = 16
 				k++
 			}
-			d := k
-			for d < len(v) && (v[d] >= '0' && v[d] <= '9' || hexDigits && isHex(v[d])) {
+			d, n := k, 0
+			for d < len(v) && d-k <= maxRefDigits && (base == 10 && v[d] >= '0' && v[d] <= '9' || base == 16 && isHex(v[d])) {
+				n = n*base + hexValue(v[d])
 				d++
 			}
-			if d == k {
+			switch {
+			case d == k:
 				i = k // no digit: stays as written
 				continue
-			}
-			if d >= len(v) || v[d] != ';' {
-				return "", false
-			}
-			tok := v[i : d+1]
-			ch := html.UnescapeString(tok)
-			if ch == tok {
+			case d-k > maxRefDigits, d >= len(v), v[d] != ';', n < 0x20 || n > 0x7e:
 				return "", false
 			}
 			out = append(out, v[last:i]...)
-			out = append(out, ch...)
+			out = append(out, byte(n))
 			i = d + 1
 			last = i
 		default:
@@ -494,9 +494,9 @@ func (s *scanner) decode(v string) (string, bool) {
 				i = j // no letter or digit follows: stays
 			case k < len(v) && v[k] == '=':
 				i = k // a query's name: stays
-			case v[j:k] == "amp" && k < len(v) && v[k] == ';':
+			case k < len(v) && v[k] == ';' && named[v[j:k]] != 0:
 				out = append(out, v[last:i]...)
-				out = append(out, '&')
+				out = append(out, named[v[j:k]])
 				i = k + 1
 				last = i
 			default:
@@ -509,6 +509,24 @@ func (s *scanner) decode(v string) (string, bool) {
 	}
 	out = append(out, v[last:]...)
 	return trim(string(out)), true
+}
+
+// maxRefDigits is the most digits a numeric reference decode takes: seven
+// hold any code point, with room for leading zeros.
+const maxRefDigits = 7
+
+// named are the references decode takes by name, with their semicolon.
+var named = map[string]byte{"amp": '&', "quot": '"', "apos": '\'', "lt": '<', "gt": '>'}
+
+func hexValue(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	default:
+		return int(c-'A') + 10
+	}
 }
 
 func isHex(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
@@ -607,8 +625,9 @@ func (s *scanner) css(t string) {
 }
 
 // atRule reads an at-rule's name and prelude from i (just past '@') to
-// the '{', ';' or '}' that ends it, or the text's end, taking nothing;
-// font says the rule is @font-face.
+// the '{', ';' or '}' that ends it outside any bracket the prelude opens,
+// or the text's end, taking nothing, with comments and strings stepped
+// over as skipCustom does; font says the rule is @font-face.
 func (s *scanner) atRule(t string, i int) (end int, font bool) {
 	j := i
 	for j < len(t) && identChar(t[j]) {
@@ -616,6 +635,7 @@ func (s *scanner) atRule(t string, i int) (end int, font bool) {
 		j++
 	}
 	font = string(lowerBytes(t[i:j])) == "font-face"
+	depth := 0
 	for j < len(t) {
 		s.work++
 		switch c := t[j]; {
@@ -627,8 +647,14 @@ func (s *scanner) atRule(t string, i int) (end int, font bool) {
 			j = e + 2
 		case c == '"' || c == '\'':
 			j = s.skipString(t, j)
-		case c == '{' || c == ';' || c == '}':
+		case depth == 0 && (c == '{' || c == ';' || c == '}'):
 			return j, font
+		case c == '(' || c == '[' || c == '{':
+			depth++
+			j++
+		case c == ')' || c == ']' || c == '}':
+			depth = max(0, depth-1)
+			j++
 		default:
 			j++
 		}

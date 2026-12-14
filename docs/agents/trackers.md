@@ -79,12 +79,21 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   written beside what an old index may name.
 - The prefetch worker writes each ready account's start (`start <now>`,
   once, before any pass; ready is `readOnly`'s test) and nothing else
-  does; there is no command or config key for it. A start that can't be
-  read is `pending`, never `legacy`, and runs no pass. A generation's
+  does; there is no command or config key for it. No pass of any
+  account runs while a ready account whose ledger can be read has none
+  (a failed write taken at the reread's word); the kicked stay queued
+  for the next kick, never a loop. A start that can't be read is
+  `pending`, never `legacy`, and runs no pass, and a ledger that can't
+  be read admits nothing: `MarkSeen` claims nothing from it, a pass
+  looks again between a message's read and its `Prefetch`, and a pass
+  that saw it so leaves the cursor. A generation's
   line is written only by `Store.Prefetch`, under the generation's lock,
   after its index is committed and synced with its directory: nothing but
   eviction may leave a ledgered generation's directory absent, and
-  `State` looks at the directory under that lock. A ledger write that
+  `State` looks at the directory under that lock. An entry a synced
+  write depends on (a root, a ledger file, `.at`, an account's cache
+  directory) is synced in its directory before that write counts
+  (`owe`, `settle`); keep it so for any new one. A ledger write that
   fails is uncertain: the store rereads the file and takes what it says.
   The ledger's reader ignores a line of a shape it doesn't know, so an
   older build reads a newer ledger; keep it so for any new line.
@@ -100,6 +109,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   beside `quiet`). No ordering of sync, tag write, restart or failure may
   make a reader's own action on a message the cause of a fetch for it:
   a new path that un-holds mail claims it first, or it is that cause.
+  The one exception is the design's (D2): a claim that couldn't be
+  written when a write of ours took a message out of spam or trash (or
+  that had no store to go to), after which the write goes ahead and a
+  pass may take the message as newly arrived.
 - A pass is kicked only at the daemon's start (every account) and from
   `OnSynced` for a sync, a pull, or a push whose pull brought something:
   never by a push that only carried our own tag writes, a page, a
@@ -157,7 +170,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   A path source is no segment boundary in either engine (Chromium
   compares the whole path decoded, as a prefix: hostile 76), so the
   routes under `/img/` and `/part/` are the wall for what it admits:
-  `GET /img` serves only its canonical path, and neither may redirect.
+  `GET /img` answers a 200 only for its canonical path, and another
+  spelling never a 200 nor a redirect that leaves (the handler's 404,
+  the mux's 405 for one matching only `POST /img`'s pattern, or the
+  phone writer's fixed 500 for one the mux would clean); `/part` answers
+  only a Message-ID and number `loadPart` resolves, else 404.
 - The page asks by itself, with `auto`, for `legacy`, `evicted` and
   `pending` (the last only joins what the pass has in flight, and the
   server starts nothing for it), never for `held` or `scanned`, never
