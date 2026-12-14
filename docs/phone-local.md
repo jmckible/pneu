@@ -384,6 +384,34 @@ as on write and draws every field as text. A partial result is never
 stored as complete: with an account failing, the last good copy stays,
 with a warning.
 
+**The row's fields** (from session `ios-design`, 2026-12-14; Jordan has
+chosen its direction B, native, and nothing finer). Everything
+`list.html` renders: the authors string as the server builds it, the
+subject, the total (shown when over one), unread, flagged and attach as
+booleans, the attention level and who set it, Why (kind, by, mine), the
+row's section key with each section's name and icon key, and the folds
+(view, name, authors, count, more). For actions and not shown: account,
+thread URL, message ids, thread ids. Two more that `list.html` lacks:
+
+- a snippet, the newest message's plain text with whitespace collapsed,
+  at most 200 characters, and optional: Jordan hasn't confirmed
+  snippets, so the renderer draws a row without one;
+- the date as a timestamp, formatted in the shell to the short form
+  `list.html` shows, because a server's "3:14 PM" is wrong in a copy
+  kept for days.
+
+Why goes on every sorted row, not only Later's and Noise's, and the
+snapshot's own time is readable by the shell (the design's status line
+is where the copy's age shows); both are proposed in that design and
+undecided, and each would be a format change if left out. The shell's
+rows keep `list.html`'s names (`li.sec[data-sec]`; `li.row` with
+`.unread`, `.flagged`, `.attach` and `data-attn`, holding `.authors`,
+`.subject`, `.count`, `.date`, `.why` and `.snip`; `nav.fold > a` with
+`.nm`, `.who`, `.n`), so the mock stylesheets in
+`docs/mockups/phone-native/` carry over, and the list is styled once,
+in the shell. The thread page, the sheets, the toast and the attention
+chooser stay that session's, outside the shell.
+
 **Reconciling.** `resume.js` keeps its one stream. The local rows wait on
 nothing. Each hello and each view event is a check-in; a hash that
 differs fetches a new snapshot, and one that moves during the fetch
@@ -466,9 +494,8 @@ is tested against a build without the routes.
 
 **2. The snapshot.** The shared list data out of `read.go`, the route,
 its hash in the check-in, compared with the page's output on the same
-fixtures. The row fields wait on `ios-design`: the snapshot carries what
-that design shows, and the shell's list is the first place the design
-lands.
+fixtures. Its row fields are listed under "The design"; the shell's list is the
+first place `ios-design`'s look lands.
 
 **3. Reconciling and actions.**
 
