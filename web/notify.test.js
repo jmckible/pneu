@@ -10,9 +10,13 @@ const origin = 'https://host.tailnet-example.ts.net:7321';
 const allowed = { script: origin + '/phone/push/worker.js', scope: origin + '/phone/push/' };
 const reg = (scope, script, slot = 'active') => ({ scope, [slot]: { scriptURL: script } });
 
-test('stray: everything but the allowed script at the allowed scope', () => {
+const shell = { script: origin + '/phone/app/worker.js', scope: origin + '/phone/app/' };
+const pairs = [allowed, shell];
+
+test('stray: everything but the two pairs, each script at its own scope', () => {
   const ours = reg(allowed.scope, allowed.script);
   const installing = reg(allowed.scope, allowed.script, 'installing');
+  const shellReg = reg(shell.scope, shell.script);
   const others = [
     reg(origin + '/', allowed.script),                          // a wider scope
     reg(origin + '/phone/push/x/', allowed.script),             // a narrower one
@@ -20,26 +24,37 @@ test('stray: everything but the allowed script at the allowed scope', () => {
     reg(allowed.scope, allowed.script + '?v=2'),                // the same path, a query
     reg(allowed.scope, 'https://evil.example/phone/push/worker.js'),
     { scope: allowed.scope },                                   // no worker at all
+    reg(shell.scope, allowed.script),                           // the pairs crossed
+    reg(allowed.scope, shell.script),
+    reg(origin + '/phone/app/x/', shell.script),                // the shell's, narrower
+    reg(origin + '/', shell.script),
+    { scope: shell.scope },
   ];
-  assert.deepEqual(N.stray([ours, installing, ...others], allowed), others);
+  assert.deepEqual(N.stray([ours, installing, shellReg, ...others], pairs), others);
   // A page that carries no allowed pair (the desk): every one.
-  assert.deepEqual(N.stray([ours, ...others], null), [ours, ...others]);
-  assert.deepEqual(N.stray([ours], { script: allowed.script }), [ours]);
-  assert.deepEqual(N.stray(null, allowed), []);
+  assert.deepEqual(N.stray([ours, shellReg, ...others], null), [ours, shellReg, ...others]);
+  assert.deepEqual(N.stray([ours, shellReg], []), [ours, shellReg]);
+  assert.deepEqual(N.stray([ours], [{ script: allowed.script }]), [ours]);
+  assert.deepEqual(N.stray(null, pairs), []);
+  // The pairs, as paths, are the push worker's and the shell's.
+  assert.deepEqual(N.pairs, [['/phone/push/worker.js', '/phone/push/'], ['/phone/app/worker.js', '/phone/app/']]);
 });
 
 test('stray: every populated slot is checked, not the first', () => {
   const w = (script) => ({ scriptURL: script });
   const other = origin + '/static/app.js';
   const all = { scope: allowed.scope, active: w(allowed.script), waiting: w(allowed.script), installing: w(allowed.script) };
+  const shellAll = { scope: shell.scope, active: w(shell.script), waiting: w(shell.script), installing: w(shell.script) };
   const mixed = [
     { scope: allowed.scope, active: w(allowed.script), waiting: w(other) },
     { scope: allowed.scope, active: w(allowed.script), installing: w(other) },
     { scope: allowed.scope, waiting: w(allowed.script), installing: w(other) },
     { scope: allowed.scope, active: w(other), waiting: w(allowed.script) },
     { scope: allowed.scope, active: w(allowed.script), waiting: {} },
+    { scope: shell.scope, active: w(shell.script), waiting: w(allowed.script) },
+    { scope: shell.scope, active: w(shell.script), installing: w(other) },
   ];
-  assert.deepEqual(N.stray([all, ...mixed], allowed), mixed);
+  assert.deepEqual(N.stray([all, shellAll, ...mixed], pairs), mixed);
   assert.deepEqual(N.scriptsOf(mixed[0]), [allowed.script, other]);
 });
 

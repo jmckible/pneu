@@ -8,6 +8,10 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -41,10 +45,11 @@ func TestPhoneShell(t *testing.T) {
 		}
 		bodies = append(bodies, w.Body.String())
 	}
-	page, err := shellPage()
+	sh, err := embeddedShell()
 	if err != nil {
 		t.Fatal(err)
 	}
+	page := sh.page
 	for i, b := range bodies {
 		if b != string(page) {
 			t.Fatalf("shell %d isn't the one document:\n%s", i, b)
@@ -56,10 +61,7 @@ func TestPhoneShell(t *testing.T) {
 			t.Errorf("the shell says %q", bad)
 		}
 	}
-	files, err := shellAssets()
-	if err != nil {
-		t.Fatal(err)
-	}
+	files := sh.files
 	icon, err := templateFS.ReadFile("templates/phone-icon.png")
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +78,9 @@ func TestPhoneShell(t *testing.T) {
 		`<link rel="manifest" href="/phone/app/app.webmanifest">`,
 		`<link rel="stylesheet" href="/phone/app/shell.css?v=` + files["shell.css"].sum + `">`,
 		`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>`,
-		`<a href="/">`,
+		`<main hidden>`,
+		`<p id="launch"></p>`,
+		`<a href="/">Open the inbox</a>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the shell lacks %s", want)
@@ -149,10 +153,11 @@ func TestPhoneShellGate(t *testing.T) {
 func TestPhoneShellAssets(t *testing.T) {
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
-	files, err := shellAssets()
+	sh, err := embeddedShell()
 	if err != nil {
 		t.Fatal(err)
 	}
+	files := sh.files
 	for name, ctype := range map[string]string{"shell.css": "text/css; charset=utf-8", "shell.js": "text/javascript; charset=utf-8"} {
 		f := files[name]
 		raw, err := webStatic(name)
@@ -271,13 +276,17 @@ func TestPhoneManifest(t *testing.T) {
 }
 
 // The shell's worker script: only to a browser's worker fetch, under
-// phone-shell-worker and no-store, never Service-Worker-Allowed; in 1a a
-// script with no listeners at all.
+// phone-shell-worker and no-store, never Service-Worker-Allowed; the
+// script with this listener's manifest in it.
 func TestPhoneShellWorker(t *testing.T) {
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
+	want, err := s.currentShell().workerScript(phoneOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	w := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw)
-	if w.Code != 200 || w.Body.String() != string(shellWorkerJS) || !maps.Equal(pinned(w.Header()), wantHeaders(PolicyPhoneShellWorker, CacheNoStore)) ||
+	if w.Code != 200 || w.Body.String() != string(want) || !maps.Equal(pinned(w.Header()), wantHeaders(PolicyPhoneShellWorker, CacheNoStore)) ||
 		w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || w.Header().Get("Service-Worker-Allowed") != "" {
 		t.Fatalf("worker: %d %v", w.Code, w.Header())
 	}
@@ -302,13 +311,214 @@ func TestPhoneShellWorker(t *testing.T) {
 			t.Errorf("%s: %d", name, w.Code)
 		}
 	}
-	code := stripComments(string(shellWorkerJS))
-	for _, bad := range []string{"addEventListener", "on", "fetch", "importScripts", "import", "register", "caches", "indexedDB", "postMessage", "skipWaiting", "clients"} {
-		if strings.Contains(strings.ReplaceAll(code, "'use strict';", ""), bad) {
+}
+
+// workerManifest is the manifest a served shell worker script carries.
+func workerManifest(t *testing.T, script string) shellManifest {
+	t.Helper()
+	const lead = "var SHELL = "
+	i := strings.Index(script, lead)
+	j := strings.Index(script[i+1:], ";\n")
+	if i < 0 || j < 0 || strings.Count(script, lead) != 1 {
+		t.Fatalf("no manifest in the script:\n%s", script)
+	}
+	var m shellManifest
+	dec := json.NewDecoder(strings.NewReader(script[i+len(lead) : i+1+j]))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
+		t.Fatalf("the manifest: %v", err)
+	}
+	return m
+}
+
+// The manifest in the worker script: each URL's hash is the hash of what
+// that URL serves to a session, the document's headers are what the
+// server sends with it (less the process's instance), the same bytes on
+// every request, and a new version when any shell byte changes.
+func TestShellWorkerManifest(t *testing.T) {
+	s := phoneServer(t)
+	h := s.PhoneHandler(pairedPhone())
+	script := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw).Body.String()
+	for range 3 {
+		if again := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw).Body.String(); again != script {
+			t.Fatal("the script differs between requests")
+		}
+	}
+	m := workerManifest(t, script)
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(m.Version) {
+		t.Errorf("version %q", m.Version)
+	}
+	sum := func(b []byte) string { x := sha256.Sum256(b); return hex.EncodeToString(x[:]) }
+
+	// The document, as a launch gets it and as the worker's install does.
+	for _, mods := range [][]func(*http.Request){{withSession, navigate}, {withSession}} {
+		w := doPhone(h, "GET", PhoneShellPath, "", mods...)
+		if w.Code != 200 || m.Document.URL != PhoneShellPath || m.Document.SHA256 != sum(w.Body.Bytes()) || m.Document.Type != w.Header().Get("Content-Type") {
+			t.Fatalf("document %+v against %d %v", m.Document, w.Code, w.Header())
+		}
+		served := w.Header().Clone()
+		for _, k := range []string{InstanceHeader, "Content-Length", "Content-Type"} {
+			served.Del(k)
+		}
+		injected := http.Header{}
+		for _, kv := range m.Document.Headers {
+			injected.Add(kv[0], kv[1])
+		}
+		if len(served) != len(injected) {
+			t.Errorf("headers: served %v, injected %v", served, injected)
+		}
+		for k, v := range served {
+			if !slices.Equal(injected[k], v) {
+				t.Errorf("header %s: served %q, injected %q", k, v, injected[k])
+			}
+		}
+		if injected.Get(PolicyHeader) != string(PolicyPhoneShell) || injected.Get("Cache-Control") != string(CacheNoStore) ||
+			injected.Get("Content-Security-Policy") != phoneShellCSP(phoneOrigin) || injected.Get(InstanceHeader) != "" {
+			t.Errorf("injected %v", injected)
+		}
+	}
+	// Each file at its URL, and exactly the shell's files.
+	var names []string
+	for _, f := range m.Files {
+		w := doPhone(h, "GET", f.URL, "", withSession)
+		if w.Code != 200 || f.SHA256 != sum(w.Body.Bytes()) || f.Type != w.Header().Get("Content-Type") || f.Headers != nil {
+			t.Errorf("file %+v against %d %v", f, w.Code, w.Header())
+		}
+		names = append(names, strings.TrimPrefix(f.URL[:strings.IndexByte(f.URL, '?')], PhoneShellPath))
+	}
+	if !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
+		t.Errorf("files %v", names)
+	}
+
+	// Another listener's origin: its own policy, so its own version.
+	sh := s.currentShell()
+	other, err := sh.manifest("https://other.tailnet-example.ts.net:7321")
+	if err != nil || other.Version == m.Version || other.Document.SHA256 != m.Document.SHA256 {
+		t.Errorf("another origin: %v %v", other.Version, err)
+	}
+
+	// A changed byte in any shell file: a new version, the document and
+	// that file hashed again, and the old URL no longer served.
+	for _, name := range slices.Sorted(maps.Keys(shellFiles)) {
+		raw := map[string][]byte{}
+		for n, f := range sh.files {
+			raw[n] = f.raw
+		}
+		raw[name] = append(slices.Clone(raw[name]), '\n')
+		next, err := buildShell(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.shell.Store(next)
+		got := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw).Body.String()
+		nm := workerManifest(t, got)
+		if got == script || nm.Version == m.Version || nm.Document.SHA256 == m.Document.SHA256 {
+			t.Errorf("%s changed: version %s", name, nm.Version)
+		}
+		for i, f := range nm.Files {
+			if changed := f.SHA256 != m.Files[i].SHA256; changed != strings.HasPrefix(f.URL, PhoneShellPath+name+"?") {
+				t.Errorf("%s changed: %s", name, f.URL)
+			}
+		}
+		if w := doPhone(h, "GET", m.Document.URL, "", withSession); sum(w.Body.Bytes()) != nm.Document.SHA256 {
+			t.Errorf("%s changed: the document served isn't the one listed", name)
+		}
+		s.shell.Store(sh)
+	}
+	if again := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw).Body.String(); again != script {
+		t.Error("the embedded shell again isn't the same script")
+	}
+}
+
+// The shipped worker, read: one place for the manifest; the three
+// listeners and no other; nothing that loads code, keeps anything but
+// Cache Storage, talks to another context or reads a request's body or
+// headers; a fetch only of a listed URL or of the launch as it came. And
+// the script as served parses.
+func TestShellWorkerScript(t *testing.T) {
+	src, err := os.ReadFile("templates/shell-worker.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(src), shellWorkerMark) != 1 {
+		t.Fatalf("the manifest's place appears %d times", strings.Count(string(src), shellWorkerMark))
+	}
+	code := stripComments(string(src))
+	for _, bad := range []string{"importScripts", "import(", "eval", "Function(", "setTimeout(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon",
+		"indexedDB", "localStorage", "sessionStorage", "BroadcastChannel", "postMessage", "MessageChannel", "Worker(", "self.on", "onfetch", "onmessage",
+		"'message'", "'push'", "'notificationclick'", "'sync'", "'periodicsync'", "'pushsubscriptionchange'", "showNotification", "openWindow",
+		"clone(", "r.body", "request.body", "r.headers", "request.headers", "formData", ".json(", ".text(", ".blob(",
+		"http:", "https:", "'/", "\"/", "innerHTML"} {
+		if strings.Contains(code, bad) {
 			t.Errorf("the shell's worker says %q", bad)
 		}
 	}
-	// Nothing registers it yet: no shipped script names it.
+	var got []string
+	for _, l := range regexp.MustCompile(`addEventListener\('([a-z]+)'`).FindAllStringSubmatch(code, -1) {
+		got = append(got, l[1])
+	}
+	if strings.Join(got, ",") != "install,activate,fetch" || strings.Count(code, "addEventListener") != 3 {
+		t.Errorf("listeners %v", got)
+	}
+	if n := strings.Count(code, "fetch("); n != 2 ||
+		!strings.Contains(code, "fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' })") ||
+		!strings.Contains(code, "if (!buf) return fetch(request);") {
+		t.Errorf("fetch( %d times, or not as listed", n)
+	}
+	for _, want := range []string{
+		"if (r.method !== 'GET') return;",
+		"if (r.url === DOC_URL) {",
+		"if (r.mode !== 'navigate' || r.destination !== 'document') return;",
+		"var f = FILES.get(r.url);",
+		"if (!f || r.mode === 'navigate') return;",
+		"crypto.subtle.digest('SHA-256', buf)",
+		"caches.match(url, { cacheName: CACHE })",
+		"n.indexOf(PREFIX) === 0 && n !== CACHE",
+		"await self.skipWaiting();",
+		"await self.clients.claim();",
+		"if (!buf) return Response.error();",
+		"[['Content-Type', SHELL.document.type]].concat(SHELL.document.headers)",
+		"[['Content-Type', f.type], ['Cache-Control', 'no-store'], ['X-Content-Type-Options', 'nosniff']]",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("the shell's worker lacks %q", want)
+		}
+	}
+	// The script as a listener serves it parses (node, where installed).
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Log("node not installed: the served script isn't parsed")
+		return
+	}
+	s := phoneServer(t)
+	served := doPhone(s.PhoneHandler(pairedPhone()), "GET", PhoneShellWorkerPath, "", withSession, sw).Body.Bytes()
+	path := filepath.Join(t.TempDir(), "worker.js")
+	if err := os.WriteFile(path, served, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, "--check", path).CombinedOutput(); err != nil {
+		t.Errorf("the served script doesn't parse: %v\n%s", err, out)
+	}
+}
+
+// The phone origin's two worker pairs are one line in each page script
+// that polices registrations, the same in all three and the same as the
+// server's paths; no other static script names the shell's path. And
+// the shell's script reads nothing of its URL, draws only text and
+// registers only the shell's pair.
+func TestWorkerPairsAgree(t *testing.T) {
+	want := "[['" + PhoneWorkerPath + "', '" + PhoneWorkerScope + "'], ['" + PhoneShellWorkerPath + "', '" + PhoneShellPath + "']]"
+	line := regexp.MustCompile(`(?m)^\s*var WORKER_PAIRS = (.*);$`)
+	for _, name := range []string{"notify.js", "app.js", "shell.js"} {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := line.FindAllStringSubmatch(string(b), -1)
+		if len(m) != 1 || m[0][1] != want {
+			t.Errorf("%s: WORKER_PAIRS %v, want %s", name, m, want)
+		}
+	}
 	scripts, err := fs.Glob(assets.Static, "static/*.js")
 	if err != nil || len(scripts) < 10 {
 		t.Fatalf("static scripts: %d, %v", len(scripts), err)
@@ -318,9 +528,42 @@ func TestPhoneShellWorker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(b), "/phone/app/") {
-			t.Errorf("%s names the shell's worker", name)
+		switch name {
+		case "static/notify.js", "static/app.js", "static/shell.js":
+			continue
 		}
+		if strings.Contains(string(b), "/phone/app/") {
+			t.Errorf("%s names the shell's path", name)
+		}
+	}
+	b, err := webStatic("shell.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := stripComments(string(b))
+	for _, bad := range []string{"location.hash", "location.search", "location.href", "location.pathname", "innerHTML", "outerHTML", "insertAdjacentHTML",
+		"document.write", "fetch(", "XMLHttpRequest", "indexedDB", "localStorage", "caches", "eval", "Function("} {
+		if strings.Contains(code, bad) {
+			t.Errorf("shell.js says %q", bad)
+		}
+	}
+	for _, want := range []string{
+		"if (navigator.standalone !== true) return false;",
+		"if (ref === '') return true;",
+		"return new URL(ref).origin === origin;",
+		"location.replace('/');",
+		"var SHELL_WORKER = WORKER_PAIRS[1];",
+		"sw.register(SHELL_WORKER[0], { scope: SHELL_WORKER[1], updateViaCache: 'none' })",
+		"return reg.update();",
+		"if (!pending || fingers > 0 || reloading) return;",
+		".textContent = ",
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("shell.js lacks %q", want)
+		}
+	}
+	if strings.Count(code, ".register(") != 1 {
+		t.Error("shell.js registers more than its own worker")
 	}
 }
 
@@ -386,10 +629,11 @@ func TestShellWorkerGate(t *testing.T) {
 // a client daemon's matcher answer none of them.
 func TestPhoneShellOnlyOnPhone(t *testing.T) {
 	s := newServer(t)
-	files, err := shellAssets()
+	sh, err := embeddedShell()
 	if err != nil {
 		t.Fatal(err)
 	}
+	files := sh.files
 	targets := []string{PhoneShellPath, PhoneShellPath + "shell.css?v=" + files["shell.css"].sum, PhoneShellPath + "shell.js?v=" + files["shell.js"].sum,
 		PhoneManifestPath, PhoneShellWorkerPath}
 	client := ClientRoutes(func(*Route) http.Handler { return http.NotFoundHandler() })
@@ -418,10 +662,11 @@ func TestPhoneShellOnlyOnPhone(t *testing.T) {
 func TestPhoneShellOneURL(t *testing.T) {
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
-	files, err := shellAssets()
+	sh, err := embeddedShell()
 	if err != nil {
 		t.Fatal(err)
 	}
+	files := sh.files
 	v := "?v=" + files["shell.css"].sum
 	for _, target := range []string{
 		PhoneShellPath + "?x=1", PhoneShellPath + "?", "/phone/%61pp/",

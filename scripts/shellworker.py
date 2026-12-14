@@ -1,0 +1,177 @@
+"""Drive WebKitGTK for TestShellWorkerBrowser (internal/web,
+docs/phone-local.md "As built: 1b"): the test decides every step and
+every check; this only does what each line on stdin says and answers one
+line on stdout. The same protocol as scripts/shellworker.mjs.
+
+    python3 -I shellworker.py <origin> <cookie>
+
+The test runs this inside namespaces of its own (user, network, mount,
+pid) whose only network is their loopback, on a private broadwayd, as
+testdata/hostile/run.sh runs WebKit. origin is the test's phone listener
+(https://127.0.0.1:<port>), whose certificate errors are ignored; every
+other host goes to a proxy that isn't there. The data is ephemeral.
+
+A request is {id, op, ...}: standalone {on} (navigator.standalone true in
+every new document, before its scripts, or not), navigate {url} (answers
+at the main frame's next finished load), eval {js} (an expression,
+awaited), loads (finished main-frame loads since the last navigate
+began), quit. touch and fromWorker are Chromium's alone: this engine
+answers them as unsupported, and the test records that part as skipped.
+"""
+
+import json
+import os
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+gi.require_version("Soup", "3.0")
+from gi.repository import GLib, Gtk, Soup, WebKit2  # noqa: E402
+
+origin, cookie = sys.argv[1], sys.argv[2]
+
+# A broadway display with no client has no resolution (webkit.py).
+Gtk.Settings.get_default().set_property("gtk-xft-dpi", 96 * 1024)
+
+data = WebKit2.WebsiteDataManager.new_ephemeral()
+data.set_tls_errors_policy(WebKit2.TLSErrorsPolicy.IGNORE)
+data.set_network_proxy_settings(
+    WebKit2.NetworkProxyMode.CUSTOM,
+    WebKit2.NetworkProxySettings.new("http://127.0.0.1:9", ["127.0.0.1"]),
+)
+context = WebKit2.WebContext.new_with_website_data_manager(data)
+
+settings = WebKit2.Settings()
+settings.set_enable_javascript(True)
+settings.set_enable_dns_prefetching(False)
+settings.set_enable_hyperlink_auditing(False)
+settings.set_enable_page_cache(False)
+settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
+
+content = WebKit2.UserContentManager()
+view = WebKit2.WebView(web_context=context, settings=settings, user_content_manager=content)
+window = Gtk.OffscreenWindow()
+window.set_default_size(390, 844)
+window.add(view)
+window.show_all()
+
+STANDALONE = "Object.defineProperty(Navigator.prototype, 'standalone', { get() { return true; }, configurable: true });"
+state = {"loads": 0, "nav": None, "failed": None, "timer": 0}
+
+
+def out(m):
+    sys.stdout.write(json.dumps(m) + "\n")
+    sys.stdout.flush()
+
+
+def answer(rid, value=None, error=None):
+    if error is None:
+        out({"id": rid, "ok": True, "value": value})
+    else:
+        out({"id": rid, "ok": False, "error": error})
+
+
+def load_changed(v, event):
+    if event != WebKit2.LoadEvent.FINISHED:
+        return
+    state["loads"] += 1
+    rid = state["nav"]
+    if rid is not None:
+        state["nav"] = None
+        GLib.source_remove(state["timer"])
+        answer(rid, {"errorText": state["failed"]} if state["failed"] else {})
+
+
+def load_failed(v, event, uri, error):
+    state["failed"] = error.message
+    return False
+
+
+view.connect("load-changed", load_changed)
+view.connect("load-failed", load_failed)
+view.connect("web-process-terminated", lambda v, why: (out({"ok": False, "error": "web process ended: %s" % why}), Gtk.main_quit()))
+
+
+def nav_timeout(rid):
+    if state["nav"] == rid:
+        state["nav"] = None
+        answer(rid, error="no load within 20s")
+    return False
+
+
+def evaluated(v, res, rid):
+    try:
+        got = v.call_async_javascript_function_finish(res)
+    except GLib.Error as e:
+        answer(rid, error="eval: " + e.message)
+        return
+    if got is None or got.is_undefined() or got.is_null():
+        answer(rid, None)
+        return
+    try:
+        answer(rid, json.loads(got.to_json(0)))
+    except Exception as e:  # a value JSON can't carry
+        answer(rid, error="eval: " + str(e))
+
+
+def handle(req):
+    rid, op = req.get("id"), req.get("op")
+    if op == "standalone":
+        content.remove_all_scripts()
+        if req.get("on"):
+            content.add_script(WebKit2.UserScript.new(STANDALONE, WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                                                      WebKit2.UserScriptInjectionTime.START, None, None))
+        answer(rid)
+    elif op == "navigate":
+        state["loads"], state["failed"], state["nav"] = 0, None, rid
+        state["timer"] = GLib.timeout_add_seconds(20, nav_timeout, rid)
+        view.load_uri(req["url"])
+    elif op == "eval":
+        view.call_async_javascript_function("return (" + req["js"] + ");", -1, None, None, None, None, evaluated, rid)
+    elif op == "loads":
+        answer(rid, state["loads"])
+    elif op == "quit":
+        answer(rid)
+        Gtk.main_quit()
+    elif op in ("touch", "fromWorker"):
+        answer(rid, error="unsupported in WebKitGTK")
+    else:
+        answer(rid, error="no op %s" % op)
+
+
+buf = b""
+
+
+def readable(fd, cond):
+    global buf
+    chunk = os.read(fd, 65536)
+    if not chunk:
+        Gtk.main_quit()
+        return False
+    buf += chunk
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        if line.strip():
+            handle(json.loads(line))
+    return True
+
+
+def cookie_set(cm, res):
+    try:
+        cm.add_cookie_finish(res)
+    except GLib.Error as e:
+        out({"ok": False, "error": "cookie: " + e.message})
+        Gtk.main_quit()
+        return
+    GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, readable)
+    out({"ready": True})
+
+
+c = Soup.Cookie.new("__Host-pneu-phone", cookie, "127.0.0.1", "/", -1)
+c.set_secure(True)
+c.set_http_only(True)
+c.set_same_site_policy(Soup.SameSitePolicy.STRICT)
+data.get_cookie_manager().add_cookie(c, None, cookie_set)
+Gtk.main()

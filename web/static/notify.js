@@ -3,12 +3,14 @@
 // (base.html); the desk never does, and its page unregisters every
 // service worker it finds (app.js).
 //
-// The page carries the one allowed worker script and its scope (body
-// data-worker, data-worker-scope). Each time it opens it unregisters any
-// registration that isn't exactly that script at that scope, and says so
-// on the sync line; asks the allowed one to update; and hands the server
-// the subscription its browser holds, if any (the same one is nothing
-// new to the server). Turning notifications on happens only from a tap:
+// The phone's origin has two workers, WORKER_PAIRS: the push worker and
+// the local inbox's shell's (docs/phone-local.md, "As built: 1b"). A
+// phone page carries the push pair (body data-worker, data-worker-scope),
+// which says it is one. Each time it opens it unregisters any
+// registration that isn't exactly one of the two pairs, and says so on
+// the sync line; asks the push one to update; and hands the server the
+// subscription its browser holds, if any (the same one is nothing new to
+// the server). The shell's registration is the shell's to update. Turning notifications on happens only from a tap:
 // iOS lets only a tap ask for the permission. The server never learns
 // more than the subscription itself, and the page never shows its
 // endpoint.
@@ -17,6 +19,11 @@
 // start and the sheet's wiring are the browser's.
 (function (root) {
   'use strict';
+
+  // The phone origin's two workers, [script, scope]: the push worker's
+  // and the shell's. app.js and shell.js carry the same line, and a Go
+  // test fails if the three differ.
+  var WORKER_PAIRS = [['/phone/push/worker.js', '/phone/push/'], ['/phone/app/worker.js', '/phone/app/']];
 
   // scriptsOf is every script a registration runs or is about to: one
   // for each of its populated slots ('' for a slot without a URL).
@@ -29,15 +36,18 @@
     return out;
   }
 
-  // stray is every registration that isn't exactly the allowed script at
-  // the allowed scope (both absolute URLs) in every slot, a waiting or
-  // installing worker as much as the active one; one with no worker at
-  // all, and with no allowed pair (a page that carries none) every one.
+  // stray is every registration that isn't exactly one allowed pair's
+  // script at that pair's scope (allowed: a list of {script, scope}, both
+  // absolute URLs) in every slot, a waiting or installing worker as much
+  // as the active one; one with no worker at all, and with no allowed
+  // pairs (a page that carries none) every one.
   function stray(regs, allowed) {
+    var pairs = Array.isArray(allowed) ? allowed.filter(function (p) { return p && p.script && p.scope; }) : [];
     return (regs || []).filter(function (r) {
-      if (!allowed || !allowed.script || !allowed.scope || r.scope !== allowed.scope) return true;
       var scripts = scriptsOf(r);
-      return !scripts.length || scripts.some(function (s) { return s !== allowed.script; });
+      return !scripts.length || !pairs.some(function (p) {
+        return r.scope === p.scope && scripts.every(function (s) { return s === p.script; });
+      });
     });
   }
 
@@ -147,7 +157,7 @@
     return out;
   }
 
-  var N = { stray: stray, view: view, b64: b64, unb64: unb64, scriptsOf: scriptsOf, waitText: waitText };
+  var N = { stray: stray, view: view, b64: b64, unb64: unb64, scriptsOf: scriptsOf, waitText: waitText, pairs: WORKER_PAIRS };
 
   if (typeof module === 'object' && module.exports) {
     module.exports = N;
@@ -160,7 +170,7 @@
   var sw = root.navigator && root.navigator.serviceWorker;
   var state = null;      // the server's last view
   var opts = { supported: false, hasSub: null };
-  var reg = null;        // the allowed registration, once found or made
+  var reg = null;        // the push worker's registration, once found or made
   var policy = null;     // the worker's answer to the policy probe
   var listeners = [];
 
@@ -168,12 +178,14 @@
     return !!(sw && root.PushManager && root.Notification && typeof sw.register === 'function');
   }
 
+  // allowed is the two pairs as absolute URLs, the push worker's first,
+  // on a page that carries the push pair; null on any other.
   function allowed() {
     var d = document.body.dataset;
-    if (!d.worker || !d.workerScope) return null;
+    if (d.worker !== WORKER_PAIRS[0][0] || d.workerScope !== WORKER_PAIRS[0][1]) return null;
     // The document's own origin (a srcdoc frame's location says about:srcdoc).
     var o = root.origin || location.origin;
-    return { script: new URL(d.worker, o).href, scope: new URL(d.workerScope, o).href };
+    return WORKER_PAIRS.map(function (p) { return { script: new URL(p[0], o).href, scope: new URL(p[1], o).href }; });
   }
 
   function changed() {
@@ -293,7 +305,7 @@
     var a = allowed();
     if (!supported() || !a) return;
     var perm = root.Notification.requestPermission();
-    var made = sw.register(a.script, { scope: a.scope, updateViaCache: 'none' });
+    var made = sw.register(a[0].script, { scope: a[0].scope, updateViaCache: 'none' });
     step('Turning on…', Promise.all([perm, made]).then(function (got) {
       if (got[0] !== 'granted') { changed(); return; }
       reg = got[1];
@@ -337,8 +349,9 @@
     }));
   }
 
-  // start runs as the page opens: the scoped tripwire, then the allowed
-  // registration's update and the subscription it holds handed over.
+  // start runs as the page opens: the scoped tripwire, then the push
+  // registration's update and the subscription it holds handed over. The
+  // shell's registration is left as it is.
   // onStray hears, once they have answered, how many stray registrations
   // were removed and how many weren't ({removed, failed}).
   function start(onStray) {
@@ -357,7 +370,7 @@
       out = stray(all, a);
       if (out.length) return root.Pneu.link.unregisterAll(out).then(onStray);
     }).then(function () {
-      reg = all.filter(function (r) { return out.indexOf(r) < 0; })[0] || null;
+      reg = all.filter(function (r) { return out.indexOf(r) < 0 && r.scope === a[0].scope; })[0] || null;
       if (!reg) { opts.hasSub = false; return fetchState(); }
       reg.update().catch(function () { /* the next open tries again */ });
       probe(reg);

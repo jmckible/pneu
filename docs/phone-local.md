@@ -506,8 +506,10 @@ logic yet: the route serves a shell that says so.
 (`internal/phonelab/static/worker.js`), with the review's changes: an
 asset is answered only with bytes matching the hash its URL names, from
 cache or network; the page reloads on a new controller. The shell page:
-the copy's store with its erase generation, the shell's own admission
-check, fixture rows drawn as text, "erase this phone's copy". A shell
+the shell's own admission check, and a line saying where the launch
+came from. The copy's store and "erase this phone's copy" moved to step
+2: nothing writes a copy until the snapshot exists, so a store built now
+would need an invented row format. A shell
 file is a table entry and a line in `shellFiles`; `phone-tokens.css` is
 the third when it exists, and until then the shell uses system colours. `notify.js`
 and app.js's tripwire allow exactly the two script and scope pairs. A
@@ -524,7 +526,9 @@ is tested against a build without the routes.
 
 **2. The snapshot.** The shared list data out of `read.go`, the route,
 its hash in the check-in, compared with the page's output on the same
-fixtures. Its row fields are listed under "The design"; the shell's list is the
+fixtures. The copy's store with its erase generation ("The copy") and
+"erase this phone's copy", moved here from 1b: the snapshot is the first
+thing to write into it. Its row fields are listed under "The design"; the shell's list is the
 first place `ios-design`'s look lands.
 
 **3. Reconciling and actions,** with the list's chrome, the row sheet,
@@ -605,3 +609,73 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   `phone-worker` to the push worker's route and `phone-shell-worker` to
   this one. The push worker's route, script, policy and scope are
   unchanged.
+
+## As built: 1b
+
+The shell's worker and the page that registers it. Still no mail: one
+line says whether the launch came from the phone, and a link to `/`.
+
+- **The manifest.** The server writes it into the worker at one marked
+  place (`shellSet.workerScript`), per listener: for `/phone/app/` and
+  each shell file at its `?v=` URL, the SHA-256 and type of its bytes;
+  for the document, every header it goes out with, made by applying
+  `phone-shell` for that origin, less `Pneu-Instance` (a process's), plus
+  `no-store`, so the policy has one source; and a version, the SHA-256 of
+  the script's template and all of that, so any changed byte is a new
+  version and a new cache (`TestShellWorkerManifest`: each hash is what
+  its URL serves, the headers what the server sends, the same bytes on
+  every request).
+- **Install** fetches every URL with `cache: 'no-store'`, same-origin
+  credentials and `redirect: 'error'`, takes only a 200 `basic` answer
+  whose bytes hash as listed, and stores them under `pneu-shell-<version>`
+  only once all have: one wrong file rejects the install, and the old
+  version keeps launching. Then `skipWaiting`; activate deletes only its
+  own prefix's other caches, and claims.
+- **Fetch** answers only a GET navigation (mode `navigate`, destination
+  `document`) to exactly the origin's `/phone/app/`, and a GET that isn't
+  a navigation of a listed file at its exact URL. Anything else returns
+  before `respondWith`, nothing of the request read. Every answer is
+  re-hashed from the cache and built anew with the script's headers. A
+  file whose entry is missing or wrong comes from the network past the
+  HTTP cache under the same hash, or is `Response.error()`, so a document
+  never runs a script its URL doesn't name; the document falls through to
+  `fetch(request)`, the server's own answer. No other listener, no
+  `importScripts`, eval, IndexedDB or message (`TestShellWorkerScript`,
+  which also parses the served script).
+- **The page** (`shell.js`) shows itself only with `navigator.standalone
+  === true` and a referrer empty or its own origin's, reading nothing of
+  its URL; otherwise `location.replace('/')`: the part of admission a
+  worker can't do. Its `main` is `hidden` until the script runs.
+- **Worker policing.** Before registering, every registration that isn't
+  exactly one of the two `[script, scope]` pairs in every populated slot
+  is unregistered, each awaited; then `register(..., {scope:
+  '/phone/app/', updateViaCache: 'none'})` and `update()` on every load.
+  The pairs are one line, `WORKER_PAIRS`, in notify.js, app.js and
+  shell.js (`TestWorkerPairsAgree`). notify.js allows both on a page
+  carrying the push pair and updates only the push one; app.js does the
+  same on a phone page without notify.js and removes everything off the
+  phone. So `/` never removes the shell's worker.
+- **A new controller reloads** once, only if there was one before (the
+  first claim serves the same shell), never with a finger down.
+- **The seam:** `Server.shell`, an atomic pointer `New` sets from the
+  embedded files, which nothing a request reaches writes. A test stores
+  a `buildShell` of other bytes, or of a file changed under its old hash.
+- **In a browser:** `PNEU_SHELL_BROWSER=chromium,webkit go test -count=1
+  -v -run '^TestShellWorkerBrowser$' ./internal/web` (skipped without the
+  variable, an engine skipped when it isn't installed). The phone handler
+  on the fixture mail behind a stand-in guard, over TLS at
+  `https://127.0.0.1:<port>`, stopped and started on the same port;
+  `scripts/shellworker.mjs` drives Chromium, `.py` WebKitGTK in
+  namespaces of its own, as the corpus runs it. Nine checks
+  pass in Chromium 159 and WebKitGTK 2.54: it installs and controls
+  the next load; launches with the server stopped; never serves a
+  tampered cache entry; the shell's other requests (a POST body, a header
+  of the page's) and a navigation to `/` reach the server as sent; `/`
+  keeps the shell's registration; a third one made by hand goes, by the
+  shell and by `/`; a new version takes over with one reload, held under
+  a finger (Chromium: WebKitGTK has no touch input, and says so); a
+  version with a wrong hash never installs and the old shell launches
+  offline; without `navigator.standalone`, or from another origin, the
+  shell goes to `/`.
+- **Not yet:** the corpus's worker load doesn't cover the shell's worker
+  (its harness is another branch's now). The store and erase are step 2.

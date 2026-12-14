@@ -3961,23 +3961,36 @@
   var workers = null;  // service workers found on this origin: {removed, failed}
 
   // A service worker on pneu's origin (docs/client.md R4; docs/phone.md,
-  // "The service worker"). The desk's AppCSP has worker-src 'none', so
-  // pneu never registers one there, and finding one means something else
-  // did: every one is unregistered. The phone's page carries the one
-  // allowed script and scope, and notify.js unregisters any registration
-  // that isn't exactly that (a phone page without notify.js unregisters
-  // them all). Either way the line says so: a worker that served this
-  // page could have served this script too, so this is a tripwire after
-  // the reset, not the reset.
+  // "The service worker"; docs/phone-local.md, "As built: 1b"). The
+  // desk's AppCSP has worker-src 'none', so pneu never registers one
+  // there, and finding one means something else did: every one is
+  // unregistered. The phone's origin has two, WORKER_PAIRS, and notify.js
+  // unregisters any registration that isn't exactly one of them in every
+  // slot (a phone page without notify.js does the same here). Either way
+  // the line says so: a worker that served this page could have served
+  // this script too, so this is a tripwire after the reset, not the reset.
+  // notify.js and shell.js carry the same line, and a Go test fails if
+  // the three differ.
+  var WORKER_PAIRS = [['/phone/push/worker.js', '/phone/push/'], ['/phone/app/worker.js', '/phone/app/']];
   var notify = phone ? Pneu.notify || null : null; // notify.js, the phone's page only
   function foundWorkers(w) {
     workers = w;
     renderLine();
   }
+  // phoneWorker: r is exactly one of the phone's pairs, its scope and the
+  // script of every populated slot.
+  function phoneWorker(r) {
+    var scripts = ['active', 'waiting', 'installing'].map(function (k) { return r[k]; }).filter(Boolean)
+      .map(function (w) { return typeof w.scriptURL === 'string' ? w.scriptURL : ''; });
+    return scripts.length > 0 && WORKER_PAIRS.some(function (p) {
+      return r.scope === location.origin + p[1] && scripts.every(function (u) { return u === location.origin + p[0]; });
+    });
+  }
   if (notify) notify.start(foundWorkers);
   else if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
     navigator.serviceWorker.getRegistrations().then(function (regs) {
-      if (!regs || !regs.length) return;
+      regs = (regs || []).filter(function (r) { return !phone || !phoneWorker(r); });
+      if (!regs.length) return;
       if (lk) return lk.unregisterAll(regs).then(foundWorkers);
       regs.forEach(function (r) { r.unregister(); });
     }).catch(function () { /* no answer: nothing to say */ });

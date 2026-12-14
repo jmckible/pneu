@@ -5,8 +5,13 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -14,9 +19,10 @@ import (
 )
 
 // The local inbox's shell on the phone (docs/phone-local.md, "As built:
-// 1a"): a mail-free page at PhoneShellPath, its stylesheet and script
-// named by hash, the web app manifest, and a second worker script, inert
-// until 1b. Every route is PhoneOnly.
+// 1a" and "As built: 1b"): a mail-free page at PhoneShellPath, its
+// stylesheet and script named by hash, the web app manifest, and a second
+// worker script, which answers the shell's launch and files from the
+// phone. Every route is PhoneOnly.
 const (
 	// PhoneShellPath is the shell's page, the manifest's start_url.
 	PhoneShellPath = "/phone/app/"
@@ -49,43 +55,165 @@ type shellFile struct {
 	ctype, sum string
 }
 
-// shellAssets is shellFiles as embedded, built once.
-var shellAssets = sync.OnceValues(func() (map[string]*shellFile, error) {
-	out := map[string]*shellFile{}
-	for name, ctype := range shellFiles {
+// shellSet is one build of the shell: its files and the document that
+// links them by hash. The server holds one (Server.shell), set in New
+// from the embedded files (embeddedShell); nothing a request reaches
+// changes it. A test builds another (buildShell) to stand in for a
+// later build.
+type shellSet struct {
+	files map[string]*shellFile
+	page  []byte
+}
+
+// embeddedShell is the shell as this binary embeds it, built once.
+var embeddedShell = sync.OnceValues(func() (*shellSet, error) {
+	raw := map[string][]byte{}
+	for name := range shellFiles {
 		b, err := fs.ReadFile(assets.Static, "static/"+name)
 		if err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256(b)
-		out[name] = &shellFile{raw: b, ctype: ctype, sum: hex.EncodeToString(sum[:])}
+		raw[name] = b
 	}
-	return out, nil
+	return buildShell(raw)
 })
 
-// shellAssetURL is a shell file's one URL.
-func shellAssetURL(f *shellFile, name string) string {
-	return PhoneShellPath + name + "?v=" + f.sum
-}
-
-// shellPage is the shell document, rendered once: the same bytes for
-// every request and every phone in one build (1b's worker hashes it), so
-// it carries no origin, generation, account or session.
-var shellPage = sync.OnceValues(func() ([]byte, error) {
-	files, err := shellAssets()
-	if err != nil {
-		return nil, err
+// buildShell is the shell made of raw, one entry for each of shellFiles:
+// the files hashed and the document rendered, once. The document is the
+// same bytes for every request and every phone (the worker holds its
+// hash), so it carries no origin, generation, account or session.
+func buildShell(raw map[string][]byte) (*shellSet, error) {
+	files := map[string]*shellFile{}
+	for name, ctype := range shellFiles {
+		b, ok := raw[name]
+		if !ok {
+			return nil, fmt.Errorf("shell: no %s", name)
+		}
+		sum := sha256.Sum256(b)
+		files[name] = &shellFile{raw: b, ctype: ctype, sum: hex.EncodeToString(sum[:])}
 	}
 	t, err := parseTemplate("base.html", "shell.html")
 	if err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
-	err = t.ExecuteTemplate(&b, "shell", struct{ CSS, JS string }{
+	if err := t.ExecuteTemplate(&b, "shell", struct{ CSS, JS string }{
 		shellAssetURL(files["shell.css"], "shell.css"), shellAssetURL(files["shell.js"], "shell.js"),
-	})
-	return b.Bytes(), err
-})
+	}); err != nil {
+		return nil, err
+	}
+	return &shellSet{files: files, page: b.Bytes()}, nil
+}
+
+// shellAssetURL is a shell file's one URL.
+func shellAssetURL(f *shellFile, name string) string {
+	return PhoneShellPath + name + "?v=" + f.sum
+}
+
+// currentShell is the shell this server serves: the embedded one (New), or
+// for a Server built without New, the embedded one all the same.
+func (s *Server) currentShell() *shellSet {
+	if sh := s.shell.Load(); sh != nil {
+		return sh
+	}
+	sh, _ := embeddedShell()
+	return sh
+}
+
+// shellManifest is what the shell's worker is told (shell-worker.js,
+// SHELL): every URL it may answer, with the SHA-256 and type of the only
+// bytes it may answer with, the headers it sends with the document, and a
+// version that changes with any of it or with the script itself.
+type shellManifest struct {
+	Version  string       `json:"version"`
+	Document shellEntry   `json:"document"`
+	Files    []shellEntry `json:"files"`
+}
+
+// shellEntry is one URL the worker answers: a path, with the query that
+// names a file's hash.
+type shellEntry struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Type   string `json:"type"`
+	// Headers, the document's alone: every header it goes out with but
+	// its type, as [name, value] pairs sorted by name.
+	Headers [][2]string `json:"headers,omitempty"`
+}
+
+// shellDocType is the shell document's Content-Type, from the server and
+// from the worker.
+const shellDocType = "text/html; charset=utf-8"
+
+// shellDocHeaders are the headers the shell document goes out with on the
+// listener at origin, but its type and length: phone-shell's, applied as
+// the policy writer applies them, less Pneu-Instance (a process's, where
+// the worker's copy lasts a build), and no-store. The policy has one
+// source; the worker sends what it says.
+func shellDocHeaders(origin string) ([][2]string, error) {
+	h := http.Header{}
+	if err := PolicyPhoneShell.apply(h, origin); err != nil {
+		return nil, err
+	}
+	h.Del(InstanceHeader)
+	h.Set("Cache-Control", string(CacheNoStore))
+	var out [][2]string
+	for _, k := range slices.Sorted(maps.Keys(h)) {
+		for _, v := range h[k] {
+			out = append(out, [2]string{k, v})
+		}
+	}
+	return out, nil
+}
+
+// manifest is the shell's manifest on the listener at origin. Its version
+// is the SHA-256 of the worker's own template and everything else the
+// manifest says, so a changed byte of any shell file, the document, its
+// headers or the script is a new version.
+func (sh *shellSet) manifest(origin string) (shellManifest, error) {
+	headers, err := shellDocHeaders(origin)
+	if err != nil {
+		return shellManifest{}, err
+	}
+	sum := sha256.Sum256(sh.page)
+	m := shellManifest{Document: shellEntry{URL: PhoneShellPath, SHA256: hex.EncodeToString(sum[:]), Type: shellDocType, Headers: headers}}
+	for _, name := range slices.Sorted(maps.Keys(sh.files)) {
+		f := sh.files[name]
+		m.Files = append(m.Files, shellEntry{URL: shellAssetURL(f, name), SHA256: f.sum, Type: f.ctype})
+	}
+	body, err := json.Marshal(m)
+	if err != nil {
+		return shellManifest{}, err
+	}
+	v := sha256.New()
+	v.Write(shellWorkerJS)
+	v.Write([]byte{0})
+	v.Write(body)
+	m.Version = hex.EncodeToString(v.Sum(nil))
+	return m, nil
+}
+
+// shellWorkerMark is where the manifest goes in shell-worker.js: the one
+// place it appears.
+const shellWorkerMark = "/*SHELL*/null"
+
+// workerScript is the shell's worker script on the listener at origin:
+// shell-worker.js with the manifest in place of shellWorkerMark. The
+// same bytes for every request on one listener in one build.
+func (sh *shellSet) workerScript(origin string) ([]byte, error) {
+	m, err := sh.manifest(origin)
+	if err != nil {
+		return nil, err
+	}
+	j, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Count(shellWorkerJS, []byte(shellWorkerMark)) != 1 {
+		return nil, errors.New("shell worker: no single place for the manifest")
+	}
+	return bytes.Replace(shellWorkerJS, []byte(shellWorkerMark), j, 1), nil
+}
 
 // phoneShell is the shell to a phone holding its session; without one
 // the gate answers (phoneGate). Only at its path as spelled, with no
@@ -96,13 +224,14 @@ func (s *Server) phoneShell(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	b, err := shellPage()
-	if err != nil {
+	sh := s.currentShell()
+	if sh == nil {
 		http.Error(w, "no shell", http.StatusInternalServerError)
 		return
 	}
+	b := sh.page
 	usePolicy(w, PolicyPhoneShell)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Type", shellDocType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	if r.Method != http.MethodHead {
 		w.Write(b)
@@ -119,10 +248,12 @@ func (s *Server) phoneShell(w http.ResponseWriter, r *http.Request) {
 // the answer is the whole file, never a 206, which a pinned cache would
 // keep a piece of.
 func shellAsset(name string) func(*Server) http.Handler {
-	return handler(func(_ *Server, w http.ResponseWriter, r *http.Request) {
-		files, err := shellAssets()
-		f := files[name]
-		if err != nil || f == nil || r.URL.EscapedPath() != PhoneShellPath+name || r.URL.RawQuery != "v="+f.sum {
+	return handler(func(s *Server, w http.ResponseWriter, r *http.Request) {
+		var f *shellFile
+		if sh := s.currentShell(); sh != nil {
+			f = sh.files[name]
+		}
+		if f == nil || r.URL.EscapedPath() != PhoneShellPath+name || r.URL.RawQuery != "v="+f.sum {
 			http.NotFound(w, r)
 			return
 		}
@@ -142,10 +273,23 @@ func (s *Server) phoneManifestFile(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(phoneManifest))
 }
 
-// phoneShellWorker is the shell's worker script, under its own class.
-// routed has let only a request carrying Service-Worker: script reach it.
+// phoneShellWorker is the shell's worker script for this listener's
+// origin, under its own class. routed has let only a request carrying
+// Service-Worker: script reach it.
 func (s *Server) phoneShellWorker(w http.ResponseWriter, r *http.Request) {
+	p, ok := phoneOf(r)
+	sh := s.currentShell()
+	if !ok || p.origin == "" || sh == nil {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := sh.workerScript(p.origin)
+	if err != nil {
+		http.Error(w, "no worker", http.StatusInternalServerError)
+		return
+	}
 	usePolicy(w, PolicyPhoneShellWorker)
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	w.Write(shellWorkerJS)
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.Write(b)
 }

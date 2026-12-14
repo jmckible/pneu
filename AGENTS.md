@@ -118,7 +118,7 @@ here does, and a new area rule goes there, not here.
   `phone-pair`, `phone-app`, `phone-compose`, `phone-worker`,
   `phone-shell`, `phone-shell-worker`; `phone-app`
   and `phone-compose` are what `app` and `compose` become on the phone
-  listener, their `worker-src` the one worker script's absolute URL,
+  listener, their `worker-src` the push worker script's absolute URL,
   built from the guard's host; `phone-worker` is `default-src 'none'`,
   that script's alone), applied at
   the final header write (1xx writes are swallowed) and named in
@@ -200,7 +200,7 @@ here does, and a new area rule goes there, not here.
   names nothing the frame needs, and no service worker on the desk or the
   link (one would outlive the page and any fix). Never add `default-src`,
   `img-src`, `style-src` or `font-src` to it. The phone's twins differ
-  only in naming the phone's one worker in `worker-src` (below).
+  only in naming the phone's push worker in `worker-src` (below).
 - `/open?nonce=N` takes a single-use nonce from `~/.local/state/pneu/launch`,
   written by the server at startup and rotated on every successful open. The
   install token stays in the token file and the cookie; never log or print it.

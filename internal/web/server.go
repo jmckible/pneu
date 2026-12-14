@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jmckible/pneu/internal/attention"
@@ -150,6 +151,10 @@ type Server struct {
 	scans scans
 	// onLabel runs right after a page reads its label; tests only.
 	onLabel func()
+	// shell is the local inbox's shell the phone listener serves
+	// (shell.go): the embedded one, stored by New. Only a test stores
+	// another.
+	shell atomic.Pointer[shellSet]
 }
 
 // New wires the route table (routes.go). host is the exact Host header to accept
@@ -163,7 +168,8 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := shellPage(); err != nil {
+	shell, err := embeddedShell()
+	if err != nil {
 		return nil, err
 	}
 	s := &Server{
@@ -185,6 +191,7 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 		attnQueue:  make(chan struct{}, attnQueued),
 		view:       viewGen{epoch: newEpoch()},
 	}
+	s.shell.Store(shell)
 	for i, a := range accounts {
 		s.byName[a.Name] = a
 		s.order[a.Name] = i
