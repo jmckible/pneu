@@ -446,17 +446,52 @@ Web Push through to notifications about mail (docs/phone.md's own build
 order, steps 1 to 5; each "As built" section there says what was taken
 and why). A session picking this up starts here.
 
-**Local inbox on the phone** (2026-12-14). The next phone experiment
-is [docs/phone-local.md](docs/phone-local.md). Its step 0 is built: the
-launch lab (`scripts/phonelab`, `internal/phonelab`), invented rows
-opened three ways from the Home Screen, each load timing itself. Three
-sittings on the owner's iPhone say go for the worker design and close
-the browser-cache route (the doc has the numbers). Its four decisions
-are taken and the design has had its Codex review, folded in. Next is
-its build step 1a, from that doc's "The design" and "Build order", in a
-worktree: sessions `ios-design` and `trackers` share the checkout. The
-push-only worker rules above and in docs/agents/phone.md still describe
-the shipped app.
+**Local inbox on the phone** (2026-12-14). The phone experiment under
+way is [docs/phone-local.md](docs/phone-local.md): a mail-free shell at
+`/phone/app/` that a second service worker serves from the phone, with
+the first page of Inbox kept locally. Its step 0 (the launch lab,
+`scripts/phonelab`) and its four decisions are done, and so are build
+pieces 1a (the shell's routes, policy classes and the two-path worker
+gate) and 1b (the worker, the shell page that registers and admits
+itself, the two-pair rule in the page scripts, a browser lifecycle test
+and the corpus's worker checks). Both are on main and in the running
+service; nothing on the owner's phone uses them until a new icon is
+made at step 4. The doc's "As built: 1a" and "As built: 1b" say what
+holds and which test holds it.
+
+Next is 1c, the check-in (the doc's "The check-in" and "Build order"),
+then 2 (the snapshot, the store and the list, in the look of
+docs/phone-native.md), 3 and 4. How it has been built, and should go on:
+
+- In the worktree `../pneu-local` on branch `phone-local`, rebased onto
+  main and landed by `git merge --ff-only`; then rebuild and restart
+  the service. Sessions `trackers` (remote images on the phone next:
+  the `/img` routes gain `Phone`, and the corpus's harness pages) and
+  `ios-design` (the look outside the shell; `web/static/phone-tokens.css`
+  becomes the shell's third file when it reaches main) share the
+  checkout: tell each what a piece touches before it starts, and send
+  the hash when it lands.
+- One fresh Opus implementer per brief and per fix round. After each
+  build: Codex for lifecycle, caching, the scripts and the tests, worded
+  as functional correctness, and an independent reviewer for admission,
+  the worker gate, the policy classes and the trust rules, told to probe
+  by test and by mutation. Codex declined those areas twice on 1a.
+  On 1b the two together found a launch that stayed blank for good in
+  WebKit, a redirect that turned a cross-site visit into a same-origin
+  one, and five rules no test held.
+- Before a merge: `go vet`, the four test packages, `node --test
+  web/*.test.js shell/*.test.js`, `omarchy plugin validate .`,
+  `PNEU_SHELL_BROWSER=chromium,webkit go test -run
+  '^TestShellWorkerBrowser$' ./internal/web`, and the hostile corpus
+  with `-v` (a plain `ok` doesn't say an engine ran).
+
+Open, none of it holding 1c up: the lab's run 9 (the copy the next
+morning, in airplane mode) and, with the lab restarted, one launch
+online for the trace's new `sw=` word, which says whether iOS's own
+check of a worker script could be admitted (the owner's to allow; the
+doc's "What it means"); and on the device at step 4, how iOS treats a
+registration made just after a worker retires itself (the engines
+differ; "As built: 1b").
 
 **The phone, at home on iOS** (2026-12-14). The phone's look is
 redesigned from iOS's conventions and not the desk's:
