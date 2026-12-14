@@ -88,8 +88,14 @@ var shellPage = sync.OnceValues(func() ([]byte, error) {
 })
 
 // phoneShell is the shell to a phone holding its session; without one
-// the gate answers (phoneGate).
+// the gate answers (phoneGate). Only at its path as spelled, with no
+// query: the shell is one URL, the one its worker will answer, and any
+// other spelling is a 404.
 func (s *Server) phoneShell(w http.ResponseWriter, r *http.Request) {
+	if r.URL.EscapedPath() != PhoneShellPath || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		http.NotFound(w, r)
+		return
+	}
 	b, err := shellPage()
 	if err != nil {
 		http.Error(w, "no shell", http.StatusInternalServerError)
@@ -103,8 +109,12 @@ func (s *Server) phoneShell(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// shellAsset serves one of the shell's files, only to a query that is
-// exactly v=<its SHA-256>, and that answer pinned (Route.Versioned).
+// shellAsset serves one of the shell's files, only at its path as
+// spelled with a query that is exactly v=<its SHA-256>, and that answer
+// pinned (Route.Versioned). The hash is of the bytes alone, where
+// /static/'s covers the pinned headers too (staticVersion), because the
+// worker checks bytes against it: a repaired header on one of these
+// files reaches a phone's cache only with a changed byte.
 // Anything else is a 404 under the route's no-store. A Range is ignored:
 // the answer is the whole file, never a 206, which a pinned cache would
 // keep a piece of.
@@ -112,7 +122,7 @@ func shellAsset(name string) func(*Server) http.Handler {
 	return handler(func(_ *Server, w http.ResponseWriter, r *http.Request) {
 		files, err := shellAssets()
 		f := files[name]
-		if err != nil || f == nil || r.URL.RawQuery != "v="+f.sum {
+		if err != nil || f == nil || r.URL.EscapedPath() != PhoneShellPath+name || r.URL.RawQuery != "v="+f.sum {
 			http.NotFound(w, r)
 			return
 		}
@@ -133,7 +143,7 @@ func (s *Server) phoneManifestFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // phoneShellWorker is the shell's worker script, under its own class.
-// routed has let only a browser's worker fetch reach it.
+// routed has let only a request carrying Service-Worker: script reach it.
 func (s *Server) phoneShellWorker(w http.ResponseWriter, r *http.Request) {
 	usePolicy(w, PolicyPhoneShellWorker)
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")

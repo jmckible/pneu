@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -289,6 +290,7 @@ func TestPhoneShellWorker(t *testing.T) {
 		"two Service-Workers": {"GET", PhoneShellWorkerPath, []func(*http.Request){withSession, sw, func(r *http.Request) { r.Header.Add("Service-Worker", "script") }}},
 		"no session":          {"GET", PhoneShellWorkerPath, []func(*http.Request){sw}},
 		"a navigation":        {"GET", PhoneShellWorkerPath, []func(*http.Request){withSession, navigate}},
+		"a launch's header":   {"GET", PhoneShellWorkerPath, []func(*http.Request){withSession, sw, navigate}},
 		"a query":             {"GET", PhoneShellWorkerPath + "?x", []func(*http.Request){withSession, sw}},
 		"an empty query":      {"GET", PhoneShellWorkerPath + "?", []func(*http.Request){withSession, sw}},
 		"an escaped letter":   {"GET", "/phone/app/%77orker.js", []func(*http.Request){withSession, sw}},
@@ -307,8 +309,12 @@ func TestPhoneShellWorker(t *testing.T) {
 		}
 	}
 	// Nothing registers it yet: no shipped script names it.
-	for _, name := range []string{"notify.js", "app.js", "shell.js"} {
-		b, err := webStatic(name)
+	scripts, err := fs.Glob(assets.Static, "static/*.js")
+	if err != nil || len(scripts) < 10 {
+		t.Fatalf("static scripts: %d, %v", len(scripts), err)
+	}
+	for _, name := range scripts {
+		b, err := fs.ReadFile(assets.Static, name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,6 +342,18 @@ func TestShellWorkerGate(t *testing.T) {
 		}
 		if WorkerGate(r, false) {
 			t.Errorf("off the phone %s: let through", c.target)
+		}
+	}
+	// As sent means origin-form: a request target naming a scheme, a host
+	// or userinfo is another spelling, whatever its path.
+	for _, target := range []string{"https://" + phoneHost + PhoneShellWorkerPath, "http://" + phoneHost + PhoneWorkerPath, "https://u@" + phoneHost + PhoneShellWorkerPath, "x:" + PhoneShellWorkerPath} {
+		r, err := http.NewRequest("GET", target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sw(r)
+		if WorkerGate(r, true) {
+			t.Errorf("%s: let through", target)
 		}
 	}
 	s := phoneServer(t)
@@ -391,5 +409,60 @@ func TestPhoneShellOnlyOnPhone(t *testing.T) {
 		if _, pat := client.Handler(r); pat != "" || RouteOf(r) != nil {
 			t.Errorf("client %s: matched %q", target, pat)
 		}
+	}
+}
+
+// The shell and its files are one URL each: another spelling of the path,
+// or a query on the shell, is a 404 to a session, never the document or a
+// pinned answer.
+func TestPhoneShellOneURL(t *testing.T) {
+	s := phoneServer(t)
+	h := s.PhoneHandler(pairedPhone())
+	files, err := shellAssets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := "?v=" + files["shell.css"].sum
+	for _, target := range []string{
+		PhoneShellPath + "?x=1", PhoneShellPath + "?", "/phone/%61pp/",
+		"/phone/app/shell%2Ecss" + v, "/phone/%61pp/shell.css" + v,
+	} {
+		w := doPhone(h, "GET", target, "", withSession)
+		if w.Code != 404 || w.Header().Get("Cache-Control") != string(CacheNoStore) || strings.Contains(w.Body.String(), "<html") {
+			t.Errorf("%s: %d %q", target, w.Code, w.Header().Get("Cache-Control"))
+		}
+	}
+	if w := doPhone(h, "GET", PhoneShellPath+"shell.css"+v, "", withSession); w.Code != 200 || w.Header().Get("Cache-Control") != string(CachePinned) {
+		t.Errorf("the file at its URL: %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
+}
+
+// The checker holds phone-shell to the shell's route on the phone, and
+// refuses it everywhere else.
+func TestPhoneShellClassOnlyOnItsRoute(t *testing.T) {
+	s := phoneServer(t)
+	w := doPhone(s.PhoneHandler(pairedPhone()), "GET", PhoneShellPath, "", withSession)
+	if w.Code != 200 || w.Header().Get(PolicyHeader) != string(PolicyPhoneShell) {
+		t.Fatalf("shell: %d %v", w.Code, w.Header())
+	}
+	var shell, list *Route
+	for i := range Routes {
+		switch Routes[i].Pattern {
+		case phoneShellPattern:
+			shell = &Routes[i]
+		case "/{$}":
+			list = &Routes[i]
+		}
+	}
+	r := phoneReqTo(PhoneShellPath)
+	phone := Checker{Phone: true, Origin: phoneOrigin}
+	if err := phone.Check(shell, 200, w.Header(), r); err != nil {
+		t.Errorf("the checker refused the shell: %v", err)
+	}
+	if err := phone.Check(list, 200, w.Header(), r); err == nil {
+		t.Error("the checker took phone-shell on the list's route")
+	}
+	if err := (Checker{Origin: s.Auth.Origin}).Check(shell, 200, w.Header(), r); err == nil {
+		t.Error("the checker took phone-shell off the phone")
 	}
 }

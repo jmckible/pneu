@@ -359,18 +359,22 @@ func routed(rt *Route, next http.Handler) http.Handler {
 // WorkerGate is the first check on every listener, ahead of any
 // shortcut, gate page, auth or the mux's redirects: a request carrying
 // Service-Worker goes on only on the phone listener, as a GET of exactly
-// PhoneWorkerPath or PhoneShellWorkerPath as sent (no query, not even an
+// PhoneWorkerPath or PhoneShellWorkerPath as sent (origin-form: no
+// scheme, host or userinfo in the request target; no query, not even an
 // empty one) with one Service-Worker header saying "script". A worker is
 // keyed by its script URL, so an alias (a query, another spelling of the
 // path) would be another script a page could register. False is answered
-// 404.
+// 404. The header is all the gate reads: a page's own fetch can set it,
+// and gets the script, which is public code; what the gate holds is the
+// other direction, that nothing else answers a worker fetch.
 func WorkerGate(r *http.Request, phone bool) bool {
 	if !hasWorkerHeader(r) {
 		return true
 	}
 	u := r.URL
 	p := u.EscapedPath()
-	return phone && r.Method == http.MethodGet && u.Opaque == "" && (p == PhoneWorkerPath || p == PhoneShellWorkerPath) &&
+	return phone && r.Method == http.MethodGet && u.Scheme == "" && u.Host == "" && u.User == nil && u.Opaque == "" &&
+		(p == PhoneWorkerPath || p == PhoneShellWorkerPath) &&
 		u.RawQuery == "" && !u.ForceQuery && workerScript(r)
 }
 

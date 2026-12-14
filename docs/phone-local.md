@@ -520,6 +520,9 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   Home Screen launch's `none` navigation and HEAD reach it. Without a
   session a navigation gets the gate as at `/`, and the tap page links
   back to `/phone/app/`, that path alone whatever query came with it.
+  To a session the shell is one URL: a query, or another spelling of the
+  path, is a 404 (`TestPhoneShellOneURL`), because 1b's worker answers
+  that URL and no other.
 - **`phone-shell`** is `default-src 'none'; script-src 'self'; style-src
   'self'; img-src 'self'; connect-src 'self'; manifest-src 'self';
   worker-src <push worker> <shell worker>; base-uri 'none'; form-action
@@ -542,7 +545,10 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   as on `/static/`. Anything else on the path is 404 under
   the route's own `no-store`: there is no unpinned way to the file. The
   hash is of the bytes alone, unlike `/static/`'s, because 1b's worker
-  checks bytes against it. The answer ignores `Range` and conditionals,
+  checks bytes against it; so a repaired header on one of these files
+  reaches a phone's cache only with a changed byte, where `/static/`'s
+  URL changes with the header. The path is as spelled, too. The answer
+  ignores `Range` and conditionals,
   so it is always the whole file: never a 206 a year-long cache would
   keep a piece of. They need a session as any static file on the phone.
 - **`GET /phone/app/app.webmanifest`**, `Pairing`, class `data`,
@@ -556,7 +562,14 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   `Service-Worker-Allowed`. A script with no listeners; nothing registers
   it. `WorkerGate` answers `Service-Worker: script` for exactly the two
   worker paths, named as constants in the gate, so the flag on a third
-  route lets nothing in (`TestShellWorkerGate`). `Checker` holds
+  route lets nothing in (`TestShellWorkerGate`), and only in origin
+  form: a request target with a scheme, a host or userinfo is refused,
+  for the push worker as well from this piece on. The header is all the
+  gate reads, not `Sec-Fetch-Dest`: a page's own fetch can set it and
+  gets the script, which is public code. What the gate holds is that
+  nothing else answers a worker fetch. (iOS's own update check, a second
+  after each launch, sends no `Sec-Fetch-Site` and is refused like any
+  such request; the page's `update()` is the one that counts.) `Checker` holds
   `phone-worker` to the push worker's route and `phone-shell-worker` to
   this one. The push worker's route, script, policy and scope are
   unchanged.

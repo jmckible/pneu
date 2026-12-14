@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `touch.js`, `notify.js`, `resume.js`, `phone-worker.js`), `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -144,7 +144,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   every listener's outer handler (ahead of the host check, `/open`, the
   phone's gate page and the mux's redirects), answers 404 to a request
   carrying `Service-Worker` unless it is the phone listener's GET of
-  exactly one of those two paths as sent (no query, not even `?`) with one
+  exactly one of those two paths as sent (origin-form, no query, not even `?`) with one
   `Service-Worker: script`; it names the two paths itself, so the flag on
   a third route lets nothing in. `routed()` refuses the header on every
   other route and each worker's route without it; `Checker` holds every

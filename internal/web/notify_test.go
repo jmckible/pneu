@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -181,7 +182,7 @@ func TestServiceWorkerRefused(t *testing.T) {
 	}
 	// The gate's own rule: no other spelling of the worker answers.
 	for _, alias := range []string{PhoneWorkerPath + "?x", PhoneWorkerPath + "?", "/phone/push/%77orker.js"} {
-		ra, _ := http.NewRequest("GET", "https://"+phoneHost+alias, nil)
+		ra := phoneReqTo(alias)
 		sw(ra)
 		if err := c.Check(worker, 200, h, ra); err == nil {
 			t.Errorf("the checker took the worker answered at %s", alias)
@@ -225,7 +226,7 @@ func TestServiceWorkerRefused(t *testing.T) {
 		t.Error("the checker took phone-shell-worker off the phone")
 	}
 	for _, alias := range []string{PhoneShellWorkerPath + "?x", PhoneShellWorkerPath + "?", "/phone/app/%77orker.js"} {
-		ra, _ := http.NewRequest("GET", "https://"+phoneHost+alias, nil)
+		ra := phoneReqTo(alias)
 		sw(ra)
 		if err := c.Check(shellWorker, 200, sh, ra); err == nil {
 			t.Errorf("the checker took the shell's worker answered at %s", alias)
@@ -306,8 +307,11 @@ func TestWorkerGate(t *testing.T) {
 	}
 }
 
+// phoneReqTo is a GET of target as a server reads one: origin-form, the
+// host in Host.
 func phoneReqTo(target string) *http.Request {
-	r, _ := http.NewRequest("GET", "https://"+phoneHost+target, nil)
+	r := httptest.NewRequest("GET", target, nil)
+	r.Host = phoneHost
 	return r
 }
 
