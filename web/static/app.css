@@ -2436,3 +2436,36 @@ body[data-phone] .row > .acts {
   border: 0;
 }
 body[data-phone] .row:has(> .acts:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Page transitions (docs/phone-native.md "Page transitions"): a thread
+   pushed from its list, or the list popped back, slides as iOS's
+   navigation does; touch.js types each one from what the pages left in
+   the tab, and skips the rest. Only main moves, and only on a page with
+   one; the bar, the strip and the toast cut. The two images slide over
+   each other, not blended. Reduce Motion turns navigation transitions
+   off altogether (@view-transition, above). */
+:root[data-phone] #panes > main:only-of-type { view-transition-name: page; }
+/* The group is held where the new main is (touch.js level) and the old
+   image put back where the old main was, --page-dy above it: a list
+   scrolled down slides level, never down the page. */
+:root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
+:root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page),
+:root[data-phone]:active-view-transition-type(push, pop)::view-transition-new(page) {
+  mix-blend-mode: normal;
+  animation-duration: 350ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  animation-fill-mode: both;
+}
+/* The thread's image is opaque in its own ground, which a thread's main
+   leaves to the page: the list doesn't show through between its cards.
+   A pushed page is always a thread, and so is a popped one. */
+:root[data-phone]:active-view-transition-type(push)::view-transition-new(page),
+:root[data-phone]:active-view-transition-type(pop)::view-transition-old(page) { background: var(--group); }
+:root[data-phone]:active-view-transition-type(push)::view-transition-old(page) { animation-name: page-aside; }
+:root[data-phone]:active-view-transition-type(push)::view-transition-new(page) { animation-name: page-in; }
+:root[data-phone]:active-view-transition-type(pop)::view-transition-old(page) { z-index: 1; animation-name: page-out; }
+:root[data-phone]:active-view-transition-type(pop)::view-transition-new(page) { animation-name: page-back; }
+@keyframes page-aside { to { transform: translateX(-33%); filter: brightness(0.8); } }
+@keyframes page-in { from { transform: translateX(100%); } }
+@keyframes page-out { to { transform: translateX(100%); } }
+@keyframes page-back { from { transform: translateX(-33%); filter: brightness(0.8); } }

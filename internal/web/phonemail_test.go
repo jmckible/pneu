@@ -365,3 +365,42 @@ func TestPhoneThreadCard(t *testing.T) {
 		t.Error("desk thread: a monogram")
 	}
 }
+
+// The phone's thread page answers a HEAD as a GET, marking nothing read, and a thread that is gone answers 404:
+// archive opens the next thread only after a HEAD of it answers 200
+// (app.js nextThread; docs/phone-native.md "Archive opens the next
+// thread").
+func TestPhoneThreadHead(t *testing.T) {
+	s := newServer(t)
+	h := s.PhoneHandler(pairedPhone())
+	thread := threadURL(t, s, "/", "Kitchen quote")
+	unreadOf := func() string {
+		m := unreadAttrRE.FindStringSubmatch(phoneGet(h, thread).Body.String())
+		if m == nil {
+			t.Fatalf("no thread main in the phone's page")
+		}
+		return m[4]
+	}
+	before := unreadOf()
+	if before == "" {
+		t.Fatalf("the thread has nothing unread: the case tests nothing")
+	}
+	fetch := []func(*http.Request){withPhoneCookie(phoneToken), header("Sec-Fetch-Mode", "cors"), header("Sec-Fetch-Dest", "empty")}
+	w := doPhone(h, "HEAD", thread, "", fetch...)
+	// The recorder keeps what the handler wrote; net/http's server sends
+	// none of it for a HEAD.
+	if w.Code != 200 || w.Header().Get(PolicyHeader) != "phone-app" {
+		t.Errorf("HEAD %s: %d %v", thread, w.Code, w.Header())
+	}
+	if after := unreadOf(); after != before {
+		t.Errorf("a HEAD marked mail read: %q, then %q", before, after)
+	}
+	gone := thread[:strings.LastIndex(thread, "/")+1] + "fffffffffffffff0"
+	if w := doPhone(h, "HEAD", gone, "", fetch...); w.Code != http.StatusNotFound {
+		t.Errorf("HEAD of a missing thread: %d", w.Code)
+	}
+	// Without the phone's cookie it reaches no page.
+	if w := doPhone(h, "HEAD", thread, "", header("Sec-Fetch-Mode", "cors"), header("Sec-Fetch-Dest", "empty")); w.Code == 200 {
+		t.Errorf("HEAD without the cookie: %d", w.Code)
+	}
+}

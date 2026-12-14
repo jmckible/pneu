@@ -287,7 +287,11 @@
     }
     storage(function (s) {
       var v = { list: location.pathname + location.search, thread: row.dataset.url };
-      if (touch) v.at = Date.now(); // the phone's thread page claims it once, at once (claimOpened)
+      if (touch) {
+        v.at = Date.now(); // the phone's thread page claims it once, at once (claimOpened)
+        // The threads under this one, as drawn, for an archive to open next.
+        v.next = tri.nextPaths(L.items.slice(L.items.indexOf(row) + 1).map(function (r) { return r.dataset.url; }));
+      }
       s.setItem(FROM_KEY, JSON.stringify(v));
     });
     location.href = row.dataset.url;
@@ -2490,6 +2494,64 @@
     else location.href = storedView();
   }
 
+  // nextThread is the phone's advance after root's thread left its list
+  // (docs/phone-native.md "Archive opens the next thread"): the next
+  // thread of the list this entry was opened from, in place of this one,
+  // so the entry under it is still the list. It answers whether the page
+  // is going there; with false nothing was replaced and nothing of it is
+  // left in the tab but the toast it may have stored, which the caller
+  // stores again or says here. It goes only when every one holds: the
+  // entry's list, a next thread that answers a HEAD with 200 (three
+  // tried at most), nothing under a finger and this thread still shown,
+  // and the undo entry, the toast and the next thread's handoff all kept
+  // by the tab.
+  var HEAD_MS = 2000;
+  function nextThread(root, undoable, text) {
+    var list = openedFrom();
+    var st = history.state;
+    var next = tri.nextPaths(st && st.next);
+    var tries = tri.nextCandidates(next);
+    if (!list || !tries.length || !undoable) return Promise.resolve(false);
+    var here = function () { return T.root === root && !touchHolds(); };
+    var i = 0;
+    function attempt() {
+      if (i >= tries.length || !here()) return Promise.resolve(false);
+      var path = tries[i++];
+      return headOK(path).then(function (ok) { return ok ? go(path) : attempt(); });
+    }
+    function go(path) {
+      if (!here() || openedFrom() !== list) return false;
+      var kept = loadStack().some(function (e) { return e.id === undoable; });
+      if (!kept || !flashLater(text, 0, '', undoAction(undoable).undo)) return false;
+      var h = tri.handoff(list, next, path, Date.now());
+      var json = h && JSON.stringify(h);
+      if (!json || storage(function (s) { s.setItem(FROM_KEY, json); return s.getItem(FROM_KEY) === json; }) !== true) {
+        storage(function (s) { s.removeItem(FROM_KEY); });
+        return false;
+      }
+      var to = tri.threadPath(path);
+      if (!to) return false;
+      location.replace(to);
+      return true;
+    }
+    return attempt();
+  }
+
+  // headOK asks whether path, a thread path, is there: a same-origin HEAD
+  // answering 200 within HEAD_MS. A thread page's GET or HEAD marks
+  // nothing read (that is readOnOpen's write); a redirect, an error or no
+  // answer in time is no.
+  function headOK(path) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = 0;
+    var late = new Promise(function (resolve) {
+      timer = setTimeout(function () { if (ctl) ctl.abort(); resolve(false); }, HEAD_MS);
+    });
+    var asked = fetch(path, { method: 'HEAD', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: ctl ? ctl.signal : undefined })
+      .then(function (res) { return res.status === 200; }, function () { return false; });
+    return Promise.race([asked, late]).then(function (ok) { clearTimeout(timer); return ok; });
+  }
+
   // threadRemove archives, trashes or spams the open thread. In the split it is the
   // list's action on the thread's row, so the row leaves the list and the
   // pane moves to the next one; a thread the list doesn't show just closes.
@@ -2519,14 +2581,24 @@
       }
       if (touch) {
         var subject = subjectOf(root.querySelector(':scope > h1'));
-        // The tab won't keep the toast for the list: it is said here,
-        // Undo and all, and Back is the way on.
-        if (!flashLater(touch.doneText(tri.label(action), subject), 0, '', undoable ? undoAction(undoable).undo : null)) {
+        var text = touch.doneText(tri.label(action), subject);
+        // stay: the toast is said here, Undo and all, and Back is the way
+        // on. So it is when the tab won't keep the toast for the list, and
+        // when a finger is in something the page would be replaced under.
+        var stay = function () {
           if (T.root === root) leaving = false;
           done(action, undoable, subject);
-          return;
-        }
-      } else flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
+        };
+        if (touchHolds()) { stay(); return; }
+        nextThread(root, undoable, text).then(function (went) {
+          if (went) return;
+          if (touchHolds()) { stay(); return; }
+          if (!flashLater(text, 0, '', undoable ? undoAction(undoable).undo : null)) { stay(); return; }
+          leave();
+        });
+        return;
+      }
+      flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
       leave();
     }, function (err) {
       if (T.root === root) leaving = false;
@@ -4508,7 +4580,8 @@
   // before): a stored path alone would vouch for a later visit to the
   // same thread whose entry before it is the pairing page, or nothing.
   // Every list URL a link is made of passes tri.listURL.
-  var PHONE_FROM_MS = 30000;
+  // The tap's note names the threads under the tapped one too (next): the
+  // entry keeps them, checked, beside fromList, so a reload keeps both.
   function claimOpened() {
     var st = history.state;
     if (st && typeof st.fromList === 'string') return;
@@ -4516,9 +4589,9 @@
     try { v = JSON.parse(storage(function (s) { return s.getItem(FROM_KEY); })); } catch (e) { /* none */ }
     storage(function (s) { s.removeItem(FROM_KEY); });
     var age = v && typeof v.at === 'number' ? Date.now() - v.at : -1;
-    if (!v || v.thread !== location.pathname || !(age >= 0 && age < PHONE_FROM_MS)) return;
+    if (!v || v.thread !== location.pathname || !(age >= 0 && age < tri.FROM_MS)) return;
     if (typeof v.list !== 'string' || tri.listURL(v.list) !== v.list) return;
-    history.replaceState(Object.assign({}, st, { fromList: v.list }), '');
+    history.replaceState(Object.assign({}, st, { fromList: v.list, next: tri.nextPaths(v.next) }), '');
   }
 
   // openedFrom is the list this entry was opened from, or null.
@@ -4539,6 +4612,16 @@
         e.preventDefault();
         history.back();
       }
+    });
+  }
+
+  // A thread a list opened says so as it hides, for that list's page to
+  // slide back in (touch.js revealType's pop); one with no list says
+  // nothing.
+  if (touch && T.root) {
+    window.addEventListener('pagehide', function () {
+      var list = openedFrom();
+      if (list) storage(function (s) { s.setItem(touch.POP_KEY, JSON.stringify({ at: Date.now(), list: list })); });
     });
   }
 

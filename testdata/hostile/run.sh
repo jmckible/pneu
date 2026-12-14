@@ -705,6 +705,9 @@ harness = {"/testdata/hostile/" + f for f in
 harness |= {"/phone/push/worker.js", "/phone/push/", "/phone/app/worker.js", "/phone/app/"}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
+# page-phone-next: the phone's archive opens the next thread, and the
+# frame goes there (harness.html NEXT[1]).
+harness |= {"/t/personal/00000000000000b2"}
 # Every generation is one case's or one page check's own.
 gens = [c["gen"] for c in cases if c.get("gen")] + [v["gen"] for v in json.load(open(os.path.join(os.path.dirname(cases_path), "images.json"), encoding="utf-8")).values()]
 if len(set(gens)) != len(gens):

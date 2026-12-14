@@ -161,10 +161,51 @@
     return s ? label + ': ' + s : label;
   }
 
+  // ---- page transitions (docs/phone-native.md "Page transitions") --------
+  // The page being revealed types its view transition from two records
+  // in sessionStorage, each read as data: FROM_KEY, the handoff a list's
+  // tap or an archive's advance leaves for the thread it opens (app.js
+  // openRow, nextThread; claimOpened takes it), and POP_KEY, {at, list},
+  // which a thread opened from a list writes as it hides (app.js).
+  var FROM_KEY = 'pneu:from';
+  var POP_KEY = 'pneu:pop';
+  var POP_MS = 5000;
+
+  function record(json) {
+    var v = null;
+    try { v = JSON.parse(json); } catch (e) { return null; }
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  }
+
+  function fresh(at, now, ms) {
+    if (typeof at !== 'number' || typeof now !== 'number') return false;
+    var age = now - at;
+    return age >= 0 && age < ms;
+  }
+
+  function aList(v) { return typeof v === 'string' && tri.listURL(v) === v; }
+
+  // revealType is the transition for the page at path (location.pathname)
+  // and search (location.search) as it is revealed at now: 'push' for a
+  // thread the handoff names, left within tri.FROM_MS; 'pop' for the list
+  // a thread that hid within POP_MS was opened from; '' for anything
+  // else, which has none.
+  function revealType(path, search, fromJSON, popJSON, now) {
+    if (typeof path !== 'string') return '';
+    if (tri.threadPath(path)) {
+      var f = record(fromJSON);
+      return f && f.thread === path && aList(f.list) && fresh(f.at, now, tri.FROM_MS) ? 'push' : '';
+    }
+    if (tri.pathKind(path) !== 'list') return '';
+    var p = record(popJSON);
+    var here = path + (typeof search === 'string' ? search : '');
+    return p && aList(p.list) && p.list === here && fresh(p.at, now, POP_MS) ? 'pop' : '';
+  }
+
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, Press: Press,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon,
-    doneText: doneText,
+    doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, revealType: revealType,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = T;
@@ -172,6 +213,66 @@
   }
   var Pneu = (root.Pneu = root.Pneu || {});
   Pneu.touch = T;
+
+  // The page's view transition, typed before its first frame: this script
+  // is in <head>, where pagereveal can't be missed (a deferred one can run
+  // after it). tube.js stands aside on the phone. A transition with no
+  // type is skipped; an engine without types, or without view
+  // transitions, shows none. The handoff is read here, as the page is
+  // parsed: app.js is deferred, and may run, and claimOpened take it,
+  // before the first reveal. A later reveal (a restore from the
+  // back-forward cache) reads the tab as it is then.
+  var landed = null, first = true;
+  try { landed = root.sessionStorage.getItem(FROM_KEY); } catch (err) { /* no storage: no type */ }
+  root.addEventListener('pagereveal', function (e) {
+    var from = null, pop = null;
+    try {
+      var s = root.sessionStorage;
+      from = first ? landed : s.getItem(FROM_KEY);
+      pop = s.getItem(POP_KEY);
+      s.removeItem(POP_KEY);
+    } catch (err) { /* no storage: no type */ }
+    first = false;
+    landed = null;
+    var vt = e.viewTransition;
+    if (!vt) return;
+    var type = tri ? revealType(location.pathname, location.search, from, pop, Date.now()) : '';
+    if (type && vt.types && typeof vt.types.add === 'function' && vt.ready && typeof vt.ready.then === 'function') {
+      vt.types.add(type);
+      vt.ready.then(function () { level(vt); }, function () { /* skipped */ });
+      return;
+    }
+    if (typeof vt.skipTransition === 'function') vt.skipTransition();
+  });
+
+  // level keeps the slide level. The browser moves main's group from
+  // where the old main was to where the new one is, and a list scrolled
+  // down has its main far above the viewport's top: the slide would
+  // sweep down the page with it. So the group is held where the new main
+  // is, and the old image put back where it was by the distance between
+  // the two (--page-dy, app.css), read off the group's own keyframes. An
+  // engine that doesn't say them cuts instead.
+  var GROUP = '::view-transition-group(page)';
+  function level(vt) {
+    var html = document.documentElement;
+    var dy = NaN, g = null;
+    try {
+      g = document.getAnimations().filter(function (a) { return a.effect && a.effect.pseudoElement === GROUP; })[0] || null;
+      var k = g ? g.effect.getKeyframes() : [];
+      if (k.length >= 2) dy = ty(k[0].transform) - ty(k[k.length - 1].transform);
+    } catch (err) { dy = NaN; }
+    if (!isFinite(dy)) { vt.skipTransition(); return; }
+    g.cancel();
+    html.style.setProperty('--page-dy', dy + 'px');
+    var done = function () { html.style.removeProperty('--page-dy'); };
+    vt.finished.then(done, done);
+  }
+
+  // ty is a transform's vertical translation in px.
+  function ty(t) {
+    if (t == null || t === '' || t === 'none') return 0;
+    return new DOMMatrixReadOnly(String(t)).m42;
+  }
 
   // ---- the page ------------------------------------------------------------
 

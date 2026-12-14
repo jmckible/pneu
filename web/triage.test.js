@@ -751,3 +751,49 @@ test('sweepDrop: a group loses a part as its outcome is known, and goes with its
   assert.equal(T.sweepDrop(st, 'ff', 'b0'), st);
   assert.equal(T.sweepDrop(st, 'a1', 'a1'), st);
 });
+
+test('threadPath: exactly a thread path as the server makes one, else null', () => {
+  for (const v of ['/t/personal/0a1b', '/t/w/f', '/t/Work.2_x-y/' + 'a'.repeat(64), '/t/' + 'n'.repeat(32) + '/1']) {
+    assert.equal(T.threadPath(v), v, v);
+  }
+  for (const v of [
+    '/t/personal/0a1b?x=1', '/t/personal/0a1b#m', '/t/personal/0a1b/', '/t/personal/0a1b?', '/t/personal/0a1b#',
+    'https://evil.example/t/personal/0a1b', '//evil.example/t/personal/0a1b', '/\\evil.example/t/personal/0a1b',
+    '/t/../0a1b', '/t/personal/..', '/t/./0a1b', '/t/personal%2F0a1b/0a1b', '/t/personal/0a%2F1b', '/t/%70ersonal/0a1b',
+    '/', '/later', '/search?q=x', '/t/personal', '/t//0a1b', '/t/personal/0A1B', '/t/personal/xyz', '/t/-x/0a1b',
+    '/t/personal/' + 'a'.repeat(65), '/t/' + 'n'.repeat(33) + '/1', '/t/personal/0a1b\n', ' /t/personal/0a1b', '/t/personal/0a1b ',
+    '/T/personal/0a1b', 't/personal/0a1b', '', null, undefined, 7, ['/t/personal/0a1b'], { toString: () => '/t/personal/0a1b' },
+  ]) {
+    assert.equal(T.threadPath(v), null, JSON.stringify(v));
+  }
+});
+
+test('nextPaths: an array\'s thread paths in order, NEXT_MAX at most; anything else none', () => {
+  assert.deepEqual(T.nextPaths(['/t/a/1', 'https://x/t/a/2', '/t/a/3', null, '/t/a/4?x']), ['/t/a/1', '/t/a/3']);
+  const many = Array.from({ length: 80 }, (_, i) => '/t/a/' + i.toString(16));
+  assert.equal(T.NEXT_MAX, 50);
+  assert.deepEqual(T.nextPaths(many), many.slice(0, 50));
+  // Past bad entries, still 50 good ones.
+  assert.deepEqual(T.nextPaths(['//evil', ...many]), many.slice(0, 50));
+  for (const v of [null, undefined, '/t/a/1', { 0: '/t/a/1', length: 1 }, 3]) assert.deepEqual(T.nextPaths(v), [], JSON.stringify(v));
+});
+
+test('nextCandidates: the first three thread paths of next, never one that fails threadPath', () => {
+  assert.deepEqual(T.nextCandidates(['/t/a/1', '/t/a/2', '/t/a/3', '/t/a/4']), ['/t/a/1', '/t/a/2', '/t/a/3']);
+  assert.deepEqual(T.nextCandidates(['/t/a/1?q', '/t/../2', '/t/a/3']), ['/t/a/3']);
+  assert.deepEqual(T.nextCandidates([]), []);
+  assert.deepEqual(T.nextCandidates('/t/a/1'), []);
+});
+
+test('handoff: the same list, the thread opened, now, and the rest of next after it', () => {
+  const next = ['/t/a/1', '/t/a/2', '/t/a/3', '/t/a/4'];
+  assert.deepEqual(T.handoff('/later', next, '/t/a/2', 99), { list: '/later', thread: '/t/a/2', at: 99, next: ['/t/a/3', '/t/a/4'] });
+  assert.deepEqual(T.handoff('/', next, '/t/a/4', 1), { list: '/', thread: '/t/a/4', at: 1, next: [] });
+  // The rest is checked again: a bad entry after it is dropped.
+  assert.deepEqual(T.handoff('/', ['/t/a/1', '//evil', '/t/a/2'], '/t/a/1', 1).next, ['/t/a/2']);
+  // No list, a hostile one, or a path that isn't one: nothing to hand off.
+  assert.equal(T.handoff(null, next, '/t/a/2', 1), null);
+  assert.equal(T.handoff('/\\evil.example/later', next, '/t/a/2', 1), null);
+  assert.equal(T.handoff('/later', next, '//evil.example/t/a/2', 1), null);
+  assert.equal(T.handoff('/later', next, '/t/a/2', '1'), null);
+});

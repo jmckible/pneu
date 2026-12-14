@@ -268,6 +268,54 @@
     return u.origin === LIST_BASE && pathKind(u.pathname) === 'list' ? v : '/';
   }
 
+  // threadPath is v when it is exactly a thread path as the server makes
+  // one, else null: the thread route's account (config.ValidName) and
+  // thread id (read.go threadIDRE), nothing before, between or after them
+  // (no query, fragment, encoding or dot segment). The rule is the one
+  // phone-worker.js holds a notification's path to (target). A page
+  // navigates to a path from storage or history.state only through it.
+  var THREAD_PATH = /^\/t\/[A-Za-z0-9][A-Za-z0-9._-]{0,31}\/[0-9a-f]{1,64}$/;
+  function threadPath(v) {
+    return typeof v === 'string' && THREAD_PATH.test(v) ? v : null;
+  }
+
+  // On the phone, a thread opened from a list keeps the threads under its
+  // row (docs/phone-native.md "Archive opens the next thread"): FROM_MS is
+  // how long the list's tap stays claimable (app.js claimOpened), NEXT_MAX
+  // how many it names, NEXT_TRIES how many an archive tries before going
+  // back to the list instead.
+  var FROM_MS = 30000;
+  var NEXT_MAX = 50;
+  var NEXT_TRIES = 3;
+
+  // nextPaths is next as a thread may keep it: an array's thread paths,
+  // in order, each through threadPath, NEXT_MAX at most; anything else
+  // is none.
+  function nextPaths(v) {
+    if (!Array.isArray(v)) return [];
+    var out = [];
+    for (var i = 0; i < v.length && out.length < NEXT_MAX; i++) {
+      var p = threadPath(v[i]);
+      if (p) out.push(p);
+    }
+    return out;
+  }
+
+  // nextCandidates are the paths an archive tries, in turn: next's first
+  // NEXT_TRIES thread paths.
+  function nextCandidates(next) { return nextPaths(next).slice(0, NEXT_TRIES); }
+
+  // handoff is what the page leaves for the next thread it opens (app.js
+  // FROM_KEY, as the list's tap does): the same list, that thread, now,
+  // and the rest of next after it. null when list or path isn't one.
+  function handoff(list, next, path, now) {
+    var p = threadPath(path);
+    if (typeof list !== 'string' || listURL(list) !== list || !p || typeof now !== 'number') return null;
+    var all = nextPaths(next);
+    var at = all.indexOf(p);
+    return { list: list, thread: p, at: now, next: at < 0 ? [] : all.slice(at + 1) };
+  }
+
   // historyOp is how showing next changes history from the current URL:
   // nothing when it is already there, pushState for an open (Enter, o, l,
   // Tab, a click), replaceState when the pane moves on by itself (the next
@@ -708,7 +756,8 @@
     nextIndex: nextIndex, push: push, pop: pop, take: take, parse: parse, removes: removes, skip: skip,
     sameIds: sameIds, uncertainLine: uncertainLine, NOTHING_LEFT: NOTHING_LEFT,
     retryAfter: retryAfter, label: label, verb: verb,
-    SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp, restoreIndex: restoreIndex, savedCursor: savedCursor,
+    SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp,
+    threadPath: threadPath, FROM_MS: FROM_MS, NEXT_MAX: NEXT_MAX, NEXT_TRIES: NEXT_TRIES, nextPaths: nextPaths, nextCandidates: nextCandidates, handoff: handoff, restoreIndex: restoreIndex, savedCursor: savedCursor,
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,
     viewLabel: viewLabel, behind: behind, advance: advance, predates: predates, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,

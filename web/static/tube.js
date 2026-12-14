@@ -410,10 +410,16 @@
     return { el: cap, station: st.dataset.station, y: r.top + r.height / 2 };
   }
 
+  // The phone's page (the root's data-phone, there before any script
+  // runs) has no tube: both handlers stand aside, and touch.js types its
+  // transitions (docs/phone-native.md "Page transitions").
+  function phonePage() { return html.hasAttribute('data-phone'); }
+
   // The old page: only a station-to-station trip keeps the transition.
   // Skipping here, before the capture, leaves every other navigation as it
   // was. A capsule away on the easter egg's trip doesn't travel either.
   root.addEventListener('pageswap', function (e) {
+    if (phonePage()) return;
     var vt = e.viewTransition;
     if (!vt) return;
     var cap = capsule();
@@ -430,6 +436,7 @@
   // length and stretch, and the new view's label held muted until about
   // three quarters of the way.
   root.addEventListener('pagereveal', function (e) {
+    if (phonePage()) return;
     placeThread();
     revealActive();
     var vt = e.viewTransition;

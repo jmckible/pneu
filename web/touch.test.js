@@ -142,3 +142,30 @@ test('the toast says what was done, and to what', () => {
   assert.equal(T.doneText('Archived', ''), 'Archived');
   assert.equal(T.doneText('Archived', undefined), 'Archived');
 });
+
+test('revealType: push for the thread the handoff names, pop for the list the thread came from, else none', () => {
+  const now = 1_000_000;
+  const from = (o) => JSON.stringify(Object.assign({ list: '/later', thread: '/t/a/1f', at: now - 100 }, o));
+  const pop = (o) => JSON.stringify(Object.assign({ list: '/later', at: now - 100 }, o));
+  assert.equal(T.revealType('/t/a/1f', '', from(), null, now), 'push');
+  assert.equal(T.revealType('/t/a/1f', '', from({ next: ['/t/a/2'] }), pop(), now), 'push');
+  // Another thread's handoff, an old one, one from the future, one with
+  // no list or a hostile one, malformed: none.
+  for (const f of [from({ thread: '/t/a/2f' }), from({ at: now - 30000 }), from({ at: now + 1 }), from({ at: String(now) }),
+    from({ list: null }), from({ list: '/\\evil.example/later' }), from({ list: '/t/a/1f' }), '[]', 'null', '{', '', null]) {
+    assert.equal(T.revealType('/t/a/1f', '', f, null, now), '', f);
+  }
+  // A path that isn't exactly a thread's gets no push, even named.
+  assert.equal(T.revealType('/t/a/1f/', '', from({ thread: '/t/a/1f/' }), null, now), '');
+  assert.equal(T.revealType('srcdoc', '', from({ thread: 'srcdoc' }), null, now), '');
+  assert.equal(T.revealType('/later', '', pop(), null, now), '');
+  assert.equal(T.revealType('/later', '', null, pop(), now), 'pop');
+  assert.equal(T.revealType('/search', '?q=from%3Akai', null, pop({ list: '/search?q=from%3Akai' }), now), 'pop');
+  // Another list, a page of it, an old record, a hostile list: none.
+  for (const [p, s, r] of [['/', '', pop()], ['/later', '?page=2', pop()], ['/later', '', pop({ at: now - 5000 })],
+    ['/later', '', pop({ at: now + 1 })], ['/later', '', pop({ list: '/later', at: null })], ['/compose', '', pop({ list: '/compose' })],
+    ['/t/a/1f', '', pop({ list: '/t/a/1f' })], ['/later', '', '{"list":"/later"}'], ['/later', '', 'x']]) {
+    assert.equal(T.revealType(p, s, null, r, now), '', p + s + ' ' + r);
+  }
+  assert.equal(T.revealType(null, '', null, pop(), now), '');
+});

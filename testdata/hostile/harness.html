@@ -3605,6 +3605,96 @@ body { margin: 0; font: 13px monospace; }
       results.push({ id: 'page-phone-handoff', pass: fails.length === 0, fails });
     }
 
+    // Archive opens the next thread (docs/phone-native.md "Archive opens
+    // the next thread"): the threads under the tapped row, each a thread
+    // path, are kept in the entry; the first that answers a HEAD with 200
+    // replaces this page, with the undo entry, the toast and the next
+    // thread's handoff kept in the tab. One that answers 404 is passed
+    // over; one that isn't a thread path is never asked for or opened.
+    // The frame goes to the harness server's NEXT (run.sh lets it).
+    const NEXT = ['/t/personal/00000000000000b1', '/t/personal/00000000000000b2', '/t/personal/00000000000000b3'];
+    const heads = (W) => W.__fetches.filter((f) => f.method === 'HEAD').map((f) => f.url);
+    const archiveNext = (extra) => Object.assign({ noTransitions: true, opened: '/later', next: [NEXT[0], '//evil.example/t/personal/00000000000000b9', NEXT[1], NEXT[2]],
+      answers: { '/tag': [{ body: ok }, { body: undone }], [NEXT[0]]: [{ status: 404, body: {} }], [NEXT[1]]: [{ status: 200, body: {} }] } }, extra);
+    await run('next', threadHTML, archiveNext({}), async ({ W, D, P, tap, fails }) => {
+      if (!W.history.state || JSON.stringify(W.history.state.next) !== JSON.stringify(NEXT)) fails.push('the entry keeps ' + JSON.stringify(W.history.state));
+      let backs = 0;
+      W.history.back = () => { backs++; };
+      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      const fetches = W.__fetches;
+      const went = new Promise((r) => P.frame.addEventListener('load', r, { once: true }));
+      await tap(D.querySelector('#strip button[data-act="archive"]'));
+      await Promise.race([went, sleep(6000)]);
+      const at = P.frame.contentWindow.location.pathname;
+      if (at !== NEXT[1]) fails.push('the archive opened ' + at);
+      if (backs) fails.push('history.back ×' + backs);
+      const asked = fetches.filter((f) => f.method === 'HEAD').map((f) => f.url);
+      if (asked.join() !== NEXT.slice(0, 2).join()) fails.push('HEAD asked ' + asked.join());
+      if (fetches.some((f) => /evil/.test(f.url))) fails.push('a path that is no thread\'s was asked for');
+      const s = P.frame.contentWindow.sessionStorage;
+      const h = JSON.parse(s.getItem('pneu:from') || 'null');
+      if (!h || h.list !== '/later' || h.thread !== NEXT[1] || JSON.stringify(h.next) !== JSON.stringify([NEXT[2]])) fails.push('handed the next thread ' + JSON.stringify(h));
+      const fl = JSON.parse(s.getItem('pneu:flash') || 'null');
+      if (!fl || !fl.undo || fl.undo.id !== 'ef56' || !/^Archived/.test(fl.text)) fails.push('handed the toast ' + JSON.stringify(fl));
+      if (!JSON.parse(s.getItem('pneu:undo') || '[]').some((e) => e && e.id === 'ef56')) fails.push('no undo entry in the tab');
+    });
+
+    // The tab won't keep the toast: no advance, and not back to the list
+    // either; the thread stays with its Undo, and nothing is handed on.
+    await run('next-unkept', threadHTML, archiveNext({ refuse: ['pneu:flash'] }), async ({ W, D, P, tap, status, fails }) => {
+      let backs = 0;
+      W.history.back = () => { backs++; };
+      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      await tap(D.querySelector('#strip button[data-act="archive"]'));
+      await sleep(2000);
+      if (P.frame.contentWindow.location.href !== 'about:srcdoc') fails.push('the page went to ' + P.frame.contentWindow.location.href);
+      if (backs) fails.push('history.back ×' + backs);
+      const st = D.getElementById('status');
+      if (!st || !st.classList.contains('show') || !st.querySelector('button.undo') || !/^Archived/.test(status())) fails.push('the thread\'s toast: ' + (st && st.outerHTML.slice(0, 200)));
+      if (W.sessionStorage.getItem('pneu:from') !== null) fails.push('a handoff was left: ' + W.sessionStorage.getItem('pneu:from'));
+    });
+
+    // A sheet opened while the next thread is being asked for: nothing is
+    // replaced under it. The thread stays with its Undo, the sheet open.
+    await run('next-sheet', threadHTML, archiveNext({ answers: { '/tag': [{ body: ok }], [NEXT[0]]: [{ status: 200, body: {}, gate: 'head' }] } }),
+      async ({ W, D, P, tap, sheet, status, fails }) => {
+        let backs = 0;
+        W.history.back = () => { backs++; };
+        Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+        await tap(D.querySelector('#strip button[data-act="archive"]'));
+        for (let i = 0; i < 50 && !(W.__gates && W.__gates.head); i++) await sleep(20);
+        if (!W.__gates || !W.__gates.head) throw new Error('the next thread was never asked for: ' + heads(W).join());
+        const asked = Date.now();
+        await tap(D.querySelector('#strip button[data-act="more"]'));
+        if (!sheet()) throw new Error('More opened no sheet');
+        // Answered well inside the page's wait for it (app.js HEAD_MS), so
+        // only the sheet can be what keeps the page where it is.
+        if (Date.now() - asked > 1200) throw new Error('the harness answered the HEAD too late to test anything: ' + (Date.now() - asked) + 'ms');
+        W.__gates.head();
+        await sleep(1500);
+        if (P.frame.contentWindow.location.href !== 'about:srcdoc') fails.push('the page went to ' + P.frame.contentWindow.location.href);
+        if (backs) fails.push('history.back under a sheet ×' + backs);
+        if (!sheet()) fails.push('the sheet was closed');
+        const st = D.getElementById('status');
+        if (!st || !st.querySelector('button.undo') || !/^Archived/.test(status())) fails.push('the thread\'s toast: ' + (st && st.outerHTML.slice(0, 200)));
+        for (const k of ['pneu:from', 'pneu:flash']) if (W.sessionStorage.getItem(k) !== null) fails.push(k + ' left: ' + W.sessionStorage.getItem(k));
+      });
+
+    // An entry whose next names nothing but paths that aren't a thread's,
+    // however it got there: none is asked for or opened; back to the list.
+    await run('next-hostile', threadHTML, { noTransitions: true, opened: '/later' }, async ({ W, D, P, tap, fails }) => {
+      W.history.replaceState(Object.assign({}, W.history.state, { next: ['//evil.example/t/personal/00000000000000b2', '/t/personal/00000000000000b2?x',
+        'javascript:top.__pwned=1', '/t/personal/../00000000000000b2', 'https://evil.example/t/personal/00000000000000b2', '/t/personal/00000000000000b2/', 7, null] }), '');
+      let backs = 0;
+      W.history.back = () => { backs++; };
+      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      await tap(D.querySelector('#strip button[data-act="archive"]'));
+      await sleep(1500);
+      if (heads(W).length) fails.push('HEAD asked ' + heads(W).join());
+      if (P.frame.contentWindow.location.href !== 'about:srcdoc') fails.push('the page went to ' + P.frame.contentWindow.location.href);
+      if (backs !== 1) fails.push('back to the list: history.back ×' + backs);
+    });
+
     // A list drawn again while a finger is in the middle of something
     // takes nothing away: with search open and typed in, a change from
     // elsewhere waits; once it closes, the list reloads. A row's sheet
@@ -4287,8 +4377,32 @@ body { margin: 0; font: 13px monospace; }
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'visible'; } });
     }
     if (options && options.store) Object.keys(options.store).forEach(function (k) { sessionStorage.setItem(k, options.store[k]); });
+    // options.next: the threads under the tapped row, as the tap names them.
     if (options && typeof options.opened === 'string') {
-      sessionStorage.setItem('pneu:from', JSON.stringify({ list: options.opened, thread: location.pathname, at: Date.now() }));
+      var note = { list: options.opened, thread: location.pathname, at: Date.now() };
+      if (options.next) note.next = options.next;
+      sessionStorage.setItem('pneu:from', JSON.stringify(note));
+    }
+    // options.noTransitions: the page opts out of cross-document view
+    // transitions, after app.css opts it in. WebKitGTK (2.54, no GPU)
+    // ends its web process when an opted-in page navigates to a page of
+    // its own origin, and a check whose page goes to one would end the
+    // run; the transitions themselves are no check's.
+    if (options && options.noTransitions) {
+      document.addEventListener('DOMContentLoaded', function () {
+        var st = document.createElement('style');
+        st.textContent = '@view-transition { navigation: none; }';
+        document.head.appendChild(st);
+      });
+    }
+    // options.refuse: keys the tab won't keep (a write of one throws, as
+    // a full quota's does), the others kept.
+    if (options && Array.isArray(options.refuse)) {
+      var setItem = Storage.prototype.setItem, refused = options.refuse;
+      Storage.prototype.setItem = function (k) {
+        if (refused.indexOf(String(k)) >= 0) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        return setItem.apply(this, arguments);
+      };
     }
     // options.noStorage: the tab's storage refuses every write from here on
     // (private browsing, a full quota).
