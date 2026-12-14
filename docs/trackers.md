@@ -542,6 +542,171 @@ Neither route is on the phone until 4d (below).
   matching is tested with encoded slashes, percent signs, dot segments
   and a sibling generation, on both origins, in both engines.
 
+### Settled for 4b and 4c before the build (2026-12-14)
+
+Where the two sections above were silent. Design, until "As built"
+replaces it.
+
+- **Code.** `internal/imgstore` (new, stdlib only) is the ledger, the
+  generation, the cache and its index, eviction, and the loader that
+  coalesces work and calls `imgproxy.Fetcher`. It fetches nothing itself.
+  `internal/web` gains the two handlers and `/body`'s fields.
+- **Generation.** `hex(sha256(msgid ‖ 0x00 ‖ where ‖ 0x00 ‖
+  sha256(content)))`, `where` the word `body` or an attachment's part
+  number in decimal, `content` the bytes the server hands the page for
+  that frame: `/body`'s `html`, or `/part`'s bytes for an HTML or
+  Markdown attachment. So each frame has a generation, a cache directory
+  and a budget of its own, and two attachments of the same bytes don't
+  share one. A Message-ID never holds NUL (`Server.message`).
+- **Ledger file.** `start <unix seconds>` once, then one line of 64 hex
+  per generation; append-only, 0600 in a 0700 directory. A torn last line
+  is cut off when the file is opened for writing, before anything is
+  appended after it. A start that is there and can't be read is not no
+  start: the account's messages are then `pending`. 4b builds reading and
+  writing; nothing but tests writes until 4d, so every message is
+  `legacy` or `held`.
+- **State.** `held` if spam or trash. `legacy` if the account has no
+  start, or every file of the message is older than it. A message with a
+  start and a file time that can't be read is `pending`, never `legacy`:
+  the newest file decides, where attention's arrival takes the oldest,
+  because here the failure to avoid is a fetch at open for mail that came
+  under the proxy (a reused Message-ID beside an old file). Older is
+  strictly before: a file at the start's own second came under the proxy,
+  and 4d prefetches from `>= start`. Then the ledger: in it with an index
+  on disk `scanned`, without one `evicted`; not in it `pending`. Only a
+  directory that isn't there is `evicted`; an index that is there and
+  can't be read is `scanned` with nothing mapped, and the next POST
+  replaces it. So 4d commits an index, an empty one if need be, before a
+  generation's ledger line: a pass that fetched nothing for want of
+  budget must not read as evicted and load at open.
+- **Index.** `{"v":1, "urls": {"<url>": {"n":0,"type":"image/png","size":1234}
+  | {"fail":"<category>"}}, "used": {"urls":3,"bytes":4096}}`. `n` is
+  below `imgproxy.MaxURLs`, since a file is written only for an admitted
+  URL. `used` is what `NewMessageBudget` starts from: the 60 URLs and
+  24 MiB are the generation's for as long as its index lives. It is
+  exact only when the generation's fetches have all returned
+  (`MessageBudget.Used()`), so before a batch is started the index is
+  written with `used.urls` raised by the batch's size and `"dirty": true`,
+  and when the last fetch returns with the exact figures and no `dirty`.
+  A dirty index at load is one a crash left: its URLs stand as reserved,
+  its bytes are the larger of what it says and what its entries sum to,
+  and a file no entry names is removed. The hourly ceilings are the
+  process's and start again with it. A success is always recorded (there
+  are at most 60); failures are recorded only while there are fewer than
+  140 of them, and past that answered and not recorded.
+- **Three kinds of failure.** *Final*, about the URL or its answer, never
+  asked again while the index lives: the three `refused-*`, `redirect`,
+  `partial`, `encoding`, `size`, `type`, `http-4xx`. *Retry*, recorded
+  and tried again only when a POST names the URL again: `timeout`, `tls`,
+  `dns`, `connect`, `protocol`, `http-5xx` and any other status. *Not
+  recorded*, they say nothing of the URL, answered `retry`: `budget`,
+  `busy`, and `no-table` wherever it comes from, `Check` included.
+- **`/body`** on the desk gains `gen`, `state`, `images` (URL → path, the
+  successes) and `failed` (URL → `"final"` or `"retry"`). `held` sends
+  both maps empty, whatever the cache holds: nothing until the click. On
+  the phone listener none of the four is sent until 4d.
+- **`POST /img/{account}/{msgid}`.** Body `{"gen": "<64 hex>", "part": n,
+  "urls": [...]}`, strict: one JSON value, no unknown field, at most
+  "urls": [...], "auto": bool, "retry": bool}`, strict: one JSON value,
+  no unknown field, at most 64 KiB and 100 URLs, each a string of at most
+  2,048 bytes. Without
+  `part`, `gen` is required and must be the body's current generation, or
+  409 and the page fetches `/body` again. With `part` the first ask can't
+  know the generation, so `gen` is optional, checked if given, and the
+  answer names it. `part` must be one of the message's attachments as the
+  thread page lists them (`analyze`'s, never the body's own part, which
+  would be a way round the body's `gen`), of a kind `partView` gives
+  `html` or `markdown` for, by the effective type the page used. A URL is
+  taken only if it occurs in that content, as written or with entities
+  decoded once (`html.UnescapeString`; a `<style>`'s text reaches the
+  page undecoded), and the occurrence is whole: preceded by the start, by
+  whitespace or by one of `"'(`, followed by the end, by whitespace or by
+  one of `"')`. The rule bounds the caller, not the sender: whatever it
+  lets through, the sender could have written as an image. It refuses an
+  unquoted attribute's URL and a srcset candidate hard against a comma,
+  which then don't load. One that doesn't occur is answered `final` and
+  not recorded: the index holds only what the message holds. One that
+  occurs and fails `Fetcher.Check` is recorded final. The rest: a success
+  or a final failure in the index is answered from it; a `retry` failure
+  is started again only when the request says `retry`; anything with no
+  entry and not in flight is started. `auto` is the page saying nobody
+  clicked: the server works out the state again and, unless it is
+  `legacy` or `evicted`, starts nothing and answers what it has, so a
+  message moved to trash between `/body` and the POST isn't fetched for.
+  Both flags are the caller's word, and worth that: they keep our own
+  page honest across a race and a poll, and bound nobody else.
+  Fetches run under the server's context, not the request's; the handler
+  waits three seconds and answers `{"gen", "images", "failed", "more"}`,
+  the generation's whole maps, `more` true while a URL it was asked for
+  is in flight. Past 256 fetches queued in the store a URL is answered
+  `retry`, unrecorded. 404 for an unknown account, message or part, 400
+  malformed, 413 too large, each `text/plain` under `data`. The handlers
+  log a category at most: never the request's body, a URL or a fetch's
+  error. The maps' keys are the message's own URLs, which the page holds
+  already in `html`; these two authenticated JSON answers are the only
+  place one goes.
+- **What an href leaves.** A link's URL occurs in the content too, so an
+  authenticated caller can have the fetcher GET it, cookieless. Accepted:
+  the page's own script can already fetch any URL (the app CSP names no
+  `connect-src`), a paired client's user is the same user, and binding
+  the POST to a tokenizer's reading of the HTML would make a URL the
+  tokenizer misses unloadable for good.
+- **`GET /img/{account}/{gen}/{n}`** opens the generation's directory
+  once (`os.OpenRoot`) and reads the committed index and the file it
+  names through that handle, so an eviction and a reload under the same
+  name can't put another file behind an old index. It serves under the
+  `part-sandbox` class with the index's type and length, whole: no
+  `Range` is honoured, no validator is sent; a file whose size isn't the
+  index's is a 404. It takes no lock. `DestImage` in `Checker.Check`: an
+  answer below 400 is exactly a 200 under `part-sandbox` with one of the
+  four raster types to an image destination, with no `Content-Range`;
+  `data` answers only its errors, as on `/part`. So a wrong upstream
+  can't answer a navigation with a 200 of text either.
+- **Eviction.** The store sums the cache at startup and after each write;
+  over the budget (`images.cacheMB`, default 1024) whole generations go,
+  oldest index first, never one with a fetch in flight: renamed aside
+  under the generation's lock, then removed.
+- **config.json** gains `"images": {"cacheMB", "requestsPerHour",
+  "mbPerHour", "totalRequestsPerHour", "totalMBPerHour"}`, each optional,
+  a server's only. They size the cache and set `imgproxy.Limits`, nothing
+  else.
+- **The frame's options.** `remoteImages` goes; `images` (the map) and
+  `imgBase` (`/img/<account>/<gen>/`, validated as `partBase` is, 64 hex
+  in its last segment) arrive. A mapped value is used only if it is
+  `imgBase` followed by a canonical decimal; anything else is unmapped.
+  `assemble` returns `unmapped`, the distinct surviving `https` URLs with
+  no mapping, in document order, 100 at most, in place of `remote`. A
+  survivor that isn't `https`, or is over 2,048 bytes as UTF-8, is never
+  listed and never loads. A URL is mapped and listed only where it would
+  load as an image: an attribute `imageAttr` says is one, an `<img>`'s
+  srcset, and `url()` in CSS that survived the filter, its comments set
+  aside. A `<div src>` asks for nothing. An overridden declaration's URL
+  is still asked for: one GET inside the budgets, as 4d's tokenizer will
+  also spend. In a srcset, `cid:`, part and `data:` candidates stay as
+  today; a remote one stays only when mapped, and is listed only as the
+  first of an `<img>` whose own `src` isn't a remote URL (the lazy-load
+  shape: a `data:` placeholder beside the real srcset). A `<source>`'s
+  are never listed.
+- **The page.** The control counts `unmapped` less the `final` ones:
+  "Load 1 image", "Load N images". For `legacy` and `evicted`, and never
+  where the page itself was rendered held (`data-remote-images="click"`),
+  the page asks by itself, with `auto`, for those with no entry in
+  `failed`. A click asks for every counted URL with `retry`. Either way
+  the URLs go in batches of at most 100 and 60 KiB of JSON; while an
+  answer says `more` the same batch is asked again, without `retry`, up
+  to five times; then the page paints once more if the map grew. The
+  phone's frames stay parts-only, with no control, until 4d.
+- **Declined at the design review.** A message that writes one of its
+  own parts' paths literally still loads it without a `cid:` (it is in
+  `ctx.parts`): the sender learns nothing from a part of its own message,
+  and that was so before the proxy.
+- **With 4c, two of the four expressions step 3 left** (Codex read all
+  four): `LEN_CSS` is quadratic on a `width:` of many digits before a
+  `var()`, with no cap on a body, and takes `LEN_ATTR`'s disjoint
+  alternatives; `ATTRIBUTION` is cubic inside its 400 characters and is
+  rewritten. `CSS_STRING` with `CSS_OPAQUE`, `substituteSans` and
+  `FORWARD` are linear and stay.
+
 4a to 4c ship without 4d, on the desk only: every message is `legacy`
 until an account has a proxy start, so every image loads through the
 server at open. The sender still learns the open's time, nothing else.
