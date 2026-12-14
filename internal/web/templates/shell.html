@@ -7,7 +7,7 @@
    to load or throws, still leaves a link to tap. main shows only then,
    and its line is set by shell.js. */}}
 {{define "shell"}}<!doctype html>
-<html lang="en">
+<html lang="en" data-phone>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -18,10 +18,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="/phone/icon.png?v=5484d2dc">
 {{template "phone-launch"}}<link rel="manifest" href="/phone/app/app.webmanifest">
+<link rel="stylesheet" href="{{.Tokens}}">
 <link rel="stylesheet" href="{{.CSS}}">
 <script src="{{.JS}}"></script>
 </head>
-<body>
+<body data-phone>
 <div id="fallback">
 <p>The inbox opens from the server.</p>
 <p><a href="/">Open the inbox</a></p>

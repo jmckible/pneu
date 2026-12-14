@@ -1,7 +1,10 @@
-/* The local inbox's shell (docs/phone-local.md, "As built: 1b"). The
-   fallback shows unless shell.js marked the launch admitted; main, hidden
-   in the markup, shows only then. */
+/* The local inbox's shell (docs/phone-local.md, "As built: 1b"). Its
+   colours and type are the phone's tokens (phone-tokens.css, linked
+   first), which also size the root. The fallback shows unless shell.js
+   marked the launch admitted; main, hidden in the markup, shows only
+   then. */
 :root { color-scheme: light dark; }
-body { margin: 0; padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem 1.5rem; font: 1rem/1.4 system-ui, sans-serif; }
+body { margin: 0; padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem 1.5rem; background: var(--bg); color: var(--fg); font-family: var(--font); font-size: var(--t-body); line-height: var(--lh-body); }
+a { color: var(--accent); }
 html[data-admitted] #fallback { display: none; }
 html[data-admitted] main[hidden] { display: block; }

@@ -464,24 +464,36 @@ func (p *shellPhone) loads() int {
 
 // The page's own view of one launch: where it is, what the line says,
 // whether the shell or its fallback shows (as drawn, not as marked), the
-// files it links, and every service worker call its scripts made
-// (__swCalls, the drivers' recorder).
+// files it links (its stylesheets in order), the tokens' --bg and the
+// body's ground as computed, and every service worker call its scripts
+// made (__swCalls, the drivers' recorder).
 const shellState = `(() => {
-  const css = document.querySelector('link[rel=stylesheet]'), js = document.querySelector('script[src]');
+  const css = document.querySelector('link[rel=stylesheet][href^="/phone/app/shell.css?"]'), js = document.querySelector('script[src]');
+  const sheets = Array.from(document.querySelectorAll('link[rel=stylesheet]'), (l) => l.getAttribute('href'));
   const line = document.getElementById('launch'), main = document.querySelector('main'), fb = document.getElementById('fallback');
   const drawn = (el) => !!el && getComputedStyle(el).display !== 'none';
   const link = fb && fb.querySelector('a[href="/"]');
   return { path: location.pathname, line: line ? line.textContent : null, shown: drawn(main),
     fallback: drawn(fb) && !!link && drawn(link) && link.textContent === 'Open the inbox',
     admitted: document.documentElement.hasAttribute('data-admitted'), ready: document.readyState,
-    css: css ? css.getAttribute('href') : null, js: js ? js.getAttribute('src') : null, title: document.title,
+    css: css ? css.getAttribute('href') : null, js: js ? js.getAttribute('src') : null, title: document.title, sheets,
+    bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(), ground: getComputedStyle(document.body).backgroundColor,
     controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller), calls: (window.__swCalls || []).slice() };
 })()`
 
 type launch struct {
 	Path, Line, CSS, JS, Title, Ready     string
+	Bg, Ground                            string
 	Shown, Fallback, Admitted, Controlled bool
-	Calls                                 []string
+	Calls, Sheets                         []string
+}
+
+// tokened is whether l linked the tokens and then shell.css at sh's URLs
+// and both applied: --bg one of the tokens' two grounds, and the body
+// painted with it.
+func tokened(l launch, sh *shellSet) bool {
+	return slices.Equal(l.Sheets, []string{shellAssetURL(sh.files["phone-tokens.css"], "phone-tokens.css"), shellAssetURL(sh.files["shell.css"], "shell.css")}) &&
+		(l.Bg == "#ffffff" && l.Ground == "rgb(255, 255, 255)" || l.Bg == "#000000" && l.Ground == "rgb(0, 0, 0)")
 }
 
 func (p *shellPhone) launch() launch {
@@ -716,7 +728,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.open(PhoneShellPath)
 		// The first launch's line is either: a fast install can claim the
 		// page before its script reads the controller.
-		if l := p.settled(); l.CSS != css1 || l.JS != js1 {
+		if l := p.settled(); l.CSS != css1 || l.JS != js1 || !tokened(l, v1) {
 			t.Fatalf("first launch %+v", l)
 		}
 		p.controlledBy(worker)
@@ -725,16 +737,17 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.fromWorker()
 		p.open(PhoneShellPath)
 		l := p.settled()
-		if !l.Controlled || l.Line != lineInstalled || l.CSS != css1 || l.JS != js1 {
+		if !l.Controlled || l.Line != lineInstalled || l.CSS != css1 || l.JS != js1 || !tokened(l, v1) {
 			t.Fatalf("second launch %+v", l)
 		}
-		want := []string{rig.origin + PhoneShellPath, rig.origin + css1, rig.origin + js1}
+		tokens1 := shellAssetURL(v1.files["phone-tokens.css"], "phone-tokens.css")
+		want := []string{rig.origin + PhoneShellPath, rig.origin + tokens1, rig.origin + css1, rig.origin + js1}
 		slices.Sort(want)
 		if got, ok := p.fromWorker(); ok && !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 			t.Fatalf("the worker answered %v", got)
 		}
 		for _, r := range p.rig.take() {
-			if r.Target == PhoneShellPath || r.Target == js1 || r.Target == css1 {
+			if r.Target == PhoneShellPath || r.Target == js1 || r.Target == css1 || r.Target == tokens1 {
 				p.t.Logf("note: the server saw %s %s (mode %s) on a controlled launch", r.Method, r.Target, r.Mode)
 			}
 		}
@@ -744,7 +757,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.stop()
 		defer p.rig.start()
 		p.open(PhoneShellPath)
-		if l := p.settled(); !l.Controlled || l.Line != lineInstalled || l.CSS != css1 || l.JS != js1 {
+		if l := p.settled(); !l.Controlled || l.Line != lineInstalled || l.CSS != css1 || l.JS != js1 || !tokened(l, v1) {
 			t.Fatalf("offline launch %+v", l)
 		}
 	})

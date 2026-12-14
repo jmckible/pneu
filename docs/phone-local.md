@@ -658,7 +658,12 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
 The shell's worker and the page that registers it. Still no mail: one
 line says whether pneu is installed on this phone, and a link to `/`.
 Revised after two reviews found a version that could strand a phone on
-a blank page (the case is under "Whole at every launch").
+a blank page (the case is under "Whole at every launch"). Since
+2026-12-14 `phone-tokens.css` is the shell's third file, linked before
+`shell.css` at its own hashed URL and listed in the manifest with the
+other two, and still under `/static/` for the online pages (its
+`shellFiles` entry is marked `static`); `shell.css` takes its colours
+and type from it.
 
 - **The manifest.** The server writes it into the worker at one marked
   place (`shellSet.workerScript`), per listener: for `/phone/app/` and

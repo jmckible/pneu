@@ -55,7 +55,7 @@ type Route struct {
 	HomeScreen bool
 	// Versioned: an answer the handler marks pinned (pinResponse, a URL
 	// naming its file's hash) goes out CachePinned in place of Cache.
-	// Only /static/ and the shell's two files (shellAsset).
+	// Only /static/ and the shell's files (shellAsset).
 	Versioned bool
 	// Worker is a service worker script on the phone: the push worker
 	// (PhoneWorkerPath; docs/phone.md, "As built: step 5a") and the
@@ -267,10 +267,12 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/phone/notify/subscribe", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifySubscribe)},
 	{Method: "POST", Pattern: "/phone/notify/unsubscribe", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifyUnsubscribe)},
 	// The local inbox's shell (shell.go; docs/phone-local.md, "As built:
-	// 1a"): its page, mail-free; its two files, only at the URL naming
-	// their hash; the manifest, read by Safari before a session exists,
-	// with no Home Screen exemption; and its worker script, inert.
+	// 1a"): its page, mail-free; its files (shellFiles), only at the URL
+	// naming their hash; the manifest, read by Safari before a session
+	// exists, with no Home Screen exemption; and its worker script.
 	{Method: "GET", Pattern: phoneShellPattern, PhoneOnly: true, Types: phoneShellTypes, Cache: CacheNoStore, Handler: handler((*Server).phoneShell)},
+	{Method: "GET", Pattern: PhoneShellPath + "phone-tokens.css", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,
+		Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Handler: shellAsset("phone-tokens.css")},
 	{Method: "GET", Pattern: PhoneShellPath + "shell.css", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Handler: shellAsset("shell.css")},
 	{Method: "GET", Pattern: PhoneShellPath + "shell.js", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,

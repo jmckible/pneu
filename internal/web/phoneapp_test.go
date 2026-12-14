@@ -511,11 +511,11 @@ func TestPhoneSyncSpacing(t *testing.T) {
 // GET handler for it: a preview's slot and token, a listing, a stream).
 // The Home Screen icon and the launch images are in both: the phone's
 // system reads them itself (TestPhoneIcon, TestPhoneLaunch). The shell's
-// page is a page, its two files static ones (TestPhoneShell).
+// page is a page, its files static ones (TestPhoneShell).
 func TestPhoneNavigationAndHead(t *testing.T) {
 	pages := []string{"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search", "GET /t/{account}/{thread}",
 		"GET /phone/icon.png", "GET /phone/launch.png", "GET /phone/app/{$}"}
-	heads := append(slices.Clone(pages), "GET /static/", "GET /part/{account}/{msgid}/{n}", "GET /phone/app/shell.css", "GET /phone/app/shell.js")
+	heads := append(slices.Clone(pages), "GET /static/", "GET /part/{account}/{msgid}/{n}", "GET /phone/app/phone-tokens.css", "GET /phone/app/shell.css", "GET /phone/app/shell.js")
 	s := phoneServer(t)
 	var hit string
 	routes := slices.Clone(Routes)

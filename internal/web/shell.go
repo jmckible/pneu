@@ -19,10 +19,10 @@ import (
 )
 
 // The local inbox's shell on the phone (docs/phone-local.md, "As built:
-// 1a" and "As built: 1b"): a mail-free page at PhoneShellPath, its
-// stylesheet and script named by hash, the web app manifest, and a second
-// worker script, which answers the shell's launch and files from the
-// phone. Every route is PhoneOnly.
+// 1a" and "As built: 1b"): a mail-free page at PhoneShellPath, its files
+// (the phone's tokens, its stylesheet and script) named by hash, the web
+// app manifest, and a second worker script, which answers the shell's
+// launch and files from the phone. Every route is PhoneOnly.
 const (
 	// PhoneShellPath is the shell's page, the manifest's start_url.
 	PhoneShellPath = "/phone/app/"
@@ -36,10 +36,24 @@ const (
 	phoneShellPattern = PhoneShellPath + "{$}"
 )
 
-// shellFiles are web/static's files that are the shell's, with their
-// types: served only at /phone/app/<name>, never under /static/
-// (buildStatic leaves them out).
-var shellFiles = map[string]string{"shell.css": "text/css; charset=utf-8", "shell.js": "text/javascript; charset=utf-8"}
+// shellFiles are web/static's files that are the shell's, each served at
+// /phone/app/<name>?v=<its hash>. Only one marked static is also under
+// /static/ (buildStatic leaves the others out).
+var shellFiles = map[string]shellKind{
+	"phone-tokens.css": {ctype: "text/css; charset=utf-8", static: true},
+	"shell.css":        {ctype: "text/css; charset=utf-8"},
+	"shell.js":         {ctype: "text/javascript; charset=utf-8"},
+}
+
+// shellKind is what a shell file is: its type, and whether the online
+// pages link it from /static/ too. phone-tokens.css is: the phone's pages
+// and the shell take their type and colours from the one file, and the
+// shell, whose policy is default-src 'none' and whose files are named by
+// hash, can't link /static/.
+type shellKind struct {
+	ctype  string
+	static bool
+}
 
 // phoneManifest is the manifest, public and the same for everyone. scope
 // is the origin, or a thread would open under Safari's bar.
@@ -84,21 +98,21 @@ var embeddedShell = sync.OnceValues(func() (*shellSet, error) {
 // hash), so it carries no origin, generation, account or session.
 func buildShell(raw map[string][]byte) (*shellSet, error) {
 	files := map[string]*shellFile{}
-	for name, ctype := range shellFiles {
+	for name, k := range shellFiles {
 		b, ok := raw[name]
 		if !ok {
 			return nil, fmt.Errorf("shell: no %s", name)
 		}
 		sum := sha256.Sum256(b)
-		files[name] = &shellFile{raw: b, ctype: ctype, sum: hex.EncodeToString(sum[:])}
+		files[name] = &shellFile{raw: b, ctype: k.ctype, sum: hex.EncodeToString(sum[:])}
 	}
 	t, err := parseTemplate("base.html", "shell.html")
 	if err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
-	if err := t.ExecuteTemplate(&b, "shell", struct{ CSS, JS string }{
-		shellAssetURL(files["shell.css"], "shell.css"), shellAssetURL(files["shell.js"], "shell.js"),
+	if err := t.ExecuteTemplate(&b, "shell", struct{ Tokens, CSS, JS string }{
+		shellAssetURL(files["phone-tokens.css"], "phone-tokens.css"), shellAssetURL(files["shell.css"], "shell.css"), shellAssetURL(files["shell.js"], "shell.js"),
 	}); err != nil {
 		return nil, err
 	}

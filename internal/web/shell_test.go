@@ -56,7 +56,11 @@ func TestPhoneShell(t *testing.T) {
 		}
 	}
 	body := string(page)
-	for _, bad := range []string{"personal", "work", "robin", phoneHost, "host.tailnet", "https:", "data-", mail.view.epoch, empty.view.epoch, "iphone", "ipad", "/static/", control.Instance()} {
+	// data-phone on the root and the body, for the tokens; no other data-.
+	if strings.Count(body, "data-") != 2 || !strings.Contains(body, `<html lang="en" data-phone>`) || !strings.Contains(body, `<body data-phone>`) {
+		t.Errorf("the shell's data attributes:\n%s", body)
+	}
+	for _, bad := range []string{"personal", "work", "robin", phoneHost, "host.tailnet", "https:", mail.view.epoch, empty.view.epoch, "iphone", "ipad", "/static/", control.Instance()} {
 		if strings.Contains(body, bad) {
 			t.Errorf("the shell says %q", bad)
 		}
@@ -76,8 +80,10 @@ func TestPhoneShell(t *testing.T) {
 		`<link rel="apple-touch-icon" href="` + PhoneIconPath + "?v=" + hex.EncodeToString(iconSum[:4]) + `">`,
 		`<link rel="apple-touch-startup-image"`,
 		`<link rel="manifest" href="/phone/app/app.webmanifest">`,
-		`<link rel="stylesheet" href="/phone/app/shell.css?v=` + files["shell.css"].sum + `">`,
-		`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>`,
+		// The tokens first: shell.css takes its colours and type from them.
+		`<link rel="stylesheet" href="/phone/app/phone-tokens.css?v=` + files["phone-tokens.css"].sum + `">` + "\n" +
+			`<link rel="stylesheet" href="/phone/app/shell.css?v=` + files["shell.css"].sum + `">` + "\n" +
+			`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>`,
 		`<div id="fallback">` + "\n<p>The inbox opens from the server.</p>\n" + `<p><a href="/">Open the inbox</a></p>` + "\n</div>",
 		`<main hidden>`,
 		`<p id="launch"></p>`,
@@ -86,7 +92,7 @@ func TestPhoneShell(t *testing.T) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	if strings.Count(body, "<script") != 1 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
+	if strings.Count(body, "<script") != 1 || strings.Count(body, `rel="stylesheet"`) != 2 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
 		t.Errorf("the shell's scripts or launch images:\n%s", body)
 	}
 	// HEAD, as for any page: the headers, no body.
@@ -147,9 +153,10 @@ func TestPhoneShellGate(t *testing.T) {
 	}
 }
 
-// The shell's two files: only at the URL naming their SHA-256, that
-// answer pinned and whole; anything else on their paths a 404 under
-// no-store. Never under /static/.
+// The shell's files: only at the URL naming their SHA-256, that answer
+// pinned and whole; anything else on their paths a 404 under no-store.
+// Never under /static/, but the tokens, which the online pages link there
+// too: the same bytes at both.
 func TestPhoneShellAssets(t *testing.T) {
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
@@ -158,7 +165,11 @@ func TestPhoneShellAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := sh.files
-	for name, ctype := range map[string]string{"shell.css": "text/css; charset=utf-8", "shell.js": "text/javascript; charset=utf-8"} {
+	types := map[string]string{"phone-tokens.css": "text/css; charset=utf-8", "shell.css": "text/css; charset=utf-8", "shell.js": "text/javascript; charset=utf-8"}
+	if !slices.Equal(slices.Sorted(maps.Keys(types)), slices.Sorted(maps.Keys(shellFiles))) || len(files) != len(types) {
+		t.Fatalf("the shell's files: %v", slices.Sorted(maps.Keys(shellFiles)))
+	}
+	for name, ctype := range types {
 		f := files[name]
 		raw, err := webStatic(name)
 		if err != nil {
@@ -173,6 +184,9 @@ func TestPhoneShellAssets(t *testing.T) {
 		otherSum := files["shell.css"].sum
 		if name == "shell.css" {
 			otherSum = files["shell.js"].sum
+		}
+		if f.ctype != ctype || shellFiles[name].static != (name == "phone-tokens.css") {
+			t.Errorf("%s: %+v", name, shellFiles[name])
 		}
 		for _, c := range []struct {
 			why, method, target string
@@ -205,6 +219,22 @@ func TestPhoneShellAssets(t *testing.T) {
 		// A session, as for every static file on the phone.
 		if w := doPhone(h, "GET", good, ""); w.Code != 403 {
 			t.Errorf("%s without a session: %d", name, w.Code)
+		}
+		if name == "phone-tokens.css" {
+			// The tokens are under /static/ too, for the online pages,
+			// at its own pinned URL: the same bytes as the shell's.
+			u, err := staticURL(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := doPhone(h, "GET", u, "", withSession)
+			if w.Code != 200 || w.Body.String() != string(raw) || w.Header().Get("Cache-Control") != string(CachePinned) {
+				t.Errorf("phone %s: %d %v", u, w.Code, w.Header())
+			}
+			if w := doPhone(h, "GET", good, "", withSession); w.Body.String() != string(raw) {
+				t.Errorf("%s: not the bytes /static/ serves", good)
+			}
+			continue
 		}
 		// Never under /static/, on any listener.
 		if w := doPhone(h, "GET", "/static/"+name, "", withSession); w.Code != 404 {
@@ -386,7 +416,7 @@ func TestShellWorkerManifest(t *testing.T) {
 		}
 		names = append(names, strings.TrimPrefix(f.URL[:strings.IndexByte(f.URL, '?')], PhoneShellPath))
 	}
-	if !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
+	if !slices.Equal(names, []string{"phone-tokens.css", "shell.css", "shell.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
 		t.Errorf("files %v", names)
 	}
 
@@ -451,6 +481,19 @@ func TestShellWorkerManifest(t *testing.T) {
 	}
 	if again := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw).Body.String(); again != script {
 		t.Error("the embedded shell again isn't the same script")
+	}
+
+	// A build missing any one of the files is no shell.
+	for _, name := range slices.Sorted(maps.Keys(shellFiles)) {
+		raw := map[string][]byte{}
+		for n, f := range sh.files {
+			if n != name {
+				raw[n] = f.raw
+			}
+		}
+		if _, err := buildShell(raw); err == nil {
+			t.Errorf("a shell without %s", name)
+		}
 	}
 }
 
@@ -663,7 +706,7 @@ func TestShellWorkerGate(t *testing.T) {
 	}
 }
 
-// The five routes are the phone's alone: loopback, the peer listener and
+// The six routes are the phone's alone: loopback, the peer listener and
 // a client daemon's matcher answer none of them.
 func TestPhoneShellOnlyOnPhone(t *testing.T) {
 	s := newServer(t)
@@ -672,7 +715,8 @@ func TestPhoneShellOnlyOnPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := sh.files
-	targets := []string{PhoneShellPath, PhoneShellPath + "shell.css?v=" + files["shell.css"].sum, PhoneShellPath + "shell.js?v=" + files["shell.js"].sum,
+	targets := []string{PhoneShellPath, PhoneShellPath + "phone-tokens.css?v=" + files["phone-tokens.css"].sum,
+		PhoneShellPath + "shell.css?v=" + files["shell.css"].sum, PhoneShellPath + "shell.js?v=" + files["shell.js"].sum,
 		PhoneManifestPath, PhoneShellWorkerPath}
 	client := ClientRoutes(func(*Route) http.Handler { return http.NotFoundHandler() })
 	for _, target := range targets {
