@@ -240,11 +240,19 @@ func (s *Server) imgFrame(w http.ResponseWriter, r *http.Request, acct notmuch.A
 }
 
 // imgState is a frame's state: held for spam and trash, else the
-// ledger's and Gmail's time's (imgstore.State).
+// ledger's and Gmail's time's (imgstore.State), the message's files read
+// for their time only when it is asked.
 func (s *Server) imgState(acct notmuch.Account, m *notmuch.Message, gen string) imgstore.State {
-	return s.Images.State(acct.Name, gen, holdImages(m.Tags), func() (time.Time, bool) {
+	return s.imgStateAt(acct, m, gen, func() (time.Time, bool) {
 		return imgstore.Newest(acct.Maildir, m.Filename)
 	})
+}
+
+// imgStateAt is imgState with the files' newest time given: the prefetch
+// pass hands over the time its own read of m found, so one observation
+// decides (MailFrame).
+func (s *Server) imgStateAt(acct notmuch.Account, m *notmuch.Message, gen string, newest func() (time.Time, bool)) imgstore.State {
+	return s.Images.State(acct.Name, gen, holdImages(m.Tags), newest)
 }
 
 // bodyImages are /body's image fields on the desk (docs/trackers.md,

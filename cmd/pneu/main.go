@@ -43,6 +43,7 @@ import (
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/phone"
+	"github.com/jmckible/pneu/internal/prefetch"
 	"github.com/jmckible/pneu/internal/push"
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/tailscale"
@@ -191,6 +192,10 @@ func serve(args []string) error {
 	// Attention's passes are kicked by every sync that changed something
 	// (OnSynced, below); att is set before the engine runs.
 	var att *attention.Engine
+	// The image proxy's prefetch (docs/trackers.md, 4d) is kicked by a
+	// sync, a pull, or a push whose pull brought something (OnSynced);
+	// pf is set, with the store, before the engine runs. Nil: no store.
+	var pf *prefetch.Prefetcher
 	// The phone listener, not yet started (it starts beside the control
 	// socket, below), exists before the sync engine and attention: their
 	// callbacks queue its notifications (docs/phone.md "What buzzes").
@@ -235,6 +240,11 @@ func serve(args []string) error {
 			if r.Changed && att != nil {
 				att.Kick(account)
 			}
+			// Never for a push that only carried our own tag writes: a
+			// keystroke starts no pass.
+			if pf != nil && (r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed)) {
+				pf.Kick(account)
+			}
 			srv.StatusChanged()
 			srv.AccountChanged(account)
 			phoneAccount(phs, srv, account)
@@ -274,9 +284,25 @@ func serve(args []string) error {
 	// that reaches a host a message names, and one store. Without them
 	// both /img routes answer 404 and /body sends no image fields. Its
 	// fetches end when shutdown begins (ctx), not when it ends.
+	// The prefetch worker runs under the same context and is joined
+	// before the store closes (the deferred join runs before its Close).
+	pfDone := make(chan struct{})
 	if st := newImageStore(ctx, cfg); st != nil {
 		defer st.Close()
 		srv.Images = st
+		names := accountNames(srv.Accounts)
+		pf = prefetch.New(srv, st, names)
+		for _, a := range names {
+			pf.Kick(a)
+		}
+		pfCtx, stopPrefetch := context.WithCancel(ctx)
+		go func() { pf.Run(pfCtx); close(pfDone) }()
+		defer func() {
+			stopPrefetch()
+			<-pfDone
+		}()
+	} else {
+		close(pfDone)
 	}
 	// Theme switches restyle open pages (SSE `theme`).
 	go srv.WatchTheme(ctx, web.ThemePoll)
@@ -398,6 +424,7 @@ func serve(args []string) error {
 	<-phoneDone
 	<-statusDone
 	<-attDone
+	<-pfDone
 	if serveErr != nil {
 		return serveErr
 	}

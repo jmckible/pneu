@@ -84,6 +84,20 @@ func (op tagOp) taking(c string) []string {
 	return out
 }
 
+// unholding is the ids of the groups that take mail out of spam or trash
+// and put it in neither.
+func (op tagOp) unholding() []string {
+	var ids []string
+	for _, g := range op.Groups {
+		leaves := slices.Contains(g.Changes, "-spam") || slices.Contains(g.Changes, "-trash")
+		enters := slices.Contains(g.Changes, "+spam") || slices.Contains(g.Changes, "+trash")
+		if leaves && !enters {
+			ids = append(ids, g.IDs...)
+		}
+	}
+	return ids
+}
+
 func flip(c string) string {
 	if c[0] == '+' {
 		return "-" + c[1:]
@@ -393,6 +407,7 @@ func (s *Server) tag(w http.ResponseWriter, r *http.Request) {
 	}
 	write := tagOp{acct.Name, []notmuch.TagGroup{{Changes: changes, IDs: exist}}}
 	s.quiet(write)
+	s.claim(write)
 	if err := s.tagBatch(acct, write.Groups); err != nil {
 		s.failed(w, r, acct, write, delta, err, "")
 		return
@@ -442,6 +457,7 @@ func (s *Server) undoTag(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	s.quiet(op)
+	s.claim(op)
 	if err := s.tagBatch(acct, op.Groups); err != nil {
 		s.failed(w, r, acct, op, op, err, e.id)
 		return
@@ -529,6 +545,19 @@ func (s *Server) uncertain(w http.ResponseWriter, r *http.Request, op tagOp, out
 func (s *Server) quiet(op tagOp) {
 	if in := op.taking("+inbox"); s.Attention != nil && len(in) > 0 {
 		s.Attention.Quiet(op.Account, in)
+	}
+}
+
+// claim: mail a write takes out of spam or trash is claimed for the image
+// proxy's prefetch before notmuch has it (docs/trackers.md "Settled for
+// 4d", D2), so a message held when it arrived that no pass had reached is
+// never fetched for because the reader rescued it. A claim that can't be
+// written doesn't stop the write.
+func (s *Server) claim(op tagOp) {
+	if ids := op.unholding(); s.Images != nil && len(ids) > 0 {
+		if _, err := s.Images.MarkSeen(op.Account, ids); err != nil {
+			log.Printf("tag %s: the image proxy's claim couldn't be written", op.Account)
+		}
 	}
 }
 

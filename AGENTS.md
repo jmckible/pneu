@@ -16,7 +16,7 @@ here does, and a new area rule goes there, not here.
 | `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, the shell's files, the worker scripts), `pneu phone`, `scripts/phoneshot` | `docs/agents/phone.md` | Phone markup and CSS stay under `{{if .Phone}}` and `body[data-phone]`; a route is on the phone only by its own flag; never the real tailscaled or a real push service from a test. |
 | `internal/webpush`, anything that sends through it | `docs/agents/webpush.md` | Nothing else POSTs to a push service; an endpoint, a subscription's keys and the VAPID key are never logged or printed. |
 | `internal/peer`, `internal/client`, `internal/link`, `internal/remote`, `internal/tailscale`, `pneu client`, `pneu peer`, `pneu account` from a client | `docs/agents/client.md` | No pneu ssh ever forwards anything; the proxy passes only table routes, and only what `Admit` rebuilds. |
-| `internal/imgproxy`, `internal/imgstore`, `web/static/trackers.js`, the `/img` routes, mailframe.js's image map (`mapImages`, `cspFor`) | `docs/agents/trackers.md` | Nothing but `internal/imgproxy` fetches a URL a message names, every hop meets its contract before DNS, and a URL or host never reaches a log. |
+| `internal/imgproxy`, `internal/imgstore`, `internal/prefetch`, `web/static/trackers.js`, the `/img` routes, mailframe.js's image map (`mapImages`, `cspFor`) | `docs/agents/trackers.md` | Nothing but `internal/imgproxy` fetches a URL a message names, every hop meets its contract before DNS, and a URL or host never reaches a log. |
 | `internal/google`, `internal/push`, `pneu push`, `pneu account push` | `docs/agents/push.md` | Three constant Google hosts; nothing Google wrote reaches a log, a page or status.json. |
 | `internal/attention` and its `model`, `internal/web/correct.go`, `attn.js` | `docs/agents/attention.md` | Only `internal/attention/model` starts a classifier; inventing an arrival is the failure to avoid. |
 | `internal/update`, `internal/callout`, `pneu update`, `pneu agent` | `docs/agents/update.md` | Which build is older is only `git merge-base` in the recorded checkout; a prompt carries only local values. |
@@ -33,8 +33,8 @@ here does, and a new area rule goes there, not here.
   (`internal/google`, docs/push.md): on a server where it's set up, the
   daemon and the push commands, three fixed API hosts, to learn *when* to
   sync, never mail. The server's other reach outward is a message's own
-  remote images, fetched only by `internal/imgproxy` when its page asks
-  (docs/trackers.md, step 4).
+  remote images, fetched only by `internal/imgproxy`, when its page asks
+  or when it arrives (the prefetch pass, docs/trackers.md, step 4).
 - One binary: `pneu` (or `pneu serve`) is the server; `pneu open` waits for it,
   sends `launch` over the control socket (a sync on every account), and
   launches or focuses the window through `omarchy-launch-or-focus-webapp`

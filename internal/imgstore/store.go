@@ -165,10 +165,16 @@ type Store struct {
 
 	// afterIndex runs between Open's index read and its file open;
 	// measured between a generation's measurement and its publication;
-	// fetching as a worker starts, before its context check. Tests only.
-	afterIndex func()
-	measured   func(key string)
-	fetching   func(u string)
+	// fetching as a worker starts, before its context check; prefetched
+	// between Prefetch's wait and its finish; replacing between a
+	// replacement's rename and its new directory; ledgerFaults before and
+	// after a ledger write. Tests only.
+	afterIndex   func()
+	measured     func(key string)
+	fetching     func(u string)
+	prefetched   func()
+	replacing    func()
+	ledgerFaults func(written bool) error
 }
 
 // gen is one generation while something holds it: a request, a fetch in
@@ -192,10 +198,13 @@ func (g *gen) key() string { return g.account + "/" + g.name }
 
 // call is one fetch in flight, which every request asking for its URL
 // waits on. Once done, kind is "" when its outcome is in the index, else
-// what it was answered unrecorded (Final or Retry).
+// what it was answered unrecorded (Final or Retry); storage, that a file
+// or an index couldn't be written (not budget, busy or shutdown, which say
+// nothing went wrong here), so Prefetch writes no ledger line after it.
 type call struct {
-	done chan struct{}
-	kind string
+	done    chan struct{}
+	kind    string
+	storage bool
 }
 
 var errName = errors.New("imgstore: not an account or a generation")
@@ -506,8 +515,9 @@ func (s *Store) run(g *gen, u string, c *call) {
 		// Our own shutdown says nothing of the URL.
 		c.kind = Retry
 	case res.Cat == imgproxy.CatOK:
-		if !s.keep(g, u, res) {
+		if err := s.keep(g, u, res); err != nil {
 			c.kind = Retry
+			c.storage = err != errNotKept
 		}
 	default:
 		switch k := Kind(res.Cat); {
@@ -523,6 +533,7 @@ func (s *Store) run(g *gen, u string, c *call) {
 		// dropped from memory too, and the URL may be asked for again.
 		g.restore([]prior{p})
 		c.kind = Retry
+		c.storage = true
 		log.Printf("imgstore: %s: an index write failed", g.account)
 	}
 	s.resize(g.account, g.name)
@@ -575,20 +586,24 @@ func (g *gen) record(u, cat string) bool {
 	return true
 }
 
+// errNotKept is a result keep refuses: not one the fetcher gives, or a
+// number past the generation's last.
+var errNotKept = errors.New("imgstore: not an image to keep")
+
 // keep writes a fetched image as the generation's next number, to a temp
 // name and renamed; the caller commits the index. A number is never given
-// twice while the index lives.
-func (s *Store) keep(g *gen, u string, res imgproxy.Result) bool {
+// twice while the index lives. Any error but errNotKept is storage's.
+func (s *Store) keep(g *gen, u string, res imgproxy.Result) error {
 	if !rasterType(res.Type) || len(res.Body) == 0 || len(res.Body) > imgproxy.MaxImageBytes || g.next >= imgproxy.MaxURLs {
-		return false
+		return errNotKept
 	}
 	dir, err := s.mkGenDir(g)
 	if err != nil {
-		return false
+		return err
 	}
 	f, err := os.CreateTemp(dir, ".tmp-")
 	if err != nil {
-		return false
+		return err
 	}
 	_, err = f.Write(res.Body)
 	if cerr := f.Close(); err == nil {
@@ -599,11 +614,11 @@ func (s *Store) keep(g *gen, u string, res imgproxy.Result) bool {
 	}
 	if err != nil {
 		os.Remove(f.Name())
-		return false
+		return err
 	}
 	g.idx.urls[u] = entry{n: g.next, typ: res.Type, size: int64(len(res.Body))}
 	g.next++
-	return true
+	return nil
 }
 
 func (s *Store) mkGenDir(g *gen) (string, error) {
@@ -627,7 +642,13 @@ const fetchMostBytes = imgproxy.MaxImageBytes + 1
 // within the message's budget (what a crash or a failed commit leaves
 // stands as spent); with none, the budget's exact figures. An index its
 // own reader would refuse isn't written.
-func (s *Store) commit(g *gen) error {
+func (s *Store) commit(g *gen) error { return s.commitIndex(g, false) }
+
+// commitIndex is commit, and with synced the index file is synced before
+// its rename and its directory and the account's after it, so a ledger
+// line written next never names a generation whose index a power cut
+// takes back (Prefetch).
+func (s *Store) commitIndex(g *gen, synced bool) error {
 	urls, bytes := g.budget.Used()
 	ix := g.idx
 	ix.dirty = len(g.calls) > 0
@@ -650,6 +671,9 @@ func (s *Store) commit(g *gen) error {
 		return err
 	}
 	_, err = f.Write(b)
+	if err == nil && synced {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -660,7 +684,25 @@ func (s *Store) commit(g *gen) error {
 		os.Remove(f.Name())
 		return err
 	}
+	if synced {
+		if err := syncDir(dir); err != nil {
+			return err
+		}
+		return syncDir(filepath.Dir(dir))
+	}
 	return nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // load reads g's index once while g is held, and says whether it changed
@@ -721,6 +763,9 @@ func (s *Store) replace(g *gen) error {
 	aside := filepath.Join(s.cache, g.account, evictPrefix+g.name+"-"+randomHex())
 	if err := os.Rename(s.genDir(g.account, g.name), aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	if s.replacing != nil {
+		s.replacing()
 	}
 	os.RemoveAll(aside)
 	_, err := s.mkGenDir(g)
@@ -828,7 +873,10 @@ func (s *Store) Open(account, name string, n int) (f *os.File, typ string, size 
 
 // State is a frame's state (docs/trackers.md, "Settled"). newest is the
 // message's newest file time, false when it can't be read; it is asked
-// only when the account has a start.
+// only when the account has a start. A recorded generation's directory is
+// looked at under its lock (D5): a replacement renames it aside before it
+// makes the empty one, and no answer is given from between the two. That
+// lock is held only for short work on disk, never across a fetch.
 func (s *Store) State(account, name string, held bool, newest func() (time.Time, bool)) State {
 	if held {
 		return Held
@@ -847,13 +895,18 @@ func (s *Store) State(account, name string, held bool, newest func() (time.Time,
 	if !ok {
 		return Pending
 	}
-	if t.Unix() < start {
+	if Before(t, start) {
 		return Legacy
 	}
 	if !recorded {
 		return Pending
 	}
-	if _, err := os.Lstat(s.genDir(account, name)); errors.Is(err, fs.ErrNotExist) {
+	g := s.acquire(account, name)
+	g.mu.Lock()
+	_, err := os.Lstat(s.genDir(account, name))
+	g.mu.Unlock()
+	s.release(g)
+	if errors.Is(err, fs.ErrNotExist) {
 		return Evicted
 	}
 	return Scanned

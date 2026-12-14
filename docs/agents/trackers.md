@@ -2,7 +2,7 @@
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
 everywhere, and this file is its detail for `internal/imgproxy`,
-`internal/imgstore`, `web/static/trackers.js`, the `/img` routes and the
+`internal/imgstore`, `internal/prefetch`, `web/static/trackers.js`, the `/img` routes and the
 frame's image map (mailframe.js `mapImages`, `cspFor`; app.js and
 viewer.js's asks).
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
@@ -77,9 +77,46 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   index that is there and couldn't be read is replaced as a unit: its
   directory renamed aside and removed, an empty one made, never a file
   written beside what an old index may name.
-- Production writes no ledger line and no start until 4d; only tests call
-  `SetStart` and `Record`. A start that can't be read is `pending`, never
-  `legacy`.
+- The prefetch worker writes each ready account's start (`start <now>`,
+  once, before any pass; ready is `readOnly`'s test) and nothing else
+  does; there is no command or config key for it. A start that can't be
+  read is `pending`, never `legacy`, and runs no pass. A generation's
+  line is written only by `Store.Prefetch`, under the generation's lock,
+  after its index is committed and synced with its directory: nothing but
+  eviction may leave a ledgered generation's directory absent, and
+  `State` looks at the directory under that lock. A ledger write that
+  fails is uncertain: the store rereads the file and takes what it says.
+  The ledger's reader ignores a line of a shape it doesn't know, so an
+  older build reads a newer ledger; keep it so for any new line.
+- A pass fetches for a message only the first time a pass sees it, and
+  only if it is then `pending`. The claim (`seen <sha256 of the
+  Message-ID>`, `MarkSeen`) is on disk, synced, before `Prefetch` is
+  called for the message; a claim that fails ends the pass with the
+  cursor unmoved; a claim already there (`MarkSeen` doesn't answer it)
+  was someone else's and the message isn't fetched for. Spam, trash and
+  an unreadable file time are claimed for the whole list before any
+  message is fetched for. A tag write of ours that takes mail out of
+  spam or trash claims it before notmuch has the write (`Server.claim`,
+  beside `quiet`). No ordering of sync, tag write, restart or failure may
+  make a reader's own action on a message the cause of a fetch for it:
+  a new path that un-holds mail claims it first, or it is that cause.
+- A pass is kicked only at the daemon's start (every account) and from
+  `OnSynced` for a sync, a pull, or a push whose pull brought something:
+  never by a push that only carried our own tag writes, a page, a
+  request or a tag write. One worker, `Kick` never blocks, and the worker
+  runs under the server's context and is joined before the store closes.
+- `internal/prefetch` fetches nothing and runs no notmuch: mail comes
+  through `prefetch.Mail` (`*web.Server`'s `AccountReady`, `Mail…`
+  methods, which read through `notmuch.Account`, never `Server.message`)
+  and everything else through `prefetch.Store` (`*imgstore.Store`). The
+  frame's body is `analyze`'s and its state `imgState`'s, given the time
+  of that same read; never a copy of either. The tokenizer (`URLs`) takes
+  no regular expression and never rescans: keep every change linear and
+  `TestURLsLinear` counting it, and it never reads an `href`.
+- The pass logs one fixed line, the account's name and counts, and only
+  when it claimed, failed or was cut short; the tag write's claim one
+  fixed line when it fails. Never a Message-ID, a URL, a host, or an
+  error's words (`%v` of a notmuch or store error is the mistake).
 - `GET /img` refuses any `Sec-Fetch-Dest` but one `image` before it opens
   anything, and `DestImage` in `Checker.Check` holds every answer below
   400 to a whole 200 raster under `part-sandbox` to an image destination,

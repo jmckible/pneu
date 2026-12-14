@@ -1157,6 +1157,61 @@ the bullets above where they differ, and each difference says why.
   index (a mapped image that 404s until evicted); only the index and
   its directory are synced before the line.
 
+**As built (piece 1: prefetch, server only).** `internal/prefetch` is
+the queue and worker (`New`, `Kick`, `Run`), the pass, and the tokenizer
+(`URLs`, scan.go); `prefetch.Mail` is implemented by `*web.Server`
+(web/prefetch.go: `AccountReady`, `MailRevision`, `MailSince`,
+`MailHeads`, `MailFrame`) and `prefetch.Store` by `*imgstore.Store`,
+which gains `Prefetch`, `Start`, `Before`, `Seen`, `MarkSeen`, `Cursor`
+and `SetCursor` (cursor.go, prefetch.go). `cmd/pneu` builds the
+prefetcher beside the store, kicks every account at start and from
+`OnSynced` as above, and joins it before the store closes. `/tag` and
+its undo claim what they un-hold (`Server.claim`, beside `quiet`). The
+phone, and the page's ask for `pending`, are piece 2. Where the design
+was silent: `MarkSeen` takes a list, writes the claims it lacks in one
+append and one sync, and answers those it wrote; the pass claims each
+message it will read whole alone, and one whose claim was already there
+(a write took it out of spam between the listing and the claim) is
+someone else's and isn't read or fetched for. A write un-holds a group
+when its changes take `-spam` or `-trash` and neither `+spam` nor
+`+trash`; of `/tag`'s actions only an undo does, and it claims whether
+or not the account has a start, which costs a line and fetches nothing.
+The listing is `lastmod:<cursor>..`, open-ended and inclusive (notmuch
+0.40 takes it), so a message at the cursor's own revision is listed again
+and dropped as seen or old. A header read that fails ends the pass as a
+failed listing does, before anything is claimed; so does a revision that
+doesn't parse. An account with a start that isn't ready (a pull running
+again) gets no pass until a kick finds it ready. A start that becomes
+unreadable mid-pass (a failed ledger write whose reread can't read the
+file) stops the pass, since every message would then read `pending`.
+Step 1's comparison is `imgstore.Before`, the one `State` makes. A
+failed step is tried again after the whole list, and a panic in one is
+recovered as a failed try. The cursor is validated (printable ASCII, at
+most 256 bytes) and not synced: a lost or torn one sweeps. `Prefetch`'s
+synced commit syncs the index, its directory and the account's
+directory; it also stops at the caller's context (`ErrStopped`), and a
+storage failure is `ErrStorage`. `MailHeads` skips an id no page could
+name (CR, LF or NUL) and chunks its queries as the tag path does. The
+pass logs only when it claimed, failed or was cut short. In the
+tokenizer: a comment's `-->` is looked for from just past `<!`, so
+`<!-->` and `<!--->` end where a browser ends them; `</` and anything
+but a letter is a bogus comment to `>`; a `<style>`'s end tag is found
+first and its text then scanned, two forward passes over that one run
+(the work test measures at most five bytes examined per byte of input);
+a style attribute is decoded whole, so a named reference other than
+`&amp;` anywhere in it (`&quot;` round a URL, often) declines every URL
+in it, a miss; an `img` whose `src` declines says nothing of its
+`srcset`; a srcset's first candidate is read as the standard reads one
+(leading whitespace and commas skipped, trailing commas cut); a plain
+number for a pixel is the page's `attrLength` language (digits, a
+fraction, `px`), a `width` or `height` present and not plain makes it no
+pixel, and a style names `width` or `height` when it holds either word,
+any case (`max-width` counts); a CSS string ends at its quote, a newline
+or the end, and a quoted `url()` holding an escape is stepped over whole;
+an at-rule's prelude ends at `{`, `;` or `}`; a custom property's
+declaration ends at `;` or the `}` it didn't open, its brackets counted;
+`<image>`, which the parser makes an `img`, is not taken.
+
 ## Order
 
 1 before 2 and 3: the tables come from it. 2 and 3 are independent of each
