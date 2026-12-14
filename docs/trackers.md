@@ -188,7 +188,11 @@ picture names (compared resolved), which that source may still load;
 its picture's sources go only once no image of that picture is left,
 and only then are their URLs recorded (a visible image beside a hidden
 one keeps the sources it loads, step 3). So nothing is reported blocked
-that a surviving element of the same picture can still load. Each URL
+that a surviving `<source>` of the same picture can still load. That is
+as far as it goes: a visible image whose own src is the URL a removed
+hidden one named still loads it, and the hidden one is still reported
+(step 3's second review; no fetch is added, the report is of the image
+removed). Each URL
 is recorded once, and a picture's sources are classified once, at its
 first image, so the pass is linear in images plus sources. A drop host
 is recorded only where it would have loaded as an image (img, a picture

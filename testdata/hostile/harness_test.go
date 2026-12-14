@@ -18,12 +18,13 @@ import (
 // script its server answers as the shipped one. The browsers read them,
 // not this process, so without it Go's test cache keys on none of them
 // and replays a pass as (cached) after mailframe.js changes. A file this
-// process opens is part of the cache's key.
+// process opens is part of the cache's key. Only regular files: a FIFO
+// or a socket under these trees would block or fail the read.
 func served(t *testing.T) {
 	t.Helper()
 	for _, dir := range []string{"..", "../../web", "../../internal/web/templates"} {
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil || !d.Type().IsRegular() {
 				return err
 			}
 			_, err = os.ReadFile(p)
