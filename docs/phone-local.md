@@ -458,6 +458,28 @@ second shared file then. A page transition to a thread needs
 `@view-transition { navigation: auto }` in both documents, so the
 shell's stylesheet carries it once it opens one.
 
+The look landed on main on 2026-12-14 (d569fa5), `phone-tokens.css` with
+it, so the shell can take the file as its third from then on.
+docs/phone-native.md "As built" lists what the list still needs from the
+shell. Three things the online pages now do that the shell's list has to
+match when it opens a thread (step 3):
+
+- A transition back to a list is typed a pop only when the list
+  revealed is the URL the thread recorded as opened from (`pneu:pop`,
+  `{at, list}`), so the shell's list URL must be what the tap stored as
+  `list`, through `tri.listURL`. app.css's phone block has the rules:
+  `main` is named `page`, and the bar, the strip and the toast are
+  named parts that don't animate.
+- A row's tap stores `next` (the thread paths under the tapped row,
+  `tri.nextPaths`) beside `list` and `thread`, each through
+  `tri.threadPath` (`pneu:from`). A shell that opens threads writes the
+  same record, or archiving from a thread goes back to the list and not
+  on to the next thread.
+- The sheet's, the toast's and the chooser's rules are one block each
+  in app.css (`dialog.sheet`, `#status`, `dialog#attn`, under
+  `body[data-phone]`), each headed by a comment, ready to move to the
+  second shared file.
+
 **Reconciling.** `resume.js` keeps its one stream. The local rows wait on
 nothing. Each hello and each view event is a check-in; a hash that
 differs fetches a new snapshot, and one that moves during the fetch
