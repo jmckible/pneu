@@ -375,11 +375,135 @@
     return { blocked: all.slice(0, BLOCKED_MAX), more: Math.max(0, all.length - BLOCKED_MAX), named: named.length };
   }
 
+  // ---- pure: scans of the sender's attributes and CSS -----------------------
+  //
+  // Each runs synchronously in the app document over text the sender wrote,
+  // of any length, so each is linear in it: no X+$ that retries at every
+  // character of a run, no two quantifiers that meet over the same
+  // characters, and no run rescanned from each start inside it.
+
+  var hasOwn = Object.prototype.hasOwnProperty;
+  var SPACE = /\s/;
+  function skipSpace(s, i) {
+    while (i < s.length && SPACE.test(s.charAt(i))) i++;
+    return i;
+  }
+  // w (lowercase ASCII) at s[i], ASCII letters in either case, as a
+  // non-unicode /i compares: no other character folds to ASCII there.
+  function wordAt(s, i, w) {
+    for (var k = 0; k < w.length; k++) {
+      var c = s.charCodeAt(i + k), x = w.charCodeAt(k);
+      if (c !== x && !(x >= 0x61 && x <= 0x7a && c === x - 0x20)) return false;
+    }
+    return true;
+  }
+  // HTML's ASCII whitespace off both ends.
+  function htmlTrim(s) {
+    var a = 0, b = s.length;
+    var sp = function (c) { return c === 9 || c === 10 || c === 12 || c === 13 || c === 32; };
+    while (a < b && sp(s.charCodeAt(a))) a++;
+    while (b > a && sp(s.charCodeAt(b - 1))) b--;
+    return s.slice(a, b);
+  }
+
+  // A width or height attribute in px, or null when absent or not a plain
+  // length. The language of /^\s*(\d*\.?\d+)\s*(?:px)?\s*$/i, trimmed first
+  // (trim's set is \s's) so that no two quantifiers meet.
+  var LEN_ATTR = /^(\d+(?:\.\d+)?|\.\d+)(?:\s*px)?$/i;
+  function attrLength(v) {
+    var m = LEN_ATTR.exec(String(v || '').trim());
+    return m ? parseFloat(m[1]) : null;
+  }
+
+  // cid:X → part URL, null for a cid with no part, undefined for not-a-cid.
+  // The scheme is case-insensitive (15's CID:); the id is RFC 2392
+  // URL-encoded, so try it raw and decoded.
+  var CID = /^cid:\s*<?([^>\s]*)>?$/i;
+  function cidTarget(raw, cids) {
+    var m = CID.exec(String(raw).trim());
+    if (!m) return undefined;
+    var id = m[1], dec = id;
+    try { dec = decodeURIComponent(id); } catch (e) { /* keep raw */ }
+    if (hasOwn.call(cids, id)) return cids[id];
+    if (hasOwn.call(cids, dec)) return cids[dec];
+    return null;
+  }
+
+  // Minimal srcset tokenizer: a candidate is a URL (a run of non-space,
+  // data: URLs included) plus descriptors up to the next comma.
+  function parseSrcset(s) {
+    var out = [], i = 0, n = s.length;
+    while (i < n) {
+      while (i < n && /[\s,]/.test(s[i])) i++;
+      if (i >= n) break;
+      var start = i;
+      while (i < n && !/\s/.test(s[i])) i++;
+      var url = s.slice(start, i), desc = '', end = url.length;
+      while (end > 0 && url.charCodeAt(end - 1) === 0x2c) end--;
+      if (end < url.length) {
+        url = url.slice(0, end);
+      } else {
+        var d = i;
+        while (i < n && s[i] !== ',') i++;
+        desc = s.slice(d, i).trim();
+      }
+      out.push({ url: url, desc: desc });
+    }
+    return out;
+  }
+
+  // cid: inside CSS url(): rewrite to the part, or to none. A miss only
+  // means a broken image (CSP never allows cid:). Exactly what
+  //   css.replace(/url\(\s*(['"]?)\s*cid:([^'")\s]*)\s*\1\s*\)/gi, …)
+  // replaced, by hand: that rescanned the id from every url(cid: inside it.
+  // A match at a url( is unique (each run is maximal), and every url(cid:
+  // whose id starts inside one run ends with it, so the run and the space
+  // after it are scanned once.
+  function rewriteCssCids(css, ctx) {
+    var n = css.length, out = '', done = 0, i = 0;
+    var runFrom = -1, runEnd = -1, tailOf = -1, tail = -1;
+    while (i < n) {
+      if (!wordAt(css, i, 'url(')) { i++; continue; }
+      var j = skipSpace(css, i + 4), q = css.charAt(j);
+      if (q === '"' || q === "'") j = skipSpace(css, j + 1);
+      else q = '';
+      if (!wordAt(css, j, 'cid:')) { i++; continue; }
+      j += 4;
+      if (j < runFrom || j > runEnd) {
+        for (runFrom = runEnd = j; runEnd < n && !/['")\s]/.test(css.charAt(runEnd));) runEnd++;
+      }
+      if (tailOf !== runEnd) {
+        tailOf = runEnd;
+        tail = skipSpace(css, runEnd);
+      }
+      var k = tail;
+      if (q) {
+        if (css.charAt(k) !== q) { i++; continue; }
+        k = skipSpace(css, k + 1);
+      }
+      if (css.charAt(k) !== ')') { i++; continue; }
+      var t = cidTarget('cid:' + css.slice(j, runEnd), ctx.cids);
+      out += css.slice(done, i) + (t ? 'url("' + String(t).replace(/["\\\n]/g, '') + '")' : 'none');
+      done = i = k + 1;
+    }
+    return done ? out + css.slice(done) : css;
+  }
+
+  // Anything in CSS that could fetch from outside: url() that isn't data:/cid:,
+  // image-set() with bare strings, @import. The optional quote carries its
+  // own spaces, so the two runs of spaces around it never meet.
+  var CSS_REMOTE = /url\(\s*(?:['"]\s*)?(?!data:|cid:)[^\s'")]|image-set\(|@import/i;
+  function cssRemote(css) {
+    return CSS_REMOTE.test(css);
+  }
+
   if (typeof module === 'object' && module.exports) {
     var nodeTable = null;
     module.exports = {
       cspFor: cspFor, partBaseFor: partBaseFor, appLink: appLink, cleanLink: cleanLink,
       checkTrackers: checkTrackers, trackersFromSource: trackersFromSource, blockedList: blockedList,
+      htmlTrim: htmlTrim, attrLength: attrLength, cidTarget: cidTarget, parseSrcset: parseSrcset,
+      rewriteCssCids: rewriteCssCids, cssRemote: cssRemote,
       // The shipped table, read and checked once (node only: tests, and
       // actions.js's redirector under node).
       shippedTrackers: function () {
@@ -453,7 +577,6 @@
   var htmlStyle = getter(HTMLElement.prototype, 'style');
   var attrsOf = getter(Element.prototype, 'attributes');
   var firstChildEl = getter(Element.prototype, 'firstElementChild');
-  var hasOwn = Object.prototype.hasOwnProperty;
 
   function all(root, selector) {
     return Array.prototype.slice.call(qsa.call(root, selector));
@@ -508,19 +631,6 @@
       ctx.dropURLs[url] = true;
       ctx.drops.push(t);
     }
-  }
-
-  // cid:X → part URL, null for a cid with no part, undefined for not-a-cid.
-  // The scheme is case-insensitive (15's CID:); the id is RFC 2392
-  // URL-encoded, so try it raw and decoded.
-  function cidTarget(raw, cids) {
-    var m = /^\s*cid:\s*<?([^>\s]*)>?\s*$/i.exec(raw);
-    if (!m) return undefined;
-    var id = m[1], dec = id;
-    try { dec = decodeURIComponent(id); } catch (e) { /* keep raw */ }
-    if (hasOwn.call(cids, id)) return cids[id];
-    if (hasOwn.call(cids, dec)) return cids[dec];
-    return null;
   }
 
   // Classifies an image-ish URL: returns the URL to keep, or null to drop it.
@@ -592,41 +702,6 @@
     if (!url || /^(data|cid):/i.test(url)) return false;
     try { return new URL(url, ctx.base).origin !== ctx.origin; } catch (e) { return false; }
   }
-
-  // Minimal srcset tokenizer: a candidate is a URL (a run of non-space,
-  // data: URLs included) plus descriptors up to the next comma.
-  function parseSrcset(s) {
-    var out = [], i = 0, n = s.length;
-    while (i < n) {
-      while (i < n && /[\s,]/.test(s[i])) i++;
-      if (i >= n) break;
-      var start = i;
-      while (i < n && !/\s/.test(s[i])) i++;
-      var url = s.slice(start, i), desc = '';
-      if (/,+$/.test(url)) {
-        url = url.replace(/,+$/, '');
-      } else {
-        var d = i;
-        while (i < n && s[i] !== ',') i++;
-        desc = s.slice(d, i).trim();
-      }
-      out.push({ url: url, desc: desc });
-    }
-    return out;
-  }
-
-  // cid: inside CSS url() — rewrite to the part, or to none. Cheap regex; a
-  // miss only means a broken image (CSP never allows cid:).
-  var CSS_CID = /url\(\s*(['"]?)\s*cid:([^'")\s]*)\s*\1\s*\)/gi;
-  function rewriteCssCids(css, ctx) {
-    return css.replace(CSS_CID, function (_, q, id) {
-      var t = cidTarget('cid:' + id, ctx.cids);
-      return t ? 'url("' + String(t).replace(/["\\\n]/g, '') + '")' : 'none';
-    });
-  }
-  // Anything in CSS that could fetch from outside: url() that isn't data:/cid:,
-  // image-set() with bare strings, @import.
-  var CSS_REMOTE = /url\(\s*['"]?\s*(?!data:|cid:)[^\s'")]|image-set\(|@import/i;
 
   // CSS URL filter (35, 36). DOMPurify does not parse CSS and a regex can't
   // see through escapes (\75 rl(), so the browser's own CSS parser does it:
@@ -776,7 +851,6 @@
   // (a class that hides the pixel) would need the cascade, which an inert
   // document doesn't compute, so those pixels load.
   var TINY = 3;
-  var LEN_ATTR = /^\s*(\d*\.?\d+)\s*(?:px)?\s*$/i;
   var LEN_CSS = /^(\d*\.?\d+)px$/; // CSSOM serialises 0 as 0px
   // A declared length in px, or null when absent or not a plain length.
   function length(v, re) {
@@ -798,7 +872,7 @@
     var decl = htmlStyle.call(img);
     var dims = ['width', 'height'].map(function (p) {
       var css = length(decl.getPropertyValue(p), LEN_CSS);
-      return css !== null ? css : length(getAttr.call(img, p), LEN_ATTR);
+      return css !== null ? css : attrLength(getAttr.call(img, p));
     }).filter(function (d) { return d !== null; });
     if (dims.length && dims.every(function (d) { return d <= TINY; })) return true;
     for (var el = img; el; el = el === root ? null : parentEl.call(el)) {
@@ -843,7 +917,7 @@
     if (out.length > LD_BLOCKS || node.nodeType !== 1) return;
     if (localOf.call(node) !== 'script' || nsOf.call(node) !== HTML_NS) return;
     var type = getAttr.call(node, 'type');
-    if (type === null || type.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').toLowerCase() !== 'application/ld+json') return;
+    if (type === null || htmlTrim(type).toLowerCase() !== 'application/ld+json') return;
     var last = null;
     for (var p = parentEl.call(node); p; p = parentEl.call(p)) {
       var name = localOf.call(p);
@@ -972,7 +1046,7 @@
     // to unblock.
     allSelf(root, '[style]').forEach(function (el) {
       var css = getAttr.call(el, 'style');
-      if (CSS_REMOTE.test(css)) remote = true;
+      if (cssRemote(css)) remote = true;
       var next = rewriteCssCids(css, ctx);
       if (next !== css) setAttr.call(el, 'style', next);
       var decl = el.style;
@@ -998,7 +1072,7 @@
       // it, which drops the comments the split was hiding behind.
       var split = !!firstChildEl.call(el);
       if (split) el.textContent = css;
-      if (CSS_REMOTE.test(css)) remote = true;
+      if (cssRemote(css)) remote = true;
       var next = filterSheetText(rewriteCssCids(css, ctx), ctx, split);
       if (next !== css) el.textContent = next;
     });

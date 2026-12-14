@@ -251,3 +251,149 @@ test('cleanLink: a C1 control anywhere leaves the link as written', () => {
   assert.equal(clean('https://shop.example/a b?utm_source=x').url, 'https://shop.example/a b?utm_source=x', 'NBSP is \\s');
   assert.equal(clean('https://shop.example/a¡b?utm_source=x').url, 'https://shop.example/a¡b');
 });
+
+// The scans of a sender's attributes and CSS. Each test states the
+// equivalence with the regex it replaced by running that regex here, on a
+// table and on seeded random strings over the characters it cares about.
+function random(seed) {
+  let x = seed;
+  return (k) => {
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    return (x >>> 8) % k;
+  };
+}
+function strings(alphabet, count, max, seed) {
+  const r = random(seed), out = [];
+  for (let i = 0; i < count; i++) {
+    let s = '';
+    for (let n = r(max + 1); n > 0; n--) s += alphabet[r(alphabet.length)];
+    out.push(s);
+  }
+  return out;
+}
+const SPACES = [' ', '\t', '\n', '\f', '\r', '\v', ' ', ' ', '　', '﻿'];
+
+// Bound each at 300,000 characters: a quadratic scan of that takes tens of
+// seconds; the bound is far under that and far over a linear one.
+function linear(name, f) {
+  const t = Date.now();
+  const got = f();
+  const ms = Date.now() - t;
+  assert.ok(ms < 2000, name + ': ' + ms + 'ms');
+  return got;
+}
+const N = 300000;
+
+test('attrLength: the language and number of the old LEN_ATTR', () => {
+  const OLD = /^\s*(\d*\.?\d+)\s*(?:px)?\s*$/i;
+  const old = (v) => { const m = OLD.exec(v || ''); return m ? parseFloat(m[1]) : null; };
+  const table = ['1', ' 1 ', '1px', '1 px', '1PX', '1pX', '.5', '0.5px', '5.', '1e3', '1 p x', '1pxx',
+    '', 'px', '+1', '-1', '\t1\n', '\n 2px \t', '1.2.3', '..5', '1..5', '0', '00.000', ' .5 PX ',
+    '1 px', '﻿3 ', 'x1', '1 x', '1px px', null, undefined];
+  for (const v of table) assert.equal(M.attrLength(v), old(v), JSON.stringify(v));
+  // Every UTF-16 code unit around, between and in place of the parts.
+  for (let c = 0; c < 0x10000; c++) {
+    const ch = String.fromCharCode(c);
+    for (const v of [ch + '1' + ch, '1' + ch + 'px', '1px' + ch, ch, '1' + ch + '5'])
+      assert.equal(M.attrLength(v), old(v), JSON.stringify(v));
+  }
+  for (const v of strings(['1', '0', '.', 'p', 'P', 'x', 'X', 'e', '-', ...SPACES], 50000, 9, 1))
+    assert.equal(M.attrLength(v), old(v), JSON.stringify(v));
+});
+
+test('attrLength: linear in a long run of digits or spaces', () => {
+  assert.equal(linear('digits', () => M.attrLength('1'.repeat(N) + 'x')), null);
+  assert.equal(linear('digits after a dot', () => M.attrLength('.' + '1'.repeat(N) + 'x')), null);
+  assert.equal(linear('spaces before px', () => M.attrLength('1' + ' '.repeat(N) + 'x')), null);
+  assert.equal(linear('spaces around', () => M.attrLength(' '.repeat(N) + '1' + ' '.repeat(N) + 'px' + ' '.repeat(N))), 1);
+});
+
+test('htmlTrim: what the old ASCII-whitespace replace left', () => {
+  const old = (s) => s.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+  const table = ['', ' ', 'a', ' a ', '\t\n\f\r a b \r\f\n\t', '\va\v', ' a ', '   '];
+  for (const s of table) assert.equal(M.htmlTrim(s), old(s), JSON.stringify(s));
+  for (const s of strings(['a', ' ', '\t', '\n', '\f', '\r', '\v', ' '], 20000, 8, 2))
+    assert.equal(M.htmlTrim(s), old(s), JSON.stringify(s));
+  const spaced = 'application/' + ' '.repeat(N) + 'ld+json';
+  assert.equal(linear('inner spaces', () => M.htmlTrim(spaced)), spaced);
+});
+
+test('cidTarget: what the old regex took, and linear', () => {
+  const OLD = /^\s*cid:\s*<?([^>\s]*)>?\s*$/i;
+  const cids = { a: '/part/a', 'a b': '/part/ab', '<a': '/part/lt', 'a@b': '/part/at' };
+  const old = (raw) => {
+    const m = OLD.exec(raw);
+    if (!m) return undefined;
+    let dec = m[1];
+    try { dec = decodeURIComponent(m[1]); } catch (e) { /* keep raw */ }
+    return Object.hasOwn(cids, m[1]) ? cids[m[1]] : Object.hasOwn(cids, dec) ? cids[dec] : null;
+  };
+  const table = ['cid:a', ' CID: <a> ', 'cid:<a', 'cid:a>', 'cid:<<a', 'cid:a%20b', 'cid:a%40b', 'cid:', 'cid: ',
+    'cid:a b', 'cid:<a>>', 'xcid:a', 'cid:%', null, undefined];
+  for (const s of table) assert.equal(M.cidTarget(s, cids), old(s), JSON.stringify(s));
+  for (const s of strings(['cid:', 'CiD:', 'a', '<', '>', '%', 'b', ...SPACES], 50000, 7, 3))
+    assert.equal(M.cidTarget(s, cids), old(s), JSON.stringify(s));
+  assert.equal(linear('spaces then junk', () => M.cidTarget('cid:' + ' '.repeat(N) + 'x y', cids)), undefined);
+  assert.equal(linear('spaces', () => M.cidTarget(' '.repeat(N) + 'cid:' + ' '.repeat(N) + 'a' + ' '.repeat(N), cids)), '/part/a');
+});
+
+test('parseSrcset: the old tokenizer, and linear in a run of commas', () => {
+  const old = (s) => {
+    const out = [];
+    let i = 0;
+    const n = s.length;
+    while (i < n) {
+      while (i < n && /[\s,]/.test(s[i])) i++;
+      if (i >= n) break;
+      const start = i;
+      while (i < n && !/\s/.test(s[i])) i++;
+      let url = s.slice(start, i), desc = '';
+      if (/,+$/.test(url)) {
+        url = url.replace(/,+$/, '');
+      } else {
+        const d = i;
+        while (i < n && s[i] !== ',') i++;
+        desc = s.slice(d, i).trim();
+      }
+      out.push({ url, desc });
+    }
+    return out;
+  };
+  const table = ['a.png 1x, b.png 2x', 'a.png,b.png', 'a,,, b', 'data:x,y 1x', ',,,', 'a 1x,,b'];
+  for (const s of table) assert.deepEqual(M.parseSrcset(s), old(s), JSON.stringify(s));
+  for (const s of strings(['a', ',', ' ', '\t', '1x', ' '], 20000, 10, 4))
+    assert.deepEqual(M.parseSrcset(s), old(s), JSON.stringify(s));
+  assert.deepEqual(linear('commas inside', () => M.parseSrcset('a' + ','.repeat(N) + 'b 1x')), [{ url: 'a' + ','.repeat(N) + 'b', desc: '1x' }]);
+  assert.deepEqual(linear('commas at the end', () => M.parseSrcset('a' + ','.repeat(N))), [{ url: 'a', desc: '' }]);
+});
+
+test('rewriteCssCids: what the old global replace did, and linear', () => {
+  const cids = { a: '/part/a', 'a(b': '/part/"q"', 'x': '/part/x' };
+  const ctx = { cids };
+  const old = (css) => css.replace(/url\(\s*(['"]?)\s*cid:([^'")\s]*)\s*\1\s*\)/gi, (_, q, id) => {
+    const t = M.cidTarget('cid:' + id, cids);
+    return t ? 'url("' + String(t).replace(/["\\\n]/g, '') + '")' : 'none';
+  });
+  const table = ['background:url(cid:a)', 'url( "cid:a" )', "URL('CID:x')", 'url("cid:a\')', 'url(cid:a"))',
+    'url(cid:a(b))', 'url("cid:url(cid:x)', 'url(cid:nope) url(cid:a)', 'url(\t\ncid:a\f)', 'url(cid:a', 'uʀl(cid:a)'];
+  for (const s of table) assert.equal(M.rewriteCssCids(s, ctx), old(s), JSON.stringify(s));
+  for (const s of strings(['url(', 'URL(', 'cid:', 'CiD:', 'a', 'x', '(', ')', '"', "'", ' ', '\t', ' ', ';'], 100000, 9, 5))
+    assert.equal(M.rewriteCssCids(s, ctx), old(s), JSON.stringify(s));
+  const repeated = 'url(cid:'.repeat(N / 8);
+  assert.equal(linear('url(cid: repeated', () => M.rewriteCssCids(repeated, ctx)), repeated);
+  const quoted = 'url("cid:' + 'url(cid:'.repeat(N / 8) + ' '.repeat(N) + 'x';
+  assert.equal(linear('url(cid: repeated, then spaces', () => M.rewriteCssCids(quoted, ctx)), quoted);
+  const spaced = 'url(' + ' '.repeat(N) + 'x) url(cid:x' + ' '.repeat(N) + 'y)';
+  assert.equal(linear('spaces', () => M.rewriteCssCids(spaced, ctx)), spaced);
+});
+
+test('cssRemote: what the old CSS_REMOTE matched, and linear', () => {
+  const OLD = /url\(\s*['"]?\s*(?!data:|cid:)[^\s'")]|image-set\(|@import/i;
+  const table = ['url(x)', 'url( "x")', "url(' cid:a')", 'url(data:x)', 'url("  DATA:x")', 'url( )', 'url("")',
+    'image-set(', '@IMPORT', 'url(\'"x\')'];
+  for (const s of table) assert.equal(M.cssRemote(s), OLD.test(s), JSON.stringify(s));
+  for (const s of strings(['url(', 'data:', 'cid:', 'x', ')', '"', "'", ' ', '\t', ' '], 50000, 7, 6))
+    assert.equal(M.cssRemote(s), OLD.test(s), JSON.stringify(s));
+  assert.equal(linear('spaces', () => M.cssRemote('url(' + ' '.repeat(N) + ')')), false);
+  assert.equal(linear('spaces around a quote', () => M.cssRemote('url(' + ' '.repeat(N) + '"' + ' '.repeat(N) + ')')), false);
+});
