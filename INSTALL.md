@@ -1458,7 +1458,7 @@ For each account whose mail goes (one kept goes without its refresh token:
 rm -r ~/mail/<acct>
 rmdir --ignore-fail-on-non-empty ~/mail
 rm -r ~/.config/pneu ~/.local/state/pneu             # token, launch nonce, configs, OAuth client
-rm -rf ~/.cache/pneu                                 # lieer's AUR files and build
+rm -rf ~/.cache/pneu                                 # lieer's AUR files and build, cached images
 ```
 
 Remove the packages the human chose in one transaction, so one password
