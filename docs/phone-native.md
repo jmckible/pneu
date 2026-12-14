@@ -1,11 +1,11 @@
 # The phone, at home on iOS
 
-Design, 2026-12-14. Chosen by the owner from mock-ups. "The build" below
-is the design of what is being built outside the list, with the owner's
-rulings of the same day; until its "As built" says otherwise the running
-phone looks as [the phone design](phone.md) left it.
-[Its working rules](agents/phone.md) bind every change here. This changes
-the phone's look and some of its touch behaviour. The desk doesn't change.
+Design, 2026-12-14. Chosen by the owner from mock-ups. Everything outside
+the list is built ("The build" below is its design, "As built" what was
+taken); the list waits on the local inbox's shell
+([docs/phone-local.md](phone-local.md)). [The phone's working
+rules](agents/phone.md) bind every change here. This changes the phone's
+look and some of its touch behaviour. The desk doesn't change.
 
 ## Why
 
@@ -494,6 +494,69 @@ the start, beside A (it shares no file with it).
 A template or a served script changes in every piece, so each ends with
 the harness pages regenerated and the hostile corpus in both engines.
 
+## As built
+
+2026-12-14, in one day, by session `ios-design`: six pieces, each a fresh
+implementer with one brief, three Codex reviews after the build (the
+unwrapping; the look; transitions and the next thread) and a fresh
+implementer for each review's fixes. Not built: anything of the list's
+(the large title, the scrolled title, the floating bottom controls, Now's
+cards, the snippet, the fold card, the empty inbox), which is the shell's;
+swipe to archive and pull to sync, which wait on it by the owner's ruling.
+
+What differs from "The build", and what the reviews changed:
+
+- **The tokens** also name `--float-shadow`, and under Increase Contrast
+  raise `--l2`, `--l3`, `--sep` and `--red` to iOS's own high-contrast
+  values. At the default they are iOS's, as chosen: `--l2` on white is
+  3.4:1 and the red 3.6:1, under the 4.5:1 a checker asks of body text.
+- **The launch images** (launch.go) take the tokens' grounds, held to the
+  file by `TestLaunchColours`. An icon already on a Home Screen keeps
+  the image iOS read when it was added (docs/phone.md "As built:
+  launch").
+- **The online list** has the new type and colour and nothing else: two
+  lines a row, weight for unread, read mail not dimmed, Now's senders
+  in the accent. A hardware keyboard's selection is drawn while a key
+  moves it (`keyed`), since `j` then `t` on an invisible row would trash
+  unseen; a touch takes it off.
+- **The thread.** Back's word is in the markup for a screen reader and
+  not drawn. The monogram takes each word's first letter or digit and
+  skips a word with none, skips invisible letters, and keeps an
+  initial's combining marks (three at most). A card clips its body to
+  its corners, and a frame in the card's colours keeps 12px under it so
+  the corner can't cut the mail. A mail that declares colours sits
+  inset on its sheet with a hairline. A collapsed message shows no link
+  chip. The floating Back, the grey ground and the fades key on the bar
+  holding Back, so a list wide enough to open a thread beside itself
+  keeps its bar.
+- **Sheets and dialogs.** The current level in the chooser is filled in
+  the accent with the page's ground as its text (white in light, black
+  in dark: the dark accent is light). The toast places itself
+  (`position: fixed`) and holds two lines beside an Undo that is always
+  drawn. The search field has no ring: it holds the focus whenever its
+  sheet is open, as on iOS. Unsubscribe isn't on the phone at all (no
+  route), so its alert shape is unreachable until it is.
+- **Transitions.** As written under "Page transitions". Whether WebKit
+  reports the keyframes the vertical correction reads is not known: if
+  it doesn't, every push and pop is a cut. WebKitGTK 2.54 without a GPU
+  ends its web process when a page that opts into view transitions
+  navigates within its origin, so the corpus's navigating cases opt
+  their page out; that engine never showed a transition here.
+- **The next thread.** As written under "Archive opens the next thread",
+  after its review reshaped it: the toast at once, one 2-second budget
+  for the asks, and the checks at the moment the page would go.
+- **Unwrapping.** As written under "Unwrapping plain text".
+
+Not taken from the reviews: a mark on the message Unread acts on (with
+several messages open it is the one last touched, and nothing shows
+which, since the card has no rail; the owner's to judge on the phone); a
+focus ring on the search field; a second Codex pass on transitions and
+the next thread (its first found no path around `tri.threadPath`).
+
+Left open for the owner: whether HTML mail follows Text Size (the
+frame's default is 14px and isn't touched); the grabber, which doesn't
+drag; and everything under "Verify on the device".
+
 ## Where it lands
 
 - **The list** is drawn once, in the local inbox's shell
@@ -529,7 +592,15 @@ the harness pages regenerated and the hostile corpus in both engines.
 
 ## Verify on the device
 
-Only the iPhone shows these: the type and weights in the system font; the
-floating controls against the home indicator and under a scrolling list;
-the blur's cost while scrolling; the small title's swap; the status bar's
-band; the fades in both appearances; and every gesture above.
+Only the iPhone shows these. The look: the type and weights in the
+system font, and the layout with Text Size turned up and down; the
+floating Back and strip against the status bar and the home indicator,
+and the blur's cost while a long mail scrolls under them; the fades in
+both appearances; a sheet's corners against the screen's; the search
+field with the keyboard up; the solid controls under Increase Contrast.
+The behaviour: a push and a pop (a slide, or a cut if WebKit doesn't
+report keyframes); the edge swipe back, which should be iOS's animation
+alone; whether the bar, the strip and the toast hold still above a
+sliding page; Archive opening the next thread, its Undo there, and Back
+from it; a wrapped plain-text mail reading as paragraphs. The launch
+image's ground, after the icon is deleted and added again.

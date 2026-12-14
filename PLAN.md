@@ -496,10 +496,16 @@ differ; "As built: 1b").
 **The phone, at home on iOS** (2026-12-14). The phone's look is
 redesigned from iOS's conventions and not the desk's:
 [docs/phone-native.md](docs/phone-native.md), chosen by the owner from
-the mock-ups in `docs/mockups/phone-native/`. Nothing is built. The list
-lands in the local inbox's shell above, whose rows carry the fields it
-needs; the thread, the sheets, the toast and the chooser are the phone's
-own files, and that build starts from the doc, in a worktree.
+the mock-ups in `docs/mockups/phone-native/`. Everything outside the
+list is built and on main the same day: the tokens
+(`web/static/phone-tokens.css`, which the local inbox's shell links
+too), the thread, the sheets, the toast and the dialogs, page
+transitions, Archive opening the next thread, plain text unwrapped, the
+launch images' grounds; that doc's "As built" says what was taken and
+what the reviews changed. The list's look lands in the shell above.
+What it owes is the owner's trial on the iPhone (the doc's "Verify on
+the device"); waiting on the shell's list by his ruling: swipe to
+archive and pull to sync.
 
 **The inbox pass** (docs/inbox.md, decided 2026-12-13 after a day of
 living on the phone) is built, reviewed and running, all five pieces,
