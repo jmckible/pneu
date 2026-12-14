@@ -498,19 +498,37 @@
       }
       btn.textContent = M.imagesLabel(n);
     }
-    function load() {
+    // attempt asks for what the frame counts. A final failure an answer
+    // gave stays known for the generation (keepFinal). A 409 (the
+    // attachment's generation moved) drops the generation and its maps,
+    // paints without them, and asks once more, naming none; again: this
+    // is that ask.
+    function attempt(again) {
       var urls = M.imagesToAsk(mail.unmapped, mail.failed, false);
-      if (mail.asking || !urls.length || gone()) return;
-      mail.asking = true;
-      sync();
-      ctx.askImages(ask.path, { gen: mail.gen, part: ask.part, retry: true }, urls, signal).then(function (got) {
+      if (!urls.length) return null;
+      return ctx.askImages(ask.path, { gen: mail.gen, part: ask.part, retry: true }, urls, signal).then(function (got) {
         if (gone()) return;
-        var grew = Object.keys(got.images).some(function (u) { return !Object.prototype.hasOwnProperty.call(mail.images, u); });
+        var same = got.gen === mail.gen;
+        var grew = !same || Object.keys(got.images).some(function (u) { return !Object.prototype.hasOwnProperty.call(mail.images, u); });
+        mail.failed = same ? M.keepFinal(mail.failed, got.failed, got.images) : got.failed;
         mail.gen = got.gen;
         mail.images = got.images;
-        mail.failed = got.failed;
         if (grew) paint();
-      }).catch(function () { /* the control stays for another click */ }).then(function () {
+      }, function (err) {
+        if (gone() || !err || !err.conflict || !mail.gen) throw err;
+        mail.gen = '';
+        mail.images = {};
+        mail.failed = {};
+        paint();
+        if (again) throw err;
+        return attempt(true);
+      });
+    }
+    function load() {
+      if (mail.asking || !M.imagesToAsk(mail.unmapped, mail.failed, false).length || gone()) return;
+      mail.asking = true;
+      sync();
+      Promise.resolve(attempt(false)).catch(function () { /* the control stays for another click */ }).then(function () {
         mail.asking = false;
         if (!gone()) sync();
       });

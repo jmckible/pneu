@@ -64,19 +64,24 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a change to an entry's shape changes `checkTrackers` and `ParseTable`
   together, with `good` and `bad` vectors.
 - `internal/imgstore` fetches nothing itself: every fetch is its
-  `Fetcher`'s, under the server's context, never a request's. It logs only
+  `Fetcher`'s, under the server's context (it ends when shutdown begins),
+  never a request's. It logs only
   a fixed line with the account's name; never a URL, a host or an error.
   Tests give it a fake fetcher and temp directories, never the real ones.
-- The index is committed `dirty` with the batch's URLs reserved before a
-  batch starts, and a file is renamed into place before an index names
-  it. Only a number a committed index names is ever served, and only
-  through the generation's `os.Root`, at the index's size.
+- The index is committed `dirty` with the batch's fetches reserved before
+  a batch starts (those not yet admitted: an admitted one is in the
+  budget already), and a file is renamed into place before an index names
+  it. Only a number a committed index names is ever served or answered,
+  and only through the generation's `os.Root`, at the index's size. An
+  index that is there and couldn't be read removes nothing until its
+  replacement commits.
 - Production writes no ledger line and no start until 4d; only tests call
   `SetStart` and `Record`. A start that can't be read is `pending`, never
   `legacy`.
 - `GET /img` refuses any `Sec-Fetch-Dest` but one `image` before it opens
   anything, and `DestImage` in `Checker.Check` holds every answer below
-  400 to a whole 200 raster under `part-sandbox` to an image destination.
+  400 to a whole 200 raster under `part-sandbox` to an image destination,
+  and every error to `text/plain` under `data`.
   Neither `/img` route has `Phone: true`, and the phone's `/body` sends
   none of `gen`, `state`, `images`, `failed` until 4d.
 - `POST /img` takes a URL only if it occurs whole in the frame's own
@@ -94,9 +99,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   refuses. `unmapped`, what the page may ask for, is the rest of those,
   distinct, in document order, 100 at most, and only where the URL would
   load as an image: `imageAttr`'s attributes, an `<img>`'s first remote
-  srcset candidate beside a src that isn't remote, CSS `url()` the filter
-  kept (comments aside, never `@font-face`); never a `<source>`'s, a
-  `<div src>` or anything on the phone.
+  srcset candidate beside a src that isn't remote, CSS `url()` and
+  image-set candidates the filter kept (comments aside, never
+  `@font-face`); never a CSS string that is text (`content`'s), a
+  `<source>`'s, a `<div src>` or anything on the phone.
 - `cspFor` names this frame's image base, this message's part prefix and
   `data:`: never a scheme source or a host, and a prefix that doesn't
   validate (`imgBaseFor`, `partBaseFor`) names nothing, on the desk too.

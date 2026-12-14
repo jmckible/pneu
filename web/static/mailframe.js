@@ -144,17 +144,39 @@
   function imagesLabel(n) {
     return n === 1 ? 'Load 1 image' : 'Load ' + n + ' images';
   }
+  // keepFinal is next, the generation's maps as an answer gives them, with
+  // every final failure prev knew of that next neither maps nor names: a
+  // URL answered final unrecorded (not in the frame's content) is in only
+  // the answer to the request that asked for it, and stays final for the
+  // generation. Own properties only.
+  function keepFinal(prev, next, images) {
+    var out = {}, p = prev !== null && typeof prev === 'object' ? prev : {};
+    var n = next !== null && typeof next === 'object' ? next : {};
+    var im = images !== null && typeof images === 'object' ? images : {};
+    Object.keys(n).forEach(function (u) { out[u] = n[u]; });
+    Object.keys(p).forEach(function (u) {
+      if (p[u] === 'final' && !hasOwn.call(n, u) && !hasOwn.call(im, u)) out[u] = 'final';
+    });
+    return out;
+  }
   // imageBatches splits urls into POST bodies' worth: at most 100 URLs and
-  // 60 KiB of JSON a batch (the server takes 100 and 64 KiB a body).
+  // 60 KiB a batch (the server takes 100 and 64 KiB a body), the bytes
+  // those of the whole request, envelope (its other fields, at their
+  // largest) included.
   var BATCH_URLS = 100, BATCH_BYTES = 60 * 1024;
-  function imageBatches(urls) {
-    var out = [], cur = [], bytes = 2;
+  function imageBatches(urls, envelope) {
+    var size = function (s) { return utf8 ? utf8.encode(s).length : s.length * 3; };
+    var env = {}, e = envelope !== null && typeof envelope === 'object' ? envelope : {};
+    Object.keys(e).forEach(function (k) { env[k] = e[k]; });
+    env.urls = [];
+    var empty = size(JSON.stringify(env));
+    var out = [], cur = [], bytes = empty;
     (urls || []).forEach(function (u) {
-      var j = JSON.stringify(u), n = (utf8 ? utf8.encode(j).length : j.length * 3) + 1;
+      var n = size(JSON.stringify(u)) + 1;
       if (cur.length && (cur.length >= BATCH_URLS || bytes + n > BATCH_BYTES)) {
         out.push(cur);
         cur = [];
-        bytes = 2;
+        bytes = empty;
       }
       cur.push(u);
       bytes += n;
@@ -602,7 +624,8 @@
       htmlTrim: htmlTrim, attrLength: attrLength, cssLength: cssLength, attribution: attribution,
       cidTarget: cidTarget, parseSrcset: parseSrcset, rewriteCssCids: rewriteCssCids,
       imgBaseFor: imgBaseFor, imgBaseOf: imgBaseOf, mappedPath: mappedPath, askable: askable,
-      imagesToAsk: imagesToAsk, imagesLabel: imagesLabel, imageBatches: imageBatches,
+      imagesToAsk: imagesToAsk, imagesLabel: imagesLabel, imageBatches: imageBatches, keepFinal: keepFinal,
+      cssImageStrings: cssImageStrings,
       // The shipped table, read and checked once (node only: tests, and
       // actions.js's redirector under node).
       shippedTrackers: function () {
@@ -802,6 +825,42 @@
   function isRemote(url, ctx) {
     if (!url || /^(data|cid):/i.test(url)) return false;
     try { return new URL(url, ctx.base).origin !== ctx.origin; } catch (e) { return false; }
+  }
+
+  // cssImageStrings: the string tokens of a serialised CSS value that load
+  // as an image, as [start, end) offsets of each whole token, quotes
+  // included: the argument of url(), and a candidate of image-set() or
+  // -webkit-image-set() (url()'s inside one too), with the text between
+  // its quotes, undecoded, as the third. Any other string is
+  // text (content: "…") or not an image (type("image/png")). One pass, no
+  // expression: a function's name is the identifier run before its "(",
+  // read back once, and those runs don't overlap.
+  function cssImageStrings(v) {
+    var out = [], stack = [], n = v.length, i = 0;
+    var ident = function (c) {
+      return c === '-' || c === '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c > '\x7f';
+    };
+    while (i < n) {
+      var c = v.charAt(i);
+      if (c === '"' || c === "'") {
+        var j = i + 1;
+        while (j < n && v.charAt(j) !== c) j += v.charAt(j) === '\\' ? 2 : 1;
+        var end = Math.min(j + 1, n), top = stack.length ? stack[stack.length - 1] : '';
+        if (top === 'url' || top === 'image-set' || top === '-webkit-image-set') out.push([i, end, v.slice(i + 1, Math.min(j, n))]);
+        i = end;
+      } else if (c === '(') {
+        var k = i;
+        while (k > 0 && ident(v.charAt(k - 1))) k--;
+        stack.push(v.slice(k, i).toLowerCase());
+        i++;
+      } else if (c === ')') {
+        stack.pop();
+        i++;
+      } else {
+        i += c === '\\' ? 2 : 1;
+      }
+    }
+    return out;
   }
 
   // CSS URL filter (35, 36). DOMPurify does not parse CSS and a regex can't
@@ -1268,30 +1327,31 @@
     if (!isRemote(url, ctx)) return null;
     var path = mappedPath(ctx.images, ctx.imgBase, url);
     if (path) return path;
-    if (list && !ctx.partsOnly && askable(url) && !ctx.unmappedSeen[url] && ctx.unmapped.length < UNMAPPED_MAX) {
+    if (list && !ctx.partsOnly && askable(url) && !ctx.unmappedSeen[url] && ctx.unmapped.length < ctx.unmappedMax) {
       ctx.unmappedSeen[url] = true;
       ctx.unmapped.push(url);
     }
     return null;
   }
   // mapDeclarations rewrites each mapped URL in style's values that fetch,
-  // and lists the rest. The filter left only values whose every string is
-  // an image URL it accepted (cssValueOK), serialised quoted; an opaque
-  // one (var() and the like) that survived fetches nothing.
+  // and lists the rest: only a string that loads as an image
+  // (cssImageStrings), never one that is text, as content's is. The filter
+  // left only values whose every string is a URL it accepted
+  // (cssValueOK), serialised quoted; an opaque one (var() and the like)
+  // that survived fetches nothing.
   function mapDeclarations(style, ctx) {
     var changes = [];
     for (var i = 0; i < style.length; i++) {
       var p = style.item(i), v = style.getPropertyValue(p);
       if (p.slice(0, 2) === '--' || !CSS_FETCHES.test(v) || CSS_OPAQUE.test(v)) continue;
       var out = '', last = 0, changed = false;
-      CSS_STRING.lastIndex = 0;
-      for (var m; (m = CSS_STRING.exec(v));) {
-        var path = mapURL(cssUnescape(m[1] !== undefined ? m[1] : m[2]), ctx, true);
-        if (!path) continue;
-        out += v.slice(last, m.index) + '"' + path + '"';
-        last = m.index + m[0].length;
+      cssImageStrings(v).forEach(function (t) {
+        var path = mapURL(cssUnescape(t[2]), ctx, true);
+        if (!path) return;
+        out += v.slice(last, t[0]) + '"' + path + '"';
+        last = t[1];
         changed = true;
-      }
+      });
       if (changed) changes.push([p, out + v.slice(last), style.getPropertyPriority(p)]);
     }
     changes.forEach(function (c) { style.setProperty(c[0], c[1], c[2]); });
@@ -1472,6 +1532,8 @@
       images: opts.images !== null && typeof opts.images === 'object' ? opts.images : null,
       partsOnly: !!opts.partsOnly,
       unmapped: [], unmappedSeen: Object.create(null), // mapImages: what the page may ask for
+      // trackeval counts every one (listAll); the page asks for 100 at most.
+      unmappedMax: opts.listAll === true ? Infinity : UNMAPPED_MAX,
       colors: false, // set by postProcess: the mail declares its own colors
       trackers: [], // receipt pixels postProcess removed (dropped)
       drops: [], dropURLs: Object.create(null), // the same, once per URL
@@ -1707,6 +1769,7 @@
   // values name, what to ask for, the control's words, the POST batches.
   Pneu.mailImages = Object.freeze({
     imgBaseOf: imgBaseOf, imagesToAsk: imagesToAsk, imagesLabel: imagesLabel, imageBatches: imageBatches,
+    keepFinal: keepFinal,
   });
   Pneu.MAILFRAME_SANDBOX = SANDBOX;
 })(this);

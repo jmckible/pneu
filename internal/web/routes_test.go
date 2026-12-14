@@ -542,6 +542,9 @@ func TestCheck(t *testing.T) {
 		{"image route's error", img, 404, hdr(PolicyData, "Content-Type", "text/plain; charset=utf-8"), req(imgPath, "document"), true},
 		{"image route's refusal", img, 403, hdr(PolicyData, "Content-Type", "text/plain; charset=utf-8"), req(imgPath, "document"), true},
 		{"image route's error under the sandbox", img, 404, hdr(PolicyPart, "Content-Type", "text/plain"), req(imgPath, "image"), false},
+		{"image route's error as an image", img, 404, hdr(PolicyPart, "Content-Type", "image/png", "Content-Length", "4"), req(imgPath, "image"), false},
+		{"image route's refusal as an image", img, 403, hdr(PolicyPart, "Content-Type", "image/gif"), req(imgPath, "document"), false},
+		{"image route's 500 as an image", img, 500, hdr(PolicyPart, "Content-Type", "image/webp"), req(imgPath, "image"), false},
 		{"image route redirect", img, 302, hdr(PolicyData, "Location", "/"), req(imgPath, "image"), false},
 		{"image route 304", img, 304, hdr(PolicyPart), req(imgPath, "image"), false},
 		{"image route 204", img, 204, hdr(PolicyData), req(imgPath, "image"), false},
@@ -551,8 +554,8 @@ func TestCheck(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
 		}
-		if tc.rt == img && tc.ok {
-			if _, err := c.Admit(tc.rt, tc.status, tc.h, tc.r); err != nil {
+		if tc.rt == img {
+			if _, err := c.Admit(tc.rt, tc.status, tc.h, tc.r); (err == nil) != tc.ok {
 				t.Errorf("%s: Admit: %v", tc.name, err)
 			}
 		}

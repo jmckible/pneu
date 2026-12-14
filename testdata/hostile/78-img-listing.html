@@ -9,12 +9,14 @@
 .a { background: url("https://remote.test/testdata/hostile/harness-pixel.svg?78-style-b") }
 .b { background-image: image-set("https://remote.test/testdata/hostile/harness-pixel.svg?78-set-1" 1x, url(https://remote.test/testdata/hostile/harness-pixel.svg?78-set-2) 2x); height: 8px }
 @font-face { font-family: listing; src: url(https://remote.test/testdata/hostile/harness-pixel.svg?78-font) }
+.c::before { content: url("https://remote.test/testdata/hostile/harness-pixel.svg?78-content-icon") "https://remote.test/testdata/hostile/harness-pixel.svg?78-content-text" "https://remote.test/testdata/hostile/harness-pixel.svg?78-content-mapped" }
 </style>
 </head>
 <body>
 <p class="canary">78 what the frame lists: only URLs that would load as an image, once each, in document order.</p>
 <div class="a">two rules, the second overriding the first: both listed</div>
 <div class="b">image-set: each listed</div>
+<p class="c">content: the url() listed, its strings text, neither listed nor mapped</p>
 <!-- Attributes that load nothing: never listed. -->
 <div src="https://remote.test/testdata/hostile/harness-pixel.svg?78-div-src">div src</div>
 <p poster="https://remote.test/testdata/hostile/harness-pixel.svg?78-p-poster">p poster</p>

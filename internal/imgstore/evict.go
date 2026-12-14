@@ -79,10 +79,15 @@ func (s *Store) scan() {
 	}
 }
 
-// resize measures a generation again after a write or an eviction.
+// resize measures a generation again after a write or an eviction, under
+// the generation's lock, which every write and eviction holds: so no
+// measurement is published after a later one.
 func (s *Store) resize(account, name string) {
 	sz, ok := measure(s.genDir(account, name))
 	k := account + "/" + name
+	if s.measured != nil {
+		s.measured(k)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.total -= s.sizes[k].bytes
@@ -132,6 +137,7 @@ func (s *Store) evict() {
 		aside := filepath.Join(s.cache, account, evictPrefix+name+"-"+randomHex())
 		err := os.Rename(s.genDir(account, name), aside)
 		g.loaded, g.idx = false, newIndex()
+		s.resize(account, name)
 		g.mu.Unlock()
 		s.release(g)
 		if err == nil {
@@ -139,7 +145,6 @@ func (s *Store) evict() {
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			skip[oldest] = true
 		}
-		s.resize(account, name)
 	}
 }
 

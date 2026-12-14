@@ -45,6 +45,15 @@ func (s *Store) ledger(account string) *ledger {
 	return l
 }
 
+// ledgerView is what State needs of the account's ledger, read under its
+// lock: Record and SetStart write the same ledger.
+func (s *Store) ledgerView(account, name string) (start int64, bad, recorded bool) {
+	l := s.ledger(account)
+	s.ledgerMu.Lock()
+	defer s.ledgerMu.Unlock()
+	return l.start, l.bad, l.gens[name]
+}
+
 func readLedger(path string) *ledger {
 	l := &ledger{gens: map[string]bool{}}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)

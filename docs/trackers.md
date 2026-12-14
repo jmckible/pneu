@@ -83,10 +83,9 @@ that sentence becomes two tools.
 object: `messages`, `errors`, `blockedRequests`, `trackersMore`;
 `imageHosts` (per host: `messages`, `droppedHost`, `droppedShape`, and
 `kept`, the remote image URLs the frame would ask for or load, each once
-a message: what it lists, `unmapped`, and the https URLs the assembled
-document still holds where they load as an image, img src, video poster,
-a drawn `background`, SVG image and CSS `url()`, which `unmapped` holds
-too but for its cap of 100); `linkHosts` (per host of a
+a message: what it lists, `unmapped`, uncapped (`assemble`'s `listAll`,
+which only trackeval passes), so through the frame's own traversal, and
+a CSS comment or an `@font-face` adds nothing); `linkHosts` (per host of a
 surviving http(s) link: `messages`, `links`, `urlParams`, parameter names
 whose value decoded once is an absolute http(s) URL, with counts);
 `params` (per name: `senders`, distinct From domains counted and never
@@ -527,7 +526,9 @@ Neither route is on the phone until 4d (below).
 (`index.go`, read strictly: `v` 1, `urls` and `used` required, each `n`
 below 60 and unique, a raster type, a size of 1 byte to 8 MiB, a failure
 a category word whose kind isn't unrecorded, at most 60 successes and
-140 failures; anything else reads as no index), the whole-occurrence
+140 failures; anything else reads as no index; written without HTML
+escaping, and never past the most those limits allow with every key's
+byte escaped, which bounds the read too), the whole-occurrence
 test (`occur.go`, a linear search, so a POST's cost is bounded by its
 64 KiB), eviction (`evict.go`) and the loader (`store.go`: `Load`,
 `Open`, `Maps`, `State`, `Newest`, `Gen`). `internal/web/img.go` is the
@@ -542,17 +543,28 @@ a `GET` whose one `Sec-Fetch-Dest` isn't `image` (none, two, or any
 other) is a 403, and one whose path isn't the canonical spelling of
 what it parses to (an escaped segment) a 404; `HEAD` is served;
 `Range` is ignored. An index that can't be read is no index, its
-generation's budget starts again, and the next POST replaces it. A dirty
+generation's budget starts again, and the next POST replaces it; one
+that is there and couldn't be read (an I/O error or a bad parse, not
+absence) has nothing in its directory removed, and no number a file
+there holds used, until that replacement commits. A dirty
 index's unnamed files are removed at load and their numbers may be
 reused: a number is never reused once a committed index has named it,
-and only a named file is ever served. Orphans are swept at every load,
-not only a dirty one. A POST that starts nothing writes nothing; a fetch
-the store's shutdown cancelled is not recorded. A ledger is read once
-per process and kept; a second `start` line reads as an unreadable
-start (`pending`). `Newest` reads at most eight files of a message, and
+and only a named file is ever served or answered: an outcome whose
+index write fails is dropped from memory and answered `retry`. Orphans
+are swept at every load whose index reads or isn't there, not only a
+dirty one. A URL no index could hold (empty, over 2,048 bytes, not
+UTF-8) is answered `final`, unrecorded. A dirty index reserves what was
+spent and the fetches in flight not yet admitted, never an admitted one
+twice. A POST that starts nothing writes nothing. The store's context is
+the server's: its fetches end when shutdown begins, nothing starts
+after, and a fetch so cancelled is not recorded. A ledger is read once
+per process and kept, and read under its lock; a second `start` line
+reads as an unreadable start (`pending`). `Newest` reads at most eight files of a message, and
 past that the file time is unreadable (`pending` once there is a start).
 Eviction runs after each generation's last write, holding no generation
-lock while it looks; a generation is measured again after each write.
+lock while it looks; a generation is measured again after each write and
+each eviction, under its lock, so no measurement is published after a
+later one.
 `/body` for a message with no HTML body is unchanged (no frame, no
 generation), and a POST without `part` for one is a 404. `screenshot`
 gives its throwaway server its own `XDG_CACHE_HOME`.
@@ -597,23 +609,31 @@ as written, at most 2,048 bytes, whose value is the base and a canonical
 decimal) and lists the rest (`unmapped`), where a URL would load as an
 image: `imageAttr`'s attributes, an `<img>`'s and a picture `<source>`'s
 srcset, style attributes and `<style>` rules (rebuilt only when one
-changed), never an `@font-face`. A `<source>`'s candidates are mapped
+changed), never an `@font-face`; in CSS only a `url()`'s argument and an
+`image-set()` or `-webkit-image-set()` candidate (`cssImageStrings`, one
+pass, no expression), never a string that is text, as `content`'s is. A `<source>`'s candidates are mapped
 where an image beside it would load them, and never listed; in a srcset
 an unmapped remote candidate goes. `cssRemote` and `remote` are gone.
 The page's half is `Pneu.mailImages` (`imgBaseOf`, the prefix every
 value of the map names, ending in the generation, else none and nothing
-mapped; `imagesToAsk`; `imagesLabel`; `imageBatches`). app.js
+mapped; `imagesToAsk`; `imagesLabel`; `imageBatches`; `keepFinal`). app.js
 (`takeBody`, `startImages`, `loadImages`, `askImages`,
 `syncImageControl`) keeps `/body`'s fields on the frame's state; a
 `/body` without a valid `gen`, or any on the phone, paints with no image
 base, asks nothing and shows no control. Held is the page's
 `data-remote-images="click"`, `/body`'s `hold` or the state `held`. The
 page paints once more only when an answer maps a URL its map didn't; an
-answer is the generation's whole maps and replaces both. A failed ask,
-or a second 409, leaves the control for another click; aborting the
-thread drops the asks. viewer.js (`imagesAsk`) asks only from a
-server-rendered part link (`POST /img/<account>/<msgid>` with `part`)
-and only on the desk. With 4c, `LEN_CSS` is `cssLength`
+answer is the generation's whole maps and replaces both, but a `final`
+failure an earlier answer gave stays known for the generation, across
+batches and repaints (`keepFinal`: one answered unrecorded is in only
+its own request's answer). A batch's 60 KiB is the whole request's, its
+envelope at its largest. A failed ask, or a second 409, leaves the
+control for another click, which starts again: its own 409 fetches
+`/body` once more. Aborting the thread drops the asks. viewer.js
+(`imagesAsk`) asks only from a server-rendered part link (`POST
+/img/<account>/<msgid>` with `part`) and only on the desk; a 409 there
+drops the stale generation and its maps, paints without them, and asks
+once more, naming none. With 4c, `LEN_CSS` is `cssLength`
 (`^(\d+(?:\.\d+)?|\.\d+)px$`) and `ATTRIBUTION` the function
 `attribution` (a final colon by index; `schrieb` anywhere after the last
 colon before it; else the trailing whitespace stepped over by index and
@@ -634,7 +654,8 @@ message can put one there (same-origin URLs are dropped before mapping,
 mapped values are validated), so this is the second wall's width, not a
 way in; 76 pins each engine's list. WebKit reports a ResizeObserver loop
 as a frame's images arrive (mailframe.js sizing it) as a muted `Script
-error.`; the harness's thread pages count it apart. Tests:
+error.`; the harness's thread pages count it apart in WebKit alone, on
+the checks where mapped images arrive, at most four, and note how many. Tests:
 web/mailframe.test.js, web/viewer.test.js, trackeval_test.go, hostile
 75–79, `picture-linear`'s mapped half, `app-blocked-sinks`, the
 `page-images-*` checks and the re-pinned cases (README.md).

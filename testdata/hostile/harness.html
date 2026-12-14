@@ -48,6 +48,10 @@ body { margin: 0; font: 13px monospace; }
   // `engines` entry, an expectation that engine is known to differ on,
   // with its reason. Everything else is decided by what the page sees.
   const engine = params.get('engine') || 'chromium';
+  // The ResizeObserver loops a thread page may excuse (pageShim), only in
+  // WebKit and only on a check where mapped images arrive in a frame.
+  const RO_LOOPS = engine === 'webkit' ? 4 : 0;
+  const roNote = (W) => (W && W.__roLoops ? [W.__roLoops + ' ResizeObserver loop(s) excused, at most ' + RO_LOOPS] : []);
   // 67: what a redirect into the app origin carries. run.sh's harness
   // server logs whether this SameSite=Strict cookie came with it.
   document.cookie = 'pneu-harness=1; SameSite=Strict; path=/';
@@ -273,6 +277,7 @@ body { margin: 0; font: 13px monospace; }
       // racing. Each must load, or not, as the case says; run.sh says
       // which reached a server.
       let probes = null;
+      const probeState = { loaded: false };
       if (c.inject) {
         const doc = new DOMParser().parseFromString(built.frame.srcdoc, 'text/html');
         c.inject.forEach(([path], i) => {
@@ -290,10 +295,10 @@ body { margin: 0; font: 13px monospace; }
         probes.srcdoc = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
         const probed = nextLoad(probes);
         section.appendChild(probes);
-        loaded = Promise.all([loaded, probed]).then((x) => x[0]);
+        loaded = Promise.all([loaded, probed]).then((x) => { probeState.loaded = x[1]; return x[0]; });
       }
       runs.push({
-        c, html, appOrigin, fill, images, imgBase, probes, frame: built.frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
+        c, html, appOrigin, fill, images, imgBase, probes, probeState, frame: built.frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
         action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, loaded,
         drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0, named: built.blockedNamed || 0 },
         hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
@@ -401,9 +406,9 @@ body { margin: 0; font: 13px monospace; }
     const results = [];
     const check = async (id, fn) => {
       out.textContent = 'pending: ' + id; // where a hang stopped, in run.sh's failure
-      const fails = [];
-      try { await fn(fails); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
-      results.push({ id, pass: fails.length === 0, fails });
+      const fails = [], notes = [];
+      try { await fn(fails, notes); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      results.push({ id, pass: fails.length === 0, fails, notes });
     };
     out.textContent = 'pending: app document';
     const app = await appDocument();
@@ -507,7 +512,7 @@ body { margin: 0; font: 13px monospace; }
     // "Load N images", on a held thread page, asks for the frame's images
     // and paints them into the same frame, redrawing the same chip. 38's
     // names and unnamed host and 72's and 74's whole lists are pinned.
-    await check('app-blocked-sinks', async (fails) => {
+    await check('app-blocked-sinks', async (fails, notes) => {
       // Tag and class: the attributes it has, exactly.
       const OWN = {
         'SPAN blocked': ['class', 'tabindex'], 'SPAN bsum': ['class'], 'SPAN blist': ['class'],
@@ -650,7 +655,7 @@ body { margin: 0; font: 13px monospace; }
         const body = { html: r.html, cids: {}, hold: true, gen, state: 'held', images: {}, failed: {} };
         const post = '/img/personal/h2@hostile.test';
         const answers = { [post]: [{ body: { gen, images: r.images, failed: {}, more: false } }] };
-        const P = await threadPage(pageHTML, 'narrow', { '/body/personal/h2@hostile.test': body }, { noChip: true, answers });
+        const P = await threadPage(pageHTML, 'narrow', { '/body/personal/h2@hostile.test': body }, { noChip: true, answers, roLoops: RO_LOOPS });
         try {
           if (P.error) throw new Error(P.error);
           const art = P.D.querySelector('article.message[data-msgid="h2@hostile.test"]');
@@ -686,6 +691,7 @@ body { margin: 0; font: 13px monospace; }
           if (held.length !== 1 || JSON.stringify(held) !== JSON.stringify(shown)) fails.push(r.c.id + ': the header\'s chip before ' + JSON.stringify(held) + ', after ' + JSON.stringify(shown));
           if (nodes().some((n) => n.__harnessHeld)) fails.push(r.c.id + ': the repaint did not redraw the chip');
           if (P.W.__errors.length) fails.push(r.c.id + ': page errors: ' + P.W.__errors.join(' | '));
+          notes.push(...roNote(P.W).map((n) => r.c.id + ': ' + n));
         } catch (e) { fails.push(r.c.id + ': harness error: ' + (e && e.stack || e)); }
         finally { P.frame.remove(); }
       }
@@ -2533,7 +2539,7 @@ body { margin: 0; font: 13px monospace; }
         [part(9)]: mail('viewer-html-' + id).replace('phone page', 'viewer html'),
         [part(10)]: '<p class="canary">viewer markdown</p>\n\n![remote](' + remoteURL + '?page-viewer-markdown-' + id + ')\n',
       };
-      const P = await threadPage(withAttachment, 'narrow', bodies, { noChip: true, pages });
+      const P = await threadPage(withAttachment, 'narrow', bodies, { noChip: true, pages, roLoops: desk ? RO_LOOPS : 0 });
       try {
         if (P.error) throw new Error(P.error);
         const { D } = P;
@@ -2584,8 +2590,9 @@ body { margin: 0; font: 13px monospace; }
         if (P.W.__fetches.some((f) => f.method === 'POST')) fails.push('asked for images: ' + JSON.stringify(P.W.__fetches.filter((f) => f.method === 'POST').map((f) => f.url)));
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      const notes = roNote(P.W);
       P.frame.remove();
-      results.push({ id: 'page-' + id, pass: fails.length === 0, fails });
+      results.push({ id: 'page-' + id, pass: fails.length === 0, fails, notes });
     }
     return results;
   }
@@ -2618,10 +2625,12 @@ body { margin: 0; font: 13px monospace; }
     // The generation's whole maps, as the server answers them.
     const answer = (g, map, more, failed) => ({ body: { gen: gen(g), images: map, failed: failed || {}, more: !!more } });
     const both = (id, g) => ({ [url(id, 'a')]: base(g) + 0, [url(id, 'b')]: base(g) + 1 });
+    // options.arrive: mapped images arrive in a frame (WebKit's
+    // ResizeObserver allowance, pageShim).
     const run = async (id, page, bodies, options, test) => {
       const fails = [];
       out.textContent = 'pending: ' + id;
-      const P = await threadPage(page, 'narrow', bodies, Object.assign({ noChip: true }, options));
+      const P = await threadPage(page, 'narrow', bodies, Object.assign({ noChip: true, roLoops: options.arrive ? RO_LOOPS : 0 }, options));
       try {
         if (P.error) throw new Error(P.error);
         const art = P.D.querySelector('article.message[data-msgid="h2@hostile.test"]');
@@ -2653,8 +2662,9 @@ body { margin: 0; font: 13px monospace; }
         if (/https:|http:|\*/.test(T.policy().replaceAll(o, ''))) fails.push('a scheme source: ' + T.policy());
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      const notes = roNote(P.W);
       P.frame.remove();
-      results.push({ id, pass: fails.length === 0, fails });
+      results.push({ id, pass: fails.length === 0, fails, notes });
     };
     // The POST's body, exactly, but for its urls' order.
     const sent = (fails, T, i, want) => {
@@ -2667,7 +2677,7 @@ body { margin: 0; font: 13px monospace; }
 
     // legacy: asked by itself, with auto, for both; painted once more.
     await run('page-images-legacy', pageHTML, { [BODY]: body('page-images-legacy', 'page-images-legacy', 'legacy') },
-      { answers: { [POST]: [answer('page-images-legacy', both('page-images-legacy', 'page-images-legacy'))] } }, async (T, fails) => {
+      { arrive: true, answers: { [POST]: [answer('page-images-legacy', both('page-images-legacy', 'page-images-legacy'))] } }, async (T, fails) => {
         await T.settle(() => T.loaded('a') && T.loaded('b'));
         sent(fails, T, 0, { urls: [url('page-images-legacy', 'a'), url('page-images-legacy', 'b')], gen: gen('page-images-legacy'), auto: true });
         if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs');
@@ -2678,7 +2688,7 @@ body { margin: 0; font: 13px monospace; }
     // evicted: asked by itself for what has no entry in failed; a final
     // one is neither asked for nor counted.
     await run('page-images-evicted', pageHTML, { [BODY]: body('page-images-evicted', 'page-images-evicted', 'evicted', { failed: { [url('page-images-evicted', 'a')]: 'final' } }) },
-      { answers: { [POST]: [answer('page-images-evicted', { [url('page-images-evicted', 'b')]: base('page-images-evicted') + 0 }, false,
+      { arrive: true, answers: { [POST]: [answer('page-images-evicted', { [url('page-images-evicted', 'b')]: base('page-images-evicted') + 0 }, false,
         { [url('page-images-evicted', 'a')]: 'final' })] } }, async (T, fails) => {
         await T.settle(() => T.loaded('b'));
         sent(fails, T, 0, { urls: [url('page-images-evicted', 'b')], gen: gen('page-images-evicted'), auto: true });
@@ -2692,7 +2702,7 @@ body { margin: 0; font: 13px monospace; }
     for (const [g, page, state, click] of [['page-images-held', pageHTML, 'held', false], ['page-images-pending', pageHTML, 'pending', false],
       ['page-images-scanned', pageHTML, 'scanned', true], ['page-images-rendered-held', heldHTML, 'legacy', true]]) {
       await run(g, page, { [BODY]: body(g, g, state, state === 'held' ? { hold: true } : {}) },
-        { answers: { [POST]: [answer(g, both(g, g))] } }, async (T, fails) => {
+        { arrive: click, answers: { [POST]: [answer(g, both(g, g))] } }, async (T, fails) => {
           await T.settle();
           if (page === heldHTML && T.art.querySelector('.body').dataset.remoteImages !== 'click') fails.push('the page is not rendered held');
           if (T.posts().length) fails.push('asked by itself: ' + JSON.stringify(T.posts()));
@@ -2723,7 +2733,7 @@ body { margin: 0; font: 13px monospace; }
     // more, asked by itself: auto stays on each, retry never; the third
     // answer maps both.
     await run('page-images-more-auto', pageHTML, { [BODY]: body('page-images-more-auto', 'page-images-more-auto', 'legacy') },
-      { answers: { [POST]: [answer('page-images-more-auto', {}, true), answer('page-images-more-auto', {}, true),
+      { arrive: true, answers: { [POST]: [answer('page-images-more-auto', {}, true), answer('page-images-more-auto', {}, true),
         answer('page-images-more-auto', both('page-images-more-auto', 'page-images-more-auto'))] } }, async (T, fails) => {
         await T.settle(() => T.loaded('a') && T.loaded('b'));
         const urls = [url('page-images-more-auto', 'a'), url('page-images-more-auto', 'b')], g = gen('page-images-more-auto');
@@ -2733,7 +2743,7 @@ body { margin: 0; font: 13px monospace; }
       });
     // 409: the generation moved. /body again, once, and the ask again
     // from its generation.
-    await run('page-images-409', pageHTML, {}, { answers: {
+    await run('page-images-409', pageHTML, {}, { arrive: true, answers: {
       [BODY]: [{ body: body('page-images-409', 'page-images-409', 'legacy') }, { body: body('page-images-409', 'page-images-409-new', 'legacy') }],
       [POST]: [{ status: 409, body: 'gen' }, answer('page-images-409-new', both('page-images-409', 'page-images-409-new'))],
     } }, async (T, fails) => {
@@ -2745,15 +2755,61 @@ body { margin: 0; font: 13px monospace; }
       if (!T.policy().includes(names(T) + base('page-images-409-new'))) fails.push('policy ' + T.policy());
       if (!T.loaded('a') || !T.loaded('b')) fails.push('not loaded');
     });
-    // 409 twice: /body is fetched again only once; the control stays.
-    await run('page-images-409-twice', pageHTML, {}, { answers: {
-      [BODY]: [{ body: body('page-images-409-twice', 'page-images-409-twice', 'legacy') }, { body: body('page-images-409-twice', 'page-images-409-twice-new', 'legacy') }],
-      [POST]: [{ status: 409, body: 'gen' }],
+    // 409 twice: /body is fetched again only once; the control stays. A
+    // click on it starts again: its own 409 fetches /body once more, and
+    // the ask from that generation maps both.
+    await run('page-images-409-twice', pageHTML, {}, { arrive: true, answers: {
+      [BODY]: [{ body: body('page-images-409-twice', 'page-images-409-twice', 'legacy') }, { body: body('page-images-409-twice', 'page-images-409-twice-new', 'legacy') },
+        { body: body('page-images-409-twice', 'page-images-409-twice-third', 'legacy') }],
+      [POST]: [{ status: 409, body: 'gen' }, { status: 409, body: 'gen' }, { status: 409, body: 'gen' },
+        answer('page-images-409-twice-third', both('page-images-409-twice', 'page-images-409-twice-third'))],
     } }, async (T, fails) => {
       await T.settle(() => T.posts().length >= 2 && T.control() !== null);
       if (T.posts().length !== 2 || T.bodies() !== 2) fails.push(T.posts().length + ' POSTs, ' + T.bodies() + ' bodies');
-      if (T.control() !== 'Load 2 images') fails.push('the control says ' + T.control());
+      if (T.control() !== 'Load 2 images') { fails.push('the control says ' + T.control()); return; }
+      T.click(T.art.querySelector('button.remote-images'));
+      await T.settle(() => T.loaded('a') && T.loaded('b'));
+      const urls = [url('page-images-409-twice', 'a'), url('page-images-409-twice', 'b')];
+      sent(fails, T, 0, { urls, gen: gen('page-images-409-twice'), auto: true });
+      sent(fails, T, 1, { urls, gen: gen('page-images-409-twice-new'), auto: true });
+      sent(fails, T, 2, { urls, gen: gen('page-images-409-twice-new'), retry: true });
+      sent(fails, T, 3, { urls, gen: gen('page-images-409-twice-third'), retry: true });
+      if (T.posts().length !== 4 || T.bodies() !== 3) fails.push('after the click: ' + T.posts().length + ' POSTs, ' + T.bodies() + ' bodies');
+      if (!T.policy().includes(names(T) + base('page-images-409-twice-third'))) fails.push('policy ' + T.policy());
+      if (!T.loaded('a') || !T.loaded('b')) fails.push('not loaded after the click');
+      if (T.control() !== null) fails.push('a control after: ' + T.control());
     });
+    // A final failure answered in one batch stays known after the next
+    // batch's answer, which doesn't name it, and after the repaint: never
+    // counted, never asked for again. Forty long URLs: two batches of
+    // 60 KiB at most, the whole request's.
+    {
+      const id = 'page-images-final-batches';
+      const many = Array.from({ length: 40 }, (_, k) => url(id, 'n' + k + '-' + 'x'.repeat(1900)));
+      const html = '<!DOCTYPE html><html><body><p class="canary">page images</p>' +
+        many.map((u, k) => '<img src="' + u + '" width="8" height="8" alt="n' + k + '">').join('') + '<p style="height:300px">tall</p></body></html>';
+      await run(id, pageHTML, { [BODY]: body(id, id, 'scanned', { html }) }, { arrive: true, answers: {
+        [POST]: [answer(id, {}, false, { [many[0]]: 'final' }), answer(id, { [many[39]]: base(id) + 0 })],
+      } }, async (T, fails) => {
+        await T.settle(() => T.control() !== null);
+        if (T.control() !== 'Load 40 images') { fails.push('the control before says ' + T.control()); return; }
+        T.click(T.art.querySelector('button.remote-images'));
+        await T.settle(() => T.loaded('n39'));
+        const p = T.posts();
+        const asked = p.flatMap((x) => x.body.urls);
+        if (p.length !== 2 || JSON.stringify(asked) !== JSON.stringify(many)) fails.push(p.length + ' POSTs, ' + asked.length + ' URLs in order: ' + (JSON.stringify(asked) === JSON.stringify(many)));
+        for (const x of p) {
+          const n = new TextEncoder().encode(JSON.stringify(x.body)).length;
+          if (n > 60 * 1024 || x.body.gen !== gen(id) || x.body.retry !== true) fails.push('a batch of ' + n + ' bytes: ' + JSON.stringify(Object.keys(x.body)));
+        }
+        if (!T.loaded('n39')) fails.push('the second batch\'s image did not load');
+        if (T.control() !== 'Load 38 images') { fails.push('the control after says ' + T.control()); return; }
+        T.click(T.art.querySelector('button.remote-images'));
+        await T.settle(() => T.posts().length >= 3);
+        const again = T.posts().slice(2).flatMap((x) => x.body.urls);
+        if (JSON.stringify(again) !== JSON.stringify(many.slice(1, 39))) fails.push('asked again for ' + again.length + ', the final one ' + again.includes(many[0]));
+      });
+    }
     // An HTML attachment: no ask until a click on the viewer's control,
     // which names the part and no generation, and paints the answer's.
     const part = '/part/personal/h2%40hostile.test/9';
@@ -2761,6 +2817,7 @@ body { margin: 0; font: 13px monospace; }
       '$&<ul class="attachments"><li><a href="' + part + '" target="_blank" rel="noopener" data-view="html">notice.html</a></li></ul>');
     const vurl = url('page-images-viewer', 'v');
     await run('page-images-viewer', withAttachment, { [BODY]: body('page-images-viewer', 'page-images-viewer', 'scanned', { html: mail('page-images-viewer', 0) }) }, {
+      arrive: true,
       pages: { [part]: '<p class="canary">viewer html</p><img src="' + vurl + '" width="8" height="8" alt="v">' },
       answers: { '/img/personal/h2%40hostile.test': [answer('page-images-viewer', { [vurl]: base('page-images-viewer') + 0 })] },
     }, async (T, fails) => {
@@ -2781,6 +2838,37 @@ body { margin: 0; font: 13px monospace; }
       if (!T.loadedIn(vf, 'v')) fails.push('the viewer image did not load');
       if (T.control(dialog) !== null) fails.push('the viewer control after says ' + T.control(dialog));
     });
+    // The viewer's 409: the attachment's generation moved. Its stale
+    // generation and maps go, the frame paints without them, and the same
+    // click asks once more naming none; the answer's generation maps both.
+    {
+      const id = 'page-images-viewer-409', v = url(id, 'v'), w = url(id, 'w'), vpost = '/img/personal/h2%40hostile.test';
+      await run(id, withAttachment, { [BODY]: body(id, id, 'scanned', { html: mail(id, 0) }) }, {
+        arrive: true,
+        pages: { [part]: '<p class="canary">viewer html</p><img src="' + v + '" width="8" height="8" alt="v"><img src="' + w + '" width="8" height="8" alt="w">' },
+        answers: { [vpost]: [answer(id, { [v]: base(id) + 0 }, false, { [w]: 'retry' }), { status: 409, body: 'gen' },
+          answer(id + '-new', { [v]: base(id + '-new') + 0, [w]: base(id + '-new') + 1 })] },
+      }, async (T, fails) => {
+        T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
+        let vf = null;
+        await T.settle(() => (vf = T.P.D.querySelector('dialog iframe')) && T.control(T.P.D.querySelector('dialog')) !== null);
+        if (!vf) { fails.push('no viewer frame'); return; }
+        const dialog = T.P.D.querySelector('dialog');
+        T.click(dialog.querySelector('button.remote-images'));
+        await T.settle(() => T.loadedIn(vf, 'v') && T.control(dialog) !== null);
+        if (T.control(dialog) !== 'Load 1 image') { fails.push('the viewer control after one says ' + T.control(dialog)); return; }
+        T.click(dialog.querySelector('button.remote-images'));
+        await T.settle(() => T.loadedIn(vf, 'v') && T.loadedIn(vf, 'w'));
+        const want = [{ urls: [v, w], part: 9, retry: true }, { urls: [w], gen: gen(id), part: 9, retry: true }, { urls: [v, w], part: 9, retry: true }];
+        const p = T.posts();
+        if (JSON.stringify(p.map((x) => x.url)) !== JSON.stringify([vpost, vpost, vpost]) || JSON.stringify(p.map((x) => x.body)) !== JSON.stringify(want)) {
+          fails.push('asked ' + JSON.stringify(p));
+        }
+        if (!T.policyOf(vf).includes(names(T) + base(id + '-new')) || T.policyOf(vf).includes(base(id))) fails.push('viewer policy ' + T.policyOf(vf));
+        if (!T.loadedIn(vf, 'v') || !T.loadedIn(vf, 'w')) fails.push('not loaded: ' + [T.loadedIn(vf, 'v'), T.loadedIn(vf, 'w')]);
+        if (T.control(dialog) !== null) fails.push('the viewer control after says ' + T.control(dialog));
+      });
+    }
     return results;
   }
 
@@ -3919,11 +4007,14 @@ body { margin: 0; font: 13px monospace; }
     // WebKit reports a ResizeObserver loop (mailframe.js sizing a frame as
     // its images arrive, in the same rendering step) as a muted "Script
     // error." with no source: counted apart, not as a page error, when it
-    // follows an observer's delivery in the same task. Chromium's own
-    // loop message isn't excused.
+    // follows an observer's delivery in the same task, and only on a page
+    // whose check gives options.roLoops (WebKit's, where mapped images
+    // arrive), at most that many; the check reports the count. Chromium's
+    // own loop message is never excused.
     window.__roLoops = 0;
+    var roMax = options && typeof options.roLoops === 'number' && options.roLoops > 0 ? options.roLoops : 0;
     var RO = window.ResizeObserver, delivered = false;
-    if (RO) {
+    if (RO && roMax) {
       window.ResizeObserver = function (cb) {
         return new RO(function (entries, obs) {
           delivered = true;
@@ -3933,7 +4024,7 @@ body { margin: 0; font: 13px monospace; }
       };
     }
     window.addEventListener('error', function (e) {
-      if (delivered && e.message === 'Script error.' && !e.filename && !e.lineno && e.error == null) { window.__roLoops++; return; }
+      if (roMax && delivered && e.message === 'Script error.' && !e.filename && !e.lineno && e.error == null && window.__roLoops < roMax) { window.__roLoops++; return; }
       window.__errors.push(String(e.message) + (e.filename ? ' at ' + e.filename.split('/').pop() + ':' + e.lineno : ''));
     });
     // setTimeout's 250ms timers (the highlight's re-validation), pending.
@@ -4200,10 +4291,14 @@ body { margin: 0; font: 13px monospace; }
       const pd = r.probes && r.probes.contentDocument;
       const pm = pd && pd.head && pd.head.firstElementChild;
       if (!pm || pm.getAttribute('content') !== csp) fails.push('the probe frame\'s policy differs');
+      // Only a probe frame that loaded, and a probe that finished (loaded
+      // or broken), says anything: an unfinished one is never blocked.
+      if (!r.probeState.loaded) fails.push('the probe frame never loaded');
       c.inject.forEach(([path, loads], i) => {
         const img = pd && pd.querySelector('img[alt=probe-' + i + ']');
         const got = !!(img && img.complete && img.naturalWidth > 0);
         if (!img) fails.push('no probe ' + path);
+        else if (!img.complete) fails.push('probe unfinished ' + path);
         else if (got !== loads) fails.push((got ? 'probe loaded ' : 'probe did not load ') + path);
       });
     }

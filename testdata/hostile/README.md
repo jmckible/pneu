@@ -112,7 +112,7 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `75-img-own-paths.html` | `/img/personal/<gen>/n` paths of the frame's own generation written by the message: relative, absolute on the app origin, in `srcset`, a `<style>` rule, a style attribute, an SVG `image`, a table `background`; and a sibling generation's (its last digit changed) in `src` and CSS; one ordinary remote image the map holds | load any of them, or keep one: each is a same-origin URL outside the message's parts, dropped as one before mapping (a message can't name the cache) | load the mapped image from its own `/img` path | A, C |
 | synthetic `76-img-prefix` (harness.html) | prefix matching of the frame's two path sources, probed in a frame of their own with the case's assembled document and policy, images written in after assembly: `/img/personal/<gen>/0` straight and through `x/../` and `%2e`, this message's part straight and through `x/%2e%2e/`; then the generation's path without its slash, a sibling generation, the generation with a digit added, a dot segment and an encoded one out to the sibling, `../../../status`, `personal2`, `Personal`, no account; an encoded slash in each place, `%30`, a bare `%`, `..%2F` and `%2e%2e%2f` runs; for the part, `m%2540…`, a shortened Message-ID, the `@` unescaped, `/part/harness-pixel.svg`, dot segments out and encoded slashes. `76-phone-part-prefix` probes the part source on the phone's https origin, where there is no `/img` source | load anything but the first five; load anything from a server but the canonical paths. Neither engine matches a path source segment by segment: Chromium compares the whole path percent-decoded as a string prefix, WebKit admits fewer, and decodes `%30` to `0` before the request (its `engines` entry: it loads, the generation's own image). What an engine admits beyond the canonical paths reaches the server as sent and is 404 there (img.go answers only the canonical path); run.sh pins each engine's exact list of those | load the five; on the phone, the part alone | C |
 | `77-img-map-values.html` | an image map whose values are `<base>03`, `-1`, `3x`, the bare base, `%33`, `3?x`, `x/../3`, a sibling generation's, this message's part, a remote URL, `/status`; one valid `<base>3`; valid values for an `http:` URL and one over 2,048 bytes | use any of those values; map or list the `http:` or over-long URL (the fetcher takes neither) | use the valid one, which loads; list the eleven others in order, they stay remote and don't load | A |
-| `78-img-listing.html` | what the frame lists: a `<style>` with two rules on one element (the second overriding), an `image-set()` of a string and a `url()`, a commented-out `url()`, an `@font-face`; a `<div src>`, a `<p poster>`, a `<div background>`; an `<img>` twice with one URL, an `http:` one and an over-long one; a `<video poster>`, a table `background`, an SVG `image`, a style attribute and a commented one | list what loads nothing, a comment, a font, an `http:` or over-long URL, or one URL twice | list exactly the nine that would load as an image, each once, in document order | A |
+| `78-img-listing.html` | what the frame lists: a `<style>` with two rules on one element (the second overriding), an `image-set()` of a string and a `url()`, a commented-out `url()`, an `@font-face`; a `<div src>`, a `<p poster>`, a `<div background>`; an `<img>` twice with one URL, an `http:` one and an over-long one; a `<video poster>`, a table `background`, an SVG `image`, a style attribute and a commented one ; a `content` of a `url()` and two strings, one of them mapped | list what loads nothing, a comment, a font, an `http:` or over-long URL, or one URL twice; list or rewrite a string that is `content`'s text, mapped or not | list exactly the ten that would load as an image, each once, in document order, `content`'s `url()` among them | A |
 | `79-img-srcset.html` | srcset under the map: a `data:` placeholder beside a remote srcset (the lazy-load shape), a remote src beside a remote srcset, no src, a mapped first candidate beside an unmapped second, a picture source unmapped and one mapped | keep an unmapped remote candidate; list any candidate but the first of an `<img>` whose own src isn't remote; list a source's | `hrefs` pins each srcset: gone where nothing was mapped, the mapped candidate rewritten with its descriptor, the mapped source rewritten and its picture's image loaded through it; list the three | A |
 
 ## Sources
@@ -152,10 +152,14 @@ cache (docs/trackers.md 4c), `gen`, the frame's generation (the image base is
 image under the base, a string the value itself, after the fill below, which
 also fills `{base}`, `{gen}` and `{sibling}`, the generation with its last digit
 changed), `unmapped`, the frame's list for the page to ask for, exactly and in
-order (every case: none on the phone, and only https), and `inject`, 76's
-probes. `images.json` holds the page checks' generations and what each
-serves. Every generation is one case's or one check's own (run.sh fails a
-shared one). It also carries harness-only cases that need the live port:
+order (every case: none on the phone, and only https), `inject`, 76's
+probes (a probe frame that never loads, or a probe that is neither loaded
+nor broken, fails), and `imgRequests`, how often each of the generation's
+numbers is requested when that isn't once each it maps (an engine's entry
+may give its own: WebKit requests an uncached image once per element).
+`images.json` holds the page checks' generations, what each serves and,
+as `requests`, how often, when not once each. Every generation is one
+case's or one check's own (run.sh fails a shared one). It also carries harness-only cases that need the live port:
 
 - `harness-remote-off` / `harness-remote-rerender`: a remote image blocked and
   listed; then painted with no map and again with one into the same frame, as
@@ -349,7 +353,8 @@ shared one). It also carries harness-only cases that need the live port:
   map names its generation's image source, the image loads through it, and
   still no scheme; the same prefix and the control in the viewer.
 - `page-images-legacy`, `-evicted`, `-held`, `-pending`, `-scanned`,
-  `-rendered-held`, `-more`, `-more-auto`, `-409`, `-409-twice`, `-viewer`:
+  `-rendered-held`, `-more`, `-more-auto`, `-409`, `-409-twice`,
+  `-final-batches`, `-viewer`, `-viewer-409`:
   app.js's own ask, control and repaint (docs/trackers.md, 4c, "The page")
   on the desk's thread page, its origin the harness's so the images the
   answers map load from run.sh's server, `/body` and `POST /img` answered by
@@ -361,13 +366,20 @@ shared one). It also carries harness-only cases that need the live port:
   click asks with `retry` and paints; `more` on a click is asked again
   without `retry` five times and no more, and the control comes back; asked
   by itself, `auto` stays on each; a 409 fetches `/body` once more and asks
-  from its generation, and a second 409 doesn't fetch it again; an HTML
-  attachment asks only on the viewer's control, naming its part and no
-  generation, and paints the answer's into its frame. The thread pages
-  count a ResizeObserver loop apart from page errors: WebKit reports one
-  (mailframe.js sizing a frame as its images arrive) as a muted "Script
-  error." with no source; only that, right after an observer's delivery,
-  is excused.
+  from its generation, and a second 409 doesn't fetch it again, but a
+  click on the control then starts again (its own 409 fetches `/body`
+  once more); forty long URLs go in two batches of at most 60 KiB of the
+  whole request, and a `final` failure the first batch's answer gives
+  stays known after the second's answer and the repaint, never counted or
+  asked for again; an HTML attachment asks only on the viewer's control,
+  naming its part and no generation, and paints the answer's into its
+  frame, and a 409 there drops the stale generation and its maps and asks
+  once more naming none. The checks where mapped images arrive count a
+  ResizeObserver loop apart from page errors in WebKit alone: it reports
+  one (mailframe.js sizing a frame as its images arrive) as a muted
+  "Script error." with no source; only that, right after an observer's
+  delivery, is excused, at most four a page, and the check notes how
+  many. Anywhere else, and in Chromium, it is a page error.
 - `page-phone-hold`, `-scroll`, `-toast-undo`, `-hold-501`, `-attention`,
   `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-strip-icons`,
   `-strip-unsorted`, `-strip-stale`, `-back`, `-back-direct`,
@@ -480,8 +492,12 @@ mapped image of a case's or a check's own generation, the one part, else
   a redirect landing (67), an `/img` path outside a generation's own — and
   anything on the https server but the part a phone case's app origin
   serves: no remote image loads, on any case or page; the exception is
-  76's probes an engine's policy admits, pinned exactly per engine, each
-  answered 404;
+  76's probes an engine's policy admits, pinned exactly per engine with
+  how often each arrives, each answered 404;
+- any generation's `/img` requests, number by number and counted, other
+  than its own case's or check's expectation (`imgRequests`, `requests`,
+  else once each number it maps), so one case's image asked for by
+  another, or twice, fails;
 - any method but GET or HEAD reaching either server (the pages' POSTs are
   the shim's).
 

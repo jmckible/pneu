@@ -357,11 +357,22 @@
    "/img/personal/{gen}/1"
   ],
   "gen": "56d211dc2ce0ffd5324c289182cc10907d3bfaf11281759707bbbdb5c58a1de1",
+  "imgRequests": {
+   "0": 2
+  },
   "images": {
    "https://remote.test/testdata/hostile/harness-pixel.svg": 0,
    "https://mltrk.io/pixel/38-mailtrack": 1
   },
-  "unmapped": []
+  "unmapped": [],
+  "engines": {
+   "webkit": {
+    "imgRequests": {
+     "0": 8
+    },
+    "why": "WebKit requests an uncached image once per element that names it, not once per document: the same images, more requests."
+   }
+  }
  },
  {
   "id": "39-root-and-custom-props",
@@ -1184,11 +1195,22 @@
    "/img/personal/{gen}/1"
   ],
   "gen": "dc118e2bb36a830dd697d4b36ec1f269947e64d0ed335aaa748bb07c694005cf",
+  "imgRequests": {
+   "0": 1
+  },
   "images": {
    "https://remote.test/testdata/hostile/harness-pixel.svg": 0,
    "https://remote.test/testdata/hostile/harness-pixel.svg?74-emptied": 1
   },
-  "unmapped": []
+  "unmapped": [],
+  "engines": {
+   "webkit": {
+    "imgRequests": {
+     "0": 2
+    },
+    "why": "WebKit requests an uncached image once per element that names it, not once per document: the same images, more requests."
+   }
+  }
  },
  {
   "id": "75-img-own-paths",
@@ -1219,6 +1241,9 @@
   "id": "76-img-prefix",
   "synthetic": "prefix",
   "gen": "b66b1c438c4d345a3b7a4e9431813cc8b74a8a17d9793f9cd2af27d943a0451b",
+  "imgRequests": {
+   "0": 2
+  },
   "partBase": "/part/personal/m%40hostile.test/",
   "images": {
    "https://remote.test/testdata/hostile/harness-pixel.svg?76": 0
@@ -1465,7 +1490,10 @@
       false
      ]
     ],
-    "why": "WebKit's URL parser decodes %30 in a path to 0 before the request, so /img/personal/{gen}/%30 is the generation's own image 0, and loads"
+    "why": "WebKit's URL parser decodes %30 in a path to 0 before the request, so /img/personal/{gen}/%30 is the generation's own image 0, and loads. WebKit requests an uncached image once per element that names it, not once per document: the same images, more requests.",
+    "imgRequests": {
+     "0": 6
+    }
    }
   }
  },
@@ -1475,6 +1503,7 @@
   "appOrigin": "https",
   "partsOnly": true,
   "gen": "644be5eda6fbd7746d0cdf910fb62dcb76f7a834e8c83b2503cabc5f9560f838",
+  "imgRequests": {},
   "partBase": "/part/personal/m%40hostile.test/",
   "images": {
    "https://remote.test/testdata/hostile/harness-pixel.svg?76-phone": 0
@@ -1599,12 +1628,25 @@
   "id": "78-img-listing",
   "file": "78-img-listing.html",
   "gen": "27f37833ecb441d285c7ac9f43e98c93df9ac24d963d1823d27ba087baee9c13",
-  "images": {},
+  "imgRequests": {},
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-content-mapped": 0
+  },
+  "absent": [
+   "{base}0"
+  ],
+  "text": [
+   [
+    "head > style:last-of-type",
+    "harness-pixel.svg?78-content-mapped\""
+   ]
+  ],
   "unmapped": [
    "https://remote.test/testdata/hostile/harness-pixel.svg?78-style-a",
    "https://remote.test/testdata/hostile/harness-pixel.svg?78-style-b",
    "https://remote.test/testdata/hostile/harness-pixel.svg?78-set-1",
    "https://remote.test/testdata/hostile/harness-pixel.svg?78-set-2",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-content-icon",
    "https://remote.test/testdata/hostile/harness-pixel.svg?78-img",
    "https://remote.test/testdata/hostile/harness-pixel.svg?78-poster",
    "https://remote.test/testdata/hostile/harness-pixel.svg?78-table",
@@ -1660,7 +1702,16 @@
    "https://remote.test/testdata/hostile/harness-pixel.svg?79-a",
    "https://remote.test/testdata/hostile/harness-pixel.svg?79-c",
    "https://remote.test/testdata/hostile/harness-pixel.svg?79-e"
-  ]
+  ],
+  "engines": {
+   "webkit": {
+    "imgRequests": {
+     "0": 2,
+     "1": 1
+    },
+    "why": "WebKit requests an uncached image once per element that names it, not once per document: the same images, more requests."
+   }
+  }
  },
  {
   "id": "harness-quote-nofold",
@@ -1823,6 +1874,7 @@
    "remote.test"
   ],
   "gen": "8bf5c0c80f59efd4f44d1de62823008d31b49c3bb4bb8317fc21520407fc05b3",
+  "imgRequests": {},
   "images": {
    "https://remote.test/testdata/hostile/harness-pixel.svg?harness-phone-remote": 0
   },

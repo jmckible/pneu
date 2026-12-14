@@ -904,3 +904,309 @@ func TestNewest(t *testing.T) {
 		}
 	}
 }
+
+// A generation is measured and its size published under its lock: a fetch
+// that measured before another's write can't publish after it, so the
+// cache's total is never left short of what is on disk.
+func TestMeasureOrdered(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 50 * time.Millisecond })
+	small, big := "https://cdn.example.com/small.png", "https://cdn.example.com/big.png"
+	f.set(big, imgproxy.Result{Cat: imgproxy.CatOK, Type: "image/png", Body: make([]byte, 1<<20)})
+	gate := f.hold(big)
+	a := ask(page(small, big), small, big)
+	dir := s.genDir(acct, a.Gen)
+	var once sync.Once
+	s.measured = func(k string) {
+		if _, err := os.Stat(filepath.Join(dir, "0")); err != nil {
+			return
+		}
+		once.Do(func() {
+			// Measured, not yet published: let the big image land, and
+			// give its own measurement the chance to publish first.
+			close(gate)
+			for range 30 {
+				s.mu.Lock()
+				grown := s.sizes[k].bytes >= 1<<20
+				s.mu.Unlock()
+				if grown {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+	load(t, s, a)
+	for range 100 {
+		if ans := load(t, s, Ask{Account: acct, Gen: a.Gen, URLs: a.URLs}); !ans.More {
+			break
+		}
+	}
+	want, _ := measure(dir)
+	s.mu.Lock()
+	got := s.total
+	s.mu.Unlock()
+	if want.bytes < 1<<20 || got != want.bytes {
+		t.Errorf("the cache's total %d, on disk %d", got, want.bytes)
+	}
+}
+
+// What the index may hold, it can write and read back: the most entries
+// the limits allow, each keyed by a URL of the longest a key may be whose
+// every byte JSON escapes, fit maxIndexBytes; an & is written as itself;
+// an index over the bound isn't committed; and a URL no index could hold
+// is answered final, unrecorded.
+func TestIndexWorstCase(t *testing.T) {
+	ix := newIndex()
+	key := func(i int) string {
+		p := fmt.Sprintf("https://cdn.example.com/%d?", i)
+		return p + strings.Repeat("\x01", maxURLBytes-len(p))
+	}
+	for i := range imgproxy.MaxURLs {
+		ix.urls[key(i)] = entry{n: i, typ: "image/jpeg", size: imgproxy.MaxImageBytes}
+	}
+	for i := range MaxFailures {
+		ix.urls[key(imgproxy.MaxURLs+i)] = entry{fail: imgproxy.CatRefusedAddress}
+	}
+	ix.usedURLs, ix.usedBytes, ix.dirty = imgproxy.MaxURLs, imgproxy.MaxMessageBytes, true
+	b := ix.marshal()
+	if len(b) > maxIndexBytes {
+		t.Fatalf("%d bytes, the bound %d", len(b), maxIndexBytes)
+	}
+	got, err := parseIndex(b)
+	if err != nil || len(got.urls) != len(ix.urls) {
+		t.Fatalf("read back: %v", err)
+	}
+	amp := newIndex()
+	amp.urls["https://cdn.example.com/a?x=1&y=2&z=<3>"] = entry{fail: imgproxy.CatTimeout}
+	if b := string(amp.marshal()); !strings.Contains(b, "x=1&y=2&z=<3>") {
+		t.Errorf("escaped for HTML: %s", b)
+	}
+
+	// Ninety URLs of ampersands across batches: written and read back.
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	var urls []string
+	for i := range 90 {
+		p := fmt.Sprintf("https://cdn.example.com/%d?", i)
+		urls = append(urls, p+strings.Repeat("&", maxURLBytes-len(p)))
+		f.set(urls[i], imgproxy.Result{Cat: "http-4xx"})
+	}
+	content := page(urls...)
+	for i := 0; i < 90; i += 30 {
+		load(t, s, ask(content, urls[i:i+30]...))
+	}
+	if got := readIndexFile(t, s, ask(content).Gen); len(got.urls) != 90 {
+		t.Errorf("%d entries", len(got.urls))
+	}
+
+	// Past the bound: refused, nothing written.
+	over := newIndex()
+	for i := range 250 {
+		over.urls[key(i)] = entry{fail: imgproxy.CatTimeout}
+	}
+	g := &gen{account: acct, name: Gen("m@example.com", "body", []byte("over")), idx: over, budget: imgproxy.NewMessageBudget(0, 0), calls: map[string]*call{}}
+	if err := s.commit(g); err == nil {
+		t.Error("an index over the bound was committed")
+	}
+	if _, err := os.Stat(filepath.Join(s.genDir(acct, g.name), indexName)); !os.IsNotExist(err) {
+		t.Errorf("written: %v", err)
+	}
+
+	// A URL longer than a key may be, or not UTF-8, is final and
+	// unrecorded, even where the fetcher would record it.
+	long := "https://cdn.example.com/" + strings.Repeat("a", maxURLBytes)
+	bad := "https://cdn.example.com/\xff.png"
+	f.check[long], f.check[bad] = imgproxy.CatRefusedAddress, imgproxy.CatRefusedAddress
+	a := ask(page(long, bad), long, bad)
+	if ans := load(t, s, a); ans.Failed[long] != Final || ans.Failed[bad] != Final {
+		t.Errorf("%+v", ans)
+	}
+	if _, err := os.Stat(filepath.Join(s.genDir(acct, a.Gen), indexName)); !os.IsNotExist(err) {
+		t.Errorf("recorded: %v", err)
+	}
+}
+
+// An outcome whose index wasn't committed is answered retry, never from
+// memory: the map names only what a committed index names.
+func TestUncommittedNotAnswered(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	u := "https://cdn.example.com/1.png"
+	gate := f.hold()
+	a := ask(page(u), u)
+	dir := s.genDir(acct, a.Gen)
+	go func() {
+		// Once the reservation is on disk, make the next index write fail
+		// (a directory where the index goes), then let the fetch return.
+		for range 200 {
+			if _, err := os.Stat(filepath.Join(dir, indexName)); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		os.Remove(filepath.Join(dir, indexName))
+		os.Mkdir(filepath.Join(dir, indexName), 0o700)
+		close(gate)
+	}()
+	ans := load(t, s, a)
+	if len(ans.Images) != 0 || ans.Failed[u] != Retry || ans.More {
+		t.Errorf("an uncommitted image answered: %+v", ans)
+	}
+	// With the index writable again, the next ask fetches it again.
+	os.Remove(filepath.Join(dir, indexName))
+	if ans := load(t, s, a); len(ans.Images) != 1 || f.count(u) != 2 {
+		t.Errorf("asked again: %+v, %d fetches", ans, f.count(u))
+	}
+}
+
+// An index that couldn't be read (an I/O error, not absence) removes
+// nothing: its images are there once it reads again, and only a
+// replacement's commit sweeps them.
+func TestUnreadableIndexKept(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a file of mode 0")
+	}
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	u1, u2, u3 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"
+	content := page(u1, u2, u3)
+	a := ask(content, u1, u2)
+	if ans := load(t, s, a); len(ans.Images) != 2 {
+		t.Fatalf("%+v", ans)
+	}
+	dir := s.genDir(acct, a.Gen)
+	ixPath := filepath.Join(dir, indexName)
+	os.Chmod(ixPath, 0)
+	t.Cleanup(func() { os.Chmod(ixPath, 0o600) })
+	if ans := load(t, s, Ask{Account: acct, Gen: a.Gen, Content: content, URLs: []string{u1}}); len(ans.Images) != 0 {
+		t.Errorf("an unreadable index mapped: %+v", ans)
+	}
+	for _, n := range []string{"0", "1"} {
+		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
+			t.Errorf("image %s removed on a read error: %v", n, err)
+		}
+	}
+	os.Chmod(ixPath, 0o600)
+	if images, _ := s.Maps(acct, a.Gen); len(images) != 2 {
+		t.Errorf("readable again: %v", images)
+	}
+	// Unreadable again, and a POST that starts something replaces it:
+	// then what it left goes, and numbers start again.
+	os.Chmod(ixPath, 0)
+	ans := load(t, s, ask(content, u3))
+	if ans.Images[u3] != 0 || len(ans.Images) != 1 {
+		t.Errorf("%+v", ans)
+	}
+	ents, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"0", "index.json"}) {
+		t.Errorf("after the replacement: %v", names)
+	}
+}
+
+// The dirty index reserves a batch's fetches not yet admitted, never an
+// admitted one twice: with four admitted and one returned, three in
+// flight are already among the four spent.
+func TestReservationCountsOnce(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 20 * time.Millisecond })
+	gate := f.hold()
+	defer close(gate)
+	us := []string{"https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png",
+		"https://cdn.example.com/4.png", "https://cdn.example.com/5.png"}
+	content := page(us...)
+	a := ask(content, us[:4]...)
+	load(t, s, a)
+	if ix := readIndexFile(t, s, a.Gen); !ix.dirty || ix.usedURLs != 4 {
+		t.Fatalf("before the batch: %+v", ix)
+	}
+	// Every fetch has its budget (read before Fetch, which the fake's
+	// lock orders before this).
+	for f.total() < 4 {
+		time.Sleep(time.Millisecond)
+	}
+	s.mu.Lock()
+	g := s.gens[acct+"/"+a.Gen]
+	s.mu.Unlock()
+	// All four admitted (the fake spends nothing: stand the budget in),
+	// and the first returned.
+	g.mu.Lock()
+	g.budget = imgproxy.NewMessageBudget(4, 0)
+	c := g.calls[us[0]]
+	delete(g.calls, us[0])
+	err := s.commit(g)
+	g.calls[us[0]] = c
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ix := readIndexFile(t, s, a.Gen); ix.usedURLs != 4 {
+		t.Errorf("after one returned: used.urls %d, want 4", ix.usedURLs)
+	}
+	// A second batch while they run reserves its own one more.
+	load(t, s, ask(content, us[4]))
+	if ix := readIndexFile(t, s, a.Gen); ix.usedURLs != 5 {
+		t.Errorf("a second batch: used.urls %d, want 5", ix.usedURLs)
+	}
+}
+
+// The server's context ends the store's fetches when shutdown begins, not
+// at Close; nothing starts after it.
+func TestContextEndsFetches(t *testing.T) {
+	f := newFake()
+	ctx, stop := context.WithCancel(context.Background())
+	s := open(t, newDirs(t), f, func(o *Options) { o.Context = ctx; o.Wait = 20 * time.Millisecond })
+	f.hold()
+	u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
+	a := ask(page(u1, u2), u1)
+	if ans := load(t, s, a); !ans.More {
+		t.Fatalf("%+v", ans)
+	}
+	stop()
+	idle := false
+	for range 200 {
+		s.mu.Lock()
+		idle = s.queued == 0
+		s.mu.Unlock()
+		if idle {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !idle {
+		t.Error("a fetch outlived the server's context")
+	}
+	if ans := load(t, s, ask(page(u1, u2), u2)); ans.Failed[u2] != Retry || f.count(u2) != 0 {
+		t.Errorf("started after shutdown began: %+v, %d", ans, f.count(u2))
+	}
+	if ix := readIndexFile(t, s, a.Gen); len(ix.urls) != 0 {
+		t.Errorf("a cancelled fetch recorded: %+v", ix.urls)
+	}
+}
+
+// State reads the ledger under its lock while Record and SetStart write
+// it (go test -race).
+func TestLedgerConcurrent(t *testing.T) {
+	s := open(t, newDirs(t), newFake())
+	newest := func() (time.Time, bool) { return time.Unix(2000, 0), true }
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		s.SetStart(acct, time.Unix(1000, 0))
+		for i := range 50 {
+			s.Record(acct, Gen("m@example.com", "body", []byte{byte(i)}))
+		}
+	})
+	wg.Go(func() {
+		for i := range 50 {
+			s.State(acct, Gen("m@example.com", "body", []byte{byte(i)}), false, newest)
+		}
+	})
+	wg.Wait()
+	if st := s.State(acct, Gen("m@example.com", "body", []byte{0}), false, newest); st != Evicted {
+		t.Errorf("%s", st)
+	}
+}

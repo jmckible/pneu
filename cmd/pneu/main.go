@@ -272,8 +272,9 @@ func serve(args []string) error {
 	}
 	// The image proxy (docs/trackers.md, 4b): one fetcher, the only thing
 	// that reaches a host a message names, and one store. Without them
-	// both /img routes answer 404 and /body sends no image fields.
-	if st := newImageStore(cfg); st != nil {
+	// both /img routes answer 404 and /body sends no image fields. Its
+	// fetches end when shutdown begins (ctx), not when it ends.
+	if st := newImageStore(ctx, cfg); st != nil {
 		defer st.Close()
 		srv.Images = st
 	}
@@ -885,7 +886,7 @@ func loopbackServer(h http.Handler) *http.Server {
 // and the config's images block. A table that doesn't parse leaves a
 // fetcher that refuses every URL with no-table; a store that can't open
 // leaves the proxy off. Each logs a fixed line, naming no URL or host.
-func newImageStore(cfg config.Config) *imgstore.Store {
+func newImageStore(ctx context.Context, cfg config.Config) *imgstore.Store {
 	var table *imgproxy.Table
 	src, err := pneuweb.Static.ReadFile("static/trackers.js")
 	if err == nil {
@@ -921,6 +922,7 @@ func newImageStore(cfg config.Config) *imgstore.Store {
 		CacheDir:   filepath.Join(cacheDir, "pneu", "img"),
 		Fetcher:    f,
 		CacheBytes: int64(ic.CacheMB) << 20,
+		Context:    ctx,
 	})
 	if err != nil {
 		log.Print("images: off: the image cache couldn't open")

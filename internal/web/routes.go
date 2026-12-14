@@ -559,6 +559,10 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 			return errors.New("a range of an image")
 		}
 	}
+	if rt.Dest == DestImage && status >= 400 && (p != PolicyData || mt != "text/plain") {
+		// An error is the handler's text, never an image.
+		return fmt.Errorf("a %d as %s under %q on an image route", status, mt, p)
+	}
 	if p == PolicyData && rt.Disposition == DispPart && status < 400 {
 		return errors.New("a part as data: only its errors are")
 	}

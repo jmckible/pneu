@@ -166,6 +166,110 @@ test('imageBatches: at most 100 URLs and 60 KiB of JSON a batch, in order', () =
   assert.deepEqual(M.imageBatches([]), []);
 });
 
+// The bound is the whole request's: thirty URLs of 2,044 bytes fit the
+// array alone, and the envelope pushes them over.
+test('imageBatches: 60 KiB of the whole request, its envelope included', () => {
+  const env = { gen: 'a'.repeat(64), part: 12, auto: true, retry: true };
+  const urls = Array.from({ length: 30 }, (_, i) => 'https://a.example/' + String(i).padStart(2, '0') + 'x'.repeat(2044 - 20));
+  assert.ok(Buffer.byteLength(JSON.stringify(urls)) <= 60 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(Object.assign({ urls }, env))) > 60 * 1024);
+  const b = M.imageBatches(urls, env);
+  assert.ok(b.length > 1);
+  assert.deepEqual([].concat(...b), urls);
+  for (const x of b) {
+    const n = Buffer.byteLength(JSON.stringify(Object.assign({ urls: x }, env)));
+    assert.ok(n <= 60 * 1024, String(n));
+  }
+});
+
+test('keepFinal: an earlier final stays unless the answer maps or names it', () => {
+  assert.deepEqual(M.keepFinal({ a: 'final', b: 'retry', c: 'final', d: 'final' }, { c: 'retry', e: 'final' }, { d: '/img/x/0' }),
+    { c: 'retry', e: 'final', a: 'final' });
+  assert.deepEqual(M.keepFinal(null, { a: 'retry' }, null), { a: 'retry' });
+  assert.deepEqual(M.keepFinal({ a: 'final' }, undefined, {}), { a: 'final' });
+  // Own properties only.
+  const proto = Object.create({ inherited: 'final' });
+  assert.deepEqual(M.keepFinal(proto, {}, {}), {});
+  assert.deepEqual(M.keepFinal({ toString: 'final' }, {}, {}), { toString: 'final' });
+});
+
+// cssImageStrings: only url()'s argument and an image-set() candidate.
+test('cssImageStrings: what loads as an image, and nothing that is text', () => {
+  const strs = (v) => M.cssImageStrings(v).map((t) => t[2]);
+  const table = [
+    ['url("https://cdn.example/icon") "https://example.org/page"', ['https://cdn.example/icon']],
+    ['"https://example.org/page" url("https://cdn.example/icon")', ['https://cdn.example/icon']],
+    ['image-set("a.png" 1x, url("b.png") 2x)', ['a.png', 'b.png']],
+    ['-webkit-image-set("a.png" 1x, "b.png" 2x)', ['a.png', 'b.png']],
+    ['IMAGE-SET("a.png" 1x)', ['a.png']],
+    ['image-set("a.png" type("image/png"))', ['a.png']],
+    ['x-image-set("a.png" 1x)', []],
+    ['image-set(linear-gradient(red, blue) 1x, "a.png" 2x)', ['a.png']],
+    ['cross-fade(url("a.png"), url("b.png"))', ['a.png', 'b.png']],
+    ['image("a.png")', []],
+    ['counter(x) "url(\\"no\\")"', []],
+    ["url('single')", ['single']],
+    ['url("a\\"b")', ['a\\"b']],
+    ['url("a\\\\") "b"', ['a\\\\']],
+    ['"text" url("a") "more" url("b")', ['a', 'b']],
+    ['', []],
+    ['url(', []],
+    ['url("open', ['open']],
+    [')))url("a")', ['a']],
+  ];
+  for (const [v, want] of table) assert.deepEqual(strs(v), want, v);
+  // Each span is the whole token, quotes and all.
+  for (const [s, e, t] of M.cssImageStrings('content: url("x") "y"; b: image-set("z" 1x)')) {
+    assert.ok(/^["']/.test('content: url("x") "y"; b: image-set("z" 1x)'.slice(s, e)), t);
+  }
+});
+
+// Random values built from tokens, against a reference that knows each
+// token: a string loads as an image only where the innermost function,
+// named by the identifier run before its "(", is url or an image-set.
+test('cssImageStrings: random token strings against a reference', () => {
+  const tokens = [['fn', 'url('], ['fn', 'image-set('], ['fn', '-webkit-image-set('], ['fn', 'type('], ['fn', 'var('],
+    ['close', ')'], ['str', '"a"'], ['str', "'b'"], ['str', '"c\\"d"'], ['str', "'e\\\\'"], ['sep', ' '], ['sep', ','],
+    ['ident', '1x'], ['ident', 'x'], ['ident', 'content'], ['ident', '-'], ['fn', '(']];
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  for (let trial = 0; trial < 3000; trial++) {
+    let v = '', run = '';
+    const stack = [], want = [];
+    for (let k = rnd(24); k >= 0; k--) {
+      const [kind, text] = tokens[rnd(tokens.length)];
+      if (kind === 'fn') {
+        stack.push((run + text.slice(0, -1)).toLowerCase());
+        run = '';
+      } else if (kind === 'close') {
+        stack.pop();
+        run = '';
+      } else if (kind === 'str') {
+        const top = stack[stack.length - 1];
+        if (top === 'url' || top === 'image-set' || top === '-webkit-image-set') want.push([v.length, v.length + text.length, text.slice(1, -1)]);
+        run = '';
+      } else if (kind === 'ident') {
+        run += text;
+      } else {
+        run = '';
+      }
+      v += text;
+    }
+    assert.deepEqual(M.cssImageStrings(v), want, v);
+  }
+});
+
+test('cssImageStrings: linear in runs of parentheses, names, quotes and escapes', () => {
+  const n = 300000;
+  for (const v of ['('.repeat(n), 'a('.repeat(n / 2), 'url('.repeat(n / 4), 'a'.repeat(n) + '(', ')'.repeat(n),
+    '"'.repeat(n), '\\'.repeat(n), 'url("' + '\\"'.repeat(n / 2), 'image-set(' + '"a" 1x,'.repeat(n / 8) + ')']) {
+    const t = process.hrtime.bigint();
+    M.cssImageStrings(v);
+    const ms = Number(process.hrtime.bigint() - t) / 1e6;
+    assert.ok(ms < 500, v.slice(0, 20) + ': ' + ms + 'ms');
+  }
+});
+
 // Every spelling of the app's own origin is the app; anything else isn't.
 test('appLink: the app origin however spelled, on the desk and the phone', () => {
   const same = {

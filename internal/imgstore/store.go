@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/imgproxy"
@@ -39,6 +40,9 @@ type Options struct {
 	// ($XDG_CACHE_HOME/pneu/img). Both absolute, made 0700.
 	StateDir, CacheDir string
 	Fetcher            Fetcher
+	// Context is the server's: when it ends, so do the store's fetches,
+	// and nothing starts after. Nil is context.Background (Close alone).
+	Context context.Context
 	// CacheBytes is the cache's size budget; 0 is DefaultCacheBytes.
 	CacheBytes int64
 	// Wait is how long Load waits for the fetches it was asked about; 0 is
@@ -159,9 +163,11 @@ type Store struct {
 	ledgerMu sync.Mutex
 	ledgers  map[string]*ledger
 
-	// afterIndex runs between Open's index read and its file open; tests
-	// only.
+	// afterIndex runs between Open's index read and its file open;
+	// measured between a generation's measurement and its publication.
+	// Tests only.
 	afterIndex func()
+	measured   func(key string)
 }
 
 // gen is one generation while something holds it: a request, a fetch in
@@ -176,6 +182,12 @@ type gen struct {
 	budget *imgproxy.MessageBudget
 	next   int
 	calls  map[string]*call
+	// reserve bounds the URLs the budget will have spent once every call
+	// in flight returns: what was spent when they started, and one each.
+	reserve int
+	// unswept: the index on disk couldn't be read (not: wasn't there).
+	// Nothing in the directory is removed until a replacement commits.
+	unswept bool
 }
 
 func (g *gen) key() string { return g.account + "/" + g.name }
@@ -212,7 +224,11 @@ func New(o Options) (*Store, error) {
 	if s.wait <= 0 {
 		s.wait = DefaultWait
 	}
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	parent := o.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	s.ctx, s.cancel = context.WithCancel(parent)
 	s.scan()
 	s.evict()
 	return s, nil
@@ -325,9 +341,11 @@ func (s *Store) Load(ctx context.Context, a Ask) (Answer, error) {
 			}
 		}
 	}
-	g.mu.Unlock()
 	if wrote {
 		s.resize(a.Account, a.Gen)
+	}
+	g.mu.Unlock()
+	if wrote {
 		s.evict()
 	}
 	if err != nil {
@@ -378,13 +396,18 @@ func (s *Store) start(g *gen, a Ask, urls []string, watch map[string]*call, answ
 	content := a.Content
 	decoded, decodedDone := "", false
 	var todo []string
-	changed := false
+	var undo []prior
 	for _, u := range urls {
 		if c := g.calls[u]; c != nil {
 			watch[u] = c
 			continue
 		}
 		if e, ok := g.idx.urls[u]; ok && (e.ok() || Kind(e.fail) == Final || !a.Retry) {
+			continue
+		}
+		if u == "" || len(u) > maxURLBytes || !utf8.ValidString(u) {
+			// No index could name it: its reader would refuse the key.
+			answered[u] = Final
 			continue
 		}
 		if !decodedDone {
@@ -395,11 +418,12 @@ func (s *Store) start(g *gen, a Ask, urls []string, watch map[string]*call, answ
 			continue
 		}
 		if cat := s.fetch.Check(u); cat != imgproxy.CatOK {
+			p := g.prior(u)
 			switch k := Kind(cat); {
 			case k == "":
 				answered[u] = Retry
 			case g.record(u, cat):
-				changed = true
+				undo = append(undo, p)
 			default:
 				answered[u] = k
 			}
@@ -409,7 +433,7 @@ func (s *Store) start(g *gen, a Ask, urls []string, watch map[string]*call, answ
 	}
 	s.mu.Lock()
 	n := 0
-	if !s.closed {
+	if !s.closed && s.ctx.Err() == nil {
 		n = max(0, min(len(todo), MaxQueued-s.queued))
 	}
 	s.queued += n
@@ -420,16 +444,29 @@ func (s *Store) start(g *gen, a Ask, urls []string, watch map[string]*call, answ
 		answered[u] = Retry
 	}
 	todo = todo[:n]
+	reserve := g.reserve
+	if len(todo) > 0 {
+		// What the batch adds to the reservation is its own fetches, none
+		// admitted yet; those already in flight are bounded as they were.
+		urls, _ := g.budget.Used()
+		g.reserve = urls + len(todo)
+		if len(g.calls) > 0 {
+			g.reserve = min(reserve, urls+len(g.calls)) + len(todo)
+		}
+	}
 	for _, u := range todo {
 		c := &call{done: make(chan struct{})}
 		g.calls[u] = c
 		watch[u] = c
 	}
-	if len(todo) == 0 && !changed {
+	if len(todo) == 0 && len(undo) == 0 {
 		return false, nil
 	}
 	if err := s.commit(g); err != nil {
-		// The reservation isn't on disk: start nothing.
+		// The reservation isn't on disk: start nothing, and what was
+		// recorded isn't either.
+		g.restore(undo)
+		g.reserve = reserve
 		for _, u := range todo {
 			delete(g.calls, u)
 			delete(watch, u)
@@ -454,6 +491,7 @@ func (s *Store) run(g *gen, u string, c *call) {
 	defer s.wg.Done()
 	res := s.fetch.Fetch(s.ctx, g.account, g.budget, u)
 	g.mu.Lock()
+	p := g.prior(u)
 	switch {
 	case s.ctx.Err() != nil:
 		// Our own shutdown says nothing of the URL.
@@ -472,16 +510,43 @@ func (s *Store) run(g *gen, u string, c *call) {
 	}
 	delete(g.calls, u)
 	if err := s.commit(g); err != nil {
+		// Only what a committed index names is answered: the outcome is
+		// dropped from memory too, and the URL may be asked for again.
+		g.restore([]prior{p})
+		c.kind = Retry
 		log.Printf("imgstore: %s: an index write failed", g.account)
 	}
+	s.resize(g.account, g.name)
 	g.mu.Unlock()
 	close(c.done)
 	s.mu.Lock()
 	s.queued--
 	s.mu.Unlock()
-	s.resize(g.account, g.name)
 	s.evict()
 	s.release(g)
+}
+
+// prior is a URL's entry before a change, to put back if the index that
+// would hold the change isn't committed.
+type prior struct {
+	u   string
+	e   entry
+	had bool
+}
+
+func (g *gen) prior(u string) prior {
+	e, had := g.idx.urls[u]
+	return prior{u, e, had}
+}
+
+func (g *gen) restore(ps []prior) {
+	for _, p := range ps {
+		if p.had {
+			g.idx.urls[p.u] = p.e
+		} else {
+			delete(g.idx.urls, p.u)
+		}
+	}
 }
 
 // record keeps a failure for u: it replaces a failure already there and
@@ -544,15 +609,22 @@ func (s *Store) mkGenDir(g *gen) (string, error) {
 }
 
 // commit writes g's index, temp and rename. With fetches in flight it is
-// dirty, its URLs raised by those in flight (what a crash leaves stands as
-// reserved); with none, the budget's exact figures.
+// dirty, its URLs those spent and those in flight not yet admitted (what a
+// crash leaves stands as reserved); with none, the budget's exact
+// figures. An index its own reader would refuse isn't written. The first
+// commit after an index that couldn't be read sweeps what it left.
 func (s *Store) commit(g *gen) error {
 	urls, bytes := g.budget.Used()
 	ix := g.idx
 	ix.dirty = len(g.calls) > 0
 	ix.usedURLs, ix.usedBytes = urls, bytes
 	if ix.dirty {
-		ix.usedURLs = min(imgproxy.MaxURLs, urls+len(g.calls))
+		g.reserve = min(g.reserve, urls+len(g.calls))
+		ix.usedURLs = min(imgproxy.MaxURLs, max(urls, g.reserve))
+	}
+	b := ix.marshal()
+	if len(b) > maxIndexBytes {
+		return errBadIndex
 	}
 	dir, err := s.mkGenDir(g)
 	if err != nil {
@@ -562,7 +634,7 @@ func (s *Store) commit(g *gen) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(ix.marshal())
+	_, err = f.Write(b)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -571,25 +643,38 @@ func (s *Store) commit(g *gen) error {
 	}
 	if err != nil {
 		os.Remove(f.Name())
+		return err
 	}
-	return err
+	if g.unswept && sweep(dir, g.idx) == nil {
+		g.unswept = false
+		g.next = nextNumber(g.idx)
+	}
+	return nil
 }
 
-// load reads g's index once while g is held. None is an empty index; one
-// that can't be read is too (nothing mapped; the next write replaces it).
-// A dirty one is what a crash left: its URLs stand as reserved, its bytes
-// are the larger of what it says and what its entries sum to, and it is
-// written back clean. A file no entry names is removed.
+// load reads g's index once while g is held. None is an empty index, and
+// a file no entry names is removed. One that is there and can't be read
+// (or parsed) is an empty index too, nothing mapped, but nothing is
+// removed and no number present is used until the next commit replaces
+// it: a read that failed once may not fail again. A dirty one is what a
+// crash left: its URLs stand as reserved, its bytes are the larger of
+// what it says and what its entries sum to, and it is written back.
 func (s *Store) load(g *gen) error {
 	if g.loaded {
 		return nil
 	}
 	dir := s.genDir(g.account, g.name)
 	g.idx = newIndex()
-	if b, err := readIndex(os.DirFS(dir)); err == nil {
+	g.unswept = false
+	switch b, err := readIndex(os.DirFS(dir)); {
+	case err == nil:
 		if ix, err := parseIndex(b); err == nil {
 			g.idx = ix
+		} else {
+			g.unswept = true
 		}
+	case !errors.Is(err, fs.ErrNotExist):
+		g.unswept = true
 	}
 	dirty := g.idx.dirty
 	if dirty {
@@ -599,14 +684,14 @@ func (s *Store) load(g *gen) error {
 		}
 		g.idx.usedBytes = max(g.idx.usedBytes, min(sum, imgproxy.MaxMessageBytes))
 	}
-	g.next = 0
-	for _, e := range g.idx.urls {
-		if e.ok() {
-			g.next = max(g.next, e.n+1)
-		}
+	g.next = nextNumber(g.idx)
+	if g.unswept {
+		g.next = numbersPresent(dir)
+	} else {
+		sweep(dir, g.idx)
 	}
-	sweep(dir, g.idx)
 	g.budget = imgproxy.NewMessageBudget(g.idx.usedURLs, g.idx.usedBytes)
+	g.reserve = g.idx.usedURLs
 	g.loaded = true
 	if dirty {
 		return s.commit(g)
@@ -614,11 +699,46 @@ func (s *Store) load(g *gen) error {
 	return nil
 }
 
-// sweep removes every file in dir but the index and the images it names.
-func sweep(dir string, ix *index) {
+// nextNumber is the number after the highest the index names.
+func nextNumber(ix *index) int {
+	n := 0
+	for _, e := range ix.urls {
+		if e.ok() {
+			n = max(n, e.n+1)
+		}
+	}
+	return n
+}
+
+// numbersPresent is the number after the highest a file in dir has, or
+// none left when dir can't be listed: an index that couldn't be read may
+// name any of them.
+func numbersPresent(dir string) int {
 	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0
+	}
 	if err != nil {
-		return
+		return imgproxy.MaxURLs
+	}
+	n := 0
+	for _, e := range ents {
+		if k, ok := ParseN(e.Name()); ok {
+			n = max(n, k+1)
+		}
+	}
+	return n
+}
+
+// sweep removes every file in dir but the index and the images it names.
+// A directory that isn't there has nothing to sweep.
+func sweep(dir string, ix *index) error {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	named := map[string]bool{indexName: true}
 	for _, e := range ix.urls {
@@ -631,6 +751,7 @@ func sweep(dir string, ix *index) {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
+	return nil
 }
 
 // Maps is a generation's committed maps, for /body: read from disk,
@@ -708,21 +829,21 @@ func (s *Store) State(account, name string, held bool, newest func() (time.Time,
 	if !config.ValidName(account) || !ValidGen(name) {
 		return Pending
 	}
-	l := s.ledger(account)
+	start, bad, recorded := s.ledgerView(account, name)
 	switch {
-	case l.bad:
+	case bad:
 		return Pending
-	case l.start == 0:
+	case start == 0:
 		return Legacy
 	}
 	t, ok := newest()
 	if !ok {
 		return Pending
 	}
-	if t.Unix() < l.start {
+	if t.Unix() < start {
 		return Legacy
 	}
-	if !l.gens[name] {
+	if !recorded {
 		return Pending
 	}
 	if _, err := os.Lstat(s.genDir(account, name)); errors.Is(err, fs.ErrNotExist) {

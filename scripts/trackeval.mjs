@@ -39,11 +39,10 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8">
 // called in node). It assembles a body and returns: the receipt pixels
 // mailframe.js dropped ({host, why}); the remote image URLs the frame would
 // ask for or load, per host ([host, count]), each once a message: what the
-// frame lists (unmapped), and the https URLs the assembled document still
-// holds where they would load as an image (img src, video poster, a drawn
-// background, SVG image href, CSS url() in style attributes and <style>),
-// which unmapped holds too but for its cap of 100 (at most 2,048 bytes,
-// as unmapped); and per
+// frame lists (unmapped), uncapped (listAll), through the frame's own
+// traversal (an https URL of at most 2,048 bytes where it would load as
+// an image, CSS read by the browser's parser, so a comment or an
+// @font-face is none); and per
 // surviving http(s) a[href]/area[href], its host, the names of its query
 // parameters, and those whose value, decoded once, parses as an absolute
 // http(s) URL.
@@ -59,41 +58,11 @@ function pageEval(html) {
   var qsa = function (root, sel) { return Array.prototype.slice.call(Document.prototype.querySelectorAll.call(root, sel)); };
   var attr = function (el, n) { return Element.prototype.getAttribute.call(el, n); };
 
-  var built = Pneu.assembleMailDocument(String(html), {}, origin, {});
+  var built = Pneu.assembleMailDocument(String(html), {}, origin, { listAll: true });
   var doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
 
   // Each URL once: the frame asks for it once, and loads it once.
-  var seen = new Set();
-  var keep = function (raw) {
-    var s = String(raw).trim(), u;
-    if (seen.has(s) || !/^https:\/\//i.test(s) || new TextEncoder().encode(s).length > 2048) return;
-    try { u = new URL(s); } catch (e) { return; }
-    if (u.protocol !== 'https:' || u.origin === origin) return;
-    seen.add(s);
-  };
-  built.unmapped.forEach(keep);
-  var CSS_URL = /url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'|([^"'()\s]+))\s*\)/gi;
-  var cssURLs = function (css) {
-    var out = [];
-    CSS_URL.lastIndex = 0;
-    for (var m; (m = CSS_URL.exec(css));) {
-      var s = m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3];
-      out.push(s.replace(/\\([0-9a-f]{1,6})\s?/gi, function (_, hex) {
-        var cp = parseInt(hex, 16);
-        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '�';
-      }).replace(/\\([\s\S])/g, '$1'));
-    }
-    return out;
-  };
-  qsa(doc, 'img[src]').forEach(function (el) { keep(attr(el, 'src')); });
-  qsa(doc, 'video[poster]').forEach(function (el) { keep(attr(el, 'poster')); });
-  qsa(doc, 'body[background], table[background], thead[background], tbody[background], tfoot[background], tr[background], td[background], th[background]')
-    .forEach(function (el) { keep(attr(el, 'background')); });
-  qsa(doc, 'svg image').forEach(function (el) {
-    keep(attr(el, 'href') || el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || '');
-  });
-  qsa(doc, '[style]').forEach(function (el) { cssURLs(attr(el, 'style')).forEach(keep); });
-  qsa(doc, 'style').forEach(function (el) { cssURLs(el.textContent).forEach(keep); });
+  var seen = new Set(built.unmapped);
   var kept = new Map();
   seen.forEach(function (s) {
     var h = host(new URL(s).hostname);

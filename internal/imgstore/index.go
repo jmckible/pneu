@@ -1,6 +1,7 @@
 package imgstore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,12 +15,15 @@ import (
 // indexName is a generation's index in its directory.
 const indexName = "index.json"
 
-// maxIndexBytes bounds what is read of an index: 60 successes and 140
-// failures, each keyed by a URL of at most 2,048 bytes, fit well inside.
-const maxIndexBytes = 1 << 20
-
 // maxURLBytes is the longest URL an index keeps (imgproxy's contract).
 const maxURLBytes = 2048
+
+// maxIndexBytes bounds what is read of an index, and what commit writes:
+// the most the entry limits allow, MaxURLs successes and MaxFailures
+// failures, each keyed by a URL of maxURLBytes whose every byte JSON
+// writes as six (a control character's \u00XX; marshal escapes nothing
+// for HTML), an entry's value at most 64 bytes, and the rest at most 256.
+const maxIndexBytes = (imgproxy.MaxURLs+MaxFailures)*(6*maxURLBytes+len(`"":,`)+64) + 256
 
 // index is a generation's index.json:
 //
@@ -104,8 +108,12 @@ func (ix *index) marshal() []byte {
 			out.URLs[u] = entryJSON{Fail: e.fail}
 		}
 	}
-	b, _ := json.Marshal(out) // nothing in it can fail to encode
-	return b
+	// No HTML escaping: an & as \u0026 would be six bytes of a key.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.Encode(out) // nothing in it can fail to encode
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
 }
 
 // readIndex reads the index from a generation's directory, at most
@@ -116,7 +124,7 @@ func readIndex(dir fs.FS) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxIndexBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, int64(maxIndexBytes)+1))
 	if err != nil {
 		return nil, err
 	}

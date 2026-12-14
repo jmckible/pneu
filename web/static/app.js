@@ -1116,8 +1116,11 @@
   // more, the same batch is asked again, without retry, at most five
   // times. ask: {gen, part, auto, retry}; a gen learnt from an answer goes
   // on the next request. Resolves {gen, images, failed}, the generation's
-  // whole maps as last answered, or rejects; a 409 rejects with conflict.
-  var IMG_REASKS = 5;
+  // whole maps as last answered, with every final failure an earlier
+  // answer gave (keepFinal: one answered unrecorded is in only its own
+  // answer), or rejects; a 409 rejects with conflict. A batch's bound is
+  // of the whole request, its envelope at its largest.
+  var IMG_REASKS = 5, GEN_SIZED = new Array(65).join('0');
   function askImages(path, ask, urls, signal) {
     var got = { gen: ask.gen || '', images: null, failed: null };
     var one = function (batch, n) {
@@ -1141,11 +1144,13 @@
         if (!a || typeof a.gen !== 'string' || !GEN_HEX.test(a.gen) || (got.gen && a.gen !== got.gen)) throw new Error('a malformed answer');
         got.gen = a.gen;
         got.images = plainMap(a.images);
-        got.failed = plainMap(a.failed);
+        got.failed = Pneu.mailImages.keepFinal(got.failed, plainMap(a.failed), got.images);
         if (a.more === true && n < IMG_REASKS) return one(batch, n + 1);
       });
     };
-    return Pneu.mailImages.imageBatches(urls).reduce(function (p, batch) {
+    var envelope = { gen: GEN_SIZED, auto: true, retry: true };
+    if (typeof ask.part === 'number') envelope.part = ask.part;
+    return Pneu.mailImages.imageBatches(urls, envelope).reduce(function (p, batch) {
       return p.then(function () { return one(batch, 0); });
     }, Promise.resolve()).then(function () { return got; });
   }
@@ -1156,11 +1161,12 @@
     return Object.keys(next).some(function (u) { return !Object.prototype.hasOwnProperty.call(prev, u); });
   }
 
-  // startImages: the automatic ask, or the control.
-  function startImages(article, div, mail) {
+  // startImages: the automatic ask, or the control. recovered: this is
+  // the ask again after a 409.
+  function startImages(article, div, mail, recovered) {
     if (!mail.gen) return;
     var held = div.dataset.remoteImages === 'click' || mail.hold || mail.state === 'held';
-    if (!held && (mail.state === 'legacy' || mail.state === 'evicted')) loadImages(article, div, mail, true);
+    if (!held && (mail.state === 'legacy' || mail.state === 'evicted')) loadImages(article, div, mail, true, recovered);
     else syncImageControl(article, div, mail);
   }
 
@@ -1185,9 +1191,12 @@
 
   // loadImages asks for the frame's images (auto: by itself, for those with
   // no entry in failed; else a click, for every counted one, with retry),
-  // then paints once more if the map grew. A 409 (the body's generation
-  // moved) fetches /body again once and asks again from it.
-  function loadImages(article, div, mail, auto) {
+  // then paints once more if the map grew. A final failure an answer gave
+  // stays known for the generation (keepFinal), across asks and paints. A
+  // 409 (the body's generation moved) fetches /body again and asks again
+  // from it, once an action (recovered: this is that ask): a second 409
+  // leaves the control, and a click on it starts again.
+  function loadImages(article, div, mail, auto, recovered) {
     if (mail.asking || !mail.gen) return;
     var urls = Pneu.mailImages.imagesToAsk(mail.unmapped, mail.failed, auto);
     var path = imgPost(div.dataset.bodyUrl);
@@ -1199,19 +1208,18 @@
       if (!div.isConnected || div.__mail !== mail) return;
       var more = grew(mail.images, got.images);
       mail.images = got.images;
-      mail.failed = got.failed;
+      mail.failed = Pneu.mailImages.keepFinal(mail.failed, got.failed, got.images);
       if (more) paintMail(article, mail);
     }, function (err) {
       if ((signal && signal.aborted) || !div.isConnected || div.__mail !== mail) return null;
-      if (!err.conflict || mail.refetched) return null;
-      mail.refetched = true;
+      if (!err.conflict || recovered) return null;
       return fetchBody(div, signal).then(function (data) {
         if (!data || !div.isConnected || div.__mail !== mail) return;
         takeBody(mail, data);
         paintMail(article, mail);
         mail.asking = null;
-        if (auto) startImages(article, div, mail);
-        else loadImages(article, div, mail, false);
+        if (auto) startImages(article, div, mail, true);
+        else loadImages(article, div, mail, false, true);
       });
     }).catch(function () { /* the control stays for another click */ }).then(function () {
       if (mail.asking !== run) return;

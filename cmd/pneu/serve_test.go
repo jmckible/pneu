@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/imgproxy"
+	"github.com/jmckible/pneu/internal/imgstore"
 	"github.com/jmckible/pneu/internal/link/linktest"
 	"github.com/jmckible/pneu/internal/web"
 	pneuweb "github.com/jmckible/pneu/web"
@@ -97,11 +99,23 @@ func TestImageStore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
-	st := newImageStore(config.Config{Images: &config.Images{CacheMB: 16}})
+	ctx, stop := context.WithCancel(context.Background())
+	st := newImageStore(ctx, config.Config{Images: &config.Images{CacheMB: 16}})
 	if st == nil {
 		t.Fatal("no store")
 	}
 	defer st.Close()
+	// The server's context is the store's: once shutdown begins, nothing
+	// starts (a URL the fetcher would take is answered retry, and nothing
+	// reaches a host).
+	stop()
+	const u = "https://cdn.example.test/logo.png"
+	content := `<img src="` + u + `">`
+	a, err := st.Load(context.Background(), imgstore.Ask{Account: "work", Gen: imgstore.Gen("m@example.test", "body", []byte(content)),
+		Content: content, URLs: []string{u}, Start: true})
+	if err != nil || a.More || a.Failed[u] != imgstore.Retry || len(a.Images) != 0 {
+		t.Errorf("after shutdown began: %+v %v", a, err)
+	}
 	for _, d := range []string{"state/pneu/img", "cache/pneu/img"} {
 		fi, err := os.Lstat(filepath.Join(home, d))
 		if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {

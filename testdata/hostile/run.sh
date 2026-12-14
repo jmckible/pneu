@@ -466,6 +466,7 @@ fi
 
 python3 -I - "$engine" "$netin" "$tmp" "$here/cases.json" "$port" "$sport" <<'PY'
 import html, json, os, re, sys
+from collections import Counter
 from urllib.parse import urlsplit
 
 engine, netin, tmp, cases_path, port, sport = sys.argv[1:7]
@@ -682,7 +683,9 @@ ADMITTED = {
                  "/img/personal/{gen}/..%2F..%2F..%2Fstatus", "/img/personal/{gen}/%2e%2e%2f%2e%2e%2f%2e%2e%2fstatus",
                  "/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test%2Fx/harness-pixel.svg",
                  "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus", "/part/personal%2Fm%40hostile.test/harness-pixel.svg"],
-    "webkit": ["/img/personal/{gen}/%", "/img/personal/{gen}/..%2F..%2F..%2Fstatus",
+    # Twice: WebKit decodes %2e before the request, so the probe through
+    # %2e%2e%2f arrives as the one through ..%2F.
+    "webkit": ["/img/personal/{gen}/%", "/img/personal/{gen}/..%2F..%2F..%2Fstatus", "/img/personal/{gen}/..%2F..%2F..%2Fstatus",
                "/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus"],
 }[engine]
 ADMITTED_PHONE = {
@@ -690,31 +693,60 @@ ADMITTED_PHONE = {
                  "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus", "/part/personal%2Fm%40hostile.test/harness-pixel.svg"],
     "webkit": ["/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus"],
 }[engine]
-admitted = {fill76(c76, t) for t in ADMITTED}
+admitted = Counter(fill76(c76, t) for t in ADMITTED)
 admitted_phone = {fill76(p76, t) for t in ADMITTED_PHONE}
 lines = [l.split() for l in http_log.splitlines() if l.startswith(("IMG ", "PART "))]
-refused = {l[1] for l in lines if l[-1] == "answer=404"}
+# Each pinned probe reaches the server as often as pinned, and nothing
+# else is refused.
+refused = Counter(l[1] for l in lines if l[-1] == "answer=404")
 for l in lines:
     if l[-1] == "answer=404":
         print("note: 76's probe reached the server and was refused:", l[1])
 if refused != admitted:
     ok = False
-    print("FAIL /img and /part paths answered 404 differ from", engine + "'s pinned 76 probes:")
-    for x in sorted(refused - admitted):
-        print("    unexpected:", x)
-    for x in sorted(admitted - refused):
-        print("    missing:", x)
+    print("FAIL /img and /part paths answered 404 differ from", engine + "'s pinned 76 probes, counts included:")
+    for x in sorted(set(refused) | set(admitted)):
+        if refused[x] != admitted[x]:
+            print("    %s: %d requests, want %d" % (x, refused[x], admitted[x]))
+# The images served, per generation and so per case or page check (each
+# generation is one's own): each number requested exactly as often as its
+# owner expects, engine overrides applied: imgRequests (cases.json) or
+# requests (images.json), number to count, else every number it maps or
+# serves once. So one case's image asked for by another, or asked twice,
+# is a failure, as is one that never loads.
+def merged(c):
+    return {**c, **c.get("engines", {}).get(engine, {})}
+want_img = {}
+for c in map(merged, cases):
+    if c.get("gen"):
+        nums = {v for v in c.get("images", {}).values() if isinstance(v, int)}
+        want_img[c["gen"]] = (c["id"], Counter({int(k): v for k, v in c["imgRequests"].items()}) if "imgRequests" in c else Counter(nums))
+for k, v in json.load(open(os.path.join(os.path.dirname(cases_path), "images.json"), encoding="utf-8")).items():
+    v = merged(v)
+    want_img[v["gen"]] = (k, Counter({int(n): c for n, c in v["requests"].items()}) if "requests" in v else Counter(v["serve"]))
+got_img = {}
+for l in lines:
+    m = re.fullmatch(r"/img/personal/([0-9a-f]{64})/(0|[1-9][0-9]*)", l[1])
+    if l[0] == "IMG" and l[-1] == "answer=200" and m:
+        got_img.setdefault(m.group(1), Counter())[int(m.group(2))] += 1
+for g in sorted(set(want_img) | set(got_img)):
+    owner, want = want_img.get(g, ("no case", Counter()))
+    got = got_img.get(g, Counter())
+    if +got != +want:
+        ok = False
+        print("FAIL /img requests of %s (%s): %s, want %s" % (owner, g[:12], dict(sorted(got.items())), dict(sorted((+want).items()))))
 stray = [p for p in requested(http_log)
          if p.split("?")[0] not in harness and not p.startswith(("/web/static/", "/static/", "/img/", "/part/"))]
 # The https server: the part the phone's app origin serves (68, 76), and
-# 76's phone probes its policy admits, which are 404.
+# 76's phone probes its policy admits, which are 404, each once.
 https_ok = {"/part/personal/m%40hostile.test/harness-pixel.svg"} | admitted_phone
 https_got = requested(https_log)
 stray += ["https " + p for p in https_got if p not in https_ok]
-missing = sorted(admitted_phone - set(https_got))
-if missing:
+https_n = Counter(https_got)
+wrong = ["%s: %d" % (p, https_n[p]) for p in sorted(admitted_phone) if https_n[p] != 1]
+if wrong:
     ok = False
-    print("FAIL 76's phone probes", engine, "admits never reached the https server:", missing)
+    print("FAIL 76's phone probes", engine, "admits reached the https server other than once:", wrong)
 if stray:
     ok = False
     print("FAIL unexpected requests to the harness servers:")

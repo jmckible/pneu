@@ -87,7 +87,8 @@ func TestTrackevalBrowserHalfEmpty(t *testing.T) {
 }
 
 // The browser half on invented mail: receipt pixels by host and by shape,
-// kept images from src and CSS, once a message, an <img>'s first remote
+// kept images from src and CSS, once a message, none from a CSS comment or
+// an @font-face (the frame's own traversal), an <img>'s first remote
 // srcset candidate beside a data: src and never a <source>'s, an http: one
 // or a <div src>'s, unwrap parameters encoded and not, and the
 // rarity rules. A bare query token, a parameter one sender uses (in two
@@ -105,12 +106,14 @@ func TestTrackevalBrowserHalf(t *testing.T) {
 	}
 	domains := []string{"sender-one.example", "sender-two.example", "sender-two.example"}
 	html := []string{
-		`<p><img src="https://cdn.shared.example/logo.png" width="200" height="50">
+		`<style>@font-face { font-family: f; src: url(https://cdn.shared.example/font.woff) }</style>
+<p><img src="https://cdn.shared.example/logo.png" width="200" height="50">
 <img src="https://px.shared.example/open/SECRET-PATH-0.gif" width="1" height="1">
 <img src="https://mltrk.io/pixel/SECRET-PATH-1">
 <a href="https://links.shared.example/c?utm_source=VALUE-utm-a&amp;u=https%3A%2F%2Fdest.example%2FSECRET-PATH-2&amp;bare-token-x">one</a>
 <a href="https://once-only.example/x?solo_param=VALUE-solo">two</a>
-<div style="background-image:url('https://cdn.shared.example/bg.png')">x</div></p>`,
+<div style="background-image:url('https://cdn.shared.example/bg.png')">x</div>
+<div style="/* background-image:url('https://cdn.shared.example/commented.png') */ color: red">z</div></p>`,
 		`<p><img src="https://cdn.shared.example/hero.png" width="600" height="200">
 <img src="https://px.shared.example/open/SECRET-PATH-3.gif" style="display:none">
 <img src="https://mltrk.io/pixel/SECRET-PATH-4">
