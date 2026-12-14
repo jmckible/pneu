@@ -73,12 +73,15 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   GET and HEAD, `Identify`, then the `__Host-pneu-phone` cookie (Secure,
   HttpOnly, SameSite=Strict, its SHA-256 the record's, constant time) on
   every route but the `Pairing` ones; a navigation without it gets the
-  pairing form or the one-tap page, never a redirect. The Home Screen
-  icon (`/phone/icon.png`, the route's `Icon` flag; docs/phone.md "As
-  built: the Home Screen icon") is the one route served without
-  `Sec-Fetch-Site` or on a `none` that isn't a page: iOS reads it itself
-  when the page is added and keeps it for good, so the pages link it by
-  the file's hash; never give another route that. A route is on the
+  pairing form or the one-tap page, never a redirect. What the phone's
+  system reads itself when the page is added, the Home Screen icon
+  (`/phone/icon.png`) and the launch images (`/phone/launch.png`, its
+  query closed), are the two routes served without `Sec-Fetch-Site` or
+  on a `none` that isn't a page (each route's `HomeScreen` flag, and
+  `PhoneHandler`'s own list of the two paths, as spelled; docs/phone.md
+  "As built: the Home Screen icon" and "As built: launch"): iOS keeps
+  what it read for good, so the pages link each by a hash of what makes
+  it; never give a third route that. A route is on the
   phone only by its own `Phone` or `PhoneOnly` flag, each one a choice
   docs/phone.md "As built: step 3b" names with its reason
   (`TestListenerRoutes` pins the three listeners' sets by name; never

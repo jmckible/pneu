@@ -45,11 +45,14 @@ type Route struct {
 	// Pairing routes are served on the phone listener to a paired node
 	// that holds no session yet; every other phone route needs one.
 	Pairing bool
-	// Icon is the Home Screen icon (docs/phone.md, "The Home Screen
-	// icon"): a Pairing route the phone's system reads itself when the
-	// user adds the page, so its GET may come with no Sec-Fetch-Site, or
-	// with none, and is still never served to another site's request.
-	Icon bool
+	// HomeScreen is what the phone's system reads itself when the user
+	// adds the page: the icon and the launch images (docs/phone.md, "As
+	// built: the Home Screen icon" and "As built: launch"). Pairing
+	// routes whose GET may come with no Sec-Fetch-Site, or with none,
+	// and are still never served to another site's request; the phone
+	// handler exempts only PhoneIconPath and PhoneLaunchPath, whatever
+	// else carries the flag.
+	HomeScreen bool
 	// Versioned: an answer the handler marks pinned (pinResponse, a URL
 	// naming its file's hash) goes out CachePinned in place of Cache.
 	// Only /static/.
@@ -228,8 +231,10 @@ var Routes = []Route{
 		Handler: handler((*Server).phoneContinue)},
 	{Method: "GET", Pattern: "/phone/pair.css", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneCSS)},
-	{Method: "GET", Pattern: PhoneIconPath, PhoneOnly: true, Pairing: true, Icon: true, Types: map[Policy][]string{PolicyData: {"image/png", "text/plain"}}, Cache: CacheRevalidate,
+	{Method: "GET", Pattern: PhoneIconPath, PhoneOnly: true, Pairing: true, HomeScreen: true, Types: map[Policy][]string{PolicyData: {"image/png", "text/plain"}}, Cache: CacheRevalidate,
 		Handler: handler((*Server).phoneIcon)},
+	{Method: "GET", Pattern: PhoneLaunchPath, PhoneOnly: true, Pairing: true, HomeScreen: true, Types: map[Policy][]string{PolicyData: {"image/png", "text/plain"}}, Cache: CacheRevalidate,
+		Handler: handler((*Server).phoneLaunch)},
 	// Notifications (notify.go; docs/phone.md, "As built: step 5a"): the
 	// worker script, under its own class, and the page's state,
 	// subscribe and unsubscribe, outside the worker's scope.

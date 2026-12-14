@@ -1219,8 +1219,9 @@ first add, and three things about it are deliberate.
   `apple-mobile-web-app-capable` and `-title` tags the pairing page had,
   so a page added after pairing opens as an app named pneu too.
 - **The route.** `GET /phone/icon.png` is `PhoneOnly`, `Pairing` (no
-  session: the page is added before it is paired) and `Icon`, the one
-  route whose request need not say where it came from. iOS fetches the
+  session: the page is added before it is paired) and `Icon` (renamed
+  `HomeScreen` when the launch images joined it: "As built: launch"),
+  the one route whose request need not say where it came from. iOS fetches the
   icon itself when the user taps Add to Home Screen, outside the page,
   and what that request carries isn't documented: it may have no
   `Sec-Fetch-Site`, or `none`. So for this route alone a GET or HEAD
@@ -2965,3 +2966,121 @@ and a cold one fetches the files gzipped.
   text a sender controls beside text that is private, which compressed
   under TLS is the shape BREACH reads back. The static files are
   public, the same for everyone.
+
+### Launch images
+
+From the tap on the Home Screen app until the page first paints, iOS
+shows a blank screen, and most of that time passes before pneu has sent
+a byte. The only thing iOS will paint there is an
+`apple-touch-startup-image`. Now there is one for every current iPhone
+screen, in light and dark: the app's background with the mark faint at
+its centre, which is how the empty list looks, so the app seems to be
+there already when it opens.
+
+- **The route.** `GET /phone/launch.png` sits beside the icon's route. It
+  is `PhoneOnly`, `Pairing` (the page is added before it is paired) and
+  `data`, with `image/png` (a refusal is `text/plain`) and `no-cache`. It
+  shares the icon's exemption, because iOS most likely reads the images
+  itself when the page is added, as it reads the icon, outside the page
+  and with no `Sec-Fetch-Site` or with `none`. The flag `Icon` is now
+  `HomeScreen` ("what the phone's system reads itself when the page is
+  added"). `PhoneHandler` exempts a request only when its route carries
+  the flag, its path is that route's pattern exactly as spelled, and
+  that pattern is one of the two constants, `PhoneIconPath` and
+  `PhoneLaunchPath`. So a flag set on a third route by mistake exempts
+  nothing. The exemption itself is the same: a GET or HEAD with no
+  `Sec-Fetch-Site`, with `none` or with `same-origin`, never `same-site`
+  or `cross-site`. Everything else holds: the connection must be a live
+  paired phone's (whois at accept, `Identify`), and Host must be exact.
+  What a request without the header can get is still only public files
+  that are the same for everyone, and now that includes images drawn
+  from this repository's own template and stylesheet colours.
+- **The query is closed.** `size=<W>x<H>` must be one of the table's
+  pixel sizes and `scheme` must be exactly `light` or `dark`, each given
+  once. A `v` may be given once and its value is never read. Anything
+  else, such as a missing or doubled parameter, an unknown key, a size
+  not in the table or a malformed query, is a 404.
+- **The sizes.** Portrait only, with each size in CSS px at its scale,
+  then in pixels:
+
+  | CSS px | scale | pixels | iPhones |
+  |---|---|---|---|
+  | 375x667 | 2 | 750x1334 | SE (2nd, 3rd gen.), 8 |
+  | 375x812 | 3 | 1125x2436 | X, XS, 11 Pro, 12 mini, 13 mini |
+  | 414x896 | 2 | 828x1792 | XR, 11 |
+  | 414x896 | 3 | 1242x2688 | XS Max, 11 Pro Max |
+  | 390x844 | 3 | 1170x2532 | 12, 12 Pro, 13, 13 Pro, 14, 16e |
+  | 428x926 | 3 | 1284x2778 | 12 Pro Max, 13 Pro Max, 14 Plus |
+  | 393x852 | 3 | 1179x2556 | 14 Pro, 15, 15 Pro, 16 |
+  | 430x932 | 3 | 1290x2796 | 14 Pro Max, 15 Plus, 15 Pro Max, 16 Plus |
+  | 402x874 | 3 | 1206x2622 | 16 Pro, 17, 17 Pro |
+  | 440x956 | 3 | 1320x2868 | 16 Pro Max, 17 Pro Max |
+  | 420x912 | 3 | 1260x2736 | Air |
+
+  iOS takes a launch image only when its pixel size is exactly the
+  screen's. It doesn't build one from a manifest. iPads, landscape and
+  any screen not listed get no image, and stay blank as before.
+- **The links.** The template `phone-launch` (base.html) gives one
+  `<link rel="apple-touch-startup-image">` for each size and scheme, 22
+  in all. Its media is `screen and (device-width: 375px) and
+  (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and
+  (orientation: portrait) and (prefers-color-scheme: dark)`, in CSS px
+  and not points. Its href is `/phone/launch.png?size=1125x2436&scheme=dark&v=…`.
+  The pairing page (phone.html, whose set now parses base.html as
+  well) and the app's phone pages (under `{{if .Phone}}`) both include
+  it. `v` is 8 hex of a SHA-256 over everything the images are drawn
+  from: a format version, the mark template's text, the colours, the
+  geometry and the table. So a changed image gets a changed URL, and
+  rendering a page doesn't draw any image. The links add about 6 KB to
+  every phone page (pages are uncompressed). The committed harness
+  pages hold the links without their `v`.
+- **The drawing.** Each image is drawn in Go with the standard library
+  only. The screen is the phone's `--bg` for the scheme, from app.css's
+  fallbacks (`#fbfbfa` light, `#16181c` dark), since the phone links no
+  desk theme. The mark sits at the centre, 160 points square (480
+  pixels at 3x), in the empty list's watermark colour,
+  `color-mix(in srgb, --fg 9%, --bg)` with `--fg` `#25272b` or
+  `#d6d8dc`. `TestLaunchColours` checks the four colours, the 160px and
+  the 9% against app.css. The mark comes from base.html's `mark`
+  template itself, read from the file: its two paths are absolute
+  M/L/V/Z polylines in a 15x15 box, stroked 1 wide with round joins. A
+  path with any other command, or with a point outside the box, fails
+  the image and is never guessed at. A pixel's coverage comes from the
+  distance between its centre and the nearest segment, anti-aliased
+  over one pixel and clipped to the box, where both stems end. The PNG
+  is paletted, a ramp from the background to the mark's colour, and
+  about 10 KB. It matches `rsvg-convert`'s rendering of
+  brand/mark.svg to within anti-aliasing (a mean difference of 0.05/255
+  at 600 px). Each (size, scheme) is drawn on its first request, in
+  about 35 ms at 3x, through one `sync.OnceValues` per table entry,
+  built at start. The route answers before a session exists, so the
+  most work a paired node can cause is 22 drawings a process, never one
+  a request.
+- **Unverified off the device.** These are not known for certain:
+  whether iOS reads the images when the page is added or at launch,
+  what the request carries, whether it applies `prefers-color-scheme`
+  in the media query, and whether it keeps the image it read for the
+  app's lifetime, as it does with the icon. Nothing about launch images
+  can be checked in Chromium or in WebKit off an iPhone.
+
+On the device, once the server runs this build:
+
+1. Delete pneu's Home Screen app (touch and hold it, Remove App,
+   Delete). Any image iOS read before stays until the app is deleted.
+2. In Safari, open the phone's address, then Share, Add to Home Screen,
+   Add.
+3. Pair again from the Home Screen app: `pneu phone remove <name>`,
+   `pneu phone add <name>` at the server, then the code and the number.
+   The new Home Screen app has its own cookies.
+4. Turn notifications on again from the views sheet's Notifications,
+   and confirm them with `pneu phone confirm <name>` at the server and
+   the number the notification carried.
+5. Close the app (swipe it away in the app switcher), set the phone to
+   Light in Settings, Display & Brightness, and tap the Home Screen
+   app. Until pneu draws, the screen should show the off-white
+   background with a faint grey p at its centre, in place of white or
+   black. Then the list should appear with nothing jumping.
+6. Do the same in Dark: a near-black screen with a faint p. A launch
+   that shows the wrong scheme, or a stretched or offset mark, means iOS
+   didn't match that link's media. A plain blank screen means it read
+   no image: check the phone's model against the table.

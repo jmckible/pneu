@@ -227,6 +227,7 @@ func TestWorkerGate(t *testing.T) {
 		{"a cookieless fetch of the worker", "GET", PhoneWorkerPath, 403, []func(*http.Request){sw}},
 		{"a pairing route", "GET", "/phone/pair.css", 404, []func(*http.Request){sw}},
 		{"the icon", "GET", PhoneIconPath, 404, []func(*http.Request){sw}},
+		{"a launch image", "GET", PhoneLaunchPath + "?size=1125x2436&scheme=dark", 404, []func(*http.Request){sw}},
 		{"OPTIONS *", "OPTIONS", "*", 404, []func(*http.Request){sw}},
 	}
 	for _, c := range refused {

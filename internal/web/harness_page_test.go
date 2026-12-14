@@ -23,8 +23,9 @@ var updateHarness = flag.Bool("update-harness", false, "rewrite testdata/hostile
 // are the same two as the phone listener renders them (Page.Phone), the
 // list's second row starred and its first unread, for the touch cases.
 // They are checked in so the harness needs no server, with each static
-// file's pinned query taken out (unpinned); this test fails
-// when the templates change until they are regenerated with
+// file's pinned query and each launch image's v taken out (unpinned);
+// this test fails when the templates change until they are regenerated
+// with
 //
 //	go test ./internal/web -run TestHarnessThreadPage -update-harness
 const (
@@ -36,10 +37,16 @@ const (
 
 // pinnedRE is a static file's pinned query, which the committed pages
 // leave out: the corpus serves the plain paths, and an edit to a static
-// file needn't regenerate them.
-var pinnedRE = regexp.MustCompile(`(/static/[^"?]+)\?v=[0-9a-f]+`)
+// file needn't regenerate them. launchRE is a launch image's v, left out
+// for the same reason.
+var (
+	pinnedRE = regexp.MustCompile(`(/static/[^"?]+)\?v=[0-9a-f]+`)
+	launchRE = regexp.MustCompile(`(/phone/launch\.png\?size=[0-9x]+&amp;scheme=[a-z]+)&amp;v=[0-9a-f]+`)
+)
 
-func unpinned(b []byte) []byte { return pinnedRE.ReplaceAll(b, []byte("$1")) }
+func unpinned(b []byte) []byte {
+	return launchRE.ReplaceAll(pinnedRE.ReplaceAll(b, []byte("$1")), []byte("$1"))
+}
 
 func TestHarnessThreadPage(t *testing.T) {
 	pages, err := parsePages()

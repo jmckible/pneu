@@ -181,11 +181,13 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		w.worker = "https://" + host + PhoneWorkerPath
 		_, pat := mux.Handler(r)
 		rt := table[pat]
-		// The icon's exemption is for its own spelling: the mux names a
-		// route's pattern for a path it would only redirect or decode
-		// (//phone/icon.png, /phone/%69con.png) too.
-		icon := rt != nil && rt.Icon && r.URL.EscapedPath() == PhoneIconPath
-		if !phoneSite(r) && !(icon && phoneIconSite(r)) {
+		// The Home Screen's exemption is for the two paths as spelled: the
+		// mux names a route's pattern for a path it would only redirect
+		// or decode (//phone/icon.png, /phone/%69con.png) too, and a flag
+		// set on a third route by mistake exempts nothing.
+		home := rt != nil && rt.HomeScreen && r.URL.EscapedPath() == rt.Pattern &&
+			(rt.Pattern == PhoneIconPath || rt.Pattern == PhoneLaunchPath)
+		if !phoneSite(r) && !(home && phoneHomeScreenSite(r)) {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
@@ -208,7 +210,7 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		// A navigation the user started reaches a page and nothing else: a
 		// preview's slot and token, a part, a stream are the page's own
 		// fetches. Without a session it gets the gate, which does no work.
-		launch := r.Header.Get("Sec-Fetch-Site") == "none" && !phonePageRoute(rt) && !icon
+		launch := r.Header.Get("Sec-Fetch-Site") == "none" && !phonePageRoute(rt) && !home
 		switch session := phoneSession(r, id); {
 		case launch && (session || rt != nil && rt.Pairing):
 			http.Error(w, "open pneu from its Home Screen app", http.StatusForbidden)
@@ -247,13 +249,14 @@ func phoneSite(r *http.Request) bool {
 	return false
 }
 
-// phoneIconSite reports whether r may be the phone's system reading the
-// Home Screen icon: iOS fetches it itself when the user taps Add to Home
-// Screen, outside the page, so the request may say nothing of where it
-// came from, or none. Another site's request (same-site, cross-site) says
-// so and is refused as everywhere. The icon is the same public file for
-// everyone, and the connection is still a live phone's (Identify).
-func phoneIconSite(r *http.Request) bool {
+// phoneHomeScreenSite reports whether r may be the phone's system reading
+// the Home Screen icon or a launch image: iOS fetches them itself when
+// the user taps Add to Home Screen, outside the page, so the request may
+// say nothing of where it came from, or none. Another site's request
+// (same-site, cross-site) says so and is refused as everywhere. They are
+// public files, the same for everyone, and the connection is still a
+// live phone's (Identify).
+func phoneHomeScreenSite(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
@@ -277,7 +280,7 @@ func phonePageRoute(rt *Route) bool {
 // static file or a part, which a browser may HEAD, are worth that. A
 // preview, a listing or /events never are.
 func phoneHead(rt *Route) bool {
-	return phonePageRoute(rt) || rt != nil && rt.Method == http.MethodGet && (rt.Pattern == "/static/" || rt.Disposition == DispPart || rt.Icon)
+	return phonePageRoute(rt) || rt != nil && rt.Method == http.MethodGet && (rt.Pattern == "/static/" || rt.Disposition == DispPart || rt.HomeScreen)
 }
 
 // PhoneError refuses a request on the phone listener before PhoneHandler

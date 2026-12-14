@@ -144,7 +144,7 @@ var (
 		"POST /tag", "POST /sync",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull",
-		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png",
+		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
 	}
 )
@@ -187,7 +187,7 @@ func TestListenerRoutes(t *testing.T) {
 			t.Errorf("%s %s: on the phone and %+v", rt.Method, rt.Pattern, rt)
 		}
 	}
-	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png",
+	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe"}) {
 		t.Errorf("PhoneOnly routes %v", phoneOnly)
 	}
@@ -472,8 +472,9 @@ func TestPhoneOrigin(t *testing.T) {
 
 // The Home Screen icon: iOS reads it itself when the user adds the page,
 // so it is served to a live phone with or without a session and whatever
-// the request says of its site, except another site's. No other route
-// gets that, and the pages name it by the file's hash.
+// the request says of its site, except another site's. Only the launch
+// images share that (TestPhoneLaunch), and the pages name the icon by
+// the file's hash.
 func TestPhoneIcon(t *testing.T) {
 	f := pairingPhone()
 	s := phoneServer(t)
@@ -551,8 +552,8 @@ func TestPhoneIcon(t *testing.T) {
 		if c.site != "" {
 			r.Header.Set("Sec-Fetch-Site", c.site)
 		}
-		if got := phoneIconSite(r); got != c.want {
-			t.Errorf("phoneIconSite(%s, %q) = %v", c.method, c.site, got)
+		if got := phoneHomeScreenSite(r); got != c.want {
+			t.Errorf("phoneHomeScreenSite(%s, %q) = %v", c.method, c.site, got)
 		}
 	}
 	// Not a live phone's connection: nothing, the icon included.
@@ -569,7 +570,7 @@ func TestPhoneIcon(t *testing.T) {
 	if w := doPhone(h, "GET", PhoneIconPath, "", site(""), func(r *http.Request) { r.Host = "elsewhere.example:7321" }); w.Code != 421 {
 		t.Errorf("icon on another host: %d", w.Code)
 	}
-	// The exemption is the icon's alone: every other phone route still
+	// The exemption is the Home Screen's alone: every other phone route still
 	// refuses a request that doesn't say it is the page's own, from a
 	// phone being paired and from a paired one holding its session.
 	// (Stand-in handlers: a route wrongly reached answers 409 at once,
@@ -584,7 +585,7 @@ func TestPhoneIcon(t *testing.T) {
 	paired := s.PhoneHandler(pairedPhone())
 	session := withPhoneCookie(phoneToken)
 	for _, rt := range Routes {
-		if !onPhone(&rt) || rt.Icon {
+		if !onPhone(&rt) || rt.HomeScreen {
 			continue
 		}
 		for _, v := range []string{"", "cross-site", "same-site", "none"} {
@@ -598,17 +599,27 @@ func TestPhoneIcon(t *testing.T) {
 			}
 		}
 	}
-	var n int
+	var home []string
 	for _, rt := range Routes {
-		if rt.Icon {
-			n++
-			if !rt.PhoneOnly || !rt.Pairing || rt.Method != "GET" || rt.Pattern != PhoneIconPath {
-				t.Errorf("icon route %+v", rt)
+		if rt.HomeScreen {
+			home = append(home, rt.Pattern)
+			if !rt.PhoneOnly || !rt.Pairing || rt.Method != "GET" {
+				t.Errorf("Home Screen route %+v", rt)
 			}
 		}
 	}
-	if n != 1 {
-		t.Errorf("%d icon routes", n)
+	if !slices.Equal(home, []string{PhoneIconPath, PhoneLaunchPath}) {
+		t.Errorf("Home Screen routes %q", home)
+	}
+	// The flag set on a third route by mistake exempts nothing: the
+	// handler names the two paths itself.
+	for i := range stubs {
+		stubs[i].HomeScreen = stubs[i].Pattern == "/phone/pair.css" || stubs[i].HomeScreen
+	}
+	for _, v := range []string{"", "none"} {
+		if w := doPhone(s.phoneHandler(pairingPhone(), stubs), "GET", "/phone/pair.css", "", site(v)); w.Code != 403 {
+			t.Errorf("a third flagged route, Sec-Fetch-Site %q: %d", v, w.Code)
+		}
 	}
 
 	// Both the pairing page and the app's page name the icon by its hash,

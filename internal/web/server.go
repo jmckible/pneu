@@ -213,8 +213,9 @@ func parsePages() (map[string]*template.Template, error) {
 		}
 		pages[name] = t
 	}
-	// The phone's pages stand alone: no app script, no base.
-	phone, err := parseTemplate("phone.html")
+	// The phone's pages stand alone: no app script, no base. base.html is
+	// parsed in for phone-launch, which both include.
+	phone, err := parseTemplate("base.html", "phone.html")
 	if err != nil {
 		return nil, err
 	}
@@ -222,9 +223,14 @@ func parsePages() (map[string]*template.Template, error) {
 	return pages, nil
 }
 
-// parseTemplate parses a template file with the static func registered.
-func parseTemplate(name string) (*template.Template, error) {
-	return template.New(name).Funcs(templateFuncs).ParseFS(templateFS, "templates/"+name)
+// parseTemplate parses template files into one set, with the templates'
+// funcs registered.
+func parseTemplate(names ...string) (*template.Template, error) {
+	paths := make([]string, len(names))
+	for i, n := range names {
+		paths[i] = "templates/" + n
+	}
+	return template.New(names[0]).Funcs(templateFuncs).ParseFS(templateFS, paths...)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }

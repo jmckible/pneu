@@ -134,7 +134,7 @@ func staticURL(name string) (string, error) {
 
 // templateFuncs are registered before every parse of base.html and
 // phone.html.
-var templateFuncs = map[string]any{"static": staticURL}
+var templateFuncs = map[string]any{"static": staticURL, "launchLinks": launchLinks}
 
 // staticHandler serves the table with a strong ETag each (their content
 // hash): embedded files have no modtime, so without one a revalidation
