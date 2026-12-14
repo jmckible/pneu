@@ -961,10 +961,30 @@ the 7 days are step 2.
   pairing 303 above. The rig's stand-in guard now takes a changed record
   and answers `Continue` once; the finger is WebKitGTK's named skip, as
   before.
-- **Seen, not fixed (1b's).** In WebKitGTK, after the check where the
-  server refuses the shell's files and the worker retires, the shell
-  registers again but its version's cache keeps only `shell.css`, online
-  launches don't refill it, and a launch with the server stopped fails
-  (`respondWith` gets a network error). It happens on cc0d437 too, before
-  any of this; 1c's offline case runs after the retiring checks, which
-  start the cache afresh.
+- **Seen, not ours: the rig's WebKitGTK store.** After the check where
+  the server refuses the shell's files and the worker retires, a launch
+  with the server stopped failed in WebKitGTK (`respondWith` got a
+  network error), on cc0d437 too. The cause is the rig's ephemeral data
+  store (`WebsiteDataManager.new_ephemeral()` in `scripts/shellworker.py`),
+  not the worker. Once no page or worker of the origin has Cache Storage
+  open (here the retired worker gone and the server's 403 page navigated
+  away; equally an origin left on `about:blank` for 40s while its worker
+  stops), WebKitGTK 2.54's in-memory store drops a cache's entries and
+  keeps its name, and from then on a `put` to any URL the cache held at
+  that moment resolves and is never seen by `match` or `keys`; a URL it
+  didn't hold can be put. So the shell, registered again at the same
+  version (the cache name unchanged), installed with every listed byte
+  checked and put, but only `shell.css`, the entry the check had deleted
+  beforehand, landed; each online launch after went through the worker,
+  found three URLs missing, fetched and checked them, "stored" them, and
+  answered from the fetched bytes, so it looked whole and never was; with
+  the server stopped the repair fetches threw and the launch went to the
+  network. `caches.delete` of the name clears it until the next time the
+  origin goes idle. With a persistent store (base directories in the
+  rig's home) the same sequence keeps every entry across the
+  unregistration and the idle, and both offline launches after it come
+  from the phone; Chromium 159, whose rig profile is on disk, keeps them
+  too. A Home Screen app's storage on iOS is persistent, so the phone
+  shouldn't see this; what would show it there is an offline launch
+  failing right after an online one, after the app sat closed or after
+  a retire and re-register (step 4's to check).
