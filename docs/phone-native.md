@@ -203,7 +203,8 @@ doesn't push them.
 Shapes the shell shares are tokens too: `--r-card: 20px`, `--r-sheet:
 34px`, `--r-cell: 20px`, `--r-chip: 12px`, `--float: max(env(safe-area-inset-bottom) - 10px, 12px)`
 (a floating control's distance from the bottom), `--blur: blur(24px)
-saturate(180%)`, `--lift` (a floating control's shadow, `none` on a card
+saturate(180%)`, `--float-shadow` (a floating control's shadow and
+edge), `--lift` (a card lifted off the page, Now's in the list; `none`
 in dark).
 
 ### The thread, the sheets, the toast, the dialogs
@@ -249,8 +250,8 @@ What the stylesheets leave open:
 
 WebKit doesn't report it: `prefers-reduced-transparency` is in Chromium
 and Firefox, not Safari (webkit.org/b/175497, open). The floating
-controls go solid (`--glass` the card's colour, no `backdrop-filter`)
-under `(prefers-reduced-transparency: reduce)`, for the day WebKit
+controls go solid (`--glass` a cell's colour and `--blur: none`, both in
+the tokens file, so a control only ever names the two tokens) under `(prefers-reduced-transparency: reduce)`, for the day WebKit
 does, and under `(prefers-contrast: more)`, which is iOS's Increase
 Contrast and which WebKit does report. On today's iPhone only the
 second does anything.
