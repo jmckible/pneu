@@ -443,20 +443,19 @@ Web Push through to notifications about mail (docs/phone.md's own build
 order, steps 1 to 5; each "As built" section there says what was taken
 and why). A session picking this up starts here.
 
-**Next: the inbox pass** (docs/inbox.md, decided 2026-12-13 after a day
-of living on the phone; designed, reviewed once at design; pieces 1 to
-4, the GitHub rule, the inbox in sections, the phone's icons and the
-correction chooser, are built and reviewed, piece 5 (the why-line and
-Archive all) is not: each "As built" section at the doc's end says what
-was taken).
-The levels are right and close to invisible in use, so before anything
-new: the GitHub rule tells a bot from a person and an event from a
-comment; Inbox is Now, then Today, with Later and Noise folded at its
+**The inbox pass** (docs/inbox.md, decided 2026-12-13 after a day of
+living on the phone) is built, reviewed and running, all five pieces,
+2026-12-13: the GitHub rule tells a bot from a person and an event from
+a comment; Inbox is Now, then Today, with Later and Noise folded at its
 foot, on both screens; the phone's thread strip is icons; a correction
 makes a sender rule by default and shows the sender's recent mail; Later
-and Noise say why each row is there and have Archive all. Its five
-pieces are built in the doc's order, each by a fresh implementer with
-one review after. Reading only: nothing about sending.
+and Noise say why each row is there and have Archive all. Each piece had
+a fresh implementer, one Codex review after, and a fresh implementer for
+the fixes; each "As built" section at the doc's end says what was taken,
+what wasn't and why. Reading only: nothing about sending. What it owes
+is the owner's trial on both screens; nothing is next until that says
+what is: the tube's counts as totals if the two numbers grate, the
+digest only if Later still needs it once it can be emptied.
 
 Not built:
 
