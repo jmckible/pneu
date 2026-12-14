@@ -60,10 +60,18 @@ const (
 	// default-src 'none' leaves it no fetch, importScripts, connection
 	// or eval, whatever its code says.
 	PolicyPhoneWorker Policy = "phone-worker"
+	// PolicyPhoneShell is the local inbox's shell (PhoneShellPath;
+	// docs/phone-local.md, "As built: 1a"), that document alone: it never
+	// holds a mail frame, so it can have default-src, and worker-src names
+	// the origin's two worker scripts.
+	PolicyPhoneShell Policy = "phone-shell"
+	// PolicyPhoneShellWorker is the shell's worker script's own
+	// (PhoneShellWorkerPath): its own origin to connect to, nothing else.
+	PolicyPhoneShellWorker Policy = "phone-shell-worker"
 )
 
 // phonePairCSP is PolicyPhonePair's policy.
-const phonePairCSP = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+const phonePairCSP = "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 // PhoneAppCSP is the phone twins' policy for a listener whose worker
 // script is at worker (its absolute URL, PhoneWorkerPath on the
@@ -80,6 +88,31 @@ func PhoneAppCSP(worker string) string {
 // phoneWorkerCSP is PolicyPhoneWorker's policy.
 const phoneWorkerCSP = "default-src 'none'"
 
+// phoneShellCSP is PolicyPhoneShell's policy on the listener at origin
+// ("https://<name>:<port>"): worker-src the two worker scripts' absolute
+// URLs, each a path with no trailing slash, which matches only itself.
+// With no origin (a writer that doesn't know it), no worker at all.
+func phoneShellCSP(origin string) string {
+	workers := "'none'"
+	if origin != "" {
+		workers = origin + PhoneWorkerPath + " " + origin + PhoneShellWorkerPath
+	}
+	return "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src " +
+		workers + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}
+
+// phoneShellWorkerCSP is PolicyPhoneShellWorker's policy.
+const phoneShellWorkerCSP = "default-src 'none'; connect-src 'self'"
+
+// phoneWorkerURL is the push worker's absolute URL on the listener at
+// origin; "" with no origin.
+func phoneWorkerURL(origin string) string {
+	if origin == "" {
+		return ""
+	}
+	return origin + PhoneWorkerPath
+}
+
 // phoneTwin is the class p answers as on the phone listener: an app page
 // as phone-app, a form as phone-compose, anything else as itself.
 func phoneTwin(p Policy) Policy {
@@ -93,13 +126,15 @@ func phoneTwin(p Policy) Policy {
 }
 
 // phoneClass reports whether p may answer on the phone listener: its own
-// pages, the twins, data, a part under its sandbox and the static SVG's.
+// pages, the shell, the twins, the two workers' classes, data, a part
+// under its sandbox and the static SVG's.
 // Never the desk's page classes (they answer as their twins) and never
 // part-pdf, the one frameable answer: a phone's PDF is a sandboxed
 // attachment (docs/phone.md, "Mail on an HTTPS origin").
 func phoneClass(p Policy) bool {
 	switch p {
-	case PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyPhoneWorker, PolicyData, PolicyPart, PolicyStaticSVG:
+	case PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyPhoneWorker, PolicyPhoneShell, PolicyPhoneShellWorker,
+		PolicyData, PolicyPart, PolicyStaticSVG:
 		return true
 	}
 	return false
@@ -140,9 +175,9 @@ var errPolicy = errors.New("unknown policy class")
 // Apply replaces h's security headers with p's complete set.
 func (p Policy) Apply(h http.Header) error { return p.apply(h, "") }
 
-// apply is Apply on a listener whose worker script is at worker (the
-// phone's; "" elsewhere, where the twins never answer).
-func (p Policy) apply(h http.Header, worker string) error {
+// apply is Apply on the phone listener at origin, whose worker scripts
+// the phone's classes name ("" elsewhere, where they never answer).
+func (p Policy) apply(h http.Header, origin string) error {
 	if !p.valid() {
 		return errPolicy
 	}
@@ -174,12 +209,16 @@ func (p Policy) apply(h http.Header, worker string) error {
 		h.Set("Content-Security-Policy", phonePairCSP)
 		h.Set("Referrer-Policy", "same-origin")
 	case PolicyPhoneApp:
-		h.Set("Content-Security-Policy", PhoneAppCSP(worker))
+		h.Set("Content-Security-Policy", PhoneAppCSP(phoneWorkerURL(origin)))
 	case PolicyPhoneCompose:
-		h.Set("Content-Security-Policy", PhoneAppCSP(worker))
+		h.Set("Content-Security-Policy", PhoneAppCSP(phoneWorkerURL(origin)))
 		h.Set("Referrer-Policy", "same-origin")
 	case PolicyPhoneWorker:
 		h.Set("Content-Security-Policy", phoneWorkerCSP)
+	case PolicyPhoneShell:
+		h.Set("Content-Security-Policy", phoneShellCSP(origin))
+	case PolicyPhoneShellWorker:
+		h.Set("Content-Security-Policy", phoneShellWorkerCSP)
 	}
 	h.Set(PolicyHeader, string(p))
 	h.Set(InstanceHeader, control.Instance())
@@ -188,7 +227,8 @@ func (p Policy) apply(h http.Header, worker string) error {
 
 func (p Policy) valid() bool {
 	switch p {
-	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG, PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyPhoneWorker:
+	case PolicyApp, PolicyCompose, PolicyData, PolicyPart, PolicyPDF, PolicyStaticSVG, PolicyPhonePair, PolicyPhoneApp, PolicyPhoneCompose, PolicyPhoneWorker,
+		PolicyPhoneShell, PolicyPhoneShellWorker:
 		return true
 	}
 	return false
@@ -220,9 +260,9 @@ type policyWriter struct {
 	// handler built under another class (its body is dropped for a fixed
 	// 500).
 	phone, refused bool
-	// worker: the phone listener's worker script URL, which its twins'
-	// worker-src names (PhoneAppCSP); "" elsewhere.
-	worker string
+	// origin: the phone listener's ("https://<name>:<port>"), whose
+	// worker scripts its classes' worker-src names; "" elsewhere.
+	origin string
 }
 
 func (w *policyWriter) WriteHeader(code int) {
@@ -286,7 +326,7 @@ func (w *policyWriter) WriteHeader(code int) {
 		// drops the part's type and keeps its disposition).
 		h.Del("Content-Disposition")
 	}
-	p.apply(h, w.worker)
+	p.apply(h, w.origin)
 	if w.clearSite {
 		h.Set("Clear-Site-Data", ClearSiteData)
 	}

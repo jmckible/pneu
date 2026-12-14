@@ -62,7 +62,7 @@ func wantHeaders(p Policy, c CacheRule) map[string]string {
 	case PolicyStaticSVG:
 		h["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
 	case PolicyPhonePair:
-		h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		h["Referrer-Policy"] = "same-origin"
 	case PolicyPhoneApp:
 		// worker-src names the one worker script, on the listener's
@@ -73,6 +73,14 @@ func wantHeaders(p Policy, c CacheRule) map[string]string {
 		h["Referrer-Policy"] = "same-origin"
 	case PolicyPhoneWorker:
 		h["Content-Security-Policy"] = "default-src 'none'"
+	case PolicyPhoneShell:
+		// worker-src names the origin's two worker scripts and nothing
+		// else; the document never holds a mail frame.
+		h["Content-Security-Policy"] = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; " +
+			"worker-src https://host.tailnet-example.ts.net:7321/phone/push/worker.js https://host.tailnet-example.ts.net:7321/phone/app/worker.js; " +
+			"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	case PolicyPhoneShellWorker:
+		h["Content-Security-Policy"] = "default-src 'none'; connect-src 'self'"
 	}
 	return h
 }
@@ -295,11 +303,14 @@ func TestRouteTable(t *testing.T) {
 			if !p.valid() || len(types) == 0 {
 				t.Errorf("%s: class %q", key, p)
 			}
-			if slices.Contains(types, "text/html") != (p == PolicyApp || p == PolicyCompose || p == PolicyPhonePair) {
-				t.Errorf("%s: class %q with %v: HTML is app, compose or phone-pair, and those are only HTML", key, p, types)
+			if slices.Contains(types, "text/html") != (p == PolicyApp || p == PolicyCompose || p == PolicyPhonePair || p == PolicyPhoneShell) {
+				t.Errorf("%s: class %q with %v: HTML is app, compose, phone-pair or phone-shell, and those are only HTML", key, p, types)
 			}
 			if p == PolicyPhonePair && !rt.PhoneOnly {
 				t.Errorf("%s: phone-pair off the phone's own routes", key)
+			}
+			if p == PolicyPhoneShell && rt.Pattern != phoneShellPattern {
+				t.Errorf("%s: phone-shell off the shell's page", key)
 			}
 		}
 		if rt.Pairing && !rt.PhoneOnly {
@@ -322,7 +333,7 @@ func TestRouteTable(t *testing.T) {
 		if rt.ClientOnly != strings.HasPrefix(rt.Pattern, "/client/") {
 			t.Errorf("%s: ClientOnly %v", key, rt.ClientOnly)
 		}
-		if rt.Versioned != (rt.Pattern == "/static/") {
+		if rt.Versioned != slices.Contains([]string{"/static/", "/phone/app/shell.css", "/phone/app/shell.js"}, rt.Pattern) {
 			t.Errorf("%s: Versioned %v", key, rt.Versioned)
 		}
 		if rt.Upstream != (rt.Pattern == "/events") || rt.PeerOnly != (rt.Pattern == "/peer/hello") {

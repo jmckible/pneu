@@ -158,6 +158,9 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := shellPage(); err != nil {
+		return nil, err
+	}
 	s := &Server{
 		Accounts: accounts,
 		Auth:     NewAuth(host, token),

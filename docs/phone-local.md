@@ -502,3 +502,59 @@ first place `ios-design`'s look lands.
 **4. The owner's iPhone,** on a new icon: pair in the app, confirm
 notifications, live with it. `docs/agents/phone.md` is rewritten with
 1a to 1c, as each rule becomes true.
+
+## As built: 1a
+
+The shell's routes exist and serve a shell that says the local inbox
+isn't built yet. No mail, no store, no worker logic. Every route is a
+table entry, `PhoneOnly`, so loopback, the peer listener and a client
+daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
+
+- **`GET /phone/app/{$}`**, class `phone-shell`, `no-store`. To a
+  session, one document (templates/shell.html, `shellPage`), rendered
+  once per process from nothing but the build: the phone head base.html
+  has, the icon and launch links, the manifest, and the shell's two files
+  by hash. No origin, generation, account or session, so 1b's worker can
+  hash it (`TestPhoneShell` holds two servers and two phones to the same
+  bytes). It is a page as far as admission goes (`phonePageRoute`): a
+  Home Screen launch's `none` navigation and HEAD reach it. Without a
+  session a navigation gets the gate as at `/`, and the tap page links
+  back to `/phone/app/`.
+- **`phone-shell`** is `default-src 'none'; script-src 'self'; style-src
+  'self'; img-src 'self'; connect-src 'self'; manifest-src 'self';
+  worker-src <push worker> <shell worker>; base-uri 'none'; form-action
+  'none'; frame-ancestors 'none'`, the worker URLs absolute on the
+  guard's host, with the base set every class carries. It can have
+  `default-src` because this document never holds a mail frame, which
+  would inherit it. The policy writer now carries the listener's origin,
+  not the push worker's URL, and builds each class's worker URLs from it.
+- **The manifest link** is on the gate's page only when it answers for
+  `/phone/app/` as spelled: that is where Safari, with no session, reads
+  it when the icon is added. At `/` and everywhere else the page is as
+  before. `phone-pair` gains `manifest-src 'self'` and nothing else.
+- **`GET /phone/app/shell.css` and `shell.js`**, class `data`. The files
+  live in web/static, but `buildStatic` leaves them out, so `/static/`
+  never serves them. Each answers only a query that is exactly
+  `v=<the file's lowercase 64-hex SHA-256>`, compared as a string, and
+  that answer is pinned (`Versioned`, `pinResponse`,
+  `max-age=31536000, immutable`). Anything else on the path is 404 under
+  the route's own `no-store`: there is no unpinned way to the file. The
+  hash is of the bytes alone, unlike `/static/`'s, because 1b's worker
+  checks bytes against it. The answer ignores `Range` and conditionals,
+  so it is always the whole file: never a 206 a year-long cache would
+  keep a piece of. They need a session as any static file on the phone.
+- **`GET /phone/app/app.webmanifest`**, `Pairing`, class `data`,
+  `application/manifest+json`, `no-cache`, fixed public bytes. No Home
+  Screen exemption: iOS sends it `same-origin` (measured; "The
+  design"), so a request with no `Sec-Fetch-Site`, or with `none`, is
+  refused as on any other route (`TestPhoneManifest`), and the
+  two-route rule stands.
+- **`GET /phone/app/worker.js`**, `Worker`, class `phone-shell-worker`
+  (`default-src 'none'; connect-src 'self'`), `no-store`, never
+  `Service-Worker-Allowed`. A script with no listeners; nothing registers
+  it. `WorkerGate` answers `Service-Worker: script` for exactly the two
+  worker paths, named as constants in the gate, so the flag on a third
+  route lets nothing in (`TestShellWorkerGate`). `Checker` holds
+  `phone-worker` to the push worker's route and `phone-shell-worker` to
+  this one. The push worker's route, script, policy and scope are
+  unchanged.

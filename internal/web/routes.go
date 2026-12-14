@@ -55,12 +55,15 @@ type Route struct {
 	HomeScreen bool
 	// Versioned: an answer the handler marks pinned (pinResponse, a URL
 	// naming its file's hash) goes out CachePinned in place of Cache.
-	// Only /static/.
+	// Only /static/ and the shell's two files (shellAsset).
 	Versioned bool
-	// Worker is the phone's one service worker script (PhoneWorkerPath;
-	// docs/phone.md, "As built: step 5a"): the only route that answers a
-	// request carrying Service-Worker, and it answers nothing else.
-	// Every other route, on every listener, refuses one (routed).
+	// Worker is a service worker script on the phone: the push worker
+	// (PhoneWorkerPath; docs/phone.md, "As built: step 5a") and the
+	// shell's (PhoneShellWorkerPath; docs/phone-local.md, "As built: 1a").
+	// Only these routes answer a request carrying Service-Worker, and
+	// they answer nothing else. Every other route, on every listener,
+	// refuses one (routed), and WorkerGate names the two paths itself, so
+	// the flag on a third route lets nothing in.
 	Worker bool
 	// Types are the policy classes the route may answer with, each with
 	// the parsed media types allowed under it. anyInert is any type /part
@@ -119,8 +122,8 @@ const (
 	// CacheRevalidate: /static/. Stored, but checked on every use against
 	// its ETag, so a repaired file replaces a bad one at the next load.
 	CacheRevalidate CacheRule = "no-cache"
-	// CachePinned: a /static/ answer to a URL naming the file's current
-	// hash (Route.Versioned). Pages are no-store and name each file's
+	// CachePinned: a /static/ or shell file's answer to a URL naming the
+	// file's current hash (Route.Versioned). Pages are no-store and name each file's
 	// hash, so a repaired file is a new URL at the next load, which is
 	// what CacheRevalidate's revalidation was for.
 	CachePinned CacheRule = "max-age=31536000, immutable"
@@ -138,6 +141,8 @@ var (
 	redirectTypes = map[Policy][]string{PolicyApp: {"text/html"}, PolicyData: {"text/plain"}}
 	// The phone's pages, and its gate's (phoneGate).
 	phonePageTypes = map[Policy][]string{PolicyPhonePair: {"text/html"}, PolicyData: {"text/plain"}}
+	// The local inbox's shell, its one document.
+	phoneShellTypes = map[Policy][]string{PolicyPhoneShell: {"text/html"}, PolicyData: {"text/plain"}}
 )
 
 // listRoute is an index view, on the phone too: reading is what it is for.
@@ -243,6 +248,19 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/phone/notify/state", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifyState)},
 	{Method: "POST", Pattern: "/phone/notify/subscribe", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifySubscribe)},
 	{Method: "POST", Pattern: "/phone/notify/unsubscribe", PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).notifyUnsubscribe)},
+	// The local inbox's shell (shell.go; docs/phone-local.md, "As built:
+	// 1a"): its page, mail-free; its two files, only at the URL naming
+	// their hash; the manifest, read by Safari before a session exists,
+	// with no Home Screen exemption; and its worker script, inert.
+	{Method: "GET", Pattern: phoneShellPattern, PhoneOnly: true, Types: phoneShellTypes, Cache: CacheNoStore, Handler: handler((*Server).phoneShell)},
+	{Method: "GET", Pattern: PhoneShellPath + "shell.css", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,
+		Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Handler: shellAsset("shell.css")},
+	{Method: "GET", Pattern: PhoneShellPath + "shell.js", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,
+		Types: map[Policy][]string{PolicyData: {"text/javascript", "text/plain"}}, Handler: shellAsset("shell.js")},
+	{Method: "GET", Pattern: PhoneManifestPath, PhoneOnly: true, Pairing: true, Cache: CacheRevalidate,
+		Types: map[Policy][]string{PolicyData: {"application/manifest+json", "text/plain"}}, Handler: handler((*Server).phoneManifestFile)},
+	{Method: "GET", Pattern: PhoneShellWorkerPath, PhoneOnly: true, Worker: true, Cache: CacheNoStore,
+		Types: map[Policy][]string{PolicyPhoneShellWorker: {"text/javascript"}, PolicyData: {"text/plain"}}, Handler: handler((*Server).phoneShellWorker)},
 }
 
 // onLoopback and onPeer say which of a server's listeners serves a
@@ -321,7 +339,7 @@ func Navigation(r *http.Request) bool {
 // routed tells the middleware's writer which route answers, for its cache
 // rule and the check. A request carrying Service-Worker (a browser
 // fetching a worker script, or updating one) is refused on every route
-// but the worker's, which answers only that: a page's script can make
+// but a worker's, which answers only that: a page's script can make
 // itself a worker only from a URL that answers one (docs/phone.md, "The
 // service worker"). Every listener's routes come through here; the mux's
 // own 404 and 405 answer one for any path outside the table.
@@ -341,16 +359,18 @@ func routed(rt *Route, next http.Handler) http.Handler {
 // WorkerGate is the first check on every listener, ahead of any
 // shortcut, gate page, auth or the mux's redirects: a request carrying
 // Service-Worker goes on only on the phone listener, as a GET of exactly
-// PhoneWorkerPath as sent (no query, not even an empty one) with one
-// Service-Worker header saying "script". A worker is keyed by its script
-// URL, so an alias (a query, another spelling of the path) would be a
-// second script a page could register. False is answered 404.
+// PhoneWorkerPath or PhoneShellWorkerPath as sent (no query, not even an
+// empty one) with one Service-Worker header saying "script". A worker is
+// keyed by its script URL, so an alias (a query, another spelling of the
+// path) would be another script a page could register. False is answered
+// 404.
 func WorkerGate(r *http.Request, phone bool) bool {
 	if !hasWorkerHeader(r) {
 		return true
 	}
 	u := r.URL
-	return phone && r.Method == http.MethodGet && u.Opaque == "" && u.EscapedPath() == PhoneWorkerPath &&
+	p := u.EscapedPath()
+	return phone && r.Method == http.MethodGet && u.Opaque == "" && (p == PhoneWorkerPath || p == PhoneShellWorkerPath) &&
 		u.RawQuery == "" && !u.ForceQuery && workerScript(r)
 }
 
@@ -387,8 +407,8 @@ type Checker struct {
 	Email func(account string) (string, bool)
 	// Phone: the answers are the phone listener's, where a route's app
 	// and compose classes answer as their twins (phoneTwin), only
-	// phoneClass answers, and so never part-pdf. Off the phone the twins
-	// and the pairing class never answer.
+	// phoneClass answers, and so never part-pdf. Off the phone the twins,
+	// the pairing class, the shell's and the workers' never answer.
 	Phone bool
 }
 
@@ -403,7 +423,8 @@ func (c Checker) classTypes(rt *Route, p Policy) ([]string, bool) {
 		p = PolicyApp
 	case c.Phone && p == PolicyPhoneCompose:
 		p = PolicyCompose
-	case !c.Phone && (p == PolicyPhoneApp || p == PolicyPhoneCompose || p == PolicyPhonePair || p == PolicyPhoneWorker):
+	case !c.Phone && (p == PolicyPhoneApp || p == PolicyPhoneCompose || p == PolicyPhonePair || p == PolicyPhoneWorker ||
+		p == PolicyPhoneShell || p == PolicyPhoneShellWorker):
 		return nil, false
 	}
 	allowed, ok := rt.Types[p]
@@ -489,8 +510,11 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 	if r != nil && status < 400 && (hasWorkerHeader(r) != rt.Worker || rt.Worker && !WorkerGate(r, c.Phone)) {
 		return errors.New("a Service-Worker request answered off the worker route, or the worker route answered another")
 	}
-	if p == PolicyPhoneWorker && (!rt.Worker || mt != "text/javascript") {
-		return errors.New("the worker's class off the worker route")
+	if p == PolicyPhoneWorker && (!rt.Worker || rt.Pattern != PhoneWorkerPath || mt != "text/javascript") {
+		return errors.New("the push worker's class off its route")
+	}
+	if p == PolicyPhoneShellWorker && (!rt.Worker || rt.Pattern != PhoneShellWorkerPath || mt != "text/javascript") {
+		return errors.New("the shell worker's class off its route")
 	}
 	if mt == "image/svg+xml" && rt.Dest == DestSVGImage && r.Header.Get("Sec-Fetch-Dest") != "image" {
 		return errors.New("SVG outside an image destination")

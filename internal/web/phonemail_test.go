@@ -32,7 +32,7 @@ func TestPhoneWriterClasses(t *testing.T) {
 		rec := httptest.NewRecorder()
 		w := &policyWriter{ResponseWriter: rec, r: httptest.NewRequest("GET", "/", nil), phone: phone, route: onPhoneRoute}
 		if phone {
-			w.worker = phoneOrigin + PhoneWorkerPath
+			w.origin = phoneOrigin
 		}
 		if p != "" {
 			usePolicy(w, p)
@@ -54,6 +54,7 @@ func TestPhoneWriterClasses(t *testing.T) {
 		{PolicyStaticSVG, PolicyStaticSVG, PolicyStaticSVG, "image/svg+xml"},
 		{PolicyPhonePair, PolicyPhonePair, PolicyPhonePair, "text/html; charset=utf-8"},
 		{PolicyPhoneWorker, PolicyPhoneWorker, PolicyPhoneWorker, "text/javascript; charset=utf-8"},
+		{PolicyPhoneShellWorker, PolicyPhoneShellWorker, PolicyPhoneShellWorker, "text/javascript; charset=utf-8"},
 	} {
 		for _, phone := range []bool{true, false} {
 			want := c.desk

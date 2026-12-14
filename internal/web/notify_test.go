@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -143,18 +144,28 @@ func TestServiceWorkerRefused(t *testing.T) {
 	if w := doPeer(s.PeerHandler(newGuard()), "GET", PhoneWorkerPath, "", sw); w.Code != 404 {
 		t.Errorf("peer worker: %d", w.Code)
 	}
-	// And the contract holds every answer to it.
-	var worker *Route
+	// And the contract holds every answer to it. Two worker routes, the
+	// push worker's and the shell's, and no third.
+	var worker, shellWorker *Route
+	var workers []string
 	for i := range Routes {
-		if Routes[i].Worker {
-			if worker != nil {
-				t.Fatal("two worker routes")
-			}
-			worker = &Routes[i]
+		rt := &Routes[i]
+		if !rt.Worker {
+			continue
+		}
+		workers = append(workers, rt.Pattern)
+		if !rt.PhoneOnly || rt.Pairing || rt.Method != "GET" || rt.Cache != CacheNoStore {
+			t.Errorf("worker route %+v", rt)
+		}
+		switch rt.Pattern {
+		case PhoneWorkerPath:
+			worker = rt
+		case PhoneShellWorkerPath:
+			shellWorker = rt
 		}
 	}
-	if worker == nil || worker.Pattern != PhoneWorkerPath || !worker.PhoneOnly || worker.Pairing || worker.Method != "GET" || worker.Cache != CacheNoStore {
-		t.Fatalf("worker route %+v", worker)
+	if !slices.Equal(workers, []string{PhoneWorkerPath, PhoneShellWorkerPath}) || worker == nil || shellWorker == nil {
+		t.Fatalf("worker routes %q", workers)
 	}
 	r := phoneReqTo(PhoneWorkerPath)
 	h := http.Header{}
@@ -190,6 +201,35 @@ func TestServiceWorkerRefused(t *testing.T) {
 	}
 	if err := (Checker{Origin: s.Auth.Origin}).Check(worker, 200, h, r); err == nil {
 		t.Error("the checker took phone-worker off the phone")
+	}
+	// Each worker answers under its own class, at its own path, and the
+	// gate's rule holds the shell's as it holds the push worker's.
+	sh := http.Header{}
+	PolicyPhoneShellWorker.Apply(sh)
+	sh.Set("Content-Type", "text/javascript")
+	rs := phoneReqTo(PhoneShellWorkerPath)
+	sw(rs)
+	if err := c.Check(shellWorker, 200, sh, rs); err != nil {
+		t.Errorf("the checker refused the shell's worker: %v", err)
+	}
+	if err := c.Check(shellWorker, 200, h, rs); err == nil {
+		t.Error("the checker took phone-worker on the shell's worker")
+	}
+	if err := c.Check(worker, 200, sh, r); err == nil {
+		t.Error("the checker took phone-shell-worker on the push worker")
+	}
+	if err := c.Check(shellWorker, 200, sh, phoneReqTo(PhoneShellWorkerPath)); err == nil {
+		t.Error("the checker took the shell's worker for a request without Service-Worker")
+	}
+	if err := (Checker{Origin: s.Auth.Origin}).Check(shellWorker, 200, sh, rs); err == nil {
+		t.Error("the checker took phone-shell-worker off the phone")
+	}
+	for _, alias := range []string{PhoneShellWorkerPath + "?x", PhoneShellWorkerPath + "?", "/phone/app/%77orker.js"} {
+		ra, _ := http.NewRequest("GET", "https://"+phoneHost+alias, nil)
+		sw(ra)
+		if err := c.Check(shellWorker, 200, sh, ra); err == nil {
+			t.Errorf("the checker took the shell's worker answered at %s", alias)
+		}
 	}
 }
 

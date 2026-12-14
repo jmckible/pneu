@@ -120,7 +120,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   what was queued and, with nothing, the seconds until it may be
   (docs/phone.md "As built: step 3b", review fixes). The phone's writer maps a phone
   route's `app` and `compose` to `phone-app` and `phone-compose` and answers only those,
-  `phone-pair`, `data`, `part-sandbox` and `static-svg`; `part-pdf` and any
+  `phone-pair`, `phone-shell`, `phone-worker`, `phone-shell-worker`,
+  `data`, `part-sandbox` and `static-svg`; `part-pdf` and any
   other class a fixed 500. `Checker` with `Phone` holds the phone's answers
   to the same mapping. Pairing's counts
   (`phone/pairing`, the daemon's own file) are written as reserved before
@@ -133,17 +134,22 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   LocalAPI and a CA), never the real tailscaled. `pneu phone reset` arms
   `Clear-Site-Data` (cache, storage) for the next visit, in memory only;
   it is not a sign-out (`remove` is).
-  The phone origin has exactly one service worker (docs/phone.md "The
-  service worker" and "As built: step 5a"): `/phone/push/worker.js`, the
-  one route with the `Worker` flag, scope `/phone/push/`, class
-  `phone-worker`, never `Service-Worker-Allowed`. `WorkerGate`, first in
+  The phone origin has two worker scripts, the two routes with the
+  `Worker` flag, each `no-store` and never `Service-Worker-Allowed`
+  (docs/phone.md "The service worker" and "As built: step 5a";
+  docs/phone-local.md "As built: 1a"): `/phone/push/worker.js`, scope
+  `/phone/push/`, class `phone-worker`; and `/phone/app/worker.js`, class
+  `phone-shell-worker` (`default-src 'none'; connect-src 'self'`), a
+  script with no listeners that nothing registers until 1b. `WorkerGate`, first in
   every listener's outer handler (ahead of the host check, `/open`, the
   phone's gate page and the mux's redirects), answers 404 to a request
   carrying `Service-Worker` unless it is the phone listener's GET of
-  exactly that path as sent (no query, not even `?`) with one
-  `Service-Worker: script`; `routed()` refuses it on every other route
-  and the worker's route without it; `Checker` holds every answer to it
-  by the gate's own rule. The script has no fetch handler and
+  exactly one of those two paths as sent (no query, not even `?`) with one
+  `Service-Worker: script`; it names the two paths itself, so the flag on
+  a third route lets nothing in. `routed()` refuses the header on every
+  other route and each worker's route without it; `Checker` holds every
+  answer to it by the gate's own rule, and each worker's class to its own
+  route. The push script has no fetch handler and
   touches no network or storage (`TestPhoneWorkerScript` reads it);
   a click opens only `/` or an exact thread path on its own origin. The
   desk's page unregisters every registration; the phone's

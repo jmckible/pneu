@@ -178,7 +178,7 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 			http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 			return
 		}
-		w.worker = "https://" + host + PhoneWorkerPath
+		w.origin = "https://" + host
 		_, pat := mux.Handler(r)
 		rt := table[pat]
 		// The Home Screen's exemption is for the two paths as spelled: the
@@ -223,7 +223,10 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 				w.clearSite = true
 			}
 		case (r.Method == http.MethodGet || r.Method == http.MethodHead) && Navigation(r) && !hasWorkerHeader(r):
-			s.phoneGate(w, r, id, origin, phonePageRoute(rt))
+			// The shell's own path links the manifest: Safari, with no
+			// session, reads it from this page when the icon is added.
+			manifest := rt != nil && rt.Pattern == phoneShellPattern && r.URL.EscapedPath() == PhoneShellPath
+			s.phoneGate(w, r, id, origin, phonePageRoute(rt), manifest)
 			w.finish()
 			return
 		default:
@@ -269,20 +272,22 @@ func phoneHomeScreenSite(r *http.Request) bool {
 	return false
 }
 
-// phonePageRoute reports whether rt answers an app page: the only routes a
-// navigation the user started (Sec-Fetch-Site none) may reach. Anything
-// else, a preview that takes a slot and issues a token or a stream, is
-// the page's own fetch, same-origin.
+// phonePageRoute reports whether rt answers an app page or the shell: the
+// only routes a navigation the user started (Sec-Fetch-Site none) may
+// reach. Anything else, a preview that takes a slot and issues a token or
+// a stream, is the page's own fetch, same-origin.
 func phonePageRoute(rt *Route) bool {
-	return rt != nil && rt.Method == http.MethodGet && rt.Location == LocNone && slices.Contains(rt.Types[PolicyApp], "text/html")
+	return rt != nil && rt.Method == http.MethodGet && rt.Location == LocNone &&
+		(slices.Contains(rt.Types[PolicyApp], "text/html") || slices.Contains(rt.Types[PolicyPhoneShell], "text/html"))
 }
 
 // phoneHead reports whether HEAD may reach rt on the phone. net/http hands
 // a HEAD to the GET handler, which does all its work; only a page, a
-// static file or a part, which a browser may HEAD, are worth that. A
-// preview, a listing or /events never are.
+// static file (/static/ and the shell's, the Versioned routes) or a part,
+// which a browser may HEAD, are worth that. A preview, a listing or
+// /events never are.
 func phoneHead(rt *Route) bool {
-	return phonePageRoute(rt) || rt != nil && rt.Method == http.MethodGet && (rt.Pattern == "/static/" || rt.Disposition == DispPart || rt.HomeScreen)
+	return phonePageRoute(rt) || rt != nil && rt.Method == http.MethodGet && (rt.Versioned || rt.Disposition == DispPart || rt.HomeScreen)
 }
 
 // PhoneError refuses a request on the phone listener before PhoneHandler
@@ -300,6 +305,9 @@ type phonePage struct {
 	Number  string
 	Attempt string
 	Href    string
+	// Manifest: the page answers for PhoneShellPath, and links the web
+	// app manifest; at any other path it doesn't.
+	Manifest bool
 }
 
 func (s *Server) renderPhone(w http.ResponseWriter, status int, p phonePage) {
@@ -316,10 +324,10 @@ func (s *Server) renderPhone(w http.ResponseWriter, status int, p phonePage) {
 // path it asked for when that is a page ("/" otherwise). A strict cookie isn't sent on a navigation another
 // app started; the tap makes it a same-site one. Never an automatic
 // redirect: the tap is what keeps Strict meaning something.
-func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin string, page bool) {
+func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin string, page, manifest bool) {
 	w.route = &phoneGate
 	if !id.Paired {
-		s.renderPhone(w, http.StatusOK, phonePage{Kind: "pair"})
+		s.renderPhone(w, http.StatusOK, phonePage{Kind: "pair", Manifest: manifest})
 		return
 	}
 	href := "/"
@@ -330,7 +338,7 @@ func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin 
 			}
 		}
 	}
-	s.renderPhone(w, http.StatusOK, phonePage{Kind: "tap", Href: href})
+	s.renderPhone(w, http.StatusOK, phonePage{Kind: "tap", Href: href, Manifest: manifest})
 }
 
 // maxPairForm bounds the pairing forms' bodies.

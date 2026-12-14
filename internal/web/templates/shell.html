@@ -1,0 +1,25 @@
+{{/* The local inbox's shell (shell.go; docs/phone-local.md, "As built:
+   1a"). Rendered once: the same bytes for every request and every phone,
+   so nothing per request, per session or per server goes in it. */}}
+{{define "shell"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>pneu</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="pneu">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="/phone/icon.png?v=5484d2dc">
+{{template "phone-launch"}}<link rel="manifest" href="/phone/app/app.webmanifest">
+<link rel="stylesheet" href="{{.CSS}}">
+<script src="{{.JS}}"></script>
+</head>
+<body>
+<main>
+<p>The local inbox isn't built yet, so <a href="/">open the inbox</a> as before.</p>
+</main>
+</body>
+</html>
+{{end}}

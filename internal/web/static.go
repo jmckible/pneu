@@ -34,7 +34,7 @@ type staticFile struct {
 	v string
 }
 
-// staticTable is every file under web/static, built once: the handler and
+// staticTable is every file under web/static but the shell's, built once: the handler and
 // the templates' static func read the same table.
 var staticTable = sync.OnceValues(func() (map[string]*staticFile, error) {
 	sub, err := fs.Sub(assets.Static, "static")
@@ -49,6 +49,9 @@ func buildStatic(static fs.FS) (map[string]*staticFile, error) {
 	err := fs.WalkDir(static, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
+		}
+		if _, shell := shellFiles[p]; shell {
+			return nil
 		}
 		b, err := fs.ReadFile(static, p)
 		if err != nil {

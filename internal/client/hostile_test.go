@@ -404,6 +404,13 @@ func TestRefusedLocally(t *testing.T) {
 		// Service-Worker is refused ahead of everything, /open and the
 		// cookie included (web.WorkerGate); the phone's worker isn't here.
 		{"GET", "/phone/push/worker.js", map[string]string{"Service-Worker": "script"}, 404},
+		// The local inbox's shell is the phone listener's alone.
+		{"GET", "/phone/app/", nil, 404},
+		{"GET", "/phone/app/shell.css?v=0", nil, 404},
+		{"GET", "/phone/app/shell.js?v=0", nil, 404},
+		{"GET", "/phone/app/app.webmanifest", nil, 404},
+		{"GET", "/phone/app/worker.js", nil, 404},
+		{"GET", "/phone/app/worker.js", map[string]string{"Service-Worker": "script"}, 404},
 		{"GET", "/open?nonce=x", map[string]string{"Service-Worker": "script", "Cookie": ""}, 404},
 		{"GET", "/", map[string]string{"Service-Worker": "script", "Cookie": ""}, 404},
 		{"GET", "/t/a/b", map[string]string{"Service-Worker": "script", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, 404},

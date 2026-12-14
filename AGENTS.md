@@ -108,7 +108,8 @@ here does, and a new area rule goes there, not here.
   `/part` agree).
 - Security headers come only from the policy classes (`policy.go`: `app`,
   `compose`, `data`, `part-sandbox`, `part-pdf`, `static-svg`,
-  `phone-pair`, `phone-app`, `phone-compose`, `phone-worker`; `phone-app`
+  `phone-pair`, `phone-app`, `phone-compose`, `phone-worker`,
+  `phone-shell`, `phone-shell-worker`; `phone-app`
   and `phone-compose` are what `app` and `compose` become on the phone
   listener, their `worker-src` the one worker script's absolute URL,
   built from the guard's host; `phone-worker` is `default-src 'none'`,
