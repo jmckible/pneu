@@ -13,6 +13,10 @@
 // new for this run; the DevTools port is the one this Chromium chose and
 // wrote there, never a guessed one.
 //
+// Every new document records, before its scripts run, each service
+// worker call any script makes (register, getRegistration(s),
+// unregister, update) in window.__swCalls, by name.
+//
 // A request is {id, op, ...}: standalone {on} (navigator.standalone true
 // in every new document, before its scripts, or not), navigate {url}
 // (resolves at the main frame's next load), eval {js} (an expression,
@@ -97,6 +101,8 @@ try {
   await must('Network.setCookie', { name: '__Host-pneu-phone', value: cookie, url: origin + '/', secure: true, httpOnly: true, sameSite: 'Strict', path: '/' });
   await must('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   await must('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+
+  await must('Page.addScriptToEvaluateOnNewDocument', { source: fs.readFileSync(new URL('./swcalls.js', import.meta.url), 'utf8') });
 
   let standalone = null;
   const ops = {

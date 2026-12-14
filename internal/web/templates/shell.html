@@ -1,8 +1,11 @@
 {{/* The local inbox's shell (shell.go; docs/phone-local.md, "As built:
    1a" and "As built: 1b"). Rendered once: the same bytes for every
    request and every phone, so nothing per request, per session or per
-   server goes in it; its worker holds their hash. Hidden until shell.js
-   has admitted the launch, and its line is set by shell.js. */}}
+   server goes in it; its worker holds their hash. The fallback, static
+   and mail-free, shows unless shell.js admits the launch (data-admitted
+   on the root, shell.css): a launch it doesn't admit, a script that fails
+   to load or throws, still leaves a link to tap. main shows only then,
+   and its line is set by shell.js. */}}
 {{define "shell"}}<!doctype html>
 <html lang="en">
 <head>
@@ -19,6 +22,10 @@
 <script src="{{.JS}}"></script>
 </head>
 <body>
+<div id="fallback">
+<p>The inbox opens from the server.</p>
+<p><a href="/">Open the inbox</a></p>
+</div>
 <main hidden>
 <p id="launch"></p>
 <p><a href="/">Open the inbox</a></p>

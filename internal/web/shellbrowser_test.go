@@ -67,7 +67,7 @@ func TestShellWorkerBrowser(t *testing.T) {
 				if _, err := exec.LookPath("node"); err != nil {
 					t.Skip("node not installed")
 				}
-				shellChecks(t, func(origin, spki string) (shellDriver, error) { return startChromium(t, bin, origin, spki) })
+				shellChecks(t, "chromium", func(origin, spki string) (shellDriver, error) { return startChromium(t, bin, origin, spki) })
 			case "webkit":
 				webkitInNamespace(t)
 			default:
@@ -230,6 +230,13 @@ type shellRig struct {
 	mu     sync.Mutex
 	srv    *httptest.Server
 	seen   []seenReq
+	// refuse, when set, answers a request it gives a status for with that
+	// status in place of the server: a session gone, a file a later build
+	// no longer has, a script blocked.
+	refuse func(*http.Request) int
+	// hold, when set, keeps every request for the shell's worker script
+	// waiting until it is closed.
+	hold chan struct{}
 }
 
 func newShellRig(t *testing.T) *shellRig {
@@ -247,7 +254,22 @@ func newShellRig(t *testing.T) *shellRig {
 		rig.mu.Lock()
 		rig.seen = append(rig.seen, seenReq{Method: r.Method, Target: r.RequestURI, Mode: r.Header.Get("Sec-Fetch-Mode"), Dest: r.Header.Get("Sec-Fetch-Dest"),
 			Body: string(body), Probe: r.Header.Get("X-Pneu-Probe"), Worker: hasWorkerHeader(r)})
+		refuse, hold := rig.refuse, rig.hold
 		rig.mu.Unlock()
+		if hold != nil && r.URL.Path == PhoneShellWorkerPath {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if refuse != nil {
+			if code := refuse(r); code != 0 {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, http.StatusText(code), code)
+				return
+			}
+		}
 		phone.ServeHTTP(w, r)
 	})
 	rig.serve(ln)
@@ -303,6 +325,28 @@ func (rig *shellRig) spki() string {
 	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
+// setRefuse sets (or with nil, clears) the rig's refusals.
+func (rig *shellRig) setRefuse(f func(*http.Request) int) {
+	rig.mu.Lock()
+	rig.refuse = f
+	rig.mu.Unlock()
+}
+
+// holdWorker keeps requests for the worker script waiting until the
+// function it returns is called.
+func (rig *shellRig) holdWorker() func() {
+	ch := make(chan struct{})
+	rig.mu.Lock()
+	rig.hold = ch
+	rig.mu.Unlock()
+	return func() {
+		rig.mu.Lock()
+		rig.hold = nil
+		rig.mu.Unlock()
+		close(ch)
+	}
+}
+
 // take is what the server has seen since the last take.
 func (rig *shellRig) take() []seenReq {
 	rig.mu.Lock()
@@ -332,6 +376,9 @@ type shellPhone struct {
 	t   *testing.T
 	d   shellDriver
 	rig *shellRig
+	// skip records a capability the engine lacks, by name; in Chromium,
+	// which has them all, it fails the check.
+	skip func(what string, err error)
 }
 
 func (p *shellPhone) do(op string, args map[string]any) json.RawMessage {
@@ -399,6 +446,7 @@ func (p *shellPhone) fromWorker() ([]string, bool) {
 	p.t.Helper()
 	v, err := p.d.do("fromWorker", nil)
 	if err != nil {
+		p.skip("which answers came from the worker (the engine can't say)", err)
 		return nil, false
 	}
 	var out []string
@@ -415,18 +463,25 @@ func (p *shellPhone) loads() int {
 }
 
 // The page's own view of one launch: where it is, what the line says,
-// whether it showed itself, and the files it links.
+// whether the shell or its fallback shows (as drawn, not as marked), the
+// files it links, and every service worker call its scripts made
+// (__swCalls, the drivers' recorder).
 const shellState = `(() => {
   const css = document.querySelector('link[rel=stylesheet]'), js = document.querySelector('script[src]');
-  const line = document.getElementById('launch'), main = document.querySelector('main');
-  return { path: location.pathname, line: line ? line.textContent : null, shown: !!main && !main.hidden,
+  const line = document.getElementById('launch'), main = document.querySelector('main'), fb = document.getElementById('fallback');
+  const drawn = (el) => !!el && getComputedStyle(el).display !== 'none';
+  const link = fb && fb.querySelector('a[href="/"]');
+  return { path: location.pathname, line: line ? line.textContent : null, shown: drawn(main),
+    fallback: drawn(fb) && !!link && drawn(link) && link.textContent === 'Open the inbox',
+    admitted: document.documentElement.hasAttribute('data-admitted'), ready: document.readyState,
     css: css ? css.getAttribute('href') : null, js: js ? js.getAttribute('src') : null, title: document.title,
-    controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller) };
+    controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller), calls: (window.__swCalls || []).slice() };
 })()`
 
 type launch struct {
-	Path, Line, CSS, JS, Title string
-	Shown, Controlled          bool
+	Path, Line, CSS, JS, Title, Ready     string
+	Shown, Fallback, Admitted, Controlled bool
+	Calls                                 []string
 }
 
 func (p *shellPhone) launch() launch {
@@ -438,11 +493,47 @@ func (p *shellPhone) launch() launch {
 	return l
 }
 
-// settled is the launch once its line is drawn.
+// The shell's two lines: a controller at the script's start, or none.
+const (
+	lineInstalled    = "pneu is installed on this phone. Nothing is saved on it yet."
+	lineNotInstalled = "pneu is not installed on this phone yet. Nothing is saved on it yet."
+)
+
+// settled is the launch once its line is drawn: the shell shown, the
+// fallback not.
 func (p *shellPhone) settled() launch {
 	p.t.Helper()
 	p.until("the shell's line", shellState, 10*time.Second, func(v string) bool { return strings.Contains(v, "Nothing is saved") })
-	return p.launch()
+	l := p.launch()
+	if !l.Shown || l.Fallback || !l.Admitted || (l.Line != lineInstalled && l.Line != lineNotInstalled) {
+		p.t.Fatalf("the shell: %+v", l)
+	}
+	return l
+}
+
+// refused is a launch the shell didn't admit, once its document has
+// loaded and its scripts have had time to do anything: the fallback
+// shown, the shell not, and no service worker call from any script.
+func (p *shellPhone) refused() launch {
+	p.t.Helper()
+	p.until("the document loaded", `[location.pathname, document.readyState]`, 10*time.Second, func(v string) bool {
+		return v == `["`+PhoneShellPath+`","complete"]`
+	})
+	time.Sleep(time.Second)
+	l := p.launch()
+	if !l.Fallback || l.Shown || l.Admitted || l.Line != "" || len(l.Calls) != 0 || l.Path != PhoneShellPath {
+		p.t.Fatalf("a launch not admitted: %+v", l)
+	}
+	return l
+}
+
+// navigate is a navigation that may fail (the server stopped): its error
+// text, "" for a load.
+func (p *shellPhone) navigate(path string) string {
+	p.t.Helper()
+	var r struct{ ErrorText string }
+	json.Unmarshal(p.do("navigate", map[string]any{"url": p.rig.origin + path}), &r)
+	return r.ErrorText
 }
 
 // registrations is every registration on the origin, as "scope script"
@@ -459,65 +550,187 @@ func (p *shellPhone) registrations() []string {
 	return out
 }
 
+// registered waits for the registrations to be exactly want.
+func (p *shellPhone) registered(what string, want ...string) {
+	p.t.Helper()
+	w := append([]string{}, want...)
+	slices.Sort(w)
+	b, _ := json.Marshal(w)
+	p.until(what, registrations, 15*time.Second, func(v string) bool { return v == string(b) })
+}
+
+// activeShell is true once the shell's registration has an activated
+// worker and nothing installing or waiting.
+const activeShell = `navigator.serviceWorker.getRegistration('/phone/app/').then(r => !!r && !!r.active && r.active.state === 'activated' && !r.installing && !r.waiting)`
+
+// serving waits for sh's version to be the active one: the
+// registration's worker activated, nothing installing or waiting, and
+// the one shell cache sh's.
+func (p *shellPhone) serving(sh *shellSet) {
+	p.t.Helper()
+	m, err := sh.manifest(p.rig.origin)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.until("the version active", activeShell, 20*time.Second, func(v string) bool { return v == "true" })
+	p.until("its cache alone", `caches.keys()`, 20*time.Second, func(v string) bool { return v == `["pneu-shell-`+m.Version+`"]` })
+	p.until("the version active", activeShell, 20*time.Second, func(v string) bool { return v == "true" })
+}
+
+// controlledBy waits for the page's controller to be the shell's worker.
+func (p *shellPhone) controlledBy(worker string) {
+	p.t.Helper()
+	p.until("the worker in control", `navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL`, 20*time.Second,
+		func(v string) bool { return v == strconv.Quote(worker) })
+}
+
 // policed waits for the page at / to have finished its worker check:
 // notify.js asks for the notifications' state only once its strays are
 // unregistered.
 func (p *shellPhone) policed() {
 	p.t.Helper()
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+	p.saw("the page at / asking for the notifications' state", 15*time.Second, func(r seenReq) bool {
+		return r.Method == "GET" && r.Target == "/phone/notify/state"
+	})
+}
+
+// saw waits for the server to see a request ok holds of, among what it
+// has seen since the last take.
+func (p *shellPhone) saw(what string, wait time.Duration, ok func(seenReq) bool) {
+	p.t.Helper()
+	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		for _, r := range p.rig.take() {
-			if r.Method == "GET" && r.Target == "/phone/notify/state" {
+			if ok(r) {
 				return
 			}
 		}
 	}
-	p.t.Fatal("the page at / never asked for the notifications' state")
+	p.t.Fatalf("the server never saw %s", what)
+}
+
+// sawNone fails if the server has seen a request ok holds of since the
+// last take.
+func (p *shellPhone) sawNone(what string, ok func(seenReq) bool) {
+	p.t.Helper()
+	for _, r := range p.rig.take() {
+		if ok(r) {
+			p.t.Fatalf("the server saw %s: %+v", what, r)
+		}
+	}
+}
+
+func toRoot(r seenReq) bool { return r.Target == "/" }
+
+// cache runs f on this origin's one shell cache, c, in the page: a
+// value, or 'caches <names>' when there isn't exactly one.
+func (p *shellPhone) cache(f string) string {
+	p.t.Helper()
+	return p.value(`caches.keys().then(ks => ks.filter(k => k.startsWith('pneu-shell-'))).then(ks => ks.length !== 1 ? 'caches ' + ks :
+  caches.open(ks[0]).then(c => ` + f + `))`)
 }
 
 // shellChecks runs every check against one engine.
-func shellChecks(t *testing.T, start func(origin, spki string) (shellDriver, error)) {
+func shellChecks(t *testing.T, engine string, start func(origin, spki string) (shellDriver, error)) {
 	rig := newShellRig(t)
 	d, err := start(rig.origin, rig.spki())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.close()
+	chromium := engine == "chromium"
 	v1 := rig.s.currentShell()
-	v2 := later(t, v1, "shell.css", "\n/* a later build */\n")
-	p := &shellPhone{t: t, d: d, rig: rig}
+	v2 := later(t, later(t, v1, "shell.css", "\n/* a later build */\n"), "shell.js", "\n// a later build\n")
 	shellURLs := func(sh *shellSet) (string, string) {
 		return shellAssetURL(sh.files["shell.css"], "shell.css"), shellAssetURL(sh.files["shell.js"], "shell.js")
 	}
 	css1, js1 := shellURLs(v1)
-	css2, _ := shellURLs(v2)
+	css2, js2 := shellURLs(v2)
+	if js2 == js1 || css2 == css1 {
+		t.Fatal("the later build doesn't change both files")
+	}
 	worker := rig.origin + PhoneShellWorkerPath
 	shellReg := rig.origin + PhoneShellPath + " " + worker
-	var touch bool
+	pushReg := rig.origin + PhoneWorkerScope + " " + rig.origin + PhoneWorkerPath
+	var skips []string
+	skip := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if chromium {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !slices.Contains(skips, what) {
+			skips = append(skips, what)
+		}
+	}
 
 	check := func(name string, f func(t *testing.T, p *shellPhone)) {
-		if !t.Run(name, func(t *testing.T) { f(t, &shellPhone{t: t, d: d, rig: rig}) }) {
+		if !t.Run(name, func(t *testing.T) {
+			f(t, &shellPhone{t: t, d: d, rig: rig, skip: func(what string, err error) { skip(t, what, err) }})
+		}) {
 			t.FailNow()
 		}
 	}
-	p.do("standalone", map[string]any{"on": true})
+
+	check("a launch not admitted, with no worker yet, shows the fallback, registers nothing and goes nowhere", func(t *testing.T, p *shellPhone) {
+		// The script blocked: the fallback. First, while no cache holds
+		// the script.
+		p.do("standalone", map[string]any{"on": true})
+		p.rig.setRefuse(func(r *http.Request) int {
+			if r.URL.Path == PhoneShellPath+"shell.js" {
+				return http.StatusNotFound
+			}
+			return 0
+		})
+		p.rig.take()
+		p.open(PhoneShellPath)
+		l := p.refused()
+		p.rig.setRefuse(nil)
+		if l.JS != js1 {
+			t.Fatalf("the script blocked: %+v", l)
+		}
+		var asked bool
+		for _, r := range p.rig.take() {
+			asked = asked || r.Target == js1
+			if toRoot(r) {
+				t.Fatalf("the server saw %+v", r)
+			}
+		}
+		if !asked {
+			t.Fatal("the script wasn't asked for")
+		}
+		if got := p.registrations(); len(got) != 0 {
+			t.Fatalf("registrations %v", got)
+		}
+		// No navigator.standalone.
+		p.do("standalone", map[string]any{"on": false})
+		defer p.do("standalone", map[string]any{"on": true})
+		p.rig.take()
+		p.open(PhoneShellPath)
+		p.refused()
+		p.sawNone("a request to /", toRoot)
+		if got := p.registrations(); len(got) != 0 {
+			t.Fatalf("registrations %v", got)
+		}
+	})
 
 	check("the worker installs and controls the next load", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
-		if l := p.settled(); l.Controlled || !strings.HasPrefix(l.Line, "This launch came from the server.") || !l.Shown || l.CSS != css1 || l.JS != js1 {
+		// The first launch's line is either: a fast install can claim the
+		// page before its script reads the controller.
+		if l := p.settled(); l.CSS != css1 || l.JS != js1 {
 			t.Fatalf("first launch %+v", l)
 		}
-		p.until("the worker in control", `navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL`, 20*time.Second,
-			func(v string) bool { return v == strconv.Quote(worker) })
-		if got := p.registrations(); !slices.Equal(got, []string{shellReg}) {
-			t.Fatalf("registrations %v", got)
-		}
+		p.controlledBy(worker)
+		p.registered("the shell's registration", shellReg)
 		p.rig.take()
+		p.fromWorker()
 		p.open(PhoneShellPath)
 		l := p.settled()
-		if !l.Controlled || !strings.HasPrefix(l.Line, "This launch came from the phone.") || l.CSS != css1 || l.JS != js1 {
+		if !l.Controlled || l.Line != lineInstalled || l.CSS != css1 || l.JS != js1 {
 			t.Fatalf("second launch %+v", l)
 		}
-		if got, ok := p.fromWorker(); ok && !slices.Equal(got, []string{rig.origin + PhoneShellPath, rig.origin + css1, rig.origin + js1}) {
+		want := []string{rig.origin + PhoneShellPath, rig.origin + css1, rig.origin + js1}
+		slices.Sort(want)
+		if got, ok := p.fromWorker(); ok && !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 			t.Fatalf("the worker answered %v", got)
 		}
 		for _, r := range p.rig.take() {
@@ -531,74 +744,129 @@ func shellChecks(t *testing.T, start func(origin, spki string) (shellDriver, err
 		p.rig.stop()
 		defer p.rig.start()
 		p.open(PhoneShellPath)
-		if l := p.settled(); !l.Controlled || !l.Shown || !strings.HasPrefix(l.Line, "This launch came from the phone.") || l.CSS != css1 || l.JS != js1 {
+		if l := p.settled(); !l.Controlled || l.Line != lineInstalled || l.CSS != css1 || l.JS != js1 {
 			t.Fatalf("offline launch %+v", l)
 		}
 	})
 
-	check("a cache entry replaced with other bytes is never served", func(t *testing.T, p *shellPhone) {
+	tamper := func(p *shellPhone, url, body, ctype string) {
+		p.t.Helper()
+		if v := p.cache(fmt.Sprintf(`c.put(%q, new Response(%q, { headers: { 'Content-Type': %q } })).then(() => 'ok')`, url, body, ctype)); v != `"ok"` {
+			p.t.Fatalf("tamper %s: %s", url, v)
+		}
+	}
+	cached := func(p *shellPhone, url string) string {
+		p.t.Helper()
+		return p.cache(fmt.Sprintf(`c.match(%q).then(r => r ? r.text() : 'absent')`, url))
+	}
+	check("a cache entry replaced with other bytes is never served, and is repaired", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
 		p.settled()
 		// Script in the origin writes the cache: other bytes at a URL the
-		// worker answers.
-		tamper := func(url, body, ctype string) {
-			js := fmt.Sprintf(`caches.keys().then(ks => ks.filter(k => k.startsWith('pneu-shell-'))).then(ks => ks.length !== 1 ? 'caches ' + ks :
-  caches.open(ks[0]).then(c => c.put(%q, new Response(%q, { headers: { 'Content-Type': %q } }))).then(() => 'ok'))`, url, body, ctype)
-			if v := p.value(js); v != `"ok"` {
-				t.Fatalf("tamper %s: %s", url, v)
-			}
-		}
-		tamper(rig.origin+js1, "document.title = 'tampered';", "text/javascript")
+		// worker answers. The server up: the listed bytes fetched, put
+		// back, and the launch from the phone.
+		const bad = "document.title = 'tampered';"
+		tamper(p, rig.origin+js1, bad, "text/javascript")
 		p.rig.take()
 		p.open(PhoneShellPath)
-		if l := p.settled(); l.Title == "tampered" || !l.Shown || !l.Controlled || l.JS != js1 {
+		if l := p.settled(); l.Title == "tampered" || !l.Controlled || l.JS != js1 {
 			t.Fatalf("the script, the server up: %+v", l)
 		}
-		var targets []string
-		for _, r := range p.rig.take() {
-			targets = append(targets, r.Target)
+		p.saw("the script fetched again", time.Second, func(r seenReq) bool { return r.Target == js1 })
+		if v := cached(p, rig.origin+js1); strings.Contains(v, "tampered") || v == `"absent"` {
+			t.Fatalf("the entry wasn't put back: %s", v)
 		}
-		if !slices.Contains(targets, js1) {
-			t.Fatalf("the script wasn't fetched from the server: %v", targets)
-		}
-		// The server down: the document from the phone, the script an
-		// error, so the shell never shows itself.
+		// The server down: the version isn't whole and can't be made so,
+		// so the launch goes to the network, which fails; never the
+		// tampered script.
+		// (From a blank page: WebKit keeps the last document when a load
+		// fails.)
+		tamper(p, rig.origin+js1, bad, "text/javascript")
 		p.rig.stop()
-		p.open(PhoneShellPath)
-		time.Sleep(time.Second)
+		p.do("navigate", map[string]any{"url": "about:blank"})
+		errText := p.navigate(PhoneShellPath)
 		l := p.launch()
 		p.rig.start()
-		if l.Title == "tampered" || l.Shown || l.Line != "" || !l.Controlled || l.JS != js1 {
-			t.Fatalf("the script, the server down: %+v", l)
+		if errText == "" || l.Title == "tampered" || l.Shown {
+			t.Fatalf("the script, the server down (%s): %+v", errText, l)
 		}
-		// The document: from the server, as the request was.
-		tamper(rig.origin+PhoneShellPath, "<!doctype html><title>tampered</title>", "text/html")
+		// The registration stayed: the next launch online is the phone's.
+		p.open(PhoneShellPath)
+		if l := p.settled(); !l.Controlled || l.Line != lineInstalled || l.Title == "tampered" {
+			t.Fatalf("online again: %+v", l)
+		}
+		p.registered("the registration kept", shellReg)
+		// The document: the listed bytes from the server, put back.
+		tamper(p, rig.origin+PhoneShellPath, "<!doctype html><title>tampered</title>", "text/html")
 		p.rig.take()
 		p.open(PhoneShellPath)
-		if l := p.settled(); l.Title == "tampered" || !l.Shown || l.JS != js1 {
+		if l := p.settled(); l.Title == "tampered" || !l.Controlled || l.JS != js1 {
 			t.Fatalf("the document, the server up: %+v", l)
 		}
-		var nav bool
-		for _, r := range p.rig.take() {
-			nav = nav || r.Target == PhoneShellPath && r.Mode == "navigate"
-		}
-		if !nav {
-			t.Fatal("the document wasn't fetched from the server")
+		p.saw("the document fetched again", time.Second, func(r seenReq) bool { return r.Target == PhoneShellPath })
+		if v := cached(p, rig.origin+PhoneShellPath); strings.Contains(v, "tampered") || v == `"absent"` {
+			t.Fatalf("the document wasn't put back: %s", v)
 		}
 	})
 
-	check("requests the shell makes elsewhere, and a navigation to /, reach the server untouched", func(t *testing.T, p *shellPhone) {
-		// Put back what the last check took: a cache of this version
-		// with its own bytes (the worker installs it again on a new
-		// version; here the page's own fetches through the worker do).
+	stray := `navigator.serviceWorker.register('/phone/app/worker.js', { scope: '/phone/app/x/' }).then(() => 'ok', e => String(e))`
+	strayReg := rig.origin + "/phone/app/x/ " + worker
+	check("a real push registration and the shell's survive the shell and /, and a third is removed by each", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
 		p.settled()
-		restore := fmt.Sprintf(`caches.keys().then(ks => caches.open(ks.find(k => k.startsWith('pneu-shell-')))).then(c =>
-  Promise.all([%q, %q].map(u => fetch(u).then(r => r.arrayBuffer()).then(b => c.put(u, new Response(b)))))).then(() => 'ok')`,
-			rig.origin+js1, rig.origin+PhoneShellPath)
-		if v := p.value(restore); v != `"ok"` {
-			t.Fatalf("restore: %s", v)
+		if v := p.value(`navigator.serviceWorker.register('/phone/push/worker.js', { scope: '/phone/push/', updateViaCache: 'none' }).then(() => 'ok', e => String(e))`); v != `"ok"` {
+			t.Fatalf("the push worker: %s", v)
 		}
+		p.until("the push worker active", `navigator.serviceWorker.getRegistration('/phone/push/').then(r => !!(r && r.active && !r.installing && !r.waiting))`,
+			15*time.Second, func(v string) bool { return v == "true" })
+		p.registered("both", pushReg, shellReg)
+		addStray := func() {
+			p.open(PhoneShellPath)
+			p.settled()
+			if v := p.value(stray); v != `"ok"` {
+				t.Fatalf("register by hand: %s", v)
+			}
+			p.until("the third registration", registrations, 10*time.Second, func(v string) bool { return strings.Contains(v, strayReg) })
+		}
+		// A page at / whose notify.js didn't load: app.js does the check,
+		// and keeps both pairs. First, before / has ever loaded here, so
+		// no cache holds notify.js.
+		addStray()
+		p.rig.setRefuse(func(r *http.Request) int {
+			if r.URL.Path == "/static/notify.js" {
+				return http.StatusNotFound
+			}
+			return 0
+		})
+		p.rig.take()
+		p.open("/")
+		p.until("app.js's line", `document.body.textContent.includes('A service worker was removed from this app')`, 15*time.Second,
+			func(v string) bool { return v == "true" })
+		p.rig.setRefuse(nil)
+		if v := p.value(`[!!window.Pneu && !!window.Pneu.notify, 'phone' in document.body.dataset]`); v != "[false,true]" {
+			t.Fatalf("not app.js's check: %s", v)
+		}
+		p.registered("both after app.js's check", pushReg, shellReg)
+		time.Sleep(time.Second)
+		p.registered("both, a second later", pushReg, shellReg)
+		// (Each check is over once the third has gone; a second look a
+		// second later sees nothing else removed after it.)
+		for _, where := range []string{PhoneShellPath, "/", PhoneShellPath} {
+			addStray()
+			p.open(where)
+			p.registered("both, and the third removed, after "+where, pushReg, shellReg)
+			time.Sleep(time.Second)
+			p.registered("both, a second later, after "+where, pushReg, shellReg)
+		}
+		if v := p.value(`navigator.serviceWorker.getRegistration('/phone/push/').then(r => r.unregister())`); v != "true" {
+			t.Fatalf("unregister the push worker: %s", v)
+		}
+		p.registered("the shell's alone", shellReg)
+	})
+
+	check("requests the shell makes elsewhere, and other navigations, reach the server untouched", func(t *testing.T, p *shellPhone) {
+		p.open(PhoneShellPath)
+		p.settled()
 		p.rig.take()
 		p.fromWorker()
 		calls := `Promise.all([
@@ -636,6 +904,17 @@ func shellChecks(t *testing.T, start func(origin, spki string) (shellDriver, err
 		if got, ok := p.fromWorker(); ok && len(got) > 0 {
 			t.Fatalf("the worker answered %v", got)
 		}
+		// Every other navigation under the worker's scope, online: the
+		// server's, as a navigation.
+		for _, path := range []string{PhoneShellPath + "?x=1", PhoneShellPath + "sub", PhoneShellPath + "sub/", PhoneShellPath + "index.html"} {
+			p.rig.take()
+			p.navigate(path)
+			p.saw("a navigation to "+path, 5*time.Second, func(r seenReq) bool { return r.Target == path && r.Mode == "navigate" })
+			if got, ok := p.fromWorker(); ok && len(got) > 0 {
+				t.Fatalf("%s: the worker answered %v", path, got)
+			}
+		}
+		p.rig.take()
 		p.open("/")
 		if got, ok := p.fromWorker(); ok && len(got) > 0 {
 			t.Fatalf("the worker answered %v", got)
@@ -649,52 +928,37 @@ func shellChecks(t *testing.T, start func(origin, spki string) (shellDriver, err
 		}
 	})
 
-	check("a page at / leaves the shell's registration in place", func(t *testing.T, p *shellPhone) {
-		p.rig.take()
-		p.open("/")
-		p.policed()
-		if got := p.registrations(); !slices.Equal(got, []string{shellReg}) {
-			t.Fatalf("registrations after /: %v", got)
-		}
-	})
-
-	stray := `navigator.serviceWorker.register('/phone/app/worker.js', { scope: '/phone/app/x/' }).then(() => 'ok', e => String(e))`
-	strayReg := rig.origin + "/phone/app/x/ " + worker
-	check("a third registration made by hand is removed by the shell and by a page at /", func(t *testing.T, p *shellPhone) {
-		for _, where := range []string{PhoneShellPath, "/"} {
-			p.open(PhoneShellPath)
-			p.settled()
-			if v := p.value(stray); v != `"ok"` {
-				t.Fatalf("register by hand: %s", v)
-			}
-			p.until("the third registration", registrations, 10*time.Second, func(v string) bool { return strings.Contains(v, strayReg) })
-			p.rig.take()
-			p.open(where)
-			if where == "/" {
-				p.policed()
-			}
-			p.until("the third registration removed from "+where, registrations, 10*time.Second, func(v string) bool {
-				return v == `[`+strconv.Quote(shellReg)+`]`
-			})
-		}
-	})
-
-	check("a new version takes over and the page reloads once, not under a finger", func(t *testing.T, p *shellPhone) {
+	check("a new build is found by a plain launch, takes over, and the page reloads once, not under a finger", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
-		if l := p.settled(); !l.Controlled || l.CSS != css1 {
+		if l := p.settled(); !l.Controlled || l.CSS != css1 || l.JS != js1 {
 			t.Fatalf("before: %+v", l)
 		}
-		time.Sleep(2500 * time.Millisecond) // past the browser's own update check
+		// The server moves to v2. Its worker script is held, so the finger
+		// can be down before the new version can take over; nothing here
+		// calls update(): the launch does.
+		release := p.rig.holdWorker()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		p.rig.s.shell.Store(v2)
+		p.rig.take()
+		p.open(PhoneShellPath)
+		if l := p.settled(); !l.Controlled || l.CSS != css1 || l.JS != js1 {
+			t.Fatalf("the launch: %+v", l)
+		}
+		p.saw("the worker script asked for", 10*time.Second, func(r seenReq) bool { return r.Target == PhoneShellWorkerPath })
 		if v := p.value(`(window.__changed = false, navigator.serviceWorker.addEventListener('controllerchange', () => { window.__changed = true; }), 'ok')`); v != `"ok"` {
 			t.Fatal(v)
 		}
 		_, err := p.d.do("touch", map[string]any{"phase": "start"})
-		touch = err == nil
+		touch := err == nil
 		if !touch {
-			p.t.Logf("skipped: the finger (%v)", err)
+			p.skip("the finger (the engine has no touch input)", err)
 		}
-		p.rig.s.shell.Store(v2)
-		p.value(`navigator.serviceWorker.getRegistration('/phone/app/').then(r => r.update()).then(() => 'ok', e => String(e))`)
+		release()
+		release = nil
 		if touch {
 			for end := time.Now().Add(20 * time.Second); ; time.Sleep(150 * time.Millisecond) {
 				if p.loads() > 1 {
@@ -714,15 +978,15 @@ func shellChecks(t *testing.T, start func(origin, spki string) (shellDriver, err
 			}
 			p.do("touch", map[string]any{"phase": "end"})
 		}
-		p.until("the reload", `document.querySelector('link[rel=stylesheet]').getAttribute('href')`, 20*time.Second,
-			func(v string) bool { return v == strconv.Quote(css2) })
+		p.until("the reload", `document.querySelector('script[src]').getAttribute('src')`, 20*time.Second,
+			func(v string) bool { return v == strconv.Quote(js2) })
 		l := p.settled()
 		time.Sleep(3 * time.Second)
-		if n := p.loads(); n != 2 || !l.Controlled || l.CSS != css2 {
+		if n := p.loads(); n != 2 || !l.Controlled || l.CSS != css2 || l.JS != js2 {
 			t.Fatalf("after: %d loads (the launch and one reload), %+v", n, l)
 		}
 		p.open(PhoneShellPath)
-		if l := p.settled(); !l.Controlled || l.CSS != css2 || !strings.HasPrefix(l.Line, "This launch came from the phone.") {
+		if l := p.settled(); !l.Controlled || l.CSS != css2 || l.JS != js2 || l.Line != lineInstalled {
 			t.Fatalf("the next launch: %+v", l)
 		}
 		var names []string
@@ -738,64 +1002,187 @@ func shellChecks(t *testing.T, start func(origin, spki string) (shellDriver, err
 		v3.files["shell.js"] = &bad
 		_, js3 := shellURLs(v3)
 		p.rig.s.shell.Store(v3)
-		p.rig.take()
-		for range 2 {
+		defer p.rig.s.shell.Store(v2)
+		for i := range 2 {
+			p.rig.take()
 			p.open(PhoneShellPath)
-			if l := p.settled(); !l.Controlled || l.CSS != css2 {
+			if l := p.settled(); !l.Controlled || l.CSS != css2 || l.JS != js2 {
 				t.Fatalf("launch: %+v", l)
 			}
-			p.value(`navigator.serviceWorker.getRegistration('/phone/app/').then(r => r.update()).then(() => 'ok', e => String(e))`)
+			if i == 0 {
+				p.saw("the bad version's file asked for", 10*time.Second, func(r seenReq) bool { return r.Target == js3 })
+			} else {
+				time.Sleep(time.Second)
+			}
 			p.until("the install over", `navigator.serviceWorker.getRegistration('/phone/app/').then(r => !r.installing && !r.waiting)`, 20*time.Second,
 				func(v string) bool { return v == "true" })
-		}
-		var asked bool
-		for _, r := range p.rig.take() {
-			asked = asked || r.Target == js3
-		}
-		if !asked {
-			t.Fatal("the bad version's file was never asked for")
 		}
 		if n := p.loads(); n != 1 {
 			t.Fatalf("%d loads", n)
 		}
-		if got := p.registrations(); !slices.Equal(got, []string{shellReg}) {
-			t.Fatalf("registrations %v", got)
+		p.registered("the shell's registration", shellReg)
+		var names []string
+		if err := p.eval(`caches.keys()`, &names); err != nil || len(names) != 1 {
+			t.Fatalf("caches %v %v", names, err)
 		}
 		p.rig.stop()
 		defer p.rig.start()
 		p.open(PhoneShellPath)
-		if l := p.settled(); !l.Controlled || l.CSS != css2 || !l.Shown {
+		if l := p.settled(); !l.Controlled || l.CSS != css2 || l.JS != js2 {
 			t.Fatalf("offline: %+v", l)
 		}
 	})
 
-	check("without navigator.standalone, or from another origin, the shell goes to /", func(t *testing.T, p *shellPhone) {
-		p.rig.s.shell.Store(v2)
-		p.do("standalone", map[string]any{"on": false})
+	check("a version stranded by a lost entry and a server on a later build: the next launch is the later shell, the one after from the phone", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
-		p.until("off to /", `[location.pathname, location.search]`, 10*time.Second, func(v string) bool { return v == `["/",""]` })
-		if v := p.value(`'phone' in document.body.dataset`); v != "true" {
-			t.Fatalf("/ isn't the phone's page: %s", v)
+		if l := p.settled(); !l.Controlled || l.JS != js2 {
+			t.Fatalf("before: %+v", l)
 		}
-		p.do("standalone", map[string]any{"on": true})
-		// A link on another origin (another port: same-site, which the
-		// server would refuse; the worker answers it, and the shell
-		// leaves).
-		elsewhere := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!doctype html><title>elsewhere</title><a id="go" href="%s%s">go</a>`, p.rig.origin, PhoneShellPath)
-		}))
-		elsewhere.EnableHTTP2 = true
-		elsewhere.StartTLS()
-		defer elsewhere.Close()
-		p.do("navigate", map[string]any{"url": elsewhere.URL + "/"})
-		p.value(`(document.getElementById('go').click(), 'ok')`)
-		p.until("from elsewhere to /", `[location.origin, location.pathname, document.referrer]`, 10*time.Second, func(v string) bool {
-			return v == fmt.Sprintf(`[%q,"/",""]`, p.rig.origin)
-		})
+		if v := p.cache(fmt.Sprintf(`c.delete(%q)`, rig.origin+js2)); v != "true" {
+			t.Fatalf("delete the script's entry: %s", v)
+		}
+		v4 := later(t, v2, "shell.js", "\n// a fourth build\n")
+		css4, js4 := shellURLs(v4)
+		p.rig.s.shell.Store(v4)
+		p.open(PhoneShellPath)
+		p.until("the later shell", `document.querySelector('script[src]') && document.querySelector('script[src]').getAttribute('src')`, 20*time.Second,
+			func(v string) bool { return v == strconv.Quote(js4) })
+		if l := p.settled(); l.CSS != css4 || l.JS != js4 {
+			t.Fatalf("the launch: %+v", l)
+		}
+		// The later version installs and takes the page, which is its
+		// own already. (Chromium brings the retired registration back
+		// when the page registers, its old worker active until the later
+		// one installs: the later version's cache is what says it has.)
+		p.serving(v4)
+		p.controlledBy(worker)
+		if l := p.settled(); l.JS != js4 {
+			t.Fatalf("the later version: %+v", l)
+		}
+		p.registered("the later shell's registration", shellReg)
+		p.rig.stop()
+		defer p.rig.start()
+		p.open(PhoneShellPath)
+		if l := p.settled(); !l.Controlled || l.Line != lineInstalled || l.CSS != css4 || l.JS != js4 {
+			t.Fatalf("the launch after, offline: %+v", l)
+		}
 	})
-	if !touch {
-		t.Log("skipped: the finger part of the new version's check (the engine has no touch input)")
+
+	check("with only the caches emptied, one launch online makes the version whole, and the next launches offline", func(t *testing.T, p *shellPhone) {
+		p.open(PhoneShellPath)
+		p.settled()
+		if v := p.value(`caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))).then(() => caches.keys()).then(ks => ks.length)`); v != "0" {
+			t.Fatalf("caches left: %s", v)
+		}
+		p.open(PhoneShellPath)
+		l := p.settled()
+		if !l.Controlled {
+			t.Fatalf("online: %+v", l)
+		}
+		p.rig.stop()
+		defer p.rig.start()
+		p.open(PhoneShellPath)
+		if m := p.settled(); !m.Controlled || m.Line != lineInstalled || m.JS != l.JS || m.CSS != l.CSS {
+			t.Fatalf("offline: %+v", m)
+		}
+	})
+
+	check("a worker whose files the server refuses retires, and the next navigation is the server's", func(t *testing.T, p *shellPhone) {
+		for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+			p.open(PhoneShellPath)
+			p.settled()
+			p.controlledBy(worker)
+			cur := p.launch()
+			if v := p.cache(fmt.Sprintf(`c.delete(%q)`, rig.origin+cur.CSS)); v != "true" {
+				t.Fatalf("delete the stylesheet's entry: %s", v)
+			}
+			p.rig.setRefuse(func(r *http.Request) int {
+				if strings.HasPrefix(r.URL.Path, PhoneShellPath) && r.URL.Path != PhoneShellWorkerPath {
+					return code
+				}
+				return 0
+			})
+			p.navigate(PhoneShellPath)
+			p.registered(fmt.Sprintf("%d: no registration", code))
+			p.rig.take()
+			p.fromWorker()
+			p.navigate(PhoneShellPath)
+			p.saw(fmt.Sprintf("%d: the next launch as a navigation", code), 5*time.Second, func(r seenReq) bool {
+				return r.Target == PhoneShellPath && r.Mode == "navigate"
+			})
+			if got, ok := p.fromWorker(); ok && len(got) > 0 {
+				t.Fatalf("%d: the worker answered %v", code, got)
+			}
+			// The refusal over, the shell registers again, and the launch
+			// after is the phone's.
+			p.rig.setRefuse(nil)
+			p.open(PhoneShellPath)
+			p.settled()
+			p.controlledBy(worker)
+			p.open(PhoneShellPath)
+			if l := p.settled(); !l.Controlled || l.Line != lineInstalled {
+				t.Fatalf("%d: the launch after: %+v", code, l)
+			}
+			if got := p.registrations(); !slices.Equal(got, []string{shellReg}) {
+				if chromium {
+					t.Fatalf("%d: registrations %v", code, got)
+				}
+				// WebKitGTK hands the retired registration back to the
+				// page's register(), and serves from it, but lists it no
+				// more.
+				t.Logf("note: %d: the shell's registration serves, but getRegistrations lists %v", code, got)
+			}
+		}
+	})
+
+	check("a launch not admitted that the worker answers shows the fallback, registers nothing and goes nowhere", func(t *testing.T, p *shellPhone) {
+		// No navigator.standalone.
+		p.do("standalone", map[string]any{"on": false})
+		defer p.do("standalone", map[string]any{"on": true})
+		p.rig.take()
+		p.fromWorker()
+		p.open(PhoneShellPath)
+		if l := p.refused(); !l.Controlled {
+			t.Fatalf("not the worker's: %+v", l)
+		}
+		if got, ok := p.fromWorker(); ok && !slices.Contains(got, rig.origin+PhoneShellPath) {
+			t.Fatalf("the worker didn't answer the launch: %v", got)
+		}
+		p.sawNone("a request to /", toRoot)
+		// A link on another origin (another port: same-site, which the
+		// server would refuse; the worker answers it): with a referrer,
+		// the Home Screen app or not; with none, not the app.
+		for _, c := range []struct {
+			rel        string
+			standalone bool
+		}{{"", true}, {"noreferrer", false}} {
+			p.do("standalone", map[string]any{"on": c.standalone})
+			elsewhere := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				fmt.Fprintf(w, `<!doctype html><title>elsewhere</title><a id="go" rel="%s" href="%s%s">go</a>`, c.rel, p.rig.origin, PhoneShellPath)
+			}))
+			elsewhere.EnableHTTP2 = true
+			elsewhere.StartTLS()
+			p.do("navigate", map[string]any{"url": elsewhere.URL + "/"})
+			p.rig.take()
+			p.value(`(document.getElementById('go').click(), 'ok')`)
+			ref := ""
+			if c.rel == "" {
+				ref = elsewhere.URL + "/"
+			}
+			p.until("the link followed", `[location.origin, location.pathname, document.referrer]`, 10*time.Second, func(v string) bool {
+				return v == fmt.Sprintf(`[%q,%q,%q]`, p.rig.origin, PhoneShellPath, ref)
+			})
+			l := p.refused()
+			elsewhere.Close()
+			if !l.Controlled {
+				t.Fatalf("rel %q: not the worker's: %+v", c.rel, l)
+			}
+			p.sawNone("a request to /", toRoot)
+		}
+	})
+	for _, s := range skips {
+		t.Logf("skipped: %s", s)
 	}
 }
 
@@ -872,7 +1259,7 @@ func insideNamespace(t *testing.T) {
 			break
 		}
 	}
-	shellChecks(t, func(origin, _ string) (shellDriver, error) {
+	shellChecks(t, "webkit", func(origin, _ string) (shellDriver, error) {
 		cmd := exec.Command("python3", "-I", "../../scripts/shellworker.py", origin, phoneToken)
 		cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + run, "XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "XDG_DATA_HOME=" + filepath.Join(home, ".local/share"),

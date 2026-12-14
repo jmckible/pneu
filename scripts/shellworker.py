@@ -11,6 +11,9 @@ testdata/hostile/run.sh runs WebKit. origin is the test's phone listener
 (https://127.0.0.1:<port>), whose certificate errors are ignored; every
 other host goes to a proxy that isn't there. The data is ephemeral.
 
+Every new document records, before its scripts run, each service worker
+call any script makes in window.__swCalls (scripts/swcalls.js).
+
 A request is {id, op, ...}: standalone {on} (navigator.standalone true in
 every new document, before its scripts, or not), navigate {url} (answers
 at the main frame's next finished load), eval {js} (an expression,
@@ -58,6 +61,15 @@ window.add(view)
 window.show_all()
 
 STANDALONE = "Object.defineProperty(Navigator.prototype, 'standalone', { get() { return true; }, configurable: true });"
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "swcalls.js"), encoding="utf-8") as f:
+    SWCALLS = f.read()
+
+
+def user_script(src):
+    return WebKit2.UserScript.new(src, WebKit2.UserContentInjectedFrames.TOP_FRAME, WebKit2.UserScriptInjectionTime.START, None, None)
+
+
+content.add_script(user_script(SWCALLS))
 state = {"loads": 0, "nav": None, "failed": None, "timer": 0}
 
 
@@ -120,9 +132,9 @@ def handle(req):
     rid, op = req.get("id"), req.get("op")
     if op == "standalone":
         content.remove_all_scripts()
+        content.add_script(user_script(SWCALLS))
         if req.get("on"):
-            content.add_script(WebKit2.UserScript.new(STANDALONE, WebKit2.UserContentInjectedFrames.TOP_FRAME,
-                                                      WebKit2.UserScriptInjectionTime.START, None, None))
+            content.add_script(user_script(STANDALONE))
         answer(rid)
     elif op == "navigate":
         state["loads"], state["failed"], state["nav"] = 0, None, rid

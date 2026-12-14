@@ -78,9 +78,9 @@ func TestPhoneShell(t *testing.T) {
 		`<link rel="manifest" href="/phone/app/app.webmanifest">`,
 		`<link rel="stylesheet" href="/phone/app/shell.css?v=` + files["shell.css"].sum + `">`,
 		`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>`,
+		`<div id="fallback">` + "\n<p>The inbox opens from the server.</p>\n" + `<p><a href="/">Open the inbox</a></p>` + "\n</div>",
 		`<main hidden>`,
 		`<p id="launch"></p>`,
-		`<a href="/">Open the inbox</a>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the shell lacks %s", want)
@@ -397,6 +397,30 @@ func TestShellWorkerManifest(t *testing.T) {
 		t.Errorf("another origin: %v %v", other.Version, err)
 	}
 
+	// The worker script's own headers are part of the version: a repaired
+	// policy is new script bytes, which the browser installs.
+	own, err := classHeaders(PolicyPhoneShellWorker, phoneOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mw, err := sh.manifestWith(phoneOrigin, own); err != nil || mw.Version != m.Version {
+		t.Errorf("the version isn't made with the worker's own headers: %v", err)
+	}
+	ownHeaders := http.Header{}
+	for _, kv := range own {
+		ownHeaders.Add(kv[0], kv[1])
+	}
+	if ownHeaders.Get("Content-Security-Policy") != phoneShellWorkerCSP || ownHeaders.Get(PolicyHeader) != string(PolicyPhoneShellWorker) {
+		t.Errorf("the worker's own headers %v", ownHeaders)
+	}
+	for i := range own {
+		changed := slices.Clone(own)
+		changed[i][1] += " "
+		if mw, err := sh.manifestWith(phoneOrigin, changed); err != nil || mw.Version == m.Version {
+			t.Errorf("%s changed: the same version", own[i][0])
+		}
+	}
+
 	// A changed byte in any shell file: a new version, the document and
 	// that file hashed again, and the old URL no longer served.
 	for _, name := range slices.Sorted(maps.Keys(shellFiles)) {
@@ -461,9 +485,12 @@ func TestShellWorkerScript(t *testing.T) {
 		t.Errorf("listeners %v", got)
 	}
 	if n := strings.Count(code, "fetch("); n != 2 ||
-		!strings.Contains(code, "fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' })") ||
-		!strings.Contains(code, "if (!buf) return fetch(request);") {
+		!strings.Contains(code, "fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual' })") ||
+		!strings.Contains(code, "  return fetch(request);\n}") {
 		t.Errorf("fetch( %d times, or not as listed", n)
+	}
+	if strings.Count(code, ".unregister()") != 1 || strings.Count(code, ".update()") != 1 {
+		t.Error("the worker unregisters or updates more than once")
 	}
 	for _, want := range []string{
 		"if (r.method !== 'GET') return;",
@@ -476,7 +503,13 @@ func TestShellWorkerScript(t *testing.T) {
 		"n.indexOf(PREFIX) === 0 && n !== CACHE",
 		"await self.skipWaiting();",
 		"await self.clients.claim();",
-		"if (!buf) return Response.error();",
+		"if (!r.buf) return Response.error();",
+		"if (r.buf) await store(url, r.buf);",
+		"if (v.doc) return new Response(v.doc,",
+		"if (v === WRONG) {",
+		"await self.registration.unregister();",
+		"e.waitUntil(answered.then(checkUpdate, checkUpdate));",
+		"try { await caches.delete(CACHE); }",
 		"[['Content-Type', SHELL.document.type]].concat(SHELL.document.headers)",
 		"[['Content-Type', f.type], ['Cache-Control', 'no-store'], ['X-Content-Type-Options', 'nosniff']]",
 	} {
@@ -541,8 +574,9 @@ func TestWorkerPairsAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := stripComments(string(b))
-	for _, bad := range []string{"location.hash", "location.search", "location.href", "location.pathname", "innerHTML", "outerHTML", "insertAdjacentHTML",
-		"document.write", "fetch(", "XMLHttpRequest", "indexedDB", "localStorage", "caches", "eval", "Function("} {
+	for _, bad := range []string{"location.hash", "location.search", "location.href", "location.pathname", "location.replace", "location.assign",
+		"location =", "window.open", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "fetch(", "XMLHttpRequest", "indexedDB",
+		"localStorage", "caches", "eval", "Function(", ".hidden"} {
 		if strings.Contains(code, bad) {
 			t.Errorf("shell.js says %q", bad)
 		}
@@ -551,7 +585,6 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"if (navigator.standalone !== true) return false;",
 		"if (ref === '') return true;",
 		"return new URL(ref).origin === origin;",
-		"location.replace('/');",
 		"var SHELL_WORKER = WORKER_PAIRS[1];",
 		"sw.register(SHELL_WORKER[0], { scope: SHELL_WORKER[1], updateViaCache: 'none' })",
 		"return reg.update();",
@@ -561,6 +594,11 @@ func TestWorkerPairsAgree(t *testing.T) {
 		if !strings.Contains(code, want) {
 			t.Errorf("shell.js lacks %q", want)
 		}
+	}
+	// Refused, it returns before anything else; admitted, its first act
+	// is the mark shell.css shows main from.
+	if !regexp.MustCompile(`if \(!admitted\(\)\) return;\s*document\.documentElement\.setAttribute\('data-admitted', ''\);`).MatchString(code) {
+		t.Error("shell.js doesn't mark the root right after admitting")
 	}
 	if strings.Count(code, ".register(") != 1 {
 		t.Error("shell.js registers more than its own worker")

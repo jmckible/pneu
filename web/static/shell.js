@@ -1,16 +1,21 @@
 // The local inbox's shell (docs/phone-local.md, "The design" and "As
-// built: 1b"). Mail-free: it says whether this launch came from the phone
+// built: 1b"). Mail-free: it says whether pneu is installed on this phone
 // and links the inbox. Nothing is stored yet.
 //
 // A worker can't see where a navigation came from, so the shell does the
-// part of admission the server did: it shows itself only as the Home
-// Screen app (navigator.standalone) with no referrer or its own origin's,
-// and reads nothing from the URL's query or fragment. Otherwise it goes to
-// /, which the server admits or refuses as today.
+// part of admission the server did: it admits only the Home Screen app
+// (navigator.standalone) with no referrer or its own origin's, and reads
+// nothing from the URL's query or fragment. A launch it doesn't admit
+// gets nothing from this script: no line, no worker check, no
+// registration, and never a redirect. The document's static fallback, a
+// link to /, stands. The worker may have answered this launch without
+// the server seeing it, so sending it on to / by script would turn a
+// cross-site navigation into a same-origin one; the tap is what keeps
+// Strict meaning something (docs/agents/phone.md).
 //
-// Then the worker check (as notify.js and app.js do it): every
-// registration that isn't exactly one of WORKER_PAIRS in every slot it
-// has is unregistered, before the shell registers its own and asks it to
+// An admitted launch: the worker check (as notify.js and app.js do it),
+// every registration that isn't exactly one of WORKER_PAIRS in every slot
+// it has unregistered, before the shell registers its own and asks it to
 // update. A new worker taking control reloads the page, never under a
 // finger, so one version's document never runs another's files.
 (function () {
@@ -30,10 +35,11 @@
     if (ref === '') return true;
     try { return new URL(ref).origin === origin; } catch (e) { return false; }
   }
-  if (!admitted()) {
-    location.replace('/');
-    return;
-  }
+  if (!admitted()) return;
+  // This script blocks the parser in the head, so the mark is on the root
+  // before the body is parsed: shell.css shows main and hides the
+  // fallback from it, with no frame of either drawn first.
+  document.documentElement.setAttribute('data-admitted', '');
 
   var sw = navigator.serviceWorker || null;
   var served = !!(sw && sw.controller);
@@ -77,7 +83,9 @@
   if (sw && typeof sw.getRegistrations === 'function') {
     var had = served;
     sw.addEventListener('controllerchange', function () {
-      // The first worker taking an uncontrolled page serves the same shell.
+      // A page the server answered, taken by its first worker, keeps its
+      // document: usually the same shell, but a server restarted on a new
+      // build in between leaves this older page until the next navigation.
       if (!had) { had = true; return; }
       pending = true;
       reload();
@@ -90,10 +98,9 @@
   }
 
   function show() {
-    document.getElementById('launch').textContent = (served
-      ? 'This launch came from the phone.'
-      : 'This launch came from the server.') + ' Nothing is saved on this phone yet.';
-    document.querySelector('main').hidden = false;
+    document.getElementById('launch').textContent = served
+      ? 'pneu is installed on this phone. Nothing is saved on it yet.'
+      : 'pneu is not installed on this phone yet. Nothing is saved on it yet.';
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
   else show();

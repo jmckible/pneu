@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs` and `.py`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -141,7 +141,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `/phone/push/`, class `phone-worker`; and `/phone/app/worker.js`, scope
   `/phone/app/`, class `phone-shell-worker` (`default-src 'none';
   connect-src 'self'`), which `shell.js` registers with `updateViaCache:
-  'none'` and updates on every load. `WorkerGate`, first in
+  'none'` and updates on every admitted load, as the worker itself does
+  on every launch. `WorkerGate`, first in
   every listener's outer handler (ahead of the host check, `/open`, the
   phone's gate page and the mux's redirects), answers 404 to a request
   carrying `Service-Worker` unless it is the phone listener's GET of
@@ -157,27 +158,49 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   GET navigation (mode `navigate`, destination `document`) to exactly
   `/phone/app/` and a GET, not a navigation, of a shell file at its exact
   `?v=` URL; anything else returns before `respondWith` with nothing of
-  the request read, so mail and every mutation reach the server as with
-  no worker. The server writes its manifest into it per listener
-  (`shellSet.workerScript`): each URL's SHA-256 and type, and the
-  document's headers, made from the `phone-shell` class for that origin
-  (less `Pneu-Instance`, with `no-store`), so the policy has one source
-  and a new header reaches the worker as a new version. It installs a
-  version only when every listed URL's bytes hash as listed, re-hashes
-  each answer and sends it with the script's headers, never the cache's;
-  a file that fails comes from the network under the same hash or is an
-  error, the document from the network. No `importScripts`, eval,
+  the request read, so mail, every mutation and every other navigation
+  under its scope reach the server as with no worker. The server writes
+  its manifest into it per listener (`shellSet.workerScript`): each URL's
+  SHA-256 and type, and the document's headers, made from the
+  `phone-shell` class for that origin (less `Pneu-Instance`, with
+  `no-store`), so the policy has one source; its version also hashes the
+  script's own `phone-shell-worker` headers, so a new header on either
+  reaches the phone as new script bytes. It installs a version only when
+  every listed URL's bytes hash as listed (a failure part way deletes
+  that version's cache), re-hashes each answer and sends it with the
+  script's headers, never the cache's. A version is whole or not at all
+  at every launch too: before answering the launch it checks the document
+  and every file in its cache, fetches any that isn't there as listed,
+  checks it and puts it back; whole, the document is the phone's. Not
+  whole: with the server unreachable (every repair fetch threw) the
+  launch goes to the network as it was and the worker stays; with the
+  server answering anything but the listed bytes (any status, a redirect,
+  other bytes) the worker unregisters its registration and passes the
+  launch on, because WebKit sends that pass-through as a same-origin
+  non-navigation fetch, so a phone without a session would get a bare
+  403 at every launch while it stayed. A file that fails comes from the
+  network under the same hash, written back, or is an error. Each launch
+  navigation, answered or passed on, also calls `registration.update()`
+  in `waitUntil`, errors swallowed, so a newer build is found without the
+  page's script. No `importScripts`, eval,
   IndexedDB or other listener (`TestShellWorkerScript`,
-  `TestShellWorkerManifest`; `TestShellWorkerBrowser` drives it in both
-  engines). The shell shows itself only as the Home Screen app
+  `TestShellWorkerManifest`; `web/shellworker.test.js` runs the script
+  under node against fakes; `TestShellWorkerBrowser` drives it in both
+  engines). The shell admits a launch only as the Home Screen app
   (`navigator.standalone`) with no referrer or its own origin's, reading
-  nothing of its URL, else goes to `/`; it reloads on a new controller
+  nothing of its URL. Not admitted, its script draws, polices and
+  registers nothing and never redirects: the document's static,
+  mail-free fallback (a line and "Open the inbox" to `/`), shown unless
+  the script marks the root `data-admitted`, is what the user taps,
+  never an automatic redirect, since the worker answered without the
+  server seeing it. The same fallback stands when the script fails. It
+  reloads on a new controller only when it had one at its start, and
   only with no finger down. The
   desk's page unregisters every registration; the phone's
   (`notify.js`, or app.js on a phone page without it) and the shell's
-  (`shell.js`) unregister every one that isn't exactly one of the two
-  pairs, each script at its own scope, in every populated slot, each
-  awaited (`link.unregisterAll` on the pages), and the pages say
+  (`shell.js`, admitted) unregister every one that isn't exactly one of
+  the two pairs, each script at its own scope, in every populated slot,
+  each awaited (`link.unregisterAll` on the pages), and the pages say
   what happened: removed only on a true answer. The pairs are one line,
   `WORKER_PAIRS`, in all three (`TestWorkerPairsAgree`), so a page at
   `/` never removes the shell's. A subscription comes in only through `ParseSubscription`

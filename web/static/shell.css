@@ -1,3 +1,7 @@
-/* The local inbox's shell (docs/phone-local.md, "As built: 1b"). */
+/* The local inbox's shell (docs/phone-local.md, "As built: 1b"). The
+   fallback shows unless shell.js marked the launch admitted; main, hidden
+   in the markup, shows only then. */
 :root { color-scheme: light dark; }
 body { margin: 0; padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem 1.5rem; font: 1rem/1.4 system-ui, sans-serif; }
+html[data-admitted] #fallback { display: none; }
+html[data-admitted] main[hidden] { display: block; }

@@ -362,6 +362,11 @@ filter checks only the first URL, so a redirect reaches the same places.
 
 ## The service worker (P2)
 
+Since the local inbox's 1b, the phone origin has a second worker, the
+shell's at `/phone/app/worker.js`, which does answer requests, its own
+launch and files only (docs/phone-local.md, "As built: 1b"); what
+follows is the push worker's history as it was decided.
+
 The rule on `pneu.localhost` and on the peer link doesn't change: no
 service worker, `worker-src 'none'`, and a client daemon answers any
 `Service-Worker` request 404. Its reason (docs/client.md, R4) is that

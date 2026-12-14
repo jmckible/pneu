@@ -1,7 +1,9 @@
 # A local inbox on the phone
 
 Design, 2026-12-14. Step 0 is built and its first sitting on the iPhone
-is in; nothing after it is built. The running phone still follows [the phone design](phone.md) and
+is in; 1a and 1b, the shell's routes and its worker, are built ("As built:
+1a" and "As built: 1b"), and nothing after them: no mail is kept on the
+phone yet. The running phone still follows [the phone design](phone.md) and
 [its working rules](agents/phone.md). This changes the phone alone: the
 desk, the peer link, lieer, notmuch and attention stay as they are.
 
@@ -325,8 +327,13 @@ outlives every fix, which is the reason the no-worker rule exists.
   the part of admission the server did: it shows the copy only as the
   Home Screen app (`navigator.standalone`) with no referrer or its own
   origin's, and reads nothing from the URL's fragment. Otherwise it
-  shows nothing local and goes to `/`, which the server admits or
-  refuses as today.
+  shows nothing local and does nothing: the document's static fallback,
+  a link to `/`, stands, and the user's tap is what reaches the server,
+  which admits or refuses it as today. Never a redirect by script: the
+  worker answered that launch without the server seeing it, so sending
+  it on to `/` would turn a cross-site navigation into a same-origin one,
+  and the tap is what keeps Strict meaning something
+  (docs/agents/phone.md).
 
 **The copy.** One IndexedDB database, never deleted, only written in
 transactions. It holds the snapshot's bytes as the server sent them,
@@ -506,8 +513,8 @@ logic yet: the route serves a shell that says so.
 (`internal/phonelab/static/worker.js`), with the review's changes: an
 asset is answered only with bytes matching the hash its URL names, from
 cache or network; the page reloads on a new controller. The shell page:
-the shell's own admission check, and a line saying where the launch
-came from. The copy's store and "erase this phone's copy" moved to step
+the shell's own admission check, and a line saying whether pneu is
+installed on the phone. The copy's store and "erase this phone's copy" moved to step
 2: nothing writes a copy until the snapshot exists, so a store built now
 would need an invented row format. A shell
 file is a table entry and a line in `shellFiles`; `phone-tokens.css` is
@@ -613,7 +620,9 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
 ## As built: 1b
 
 The shell's worker and the page that registers it. Still no mail: one
-line says whether the launch came from the phone, and a link to `/`.
+line says whether pneu is installed on this phone, and a link to `/`.
+Revised after two reviews found a version that could strand a phone on
+a blank page (the case is under "Whole at every launch").
 
 - **The manifest.** The server writes it into the worker at one marked
   place (`shellSet.workerScript`), per listener: for `/phone/app/` and
@@ -621,61 +630,150 @@ line says whether the launch came from the phone, and a link to `/`.
   for the document, every header it goes out with, made by applying
   `phone-shell` for that origin, less `Pneu-Instance` (a process's), plus
   `no-store`, so the policy has one source; and a version, the SHA-256 of
-  the script's template and all of that, so any changed byte is a new
-  version and a new cache (`TestShellWorkerManifest`: each hash is what
-  its URL serves, the headers what the server sends, the same bytes on
-  every request).
+  the script's template, all of that, and the worker script's own
+  headers (`phone-shell-worker`, the same way), so any changed byte, a
+  repaired worker policy included, is new script bytes, a new version and
+  a new cache (`TestShellWorkerManifest`: each hash is what its URL
+  serves, the headers what the server sends, the same bytes on every
+  request, and each of the worker's own headers changes the version).
 - **Install** fetches every URL with `cache: 'no-store'`, same-origin
-  credentials and `redirect: 'error'`, takes only a 200 `basic` answer
+  credentials and `redirect: 'manual'`, takes only a 200 `basic` answer
   whose bytes hash as listed, and stores them under `pneu-shell-<version>`
   only once all have: one wrong file rejects the install, and the old
-  version keeps launching. Then `skipWaiting`; activate deletes only its
-  own prefix's other caches, and claims.
+  version keeps launching. A failure part way through the writes deletes
+  that cache before rejecting, so no partial version stays. Then
+  `skipWaiting`; activate deletes only its own prefix's other caches, and
+  claims.
 - **Fetch** answers only a GET navigation (mode `navigate`, destination
   `document`) to exactly the origin's `/phone/app/`, and a GET that isn't
   a navigation of a listed file at its exact URL. Anything else returns
-  before `respondWith`, nothing of the request read. Every answer is
-  re-hashed from the cache and built anew with the script's headers. A
-  file whose entry is missing or wrong comes from the network past the
-  HTTP cache under the same hash, or is `Response.error()`, so a document
-  never runs a script its URL doesn't name; the document falls through to
-  `fetch(request)`, the server's own answer. No other listener, no
-  `importScripts`, eval, IndexedDB or message (`TestShellWorkerScript`,
-  which also parses the served script).
-- **The page** (`shell.js`) shows itself only with `navigator.standalone
-  === true` and a referrer empty or its own origin's, reading nothing of
-  its URL; otherwise `location.replace('/')`: the part of admission a
-  worker can't do. Its `main` is `hidden` until the script runs.
+  before `respondWith`, nothing of the request read: a query, a
+  sub-path or `index.html` under the scope is the server's navigation.
+  No other listener, no `importScripts`, eval, IndexedDB or message
+  (`TestShellWorkerScript`, which also parses the served script).
+- **Whole at every launch.** Before answering the launch, the worker
+  establishes that the document and every listed file are in this
+  version's cache and hash as listed. Any that isn't is fetched past the
+  HTTP cache, checked and put back. Whole, before or after that repair,
+  the document comes from the phone, re-hashed and built anew with the
+  script's headers. Not whole:
+  - the server out of reach (every repair fetch threw): the request goes
+    to the network as it was, and the registration stays for the next
+    launch to repair. Offline, that launch fails as it would with no
+    worker.
+  - the server answered, but not with the listed bytes (any status, a
+    redirect, other bytes): this version has nothing verified to serve
+    and never will, a later build or a session gone, so the worker calls
+    `registration.unregister()` and passes the request on. The next launch
+    is a real navigation the server answers itself: the shell of its
+    current build, or the gate. It retires rather than stays because
+    WebKit sends a worker's pass-through of a navigation as a same-origin
+    fetch that isn't a navigation: a phone without a session would get a
+    bare 403, not the gate, at every launch.
+
+  That is the case the reviews found: a version whose cached `shell.js`
+  was lost while the server moved to a later build served its old
+  document, whose script the server no longer had, at every launch,
+  online or not, and nothing repaired it. Now that launch is the later
+  build's shell from the server, and the one after is from the phone
+  again (`TestShellWorkerBrowser`).
+- **A file** comes from the cache only as the bytes its URL names; a
+  missing or wrong entry from the network past the HTTP cache under the
+  same hash, written back to the cache, so a phone whose caches were
+  emptied (WebKit's `Clear-Site-Data` empties them and leaves the
+  registration) is whole again after one launch online; otherwise
+  `Response.error()`, so a document never runs a script its URL doesn't
+  name.
+- **Updates come from the worker.** On every launch navigation it
+  answers or passes on, after the answer, the worker calls
+  `registration.update()` inside `waitUntil`, errors swallowed, so finding
+  a newer build never depends on the page's script running: a broken
+  version's page may not run it. The page's own `update()` stays. (iOS's
+  own update check comes without `Sec-Fetch-Site` and is refused; a
+  worker's or a page's call is what counts.)
+- **The page** (`shell.js`) admits a launch only with
+  `navigator.standalone === true` and a referrer empty or its own
+  origin's, reading nothing of its URL. Admitted, it marks the root
+  (`data-admitted`) at once: the script is parser-blocking in the head, so
+  the mark is there before the body is parsed, and `shell.css` shows
+  `main` and hides the fallback from it. Not admitted, it returns having
+  drawn, policed and registered nothing, and never redirects: the
+  document carries one static, mail-free fallback, visible by default,
+  "The inbox opens from the server." and an "Open the inbox" link to `/`,
+  which stays. The worker may have answered that launch without the
+  server seeing it, so `location.replace('/')` would turn a cross-site
+  navigation into a same-origin one ("What is trusted"). The same
+  fallback is what shows if the script fails to load or throws, or the
+  stylesheet doesn't load (`main` is `hidden` in the markup): there is
+  always a way out.
+- **The line** says whether pneu is installed on this phone (a
+  controller at the script's start) or not yet, and that nothing is
+  saved yet. It no longer says where the launch came from: a controller
+  doesn't prove that.
 - **Worker policing.** Before registering, every registration that isn't
   exactly one of the two `[script, scope]` pairs in every populated slot
   is unregistered, each awaited; then `register(..., {scope:
-  '/phone/app/', updateViaCache: 'none'})` and `update()` on every load.
-  The pairs are one line, `WORKER_PAIRS`, in notify.js, app.js and
-  shell.js (`TestWorkerPairsAgree`). notify.js allows both on a page
-  carrying the push pair and updates only the push one; app.js does the
-  same on a phone page without notify.js and removes everything off the
-  phone. So `/` never removes the shell's worker.
-- **A new controller reloads** once, only if there was one before (the
-  first claim serves the same shell), never with a finger down.
+  '/phone/app/', updateViaCache: 'none'})` and `update()` on every
+  admitted load. The pairs are one line, `WORKER_PAIRS`, in notify.js,
+  app.js and shell.js (`TestWorkerPairsAgree`). notify.js allows both on
+  a page carrying the push pair and updates only the push one. app.js,
+  on a phone page where notify.js didn't load, removes every
+  registration but the two pairs and updates neither; off the phone it
+  removes every one. So `/` never removes the shell's worker.
+- **A new controller reloads** once, only if the page had one at its
+  start, never with a finger down. A page the server answered, taken by
+  its first worker, keeps its document: usually the same shell, but a
+  server restarted on a new build in between leaves that older page
+  until the next navigation.
+- **Known and accepted.** A second window holding an old document that
+  hasn't yet fetched its script when a new version takes over shows the
+  fallback link until its next navigation: the new version's activate
+  deleted the old cache, and the server no longer has the old file.
+  WebKitGTK, when a retired registration is still being cleared, hands it
+  back to the next `register()` and serves from it, but no longer lists
+  it in `getRegistrations` (the browser test notes it; Chromium brings
+  it back listed, its old worker active until the update installs).
 - **The seam:** `Server.shell`, an atomic pointer `New` sets from the
   embedded files, which nothing a request reaches writes. A test stores
   a `buildShell` of other bytes, or of a file changed under its old hash.
+- **Without a browser:** `node --test web/shellworker.test.js` runs the
+  worker itself against fakes of Cache Storage, `fetch`, its registration
+  and its events: what gets `respondWith` and what is let through unread,
+  whole-or-nothing at install, a wrong entry never answered, repair,
+  write-back, and when it keeps or retires itself. It fails with the hash
+  check stubbed to always true. It runs with the other `web/*.test.js`
+  (INSTALL.md's `node --test web/*.test.js shell/*.test.js`); `go test`
+  doesn't run them.
 - **In a browser:** `PNEU_SHELL_BROWSER=chromium,webkit go test -count=1
   -v -run '^TestShellWorkerBrowser$' ./internal/web` (skipped without the
   variable, an engine skipped when it isn't installed). The phone handler
   on the fixture mail behind a stand-in guard, over TLS at
-  `https://127.0.0.1:<port>`, stopped and started on the same port;
+  `https://127.0.0.1:<port>`, stopped and started on the same port, which
+  can refuse chosen paths or hold the worker script;
   `scripts/shellworker.mjs` drives Chromium, `.py` WebKitGTK in
-  namespaces of its own, as the corpus runs it. Nine checks
-  pass in Chromium 159 and WebKitGTK 2.54: it installs and controls
-  the next load; launches with the server stopped; never serves a
-  tampered cache entry; the shell's other requests (a POST body, a header
-  of the page's) and a navigation to `/` reach the server as sent; `/`
-  keeps the shell's registration; a third one made by hand goes, by the
-  shell and by `/`; a new version takes over with one reload, held under
-  a finger (Chromium: WebKitGTK has no touch input, and says so); a
-  version with a wrong hash never installs and the old shell launches
-  offline; without `navigator.standalone`, or from another origin, the
-  shell goes to `/`.
+  namespaces of its own, as the corpus runs it, and both inject
+  `scripts/swcalls.js`, which records every service worker call a page's
+  scripts make. Twelve checks pass in Chromium 159 and WebKitGTK 2.54:
+  a launch not admitted, before any worker and again when the worker
+  answers it (no standalone; a link from another origin with a referrer;
+  one with `rel="noreferrer"` and no standalone), and with the script
+  blocked, shows the fallback, registers nothing and makes no request to
+  `/`; it installs and controls the next load; launches with the server
+  stopped; a tampered entry is never served and is repaired, and with the
+  server down that launch fails rather than serve it; a real push
+  registration and the shell's survive the shell, `/` with and without
+  notify.js, and the shell again, and a third beside them is removed by
+  each; the shell's other requests (a POST body, a header of the page's),
+  other navigations under its scope and a navigation to `/` reach the
+  server as sent; a new build, changing `shell.js` and the stylesheet, is
+  found by a plain launch (the test calls no `update()`) and takes over
+  with one reload, held under a finger; a version with a wrong hash
+  never installs and the old shell launches offline; the stranded case
+  above; with only the caches emptied, one launch online and then one
+  offline; the server refusing the files with 403 or 404 retires the
+  worker and the next navigation is the server's. A driver failure in
+  Chromium fails the test; WebKitGTK's two missing capabilities are
+  named skips: the finger (no touch input) and which answers came from
+  the worker.
 - **Not yet:** the corpus's worker load doesn't cover the shell's worker
   (its harness is another branch's now). The store and erase are step 2.

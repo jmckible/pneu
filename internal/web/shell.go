@@ -151,8 +151,15 @@ const shellDocType = "text/html; charset=utf-8"
 // the worker's copy lasts a build), and no-store. The policy has one
 // source; the worker sends what it says.
 func shellDocHeaders(origin string) ([][2]string, error) {
+	return classHeaders(PolicyPhoneShell, origin)
+}
+
+// classHeaders is p's header set on the listener at origin as the policy
+// writer applies it, less Pneu-Instance, with no-store, as [name, value]
+// pairs sorted by name.
+func classHeaders(p Policy, origin string) ([][2]string, error) {
 	h := http.Header{}
-	if err := PolicyPhoneShell.apply(h, origin); err != nil {
+	if err := p.apply(h, origin); err != nil {
 		return nil, err
 	}
 	h.Del(InstanceHeader)
@@ -167,10 +174,22 @@ func shellDocHeaders(origin string) ([][2]string, error) {
 }
 
 // manifest is the shell's manifest on the listener at origin. Its version
-// is the SHA-256 of the worker's own template and everything else the
-// manifest says, so a changed byte of any shell file, the document, its
-// headers or the script is a new version.
+// is the SHA-256 of the worker's own template, everything else the
+// manifest says and the worker script's own headers (phone-shell-worker),
+// so a changed byte of any shell file, the document, its headers, the
+// script or its policy is a new version, and new script bytes the
+// browser installs.
 func (sh *shellSet) manifest(origin string) (shellManifest, error) {
+	own, err := classHeaders(PolicyPhoneShellWorker, origin)
+	if err != nil {
+		return shellManifest{}, err
+	}
+	return sh.manifestWith(origin, own)
+}
+
+// manifestWith is manifest with the worker script's own headers given:
+// the seam a test needs to stand in for a repaired policy.
+func (sh *shellSet) manifestWith(origin string, own [][2]string) (shellManifest, error) {
 	headers, err := shellDocHeaders(origin)
 	if err != nil {
 		return shellManifest{}, err
@@ -185,10 +204,16 @@ func (sh *shellSet) manifest(origin string) (shellManifest, error) {
 	if err != nil {
 		return shellManifest{}, err
 	}
+	ownJSON, err := json.Marshal(own)
+	if err != nil {
+		return shellManifest{}, err
+	}
 	v := sha256.New()
 	v.Write(shellWorkerJS)
 	v.Write([]byte{0})
 	v.Write(body)
+	v.Write([]byte{0})
+	v.Write(ownJSON)
 	m.Version = hex.EncodeToString(v.Sum(nil))
 	return m, nil
 }
