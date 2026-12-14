@@ -608,10 +608,9 @@ the fetcher with 4b, when the daemon first calls it.
   review was owed (a picture keeps the sources its visible image loads;
   `background` and a lone `<source>` count only where they would load;
   `app-blocked-sinks` asserts the scroll and app.js's own redraw). With
-  it, the nine places mailframe.js and actions.js backtracked
-  quadratically on a message's text are linear (`80b3e50` names the
-  expressions read and left, each bounded by its input), and the corpus
-  test reads what it serves, so Go's cache keys on it.
+  it, the ten places mailframe.js and actions.js backtracked
+  quadratically on a message's text are linear, and the corpus test
+  reads what it serves, so Go's cache keys on it.
 - **Left by step 3,** none of it a fetch:
   1. A hidden image and a visible one that name the same URL: the hidden
      one goes and is reported, and the visible one still loads the URL.
@@ -625,6 +624,14 @@ the fetcher with 4b, when the daemon first calls it.
      other way.
   3. No phone variant of hostile 73; the phone runs the same
      mailframe.js and its pages are in the corpus for everything else.
+  4. Four expressions in mailframe.js were read for backtracking and
+     left, on the builder's judgement alone (the second review looked
+     only at `cleanLink`'s paths and the image loop): `LEN_CSS` sees
+     only values the browser's CSS engine has rewritten; `CSS_STRING`
+     backtracks only on backslashes, which go down the `CSS_OPAQUE`
+     branch first; `substituteSans` is linear; `ATTRIBUTION` and
+     `FORWARD` have the shape, on input capped at 400, 600 and 300
+     characters.
 - **Next, in this order:**
   1. **4b and 4c** together. The inbox pass has landed (`8c403ee`), so
      read.go, app.js and the harness pages are free.
