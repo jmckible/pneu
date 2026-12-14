@@ -49,18 +49,19 @@ var launchSizes = []launchSize{
 	{420, 912, 3}, // Air
 }
 
-// launchScheme is app.css's fallback --bg and --fg for a colour scheme:
-// the phone links no desk theme, so these are its colours.
-// TestLaunchColours holds them to app.css.
+// launchScheme is the phone's --bg and --fg for a colour scheme
+// (phone-tokens.css), the ground and label its pages paint.
+// TestLaunchColours holds them to that file.
 type launchScheme struct{ Name, BG, FG string }
 
 var launchSchemes = []launchScheme{
-	{"light", "#fbfbfa", "#25272b"},
-	{"dark", "#16181c", "#d6d8dc"},
+	{"light", "#ffffff", "#000000"},
+	{"dark", "#000000", "#ffffff"},
 }
 
-// The empty list's watermark (app.css .empty-mark): 160px square, in
-// color-mix(in srgb, var(--fg) 9%, var(--bg)).
+// The empty list's watermark (app.css .empty-mark, which the phone
+// doesn't override): 160px square, in color-mix(in srgb, var(--fg) 9%,
+// var(--bg)).
 const (
 	launchMarkSide = 160
 	launchMarkMix  = 9

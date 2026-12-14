@@ -223,32 +223,45 @@ func TestLaunchImages(t *testing.T) {
 	}
 }
 
-// The colours and the mark's size are app.css's: its fallback --bg and
-// --fg for each scheme and the empty list's watermark.
+// The colours are the phone's: phone-tokens.css's --bg and --fg for each
+// scheme. The mark's size and colour are the empty list's watermark in
+// app.css, which nothing on the phone overrides.
 func TestLaunchColours(t *testing.T) {
-	b, err := assets.Static.ReadFile("static/app.css")
-	if err != nil {
-		t.Fatal(err)
+	read := func(name string) string {
+		b, err := assets.Static.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	css := string(b)
-	block := func(open string) string {
+	block := func(css, open string) string {
 		i := strings.Index(css, open)
 		if i < 0 {
-			t.Fatalf("app.css has no %q", open)
+			t.Fatalf("no %q", open)
 		}
 		rest := css[i+len(open):]
 		return rest[:strings.Index(rest, "}")]
 	}
+	tokens := read("phone-tokens.css")
 	for _, sc := range launchSchemes {
-		blk := block(":root {\n  color-scheme: dark;")
-		if sc.Name == "light" {
-			blk = block("@media (prefers-color-scheme: light) {\n  :root {")
+		blk := block(tokens, ":root[data-phone] {")
+		if sc.Name == "dark" {
+			blk = block(tokens, "@media (prefers-color-scheme: dark) {\n  :root[data-phone] {")
 		}
-		if !strings.Contains(blk, "--bg: "+sc.BG+";") || !strings.Contains(blk, "--fg: "+sc.FG+";") {
-			t.Errorf("%s: app.css's fallbacks aren't %s on %s", sc.Name, sc.FG, sc.BG)
+		if !strings.Contains(blk, " --bg: "+sc.BG+";") || !strings.Contains(blk, " --fg: "+sc.FG+";") {
+			t.Errorf("%s: phone-tokens.css's colours aren't %s on %s", sc.Name, sc.FG, sc.BG)
 		}
 	}
-	mark := block(".empty-mark {")
+	if strings.Contains(tokens, "empty-mark") {
+		t.Error("phone-tokens.css styles the mark")
+	}
+	css := read("app.css")
+	for _, line := range strings.Split(css, "\n") {
+		if strings.Contains(line, "empty-mark") && strings.Contains(line, "data-phone") {
+			t.Errorf("app.css styles the mark on the phone: %q", line)
+		}
+	}
+	mark := block(css, ".empty-mark {")
 	for _, want := range []string{
 		"width: " + strconv.Itoa(launchMarkSide) + "px;", "height: " + strconv.Itoa(launchMarkSide) + "px;",
 		"color: color-mix(in srgb, var(--fg) " + strconv.Itoa(launchMarkMix) + "%, var(--bg));",

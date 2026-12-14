@@ -3044,13 +3044,17 @@ there already when it opens.
   every phone page (pages are uncompressed). The committed harness
   pages hold the links without their `v`.
 - **The drawing.** Each image is drawn in Go with the standard library
-  only. The screen is the phone's `--bg` for the scheme, from app.css's
-  fallbacks (`#fbfbfa` light, `#16181c` dark), since the phone links no
-  desk theme. The mark sits at the centre, 160 points square (480
+  only. The screen is the phone's `--bg` for the scheme, from
+  phone-tokens.css (`#ffffff` light, `#000000` dark), the ground its
+  pages paint. The mark sits at the centre, 160 points square (480
   pixels at 3x), in the empty list's watermark colour,
-  `color-mix(in srgb, --fg 9%, --bg)` with `--fg` `#25272b` or
-  `#d6d8dc`. `TestLaunchColours` checks the four colours, the 160px and
-  the 9% against app.css. The mark comes from base.html's `mark`
+  `color-mix(in srgb, --fg 9%, --bg)` with `--fg` `#000000` or
+  `#ffffff`: `#e8e8e8` light, `#171717` dark. `TestLaunchColours`
+  checks the four colours against phone-tokens.css, and the 160px and
+  the 9% against app.css's `.empty-mark`, which nothing on the phone
+  overrides. (Until the phone took its own tokens the grounds were
+  app.css's fallbacks, `#fbfbfa` and `#16181c`; `v` covers the colours,
+  so the change is a new URL.) The mark comes from base.html's `mark`
   template itself, read from the file: its two paths are absolute
   M/L/V/Z polylines in a 15x15 box, stroked 1 wide with round joins. A
   path with any other command, or with a point outside the box, fails
