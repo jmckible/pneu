@@ -640,11 +640,9 @@ replaces it.
   both maps empty, whatever the cache holds: nothing until the click. On
   the phone listener none of the four is sent until 4d.
 - **`POST /img/{account}/{msgid}`.** Body `{"gen": "<64 hex>", "part": n,
-  "urls": [...]}`, strict: one JSON value, no unknown field, at most
   "urls": [...], "auto": bool, "retry": bool}`, strict: one JSON value,
   no unknown field, at most 64 KiB and 100 URLs, each a string of at most
-  2,048 bytes. Without
-  `part`, `gen` is required and must be the body's current generation, or
+  2,048 bytes. Without `part`, `gen` is required and must be the body's current generation, or
   409 and the page fetches `/body` again. With `part` the first ask can't
   know the generation, so `gen` is optional, checked if given, and the
   answer names it. `part` must be one of the message's attachments as the
