@@ -274,7 +274,23 @@ carries harness-only cases that need the live port:
   repaints the bound message's frame: the chooser goes); `detached` (the
   thread gone from the page before `3`: nothing written); `undo-refetch`
   (in the split, the thread corrected off Inbox, archived elsewhere
-  meanwhile, then `z`: the row isn't put back, the list is fetched again).
+  meanwhile, then `z`: the row isn't put back, the list is fetched again);
+  `later-why` (in the split beside Later, a correction that keeps the
+  level: the list is fetched again and the row's why-line is the
+  server's, not the rule's words left standing).
+  Then the triage keys (`page-triage-*`) in the split, among them Archive
+  all (docs/inbox.md, 5) on Later with a row in each of two accounts,
+  every write held until the harness answers it: `sweep-held` (one POST
+  `/tag` archive an account, the second only after the first answers,
+  each with exactly its rows' ids and no thread; a second `A`, `A` held,
+  `a` and `z` while one is out write nothing; the first's undo is in the
+  stored stack before the second is sent); `sweep-refused` (the second
+  refused: the line names it and why, its row is still listed after the
+  refetch, the Undo is first on a line that wraps, a held `A` sweeps
+  nothing more, and `z` undoes the first alone); `sweep-5001` (an
+  account past the desk's cap: no POST, and the refusal's words); and
+  `fail-paged` (an archive that fails after the split paged on adds no
+  row to the page it paged to).
 - `harness-link-opener-control`: the positive control. The shipping assembly, then
   `rel=opener` put back on the link before `srcdoc`. `opener.html` sees an opener and
   uses it to navigate the frame (reverse tabnabbing); the case passes only if the
@@ -295,7 +311,7 @@ carries harness-only cases that need the live port:
   `-strip-unsorted`, `-strip-stale`, `-back`, `-back-direct`,
   `-back-hostile`, `-handoff`, `-refresh-search`, `-refresh-sheet`, `-hello-stations`,
   `-tab`, `-no-storage-list`, `-no-storage-thread`, `-conflict-late`,
-  `-conflict-left`, `-back-tapped`, `-acts`:
+  `-conflict-left`, `-back-tapped`, `-acts`, `-sweep`:
   the phone's touch controls (docs/phone.md "As built: step
   3c") on `app-phone-list.html` and `app-phone-thread.html`, the two pages as the
   phone listener renders them (`TestHarnessThreadPage` generates them with the
@@ -319,7 +335,9 @@ carries harness-only cases that need the live port:
   sheet, and Tab from one reaches the next, never switching panes; with the
   tab's storage refusing writes, the Undo still undoes, and a thread's
   action is said on the thread; a conflict keeps the toast's deadline; Back
-  claims the note a real row tap left. Both engines run all of them
+  claims the note a real row tap left; on Later with a row in each of two
+  accounts, Archive all posts one archive an account, in turn, and a tap
+  while one is out sends nothing. Both engines run all of them
   but `page-phone-callout`: neither implements `-webkit-touch-callout`, so
   it is skipped in both, pinned in run.sh's inventories, never passed.
 

@@ -1406,6 +1406,7 @@
       L.label = got.label;
       if (got.title) L.title = got.title;
       if (sectionsDone < asked) sectionsDone = asked;
+      if (inPlace && !sweeping && !tri.behind(got.label, L.need)) inPlace = false;
       markNav(url);
       initList(got.main, want, false);
       if (sc) sc.scrollTop = top;
@@ -1434,7 +1435,8 @@
     clearTimeout(refreshTimer);
     refreshTimer = 0;
     if (!L.root || unsettled()) return;
-    if (!split && !maxed && (!sectionsWanted() || (reloadTimer && primary === 'list'))) return;
+    if (inPlace && reloadTimer) { clearTimeout(reloadTimer); reloadTimer = 0; }
+    if (!split && !maxed && !inPlace && (!sectionsWanted() || (reloadTimer && primary === 'list'))) return;
     if (touchHolds()) { touchDeferred = true; return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0 || sweeping) wait = Math.max(wait, 500);
@@ -1699,6 +1701,8 @@
   // any path. Bounded as the stack is.
   var pageUndos = Object.create(null), pageUndoOrder = [];
   function pageUndo(e) {
+    var at = pageUndoOrder.indexOf(e.id);
+    if (at >= 0) pageUndoOrder.splice(at, 1);
     pageUndos[e.id] = e;
     pageUndoOrder.push(e.id);
     if (pageUndoOrder.length > tri.UNDO_CAP) delete pageUndos[pageUndoOrder.shift()];
@@ -1723,8 +1727,10 @@
     else flashLater(statusEl.textContent, statusAt, statusKind);
   }
 
-  // flash shows text on the status line for its kind's time, or ms.
-  function flash(text, kind, action, ms) {
+  // flash shows text on the status line for its kind's time, or ms. wrap
+  // (the desk's, for a line that may name several accounts) lifts it off
+  // the key bar and wraps it, its button first, where nothing cuts it.
+  function flash(text, kind, action, ms, wrap) {
     // Link hints own the line while up; anything else that writes it ends
     // them first, so Enter is never armed for a destination not shown.
     if (Pneu.actions && Pneu.actions.yieldStatus) Pneu.actions.yieldStatus();
@@ -1747,10 +1753,11 @@
       btn.className = 'undo';
       btn.textContent = action.label;
       btn.addEventListener('click', function () { statusEl.className = ''; action.run(); });
-      statusEl.appendChild(btn);
+      if (wrap) statusEl.insertBefore(btn, statusEl.firstChild);
+      else statusEl.appendChild(btn);
       if (action.undo) statusUndo = action.undo;
     }
-    statusEl.className = 'show' + (kind ? ' ' + kind : '');
+    statusEl.className = 'show' + (kind ? ' ' + kind : '') + (wrap ? ' wrap' : '');
     statusAt = Date.now();
     statusKind = kind;
     clearTimeout(statusTimer);
@@ -2004,9 +2011,23 @@
       if (other) reloadWhenQuiet();
       if (h) sectionsMoved();
     }, function (err) {
-      if (h) { putRow(h); sectionsMoved(); }
+      if (h) unTake(h);
       failed(tri.verb(action), err);
     });
+  }
+
+  // unTake puts back a row a write took and then failed, as an undo would
+  // (tri.putBack): only into the list and render it left, and never beside
+  // its own thread's row. A list paged or fetched since is fetched again
+  // instead, so a row never lands on a page that didn't draw it.
+  function unTake(h) {
+    if (!L.root) return;
+    if (tri.putBack(h, { url: L.url, render: L.render, sectioned: sectioned(), listed: !!rowFor({ account: h.el.dataset.account, thread: h.el.dataset.thread }) })) {
+      putRow(h);
+      sectionsMoved();
+      return;
+    }
+    listMoved();
   }
 
   // sectioned: the list is Inbox in sections, with Later and Noise folded
@@ -2026,13 +2047,29 @@
   function sectionsWanted() { return sectionsDone < sectionsAsked; }
   function sectionsMoved() { if (sectioned()) listMoved(); }
 
-  // listMoved asks for the same in-place fetch on any list: Archive all
-  // and its undo take the list from the server again however they ended.
-  function listMoved() {
+  // listMoved asks for the same in-place fetch on any list: a failed
+  // removal not put back, a correction on Later or Noise (their why-line
+  // is the server's), and Archive all and its undo however they ended.
+  // own (a sweep or its undo) makes the in-place fetch win on any layout
+  // (inPlace).
+  function listMoved(own) {
     if (!L.root) return;
+    if (own) inPlace = true;
     sectionsAsked++;
     refreshList();
   }
+
+  // inPlace: a sweep or its undo is running or has asked for the list. A
+  // reload a view event arms meanwhile (reloadWhenQuiet) is taken by the
+  // in-place fetch instead, which would otherwise step aside for it and
+  // lose the toast's Undo; it holds until a list at least as new as the
+  // one that reload wanted has landed (loadList).
+  var inPlace = false;
+
+  // whyShown: the list is Later or Noise, whose rows say why they are
+  // there in the server's words (docs/inbox.md, 5), the lists Archive all
+  // empties.
+  function whyShown() { return !!(L.root && tri.sweeps(L.root.dataset.view)); }
 
   // listToggle runs star/unstar or unread on the selected row. The action is
   // chosen when the request runs, so s s pressed fast stars then unstars.
@@ -2106,10 +2143,11 @@
   // account (tri.sweepPlan), one after the other, each with that account's
   // rows' ids, so each has every rule an archive has; never a thread, never
   // another page's rows, never a new route. An account's rows leave once
-  // its archive is in; one that failed is named and the others stay
-  // archived with their undo; nothing is sent again by itself. However it
-  // ends, the list is taken from the server again in place. While it runs
-  // a second press does nothing, and every other write and undo is turned
+  // its archive is in, and its part of the undo is stored at once
+  // (rememberSweep). An account that failed, or whose outcome is unknown,
+  // is named as such; nothing is sent again by itself. However it ends,
+  // the list is taken from the server again in place. While it runs a
+  // second press does nothing, and every other write and undo is turned
   // away (sweepHolds), so nothing acts on a row it is taking.
   var sweeping = false;
   function sweepHolds() {
@@ -2117,12 +2155,11 @@
     return sweeping;
   }
 
-  // failWhy is a failed write's reason in a few words, for a line that
+  // failWhy is a refused write's reason in a few words, for a line that
   // names more than one.
   function failWhy(err) {
-    if (err && err.uncertain) return 'may have partly applied';
     var lt = err && err.link && lk && lk.failText(err.link, linkInfo);
-    return lt || (err && err.message) || 'network error';
+    return lt || (err && err.message) || 'error';
   }
 
   // sweepButton draws the phone's Archive all as the sweep stands: off
@@ -2133,56 +2170,70 @@
     if (b) b.disabled = sweeping || !L.items.length;
   }
 
-  function archiveAll() {
-    if (sweeping || !L.root) return;
+  // sweepSaid puts a sweep's or its undo's outcome on the status line,
+  // with the Undo of the group id when there is one. On the desk it may
+  // name several accounts, so it wraps (flash).
+  function sweepSaid(text, kind, id) {
+    var ms = id ? (phone ? PHONE_UNDO_MS : 8000) : kind === 'error' ? 6000 : 4000;
+    flash(text + undoHint(id), kind, id ? undoAction(id) : null, ms, !touch);
+    undoShown = id;
+  }
+
+  // archiveAll is A, and the phone's button; a key held down repeats
+  // nothing.
+  function archiveAll(e) {
+    if (e && e.repeat || sweeping || !L.root) return;
     if (!tri.sweeps(L.root.dataset.view)) { flash('Archive all is for Later and Noise'); return; }
     var rows = L.items.slice();
     if (!rows.length) return;
     var plan = tri.sweepPlan(rows.map(function (r) { return { account: r.dataset.account, threadIds: r.dataset.threadIds }; }), phone);
     if (plan.refuse) { flash(plan.refuse, 'error'); return; }
     sweeping = true;
+    inPlace = true;
     sweepButton();
-    var done = [], failedParts = [], parts = [];
+    var out = Object.create(null), sent = Object.create(null), group = null;
     function finish() {
       sweeping = false;
       sweepButton();
-      var undoable = rememberSweep(parts);
-      flash(tri.sweepLine(done, failedParts) + undoHint(undoable), failedParts.length ? 'error' : '',
-        undoable ? undoAction(undoable) : null, undoable ? (phone ? PHONE_UNDO_MS : 8000) : 0);
-      undoShown = undoable;
-      listMoved();
+      // The chain broke: an account sent and not settled may have been
+      // archived; one never sent wasn't.
+      var results = plan.groups.map(function (g) {
+        return out[g.account] || (sent[g.account] ? { account: g.account, outcome: 'unknown' } : { account: g.account, outcome: 'failed', why: 'not sent' });
+      });
+      var bad = results.some(function (r) { return r.outcome === 'failed' || r.outcome === 'unknown'; });
+      sweepSaid(tri.sweepLine(results), bad ? 'error' : '', group ? group.id : '');
+      listMoved(true);
     }
     enqueue(function () {
       return plan.groups.reduce(function (chain, g) {
         return chain.then(function () {
+          sent[g.account] = true;
           return tag('archive', { account: g.account, ids: g.ids }).then(function (resp) {
-            done.push({ account: g.account, threads: g.threads });
-            if (resp.id) parts.push({ id: resp.id, account: g.account, epoch: resp.epoch, gen: resp.gen });
+            if (resp.id) group = rememberSweep(group, { id: resp.id, account: g.account }, resp);
+            out[g.account] = { account: g.account, outcome: resp.id ? 'done' : 'unchanged', threads: g.threads };
             dropRows(rows.filter(function (r) { return r.dataset.account === g.account; }));
           }, function (err) {
-            failedParts.push({ account: g.account, why: failWhy(err) });
+            var o = tri.writeOutcome(err);
+            out[g.account] = { account: g.account, outcome: o, why: o === 'failed' ? failWhy(err) : '' };
             if (err && err.uncertain) refetchAt(err);
           });
         });
       }, Promise.resolve());
-    }).then(finish, function (err) {
-      failedParts.push({ account: 'the page', why: (err && err.message) || 'error' });
-      finish();
-    });
+    }).then(finish, finish);
   }
 
-  // rememberSweep puts an Archive all on the undo stack as one entry, its
-  // parts oldest first, each one account's archive; '' with none.
-  function rememberSweep(parts) {
-    if (!parts.length) return '';
-    var last = parts[parts.length - 1];
-    var e = {
-      id: last.id, action: 'archive', at: Date.now(), epoch: last.epoch, gen: last.gen,
-      sweep: parts.map(function (p) { return { id: p.id, account: p.account }; }),
+  // rememberSweep stores a sweep's part on the undo stack the moment its
+  // archive is in, so the stack never lags a write the server took: the
+  // sweep is one entry, under its first part's id, its parts oldest first,
+  // each one account's archive. It answers the entry.
+  function rememberSweep(e, part, resp) {
+    var next = {
+      id: e ? e.id : part.id, action: 'archive', at: e ? e.at : Date.now(), epoch: resp.epoch, gen: resp.gen,
+      sweep: (e ? e.sweep : []).concat([part]),
     };
-    saveStack(tri.push(loadStack(), e));
-    if (touch) pageUndo(e);
-    return e.id;
+    saveStack(tri.push(tri.take(loadStack(), next.id).stack, next));
+    if (touch) pageUndo(next);
+    return next;
   }
 
   // dropRows takes rows an archive took out of the list at once: the
@@ -2403,8 +2454,8 @@
       var e = p.entry || (only && pageUndos[only]) || null;
       if (!e) { flash('Nothing to undo'); return; }
       delete pageUndos[e.id];
-      if (p.entry) saveStack(p.stack);
       if (e.sweep) return undoSweep(e);
+      if (p.entry) saveStack(p.stack);
       return tag('undo', { id: e.id }).then(function (resp) {
         wroteOpen(e.account, e.thread, resp);
         if (resp.undid === 'attention' || resp.undid === 'rule') { attnUndone(e, resp); return; }
@@ -2429,32 +2480,43 @@
   }
 
   // undoSweep takes an Archive all back as one undo: each account's
-  // archive, newest first, as z takes back any archive. Each it couldn't is
-  // named; one the server may still take (tri.undoOutcome's later) goes
-  // back on the stack as the sweep's entry, so the next undo tries it.
+  // archive, newest first, as z takes back any archive. The stored entry
+  // loses each part as its outcome is known, so a page left midway keeps
+  // exactly the parts not yet tried, and nothing tried is sent again by
+  // itself; a part the server can't do yet (tri.undoOutcome's later) stays
+  // for the next undo. Each part that didn't come back is named, and so is
+  // each account whose archive the server's ring forgot (lost).
   function undoSweep(e) {
-    var restored = 0, kept = [], again = [];
+    inPlace = true;
+    var results = [], left = e.sweep.slice();
+    function settle(part) {
+      saveStack(tri.sweepDrop(loadStack(), e.id, part.id));
+      left = left.filter(function (p) { return p !== part; });
+    }
     return e.sweep.slice().reverse().reduce(function (chain, part) {
       return chain.then(function () {
-        return tag('undo', { id: part.id }).then(function () { restored++; }, function (err) {
-          if (err && err.spent) { kept.push({ account: part.account, spent: true }); return; }
-          var out = tri.undoOutcome(err && err.status, err && err.undo);
-          if (out === 'later') again.unshift(part);
+        return tag('undo', { id: part.id }).then(function () {
+          results.push({ account: part.account, outcome: 'done' });
+          settle(part);
+        }, function (err) {
           if (err && err.uncertain) refetchAt(err);
-          kept.push({ account: part.account, why: failWhy(err), again: out === 'later' });
+          var o = err && err.spent ? 'spent' : tri.writeOutcome(err);
+          var again = o === 'failed' && tri.undoOutcome(err.status, err.undo) === 'later';
+          results.push({ account: part.account, outcome: o, why: o === 'failed' ? failWhy(err) : '', again: again });
+          if (!again) settle(part);
         });
       });
     }, Promise.resolve()).then(function () {
-      var retry = null;
-      if (again.length) {
-        retry = { id: again[again.length - 1].id, action: e.action, sweep: again, at: e.at, epoch: e.epoch, gen: e.gen };
-        saveStack(tri.push(loadStack(), retry));
-        if (touch) pageUndo(retry);
+      var rest = null;
+      if (left.length) {
+        rest = {};
+        Object.keys(e).forEach(function (k) { rest[k] = e[k]; });
+        rest.sweep = left;
+        if (touch) pageUndo(rest);
       }
-      listMoved();
-      var text = tri.sweepUndoLine(restored, kept);
-      if (retry) flash(text, 'error', undoAction(retry.id), phone ? PHONE_UNDO_MS : 8000);
-      else flash(text, kept.length ? 'error' : '');
+      listMoved(true);
+      var bad = (e.lost && e.lost.length) || results.some(function (r) { return r.outcome !== 'done'; });
+      sweepSaid(tri.sweepUndoLine(results, e.lost), bad ? 'error' : '', rest ? rest.id : '');
       stripSync();
     });
   }
@@ -2572,9 +2634,9 @@
       var text = Pneu.attn.doneText(resp);
       flash(text + undoHint(undoable), '', undoable ? undoAction(undoable) : null);
       undoShown = undoable;
-      sectionsMoved();
+      if (sectioned() || whyShown()) listMoved();
     }, function (err) {
-      if (h) { putRow(h); sectionsMoved(); }
+      if (h) unTake(h);
       fail('Attention', err);
     });
   }
@@ -2595,6 +2657,7 @@
       var text = Pneu.attn.doneText(resp, p);
       flash(text + undoHint(undoable), '', undoable ? undoAction(undoable) : null);
       undoShown = undoable;
+      if (whyShown()) listMoved();
     }, function (err) {
       fail('Making the rule', err);
     });
@@ -2611,10 +2674,11 @@
     flash(text);
   }
 
-  // reloadList brings the list up to the server: the split's and a
-  // sectioned Inbox in place, a list page by reloading (text survives it).
+  // reloadList brings the list up to the server: the split's, a sectioned
+  // Inbox and Later's and Noise's in place, a list page by reloading (text
+  // survives it).
   function reloadList(text) {
-    if (sectioned()) { sectionsMoved(); return; }
+    if (sectioned() || whyShown()) { listMoved(); return; }
     if (split) { refreshList(); return; }
     if (primary !== 'list') return;
     if (touch) { phoneReload(text); return; }
@@ -3485,9 +3549,9 @@
     reloadTimer = 0;
     if (unsettled()) return;
     if (touchHolds()) { touchDeferred = true; return; } // run when it closes (touchReleased)
-    if (split || maxed) { refreshList(); return; }
+    if (split || maxed || inPlace) { refreshList(); return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
-    if (inflight > 0 || sweeping) wait = Math.max(wait, 500);
+    if (inflight > 0) wait = Math.max(wait, 500);
     if (wait <= 0 && !searching()) {
       if (primary === 'list') {
         carryFlash();

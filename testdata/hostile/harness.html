@@ -1603,6 +1603,145 @@ body { margin: 0; font: 13px monospace; }
       if (lists() === before) fails.push('Starred was not fetched again after the unstar');
       if (rows().includes('00000000000000a2')) fails.push('the unstarred row stayed on Starred');
     }, { options: { answers: { '/tag': [{ body: unstar }] } } });
+
+    const gate = async (W, g) => {
+      for (const end = performance.now() + 5000; performance.now() < end && !(W.__gates && W.__gates[g]);) await sleep(50);
+      if (!W.__gates || !W.__gates[g]) throw new Error('nothing held at ' + g + ': ' + (W.document.getElementById('status') || {}).textContent);
+    };
+    const rowOf = (html, thread) => html.match(new RegExp('<li [^>]*data-thread="' + thread + '"[\\s\\S]*?</li>\\n'))[0];
+    const refused = { ok: false, error: 'notmuch failed' };
+
+    // A failed archive answered after the split paged on puts nothing into
+    // the page it paged to (app.js unTake): that page is fetched again.
+    const paged = listHTML.replace('<div class="pager" aria-hidden="true"></div>', '<nav class="pager" aria-label="Pages"><a class="pg next" rel="next" href="/?page=2">older</a></nav>');
+    const a2 = rowOf(listHTML, '00000000000000a2');
+    const page2 = listHTML.replace(rowOf(listHTML, '00000000000000a1'), '')
+      .replace(a2, a2.replaceAll('00000000000000a2', '00000000000000a5').replaceAll('h3%40hostile.test', 'h5%40hostile.test').replaceAll('h3@hostile.test', 'h5@hostile.test'));
+    if (paged === listHTML || !page2.includes('00000000000000a5') || page2.includes('00000000000000a2')) throw new Error('triage: could not page the list');
+    await run('fail-paged', 'split', paged, async ({ W, D, press, rows, fails }) => {
+      W.__pages = { '/': paged, '/?page=2': page2, srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML };
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'j');
+      await sleep(300);
+      press(D.body, 'a');
+      await gate(W, 'f');
+      if (rows().includes('00000000000000a2')) throw new Error('a left the row');
+      press(D.body, '>');
+      for (const end = performance.now() + 5000; performance.now() < end && rows().join() !== '00000000000000a5';) await sleep(50);
+      if (rows().join() !== '00000000000000a5') throw new Error('> paged to ' + rows().join());
+      W.__gates.f();
+      await sleep(3000);
+      if (rows().join() !== '00000000000000a5') fails.push('page 2 after the failure: ' + rows().join());
+      if (!status(D).includes('Archive failed')) fails.push('status: ' + status(D));
+    }, { options: { answers: { '/tag': [{ status: 500, body: refused, gate: 'f' }] } } });
+
+    // Archive all (docs/inbox.md, 5) on Later in the split, a row in each of
+    // two accounts, every write held until the harness answers it. Its
+    // rows aren't the open thread's: the pane stays (a srcdoc page can't
+    // take the list's URL as clearing it would).
+    const later = listHTML.replace('<main class="list" data-view="inbox">', '<main class="list" data-view="later">').replaceAll('data-attn="today"', 'data-attn="later"')
+      .replaceAll('00000000000000a1', '00000000000000a3');
+    const later2 = later.replace('data-account="personal" data-thread="00000000000000a2"', 'data-account="work" data-thread="00000000000000a2"');
+    if (later === listHTML || later2 === later) throw new Error('triage: could not make Later with two accounts');
+    const sweptP = Object.assign({}, ok, { id: 'aa01', ids: pane.split(' ') });
+    const sweptW = Object.assign({}, ok, { id: 'bb02', account: 'work', ids: ['h3%40hostile.test'], gen: 8 });
+    const undoneP = { ok: true, action: 'undo', undid: 'archive', id: 'aa01', account: 'personal', ids: pane.split(' '), changes: ['+inbox'], epoch, gen: 9 };
+    const stored = (W) => { try { return JSON.parse(W.sessionStorage.getItem('pneu:undo') || '[]'); } catch (e) { return null; } };
+    const parts = (st) => (st || []).map((e) => (e.sweep || []).map((p) => p.account + ':' + p.id).join('+')).join();
+    const held = (W, D) => D.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'A', code: 'KeyA', shiftKey: true, repeat: true, bubbles: true, cancelable: true }));
+    // One POST an account, the second only once the first has answered,
+    // each with exactly its own rows' ids; while one is out, a second A, A
+    // held, a row key and z write nothing; the first's undo is stored
+    // before the second is sent.
+    await run('sweep-held', 'split', later2, async ({ W, D, press, tags, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'A');
+      await gate(W, 'p');
+      press(D.body, 'A');
+      held(W, D);
+      press(D.body, 'a');
+      press(D.body, 'z');
+      await sleep(1200);
+      let t = tags();
+      if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('account') !== 'personal' || t[0].get('ids') !== pane || t[0].has('thread')) {
+        fails.push('before the first answered: ' + t.map(String).join(' | '));
+      }
+      if (!status(D).includes('Archiving all')) fails.push('status while it runs: ' + status(D));
+      if (stored(W).length) fails.push('stored before any answer: ' + parts(stored(W)));
+      W.__gates.p();
+      await gate(W, 'w');
+      if (parts(stored(W)) !== 'personal:aa01') fails.push('stored before the second answered: ' + parts(stored(W)));
+      held(W, D);
+      press(D.body, 'A');
+      await sleep(600);
+      W.__gates.w();
+      await sleep(1500);
+      t = tags();
+      if (t.length !== 2 || t[1].get('action') !== 'archive' || t[1].get('account') !== 'work' || t[1].get('ids') !== 'h3%40hostile.test' || t[1].has('thread')) {
+        fails.push('posted ' + t.map(String).join(' | '));
+      }
+      if (parts(stored(W)) !== 'personal:aa01+work:bb02') fails.push('stored at the end: ' + parts(stored(W)));
+      if (!status(D).includes('Archived 2 threads')) fails.push('status: ' + status(D));
+    }, { options: { answers: { '/tag': [{ body: sweptP, gate: 'p' }, { body: sweptW, gate: 'w' }] } } });
+
+    // The first account archived, the second refused: the toast names the
+    // second and why, its row is still listed, the Undo is first on a line
+    // that wraps (desk), A held down sweeps nothing more, and z takes back
+    // the first alone.
+    await run('sweep-refused', 'split', later2, async ({ W, D, press, tags, rows, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'A');
+      await gate(W, 'p');
+      W.__gates.p();
+      await gate(W, 'w');
+      if (parts(stored(W)) !== 'personal:aa01') fails.push('stored before the second answered: ' + parts(stored(W)));
+      // The server's Later now: work's thread is still in it.
+      W.__pages = { '/': later2.replace(rowOf(later2, '00000000000000a3'), ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML };
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
+      const before = lists();
+      W.__gates.w();
+      // The line, read as it is drawn: the frame's clock may run past its
+      // time in any wait.
+      const st = D.getElementById('status');
+      for (const end = performance.now() + 5000; performance.now() < end && !/not archived/.test(st.textContent);) await sleep(20);
+      const btn = st.querySelector('button.undo');
+      if (!btn || st.firstChild !== btn || !st.classList.contains('wrap') || W.getComputedStyle(st).whiteSpace !== 'normal') fails.push('the line: ' + st.className + ', first ' + (st.firstChild && st.firstChild.nodeName));
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      const said = status(D);
+      if (!said.includes('Archived 1 thread in personal · not archived in work: notmuch failed')) fails.push('status: ' + said);
+      if (lists() === before) fails.push('the list was not fetched again');
+      if (rows().join() !== '00000000000000a2') fails.push('rows after: ' + rows().join());
+      if (parts(stored(W)) !== 'personal:aa01') fails.push('stored at the end: ' + parts(stored(W)));
+      // A still held down after it ended: no second sweep of what is left.
+      held(W, D);
+      await sleep(1200);
+      if (tags().length !== 2) fails.push('a held A swept again: ' + tags().map(String).join(' | '));
+      press(D.body, 'z');
+      await sleep(1500);
+      const undos = tags().filter((b) => b.get('action') === 'undo');
+      if (undos.length !== 1 || undos[0].get('id') !== 'aa01') fails.push('z undid ' + undos.map(String).join(' | '));
+      if (tags().length !== 3) fails.push('posted ' + tags().map(String).join(' | '));
+      if (!status(D).includes('Undid archive all')) fails.push('after z: ' + status(D));
+      if (stored(W).length) fails.push('stored after z: ' + parts(stored(W)));
+    }, { options: { answers: { '/tag': [{ body: sweptP, gate: 'p' }, { status: 500, body: refused, gate: 'w' }, { body: undoneP }] } } });
+
+    // Past the desk's cap in one account: nothing is sent, and the page
+    // says how many and to archive in smaller pieces.
+    const over = later2.replace(rowA1, 'data-thread-ids="' + many(5001) + '"');
+    if (over === later2) throw new Error('triage: could not grow Later\'s row');
+    await run('sweep-5001', 'split', over, async ({ D, press, tags, rows, fails }) => {
+      press(D.querySelector('main.thread'), 'h');
+      await sleep(300);
+      press(D.body, 'A');
+      await sleep(1200);
+      if (tags().length) fails.push('A posted ' + tags().length);
+      if (!status(D).includes('5,001 in personal, and 5,000 an account is the most. Archive in smaller pieces.')) fails.push('status: ' + status(D));
+      if (rows().length !== 2) fails.push('rows: ' + rows().join());
+    });
     return results;
   }
 
@@ -1987,6 +2126,31 @@ body { margin: 0; font: 13px monospace; }
       await sleep(1200);
       if (lists() === before) fails.push('the list was not fetched again after the undo');
       if (rows().join() !== '00000000000000a2') fails.push('the list after the undo: ' + rows().join());
+    });
+
+    // A correction on Later that keeps the level: the list is fetched
+    // again, so the row's why-line is the server's ("you"), not the rule's
+    // words and accent left standing.
+    const laterWhy = listHTML.replace('<main class="list" data-view="inbox">', '<main class="list" data-view="later">').replaceAll('data-attn="today"', 'data-attn="later"')
+      .replace('<span class="count">2</span> <span class="date">', '<span class="count">2</span> <span class="why mine">your rule</span> <span class="date">');
+    const laterYou = laterWhy.replace('<span class="why mine">your rule</span>', '<span class="why">you</span>');
+    if (laterWhy === listHTML || laterYou === laterWhy) throw new Error('attention: could not make Later with a why-line');
+    await run('later-why', 'split', { pages: Object.assign({}, pages, { '/': laterWhy }) }, async ({ W, D, press, dlg, posts, open, fails }) => {
+      const why = () => { const w = D.querySelector('main.list li.row[data-thread="' + thread + '"] .why'); return w ? w.className + ': ' + w.textContent : ''; };
+      for (let i = 0; i < 60 && !why(); i++) await sleep(50);
+      if (why() !== 'why mine: your rule') throw new Error('the list pane: ' + why());
+      D.querySelector('main.thread').dataset.attn = 'later';
+      W.__pages = Object.assign({}, pages, { '/': laterYou });
+      const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
+      const before = lists();
+      await open();
+      press(dlg(), '3');
+      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
+      await sleep(1500);
+      const p = posts('/attention');
+      if (p.length !== 1 || new URLSearchParams(p[0].body).get('level') !== 'later') fails.push('posted ' + p.map((x) => x.body).join(' | '));
+      if (lists() === before) fails.push('the list was not fetched again');
+      if (why() !== 'why: you') fails.push('the why-line after: ' + why());
     });
     return results;
   }
@@ -2490,6 +2654,38 @@ body { margin: 0; font: 13px monospace; }
         const undos = posts('/tag').filter((b) => b.get('action') === 'undo');
         if (undos.length !== 1 || undos[0].get('id') !== 'aa01') fails.push('the toast undid ' + undos.map(String).join(' | '));
       });
+
+    // Archive all on the phone's Later (docs/inbox.md, 5), a row in each of
+    // two accounts: the button posts one archive an account, in turn, and
+    // a tap while one is out sends nothing.
+    const phoneLater = listHTML.replace('<div class="pager" aria-hidden="true"></div>\n<ol>', '<div class="pager" aria-hidden="true"></div>\n<div class="sweep"><button type="button" class="sweep-all">Archive all</button></div>\n<ol>')
+      .replace('<main class="list" data-view="inbox">', '<main class="list" data-view="later">').replaceAll('data-attn="today"', 'data-attn="later"')
+      .replace('data-account="personal" data-thread="00000000000000a2"', 'data-account="work" data-thread="00000000000000a2"');
+    if (!phoneLater.includes('sweep-all') || !phoneLater.includes('data-view="later"') || !phoneLater.includes('data-account="work"')) throw new Error('could not make the phone\'s Later');
+    const sweptW = Object.assign({}, ok, { id: 'bb02', account: 'work' });
+    await run('sweep', phoneLater, { answers: { '/tag': [{ body: okA, gate: 'p' }, { body: sweptW, gate: 'w' }] } }, async ({ W, D, tap, posts, status, fails }) => {
+      const btn = D.querySelector('main.list > .sweep .sweep-all');
+      if (!btn || !btn.querySelector('svg.ico')) throw new Error('no Archive all, or no icon');
+      const gate = async (g) => {
+        for (const end = performance.now() + 5000; performance.now() < end && !(W.__gates && W.__gates[g]);) await sleep(50);
+        if (!W.__gates || !W.__gates[g]) throw new Error('nothing held at ' + g);
+      };
+      await tap(btn);
+      await gate('p');
+      await tap(btn);
+      await sleep(600);
+      if (posts('/tag').length !== 1) fails.push('a second tap posted: ' + posts('/tag').map(String).join(' | '));
+      W.__gates.p();
+      await gate('w');
+      await tap(btn);
+      await sleep(600);
+      W.__gates.w();
+      await sleep(1500);
+      const t = posts('/tag');
+      if (t.length !== 2 || t.some((b) => b.get('action') !== 'archive' || b.has('thread')) || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
+        t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
+      if (!status().startsWith('Archived 2 threads')) fails.push('the toast says ' + status());
+    });
 
     // A thread refetched from elsewhere redraws the strip, and the strip
     // sends what its button said when it was pressed, on the messages the

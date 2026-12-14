@@ -184,10 +184,16 @@ them here if they're wrong.
   is`). An undo the server can't do yet (the first pull still running,
   a lock) stays on the stack for `z` to try again; one that failed for
   good, or that the server no longer has, goes. Archive all is one entry
-  on the stack however many accounts it wrote: `z` or its toast takes
-  every account's archive back, newest first, and when one can't be, the
-  toast names the account that stays archived and why; a part the server
-  can't do yet stays for `z` again, alone.
+  on the stack however many accounts it wrote, each account's part stored
+  as its archive is answered: `z` or its toast takes every account's
+  archive back, newest first, each part leaving the stored entry as its
+  outcome is known, and the toast names each account that stays archived
+  (and why), changed since, or may have been restored; a part the server
+  can't do yet stays for `z` again, alone. The entry weighs as many as
+  its parts against the server's 20: when later actions push its oldest
+  parts out of the server's reach it keeps the rest, and its undo names
+  the accounts that are too long ago to undo. A page left midway keeps
+  what it hasn't tried, and nothing interrupted resumes by itself.
 - **Attention chooser (`m`).** A small modal for the cursor row (list) or
   the open thread, bound to it when `m` is pressed, that leads with the
   sender (docs/inbox.md 4). It asks for the rule's preview on every open
@@ -476,7 +482,9 @@ attention Later and Noise. Same template, different query. Paginated
   layout and on the phone, never reloading (the URL, the toast and its
   Undo, an open or maximized pane stay), once writes, keys and a finger
   are quiet; the cursor stays on its row, by account and thread, else in
-  its slot. The plain list patches itself as before. The Later station
+  its slot. The plain list patches itself as before. On any list, a row
+  whose write failed goes back only into the list and render it left; a
+  list paged or fetched since is fetched again instead. The Later station
   keeps its unread count.
   What puts mail at a level is docs/attention.md "Deciding"; for
   GitHub's notices (docs/inbox.md, 1): an event with no words of its own
@@ -502,12 +510,21 @@ attention Later and Noise. Same template, different query. Paginated
   the other, each with that account's rows' message ids. The id cap
   (5,000 on the desk, 500 on the phone) is checked on the page for every
   account before anything is sent; over it, nothing is sent and the
-  status line says how many and to archive in smaller pieces. An account
-  that fails is named in the toast; one that succeeded stays archived
-  with its undo and is never sent again, and nothing is retried by
-  itself. While it runs, a second `A` or tap, the triage keys, the
-  chooser and undo say `Archiving all…` and do nothing. However it ends,
-  the page fetches its list again in place.
+  status line says how many and to archive in smaller pieces. So is a
+  page with more than 20 accounts, more than one undo can take back. A
+  part behaves as an ordinary archive does on `locked` (the one retry
+  the server asked for, which wrote nothing), and is never sent again
+  after a failed or uncertain write. The toast says, an account at a
+  time, only what is known: archived; nothing to archive; not archived,
+  and why (refused, nothing written); or may have been archived (no
+  answer, or the server couldn't say). One that succeeded stays archived
+  with its undo, and nothing is retried by itself. On the desk the line
+  wraps, a few lines at most, its Undo first. While it runs, a second
+  `A` or tap, the triage keys, the chooser and undo say `Archiving all…`
+  and do nothing, and a held `A` never starts another. However it ends,
+  the page fetches its list again in place, never reloading.
+  A correction on Later or Noise, its undo, or a rule made there, fetches
+  the list again in place, so the why-line is the server's.
 A paged list's `main.list` carries `data-paged` and `data-oldest`, the
 view's oldest message date (RFC 3339 in the server's zone, as the rows'
 `<time datetime>`, empty when unknown): one notmuch search

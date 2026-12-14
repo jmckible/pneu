@@ -1184,6 +1184,26 @@ body[data-keys=compose] #keybar .keys[data-for=compose] { display: block; }
   border-left: 3px solid var(--accent);
   border-radius: 2px;
 }
+/* Archive all's outcome (docs/inbox.md, 5) names accounts and reasons, so
+   the desk's line lifts off the key bar too and wraps, four lines at most,
+   its Undo first where no width cuts it. */
+#status.wrap {
+  position: fixed;
+  right: 1ch;
+  bottom: calc(var(--keybar-h) + 4px);
+  z-index: 3;
+  max-width: min(72ch, calc(100vw - 2ch));
+  max-height: calc(4lh + 6px);
+  overflow: auto;
+  padding: 3px 1ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+#status.wrap button.undo { margin: 0 1ch 0 0; }
 #status.hint kbd { font: inherit; color: var(--accent); }
 #status.hint .bad { color: color-mix(in srgb, #e06c75 70%, var(--fg)); }
 #status.hint .redirect { color: var(--muted); }

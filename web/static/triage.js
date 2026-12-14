@@ -55,19 +55,54 @@
   // Undo stack, oldest first, capped. Pure: every call returns a new array.
   // An Archive all's entry holds one server entry per account it archived
   // (sweep) and counts as that many, so the stack never keeps more ids
-  // than the server's ring.
+  // than the server's ring. The ring forgets a group's oldest parts first,
+  // so the stack does too: the group keeps the parts still in reach and
+  // names the accounts it lost (lost), and goes only with its last part.
   function push(stack, entry, cap) {
     cap = cap || UNDO_CAP;
     var out = (Array.isArray(stack) ? stack : []).concat([entry]);
     var n = 0;
     for (var i = out.length - 1; i >= 0; i--) {
-      n += weight(out[i]);
-      if (n > cap) return out.slice(i + 1);
+      var w = weight(out[i]);
+      if (n + w <= cap) { n += w; continue; }
+      var kept = out.slice(i + 1);
+      if (cap > n && Array.isArray(out[i].sweep)) kept.unshift(trimSweep(out[i], cap - n));
+      return kept;
     }
     return out;
   }
 
   function weight(e) { return e && Array.isArray(e.sweep) ? Math.max(e.sweep.length, 1) : 1; }
+
+  // trimSweep is group entry e with only its newest room parts.
+  function trimSweep(e, room) {
+    var c = {};
+    Object.keys(e).forEach(function (k) { c[k] = e[k]; });
+    var cut = e.sweep.length - room;
+    c.sweep = e.sweep.slice(cut);
+    c.lost = (Array.isArray(e.lost) ? e.lost : []).concat(e.sweep.slice(0, cut).map(function (p) { return p.account; }));
+    return c;
+  }
+
+  // sweepDrop is stack with part partId gone from the group entry id, its
+  // outcome known; the group goes with its last part. Anything else, or a
+  // stack without that entry, is answered as it was.
+  function sweepDrop(stack, id, partId) {
+    stack = Array.isArray(stack) ? stack : [];
+    var i;
+    for (i = stack.length - 1; i >= 0; i--) if (stack[i] && stack[i].id === id) break;
+    var e = stack[i];
+    if (i < 0 || !Array.isArray(e.sweep)) return stack;
+    var parts = e.sweep.filter(function (p) { return p.id !== partId; });
+    if (parts.length === e.sweep.length) return stack;
+    var out = stack.slice();
+    if (!parts.length) { out.splice(i, 1); return out; }
+    var c = {};
+    Object.keys(e).forEach(function (k) { c[k] = e[k]; });
+    c.sweep = parts;
+    out[i] = c;
+    return out;
+  }
 
   function pop(stack) {
     stack = Array.isArray(stack) ? stack : [];
@@ -93,8 +128,12 @@
     if (!Array.isArray(v)) return [];
     return v.filter(function (e) {
       return e && typeof e.id === 'string' && /^[0-9a-f]{1,64}$/.test(e.id) && typeof e.action === 'string' &&
-        (e.sweep === undefined || sweepParts(e.sweep));
+        (e.sweep === undefined || sweepParts(e.sweep) && (e.lost === undefined || lostAccounts(e.lost)));
     }).reduce(function (st, e) { return push(st, e); }, []);
+  }
+
+  function lostAccounts(v) {
+    return Array.isArray(v) && v.length <= UNDO_CAP && v.every(function (a) { return typeof a === 'string' && a !== ''; });
   }
 
   // sweepParts: an Archive all entry's parts, oldest first, each the
@@ -545,8 +584,10 @@
   // sweepPlan is the archives for rows (the page's, in order: {account,
   // threadIds}): one per account, in the order the accounts first appear,
   // each with every id its rows carry, once. Or {refuse}, and nothing is
-  // sent: a row without its thread's ids, or an account past the cap (the
-  // phone's or the desk's), checked for every account first.
+  // sent: a row without its thread's ids, an account past the cap (the
+  // phone's or the desk's), checked for every account first, or more
+  // accounts than the server's undo ring holds, whose oldest archives it
+  // would forget before the sweep's undo could reach them.
   function sweepPlan(rows, phone) {
     var max = phone ? MAX_IDS : DESK_MAX_IDS;
     var by = Object.create(null), order = [];
@@ -569,31 +610,69 @@
       return { refuse: 'Too many messages to archive at once: ' + over.map(function (a) { return count(by[a].ids.length) + ' in ' + a; }).join(', ') +
         ', and ' + count(max) + ' an account is the most. Archive in smaller pieces.' };
     }
+    if (order.length > UNDO_CAP) {
+      return { refuse: 'Too many accounts to archive at once: ' + count(order.length) + ', and ' + UNDO_CAP +
+        ' is the most one undo can take back. Archive in smaller pieces.' };
+    }
     return { groups: order.map(function (a) { return { account: a, ids: by[a].ids, threads: by[a].threads }; }) };
   }
 
-  // sweepLine is what the page says when a sweep has ended: done, the
-  // archives that went in ({account, threads}), failed those that didn't
-  // ({account, why}), each failure by its account's name.
-  function sweepLine(done, failed) {
-    var n = 0;
-    (done || []).forEach(function (d) { n += d.threads; });
-    var why = (failed || []).map(function (f) { return f.account + ': ' + f.why; }).join('; ');
-    if (!why) return 'Archived ' + threads(n);
-    if (!done || !done.length) return 'Archive all failed · ' + why;
-    return 'Archived ' + threads(n) + ' in ' + done.map(function (d) { return d.account; }).join(', ') + ' · not archived in ' + why;
+  // writeOutcome is what a failed write is known to have done: 'failed'
+  // when the server (or the page, or a client daemon that never sent it)
+  // refused it and nothing was written; 'unknown' when no answer came, or
+  // the server said it may have partly applied. Never sent again either way.
+  function writeOutcome(err) {
+    if (!err) return 'unknown';
+    if (err.plain || err.link === 'not-sent') return 'failed';
+    if (err.uncertain || err.link === 'unknown') return 'unknown';
+    return typeof err.status === 'number' && err.status >= 400 ? 'failed' : 'unknown';
   }
 
-  // sweepUndoLine is what an Archive all's undo says: restored, how many of
-  // its archives came back; kept, those that didn't, each by its account's
-  // name ({account, why}: it stays archived; again: an undo can try it
-  // again; spent: its mail changed since and was left as it is).
-  function sweepUndoLine(restored, kept) {
-    if (!kept || !kept.length) return 'Undid archive all';
-    var again = kept.some(function (k) { return k.again; });
-    return (restored ? 'Undo partly failed: ' : 'Undo failed: ') + kept.map(function (k) {
-      return k.spent ? k.account + ' changed since, left as it is' : k.account + ' stays archived (' + k.why + ')';
-    }).join('; ') + (again ? ' · undo again to retry' : '');
+  function accountsOf(list) { return list.map(function (x) { return x.account; }).join(', '); }
+  function whys(list) { return list.map(function (x) { return x.why ? x.account + ': ' + x.why : x.account; }).join('; '); }
+  function sentence(parts) {
+    var s = parts.join(' · ');
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  // sweepLine is what the page says when a sweep has ended, an outcome an
+  // account in the plan's order ({account, outcome, threads, why}): done
+  // (archived, with its undo), unchanged (the server had nothing left to
+  // archive), failed (refused, nothing written: why) or unknown (no answer,
+  // or the server couldn't say). It claims no more than it knows.
+  function sweepLine(results) {
+    var by = { done: [], unchanged: [], failed: [], unknown: [] };
+    (results || []).forEach(function (r) { if (r && by[r.outcome]) by[r.outcome].push(r); });
+    var n = 0;
+    by.done.forEach(function (d) { n += d.threads; });
+    var out = [];
+    var others = by.unchanged.length + by.failed.length + by.unknown.length;
+    if (by.done.length) out.push('archived ' + threads(n) + (others ? ' in ' + accountsOf(by.done) : ''));
+    if (by.unchanged.length) out.push('nothing to archive in ' + accountsOf(by.unchanged));
+    if (by.failed.length) out.push('not archived in ' + whys(by.failed));
+    if (by.unknown.length) out.push('may have been archived in ' + accountsOf(by.unknown));
+    return out.length ? sentence(out) : 'Nothing to archive';
+  }
+
+  // sweepUndoLine is what an Archive all's undo says, an outcome a part in
+  // the order tried ({account, outcome, why, again}): done (restored),
+  // failed (refused, nothing written; again: it stays on the stack for
+  // another undo), spent (its mail changed since, left as it is) or
+  // unknown; and lost, the accounts whose archives the server's ring has
+  // forgotten since, which no undo can reach.
+  function sweepUndoLine(results, lost) {
+    var by = { done: [], failed: [], spent: [], unknown: [] };
+    (results || []).forEach(function (r) { if (r && by[r.outcome]) by[r.outcome].push(r); });
+    lost = Array.isArray(lost) ? lost : [];
+    var out = [];
+    var others = by.failed.length + by.spent.length + by.unknown.length + lost.length;
+    if (by.done.length) out.push('undid archive all' + (others ? ' in ' + accountsOf(by.done) : ''));
+    if (by.failed.length) out.push('still archived in ' + whys(by.failed));
+    if (by.spent.length) out.push(accountsOf(by.spent) + ' changed since, left as it is');
+    if (by.unknown.length) out.push('may have been restored in ' + accountsOf(by.unknown));
+    if (lost.length) out.push('too long ago to undo in ' + lost.join(', '));
+    if (by.failed.some(function (r) { return r.again; })) out.push('undo again to retry');
+    return out.length ? sentence(out) : 'Nothing to undo';
   }
 
   // spacedLine is what the phone says when the server held its sync off
@@ -635,6 +714,7 @@
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,
     putBack: putBack, stationsMoved: stationsMoved, section: section, homeBefore: homeBefore, spanEnds: spanEnds,
     sweeps: sweeps, sweepPlan: sweepPlan, sweepLine: sweepLine, sweepUndoLine: sweepUndoLine, sweepParts: sweepParts,
+    sweepDrop: sweepDrop, writeOutcome: writeOutcome,
   };
   if (typeof module === 'object' && module.exports) module.exports = T;
   else (root.Pneu = root.Pneu || {}).triage = T;

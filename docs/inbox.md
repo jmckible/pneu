@@ -800,9 +800,10 @@ and why.
 
 `Verdict.same` (attention.go), `attnBy` and `whyOf` (correct.go,
 read.go), list.html, app.css, triage.js (`sweeps`, `sweepPlan`,
-`sweepLine`, `sweepUndoLine`, the group entry on the undo stack) and
-app.js (`archiveAll`, `undoSweep`, `sweepHolds`). No route, policy class
-or CSP changed. Where the design left a choice open, this is what was
+`writeOutcome`, `sweepLine`, `sweepUndoLine`, `sweepDrop`, the group
+entry on the undo stack) and app.js (`archiveAll`, `rememberSweep`,
+`undoSweep`, `sweepHolds`, `sweepSaid`, `unTake`, `inPlace`). No route,
+policy class or CSP changed. Where the design left a choice open, this is what was
 taken and why.
 
 - **The placing verdict** is the one `attnBy` already picks for the
@@ -828,25 +829,87 @@ taken and why.
   and no footer hint: `A` and its `?` line, as with every other key past
   the footer's few.
 - **Accounts fail alone.** Each account's archive is its own write, so a
-  failure doesn't stop the next account; the toast names every account
-  that failed and why. An uncertain failure (the request may have
-  landed) is treated as the existing archive treats it: no retry, the
-  list fetched again later.
+  failure doesn't stop the next account. A part is an ordinary archive
+  on `locked` too: the one retry the server asks for, after a 503 that
+  wrote nothing, and never another send after a failed or uncertain
+  write. The toast says what is known of each account and no more
+  (`writeOutcome`, `sweepLine`): archived (with its undo), nothing to
+  archive (the server answered with no undo id), not archived and why
+  (the server, the page or a client daemon that never sent it refused,
+  so nothing was written), or "may have been archived" (no answer, or the
+  server's uncertain). However it ends, the list is fetched again in
+  place.
 - **While it runs** every write a row could take (archive, trash, spam,
   star, unread, the chooser, the row sheet, undo) answers `Archiving
   all…`, not just those on swept rows: the swept rows are the whole page.
-  Opening a row is allowed. Refetches wait for the sweep.
-- **The undo group** is one stack entry carrying each account's undo id;
-  it weighs as many entries as it has parts, so the page never keeps
-  more ids than the server's ring of 20. Undo walks the parts newest
-  first; a part that is spent stays archived and is named; a part the
-  server can't do yet goes back on the stack as a smaller group for `z`.
-  A page left mid-sweep keeps nothing on its stack for the parts it had
-  not recorded yet; the server's ring still holds them.
+  Opening a row is allowed. Refetches wait for the sweep. `A` needs a
+  fresh keydown: a key held down never starts another sweep.
+- **The undo group** is one stack entry, under its first part's id,
+  carrying each account's undo id; it weighs as many entries as it has
+  parts, so the page never keeps more ids than the server's ring of 20.
+  A plan with more accounts than that is refused before anything is sent.
+  When later actions push a group's oldest parts out of the ring's reach,
+  the group keeps the parts still in reach and names the accounts it lost
+  (`lost`), which its undo then says no undo can reach; it goes with its
+  last part. Each part is stored the moment its archive is in
+  (`rememberSweep`), so a page left mid-sweep keeps every acknowledged
+  part. Undo walks the parts newest first and takes each off the stored
+  entry as its outcome is known (`sweepDrop`): restored, refused, spent
+  or unknown, each named, none sent again by itself; a part the server
+  can't do yet (`later`) stays on the entry for `z`. A page left mid-undo
+  keeps exactly the parts not yet tried, and nothing interrupted resumes
+  by itself. A group is never marked "changed elsewhere": it names no
+  thread, and the server's undo restores only what is still as the
+  archive left it.
+- **The desk's line** for a sweep and its undo lifts off the key bar and
+  wraps, four lines at most, the Undo first (`#status.wrap`), since it
+  can name several accounts and their reasons; the phone's toast already
+  wraps, its Undo at its end.
 - **Tests.** `TestLaterNoiseWhy` (the four deciders' words, the accent,
   Kitchen's Later message not placing its Now thread, no why-line or
   button on Inbox, All or a search, none on an empty Noise);
-  `TestRuleSameVerdictChanges`; node tests for the plan (order,
-  dedupe, both caps and their edge, a row with no ids), the toast lines
-  and the weighted, validated stack. `TestPhonePreview` now serves
+  `TestRuleSameVerdictChanges`; node tests for the plan (order, dedupe,
+  both caps and their edge, the ring's, a row with no ids), the outcome
+  of a failed write, the toast lines, and the weighted, trimmed,
+  validated stack and its part-by-part drop; the corpus cases
+  `page-triage-sweep-held`, `-sweep-refused`, `-sweep-5001` and
+  `-fail-paged`, `page-attn-later-why` and `page-phone-sweep`
+  (testdata/hostile/README.md). `TestPhonePreview` now serves
   `whyFixture`, so phoneshot draws the why-lines.
+
+### Review fixes
+
+- **S1** A failed archive, trash or spam, and a failed correction, put
+  their row back only into the list and render it left (`unTake`, the
+  check `tri.putBack` makes for an undo); a list paged or fetched since
+  is fetched again instead, so a sweep can't take a row another page
+  drew (`page-triage-fail-paged`).
+- **S2** `A` ignores a repeat; a failed sweep is never started again by
+  a key held down (`page-triage-sweep-refused`).
+- **S3** A plan with more accounts than the ring holds is refused before
+  anything is sent; a group pushed past the ring keeps the parts still in
+  reach and names the rest in its undo (node tests).
+- **S4** Each part is stored as its archive is answered, and an undo
+  takes each part off the stored entry as its outcome is known; neither
+  is ever resumed by itself (`page-triage-sweep-held`, `-sweep-refused`
+  read the stored stack while the second account's write is held).
+- **S5** A correction, its undo or a rule made on Later or Noise fetches
+  the list in place, so the why-line is the server's
+  (`page-attn-later-why`).
+- **S6** Not taken in code: a part retried once on `503 locked` is the
+  ordinary archive's behaviour, which the design keeps; SPEC.md and this
+  section now say so.
+- **S7** Four outcomes for a sweep's account (done, unchanged, failed,
+  unknown) and four for its undo's (done, failed, spent, unknown), the
+  words claiming no more than that (node tests).
+- **S8** The desk's line for a sweep wraps, four lines at most, its Undo
+  first; looked at at 760px with two accounts and a refusal.
+- **S9** A sweep or its undo sets `inPlace`: a reload a view event arms
+  meanwhile is taken by the in-place fetch, on any layout, until a list at
+  least as new as that reload wanted has landed. Piece 2's sectioned
+  refresh is unchanged.
+- **S10** Not taken: a group names no thread to mark, and the server's
+  conditional undo still restores only what the archive left.
+- **S11** The corpus cases above, in both engines; no check in them is
+  one an engine can't run, so the pinned skip inventories are
+  unchanged.

@@ -636,20 +636,62 @@ test('sweepPlan: past the cap for any account, or a row without its ids, nothing
   assert.deepEqual(T.sweepPlan([{ account: '', threadIds: 'a%40x' }], false), { refuse: T.NO_THREAD_IDS });
 });
 
-test('sweepLine: what was archived, and each account that failed by name', () => {
-  assert.equal(T.sweepLine([{ account: 'personal', threads: 1 }], []), 'Archived 1 thread');
-  assert.equal(T.sweepLine([{ account: 'personal', threads: 2 }, { account: 'work', threads: 1 }], []), 'Archived 3 threads');
-  assert.equal(T.sweepLine([{ account: 'personal', threads: 2 }], [{ account: 'work', why: 'notmuch failed' }]),
+test('sweepLine: each account by what is known of it, and no more', () => {
+  const done = (account, threads) => ({ account, outcome: 'done', threads });
+  assert.equal(T.sweepLine([done('personal', 1)]), 'Archived 1 thread');
+  assert.equal(T.sweepLine([done('personal', 2), done('work', 1)]), 'Archived 3 threads');
+  assert.equal(T.sweepLine([done('personal', 2), { account: 'work', outcome: 'failed', why: 'notmuch failed' }]),
     'Archived 2 threads in personal · not archived in work: notmuch failed');
-  assert.equal(T.sweepLine([], [{ account: 'personal', why: 'locked' }, { account: 'work', why: 'notmuch failed' }]),
-    'Archive all failed · personal: locked; work: notmuch failed');
+  assert.equal(T.sweepLine([{ account: 'personal', outcome: 'failed', why: 'locked' }, { account: 'work', outcome: 'failed', why: 'notmuch failed' }]),
+    'Not archived in personal: locked; work: notmuch failed');
+  // No answer, or the server couldn't say: never "not archived".
+  assert.equal(T.sweepLine([done('personal', 2), { account: 'work', outcome: 'unknown' }]),
+    'Archived 2 threads in personal · may have been archived in work');
+  assert.equal(T.sweepLine([{ account: 'work', outcome: 'unknown' }]), 'May have been archived in work');
+  // Succeeded with nothing to archive (no undo id): never counted as archived.
+  assert.equal(T.sweepLine([done('personal', 2), { account: 'work', outcome: 'unchanged', threads: 3 }]),
+    'Archived 2 threads in personal · nothing to archive in work');
+  assert.equal(T.sweepLine([{ account: 'work', outcome: 'unchanged', threads: 3 }]), 'Nothing to archive in work');
+  assert.equal(T.sweepLine([done('a', 1), { account: 'b', outcome: 'unchanged' }, { account: 'c', outcome: 'failed', why: 'locked' }, { account: 'd', outcome: 'unknown' }]),
+    'Archived 1 thread in a · nothing to archive in b · not archived in c: locked · may have been archived in d');
+  assert.equal(T.sweepLine([]), 'Nothing to archive');
 });
 
-test('sweepUndoLine: what stayed archived', () => {
-  assert.equal(T.sweepUndoLine(2, []), 'Undid archive all');
-  assert.equal(T.sweepUndoLine(1, [{ account: 'work', why: 'notmuch failed', again: true }]), 'Undo partly failed: work stays archived (notmuch failed) · undo again to retry');
-  assert.equal(T.sweepUndoLine(0, [{ account: 'work', why: 'gone' }, { account: 'personal', spent: true }]),
-    'Undo failed: work stays archived (gone); personal changed since, left as it is');
+test('sweepUndoLine: what came back, what stays, what may have, and what is out of reach', () => {
+  const done = (account) => ({ account, outcome: 'done' });
+  assert.equal(T.sweepUndoLine([done('work'), done('personal')]), 'Undid archive all');
+  assert.equal(T.sweepUndoLine([done('personal'), { account: 'work', outcome: 'failed', why: 'locked', again: true }]),
+    'Undid archive all in personal · still archived in work: locked · undo again to retry');
+  assert.equal(T.sweepUndoLine([{ account: 'work', outcome: 'failed', why: 'nothing to undo' }, { account: 'personal', outcome: 'spent' }]),
+    'Still archived in work: nothing to undo · personal changed since, left as it is');
+  // A lost answer is never "stays archived".
+  assert.equal(T.sweepUndoLine([{ account: 'work', outcome: 'unknown' }, done('personal')]),
+    'Undid archive all in personal · may have been restored in work');
+  // Parts the ring forgot are named, whatever came of the rest.
+  assert.equal(T.sweepUndoLine([done('work')], ['personal', 'home']), 'Undid archive all in work · too long ago to undo in personal, home');
+  assert.equal(T.sweepUndoLine([], ['personal']), 'Too long ago to undo in personal');
+});
+
+test('writeOutcome: refused is failed, no answer or uncertain is unknown', () => {
+  assert.equal(T.writeOutcome({ status: 500, message: 'notmuch failed' }), 'failed');
+  assert.equal(T.writeOutcome({ status: 503, message: 'locked' }), 'failed'); // after its one retry: nothing written
+  assert.equal(T.writeOutcome({ status: 409, undo: 'gone' }), 'failed');
+  assert.equal(T.writeOutcome({ status: 500, uncertain: true }), 'unknown');
+  assert.equal(T.writeOutcome({ status: 502, link: 'unknown' }), 'unknown');
+  assert.equal(T.writeOutcome({ status: 502, link: 'not-sent' }), 'failed');
+  assert.equal(T.writeOutcome({ plain: true }), 'failed');
+  assert.equal(T.writeOutcome(new TypeError('Failed to fetch')), 'unknown'); // no answer at all
+  assert.equal(T.writeOutcome({ status: 200 }), 'unknown'); // an answer that didn't parse
+  assert.equal(T.writeOutcome(null), 'unknown');
+});
+
+test('sweepPlan: more accounts than the ring holds is refused before anything is sent', () => {
+  const rows = (n) => Array.from({ length: n }, (_, i) => ({ account: 'acct' + i, threadIds: 'm' + i + '%40x' }));
+  assert.equal(T.sweepPlan(rows(T.UNDO_CAP), false).groups.length, T.UNDO_CAP);
+  const p = T.sweepPlan(rows(T.UNDO_CAP + 1), false);
+  assert.equal(p.groups, undefined);
+  assert.equal(p.refuse, 'Too many accounts to archive at once: 21, and 20 is the most one undo can take back. Archive in smaller pieces.');
+  assert.equal(T.sweepPlan(rows(T.UNDO_CAP + 1), true).refuse, p.refuse);
 });
 
 test('undo stack: an Archive all entry counts as its parts', () => {
@@ -669,4 +711,43 @@ test('undo stack: an Archive all entry counts as its parts', () => {
   // Read back, the weight holds too: twenty parts and one more single.
   const big = { id: 'e1', action: 'archive', sweep: Array.from({ length: 20 }, (_, i) => ({ id: 'f' + i.toString(16), account: 'a' + i })) };
   assert.deepEqual(T.parse(JSON.stringify([one('c1'), big])), [big]);
+});
+
+test('undo stack: a group pushed past the ring keeps its newest parts and names the rest', () => {
+  const one = (id) => ({ id, action: 'archive' });
+  const parts = (n) => Array.from({ length: n }, (_, i) => ({ id: 'b' + i.toString(16), account: 'acct' + i }));
+  const g = { id: 'b0', action: 'archive', sweep: parts(5) };
+  let st = T.push([], g);
+  for (let i = 0; i < 17; i++) st = T.push(st, one('a' + i.toString(16)));
+  // 5 + 17 > 20: the group's two oldest parts go, not the whole group.
+  assert.equal(st.length, 18);
+  assert.equal(st[0].id, 'b0', 'the group keeps its id');
+  assert.deepEqual(st[0].sweep.map((p) => p.account), ['acct2', 'acct3', 'acct4']);
+  assert.deepEqual(st[0].lost, ['acct0', 'acct1']);
+  assert.deepEqual(g.sweep.length, 5, 'pure');
+  st = T.push(st, one('c1'));
+  assert.deepEqual(st[0].lost, ['acct0', 'acct1', 'acct2']);
+  // Its last part gone, so is the group.
+  st = T.push(st, one('c2'));
+  assert.deepEqual(st[0].sweep.map((p) => p.account), ['acct4']);
+  st = T.push(st, one('c3'));
+  assert.equal(st.length, 20);
+  assert.ok(st.every((e) => !e.sweep));
+  // Read back, a trimmed group keeps what it lost; a malformed lost is dropped whole.
+  const trimmed = { id: 'b0', action: 'archive', sweep: parts(2), lost: ['acct9'] };
+  assert.deepEqual(T.parse(JSON.stringify([trimmed, { id: 'd1', action: 'archive', sweep: parts(1), lost: [''] }, { id: 'd2', action: 'archive', sweep: parts(1), lost: 'acct9' }])), [trimmed]);
+});
+
+test('sweepDrop: a group loses a part as its outcome is known, and goes with its last', () => {
+  const g = { id: 'b0', action: 'archive', sweep: [{ id: 'b0', account: 'work' }, { id: 'b1', account: 'personal' }] };
+  const st = [{ id: 'a1', action: 'trash' }, g, { id: 'a2', action: 'archive' }];
+  const once = T.sweepDrop(st, 'b0', 'b1');
+  assert.deepEqual(once.map((e) => e.id), ['a1', 'b0', 'a2'], 'in place');
+  assert.deepEqual(once[1].sweep, [{ id: 'b0', account: 'work' }]);
+  assert.equal(st[1].sweep.length, 2, 'pure');
+  assert.deepEqual(T.sweepDrop(once, 'b0', 'b0').map((e) => e.id), ['a1', 'a2']);
+  // Nothing to drop: the stack as it was.
+  assert.equal(T.sweepDrop(st, 'b0', 'ff'), st);
+  assert.equal(T.sweepDrop(st, 'ff', 'b0'), st);
+  assert.equal(T.sweepDrop(st, 'a1', 'a1'), st);
 });
