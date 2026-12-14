@@ -428,12 +428,50 @@ no key to keep.
 
 ## Build order
 
-1. The shell, its worker, the check-in and the erase paths, on fixture
-   rows behind the real phone listener. Reviewed as one piece with
-   `WorkerGate`, `Checker`, the phone guard and both workers' policies,
-   and `docs/agents/phone.md` rewritten with it.
-2. The snapshot route and the shared list data, compared with the page's
-   output on the same fixtures.
-3. Reconciling and actions.
-4. The owner's iPhone, on a new icon: pair, confirm notifications, live
-   with it.
+In a git worktree off main: two other sessions share the checkout
+(`ios-design`, the phone's look, and `trackers`, the image proxy's `/img`
+routes), and both were told what this touches (2026-12-14). Each piece
+is one implementer's brief, verified once, with one Codex pass after it;
+1a and 1c touch a listener's admission, so a second pass is allowed
+there.
+
+**1a. The shell's routes.** `/phone/app/` (the mail-free shell to a
+session, the pairing page without one), `/phone/app/worker.js`, the
+manifest (a `Pairing` route, public bytes), the shell's script and
+stylesheet named by hash (`static.go`). Route-table entries with their
+flags, policy classes for the shell and for its worker (`policy.go`: the
+worker's is `default-src 'none'; connect-src 'self'`; `phone-pair` gains
+`manifest-src 'self'`), `WorkerGate` answering `Service-Worker: script`
+for two exact paths, `Checker` and `TestListenerRoutes` extended, and
+the pairing page linking the manifest. No mail, no store, no worker
+logic yet: the route serves a shell that says so.
+
+**1b. The worker and the shell page.** The worker from the lab's
+(`internal/phonelab/static/worker.js`), with the review's changes: an
+asset is answered only with bytes matching the hash its URL names, from
+cache or network; the page reloads on a new controller. The shell page:
+the copy's store with its erase generation, the shell's own admission
+check, fixture rows drawn as text, "erase this phone's copy". `notify.js`
+and app.js's tripwire allow exactly the two script and scope pairs. A
+test reads the shipped worker as `TestPhoneWorkerScript` reads the push
+one (no `importScripts`, no request outside its manifest answered), and
+the corpus's worker load covers both in both engines.
+
+**1c. The check-in.** Its route and versioned answers, the reset number
+in the phone's record (`phones.json`, a new format version, advanced by
+`pneu phone reset` beside the `Clear-Site-Data` it arms today), the
+oldest supported shell, `Clear-Site-Data` for storage on the response
+that completes pairing, and the shell acting on each answer. Rollback
+is tested against a build without the routes.
+
+**2. The snapshot.** The shared list data out of `read.go`, the route,
+its hash in the check-in, compared with the page's output on the same
+fixtures. The row fields wait on `ios-design`: the snapshot carries what
+that design shows, and the shell's list is the first place the design
+lands.
+
+**3. Reconciling and actions.**
+
+**4. The owner's iPhone,** on a new icon: pair in the app, confirm
+notifications, live with it. `docs/agents/phone.md` is rewritten with
+1a to 1c, as each rule becomes true.

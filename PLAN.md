@@ -450,8 +450,8 @@ opened three ways from the Home Screen, each load timing itself. Three
 sittings on the owner's iPhone say go for the worker design and close
 the browser-cache route (the doc has the numbers). Its four decisions
 are taken and the design has had its Codex review, folded in. Next is
-its build step 1, started from that doc's "The design" and "Build
-order". The
+its build step 1a, from that doc's "The design" and "Build order", in a
+worktree: sessions `ios-design` and `trackers` share the checkout. The
 push-only worker rules above and in docs/agents/phone.md still describe
 the shipped app.
 
