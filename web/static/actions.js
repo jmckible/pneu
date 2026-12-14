@@ -82,7 +82,11 @@
     for (var i = 0; i < origins.length; i++) {
       if (origins[i] && u.origin === origins[i]) return { ok: false, reason: 'points at pneu itself' };
     }
-    var h = u.hostname.toLowerCase().replace(/\.+$/, '');
+    // Trailing dots go by index: /\.+$/ retries at every dot of a run
+    // inside, and the parser takes a host of any number of empty labels.
+    var h = u.hostname.toLowerCase(), end = h.length;
+    while (end > 0 && h.charCodeAt(end - 1) === 0x2e) end--;
+    h = h.slice(0, end);
     if (!h) return { ok: false, reason: 'no host' };
     // The URL parser has already turned any numeric host (0x7f.1, 2130706433)
     // into dotted IPv4; a last label that is a number is one regardless.

@@ -214,3 +214,40 @@ test('cleanLink: the recheck, and inputs that are no link', () => {
   assert.deepEqual(M.cleanLink(null, R, () => true), { url: null, stripped: [], unwrapped: null });
   assert.deepEqual(M.cleanLink('https://shop.example/?utm_x=1', null, () => true), { url: 'https://shop.example/?utm_x=1', stripped: [], unwrapped: null });
 });
+
+// A sender's href is cleaned synchronously in the app document: each step
+// is linear in its length. A quadratic scan of 300,000 characters takes
+// tens of seconds; the bound is far under that and far over a linear one.
+test('cleanLink: linear in the href, a long run of spaces or dots inside included', () => {
+  const n = 300000, bound = 2000;
+  const timed = (raw, ok) => {
+    const t = Date.now();
+    const got = clean(raw, ok);
+    const ms = Date.now() - t;
+    assert.ok(ms < bound, ms + 'ms for ' + raw.length + ' characters');
+    return got;
+  };
+  // Spaces inside: the trim must not retry at each one; then refused.
+  const spaced = 'https://shop.example/a' + ' '.repeat(n) + 'b?utm_source=x';
+  assert.equal(timed(spaced).url, spaced);
+  assert.equal(timed(' '.repeat(n) + spaced + ' '.repeat(n)).url, ' '.repeat(n) + spaced + ' '.repeat(n));
+  // A host of empty labels reaches unwrap's matcher and appLink.
+  const dotted = 'https://a' + '.'.repeat(n) + 'b/p?utm_source=x&k=1';
+  assert.equal(timed(dotted).url, 'https://a' + '.'.repeat(n) + 'b/p?k=1');
+  const trailing = 'https://shop.example' + '.'.repeat(n) + '/p?utm_source=x';
+  assert.equal(timed(trailing).url, 'https://shop.example' + '.'.repeat(n) + '/p');
+});
+
+// actions.js ldURL refuses U+0080 to U+009F; the frame's cleaning must
+// agree, so the same wrapper is cleaned by both or neither.
+test('cleanLink: a C1 control anywhere leaves the link as written', () => {
+  for (const cp of [0x80, 0x85, 0x9f]) {
+    const c = String.fromCharCode(cp);
+    same('https://shop.example/a' + c + 'b?utm_source=x');
+    same(amazon(enc('https://shop.example/a' + c + 'b')));
+    same(amazon(enc('https://shop.example/')) + c + '&utm_source=x');
+  }
+  // The neighbours of the range are not controls.
+  assert.equal(clean('https://shop.example/a b?utm_source=x').url, 'https://shop.example/a b?utm_source=x', 'NBSP is \\s');
+  assert.equal(clean('https://shop.example/a¡b?utm_source=x').url, 'https://shop.example/a¡b');
+});

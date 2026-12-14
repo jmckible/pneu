@@ -476,10 +476,13 @@ body { margin: 0; font: 13px monospace; }
         { name: null, hosts: ['tracker.invalid'], hostsMore: 0, images: 5 }], more: 0, images: 8, named: 1 };
       if (!r72 || JSON.stringify(r72.drops) !== JSON.stringify(want72)) fails.push('72: drops ' + JSON.stringify(r72 && r72.drops));
       // 74: a beacon beside a visible image takes no source and records
-      // none; background where nothing draws it and a lone picture source
-      // go uncounted; a table's background counts.
+      // none, not even its own URL where a source names it (the visible
+      // image may load it); emptied, the picture records that URL once;
+      // background where nothing draws it and a lone picture source go
+      // uncounted; a table's background counts.
       const r74 = runs.find((r) => r.c.id.startsWith('74'));
-      const want74 = { list: [{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 1 }], more: 0, images: 1, named: 1 };
+      const want74 = { list: [{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 1 },
+        { name: null, hosts: ['remote.test'], hostsMore: 0, images: 1 }], more: 0, images: 2, named: 1 };
       if (!r74 || JSON.stringify(r74.drops) !== JSON.stringify(want74)) fails.push('74: drops ' + JSON.stringify(r74 && r74.drops));
       const table = W.Pneu.trackerRules;
       if (!table) { fails.push('no trackers table in the app document'); return; }
@@ -597,8 +600,12 @@ body { margin: 0; font: 13px monospace; }
             const m = fr.contentDocument && fr.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
             return m ? m.getAttribute('content') : '';
           };
-          const chips = () => [...art.querySelectorAll(':scope > header > .blocked')].map((c) => c.outerHTML);
+          const nodes = () => [...art.querySelectorAll(':scope > header > .blocked')];
+          const chips = () => nodes().map((c) => c.outerHTML);
           const held = chips();
+          // An expando, invisible to outerHTML: the chip after must be
+          // another node (setBlocked redrew it), serialized the same.
+          for (const n of nodes()) n.__harnessHeld = true;
           const btn = art.querySelector('button.remote-images');
           if (/https:/.test(policy())) fails.push(r.c.id + ': the held body loads remote images');
           if (!btn) { fails.push(r.c.id + ': no click-to-load on the held body'); continue; }
@@ -608,6 +615,7 @@ body { margin: 0; font: 13px monospace; }
           if (art.querySelectorAll('iframe.mail').length !== 1) fails.push(r.c.id + ': the re-render made another frame');
           const shown = chips();
           if (held.length !== 1 || JSON.stringify(held) !== JSON.stringify(shown)) fails.push(r.c.id + ': the header\'s chip before ' + JSON.stringify(held) + ', after ' + JSON.stringify(shown));
+          if (nodes().some((n) => n.__harnessHeld)) fails.push(r.c.id + ': click-to-load did not redraw the chip');
           if (P.W.__errors.length) fails.push(r.c.id + ': page errors: ' + P.W.__errors.join(' | '));
         } catch (e) { fails.push(r.c.id + ': harness error: ' + (e && e.stack || e)); }
         finally { P.frame.remove(); }
@@ -1002,6 +1010,48 @@ body { margin: 0; font: 13px monospace; }
         try { b = Pneu.assembleMailDocument(r.html, c.cids || {}, origin, opts); } finally { DOMPurify.addHook = addHook; }
         if (a.srcdoc !== b.srcdoc || a.csp !== b.csp) fails.push(c.id + ': differs with the hook installed');
         if (b.ldBlocks !== 0) fails.push(c.id + ': captured without the hook');
+      }
+    });
+
+    // The image loop is linear in images plus sources: a picture's sources
+    // are classified once, not once per image. A generated message, two
+    // pictures of 2,000 sources and 2,000 hidden images each: one emptied
+    // (its sources go, each URL and a receipt source recorded once), one
+    // beside a visible image whose hidden images' own URLs are its
+    // sources' (kept, and so not reported blocked). Work is counted as URL
+    // constructions, which Chromium's virtual clock can't hide; the clock
+    // bounds it too where it is real.
+    await check('picture-linear', async (fails) => {
+      const S = 2000, I = 2000, px = 'https://remote.test/testdata/hostile/harness-pixel.svg?';
+      const gif = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+      const rep = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
+      const html = '<!DOCTYPE html><html><head></head><body><p class="canary">generated pictures</p>' +
+        '<picture id="emptied"><source srcset="https://mltrk.io/picture-linear">' +
+        rep(S, (i) => '<source srcset="' + px + 'emptied-' + i + '">') +
+        rep(I, () => '<img src="' + gif + '" width="1" height="1" alt="">') + '</picture>' +
+        '<picture id="kept">' + rep(S, (i) => '<source srcset="' + px + 'kept-' + i + '">') +
+        rep(I, (i) => '<img src="' + px + 'kept-' + (i % S) + '" width="1" height="1" alt="">') +
+        '<img src="' + gif + '" width="20" height="20" alt="visible"></picture></body></html>';
+      const RealURL = window.URL;
+      let made = 0, built;
+      window.URL = new Proxy(RealURL, { construct: (t, args) => { made++; return Reflect.construct(t, args); } });
+      const t0 = performance.now();
+      try { built = Pneu.assembleMailDocument(html, {}, origin, {}); } finally { window.URL = RealURL; }
+      const ms = performance.now() - t0;
+      const bound = 10 * (2 * S + 2 * I);
+      if (made > bound) fails.push(made + ' URLs made, past ' + bound);
+      if (ms > 10000) fails.push(Math.round(ms) + 'ms');
+      const want = [{ name: 'Mailtrack', hosts: ['mltrk.io'], hostsMore: 0, images: 1 },
+        { name: null, hosts: ['remote.test'], hostsMore: 0, images: S }];
+      if (JSON.stringify(built.blocked) !== JSON.stringify(want) || built.blockedImages !== S + 1) {
+        fails.push('blocked ' + JSON.stringify(built.blocked).slice(0, 300) + ', ' + built.blockedImages + ' images');
+      }
+      if (built.srcdoc.includes('kept-')) fails.push('a kept source holds a remote candidate with remote images off');
+      const d = new DOMParser().parseFromString(built.srcdoc, 'text/html');
+      const count = (sel) => d.querySelectorAll(sel).length;
+      if (count('#emptied > *') !== 0) fails.push('the emptied picture holds ' + count('#emptied > *'));
+      if (count('#kept > source') !== S || count('#kept > img') !== 1 || !d.querySelector('#kept > img[alt=visible]')) {
+        fails.push('the kept picture holds ' + count('#kept > source') + ' sources and ' + count('#kept > img') + ' images');
       }
     });
     return results;

@@ -7,7 +7,11 @@
 <body>
 <p class="canary">74 picture survivor: a visible image keeps its picture's sources; what loads nothing counts nothing.</p>
 <!-- Two images in one picture: the first a 1x1 beacon through the source, the second visible. The first goes; the source stays, and the second loads it. -->
-<picture><source srcset="https://remote.test/testdata/hostile/harness-pixel.svg"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="1" height="1" alt=""><img width="20" height="20" alt="picture-survivor"></picture>
+<picture><source srcset="https://remote.test/testdata/hostile/harness-pixel.svg"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="1" height="1" alt="picture-beacon"><img width="20" height="20" alt="picture-survivor"></picture>
+<!-- The beacon's own src is the URL its source names: it goes, the source stays and the visible image loads that URL, so it is not reported blocked. -->
+<picture><source srcset="https://remote.test/testdata/hostile/harness-pixel.svg"><img src="https://remote.test/testdata/hostile/harness-pixel.svg" width="1" height="1" alt="picture-beacon-named"><img width="20" height="20" alt="picture-survivor-named"></picture>
+<!-- The same with no visible image: the picture is emptied, and the URL is recorded once, as its source goes. -->
+<picture><source srcset="https://remote.test/testdata/hostile/harness-pixel.svg?74-emptied"><img src="https://remote.test/testdata/hostile/harness-pixel.svg?74-emptied" width="1" height="1" alt="picture-beacon-emptied"></picture>
 <!-- background on an element that draws none: removed silently. On a table, which draws one: a blocked pixel. -->
 <div background="https://mltrk.io/74-div-bg">a div with a background attribute</div>
 <p background="https://mltrk.io/74-p-bg">a paragraph with one</p>

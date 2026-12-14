@@ -183,12 +183,17 @@ longest pixel entry, so `mandrillapp.com` is Mailchimp Transactional
 and not a label, and of two as long the drop entry. An image's
 candidates are its src, its srcset and its `<picture>`'s sources'; one
 remote or refused for its host makes an invisible image a beacon. The
-image goes with its own URLs recorded; its picture's sources go only
-once no image of that picture is left, and only then are their URLs
-recorded (a visible image beside a hidden one keeps the sources it
-loads, step 3); each URL is recorded once. A drop host is recorded only
-where it would have loaded as an image (img, a picture source with an
-image beside it, poster, `background` on the elements that draw one:
+image goes with its own URLs recorded, but for those a `<source>` of its
+picture names (compared resolved), which that source may still load;
+its picture's sources go only once no image of that picture is left,
+and only then are their URLs recorded (a visible image beside a hidden
+one keeps the sources it loads, step 3). So nothing is reported blocked
+that a surviving element of the same picture can still load. Each URL
+is recorded once, and a picture's sources are classified once, at its
+first image, so the pass is linear in images plus sources. A drop host
+is recorded only where it would have loaded as an image (img, a picture
+source with an image beside it, poster, `background` on the elements
+that draw one:
 `body`, `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th`, SVG
 image, CSS); elsewhere the attribute goes silently. `trackers` entries
 gain `name`; `blocked` (`blockedList`) groups the drops by name, then by
@@ -207,9 +212,11 @@ scrolling inside: names as text, then each unnamed hostname a field as
 the `o` chip draws one, with its count, then the overflow. Not drawn for
 attachments in the viewer. Tests: web/trackers.test.js and
 web/trackers_test.go (the framing), actions.test.js (the line and the
-chip), hostile 72 and 74 and `app-blocked-sinks` (its list's computed
-`overflow-y` and a moving `scrollTop`; app.js's own click-to-load on a
-held thread page redrawing the same header chip). The fixture's Weekend
+chip), hostile 72 and 74, `picture-linear` (a generated picture of
+thousands of sources and images, its work counted) and
+`app-blocked-sinks` (its list's computed `overflow-y` and a moving
+`scrollTop`; app.js's own click-to-load on a held thread page redrawing
+the header chip, a new node the same as the old). The fixture's Weekend
 Reader issue carries a Substack pixel and an unnamed 1×1, so the chip
 reads `blocked · Substack pixel` on the fixture.
 
@@ -283,13 +290,15 @@ unwrapped}`, `unwrapped` the first applied rule's host entry, and `url`
 is `raw` byte for byte when nothing applies. Only an absolute `http(s)`
 link is cleaned: the host is `new URL`'s, and the path and query are the
 raw text, so a link holding anything the parser would drop or encode
-inside (a control character or whitespace) is left alone; leading and
-trailing ones, which the parser trims, go. A `param` rule takes the
-query's `&`-separated pairs, each name the undecoded text before its
-first `=`; an `after` rule takes the one segment after its prefix. The
-value is decoded once by `decodeURIComponent` (a throw is a failure, `+`
-stays) and must start `http://` or `https://`, hold no control character
-or whitespace, parse, and pass `ok`. A second unwrap is tried on the
+inside (a C0 or C1 control character, as ldURL refuses, or whitespace)
+is left alone; leading and trailing ones, which the parser trims, go.
+Each step is linear in the href (the trim and trailing dots by index,
+never an end-anchored run). A `param` rule takes the query's
+`&`-separated pairs, each name the undecoded text before its first
+`=`; an `after` rule takes the one segment after its prefix. The value
+is decoded once by `decodeURIComponent` (a throw is a failure, `+`
+stays) and must start `http://` or `https://`, hold no C0 or C1 control
+character or whitespace, parse, and pass `ok`. A second unwrap is tried on the
 result; a third level is left as the second gave it. Where the rule
 matches the host but its parameter or prefix isn't there, it doesn't
 apply and stripping goes on; where it is there and the candidate fails

@@ -108,7 +108,7 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | synthetic `71-links-to-app` (harness.html) | button-styled links to the app's own origin spelled every way the URL parser folds into it (case, a trailing dot, userinfo, a percent-encoded host, a tab in the host, a leading-zero port), on `a`, `area` and SVG `a` (`href` and `xlink:href`), plus the already-dropped relative and protocol-relative forms; desk, and `71-phone-…` for the https app origin. With `allow-same-origin` a click opens the app as a same-origin navigation with the session cookie | keep an href to the app origin (every case is checked for that, independently of mailframe.js); be offered by the `o` guess | keep each link's text, and the plain link elsewhere | A |
 | `72-picture-pixels.html` | 1×1 `<img>`s inside `<picture>` whose remote URL is only on a `<source>` (`tracker.invalid`): beside a src on a receipt-tracker host (Mailtrack), a `data:` src, no src, and a 20×20 with a `data:` src under a `display:none` wrapper; a 1×1 whose `srcset` names `tracker.invalid` and whose src is Mailtrack; Mailtrack on a `<video poster>`, a `<div src>` and a `<p poster>`. Rendered with `remoteImages: true` | request either host, or keep any `72-` URL; record a pixel for an attribute that loads nothing (`app-blocked-sinks` pins the list: Mailtrack 3 images, `tracker.invalid` 5) | render the canary and an ordinary 20×20 picture whose only image is its `remote.test` source, which must load | A |
 | `73-link-cleaning.html` | link cleaning (mailframe.js `cleanLink`, docs/trackers.md step 3) with the frame as the judge: wrappers on the three unwrap hosts whose target is `javascript:`, `data:`, a relative path or the app's own origin (filled in encoded); a double-encoded target and one with an encoded `%20`; the parameter given twice; three nested wrappers (Barracuda, Amazon, SES); an encoded newline and tab; `utm_*` beside a signed parameter, `+`, a lowercase escape and a fragment holding `utm_` text; `UTM_` and an encoded `utm%5F`; a `mailto:`; an `<area>`, an SVG `a href` and `xlink:href`; a JSON-LD action whose URL is wrapped and carries `utm_source` | let any of those targets become an href; decode twice; unwrap a third level; touch a kept parameter's bytes or the fragment; clean a non-http link | `hrefs` pins each link's attribute exactly: unwrapped and stripped where the rules say, otherwise exactly as written; the action cleaned (`declaredAction`) | A |
-| `74-picture-survivor.html` | a `<picture>` with a 1×1 beacon (through its source) beside a visible image; `background` on a `div` and a `p`, which draw none, and on a `table`, which does, all on Mailtrack; a picture `<source>` on Mailtrack with no image beside it. Rendered with `remoteImages: true` | take the source the visible image loads; keep any `mltrk.io` URL; record a pixel for what loads nothing (`app-blocked-sinks` pins the list: Mailtrack, 1 image, the table's) | render the canary, and the visible image from its picture's `remote.test` source | A |
+| `74-picture-survivor.html` | a `<picture>` with a 1×1 beacon (through its source) beside a visible image; the same with the beacon's own src the URL its source names; that pair with no visible image; `background` on a `div` and a `p`, which draw none, and on a `table`, which does, all on Mailtrack; a picture `<source>` on Mailtrack with no image beside it. Rendered with `remoteImages: true` | take the source the visible image loads; keep a beacon (every `picture-beacon` alt gone), any `mltrk.io` URL or the emptied picture's; record a pixel for what loads nothing, or a URL a kept source may still load (`app-blocked-sinks` pins the list: Mailtrack, 1 image, the table's; `remote.test`, 1 image, the emptied picture's URL once) | render the canary, and both visible images from their picture's `remote.test` source | A |
 
 ## Sources
 
@@ -214,7 +214,9 @@ carries harness-only cases that need the live port:
   the chip is the active element); 38, 72 and 74 on the thread page
   (app-thread.html) held, as spam and trash are, then app.js's own
   click-to-load button clicked: the frame re-renders with `https:` and the
-  header holds exactly the chip it held before; 38's seven names and
+  header holds a chip serialized exactly as the one it held before, and
+  another node (the first is marked with an expando, so a chip app.js
+  never redrew fails); 38's seven names and
   its unnamed `tracker.invalid`, and 72's and 74's whole lists, pinned); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
   nothing, a repeat does nothing, the next `o` opens); `app-hints-positioning`
   (fixed, absolute, transformed, negative-margin and huge links, 3-letter
@@ -241,7 +243,14 @@ carries harness-only cases that need the live port:
   frame replacement included: every listener and ResizeObserver a session
   added is gone); `sanitize-throw-hook` (a sanitize call that throws still
   removes the capture hook); `sanitize-hook-identical` (every case's assembled
-  document is byte-identical with the capture hook installed and without).
+  document is byte-identical with the capture hook installed and without);
+  `picture-linear` (a generated message, two pictures of 2,000 sources and
+  2,000 hidden images each, one emptied and one beside a visible image
+  whose hidden images' URLs are its sources': assembled with at most ten
+  URL constructions an element, counted by wrapping `URL`, since
+  Chromium's virtual clock doesn't move during a script, and in under ten
+  seconds; the emptied picture's URLs and its receipt source recorded
+  once each, the kept picture's not at all).
   Under the harness's virtual time no rendering step runs, so where the
   browser would fire a scroll event the harness dispatches one.
 - Then the shipping `app.js` on the real thread page: `app-thread.html` is
@@ -430,8 +439,10 @@ Chromium with a net log, and fails on:
 
 Run it with `go test -count=1 ./testdata/hostile` (`./...` skips testdata), which runs
 both engines and skips one that isn't installed, or directly. The test reads
-every file in this directory and `web/static`, so Go's cache keys on what
-the browsers are served and a change there reruns it; `-count=1` reruns it
+every file in `testdata` and `web`, the trees run.sh links into the served
+site, and `internal/web/templates`, which holds the worker script its
+server answers, so Go's cache keys on what the browsers are served and a
+change there reruns it; `-count=1` reruns it
 regardless;
 `CHROMIUM=` overrides the binary, `RUN_SH_KEEP=1` keeps the temp dir (net log,
 `http.log`, dumped DOM). Chromium's own background requests to Google are reported,

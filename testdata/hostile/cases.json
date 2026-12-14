@@ -1172,11 +1172,14 @@
   "file": "74-picture-survivor.html",
   "remoteImages": true,
   "imagesLoaded": [
-   "img[alt=picture-survivor]"
+   "img[alt=picture-survivor]",
+   "img[alt=picture-survivor-named]"
   ],
   "remoteFlag": true,
   "absent": [
-   "mltrk.io"
+   "mltrk.io",
+   "picture-beacon",
+   "74-emptied"
   ]
  },
  {

@@ -100,7 +100,7 @@
     try { u = new URL(String(raw).trim()); o = new URL(origin); } catch (e) { return false; }
     // (The parser leaves port empty for the scheme's default.)
     var key = function (x) {
-      return x.protocol + '//' + x.hostname.toLowerCase().replace(/\.+$/, '') + ':' + x.port;
+      return x.protocol + '//' + normHost(x.hostname) + ':' + x.port;
     };
     return key(u) === key(o);
   }
@@ -141,8 +141,13 @@
     seen[h] = true;
     return new RegExp('(?:^|\\.)' + h.replace(/\./g, '\\.').replace('#', '[0-9]*') + '$');
   }
+  // By index: /\.+$/ retries at every dot of a run inside the name, and
+  // the parser takes a host of any number of empty labels.
   function normHost(h) {
-    return String(h).toLowerCase().replace(/\.+$/, '');
+    h = String(h).toLowerCase();
+    var end = h.length;
+    while (end > 0 && h.charCodeAt(end - 1) === 0x2e) end--;
+    return h.slice(0, end);
   }
 
   // checkTrackers validates the table (Pneu.trackers) and returns its
@@ -250,7 +255,7 @@
   // parser would drop or encode are cleaned. unwrapped is the first rule's
   // host entry.
   var LINK_HTTP = /^https?:\/\//i;
-  var LINK_BAD = /[\u0000- \u007f\s]/;
+  var LINK_BAD = /[\u0000- \u007f-\u009f\s]/;
   function linkParts(s) {
     // Authority after the scheme's slashes (the parser skips any run of
     // them), up to the first '/', '\', '?' or '#', as the parser ends it.
@@ -292,7 +297,12 @@
     var none = { url: raw, stripped: [], unwrapped: null };
     if (typeof raw !== 'string' || !rules) return none;
     // What the parser trims, and nothing it would drop or encode inside.
-    var s = raw.replace(/^[\u0000- ]+|[\u0000- ]+$/g, '');
+    // The trim is two scans: an end-anchored class run retries at every
+    // character of a run inside, quadratic on the sender's text.
+    var from = 0, to = raw.length;
+    while (from < to && raw.charCodeAt(from) <= 0x20) from++;
+    while (to > from && raw.charCodeAt(to - 1) <= 0x20) to--;
+    var s = raw.slice(from, to);
     if (!LINK_HTTP.test(s) || LINK_BAD.test(s)) return none;
     var unwrapped = null;
     for (var level = 0; level < 2; level++) {
@@ -490,7 +500,7 @@
   // url is the image's URL as resolved, so an image checked in several
   // passes (src, then the attribute walk, then CSS) counts once.
   function dropped(ctx, host, why, url) {
-    host = String(host).toLowerCase().replace(/\.+$/, '');
+    host = normHost(host);
     var p = TRACKERS.pixel(host);
     var t = { host: host, why: why, name: p ? p.name : null };
     ctx.trackers.push(t);
@@ -569,10 +579,13 @@
   }
   // pictureSource: a <source> its <picture>'s image is chosen from, which
   // takes an image beside it: a picture with no <img> loads nothing.
-  function pictureSource(el) {
+  // withImage caches that per picture for one walk that removes no image,
+  // so a picture's thousand sources don't each look over its children.
+  function pictureSource(el, withImage) {
     var p = parentEl.call(el);
-    return localOf.call(el) === 'source' && nsOf.call(el) === HTML_NS && !!p && localOf.call(p) === 'picture' &&
-      all(p, ':scope > img').length > 0;
+    if (localOf.call(el) !== 'source' || nsOf.call(el) !== HTML_NS || !p || localOf.call(p) !== 'picture') return false;
+    if (!withImage.has(p)) withImage.set(p, all(p, ':scope > img').length > 0);
+    return withImage.get(p);
   }
 
   function isRemote(url, ctx) {
@@ -854,8 +867,12 @@
     // else by shape. A picture's sources go only once no image of it is
     // left (the browser would load a surviving source's candidate into a
     // removed image's place; a visible image beside it still uses them),
-    // and only then are their URLs recorded as removed.
-    var emptied = [];
+    // and only then are their URLs recorded as removed; so a removed
+    // image's own URL that a source of its picture names is not recorded
+    // with it, since that source may still load it. A picture's sources
+    // are classified once, at its first image, whatever its count of
+    // images.
+    var pictures = new Map(), emptied = [];
     var remoteOf = function (raws) {
       var out = [], fetches = false;
       raws.forEach(function (raw) {
@@ -870,30 +887,44 @@
       });
       return { urls: out, fetches: fetches };
     };
-    var srcsetURLs = function (srcset) {
-      return srcset ? parseSrcset(srcset).map(function (c) { return c.url; }) : [];
+    var srcsetURLs = function (srcset, into) {
+      if (srcset) parseSrcset(srcset).forEach(function (c) { into.push(c.url); });
+      return into;
+    };
+    var pictureOf = function (pic) {
+      var rec = pictures.get(pic);
+      if (rec) return rec;
+      var sources = all(pic, ':scope > source'), raws = [];
+      sources.forEach(function (s) { srcsetURLs(getAttr.call(s, 'srcset'), raws); });
+      var theirs = remoteOf(raws), named = Object.create(null);
+      theirs.urls.forEach(function (u) { named[u.href] = true; });
+      rec = { sources: sources, urls: theirs.urls, fetches: theirs.fetches, named: named, emptied: false };
+      pictures.set(pic, rec);
+      return rec;
     };
     all(root, 'img').forEach(function (el) {
       var pic = parentEl.call(el);
-      var sources = pic && localOf.call(pic) === 'picture' ? all(pic, ':scope > source') : [];
-      var fromSources = [];
-      sources.forEach(function (s) { fromSources = fromSources.concat(srcsetURLs(getAttr.call(s, 'srcset'))); });
-      var own = srcsetURLs(getAttr.call(el, 'srcset'));
+      var own = srcsetURLs(getAttr.call(el, 'srcset'), []);
       var src = getAttr.call(el, 'src');
       if (src !== null) own.push(src);
-      var mine = remoteOf(own), theirs = remoteOf(fromSources);
-      if ((mine.fetches || theirs.fetches) && invisible(el, root)) {
-        mine.urls.forEach(function (u) { dropped(ctx, u.hostname, 'shape', u.href); });
+      var mine = remoteOf(own);
+      var rec = pic && localOf.call(pic) === 'picture' ? pictureOf(pic) : null;
+      if ((mine.fetches || (rec && rec.fetches)) && invisible(el, root)) {
+        mine.urls.forEach(function (u) {
+          if (!rec || !rec.named[u.href]) dropped(ctx, u.hostname, 'shape', u.href);
+        });
         removeEl.call(el);
-        if (sources.length && emptied.indexOf(pic) < 0) emptied.push(pic);
+        if (rec && rec.sources.length && !rec.emptied) {
+          rec.emptied = true;
+          emptied.push(pic);
+        }
       }
     });
     emptied.forEach(function (pic) {
       if (all(pic, ':scope > img').length) return;
-      all(pic, ':scope > source').forEach(function (s) {
-        remoteOf(srcsetURLs(getAttr.call(s, 'srcset'))).urls.forEach(function (u) { dropped(ctx, u.hostname, 'shape', u.href); });
-        removeEl.call(s);
-      });
+      var rec = pictures.get(pic);
+      rec.urls.forEach(function (u) { dropped(ctx, u.hostname, 'shape', u.href); });
+      rec.sources.forEach(function (s) { removeEl.call(s); });
     });
 
     // Images and everything else that fetches as an image under img-src.
@@ -921,8 +952,9 @@
     // srcset: a data: src does not stop the browser from choosing a remote 2x
     // candidate, which CSP then blocks, leaving a broken image (24). Until
     // click-to-load, keep only local candidates, so the src shows.
+    var withImage = new Map();
     all(root, '[srcset]').forEach(function (el) {
-      var kept = [], asImage = (localOf.call(el) === 'img' && nsOf.call(el) === HTML_NS) || pictureSource(el);
+      var kept = [], asImage = (localOf.call(el) === 'img' && nsOf.call(el) === HTML_NS) || pictureSource(el, withImage);
       parseSrcset(getAttr.call(el, 'srcset')).forEach(function (c) {
         var v = imageURL(c.url, ctx, asImage);
         if (v === null) return;

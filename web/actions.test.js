@@ -63,6 +63,19 @@ test('browserCheck: refusals', () => {
   no('http://intranet./');
 });
 
+// The hints check a frame href of any length: a host of many empty labels
+// is linear to check. A quadratic scan of 300,000 dots takes tens of
+// seconds.
+test('browserCheck: linear in a host of many dots', () => {
+  const n = 300000;
+  for (const [raw, ok] of [['https://a' + '.'.repeat(n) + 'b.example/', true], ['https://shop.example' + '.'.repeat(n) + '/', true],
+    ['https://intranet' + '.'.repeat(n) + '/', false]]) {
+    const t = Date.now();
+    assert.equal(A.browserCheck(raw, APP).ok, ok, raw.slice(0, 30));
+    assert.ok(Date.now() - t < 2000, (Date.now() - t) + 'ms');
+  }
+});
+
 test('destination: scheme, host, port unless default', () => {
   assert.equal(A.destination('https://list.example.com/u?t=1'), 'https://list.example.com');
   assert.equal(A.destination('https://list.example.com:443/u'), 'https://list.example.com');
@@ -389,7 +402,10 @@ test('declaredAction: exactly one qualifying action; identical duplicates count 
   assert.equal(A.declaredAction([ld(email(null))], APP), null);
 });
 
-test('declaredAction: the URLs are compared as written, then only the winner is cleaned', () => {
+// The agreement checks compare the URLs as ldURL normalizes them (the
+// parser's href), never cleaned: a tracking parameter or a wrapper is a
+// difference.
+test('declaredAction: the URLs are compared before cleaning, then only the winner is cleaned', () => {
   const enc = encodeURIComponent;
   const wrapped = 'https://www.amazon.com/gp/r.html?C=1&U=' + enc('https://shop.example/order/7?utm_source=amz&k=1') + '&H=2';
   const act = (url, extra) => Object.assign({ '@type': 'ViewAction', url, name: 'View order' }, extra);
@@ -399,6 +415,17 @@ test('declaredAction: the URLs are compared as written, then only the winner is 
   // wrapper, still disagree: no action.
   assert.equal(A.declaredAction([ld(email(act('https://shop.example/o?id=3', { target: 'https://shop.example/o?id=3&utm_source=x' })))], APP), null);
   assert.equal(A.declaredAction([ld(email(act('https://shop.example/order/7?k=1', { target: wrapped })))], APP), null);
+  // Two separate declarations that differ only by a tracking parameter,
+  // or one the wrapped form of the other, are two actions: no action. In
+  // one block and across two.
+  const plain = 'https://shop.example/order/7?k=1';
+  for (const [x, y] of [[plain, plain + '&utm_source=amz'], ['https://shop.example/order/7?utm_source=amz&k=1', plain + '&utm_medium=email'],
+    [plain, wrapped], ['https://shop.example/order/7?utm_source=amz&k=1', wrapped]]) {
+    for (const [p, q] of [[x, y], [y, x]]) {
+      assert.equal(A.declaredAction([ld(email([act(p), act(q)]))], APP), null, p + ' beside ' + q);
+      assert.equal(A.declaredAction([ld(email(act(p))), ld(email(act(q)))], APP), null, p + ' then ' + q);
+    }
+  }
   // Two identical declarations are one, then cleaned.
   assert.deepEqual(A.declaredAction([ld(email(act(wrapped))), ld(email(act(wrapped)))], APP), { url: 'https://shop.example/order/7?k=1', name: 'View order' });
   // The target is held to declaredAction's own checks, stricter than a
