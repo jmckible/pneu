@@ -2,7 +2,7 @@
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
 everywhere, and this file is its detail for `internal/imgproxy`,
-`web/static/trackers.js` and, from docs/trackers.md step 4b, the `/img` routes.
+`internal/imgstore`, `web/static/trackers.js` and the `/img` routes.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - `internal/imgproxy` is the only code that fetches a URL a message names
@@ -61,6 +61,26 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 - Both validators check `strip` and `unwrap` alike (Go uses neither):
   a change to an entry's shape changes `checkTrackers` and `ParseTable`
   together, with `good` and `bad` vectors.
+- `internal/imgstore` fetches nothing itself: every fetch is its
+  `Fetcher`'s, under the server's context, never a request's. It logs only
+  a fixed line with the account's name; never a URL, a host or an error.
+  Tests give it a fake fetcher and temp directories, never the real ones.
+- The index is committed `dirty` with the batch's URLs reserved before a
+  batch starts, and a file is renamed into place before an index names
+  it. Only a number a committed index names is ever served, and only
+  through the generation's `os.Root`, at the index's size.
+- Production writes no ledger line and no start until 4d; only tests call
+  `SetStart` and `Record`. A start that can't be read is `pending`, never
+  `legacy`.
+- `GET /img` refuses any `Sec-Fetch-Dest` but one `image` before it opens
+  anything, and `DestImage` in `Checker.Check` holds every answer below
+  400 to a whole 200 raster under `part-sandbox` to an image destination.
+  Neither `/img` route has `Phone: true`, and the phone's `/body` sends
+  none of `gen`, `state`, `images`, `failed` until 4d.
+- `POST /img` takes a URL only if it occurs whole in the frame's own
+  content (the body's `html`, or an `analyze` attachment `partView`
+  renders as `html` or `markdown`, never the body's part), as written or
+  entities decoded once. Nothing else widens what a caller may ask for.
 - Link cleaning is mailframe.js's `cleanLink` and nothing else's, in the
   fixed order: unwrap (at most twice), strip, recheck with the consumer's
   own `ok`. A value is decoded once, never twice. Strip works on the

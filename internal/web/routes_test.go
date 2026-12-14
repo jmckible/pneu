@@ -324,8 +324,15 @@ func TestRouteTable(t *testing.T) {
 		if _, ok := rt.Types[PolicyStaticSVG]; ok != (rt.Pattern == "/static/") {
 			t.Errorf("%s: static-svg off /static/", key)
 		}
-		if (part || pdf || rt.Disposition == DispPart || rt.Dest == DestSVGImage) != (rt.Pattern == "/part/{account}/{msgid}/{n}") {
+		partRoute, imgRoute := rt.Pattern == "/part/{account}/{msgid}/{n}", key == "GET /img/{account}/{gen}/{n}"
+		if (pdf || rt.Disposition == DispPart || rt.Dest == DestSVGImage) != partRoute {
 			t.Errorf("%s: part rules off the part route", key)
+		}
+		if part != (partRoute || imgRoute) || (rt.Dest == DestImage) != imgRoute {
+			t.Errorf("%s: part-sandbox off the part and image routes, or DestImage off the image route", key)
+		}
+		if imgRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], rasterTypes) || rt.Phone || rt.Location != LocNone) {
+			t.Errorf("%s: the four raster types under part-sandbox, errors as data, off the phone, no redirect", key)
 		}
 		if rt.Local != (slices.Contains([]string{"/open", "/theme.css", "/events"}, rt.Pattern) || rt.ClientOnly) {
 			t.Errorf("%s: Local %v", key, rt.Local)
@@ -487,10 +494,67 @@ func TestCheck(t *testing.T) {
 		{"unrouted redirect", nil, 307, hdr(PolicyApp, "Content-Type", "text/html", "Location", "/static/"), req("/static", ""), true},
 		{"unrouted redirect away", nil, 307, hdr(PolicyApp, "Content-Type", "text/html", "Location", "//evil.example/"), req("/static", ""), false},
 	}
+	// DestImage (GET /img): a raster type only as a whole 200 under
+	// part-sandbox to an image destination, so a client's Admit holds a
+	// wrong upstream to it too.
+	img := route("/img/{account}/{gen}/{n}")
+	imgPath := "/img/personal/" + strings.Repeat("ab", 32) + "/0"
+	twoDests := req(imgPath, "image")
+	twoDests.Header.Add("Sec-Fetch-Dest", "image")
+	for _, mt := range rasterTypes {
+		ok := func(kv ...string) http.Header {
+			return hdr(PolicyPart, append([]string{"Content-Type", mt, "Content-Length", "4"}, kv...)...)
+		}
+		cases = append(cases, []struct {
+			name   string
+			rt     *Route
+			status int
+			h      http.Header
+			r      *http.Request
+			ok     bool
+		}{
+			{mt + " to an image", img, 200, ok(), req(imgPath, "image"), true},
+			{mt + " to a document", img, 200, ok(), req(imgPath, "document"), false},
+			{mt + " to an iframe", img, 200, ok(), req(imgPath, "iframe"), false},
+			{mt + " to a fetch", img, 200, ok(), req(imgPath, "empty"), false},
+			{mt + " with no destination", img, 200, ok(), req(imgPath, ""), false},
+			{mt + " to two destinations", img, 200, ok(), twoDests, false},
+			{mt + " as a 206", img, 206, ok("Content-Range", "bytes 0-1/4"), req(imgPath, "image"), false},
+			{mt + " as a 206 without a range", img, 206, ok(), req(imgPath, "image"), false},
+			{mt + " with a Content-Range", img, 200, ok("Content-Range", "bytes 0-3/4"), req(imgPath, "image"), false},
+			{mt + " as data", img, 200, hdr(PolicyData, "Content-Type", mt), req(imgPath, "image"), false},
+			{mt + " with a disposition", img, 200, ok("Content-Disposition", "inline; filename=a"), req(imgPath, "image"), false},
+			{mt + " on the part route, navigated to", part, 200, hdr(PolicyPart, "Content-Type", mt, "Content-Disposition", "inline; filename=a"), req("/part/personal/m@x/2", "document"), true},
+		}...)
+	}
+	cases = append(cases, []struct {
+		name   string
+		rt     *Route
+		status int
+		h      http.Header
+		r      *http.Request
+		ok     bool
+	}{
+		{"svg on the image route", img, 200, hdr(PolicyPart, "Content-Type", "image/svg+xml"), req(imgPath, "image"), false},
+		{"avif on the image route", img, 200, hdr(PolicyPart, "Content-Type", "image/avif"), req(imgPath, "image"), false},
+		{"text to a navigation on the image route", img, 200, hdr(PolicyData, "Content-Type", "text/plain"), req(imgPath, "document"), false},
+		{"html on the image route", img, 200, hdr(PolicyApp, "Content-Type", "text/html"), req(imgPath, "document"), false},
+		{"image route's error", img, 404, hdr(PolicyData, "Content-Type", "text/plain; charset=utf-8"), req(imgPath, "document"), true},
+		{"image route's refusal", img, 403, hdr(PolicyData, "Content-Type", "text/plain; charset=utf-8"), req(imgPath, "document"), true},
+		{"image route's error under the sandbox", img, 404, hdr(PolicyPart, "Content-Type", "text/plain"), req(imgPath, "image"), false},
+		{"image route redirect", img, 302, hdr(PolicyData, "Location", "/"), req(imgPath, "image"), false},
+		{"image route 304", img, 304, hdr(PolicyPart), req(imgPath, "image"), false},
+		{"image route 204", img, 204, hdr(PolicyData), req(imgPath, "image"), false},
+	}...)
 	for _, tc := range cases {
 		err := c.Check(tc.rt, tc.status, tc.h, tc.r)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
+		}
+		if tc.rt == img && tc.ok {
+			if _, err := c.Admit(tc.rt, tc.status, tc.h, tc.r); err != nil {
+				t.Errorf("%s: Admit: %v", tc.name, err)
+			}
 		}
 	}
 }

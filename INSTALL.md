@@ -211,6 +211,10 @@ the repo root.
    - `internal/unsub/oneclick.go`: a one-click unsubscribe, an HTTPS POST to
      the address a message's own headers name, made only after you confirm
      it in the app (docs/actions.md);
+   - `internal/imgproxy`: server only, a message's own remote images,
+     fetched when its page asks for them (docs/trackers.md, step 4):
+     an HTTPS GET to public IPv4 on port 443, no cookie or Referer,
+     within hourly ceilings, nothing a config key can widen;
    - `internal/google`: server only, and only once [Instant
      mail](#instant-mail) is set up: Google's three API hosts and nothing
      else (item 14);

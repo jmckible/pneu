@@ -16,6 +16,7 @@ import (
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/imgstore"
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/unsub"
 )
@@ -102,6 +103,10 @@ type Server struct {
 	// Attention is the attention engine (docs/attention.md); nil when it
 	// is off on every account.
 	Attention Attention
+	// Images is the image proxy's ledger and cache (docs/trackers.md,
+	// 4b); nil: both /img routes answer 404 and /body sends no image
+	// fields. A client daemon has none.
+	Images *imgstore.Store
 
 	byName map[string]notmuch.Account
 	order  map[string]int

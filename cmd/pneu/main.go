@@ -38,6 +38,8 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/google"
+	"github.com/jmckible/pneu/internal/imgproxy"
+	"github.com/jmckible/pneu/internal/imgstore"
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/phone"
@@ -46,6 +48,7 @@ import (
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/wake"
 	"github.com/jmckible/pneu/internal/web"
+	pneuweb "github.com/jmckible/pneu/web"
 )
 
 // usageError exits 2 rather than 1.
@@ -266,6 +269,13 @@ func serve(args []string) error {
 		go func() { att.Run(ctx); close(attDone) }()
 	} else {
 		close(attDone)
+	}
+	// The image proxy (docs/trackers.md, 4b): one fetcher, the only thing
+	// that reaches a host a message names, and one store. Without them
+	// both /img routes answer 404 and /body sends no image fields.
+	if st := newImageStore(cfg); st != nil {
+		defer st.Close()
+		srv.Images = st
 	}
 	// Theme switches restyle open pages (SSE `theme`).
 	go srv.WatchTheme(ctx, web.ThemePoll)
@@ -868,4 +878,53 @@ func runGmi(args []string) error {
 // Auth). No WriteTimeout: /events streams indefinitely.
 func loopbackServer(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, DisableGeneralOptionsHandler: true}
+}
+
+// newImageStore builds the server's image fetcher and store from the
+// trackers table this binary embeds (the one the page's trackers.js is)
+// and the config's images block. A table that doesn't parse leaves a
+// fetcher that refuses every URL with no-table; a store that can't open
+// leaves the proxy off. Each logs a fixed line, naming no URL or host.
+func newImageStore(cfg config.Config) *imgstore.Store {
+	var table *imgproxy.Table
+	src, err := pneuweb.Static.ReadFile("static/trackers.js")
+	if err == nil {
+		table, err = imgproxy.ParseTable(src)
+	}
+	if err != nil {
+		log.Print("images: the trackers table didn't parse: every image is refused")
+		table = nil
+	}
+	var ic config.Images
+	if cfg.Images != nil {
+		ic = *cfg.Images
+	}
+	// 0 is each limit's default (imgproxy.Limits, imgstore.Options).
+	f := imgproxy.New(table, imgproxy.Limits{
+		AccountRequests: ic.RequestsPerHour,
+		AccountBytes:    int64(ic.MBPerHour) << 20,
+		Requests:        ic.TotalRequestsPerHour,
+		Bytes:           int64(ic.TotalMBPerHour) << 20,
+	})
+	stateDir, err := web.StateDir()
+	if err != nil {
+		log.Print("images: off: no state directory")
+		return nil
+	}
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		log.Print("images: off: no cache directory")
+		return nil
+	}
+	st, err := imgstore.New(imgstore.Options{
+		StateDir:   filepath.Join(stateDir, "img"),
+		CacheDir:   filepath.Join(cacheDir, "pneu", "img"),
+		Fetcher:    f,
+		CacheBytes: int64(ic.CacheMB) << 20,
+	})
+	if err != nil {
+		log.Print("images: off: the image cache couldn't open")
+		return nil
+	}
+	return st
 }

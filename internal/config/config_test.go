@@ -240,3 +240,51 @@ func TestPhone(t *testing.T) {
 		t.Fatalf("client with phone: %v", err)
 	}
 }
+
+// The images block: a server's only, each field optional and bounded.
+func TestImages(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	acct := `"accounts":[{"name":"a","email":"a@x","notmuchConfig":"/n","gmiDir":"/g"}]`
+	for body, ok := range map[string]bool{
+		`{` + acct + `}`:             true,
+		`{` + acct + `,"images":{}}`: true,
+		`{` + acct + `,"images":{"cacheMB":2048,"requestsPerHour":100,"mbPerHour":64,"totalRequestsPerHour":200,"totalMBPerHour":128}}`: true,
+		`{` + acct + `,"images":{"cacheMB":0}}`:                           true,
+		`{` + acct + `,"images":{"cacheMB":1048576}}`:                     true,
+		`{` + acct + `,"images":{"cacheMB":1048577}}`:                     false,
+		`{` + acct + `,"images":{"cacheMB":-1}}`:                          false,
+		`{` + acct + `,"images":{"requestsPerHour":-5}}`:                  false,
+		`{` + acct + `,"images":{"totalRequestsPerHour":1000001}}`:        false,
+		`{` + acct + `,"images":{"mbPerHour":2000000}}`:                   false,
+		`{` + acct + `,"images":{"totalMBPerHour":-1}}`:                   false,
+		`{` + acct + `,"images":{"cacheMB":1.5}}`:                         false,
+		`{` + acct + `,"images":{"cacheMB":"1024"}}`:                      false,
+		`{` + acct + `,"images":{"cacheMB":99999999999999999999}}`:        false,
+		`{"server":{"ssh":"server","node":"n1","port":7320},"images":{}}`: false,
+	} {
+		os.WriteFile(p, []byte(body), 0o600)
+		_, err := Load(p)
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	os.WriteFile(p, []byte(`{`+acct+`,"images":{"cacheMB":2048,"totalMBPerHour":128}}`), 0o600)
+	c, err := Load(p)
+	if err != nil || c.Images == nil || c.Images.CacheMB != 2048 || c.Images.TotalMBPerHour != 128 || c.Images.RequestsPerHour != 0 {
+		t.Fatalf("%+v %v", c.Images, err)
+	}
+	// Written back as read (pneu account add rewrites the file).
+	if err := Write(p, c); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); !strings.Contains(string(b), `"images": {
+    "cacheMB": 2048,
+    "totalMBPerHour": 128
+  }`) {
+		t.Errorf("%s", b)
+	}
+	os.WriteFile(p, []byte(`{"server":{"ssh":"server","node":"n1","port":7320},"images":{"cacheMB":1}}`), 0o600)
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "both images and server") {
+		t.Fatalf("client with images: %v", err)
+	}
+}

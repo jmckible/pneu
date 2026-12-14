@@ -101,6 +101,13 @@ const (
 	// DestSVGImage: image/svg+xml only to an image destination, where it
 	// runs no script (read.go part).
 	DestSVGImage
+	// DestImage: an answer below 400 is exactly a 200 under part-sandbox
+	// with one of the four raster types, to a request whose one
+	// Sec-Fetch-Dest is image, with no Content-Range; data answers only its
+	// errors (GET /img, img.go; docs/trackers.md R10). The handler refuses
+	// any other destination before it reads a file, and Check holds a
+	// client's upstream to the same.
+	DestImage
 )
 
 // LocRule says where a redirect may point.
@@ -143,6 +150,10 @@ var (
 	phonePageTypes = map[Policy][]string{PolicyPhonePair: {"text/html"}, PolicyData: {"text/plain"}}
 	// The local inbox's shell, its one document.
 	phoneShellTypes = map[Policy][]string{PolicyPhoneShell: {"text/html"}, PolicyData: {"text/plain"}}
+	// What the image proxy keeps (DestImage): our type for the bytes, never
+	// the remote's, and never SVG.
+	imgTypes    = map[Policy][]string{PolicyPart: rasterTypes, PolicyData: {"text/plain"}}
+	rasterTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 )
 
 // listRoute is an index view, on the phone too: reading is what it is for.
@@ -196,6 +207,12 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/body/{account}/{msgid}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).body)},
 	{Method: "GET", Pattern: "/part/{account}/{msgid}/{n}", Phone: true, Types: partTypes, Disposition: DispPart, Dest: DestSVGImage, Cache: CacheNoStore, Handler: handler((*Server).part)},
 	{Method: "GET", Pattern: "/part/{account}/{msgid}/{n}/zip", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: time.Minute, Handler: handler((*Server).partZip)},
+	// The image proxy (img.go; docs/trackers.md, 4b): a generation's
+	// cached image, which never fetches, and the POST that loads a
+	// message's own images into it ({msgid} as for /body). Not on the
+	// phone until prefetch (4d).
+	{Method: "GET", Pattern: "/img/{account}/{gen}/{n}", Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).img)},
+	{Method: "POST", Pattern: "/img/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).imgLoad)},
 	// Waits on the Xapian lock up to notmuch.TagTimeout.
 	{Method: "POST", Pattern: "/tag", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).tag)},
 	{Method: "POST", Pattern: "/sync", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).syncNow)},
@@ -391,6 +408,13 @@ func workerScript(r *http.Request) bool {
 	return len(v) == 1 && v[0] == "script"
 }
 
+// ImageDest: r's one Sec-Fetch-Dest is image (an <img>, CSS, a favicon):
+// what DestImage answers, and nothing else.
+func ImageDest(r *http.Request) bool {
+	v := r.Header.Values("Sec-Fetch-Dest")
+	return len(v) == 1 && v[0] == "image"
+}
+
 // singleRange drops a multi-range request's Range, so it gets the whole
 // file as a 200: a multipart/byteranges answer is one more type every
 // route would have to allow, and nothing of ours asks for one.
@@ -522,6 +546,18 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 	}
 	if mt == "image/svg+xml" && rt.Dest == DestSVGImage && r.Header.Get("Sec-Fetch-Dest") != "image" {
 		return errors.New("SVG outside an image destination")
+	}
+	if rt.Dest == DestImage && status < 400 {
+		switch {
+		case status != http.StatusOK:
+			return fmt.Errorf("a %d on an image route", status)
+		case p != PolicyPart || !slices.Contains(rasterTypes, mt):
+			return fmt.Errorf("%s as %q on an image route", mt, p)
+		case r == nil || !ImageDest(r):
+			return errors.New("an image to a destination that isn't one")
+		case len(h.Values("Content-Range")) > 0:
+			return errors.New("a range of an image")
+		}
 	}
 	if p == PolicyData && rt.Disposition == DispPart && status < 400 {
 		return errors.New("a part as data: only its errors are")

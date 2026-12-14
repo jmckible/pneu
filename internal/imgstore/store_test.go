@@ -1,0 +1,906 @@
+package imgstore
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jmckible/pneu/internal/imgproxy"
+)
+
+// fake is the fetcher the tests use: no test reaches a host. A URL's
+// Check answer and Fetch result are set per URL (ok and a PNG-looking body
+// otherwise); gate, while set, holds every Fetch until it closes.
+type fake struct {
+	mu      sync.Mutex
+	check   map[string]string
+	result  map[string]imgproxy.Result
+	gate    chan struct{}
+	gated   map[string]bool // nil: gate holds every URL
+	fetched map[string]int
+	budgets []*imgproxy.MessageBudget
+}
+
+func newFake() *fake {
+	return &fake{check: map[string]string{}, result: map[string]imgproxy.Result{}, fetched: map[string]int{}}
+}
+
+func (f *fake) Check(u string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.check[u]; ok {
+		return c
+	}
+	return imgproxy.CatOK
+}
+
+func (f *fake) Fetch(ctx context.Context, account string, m *imgproxy.MessageBudget, u string) imgproxy.Result {
+	f.mu.Lock()
+	f.fetched[u]++
+	f.budgets = append(f.budgets, m)
+	gate := f.gate
+	if f.gated != nil && !f.gated[u] {
+		gate = nil
+	}
+	r, ok := f.result[u]
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return imgproxy.Result{Cat: imgproxy.CatBusy}
+		}
+	}
+	if !ok {
+		r = imgproxy.Result{Cat: imgproxy.CatOK, Type: "image/png", Body: pngOf(u)}
+	}
+	return r
+}
+
+func (f *fake) count(u string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fetched[u]
+}
+
+func (f *fake) total() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.fetched {
+		n += c
+	}
+	return n
+}
+
+// hold gates urls, or every URL with none.
+func (f *fake) hold(urls ...string) chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gate = make(chan struct{})
+	f.gated = nil
+	if len(urls) > 0 {
+		f.gated = map[string]bool{}
+		for _, u := range urls {
+			f.gated[u] = true
+		}
+	}
+	return f.gate
+}
+
+func (f *fake) set(u string, r imgproxy.Result) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.result[u] = r
+}
+
+func pngOf(u string) []byte { return append([]byte("\x89PNG\r\n\x1a\n"), u...) }
+
+type dirs struct{ state, cache string }
+
+func newDirs(t *testing.T) dirs {
+	d := t.TempDir()
+	return dirs{filepath.Join(d, "state", "pneu", "img"), filepath.Join(d, "cache", "pneu", "img")}
+}
+
+func open(t *testing.T, d dirs, f *fake, mod ...func(*Options)) *Store {
+	t.Helper()
+	o := Options{StateDir: d.state, CacheDir: d.cache, Fetcher: f, Wait: 2 * time.Second}
+	for _, m := range mod {
+		m(&o)
+	}
+	s, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+const acct = "work"
+
+// page is a frame's content naming urls as image sources.
+func page(urls ...string) string {
+	var b strings.Builder
+	for _, u := range urls {
+		fmt.Fprintf(&b, "<img src=\"%s\">\n", u)
+	}
+	return b.String()
+}
+
+func ask(content string, urls ...string) Ask {
+	return Ask{Account: acct, Gen: Gen("m@example.com", "body", []byte(content)), Content: content, URLs: urls, Start: true}
+}
+
+func load(t *testing.T, s *Store, a Ask) Answer {
+	t.Helper()
+	ans, err := s.Load(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ans
+}
+
+func readIndexFile(t *testing.T, s *Store, gen string) *index {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(s.genDir(acct, gen), indexName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix, err := parseIndex(b)
+	if err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	return ix
+}
+
+func TestGenAndNames(t *testing.T) {
+	g := Gen("m@x", "body", []byte("<p>"))
+	if !ValidGen(g) || g != Gen("m@x", "body", []byte("<p>")) {
+		t.Fatal(g)
+	}
+	for _, other := range []string{Gen("m@y", "body", []byte("<p>")), Gen("m@x", "3", []byte("<p>")), Gen("m@x", "body", []byte("<p> "))} {
+		if other == g {
+			t.Error("a different frame, the same generation")
+		}
+	}
+	for _, bad := range []string{"", strings.ToUpper(g), g[:63], g + "0", "..", strings.Repeat("g", 64), g[:62] + "%2f"} {
+		if ValidGen(bad) {
+			t.Errorf("ValidGen(%q)", bad)
+		}
+	}
+	for s, want := range map[string]int{"0": 0, "1": 1, "9": 9, "10": 10, "59": 59} {
+		if n, ok := ParseN(s); !ok || n != want {
+			t.Errorf("ParseN(%q) = %d %v", s, n, ok)
+		}
+	}
+	for _, s := range []string{"", "00", "01", "+1", "-1", "1e0", "60", "99", "100", "18446744073709551616", " 1", "1 ", "0x1", "١"} {
+		if _, ok := ParseN(s); ok {
+			t.Errorf("ParseN(%q) accepted", s)
+		}
+	}
+}
+
+func TestOccurs(t *testing.T) {
+	const u = "https://cdn.example.com/a.png"
+	for _, c := range []struct {
+		text string
+		want bool
+	}{
+		{u, true},
+		{`<img src="` + u + `">`, true},
+		{`<img src='` + u + `'>`, true},
+		{`<div style="background:url(` + u + `)">`, true},
+		{"<img srcset=\"" + u + " 2x\">", true},
+		{"<img srcset=\"" + u + "\t2x\">", true},
+		{"x\n" + u + "\ny", true},
+		{"x\f" + u + "\ry", true},
+		{`<a href="` + u + `">`, true}, // an href's URL: accepted, as designed
+		{`<img src=` + u + `>`, false}, // unquoted: '=' before, '>' after
+		{`<img srcset="` + u + `,https://cdn.example.com/b.png 2x">`, false},
+		{`<img src="` + u + `?v=2">`, false}, // a prefix of a longer URL
+		{`<img src="` + u + `.webp">`, false},
+		{`<img src="x` + u + `">`, false},
+		{`<img src="` + strings.TrimSuffix(u, ".png") + `">`, false},
+		{"", false},
+	} {
+		if got := occurs(c.text, u); got != c.want {
+			t.Errorf("occurs(%q) = %v", c.text, got)
+		}
+	}
+	// A refused occurrence before an accepted one: the scan goes on.
+	if !occurs(`x`+u+`" "`+u+`"`, u) {
+		t.Error("the second occurrence missed")
+	}
+	// Overlapping candidates: periodic text and URL, linear all the same.
+	per := "https://a.example/"
+	long := strings.Repeat(per, 100)
+	text := strings.Repeat(per, 200000)
+	start := time.Now()
+	if occurs(text, long) {
+		t.Error("an occurrence with no delimiter")
+	}
+	if !occurs(text+`"`+long+`"`, long) {
+		t.Error("the final occurrence, quoted, missed")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("periodic text took %v", d)
+	}
+}
+
+// The Load path's occurrence: as written or with entities decoded once,
+// never twice; one that doesn't occur is answered final and not recorded.
+func TestLoadOccurrence(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	plain := "https://cdn.example.com/a.png?x=1&y=2"
+	content := `<img src="https://cdn.example.com/a.png?x=1&amp;y=2">` +
+		`<img src="https://cdn.example.com/b.png?x=1&amp;amp;y=2">` +
+		`<style>.x{background:url(https://cdn.example.com/c.png?q=1&amp;r=2)}</style>`
+	twice := "https://cdn.example.com/b.png?x=1&y=2"
+	asWritten := "https://cdn.example.com/c.png?q=1&amp;r=2"
+	absent := "https://cdn.example.com/d.png"
+	prefix := "https://cdn.example.com/a.png"
+	a := ask(content, plain, twice, asWritten, absent, prefix)
+	ans := load(t, s, a)
+	if _, ok := ans.Images[plain]; !ok {
+		t.Errorf("entity-decoded URL not loaded: %+v", ans)
+	}
+	if _, ok := ans.Images[asWritten]; !ok {
+		t.Errorf("URL as written not loaded: %+v", ans)
+	}
+	for _, u := range []string{twice, absent, prefix} {
+		if ans.Failed[u] != Final || f.count(u) != 0 {
+			t.Errorf("%s: %q, fetched %d", u, ans.Failed[u], f.count(u))
+		}
+	}
+	ix := readIndexFile(t, s, a.Gen)
+	for _, u := range []string{twice, absent, prefix} {
+		if _, ok := ix.urls[u]; ok {
+			t.Errorf("%s recorded: the index holds only what the message holds", u)
+		}
+	}
+}
+
+func TestLoadRecordsAndServes(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.gif"
+	f.result[u2] = imgproxy.Result{Cat: imgproxy.CatOK, Type: "image/gif", Body: []byte("GIF89a....")}
+	a := ask(page(u1, u2), u1, u2, u1)
+	ans := load(t, s, a)
+	if len(ans.Images) != 2 || ans.More || len(ans.Failed) != 0 {
+		t.Fatalf("%+v", ans)
+	}
+	if n := ans.Images[u1]; n != 0 && n != 1 {
+		t.Fatalf("%+v", ans)
+	}
+	for u, n := range ans.Images {
+		file, typ, size, ok := s.Open(acct, a.Gen, n)
+		if !ok {
+			t.Fatalf("%s: not served", u)
+		}
+		b := make([]byte, size)
+		file.Read(b)
+		file.Close()
+		want := pngOf(u)
+		if u == u2 {
+			want = []byte("GIF89a....")
+		}
+		if string(b) != string(want) || (u == u2) != (typ == "image/gif") {
+			t.Errorf("%s: %q %s", u, b, typ)
+		}
+	}
+	ix := readIndexFile(t, s, a.Gen)
+	if ix.dirty || len(ix.urls) != 2 {
+		t.Errorf("index %+v", ix)
+	}
+	ents, _ := os.ReadDir(s.genDir(acct, a.Gen))
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+		if fi, _ := e.Info(); fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v", e.Name(), fi.Mode())
+		}
+	}
+	if !slices.Equal(names, []string{"0", "1", "index.json"}) {
+		t.Errorf("files %v: entries and the index go to a temp name and are renamed", names)
+	}
+	if fi, _ := os.Stat(s.genDir(acct, a.Gen)); fi.Mode().Perm() != 0o700 {
+		t.Errorf("generation directory %v", fi.Mode())
+	}
+	if f.total() != 2 {
+		t.Errorf("%d fetches", f.total())
+	}
+	// Asked again: answered from the index, nothing fetched.
+	if ans := load(t, s, a); len(ans.Images) != 2 || f.total() != 2 {
+		t.Errorf("again: %+v, %d fetches", ans, f.total())
+	}
+	images, failed := s.Maps(acct, a.Gen)
+	if len(images) != 2 || len(failed) != 0 {
+		t.Errorf("Maps %v %v", images, failed)
+	}
+}
+
+// The same URL asked twice while in flight is one fetch; the first answer
+// says more, and the index holds the reservation while it runs.
+func TestCoalesceAndReserve(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 100 * time.Millisecond })
+	gate := f.hold()
+	u1, u2, u3 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"
+	content := page(u1, u2, u3)
+	a := ask(content, u1, u2)
+	if ans := load(t, s, a); !ans.More || len(ans.Images) != 0 {
+		t.Fatalf("%+v", ans)
+	}
+	ix := readIndexFile(t, s, a.Gen)
+	if !ix.dirty || ix.usedURLs != 2 {
+		t.Errorf("the reservation before the batch: dirty %v, used.urls %d", ix.dirty, ix.usedURLs)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if ans, err := s.Load(context.Background(), ask(content, u1, u2, u3)); err != nil || !ans.More {
+				t.Errorf("%+v %v", ans, err)
+			}
+		})
+	}
+	wg.Wait()
+	if f.count(u1) != 1 || f.count(u2) != 1 || f.count(u3) != 1 {
+		t.Errorf("fetched %v", f.fetched)
+	}
+	ix = readIndexFile(t, s, a.Gen)
+	if !ix.dirty || ix.usedURLs != 3 {
+		t.Errorf("a second batch raises the reservation: %v %d", ix.dirty, ix.usedURLs)
+	}
+	close(gate)
+	var ans Answer
+	for range 50 {
+		if ans = load(t, s, ask(content, u1, u2, u3)); !ans.More {
+			break
+		}
+	}
+	if ans.More || len(ans.Images) != 3 {
+		t.Errorf("after: %+v", ans)
+	}
+	if f.total() != 3 {
+		t.Errorf("%d fetches", f.total())
+	}
+	ix = readIndexFile(t, s, a.Gen)
+	if ix.dirty || ix.usedURLs != 0 {
+		t.Errorf("the last fetch's commit: dirty %v, used.urls %d (the fake spends nothing)", ix.dirty, ix.usedURLs)
+	}
+	// Every fetch of the generation shares one budget.
+	for _, m := range f.budgets[1:] {
+		if m != f.budgets[0] {
+			t.Error("two budgets for one generation in flight")
+		}
+	}
+}
+
+func TestFailureKinds(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	final, retry, budget := "https://a.example/final.png", "https://a.example/retry.png", "https://a.example/budget.png"
+	listed, notable := "https://listed.example/p.png", "https://a.example/notable.png"
+	f.result[final] = imgproxy.Result{Cat: "http-4xx"}
+	f.result[retry] = imgproxy.Result{Cat: imgproxy.CatTimeout}
+	f.result[budget] = imgproxy.Result{Cat: imgproxy.CatBudget}
+	f.check[listed] = imgproxy.CatRefusedListed
+	f.check[notable] = imgproxy.CatNoTable
+	content := page(final, retry, budget, listed, notable)
+	all := []string{final, retry, budget, listed, notable}
+	a := ask(content, all...)
+	ans := load(t, s, a)
+	want := map[string]string{final: Final, retry: Retry, budget: Retry, listed: Final, notable: Retry}
+	if fmt.Sprint(ans.Failed) != fmt.Sprint(want) {
+		t.Fatalf("%v", ans.Failed)
+	}
+	ix := readIndexFile(t, s, a.Gen)
+	if ix.urls[final].fail != "http-4xx" || ix.urls[retry].fail != imgproxy.CatTimeout || ix.urls[listed].fail != imgproxy.CatRefusedListed {
+		t.Errorf("recorded %+v", ix.urls)
+	}
+	for _, u := range []string{budget, notable} {
+		if _, ok := ix.urls[u]; ok {
+			t.Errorf("%s recorded: it says nothing of the URL", u)
+		}
+	}
+	if f.count(listed) != 0 || f.count(notable) != 0 {
+		t.Error("a URL refused by the contract was fetched")
+	}
+	// Asked again without retry: the retry failure stands; only the
+	// unrecorded one starts again.
+	load(t, s, a)
+	if f.count(final) != 1 || f.count(retry) != 1 || f.count(budget) != 2 {
+		t.Errorf("again: %v", f.fetched)
+	}
+	// With retry: the retry failure starts again, a final one never does.
+	a.Retry = true
+	f.set(retry, imgproxy.Result{Cat: imgproxy.CatOK, Type: "image/png", Body: pngOf(retry)})
+	ans = load(t, s, a)
+	if f.count(final) != 1 || f.count(retry) != 2 {
+		t.Errorf("retry: %v", f.fetched)
+	}
+	if _, ok := ans.Images[retry]; !ok || ans.Failed[final] != Final {
+		t.Errorf("retry: %+v", ans)
+	}
+	// Start false (auto in a state that loads nothing): nothing starts,
+	// nothing is written, the maps are answered.
+	before, _ := os.ReadFile(filepath.Join(s.genDir(acct, a.Gen), indexName))
+	other := "https://a.example/other.png"
+	b := ask(content+page(other), final, retry, other)
+	b.Gen, b.Start, b.Retry = a.Gen, false, true
+	ans = load(t, s, b)
+	after, _ := os.ReadFile(filepath.Join(s.genDir(acct, a.Gen), indexName))
+	if f.count(other) != 0 || string(before) != string(after) || ans.More {
+		t.Errorf("Start false: fetched %v, index changed %v", f.fetched, string(before) != string(after))
+	}
+	if _, ok := ans.Images[retry]; !ok || ans.Failed[final] != Final {
+		t.Errorf("Start false answers the maps: %+v", ans)
+	}
+}
+
+// The budget is the generation's for as long as its index lives: across
+// requests and across a restart of the store.
+func TestBudgetCarried(t *testing.T) {
+	d := newDirs(t)
+	f := newFake()
+	s := open(t, d, f)
+	u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
+	content := page(u1, u2)
+	a := ask(content, u1)
+	// An index from an earlier run, which spent 7 URLs and 5000 bytes.
+	dir := s.genDir(acct, a.Gen)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ix := newIndex()
+	ix.usedURLs, ix.usedBytes = 7, 5000
+	os.WriteFile(filepath.Join(dir, indexName), ix.marshal(), 0o600)
+	load(t, s, a)
+	if u, b := f.budgets[0].Used(); u != 7 || b != 5000 {
+		t.Fatalf("budget started at %d, %d", u, b)
+	}
+	if ix := readIndexFile(t, s, a.Gen); ix.usedURLs != 7 || ix.usedBytes != 5000 {
+		t.Errorf("index used %d %d", ix.usedURLs, ix.usedBytes)
+	}
+	s.Close()
+	s = open(t, d, f)
+	a.URLs = []string{u2}
+	load(t, s, a)
+	if u, b := f.budgets[1].Used(); u != 7 || b != 5000 {
+		t.Errorf("after a restart the budget started at %d, %d", u, b)
+	}
+}
+
+func TestDirtyIndexAtLoad(t *testing.T) {
+	d := newDirs(t)
+	f := newFake()
+	s := open(t, d, f)
+	u1 := "https://cdn.example.com/1.png"
+	a := ask(page(u1), u1)
+	dir := s.genDir(acct, a.Gen)
+	os.MkdirAll(dir, 0o700)
+	// What a crash left: a dirty index naming image 0, image 1 written but
+	// never named, and a temp file.
+	ix := newIndex()
+	ix.urls["https://cdn.example.com/0.png"] = entry{n: 0, typ: "image/png", size: 4000}
+	ix.urls["https://cdn.example.com/x.png"] = entry{fail: imgproxy.CatTimeout}
+	ix.usedURLs, ix.usedBytes, ix.dirty = 9, 100, true
+	os.WriteFile(filepath.Join(dir, indexName), ix.marshal(), 0o600)
+	os.WriteFile(filepath.Join(dir, "0"), make([]byte, 4000), 0o600)
+	os.WriteFile(filepath.Join(dir, "1"), []byte("orphan"), 0o600)
+	os.WriteFile(filepath.Join(dir, ".tmp-123"), []byte("half"), 0o600)
+	a.URLs = nil
+	load(t, s, a)
+	for _, gone := range []string{"1", ".tmp-123"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s left: %v", gone, err)
+		}
+	}
+	got := readIndexFile(t, s, a.Gen)
+	if got.dirty || got.usedURLs != 9 || got.usedBytes != 4000 || len(got.urls) != 2 {
+		t.Errorf("written back clean, URLs reserved, bytes the larger: %+v", got)
+	}
+	// The next image takes number 1 again (never named), 2 never.
+	a.URLs = []string{u1}
+	ans := load(t, s, a)
+	if ans.Images[u1] != 1 {
+		t.Errorf("%+v", ans)
+	}
+	if u, _ := f.budgets[0].Used(); u != 9 {
+		t.Errorf("budget started at %d URLs", u)
+	}
+	// An index that can't be read: scanned with nothing mapped, and the
+	// next write replaces it.
+	b := ask(page(u1)+" ", u1)
+	bdir := s.genDir(acct, b.Gen)
+	os.MkdirAll(bdir, 0o700)
+	os.WriteFile(filepath.Join(bdir, indexName), []byte(`{"v":1,"urls":{},"used":{"urls":0,"bytes":0},"extra":1}`), 0o600)
+	if images, failed := s.Maps(acct, b.Gen); len(images)+len(failed) != 0 {
+		t.Error("an unreadable index mapped something")
+	}
+	if ans := load(t, s, b); ans.Images[u1] != 0 {
+		t.Errorf("%+v", ans)
+	}
+	if ix := readIndexFile(t, s, b.Gen); len(ix.urls) != 1 {
+		t.Errorf("%+v", ix)
+	}
+}
+
+func TestFailureCap(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	var urls []string
+	for i := range 200 {
+		u := fmt.Sprintf("https://cdn.example.com/f%d.png", i)
+		urls = append(urls, u)
+		f.result[u] = imgproxy.Result{Cat: "http-4xx"}
+	}
+	ok := "https://cdn.example.com/ok.png"
+	content := page(append(urls, ok)...)
+	a := ask(content, urls[:100]...)
+	load(t, s, a)
+	a.URLs = urls[100:]
+	ans := load(t, s, a)
+	ix := readIndexFile(t, s, a.Gen)
+	if ix.failures() != MaxFailures {
+		t.Errorf("%d failures recorded", ix.failures())
+	}
+	for _, u := range urls[100:] {
+		if ans.Failed[u] != Final {
+			t.Errorf("%s answered %q", u, ans.Failed[u])
+		}
+	}
+	a.URLs = []string{ok}
+	if ans := load(t, s, a); ans.Images[ok] != 0 {
+		t.Errorf("a success past the cap: %+v", ans)
+	}
+	if ix := readIndexFile(t, s, a.Gen); ix.urls[ok].fail != "" || ix.failures() != MaxFailures {
+		t.Errorf("success not recorded past the cap")
+	}
+}
+
+func TestQueueBound(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
+	gate := f.hold()
+	defer close(gate)
+	var urls []string
+	for i := range 260 {
+		urls = append(urls, fmt.Sprintf("https://cdn.example.com/q%d.png", i))
+	}
+	content := page(urls...)
+	var last Answer
+	for _, batch := range [][]string{urls[:100], urls[100:200], urls[200:]} {
+		last = load(t, s, ask(content, batch...))
+	}
+	for _, u := range urls[256:] {
+		if last.Failed[u] != Retry {
+			t.Errorf("%s past the queue: %q", u, last.Failed[u])
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := f.total(); n != MaxQueued {
+		t.Errorf("%d fetches started", n)
+	}
+	ix := readIndexFile(t, s, ask(content).Gen)
+	for _, u := range urls[256:] {
+		if _, ok := ix.urls[u]; ok {
+			t.Errorf("%s recorded", u)
+		}
+	}
+}
+
+// GET reads the index and the file through one directory handle: an
+// eviction and a reload under the same name between the two can't serve
+// the new file under the old entry.
+func TestOpenThroughHandle(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	u := "https://cdn.example.com/1.png"
+	a := ask(page(u), u)
+	load(t, s, a)
+	dir := s.genDir(acct, a.Gen)
+	for _, remove := range []bool{false, true} {
+		s.afterIndex = func() {
+			aside := dir + ".aside"
+			if err := os.Rename(dir, aside); err != nil {
+				t.Fatal(err)
+			}
+			if remove {
+				os.RemoveAll(aside)
+			}
+			os.MkdirAll(dir, 0o700)
+			ix := newIndex()
+			ix.urls[u] = entry{n: 0, typ: "image/png", size: 9}
+			os.WriteFile(filepath.Join(dir, indexName), ix.marshal(), 0o600)
+			os.WriteFile(filepath.Join(dir, "0"), []byte("new bytes"), 0o600)
+		}
+		file, _, size, ok := s.Open(acct, a.Gen, 0)
+		s.afterIndex = nil
+		if ok {
+			b := make([]byte, size)
+			file.Read(b)
+			file.Close()
+			if string(b) != string(pngOf(u)) {
+				t.Errorf("served %q", b)
+			}
+		} else if !remove {
+			t.Error("the old directory's file not served")
+		}
+		os.RemoveAll(dir)
+		os.RemoveAll(dir + ".aside")
+		load(t, s, Ask{Account: acct, Gen: a.Gen, Content: a.Content, URLs: a.URLs, Start: true})
+	}
+}
+
+func TestOpenRefuses(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
+	a := ask(page(u1, u2), u1, u2)
+	load(t, s, a)
+	dir := s.genDir(acct, a.Gen)
+	if _, _, _, ok := s.Open(acct, a.Gen, 0); !ok {
+		t.Fatal("not served")
+	}
+	os.WriteFile(filepath.Join(dir, "5"), pngOf("x"), 0o600)      // a file the index doesn't name
+	os.WriteFile(filepath.Join(dir, ".tmp-9"), pngOf("x"), 0o600) // a temp file
+	os.WriteFile(filepath.Join(dir, "1"), []byte("short"), 0o600) // another size
+	for _, c := range []struct {
+		account, gen string
+		n            int
+	}{
+		{acct, a.Gen, 5}, {acct, a.Gen, 1}, {acct, a.Gen, 2}, {acct, a.Gen, -1}, {acct, a.Gen, 60},
+		{"..", a.Gen, 0}, {"a/b", a.Gen, 0}, {acct, "..", 0}, {acct, strings.ToUpper(a.Gen), 0}, {"personal", a.Gen, 0},
+	} {
+		if file, _, _, ok := s.Open(c.account, c.gen, c.n); ok {
+			file.Close()
+			t.Errorf("%+v served", c)
+		}
+	}
+	os.Remove(filepath.Join(dir, "0"))
+	if _, _, _, ok := s.Open(acct, a.Gen, 0); ok {
+		t.Error("an entry whose file is missing served")
+	}
+}
+
+func TestParseIndexStrict(t *testing.T) {
+	good := `{"v":1,"urls":{"https://a.example/x.png":{"n":0,"type":"image/png","size":12},"https://a.example/y.png":{"fail":"http-4xx"}},"used":{"urls":2,"bytes":12}}`
+	if _, err := parseIndex([]byte(good)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		``, `[]`, `{}`, good + ` {}`,
+		strings.Replace(good, `"v":1`, `"v":2`, 1),
+		strings.Replace(good, `"v":1,`, `"v":1,"v":1,`, 1),
+		good[:len(good)-1] + `,"x":1}`,
+		strings.Replace(good, `"n":0`, `"n":60`, 1),
+		strings.Replace(good, `"n":0`, `"n":-1`, 1),
+		strings.Replace(good, `"n":0`, `"n":00`, 1),
+		strings.Replace(good, `"image/png"`, `"image/svg+xml"`, 1),
+		strings.Replace(good, `"size":12`, `"size":0`, 1),
+		strings.Replace(good, `"http-4xx"`, `"budget"`, 1),
+		strings.Replace(good, `"http-4xx"`, `"Bad Cat"`, 1),
+		strings.Replace(good, `{"fail":"http-4xx"}`, `{"fail":"http-4xx","n":1}`, 1),
+		strings.Replace(good, `{"fail":"http-4xx"}`, `{"n":0,"type":"image/png","size":3}`, 1),
+		strings.Replace(good, `,"bytes":12`, ``, 1),
+		strings.Replace(good, `"urls":2`, `"urls":61`, 1),
+	} {
+		if _, err := parseIndex([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	// Round trip.
+	ix, _ := parseIndex([]byte(good))
+	ix.dirty = true
+	back, err := parseIndex(ix.marshal())
+	if err != nil || !back.dirty || len(back.urls) != 2 || back.urls["https://a.example/x.png"].size != 12 {
+		t.Errorf("%+v %v", back, err)
+	}
+	var raw map[string]any
+	json.Unmarshal(ix.marshal(), &raw)
+	if raw["v"] != 1.0 {
+		t.Errorf("%v", raw)
+	}
+}
+
+func TestEviction(t *testing.T) {
+	d := newDirs(t)
+	f := newFake()
+	s := open(t, d, f)
+	big := func(u string) {
+		f.set(u, imgproxy.Result{Cat: imgproxy.CatOK, Type: "image/png", Body: append(pngOf(u), make([]byte, 1000)...)})
+	}
+	var gens []string
+	for i := range 4 {
+		u := fmt.Sprintf("https://cdn.example.com/%d.png", i)
+		big(u)
+		a := ask(page(u), u)
+		load(t, s, a)
+		gens = append(gens, a.Gen)
+		// Oldest index first: gens[0] is the oldest.
+		at := time.Now().Add(time.Duration(i-10) * time.Hour)
+		os.Chtimes(filepath.Join(s.genDir(acct, a.Gen), indexName), at, at)
+	}
+	s.Close()
+	// What an earlier eviction left renamed aside goes at startup.
+	aside := filepath.Join(d.cache, acct, evictPrefix+gens[0]+"-00")
+	os.MkdirAll(aside, 0o700)
+	// Room for two generations and a bit.
+	sz, _ := measure(filepath.Join(d.cache, acct, gens[0]))
+	s = open(t, d, f, func(o *Options) { o.CacheBytes = 2*sz.bytes + 100 })
+	for i, g := range gens {
+		_, err := os.Stat(s.genDir(acct, g))
+		if gone := os.IsNotExist(err); gone != (i < 2) {
+			t.Errorf("gen %d gone %v", i, gone)
+		}
+	}
+	if _, err := os.Stat(aside); !os.IsNotExist(err) {
+		t.Error("an eviction's leftover stayed")
+	}
+	// A generation in flight survives an eviction, even as the oldest; the
+	// one after it goes instead.
+	u := "https://cdn.example.com/inflight.png"
+	gate := f.hold(u)
+	big(u)
+	held := ask(page(u), u)
+	func() {
+		s.wait = 10 * time.Millisecond
+		defer func() { s.wait = 2 * time.Second }()
+		load(t, s, held)
+	}()
+	at := time.Now().Add(-100 * time.Hour)
+	os.Chtimes(filepath.Join(s.genDir(acct, held.Gen), indexName), at, at)
+	s.resize(acct, held.Gen)
+	u5 := "https://cdn.example.com/5.png"
+	big(u5)
+	load(t, s, ask(page(u5), u5)) // over the budget: an eviction runs
+	if _, err := os.Stat(s.genDir(acct, held.Gen)); err != nil {
+		t.Errorf("the generation in flight was evicted: %v", err)
+	}
+	if _, err := os.Stat(s.genDir(acct, gens[2])); !os.IsNotExist(err) {
+		t.Error("the oldest generation not in flight stayed")
+	}
+	close(gate)
+}
+
+func TestLedger(t *testing.T) {
+	d := newDirs(t)
+	s := open(t, d, newFake())
+	g1, g2 := Gen("a@x", "body", nil), Gen("b@x", "body", nil)
+	start := time.Unix(1_800_000_000, 0)
+	if err := s.SetStart(acct, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStart(acct, start); err == nil {
+		t.Error("a second start")
+	}
+	if err := s.Record(acct, g1); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(d.state, acct)
+	fi, _ := os.Stat(path)
+	di, _ := os.Stat(d.state)
+	if fi.Mode().Perm() != 0o600 || di.Mode().Perm() != 0o700 {
+		t.Errorf("modes %v %v", fi.Mode(), di.Mode())
+	}
+	// A torn last line: ignored when read, cut before the next append.
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(g2[:20])
+	f.Close()
+	l := readLedger(path)
+	if l.start != start.Unix() || !l.gens[g1] || l.gens[g2] || l.bad {
+		t.Fatalf("%+v", l)
+	}
+	s2 := open(t, d, newFake())
+	if err := s2.Record(acct, g2); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if want := fmt.Sprintf("start %d\n%s\n%s\n", start.Unix(), g1, g2); string(b) != want {
+		t.Errorf("ledger %q", b)
+	}
+	if err := s2.Record("..", g2); err == nil {
+		t.Error("recorded under ..")
+	}
+	for _, c := range []struct {
+		text string
+		bad  bool
+	}{
+		{"start 0\n", true},
+		{"start 01\n", true},
+		{"start x\n", true},
+		{"start\n", true},
+		{"start 5\nstart 6\n", true},
+		{"start 5\n" + g1 + "\n", false},
+		{g1 + "\nnot a line\n", false},
+		{"start 5", false}, // torn: no start yet
+	} {
+		os.WriteFile(path, []byte(c.text), 0o600)
+		if l := readLedger(path); l.bad != c.bad {
+			t.Errorf("%q: bad %v", c.text, l.bad)
+		}
+	}
+}
+
+func TestState(t *testing.T) {
+	d := newDirs(t)
+	f := newFake()
+	s := open(t, d, f)
+	start := time.Unix(1_800_000_000, 0)
+	u := "https://cdn.example.com/1.png"
+	a := ask(page(u), u)
+	g := a.Gen
+	at := func(t time.Time) func() (time.Time, bool) { return func() (time.Time, bool) { return t, true } }
+	unread := func() (time.Time, bool) { return time.Time{}, false }
+	before, atStart, after := start.Add(-time.Nanosecond), start.Add(999*time.Millisecond), start.Add(time.Hour)
+	check := func(why string, held bool, newest func() (time.Time, bool), want State) {
+		t.Helper()
+		if got := s.State(acct, g, held, newest); got != want {
+			t.Errorf("%s: %s, want %s", why, got, want)
+		}
+	}
+	check("no start", false, at(after), Legacy)
+	check("held, whatever else", true, at(after), Held)
+	check("no start, file time unreadable", false, unread, Legacy)
+	s.SetStart(acct, start)
+	check("held with a start", true, at(before), Held)
+	check("every file older than the start", false, at(before), Legacy)
+	check("a file at the start's own second", false, at(atStart), Pending)
+	check("file time unreadable", false, unread, Pending)
+	check("after the start, not in the ledger", false, at(after), Pending)
+	s.Record(acct, g)
+	check("in the ledger, no directory", false, at(after), Evicted)
+	load(t, s, a)
+	check("in the ledger, its directory there", false, at(after), Scanned)
+	os.WriteFile(filepath.Join(s.genDir(acct, g), indexName), []byte("{"), 0o600)
+	check("in the ledger, an index that can't be read", false, at(after), Scanned)
+	os.Remove(filepath.Join(s.genDir(acct, g), indexName))
+	check("in the ledger, a directory with no index", false, at(after), Scanned)
+	// A start that is there and can't be read is not no start.
+	s.Close()
+	os.WriteFile(filepath.Join(d.state, acct), []byte("start soon\n"), 0o600)
+	s = open(t, d, f)
+	check("an unreadable start", false, at(before), Pending)
+	check("held beats an unreadable start", true, at(before), Held)
+	os.Chmod(filepath.Join(d.state, acct), 0)
+	s = open(t, d, f)
+	if os.Geteuid() != 0 {
+		check("a ledger that can't be read", false, at(before), Pending)
+	}
+}
+
+// Newest is the newest of a message's files, through the maildir: a file
+// it can't read, or too many, is no time.
+func TestNewest(t *testing.T) {
+	md := t.TempDir()
+	cur := filepath.Join(md, "cur")
+	os.MkdirAll(cur, 0o700)
+	old, young := filepath.Join(cur, "a:2,S"), filepath.Join(cur, "b:2,S")
+	os.WriteFile(old, []byte("x"), 0o600)
+	os.WriteFile(young, []byte("x"), 0o600)
+	t1, t2 := time.Unix(1_700_000_000, 0), time.Unix(1_800_000_000, 0)
+	os.Chtimes(old, t1, t1)
+	os.Chtimes(young, t2, t2)
+	if got, ok := Newest(md, []string{old, young}); !ok || !got.Equal(t2) {
+		t.Errorf("%v %v", got, ok)
+	}
+	if got, ok := Newest(md, []string{young, old}); !ok || !got.Equal(t2) {
+		t.Errorf("%v %v", got, ok)
+	}
+	for _, files := range [][]string{nil, {old, filepath.Join(cur, "gone")}, {"/etc/hostname"}, slices.Repeat([]string{old}, 9)} {
+		if _, ok := Newest(md, files); ok {
+			t.Errorf("%v: a time", files)
+		}
+	}
+}

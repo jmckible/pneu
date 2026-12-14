@@ -157,6 +157,10 @@ type Config struct {
 	// archive or is a window onto one, never both. `pneu client pair`
 	// writes it; the credentials live in the state dir, not here.
 	Server *Server `json:"server,omitempty"`
+	// Images sizes the image proxy's cache and sets its hourly ceilings
+	// (docs/trackers.md, 4b); each field optional, absent or 0 the default.
+	// A server's only: a client fetches nothing.
+	Images *Images `json:"images,omitempty"`
 	// Source is where `pneu update` takes code from (docs/client.md,
 	// "pneu update"; R15): this machine's own checkout, and the remote and
 	// branch recorded at install (`pneu source set`). Either kind of
@@ -194,6 +198,44 @@ func ValidSource(s Source) error {
 		return fmt.Errorf("source: bad branch %q", s.Branch)
 	case s.URL == "" || len(s.URL) > 1024 || !utf8.ValidString(s.URL) || strings.IndexFunc(s.URL, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) >= 0:
 		return fmt.Errorf("source: bad url %q", s.URL)
+	}
+	return nil
+}
+
+// Images is the image proxy's block: the cache's size budget and the
+// fetcher's hourly ceilings, per account and over all accounts. They set
+// imgproxy.Limits and the store's budget and nothing else: no key moves
+// an address, adds a host or loosens the fetcher's contract.
+type Images struct {
+	CacheMB              int `json:"cacheMB,omitempty"`
+	RequestsPerHour      int `json:"requestsPerHour,omitempty"`
+	MBPerHour            int `json:"mbPerHour,omitempty"`
+	TotalRequestsPerHour int `json:"totalRequestsPerHour,omitempty"`
+	TotalMBPerHour       int `json:"totalMBPerHour,omitempty"`
+}
+
+// Bounds of the images block: a terabyte of cache, a million requests
+// and a terabyte an hour.
+const (
+	maxImageMB       = 1 << 20
+	maxImageRequests = 1_000_000
+)
+
+// ValidImages reports what's wrong with i, or nil. Refused, never cleaned.
+func ValidImages(i Images) error {
+	for _, f := range []struct {
+		name   string
+		v, max int
+	}{
+		{"cacheMB", i.CacheMB, maxImageMB},
+		{"requestsPerHour", i.RequestsPerHour, maxImageRequests},
+		{"mbPerHour", i.MBPerHour, maxImageMB},
+		{"totalRequestsPerHour", i.TotalRequestsPerHour, maxImageRequests},
+		{"totalMBPerHour", i.TotalMBPerHour, maxImageMB},
+	} {
+		if f.v < 0 || f.v > f.max {
+			return fmt.Errorf("images: %s %d is outside 0 (the default) to %d", f.name, f.v, f.max)
+		}
 	}
 	return nil
 }
@@ -357,6 +399,8 @@ func (c Config) normalize() (Config, error) {
 			return Config{}, errors.New("config: both peer and server; only a server (with accounts) runs a peer listener")
 		case c.Phone != nil:
 			return Config{}, errors.New("config: both phone and server; only a server (with accounts) serves a phone")
+		case c.Images != nil:
+			return Config{}, errors.New("config: both images and server; only a server (with accounts) fetches images")
 		case !ValidSSHTarget(c.Server.SSH):
 			return Config{}, fmt.Errorf("config: server: bad ssh target %q", c.Server.SSH)
 		case !nodeRE.MatchString(c.Server.Node):
@@ -383,6 +427,11 @@ func (c Config) normalize() (Config, error) {
 			return Config{}, errors.New("config: phone: contact must be an https URL (https://example.com/) or a mailto: address, printable ASCII, at most 256 bytes")
 		}
 		c.Phone = &ph
+	}
+	if c.Images != nil {
+		if err := ValidImages(*c.Images); err != nil {
+			return Config{}, fmt.Errorf("config: %w", err)
+		}
 	}
 	if len(c.Accounts) == 0 {
 		return Config{}, errors.New("config: no accounts")

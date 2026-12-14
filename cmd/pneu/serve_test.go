@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/config"
+	"github.com/jmckible/pneu/internal/imgproxy"
 	"github.com/jmckible/pneu/internal/link/linktest"
 	"github.com/jmckible/pneu/internal/web"
+	pneuweb "github.com/jmckible/pneu/web"
 )
 
 // rawHTTP1 sends one HTTP/1.1 request as written to addr and returns the
@@ -85,5 +87,29 @@ func TestLoopbackServerGate(t *testing.T) {
 				t.Errorf("%s: a worker fetch of %s answered %d", name, path, resp.StatusCode)
 			}
 		}
+	}
+}
+
+// The server's image store: its ledgers under $XDG_STATE_HOME/pneu/img,
+// its cache under $XDG_CACHE_HOME/pneu/img, both 0700, and the embedded
+// table parsed (a fetcher with none would refuse with no-table).
+func TestImageStore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	st := newImageStore(config.Config{Images: &config.Images{CacheMB: 16}})
+	if st == nil {
+		t.Fatal("no store")
+	}
+	defer st.Close()
+	for _, d := range []string{"state/pneu/img", "cache/pneu/img"} {
+		fi, err := os.Lstat(filepath.Join(home, d))
+		if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v", d, fi, err)
+		}
+	}
+	src, _ := pneuweb.Static.ReadFile("static/trackers.js")
+	if _, err := imgproxy.ParseTable(src); err != nil {
+		t.Fatalf("the embedded table: %v", err)
 	}
 }

@@ -806,12 +806,19 @@ func (s *Server) body(w http.ResponseWriter, r *http.Request) {
 	for cid, n := range m.CIDs() {
 		cids[cid] = prefix + strconv.Itoa(n)
 	}
+	// The image proxy's fields, on the desk only and only with a store:
+	// none of the four on the phone until 4d.
+	var imgs *bodyImages
+	if _, phone := phoneOf(r); s.Images != nil && !phone {
+		imgs = s.bodyImages(acct, &m, an.Body.Content)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(struct {
 		HTML string            `json:"html"`
 		CIDs map[string]string `json:"cids"`
 		Hold bool              `json:"hold"`
-	}{an.Body.Content, cids, holdImages(m.Tags)}); err != nil {
+		*bodyImages
+	}{an.Body.Content, cids, holdImages(m.Tags), imgs}); err != nil {
 		log.Printf("body %s: %v", m.ID, err)
 	}
 }

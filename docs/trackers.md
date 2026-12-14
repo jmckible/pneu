@@ -515,6 +515,40 @@ evicts whole generations, oldest first.
 
 Neither route is on the phone until 4d (below).
 
+**As built.** `internal/imgstore` is the ledger (`ledger.go`), the index
+(`index.go`, read strictly: `v` 1, `urls` and `used` required, each `n`
+below 60 and unique, a raster type, a size of 1 byte to 8 MiB, a failure
+a category word whose kind isn't unrecorded, at most 60 successes and
+140 failures; anything else reads as no index), the whole-occurrence
+test (`occur.go`, a linear search, so a POST's cost is bounded by its
+64 KiB), eviction (`evict.go`) and the loader (`store.go`: `Load`,
+`Open`, `Maps`, `State`, `Newest`, `Gen`). `internal/web/img.go` is the
+two handlers and `/body`'s fields; `Server.Images` nil is no store. The
+daemon builds one `imgproxy.Fetcher` from the trackers.js this binary
+embeds (`web.Static`) and the config's limits, and one store; a table
+that doesn't parse leaves a fetcher refusing every URL with `no-table`,
+a store that can't open leaves the routes 404. The client daemon builds
+neither, and config refuses `images` beside `server`; each key is 0 (the
+default) to 2^20 MB or a million requests. Where the design was silent:
+a `GET` whose one `Sec-Fetch-Dest` isn't `image` (none, two, or any
+other) is a 403, and one whose path isn't the canonical spelling of
+what it parses to (an escaped segment) a 404; `HEAD` is served;
+`Range` is ignored. An index that can't be read is no index, its
+generation's budget starts again, and the next POST replaces it. A dirty
+index's unnamed files are removed at load and their numbers may be
+reused: a number is never reused once a committed index has named it,
+and only a named file is ever served. Orphans are swept at every load,
+not only a dirty one. A POST that starts nothing writes nothing; a fetch
+the store's shutdown cancelled is not recorded. A ledger is read once
+per process and kept; a second `start` line reads as an unreadable
+start (`pending`). `Newest` reads at most eight files of a message, and
+past that the file time is unreadable (`pending` once there is a start).
+Eviction runs after each generation's last write, holding no generation
+lock while it looks; a generation is measured again after each write.
+`/body` for a message with no HTML body is unchanged (no frame, no
+generation), and a POST without `part` for one is a 404. `screenshot`
+gives its throwaway server its own `XDG_CACHE_HOME`.
+
 ### 4c. The frame
 
 - **Classify, drop, then map** (R13). `imageURL` and the shape test run
