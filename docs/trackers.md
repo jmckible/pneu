@@ -2,8 +2,10 @@
 
 Design, 2026-12-13. Reviewed adversarially (Codex, 2026-12-13) before any
 code but step 1's; the numbered notes (R1…) point at that review's
-findings. Steps 1, 2, 3 and 4a to 4c are built, the proxy on the desk
-only; 4d (prefetch at arrival, and the phone) is not.
+findings. Every step is built, and the proxy is whole (4d, 2026-12-14):
+mail is fetched for once, by the server, when it arrives, on the desk
+and the phone alike, and a message that arrived under the proxy opens
+with no request to its sender.
 
 ## What a sender learns today, and what this changes
 
@@ -1415,10 +1417,61 @@ the fetcher with 4b, when the daemon first calls it.
   7. `TestSilence` (internal/client) and `TestCleanTmpRespectsLieerLock`
      (internal/gmi) each failed once in a full `go test ./...` while
      other sessions' suites ran, and pass alone. Neither is this work's.
-- **Next:** **4d,** prefetch and the phone, its own session. It writes
-  the proxy start, so it is what ends the open's time reaching a sender.
-  From the design review: a pass commits an index, an empty one if need
-  be, before its generation's ledger line; prefetch takes `>= start`.
+- **Built, 4d** (design `302fdc3`, after its review `e731498`; prefetch
+  `f5575a2`; the phone `3051a80`; review fixes `2fd4fee`):
+  `internal/prefetch` (the queue, the pass, the tokenizer), the store's
+  `Prefetch`, the ledger's `seen` claims and the cursor, each account's
+  start written by itself, the claim a write of ours makes when it takes
+  mail out of spam or trash; both `/img` routes on the phone, `/body`'s
+  image fields there, `partsOnly` deleted for the one policy on the
+  page's own origin, an attachment's frame scoped by `partBaseFor`, the
+  page's joining ask for `pending`, and the rules in AGENTS.md,
+  docs/agents and docs/phone.md rewritten with it. The corpus: Chromium
+  243 cases, WebKit 240, each engine's skipped inventory as it was.
+  From here an account's new mail is prefetched and never loads by
+  itself at open; what came before its start is `legacy` and loads at
+  open as before.
+- **Left by 4d:**
+  1. A fetch's time is the sync's, and a sync can follow the reader
+     opening the app. A sender can learn when a sync ran, never which
+     message was opened (Settled for 4d, "What a fetch's time tells").
+  2. Whatever a pass was working on when the daemon stopped, or failed
+     on twice, stays claimed and `pending`: the control, a click. The
+     same for a message whose time can't be read (more than eight
+     copies) and for one held as spam when a pass first saw it.
+  3. A tag changed outside pneu before a pass saw the message (Gmail's
+     own page taking it out of spam) is taken as it is found. And a
+     claim that couldn't be written when a write of ours un-held a
+     message leaves it for a pass to take as newly arrived.
+  4. The tokenizer misses what it can't read for certain: a named
+     reference beyond `&amp;`, `&quot;`, `&apos;`, `&lt;`, `&gt;`, an
+     `image-set()`, a `<source>`, a nested `template`, foreign content.
+     Each is a control at open, never a wrong fetch.
+  5. `occur.go` decodes the whole content as text, so a URL that mixes
+     `&amp;` with a bare `&times…` (or another legacy name) loads neither
+     at arrival nor on a click. Changing what a POST may ask for wants
+     its own review.
+  6. A power cut can lose an image's bytes behind a synced index (a
+     mapped image that 404s until evicted), and a replacement that dies
+     between its rename and its new directory reads as `evicted`.
+  7. The first pass on an account is a sweep: every message's headers,
+     a hundred to a notmuch call, once. So is the pass after a lost
+     cursor or a rebuilt database.
+  8. On the phone a non-canonical `/img` path is the handler's 404, the
+     mux's 405, or the phone writer's fixed 500 for a path the mux would
+     redirect; never a 200 or a redirect that leaves. That 500 is the
+     writer's on every phone route.
+  9. The harness still has no guard for a wait that never comes true
+     under Chromium's virtual clock (4b and 4c's item 6): the phone
+     builder met it again, as a run with no results.
+  10. `cmd/pneu`'s tests failed once in a full `go test ./...` while
+      other sessions' suites ran and passed alone and on the next full
+      run; the test's name wasn't captured. `internal/link/link_test.go`
+      fails `gofmt -l`, from before this work.
+- **Next:** nothing in this document. The owner's check on real mail: a
+  message that arrives after the start opens with its images there and
+  no `POST /img` that starts anything (the page's one `auto` ask for a
+  `pending` message is answered at once).
 - **Method:** one fresh Opus agent per piece, in its own git worktree
   (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
@@ -1456,7 +1509,22 @@ the fetcher with 4b, when the daemon first calls it.
   a store that publishes from memory needs its every answer traced to a
   committed index; and the server's prefix is taken from its own map
   values, never rebuilt by the page (Go's `url.PathEscape` is not
-  `encodeURIComponent`).
+  `encodeURIComponent`). 4d went as a design written by the
+  coordinator, a design pass, two agents on one branch (prefetch, then
+  the phone from its report), one pass after the build, and one fix
+  round read by the coordinator; no second pass, since the first found
+  nothing at the frame, the policy classes, the listener's admission or
+  the fetcher. What it taught: the design pass paid most (fifteen
+  findings before a line of code, among them that `lastmod` says what
+  changed, not what arrived, so "not in the ledger" would have fetched
+  at the reader's touch); number the review's findings into the design
+  and brief each as "build it as written, with a test that fails
+  without it"; ask a builder for its report under a word count, because
+  a long one arrives cut off and the tail is where "not built as
+  written" lives; ask the after-build pass whether any case now passes
+  because of the harness (three did not hold what they said); and have
+  a fix agent break each harness fix on purpose, which caught one of
+  its own checks comparing a value against itself.
 
 ## Decided (Jordan, 2026-12-13)
 
