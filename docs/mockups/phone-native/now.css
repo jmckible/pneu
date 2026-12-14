@@ -1,0 +1,20 @@
+/* Now as a card of its own, and pneu's mark beside the sync line. --now is
+   the colour of what wants you now, --dot the unread dot's; a tint file
+   may set them apart from the controls' tint. */
+:root:has(body[data-phone]) { --now: var(--accent); --dot: var(--accent); --now-bg: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+html body[data-phone] .row.unread::before { background: var(--dot); }
+html body[data-phone] main.list[data-sections] ol > li.sec[data-sec=now] { margin: 8px 12px 0; padding: 14px 16px 2px; background: var(--now-bg); border-radius: 22px 22px 0 0; }
+html body[data-phone] main.list li.sec[data-sec=now] .ico { color: var(--now); }
+html body[data-phone] main.list li.sec[data-sec=now] .ico path:first-child { fill: currentColor; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now] { margin: 0 12px; padding-left: 34px; background: var(--now-bg); }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now].unread::before { left: 14px; background: var(--now); }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]::after { left: 34px; right: 16px; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]:has(+ li.sec),
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]:last-child { padding-bottom: 14px; border-radius: 0 0 22px 22px; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]:has(+ li.sec)::after,
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]:last-child::after { display: none; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]:is(.pressing, :active) { background: color-mix(in srgb, var(--now-bg), var(--fg) 8%); }
+html body[data-phone] main.thread > h1 > .attn[data-level="now"] { color: var(--now); background: var(--now-bg); }
+html body[data-phone] dialog.sheet .item[data-act=attention] .ico, html body[data-phone] #strip button[data-act=level] { color: var(--now); }
+html body[data-phone]:has(main.list) #bar .line::before { content: ""; display: inline-block; width: 15px; height: 15px; margin-right: 7px; vertical-align: -2px; background: var(--now); -webkit-mask: url(MARK_URL) center / contain no-repeat; mask: url(MARK_URL) center / contain no-repeat; }
+html body[data-phone] main.list[data-sections] ol.cursored > li.row.selected[data-attn=now] { background: var(--now-bg) !important; }

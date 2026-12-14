@@ -455,6 +455,14 @@ worktree: sessions `ios-design` and `trackers` share the checkout. The
 push-only worker rules above and in docs/agents/phone.md still describe
 the shipped app.
 
+**The phone, at home on iOS** (2026-12-14). The phone's look is
+redesigned from iOS's conventions and not the desk's:
+[docs/phone-native.md](docs/phone-native.md), chosen by the owner from
+the mock-ups in `docs/mockups/phone-native/`. Nothing is built. The list
+lands in the local inbox's shell above, whose rows carry the fields it
+needs; the thread, the sheets, the toast and the chooser are the phone's
+own files, and that build starts from the doc, in a worktree.
+
 **The inbox pass** (docs/inbox.md, decided 2026-12-13 after a day of
 living on the phone) is built, reviewed and running, all five pieces,
 2026-12-13: the GitHub rule tells a bot from a person and an event from

@@ -1,0 +1,26 @@
+/* Colour is spent once, in petit bleu: the bell and the mark. Everything else is ink,
+   and Now is told apart by the page's structure. */
+:root:has(body[data-phone]) { --accent: #221c1d; --now: #2a6a96; --dot: var(--fg); }
+@media (prefers-color-scheme: dark) { :root:has(body[data-phone]) { --accent: #f2f0ee; --now: #86aecb; } }
+html body[data-phone] dialog#attn ol.levels li.cur button { color: var(--bg); }
+html body[data-phone] dialog.sheet .station[aria-current] .ico { color: var(--fg); }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now].unread::before { background: var(--fg); }
+html body[data-phone] main.thread > h1 > .attn[data-level="now"] { color: var(--fg); background: var(--fill); }
+/* 2. Notices: each thread that wants you now is a card of its own, as a
+   notification is; Today stays a plain list. */
+:root:has(body[data-phone]) { --now-bg: var(--card); --lift: 0 0 0 0.5px rgb(0 0 0 / 0.1), 0 2px 6px rgb(0 0 0 / 0.05), 0 10px 28px rgb(0 0 0 / 0.09); }
+@media (prefers-color-scheme: dark) { :root:has(body[data-phone]) { --lift: none; } }
+html body[data-phone] main.list[data-sections] ol > li.sec[data-sec=now] { margin: 0; padding: 10px 16px 2px; background: none; border-radius: 0; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now],
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]:has(+ li.sec),
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]:last-child { margin: 10px 14px 0; padding: 13px 16px 14px 34px; border-radius: 22px; box-shadow: var(--lift); }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now].unread::before { top: 19px; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now]::after { display: none; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now] .authors { font-weight: 600; }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now] + li.sec { padding-top: 30px; }
+/* Petit bleu for the controls and the unread dots as well. */
+:root:has(body[data-phone]) { --accent: #2a6a96; --dot: #2a6a96; }
+@media (prefers-color-scheme: dark) { :root:has(body[data-phone]) { --accent: #86aecb; --dot: #86aecb; } }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now].unread::before { background: var(--dot); }
+html body[data-phone] dialog#attn ol.levels li.cur button { color: #ffffff; }
+html body[data-phone] dialog.sheet .station[aria-current] .ico { color: var(--accent); }

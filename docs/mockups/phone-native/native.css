@@ -1,0 +1,177 @@
+/* Direction B, "native": A, plus the shapes of an iOS 26 app. Large
+   title, the status under it, three-line rows with an unread dot,
+   grouped cards, floating controls at the bottom, inset sheets. */
+:root:has(body[data-phone]) {
+  --glass: rgb(255 255 255 / 0.8);
+  --glass-edge: rgb(0 0 0 / 0.07);
+  --well: #f2f2f7;
+}
+@media (prefers-color-scheme: dark) {
+  :root:has(body[data-phone]) { --glass: rgb(54 54 58 / 0.78); --glass-edge: rgb(255 255 255 / 0.14); --well: #1c1c1e; }
+}
+html body[data-phone] { --float: max(env(safe-area-inset-bottom) - 10px, 12px); --strip-h: 52px; }
+html body[data-phone] :is(#bar .find, #bar .resync, #bar .back, #strip, #status) {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 0;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.16), inset 0 0 0 0.5px var(--glass-edge);
+}
+/* The status bar's band stays opaque (docs/phone.md "The status bar"). */
+html body[data-phone] { --page: var(--bg); }
+html body[data-phone]:has(main.thread) { --page: var(--group); }
+html body[data-phone]::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--page); pointer-events: none; }
+/* Under a floating control the page fades out, as iOS's scroll edge does. */
+html body[data-phone]:has(main.thread)::before { height: calc(env(safe-area-inset-top) + 64px); background: linear-gradient(var(--page) env(safe-area-inset-top), color-mix(in srgb, var(--page) 80%, transparent) calc(env(safe-area-inset-top) + 24px), transparent); }
+html body[data-phone]::after { content: ""; position: fixed; z-index: 4; left: 0; right: 0; bottom: 0; height: calc(var(--float) + 84px); background: linear-gradient(transparent, color-mix(in srgb, var(--page) 86%, transparent) 55%, var(--page)); pointer-events: none; }
+html body[data-phone] #strip, html body[data-phone] #bar { z-index: 5; }
+
+/* A list: the view's name is the large title, and opens the views. */
+html body[data-phone]:has(main.list) #bar {
+  position: static;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  height: auto;
+  padding: calc(env(safe-area-inset-top) + 4px) 16px 6px;
+  background: none;
+  border: 0;
+}
+html body[data-phone]:has(main.list) #bar .views { justify-self: start; gap: 8px; height: auto; min-height: 44px; padding: 0; font: 700 34px/41px var(--sys); }
+html body[data-phone]:has(main.list) #bar .views:active { background: none; opacity: 0.5; }
+html body[data-phone]:has(main.list) #bar .views .ico { display: none; }
+html body[data-phone]:has(main.list) #bar .views::after {
+  content: "";
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin: 0 0 6px 4px;
+  border: solid var(--accent);
+  border-width: 0 2.6px 2.6px 0;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+html body[data-phone]:has(main.list) #bar .line { min-width: 0; height: auto; min-height: 20px; padding: 0; font-size: 15px; line-height: 20px; text-align: left; justify-self: start; }
+html body[data-phone]:has(main.list) #bar .find {
+  position: fixed;
+  z-index: 5;
+  left: 16px;
+  right: 76px;
+  bottom: var(--float);
+  height: 48px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 16px;
+  color: var(--l2);
+  border-radius: 24px;
+}
+html body[data-phone]:has(main.list) #bar .find .ico { width: 20px; height: 20px; }
+html body[data-phone]:has(main.list) #bar .find::after { content: "Search"; font-size: 17px; }
+html body[data-phone]:has(main.list) #bar .resync { position: fixed; z-index: 5; right: 16px; bottom: var(--float); width: 48px; height: 48px; color: var(--fg); border-radius: 50%; }
+html body[data-phone] main.list { padding-bottom: 96px; }
+#mini { display: none; }
+html body[data-phone] #mini {
+  display: block;
+  position: fixed;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding-top: env(safe-area-inset-top);
+  font: 600 17px/44px var(--sys);
+  text-align: center;
+  background: var(--bg);
+  border-bottom: 0.5px solid var(--sep);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms;
+}
+html body[data-phone].scrolled #mini { opacity: 1; }
+
+/* Rows: sender, subject, two lines of the message; a dot for unread. */
+html body[data-phone] .row {
+  grid-template-areas: "authors count date" "subject subject subject" "snip snip snip";
+  gap: 1px 8px;
+  max-height: none;
+  padding: 9px 16px 10px 30px;
+}
+html body[data-phone] .row:has(> .why) { grid-template-areas: "authors count date" "subject subject subject" "snip snip snip" "why why why"; }
+html body[data-phone] .row::after { left: 30px; }
+html body[data-phone] .row.unread::before { content: ""; position: absolute; left: 10px; top: 15px; width: 10px; height: 10px; background: var(--accent); border-radius: 50%; }
+html body[data-phone] .row .authors { font-weight: 400; }
+html body[data-phone] .row.unread .authors { font-weight: 600; }
+html body[data-phone] .row[data-attn="now"] .authors { color: var(--fg); }
+html body[data-phone] .row .subject,
+html body[data-phone] .row.unread .subject { display: block; white-space: nowrap; text-overflow: ellipsis; color: var(--fg); }
+html body[data-phone] .row .snip {
+  grid-area: snip;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--l2);
+}
+html body[data-phone] main.list li.sec {
+  gap: 7px;
+  padding: 24px 16px 6px;
+  font-size: 20px;
+  line-height: 25px;
+  font-weight: 700;
+  color: var(--fg);
+  border-bottom: 0;
+}
+html body[data-phone] main.list li.sec[data-sec=now] { color: var(--fg); }
+html body[data-phone] main.list li.sec[data-sec=now] .ico { color: var(--accent); }
+html body[data-phone] main.list li.sec .ico { width: 19px; height: 19px; color: var(--l2); }
+html body[data-phone] main.list ol > li.sec:first-child,
+html body[data-phone] main.list ol > .cursor:first-child + li.sec { padding-top: 10px; }
+html body[data-phone] main.list > .fold { margin: 28px 16px 0; overflow: hidden; background: var(--well); border: 0; border-radius: 16px; }
+html body[data-phone] main.list > .fold > a { position: relative; min-height: 52px; border: 0; }
+html body[data-phone] main.list > .fold > a + a::before { content: ""; position: absolute; top: 0; left: 50px; right: 0; border-top: 0.5px solid var(--sep); }
+
+/* The thread: a round Back over the page, cards with a face, the
+   actions in a capsule above the home indicator. */
+html body[data-phone]:has(main.thread) #bar { position: fixed; top: 0; left: 0; right: 0; height: auto; padding: calc(env(safe-area-inset-top) + 6px) 12px 0; background: none; border: 0; pointer-events: none; }
+html body[data-phone]:has(main.thread) #bar :is(.find, .resync, .line) { display: none; }
+html body[data-phone] #bar .back { pointer-events: auto; justify-content: center; width: 44px; min-width: 44px; height: 44px; padding: 0 2px 0 0; font-size: 0; gap: 0; color: var(--fg); border-radius: 50%; }
+html body[data-phone] main.thread { padding-top: calc(env(safe-area-inset-top) + 58px); }
+html body[data-phone] main.thread > h1 { margin-top: 6px; }
+html body[data-phone] main.thread > h1 > .attn { display: inline-block; margin-top: 8px; padding: 3px 10px; font-weight: 600; color: var(--l2); background: var(--fill); border-radius: 999px; }
+html body[data-phone] main.thread > h1 > .attn[data-level="now"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+html body[data-phone] article.message { border-radius: 20px; }
+html body[data-phone] article.message > header { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 0 10px; margin: 0 14px; padding: 14px 0 12px; }
+html body[data-phone] article.message:not(.collapsed) > header { border-bottom: 0; }
+html body[data-phone] article.message > header .av { grid-column: 1; grid-row: 1 / span 2; align-self: start; width: 40px; height: 40px; font: 600 16px/40px var(--sys); text-align: center; color: #fff; background: linear-gradient(#a8adb9, #848995); border-radius: 50%; }
+html body[data-phone] article.message > header .from { grid-column: 2; grid-row: 1; }
+html body[data-phone] article.message > header time { grid-column: 3; grid-row: 1; }
+html body[data-phone] article.message > header .rcpt { grid-column: 2 / -1; grid-row: 2; font-size: 15px; line-height: 20px; }
+html body[data-phone] article.message > header .addr,
+html body[data-phone] article.message:not(.collapsed) > header .addr { display: none; }
+html body[data-phone] article.message > header > .cta { grid-column: 1 / -1; grid-row: 3; margin-top: 12px; border-radius: 12px; }
+html body[data-phone] article.message.collapsed > header { grid-template-columns: 40px minmax(0, 1fr) auto; padding: 10px 0; }
+html body[data-phone] article.message.collapsed > header .name { font-weight: 600; }
+html body[data-phone] article.message.collapsed > header .snip { grid-column: 2 / -1; grid-row: 2; }
+html body[data-phone] #strip { left: 16px; right: 16px; bottom: var(--float); padding: 0 6px; border-radius: 26px; }
+html body[data-phone]:has(#strip) #keybar { bottom: calc(var(--float) + var(--strip-h) + 10px); }
+html body[data-phone] #keybar { bottom: calc(var(--float) + 58px); }
+html body[data-phone] #status { min-height: 48px; padding-left: 20px; border-radius: 24px; }
+
+/* Sheets float, inset from the screen's edges. */
+html body[data-phone] dialog.sheet { width: calc(100% - 16px); margin: auto 8px 8px; border-radius: 34px; box-shadow: 0 0 0 0.5px var(--glass-edge); }
+html body[data-phone] dialog.sheet.top { margin: calc(env(safe-area-inset-top) + 4px) 8px auto; border-radius: 26px; }
+html body[data-phone] dialog.sheet .box { position: relative; padding-top: 26px; padding-bottom: calc(env(safe-area-inset-bottom) - 6px); }
+html body[data-phone] dialog.sheet:not(.top) .box::before { content: ""; position: absolute; top: 6px; left: calc(50% - 18px); width: 36px; height: 5px; background: var(--l3); border-radius: 3px; }
+html body[data-phone] dialog.sheet.top .box { padding: 10px 14px 10px 10px; }
+html body[data-phone] dialog.sheet.top input[type=search] { height: 44px; border-radius: 22px; padding: 0 16px; }
+html body[data-phone] dialog.sheet .items > .item:first-child,
+html body[data-phone] dialog.sheet hr + .item { border-top-left-radius: 20px; border-top-right-radius: 20px; }
+html body[data-phone] dialog.sheet .items > .item:last-child,
+html body[data-phone] dialog.sheet .item:has(+ hr),
+html body[data-phone] dialog.sheet .item.notify-open { border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
+html body[data-phone] dialog.sheet .item.cancel { display: none; }
+html body[data-phone] dialog.sheet.top .item.cancel { display: flex; }
+html body[data-phone] dialog.sheet :is(.station, [data-act]) .ico { color: var(--fg); }
+html body[data-phone] dialog.sheet .item:is([data-act=trash], [data-act=spam]) .ico { color: var(--red); }

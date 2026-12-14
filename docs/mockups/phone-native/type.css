@@ -1,0 +1,206 @@
+/* Direction A, "type and colour": the phone's pages as they are built,
+   in iOS's type, weights and system colours. No markup changes. */
+:root:has(body[data-phone]) {
+  --sys: "SF Pro Text", Inter, -apple-system, system-ui, sans-serif;
+  --font: var(--sys);
+  --prose: var(--sys);
+  --bg: #ffffff;
+  --fg: #000000;
+  --accent: #007aff;
+  --selection: #e5e5ea;
+  --l2: rgb(60 60 67 / 0.6);
+  --l3: rgb(60 60 67 / 0.3);
+  --sep: rgb(60 60 67 / 0.29);
+  --fill: rgb(120 120 128 / 0.12);
+  --group: #f2f2f7;
+  --card: #ffffff;
+  --sheet: #f2f2f7;
+  --red: #ff3b30;
+  --orange: #ff9500;
+  --muted: var(--l2);
+  --border: var(--sep);
+  --unread: var(--fg);
+  --bar: var(--bg);
+  --raised: var(--card);
+}
+@media (prefers-color-scheme: dark) {
+  :root:has(body[data-phone]) {
+    --bg: #000000;
+    --fg: #ffffff;
+    --accent: #0a84ff;
+    --selection: #2c2c2e;
+    --l2: rgb(235 235 245 / 0.6);
+    --l3: rgb(235 235 245 / 0.3);
+    --sep: rgb(84 84 88 / 0.65);
+    --fill: rgb(120 120 128 / 0.24);
+    --group: #000000;
+    --card: #1c1c1e;
+    --sheet: #1c1c1e;
+    --red: #ff453a;
+    --orange: #ff9f0a;
+  }
+}
+html:has(body[data-phone]), html body[data-phone] {
+  font: 17px/22px var(--sys);
+  -webkit-font-smoothing: antialiased;
+}
+html body[data-phone] { --bar-h: 44px; --strip-h: 49px; }
+html body[data-phone] .ico g { stroke-width: 1.25; }
+
+/* The bar */
+html body[data-phone] #bar { gap: 0; padding-left: 8px; padding-right: 8px; border-bottom: 0.5px solid var(--sep); }
+html body[data-phone] #bar :is(button, a) { gap: 8px; padding: 0 8px; border-radius: 10px; }
+html body[data-phone] #bar :is(button, a):active { background: var(--fill); }
+html body[data-phone] #bar .ico { width: 22px; height: 22px; }
+html body[data-phone] #bar .views { font-weight: 600; }
+html body[data-phone] #bar .back { gap: 3px; padding-left: 2px; font-weight: 400; }
+html body[data-phone] #bar .line { font-size: 13px; padding: 0 6px; }
+html body[data-phone] #bar :is(.find, .resync) { color: var(--accent); }
+
+/* Rows: the sender leads at 17, the subject under it at 15. Unread is
+   weight; read is regular, not dimmed. No cursor on a touch screen. */
+html body[data-phone] .row {
+  gap: 2px 8px;
+  padding: 10px 16px 11px;
+  border: 0;
+  background: transparent;
+}
+html body[data-phone] .row::after { content: ""; position: absolute; left: 16px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); }
+html body[data-phone] .row.selected { background: transparent; }
+html body[data-phone] .row.pressing, html body[data-phone] .row:active { background: var(--selection); }
+html body[data-phone] .row .authors { color: var(--fg); font-weight: 400; }
+html body[data-phone] .row .subject { font-size: 15px; line-height: 20px; color: var(--l2); font-weight: 400; }
+html body[data-phone] .row.unread .authors { font-weight: 600; }
+html body[data-phone] .row.unread .subject { color: var(--fg); font-weight: 400; }
+html body[data-phone] .row[data-attn="now"] .authors { color: var(--accent); }
+html body[data-phone] .row .date { font-size: 15px; color: var(--l2); }
+html body[data-phone] .row .count,
+html body[data-phone] .row.unread .count {
+  min-width: 22px;
+  padding: 1px 7px;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--l2);
+  background: var(--fill);
+  border: 0;
+  border-radius: 10px;
+}
+html body[data-phone] .row.flagged .subject::before { color: var(--orange); }
+html body[data-phone] .row .why { font-size: 13px; line-height: 18px; }
+
+html body[data-phone] main.list li.sec {
+  gap: 6px;
+  padding: 22px 16px 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  text-transform: none;
+  color: var(--l2);
+  border-bottom: 0.5px solid var(--sep);
+}
+html body[data-phone] main.list li.sec::first-letter { text-transform: uppercase; }
+html body[data-phone] main.list li.sec[data-sec=now] { color: var(--accent); }
+html body[data-phone] main.list ol > li.sec:first-child,
+html body[data-phone] main.list ol > .cursor:first-child + li.sec { padding-top: 14px; }
+html body[data-phone] main.list > .pager[aria-hidden] { display: none; }
+
+html body[data-phone] main.list > .fold { margin-top: 28px; border-top: 0.5px solid var(--sep); }
+html body[data-phone] main.list > .fold > a { gap: 12px; min-height: 48px; padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
+html body[data-phone] .fold .ico { width: 22px; height: 22px; color: var(--accent); }
+html body[data-phone] .fold .who { font-size: 15px; }
+html body[data-phone] .fold .n { padding: 0; font-size: 17px; color: var(--l2); background: none; }
+html body[data-phone] .fold > a::after { width: 8px; height: 8px; border-color: var(--l3); border-width: 2px 2px 0 0; }
+html body[data-phone] .sweep-all { background: var(--fill); border-radius: 10px; color: var(--accent); }
+
+/* The thread */
+html body[data-phone]:has(main.thread) { background: var(--group); }
+html body[data-phone] main.thread { padding-left: 12px; padding-right: 12px; }
+html body[data-phone] main.thread > h1 { margin: 14px 4px 10px; font-size: 22px; line-height: 28px; font-weight: 700; }
+html body[data-phone] main.thread > h1 > .attn { margin-top: 6px; font-size: 13px; line-height: 18px; }
+html body[data-phone] main.thread > .day { justify-content: center; margin: 14px 0 8px; font-size: 13px; color: var(--l2); }
+html body[data-phone] main.thread > .day::before, html body[data-phone] main.thread > .day::after { display: none; }
+html body[data-phone] article.message { --tile: var(--card); margin-bottom: 8px; border: 0; border-radius: 12px; box-shadow: none; }
+html body[data-phone] article.message > header { gap: 2px 8px; margin: 0 14px; padding: 12px 0; }
+html body[data-phone] article.message:not(.collapsed) > header { border-bottom: 0.5px solid var(--sep); }
+html body[data-phone] article.message > header .name { font-weight: 600; }
+html body[data-phone] article.message:not(.collapsed) > header .addr { display: block; margin: 0; font-size: 13px; line-height: 18px; }
+html body[data-phone] article.message > header .rcpt { font-size: 13px; line-height: 18px; }
+html body[data-phone] article.message > header time { font-size: 15px; }
+html body[data-phone] article.message.collapsed > header { grid-template-columns: 9em minmax(0, 1fr) auto; }
+html body[data-phone] article.message.collapsed > header .name { font-weight: 400; color: var(--fg); }
+html body[data-phone] article.message.collapsed > header .snip { font-size: 15px; }
+html body[data-phone] .cta kbd { display: none; }
+html body[data-phone] article.message > header > .cta,
+html body[data-phone] article.message > header > .cta.guess {
+  gap: 6px;
+  min-height: 36px;
+  margin-top: 8px;
+  padding: 7px 12px;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--accent);
+  background: var(--fill);
+  border: 0;
+  border-radius: 10px;
+}
+html body[data-phone] .cta .tag { font-size: 13px; }
+
+html body[data-phone] #strip { border-top: 0.5px solid var(--sep); }
+html body[data-phone] #strip .ico { width: 24px; height: 24px; }
+html body[data-phone] #strip button:active { background: transparent; opacity: 0.4; }
+
+/* Toast, sheets */
+html body[data-phone] #status { padding: 8px 8px 8px 16px; font-size: 15px; line-height: 20px; background: var(--sheet); border: 0; border-radius: 14px; box-shadow: 0 8px 30px rgb(0 0 0 / 0.22), 0 0 0 0.5px var(--sep); }
+html body[data-phone] #status button.undo { color: var(--accent); font-weight: 600; background: none; border: 0; }
+html body[data-phone] dialog.sheet { background: var(--sheet); border: 0; border-radius: 14px 14px 0 0; }
+html body[data-phone] dialog.sheet.top { border-radius: 0 0 14px 14px; }
+html body[data-phone] dialog.sheet::backdrop { background: rgb(0 0 0 / 0.3); }
+html body[data-phone] dialog.sheet .box { gap: 0; padding-top: 14px; padding-left: 16px; padding-right: 16px; }
+html body[data-phone] dialog.sheet .title { margin: 0 0 10px; padding: 0 4px; font-size: 13px; line-height: 18px; text-align: center; }
+html body[data-phone] dialog.sheet .items { gap: 0; }
+html body[data-phone] dialog.sheet .item { gap: 14px; min-height: 50px; padding: 0 16px; border-radius: 0; background: light-dark(#ffffff, #2c2c2e); box-shadow: 0 0.5px 0 var(--sep); }
+html body[data-phone] dialog.sheet .items > .item:first-child,
+html body[data-phone] dialog.sheet hr + .item { border-top-left-radius: 12px; border-top-right-radius: 12px; }
+html body[data-phone] dialog.sheet .items > .item:last-child,
+html body[data-phone] dialog.sheet .item:has(+ hr),
+html body[data-phone] dialog.sheet .item.notify-open { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; box-shadow: none; }
+html body[data-phone] dialog.sheet .item:active { background: var(--selection); }
+html body[data-phone] dialog.sheet hr { margin: 8px 0; border: 0; }
+html body[data-phone] dialog.sheet :is(.station, [data-act]) .ico { width: 22px; height: 22px; color: var(--accent); }
+html body[data-phone] dialog.sheet .item:is([data-act=trash], [data-act=spam]),
+html body[data-phone] dialog.sheet .item:is([data-act=trash], [data-act=spam]) .ico { color: var(--red); }
+html body[data-phone] dialog.sheet .station[aria-current] { color: var(--fg); font-weight: 400; background: light-dark(#ffffff, #2c2c2e); }
+html body[data-phone] dialog.sheet .station[aria-current]::after { content: ""; width: 7px; height: 13px; margin: 0 6px 4px auto; border: solid var(--accent); border-width: 0 2.2px 2.2px 0; transform: rotate(45deg); }
+html body[data-phone] dialog.sheet .station .ct { color: var(--l2); }
+html body[data-phone] dialog.sheet .item.cancel { margin-top: 8px; font-weight: 600; color: var(--accent); background: light-dark(#ffffff, #2c2c2e); border-radius: 12px; box-shadow: none; }
+html body[data-phone] dialog.sheet.top .item.cancel { margin: 0; padding: 0 4px; font-weight: 400; background: none; }
+html body[data-phone] dialog.sheet input[type=search] { height: 36px; padding: 0 12px; font: 17px var(--sys); background: var(--fill); border: 0; border-radius: 10px; }
+html body[data-phone] dialog.sheet .ncmd code { font: 15px ui-monospace, monospace; }
+html body[data-phone] dialog.sheet .ntext { font-size: 15px; line-height: 20px; }
+html body[data-phone] dialog:not(.sheet) { border-radius: 14px; }
+html body[data-phone] main.list ol > .cursor { display: none; }
+/* The message's link: its name, then where it goes, on a line each. */
+html body[data-phone] article.message > header > .cta,
+html body[data-phone] article.message > header > .cta.guess { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; }
+html body[data-phone] .cta bdi.name { grid-column: 1; grid-row: 1; font-weight: 600; }
+html body[data-phone] .cta .tag { grid-column: 2; grid-row: 1; }
+html body[data-phone] .cta .arrow { display: none; }
+html body[data-phone] .cta .dest { grid-column: 1 / -1; grid-row: 2; font-size: 13px; line-height: 18px; color: var(--l2); }
+html body[data-phone] dialog.sheet input[type=search]:focus { outline: none; }
+
+/* The centred dialogs (the attention chooser, unsubscribe): an iOS alert's
+   shape, their choices filled, the current one in the tint. */
+html body[data-phone] dialog:is(#attn, #unsub) { width: min(360px, calc(100vw - 32px)); padding: 20px 16px 16px; background: var(--sheet); border: 0; border-radius: 20px; box-shadow: 0 0 0 0.5px var(--sep); }
+html body[data-phone] dialog:is(#attn, #unsub)[open] { gap: 12px; }
+html body[data-phone] dialog:is(#attn, #unsub) h2 { font-size: 13px; line-height: 18px; text-align: center; }
+html body[data-phone] dialog#attn .subject { font-weight: 600; text-align: center; }
+html body[data-phone] dialog:is(#attn, #unsub) button,
+html body[data-phone] dialog#attn ol.levels button { background: light-dark(#ffffff, #2c2c2e); border: 0; border-radius: 12px; }
+html body[data-phone] dialog#attn ol.levels button { font-size: 13px; line-height: 18px; }
+html body[data-phone] dialog#attn ol.levels .ico { width: 24px; height: 24px; }
+html body[data-phone] dialog#attn ol.levels li.cur button { color: #ffffff; background: var(--accent); border: 0; }
+html body[data-phone] dialog#attn .scope button.on { font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+html body[data-phone] dialog:is(#attn, #unsub) .actions button { font-weight: 600; color: var(--accent); }
+html body[data-phone] dialog:is(#attn, #unsub) .note { font-size: 15px; line-height: 20px; }
+html body[data-phone] dialog:is(#attn, #unsub) .note.bad { padding: 10px 12px; background: var(--fill); border: 0; border-radius: 12px; }

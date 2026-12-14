@@ -1,0 +1,11 @@
+/* Ideas drawn over notices: a why-line on a Now card, the empty inbox as
+   home, the views at the bottom. */
+html body[data-phone] main.list[data-sections] li.row[data-attn=now] .why { margin-top: 6px; color: var(--l2); }
+html body[data-phone] main.list[data-sections] li.row[data-attn=now] .why.mine { color: var(--now); }
+html body[data-phone] .home-empty { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 104px 16px 84px; }
+html body[data-phone] .home-empty .m { width: 88px; height: 88px; background: var(--l3); -webkit-mask: url(MARK_URL) center / contain no-repeat; mask: url(MARK_URL) center / contain no-repeat; }
+html body[data-phone] .home-empty .t { margin: 0; font: 600 20px/25px var(--sys); color: var(--l2); }
+html body[data-phone][data-bottom] #bar .views::after { display: none; }
+html body[data-phone][data-bottom] #bar .viewsb { position: fixed; z-index: 5; left: 16px; bottom: var(--float); justify-content: center; width: 48px; min-width: 48px; height: 48px; padding: 0; color: var(--fg); background: var(--glass); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%); border: 0; border-radius: 50%; box-shadow: 0 8px 28px rgb(0 0 0 / 0.16), inset 0 0 0 0.5px var(--glass-edge); }
+html body[data-phone][data-bottom]:has(main.list) #bar .find { left: 74px; }
+html body[data-phone]:has(.home-empty) .empty-mark { display: none !important; }
