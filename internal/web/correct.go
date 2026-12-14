@@ -52,12 +52,13 @@ func decider(v attention.Verdict) string {
 // deciderRank orders the words for attnBy: what the user decided first.
 var deciderRank = map[string]int{byUser: 4, byRule: 3, byModel: 2, byAuto: 1}
 
-// attnBy is who decided a thread's level, and the message that did: among
-// its inbox messages (ids) at that level, the user's verdict before the
-// user's rule before the model before pneu's own rules. With none of them
-// judged it is byNone and the last of ids (notmuch lists a thread's
-// messages oldest first), whose sender a list row's rule preview reads.
-func (s *Server) attnBy(account string, ids []string, level attention.Level) (by, id string) {
+// attnBy is who decided a thread's level, the message that did, and what
+// that verdict says the message is: among its inbox messages (ids) at that
+// level, the user's verdict before the user's rule before the model before
+// pneu's own rules. With none of them judged it is byNone, no kind, and the
+// last of ids (notmuch lists a thread's messages oldest first), whose
+// sender a list row's rule preview reads.
+func (s *Server) attnBy(account string, ids []string, level attention.Level) (by, id string, kind attention.Kind) {
 	by = byNone
 	if len(ids) > 0 {
 		id = ids[len(ids)-1]
@@ -68,10 +69,10 @@ func (s *Server) attnBy(account string, ids []string, level attention.Level) (by
 			continue
 		}
 		if w := decider(v); deciderRank[w] > deciderRank[by] {
-			by, id = w, m
+			by, id, kind = w, m, v.Kind
 		}
 	}
-	return by, id
+	return by, id, kind
 }
 
 // attnRefused answers, and reports, why account can't take a correction

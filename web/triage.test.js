@@ -597,3 +597,76 @@ test('spanEnds: by date, wherever the rows are', () => {
   assert.deepEqual(T.spanEnds([null, 'nope']), { newest: null, oldest: null });
   assert.deepEqual(T.spanEnds([]), { newest: null, oldest: null });
 });
+
+test('sweeps: Archive all is on Later and Noise alone', () => {
+  for (const v of ['later', 'noise']) assert.equal(T.sweeps(v), true);
+  for (const v of ['inbox', 'all', 'starred', 'sent', 'spam', 'trash', 'search', '', undefined, 'toString', '__proto__']) assert.equal(T.sweeps(v), false, String(v));
+});
+
+test('sweepPlan: one archive an account, its rows\' ids, in the page\'s order', () => {
+  const p = T.sweepPlan([
+    { account: 'work', threadIds: 'a%40x b%40x' },
+    { account: 'personal', threadIds: 'c%40x' },
+    { account: 'work', threadIds: 'd%40x a@x' }, // a@x again, in the other encoding: once
+  ], false);
+  assert.deepEqual(p, { groups: [
+    { account: 'work', ids: ['a%40x', 'b%40x', 'd%40x'], threads: 2 },
+    { account: 'personal', ids: ['c%40x'], threads: 1 },
+  ] });
+  assert.deepEqual(T.sweepPlan([], true), { groups: [] });
+  // An account named like Object's own is one like any other.
+  assert.deepEqual(T.sweepPlan([{ account: '__proto__', threadIds: 'a%40x' }], true).groups, [{ account: '__proto__', ids: ['a%40x'], threads: 1 }]);
+});
+
+test('sweepPlan: past the cap for any account, or a row without its ids, nothing is sent', () => {
+  const many = (n, p) => Array.from({ length: n }, (_, i) => p + i + '%40x').join(' ');
+  const rows = [{ account: 'personal', threadIds: many(10, 'p') }, { account: 'work', threadIds: many(300, 'w') }, { account: 'work', threadIds: many(201, 'v') }];
+  const phone = T.sweepPlan(rows, true);
+  assert.equal(phone.groups, undefined);
+  assert.match(phone.refuse, /501 in work/);
+  assert.match(phone.refuse, /500 an account is the most/);
+  assert.match(phone.refuse, /smaller pieces/);
+  assert.doesNotMatch(phone.refuse, /personal/);
+  assert.equal(T.sweepPlan(rows, false).groups.length, 2); // the desk's cap is 5,000
+  const desk = T.sweepPlan([{ account: 'personal', threadIds: many(5001, 'p') }, { account: 'work', threadIds: many(5002, 'w') }], false);
+  assert.match(desk.refuse, /5,001 in personal, 5,002 in work, and 5,000 an account/);
+  // Exactly the cap goes.
+  assert.equal(T.sweepPlan([{ account: 'work', threadIds: many(500, 'w') }], true).groups[0].ids.length, 500);
+  assert.deepEqual(T.sweepPlan([{ account: 'personal', threadIds: 'a%40x' }, { account: 'work', threadIds: ' ' }], false), { refuse: T.NO_THREAD_IDS });
+  assert.deepEqual(T.sweepPlan([{ account: '', threadIds: 'a%40x' }], false), { refuse: T.NO_THREAD_IDS });
+});
+
+test('sweepLine: what was archived, and each account that failed by name', () => {
+  assert.equal(T.sweepLine([{ account: 'personal', threads: 1 }], []), 'Archived 1 thread');
+  assert.equal(T.sweepLine([{ account: 'personal', threads: 2 }, { account: 'work', threads: 1 }], []), 'Archived 3 threads');
+  assert.equal(T.sweepLine([{ account: 'personal', threads: 2 }], [{ account: 'work', why: 'notmuch failed' }]),
+    'Archived 2 threads in personal · not archived in work: notmuch failed');
+  assert.equal(T.sweepLine([], [{ account: 'personal', why: 'locked' }, { account: 'work', why: 'notmuch failed' }]),
+    'Archive all failed · personal: locked; work: notmuch failed');
+});
+
+test('sweepUndoLine: what stayed archived', () => {
+  assert.equal(T.sweepUndoLine(2, []), 'Undid archive all');
+  assert.equal(T.sweepUndoLine(1, [{ account: 'work', why: 'notmuch failed', again: true }]), 'Undo partly failed: work stays archived (notmuch failed) · undo again to retry');
+  assert.equal(T.sweepUndoLine(0, [{ account: 'work', why: 'gone' }, { account: 'personal', spent: true }]),
+    'Undo failed: work stays archived (gone); personal changed since, left as it is');
+});
+
+test('undo stack: an Archive all entry counts as its parts', () => {
+  const one = (id) => ({ id, action: 'archive' });
+  const sweep = { id: 'b2', action: 'archive', sweep: [{ id: 'b1', account: 'work' }, { id: 'b2', account: 'personal' }] };
+  let st = [];
+  for (let i = 0; i < 19; i++) st = T.push(st, one('a' + i.toString(16)));
+  st = T.push(st, sweep);
+  // 19 + 2 > 20: the oldest single entry goes.
+  assert.equal(st.length, 19);
+  assert.equal(st[0].id, 'a1');
+  assert.equal(st[st.length - 1], sweep);
+  // A stored one reads back, its parts checked; a malformed one is dropped.
+  const back = T.parse(JSON.stringify([one('c1'), sweep, { id: 'd1', action: 'archive', sweep: [] }, { id: 'd2', action: 'archive', sweep: [{ id: 'zz', account: 'work' }] },
+    { id: 'd3', action: 'archive', sweep: [{ id: 'd3', account: '' }] }, { id: 'd4', action: 'archive', sweep: 'b1' }]));
+  assert.deepEqual(back, [one('c1'), sweep]);
+  // Read back, the weight holds too: twenty parts and one more single.
+  const big = { id: 'e1', action: 'archive', sweep: Array.from({ length: 20 }, (_, i) => ({ id: 'f' + i.toString(16), account: 'a' + i })) };
+  assert.deepEqual(T.parse(JSON.stringify([one('c1'), big])), [big]);
+});

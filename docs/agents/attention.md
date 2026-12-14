@@ -101,6 +101,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `gone` | `later` | `dropped`, and only `later` stays on the ring), and
   write neither notmuch tags nor run gmi. A write that evicted another
   message's verdict (`Inverse.Evicted()`) also sends an unnamed `view`.
+- Later's and Noise's why-line (docs/inbox.md "As built: 5") is fixed
+  words the server maps from the placing verdict's enums (`whyOf`: kind,
+  who decided, whether it was the user's rule), from the verdict
+  `attnBy` picks, so it and `data-attn-by` agree; never sender text, never
+  a word the page reads off mail. Anything the why-line shows is in
+  `Verdict.same`, so a change to it notifies and moves the view.
 - Arrival (`internal/attention/arrival.go`; docs/attention.md "As built:
   arrival"): the cutoff is the process's start (`Options.Now` at `New`),
   and only `Verdict.Arrived` is stored. An arrival is set once, on a

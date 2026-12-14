@@ -143,15 +143,16 @@ func (v Verdict) Buzzes() bool {
 }
 
 // same reports whether two verdicts say the same thing to a list: kind,
-// attention, who, final, verified.
+// attention, who, whether the user's rule decided it (a Later or Noise
+// row's why-line names it: docs/inbox.md, 5), final, verified.
 func (v Verdict) same(w Verdict) bool {
-	return v.Kind == w.Kind && v.Attention == w.Attention && v.By == w.By && v.Final == w.Final && v.Verified == w.Verified
+	return v.Kind == w.Kind && v.Attention == w.Attention && v.By == w.By && v.Ruled == w.Ruled && v.Final == w.Final && v.Verified == w.Verified
 }
 
 // equal is every field.
 func (v Verdict) equal(w Verdict) bool {
 	return v.same(w) && v.At.Equal(w.At) && v.Out.Equal(w.Out) && v.Arrived.Equal(w.Arrived) && v.Files == w.Files && v.Rev == w.Rev &&
-		v.Ruled == w.Ruled && v.Kept == w.Kept && v.Prompt == w.Prompt && v.Tries == w.Tries && v.Retry.Equal(w.Retry)
+		v.Kept == w.Kept && v.Prompt == w.Prompt && v.Tries == w.Tries && v.Retry.Equal(w.Retry)
 }
 
 // Rule is one of the user's: either From (an address, for mail with no

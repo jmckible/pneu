@@ -506,6 +506,13 @@ main.list ol { list-style: none; margin: 0; padding: 0; }
 /* A thread that wants you now (docs/attention.md). Colour, not weight:
    weight is unread's. */
 .row[data-attn="now"] .authors { color: var(--accent); }
+/* Later and Noise say why a row is there (docs/inbox.md, 5): a column of
+   its own before the date. The user's own rule is in the accent: nothing
+   else will look at that mail again. */
+.row .why { grid-column: 4; max-width: 24ch; font-size: 12px; color: var(--muted); }
+.row .why.mine { color: var(--accent); }
+.row:has(> .why) { grid-template-columns: clamp(14ch, 22vw, 28ch) minmax(0, 1fr) auto auto 10ch; }
+.row:has(> .why) .date { grid-column: 5; }
 .row:hover { background: color-mix(in srgb, var(--selection) 50%, transparent); }
 .row.selected {
   background: var(--selection);
@@ -977,6 +984,8 @@ body.split.stack #panes:not(:has(> main.thread)) { grid-template-rows: minmax(0,
 body.split.stack #panes > main.list { grid-row: 1; border-right: 0; border-bottom: 1px solid var(--border); }
 body.split.stack #panes > main.thread { grid-row: 2; grid-column: 1; }
 body.split.stack main.list .row { grid-template-columns: clamp(14ch, 22vw, 28ch) minmax(0, 1fr) auto 10ch; }
+body.split main.list .row:has(> .why) { grid-template-columns: clamp(18ch, 34%, 28ch) minmax(0, 1fr) auto auto 9ch; }
+body.split #panes:not(:has(> main.thread)) main.list .row:has(> .why), body.split.stack main.list .row:has(> .why) { grid-template-columns: clamp(14ch, 22vw, 28ch) minmax(0, 1fr) auto auto 10ch; }
 /* The thread pane spans the window less the tube, so its column centers on
    the window as one pane's does: % is the pane's content width, which is
    the window less the tube and the pane's padding. */
@@ -1758,6 +1767,26 @@ body[data-phone] .row .subject {
   overflow-wrap: anywhere;
 }
 body[data-phone] .row .count { grid-area: count; align-self: center; }
+body[data-phone] .row:has(> .why) { grid-template-areas: "authors count date" "subject subject subject" "why why why"; }
+body[data-phone] .row .why { grid-area: why; max-width: none; margin-top: 2px; font-size: 13px; white-space: nowrap; }
+/* Archive all, on Later and Noise above the rows (docs/inbox.md, 5). */
+body[data-phone] main.list > .sweep { display: flex; justify-content: flex-end; padding: 8px 1.5ch; border-bottom: 1px solid var(--border); }
+body[data-phone] .sweep-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 1ch;
+  min-height: 44px;
+  padding: 0 1.5ch;
+  font: inherit;
+  color: var(--fg);
+  background: var(--raised);
+  border: 0;
+  border-radius: 8px;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] .sweep-all:active { background: var(--selection); }
+body[data-phone] .sweep-all:disabled { color: var(--muted); }
+body[data-phone] .sweep-all .ico { flex: none; width: 20px; height: 20px; }
 body[data-phone] .row.pressing { background: var(--selection); }
 body[data-phone] main.list li.sec { gap: 1ch; padding: 16px 1.5ch 6px; font-size: 12px; }
 body[data-phone] main.list ol > li.sec:first-child, body[data-phone] main.list ol > .cursor:first-child + li.sec { padding-top: 12px; }

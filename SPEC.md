@@ -162,7 +162,8 @@ them here if they're wrong.
   first blurs any input; on a search's list with no thread pane open, Esc
   leaves the search).
   Panes: `h` (`←`) list · `l` (`→`) thread · `Tab`/`Shift+Tab` switch · `Esc` (list) closes the thread · `+` maximize.
-  Act: `a` archive · `t` or `#` trash · `!` spam · `s` star · `U` unread ·
+  Act: `a` archive · `A` archive all (Later and Noise only; below) ·
+  `t` or `#` trash · `!` spam · `s` star · `U` unread ·
   `z` undo · `r` reply all · `R` reply · `w` or `c` write · `v` open in
   Gmail (forward, block, RSVP live there) · `S` sync now · `/` search ·
   `?` key overlay · `m` attention (below; only on a row or thread its
@@ -182,7 +183,11 @@ them here if they're wrong.
   (`Changed since; left as it is`, `The rule changed since; left as it
   is`). An undo the server can't do yet (the first pull still running,
   a lock) stays on the stack for `z` to try again; one that failed for
-  good, or that the server no longer has, goes.
+  good, or that the server no longer has, goes. Archive all is one entry
+  on the stack however many accounts it wrote: `z` or its toast takes
+  every account's archive back, newest first, and when one can't be, the
+  toast names the account that stays archived and why; a part the server
+  can't do yet stays for `z` again, alone.
 - **Attention chooser (`m`).** A small modal for the cursor row (list) or
   the open thread, bound to it when `m` is pressed, that leads with the
   sender (docs/inbox.md 4). It asks for the rule's preview on every open
@@ -482,6 +487,27 @@ attention Later and Noise. Same template, different query. Paginated
   Its `data-oldest` is empty, so its pager shows the span without the
   timeline. A page past 10,000, on any list, is past the end: empty,
   with only a way back.
+- **Later and Noise say why** (docs/inbox.md, 5). Each row there carries
+  a why-line from the one verdict that placed its thread (the one the
+  chooser's `data-attn-by` names): the kind in a word when the verdict
+  has one (`person`, `transactional`, `notification`, `bulk`, `noise`),
+  then who decided, `model`, `rule`, `your rule` or `you`; a row your
+  rule placed is in the accent. Fixed words from the server, never the
+  mail's. On the desk it is a column before the date; on the phone a
+  third line. No other list has it.
+- **Archive all**, on Later and Noise only: `A` on the desk, a button
+  above the rows on the phone while the page has any. It archives every
+  thread the page drew and nothing else, never by itself and with no
+  confirmation: one ordinary `POST /tag` archive per account, one after
+  the other, each with that account's rows' message ids. The id cap
+  (5,000 on the desk, 500 on the phone) is checked on the page for every
+  account before anything is sent; over it, nothing is sent and the
+  status line says how many and to archive in smaller pieces. An account
+  that fails is named in the toast; one that succeeded stays archived
+  with its undo and is never sent again, and nothing is retried by
+  itself. While it runs, a second `A` or tap, the triage keys, the
+  chooser and undo say `Archiving all…` and do nothing. However it ends,
+  the page fetches its list again in place.
 A paged list's `main.list` carries `data-paged` and `data-oldest`, the
 view's oldest message date (RFC 3339 in the server's zone, as the rows'
 `<time datetime>`, empty when unknown): one notmuch search

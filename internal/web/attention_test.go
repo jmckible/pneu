@@ -230,6 +230,88 @@ func TestAttentionLists(t *testing.T) {
 	}
 }
 
+// verdictAttention is levelAttention with whole verdicts: who decided
+// each message's level, and what it is.
+type verdictAttention struct {
+	*levelAttention
+	verdicts map[string]attention.Verdict
+}
+
+func (f verdictAttention) Verdict(_, id string) (attention.Verdict, bool) {
+	v, ok := f.verdicts[id]
+	return v, ok
+}
+
+// whyFixture is attnFixture with whole verdicts on Later's and Noise's
+// mail, one by each decider: the model, the user's rule, pneu's own rule,
+// the user. Kitchen's message at Later doesn't place its thread, which is
+// at Now.
+func whyFixture(t *testing.T) (*Server, *levelAttention) {
+	t.Helper()
+	s, f := attnFixture(t)
+	s.Attention = verdictAttention{f, map[string]attention.Verdict{
+		"appt-88421-invite@brightsmile.example":            {Attention: attention.Later, Kind: attention.KindTransactional, By: attention.ByModel},
+		"maya40-invite-8d2f@example.net":                   {Attention: attention.Later, Kind: attention.KindPerson, By: attention.ByRule, Ruled: true, Final: true},
+		"issue-112.a8c1f0@send.weekendreader.example":      {Attention: attention.Never, Kind: attention.KindBulk, By: attention.ByRule},
+		"DW-20260814094820-fwd@whitfield-property.example": {Attention: attention.Never, By: attention.ByUser, Final: true},
+		"0100019a9d11-kitchen-2@delgadobuild.example":      {Attention: attention.Later, Kind: attention.KindBulk, By: attention.ByUser},
+	}}
+	return s, f
+}
+
+// Later and Noise say why each row is there (docs/inbox.md, 5): the kind
+// in a word when the verdict has one, then who decided, from the verdict
+// that placed the thread, the user's own rule marked. Inbox and every
+// other list are as they were. The phone's Later and Noise draw Archive
+// all while they have rows; the desk's is a key, and no other list has
+// it.
+func TestLaterNoiseWhy(t *testing.T) {
+	s, f := whyFixture(t)
+	for target, want := range map[string]map[string]string{
+		"/later": {
+			"Invitation: Dental cleaning @ Thu Oct 15, 2026 9am - 10am (PDT)": "why: transactional · model",
+			"🎉 You're invited: Maya turns 40":                                 "why mine: person · your rule",
+		},
+		"/noise": {
+			"The Weekend Reader - Issue 112: the case for boring software": "why: bulk · rule",
+			"Fwd: Signed lease addendum":                                   "why: you",
+		},
+	} {
+		rs := rows(t, s, target)
+		if len(rs) != len(want) {
+			t.Fatalf("%s: %q", target, keys(rs))
+		}
+		for _, r := range rs {
+			if r.Why != want[r.Subject] {
+				t.Errorf("%s %q: why %q, want %q", target, r.Subject, r.Why, want[r.Subject])
+			}
+		}
+	}
+	for _, target := range []string{"/", "/all", "/search?q=kitchen"} {
+		if page := getOK(t, s, target); strings.Contains(page, `class="why`) || strings.Contains(page, "sweep") {
+			t.Errorf("%s has a why-line or Archive all", target)
+		}
+	}
+
+	const sweep = `<div class="sweep"><button type="button" class="sweep-all">Archive all</button></div>`
+	h := s.PhoneHandler(pairedPhone())
+	for target, has := range map[string]bool{"/later": true, "/noise": true, "/": false, "/all": false} {
+		w := phoneGet(h, target)
+		if w.Code != 200 || strings.Contains(w.Body.String(), sweep) != has {
+			t.Errorf("the phone's %s: %d, Archive all %v", target, w.Code, !has)
+		}
+	}
+	if desk := getOK(t, s, "/noise"); strings.Contains(desk, "sweep") {
+		t.Error("the desk's Noise draws Archive all")
+	}
+	// An empty Noise has nothing to archive.
+	f.set("personal", "issue-112.a8c1f0@send.weekendreader.example", attention.Later)
+	f.set("personal", "DW-20260814094820-fwd@whitfield-property.example", attention.Later)
+	if w := phoneGet(h, "/noise"); strings.Contains(w.Body.String(), "sweep") || len(rowRE.FindAllString(w.Body.String(), -1)) != 0 {
+		t.Errorf("the phone's empty Noise: %s", w.Body)
+	}
+}
+
 func reflectEqual(a, b listRow) bool {
 	return a.Class == b.Class && a.Account == b.Account && a.Thread == b.Thread && a.URL == b.URL && a.Subject == b.Subject &&
 		slices.Equal(a.MsgIDs, b.MsgIDs) && slices.Equal(a.ThreadIDs, b.ThreadIDs) && a.Gmail == b.Gmail && a.Count == b.Count && a.Attn == b.Attn

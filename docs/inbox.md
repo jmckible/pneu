@@ -1,7 +1,7 @@
 # The inbox pass
 
-Decided 2026-12-13, after a day of living on the phone. Pieces 1 to 4
-are built (As built, at the end); the rest is not. The
+Decided 2026-12-13, after a day of living on the phone. All five
+pieces are built (As built, at the end). The
 levels (docs/attention.md) are right in direction and close to invisible
 in use: the inbox is one list by date, Later and Noise sit behind a
 sheet, nothing empties them, and a correction fixes one thread and
@@ -795,3 +795,58 @@ and why.
   answered in reverse.
 - **Q7** The bot cap is tested on a verified GitHub bot, with a verified
   person on the same list as the control.
+
+## As built: 5, the why-line and Archive all
+
+`Verdict.same` (attention.go), `attnBy` and `whyOf` (correct.go,
+read.go), list.html, app.css, triage.js (`sweeps`, `sweepPlan`,
+`sweepLine`, `sweepUndoLine`, the group entry on the undo stack) and
+app.js (`archiveAll`, `undoSweep`, `sweepHolds`). No route, policy class
+or CSP changed. Where the design left a choice open, this is what was
+taken and why.
+
+- **The placing verdict** is the one `attnBy` already picks for the
+  chooser (you, then your rule, then the model, then pneu's rule, among
+  the inbox messages at the thread's level), so the why-line and
+  `data-attn-by` never disagree. `attnBy` now returns its kind as well.
+  The kind words are the engine's names; the mockup's "newsletter",
+  "the model" and the address under "your rule" were not used, the last
+  because it is sender text. A verdict with no kind (a correction by
+  you) shows who decided alone.
+- **`Verdict.same`** now compares `Ruled`, so a verdict that moves from
+  pneu's rule to yours at the same level notifies and moves the view
+  (`TestRuleSameVerdictChanges`, kept mail at Today, where only `Ruled`
+  changes; it failed before).
+- **Where it sits.** On the desk the why-line is a column of its own
+  before the date (`.row:has(> .why)`), muted, `24ch` at most; on the
+  phone a third line under the subject. The mockup's counts line ("2
+  threads · 1 unread") was not built; the pager already counts.
+- **The control.** On the phone a bar above the rows with one button,
+  its icon cloned from `phone-icons` like every phone icon, drawn only
+  when Later or Noise has rows (`listPage.Sweep`) and disabled while a
+  sweep runs or once the rows are gone. On the desk there is no button
+  and no footer hint: `A` and its `?` line, as with every other key past
+  the footer's few.
+- **Accounts fail alone.** Each account's archive is its own write, so a
+  failure doesn't stop the next account; the toast names every account
+  that failed and why. An uncertain failure (the request may have
+  landed) is treated as the existing archive treats it: no retry, the
+  list fetched again later.
+- **While it runs** every write a row could take (archive, trash, spam,
+  star, unread, the chooser, the row sheet, undo) answers `Archiving
+  all…`, not just those on swept rows: the swept rows are the whole page.
+  Opening a row is allowed. Refetches wait for the sweep.
+- **The undo group** is one stack entry carrying each account's undo id;
+  it weighs as many entries as it has parts, so the page never keeps
+  more ids than the server's ring of 20. Undo walks the parts newest
+  first; a part that is spent stays archived and is named; a part the
+  server can't do yet goes back on the stack as a smaller group for `z`.
+  A page left mid-sweep keeps nothing on its stack for the parts it had
+  not recorded yet; the server's ring still holds them.
+- **Tests.** `TestLaterNoiseWhy` (the four deciders' words, the accent,
+  Kitchen's Later message not placing its Now thread, no why-line or
+  button on Inbox, All or a search, none on an empty Noise);
+  `TestRuleSameVerdictChanges`; node tests for the plan (order,
+  dedupe, both caps and their edge, a row with no ids), the toast lines
+  and the weighted, validated stack. `TestPhonePreview` now serves
+  `whyFixture`, so phoneshot draws the why-lines.

@@ -56,9 +56,41 @@ type row struct {
 	Attn    attention.Level
 	AttnBy  string
 	AttnMsg string
+	// Why is a Later or Noise row's why-line; nil on every other list.
+	Why *rowWhy
 	// Section, on a sectioned Inbox, is the header drawn above the first
 	// row of each section on the page: nil on every other row.
 	Section *listSection
+}
+
+// rowWhy is a Later or Noise row's why-line (docs/inbox.md, 5), from the
+// verdict that placed the thread (attnBy): what it says the mail is, when
+// it says, and who decided. Both are fixed words for the engine's enums,
+// never anything the mail wrote. Mine: the user's own rule decided, which
+// nothing else will look at again (drawn in the accent).
+type rowWhy struct {
+	Kind, By string
+	Mine     bool
+}
+
+// kindWords and byWords are the why-line's words: a kind, and a decider
+// (correct.go's words: byNone has none, so no line).
+var (
+	kindWords = map[attention.Kind]string{
+		attention.KindPerson: "person", attention.KindTransactional: "transactional", attention.KindNotification: "notification",
+		attention.KindBulk: "bulk", attention.KindNoise: "noise",
+	}
+	byWords = map[string]string{byUser: "you", byRule: "your rule", byModel: "model", byAuto: "rule"}
+)
+
+// whyOf is the why-line for a thread placed by by's verdict of kind; nil
+// when nothing judged it.
+func whyOf(by string, kind attention.Kind) *rowWhy {
+	w, ok := byWords[by]
+	if !ok {
+		return nil
+	}
+	return &rowWhy{Kind: kindWords[kind], By: w, Mine: by == byRule}
 }
 
 // listSection is a sectioned Inbox's header (docs/inbox.md, 2): an <li>
@@ -92,6 +124,9 @@ type listPage struct {
 	// (Fold) and taken again from the server after a change on it.
 	Sections bool
 	Fold     []foldRow
+	// Sweep: Later or Noise with rows, where the phone draws Archive all
+	// (docs/inbox.md, 5); the desk's is the key A.
+	Sweep bool
 }
 
 // OldestISO is Oldest as data-oldest: RFC 3339 in the server's zone, as
@@ -148,8 +183,12 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 				rw.Attn = m.levels[t.Account+"/"+t.Thread]
 				if rw.Attn != "" {
 					var id string
-					rw.AttnBy, id = s.attnBy(t.Account, matchedIDs(t.Query[0]), rw.Attn)
+					var kind attention.Kind
+					rw.AttnBy, id, kind = s.attnBy(t.Account, matchedIDs(t.Query[0]), rw.Attn)
 					rw.AttnMsg = url.PathEscape(id)
+					if view == "later" || view == "noise" {
+						rw.Why = whyOf(rw.AttnBy, kind)
+					}
 				}
 				if n := len(data.Rows); data.Sections && (n == 0 || section(data.Rows[n-1].Attn) != section(rw.Attn)) {
 					rw.Section = sectionToday
@@ -162,6 +201,7 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 			if data.Sections {
 				data.Fold = s.fold(m.snaps, selves)
 			}
+			data.Sweep = (view == "later" || view == "noise") && len(data.Rows) > 0
 			if len(errs) > 0 {
 				data.Err = errors.Join(errs...).Error()
 				if len(threads) == 0 {
@@ -646,7 +686,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 	data.MsgIDs = strings.Join(shown, " ")
 	if in := attnIDs(msgs); len(in) > 0 && s.attnActive(acct.Name) {
 		data.Attn = s.Attention.Snapshot(acct.Name).Highest(in)
-		data.AttnBy, _ = s.attnBy(acct.Name, in, data.Attn)
+		data.AttnBy, _, _ = s.attnBy(acct.Name, in, data.Attn)
 		data.AttnIDs = joinEscaped(in)
 	}
 	data.Page = s.page(r, data.Subject, "", at)

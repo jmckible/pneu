@@ -84,7 +84,7 @@ func TestPhonePreview(t *testing.T) {
 	if dir == "" {
 		t.Skip("PNEU_PHONE_PREVIEW not set")
 	}
-	s, _ := attnFixture(t)
+	s, _ := whyFixture(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

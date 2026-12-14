@@ -53,11 +53,21 @@
   }
 
   // Undo stack, oldest first, capped. Pure: every call returns a new array.
+  // An Archive all's entry holds one server entry per account it archived
+  // (sweep) and counts as that many, so the stack never keeps more ids
+  // than the server's ring.
   function push(stack, entry, cap) {
     cap = cap || UNDO_CAP;
     var out = (Array.isArray(stack) ? stack : []).concat([entry]);
-    return out.length > cap ? out.slice(out.length - cap) : out;
+    var n = 0;
+    for (var i = out.length - 1; i >= 0; i--) {
+      n += weight(out[i]);
+      if (n > cap) return out.slice(i + 1);
+    }
+    return out;
   }
+
+  function weight(e) { return e && Array.isArray(e.sweep) ? Math.max(e.sweep.length, 1) : 1; }
 
   function pop(stack) {
     stack = Array.isArray(stack) ? stack : [];
@@ -82,8 +92,17 @@
     try { v = JSON.parse(json || '[]'); } catch (e) { return []; }
     if (!Array.isArray(v)) return [];
     return v.filter(function (e) {
-      return e && typeof e.id === 'string' && /^[0-9a-f]{1,64}$/.test(e.id) && typeof e.action === 'string';
-    }).slice(-UNDO_CAP);
+      return e && typeof e.id === 'string' && /^[0-9a-f]{1,64}$/.test(e.id) && typeof e.action === 'string' &&
+        (e.sweep === undefined || sweepParts(e.sweep));
+    }).reduce(function (st, e) { return push(st, e); }, []);
+  }
+
+  // sweepParts: an Archive all entry's parts, oldest first, each the
+  // server's undo id for one account's archive.
+  function sweepParts(v) {
+    return Array.isArray(v) && v.length > 0 && v.length <= UNDO_CAP && v.every(function (p) {
+      return p && typeof p.id === 'string' && /^[0-9a-f]{1,64}$/.test(p.id) && typeof p.account === 'string' && p.account !== '';
+    });
   }
 
   // removes says whether action takes a thread out of view: archive leaves
@@ -512,6 +531,71 @@
   function phoneTag(opts) { return capTag(opts, MAX_IDS); }
   function deskTag(opts) { return capTag(opts, DESK_MAX_IDS); }
 
+  // ---- Archive all (docs/inbox.md, 5) -------------------------------------
+  // Later and Noise only. One ordinary archive per account, one after the
+  // other, each with the ids its rows were drawn with: never a thread,
+  // nothing from another page, and every rule a single archive has.
+
+  var SWEEP_VIEWS = { later: true, noise: true };
+  function sweeps(view) { return typeof view === 'string' && Object.prototype.hasOwnProperty.call(SWEEP_VIEWS, view); }
+
+  function count(n) { return Number(n).toLocaleString('en-US'); }
+  function threads(n) { return count(n) + (n === 1 ? ' thread' : ' threads'); }
+
+  // sweepPlan is the archives for rows (the page's, in order: {account,
+  // threadIds}): one per account, in the order the accounts first appear,
+  // each with every id its rows carry, once. Or {refuse}, and nothing is
+  // sent: a row without its thread's ids, or an account past the cap (the
+  // phone's or the desk's), checked for every account first.
+  function sweepPlan(rows, phone) {
+    var max = phone ? MAX_IDS : DESK_MAX_IDS;
+    var by = Object.create(null), order = [];
+    for (var i = 0; i < (rows || []).length; i++) {
+      var r = rows[i] || {}, ids = splitIds(r.threadIds);
+      if (!ids.length || typeof r.account !== 'string' || !r.account) return { refuse: NO_THREAD_IDS };
+      var g = by[r.account];
+      if (!g) {
+        g = by[r.account] = { account: r.account, ids: [], threads: 0, seen: Object.create(null) };
+        order.push(r.account);
+      }
+      g.threads++;
+      ids.forEach(function (id) {
+        var k = decodeId(id);
+        if (g.seen[k] !== true) { g.seen[k] = true; g.ids.push(id); }
+      });
+    }
+    var over = order.filter(function (a) { return by[a].ids.length > max; });
+    if (over.length) {
+      return { refuse: 'Too many messages to archive at once: ' + over.map(function (a) { return count(by[a].ids.length) + ' in ' + a; }).join(', ') +
+        ', and ' + count(max) + ' an account is the most. Archive in smaller pieces.' };
+    }
+    return { groups: order.map(function (a) { return { account: a, ids: by[a].ids, threads: by[a].threads }; }) };
+  }
+
+  // sweepLine is what the page says when a sweep has ended: done, the
+  // archives that went in ({account, threads}), failed those that didn't
+  // ({account, why}), each failure by its account's name.
+  function sweepLine(done, failed) {
+    var n = 0;
+    (done || []).forEach(function (d) { n += d.threads; });
+    var why = (failed || []).map(function (f) { return f.account + ': ' + f.why; }).join('; ');
+    if (!why) return 'Archived ' + threads(n);
+    if (!done || !done.length) return 'Archive all failed · ' + why;
+    return 'Archived ' + threads(n) + ' in ' + done.map(function (d) { return d.account; }).join(', ') + ' · not archived in ' + why;
+  }
+
+  // sweepUndoLine is what an Archive all's undo says: restored, how many of
+  // its archives came back; kept, those that didn't, each by its account's
+  // name ({account, why}: it stays archived; again: an undo can try it
+  // again; spent: its mail changed since and was left as it is).
+  function sweepUndoLine(restored, kept) {
+    if (!kept || !kept.length) return 'Undid archive all';
+    var again = kept.some(function (k) { return k.again; });
+    return (restored ? 'Undo partly failed: ' : 'Undo failed: ') + kept.map(function (k) {
+      return k.spent ? k.account + ' changed since, left as it is' : k.account + ' stays archived (' + k.why + ')';
+    }).join('; ') + (again ? ' · undo again to retry' : '');
+  }
+
   // spacedLine is what the phone says when the server held its sync off
   // (PhoneSyncGap): it synced a moment ago, and may again in wait seconds.
   function spacedLine(wait) {
@@ -550,6 +634,7 @@
     viewLabel: viewLabel, behind: behind, advance: advance, predates: predates, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,
     putBack: putBack, stationsMoved: stationsMoved, section: section, homeBefore: homeBefore, spanEnds: spanEnds,
+    sweeps: sweeps, sweepPlan: sweepPlan, sweepLine: sweepLine, sweepUndoLine: sweepUndoLine, sweepParts: sweepParts,
   };
   if (typeof module === 'object' && module.exports) module.exports = T;
   else (root.Pneu = root.Pneu || {}).triage = T;

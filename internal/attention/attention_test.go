@@ -418,6 +418,55 @@ func TestRules(t *testing.T) {
 	}
 }
 
+// A verdict that moves only in who decided it is a change a list shows (a
+// Later or Noise row names it: docs/inbox.md, 5). Kept mail under a rule at
+// Today moves from pneu's own rule to the user's and nothing else: the
+// pass that applies the rule, and the one after its undo, both run
+// OnChange.
+func TestRuleSameVerdictChanges(t *testing.T) {
+	f := newFixture(t)
+	f.deliver("k1", "k1@x", f.msg("k1@x", "From: News <news@news.example>", "List-Id: <weekly.news.example>"))
+	f.read("k1@x")
+	var changes []string
+	e := f.engine(Options{OnChange: func(a string) { changes = append(changes, a) }})
+	f.pass(e)
+	before, _ := e.Verdict("personal", "k1@x")
+	if !before.Kept || before.Ruled || before.Attention != Today {
+		t.Fatalf("before the rule: %+v", before)
+	}
+	p, err := e.Preview(context.Background(), "personal", "k1@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := e.CreateRule(p, Today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes = nil
+	f.pass(e)
+	ruled, _ := e.Verdict("personal", "k1@x")
+	if !ruled.Ruled {
+		t.Fatalf("under the rule: %+v", ruled)
+	}
+	if ruled.Kind != before.Kind || ruled.Attention != before.Attention || ruled.By != before.By || ruled.Final != before.Final || ruled.Verified != before.Verified {
+		t.Fatalf("more than who decided moved: %+v, then %+v", before, ruled)
+	}
+	if len(changes) != 1 {
+		t.Errorf("the rule's pass: OnChange %v", changes)
+	}
+	if _, err := e.Apply(inv); err != nil {
+		t.Fatal(err)
+	}
+	changes = nil
+	f.pass(e)
+	if v, _ := e.Verdict("personal", "k1@x"); v.Ruled || !v.Kept {
+		t.Fatalf("after the undo: %+v", v)
+	}
+	if len(changes) != 1 {
+		t.Errorf("the undo's pass: OnChange %v", changes)
+	}
+}
+
 func TestPass(t *testing.T) {
 	f := newFixture(t)
 	f.deliver("a1", "p1@x", f.sign(f.msg("p1@x", "From: friend@friend.example"), "friend.example"))

@@ -26,10 +26,12 @@ type listRow struct {
 	Count                                bool
 	Attn                                 string // data-attn; "" when absent
 	AttnBy                               string // data-attn-by, with it
+	Why                                  string // the why-line, its class and text ("why: bulk · rule"); "" when absent
 }
 
 var rowRE = regexp.MustCompile(`<li class="([^"]*)" data-account="([^"]*)" data-thread="([^"]*)" data-url="([^"]*)" data-msgids="([^"]*)" data-thread-ids="([^"]*)" data-gmail="([^"]*)"(?: data-attn="([^"]*)" data-attn-by="([^"]*)" data-attn-msg="[^"]*")?>(.*?)</li>`)
 var subjectRE = regexp.MustCompile(`<span class="subject">(.*?)</span>`)
+var whyRE = regexp.MustCompile(`<span class="(why(?: mine)?)">(.*?)</span>`)
 
 func getOK(t *testing.T, s http.Handler, target string) string {
 	t.Helper()
@@ -47,6 +49,9 @@ func rows(t *testing.T, s http.Handler, target string) []listRow {
 		r := listRow{Class: m[1], Account: m[2], Thread: m[3], URL: m[4], Gmail: html.UnescapeString(m[7]), Attn: m[8], AttnBy: m[9], Count: strings.Contains(m[10], `class="count"`)}
 		if sm := subjectRE.FindStringSubmatch(m[10]); sm != nil {
 			r.Subject = html.UnescapeString(sm[1])
+		}
+		if wm := whyRE.FindStringSubmatch(m[10]); wm != nil {
+			r.Why = wm[1] + ": " + html.UnescapeString(wm[2])
 		}
 		unesc := func(v string) []string {
 			var out []string

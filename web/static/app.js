@@ -346,6 +346,12 @@
       openRow(); // a click is an open, as Enter is
     });
     if (touch) touch.hold(root, 'li.row', rowSheet);
+    var sw = touch && root.querySelector(':scope > .sweep .sweep-all');
+    if (sw) {
+      touch.setIcon(sw, touch.ICONS.archive);
+      sweepButton();
+      sw.addEventListener('click', whenReady(archiveAll));
+    }
   }
 
   // ---- the tube ------------------------------------------------------------
@@ -1431,7 +1437,7 @@
     if (!split && !maxed && (!sectionsWanted() || (reloadTimer && primary === 'list'))) return;
     if (touchHolds()) { touchDeferred = true; return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
-    if (inflight > 0) wait = Math.max(wait, 500);
+    if (inflight > 0 || sweeping) wait = Math.max(wait, 500);
     if (wait > 0) { refreshTimer = setTimeout(refreshList, wait); return; }
     loadList(cursorWant, quiet(), refreshList);
   }
@@ -1891,8 +1897,9 @@
   }
 
   // listCount keeps the pager row with the rows: a removal or an undo may
-  // change the page's first or last row (updatePager).
-  function listCount() { updatePager(); }
+  // change the page's first or last row (updatePager); and the phone's
+  // Archive all, which has nothing to take once they are gone.
+  function listCount() { updatePager(); sweepButton(); }
 
   function clearSelection() {
     if (L.items[L.sel]) L.items[L.sel].classList.remove('selected');
@@ -1978,7 +1985,7 @@
   // that pane shows, which may not be the row's.
   function listRemove(action, args) {
     var row = cur(L);
-    if (!row) return;
+    if (!row || sweepHolds()) return;
     var why = tri.skip(action, L.root.dataset.view, phone);
     if (why) { flash(why); return; }
     // The pane's messages may not be the row's (a reply the row's render
@@ -2017,8 +2024,12 @@
   // and thread, else in its slot (cursorWant).
   var sectionsAsked = 0, sectionsDone = 0;
   function sectionsWanted() { return sectionsDone < sectionsAsked; }
-  function sectionsMoved() {
-    if (!sectioned()) return;
+  function sectionsMoved() { if (sectioned()) listMoved(); }
+
+  // listMoved asks for the same in-place fetch on any list: Archive all
+  // and its undo take the list from the server again however they ended.
+  function listMoved() {
+    if (!L.root) return;
     sectionsAsked++;
     refreshList();
   }
@@ -2029,7 +2040,7 @@
   // are still the ones it was rendered with.
   function listToggle(pick, unread, data) {
     var row = cur(L);
-    if (!row) return;
+    if (!row || sweepHolds()) return;
     if (unread) noRead[rowId(row.dataset.account, row.dataset.thread)] = true;
     var action;
     enqueue(function () {
@@ -2087,6 +2098,115 @@
       flashLater('Undid ' + e.action);
       location.reload();
     }
+  }
+
+  // ---- Archive all (docs/inbox.md, 5) -------------------------------------
+  // A on Later and Noise, and the phone's button there: every thread the
+  // page drew, archived, with one undo. It is one ordinary archive per
+  // account (tri.sweepPlan), one after the other, each with that account's
+  // rows' ids, so each has every rule an archive has; never a thread, never
+  // another page's rows, never a new route. An account's rows leave once
+  // its archive is in; one that failed is named and the others stay
+  // archived with their undo; nothing is sent again by itself. However it
+  // ends, the list is taken from the server again in place. While it runs
+  // a second press does nothing, and every other write and undo is turned
+  // away (sweepHolds), so nothing acts on a row it is taking.
+  var sweeping = false;
+  function sweepHolds() {
+    if (sweeping) flash('Archiving all…');
+    return sweeping;
+  }
+
+  // failWhy is a failed write's reason in a few words, for a line that
+  // names more than one.
+  function failWhy(err) {
+    if (err && err.uncertain) return 'may have partly applied';
+    var lt = err && err.link && lk && lk.failText(err.link, linkInfo);
+    return lt || (err && err.message) || 'network error';
+  }
+
+  // sweepButton draws the phone's Archive all as the sweep stands: off
+  // while one runs, and once the rows are gone (a second tap would take
+  // the toast's Undo away to say there is nothing).
+  function sweepButton() {
+    var b = L.root && L.root.querySelector(':scope > .sweep .sweep-all');
+    if (b) b.disabled = sweeping || !L.items.length;
+  }
+
+  function archiveAll() {
+    if (sweeping || !L.root) return;
+    if (!tri.sweeps(L.root.dataset.view)) { flash('Archive all is for Later and Noise'); return; }
+    var rows = L.items.slice();
+    if (!rows.length) return;
+    var plan = tri.sweepPlan(rows.map(function (r) { return { account: r.dataset.account, threadIds: r.dataset.threadIds }; }), phone);
+    if (plan.refuse) { flash(plan.refuse, 'error'); return; }
+    sweeping = true;
+    sweepButton();
+    var done = [], failedParts = [], parts = [];
+    function finish() {
+      sweeping = false;
+      sweepButton();
+      var undoable = rememberSweep(parts);
+      flash(tri.sweepLine(done, failedParts) + undoHint(undoable), failedParts.length ? 'error' : '',
+        undoable ? undoAction(undoable) : null, undoable ? (phone ? PHONE_UNDO_MS : 8000) : 0);
+      undoShown = undoable;
+      listMoved();
+    }
+    enqueue(function () {
+      return plan.groups.reduce(function (chain, g) {
+        return chain.then(function () {
+          return tag('archive', { account: g.account, ids: g.ids }).then(function (resp) {
+            done.push({ account: g.account, threads: g.threads });
+            if (resp.id) parts.push({ id: resp.id, account: g.account, epoch: resp.epoch, gen: resp.gen });
+            dropRows(rows.filter(function (r) { return r.dataset.account === g.account; }));
+          }, function (err) {
+            failedParts.push({ account: g.account, why: failWhy(err) });
+            if (err && err.uncertain) refetchAt(err);
+          });
+        });
+      }, Promise.resolve());
+    }).then(finish, function (err) {
+      failedParts.push({ account: 'the page', why: (err && err.message) || 'error' });
+      finish();
+    });
+  }
+
+  // rememberSweep puts an Archive all on the undo stack as one entry, its
+  // parts oldest first, each one account's archive; '' with none.
+  function rememberSweep(parts) {
+    if (!parts.length) return '';
+    var last = parts[parts.length - 1];
+    var e = {
+      id: last.id, action: 'archive', at: Date.now(), epoch: last.epoch, gen: last.gen,
+      sweep: parts.map(function (p) { return { id: p.id, account: p.account }; }),
+    };
+    saveStack(tri.push(loadStack(), e));
+    if (touch) pageUndo(e);
+    return e.id;
+  }
+
+  // dropRows takes rows an archive took out of the list at once: the
+  // cursor goes to the row now in the first one's slot, and a pane beside
+  // the list that showed one of them is emptied.
+  function dropRows(rows) {
+    var at = rows.map(function (r) { return L.items.indexOf(r); }).filter(function (i) { return i >= 0; });
+    if (!at.length) return;
+    var first = Math.min.apply(null, at);
+    var wasShown = split && rows.some(function (r) { return L.items.indexOf(r) >= 0 && shown(r); });
+    if (L.cursor) L.cursor.settle();
+    clearSelection();
+    rows.forEach(function (r) {
+      var i = L.items.indexOf(r);
+      if (i < 0) return;
+      L.items.splice(i, 1);
+      r.remove();
+    });
+    var n = tri.nextIndex(first, L.items.length);
+    if (n >= 0) select(L, n);
+    else if (L.cursor) L.cursor.to(null);
+    if (n < 0 && moving()) mo.draw(L.root.querySelector('.empty-mark'));
+    listCount();
+    if (wasShown) clearThread();
   }
 
   // ---- thread triage ------------------------------------------------------
@@ -2168,7 +2288,7 @@
   // list's action on the thread's row, so the row leaves the list and the
   // pane moves to the next one; a thread the list doesn't show just closes.
   function threadRemove(action) {
-    if (!T.root || paneBusy()) return;
+    if (!T.root || paneBusy() || sweepHolds()) return;
     var root = T.root;
     var why = tri.skip(action, root.dataset.in, phone);
     if (why) { flash(why); return; }
@@ -2216,7 +2336,7 @@
   function threadStar(snap) {
     snap = snap && snap.root ? snap : null;
     var root = snap ? snap.root : T.root, arts = snap ? snap.arts : T.items;
-    if (!root || paneBusy()) return;
+    if (!root || paneBusy() || sweepHolds()) return;
     var src = { account: root.dataset.account, msgids: snap ? snap.msgids : root.dataset.msgids };
     var action;
     enqueue(function () {
@@ -2238,7 +2358,7 @@
 
   function threadUnread() {
     var root = T.root, arts = T.items, a = cur(T);
-    if (!root || !a || paneBusy()) return;
+    if (!root || !a || paneBusy() || sweepHolds()) return;
     enqueue(function () {
       var prev = threadState(arts);
       return tag('unread', { account: root.dataset.account, ids: a.dataset.msgid }).then(function (resp) {
@@ -2276,6 +2396,7 @@
   // undo takes back the newest entry (z), or with id (the phone's toast)
   // that entry alone: if it is gone, nothing.
   function undo(id) {
+    if (sweepHolds()) return;
     var only = typeof id === 'string' ? id : null;
     enqueue(function () {
       var p = only ? tri.take(loadStack(), only) : tri.pop(loadStack());
@@ -2283,6 +2404,7 @@
       if (!e) { flash('Nothing to undo'); return; }
       delete pageUndos[e.id];
       if (p.entry) saveStack(p.stack);
+      if (e.sweep) return undoSweep(e);
       return tag('undo', { id: e.id }).then(function (resp) {
         wroteOpen(e.account, e.thread, resp);
         if (resp.undid === 'attention' || resp.undid === 'rule') { attnUndone(e, resp); return; }
@@ -2303,6 +2425,37 @@
         if (touch) pageUndo(e);
         fail('Undo', err);
       });
+    });
+  }
+
+  // undoSweep takes an Archive all back as one undo: each account's
+  // archive, newest first, as z takes back any archive. Each it couldn't is
+  // named; one the server may still take (tri.undoOutcome's later) goes
+  // back on the stack as the sweep's entry, so the next undo tries it.
+  function undoSweep(e) {
+    var restored = 0, kept = [], again = [];
+    return e.sweep.slice().reverse().reduce(function (chain, part) {
+      return chain.then(function () {
+        return tag('undo', { id: part.id }).then(function () { restored++; }, function (err) {
+          if (err && err.spent) { kept.push({ account: part.account, spent: true }); return; }
+          var out = tri.undoOutcome(err && err.status, err && err.undo);
+          if (out === 'later') again.unshift(part);
+          if (err && err.uncertain) refetchAt(err);
+          kept.push({ account: part.account, why: failWhy(err), again: out === 'later' });
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      var retry = null;
+      if (again.length) {
+        retry = { id: again[again.length - 1].id, action: e.action, sweep: again, at: e.at, epoch: e.epoch, gen: e.gen };
+        saveStack(tri.push(loadStack(), retry));
+        if (touch) pageUndo(retry);
+      }
+      listMoved();
+      var text = tri.sweepUndoLine(restored, kept);
+      if (retry) flash(text, 'error', undoAction(retry.id), phone ? PHONE_UNDO_MS : 8000);
+      else flash(text, kept.length ? 'error' : '');
+      stripSync();
     });
   }
 
@@ -2350,7 +2503,7 @@
   }
 
   function attnChoose(e, kind, ident) {
-    if (e && e.repeat || !Pneu.attn || !Pneu.actions) return;
+    if (e && e.repeat || !Pneu.attn || !Pneu.actions || sweepHolds()) return;
     var id = attnIdent(kind, ident);
     if (!id) return;
     var back = document.activeElement;
@@ -2508,6 +2661,7 @@
     ]],
     ['Act', [
       ['a', 'Archive'],
+      ['A', 'Archive all: every thread on the page, one undo (Later and Noise)'],
       ['t, #', 'Trash'],
       ['!', 'Mark as spam'],
       ['s', 'Star / unstar'],
@@ -2539,7 +2693,7 @@
         var dl = document.createElement('dl');
         g[1].forEach(function (r) {
           if (VIEWS[r[0]] && r[0] >= '7' && !hasStation(r[0])) return; // no attention, no station
-          if (r[0] === 'm' && !hasStation('7')) return; // nothing sorted, nothing to correct
+          if ((r[0] === 'm' || r[0] === 'A') && !hasStation('7')) return; // nothing sorted, nothing to correct or sweep
           var dt = document.createElement('dt');
           var kbd = document.createElement('kbd');
           kbd.textContent = r[0];
@@ -2905,6 +3059,7 @@
       '>': whenReady(page(1)),
       '<': whenReady(page(-1)),
       a: whenReady(function () { listRemove('archive'); }),
+      A: whenReady(archiveAll),
       '#': whenReady(function () { listRemove('trash'); }),
       t: whenReady(function () { listRemove('trash'); }),
       '!': whenReady(function () { listRemove('spam'); }),
@@ -3332,7 +3487,7 @@
     if (touchHolds()) { touchDeferred = true; return; } // run when it closes (touchReleased)
     if (split || maxed) { refreshList(); return; }
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
-    if (inflight > 0) wait = Math.max(wait, 500);
+    if (inflight > 0 || sweeping) wait = Math.max(wait, 500);
     if (wait <= 0 && !searching()) {
       if (primary === 'list') {
         carryFlash();
@@ -3964,7 +4119,7 @@
   // still the list's when a pick runs; if it has gone all the same (an
   // undo put the list back), the pick does nothing and says so.
   function rowSheet(row) {
-    if (!L.root || L.items.indexOf(row) < 0) return;
+    if (!L.root || L.items.indexOf(row) < 0 || sweepHolds()) return;
     select(L, L.items.indexOf(row), false);
     var held = { el: row, data: { account: row.dataset.account, threadIds: row.dataset.threadIds, msgids: row.dataset.msgids } };
     touch.sheet({
