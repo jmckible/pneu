@@ -1468,10 +1468,28 @@ the fetcher with 4b, when the daemon first calls it.
       other sessions' suites ran and passed alone and on the next full
       run; the test's name wasn't captured. `internal/link/link_test.go`
       fails `gofmt -l`, from before this work.
-- **Next:** nothing in this document. The owner's check on real mail: a
-  message that arrives after the start opens with its images there and
-  no `POST /img` that starts anything (the page's one `auto` ask for a
-  `pending` message is answered at once).
+- **Next:** no step of the design is owed. First the owner's check on
+  real mail: a message that arrives after the start opens with its
+  images there and no `POST /img` that starts anything (the page's one
+  `auto` ask for a `pending` message is answered at once); the account's
+  ledger gains a `seen` line and a generation line for it. Then, after
+  a week or so of mail, a follow-up session, from evidence as step 1
+  was:
+  1. Measure without printing content: per account, from the ledger and
+     the cache's indexes, how many messages a pass claimed, how many got
+     a generation line, and how many of those have nothing mapped or
+     recorded failures, by category; and with trackeval or a twin (its
+     rules: counts, hosts, parameter names), the URLs the page lists as
+     `unmapped` that the tokenizer didn't emit, by the shape of the miss
+     (item 4 above). The table goes to the owner before anything is
+     built.
+  2. Independently, the harness guard (item 9): a page check's wait
+     that runs to its bound under Chromium's virtual clock fails that
+     check by name.
+  3. From 1's table, what to fix in the tokenizer, and `occur.go`'s
+     decoding (item 5) only if a mixed-escape URL occurs in real mail:
+     that one changes what a POST may ask for, so it is designed here
+     first and gets its own review.
 - **Method:** one fresh Opus agent per piece, in its own git worktree
   (another session lands on main meanwhile), from a brief naming this
   file and the files it touches; one Codex pass after each build, a
