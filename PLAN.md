@@ -225,10 +225,10 @@
   below are designed together in docs/trackers.md (2026-12-13), whose
   "Where it stands" says what is built.
 - **Image proxy.** docs/trackers.md, step 4, is the design and says what
-  is built: 4a–4c on the desk (the fetcher, the image cache and its
-  routes, and the frame's one policy, which names no remote host), 4d
-  (prefetch at arrival, and the phone) owed. At sync time the server
-  fetches every remote image in new inbox mail and serves it from the app
+  is built: all of it (2026-12-14), the fetcher, the image cache and its
+  routes, the frame's one policy, which names no remote host, and
+  prefetch at arrival, on the desk and the phone. At sync time the server
+  fetches every remote image in new mail and serves it from the app
   origin, as Apple Mail Privacy Protection does: every open looks like the
   same prefetch, so open tracking stops meaning anything, and image hosts
   see the server once instead of the browser on every open. The server
