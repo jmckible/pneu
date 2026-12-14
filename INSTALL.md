@@ -1210,9 +1210,11 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   says done, and a copied cookie is worthless after it. If it says
   "pending", pneu is running but hasn't confirmed; restart it to be sure.
 - **`pneu phone reset <name>`** clears the installed app's cached pages and
-  stored data the next time it opens pneu; it does not sign the phone out.
-  A reset is held in memory only, so a pneu restart before that visit
-  forgets it.
+  stored data the next time it opens pneu online, and removes its local
+  inbox (the saved copy and the installed shell) the next time that
+  checks in; it does not sign the phone out. The clearing is held in
+  memory only, so a pneu restart before that visit forgets it; the
+  removal is written with the phone's record, and outlasts a restart.
 - **Notifications.** They go through Apple's push service: pneu sends
   each one, encrypted to the phone, to `web.push.apple.com` over HTTPS,
   so this machine needs outbound HTTPS to it. Apple learns this

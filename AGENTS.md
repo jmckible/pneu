@@ -125,8 +125,8 @@ here does, and a new area rule goes there, not here.
   readiness check); SVG is never `data`; a handler picks one with `usePolicy`
   or gets `app` for HTML and `data` otherwise. Never set a security header
   (`Clear-Site-Data` included: only `Auth.ArmClearSite` does, and on the
-  phone listener `PhoneGuard.TakeClearSite`, both through the writer) in a
-  handler. Routes come only from the table (`routes.go` `Routes`): a
+  phone listener `PhoneGuard.TakeClearSite` and pairing's 303
+  (`clearSiteOnPairing`), all through the writer) in a handler. Routes come only from the table (`routes.go` `Routes`): a
   new route is an entry with its classes and their media types, its
   disposition, Sec-Fetch-Dest, redirect and cache rules, or it doesn't
   exist. `Checker.Check` is the contract; every response in the web tests

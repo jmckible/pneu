@@ -30,6 +30,9 @@ type PhoneID struct {
 	// names this pairing.
 	Paired           bool
 	Session, Pairing string
+	// Reset is the record's reset number, which the check-in answers a
+	// session with (checkin.go).
+	Reset uint64
 }
 
 // PhoneGuard is the phone listener's view of a request (phone.Server):
@@ -397,9 +400,15 @@ func (s *Server) phonePair(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// phoneContinuePath is the pairing form's last post, whose 303 sets the
+// session cookie.
+const phoneContinuePath = "/phone/pair/continue"
+
 // phoneContinue is POST /phone/pair/continue: the session cookie, once the
 // terminal has confirmed the number, for the browser that holds the
-// attempt.
+// attempt. That 303 also clears the origin's cache and storage
+// (clearSiteOnPairing), so a new pairing starts with no shell, copy or
+// worker left from before it.
 func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 	p, _ := phoneOf(r)
 	attempt, ok := pairForm(w, r, "attempt")
@@ -414,6 +423,7 @@ func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 			Name: PhoneCookie, Value: c.Token, Path: "/", MaxAge: PhoneCookieAge,
 			Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		})
+		clearSiteOnPairing(w)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	case ContinueWaiting:
 		s.renderPhone(w, http.StatusConflict, phonePage{Kind: "number", Number: c.Number, Attempt: attempt,

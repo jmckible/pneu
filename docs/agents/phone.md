@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -168,9 +168,21 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   socket. `phones.json` has push state's file discipline (dir 0700,
   files 0600, `O_NOFOLLOW`, parsed by token, generation and hash,
   `phones.lock` never replaced). Tests use `tailscaletest` (a fake
-  LocalAPI and a CA), never the real tailscaled. `pneu phone reset` arms
+  LocalAPI and a CA), never the real tailscaled. A record carries a
+  reset number (`Record.Reset`, phones.json version 2; a build reads
+  version 1, whose records have none, as 0, and writes 2), compared by
+  `sameRecord`: a reload that changes only the number closes the phone's
+  connections and is no removal or re-pairing, so its session,
+  subscriptions, sends and ledgers stay. `pneu phone reset` advances it
+  under phones.lock (a paired record, or nothing written), applies the
+  generation as `remove` does, and only once that is live arms
   `Clear-Site-Data` (cache, storage) for the next visit, in memory only;
-  it is not a sign-out (`remove` is).
+  what it prints claims no more than was acknowledged, and it is not a
+  sign-out (`remove` is). The 303 that completes pairing carries the
+  same header, marked by `clearSiteOnPairing` and written only by the
+  phone's writer on that route's 303; `Checker` with `Phone` allows it
+  there and on a navigation to a route that isn't `Pairing`, nowhere
+  else (docs/phone-local.md "As built: 1c").
   The phone origin has two worker scripts, the two routes with the
   `Worker` flag, each `no-store` and never `Service-Worker-Allowed`
   (docs/phone.md "The service worker" and "As built: step 5a";
@@ -232,7 +244,29 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   never an automatic redirect, since the worker answered without the
   server seeing it. The same fallback stands when the script fails. It
   reloads on a new controller only when it had one at its start, and
-  only with no finger down. The
+  only with no finger down. An admitted launch checks in, after its
+  first paint and on every return, one at a time: `GET /phone/checkin`
+  (checkin.go; `PhoneOnly`, `Pairing`, `data`, `application/json`,
+  `no-store`, at its path as spelled with no query), which answers a
+  session `{"version":1,"session":true,"reset":N,"oldest":M}` and
+  anything else `{"version":1,"session":false}`, reads nothing else of
+  the request and nothing of mail, and so tells a node without a session
+  only that it has none. The shell acts only on a well-formed answer
+  from pneu (`basic`, not redirected, `Pneu-Instance`, exactly one of
+  the two shapes; `readAnswer` and `decide`, which `web/shell.test.js`
+  runs): the reset number it recorded in IndexedDB `pneu-local` (store
+  `meta`, key `reset`, only in transactions, the database never deleted)
+  is current; another number, no session, its `SHELL_NUMBER` under
+  `oldest`, or a rollback (the check-in and the shell's worker script
+  both a 404 from pneu) retires it; anything else removes nothing.
+  `oldestShell` never passes the shell's own number
+  (`TestShellNumber`). Retiring is one routine: the copy, the
+  `pneu-shell-*` caches, the shell's registration alone (the push
+  worker's stays), the recorded number last, then `location.replace('/')`
+  once, never under a finger; a failed step stops it there for the next
+  launch, nothing is consumed, and once it has begun the page registers
+  and updates nothing and waits for a chain in flight before it
+  unregisters. The
   desk's page unregisters every registration; the phone's
   (`notify.js`, or app.js on a phone page without it) and the shell's
   (`shell.js`, admitted) unregister every one that isn't exactly one of

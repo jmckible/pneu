@@ -617,9 +617,9 @@ func TestWorkerPairsAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := stripComments(string(b))
-	for _, bad := range []string{"location.hash", "location.search", "location.href", "location.pathname", "location.replace", "location.assign",
-		"location =", "window.open", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "fetch(", "XMLHttpRequest", "indexedDB",
-		"localStorage", "caches", "eval", "Function(", ".hidden"} {
+	for _, bad := range []string{"location.hash", "location.search", "location.href", "location.pathname", "location.assign",
+		"location =", "window.open", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "XMLHttpRequest", "deleteDatabase",
+		"localStorage", "sessionStorage", "caches.open", "caches.match", "eval", "Function(", ".hidden", "document.cookie"} {
 		if strings.Contains(code, bad) {
 			t.Errorf("shell.js says %q", bad)
 		}
@@ -631,12 +631,35 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"var SHELL_WORKER = WORKER_PAIRS[1];",
 		"sw.register(SHELL_WORKER[0], { scope: SHELL_WORKER[1], updateViaCache: 'none' })",
 		"return reg.update();",
-		"if (!pending || fingers > 0 || reloading) return;",
+		"if (!next || fingers > 0 || moving) return;",
 		".textContent = ",
+		"var SHELL_NUMBER = 1;",
+		"fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers })",
+		"ask(CHECKIN, {}, true)",
+		"ask(SHELL_WORKER[0], { 'Service-Worker': 'script' }, false)",
+		"indexedDB.open('pneu-local', 1)",
+		"return k.indexOf('pneu-shell-') === 0;",
+		"return r.scope === origin + SHELL_WORKER[1];",
+		"next = function () { location.replace('/'); };",
+		"if (typeof module === 'object' && module.exports) {",
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("shell.js lacks %q", want)
 		}
+	}
+	// Its one request, the check-in and the worker script's probe; one
+	// database; the shell's caches only listed and deleted; one way to
+	// leave the page each, a reload and retiring's move to /.
+	for want, n := range map[string]int{"fetch(": 1, "ask(": 3, "indexedDB": 1, "caches.": 2, "location.replace(": 1, "location.reload(": 1,
+		".unregister()": 2} {
+		if got := strings.Count(code, want); got != n {
+			t.Errorf("shell.js says %q %d times, want %d", want, got, n)
+		}
+	}
+	// Retiring waits for the register and update chain before it
+	// unregisters, and forgets the number last, before it moves.
+	if !regexp.MustCompile(`eraseCopy\(\)\.then\(deleteCaches\)\.then\(function \(\) \{\s*return registering;\s*\}\)\.then\(unregisterShell\)\.then\(forgetNumber\)\.then\(`).MatchString(code) {
+		t.Error("shell.js doesn't retire in order")
 	}
 	// Refused, it returns before anything else; admitted, its first act
 	// is the mark shell.css shows main from.
@@ -717,7 +740,7 @@ func TestPhoneShellOnlyOnPhone(t *testing.T) {
 	files := sh.files
 	targets := []string{PhoneShellPath, PhoneShellPath + "phone-tokens.css?v=" + files["phone-tokens.css"].sum,
 		PhoneShellPath + "shell.css?v=" + files["shell.css"].sum, PhoneShellPath + "shell.js?v=" + files["shell.js"].sum,
-		PhoneManifestPath, PhoneShellWorkerPath}
+		PhoneManifestPath, PhoneShellWorkerPath, PhoneCheckinPath}
 	client := ClientRoutes(func(*Route) http.Handler { return http.NotFoundHandler() })
 	for _, target := range targets {
 		for name, mod := range map[string]func(*http.Request){

@@ -154,38 +154,107 @@ func TestParseRefusesMalformed(t *testing.T) {
 	}
 	many += "]}"
 	for name, s := range map[string]string{
-		"empty":            ``,
-		"null":             `null`,
-		"trailing":         good + `{}`,
-		"unknown key":      r(`"version":1,`, `"version":1,"extra":1,`),
-		"duplicate key":    r(`"version":1,`, `"version":1,"version":1,`),
-		"version 2":        r(`"version":1`, `"version":2`),
-		"generation 0":     r(`"generation":3`, `"generation":0`),
-		"generation str":   r(`"generation":3`, `"generation":"3"`),
-		"no phones":        `{"version":1,"generation":1}`,
-		"phones null":      `{"version":1,"generation":1,"phones":null}`,
-		"bad name":         r(`"name":"iphone"`, `"name":"iPhone"`),
-		"bad node":         r(`"node":"nPHONE1CNTRL"`, `"node":"n/../x"`),
-		"bad state":        r(`"state":"paired"`, `"state":"revoked"`),
-		"paired with code": r(`"state":"paired","code":""`, `"state":"paired","code":"`+SHA("x")+`"`),
-		"paired, no hash":  r(`"session":"`+SHA(token)+`"`, `"session":""`),
-		"upper hash":       r(SHA(token), strings.ToUpper(SHA(token))),
-		"pairing session":  r(`"expires":"2026-12-01T10:10:00Z","session":""`, `"expires":"2026-12-01T10:10:00Z","session":"`+SHA("y")+`"`),
-		"pairing no exp":   r(`"expires":"2026-12-01T10:10:00Z"`, `"expires":""`),
-		"time spelling":    r(`"added":"2026-12-01T10:00:00Z"`, `"added":"2026-12-01T10:00:00.5Z"`),
-		"time zone":        r(`"added":"2026-12-01T10:00:00Z"`, `"added":"2026-12-01T11:00:00+01:00"`),
-		"missing field":    r(`"code":"",`, ``),
-		"field twice":      r(`"code":"",`, `"code":"","code":"",`),
-		"null field":       r(`"code":""`, `"code":null`),
-		"two names":        r(`"name":"ipad"`, `"name":"iphone"`),
-		"two nodes":        r(`"node":"nIPAD1CNTRL"`, `"node":"nPHONE1CNTRL"`),
-		"bad consent":      r(`"domain":"host.tailnet-example.ts.net"`, `"domain":"example.com"`),
-		"consent extra":    r(`"at":"2026-12-01T09:00:00Z"`, `"at":"2026-12-01T09:00:00Z","by":"x"`),
-		"too many":         many,
+		"empty":               ``,
+		"null":                `null`,
+		"trailing":            good + `{}`,
+		"unknown key":         r(`"version":1,`, `"version":1,"extra":1,`),
+		"duplicate key":       r(`"version":1,`, `"version":1,"version":1,`),
+		"version 2, no reset": r(`"version":1`, `"version":2`),
+		"generation 0":        r(`"generation":3`, `"generation":0`),
+		"generation str":      r(`"generation":3`, `"generation":"3"`),
+		"no phones":           `{"version":1,"generation":1}`,
+		"phones null":         `{"version":1,"generation":1,"phones":null}`,
+		"bad name":            r(`"name":"iphone"`, `"name":"iPhone"`),
+		"bad node":            r(`"node":"nPHONE1CNTRL"`, `"node":"n/../x"`),
+		"bad state":           r(`"state":"paired"`, `"state":"revoked"`),
+		"paired with code":    r(`"state":"paired","code":""`, `"state":"paired","code":"`+SHA("x")+`"`),
+		"paired, no hash":     r(`"session":"`+SHA(token)+`"`, `"session":""`),
+		"upper hash":          r(SHA(token), strings.ToUpper(SHA(token))),
+		"pairing session":     r(`"expires":"2026-12-01T10:10:00Z","session":""`, `"expires":"2026-12-01T10:10:00Z","session":"`+SHA("y")+`"`),
+		"pairing no exp":      r(`"expires":"2026-12-01T10:10:00Z"`, `"expires":""`),
+		"time spelling":       r(`"added":"2026-12-01T10:00:00Z"`, `"added":"2026-12-01T10:00:00.5Z"`),
+		"time zone":           r(`"added":"2026-12-01T10:00:00Z"`, `"added":"2026-12-01T11:00:00+01:00"`),
+		"missing field":       r(`"code":"",`, ``),
+		"field twice":         r(`"code":"",`, `"code":"","code":"",`),
+		"null field":          r(`"code":""`, `"code":null`),
+		"two names":           r(`"name":"ipad"`, `"name":"iphone"`),
+		"two nodes":           r(`"node":"nIPAD1CNTRL"`, `"node":"nPHONE1CNTRL"`),
+		"bad consent":         r(`"domain":"host.tailnet-example.ts.net"`, `"domain":"example.com"`),
+		"consent extra":       r(`"at":"2026-12-01T09:00:00Z"`, `"at":"2026-12-01T09:00:00Z","by":"x"`),
+		"too many":            many,
 	} {
 		if _, err := Parse([]byte(s)); err == nil {
 			t.Errorf("%s: parsed", name)
 		}
+	}
+}
+
+// The reset number: version 1 has none and reads as 0, version 2 has it
+// in every record, and nothing else is read. encode writes version 2.
+func TestParseReset(t *testing.T) {
+	rec := func(name, node, extra string) string {
+		return `{"name":"` + name + `","node":"` + node + `","state":"paired","code":"","expires":"","session":"` + SHA(token) + `","added":"2026-12-01T10:00:00Z"` + extra + `}`
+	}
+	v1 := `{"version":1,"generation":3,"phones":[` + rec("iphone", "nPHONE1CNTRL", "") + `,` + rec("ipad", "nIPAD1CNTRL", "") + `]}`
+	f, err := Parse([]byte(v1))
+	if err != nil || len(f.Phones) != 2 || f.Phones[0].Reset != 0 || f.Phones[1].Reset != 0 {
+		t.Fatalf("version 1: %+v %v", f, err)
+	}
+	// What the owner's file becomes at its next write: version 2, each
+	// record's number written.
+	b, err := encode(f)
+	if err != nil || !strings.Contains(string(b), `"version": 2`) || strings.Count(string(b), `"reset": 0`) != 2 {
+		t.Fatalf("encode of version 1:\n%s %v", b, err)
+	}
+	if g, err := Parse(b); err != nil || !sameRecord(g.Phones[0], f.Phones[0]) || !sameRecord(g.Phones[1], f.Phones[1]) {
+		t.Fatalf("round trip of version 1: %v", err)
+	}
+	v2 := `{"version":2,"generation":3,"phones":[` + rec("iphone", "nPHONE1CNTRL", `,"reset":7`) + `,` + rec("ipad", "nIPAD1CNTRL", `,"reset":0`) + `]}`
+	f, err = Parse([]byte(v2))
+	if err != nil || f.Phones[0].Reset != 7 || f.Phones[1].Reset != 0 {
+		t.Fatalf("version 2: %+v %v", f, err)
+	}
+	b, _ = encode(f)
+	if g, err := Parse(b); err != nil || g.Phones[0].Reset != 7 || !sameRecord(g.Phones[0], f.Phones[0]) {
+		t.Fatalf("round trip: %v", err)
+	}
+	// version may come after phones: the rule is judged on the whole.
+	last := func(s string) string {
+		v := s[:len(`{"version":1,`)]
+		return "{" + s[len(v):len(s)-1] + "," + v[1:len(v)-1] + "}"
+	}
+	for name, s := range map[string]string{"version 1 last": last(v1), "version 2 last": last(v2), "no phones": `{"version":2,"generation":1,"phones":[]}`,
+		"the bound": strings.Replace(v2, `"reset":7`, `"reset":9007199254740992`, 1)} {
+		if _, err := Parse([]byte(s)); err != nil {
+			t.Errorf("%s: %v\n%s", name, err, s)
+		}
+	}
+	r1 := func(old, new string) string { return strings.Replace(v1, old, new, 1) }
+	r2 := func(old, new string) string { return strings.Replace(v2, old, new, 1) }
+	for name, s := range map[string]string{
+		"version 1 with the key":     r1(`"added":"2026-12-01T10:00:00Z"}`, `"added":"2026-12-01T10:00:00Z","reset":0}`),
+		"version 1 last, with it":    last(r1(`"added":"2026-12-01T10:00:00Z"}`, `"added":"2026-12-01T10:00:00Z","reset":0}`)),
+		"version 2 without it":       r2(`,"reset":0`, ``),
+		"version 2 last, without it": last(r2(`,"reset":0`, ``)),
+		"version 2, none":            strings.ReplaceAll(strings.ReplaceAll(v2, `,"reset":7`, ``), `,"reset":0`, ``),
+		"the key twice":              r2(`"reset":7`, `"reset":7,"reset":7`),
+		"negative":                   r2(`"reset":7`, `"reset":-1`),
+		"fractional":                 r2(`"reset":7`, `"reset":7.5`),
+		"exponent":                   r2(`"reset":7`, `"reset":7e0`),
+		"leading zero":               r2(`"reset":7`, `"reset":07`),
+		"over the bound":             r2(`"reset":7`, `"reset":9007199254740993`),
+		"a string":                   r2(`"reset":7`, `"reset":"7"`),
+		"null":                       r2(`"reset":7`, `"reset":null`),
+		"version 3":                  r2(`"version":2`, `"version":3`),
+		"version 0":                  r2(`"version":2`, `"version":0`),
+	} {
+		if _, err := Parse([]byte(s)); err == nil {
+			t.Errorf("%s: parsed\n%s", name, s)
+		}
+	}
+	// A record past the bound is never written.
+	if err := (File{Generation: 1, Phones: []Record{{Name: "iphone", Node: phoneNode, State: Paired, Session: SHA(token), Added: added(), Reset: MaxReset + 1}}}).Validate(); err == nil {
+		t.Fatal("a number past the bound validated")
 	}
 }
 

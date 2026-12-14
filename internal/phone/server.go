@@ -1841,7 +1841,7 @@ func (s *Server) Identify(r *http.Request) (web.PhoneID, bool) {
 	if rec == nil || !sameRecord(*rec, c.rec) || !s.liveLocked(*rec) {
 		return web.PhoneID{}, false
 	}
-	return web.PhoneID{Name: rec.Name, Node: rec.Node, Paired: rec.State == Paired, Session: rec.Session, Pairing: rec.Code}, true
+	return web.PhoneID{Name: rec.Name, Node: rec.Node, Paired: rec.State == Paired, Session: rec.Session, Pairing: rec.Code, Reset: rec.Reset}, true
 }
 
 // track admits each request against its connection, so a reload or Close

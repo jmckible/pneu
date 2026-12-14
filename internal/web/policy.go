@@ -249,6 +249,9 @@ type policyWriter struct {
 	untyped bool
 	// clearSite: this response carries ClearSiteData (Auth.ArmClearSite).
 	clearSite bool
+	// pairClear: the handler completed pairing (clearSiteOnPairing); the
+	// phone's writer adds ClearSiteData to that route's 303 alone.
+	pairClear bool
 	// pinned: the handler found the request naming its file's current
 	// hash (pinResponse); a Versioned route then answers CachePinned.
 	pinned bool
@@ -327,7 +330,9 @@ func (w *policyWriter) WriteHeader(code int) {
 		h.Del("Content-Disposition")
 	}
 	p.apply(h, w.origin)
-	if w.clearSite {
+	clear := w.clearSite || w.pairClear && w.phone && code == http.StatusSeeOther && w.route != nil &&
+		w.route.Method == http.MethodPost && w.route.Pattern == phoneContinuePath
+	if clear {
 		h.Set("Clear-Site-Data", ClearSiteData)
 	}
 	cache := CacheNoStore
@@ -411,6 +416,15 @@ func findPolicyWriter(w http.ResponseWriter) *policyWriter {
 func pinResponse(w http.ResponseWriter) {
 	if pw := findPolicyWriter(w); pw != nil {
 		pw.pinned = true
+	}
+}
+
+// clearSiteOnPairing marks the response as completing pairing: the
+// phone's writer gives it ClearSiteData if it is that route's 303, and
+// nothing else. Outside the middleware it does nothing.
+func clearSiteOnPairing(w http.ResponseWriter) {
+	if pw := findPolicyWriter(w); pw != nil {
+		pw.pairClear = true
 	}
 }
 
