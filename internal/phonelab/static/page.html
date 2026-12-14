@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="lab {{.Variant}}">
+<title>lab {{.Variant}}</title>
+<link rel="stylesheet" href="{{.CSS}}">
+<script src="{{.JS}}" defer></script>
+{{if .Local}}<script src="{{.LocalJS}}" defer></script>
+<link rel="manifest" href="/local/app.webmanifest">
+{{end}}</head>
+<body data-variant="{{.Variant}}" data-shell="{{.Shell}}"{{if not .Local}} data-gen="{{.Gen}}" data-rendered="{{.Rendered}}" data-by="{{.By}}"{{end}}>
+<header><b>lab {{.Variant}}</b><span id="state" role="status"></span></header>
+<pre id="timing">measuring</pre>
+<main id="rows">{{range .Rows}}<div class="row{{if .Unread}} unread{{end}}"><span class="from">{{.From}}</span><span class="date">{{.Date}}</span><span class="subject">{{.Subject}}</span><span class="snippet">{{.Snippet}}</span></div>
+{{end}}</main>
+<footer>{{if .SWR}}<a href="/swr/thread/">Open a thread</a>{{end}}{{if .Local}}<a href="/thread/">Open a thread, outside the worker's scope</a><button id="erase" type="button">Erase this phone's copy</button>{{end}}<a href="/">All three variants</a></footer>
+</body>
+</html>

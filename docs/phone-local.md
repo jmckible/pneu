@@ -1,0 +1,439 @@
+# A local inbox on the phone
+
+Design, 2026-12-14. Step 0 is built and its first sitting on the iPhone
+is in; nothing after it is built. The running phone still follows [the phone design](phone.md) and
+[its working rules](agents/phone.md). This changes the phone alone: the
+desk, the peer link, lieer, notmuch and attention stay as they are.
+
+## Why
+
+A Home Screen launch today paints nothing of pneu until the network has
+answered: the tunnel wakes, TCP, whois and TLS, then a `no-store` page the
+server renders, about four round trips on a path that has gone idle. The
+launch image covers the wait and doesn't shorten it. A native mail app
+feels instant because it paints the copy it holds and reconciles after.
+The phone holds no copy, by two rules chosen on purpose: no worker that
+answers requests (docs/phone.md, "The service worker"), and nothing of
+mail kept on the device. A local inbox changes both, so it is decided
+here before it is built.
+
+The goal: open pneu once online, force-quit it, and in airplane mode open
+it again and scroll the last Inbox. With the server reachable but ten
+seconds slow, the same. No network result gates the first rows.
+
+## Decisions
+
+Jordan's, each taken as recommended, 2026-12-14.
+
+1. **Mail at rest on the phone.** The first page of Inbox (senders,
+   subjects, snippets, dates, attention) stays on the phone between
+   launches. Decided: yes, that page only; no bodies, no parts, no other
+   view.
+2. **How long it stays.** `pneu phone remove` stops a phone connecting; it
+   can't reach one to erase it, and a refusal before TLS looks like an
+   outage. So the copy needs an end of its own. Decided: the shell deletes
+   a copy it hasn't checked with the server in 7 days. That is a privacy
+   aid, not a wall against someone holding the unlocked phone.
+3. **The phone's list is drawn by script.** The shell holds no mail, so it
+   draws rows from data, and that is a second list renderer beside
+   `list.html`. Decided: accepted, and once the local list is the default
+   the phone's online list is drawn by the same script, so the phone has
+   one renderer and the desk keeps its templates.
+4. **The trial replaces the icon.** A Home Screen app keeps its own
+   cookies, and one node is one phone record (`internal/phone/store.go`),
+   so an icon at the new address means pairing again and confirming
+   notifications again, and the old icon stops working; going back is the
+   same in reverse. Decided: accepted. Step 0 carries the iPhone's
+   unknowns on invented rows before any of that.
+
+## Step 0: the launch lab
+
+Built: `internal/phonelab`, run by `scripts/phonelab`. One list of
+invented rows opened three ways, each page timing its own load and
+reporting it. It shares nothing with the app: no mail, no pairing, no
+cookie, none of `internal/web`.
+
+| Page | What it is | What it answers |
+|---|---|---|
+| `/online/` | a `no-store` page the server renders | today's shape, on this tunnel |
+| `/local/` | a shell a worker serves from Cache Storage, rows from IndexedDB, refreshed from `/data/rows.json` | whether a local launch works on iOS, and how fast |
+| `/swr/` | the online page under `stale-while-revalidate` | whether the browser's own cache can do it with no worker |
+
+The worker (`static/worker.js`) is the design below in small: the script
+carries the hash of every file it may serve, installs a version whole or
+not at all, checks each file against its hash every time it serves it,
+and answers nothing but the launch navigation and the shell's files.
+
+**Running it.** Two terminals, and the phone on the tailnet:
+
+    scripts/phonelab -trace
+    tailscale serve --https=8443 7399
+
+`tailscale serve` prints the address; open it in Safari on the phone. It
+serves in the foreground and Ctrl-C leaves nothing configured. The reason
+pneu itself doesn't use it (identity would be a header on loopback)
+doesn't apply to invented rows with no identity. While it runs, any device
+the tailnet's rules admit can read the invented rows. The address is this
+machine's name on another port, and a cookie ignores the port: the lab
+writes down no header's value but the three `Sec-Fetch` words its trace
+names, and the one cookie it sets is its own constant, `__Host-lab`,
+there so the trace can say which of iOS's requests carry a Strict
+cookie.
+
+Add each of the three pages to the Home Screen from Safari (Share, Add to
+Home Screen). Each icon is its own app. Every load shows its numbers at
+the top of the page and sends them to the lab's terminal and to
+`~/.local/state/pneu-phonelab/results.jsonl` (`-trace`'s requests go to
+`trace.log` beside it); a launch with no network sends at the next one
+that has it. `note wifi cold` at the lab's
+terminal marks the file between runs.
+
+**The runs.** "Cold" is: swipe the app away in the app switcher, wait ten
+seconds, tap the icon.
+
+1. *Today's shape.* `lab online`, cold, three times on Wi-Fi and three on
+   cellular. Separately, screen-record one cold launch of the real pneu
+   on each, for its total from tap to rows.
+2. *Local.* `lab local`: open it once, then cold three times on Wi-Fi and
+   three on cellular. Screen-record one, since the page can't time what
+   comes before its own start.
+3. *No network.* Airplane mode, cold launch of `lab local`. Rows, and
+   "Can't reach the server", or a blank page?
+4. *A slow server.* Type `hang` at the lab, cold launch `lab local`, then
+   `ok`. The rows should be there at once and the status line change
+   when the answer comes.
+5. *A change at the desk.* `bump`, then launch: the first row's subject
+   changes in place.
+6. *An update.* `shell`, then launch twice: which launch says shell 2?
+   Then `shell bad`, launch twice: it must stay on shell 2 and keep
+   working. `-trace` shows when the phone asks for `/local/worker.js`.
+7. *Leaving the directory.* In `lab local`, tap "Open a thread". Does
+   Safari's bar appear?
+8. *The browser's cache.* `lab swr`: open it, swipe away, wait a minute,
+   cold launch. "A copy the browser kept", or "Rendered by the server
+   just now"? Again in airplane mode.
+9. *Keeping.* Next morning, airplane mode, cold launch `lab local`: is
+   the copy still there?
+10. *Erasing.* Airplane mode, "Erase this phone's copy", swipe away,
+    launch: it must say it needs a connection.
+
+**What each result decides.**
+
+| Result | Then |
+|---|---|
+| `lab local` cold is no faster to rows than `lab online` (starting WebKit is the whole wait) | Stop. Nothing below is worth its cost; defer the head scripts and flush the head early, and keep the launch image. |
+| Run 3 is blank, or the worker doesn't control a launch from the icon | The worker design is dead on iOS. Only run 8 can save a local launch. |
+| Run 8 paints the kept copy | A cached start page is possible with no worker. Weigh it: far less to build, but the copy is a whole page the app can't validate, expire or erase offline. |
+| Run 7 shows Safari's bar | The shell can't sit in a directory with threads outside it; it needs a manifest whose scope is the origin, tested the same way. |
+| Run 6: the new shell arrives a launch late, or never without the page asking | The check-in below must ask for the update itself, and a fix's reach is "the launch after the next online one". |
+| Run 9 loses the copy | Storage isn't durable enough to lean on; say so in the app and stop short of anything beyond the first page. |
+
+**On the desk** (headless Chromium, loopback, 2026-12-14; not an iPhone's
+numbers). Every case above that a desktop can run passes: the worker
+controls the second load, rows come from the copy and are painted about
+40 ms after the navigation starts with every file re-hashed on the way,
+a hung server holds nothing back, a version with one wrong file is
+refused and the old one keeps launching, the server gone leaves the
+shell and the copy, the offline launch is reported later, and erase
+removes rows, shell and worker. Three things it showed:
+
+- Chromium asks for the worker script itself about two seconds after
+  each load, besides the page's own `update()`. Whether iOS does is run
+  6's question.
+- Chromium does not serve a navigation stale under
+  `stale-while-revalidate`: the second load of `/swr/` waited for the
+  server. WebKit may differ; run 8 says.
+- On a fast network the server's rows can arrive before IndexedDB has
+  opened. The page draws whichever comes first and never lets the copy
+  overwrite the server's.
+
+**On the iPhone, first sitting** (2026-12-14, runs 1 to 3, 7 and 8; the
+phone's own clock, milliseconds from the navigation's start, so nothing
+before WebKit starts is in them).
+
+| Launch | Request leaves | First byte | Rows | Painted |
+|---|---|---|---|---|
+| `lab online`, Wi-Fi (3) | 3 to 9 | 17 to 78 | 33 to 113 | 48 to 147 |
+| `lab online`, cellular (3) | 115 to 144 | 192 to 212 | 223 to 254 | 242 to 282 |
+| `lab online`, after five idle minutes (1) | 15355 | 15365 | 15432 | |
+| `lab local`, Wi-Fi (3) | | | 37 to 48 | 59 to 74 |
+| `lab local`, cellular (3) | | | 32 to 43 | 51 to 61 |
+| `lab local`, airplane mode (1) | | | 37 | 56 |
+| `lab swr`, the kept copy, 56 s old (1) | | | 28 | 75 |
+
+- **A local launch works on iOS, both ways.** The worker controlled
+  every launch from the icon and painted the phone's copy in airplane
+  mode. The browser's cache did the same with no worker: WebKit painted
+  the kept page and asked the server for a new one behind it, which
+  Chromium does not do for a navigation.
+- **On a path that is awake the network costs little:** nothing to speak
+  of on Wi-Fi, about 200 ms on cellular. The real list page adds little
+  of its own (on fixture mail in desk Chromium, first paint 24 to 32 ms
+  after a 7 ms answer, 84 ms with the processor slowed four times; a
+  notmuch call on the real databases is 5 ms). So the wait that feels
+  slow is not there.
+- **It is before the request leaves the phone.** One launch after five
+  idle minutes waited 15.4 s to send its request, and the server
+  answered in 10 ms. One sample, its cause not established (the phone
+  had changed networks minutes before). A local launch doesn't wait on
+  it; nothing the server does can shorten it.
+- **Run 7: leaving the directory leaves the app.** With no manifest, a
+  page outside the icon's directory opens under Safari's bar. A shell at
+  `/phone/app/` with threads at `/t/` needs a manifest whose scope is
+  the origin, untested.
+- **iOS checks the worker script itself,** about a second after each
+  launch, besides the page's `update()`.
+- **WebKit asks the server for the launch page alongside the worker** on
+  some launches (3 of 8, most likely when the worker isn't yet running):
+  the server sees a GET for the shell's URL, and which answer the page
+  was given isn't known. A hung server is the test of it (run 4).
+
+**Second sitting** (2026-12-14: the cached page pressed harder, and a
+hung server).
+
+| Launch | Rows |
+|---|---|
+| `lab swr`, six and a half idle minutes after its last load | 11036, the request leaving at 10978: not the kept copy |
+| `lab swr`, a minute after the page refreshed its copy | 326, from the server |
+| `lab swr`, by a link inside the app | 175, from the server |
+| `lab swr`, the server hung | blank for 24 s, until `ok` |
+| `lab swr`, airplane mode | rows (seen on the phone; its record not yet sent) |
+| `lab local`, the server hung | 108, painted 126; the refresh landed 10 s on |
+| `lab local`, during the first sitting's 15 s stall | 466 |
+
+- **The browser's cache is not a launch path.** With the server
+  reachable it painted the kept copy in one launch of six, in the first
+  sitting, and never again:
+  not after its own background refresh had rewritten the copy, not
+  after the page had, and not with the server hung, where the screen
+  stayed blank. It did paint offline. Why the one time differs isn't
+  established; the likeliest reading is that WebKit serves stale only a
+  copy a navigation stored. A launch can't rest on that. The decision
+  table's third row is closed.
+- **The worker is.** Rows in about 110 ms with the server hung, 37 ms
+  in airplane mode, and 466 ms at the very moment `lab online`, tapped
+  six seconds earlier, was waiting out its 15 s.
+- **The idle wait is real and repeats.** Two launches after five or
+  more idle minutes, two waits before the request left the phone: 15.4 s
+  and 11.0 s. Still few samples and no cause; run 5 of the list below
+  gathers more, and whether the real app shows the same is the owner's
+  to say.
+
+**Third sitting** (2026-12-14: the manifest, an update, erasing).
+
+- **A manifest keeps a thread inside the app.** With the local page
+  linking one (`start_url` in the worker's directory, `scope` the
+  origin) and the icon added again, the page outside the directory
+  opened with no Safari bar, and the worker still answered the launch
+  in airplane mode (rows at 51 and 59 ms). iOS asks for the manifest at
+  every launch that has a network, and launches without it when it
+  can't.
+- **An update arrives one launch late, and a bad one never.** After
+  `shell`, the first launch ran shell 1 and installed 2 behind it; the
+  second ran 2. After `shell bad`, three launches stayed on 2, each
+  refusing the version with the wrong file.
+- **Erase removed everything, the shell included,** so the launch after
+  it had no worker and nothing to say: a blank screen until the server
+  answered. Run 10's "it must say it needs a connection" was wrong
+  about the lab as built. The design below now separates the two
+  (erasing the copy keeps the shell; a reset removes both).
+- **A third long wait, 13.6 s, with no idle time before it:** the
+  launch after erasing, just after airplane mode went off. The server
+  saw a first request 0.8 s in and answered at once; the phone never
+  got the answer and asked again at 13.6 s. With the 15.4 s and 11.0 s
+  waits that reads as the tunnel losing packets for some seconds after
+  it wakes or changes network, and TCP's retries stretching that to ten
+  or fifteen. tailscaled here shows the phone on a relay with no direct
+  path when idle. Not established, and not this design's to fix: a
+  local launch hides the wait for the first screen and not for the
+  first tap after it. It deserves its own look.
+
+**What it means.** Step 0 says go, for the worker design below. Two
+things are left of it and neither holds the design up: run 9 (is the
+copy still there the next morning), and more samples of the idle wait
+(`lab online` first, whenever the phone has sat ten minutes).
+
+## The design
+
+Reviewed once by Codex, 2026-12-14, before any code; its twelve findings
+are folded in below and listed after it.
+
+**Where it lives.** A shell at `/phone/app/` with its own worker,
+`/phone/app/worker.js`, scoped to that directory. `/` stays online and
+outside it: pairing, recovery and today's reader. A redirect from `/`
+would put the network back on the launch path. No root worker. WebKit
+sometimes asks the server for the launch page alongside the worker, so
+the server's own answer for that URL, to a paired phone, is the same
+mail-free shell under ordinary page admission.
+
+**The manifest.** The shell links a web app manifest, `start_url` the
+shell and `scope` the origin, or a thread opens under Safari's bar. The
+icon is added in Safari, which has no session, so what Safari is shown at
+the shell's URL is the pairing page, and that page links the manifest,
+the icon and the launch images. iOS asks for the manifest at every
+launch, and that request passes ordinary admission: measured on the lab
+(2026-12-14), it carries `Sec-Fetch-Site: same-origin`, mode `cors`,
+destination `manifest`, and a Strict cookie. So at launch the manifest
+is an ordinary authenticated route and the two-route rule in
+docs/agents/phone.md stands. Adding the icon makes no request of its
+own: Safari uses the manifest the page had already fetched, which came
+`same-origin` like any other, with whatever cookies the page had. In
+Safari that is no session, so the manifest's route is a `Pairing` one
+like the icon's, fixed public bytes, and it needs no Home Screen
+exemption: the two-route rule in docs/agents/phone.md stands. The
+pairing page's policy (`phone-pair`, `default-src 'none'`) gains
+`manifest-src 'self'` to link it. iOS's own check of the worker script,
+a second after launch, comes with the cookie and no `Sec-Fetch` field
+at all; the page's `update()` carries them, and is the one the design
+relies on.
+
+One more thing that run showed: the new icon's first request carried a
+cookie set in Safari a few seconds before. iOS seeds a Home Screen app's
+cookies from Safari's when the icon is added, and nothing else (the
+worker and the stored rows were not carried over). docs/phone.md's "the
+new Home Screen app has its own cookies" is true of every icon made so
+far only because pairing was done in the app. A phone paired in Safari
+would hand its session to the icon, and keep a copy in the daily
+browser; pairing stays in the app.
+
+**What is trusted.** The worker script, and the server's own answers
+over TLS as today. Cache Storage and IndexedDB are open to any script in
+the origin, so one bad script would otherwise write a shell that
+outlives every fix, which is the reason the no-worker rule exists.
+
+- The script carries the SHA-256 and type of each file it may answer
+  with. It installs a version only when every file, fetched past the
+  HTTP cache, matches; it re-hashes a file each time it serves it and
+  sends it with headers of its own, never the cache's.
+- An asset's URL names its hash. The worker never answers one with
+  bytes that don't match the name, from its cache or from the network,
+  so a document of one version can't run another's script. A new
+  version takes over at once, and the page reloads itself when its
+  controller changes (never under a finger), so a fix reaches an open
+  app and versions don't mix.
+- It answers the exact launch navigation (GET, top-level, a document,
+  no query) and the shell's files. For anything else it returns before
+  `respondWith` and never reads a body: mail and mutations go to the
+  server as if there were no worker.
+- The script is `no-store`, registered with `updateViaCache: 'none'`,
+  under a policy of its own that lets it connect to its origin and
+  nothing else. `WorkerGate` answers `Service-Worker: script` for two
+  exact paths; `notify.js` allows exactly the two script and scope
+  pairs in every slot and removes anything else; the push worker and
+  its policy don't change.
+- A worker can't see where a navigation came from, so the shell does
+  the part of admission the server did: it shows the copy only as the
+  Home Screen app (`navigator.standalone`) with no referrer or its own
+  origin's, and reads nothing from the URL's fragment. Otherwise it
+  shows nothing local and goes to `/`, which the server admits or
+  refuses as today.
+
+**The copy.** One IndexedDB database, never deleted, only written in
+transactions. It holds the snapshot's bytes as the server sent them,
+when they were last proved current, and an erase generation. Every
+writer reads the generation when it starts and compares it inside its
+transaction, so a late answer or a second window can't put back what an
+erase removed. Erasing is one transaction: remove the rows, advance the
+generation. The phone's own "erase this phone's copy" does that and
+keeps the shell, which holds no mail, so the next launch can say it has
+nothing saved and needs a connection.
+
+**The check-in.** One authenticated, `no-store` GET the shell makes on
+every launch after it has painted, on every return, and with each
+stream hello. Its answer is a versioned JSON object, and only a
+well-formed one is acted on:
+
+| Answer | The shell |
+|---|---|
+| current, with the SHA-256 of the snapshot the server would send now, the reset number and the oldest shell version it supports | compares all three (below) |
+| no session, said in so many words | removes the copy and the shell, goes to `/` to pair |
+| 404, and a 404 for the worker script too, both from pneu (`Pneu-Instance`) | a rollback: removes the copy and the shell, unregisters, goes to `/` |
+| anything else: no answer, a redirect, another status, a body it can't parse | nothing is removed; the copy stays for reading and nothing can be acted on |
+
+- **The hash.** The stored bytes hash to it: the copy is the server's
+  and current, and its 7 days start again. They don't: fetch the
+  snapshot. This is what a label alone couldn't give: page script can
+  write the store, labels included, but it can't make the server vouch
+  for rows it invented.
+- **The reset number.** `pneu phone reset` advances a number kept with
+  the phone's record. A shell that sees a number other than the one it
+  recorded removes the copy, the shell and its worker and goes to `/`;
+  a fresh shell records the number it first sees. Nothing is consumed:
+  an interrupted cleanup, or WebKit's parallel request, leaves the
+  number where it was and the next launch finishes the job. The reset
+  an online navigation gets through `Clear-Site-Data` stays as it is.
+- **The oldest supported shell.** A shell older than it retires as on a
+  rollback. A version that can't install (a full disk, a broken
+  download) otherwise leaves the old one serving for good.
+
+A removal before TLS has no answer and looks like an outage: the copy
+stays until its 7 days run out. A new pairing starts clean: the response
+that completes pairing carries `Clear-Site-Data` for storage, through
+the writer. An account added or removed at the server changes the
+snapshot's hash, and takes effect at the first contact, not before the
+first paint.
+
+**The snapshot.** One phone-only, authenticated, `no-store` GET outside
+the worker's scope. The list's data comes out of `internal/web/read.go`
+so the page and the snapshot share the merge, the attention order, the
+folds and the account errors. It carries a schema version, the account
+set, the view label taken before the query, sections and folds, and for
+each row its display fields and the message ids the row was built from.
+Strings, rows and total size are bounded. The page validates it on read
+as on write and draws every field as text. A partial result is never
+stored as complete: with an account failing, the last good copy stays,
+with a warning.
+
+**Reconciling.** `resume.js` keeps its one stream. The local rows wait on
+nothing. Each hello and each view event is a check-in; a hash that
+differs fetches a new snapshot, and one that moves during the fetch
+fetches again. A late answer never replaces a newer copy, and rows
+aren't redrawn under a finger, as today.
+
+**Actions.** A row can be acted on only when its snapshot was fetched in
+this page load or proved by hash in it. From there the phone's list
+behaves as today's page does: a sheet sends the ids its row was drawn
+with, one action one request, and the server's rules (`readOnly`, the
+500 ids) are unchanged. A stored copy that hasn't been proved is for
+reading; its sheet says it is checking. A thread opens in today's online
+reader; offline, the row says it needs a connection.
+
+**The 7 days.** Counted from the last check-in that proved the copy,
+stored with it in the same transaction, and checked before paint and on
+every return. A copy past it, or dated in the future, is erased unread.
+It runs only when the app does: a phone that is never opened again
+keeps its copy until iOS reclaims it.
+
+**Not in the trial.** Bodies and parts on the phone, other views, writes
+made offline, sending, background refresh. A cache of opened threads
+comes only after its own review of the body format and of mark-read:
+fetching ahead must never mark a message read.
+
+**From the review.** Taken: the shell's own admission check (1); the
+server vouching for the copy by hash before anything acts on it (2); a
+clean start at pairing, and saying plainly that an account change can't
+beat the first paint (3); the reset as a number that isn't consumed (4);
+erase as a generation every writer checks (5); assets named by hash and
+a reload on a new controller (6); the oldest supported shell (7);
+explicit, versioned check-in answers and a rollback that needs two
+404s (9); two exact worker identities (10); the manifest on the pairing
+page and its admission measured first (11); the 7 days tied to a proved
+copy (12). Not taken: a server-side precondition on `/tag` for
+freshness (8). `/tag` already acts only on the ids a row was drawn with,
+so an old row can't reach mail the user wasn't shown, and today's page
+has the same property with a dead stream; the hole was a row nobody
+vouched for, which the hash closes. And where the review asked for a
+signature over the snapshot, the check-in's hash does the same job with
+no key to keep.
+
+## Build order
+
+1. The shell, its worker, the check-in and the erase paths, on fixture
+   rows behind the real phone listener. Reviewed as one piece with
+   `WorkerGate`, `Checker`, the phone guard and both workers' policies,
+   and `docs/agents/phone.md` rewritten with it.
+2. The snapshot route and the shared list data, compared with the page's
+   output on the same fixtures.
+3. Reconciling and actions.
+4. The owner's iPhone, on a new icon: pair, confirm notifications, live
+   with it.

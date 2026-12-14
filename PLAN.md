@@ -443,6 +443,18 @@ Web Push through to notifications about mail (docs/phone.md's own build
 order, steps 1 to 5; each "As built" section there says what was taken
 and why). A session picking this up starts here.
 
+**Local inbox on the phone** (2026-12-14). The next phone experiment
+is [docs/phone-local.md](docs/phone-local.md). Its step 0 is built: the
+launch lab (`scripts/phonelab`, `internal/phonelab`), invented rows
+opened three ways from the Home Screen, each load timing itself. Three
+sittings on the owner's iPhone say go for the worker design and close
+the browser-cache route (the doc has the numbers). Its four decisions
+are taken and the design has had its Codex review, folded in. Next is
+its build step 1, started from that doc's "The design" and "Build
+order". The
+push-only worker rules above and in docs/agents/phone.md still describe
+the shipped app.
+
 **The inbox pass** (docs/inbox.md, decided 2026-12-13 after a day of
 living on the phone) is built, reviewed and running, all five pieces,
 2026-12-13: the GitHub rule tells a bot from a person and an event from

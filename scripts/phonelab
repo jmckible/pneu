@@ -1,0 +1,11 @@
+#!/bin/bash
+# Run the launch lab (docs/phone-local.md, step 0): invented rows, opened
+# three ways from an iPhone's Home Screen, each page timing itself.
+#
+#   scripts/phonelab [-listen 127.0.0.1:7399] [-out FILE] [-trace]
+#
+# It listens on loopback and takes commands at this terminal. For a phone,
+# run `tailscale serve --https=8443 7399` in a second one while it runs.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+exec go run ./internal/phonelab/cmd/phonelab "$@"
