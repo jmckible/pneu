@@ -80,51 +80,51 @@ const (
 	unwrapSlack = 25
 )
 
-// keepLineRE is a line that starts a list item, a table row or a quote.
-var keepLineRE = regexp.MustCompile(`^(?:[-*+•|>]|[0-9]+[.)])`)
+var (
+	// keepLineRE is a line that starts a list item, a table row or a quote.
+	keepLineRE = regexp.MustCompile(`^(?:[-*+•|>]|\p{Nd}+[.)])`)
+	// headerNameRE is a line that starts with a reply header's name, as
+	// mail programs write it.
+	headerNameRE = regexp.MustCompile(`^(?:From|Sent|To|Cc|CC|Bcc|BCC|Subject|Date|Reply-To|Reply-to):`)
+)
 
 // unwrapLines joins the paragraphs of a body hard-wrapped at a column W
-// (its longest unquoted line of at most unwrapMax characters, at least
-// unwrapMin) back into one line each, and returns the fold's new index.
-// A paragraph (a run of unquoted, non-blank lines) is joined whole or not
-// at all: only with two lines or more, each but its last full (at least
-// W - unwrapSlack long, and the next line's first word wouldn't have fitted
-// on it), and none that keepLine keeps. Nothing from the signature
-// delimiter on is joined. The fold, found on the lines as they came, splits
-// the body in two, each unwrapped on its own.
+// back into one line each, and returns the fold's new index. Only the lines
+// before the fold (found on the lines as they came) are unwrapped, and W is
+// their longest unquoted line of at most unwrapMax characters that holds no
+// URL and has a letter or digit; nothing is unwrapped unless W is at least
+// unwrapMin. A paragraph (a run of unquoted, non-blank lines) is joined
+// whole or not at all: only with two lines or more, none past unwrapMax,
+// each but its last full (at least W - unwrapSlack long, and the next
+// line's first word wouldn't have fitted on it), none that keepLine keeps,
+// and not directly above a bare link. Nothing from the signature delimiter
+// on is joined.
 func unwrapLines(lines []textLine, fold int) ([]textLine, int) {
+	hi := len(lines)
+	if fold >= 0 {
+		hi = fold
+	}
 	w := 0
-	for _, l := range lines {
-		if n := runeLen(l.text); l.depth == 0 && n <= unwrapMax {
+	for _, l := range lines[:hi] {
+		if n := runeLen(l.text); l.depth == 0 && n <= unwrapMax && !urlRE.MatchString(l.text) && hasAlnum(l.text) {
 			w = max(w, n)
 		}
 	}
 	if w < unwrapMin {
 		return lines, fold
 	}
-	sig := len(lines)
-	for i, l := range lines {
+	sig := hi
+	for i, l := range lines[:hi] {
 		if l.depth == 0 && strings.TrimRightFunc(l.text, unicode.IsSpace) == "--" {
 			sig = i
 			break
 		}
 	}
-	if fold < 0 {
-		return unwrapRange(lines, 0, len(lines), sig, w), fold
-	}
-	out := unwrapRange(lines, 0, fold, sig, w)
-	f := len(out)
-	return append(out, unwrapRange(lines, fold, len(lines), sig, w)...), f
-}
-
-// unwrapRange is unwrapLines on lines[lo:hi], sig and the lines past hi
-// read from the whole body.
-func unwrapRange(lines []textLine, lo, hi, sig, w int) []textLine {
 	para := func(i int) bool {
-		return i < hi && i < sig && lines[i].depth == 0 && strings.TrimSpace(lines[i].text) != ""
+		return i < sig && lines[i].depth == 0 && !blank(lines[i].text)
 	}
 	var out []textLine
-	for i := lo; i < hi; {
+	for i := 0; i < hi; {
 		if !para(i) {
 			out = append(out, lines[i])
 			i++
@@ -147,7 +147,11 @@ func unwrapRange(lines []textLine, lo, hi, sig, w int) []textLine {
 		}
 		i = j
 	}
-	return out
+	if fold < 0 {
+		return out, fold
+	}
+	f := len(out)
+	return append(out, lines[fold:]...), f
 }
 
 // joinable says whether the paragraph lines[i:j] was wrapped at w.
@@ -156,13 +160,16 @@ func joinable(lines []textLine, i, j, w int) bool {
 		return false
 	}
 	for k := i; k < j; k++ {
-		if keepLine(lines[k].text) {
+		n := runeLen(lines[k].text)
+		if n > unwrapMax || keepLine(lines[k].text) {
 			return false
 		}
 		if k < j-1 {
-			n := runeLen(lines[k].text)
-			next, _, _ := strings.Cut(lines[k+1].text, " ")
-			if n < w-unwrapSlack || n+1+runeLen(next) <= w {
+			next := lines[k+1].text
+			if e := strings.IndexFunc(next, unicode.IsSpace); e >= 0 {
+				next = next[:e]
+			}
+			if n < w-unwrapSlack || n+1+utf8.RuneCountInString(next) <= w {
 				return false
 			}
 		}
@@ -170,7 +177,7 @@ func joinable(lines []textLine, i, j, w int) bool {
 	// A line that is only a link takes its words from the line above it
 	// (actions.js textPick), which therefore stays as it came.
 	for k := j; k < len(lines); k++ {
-		if strings.TrimSpace(lines[k].text) == "" {
+		if blank(lines[k].text) {
 			continue
 		}
 		t := lines[k].text
@@ -183,16 +190,54 @@ func joinable(lines []textLine, i, j, w int) bool {
 }
 
 // keepLine is an unquoted line that is never joined: one that starts with
-// whitespace, a list marker, '|' or '>'; that has a tab or two spaces
-// inside it; that has no letter or digit; or that holds a URL, whose line
-// the app's pick of a message's link reads (actions.js textPick).
+// whitespace, a list marker, '|', '>' or a reply header's name; that has a
+// tab inside it, or a run of two spaces or more other than a typist's two
+// between sentences; that has no letter or digit; or that holds a URL,
+// whose line the app's pick of a message's link reads (actions.js
+// textPick). The URL is looked for in the line as linkify will see it.
 func keepLine(s string) bool {
-	if r, _ := utf8.DecodeRuneInString(s); unicode.IsSpace(r) || keepLineRE.MatchString(s) {
+	if r, _ := utf8.DecodeRuneInString(s); unicode.IsSpace(r) || keepLineRE.MatchString(s) || headerNameRE.MatchString(s) {
+		return true
+	}
+	if urlRE.MatchString(s) || !hasAlnum(s) {
 		return true
 	}
 	t := strings.TrimRightFunc(s, unicode.IsSpace)
-	return strings.ContainsAny(t, "\t") || strings.Contains(t, "  ") || urlRE.MatchString(t) ||
-		!strings.ContainsFunc(t, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+	if strings.ContainsRune(t, '\t') {
+		return true
+	}
+	for i := 0; i < len(t); {
+		if t[i] != ' ' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(t) && t[j] == ' ' {
+			j++
+		}
+		if j-i > 1 {
+			r, _ := utf8.DecodeRuneInString(t[j:])
+			if j-i > 2 || strings.IndexByte(".!?", t[i-1]) < 0 || !unicode.IsLetter(r) {
+				return true
+			}
+		}
+		i = j
+	}
+	return false
+}
+
+// blank says whether s is blank as the app's pick of a message's link
+// reads it (actions.js textPick, JavaScript's \s): nothing but Unicode's
+// white space less U+0085, and U+FEFF.
+func blank(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return r != '\ufeff' && (r == '\u0085' || !unicode.IsSpace(r))
+	})
+}
+
+// hasAlnum says whether s has a letter or a digit.
+func hasAlnum(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // runeLen is s's length in characters, its trailing whitespace left out.

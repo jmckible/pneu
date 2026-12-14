@@ -331,7 +331,8 @@ func TestRenderTextUnwrapEscaping(t *testing.T) {
 }
 
 // The fold is found on the lines as they came: with the option on it
-// starts at the same logical line, and each side is unwrapped on its own.
+// starts at the same logical line, only what is above it is unwrapped,
+// and nothing from it on is joined.
 func TestRenderTextUnwrapFold(t *testing.T) {
 	const open = `<details class="qfold"><summary title="Show quoted text">···</summary>`
 	lodge, weather := wrapAt(lodgePara, 72), wrapAt(weatherPara, 72)
@@ -339,7 +340,9 @@ func TestRenderTextUnwrapFold(t *testing.T) {
 		{"attribution", weather + "\n\nOn Wed, 07 Oct 2026 11:53:00 -0700, Owen Pryce wrote:\n> " + strings.ReplaceAll(lodge, "\n", "\n> ") + "\n",
 			weatherPara + "\n", "\nOn Wed, 07 Oct 2026 11:53:00 -0700, Owen Pryce wrote:\n"},
 		{"outlook copy", weather + "\n\n-----Original Message-----\nFrom: Owen Pryce\nSent: Wednesday\n\n" + lodge + "\n",
-			weatherPara + "\n", "\n-----Original Message-----\nFrom: Owen Pryce\nSent: Wednesday\n\n" + html.EscapeString(lodgePara) + "\n"},
+			weatherPara + "\n", "\n-----Original Message-----\nFrom: Owen Pryce\nSent: Wednesday\n\n" + html.EscapeString(lodge) + "\n</details>"},
+		{"attribution under a full line", weather + "\nOn Wed, 07 Oct 2026 11:53:00 -0700, Owen Pryce wrote:\n> " + strings.ReplaceAll(lodge, "\n", "\n> ") + "\n",
+			weatherPara + "\n", "On Wed, 07 Oct 2026 11:53:00 -0700, Owen Pryce wrote:\n"},
 	} {
 		on, off := string(renderText(c.in, false, false, true, true)), string(renderText(c.in, false, false, true, false))
 		bOn, aOn, ok1 := strings.Cut(on, open)
@@ -362,12 +365,10 @@ func TestRenderTextUnwrapFold(t *testing.T) {
 // message's body (its format unknown) and a flowed body don't.
 func TestAnalyzeUnwrap(t *testing.T) {
 	lodge, weather := wrapAt(lodgePara, 72), wrapAt(weatherPara, 72)
-	file := func(ct string) []string {
+	// file is a message file whose header is a From: field and then h.
+	file := func(h string) []string {
 		p := filepath.Join(t.TempDir(), "m")
-		h := "From: a@x.example\n"
-		if ct != "" {
-			h += "Content-Type: " + ct + "\n"
-		}
+		h = "From: a@x.example\n" + h
 		if err := os.WriteFile(p, []byte(h+"\n"+lodge+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -382,17 +383,21 @@ func TestAnalyzeUnwrap(t *testing.T) {
 		m    *notmuch.Message
 		want string
 	}{
-		{"known plain", single(file("text/plain; charset=utf-8")), string(RenderText(lodgePara+"\n", false, false))},
+		{"known plain", single(file("Content-Type: text/plain; charset=utf-8\n")), string(RenderText(lodgePara+"\n", false, false))},
 		{"no Content-Type", single(file("")), string(RenderText(lodgePara+"\n", false, false))},
-		{"flowed", single(file("text/plain; format=flowed")), string(RenderText(lodge+"\n", true, false))},
+		{"flowed", single(file("Content-Type: text/plain; format=flowed\n")), string(RenderText(lodge+"\n", true, false))},
 		{"no file", single(nil), plain},
 		{"unreadable file", single([]string{filepath.Join(t.TempDir(), "gone")}), plain},
-		{"inline part", &notmuch.Message{Filename: file("multipart/mixed; boundary=b"), Body: []notmuch.Part{{
+		{"a malformed field after it", single(file("Content-Type: text/plain\nnot a header field\n")), plain},
+		{"an invalid Content-Type", single(file("Content-Type: text/plain; charset\n")), plain},
+		{"an empty Content-Type", single(file("Content-Type:\n")), plain},
+		{"two Content-Types", single(file("Content-Type: text/plain\nContent-Type: text/plain; format=flowed\n")), plain},
+		{"inline part", &notmuch.Message{Filename: file("Content-Type: multipart/mixed; boundary=b\n"), Body: []notmuch.Part{{
 			ID: 1, ContentType: "multipart/mixed", Children: []notmuch.Part{
 				{ID: 2, ContentType: "text/plain", Content: lodge + "\n", HasContent: true},
 				{ID: 3, ContentType: "text/plain", Content: weather + "\n", HasContent: true},
 			}}}}, plain + "\n" + string(RenderText(weather+"\n", false, false))},
-		{"forward", &notmuch.Message{Filename: file("multipart/mixed; boundary=b"), Body: []notmuch.Part{{
+		{"forward", &notmuch.Message{Filename: file("Content-Type: multipart/mixed; boundary=b\n"), Body: []notmuch.Part{{
 			ID: 1, ContentType: "multipart/mixed", Children: []notmuch.Part{
 				{ID: 2, ContentType: "text/plain", Content: lodge + "\n", HasContent: true},
 				{ID: 3, ContentType: "message/rfc822", Messages: []notmuch.Embedded{{
@@ -447,5 +452,124 @@ func TestThreadUnwrap(t *testing.T) {
 	}
 	if f := fold(desk); f == "" || f != fold(phone) {
 		t.Errorf("the fold differs:\ndesk  %q\nphone %q", f, fold(phone))
+	}
+}
+
+// flowedParams knows the format only from a header read to its end with
+// no Content-Type or exactly one, valid and nonempty; flowed and delsp are
+// what they always were, from the first Content-Type.
+func TestFlowedParamsKnown(t *testing.T) {
+	for _, c := range []struct {
+		name, raw            string
+		flowed, delsp, known bool
+	}{
+		{"plain", "Content-Type: text/plain; charset=utf-8\n\nbody\n", false, false, true},
+		{"flowed", "Content-Type: text/plain; format=flowed; delsp=yes\n\nbody\n", true, true, true},
+		{"none", "From: a@x.example\n\nbody\n", false, false, true},
+		{"none, header cut short", "From: a@x.example", false, false, false},
+		{"cut short", "Content-Type: text/plain; format=flowed; delsp=yes", true, true, false},
+		{"a malformed field after it", "Content-Type: text/plain; format=flowed; delsp=yes\nnot a header field\n\nbody\n", true, true, false},
+		{"a malformed field first", "not a header field\nContent-Type: text/plain\n\nbody\n", false, false, false},
+		{"empty", "Content-Type:\n\nbody\n", false, false, false},
+		{"invalid", "Content-Type: text/plain; charset\n\nbody\n", false, false, false},
+		{"not text/plain", "Content-Type: text/html\n\nbody\n", false, false, false},
+		{"two, plain first", "Content-Type: text/plain\nContent-Type: text/plain; format=flowed\n\nbody\n", false, false, false},
+		{"two, flowed first", "Content-Type: text/plain; format=flowed\nContent-Type: text/plain\n\nbody\n", true, false, false},
+	} {
+		p := filepath.Join(t.TempDir(), "m")
+		if err := os.WriteFile(p, []byte(c.raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if f, d, k := flowedParams(p); f != c.flowed || d != c.delsp || k != c.known {
+			t.Errorf("%s: got %v %v %v, want %v %v %v", c.name, f, d, k, c.flowed, c.delsp, c.known)
+		}
+	}
+}
+
+// fill is exactly n characters of four-letter words.
+func fill(n int) string {
+	s := strings.TrimSpace(strings.Repeat("abcd ", n/5))
+	for len(s) < n {
+		s += "x"
+	}
+	return s
+}
+
+// The unwrapping's rules one at a time, each beside a paragraph that sets
+// W at 72 and joins.
+func TestRenderTextUnwrapRules(t *testing.T) {
+	set, setJoined := fill(72)+"\n"+fill(70)+"\nend", fill(72)+" "+fill(70)+" end"
+	feff, nbsp, emsp, one := string(rune(0xfeff)), string(rune(0xa0)), string(rune(0x2003)), string(rune(0x661))
+	link := "https://larchlodge.example/contracts/2026/november-offsite/sign?ref=kai&n="
+	link += strings.Repeat("7", 78-len(link))
+	confirm := wrapAt("Confirm the booking with the button below so we can hold the cabins for your group through the weekend.", 72)
+	from := "From: Owen Pryce <owen.pryce@"
+	from += strings.Repeat("r", 68-len(from)-len(".example>")) + ".example>"
+	// in is unwrapped to want; with W, set goes first and joins.
+	type tc struct {
+		name, in, want string
+		w              bool
+	}
+	same := func(name, in string) tc { return tc{name, in, in, true} }
+	joins := func(name, in, want string) tc { return tc{name, in, want, true} }
+	cases := []tc{
+		// The column's bounds.
+		{"W exactly 60", fill(60) + "\n" + fill(60) + "\nend", fill(60) + " " + fill(60) + " end", false},
+		{"W 59", fill(59) + "\n" + fill(59) + "\nend", fill(59) + "\n" + fill(59) + "\nend", false},
+		{"W exactly 80", fill(80) + "\n" + fill(80) + "\nend", fill(80) + " " + fill(80) + " end", false},
+		same("a line of 81 neither sets W nor joins", fill(81)+"\n"+fill(81)+"\nend"),
+		same("long records", fill(100)+"\n"+fill(120)),
+		// A full line.
+		joins("W - 25 long", fill(47)+"\n"+strings.Repeat("y", 25)+" end", fill(47)+" "+strings.Repeat("y", 25)+" end"),
+		same("W - 26 long", fill(46)+"\n"+strings.Repeat("y", 26)+" end"),
+		same("the next word fits", fill(65)+"\nyyyyyy end"),
+		joins("the next word doesn't fit", fill(65)+"\nyyyyyyy end", fill(65)+" yyyyyyy end"),
+		{"the next word ends at Unicode white space", fill(65) + "\n" + fill(65) + "\nend\n\n" + fill(60) + "\ngo" + emsp + "home",
+			fill(65) + " " + fill(65) + " end\n\n" + fill(60) + "\ngo" + emsp + "home", false},
+		// Quoted lines don't set W.
+		{"a quoted line longer than W", "> " + fill(78) + "\n\n" + fill(64) + "\n" + fill(64) + "\nend",
+			"> " + fill(78) + "\n\n" + fill(64) + " " + fill(64) + " end", false},
+		{"a quoted line would make W", "> " + fill(60) + "\n\n" + fill(59) + "\nabcdefgh end",
+			"> " + fill(60) + "\n\n" + fill(59) + "\nabcdefgh end", false},
+		// Kept lines.
+		joins("no marker", wrapAt("x "+weatherPara, 72), "x "+weatherPara),
+		same("Unicode digits", fill(71)+"\n"+one+". Depart at nine"),
+		joins("a word where the marker was", fill(71)+"\nDepart at nine", fill(71)+" Depart at nine"),
+		same("the URL as linkify sees it", fill(62)+" https://"+nbsp+"\nnext words here"),
+		joins("a typist's sentence spacing", fill(30)+".  Then "+fill(32)+"\n"+fill(30)+"!  And "+fill(33)+"\nend?  Yes.",
+			fill(30)+".  Then "+fill(32)+" "+fill(30)+"!  And "+fill(33)+" end?  Yes."),
+		same("two spaces after a colon", fill(71)+"\nName:  Kai Larsen"),
+		same("two spaces after a colon, a number", fill(71)+"\nAmount:  12"),
+		same("three spaces after a sentence", fill(71)+"\nDone.   Then more"),
+		same("two spaces after a sentence, a digit", fill(71)+"\nDone.  12 people"),
+		same("two spaces after a comma", fill(30)+",  "+fill(38)+"\nend"),
+		same("a reply's headers", from+"\nSent: Thursday, December 10, 2026, at 8:21 AM\nTo: Kai\nSubject: November offsite"),
+		// A link's line, and the words above a bare link.
+		same("a blank line of U+FEFF above a bare link", "If you need help making changes please ask us before this Friday.\nConfirm booking\n\n"+feff+"\n\nhttps://a.example\nMore: https://b.example"),
+		{"links and rules don't set W", wrapAt(lodgePara, 72) + "\n\n" + confirm + "\n\n" + link + "\n\n" + strings.Repeat("=", 78) + "\n\n" + wrapAt(weatherPara, 72),
+			lodgePara + "\n\n" + confirm + "\n\n" + link + "\n\n" + strings.Repeat("=", 78) + "\n\n" + weatherPara, false},
+	}
+	for _, m := range []string{"*", "+", "|", "1.", "1)", "•", "-"} {
+		cases = append(cases, same("marker "+m, wrapAt(m+" "+weatherPara, 72)))
+	}
+	for _, h := range []string{"From", "Sent", "To", "Cc", "Bcc", "Subject", "Date", "Reply-To"} {
+		cases = append(cases, same(h+":", fill(71)+"\n"+h+": Owen"))
+	}
+	if len(link) != 78 || len(from) != 68 {
+		t.Fatalf("fixtures: link %d, from %d", len(link), len(from))
+	}
+	for _, c := range cases {
+		in, want := c.in+"\n", c.want+"\n"
+		if c.w {
+			in, want = set+"\n\n"+in, setJoined+"\n\n"+want
+		}
+		if got, w := string(renderText(in, false, false, false, true)), string(RenderText(want, false, false)); got != w {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, w)
+		}
+	}
+	// A reply's headers are the fold, and nothing from it on is joined.
+	in := "OK\n" + from + "\nSent: Thursday, December 10, 2026, at 8:21 AM\n"
+	if got, want := string(renderText(in, false, false, true, true)), string(renderText(in, false, false, true, false)); got != want || !strings.Contains(got, "qfold") {
+		t.Errorf("headers at the fold:\n got %q\nwant %q", got, want)
 	}
 }

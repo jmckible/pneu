@@ -261,9 +261,9 @@ func findPart(m *notmuch.Message, n int) *notmuch.Part {
 	return found
 }
 
-// flowedParams reads the message file's top-level Content-Type. known:
-// the file was read and is text/plain, by its header or, with none in a
-// header read whole, by default.
+// flowedParams reads the message file's top-level Content-Type, the first
+// one. known: the header was read to its end without error and holds no
+// Content-Type field or exactly one, valid, nonempty and text/plain.
 func flowedParams(filename string) (flowed, delsp, known bool) {
 	f, err := os.Open(filename)
 	if err != nil {
@@ -274,15 +274,15 @@ func flowedParams(filename string) (flowed, delsp, known bool) {
 	if err != nil && len(h) == 0 {
 		return false, false, false
 	}
-	ct := h.Get("Content-Type")
-	if ct == "" {
+	cts := h["Content-Type"]
+	if len(cts) == 0 {
 		return false, false, err == nil
 	}
-	mt, params, perr := mime.ParseMediaType(ct)
+	mt, params, perr := mime.ParseMediaType(cts[0])
 	if perr != nil || mt != "text/plain" {
 		return false, false, false
 	}
-	return strings.EqualFold(params["format"], "flowed"), strings.EqualFold(params["delsp"], "yes"), true
+	return strings.EqualFold(params["format"], "flowed"), strings.EqualFold(params["delsp"], "yes"), err == nil && len(cts) == 1
 }
 
 var gmailIDRE = regexp.MustCompile(`^[0-9a-f]{8,}$`)

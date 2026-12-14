@@ -346,34 +346,56 @@ becomes `template.HTML`. The desk's output doesn't change, and
 - **Which bodies.** Only a message's own top-level text body, where
   mail.go knows whether it is format=flowed, and only when it isn't: the
   option goes from `messageView` through `analyzeFold` to that one
-  `renderText` call, and is set only for the phone's page. An inline
-  text part, a forwarded message's text and a body whose format isn't
-  known are left as they are.
-- **The column** W is the longest unquoted line of the body of at most
-  80 characters. Nothing is unwrapped unless W is at least 60.
+  `renderText` call, and is set only for the phone's page. The format is
+  known only when the file's header was read to its end without error
+  and holds no Content-Type field, or exactly one that is valid,
+  nonempty and text/plain (`flowedParams`); a header cut short, a
+  malformed field anywhere in it, an empty Content-Type or two of them
+  leave it unknown. An inline text part, a forwarded message's text and
+  a body whose format isn't known are left as they are.
+- **Lengths** are counted in characters, trailing whitespace left out.
+- **The column** W is the longest unquoted line above the fold of at
+  most 80 characters, leaving out a line that holds a URL and one with
+  no letter or digit (a rule). Nothing is unwrapped unless W is at least
+  60.
 - **A full line** is an unquoted line at least W - 25 long that the next
   line's first word wouldn't have fitted on (its length, a space and
-  that word are longer than W).
+  that word are longer than W). The word ends at the first Unicode
+  white space.
 - **A paragraph is unwrapped whole or not at all.** A paragraph is a run
-  of unquoted, non-blank lines. It is joined, each line to the next
-  with one space, only if it has at least two lines, every line but its
-  last is full, and no line in it is one of these: it starts with
-  whitespace, a list marker (`-`, `*`, `+`, `•`, digits then `.` or
-  `)`), `|` or `>`; it has a tab or a run of two spaces inside it; it
-  has no letter or digit; it holds a URL (the app's pick of a message's
-  link reads the words on a link's own line, actions.js `textPick`, so a
-  link's line is never changed). So an address, a list, verse, code, a
-  table and a sign-off run on under a paragraph keep their lines: one
-  short line in the middle leaves the paragraph alone.
-- Nothing from the signature delimiter (`-- `) on is joined, and no
+  of unquoted lines that aren't blank, blank as `textPick` in actions.js
+  reads it (JavaScript's white space, U+FEFF included). It is joined,
+  each line to the next with one space, only if it has at least two
+  lines, none longer than 80, every line but its last is full, and no
+  line in it is one of these: it starts with whitespace, a list marker
+  (`-`, `*`, `+`, `•`, Unicode decimal digits then `.` or `)`), `|`,
+  `>` or a reply header's name (`From:`, `Sent:`, `To:`, `Cc:`, `Bcc:`,
+  `Subject:`, `Date:`, `Reply-To:`, as mail programs write them); it has
+  a tab inside it, or a run of two spaces or more other than exactly
+  two after `.`, `!` or `?` and before a letter (a typist's sentence
+  spacing; `Name:  value` keeps its line); it has no letter or digit; it
+  holds a URL, looked for in the line as `linkify` will see it (the
+  app's pick of a message's link reads the words on a link's own line,
+  actions.js `textPick`, so a link's line is never changed). Nor is a
+  paragraph joined when the next line that isn't blank is an unquoted
+  bare link, whose words `textPick` takes from the line above it. So an
+  address, a list, verse, code, a table, a reply's headers and a
+  sign-off run on under a paragraph keep their lines: one short line in
+  the middle leaves the paragraph alone.
+- Nothing from the signature delimiter on is joined (`--`, its trailing
+  space stripped, so a delimiter that lost it still counts), and no
   quoted line.
-- **The fold** (`foldStart`) is found on the lines as they came; the
-  part before it and the part after are unwrapped separately and the
-  fold's index is the first part's new length.
+- **The fold** (`foldStart`) is found on the lines as they came, and
+  nothing from it on is joined: only the part before it is unwrapped,
+  and the fold's index is that part's new length.
 - A plain-text body is set in the system font at `--t-body` on the
   phone, `pre-wrap` as now. An HTML mail is drawn as its sender set it:
   the frame's own default size (mailframe.js, 14px) doesn't follow Text
   Size. Not ruled; the frame's stylesheet isn't touched here.
+
+Known to get wrong: a one-word sign-off directly under a full last line,
+with no blank line between, joins onto that line, and a line broken after
+a hyphen joins with a space, as "well- known".
 
 ### From the review
 
