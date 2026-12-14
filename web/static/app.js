@@ -285,8 +285,12 @@
       show(row.dataset.url, { history: 'push', focus: 'thread' });
       return;
     }
+    // The phone opens only a thread path as the server makes one, and
+    // leaves nothing in the tab for any other.
+    var to = touch ? tri.threadPath(row.dataset.url) : row.dataset.url;
+    if (!to) { flash('This row has no thread to open', 'error'); return; }
     storage(function (s) {
-      var v = { list: location.pathname + location.search, thread: row.dataset.url };
+      var v = { list: location.pathname + location.search, thread: to };
       if (touch) {
         v.at = Date.now(); // the phone's thread page claims it once, at once (claimOpened)
         // The threads under this one, as drawn, for an archive to open next.
@@ -294,7 +298,7 @@
       }
       s.setItem(FROM_KEY, JSON.stringify(v));
     });
-    location.href = row.dataset.url;
+    location.href = to;
   }
 
   // from returns the remembered list for this thread page, if it opened it.
@@ -1444,8 +1448,11 @@
     return inPane(row);
   }
 
-  // A key dropped while the pane's thread was removed and the next one loads.
+  // A key dropped while the pane's thread was removed and the next one
+  // loads. On the phone's advance it says nothing: the toast already
+  // says what was done, and its Undo stays on it.
   function paneBusy() {
+    if (advancing) return true;
     if (!leaving) return false;
     flash('Loading the next thread…');
     return true;
@@ -2516,58 +2523,128 @@
     else location.href = storedView();
   }
 
-  // nextThread is the phone's advance after root's thread left its list
-  // (docs/phone-native.md "Archive opens the next thread"): the next
-  // thread of the list this entry was opened from, in place of this one,
-  // so the entry under it is still the list. It answers whether the page
-  // is going there; with false nothing was replaced and nothing of it is
-  // left in the tab but the toast it may have stored, which the caller
-  // stores again or says here. It goes only when every one holds: the
-  // entry's list, a next thread that answers a HEAD with 200 (three
-  // tried at most), nothing under a finger and this thread still shown,
-  // and the undo entry, the toast and the next thread's handoff all kept
-  // by the tab.
-  var HEAD_MS = 2000;
-  function nextThread(root, undoable, text) {
+  // ---- the phone's advance (docs/phone-native.md "Archive opens the next
+  // thread") ------------------------------------------------------------
+  // advancing: a thread's Archive, Trash or Spam has been said on this
+  // page, toast and Undo, and the page is asking for the next thread to
+  // open in its place. While it is, the strip's writes are refused
+  // (paneBusy) and nothing reloads the page (reloadSoon). NEXT_MS is the
+  // whole ask's time, every HEAD's together; GONE_MS how long a page that
+  // asked to be replaced may still be here before the replace is taken
+  // not to have happened.
+  var advancing = false;
+  var NEXT_MS = 2000;
+  var GONE_MS = 1000;
+
+  // phoneLeft is the phone's way on once root's thread has left its list
+  // by action, undoable its undo entry's id or ''. Without the list this
+  // entry was opened from and a thread under it there, back to the list
+  // (toList). With them, the toast is said here at once and the threads
+  // are asked for in turn: the first that answers 200 opens in this
+  // page's place (go), and with none, back to the list.
+  function phoneLeft(action, root, undoable) {
+    var subject = subjectOf(root.querySelector(':scope > h1'));
+    var text = touch.doneText(tri.label(action), subject);
     var list = openedFrom();
     var st = history.state;
     var next = tri.nextPaths(st && st.next);
     var tries = tri.nextCandidates(next);
-    if (!list || !tries.length || !undoable) return Promise.resolve(false);
-    var here = function () { return T.root === root && !touchHolds(); };
-    var i = 0;
-    function attempt() {
-      if (i >= tries.length || !here()) return Promise.resolve(false);
-      var path = tries[i++];
-      return headOK(path).then(function (ok) { return ok ? go(path) : attempt(); });
+    if (!list || !tries.length || !undoable) {
+      toList(text, undoable, undoable ? undoAction(undoable).undo : null, function () {
+        if (T.root === root) leaving = false;
+        done(action, undoable, subject);
+      });
+      return;
     }
+    done(action, undoable, subject);
+    var undo = statusUndo; // {id, until}: what the next page's toast has left
+    var account = root.dataset.account, thread = root.dataset.thread;
+    var deadline = Date.now() + NEXT_MS;
+    advancing = true;
+    // shows: the page still shows the thread written, narrow (a refetch
+    // draws it in a new element).
+    function shows() {
+      return !!T.root && T.root.dataset.account === account && T.root.dataset.thread === thread && !split;
+    }
+    // undone: the write's entry was taken back since (undo drops it from
+    // the page's own entries first, whatever the tab kept).
+    function undone() { return !pageUndos[undoable]; }
+    // settle ends the advance where the page is: the thread stays, its
+    // toast as it is.
+    function settle() {
+      advancing = false;
+      if (T.root === root || shows()) leaving = false;
+      touchReleased();
+    }
+    function back() {
+      advancing = false;
+      toList(text, undoable, undo, settle);
+    }
+    function ask(i) {
+      if (undone() || !shows()) { settle(); return; }
+      var left = deadline - Date.now();
+      if (i >= tries.length || !(left > 0)) { back(); return; }
+      headOK(tries[i], left).then(function (ok) {
+        if (ok) go(tries[i]);
+        else ask(i + 1);
+      });
+    }
+    // go runs as the 200 arrives, all of it at once.
     function go(path) {
-      if (!here() || openedFrom() !== list) return false;
-      var kept = loadStack().some(function (e) { return e.id === undoable; });
-      if (!kept || !flashLater(text, 0, '', undoAction(undoable).undo)) return false;
+      var step = tri.advanceStep({ undone: undone(), moved: !shows(), held: touchHolds(), hidden: document.visibilityState === 'hidden' });
+      if (step === 'list') { back(); return; }
+      if (step !== 'go') { settle(); return; }
       var h = tri.handoff(list, next, path, Date.now());
       var json = h && JSON.stringify(h);
-      if (!json || storage(function (s) { s.setItem(FROM_KEY, json); return s.getItem(FROM_KEY) === json; }) !== true) {
-        storage(function (s) { s.removeItem(FROM_KEY); });
-        return false;
-      }
       var to = tri.threadPath(path);
-      if (!to) return false;
-      location.replace(to);
-      return true;
+      if (!keptUndo(undoable) || !flashLater(text, 0, '', undo) || !json || !to ||
+          storage(function (s) { s.setItem(FROM_KEY, json); return s.getItem(FROM_KEY) === json; }) !== true) {
+        forget();
+        settle();
+        return;
+      }
+      try {
+        location.replace(to);
+      } catch (e) {
+        forget();
+        settle();
+        return;
+      }
+      setTimeout(function () {
+        storage(function (s) { if (s.getItem(FROM_KEY) === json) s.removeItem(FROM_KEY); });
+        settle();
+      }, GONE_MS);
     }
-    return attempt();
+    function forget() {
+      storage(function (s) { s.removeItem(FLASH_KEY); s.removeItem(FROM_KEY); });
+    }
+    ask(0);
+  }
+
+  // toList is the phone's way back to the list after a removal: the toast
+  // handed to it, its Undo only with the undo entry the tab kept as well
+  // (read back); when the tab won't keep the one or the other, stay()
+  // keeps the thread open with its Undo here, and Back is the way on.
+  function toList(text, undoable, undo, stay) {
+    if (undoable && !keptUndo(undoable)) { stay(); return; }
+    if (!flashLater(text, 0, '', undoable ? undo : null)) { stay(); return; }
+    leave();
+  }
+
+  // keptUndo: the tab's undo stack has id's entry, as read back.
+  function keptUndo(id) {
+    return !!id && loadStack().some(function (e) { return e && e.id === id; });
   }
 
   // headOK asks whether path, a thread path, is there: a same-origin HEAD
-  // answering 200 within HEAD_MS. A thread page's GET or HEAD marks
-  // nothing read (that is readOnOpen's write); a redirect, an error or no
-  // answer in time is no.
-  function headOK(path) {
+  // answering 200 within ms. A thread page's GET or HEAD marks nothing
+  // read (that is readOnOpen's write); a redirect, an error or no answer
+  // in time is no.
+  function headOK(path, ms) {
     var ctl = typeof AbortController === 'function' ? new AbortController() : null;
     var timer = 0;
     var late = new Promise(function (resolve) {
-      timer = setTimeout(function () { if (ctl) ctl.abort(); resolve(false); }, HEAD_MS);
+      timer = setTimeout(function () { if (ctl) ctl.abort(); resolve(false); }, ms);
     });
     var asked = fetch(path, { method: 'HEAD', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: ctl ? ctl.signal : undefined })
       .then(function (res) { return res.status === 200; }, function () { return false; });
@@ -2601,25 +2678,7 @@
         sectionsMoved(); // a Later or Noise thread beside Inbox: the fold moved
         return;
       }
-      if (touch) {
-        var subject = subjectOf(root.querySelector(':scope > h1'));
-        var text = touch.doneText(tri.label(action), subject);
-        // stay: the toast is said here, Undo and all, and Back is the way
-        // on. So it is when the tab won't keep the toast for the list, and
-        // when a finger is in something the page would be replaced under.
-        var stay = function () {
-          if (T.root === root) leaving = false;
-          done(action, undoable, subject);
-        };
-        if (touchHolds()) { stay(); return; }
-        nextThread(root, undoable, text).then(function (went) {
-          if (went) return;
-          if (touchHolds()) { stay(); return; }
-          if (!flashLater(text, 0, '', undoable ? undoAction(undoable).undo : null)) { stay(); return; }
-          leave();
-        });
-        return;
-      }
+      if (touch) { phoneLeft(action, root, undoable); return; }
       flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
       leave();
     }, function (err) {
@@ -3498,14 +3557,16 @@
   var reloadTimer = 0;
 
   // touchHolds: on the phone, something a finger is in the middle of (a
-  // search being typed, the views, a row's sheet, the attention chooser)
+  // finger down anywhere on the page, a search being typed, the views, a
+  // row's sheet, the attention chooser)
   // that the list drawn again would take away. A reload or a refresh
   // waits for it to close (touchReleased), and then for the write that
   // close may have started, as after a key.
   var touchDeferred = false;
+  var fingers = { ids: Object.create(null), n: 0 }; // below
   function touchHolds() {
     if (!touch) return false;
-    if (touch.active()) return true;
+    if (fingers.n > 0 || touch.active()) return true;
     return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open], dialog#notify[open]');
   }
   function touchReleased() {
@@ -3517,6 +3578,39 @@
       setTimeout(function () { if (split || maxed || sectionsWanted()) refreshList(); else reloadWhenQuiet(); }, 0);
     }
     if (reloadWanted) setTimeout(reloadSoon, 0);
+  }
+
+  // fingers: the phone's touch pointers down on the page now, each from
+  // its pointerdown to its pointerup or pointercancel. A tap's own click
+  // comes after its pointerup, so nothing a tap does finds itself held. A
+  // first finger down (isPrimary) starts the count afresh, and a page
+  // hidden or left lets every finger go, so a lift the page never heard
+  // of holds nothing for long.
+  if (touch) {
+    var letGo = function () {
+      if (!fingers.n) return;
+      fingers.ids = Object.create(null);
+      fingers.n = 0;
+      touchReleased();
+    };
+    document.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'touch') return;
+      if (e.isPrimary) { fingers.ids = Object.create(null); fingers.n = 0; }
+      if (fingers.ids[e.pointerId]) return;
+      fingers.ids[e.pointerId] = true;
+      fingers.n++;
+    }, true);
+    var lift = function (e) {
+      if (!fingers.ids[e.pointerId]) return;
+      delete fingers.ids[e.pointerId];
+      fingers.n--;
+      if (!fingers.n) touchReleased();
+    };
+    document.addEventListener('pointerup', lift, true);
+    document.addEventListener('pointercancel', lift, true);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) letGo(); });
+    window.addEventListener('pagehide', letGo);
+    window.addEventListener('blur', letGo);
   }
 
   // phoneReload is every reload of the phone's page but the user's own
@@ -3532,7 +3626,7 @@
   }
   function reloadSoon() {
     clearTimeout(reloadSoonTimer);
-    if (!reloadWanted || touchHolds()) return;
+    if (!reloadWanted || touchHolds() || advancing) return;
     var wait = Math.max(lastKey, lastTag) + 2000 - Date.now();
     if (inflight > 0) wait = Math.max(wait, 500);
     if (wait > 0) { reloadSoonTimer = setTimeout(reloadSoon, wait); return; }
@@ -4605,6 +4699,7 @@
   // Every list URL a link is made of passes tri.listURL.
   // The tap's note names the threads under the tapped one too (next): the
   // entry keeps them, checked, beside fromList, so a reload keeps both.
+  // Only a page at a thread path as the server makes one claims a note.
   function claimOpened() {
     var st = history.state;
     if (st && typeof st.fromList === 'string') return;
@@ -4612,7 +4707,7 @@
     try { v = JSON.parse(storage(function (s) { return s.getItem(FROM_KEY); })); } catch (e) { /* none */ }
     storage(function (s) { s.removeItem(FROM_KEY); });
     var age = v && typeof v.at === 'number' ? Date.now() - v.at : -1;
-    if (!v || v.thread !== location.pathname || !(age >= 0 && age < tri.FROM_MS)) return;
+    if (!v || !tri.threadPath(location.pathname) || v.thread !== location.pathname || !(age >= 0 && age < tri.FROM_MS)) return;
     if (typeof v.list !== 'string' || tri.listURL(v.list) !== v.list) return;
     history.replaceState(Object.assign({}, st, { fromList: v.list, next: tri.nextPaths(v.next) }), '');
   }

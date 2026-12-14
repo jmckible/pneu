@@ -188,9 +188,10 @@
   // revealType is the transition for the page at path (location.pathname)
   // and search (location.search) as it is revealed at now: 'push' for a
   // thread the handoff names, left within tri.FROM_MS; 'pop' for the list
-  // a thread that hid within POP_MS was opened from; '' for anything
-  // else, which has none.
-  function revealType(path, search, fromJSON, popJSON, now) {
+  // a thread that hid within POP_MS was opened from, when the reveal came
+  // by a traversal (traversed: Back or the edge, not a list opened anew);
+  // '' for anything else, which has none.
+  function revealType(path, search, fromJSON, popJSON, now, traversed) {
     if (typeof path !== 'string') return '';
     if (tri.threadPath(path)) {
       var f = record(fromJSON);
@@ -199,13 +200,35 @@
     if (tri.pathKind(path) !== 'list') return '';
     var p = record(popJSON);
     var here = path + (typeof search === 'string' ? search : '');
-    return p && aList(p.list) && p.list === here && fresh(p.at, now, POP_MS) ? 'pop' : '';
+    return traversed === true && p && aList(p.list) && p.list === here && fresh(p.at, now, POP_MS) ? 'pop' : '';
+  }
+
+  // traversal is whether a reveal came by going back or forward in
+  // history: a document's first reveal by its navigation's type (an
+  // engine that doesn't say is no), a later one (a restore from the
+  // back-forward cache) always.
+  function traversal(first, navType) {
+    return !first || navType === 'back_forward';
+  }
+
+  // pageDy is how far the old main sat below the new one, in px, read off
+  // the page group's keyframes, ty each one's transform's vertical
+  // translation: NaN when the engine doesn't say (fewer than two frames,
+  // or an end without a transform), which the caller takes as can't
+  // tell, never as nothing.
+  function pageDy(frames, ty) {
+    if (!Array.isArray(frames) || frames.length < 2) return NaN;
+    var a = frames[0] && frames[0].transform, b = frames[frames.length - 1] && frames[frames.length - 1].transform;
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return NaN;
+    var dy = ty(a) - ty(b);
+    return isFinite(dy) ? dy : NaN;
   }
 
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, Press: Press,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, revealType: revealType,
+    traversal: traversal, pageDy: pageDy,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = T;
@@ -232,46 +255,61 @@
       pop = s.getItem(POP_KEY);
       s.removeItem(POP_KEY);
     } catch (err) { /* no storage: no type */ }
+    var traversed = traversal(first, navType());
     first = false;
     landed = null;
     var vt = e.viewTransition;
     if (!vt) return;
-    var type = tri ? revealType(location.pathname, location.search, from, pop, Date.now()) : '';
+    var type = tri ? revealType(location.pathname, location.search, from, pop, Date.now(), traversed) : '';
     if (type && vt.types && typeof vt.types.add === 'function' && vt.ready && typeof vt.ready.then === 'function') {
       vt.types.add(type);
       vt.ready.then(function () { level(vt); }, function () { /* skipped */ });
       return;
     }
-    if (typeof vt.skipTransition === 'function') vt.skipTransition();
+    skip(vt);
   });
+
+  // navType is this document's navigation's type, or '' where the engine
+  // doesn't say.
+  function navType() {
+    try {
+      var n = root.performance.getEntriesByType('navigation')[0];
+      return n && typeof n.type === 'string' ? n.type : '';
+    } catch (err) { return ''; }
+  }
+
+  function skip(vt) {
+    if (typeof vt.skipTransition === 'function') vt.skipTransition();
+  }
 
   // level keeps the slide level. The browser moves main's group from
   // where the old main was to where the new one is, and a list scrolled
   // down has its main far above the viewport's top: the slide would
   // sweep down the page with it. So the group is held where the new main
   // is, and the old image put back where it was by the distance between
-  // the two (--page-dy, app.css), read off the group's own keyframes. An
-  // engine that doesn't say them cuts instead.
+  // the two (--page-dy, app.css), read off the group's own keyframes
+  // (pageDy). An engine that doesn't say them cuts instead, where it can
+  // skip; the group is cancelled only on a distance read.
   var GROUP = '::view-transition-group(page)';
   function level(vt) {
     var html = document.documentElement;
     var dy = NaN, g = null;
     try {
       g = document.getAnimations().filter(function (a) { return a.effect && a.effect.pseudoElement === GROUP; })[0] || null;
-      var k = g ? g.effect.getKeyframes() : [];
-      if (k.length >= 2) dy = ty(k[0].transform) - ty(k[k.length - 1].transform);
+      if (g) dy = pageDy(g.effect.getKeyframes(), ty);
     } catch (err) { dy = NaN; }
-    if (!isFinite(dy)) { vt.skipTransition(); return; }
+    if (!g || !isFinite(dy)) { skip(vt); return; }
     g.cancel();
     html.style.setProperty('--page-dy', dy + 'px');
     var done = function () { html.style.removeProperty('--page-dy'); };
     vt.finished.then(done, done);
   }
 
-  // ty is a transform's vertical translation in px.
+  // ty is a transform's vertical translation in px ('none' is none), NaN
+  // for one the engine can't parse.
   function ty(t) {
-    if (t == null || t === '' || t === 'none') return 0;
-    return new DOMMatrixReadOnly(String(t)).m42;
+    if (t === 'none') return 0;
+    try { return new DOMMatrixReadOnly(t).m42; } catch (err) { return NaN; }
   }
 
   // ---- the page ------------------------------------------------------------

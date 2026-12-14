@@ -158,14 +158,43 @@ test('revealType: push for the thread the handoff names, pop for the list the th
   // A path that isn't exactly a thread's gets no push, even named.
   assert.equal(T.revealType('/t/a/1f/', '', from({ thread: '/t/a/1f/' }), null, now), '');
   assert.equal(T.revealType('srcdoc', '', from({ thread: 'srcdoc' }), null, now), '');
-  assert.equal(T.revealType('/later', '', pop(), null, now), '');
-  assert.equal(T.revealType('/later', '', null, pop(), now), 'pop');
-  assert.equal(T.revealType('/search', '?q=from%3Akai', null, pop({ list: '/search?q=from%3Akai' }), now), 'pop');
+  assert.equal(T.revealType('/later', '', pop(), null, now, true), '');
+  assert.equal(T.revealType('/later', '', null, pop(), now, true), 'pop');
+  assert.equal(T.revealType('/search', '?q=from%3Akai', null, pop({ list: '/search?q=from%3Akai' }), now, true), 'pop');
+  // The same list opened anew (a key, a link, the views), not gone back
+  // to: no pop, however fresh the record.
+  for (const t of [false, undefined, null, 'true', 1]) assert.equal(T.revealType('/later', '', null, pop(), now, t), '', String(t));
+  // A push doesn't ask how the page came.
+  assert.equal(T.revealType('/t/a/1f', '', from(), null, now, false), 'push');
   // Another list, a page of it, an old record, a hostile list: none.
   for (const [p, s, r] of [['/', '', pop()], ['/later', '?page=2', pop()], ['/later', '', pop({ at: now - 5000 })],
     ['/later', '', pop({ at: now + 1 })], ['/later', '', pop({ list: '/later', at: null })], ['/compose', '', pop({ list: '/compose' })],
     ['/t/a/1f', '', pop({ list: '/t/a/1f' })], ['/later', '', '{"list":"/later"}'], ['/later', '', 'x']]) {
-    assert.equal(T.revealType(p, s, null, r, now), '', p + s + ' ' + r);
+    assert.equal(T.revealType(p, s, null, r, now, true), '', p + s + ' ' + r);
   }
-  assert.equal(T.revealType(null, '', null, pop(), now), '');
+  assert.equal(T.revealType(null, '', null, pop(), now, true), '');
+});
+
+test('traversal: a first reveal by its navigation\'s type, a later one (a restore) always', () => {
+  assert.equal(T.traversal(true, 'back_forward'), true);
+  for (const t of ['navigate', 'reload', 'prerender', '', undefined, null]) assert.equal(T.traversal(true, t), false, String(t));
+  for (const t of ['back_forward', 'navigate', '']) assert.equal(T.traversal(false, t), true, t);
+});
+
+test('pageDy: the old main\'s distance below the new one off the group\'s keyframes, NaN when they don\'t say', () => {
+  // A stand-in for DOMMatrixReadOnly's m42: translate(0, Npx) or matrix(…, N).
+  const ty = (t) => {
+    if (t === 'none') return 0;
+    const m = /^matrix\((?:[-\d.]+, ){5}([-\d.]+)\)$/.exec(t);
+    return m ? Number(m[1]) : NaN;
+  };
+  const f = (...ts) => ts.map((t) => (t === undefined ? { offset: 0 } : { transform: t }));
+  assert.equal(T.pageDy(f('matrix(1, 0, 0, 1, 0, -900)', 'matrix(1, 0, 0, 1, 0, 64)'), ty), -964);
+  assert.equal(T.pageDy(f('matrix(1, 0, 0, 1, 0, 64)', 'none', 'matrix(1, 0, 0, 1, 0, 64)'), ty), 0);
+  assert.equal(T.pageDy(f('none', 'none'), ty), 0);
+  // No transform at an end, an empty one, one frame, none, garbage: can't tell.
+  for (const k of [f(undefined, 'matrix(1, 0, 0, 1, 0, 64)'), f('matrix(1, 0, 0, 1, 0, 64)', undefined), f(undefined, undefined),
+    f('', ''), f('matrix(1, 0, 0, 1, 0, 64)'), [], null, undefined, f('rotate(oops)', 'none'), [{ transform: 7 }, { transform: 'none' }]]) {
+    assert.ok(Number.isNaN(T.pageDy(k, ty)), JSON.stringify(k));
+  }
 });

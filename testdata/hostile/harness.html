@@ -2978,6 +2978,9 @@ body { margin: 0; font: 13px monospace; }
     const undone = { ok: true, action: 'undo', undid: 'archive', id: 'ef56', account: 'personal', ids: [], changes: ['+inbox'], epoch, gen: 1 };
     const set = { ok: true, action: 'attention', id: 'cd34', account: 'personal', ids: ['h3%40hostile.test'], level: 'later', epoch, gen: 1 };
     const bodies = { '/body/personal/h2@hostile.test': { html: '<!DOCTYPE html><html><body><p>phone</p></body></html>', cids: {} } };
+    // The thread page's own path (run.sh serves it there): a page that
+    // claims a list's tap is at a thread path (options.at).
+    const A1 = '/t/personal/00000000000000a1';
     const run = async (id, html, extra, fn) => {
       const fails = [], skips = [];
       out.textContent = 'pending: page-phone-' + id;
@@ -2986,8 +2989,14 @@ body { margin: 0; font: 13px monospace; }
       try {
         if (P.error) throw new Error(P.error);
         const { W, D } = P;
-        // A row opened is about:blank: no request leaves the frame.
-        for (const li of D.querySelectorAll('li.row')) li.dataset.url = 'about:blank#opened-' + li.dataset.thread;
+        // A row opens a thread path of its own, under c where the
+        // fixture's is under a: nothing the server answers but a 404, and
+        // run.sh counts each one the cases open, so a row opened by
+        // anything but the tap meant to fails the run.
+        for (const li of D.querySelectorAll('li.row')) {
+          const m = /^\/t\/personal\/00000000000000a([0-9])$/.exec(li.dataset.url || '');
+          if (m) li.dataset.url = '/t/personal/00000000000000c' + m[1];
+        }
         const opened = () => P.frame.contentWindow.location.href;
         const row = (n) => D.querySelector('li.row[data-thread="00000000000000a' + n + '"]');
         const at = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
@@ -3056,12 +3065,45 @@ body { margin: 0; font: 13px monospace; }
       if (sheet()) fails.push('the sheet stayed open');
       if (!status().startsWith('Archived: Your pull request was reviewed')) fails.push('the toast says ' + status());
       if (/z to undo/.test(status())) fails.push('the phone\'s toast names a key');
-      // A press lifted before the hold is a tap: it opens the row.
-      // (Lifted at once: the frame's clock here runs in coarse steps, so
-      // a short wait could outlast the hold.)
+    });
+
+    // A press lifted before the hold is a tap: it opens the row, by its
+    // own thread path, and leaves the thread it opens the threads under
+    // it, each a thread path, in order (docs/phone-native.md "Archive
+    // opens the next thread"). (Lifted at once: the frame's clock here
+    // runs in coarse steps, so a short wait could outlast the hold.) The
+    // page opts out of view transitions: it navigates within its origin.
+    const rowA2 = /<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/.exec(listHTML);
+    if (!rowA2) throw new Error('app-phone-list.html has no row a2');
+    const under = [['d1', '//evil.example/t/personal/00000000000000d1'], ['d2', '/t/personal/00000000000000d2'], ['d3', '/t/personal/00000000000000d3?x'],
+      ['d4', 'javascript:top.__pwned=1'], ['d5', '/t/personal/00000000000000d5']]
+      .map(([t, u]) => rowA2[0].replaceAll('00000000000000a2', '00000000000000' + t).replace(/data-url="[^"]*"/, 'data-url="' + u + '"')).join('');
+    const tapList = listHTML.replace(rowA2[0], rowA2[0] + under);
+    await run('tap', tapList, { noTransitions: true }, async ({ W, D, row, tap, opened, fails }) => {
+      if (D.querySelectorAll('li.row').length !== 7) throw new Error('the list has ' + D.querySelectorAll('li.row').length + ' rows');
+      const at = history.length;
       await tap(row(2));
-      await sleep(500);
-      if (opened() !== 'about:blank#opened-00000000000000a2') fails.push('a tap opened ' + opened());
+      await sleep(1500);
+      const u = new URL(opened());
+      if (u.origin !== location.origin || u.pathname !== '/t/personal/00000000000000c2' || u.search) fails.push('a tap opened ' + opened());
+      if (history.length !== at + 1) fails.push('the tap\'s open left history ' + at + ' → ' + history.length + ' entries, not one more');
+      const note = JSON.parse(sessionStorage.getItem('pneu:from') || 'null');
+      if (!note || note.thread !== '/t/personal/00000000000000c2' || note.list !== 'srcdoc' || typeof note.at !== 'number') fails.push('the tap left ' + JSON.stringify(note));
+      else if (JSON.stringify(note.next) !== JSON.stringify(['/t/personal/00000000000000d2', '/t/personal/00000000000000d5'])) fails.push('the tap named next ' + JSON.stringify(note.next));
+    });
+
+    // A row whose own path isn't a thread path as the server makes one,
+    // however it got there: the tap opens nothing, leaves nothing in the
+    // tab, and says so.
+    await run('tap-hostile', listHTML, {}, async ({ W, D, row, tap, opened, status, fails }) => {
+      for (const u of ['//evil.example/t/personal/00000000000000a2', 'about:blank#x', '/t/personal/00000000000000a2?x', 'javascript:top.__pwned=1']) {
+        row(2).dataset.url = u;
+        await tap(row(2));
+        await sleep(400);
+        if (opened() !== 'about:srcdoc') { fails.push(u + ' opened ' + opened()); return; }
+        if (sessionStorage.getItem('pneu:from') !== null) fails.push(u + ' left ' + sessionStorage.getItem('pneu:from'));
+        if (!/no thread to open/.test(status())) fails.push(u + ': the toast says ' + status());
+      }
     });
 
     // A finger that moves, or a page that scrolls under a still one, is a
@@ -3504,7 +3546,7 @@ body { margin: 0; font: 13px monospace; }
     // Back from a thread the list opened: history.back, so the list comes
     // back as it was left, scroll and all. The tap's note is claimed into
     // this history entry as the page loads and is gone from the tab.
-    await run('back', threadHTML, { opened: '/later' }, async ({ W, D, tap, posts, fails }) => {
+    await run('back', threadHTML, { at: A1, opened: '/later' }, async ({ W, D, tap, posts, fails }) => {
       const back = D.querySelector('#bar a.back');
       if (!back || new W.URL(back.href).pathname !== '/later') throw new Error('back: ' + (back && back.href));
       if (!W.history.state || W.history.state.fromList !== '/later') fails.push('history.state ' + JSON.stringify(W.history.state));
@@ -3525,7 +3567,7 @@ body { margin: 0; font: 13px monospace; }
     // long ago vouches for nothing, and the last list remembered is a
     // backslash path a URL parser would take to another host. Back is a
     // plain link to the inbox, on this origin; history is left alone.
-    await run('back-direct', threadHTML, { store: { 'pneu.view': '/\\evil.example/x', 'pneu:from': JSON.stringify({ list: '/later', thread: 'srcdoc', at: 1 }) } },
+    await run('back-direct', threadHTML, { at: A1, store: { 'pneu.view': '/\\evil.example/x', 'pneu:from': JSON.stringify({ list: '/later', thread: A1, at: 1 }) } },
       async ({ W, D, P, tap, fails }) => {
         const back = D.querySelector('#bar a.back');
         const u = back && new W.URL(back.href);
@@ -3541,7 +3583,7 @@ body { margin: 0; font: 13px monospace; }
 
     // A tap's note naming a list a URL parser would take to another host
     // ("/\" reads as "//"): no provenance, and no such link.
-    await run('back-hostile', threadHTML, { opened: '/\\evil.example/later' }, async ({ W, D, tap, fails }) => {
+    await run('back-hostile', threadHTML, { at: A1, opened: '/\\evil.example/later' }, async ({ W, D, tap, fails }) => {
       const back = D.querySelector('#bar a.back');
       const u = back && new W.URL(back.href);
       if (!u || u.origin !== new URL(location.href).origin || u.pathname !== '/') fails.push('back: ' + (back && back.href));
@@ -3563,7 +3605,7 @@ body { margin: 0; font: 13px monospace; }
     {
       const fails = [];
       out.textContent = 'pending: page-phone-handoff';
-      let P = await phonePage(threadHTML, bodies, { frames: true, freshStorage: true, opened: '/', answers: { '/tag': [{ body: ok }] } });
+      let P = await phonePage(threadHTML, bodies, { at: A1, frames: true, freshStorage: true, opened: '/', answers: { '/tag': [{ body: ok }] } });
       try {
         if (P.error) throw new Error(P.error);
         await sleep(1000);
@@ -3607,27 +3649,59 @@ body { margin: 0; font: 13px monospace; }
 
     // Archive opens the next thread (docs/phone-native.md "Archive opens
     // the next thread"): the threads under the tapped row, each a thread
-    // path, are kept in the entry; the first that answers a HEAD with 200
-    // replaces this page, with the undo entry, the toast and the next
-    // thread's handoff kept in the tab. One that answers 404 is passed
-    // over; one that isn't a thread path is never asked for or opened.
-    // The frame goes to the harness server's NEXT (run.sh lets it).
+    // path, are kept in the entry. The toast is said at once, Undo and
+    // all; the first next thread that answers a HEAD with 200, within one
+    // budget for them all, replaces this page (location.replace, so the
+    // list is still the entry under it), with the undo entry, the toast
+    // and the next thread's handoff kept in the tab. One that answers 404
+    // is passed over; one that isn't a thread path is never asked for or
+    // opened. The frame goes to the harness server's NEXT[1], a 404 there,
+    // which run.sh counts. The page is shown (a headless frame reports
+    // itself hidden), and opts out of view transitions: it navigates
+    // within its origin.
     const NEXT = ['/t/personal/00000000000000b1', '/t/personal/00000000000000b2', '/t/personal/00000000000000b3'];
     const heads = (W) => W.__fetches.filter((f) => f.method === 'HEAD').map((f) => f.url);
-    const archiveNext = (extra) => Object.assign({ noTransitions: true, opened: '/later', next: [NEXT[0], '//evil.example/t/personal/00000000000000b9', NEXT[1], NEXT[2]],
+    const archiveNext = (extra) => Object.assign({ at: A1, visible: true, noTransitions: true, opened: '/later', next: [NEXT[0], '//evil.example/t/personal/00000000000000b9', NEXT[1], NEXT[2]],
       answers: { '/tag': [{ body: ok }, { body: undone }], [NEXT[0]]: [{ status: 404, body: {} }], [NEXT[1]]: [{ status: 200, body: {} }] } }, extra);
-    await run('next', threadHTML, archiveNext({}), async ({ W, D, P, tap, fails }) => {
-      if (!W.history.state || JSON.stringify(W.history.state.next) !== JSON.stringify(NEXT)) fails.push('the entry keeps ' + JSON.stringify(W.history.state));
-      let backs = 0;
-      W.history.back = () => { backs++; };
+    // A first next thread whose answer waits for the harness (gate head).
+    const held200 = (extra) => archiveNext(Object.assign({ answers: { '/tag': [{ body: ok }, { body: undone }], [NEXT[0]]: [{ status: 200, body: {}, gate: 'head' }] } }, extra));
+    // mockBack stands history.back in, a list behind this entry.
+    const mockBack = (W) => {
+      const n = { backs: 0 };
+      W.history.back = () => { n.backs++; };
       Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      return n;
+    };
+    // asking: the archive tapped, the first next thread asked for and not
+    // yet answered; the toast is already up, Undo and all.
+    const asking = async ({ W, D, tap, status, fails }) => {
+      await tap(D.querySelector('#strip button[data-act="archive"]'));
+      for (let i = 0; i < 50 && !(W.__gates && W.__gates.head); i++) await sleep(20);
+      if (!W.__gates || !W.__gates.head) throw new Error('the next thread was never asked for: ' + heads(W).join());
+      const st = D.getElementById('status');
+      if (!st || !st.classList.contains('show') || !st.querySelector('button.undo') || !/^Archived/.test(status())) fails.push('while asking, the toast: ' + (st && st.outerHTML.slice(0, 200)));
+    };
+    // stayed: the thread still open here, its toast's Undo on it, nothing
+    // handed on.
+    const stayed = ({ W, D, P, status, fails }, n, said) => {
+      if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
+      if (n.backs) fails.push('history.back ×' + n.backs);
+      const st = D.getElementById('status');
+      if (!st || !st.classList.contains('show') || !(said || /^Archived/).test(status()) || (!said && !st.querySelector('button.undo'))) fails.push('the thread\'s toast: ' + (st && st.outerHTML.slice(0, 200)));
+      for (const k of ['pneu:from', 'pneu:flash']) if (W.sessionStorage.getItem(k) !== null) fails.push(k + ' left: ' + W.sessionStorage.getItem(k));
+    };
+    await run('next', threadHTML, archiveNext({}), async ({ W, D, P, tap, fails }) => {
+      if (!W.history.state || W.history.state.fromList !== '/later' || JSON.stringify(W.history.state.next) !== JSON.stringify(NEXT)) fails.push('the entry keeps ' + JSON.stringify(W.history.state));
+      const n = mockBack(W);
       const fetches = W.__fetches;
+      const entries = history.length;
       const went = new Promise((r) => P.frame.addEventListener('load', r, { once: true }));
       await tap(D.querySelector('#strip button[data-act="archive"]'));
       await Promise.race([went, sleep(6000)]);
-      const at = P.frame.contentWindow.location.pathname;
-      if (at !== NEXT[1]) fails.push('the archive opened ' + at);
-      if (backs) fails.push('history.back ×' + backs);
+      const u = P.frame.contentWindow.location;
+      if (u.origin !== location.origin || u.pathname !== NEXT[1] || u.search) fails.push('the archive opened ' + u.href);
+      if (history.length !== entries) fails.push('the next thread took an entry of its own: ' + entries + ' → ' + history.length + ' (not location.replace)');
+      if (n.backs) fails.push('history.back ×' + n.backs);
       const asked = fetches.filter((f) => f.method === 'HEAD').map((f) => f.url);
       if (asked.join() !== NEXT.slice(0, 2).join()) fails.push('HEAD asked ' + asked.join());
       if (fetches.some((f) => /evil/.test(f.url))) fails.push('a path that is no thread\'s was asked for');
@@ -3635,64 +3709,171 @@ body { margin: 0; font: 13px monospace; }
       const h = JSON.parse(s.getItem('pneu:from') || 'null');
       if (!h || h.list !== '/later' || h.thread !== NEXT[1] || JSON.stringify(h.next) !== JSON.stringify([NEXT[2]])) fails.push('handed the next thread ' + JSON.stringify(h));
       const fl = JSON.parse(s.getItem('pneu:flash') || 'null');
-      if (!fl || !fl.undo || fl.undo.id !== 'ef56' || !/^Archived/.test(fl.text)) fails.push('handed the toast ' + JSON.stringify(fl));
+      if (!fl || !fl.undo || fl.undo.id !== 'ef56' || !/^Archived/.test(fl.text) || !(fl.undo.until - Date.now() > 5000)) fails.push('handed the toast ' + JSON.stringify(fl));
       if (!JSON.parse(s.getItem('pneu:undo') || '[]').some((e) => e && e.id === 'ef56')) fails.push('no undo entry in the tab');
     });
 
-    // The tab won't keep the toast: no advance, and not back to the list
-    // either; the thread stays with its Undo, and nothing is handed on.
-    await run('next-unkept', threadHTML, archiveNext({ refuse: ['pneu:flash'] }), async ({ W, D, P, tap, status, fails }) => {
-      let backs = 0;
-      W.history.back = () => { backs++; };
-      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
-      await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await sleep(2000);
-      if (P.frame.contentWindow.location.href !== 'about:srcdoc') fails.push('the page went to ' + P.frame.contentWindow.location.href);
-      if (backs) fails.push('history.back ×' + backs);
-      const st = D.getElementById('status');
-      if (!st || !st.classList.contains('show') || !st.querySelector('button.undo') || !/^Archived/.test(status())) fails.push('the thread\'s toast: ' + (st && st.outerHTML.slice(0, 200)));
-      if (W.sessionStorage.getItem('pneu:from') !== null) fails.push('a handoff was left: ' + W.sessionStorage.getItem('pneu:from'));
+    // The tab won't keep the toast for the next page, or won't keep the
+    // undo entry its Undo names: no advance, and not back to the list
+    // either; the thread stays with its Undo, which still undoes the
+    // archive by its id, and nothing is handed on.
+    for (const key of ['pneu:flash', 'pneu:undo']) {
+      await run('next-unkept-' + key.slice(5), threadHTML, archiveNext({ refuse: [key] }), async (c) => {
+        const n = mockBack(c.W);
+        await c.tap(c.D.querySelector('#strip button[data-act="archive"]'));
+        await sleep(2000);
+        stayed(c, n);
+        await c.tap(c.D.querySelector('#status button.undo'));
+        await sleep(800);
+        const u = c.posts('/tag').filter((b) => b.get('action') === 'undo');
+        if (u.length !== 1 || u[0].get('id') !== 'ef56') c.fails.push('the Undo posted ' + u.map(String).join(' | '));
+      });
+    }
+    // With no next thread, the way back to the list hands the list a
+    // toast with Undo only when the undo entry is in the tab too: when it
+    // isn't, the thread stays with its Undo.
+    await run('unkept-undo', threadHTML, { at: A1, visible: true, opened: '/later', refuse: ['pneu:undo'] }, async (c) => {
+      const n = mockBack(c.W);
+      await c.tap(c.D.querySelector('#strip button[data-act="archive"]'));
+      await sleep(1500);
+      stayed(c, n);
+      await c.tap(c.D.querySelector('#status button.undo'));
+      await sleep(800);
+      const u = c.posts('/tag').filter((b) => b.get('action') === 'undo');
+      if (u.length !== 1 || u[0].get('id') !== 'ef56') c.fails.push('the Undo posted ' + u.map(String).join(' | '));
     });
 
     // A sheet opened while the next thread is being asked for: nothing is
     // replaced under it. The thread stays with its Undo, the sheet open.
-    await run('next-sheet', threadHTML, archiveNext({ answers: { '/tag': [{ body: ok }], [NEXT[0]]: [{ status: 200, body: {}, gate: 'head' }] } }),
-      async ({ W, D, P, tap, sheet, status, fails }) => {
-        let backs = 0;
-        W.history.back = () => { backs++; };
-        Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
-        await tap(D.querySelector('#strip button[data-act="archive"]'));
-        for (let i = 0; i < 50 && !(W.__gates && W.__gates.head); i++) await sleep(20);
-        if (!W.__gates || !W.__gates.head) throw new Error('the next thread was never asked for: ' + heads(W).join());
-        const asked = Date.now();
-        await tap(D.querySelector('#strip button[data-act="more"]'));
-        if (!sheet()) throw new Error('More opened no sheet');
-        // Answered well inside the page's wait for it (app.js HEAD_MS), so
-        // only the sheet can be what keeps the page where it is.
-        if (Date.now() - asked > 1200) throw new Error('the harness answered the HEAD too late to test anything: ' + (Date.now() - asked) + 'ms');
-        W.__gates.head();
-        await sleep(1500);
-        if (P.frame.contentWindow.location.href !== 'about:srcdoc') fails.push('the page went to ' + P.frame.contentWindow.location.href);
-        if (backs) fails.push('history.back under a sheet ×' + backs);
-        if (!sheet()) fails.push('the sheet was closed');
-        const st = D.getElementById('status');
-        if (!st || !st.querySelector('button.undo') || !/^Archived/.test(status())) fails.push('the thread\'s toast: ' + (st && st.outerHTML.slice(0, 200)));
-        for (const k of ['pneu:from', 'pneu:flash']) if (W.sessionStorage.getItem(k) !== null) fails.push(k + ' left: ' + W.sessionStorage.getItem(k));
-      });
+    await run('next-sheet', threadHTML, held200({}), async (c) => {
+      const { W, D, tap, sheet, fails } = c;
+      const n = mockBack(W);
+      await asking(c);
+      const t0 = Date.now();
+      await tap(D.querySelector('#strip button[data-act="more"]'));
+      if (!sheet()) throw new Error('More opened no sheet');
+      // Answered well inside the ask's time (app.js NEXT_MS), so only the
+      // sheet can be what keeps the page where it is.
+      if (Date.now() - t0 > 1200) throw new Error('the harness answered the HEAD too late to test anything: ' + (Date.now() - t0) + 'ms');
+      W.__gates.head();
+      await sleep(1500);
+      stayed(c, n);
+      if (!sheet()) fails.push('the sheet was closed');
+    });
+
+    // A finger down anywhere on the page when the next thread answers:
+    // nothing is replaced under it, and its lift starts nothing.
+    await run('next-finger', threadHTML, held200({}), async (c) => {
+      const { W, D, fails } = c;
+      const n = mockBack(W);
+      await asking(c);
+      const h1 = D.querySelector('main.thread > h1') || D.body;
+      const r = h1.getBoundingClientRect();
+      const p = { bubbles: true, cancelable: true, composed: true, pointerId: 11, pointerType: 'touch', isPrimary: true, clientX: r.left + 10, clientY: r.top + 5 };
+      h1.dispatchEvent(new W.PointerEvent('pointerdown', Object.assign({ button: 0, buttons: 1 }, p)));
+      W.__gates.head();
+      await sleep(1500);
+      stayed(c, n);
+      h1.dispatchEvent(new W.PointerEvent('pointerup', Object.assign({ button: 0, buttons: 0 }, p)));
+      await sleep(2500);
+      stayed(c, n);
+      if (heads(W).length !== 1) fails.push('HEAD asked ' + heads(W).join());
+    });
+
+    // Undo pressed while the next thread is being asked for: the archive
+    // is taken back, and its answer opens nothing, hands nothing on and
+    // says nothing more; the Undo's own toast stands.
+    await run('next-undo', threadHTML, held200({}), async (c) => {
+      const { W, D, tap, posts, status, fails } = c;
+      const n = mockBack(W);
+      await asking(c);
+      await tap(D.querySelector('#status button.undo'));
+      await sleep(600);
+      const u = posts('/tag').filter((b) => b.get('action') === 'undo');
+      if (u.length !== 1 || u[0].get('id') !== 'ef56') throw new Error('the Undo posted ' + u.map(String).join(' | '));
+      W.__gates.head();
+      await sleep(1500);
+      stayed(c, n, /^Undid archive/);
+      if (/Archived/.test(status())) fails.push('the toast says ' + status());
+    });
+
+    // The page hidden (the app put away) when the next thread answers:
+    // not the next thread, which opening would read, but the list, the
+    // toast handed to it with its Undo.
+    await run('next-hidden', threadHTML, held200({}), async (c) => {
+      const { W, D, P, fails } = c;
+      const n = mockBack(W);
+      await asking(c);
+      Object.defineProperty(D, 'hidden', { configurable: true, get: () => true });
+      Object.defineProperty(D, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      W.__gates.head();
+      await sleep(1500);
+      if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
+      if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
+      const fl = JSON.parse(W.sessionStorage.getItem('pneu:flash') || 'null');
+      if (!fl || !fl.undo || fl.undo.id !== 'ef56' || !/^Archived/.test(fl.text)) fails.push('handed the list ' + JSON.stringify(fl));
+      if (W.sessionStorage.getItem('pneu:from') !== null) fails.push('a handoff was left: ' + W.sessionStorage.getItem('pneu:from'));
+    });
+
+    // No next thread answers within the ask's time: the first's wait
+    // spends it all, the second is never asked, and it is the list, the
+    // toast handed to it with its Undo.
+    await run('next-late', threadHTML, held200({}), async (c) => {
+      const { W, fails } = c;
+      const n = mockBack(W);
+      await asking(c);
+      await sleep(2500);
+      if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
+      if (heads(W).join() !== NEXT[0]) fails.push('HEAD asked ' + heads(W).join());
+      const fl = JSON.parse(W.sessionStorage.getItem('pneu:flash') || 'null');
+      if (!fl || !fl.undo || fl.undo.id !== 'ef56') fails.push('handed the list ' + JSON.stringify(fl));
+      if (W.sessionStorage.getItem('pneu:from') !== null) fails.push('a handoff was left: ' + W.sessionStorage.getItem('pneu:from'));
+    });
+
+    // location.replace throwing (here: a base URL no path resolves
+    // against): what was stored for the next page is taken back, and the
+    // thread stays with its Undo, its strip working again.
+    await run('next-throws', threadHTML, held200({}), async (c) => {
+      const { W, D, tap, posts, fails } = c;
+      const n = mockBack(W);
+      await asking(c);
+      // The first of these the engine takes for a base (data: it may
+      // refuse) and no path resolves against.
+      const base = D.createElement('base');
+      D.head.prepend(base);
+      const unresolving = () => { try { new W.URL(NEXT[0], D.baseURI); return false; } catch (e) { return true; } };
+      for (const b of ['mailto:nobody', 'about:blank', 'data:text/plain,']) {
+        base.href = b;
+        if (unresolving()) break;
+      }
+      if (!unresolving()) throw new Error('the base URL resolves a path: ' + D.baseURI);
+      W.__gates.head();
+      await sleep(1500);
+      base.remove();
+      stayed(c, n);
+      await tap(D.querySelector('#strip button[data-act="star"]'));
+      await sleep(800);
+      if (!posts('/tag').some((b) => b.get('action') === 'star')) fails.push('the strip still refuses: ' + posts('/tag').map(String).join(' | '));
+    });
 
     // An entry whose next names nothing but paths that aren't a thread's,
     // however it got there: none is asked for or opened; back to the list.
-    await run('next-hostile', threadHTML, { noTransitions: true, opened: '/later' }, async ({ W, D, P, tap, fails }) => {
+    await run('next-hostile', threadHTML, { at: A1, visible: true, noTransitions: true, opened: '/later' }, async ({ W, D, P, tap, fails }) => {
       W.history.replaceState(Object.assign({}, W.history.state, { next: ['//evil.example/t/personal/00000000000000b2', '/t/personal/00000000000000b2?x',
         'javascript:top.__pwned=1', '/t/personal/../00000000000000b2', 'https://evil.example/t/personal/00000000000000b2', '/t/personal/00000000000000b2/', 7, null] }), '');
-      let backs = 0;
-      W.history.back = () => { backs++; };
-      Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
+      const n = mockBack(W);
       await tap(D.querySelector('#strip button[data-act="archive"]'));
       await sleep(1500);
       if (heads(W).length) fails.push('HEAD asked ' + heads(W).join());
-      if (P.frame.contentWindow.location.href !== 'about:srcdoc') fails.push('the page went to ' + P.frame.contentWindow.location.href);
-      if (backs !== 1) fails.push('back to the list: history.back ×' + backs);
+      if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
+      if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
+    });
+
+    // A thread page that isn't at a thread path claims no tap's note,
+    // whatever it names.
+    await run('claim-not-thread', threadHTML, { opened: '/later', next: [NEXT[0]] }, async ({ W, fails }) => {
+      if (W.location.pathname === A1) throw new Error('the page is at a thread path');
+      if (W.history.state && ('fromList' in W.history.state || 'next' in W.history.state)) fails.push('history.state ' + JSON.stringify(W.history.state));
     });
 
     // A list drawn again while a finger is in the middle of something
@@ -3816,7 +3997,7 @@ body { margin: 0; font: 13px monospace; }
       const u = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') fails.push('the Undo posted ' + u.map(String).join(' | '));
     });
-    await run('no-storage-thread', threadHTML, { opened: '/', noStorage: true }, async ({ W, D, tap, posts, status, fails }) => {
+    await run('no-storage-thread', threadHTML, { at: A1, opened: '/', noStorage: true }, async ({ W, D, tap, posts, status, fails }) => {
       let backs = 0;
       W.history.back = () => { backs++; };
       Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
@@ -3866,9 +4047,10 @@ body { margin: 0; font: 13px monospace; }
     });
 
     // Back after a real tap on a row: the note openRow leaves (its time
-    // included) is what the thread page claims. The frame's own names
-    // stand in for the server's: srcdoc for the thread's path, /later for
-    // the list's.
+    // and the threads under the row included) is what the thread page at
+    // that path claims into its entry, next checked again as it is kept.
+    // The list's frame goes before its open does (that is page-phone-
+    // tap's); its own name, srcdoc, is put back as the server's, /later.
     {
       const fails = [];
       out.textContent = 'pending: page-phone-back-tapped';
@@ -3877,23 +4059,26 @@ body { margin: 0; font: 13px monospace; }
         if (P.error) throw new Error(P.error);
         await sleep(1000);
         const li = P.D.querySelector('li.row[data-thread="00000000000000a1"]');
-        li.dataset.url = 'about:blank#opened-00000000000000a1';
+        if (li.dataset.url !== A1) throw new Error('row a1 opens ' + li.dataset.url);
         const r = li.getBoundingClientRect(), p = { clientX: r.left + 20, clientY: r.top + r.height / 2 };
         const ptr = (type) => li.dispatchEvent(new P.W.PointerEvent(type, Object.assign({ bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 }, p)));
         ptr('pointerdown');
         ptr('pointerup');
         li.dispatchEvent(new P.W.MouseEvent('click', Object.assign({ bubbles: true, cancelable: true, detail: 1, button: 0 }, p)));
-        await sleep(500);
-        const note = JSON.parse(sessionStorage.getItem('pneu:from') || 'null');
-        if (!note || note.thread !== 'about:blank#opened-00000000000000a1' || typeof note.at !== 'number') throw new Error('the tap left ' + JSON.stringify(note));
         P.frame.remove();
-        sessionStorage.setItem('pneu:from', JSON.stringify(Object.assign({}, note, { thread: 'srcdoc', list: '/later' })));
-        P = await phonePage(threadHTML, bodies, { frames: true });
+        const note = JSON.parse(sessionStorage.getItem('pneu:from') || 'null');
+        const a2 = '/t/personal/00000000000000a2', a4 = '/t/personal/00000000000000a4';
+        if (!note || note.thread !== A1 || typeof note.at !== 'number' || JSON.stringify(note.next) !== JSON.stringify([a2])) throw new Error('the tap left ' + JSON.stringify(note));
+        sessionStorage.setItem('pneu:from', JSON.stringify(Object.assign({}, note, { list: '/later',
+          next: ['//evil.example/t/personal/00000000000000a2', a2, '/t/personal/00000000000000a3?x', 7, 'javascript:top.__pwned=1', a4] })));
+        P = await phonePage(threadHTML, bodies, { at: A1, frames: true });
         if (P.error) throw new Error(P.error);
         await sleep(500);
         const back = P.D.querySelector('#bar a.back');
         if (!back || new P.W.URL(back.href).pathname !== '/later') fails.push('back: ' + (back && back.href));
-        if (!P.W.history.state || P.W.history.state.fromList !== '/later') fails.push('history.state ' + JSON.stringify(P.W.history.state));
+        const st = P.W.history.state;
+        if (!st || st.fromList !== '/later' || JSON.stringify(st.next) !== JSON.stringify([a2, a4])) fails.push('history.state ' + JSON.stringify(st));
+        if (sessionStorage.getItem('pneu:from') !== null) fails.push('the tap\'s note was left in the tab');
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
       if (P && P.frame) P.frame.remove();
@@ -3994,6 +4179,7 @@ body { margin: 0; font: 13px monospace; }
     const realPage = async (file, options) => {
       window.__pageShimSrc = pageShim.toString();
       window.__pageShimOpts = options;
+      window.__pageShimBodies = {};
       const f = document.createElement('iframe');
       f.style.cssText = 'position:fixed;left:0;top:0;z-index:20;border:0;background:#fff;width:390px;height:700px';
       const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 5000); });
@@ -4288,11 +4474,23 @@ body { margin: 0; font: 13px monospace; }
   }
 
   // phonePage loads a phone page into a same-origin frame a phone wide.
+  // options.at: the page is the phone's thread page at that thread path
+  // (run.sh serves app-phone-thread.html there, page-shim.js ahead of its
+  // scripts), not html in a srcdoc frame: only a page at a thread path
+  // claims a list's tap (app.js claimOpened). A page the frame goes to
+  // from it runs the same shim, these bodies and options.
   async function phonePage(html, bodies, options) {
     const f = document.createElement('iframe');
     f.style.cssText = 'position:fixed;left:0;top:0;z-index:20;border:0;background:#fff;width:390px;height:700px';
-    const shim = '<script>(' + pageShim.toString() + ')(' + JSON.stringify(bodies).replace(/</g, '\\u003c') + ', ' + JSON.stringify(options || {}).replace(/</g, '\\u003c') + ')<\/script>';
-    f.srcdoc = html.replace('<head>', '<head>' + shim);
+    if (options && options.at) {
+      window.__pageShimSrc = pageShim.toString();
+      window.__pageShimOpts = options;
+      window.__pageShimBodies = bodies;
+      f.src = options.at;
+    } else {
+      const shim = '<script>(' + pageShim.toString() + ')(' + JSON.stringify(bodies).replace(/</g, '\\u003c') + ', ' + JSON.stringify(options || {}).replace(/</g, '\\u003c') + ')<\/script>';
+      f.srcdoc = html.replace('<head>', '<head>' + shim);
+    }
     const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
     document.body.appendChild(f);
     await loaded;

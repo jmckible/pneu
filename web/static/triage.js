@@ -316,6 +316,22 @@
     return { list: list, thread: p, at: now, next: at < 0 ? [] : all.slice(at + 1) };
   }
 
+  // advanceStep is what the phone's advance does as a next thread answers
+  // 200 (app.js phoneLeft), from what holds at that moment ({undone,
+  // moved, held, hidden}), the first that holds deciding: 'stop' when the
+  // write's undo entry was taken back since, or the page no longer shows
+  // the thread written (nothing more said, nowhere gone); 'stay' under a
+  // finger, a sheet or a dialog (the thread stays, its toast and Undo
+  // on it); 'list' when the page is hidden (opening a thread reads it,
+  // and nothing is read in the background); else 'go'. Anything not
+  // false is taken as holding.
+  function advanceStep(s) {
+    if (!s || s.undone !== false || s.moved !== false) return 'stop';
+    if (s.held !== false) return 'stay';
+    if (s.hidden !== false) return 'list';
+    return 'go';
+  }
+
   // historyOp is how showing next changes history from the current URL:
   // nothing when it is already there, pushState for an open (Enter, o, l,
   // Tab, a click), replaceState when the pane moves on by itself (the next
@@ -757,7 +773,7 @@
     sameIds: sameIds, uncertainLine: uncertainLine, NOTHING_LEFT: NOTHING_LEFT,
     retryAfter: retryAfter, label: label, verb: verb,
     SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp,
-    threadPath: threadPath, FROM_MS: FROM_MS, NEXT_MAX: NEXT_MAX, NEXT_TRIES: NEXT_TRIES, nextPaths: nextPaths, nextCandidates: nextCandidates, handoff: handoff, restoreIndex: restoreIndex, savedCursor: savedCursor,
+    threadPath: threadPath, FROM_MS: FROM_MS, NEXT_MAX: NEXT_MAX, NEXT_TRIES: NEXT_TRIES, nextPaths: nextPaths, nextCandidates: nextCandidates, handoff: handoff, advanceStep: advanceStep, restoreIndex: restoreIndex, savedCursor: savedCursor,
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,
     viewLabel: viewLabel, behind: behind, advance: advance, predates: predates, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,

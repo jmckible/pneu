@@ -33,7 +33,10 @@
 #     outside a generation's own. The exception is pinned exactly: the
 #     probes of case 76 an engine's policy lets reach a server (Chromium
 #     matches a path source on the decoded path), each answered 404 as
-#     the app's routes answer a non-canonical path,
+#     the app's routes answer a non-canonical path; and on thread paths
+#     only the phone thread page the harness loads at its own and the
+#     phone's two navigations to one that isn't there (a row's tap, an
+#     archive's next thread), each a GET exactly as often as pinned,
 #   - either server was sent any method but GET or HEAD (the pages' own
 #     POSTs are the harness's shim's, never the network's).
 #
@@ -214,6 +217,9 @@ here = sys.argv[2].rsplit("/", 1)[0]
 pages = {"/testdata/hostile/page/" + f: here + "/" + f for f in ("app-list.html", "app-phone-list.html")}
 pages["/testdata/hostile/sw-page.html"] = here + "/sw-page.html"
 pages["/testdata/hostile/sw-shell-page.html"] = here + "/sw-page.html"
+# The phone's thread page at its own thread path: only a page at a thread
+# path claims a list's tap (app.js claimOpened).
+pages["/t/personal/00000000000000a1"] = here + "/app-phone-thread.html"
 def log(line):
     with lock:
         sys.stderr.write(line + "\n")
@@ -246,8 +252,9 @@ class H(http.server.SimpleHTTPRequestHandler):
         # worker API may refuse a srcdoc document): an app page with the
         # harness's shim ahead of its scripts, and sw-page.js's frame under
         # the phone page's policy, its worker-src naming this origin, and
-        # again (sw-shell-page.html) under the shell's.
-        if not sw and path in pages:
+        # again (sw-shell-page.html) under the shell's; and the phone's
+        # thread page at its thread path, exactly as spelled.
+        if not sw and (self.path if path.startswith("/t/") else path) in pages:
             body = open(pages[path], "rb").read()
             if path.endswith(("/sw-page.html", "/sw-shell-page.html")):
                 csp = shell_csp if path.endswith("/sw-shell-page.html") else page_csp
@@ -705,9 +712,20 @@ harness = {"/testdata/hostile/" + f for f in
 harness |= {"/phone/push/worker.js", "/phone/push/", "/phone/app/worker.js", "/phone/app/"}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
-# page-phone-next: the phone's archive opens the next thread, and the
-# frame goes there (harness.html NEXT[1]).
-harness |= {"/t/personal/00000000000000b2"}
+# The phone thread page the harness loads at its thread path (above).
+harness |= {"/t/personal/00000000000000a1"}
+# The phone's own navigations to a thread that isn't there (404), each
+# its one case's path and no other's, a GET exactly as often as pinned:
+# page-phone-tap's tap on a row (harness.html, c2) and page-phone-next's
+# archive opening the next thread (NEXT[1], b2). Any other request for a
+# thread path, a query or another method on one included, is stray.
+NAVIGATED = Counter({"/t/personal/00000000000000c2": 1, "/t/personal/00000000000000b2": 1})
+navigated = Counter(p for m, p in requests_of(http_log) if m == "GET" and p in NAVIGATED)
+if navigated != NAVIGATED:
+    ok = False
+    print("FAIL the phone's navigations to a thread differ from those pinned:",
+          {p: "%d, want %d" % (navigated[p], NAVIGATED[p]) for p in sorted(set(navigated) | set(NAVIGATED)) if navigated[p] != NAVIGATED[p]})
+harness |= set(NAVIGATED)
 # Every generation is one case's or one page check's own.
 gens = [c["gen"] for c in cases if c.get("gen")] + [v["gen"] for v in json.load(open(os.path.join(os.path.dirname(cases_path), "images.json"), encoding="utf-8")).values()]
 if len(set(gens)) != len(gens):
@@ -785,7 +803,9 @@ for g in sorted(set(want_img) | set(got_img)):
         ok = False
         print("FAIL /img requests of %s (%s): %s, want %s" % (owner, g[:12], dict(sorted(got.items())), dict(sorted((+want).items()))))
 stray = [p for p in requested(http_log)
-         if p.split("?")[0] not in harness and not p.startswith(("/web/static/", "/static/", "/img/", "/part/"))]
+         if (p if p.startswith("/t/") else p.split("?")[0]) not in harness and not p.startswith(("/web/static/", "/static/", "/img/", "/part/"))]
+# A thread path by any method but GET.
+stray += [m + " " + p for m, p in requests_of(http_log) if p.startswith("/t/") and m != "GET"]
 # The https server: the part the phone's app origin serves (68, 76), and
 # 76's phone probes its policy admits, which are 404, each once.
 https_ok = {"/part/personal/m%40hostile.test/harness-pixel.svg"} | admitted_phone

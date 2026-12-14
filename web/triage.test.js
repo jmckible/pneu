@@ -797,3 +797,19 @@ test('handoff: the same list, the thread opened, now, and the rest of next after
   assert.equal(T.handoff('/later', next, '//evil.example/t/a/2', 1), null);
   assert.equal(T.handoff('/later', next, '/t/a/2', '1'), null);
 });
+
+test('advanceStep: undone or moved stops, a hold stays, hidden goes back to the list, else go; in that order', () => {
+  const s = (o) => Object.assign({ undone: false, moved: false, held: false, hidden: false }, o);
+  assert.equal(T.advanceStep(s({})), 'go');
+  assert.equal(T.advanceStep(s({ hidden: true })), 'list');
+  assert.equal(T.advanceStep(s({ held: true })), 'stay');
+  assert.equal(T.advanceStep(s({ held: true, hidden: true })), 'stay');
+  assert.equal(T.advanceStep(s({ moved: true, held: true, hidden: true })), 'stop');
+  assert.equal(T.advanceStep(s({ undone: true })), 'stop');
+  assert.equal(T.advanceStep(s({ undone: true, hidden: true })), 'stop');
+  // Anything not false holds: a missing answer is never a go.
+  for (const k of ['undone', 'moved']) assert.equal(T.advanceStep(s({ [k]: undefined })), 'stop', k);
+  assert.equal(T.advanceStep(s({ held: undefined })), 'stay');
+  assert.equal(T.advanceStep(s({ hidden: 0 })), 'list');
+  for (const v of [null, undefined, {}, 'go']) assert.equal(T.advanceStep(v), 'stop', JSON.stringify(v));
+});

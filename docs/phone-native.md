@@ -267,28 +267,47 @@ turns navigation transitions off under Reduce Motion.
   (the root's `data-phone`, there before any script runs) both return
   at once and leave the transition to touch.js; on the desk they are as
   they were.
-- `main` is the one named part (`view-transition-name: page`, under
+- `main` is the page's part (`view-transition-name: page`, under
   `data-phone`, and only where the page has one `main`: the split has
-  two). The bar, the strip and the toast aren't named: they cut.
+  two). The bar, the strip and the toast are each a part of their own
+  (`bar`, `strip`, `toast`) that doesn't move: the old one is gone at
+  once and the new one shown at once, its group above the page's
+  (`z-index`), so a page sliding in or out never passes over them.
 - The type is set by the page being revealed, in a `pagereveal` listener
   touch.js registers from the head (a deferred script can run after the
   first frame), from two records in sessionStorage, each read as data
-  and checked:
+  and checked. The handoff is copied as the head is parsed, before
+  app.js can run and `claimOpened` take it; a later reveal (a restore
+  from the back-forward cache) reads the tab as it is then.
   - **push**: the page revealed is a thread (`tri.threadPath` of its
     path, below; the body isn't parsed yet) and the list's tap, or an
     advance to the next thread, left its handoff for exactly this path
-    within `PHONE_FROM_MS`. The listener reads the handoff and leaves it
-    for `claimOpened`.
-  - **pop**: the page revealed is a list, and a thread that hid within
-    the last 5 seconds named this list's URL as the one it was opened
-    from. A thread writes that record (`{at, list}`) on `pagehide`; a
-    thread with no list writes none.
+    within `tri.FROM_MS`.
+  - **pop**: the page revealed is a list, a thread that hid within the
+    last 5 seconds named this list's URL as the one it was opened from,
+    and the reveal came by a traversal: a document's first reveal only
+    when its navigation's type is `back_forward` (an engine that doesn't
+    say is not one), a later reveal always. A thread writes that record
+    (`{at, list}`) on `pagehide`; a thread with no list writes none. The
+    same list opened anew (a key, a link, the views) has no type.
   - Anything else (a forward traversal, a view opened from a thread, a
     search, a reload) has no type and the listener skips the transition
-    (`skipTransition`). Every reveal removes the pop record.
+    (`skipTransition`, where the engine has it). Every reveal removes
+    the pop record.
 - `push`: the old page moves a third to the left and dims, the new one
   comes in from the right edge. `pop` is the reverse. 350ms,
-  `cubic-bezier(0.32, 0.72, 0, 1)`.
+  `cubic-bezier(0.32, 0.72, 0, 1)`. The thread's image has the thread's
+  ground (`--group`) behind it, so the list doesn't show between its
+  cards; a pushed page is always a thread, and so is a popped one.
+- The slide stays level. The browser moves the page's group from where
+  the old `main` was to where the new one is, and a scrolled list's
+  `main` starts far above the viewport. touch.js reads the distance
+  between the two off the group's own keyframes (`pageDy`), holds the
+  group where the new `main` is and puts the old image back by that
+  distance (`--page-dy`). Keyframes that don't say (fewer than two, or
+  an end without a transform, or one that doesn't parse) are "can't
+  tell", never zero: the transition is skipped, and the group is
+  cancelled only on a distance read.
 - An edge swipe is iOS's own animation; WebKit drops the author's for it
   (seen from Safari 18.4). If the phone shows both, pop is dropped.
   Whether the transition's layer covers the floating controls while it
@@ -309,24 +328,59 @@ thread of the list it was opened from, and the list after the last.
 - Every path is checked where it is written and again where it is used,
   by `tri.threadPath`: the value itself when it is exactly a thread
   path as the server makes one (the grammar phone-worker.js holds a
-  notification's path to), else null. A page never navigates to a
-  string from storage or from `history.state` that fails it.
-- **Advancing**, after the write has succeeded, needs all of: a valid
-  `openedFrom()`; a next path; nothing under a finger and no sheet or
-  search open (`touchHolds()`), and the page still showing the thread
-  the write was made on; the next thread answering 200 to a HEAD (a
-  thread merged or deleted since answers 404 with a bare page, which in
-  a Home Screen app has no way back but the edge; one that fails is
-  dropped and the one after it tried, three at most); and three writes
-  to sessionStorage that all took: the undo entry, the toast for the
-  next page (`flashLater`, Undo and all) and a new handoff for the next
-  thread (the same list, the rest of `next`). Then
-  `location.replace(next)`, so the entry under it is still the list and
-  Back, the edge swipe and `history.back()` behave as before.
-- **Not advancing** is today's behaviour exactly: with the toast stored,
-  `leave()` to the list; with it not stored, the thread stays open with
-  its Undo on the page. A hold or an open sheet at the moment the write
-  lands is the second case: nothing is replaced under it.
+  notification's path to), else null. On the phone a row's own path
+  passes it before the tap stores or opens anything (a row whose path
+  fails opens nothing and says so), and only a page whose own path
+  passes it claims a tap's note. A page never navigates to, asks for or
+  stores a string that fails it.
+- **Not eligible** (no list this entry was opened from, no next path, or
+  nothing to undo): the way back to the list. With the undo entry kept
+  in the tab (read back) and the toast kept for the list, `leave()` to
+  the list, the toast handed over with its Undo; when the tab won't keep
+  the one or the other, the thread stays open with its Undo on the page
+  and Back is the way on. An Undo is never handed to a page that can't
+  find its entry.
+- **Eligible**, after the write has succeeded: the toast is said at
+  once on this page, Undo and all (the toast the thread would say
+  staying), so there is never a moment with nothing shown. While the
+  page is advancing, `phoneReload` holds off as it does for a hold, and
+  the strip's writes are refused without a word (the toast stays).
+- The next paths are asked for in turn by a HEAD, `NEXT_TRIES` at most,
+  in one budget of 2 seconds for all of them (each asks with what is
+  left). A thread merged or deleted since answers 404 (a bare page,
+  which in a Home Screen app has no way back but the edge) and the one
+  after it is asked. Before each ask, an entry undone since or a page
+  that no longer shows the thread ends the advance where it is.
+- At the moment a 200 arrives, at once and with nothing awaited
+  (`tri.advanceStep` decides, the first that fails acting):
+  1. the write's undo entry still stands (the page's own entries drop it
+     the moment an Undo takes it): if not, nothing more is said or done,
+     and the Undo's own toast stands;
+  2. the page still shows the thread written, narrow: if not, the same;
+  3. no finger is down anywhere on the page, and no sheet, search or
+     dialog is open (`touchHolds`): if one is, the thread stays, its
+     toast and Undo on it;
+  4. the page is visible: if it is hidden, the way back to the list,
+     never the next thread: opening a thread reads it, and nothing is
+     read while the app is in the background;
+  5. three writes to sessionStorage all take, each read back: the undo
+     entry, the toast for the next page with what is left of its Undo's
+     time, and a new handoff for the next thread (the same list, the
+     rest of `next`). If any doesn't, whichever of the toast and the
+     handoff was written is removed and the thread stays as in 3.
+  Then `location.replace(next)`, so the entry under it is still the list
+  and Back, the edge swipe and `history.back()` behave as before. If it
+  throws, the toast and handoff are removed and the thread stays as in
+  3. A page still here 1 second after the replace was asked for removes
+  the handoff it wrote (the navigation didn't happen, and a later visit
+  to that path mustn't claim it) and ends the advance.
+- No next thread answering 200 within the budget: the way back to the
+  list, after checks 1 and 2.
+- A finger is down from its `pointerdown` to its `pointerup` or
+  `pointercancel` (touch pointers only); a tap's click comes after its
+  lift, so nothing a tap does is held by its own finger. A first finger
+  down starts the count afresh, and a page hidden, left or blurred lets
+  every finger go.
 - A thread that left the list since it was drawn (archived at the desk
   a minute ago) but still exists is still next: it opens, and is read,
   as a tap on its stale row would have done.

@@ -2479,10 +2479,25 @@ body[data-phone] .row:has(> .acts:focus-visible) { outline: 2px solid var(--acce
    pushed from its list, or the list popped back, slides as iOS's
    navigation does; touch.js types each one from what the pages left in
    the tab, and skips the rest. Only main moves, and only on a page with
-   one; the bar, the strip and the toast cut. The two images slide over
+   one; the bar, the strip and the toast cut (below). The two images slide over
    each other, not blended. Reduce Motion turns navigation transitions
    off altogether (@view-transition, above). */
 :root[data-phone] #panes > main:only-of-type { view-transition-name: page; }
+/* The bar, the strip and the toast are each a part of its own that
+   doesn't move, above the page's: the old one gone at once and the new
+   one shown at once, so a page sliding in or out never passes over them. */
+:root[data-phone] #bar { view-transition-name: bar; }
+:root[data-phone] #strip { view-transition-name: strip; }
+:root[data-phone] #status { view-transition-name: toast; }
+:root[data-phone]::view-transition-group(bar),
+:root[data-phone]::view-transition-group(strip),
+:root[data-phone]::view-transition-group(toast) { z-index: 2; animation: none; }
+:root[data-phone]::view-transition-old(bar),
+:root[data-phone]::view-transition-old(strip),
+:root[data-phone]::view-transition-old(toast) { animation: none; opacity: 0; }
+:root[data-phone]::view-transition-new(bar),
+:root[data-phone]::view-transition-new(strip),
+:root[data-phone]::view-transition-new(toast) { animation: none; }
 /* The group is held where the new main is (touch.js level) and the old
    image put back where the old main was, --page-dy above it: a list
    scrolled down slides level, never down the page. */
