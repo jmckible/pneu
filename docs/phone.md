@@ -2929,9 +2929,11 @@ and a cold one fetches the files gzipped.
   which is random per process): the browser keeps a pinned answer's
   headers as long as its body, so a repaired header is a changed URL
   too. A GET or HEAD whose query has exactly one `v`, the file's
-  current one, answered 200, 206 or 304, goes out `Cache-Control:
+  current one, answered 200 or 304, goes out `Cache-Control:
   max-age=31536000, immutable` (`CachePinned`, through the route's
   `Versioned` flag and the policy writer, never set by the handler).
+  Never a 206, which would keep a piece of a file for good, and never
+  an answer that carries `Clear-Site-Data`, which no hash covers.
   Anything else on `/static/`, a missing, wrong or doubled `v` and the
   404s included, is `no-cache` as before. The identity ETag is still
   the content hash.

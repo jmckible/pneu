@@ -112,8 +112,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   write, so only a stalled write ends it. On the phone `/tag` refuses
   `thread=` and an undo without its id (the page sends the ids it
   rendered, one action one request, and past 500 sends nothing and says
-  so: no batching), a `none` navigation reaches only a page, HEAD only a
-  page, a static file or a part, and `/sync` and a first pull's Retry
+  so: no batching), a `none` navigation reaches only a page or one of
+  the two Home Screen routes, HEAD only a page, a static file, a part or
+  one of those two, and `/sync` and a first pull's Retry
   take an account at most once per `PhoneSyncGap`, their answers saying
   what was queued and, with nothing, the seconds until it may be
   (docs/phone.md "As built: step 3b", review fixes). The phone's writer maps a phone

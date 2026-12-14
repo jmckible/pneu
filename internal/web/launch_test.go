@@ -53,6 +53,14 @@ func TestPhoneLaunch(t *testing.T) {
 			}
 		}
 	}
+	// Two Sec-Fetch-Site fields are refused whatever the first says: the
+	// exemption reads one.
+	for _, path := range []string{target, PhoneIconPath} {
+		two := func(r *http.Request) { r.Header["Sec-Fetch-Site"] = []string{"none", "cross-site"} }
+		if w := doPhone(h, "GET", path, "", two); w.Code != http.StatusForbidden {
+			t.Errorf("%s with two Sec-Fetch-Site fields: %d", path, w.Code)
+		}
+	}
 	// As a navigation and as an image; none isn't a launch refusal here.
 	for _, mods := range [][]func(*http.Request){
 		{site("none"), navigate},

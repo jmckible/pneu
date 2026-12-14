@@ -293,7 +293,9 @@ func (w *policyWriter) WriteHeader(code int) {
 	cache := CacheNoStore
 	if w.route != nil {
 		cache = w.route.Cache
-		if w.pinned && w.route.Versioned && (code == http.StatusOK || code == http.StatusPartialContent || code == http.StatusNotModified) {
+		// Never a 206 (a browser would keep a piece for good) and never
+		// beside Clear-Site-Data, which no URL's hash covers.
+		if w.pinned && w.route.Versioned && !w.clearSite && (code == http.StatusOK || code == http.StatusNotModified) {
 			cache = CachePinned
 		}
 	}

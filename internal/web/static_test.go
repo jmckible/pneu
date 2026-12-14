@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -34,8 +35,9 @@ func staticBytes(t *testing.T, name string) []byte {
 	return f.raw
 }
 
-// A URL naming the file's current hash is pinned on 200, 206, 304 and
-// HEAD; any other query, a missing file and the SVG keep the route's rule.
+// A URL naming the file's current hash is pinned on 200, 304 and HEAD;
+// any other query, a range, a missing file and the SVG keep the route's
+// rule.
 func TestStaticPinned(t *testing.T) {
 	s := newServer(t)
 	app := pinnedURL(t, "app.js")
@@ -56,7 +58,7 @@ func TestStaticPinned(t *testing.T) {
 		{"pinned", "GET", app, withCookie, 200, CachePinned},
 		{"pinned HEAD", "HEAD", app, withCookie, 200, CachePinned},
 		{"pinned 304", "GET", app, with("If-None-Match", tag), 304, CachePinned},
-		{"pinned range", "GET", app, with("Range", "bytes=0-9"), 206, CachePinned},
+		{"a range is never pinned", "GET", app, with("Range", "bytes=0-9"), 206, CacheRevalidate},
 		{"pinned, unsatisfiable range", "GET", app, with("Range", "bytes=99999999-"), 416, CacheRevalidate},
 		{"no v", "GET", "/static/app.js", withCookie, 200, CacheRevalidate},
 		{"no v, 304", "GET", "/static/app.js", with("If-None-Match", tag), 304, CacheRevalidate},
@@ -81,9 +83,28 @@ func TestStaticPinned(t *testing.T) {
 	if _, err := staticURL("nope.js"); err == nil {
 		t.Error("a missing file has a pinned URL")
 	}
-	// A handler outside a Versioned route can't pin: the writer decides.
-	if w := do(s, "GET", "/?v="+v, withCookie); w.Header().Get("Cache-Control") != string(CacheNoStore) {
-		t.Errorf("a page: %v", w.Header())
+	// The writer decides, not the handler: a pinned response off a
+	// Versioned route, or one carrying Clear-Site-Data, gets its route's
+	// rule.
+	for _, c := range []struct {
+		name      string
+		versioned bool
+		clearSite bool
+		want      CacheRule
+	}{
+		{"versioned", true, false, CachePinned},
+		{"not versioned", false, false, CacheRevalidate},
+		{"with Clear-Site-Data", true, true, CacheRevalidate},
+	} {
+		rec := httptest.NewRecorder()
+		pw := &policyWriter{ResponseWriter: rec, r: httptest.NewRequest("GET", "/x", nil), clearSite: c.clearSite,
+			route: &Route{Method: "GET", Pattern: "/x", Versioned: c.versioned, Cache: CacheRevalidate}}
+		pinResponse(pw)
+		pw.Header().Set("Content-Type", "text/plain")
+		pw.WriteHeader(http.StatusOK)
+		if got := rec.Header().Get("Cache-Control"); got != string(c.want) {
+			t.Errorf("writer, %s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

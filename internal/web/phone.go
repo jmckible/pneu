@@ -257,7 +257,7 @@ func phoneSite(r *http.Request) bool {
 // public files, the same for everyone, and the connection is still a
 // live phone's (Identify).
 func phoneHomeScreenSite(r *http.Request) bool {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead || len(r.Header.Values("Sec-Fetch-Site")) > 1 {
 		return false
 	}
 	switch r.Header.Get("Sec-Fetch-Site") {
