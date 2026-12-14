@@ -272,9 +272,11 @@
 
   // armed wires dialog d's taps: act(e) runs for a click whose press went
   // down on d after it opened (a key's click, detail 0, has none and
-  // always counts); a tap on the backdrop (the dialog itself: its content
-  // fills it edge to edge) closes it. The press still down from what
-  // opened it neither acts nor closes.
+  // always counts); a tap on the backdrop closes it. The backdrop is
+  // everything the dialog's box doesn't cover, the inset beside and under
+  // a floating sheet included, and a tap there targets the dialog itself:
+  // its box fills it edge to edge, so nothing inside it does. The press
+  // still down from what opened it neither acts nor closes.
   function armed(d, act) {
     var down = false;
     d.addEventListener('pointerdown', function () { down = true; }, true);
