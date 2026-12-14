@@ -335,6 +335,7 @@ func TestTraceMeta(t *testing.T) {
 	req, _ := http.NewRequest("GET", srv.URL+"/local/app.webmanifest", nil)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	req.Header.Set("Sec-Fetch-Mode", "Evil Value\"")
+	req.Header.Set("Service-Worker", "script")
 	req.Header.Set("Cookie", "__Host-pneu-phone=secretsecret; "+labCookie+"=1")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -342,7 +343,7 @@ func TestTraceMeta(t *testing.T) {
 	}
 	res.Body.Close()
 	got := trace.String()
-	if !strings.Contains(got, "GET /local/app.webmanifest  site=same-origin mode=other dest=- cookie\n") {
+	if !strings.Contains(got, "GET /local/app.webmanifest  site=same-origin mode=other dest=- sw=script cookie\n") {
 		t.Errorf("trace = %q", got)
 	}
 	if strings.Contains(got, "secret") || strings.Contains(got, "Evil") {
@@ -350,7 +351,7 @@ func TestTraceMeta(t *testing.T) {
 	}
 	trace.Reset()
 	get(t, srv.URL+"/online/")
-	if !strings.Contains(trace.String(), "GET /online/{$}  site=- mode=- dest=- no-cookie\n") {
+	if !strings.Contains(trace.String(), "GET /online/{$}  site=- mode=- dest=- sw=- no-cookie\n") {
 		t.Errorf("trace = %q", trace.String())
 	}
 }

@@ -215,9 +215,10 @@ const labCookie = "__Host-lab"
 var fetchWord = regexp.MustCompile(`^[a-z-]{1,20}$`)
 
 // meta is what a request carried, for the trace: its three Sec-Fetch
-// fields, each as sent only if it is a short lowercase word, and whether
-// the lab's own cookie came with it. No other header, and no value of
-// any cookie, is read.
+// fields and Service-Worker (which a browser sends when it fetches a
+// worker script, and the phone listener's gate reads), each as sent only
+// if it is a short lowercase word, and whether the lab's own cookie came
+// with it. No other header, and no value of any cookie, is read.
 func meta(r *http.Request) string {
 	word := func(name string) string {
 		vs := r.Header.Values(name)
@@ -233,7 +234,7 @@ func meta(r *http.Request) string {
 	if _, err := r.Cookie(labCookie); err == nil {
 		cookie = "cookie"
 	}
-	return fmt.Sprintf("site=%s mode=%s dest=%s %s", word("Sec-Fetch-Site"), word("Sec-Fetch-Mode"), word("Sec-Fetch-Dest"), cookie)
+	return fmt.Sprintf("site=%s mode=%s dest=%s sw=%s %s", word("Sec-Fetch-Site"), word("Sec-Fetch-Mode"), word("Sec-Fetch-Dest"), word("Service-Worker"), cookie)
 }
 
 func (l *Lab) headers(w http.ResponseWriter, typ, cache, csp string) {

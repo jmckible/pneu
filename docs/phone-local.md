@@ -77,8 +77,8 @@ pneu itself doesn't use it (identity would be a header on loopback)
 doesn't apply to invented rows with no identity. While it runs, any device
 the tailnet's rules admit can read the invented rows. The address is this
 machine's name on another port, and a cookie ignores the port: the lab
-writes down no header's value but the three `Sec-Fetch` words its trace
-names, and the one cookie it sets is its own constant, `__Host-lab`,
+writes down no header's value but the three `Sec-Fetch` words and the
+`Service-Worker` word its trace names, and the one cookie it sets is its own constant, `__Host-lab`,
 there so the trace can say which of iOS's requests carry a Strict
 cookie.
 
@@ -254,6 +254,15 @@ hung server).
 things are left of it and neither holds the design up: run 9 (is the
 copy still there the next morning), and more samples of the idle wait
 (`lab online` first, whenever the phone has sat ten minutes).
+
+A third came out of building 1b: iOS's own check of a worker script, a
+second after each launch, comes without `Sec-Fetch-Site`, so the phone
+listener refuses it, and an update reaches a phone only when the page or
+the worker asks. Admitting that one request on the two worker paths
+would be a repair path that needs nothing of ours to run, and it widens
+admission, so it is Jordan's to allow. First the lab's trace says
+whether that request carries `Service-Worker: script` (`sw=` on its
+line, from the next launch of `lab local` with the lab restarted).
 
 ## The design
 
@@ -434,10 +443,15 @@ once thrown away when the shell draws the online list too.
 The shell can't link `app.css` (its files are named by hash and its
 policy is `default-src 'none'`), so what both documents need is a file
 both link. The first is `web/static/phone-tokens.css`, the phone's type
-and colour tokens on `body[data-phone]` plus the one root rule that
-makes `rem` follow Text Size, declarations only, written by the session
-building the look and served here as a third shell file; the shell's
-`body` carries `data-phone`. The row sheet, the toast and the attention
+and colour tokens on `:root[data-phone]` plus the one root rule that
+makes `rem` follow Text Size (`font: -apple-system-body`, under
+`@supports`), declarations only, written by the session building the
+look and served here as a third shell file. The shell's `<html>` and
+`<body>` both carry `data-phone`, and nothing else sets a size on the
+root. Text is sized from the file's `--t-*` and `--lh-*` tokens, a
+typing field `max(16px, var(--t-body))`; a floating control takes
+`--glass`, `--blur` and `--float-shadow` and never a literal blur, so
+it goes solid under Reduce Transparency with no rule of the shell's. The row sheet, the toast and the attention
 chooser, which the list needs at step 3, are kept by that session in
 blocks that select on their own class names, so they can move to a
 second shared file then. A page transition to a thread needs
