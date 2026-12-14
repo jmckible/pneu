@@ -2100,7 +2100,7 @@ body[data-phone] #strip button[hidden] { display: none; }
 body[data-phone] #strip .ico { flex: none; width: 24px; height: 24px; }
 body[data-phone] #strip button[data-act=level] { color: var(--accent); }
 body[data-phone] #strip button[data-verb=unstar] { color: var(--orange); }
-body[data-phone] :is(#strip [data-verb=unstar], dialog.sheet .item[data-act=unstar]) .ico g { fill: currentColor; }
+body[data-phone] #strip [data-verb=unstar] .ico g { fill: currentColor; }
 body[data-phone] #strip button:active { opacity: 0.4; }
 
 /* The key bar holds the toast on the page; on the phone it is an empty,
