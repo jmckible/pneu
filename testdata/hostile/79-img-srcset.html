@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>srcset under the image map</title>
+</head>
+<body>
+<p class="canary">79 srcset: a remote candidate stays only when mapped, and only an image's first is listed, beside a src that isn't remote.</p>
+<!-- The lazy-load shape: a data: placeholder beside the real srcset. Its first remote candidate is listed; the srcset goes. -->
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://remote.test/testdata/hostile/harness-pixel.svg?79-a 1x, https://remote.test/testdata/hostile/harness-pixel.svg?79-b 2x" alt="lazy">
+<!-- A remote src is listed itself; its srcset's are not. -->
+<img src="https://remote.test/testdata/hostile/harness-pixel.svg?79-c" srcset="https://remote.test/testdata/hostile/harness-pixel.svg?79-d 2x" width="8" height="8" alt="src-remote">
+<!-- No src: the first candidate is listed, the second not; the srcset goes. -->
+<img srcset="https://remote.test/testdata/hostile/harness-pixel.svg?79-e 1x, https://remote.test/testdata/hostile/harness-pixel.svg?79-i 2x" width="8" height="8" alt="no-src">
+<!-- Mapped first candidate: rewritten and kept; the unmapped second goes, unlisted. -->
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://remote.test/testdata/hostile/harness-pixel.svg?79-g 1x, https://remote.test/testdata/hostile/harness-pixel.svg?79-h 2x" width="8" height="8" alt="mapped-first">
+<!-- A picture's source: never listed; kept only when mapped, and then the picture loads it. -->
+<picture><source class="f" srcset="https://remote.test/testdata/hostile/harness-pixel.svg?79-f"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="20" height="20" alt="source-unmapped"></picture>
+<picture><source class="k" srcset="https://remote.test/testdata/hostile/harness-pixel.svg?79-k"><img width="20" height="20" alt="source-mapped"></picture>
+</body>
+</html>

@@ -655,6 +655,10 @@ it unknown and uncached. An unpaged list never asks.
   under the cursor. Header shows `n of N` on the right.
 - **Expanded message:** from, to/cc, date, then the body in the sandboxed
   frame (HTML) or a `<pre>` (text). Attachments as a list under the body.
+  A remote image never loads from its own host: only from pneu's image
+  cache, which the server's fetcher fills (docs/trackers.md, step 4). For
+  mail older than the cache the page asks for a body's images by itself;
+  otherwise, and always in spam and trash, "Load N images" asks.
 - **Quote fold.** As Gmail trims content, a reply's trailing copy of what
   it answers folds behind a `···` pill, closed; a click or `.` (the cursor
   message's, all of them) opens it. Never the thread's first message (a
@@ -699,7 +703,8 @@ it unknown and uncached. An unpaged list never asks.
     200 columns and 200,000 cells; a note says what was cut.
   - *markdown*: rendered (marked, GFM) into a mail frame at a reading
     width. *html*: the source rendered in a mail frame. Both are sanitized
-    and sandboxed like a mail body, remote images behind a click.
+    and sandboxed like a mail body, remote images only through the image
+    cache and only on a click of "Load N images".
   - *ics*: the first event's title, times, place, organizer and details. A
     TZID time shows as written with its zone named; a UTC time in local time.
   - *zip*: the archive's listing (name, size, modified), 1000 entries and

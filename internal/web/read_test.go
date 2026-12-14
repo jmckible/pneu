@@ -631,7 +631,8 @@ func TestAttachmentInline(t *testing.T) {
 	}
 }
 
-// Remote images load by default; spam and trash keep click-to-load. The
+// Spam and trash render held: their images are asked for only on a click
+// (docs/trackers.md, 4c), never by the page itself. The
 // thread page never shows those today (excluded), so the view is built
 // directly.
 func TestHoldImages(t *testing.T) {

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>what the frame lists</title>
+<style>
+/* .commented { background: url(https://remote.test/testdata/hostile/harness-pixel.svg?78-comment) } */
+.a { background: url(https://remote.test/testdata/hostile/harness-pixel.svg?78-style-a); height: 8px }
+.a { background: url("https://remote.test/testdata/hostile/harness-pixel.svg?78-style-b") }
+.b { background-image: image-set("https://remote.test/testdata/hostile/harness-pixel.svg?78-set-1" 1x, url(https://remote.test/testdata/hostile/harness-pixel.svg?78-set-2) 2x); height: 8px }
+@font-face { font-family: listing; src: url(https://remote.test/testdata/hostile/harness-pixel.svg?78-font) }
+</style>
+</head>
+<body>
+<p class="canary">78 what the frame lists: only URLs that would load as an image, once each, in document order.</p>
+<div class="a">two rules, the second overriding the first: both listed</div>
+<div class="b">image-set: each listed</div>
+<!-- Attributes that load nothing: never listed. -->
+<div src="https://remote.test/testdata/hostile/harness-pixel.svg?78-div-src">div src</div>
+<p poster="https://remote.test/testdata/hostile/harness-pixel.svg?78-p-poster">p poster</p>
+<div background="https://remote.test/testdata/hostile/harness-pixel.svg?78-div-background">div background</div>
+<img src="https://remote.test/testdata/hostile/harness-pixel.svg?78-img" width="8" height="8" alt="img">
+<img src="https://remote.test/testdata/hostile/harness-pixel.svg?78-img" width="9" height="9" alt="img-again">
+<!-- Not https: never listed, never loads. -->
+<img src="http://remote.test/testdata/hostile/harness-pixel.svg?78-http" width="8" height="8" alt="http">
+<!-- Over 2,048 bytes: never listed. -->
+<img src="https://remote.test/testdata/hostile/harness-pixel.svg?78-long-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" width="8" height="8" alt="long">
+<video poster="https://remote.test/testdata/hostile/harness-pixel.svg?78-poster" width="8" height="8"></video>
+<table background="https://remote.test/testdata/hostile/harness-pixel.svg?78-table"><tr><td>table</td></tr></table>
+<svg width="8" height="8"><image href="https://remote.test/testdata/hostile/harness-pixel.svg?78-svg" width="8" height="8"/></svg>
+<div style="background-image: url(https://remote.test/testdata/hostile/harness-pixel.svg?78-attr); height: 8px">style attribute</div>
+<div style="/* background-image: url(https://remote.test/testdata/hostile/harness-pixel.svg?78-attr-comment); */ height: 8px">commented style attribute</div>
+</body>
+</html>

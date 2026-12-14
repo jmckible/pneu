@@ -16,7 +16,7 @@ here does, and a new area rule goes there, not here.
 | `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, the shell's files, the worker scripts), `pneu phone`, `scripts/phoneshot` | `docs/agents/phone.md` | Phone markup and CSS stay under `{{if .Phone}}` and `body[data-phone]`; a route is on the phone only by its own flag; never the real tailscaled or a real push service from a test. |
 | `internal/webpush`, anything that sends through it | `docs/agents/webpush.md` | Nothing else POSTs to a push service; an endpoint, a subscription's keys and the VAPID key are never logged or printed. |
 | `internal/peer`, `internal/client`, `internal/link`, `internal/remote`, `internal/tailscale`, `pneu client`, `pneu peer`, `pneu account` from a client | `docs/agents/client.md` | No pneu ssh ever forwards anything; the proxy passes only table routes, and only what `Admit` rebuilds. |
-| `internal/imgproxy`, `internal/imgstore`, `web/static/trackers.js`, the `/img` routes | `docs/agents/trackers.md` | Nothing but `internal/imgproxy` fetches a URL a message names, every hop meets its contract before DNS, and a URL or host never reaches a log. |
+| `internal/imgproxy`, `internal/imgstore`, `web/static/trackers.js`, the `/img` routes, mailframe.js's image map (`mapImages`, `cspFor`) | `docs/agents/trackers.md` | Nothing but `internal/imgproxy` fetches a URL a message names, every hop meets its contract before DNS, and a URL or host never reaches a log. |
 | `internal/google`, `internal/push`, `pneu push`, `pneu account push` | `docs/agents/push.md` | Three constant Google hosts; nothing Google wrote reaches a log, a page or status.json. |
 | `internal/attention` and its `model`, `internal/web/correct.go`, `attn.js` | `docs/agents/attention.md` | Only `internal/attention/model` starts a classifier; inventing an arrival is the failure to avoid. |
 | `internal/update`, `internal/callout`, `pneu update`, `pneu agent` | `docs/agents/update.md` | Which build is older is only `git merge-base` in the recorded checkout; a prompt carries only local values. |
@@ -83,10 +83,15 @@ here does, and a new area rule goes there, not here.
   in Chromium and in WebKit (the phone's engine): `go test -count=1 ./testdata/hostile`
   runs both, WebKit headless in namespaces of its own that reach nothing but
   its loopback (testdata/hostile/README.md), and skips an engine that isn't
-  installed. A page on the phone listener renders every mail frame
+  installed. On the desk a mail frame's `img-src` is this message's
+  parts, this frame's generation of the image cache (`/img/<account>/<gen>/`)
+  and `data:`, never a scheme source; a remote image loads only through
+  the server's map (`opts.images`, docs/trackers.md 4c), and a prefix
+  that isn't valid names nothing, on the desk too. A page on the phone
+  listener renders every mail frame
   parts-only (`Page.PartsOnly`, `data-images="parts"`, mailframe.js
   `partsOnly`): `img-src` this message's parts and `data:`, no `https:`, no
-  click-to-load, the origin the listener's own (`Server.origin`), never a
+  image control, the origin the listener's own (`Server.origin`), never a
   scheme source (docs/phone.md "As built: step 3a"). An attachment's frame
   names its own message's parts, from its server-rendered link, on the
   desk too; with no valid prefix the phone's names `data:` alone, never

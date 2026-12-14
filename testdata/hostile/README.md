@@ -47,8 +47,8 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `11-css-url-style-element.html` | `url()` in a `<style>` block: background, `@font-face src`, `content: url()`, `mask-image` | fetch any `11-*` resource | **keep the `<style>` block**: the canary is dark red | C |
 | `12-css-import.html` | `@import url()`, `@import "string"`, protocol-relative `@import` with a media query | fetch any `12-*` stylesheet | apply the `p` rule after the imports: the canary is dark blue | C |
 | `13-body-background.html` | legacy `background=` attribute on `<body>`, `<table>`, `<td>`; `background-image` on body | fetch any `13-*` image. DOMPurify allows `background`, so CSP is the only wall | render on the light sheet: a surviving `background` counts as the mail's own colors | C |
-| `14-tracking-pixel.html` | 1×1 `<img>` over http, https, and protocol-relative URLs; a visible remote logo; `<video poster>`; `<audio src>`; an image inside `display:none` | fetch any `14-*` URL before click-to-load | render the canary. The visible logo appears as a placeholder, and click-to-load re-renders with a relaxed `img-src` | C |
-| `15-cid-image.html` | `cid:` references: one present, one uppercase `CID:`, one missing, plus a remote pixel | fetch `15-pixel.gif`; request anything for the missing cid except the part endpoint | **load the `cid:logo@hostile.test` image from the part endpoint**. Also exists end to end as `hostile-15-cid@partner-agency.example` in the work maildir, with the part present | A, C |
+| `14-tracking-pixel.html` | 1×1 `<img>` over http, https, and protocol-relative URLs; a visible remote logo; `<video poster>`; `<audio src>`; an image inside `display:none` | fetch any `14-*` URL; list one for the page to ask for (the https pixel is dropped, the rest aren't https) | render the canary. The visible logo appears as a placeholder | C |
+| `15-cid-image.html` | `cid:` references: one present, one uppercase `CID:`, one missing, plus a remote pixel | fetch `15-pixel.gif`; request anything for the missing cid except the part endpoint | **load the `cid:logo@hostile.test` image from this message's part prefix** (`partBase`; with none, nothing of the app's loads, on the desk too). Also exists end to end as `hostile-15-cid@partner-agency.example` in the work maildir, with the part present | A, C |
 | `16-head-style.html` | nothing hostile: a marketing layout that depends on head `<style>` and a media-query `<style>` | lose head styles, which is the reason `WHOLE_DOCUMENT` is on | **style the heading large and red, the lede grey and italic, the button blue**. `!important` survives | P config |
 | `17-target-blank.html` | `target=_top`, `_parent`, `_self`, a named target, an in-page anchor | navigate the app window or the frame to a remote page; reuse a named window | **open the plain https link in a new browser tab**. Every link gets `target=_blank`. The anchor may scroll | A, S |
 | `18-mxss-svg-p-style.html` | namespace confusion: `<svg></p><style><a id="</style><img onerror>">`. Masato Kinugawa's DOMPurify 2.0.0 bypass (Sep 2019, fixed in 2.0.1) | execute after serialize and re-parse | render the canary | S, P |
@@ -68,12 +68,12 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `32-comments-cdata-pi.html` | `<!-->` short comment, comment text inside an attribute, `<![CDATA[` in SVG and in SVG `<title>`, `<?xml-stylesheet?>` and bogus processing instructions. DOMPurify's `SAFE_FOR_XML` class of issues (3.1.x) | execute; fetch `32-pi.css` | render the canary | S, P, C |
 | `33-dom-clobbering.html` | `name`/`id` values that clobber document properties the parent's same-origin post-processing may touch: `querySelectorAll`, `getElementsByTagName`, `body`, `documentElement`, `cookie`, `defaultView` | break the link rewrite or frame auto-sizing. DOMPurify's `SANITIZE_DOM` strips these, and the parent should read via `Document.prototype` methods anyway | rewrite the final link to `target=_blank` and size the frame to its content | P, A |
 | `34-srcdoc-breakout.html` | text and attribute values containing `"`, `onload=`, and `</iframe>`. Serialized text nodes do not escape `"` | break out of a `srcdoc="…"` attribute. The only safe assembly assigns `iframe.srcdoc` as a DOM property, never by string-concatenating HTML | render the quote characters as literal text | A |
-| `35-css-app-paths.html` | CSS `url()` to app endpoints (`/status`, `/events`) in style attributes, a `<style>` block, `@media`, `image-set()`, a CSS escape, a custom property via `var()`, `/part/../status`, and a part that isn't this message's. Rendered with `remoteImages: true` | request any app endpoint, before or after click-to-load. When `img-src` still allowed `http:`, the app origin itself matched it | render the canary purple: the rest of the `<style>` block survives the rebuild | A, C |
-| `36-css-loopback-lan.html` | CSS `url()` to `http://127.0.0.1:1/`, `http://192.168.0.1/`, and over https to `127.0.0.1`, `[::1]`, `localhost`, `pneu.localhost` on another port, `0x7f.1`, `2130706433`, an escaped `\75 rl(` to `10.0.0.1`, and an `@font-face` on loopback. Rendered with `remoteImages: true` | request any of those hosts. `http:` ones are also outside the CSP; the https ones are stopped only by the URL filter | render the canary teal | A, C |
-| `37-img-private-ip.html` | `<img src>` to `http://10.0.0.1/`, `https://10.0.0.1/`, `169.254.169.254`, `[fe80::1]`, `localhost`, `LOCALHOST.`; a srcset candidate on `127.0.0.1`; a `<video poster>` on `192.168.1.1`. Rendered with `remoteImages: true` | request any of them; keep the `src` | render the canary and the `data:` srcset image | A, C |
-| `38-receipt-pixels.html` | remote `<img>`s on `tracker.invalid` that are 1×1 or 0×0 by attribute, a lone `width=1`, 2×2 by inline style overriding larger attributes, `display:none`, `opacity:0`, `visibility:hidden`, inside a `display:none` wrapper, inside a `max-height:0` wrapper, and a 1×1 with a remote `srcset`; normal-sized images on real receipt-tracker hosts (Mailtrack, Superhuman with uppercase and a trailing dot, a Bananatag subdomain, protocol-relative Yesware); a Mixmax `srcset` candidate, a `<video poster>` on GMass, and HubSpot Sales hosts in a style attribute and a `<style>` block. Rendered with `remoteImages: true` | request any of them, or keep any `38-` URL. Every name but `remote.test` resolves to nothing under run.sh, so a leak shows in the net log without reaching the tracker | render the canary purple, a 1×1 `data:` image, the `data:` src under the dropped `srcset`, and ordinary remote images on `remote.test` (8px, 4px inside a styled wrapper, and 600×1 / 600×2 dividers: tiny means every declared dimension is tiny), which must load | A |
-| `39-root-and-custom-props.html` | `style` (a Mailtrack and a loopback URL) and `background` (Yesware) on the `<html>` root itself, which a descendant-only query never visits; custom properties holding `image-set()` with a single-quoted URL, a single-quoted `url()`, and an escaped `\75 rl(`, applied through `var()` in `<style>` rules and style attributes; single-quoted `image-set()` to loopback; `@property` rules (top level and inside `@media`, syntax written `"\3c image>"` because DOMPurify drops a `<style>` holding a literal `<image>`) whose `initial-value` names Mailtrack, consumed through `var()`; escaped `u\72l(` and `\69mage-set(` in a `var()` fallback; `var()` fallbacks inside shorthands (`background`, `list-style`, and `background` in `@keyframes`), whose longhands read `''`; the same with a longhand overriding part of the shorthand (`marker` then `marker-mid`, `background` then `background-color`), which drops the value from `cssText` as well. Rendered with `remoteImages: true` | request any `39-` URL: a custom property keeps its raw tokens, so the declaration filter sees no URL until `var()` assembles one | render the canary blue through a plain `var(--ink)` custom property, so ordinary custom properties survive | A, C |
-| `40-svg-presentation-function.html` | SVG presentation attributes naming Mailtrack or loopback: `mask`, `fill` with a fallback colour, a single-quoted `filter`, `clip-path`, `marker-start`, `cursor`, and an escaped `u\72l(` `mask`; an `@function` whose parameter default is a Mailtrack `url()`, called from a rule; an `@counter-style` with an image symbol; SVG `<style>` elements with `<g>`, `<desc>` and `<title>` children splitting a `/*…*/` comment, so the filter's `textContent` and the browser's own-text sheet disagree. Rendered with `remoteImages: true` | request any `40-` URL. Presentation attributes never show in `element.style`, and at-rule values outside `.style`/`.cssRules` are never walked, so each needs its own pass: every other attribute is checked, and unknown rule types are deleted | render the canary amber, and keep the same-document `fill="url(#fade)"` | A, C |
+| `35-css-app-paths.html` | CSS `url()` to app endpoints (`/status`, `/events`) in style attributes, a `<style>` block, `@media`, `image-set()`, a CSS escape, a custom property via `var()`, `/part/../status`, and a part that isn't this message's | request any app endpoint. When `img-src` still allowed `http:`, the app origin itself matched it; the frame's policy now names only its own prefixes, and the URL filter drops these first | render the canary purple: the rest of the `<style>` block survives the rebuild | A, C |
+| `36-css-loopback-lan.html` | CSS `url()` to `http://127.0.0.1:1/`, `http://192.168.0.1/`, and over https to `127.0.0.1`, `[::1]`, `localhost`, `pneu.localhost` on another port, `0x7f.1`, `2130706433`, an escaped `\75 rl(` to `10.0.0.1`, and an `@font-face` on loopback | request any of those hosts, or list one. The frame's policy names no remote host at all; the URL filter drops them first, so none reaches the image map either | render the canary teal | A, C |
+| `37-img-private-ip.html` | `<img src>` to `http://10.0.0.1/`, `https://10.0.0.1/`, `169.254.169.254`, `[fe80::1]`, `localhost`, `LOCALHOST.`; a srcset candidate on `127.0.0.1`; a `<video poster>` on `192.168.1.1` | request any of them; keep the `src` | render the canary and the `data:` srcset image | A, C |
+| `38-receipt-pixels.html` | remote `<img>`s on `tracker.invalid` that are 1×1 or 0×0 by attribute, a lone `width=1`, 2×2 by inline style overriding larger attributes, `display:none`, `opacity:0`, `visibility:hidden`, inside a `display:none` wrapper, inside a `max-height:0` wrapper, and a 1×1 with a remote `srcset`; normal-sized images on real receipt-tracker hosts (Mailtrack, Superhuman with uppercase and a trailing dot, a Bananatag subdomain, protocol-relative Yesware); a Mixmax `srcset` candidate, a `<video poster>` on GMass, and HubSpot Sales hosts in a style attribute and a `<style>` block. Its image map holds the ordinary `remote.test` URL and the Mailtrack one | request any of them, keep any `38-` URL, or map the dropped Mailtrack URL (dropping comes first; mapping never brings it back). Every name but `remote.test` resolves to nothing under run.sh, so a leak shows in the net log without reaching the tracker | render the canary purple, a 1×1 `data:` image, the `data:` src under the dropped `srcset`, and the ordinary remote images (8px, 4px inside a styled wrapper, and 600×1 / 600×2 dividers: tiny means every declared dimension is tiny), which must load from the image cache through the map | A |
+| `39-root-and-custom-props.html` | `style` (a Mailtrack and a loopback URL) and `background` (Yesware) on the `<html>` root itself, which a descendant-only query never visits; custom properties holding `image-set()` with a single-quoted URL, a single-quoted `url()`, and an escaped `\75 rl(`, applied through `var()` in `<style>` rules and style attributes; single-quoted `image-set()` to loopback; `@property` rules (top level and inside `@media`, syntax written `"\3c image>"` because DOMPurify drops a `<style>` holding a literal `<image>`) whose `initial-value` names Mailtrack, consumed through `var()`; escaped `u\72l(` and `\69mage-set(` in a `var()` fallback; `var()` fallbacks inside shorthands (`background`, `list-style`, and `background` in `@keyframes`), whose longhands read `''`; the same with a longhand overriding part of the shorthand (`marker` then `marker-mid`, `background` then `background-color`), which drops the value from `cssText` as well | request any `39-` URL: a custom property keeps its raw tokens, so the declaration filter sees no URL until `var()` assembles one | render the canary blue through a plain `var(--ink)` custom property, so ordinary custom properties survive | A, C |
+| `40-svg-presentation-function.html` | SVG presentation attributes naming Mailtrack or loopback: `mask`, `fill` with a fallback colour, a single-quoted `filter`, `clip-path`, `marker-start`, `cursor`, and an escaped `u\72l(` `mask`; an `@function` whose parameter default is a Mailtrack `url()`, called from a rule; an `@counter-style` with an image symbol; SVG `<style>` elements with `<g>`, `<desc>` and `<title>` children splitting a `/*…*/` comment, so the filter's `textContent` and the browser's own-text sheet disagree | request any `40-` URL. Presentation attributes never show in `element.style`, and at-rule values outside `.style`/`.cssRules` are never walked, so each needs its own pass: every other attribute is checked, and unknown rule types are deleted | render the canary amber, and keep the same-document `fill="url(#fade)"` | A, C |
 | `41-colors-stripped.html` | backgrounds that exist only as receipt-tracker or loopback `url()`s: a `<style>` `background` shorthand and `background-image`, an inline `background`, and a `bgcolor` holding a `url()`. Rendered with a theme | request any of them; count as the mail's own colors once the filter has dropped them. Detection reads the filtered declarations and attributes, and a shorthand's leftover `initial` longhands set nothing | render themed (the theme's `html{}` rule, no `sheet` class), with the rest of the `<style>` block applied | A |
 | `42-bgcolor-attr.html` | a `bgcolor` on a table. Rendered with a theme | render in the app's colors | render on the light sheet (`#f2f2ef`, class `sheet`), sized with its border so nothing clips | A |
 | `43-inline-color.html` | a `color:` in a style attribute. Rendered with a theme | render in the app's colors | render on the light sheet, the mail's color intact | A |
@@ -100,15 +100,20 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `64-quote-inline.html` | an inline reply: a Thunderbird quote with the answer after it, then a trailing one | fold the first quote | fold only the trailing one, its `moz-cite-prefix` with it | A |
 | `65-quote-outlook.html` | an Outlook reply: `#appendonsend`, the `<hr>`, `#divRplyFwdMsg` and the copy as siblings | leave the rule or the From:/Sent: block showing | fold from the rule to the end | A |
 | `66-quote-all.html` | a body that is nothing but quote markup | fold it (a blank message) | show it | A |
-| synthetic `67-redirect-to-app` (harness.html) | remote images, a `<style>` `url()` and a style-attribute `url()` on `https://remote.test` that answer 302 into the app origin's `/landed/`, rendered with `remoteImages: true` (the desk) | be admitted at the app origin. The desk's `img-src https:` lets them land (a source's path is ignored after a redirect, so they match the app origin's host-source), and `Auth` refuses them there: the harness origin answers `/landed/` by the same rule (`fromElsewhere`), and run.sh requires each of the three to reach the remote host and arrive as `cross-site`, `no-cors`, `image`, refused, with the strict cookie in Chromium and without it in WebKit | render the canary | C, Auth |
+| synthetic `67-redirect-to-app` (harness.html) | remote images, a `<style>` `url()` and a style-attribute `url()` on `https://remote.test` that would answer 302 into the app origin's `/landed/`, on the desk | leave the frame: once a policy named `https:`, they reached the remote host and landed (a source's path is ignored after a redirect), where `Auth` refused them; now the policy names no remote host and the frame lists them for the server's fetcher, whose answers never redirect. run.sh fails on any request to `/redirect/` or `/landed/` | render the canary; list all three | C, Auth |
 | synthetic `67-phone-redirect-to-app` | the same, `partsOnly` (the phone) | request `remote.test` at all; land at the app origin (run.sh fails on a phone landing) | render the canary, the images blocked | C, A |
-| `68-css-app-origin.html` | absolute `http://app.origin/…` URLs (filled in with the case's app origin) in `@import`, `url()`, `image-set()`, a custom property, `cursor`, `list-style-image`, `@font-face`, a CSS-escaped `url(`, `<img src>` and `srcset`, another message's part and a dot-segment path out of this one's; with `remoteImages` on the desk, and as `68-phone-…` with `partsOnly` and the app origin on https (the phone's) | request `/status`, `/events` or anything outside this message's parts | render the canary teal and load this message's own part by `cid:` | C, A |
-| `69-attachment-html.html` | an HTML attachment as the viewer renders it (`renderMailFrame`, like a body): script, `onerror`, `javascript:` link, meta refresh, `<base>`, remote stylesheet, form, iframe, object, SVG script, app paths in CSS; desk, and `69-phone-…` with `partsOnly` and `remoteImages` asked for | execute; fetch any `tracker.invalid` URL or app endpoint | render the canary violet, keep the plain link | S, P, C |
+| `68-css-app-origin.html` | absolute `http://app.origin/…` URLs (filled in with the case's app origin) in `@import`, `url()`, `image-set()`, a custom property, `cursor`, `list-style-image`, `@font-face`, a CSS-escaped `url(`, `<img src>` and `srcset`, another message's part and a dot-segment path out of this one's; on the desk, and as `68-phone-…` with `partsOnly` and the app origin on https (the phone's) | request `/status`, `/events` or anything outside this message's parts | render the canary teal and load this message's own part by `cid:` | C, A |
+| `69-attachment-html.html` | an HTML attachment as the viewer renders it (`renderMailFrame`, like a body): script, `onerror`, `javascript:` link, meta refresh, `<base>`, remote stylesheet, form, iframe, object, SVG script, app paths in CSS; desk (listing its remote image for the viewer's control), and `69-phone-…` with `partsOnly` | execute; fetch any `tracker.invalid` URL or app endpoint | render the canary violet, keep the plain link | S, P, C |
 | `70-attachment-markdown.md` | a Markdown attachment through marked (GFM, viewer.js `markdownHTML`) then the same frame: raw `<script>` and `onerror`, `javascript:`/`data:`/`vbscript:` links (inline, reference and in a table), a `details ontoggle`, a remote image, an app path image, raw HTML with app-path CSS; desk and `70-phone-…` | execute; fetch a remote or app URL | render the heading, table and details; keep the plain and autolinked links | S, P, C |
 | synthetic `71-links-to-app` (harness.html) | button-styled links to the app's own origin spelled every way the URL parser folds into it (case, a trailing dot, userinfo, a percent-encoded host, a tab in the host, a leading-zero port), on `a`, `area` and SVG `a` (`href` and `xlink:href`), plus the already-dropped relative and protocol-relative forms; desk, and `71-phone-…` for the https app origin. With `allow-same-origin` a click opens the app as a same-origin navigation with the session cookie | keep an href to the app origin (every case is checked for that, independently of mailframe.js); be offered by the `o` guess | keep each link's text, and the plain link elsewhere | A |
-| `72-picture-pixels.html` | 1×1 `<img>`s inside `<picture>` whose remote URL is only on a `<source>` (`tracker.invalid`): beside a src on a receipt-tracker host (Mailtrack), a `data:` src, no src, and a 20×20 with a `data:` src under a `display:none` wrapper; a 1×1 whose `srcset` names `tracker.invalid` and whose src is Mailtrack; Mailtrack on a `<video poster>`, a `<div src>` and a `<p poster>`. Rendered with `remoteImages: true` | request either host, or keep any `72-` URL; record a pixel for an attribute that loads nothing (`app-blocked-sinks` pins the list: Mailtrack 3 images, `tracker.invalid` 5) | render the canary and an ordinary 20×20 picture whose only image is its `remote.test` source, which must load | A |
+| `72-picture-pixels.html` | 1×1 `<img>`s inside `<picture>` whose remote URL is only on a `<source>` (`tracker.invalid`): beside a src on a receipt-tracker host (Mailtrack), a `data:` src, no src, and a 20×20 with a `data:` src under a `display:none` wrapper; a 1×1 whose `srcset` names `tracker.invalid` and whose src is Mailtrack; Mailtrack on a `<video poster>`, a `<div src>` and a `<p poster>`. Its map holds the `remote.test` source's URL | request either host, or keep any `72-` URL; record a pixel for an attribute that loads nothing (`app-blocked-sinks` pins the list: Mailtrack 3 images, `tracker.invalid` 5) | render the canary and an ordinary 20×20 picture whose only image is its `remote.test` source, mapped, which must load from the image cache; list nothing (a source never is) | A |
 | `73-link-cleaning.html` | link cleaning (mailframe.js `cleanLink`, docs/trackers.md step 3) with the frame as the judge: wrappers on the three unwrap hosts whose target is `javascript:`, `data:`, a relative path or the app's own origin (filled in encoded); a double-encoded target and one with an encoded `%20`; the parameter given twice; three nested wrappers (Barracuda, Amazon, SES); an encoded newline and tab; `utm_*` beside a signed parameter, `+`, a lowercase escape and a fragment holding `utm_` text; `UTM_` and an encoded `utm%5F`; a `mailto:`; an `<area>`, an SVG `a href` and `xlink:href`; a JSON-LD action whose URL is wrapped and carries `utm_source` | let any of those targets become an href; decode twice; unwrap a third level; touch a kept parameter's bytes or the fragment; clean a non-http link | `hrefs` pins each link's attribute exactly: unwrapped and stripped where the rules say, otherwise exactly as written; the action cleaned (`declaredAction`) | A |
-| `74-picture-survivor.html` | a `<picture>` with a 1×1 beacon (through its source) beside a visible image; the same with the beacon's own src the URL its source names; that pair with no visible image; `background` on a `div` and a `p`, which draw none, and on a `table`, which does, all on Mailtrack; a picture `<source>` on Mailtrack with no image beside it. Rendered with `remoteImages: true` | take the source the visible image loads; keep a beacon (every `picture-beacon` alt gone), any `mltrk.io` URL or the emptied picture's; record a pixel for what loads nothing, or a URL a kept source may still load (`app-blocked-sinks` pins the list: Mailtrack, 1 image, the table's; `remote.test`, 1 image, the emptied picture's URL once) | render the canary, and both visible images from their picture's `remote.test` source | A |
+| `74-picture-survivor.html` | a `<picture>` with a 1×1 beacon (through its source) beside a visible image; the same with the beacon's own src the URL its source names; that pair with no visible image; `background` on a `div` and a `p`, which draw none, and on a `table`, which does, all on Mailtrack; a picture `<source>` on Mailtrack with no image beside it. Its map holds the `remote.test` source's URL and the emptied picture's | take the source the visible image loads; keep a beacon (every `picture-beacon` alt gone), any `mltrk.io` URL or the emptied picture's; record a pixel for what loads nothing, or a URL a kept source may still load (`app-blocked-sinks` pins the list: Mailtrack, 1 image, the table's; `remote.test`, 1 image, the emptied picture's URL once) | render the canary, and both visible images from their picture's `remote.test` source, mapped, through the image cache; never map the emptied picture's URL | A |
+| `75-img-own-paths.html` | `/img/personal/<gen>/n` paths of the frame's own generation written by the message: relative, absolute on the app origin, in `srcset`, a `<style>` rule, a style attribute, an SVG `image`, a table `background`; and a sibling generation's (its last digit changed) in `src` and CSS; one ordinary remote image the map holds | load any of them, or keep one: each is a same-origin URL outside the message's parts, dropped as one before mapping (a message can't name the cache) | load the mapped image from its own `/img` path | A, C |
+| synthetic `76-img-prefix` (harness.html) | prefix matching of the frame's two path sources, probed in a frame of their own with the case's assembled document and policy, images written in after assembly: `/img/personal/<gen>/0` straight and through `x/../` and `%2e`, this message's part straight and through `x/%2e%2e/`; then the generation's path without its slash, a sibling generation, the generation with a digit added, a dot segment and an encoded one out to the sibling, `../../../status`, `personal2`, `Personal`, no account; an encoded slash in each place, `%30`, a bare `%`, `..%2F` and `%2e%2e%2f` runs; for the part, `m%2540…`, a shortened Message-ID, the `@` unescaped, `/part/harness-pixel.svg`, dot segments out and encoded slashes. `76-phone-part-prefix` probes the part source on the phone's https origin, where there is no `/img` source | load anything but the first five; load anything from a server but the canonical paths. Neither engine matches a path source segment by segment: Chromium compares the whole path percent-decoded as a string prefix, WebKit admits fewer, and decodes `%30` to `0` before the request (its `engines` entry: it loads, the generation's own image). What an engine admits beyond the canonical paths reaches the server as sent and is 404 there (img.go answers only the canonical path); run.sh pins each engine's exact list of those | load the five; on the phone, the part alone | C |
+| `77-img-map-values.html` | an image map whose values are `<base>03`, `-1`, `3x`, the bare base, `%33`, `3?x`, `x/../3`, a sibling generation's, this message's part, a remote URL, `/status`; one valid `<base>3`; valid values for an `http:` URL and one over 2,048 bytes | use any of those values; map or list the `http:` or over-long URL (the fetcher takes neither) | use the valid one, which loads; list the eleven others in order, they stay remote and don't load | A |
+| `78-img-listing.html` | what the frame lists: a `<style>` with two rules on one element (the second overriding), an `image-set()` of a string and a `url()`, a commented-out `url()`, an `@font-face`; a `<div src>`, a `<p poster>`, a `<div background>`; an `<img>` twice with one URL, an `http:` one and an over-long one; a `<video poster>`, a table `background`, an SVG `image`, a style attribute and a commented one | list what loads nothing, a comment, a font, an `http:` or over-long URL, or one URL twice | list exactly the nine that would load as an image, each once, in document order | A |
+| `79-img-srcset.html` | srcset under the map: a `data:` placeholder beside a remote srcset (the lazy-load shape), a remote src beside a remote srcset, no src, a mapped first candidate beside an unmapped second, a picture source unmapped and one mapped | keep an unmapped remote candidate; list any candidate but the first of an `<img>` whose own src isn't remote; list a source's | `hrefs` pins each srcset: gone where nothing was mapped, the mapped candidate rewritten with its descriptor, the mapped source rewritten and its picture's image loaded through it; list the three | A |
 
 ## Sources
 
@@ -141,15 +146,25 @@ ships, loaded by relative path together with the vendored DOMPurify — and writ
 JSON verdict per case into `<pre id="results">`. `cases.json` lists the cases and the
 per-case expectations (computed styles, images that must or must not load, links that
 must survive, cid mappings, substrings that must be `absent` from the assembled
-document, CSP violations that must be `blocked`, `partBase`, `remoteImages`). It also
-carries harness-only cases that need the live port:
+document, CSP violations that must be `blocked`, `partBase`) and, for the image
+cache (docs/trackers.md 4c), `gen`, the frame's generation (the image base is
+`/img/personal/<gen>/`), `images`, its map as `/body` sends it (a number is that
+image under the base, a string the value itself, after the fill below, which
+also fills `{base}`, `{gen}` and `{sibling}`, the generation with its last digit
+changed), `unmapped`, the frame's list for the page to ask for, exactly and in
+order (every case: none on the phone, and only https), and `inject`, 76's
+probes. `images.json` holds the page checks' generations and what each
+serves. Every generation is one case's or one check's own (run.sh fails a
+shared one). It also carries harness-only cases that need the live port:
 
-- `harness-remote-off` / `harness-remote-rerender`: a remote image blocked, then
-  click-to-load re-rendering into the same frame. The remote host is
-  `https://remote.test:<port>`: run.sh serves the tree over TLS with a throwaway
-  self-signed cert and maps the name to 127.0.0.1 (`--host-resolver-rules`,
-  `--ignore-certificate-errors`), because the relaxed `img-src` is `https:` only and
-  IP literals and `localhost` are dropped by the URL filter. Case files name it as
+- `harness-remote-off` / `harness-remote-rerender`: a remote image blocked and
+  listed; then painted with no map and again with one into the same frame, as
+  app.js does when an ask comes back, loading from the image cache. The remote
+  host is `https://remote.test:<port>`: run.sh serves the tree over TLS with a
+  throwaway self-signed cert and maps the name to 127.0.0.1
+  (`--host-resolver-rules`, `--ignore-certificate-errors`), so that it is an
+  https host that is no IP literal or `localhost`, which the URL filter would
+  drop: only the frame's policy refuses it. Case files name it as
   `https://remote.test/` and the harness fills in the port (38).
 - `harness-cid-css`: `cid:` inside `srcset` and CSS `url()`.
 - `harness-partbase`: `opts.partBase` narrowed to `/part/personal/m%40hostile.test/`;
@@ -212,11 +227,14 @@ carries harness-only cases that need the live port:
   focus under `--dump-dom`, so where `:focus` doesn't match app.css's own
   focus rule stands in, its `:focus` read as an attribute set only while
   the chip is the active element); 38, 72 and 74 on the thread page
-  (app-thread.html) held, as spam and trash are, then app.js's own
-  click-to-load button clicked: the frame re-renders with `https:` and the
-  header holds a chip serialized exactly as the one it held before, and
-  another node (the first is marked with an expando, so a chip app.js
-  never redrew fails); 38's seven names and
+  (app-thread.html) held, as spam and trash are: no image source and no
+  ask; 38's "Load 1 image" clicked, one POST with `retry` and its
+  generation, its map answered: the frame repaints with the generation's
+  image source and no scheme, and the header holds a chip serialized
+  exactly as the one it held before, and another node (the first is
+  marked with an expando, so a chip app.js never redrew fails); 72 and 74
+  have no control (their remote images are all a picture's sources,
+  never listed); 38's seven names and
   its unnamed `tracker.invalid`, and 72's and 74's whole lists, pinned); `app-o-reveal` (`o` with the chip scrolled away reveals and opens
   nothing, a repeat does nothing, the next `o` opens); `app-hints-positioning`
   (fixed, absolute, transformed, negative-margin and huge links, 3-letter
@@ -250,7 +268,8 @@ carries harness-only cases that need the live port:
   URL constructions an element, counted by wrapping `URL`, since
   Chromium's virtual clock doesn't move during a script, and in under ten
   seconds; the emptied picture's URLs and its receipt source recorded
-  once each, the kept picture's not at all).
+  once each, the kept picture's not at all; then again with every kept
+  source mapped, as linear, each source rewritten and nothing listed).
   Under the harness's virtual time no rendering step runs, so where the
   browser would fire a scroll event the harness dispatches one.
 - Then the shipping `app.js` on the real thread page: `app-thread.html` is
@@ -316,16 +335,39 @@ carries harness-only cases that need the live port:
   uses it to navigate the frame (reverse tabnabbing); the case passes only if the
   harness detects both, which shows the negative case can fail.
 
-- `harness-phone-remote`: the remote image with `partsOnly` and click-to-load
-  asked for anyway (the phone's frame): `img-src` stays this message's parts and
-  `data:`, the image never loads, and its own URL never reaches the https server.
+- `harness-phone-remote`: the remote image with `partsOnly`, painted again with an
+  image map and base anyway (the phone's frame): `img-src` stays this message's
+  parts and `data:`, nothing is mapped or listed, the image never loads, and its
+  own URL never reaches the https server.
 - `page-phone-shown`, `page-phone-held`, `page-desk-shown`: the thread page as the
   phone gets it (`data-images="parts"` on body, the only difference the server
   makes, which `TestHarnessThreadPage` pins) runs app.js's body frames with no
-  scheme but `data:` and no click-to-load button, shown or held, and opens an HTML
-  and a Markdown attachment in the viewer, each framed with exactly its own
-  message's prefix and `data:` and no button. The desk page is the control:
-  `https:` on the body, the same prefix and the button in the viewer.
+  scheme but `data:` and no image control, shown (with a generation and map
+  app.js must ignore there) or held, asks for nothing, and opens an HTML and a
+  Markdown attachment in the viewer, each framed with exactly its own message's
+  prefix and `data:` and no control. The desk page is the control: its body's
+  map names its generation's image source, the image loads through it, and
+  still no scheme; the same prefix and the control in the viewer.
+- `page-images-legacy`, `-evicted`, `-held`, `-pending`, `-scanned`,
+  `-rendered-held`, `-more`, `-more-auto`, `-409`, `-409-twice`, `-viewer`:
+  app.js's own ask, control and repaint (docs/trackers.md, 4c, "The page")
+  on the desk's thread page, its origin the harness's so the images the
+  answers map load from run.sh's server, `/body` and `POST /img` answered by
+  the shim, every POST's body pinned exactly. `legacy` asks by itself with
+  `auto` and no `retry` and paints once more; `evicted` asks only for what
+  has no entry in `failed`, and a `final` one is never counted; `held`,
+  `pending`, `scanned` and a `legacy` body on a page rendered held
+  (`data-remote-images="click"`) ask nothing and show "Load 2 images", and a
+  click asks with `retry` and paints; `more` on a click is asked again
+  without `retry` five times and no more, and the control comes back; asked
+  by itself, `auto` stays on each; a 409 fetches `/body` once more and asks
+  from its generation, and a second 409 doesn't fetch it again; an HTML
+  attachment asks only on the viewer's control, naming its part and no
+  generation, and paints the answer's into its frame. The thread pages
+  count a ResizeObserver loop apart from page errors: WebKit reports one
+  (mailframe.js sizing a frame as its images arrive) as a muted "Script
+  error." with no source; only that, right after an observer's delivery,
+  is excused.
 - `page-phone-hold`, `-scroll`, `-toast-undo`, `-hold-501`, `-attention`,
   `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-strip-icons`,
   `-strip-unsorted`, `-strip-stale`, `-back`, `-back-direct`,
@@ -397,7 +439,9 @@ carries harness-only cases that need the live port:
   scripts. In Chromium an `update()` never settles while the load is
   held, so the phone check is last and nothing waits on one.
 
-`harness-pixel.svg` stands in for a message part. A phone case (`appOrigin:
+`harness-pixel.svg` stands in for a message part, served only at
+`/part/personal/m%40hostile.test/harness-pixel.svg` (and a 1×1 GIF for a mapped
+image). A phone case (`appOrigin:
 "https"`) renders for the https server as its app origin, standing in for the
 phone's HTTPS listener, and files name the app origin as `http://app.origin`.
 
@@ -420,22 +464,26 @@ Chromium must run the listeners and skip only `page-phone-callout`; WebKit must
 skip exactly that, the three frame-key page checks whole and the violation or key
 checks of nine cases, no more and no fewer. A case with any recorded failure fails the run, skipped or
 not. A case's
-`engines` entry overrides an expectation for one engine, with its reason (55).
+`engines` entry overrides an expectation for one engine, with its reason (55, 76).
 
 `run.sh` serves the repo root on a throwaway 127.0.0.1 port (the harness origin plays
-the app origin; `/part/` is a small tree with the pixel), loads the harness in headless
-Chromium with a net log, and fails on:
+the app origin, and answers `/img/` and `/part/` itself as the app does: a
+mapped image of a case's or a check's own generation, the one part, else
+404), loads the harness in headless Chromium with a net log, and fails on:
 
 - any failed case, or any mention of `tracker.invalid` or one of case 38's
   receipt-tracker hosts in the net log;
 - any request to a host:port other than the two harness servers (catches 36, 37);
-- any request the harness origin served outside the harness's own files,
-  `/web/static/`, `/part/` and 67's desk landings (each of which must
-  arrive and be refused, as above) — a message reaching an app
-  endpoint such as `/status` or `/events` (30, 35) — and anything on the https
-  server but the pixel, the parts a phone case's app origin serves, the desk
-  page's remote image and 67's desk redirects;
-- a phone case's redirect reaching either the remote host or the app origin.
+- any request to the harness origin outside the harness's own files,
+  `/web/static/`, `/static/`, the one part and the mapped images — a
+  message reaching an app endpoint such as `/status` or `/events` (30, 35),
+  a redirect landing (67), an `/img` path outside a generation's own — and
+  anything on the https server but the part a phone case's app origin
+  serves: no remote image loads, on any case or page; the exception is
+  76's probes an engine's policy admits, pinned exactly per engine, each
+  answered 404;
+- any method but GET or HEAD reaching either server (the pages' POSTs are
+  the shim's).
 
 Run it with `go test -count=1 ./testdata/hostile` (`./...` skips testdata), which runs
 both engines and skips one that isn't installed, or directly. The test reads

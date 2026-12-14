@@ -121,3 +121,13 @@ test('partPrefix: the message prefix of a server-rendered part link, else nothin
     assert.equal(V.partPrefix(bad), undefined, String(bad));
   }
 });
+
+test('imagesAsk: the POST /img path and part of a server-rendered part link, else nothing', () => {
+  assert.deepEqual(V.imagesAsk('/part/personal/lot14-survey-1%40larkspur-survey.example/5'),
+    { path: '/img/personal/lot14-survey-1%40larkspur-survey.example', part: 5 });
+  assert.deepEqual(V.imagesAsk('/part/a/b/0'), { path: '/img/a/b', part: 0 });
+  for (const bad of ['/part/a/b/05', '/part/a/b/x', '/part/a/b/', '/part/a/5', '/part/a/b/c/5', '/img/a/b/5', 'https://x.example/part/a/b/5',
+    '/part/a/b/5?x', '/part/a/b/5#x', '/part/a/b/1234567890', null, undefined, '']) {
+    assert.equal(V.imagesAsk(bad), null, String(bad));
+  }
+});

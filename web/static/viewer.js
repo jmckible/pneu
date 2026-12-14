@@ -209,10 +209,18 @@
 
   // partPrefix is the message's part prefix an attachment's server-rendered
   // link (/part/<account>/<msgid>/<n>) carries, for the frame's img-src, or
-  // undefined for anything else (mailframe.js then narrows further).
+  // undefined for anything else (mailframe.js then names no part).
   function partPrefix(href) {
     var m = /^(\/part\/[^\/?#]+\/[^\/?#]+\/)[0-9]+$/.exec(String(href || ''));
     return m ? m[1] : undefined;
+  }
+
+  // imagesAsk is where an attachment's frame asks for its images: POST
+  // /img/<account>/<msgid> with its part number, both from its link as
+  // the server rendered and escaped it; null for any other link.
+  function imagesAsk(href) {
+    var m = /^\/part\/([^\/?#]+\/[^\/?#]+)\/(0|[1-9][0-9]{0,8})$/.exec(String(href || ''));
+    return m ? { path: '/img/' + m[1], part: parseInt(m[2], 10) } : null;
   }
 
   // markdownHTML is what a Markdown attachment renders as: marked's GFM
@@ -224,7 +232,7 @@
 
   var V = {
     TEXT_CAP: TEXT_CAP, CSV_ROWS: CSV_ROWS, CSV_COLS: CSV_COLS, CSV_CELLS: CSV_CELLS, charset: charset, decode: decode, parseCSV: parseCSV,
-    icsFields: icsFields, size: size, markdownHTML: markdownHTML, partPrefix: partPrefix,
+    icsFields: icsFields, size: size, markdownHTML: markdownHTML, partPrefix: partPrefix, imagesAsk: imagesAsk,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = V;
@@ -235,7 +243,9 @@
   // open(ctx) shows ctx.items[ctx.index]. ctx (from app.js):
   //   items          [{ href, name, kind, inline }] in document order
   //   origin         the app origin, for renderMailFrame
-  //   partsOnly      the phone's frames: parts and data: only, no click-to-load
+  //   partsOnly      the phone's frames: parts and data: only, no image control
+  //   askImages      app.js's: POSTs an image batch for a frame, (path, ask,
+  //                  urls, signal) → {gen, images, failed}
   //   theme(el)      the frame theme for a body painted on el (app.js frameTheme)
   //   loadMailFrame  resolves once Pneu.renderMailFrame exists
   //   onClose        called once the dialog has closed
@@ -447,32 +457,66 @@
 
   // frame paints untrusted HTML the way app.js paints a mail body: the
   // sandboxed srcdoc frame, in the app's colors unless the document has its
-  // own, remote images behind a click; on the phone (ctx.partsOnly) never.
-  // Its img-src is the attachment's own message's parts, never every one's.
+  // own. Its img-src is the attachment's own message's parts, never every
+  // one's, and its images load only on a click (docs/trackers.md, 4c): the
+  // control POSTs what the frame listed, naming the part, learns the
+  // frame's generation from the answer, and paints again into the same
+  // frame. On the phone (ctx.partsOnly), no control.
   function frame(html, it) {
     var ctx = state.ctx;
     var stage = els.stage;
-    var mail = { frame: null, remoteImages: false };
+    // This attachment's: show() aborts it when another one shows.
+    var signal = state.abort ? state.abort.signal : undefined;
+    var gone = function () { return !state || (signal && signal.aborted); };
+    var mail = { frame: null, gen: '', images: {}, failed: {}, unmapped: [], asking: false };
+    var M = Pneu.mailImages;
     function paint() {
       var built = Pneu.renderMailFrame(html, {}, ctx.origin, {
-        frame: mail.frame || undefined, onKeydown: onKey, remoteImages: mail.remoteImages, theme: ctx.theme(stage),
+        frame: mail.frame || undefined, onKeydown: onKey, theme: ctx.theme(stage),
+        images: mail.images, imgBase: mail.gen ? M.imgBaseOf(mail.images, mail.gen) : '',
         partsOnly: !!ctx.partsOnly, partBase: partPrefix(it.href),
       });
       mail.frame = built.frame;
+      mail.unmapped = built.unmapped;
       return built;
     }
-    var built = paint();
-    if (built.remote && !ctx.partsOnly) {
-      var btn = el('button', 'remote-images', 'Load remote images');
-      btn.type = 'button';
-      btn.addEventListener('click', function () {
-        mail.remoteImages = true;
-        paint();
-        btn.remove();
-      });
-      stage.appendChild(btn);
+    paint();
+    var ask = imagesAsk(it.href);
+    var btn = null;
+    function sync() {
+      var n = mail.asking ? 0 : M.imagesToAsk(mail.unmapped, mail.failed, false).length;
+      if (!n) {
+        if (btn) btn.remove();
+        btn = null;
+        return;
+      }
+      if (!btn) {
+        btn = el('button', 'remote-images');
+        btn.type = 'button';
+        btn.addEventListener('click', load);
+        stage.insertBefore(btn, mail.frame.parentNode === stage ? mail.frame : null);
+      }
+      btn.textContent = M.imagesLabel(n);
     }
-    stage.appendChild(built.frame);
+    function load() {
+      var urls = M.imagesToAsk(mail.unmapped, mail.failed, false);
+      if (mail.asking || !urls.length || gone()) return;
+      mail.asking = true;
+      sync();
+      ctx.askImages(ask.path, { gen: mail.gen, part: ask.part, retry: true }, urls, signal).then(function (got) {
+        if (gone()) return;
+        var grew = Object.keys(got.images).some(function (u) { return !Object.prototype.hasOwnProperty.call(mail.images, u); });
+        mail.gen = got.gen;
+        mail.images = got.images;
+        mail.failed = got.failed;
+        if (grew) paint();
+      }).catch(function () { /* the control stays for another click */ }).then(function () {
+        mail.asking = false;
+        if (!gone()) sync();
+      });
+    }
+    if (!ctx.partsOnly && ask && ctx.askImages && M) sync();
+    stage.appendChild(mail.frame);
   }
 
   function table(head, rows) {

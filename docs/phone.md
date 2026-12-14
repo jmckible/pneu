@@ -313,10 +313,11 @@ reasons.
 
 ## Mail on an HTTPS origin (P3)
 
-The desk's mail frame is safe partly by accident of scheme. Its policy is
-`img-src <origin>/part/… data:` plus `https:` when remote images load, and
-it never allows `http:` because the app origin, loopback and the LAN are
-plain HTTP. On the phone the app origin *is* HTTPS, so `https:` would let a
+The desk's mail frame was safe partly by accident of scheme. Its policy was
+`img-src <origin>/part/… data:` plus `https:` when remote images loaded, and
+it never allowed `http:` because the app origin, loopback and the LAN are
+plain HTTP. (Since docs/trackers.md 4c the desk names no scheme either:
+this message's parts, its own generation of the image cache and `data:`.) On the phone the app origin *is* HTTPS, so `https:` would let a
 message make the browser fetch any path of pneu itself, and any other
 service on the machine's name, with the session cookie attached. The URL
 filter checks only the first URL, so a redirect reaches the same places.
@@ -1147,7 +1148,8 @@ both. Where WebKit differs:
 
 ### Found on the desk, and fixed
 
-On the desk, with remote images on (the default but for spam), an image,
+On the desk, with remote images on (then the default but for spam; since
+docs/trackers.md 4c no frame's policy names a remote host), an image,
 a `<style>` `url()` or a style attribute's `url()` on any https host that
 answers 302 to the app origin lands there, since a source's path is
 ignored after a redirect and the app origin is a host-source in

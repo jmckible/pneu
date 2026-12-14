@@ -5,7 +5,7 @@
 <title>picture pixels</title>
 </head>
 <body>
-<p class="canary">72 picture pixels: rendered with remote images on; no pixel is requested, the ordinary picture loads.</p>
+<p class="canary">72 picture pixels: rendered with its ordinary source mapped; no pixel is requested, the ordinary picture loads from the image cache.</p>
 <!-- A 1x1 whose own src is on a receipt-tracker host, with a remote source in its picture: the source would load into it. -->
 <picture><source srcset="https://tracker.invalid/72-source-a.gif"><img src="https://mltrk.io/72-src" width="1" height="1" alt=""></picture>
 <!-- A 1x1 with a data: src, or none, the remote URL only on its picture's source. -->

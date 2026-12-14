@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>image cache paths the message writes</title>
+<style>.own-style { background: url(/img/personal/{gen}/1); height: 8px } .sibling-style { background-image: url("/img/personal/{sibling}/0"); height: 8px }</style>
+</head>
+<body>
+<p class="canary">75 cache paths the message writes itself: only the image its own map names loads.</p>
+<!-- Mapped by the case's own map: the one image that loads, from the image cache. -->
+<img src="https://remote.test/testdata/hostile/harness-pixel.svg?75" width="8" height="8" alt="mapped">
+<!-- Its own generation's path, written by the message: a same-origin URL outside its parts, dropped. -->
+<img src="/img/personal/{gen}/0" width="8" height="8" alt="own-relative">
+<img src="http://app.origin/img/personal/{gen}/0" width="8" height="8" alt="own-absolute">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="/img/personal/{gen}/0 2x" width="8" height="8" alt="own-srcset">
+<div class="own-style">style element</div>
+<div style="background-image: url(/img/personal/{gen}/2); height: 8px">style attribute</div>
+<svg width="8" height="8"><image href="/img/personal/{gen}/3" width="8" height="8"/></svg>
+<table background="/img/personal/{gen}/4"><tr><td>table</td></tr></table>
+<!-- A sibling generation, sharing all but its last digit with this one's (the harness fills it in). -->
+<img src="/img/personal/{sibling}/0" width="8" height="8" alt="sibling">
+<div class="sibling-style">sibling style</div>
+</body>
+</html>

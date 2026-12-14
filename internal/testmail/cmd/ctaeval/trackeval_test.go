@@ -87,7 +87,9 @@ func TestTrackevalBrowserHalfEmpty(t *testing.T) {
 }
 
 // The browser half on invented mail: receipt pixels by host and by shape,
-// kept images from src and CSS, unwrap parameters encoded and not, and the
+// kept images from src and CSS, once a message, an <img>'s first remote
+// srcset candidate beside a data: src and never a <source>'s, an http: one
+// or a <div src>'s, unwrap parameters encoded and not, and the
 // rarity rules. A bare query token, a parameter one sender uses (in two
 // messages) and a host one message names are all '(other)'; no value,
 // path or sender domain is printed. Links are read as the frame leaves
@@ -113,6 +115,11 @@ func TestTrackevalBrowserHalf(t *testing.T) {
 <img src="https://px.shared.example/open/SECRET-PATH-3.gif" style="display:none">
 <img src="https://mltrk.io/pixel/SECRET-PATH-4">
 <img src="https://unique-recipient-7f3a.single.example/a.png" width="100" height="100">
+<img src="https://cdn.shared.example/hero.png" width="600" height="200">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://cdn.shared.example/lazy.png 1x, https://cdn.shared.example/lazy-2x.png 2x" width="20" height="20">
+<picture><source srcset="https://cdn.shared.example/source.png"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="20" height="20"></picture>
+<img src="http://cdn.shared.example/plain-http.png" width="20" height="20">
+<div src="https://cdn.shared.example/div-src.png">y</div>
 <a href="https://links.shared.example/c?utm_source=VALUE-utm-b&amp;u=https://dest.example/SECRET-PATH-5">three</a></p>`,
 		`<p><a href="https://links.shared.example/d?b_only=VALUE-b1">four</a></p>`,
 	}
@@ -127,7 +134,7 @@ func TestTrackevalBrowserHalf(t *testing.T) {
 		`"imageHosts":[` +
 		`{"host":"mltrk.io","messages":2,"droppedHost":2,"droppedShape":0,"kept":0},` +
 		`{"host":"px.shared.example","messages":2,"droppedHost":0,"droppedShape":2,"kept":0},` +
-		`{"host":"cdn.shared.example","messages":2,"droppedHost":0,"droppedShape":0,"kept":3},` +
+		`{"host":"cdn.shared.example","messages":2,"droppedHost":0,"droppedShape":0,"kept":4},` +
 		`{"host":"(other)","messages":1,"droppedHost":0,"droppedShape":0,"kept":1}],"imageHostsMore":0,` +
 		`"linkHosts":[` +
 		`{"host":"links.shared.example","messages":3,"links":3,"urlParams":{"u":2}},` +

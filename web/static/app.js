@@ -15,7 +15,7 @@
   var phone = 'phone' in body.dataset;
   var origin = body.dataset.origin || location.origin;
   // The phone (docs/phone.md, "Mail on an HTTPS origin"): its frames load
-  // their message's parts and data: only, with no click-to-load.
+  // their message's parts and data: only, with no image control.
   var partsOnly = body.dataset.images === 'parts';
   var panes = document.getElementById('panes');
   var tube = Pneu.tube || null; // tube.js, in <head>
@@ -873,10 +873,12 @@
     var built = Pneu.renderMailFrame(mail.html, mail.cids, origin, {
       frame: mail.frame || undefined, partBase: mail.partBase,
       onKeydown: function (e) { onKey(e, ident); }, onKeyup: actionKeyup,
-      remoteImages: mail.remoteImages, theme: frameTheme(article), partsOnly: partsOnly,
+      images: mail.images, imgBase: mail.gen ? Pneu.mailImages.imgBaseOf(mail.images, mail.gen) : '',
+      theme: frameTheme(article), partsOnly: partsOnly,
       fold: mail.fold, quotesOpen: mail.quotesOpen,
     });
     mail.frame = built.frame;
+    mail.unmapped = built.unmapped;
     mail.colors = built.colors;
     // A declared action is the chip; without one, the button heuristic
     // guesses once the new document has laid out (its load, below).
@@ -886,7 +888,7 @@
     setBlocked(article, built);
     if (!mail.onLoad) {
       mail.onLoad = function () {
-        // The fold's state outlives a repaint (theme, remote images). toggle
+        // The fold's state outlives a repaint (theme, images). toggle
         // doesn't bubble; a capturing listener still sees it.
         var doc = mail.frame.contentDocument;
         if (doc) doc.addEventListener('toggle', function (e) {
@@ -1041,52 +1043,180 @@
     var account = article.dataset.account || (T.root && T.root.dataset.account);
     Promise.all([
       loadMailFrame(),
-      fetch(div.dataset.bodyUrl, { credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: signal }),
+      fetchBody(div, signal),
     ]).then(function (r) {
-      var res = r[1];
-      if (res.status === 404) return null; // no HTML part: leave the div empty
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res.json();
-    }).then(function (data) {
+      var data = r[1];
       if (!div.isConnected) return; // the pane moved on
       if (!data) { div.dataset.state = 'empty'; return; }
       // This message's own part prefix, byte-for-byte what read.go puts in
       // the cids map (url.PathEscape; data-msgid already carries it escaped).
-      // mailframe.js narrows img-src to it and silently widens to /part/ on
-      // anything malformed.
+      // mailframe.js narrows img-src to it, and names no part at all if
+      // it is malformed.
       var partBase = '/part/' + encodeURIComponent(account) +
         '/' + article.dataset.msgid + '/';
-      // Remote images load, minus receipt pixels (mailframe.js), except in
-      // spam and trash (read.go marks those): there an open confirms the
-      // address to whoever is guessing at it, so it waits for a click.
-      // The body answer carries the tags as of now, so a message tagged
-      // while the thread was open doesn't load on a stale page.
-      var hold = div.dataset.remoteImages === 'click' || data.hold === true;
-      // The div keeps what it takes to paint the frame again: the remote
-      // images click, and a theme change (rethemeFrames).
+      // The div keeps what it takes to paint the frame again: the image
+      // map growing, and a theme change (rethemeFrames).
       var mail = div.__mail = {
-        html: data.html || '', cids: data.cids || {}, partBase: partBase, remoteImages: !hold, frame: null, colors: false,
-        fold: 'fold' in div.dataset, quotesOpen: !!div.__quotesOpen,
+        html: '', cids: {}, partBase: partBase, frame: null, colors: false,
+        fold: 'fold' in div.dataset, quotesOpen: !!div.__quotesOpen, signal: signal,
       };
-      var built = paintMail(article, mail);
-      if (hold && built.remote && !partsOnly) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'remote-images';
-        btn.textContent = 'Load remote images';
-        btn.addEventListener('click', function () {
-          mail.remoteImages = true;
-          paintMail(article, mail);
-          btn.remove();
-        });
-        div.appendChild(btn);
-      }
-      div.appendChild(built.frame);
+      takeBody(mail, data);
+      paintMail(article, mail);
+      div.appendChild(mail.frame);
       div.dataset.state = 'done';
+      startImages(article, div, mail);
     }).catch(function (err) {
       if (signal && signal.aborted) return;
       div.dataset.state = 'error';
       note(div, 'Could not load this message: ' + err.message);
+    });
+  }
+
+  // fetchBody is /body's answer for div's message, or null for a message
+  // with no HTML part.
+  function fetchBody(div, signal) {
+    return fetch(div.dataset.bodyUrl, { credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: signal }).then(function (res) {
+      if (res.status === 404) return null; // no HTML part: leave the div empty
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    });
+  }
+
+  // ---- the frame's images (docs/trackers.md, 4c: "The page") ---------------
+  // /body on the desk with an image store carries the frame's generation,
+  // its state, and two maps: images (URL → its /img path) and failed (URL →
+  // final or retry). mailframe.js maps what it can and lists the rest
+  // (unmapped). The page asks by itself only for legacy and evicted
+  // frames, and never on a page rendered held (spam, trash); otherwise the
+  // control asks on a click. A /body with no gen (the phone, a server with
+  // no store) paints with no image base and asks for nothing.
+  var GEN_HEX = /^[0-9a-f]{64}$/;
+  function plainMap(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  }
+  // takeBody puts /body's answer into mail.
+  function takeBody(mail, data) {
+    mail.html = data.html || '';
+    mail.cids = data.cids || {};
+    mail.gen = !partsOnly && typeof data.gen === 'string' && GEN_HEX.test(data.gen) ? data.gen : '';
+    mail.state = mail.gen && typeof data.state === 'string' ? data.state : '';
+    mail.images = mail.gen ? plainMap(data.images) : {};
+    mail.failed = mail.gen ? plainMap(data.failed) : {};
+    mail.hold = data.hold === true;
+  }
+
+  // imgPost is the POST /img path for div's message: its body URL's, whose
+  // account and Message-ID the server escaped.
+  function imgPost(bodyUrl) {
+    var u = String(bodyUrl || '');
+    return u.indexOf('/body/') === 0 ? '/img/' + u.slice(6) : null;
+  }
+
+  // askImages POSTs urls for one frame, in batches; while an answer says
+  // more, the same batch is asked again, without retry, at most five
+  // times. ask: {gen, part, auto, retry}; a gen learnt from an answer goes
+  // on the next request. Resolves {gen, images, failed}, the generation's
+  // whole maps as last answered, or rejects; a 409 rejects with conflict.
+  var IMG_REASKS = 5;
+  function askImages(path, ask, urls, signal) {
+    var got = { gen: ask.gen || '', images: null, failed: null };
+    var one = function (batch, n) {
+      var body = { urls: batch };
+      if (got.gen) body.gen = got.gen;
+      if (typeof ask.part === 'number') body.part = ask.part;
+      if (ask.auto) body.auto = true;
+      if (ask.retry && n === 0) body.retry = true;
+      return fetch(path, {
+        method: 'POST', credentials: 'same-origin', signal: signal, body: JSON.stringify(body),
+        headers: writeHeaders({ Accept: 'application/json', 'Content-Type': 'application/json' }),
+      }).then(function (res) {
+        if (res.status === 409) {
+          var e = new Error('the message changed');
+          e.conflict = true;
+          throw e;
+        }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).then(function (a) {
+        if (!a || typeof a.gen !== 'string' || !GEN_HEX.test(a.gen) || (got.gen && a.gen !== got.gen)) throw new Error('a malformed answer');
+        got.gen = a.gen;
+        got.images = plainMap(a.images);
+        got.failed = plainMap(a.failed);
+        if (a.more === true && n < IMG_REASKS) return one(batch, n + 1);
+      });
+    };
+    return Pneu.mailImages.imageBatches(urls).reduce(function (p, batch) {
+      return p.then(function () { return one(batch, 0); });
+    }, Promise.resolve()).then(function () { return got; });
+  }
+  Pneu.askImages = askImages; // viewer.js
+
+  // grew: whether next maps a URL prev doesn't.
+  function grew(prev, next) {
+    return Object.keys(next).some(function (u) { return !Object.prototype.hasOwnProperty.call(prev, u); });
+  }
+
+  // startImages: the automatic ask, or the control.
+  function startImages(article, div, mail) {
+    if (!mail.gen) return;
+    var held = div.dataset.remoteImages === 'click' || mail.hold || mail.state === 'held';
+    if (!held && (mail.state === 'legacy' || mail.state === 'evicted')) loadImages(article, div, mail, true);
+    else syncImageControl(article, div, mail);
+  }
+
+  // syncImageControl shows "Load N images" for what a click would ask for
+  // (unmapped less those failed for good), or takes it away.
+  function syncImageControl(article, div, mail) {
+    var btn = div.querySelector(':scope > button.remote-images');
+    var n = mail.gen && !mail.asking ? Pneu.mailImages.imagesToAsk(mail.unmapped, mail.failed, false).length : 0;
+    if (!n || !div.isConnected) {
+      if (btn) btn.remove();
+      return;
+    }
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'remote-images';
+      btn.addEventListener('click', function () { loadImages(article, div, mail, false); });
+      div.insertBefore(btn, mail.frame && mail.frame.parentNode === div ? mail.frame : null);
+    }
+    btn.textContent = Pneu.mailImages.imagesLabel(n);
+  }
+
+  // loadImages asks for the frame's images (auto: by itself, for those with
+  // no entry in failed; else a click, for every counted one, with retry),
+  // then paints once more if the map grew. A 409 (the body's generation
+  // moved) fetches /body again once and asks again from it.
+  function loadImages(article, div, mail, auto) {
+    if (mail.asking || !mail.gen) return;
+    var urls = Pneu.mailImages.imagesToAsk(mail.unmapped, mail.failed, auto);
+    var path = imgPost(div.dataset.bodyUrl);
+    if (!urls.length || !path) { syncImageControl(article, div, mail); return; }
+    var run = mail.asking = {};
+    syncImageControl(article, div, mail);
+    var signal = mail.signal;
+    askImages(path, { gen: mail.gen, auto: auto, retry: !auto }, urls, signal).then(function (got) {
+      if (!div.isConnected || div.__mail !== mail) return;
+      var more = grew(mail.images, got.images);
+      mail.images = got.images;
+      mail.failed = got.failed;
+      if (more) paintMail(article, mail);
+    }, function (err) {
+      if ((signal && signal.aborted) || !div.isConnected || div.__mail !== mail) return null;
+      if (!err.conflict || mail.refetched) return null;
+      mail.refetched = true;
+      return fetchBody(div, signal).then(function (data) {
+        if (!data || !div.isConnected || div.__mail !== mail) return;
+        takeBody(mail, data);
+        paintMail(article, mail);
+        mail.asking = null;
+        if (auto) startImages(article, div, mail);
+        else loadImages(article, div, mail, false);
+      });
+    }).catch(function () { /* the control stays for another click */ }).then(function () {
+      if (mail.asking !== run) return;
+      mail.asking = null;
+      syncImageControl(article, div, mail);
     });
   }
 
@@ -2808,7 +2938,7 @@
         // A link without download= is one /part serves inline (thread.html).
         return { href: a.getAttribute('href'), name: a.textContent, kind: a.dataset.view, inline: !a.hasAttribute('download') };
       }),
-      index: i, origin: origin, partsOnly: partsOnly, theme: frameTheme, loadMailFrame: loadMailFrame,
+      index: i, origin: origin, partsOnly: partsOnly, theme: frameTheme, loadMailFrame: loadMailFrame, askImages: askImages,
       onClose: function () {
         if (!T.root || !T.root.isConnected) return;
         T.root.focus({ preventScroll: true });

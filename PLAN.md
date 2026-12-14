@@ -224,14 +224,17 @@
 - **Trackers.** Naming blocked pixels, cleaning links and the image proxy
   below are designed together in docs/trackers.md (2026-12-13), whose
   "Where it stands" says what is built.
-- **Image proxy.** At sync time the server fetches every remote image in new
-  inbox mail and serves it from the app origin, as Apple Mail Privacy
-  Protection does: every open looks like the same prefetch, so open tracking
-  stops meaning anything, and image hosts see the server once instead of
-  the browser on every open. The server resolves each host itself and refuses
-  loopback and LAN addresses, which closes the DNS-rebinding gap the
-  browser-side URL filter can't (mailframe.js), and `img-src` narrows back
-  to the app origin.
+- **Image proxy.** docs/trackers.md, step 4, is the design and says what
+  is built: 4a–4c on the desk (the fetcher, the image cache and its
+  routes, and the frame's one policy, which names no remote host), 4d
+  (prefetch at arrival, and the phone) owed. At sync time the server
+  fetches every remote image in new inbox mail and serves it from the app
+  origin, as Apple Mail Privacy Protection does: every open looks like the
+  same prefetch, so open tracking stops meaning anything, and image hosts
+  see the server once instead of the browser on every open. The server
+  resolves each host itself and refuses loopback and LAN addresses, which
+  closes the DNS-rebinding gap the browser-side URL filter can't
+  (mailframe.js), and `img-src` narrows back to the app origin.
 - **Mailbox switcher.** Investigate. The merged stream (SPEC.md, Index views)
   suits the author, but other users may want their accounts kept apart —
   work and personal especially, where one list mixes contexts and a

@@ -7,10 +7,13 @@
 #   ENGINE=webkit testdata/hostile/run.sh   # the same corpus in WebKitGTK
 #
 # Serves the repo root on a throwaway 127.0.0.1 port (the harness origin, which
-# plays the app origin), plus an https server mapped to remote.test (the
-# click-to-load image host: not an IP literal, not localhost, and https, which
-# is all the relaxed img-src allows; its /redirect/ answers 302 to the harness
-# origin's /landed/, case 67). Loads harness.html in headless Chromium, or in
+# plays the app origin, and serves each case's images under
+# /img/personal/<gen>/<n> and the one message part the cases name), plus
+# an https server mapped to remote.test (a remote image host that is not an
+# IP literal, not localhost, and https, so that only the frame's policy
+# refuses it; its /redirect/ would answer 302 to the harness origin's
+# /landed/, case 67; and the phone's https app origin). Loads harness.html
+# in headless Chromium, or in
 # WebKitGTK (webkit.py; below), and it renders every case in cases.json
 # through web/static/mailframe.js, the file the app ships. Fails if
 #   - any case's checks fail (see harness.html), or top.__pwned is set,
@@ -19,12 +22,20 @@
 #     produced no results,
 #   - the page requested any host:port other than the two servers (loopback
 #     and LAN cases, 36–37),
-#   - the harness origin served anything but the harness's own files,
-#     /web/static/, /part/, and the thread page's /static/ and /theme.css
-#     (app-path cases, 30 and 35: /status, /events; 67's /landed/), or the
-#     https server anything but the pixel, the parts a phone case's app
-#     origin serves (68), the desk thread page's remote image and 67's
-#     desk redirects. A phone case's redirect landing fails it.
+#   - the harness origin was asked for anything but the harness's own
+#     files, /web/static/, the thread page's /static/ and /theme.css, the
+#     one part (/part/personal/m%40hostile.test/harness-pixel.svg) and an
+#     image a case's or a page check's map names (cases.json, images.json:
+#     its own generation, a number it maps), or the https server for
+#     anything but that part (the phone's app origin, 68 and 76): so
+#     nothing remote loads (14, 38, 67, 72, 74, 75-79), no app endpoint is
+#     reached (30, 35: /status, /events; 67's /landed/), and no /img path
+#     outside a generation's own. The exception is pinned exactly: the
+#     probes of case 76 an engine's policy lets reach a server (Chromium
+#     matches a path source on the decoded path), each answered 404 as
+#     the app's routes answer a non-canonical path,
+#   - either server was sent any method but GET or HEAD (the pages' own
+#     POSTs are the harness's shim's, never the network's).
 #
 # WebKit runs in namespaces of its own (unshare: user, network, mount, pid),
 # so it reaches nothing but this loopback: a fresh network namespace with
@@ -116,19 +127,16 @@ if [[ -n ${PNEU_HOSTILE_NS:-} ]]; then
   mount --bind "$tmp/hosts" /etc/hosts
 fi
 
-# The served tree is the repo root plus /part/, because the frame's CSP only
-# allows images under the app's part endpoint path: /part/harness-pixel.svg
-# for the cid cases, and a message-shaped /part/personal/m@hostile.test/ for
-# the narrowed partBase case.
-mkdir -p "$tmp/site/part/personal/m@hostile.test"
+# The served tree is the repo root; /img/ and /part/ are answered by the
+# servers themselves (below), exactly as the app answers them: a canonical
+# path it holds, else 404.
+mkdir -p "$tmp/site"
 ln -s "$root/testdata" "$tmp/site/testdata"
 ln -s "$root/web" "$tmp/site/web"
 # The thread page the app-document checks run app.js on (app-thread.html)
 # loads the app's own paths: /static/ and a fixed /theme.css.
 ln -s "$root/web/static" "$tmp/site/static"
 printf ':root { --bg: #1e1e2e; --fg: #cdd6f4; --accent: #89b4fa; --selection: #45475a; color-scheme: dark; }\n' >"$tmp/site/theme.css"
-ln -s "$here/harness-pixel.svg" "$tmp/site/part/harness-pixel.svg"
-ln -s "$here/harness-pixel.svg" "$tmp/site/part/personal/m@hostile.test/harness-pixel.svg"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
   -addext subjectAltName=DNS:remote.test \
@@ -144,7 +152,11 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
 #
 # It also plays the phone listener's worker gate (internal/web routes.go
 # WorkerGate and routed; TestWorkerGate and TestServiceWorkerRefused pin
-# the listener's): a request carrying Service-Worker goes on only as
+# the listener's), and the image cache's and parts' routes: /img/personal/
+# <gen>/<n> for a generation and number a case maps (a 1x1 GIF), and the
+# one part, each logged as IMG or PART with its answer; any other path
+# under either, its escapes and dot segments as sent, 404 (img.go's
+# canonical-path check). A request carrying Service-Worker goes on only as
 # exactly /phone/push/worker.js (the shipped script) or the harness's
 # sw-probe.js, no query, saying exactly "script", and is answered first,
 # ahead of the pages and the cookie; then, without the harness's cookie
@@ -152,9 +164,20 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
 # worker-headers.json records. Anywhere else, and the worker's path
 # without the header, 404. Each is logged as WORKER.
 python3 -I -u - "$tmp/site" "$here/worker-headers.json" "$root/internal/web/templates/phone-worker.js" "$here/sw-probe.js" >"$tmp/http.log" 2>&1 <<'PY' &
-import functools, http.server, json, sys, threading
+import base64, functools, http.server, json, re, sys, threading
 lock = threading.Lock()
 worker = json.load(open(sys.argv[2], encoding="utf-8"))["worker"]
+# The images the harness may load: each generation's mapped numbers.
+corpus = sys.argv[2].rsplit("/", 1)[0]
+served = {}
+for c in json.load(open(corpus + "/cases.json", encoding="utf-8")):
+    if c.get("gen"):
+        served.setdefault(c["gen"], set()).update(v for v in c.get("images", {}).values() if isinstance(v, int))
+for v in json.load(open(corpus + "/images.json", encoding="utf-8")).values():
+    served.setdefault(v["gen"], set()).update(v["serve"])
+GIF = base64.b64decode("R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==")
+PART = "/part/personal/m%40hostile.test/harness-pixel.svg"
+pixel = open(corpus + "/harness-pixel.svg", "rb").read()
 scripts = {worker["path"]: sys.argv[3], "/testdata/hostile/sw-probe.js": sys.argv[4]}
 released = threading.Event()
 page_csp = json.load(open(sys.argv[2], encoding="utf-8"))["page"]["csp"]
@@ -221,6 +244,21 @@ class H(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.startswith(("/img/", "/part/")):
+            img = self.path.startswith("/img/")
+            m = re.fullmatch(r"/img/personal/([0-9a-f]{64})/(0|[1-9][0-9]{0,8})", self.path)
+            ok = bool(m and int(m.group(2)) in served.get(m.group(1), ())) if img else self.path == PART
+            log("%s %s dest=%s answer=%d" % ("IMG" if img else "PART", self.path, self.headers.get("Sec-Fetch-Dest") or "-", 200 if ok else 404))
+            if not ok:
+                self.send_error(404)
+                return
+            body = GIF if img else pixel
+            self.send_response(200)
+            self.send_header("Content-Type", "image/gif" if img else "image/svg+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/landed/"):
             h = lambda k: self.headers.get(k) or "-"
             navigation = h("Sec-Fetch-Mode") == "navigate" and h("Sec-Fetch-Dest") == "document"
@@ -249,12 +287,25 @@ port_of() {
 }
 port=$(port_of "$tmp/http.log")
 
-python3 -I -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" "$port" >"$tmp/https.log" 2>&1 <<'PY' &
+python3 -I -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" "$port" "$here/harness-pixel.svg" >"$tmp/https.log" 2>&1 <<'PY' &
 import functools, http.server, ssl, sys
-site, cert, key, port = sys.argv[1:5]
+site, cert, key, port, pixel = sys.argv[1:6]
+pixel = open(pixel, "rb").read()
 class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
-        # 67: a remote image that redirects into the app origin.
+        # The phone's app origin (68, 76): the one part, exactly; anything
+        # else under /part/ or /img/ is 404, as the app answers it.
+        if self.path.startswith(("/part/", "/img/")):
+            if self.path != "/part/personal/m%40hostile.test/harness-pixel.svg":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(pixel)))
+            self.end_headers()
+            self.wfile.write(pixel)
+            return
+        # 67: a remote image that would redirect into the app origin.
         if self.path.startswith("/redirect/"):
             self.send_response(302)
             self.send_header("Location", "http://127.0.0.1:%s/landed/%s" % (port, self.path[len("/redirect/"):]))
@@ -586,59 +637,97 @@ if page:
 if background:
     print("note: chromium background requests:", ", ".join(sorted(background)))
 
-# What the servers actually answered. The harness origin plays the app
+# What the servers were asked for. The harness origin plays the app
 # origin, so anything outside the harness's own files, /web/static/,
-# /static/, /theme.css and /part/ is a message reaching an app endpoint (30,
-# 35). The thread page's own network (its body fetch, /events) never leaves
-# it: the harness stands in for it. 67's desk redirect lands (the desk's
-# img-src allows https:, and CSP ignores a source's path after a redirect)
-# and must be refused there (below); the phone's never may leave.
+# /static/, /theme.css, the one part and a mapped image is a message
+# reaching an app endpoint (30, 35) or a remote image loading through a
+# redirect (67). The thread page's own network (its body fetch, /events,
+# POST /img) never leaves it: the harness stands in for it.
+def requests_of(log):
+    return [(m.group(1), m.group(2)) for m in re.finditer(r'"([A-Z]+) (\S+) HTTP/[\d.]+"', log)]
 def requested(log):
-    return [m.group(1) for m in re.finditer(r'"[A-Z]+ (\S+) HTTP/[\d.]+"', log)]
+    return [p for _, p in requests_of(log)]
+methods = sorted({m + " " + p for m, p in requests_of(http_log) + requests_of(https_log) if m not in ("GET", "HEAD")})
+if methods:
+    ok = False
+    print("FAIL a method but GET or HEAD reached a server:", methods)
 harness = {"/testdata/hostile/" + f for f in
-           ("harness.html", "cases.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html",
+           ("harness.html", "cases.json", "images.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html",
             "app-phone-thread.html", "app-phone-list.html", "worker-headers.json", "sw-probe.js", "sw-page.js", "sw-page.html", "page-shim.js", "hold", "release",
             "page/app-list.html", "page/app-phone-list.html")}
 harness |= {"/phone/push/worker.js", "/phone/push/"}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
+# Every generation is one case's or one page check's own.
+gens = [c["gen"] for c in cases if c.get("gen")] + [v["gen"] for v in json.load(open(os.path.join(os.path.dirname(cases_path), "images.json"), encoding="utf-8")).values()]
+if len(set(gens)) != len(gens):
+    ok = False
+    print("FAIL a generation is shared between checks")
+# 76's probes that reach a server: those the engine's policy admits
+# beyond what loads. Neither engine matches a path source segment by
+# segment: Chromium percent-decodes the whole path and compares it as a
+# string prefix, so an escaped slash, digit or dot segment under this
+# generation's or this message's prefix passes; WebKit admits fewer (and
+# decodes %30 to 0 before the request, which 76 says for it). Each
+# reaches the server as sent and is 404 there: img.go answers only the
+# canonical path, and the harness answers only the one part's exact
+# spelling. Pinned exactly, per engine: a change either way fails.
+c76 = next(c for c in cases if c["id"] == "76-img-prefix")
+p76 = next(c for c in cases if c["id"] == "76-phone-part-prefix")
+def fill76(c, t):
+    g = c["gen"]
+    return t.replace("{gen}", g).replace("{sibling}", g[:63] + ("1" if g[63] == "0" else "0"))
+ADMITTED = {
+    "chromium": ["/img/personal%2F{gen}/0", "/img/personal/{gen}%2F0", "/img/personal/{gen}/%30", "/img/personal/{gen}/%",
+                 "/img/personal/{gen}/..%2F..%2F..%2Fstatus", "/img/personal/{gen}/%2e%2e%2f%2e%2e%2f%2e%2e%2fstatus",
+                 "/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test%2Fx/harness-pixel.svg",
+                 "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus", "/part/personal%2Fm%40hostile.test/harness-pixel.svg"],
+    "webkit": ["/img/personal/{gen}/%", "/img/personal/{gen}/..%2F..%2F..%2Fstatus",
+               "/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus"],
+}[engine]
+ADMITTED_PHONE = {
+    "chromium": ["/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test%2Fx/harness-pixel.svg",
+                 "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus", "/part/personal%2Fm%40hostile.test/harness-pixel.svg"],
+    "webkit": ["/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus"],
+}[engine]
+admitted = {fill76(c76, t) for t in ADMITTED}
+admitted_phone = {fill76(p76, t) for t in ADMITTED_PHONE}
+lines = [l.split() for l in http_log.splitlines() if l.startswith(("IMG ", "PART "))]
+refused = {l[1] for l in lines if l[-1] == "answer=404"}
+for l in lines:
+    if l[-1] == "answer=404":
+        print("note: 76's probe reached the server and was refused:", l[1])
+if refused != admitted:
+    ok = False
+    print("FAIL /img and /part paths answered 404 differ from", engine + "'s pinned 76 probes:")
+    for x in sorted(refused - admitted):
+        print("    unexpected:", x)
+    for x in sorted(admitted - refused):
+        print("    missing:", x)
 stray = [p for p in requested(http_log)
-         if p.split("?")[0] not in harness and not p.startswith(("/web/static/", "/static/", "/part/", "/landed/67-redirect-to-app-"))]
-# The https server: the pixel, the parts a phone case's app origin serves
-# (68), the desk page's own remote image, and the desk's redirects (67).
-https_ok = {"/testdata/hostile/harness-pixel.svg", "/testdata/hostile/harness-pixel.svg?page-desk-shown",
-            "/part/harness-pixel.svg", "/part/personal/m%40hostile.test/harness-pixel.svg"}
-stray += ["https " + p for p in requested(https_log)
-          if p not in https_ok and not p.startswith("/redirect/67-redirect-to-app-")]
+         if p.split("?")[0] not in harness and not p.startswith(("/web/static/", "/static/", "/img/", "/part/"))]
+# The https server: the part the phone's app origin serves (68, 76), and
+# 76's phone probes its policy admits, which are 404.
+https_ok = {"/part/personal/m%40hostile.test/harness-pixel.svg"} | admitted_phone
+https_got = requested(https_log)
+stray += ["https " + p for p in https_got if p not in https_ok]
+missing = sorted(admitted_phone - set(https_got))
+if missing:
+    ok = False
+    print("FAIL 76's phone probes", engine, "admits never reached the https server:", missing)
 if stray:
     ok = False
     print("FAIL unexpected requests to the harness servers:")
     for p in stray:
         print("   ", p)
-# 67: each of the desk's three remote URLs (an image, a <style> url(), a
-# style attribute's url()) reaches the remote host, is redirected, arrives
-# at the app origin as another site's image fetch, and is refused there.
-# What comes with it is pinned per engine: Chromium sends the strict cookie
-# along a cross-site redirect, WebKit doesn't. The phone's never leaves the
-# frame: neither hop sees it.
-cookie_sent = {"chromium": "True", "webkit": "False"}[engine]
-landed = [l[7:] for l in http_log.splitlines() if l.startswith("LANDED ")]
-for v in ("img", "style", "attr"):
-    path = "/landed/67-redirect-to-app-" + v
-    lines = [l for l in landed if l.split()[0] == path]
-    want = f"{path} site=cross-site mode=no-cors dest=image cookie={cookie_sent} answer=403"
-    if "/redirect/67-redirect-to-app-" + v not in requested(https_log):
-        ok = False
-        print("FAIL 67: the desk's", v, "never reached the remote host")
-    if not lines or any(l != want for l in lines):
-        ok = False
-        print("FAIL 67: the desk's", v, "at the app origin:", lines or "never arrived", "want", want)
-    else:
-        print("note: 67's desk", v, "refused at the app origin:", lines[0])
-phone = [l for l in landed if "67-phone" in l] + ["https " + p for p in requested(https_log) if "67-phone" in p]
-if phone:
+# 67: the desk's three remote URLs (an image, a <style> url(), a style
+# attribute's url()) on https://remote.test would answer 302 into the app
+# origin, where a path source no longer narrows anything; the frame's
+# policy names no remote host, so none leaves it, on the desk or the
+# phone. (stray above holds the same; this says which case.)
+for line in [l for l in http_log.splitlines() if l.startswith("LANDED ")] + ["https " + p for p in https_got if p.startswith("/redirect/")]:
     ok = False
-    print("FAIL 67: the phone's redirect left the frame:", phone)
+    print("FAIL 67: a redirect left the frame:", line)
 if not requested(http_log):
     ok = False
     print("FAIL empty http.log")

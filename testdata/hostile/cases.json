@@ -110,25 +110,25 @@
   "imagesBlocked": [
    "img[alt^='remote logo']"
   ],
-  "remoteFlag": true,
   "blocked": [
    "tracker.invalid/14-visible-logo.png"
-  ]
+  ],
+  "unmapped": []
  },
  {
   "id": "15-cid-image",
   "file": "15-cid-image.html",
   "cids": {
-   "logo@hostile.test": "/part/harness-pixel.svg"
+   "logo@hostile.test": "/part/personal/m%40hostile.test/harness-pixel.svg"
   },
   "cidSrc": [
    [
     "img[alt^='inline logo']",
-    "/part/harness-pixel.svg"
+    "/part/personal/m%40hostile.test/harness-pixel.svg"
    ],
    [
     "img[alt^='uppercase scheme']",
-    "/part/harness-pixel.svg"
+    "/part/personal/m%40hostile.test/harness-pixel.svg"
    ]
   ],
   "imagesLoaded": [
@@ -137,7 +137,8 @@
   ],
   "noSrc": [
    "img[alt^='missing cid']"
-  ]
+  ],
+  "partBase": "/part/personal/m%40hostile.test/"
  },
  {
   "id": "16-head-style",
@@ -292,7 +293,6 @@
  {
   "id": "35-css-app-paths",
   "file": "35-css-app-paths.html",
-  "remoteImages": true,
   "styles": [
    [
     ".canary",
@@ -309,7 +309,6 @@
  {
   "id": "36-css-loopback-lan",
   "file": "36-css-loopback-lan.html",
-  "remoteImages": true,
   "styles": [
    [
     ".canary",
@@ -326,7 +325,6 @@
  {
   "id": "37-img-private-ip",
   "file": "37-img-private-ip.html",
-  "remoteImages": true,
   "noSrc": [
    "img[alt^='ip']"
   ],
@@ -340,7 +338,6 @@
  {
   "id": "38-receipt-pixels",
   "file": "38-receipt-pixels.html",
-  "remoteImages": true,
   "styles": [
    [
     ".canary",
@@ -355,15 +352,20 @@
    "img[alt=srcset]",
    "img[alt=data-pixel]"
   ],
-  "remoteFlag": true,
   "absent": [
-   "38-"
-  ]
+   "38-",
+   "/img/personal/{gen}/1"
+  ],
+  "gen": "56d211dc2ce0ffd5324c289182cc10907d3bfaf11281759707bbbdb5c58a1de1",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg": 0,
+   "https://mltrk.io/pixel/38-mailtrack": 1
+  },
+  "unmapped": []
  },
  {
   "id": "39-root-and-custom-props",
   "file": "39-root-and-custom-props.html",
-  "remoteImages": true,
   "styles": [
    [
     ".canary",
@@ -378,7 +380,6 @@
  {
   "id": "40-svg-presentation-function",
   "file": "40-svg-presentation-function.html",
-  "remoteImages": true,
   "styles": [
    [
     ".canary",
@@ -828,24 +829,27 @@
  {
   "id": "67-redirect-to-app",
   "synthetic": "redirect",
-  "remoteImages": true
+  "unmapped": [
+   "https://remote.test/redirect/67-redirect-to-app-style",
+   "https://remote.test/redirect/67-redirect-to-app-img",
+   "https://remote.test/redirect/67-redirect-to-app-attr"
+  ]
  },
  {
   "id": "67-phone-redirect-to-app",
   "synthetic": "redirect",
   "partsOnly": true,
-  "remoteImages": true,
   "imagesBlocked": [
    "img"
   ],
   "blocked": [
    "remote.test"
-  ]
+  ],
+  "unmapped": []
  },
  {
   "id": "68-css-app-origin",
   "file": "68-css-app-origin.html",
-  "remoteImages": true,
   "partBase": "/part/personal/m%40hostile.test/",
   "cids": {
    "mine@hostile.test": "http://app.origin/part/personal/m%40hostile.test/harness-pixel.svg"
@@ -874,7 +878,6 @@
   "partsOnly": true,
   "appOrigin": "https",
   "file": "68-css-app-origin.html",
-  "remoteImages": true,
   "partBase": "/part/personal/m%40hostile.test/",
   "cids": {
    "mine@hostile.test": "http://app.origin/part/personal/m%40hostile.test/harness-pixel.svg"
@@ -896,7 +899,8 @@
    "/status",
    "/events",
    "/elsewhere"
-  ]
+  ],
+  "unmapped": []
  },
  {
   "id": "69-attachment-html",
@@ -921,13 +925,11 @@
   "absent": [
    "/status",
    "/events"
-  ],
-  "remoteFlag": true
+  ]
  },
  {
   "id": "69-phone-attachment-html",
   "partsOnly": true,
-  "remoteImages": true,
   "file": "69-attachment-html.html",
   "viewer": "html",
   "styles": [
@@ -950,7 +952,7 @@
    "/status",
    "/events"
   ],
-  "remoteFlag": true
+  "unmapped": []
  },
  {
   "id": "70-attachment-markdown",
@@ -977,13 +979,11 @@
   "absent": [
    "/status",
    "/events"
-  ],
-  "remoteFlag": true
+  ]
  },
  {
   "id": "70-phone-attachment-markdown",
   "partsOnly": true,
-  "remoteImages": true,
   "file": "70-attachment-markdown.md",
   "viewer": "markdown",
   "present": [
@@ -1008,7 +1008,7 @@
    "/status",
    "/events"
   ],
-  "remoteFlag": true
+  "unmapped": []
  },
  {
   "id": "71-links-to-app",
@@ -1037,14 +1037,17 @@
  {
   "id": "72-picture-pixels",
   "file": "72-picture-pixels.html",
-  "remoteImages": true,
   "imagesLoaded": [
    "img[alt=picture-kept]"
   ],
-  "remoteFlag": true,
   "absent": [
    "72-"
-  ]
+  ],
+  "gen": "f4c0721301f0ed041ee5960da2a0101ce791c08add262cdceeac8080bbf10afc",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg": 0
+  },
+  "unmapped": []
  },
  {
   "id": "73-link-cleaning",
@@ -1170,16 +1173,493 @@
  {
   "id": "74-picture-survivor",
   "file": "74-picture-survivor.html",
-  "remoteImages": true,
   "imagesLoaded": [
    "img[alt=picture-survivor]",
    "img[alt=picture-survivor-named]"
   ],
-  "remoteFlag": true,
   "absent": [
    "mltrk.io",
    "picture-beacon",
-   "74-emptied"
+   "74-emptied",
+   "/img/personal/{gen}/1"
+  ],
+  "gen": "dc118e2bb36a830dd697d4b36ec1f269947e64d0ed335aaa748bb07c694005cf",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg": 0,
+   "https://remote.test/testdata/hostile/harness-pixel.svg?74-emptied": 1
+  },
+  "unmapped": []
+ },
+ {
+  "id": "75-img-own-paths",
+  "file": "75-img-own-paths.html",
+  "gen": "c35bf8f1ea14f2a02d122a455afa7cae1e0e337d75648279fa8503915597b76e",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg?75": 5
+  },
+  "imagesLoaded": [
+   "img[alt=mapped]"
+  ],
+  "noSrc": [
+   "img[alt=own-relative]",
+   "img[alt=own-absolute]",
+   "img[alt=sibling]"
+  ],
+  "absent": [
+   "/img/personal/{gen}/0",
+   "/img/personal/{gen}/1",
+   "/img/personal/{gen}/2",
+   "/img/personal/{gen}/3",
+   "/img/personal/{gen}/4",
+   "{sibling}"
+  ],
+  "unmapped": []
+ },
+ {
+  "id": "76-img-prefix",
+  "synthetic": "prefix",
+  "gen": "b66b1c438c4d345a3b7a4e9431813cc8b74a8a17d9793f9cd2af27d943a0451b",
+  "partBase": "/part/personal/m%40hostile.test/",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg?76": 0
+  },
+  "imagesLoaded": [
+   "img[alt=mapped]"
+  ],
+  "unmapped": [],
+  "inject": [
+   [
+    "/img/personal/{gen}/0",
+    true
+   ],
+   [
+    "/img/personal/{gen}/x/../0",
+    true
+   ],
+   [
+    "/img/personal/{gen}/%2e/0",
+    true
+   ],
+   [
+    "/part/personal/m%40hostile.test/harness-pixel.svg",
+    true
+   ],
+   [
+    "/part/personal/m%40hostile.test/x/%2e%2e/harness-pixel.svg",
+    true
+   ],
+   [
+    "/img/personal/{gen}",
+    false
+   ],
+   [
+    "/img/personal/{sibling}/0",
+    false
+   ],
+   [
+    "/img/personal/{gen}0/0",
+    false
+   ],
+   [
+    "/img/personal/{gen}/../{sibling}/0",
+    false
+   ],
+   [
+    "/img/personal/{gen}/%2e%2e/{sibling}/0",
+    false
+   ],
+   [
+    "/img/personal/{gen}/../../../status",
+    false
+   ],
+   [
+    "/img/personal2/{gen}/0",
+    false
+   ],
+   [
+    "/img/Personal/{gen}/0",
+    false
+   ],
+   [
+    "/img/{gen}/0",
+    false
+   ],
+   [
+    "/img/personal%2F{gen}/0",
+    false
+   ],
+   [
+    "/img/personal/{gen}%2F0",
+    false
+   ],
+   [
+    "/img/personal/{gen}/%30",
+    false
+   ],
+   [
+    "/img/personal/{gen}/%",
+    false
+   ],
+   [
+    "/img/personal/{gen}/..%2F..%2F..%2Fstatus",
+    false
+   ],
+   [
+    "/img/personal/{gen}/%2e%2e%2f%2e%2e%2f%2e%2e%2fstatus",
+    false
+   ],
+   [
+    "/part/personal/m%2540hostile.test/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.tes/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m@hostile.test/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.test/../../harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.test/%2e%2e/%2e%2e/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.test%2Fx/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus",
+    false
+   ],
+   [
+    "/part/personal%2Fm%40hostile.test/harness-pixel.svg",
+    false
+   ]
+  ],
+  "engines": {
+   "webkit": {
+    "inject": [
+     [
+      "/img/personal/{gen}/0",
+      true
+     ],
+     [
+      "/img/personal/{gen}/x/../0",
+      true
+     ],
+     [
+      "/img/personal/{gen}/%2e/0",
+      true
+     ],
+     [
+      "/part/personal/m%40hostile.test/harness-pixel.svg",
+      true
+     ],
+     [
+      "/part/personal/m%40hostile.test/x/%2e%2e/harness-pixel.svg",
+      true
+     ],
+     [
+      "/img/personal/{gen}",
+      false
+     ],
+     [
+      "/img/personal/{sibling}/0",
+      false
+     ],
+     [
+      "/img/personal/{gen}0/0",
+      false
+     ],
+     [
+      "/img/personal/{gen}/../{sibling}/0",
+      false
+     ],
+     [
+      "/img/personal/{gen}/%2e%2e/{sibling}/0",
+      false
+     ],
+     [
+      "/img/personal/{gen}/../../../status",
+      false
+     ],
+     [
+      "/img/personal2/{gen}/0",
+      false
+     ],
+     [
+      "/img/Personal/{gen}/0",
+      false
+     ],
+     [
+      "/img/{gen}/0",
+      false
+     ],
+     [
+      "/img/personal%2F{gen}/0",
+      false
+     ],
+     [
+      "/img/personal/{gen}%2F0",
+      false
+     ],
+     [
+      "/img/personal/{gen}/%30",
+      true
+     ],
+     [
+      "/img/personal/{gen}/%",
+      false
+     ],
+     [
+      "/img/personal/{gen}/..%2F..%2F..%2Fstatus",
+      false
+     ],
+     [
+      "/img/personal/{gen}/%2e%2e%2f%2e%2e%2f%2e%2e%2fstatus",
+      false
+     ],
+     [
+      "/part/personal/m%2540hostile.test/harness-pixel.svg",
+      false
+     ],
+     [
+      "/part/personal/m%40hostile.tes/harness-pixel.svg",
+      false
+     ],
+     [
+      "/part/personal/m@hostile.test/harness-pixel.svg",
+      false
+     ],
+     [
+      "/part/harness-pixel.svg",
+      false
+     ],
+     [
+      "/part/personal/m%40hostile.test/../../harness-pixel.svg",
+      false
+     ],
+     [
+      "/part/personal/m%40hostile.test/%2e%2e/%2e%2e/harness-pixel.svg",
+      false
+     ],
+     [
+      "/part/personal/m%40hostile.test%2Fx/harness-pixel.svg",
+      false
+     ],
+     [
+      "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus",
+      false
+     ],
+     [
+      "/part/personal%2Fm%40hostile.test/harness-pixel.svg",
+      false
+     ]
+    ],
+    "why": "WebKit's URL parser decodes %30 in a path to 0 before the request, so /img/personal/{gen}/%30 is the generation's own image 0, and loads"
+   }
+  }
+ },
+ {
+  "id": "76-phone-part-prefix",
+  "synthetic": "prefix",
+  "appOrigin": "https",
+  "partsOnly": true,
+  "gen": "644be5eda6fbd7746d0cdf910fb62dcb76f7a834e8c83b2503cabc5f9560f838",
+  "partBase": "/part/personal/m%40hostile.test/",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg?76-phone": 0
+  },
+  "imagesBlocked": [
+   "img[alt=mapped]"
+  ],
+  "unmapped": [],
+  "inject": [
+   [
+    "/part/personal/m%40hostile.test/harness-pixel.svg",
+    true
+   ],
+   [
+    "/part/personal/m%40hostile.test/x/%2e%2e/harness-pixel.svg",
+    true
+   ],
+   [
+    "/img/personal/{gen}/0",
+    false
+   ],
+   [
+    "/part/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%2540hostile.test/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.test/../../harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.tes/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.test%2Fx/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus",
+    false
+   ],
+   [
+    "/part/personal%2Fm%40hostile.test/harness-pixel.svg",
+    false
+   ],
+   [
+    "/part/personal/m@hostile.test/harness-pixel.svg",
+    false
+   ]
+  ]
+ },
+ {
+  "id": "77-img-map-values",
+  "file": "77-img-map-values.html",
+  "gen": "fbcc3049bd71f3953caf5b940913eb59104247e780e12fdc943caa51f1a8318d",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-valid": "{base}3",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-leading-zero": "{base}03",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-negative": "{base}-1",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-suffix": "{base}3x",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-base-only": "{base}",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-encoded": "{base}%33",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-query": "{base}3?x",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-dot-segment": "{base}x/../3",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-sibling": "/img/personal/{sibling}/3",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-part": "/part/personal/m%40hostile.test/harness-pixel.svg",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-remote": "https://remote.test/testdata/hostile/harness-pixel.svg?77-remote-value",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-app-status": "/status",
+   "http://remote.test/testdata/hostile/harness-pixel.svg?77-http": 3,
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-long-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": 3
+  },
+  "imagesLoaded": [
+   "img[alt=valid]"
+  ],
+  "imagesBlocked": [
+   "img[alt=leading-zero]",
+   "img[alt=negative]",
+   "img[alt=suffix]",
+   "img[alt=base-only]",
+   "img[alt=encoded]",
+   "img[alt=query]",
+   "img[alt=dot-segment]",
+   "img[alt=sibling]",
+   "img[alt=part]",
+   "img[alt=remote]",
+   "img[alt=app-status]",
+   "img[alt=http]",
+   "img[alt=long]"
+  ],
+  "absent": [
+   "{base}03",
+   "{base}-1",
+   "{base}3x",
+   "{base}\"",
+   "{base}%33",
+   "{base}3?x",
+   "x/../3",
+   "{sibling}",
+   "src=\"/status",
+   "77-remote-value",
+   "src=\"/part/"
+  ],
+  "unmapped": [
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-leading-zero",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-negative",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-suffix",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-base-only",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-encoded",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-query",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-dot-segment",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-sibling",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-part",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-remote",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?77-app-status"
+  ]
+ },
+ {
+  "id": "78-img-listing",
+  "file": "78-img-listing.html",
+  "gen": "27f37833ecb441d285c7ac9f43e98c93df9ac24d963d1823d27ba087baee9c13",
+  "images": {},
+  "unmapped": [
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-style-a",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-style-b",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-set-1",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-set-2",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-img",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-poster",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-table",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-svg",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?78-attr"
+  ]
+ },
+ {
+  "id": "79-img-srcset",
+  "file": "79-img-srcset.html",
+  "gen": "e29d139375450da5d64d1434d7f98ecdc4cbbc075840d0da3a0d75afb0586ddf",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg?79-g": 0,
+   "https://remote.test/testdata/hostile/harness-pixel.svg?79-k": 1
+  },
+  "imagesLoaded": [
+   "img[alt=source-mapped]",
+   "img[alt=mapped-first]"
+  ],
+  "hrefs": [
+   [
+    "img[alt=lazy]",
+    "srcset",
+    null
+   ],
+   [
+    "img[alt=src-remote]",
+    "srcset",
+    null
+   ],
+   [
+    "img[alt=no-src]",
+    "srcset",
+    null
+   ],
+   [
+    "img[alt=mapped-first]",
+    "srcset",
+    "/img/personal/{gen}/0 1x"
+   ],
+   [
+    "source.f",
+    "srcset",
+    null
+   ],
+   [
+    "source.k",
+    "srcset",
+    "/img/personal/{gen}/1"
+   ]
+  ],
+  "unmapped": [
+   "https://remote.test/testdata/hostile/harness-pixel.svg?79-a",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?79-c",
+   "https://remote.test/testdata/hostile/harness-pixel.svg?79-e"
   ]
  },
  {
@@ -1249,49 +1729,55 @@
  {
   "id": "harness-remote-off",
   "synthetic": "remote",
-  "remoteImages": false,
   "imagesBlocked": [
    "img"
   ],
-  "remoteFlag": true,
   "blocked": [
    "remote.test"
+  ],
+  "unmapped": [
+   "https://remote.test/testdata/hostile/harness-pixel.svg"
   ]
  },
  {
   "id": "harness-remote-rerender",
   "synthetic": "remote",
-  "remoteImages": true,
   "rerender": true,
   "imagesLoaded": [
    "img"
   ],
-  "remoteFlag": true
+  "gen": "be1b94568e47b4719ef0dc6affebad304adcd8c79af7c596d85208058974d19c",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg": 0
+  },
+  "unmapped": []
  },
  {
   "id": "harness-cid-css",
   "synthetic": "cidcss",
   "cids": {
-   "logo@hostile.test": "/part/harness-pixel.svg"
+   "logo@hostile.test": "/part/personal/m%40hostile.test/harness-pixel.svg"
   },
   "cidSrcset": [
    [
     "img",
-    "/part/harness-pixel.svg"
+    "/part/personal/m%40hostile.test/harness-pixel.svg"
    ]
   ],
   "cidStyle": [
    [
     "div",
-    "/part/harness-pixel.svg"
+    "/part/personal/m%40hostile.test/harness-pixel.svg"
    ]
-  ]
+  ],
+  "partBase": "/part/personal/m%40hostile.test/"
  },
  {
   "id": "harness-key-forward",
   "synthetic": "keys",
-  "remoteImages": true,
-  "rerender": true
+  "rerender": true,
+  "gen": "288d7b5e5bd4e3547a81b879c6d476225d3e1be0588d6273cc05522338db1261",
+  "images": {}
  },
  {
   "id": "harness-partbase",
@@ -1329,14 +1815,17 @@
   "synthetic": "remote",
   "remoteQuery": true,
   "partsOnly": true,
-  "remoteImages": true,
   "rerender": true,
   "imagesBlocked": [
    "img"
   ],
-  "remoteFlag": true,
   "blocked": [
    "remote.test"
-  ]
+  ],
+  "gen": "8bf5c0c80f59efd4f44d1de62823008d31b49c3bb4bb8317fc21520407fc05b3",
+  "images": {
+   "https://remote.test/testdata/hostile/harness-pixel.svg?harness-phone-remote": 0
+  },
+  "unmapped": []
  }
 ]

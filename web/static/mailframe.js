@@ -1,7 +1,7 @@
 // mailframe.js — the one path by which message HTML reaches the screen.
 //
 //   raw html → DOMPurify (inert DOMParser document) → post-process the DOM
-//   (cid:, remote-image policy, links) → CSP/referrer/base/style prepended to
+//   (cid:, drops, links, then the image map) → CSP/referrer/base/style prepended to
 //   <head> → serialize → iframe.srcdoc on a sandbox with no allow-scripts.
 //
 // Used by app.js and by testdata/hostile/harness.html; any change here is
@@ -28,62 +28,139 @@
 //             mail can restyle or fake the pill, which hides nothing it
 //             couldn't hide itself.
 //
-// Remote images load by default (app.js passes remoteImages except for spam
-// and trash, which keep click-to-load). What that gives away is the open, so
-// the obvious beacons go first: every URL on a read-receipt tool's host
-// (a drop entry of trackers.js, which must load before this file), and
-// every remote <img> that is too small or hidden to be meant for reading
-// (38). That is a courtesy, not a wall — a sender who hosts the pixel on
-// their own domain at 8x8 still learns the open.
-//
-// Loading remote images is partial by construction: once img-src allows
-// https:, a message can still make the browser fetch from any public host
-// name, and a public name can resolve to a loopback or LAN address. The URL
-// filter below drops what can be recognised from the URL alone (IP literals,
-// localhost, *.localhost, app paths outside the message's parts). The
-// complete fix is a server-side image proxy that resolves and checks the
-// address itself (PLAN.md, Later). The same goes for redirects: only the
-// first URL is checked here, and CSP allows any https: destination, so an
-// accepted host can bounce the fetch to a receipt tracker.
+// Remote images never load from their own hosts (docs/trackers.md, 4c).
+// The frame's img-src is this message's parts, this frame's generation of
+// the server's image cache (/img/<account>/<gen>/) and data:, and never a
+// scheme source: a remote URL the server hasn't fetched fails closed under
+// CSP. Classification and every drop run on the URLs as the message wrote
+// them (receipt hosts, beacons by shape, loopback, app paths); then one last
+// pass rewrites the survivors the page's map (opts.images) holds to their
+// /img paths and lists the rest (unmapped), which the page asks the server
+// to fetch. What still reaches a sender is the server's one cookieless GET
+// per image, when the page asks.
 (function (global) {
   'use strict';
 
   // ---- pure: the frame's policy (node --test web/mailframe.test.js) --------
 
-  // The frame's CSP. Only this message's parts, not the whole origin: a
-  // same-origin GET to anything else is a request the message has no
-  // business making. No http: even after click-to-load: the desk's app
-  // origin, loopback and the LAN are plain http, and the message's CSS
-  // would reach every one of them.
+  // The frame's CSP (docs/trackers.md, Decisions: one image policy). Only
+  // this message's parts and this frame's generation of the image cache,
+  // not the whole origin: a same-origin GET to anything else is a request
+  // the message has no business making. Never a scheme source: the desk's
+  // app origin, loopback and the LAN are plain http, the phone's is https,
+  // and either would let the message's CSS reach them, or any host it
+  // chose. An empty base names nothing: data: alone.
   //
   // partsOnly is the phone's frame (docs/phone.md, "Mail on an HTTPS
-  // origin"): its app origin is https, so https: would let a message fetch
-  // any path of pneu itself, cookie attached, and a redirect from any host
-  // the same. It loads this message's parts and data: and nothing else,
-  // whatever remoteImages says.
-  // An empty partBase (partsOnly with no valid prefix, partBaseFor) names
-  // nothing of the app's: data: alone.
-  function cspFor(origin, remoteImages, partBase, partsOnly) {
-    var img = 'img-src ' + (partBase ? origin + partBase + ' ' : '') + 'data:' + (remoteImages && !partsOnly ? ' https:' : '');
+  // origin"): until 4d it names no image base, whatever it is given.
+  function cspFor(origin, imgBase, partBase, partsOnly) {
+    var img = 'img-src ' + (imgBase && !partsOnly ? origin + imgBase + ' ' : '') + (partBase ? origin + partBase + ' ' : '') + 'data:';
     return "default-src 'none'; " + img + "; style-src 'unsafe-inline'; font-src data:";
   }
 
-  // opts.partBase must be an app path under /part/ ending in '/', already
-  // percent-encoded (callers escape the account and Message-ID), and stable
-  // under URL normalisation, so a Message-ID of '..' can't turn the prefix
-  // into something else. Anything else falls back to the whole part
-  // endpoint on the desk, and on the phone (partsOnly) to nothing: '', no
-  // app source at all, since there the whole endpoint is every account's
-  // parts on an https origin. It lands in a CSP source expression, so ';',
-  // ',', quotes and whitespace are refused outright.
-  var PART_BASE_OK = /^\/part\/[A-Za-z0-9\-._~%!$&()*+=:@\/]*\/$/;
-  function partBaseFor(raw, origin, partsOnly) {
-    var none = partsOnly ? '' : '/part/';
-    if (typeof raw !== 'string' || !PART_BASE_OK.test(raw)) return none;
+  // A base is exactly two already-escaped path segments under /part/ or
+  // /img/, ending in '/', stable under URL normalisation (so a Message-ID
+  // of '..' can't turn the prefix into something else); an image base's
+  // second segment is the generation, 64 lowercase hex. Anything else
+  // names nothing: '', on the desk too, since all of /part/ is every
+  // account's parts. It lands in a CSP source expression and in CSS url()
+  // text, so ';', ',', quotes, backslashes and whitespace are refused
+  // outright, and '%' only as an escape. The two alternatives of a
+  // segment's character share nothing, so the match is linear.
+  var SEGMENT = "(?:[A-Za-z0-9\\-._~!$&()*+=:@]|%[0-9A-Fa-f]{2})+";
+  var PART_BASE_OK = new RegExp('^/part/' + SEGMENT + '/' + SEGMENT + '/$');
+  var IMG_BASE_OK = new RegExp('^/img/' + SEGMENT + '/[0-9a-f]{64}/$');
+  function stableBase(raw, re, origin) {
+    if (typeof raw !== 'string' || !re.test(raw)) return '';
     try {
-      if (new URL(raw, origin).pathname !== raw) return none;
-    } catch (e) { return none; }
+      if (new URL(raw, origin).pathname !== raw) return '';
+    } catch (e) { return ''; }
     return raw;
+  }
+  function partBaseFor(raw, origin) {
+    return stableBase(raw, PART_BASE_OK, origin);
+  }
+  // partsOnly (the phone, until 4d): no image base at all.
+  function imgBaseFor(raw, origin, partsOnly) {
+    return partsOnly ? '' : stableBase(raw, IMG_BASE_OK, origin);
+  }
+
+  // imgBaseOf is the image base a map's own values name, for the page to
+  // pass as opts.imgBase: everything up to and including each value's last
+  // '/', the same for every value, its last segment gen. The server
+  // escapes the account with Go's url.PathEscape, which isn't
+  // encodeURIComponent, so the page reads the base rather than rebuild
+  // it. '' when nothing is mapped (no base is needed) or the values
+  // disagree; imgBaseFor still validates what this returns.
+  var GEN = /^[0-9a-f]{64}$/;
+  function imgBaseOf(images, gen) {
+    if (typeof gen !== 'string' || !GEN.test(gen) || images === null || typeof images !== 'object') return '';
+    var base = null;
+    var keys = Object.keys(images);
+    for (var i = 0; i < keys.length; i++) {
+      var v = images[keys[i]];
+      if (typeof v !== 'string') return '';
+      var b = v.slice(0, v.lastIndexOf('/') + 1);
+      if (base === null) base = b;
+      else if (b !== base) return '';
+    }
+    if (!base || base.slice(-66) !== '/' + gen + '/') return '';
+    return base;
+  }
+
+  // The frame's image map (docs/trackers.md, "The frame's options"). A URL
+  // is in it only as an own property, and its value is used only if it is
+  // the image base followed by a canonical decimal; anything else is
+  // unmapped. Only an absolute https URL (written https://) of at most
+  // 2,048 bytes as UTF-8 is ever mapped or listed: the fetcher takes
+  // nothing else, and any other survivor never loads.
+  var IMG_N = /^(?:0|[1-9][0-9]{0,8})$/;
+  var IMG_URL_MAX = 2048;
+  var IMG_HTTPS = /^https:\/\//i;
+  var utf8 = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+  function askable(url) {
+    if (typeof url !== 'string' || url.length > IMG_URL_MAX || (utf8 && utf8.encode(url).length > IMG_URL_MAX)) return false;
+    if (!IMG_HTTPS.test(url)) return false;
+    try { return new URL(url).protocol === 'https:'; } catch (e) { return false; }
+  }
+  function mappedPath(images, imgBase, url) {
+    if (!imgBase || !images || !askable(url) || !hasOwn.call(images, url)) return null;
+    var v = images[url];
+    if (typeof v !== 'string' || v.slice(0, imgBase.length) !== imgBase || !IMG_N.test(v.slice(imgBase.length))) return null;
+    return v;
+  }
+
+  // What the page asks for (docs/trackers.md, "The page"): by itself
+  // (auto), the unmapped URLs with no entry in failed; on a click, every
+  // one but those failed for good (final), which is also what the control
+  // counts. failed is looked up only as an own property.
+  function imagesToAsk(unmapped, failed, auto) {
+    var f = failed !== null && typeof failed === 'object' ? failed : {};
+    return (unmapped || []).filter(function (u) {
+      if (!hasOwn.call(f, u)) return true;
+      return !auto && f[u] !== 'final';
+    });
+  }
+  function imagesLabel(n) {
+    return n === 1 ? 'Load 1 image' : 'Load ' + n + ' images';
+  }
+  // imageBatches splits urls into POST bodies' worth: at most 100 URLs and
+  // 60 KiB of JSON a batch (the server takes 100 and 64 KiB a body).
+  var BATCH_URLS = 100, BATCH_BYTES = 60 * 1024;
+  function imageBatches(urls) {
+    var out = [], cur = [], bytes = 2;
+    (urls || []).forEach(function (u) {
+      var j = JSON.stringify(u), n = (utf8 ? utf8.encode(j).length : j.length * 3) + 1;
+      if (cur.length && (cur.length >= BATCH_URLS || bytes + n > BATCH_BYTES)) {
+        out.push(cur);
+        cur = [];
+        bytes = 2;
+      }
+      cur.push(u);
+      bytes += n;
+    });
+    if (cur.length) out.push(cur);
+    return out;
   }
 
   // appLink: does a link's URL go to the app itself (origin, the page's
@@ -414,6 +491,34 @@
     var m = LEN_ATTR.exec(String(v || '').trim());
     return m ? parseFloat(m[1]) : null;
   }
+  // A declared CSS length in px, as CSSOM serialises it (0 as 0px), or
+  // null. The language of /^(\d*\.?\d+)px$/, in LEN_ATTR's disjoint
+  // alternatives: that one's two optional runs of digits met over the same
+  // characters, quadratic on a width of many digits before a var().
+  var LEN_CSS = /^(\d+(?:\.\d+)?|\.\d+)px$/;
+  function cssLength(v) {
+    var m = LEN_CSS.exec(v || '');
+    return m ? parseFloat(m[1]) : null;
+  }
+
+  // attribution: does a line end the way an attribution line does ("…
+  // wrote:", "… a écrit :", "… schrieb …:")? The language of
+  //   /(?:wrote|[ée]crit|schrieb[^:]*|escribi[óo]|scritto|schreef|escreveu)\s*:$/i
+  // without its two runs over the same whitespace (schrieb's [^:]* and
+  // \s*), which were cubic in a line: the final ':' by index, schrieb in
+  // what follows the colon before it, the other words at the end of what
+  // is left with its whitespace trimmed by index.
+  var ATTRIBUTION_END = /(?:wrote|[ée]crit|escribi[óo]|scritto|schreef|escreveu)$/i;
+  var SCHRIEB = /schrieb/i;
+  function attribution(t) {
+    t = String(t);
+    if (t.charCodeAt(t.length - 1) !== 0x3a) return false;
+    var head = t.slice(0, -1);
+    if (SCHRIEB.test(head.slice(head.lastIndexOf(':') + 1))) return true;
+    var end = head.length;
+    while (end > 0 && SPACE.test(head.charAt(end - 1))) end--;
+    return ATTRIBUTION_END.test(head.slice(0, end));
+  }
 
   // cid:X → part URL, null for a cid with no part, undefined for not-a-cid.
   // The scheme is case-insensitive (15's CID:); the id is RFC 2392
@@ -489,21 +594,15 @@
     return done ? out + css.slice(done) : css;
   }
 
-  // Anything in CSS that could fetch from outside: url() that isn't data:/cid:,
-  // image-set() with bare strings, @import. The optional quote carries its
-  // own spaces, so the two runs of spaces around it never meet.
-  var CSS_REMOTE = /url\(\s*(?:['"]\s*)?(?!data:|cid:)[^\s'")]|image-set\(|@import/i;
-  function cssRemote(css) {
-    return CSS_REMOTE.test(css);
-  }
-
   if (typeof module === 'object' && module.exports) {
     var nodeTable = null;
     module.exports = {
       cspFor: cspFor, partBaseFor: partBaseFor, appLink: appLink, cleanLink: cleanLink,
       checkTrackers: checkTrackers, trackersFromSource: trackersFromSource, blockedList: blockedList,
-      htmlTrim: htmlTrim, attrLength: attrLength, cidTarget: cidTarget, parseSrcset: parseSrcset,
-      rewriteCssCids: rewriteCssCids, cssRemote: cssRemote,
+      htmlTrim: htmlTrim, attrLength: attrLength, cssLength: cssLength, attribution: attribution,
+      cidTarget: cidTarget, parseSrcset: parseSrcset, rewriteCssCids: rewriteCssCids,
+      imgBaseFor: imgBaseFor, imgBaseOf: imgBaseOf, mappedPath: mappedPath, askable: askable,
+      imagesToAsk: imagesToAsk, imagesLabel: imagesLabel, imageBatches: imageBatches,
       // The shipped table, read and checked once (node only: tests, and
       // actions.js's redirector under node).
       shippedTrackers: function () {
@@ -648,8 +747,10 @@
   //                 (dropped) only with asImage, where the URL would have
   //                 loaded as an image: anywhere else the attribute goes
   //                 silently, so a <div src> makes no blocked pixel.
-  //   remote      → keep; CSP blocks it unless remoteImages (14). srcset
-  //                 candidates are handled by the caller.
+  //   remote      → keep, as written; the last pass (mapImages) rewrites
+  //                 it to its /img path if the map holds it, and CSP
+  //                 refuses it otherwise (14). srcset candidates are
+  //                 handled by the caller.
   function imageURL(raw, ctx, asImage) {
     var c = classifyImage(raw, ctx);
     if (c.receipt && asImage) dropped(ctx, c.receipt.hostname, 'host', c.receipt.href);
@@ -723,17 +824,20 @@
   // once var() puts it somewhere, where this filter no longer sees a URL
   // (39). Both go on this broader test.
   var CSS_MAY_FETCH = /url|image|src|fade|\\/i;
+  // A CSS string's text, its escapes decoded.
+  function cssUnescape(s) {
+    return s.replace(/\\([0-9a-f]{1,6})\s?/gi, function (_, hex) {
+      var cp = parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '�';
+    }).replace(/\\([\s\S])/g, '$1');
+  }
   function cssValueOK(value, ctx) {
     if (CSS_OPAQUE.test(value)) return !CSS_MAY_FETCH.test(value);
     if (!CSS_FETCHES.test(value)) return true;
     if (/url\(\s*[^"\s]/i.test(value)) return false; // unquoted: custom-property token soup
     CSS_STRING.lastIndex = 0;
     for (var m; (m = CSS_STRING.exec(value));) {
-      var s = (m[1] !== undefined ? m[1] : m[2]).replace(/\\([0-9a-f]{1,6})\s?/gi, function (_, hex) {
-        var cp = parseInt(hex, 16);
-        return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '�';
-      }).replace(/\\([\s\S])/g, '$1');
-      if (imageURL(s, ctx, true) === null) return false;
+      if (imageURL(cssUnescape(m[1] !== undefined ? m[1] : m[2]), ctx, true) === null) return false;
     }
     return true;
   }
@@ -838,6 +942,9 @@
     var sheet = new CSSStyleSheet();
     try { sheet.replaceSync(css); } catch (e) { return ''; }
     if (!filterRules(sheet, ctx) && !rebuild) return css;
+    return sheetText(sheet);
+  }
+  function sheetText(sheet) {
     return Array.prototype.map.call(sheet.cssRules, function (r) { return r.cssText; })
       .join('\n').replace(/</g, '\\3c ');
   }
@@ -851,12 +958,6 @@
   // (a class that hides the pixel) would need the cascade, which an inert
   // document doesn't compute, so those pixels load.
   var TINY = 3;
-  var LEN_CSS = /^(\d*\.?\d+)px$/; // CSSOM serialises 0 as 0px
-  // A declared length in px, or null when absent or not a plain length.
-  function length(v, re) {
-    var m = re.exec(v || '');
-    return m ? parseFloat(m[1]) : null;
-  }
   function zero(v) {
     return v !== '' && parseFloat(v) === 0;
   }
@@ -871,7 +972,7 @@
   function invisible(img, root) {
     var decl = htmlStyle.call(img);
     var dims = ['width', 'height'].map(function (p) {
-      var css = length(decl.getPropertyValue(p), LEN_CSS);
+      var css = cssLength(decl.getPropertyValue(p));
       return css !== null ? css : attrLength(getAttr.call(img, p));
     }).filter(function (d) { return d !== null; });
     if (dims.length && dims.every(function (d) { return d <= TINY; })) return true;
@@ -930,8 +1031,6 @@
   }
 
   function postProcess(root, ctx) {
-    var remote = false;
-
     // Receipt pixels by shape, before anything counts them as remote. Every
     // URL the image could load is a candidate: its src, its srcset, and the
     // srcset of each <source> of its <picture>, classified exactly as
@@ -1010,10 +1109,7 @@
         if (raw === null) return;
         var v = imageURL(raw, ctx, imageAttr(el, name));
         if (v === null) removeAttr.call(el, name);
-        else {
-          if (v !== raw) setAttr.call(el, name, v);
-          if (isRemote(v, ctx)) remote = true;
-        }
+        else if (v !== raw) setAttr.call(el, name, v);
       });
     });
 
@@ -1023,30 +1119,25 @@
       });
     });
 
-    // srcset: a data: src does not stop the browser from choosing a remote 2x
-    // candidate, which CSP then blocks, leaving a broken image (24). Until
-    // click-to-load, keep only local candidates, so the src shows.
+    // srcset: what classifies stays, remote candidates included; the last
+    // pass keeps a remote one only where it maps (24: a data: src does not
+    // stop the browser from choosing a remote 2x candidate, which CSP then
+    // blocks, leaving a broken image).
     var withImage = new Map();
     all(root, '[srcset]').forEach(function (el) {
       var kept = [], asImage = (localOf.call(el) === 'img' && nsOf.call(el) === HTML_NS) || pictureSource(el, withImage);
       parseSrcset(getAttr.call(el, 'srcset')).forEach(function (c) {
         var v = imageURL(c.url, ctx, asImage);
         if (v === null) return;
-        if (isRemote(v, ctx)) {
-          remote = true;
-          if (!ctx.remoteImages) return;
-        }
         kept.push(c.desc ? v + ' ' + c.desc : v);
       });
       if (kept.length) setAttr.call(el, 'srcset', kept.join(', '));
       else removeAttr.call(el, 'srcset');
     });
 
-    // CSS: cid rewrite, the URL filter, and a note that there is remote CSS
-    // to unblock.
+    // CSS: cid rewrite and the URL filter.
     allSelf(root, '[style]').forEach(function (el) {
       var css = getAttr.call(el, 'style');
-      if (cssRemote(css)) remote = true;
       var next = rewriteCssCids(css, ctx);
       if (next !== css) setAttr.call(el, 'style', next);
       var decl = el.style;
@@ -1072,7 +1163,6 @@
       // it, which drops the comments the split was hiding behind.
       var split = !!firstChildEl.call(el);
       if (split) el.textContent = css;
-      if (cssRemote(css)) remote = true;
       var next = filterSheetText(rewriteCssCids(css, ctx), ctx, split);
       if (next !== css) el.textContent = next;
     });
@@ -1113,7 +1203,109 @@
       });
     });
 
-    return remote;
+    mapImages(root, ctx);
+  }
+
+  // mapImages is the last pass (docs/trackers.md, 4c: classify, drop, then
+  // map). Every drop has happened; what is left of the message's remote
+  // URLs is looked up in the map, where it would load as an image, and
+  // rewritten to its /img path, or listed in ctx.unmapped for the page to
+  // ask for. Nothing it writes goes back through classification or joins
+  // ctx.parts: an /img path the message wrote itself was dropped above as
+  // the same-origin URL it is. Where it would load as an image: an
+  // attribute imageAttr names; a srcset of an <img> or of a <source> its
+  // picture's image is chosen from (pictureSource), whose remote
+  // candidates stay only when mapped, and of which only an <img>'s first
+  // remote candidate is listed, and only when its own src isn't a remote
+  // URL (the lazy-load shape, a data: placeholder beside the real srcset);
+  // and url() in CSS that survived the filter, read through the browser's
+  // own parser (so a comment is no URL), but in @font-face, which loads a
+  // font. A <div src> asks for nothing. One walk, in document order.
+  function mapImages(root, ctx) {
+    var withImage = new Map();
+    var urlAttrs = ['src', 'poster', 'background', 'href', 'xlink:href'];
+    allSelf(root, '*').forEach(function (el) {
+      var src = getAttr.call(el, 'src');
+      var srcRemote = src !== null && isRemote(src.trim(), ctx);
+      urlAttrs.forEach(function (name) {
+        if (!imageAttr(el, name)) return;
+        var raw = getAttr.call(el, name);
+        if (raw === null) return;
+        var path = mapURL(raw.trim(), ctx, true);
+        if (path) setAttr.call(el, name, path);
+      });
+      var srcset = getAttr.call(el, 'srcset');
+      if (srcset !== null) {
+        var img = localOf.call(el) === 'img' && nsOf.call(el) === HTML_NS;
+        var asImage = img || pictureSource(el, withImage);
+        var kept = [], first = true;
+        parseSrcset(srcset).forEach(function (c) {
+          if (!isRemote(c.url, ctx)) {
+            kept.push(c.desc ? c.url + ' ' + c.desc : c.url);
+            return;
+          }
+          var path = asImage ? mapURL(c.url, ctx, img && first && !srcRemote) : null;
+          first = false;
+          if (path) kept.push(c.desc ? path + ' ' + c.desc : path);
+        });
+        var next = kept.join(', ');
+        if (!kept.length) removeAttr.call(el, 'srcset');
+        else if (next !== srcset) setAttr.call(el, 'srcset', next);
+      }
+      if (getAttr.call(el, 'style') !== null && el.style && typeof el.style.setProperty === 'function') mapDeclarations(el.style, ctx);
+      if (localOf.call(el) === 'style') {
+        var sheet = new CSSStyleSheet();
+        try { sheet.replaceSync(textOf.call(el)); } catch (e) { return; }
+        if (mapRules(sheet, ctx)) el.textContent = sheetText(sheet);
+      }
+    });
+  }
+  // mapURL: the URL's /img path when the map holds it, else null, listing
+  // it (once, at most UNMAPPED_MAX) if list and it is a URL the fetcher
+  // could take. A URL that isn't remote is neither.
+  var UNMAPPED_MAX = 100;
+  function mapURL(url, ctx, list) {
+    if (!isRemote(url, ctx)) return null;
+    var path = mappedPath(ctx.images, ctx.imgBase, url);
+    if (path) return path;
+    if (list && !ctx.partsOnly && askable(url) && !ctx.unmappedSeen[url] && ctx.unmapped.length < UNMAPPED_MAX) {
+      ctx.unmappedSeen[url] = true;
+      ctx.unmapped.push(url);
+    }
+    return null;
+  }
+  // mapDeclarations rewrites each mapped URL in style's values that fetch,
+  // and lists the rest. The filter left only values whose every string is
+  // an image URL it accepted (cssValueOK), serialised quoted; an opaque
+  // one (var() and the like) that survived fetches nothing.
+  function mapDeclarations(style, ctx) {
+    var changes = [];
+    for (var i = 0; i < style.length; i++) {
+      var p = style.item(i), v = style.getPropertyValue(p);
+      if (p.slice(0, 2) === '--' || !CSS_FETCHES.test(v) || CSS_OPAQUE.test(v)) continue;
+      var out = '', last = 0, changed = false;
+      CSS_STRING.lastIndex = 0;
+      for (var m; (m = CSS_STRING.exec(v));) {
+        var path = mapURL(cssUnescape(m[1] !== undefined ? m[1] : m[2]), ctx, true);
+        if (!path) continue;
+        out += v.slice(last, m.index) + '"' + path + '"';
+        last = m.index + m[0].length;
+        changed = true;
+      }
+      if (changed) changes.push([p, out + v.slice(last), style.getPropertyPriority(p)]);
+    }
+    changes.forEach(function (c) { style.setProperty(c[0], c[1], c[2]); });
+    return changes.length > 0;
+  }
+  function mapRules(owner, ctx) {
+    var changed = false, rules = owner.cssRules;
+    for (var i = 0; i < rules.length; i++) {
+      var r = rules[i];
+      if (r instanceof CSSFontFaceRule) continue;
+      if (r.style && mapDeclarations(r.style, ctx)) changed = true;
+      if (r.cssRules && mapRules(r, ctx)) changed = true;
+    }
+    return changed;
   }
 
   // ---- quote fold -----------------------------------------------------------
@@ -1135,8 +1327,6 @@
   var QUOTE_SEL = '.gmail_quote, blockquote[type="cite" i], .yahoo_quoted, .protonmail_quote, #appendonsend, #divRplyFwdMsg';
   var OUTLOOK_SEL = '#appendonsend, #divRplyFwdMsg';
   var FORWARD = /forwarded message|begin forwarded|weitergeleitete nachricht|message transf[ée]r[ée]|mensaje reenviado|(?:subject|betreff|objet|asunto)\s*:\s*(?:fwd?|wg|tr|rv)\s*:/i;
-  // How an attribution line ends: "… wrote:", "… a écrit :", "… schrieb …:".
-  var ATTRIBUTION = /(?:wrote|[ée]crit|schrieb[^:]*|escribi[óo]|scritto|schreef|escreveu)\s*:$/i;
   var NO_TEXT = { style: 1, script: 1, title: 1, template: 1 };
   var NO_FOLD_IN = { table: 1, tbody: 1, thead: 1, tfoot: 1, tr: 1, ul: 1, ol: 1, dl: 1 };
 
@@ -1190,7 +1380,7 @@
     while (a && (nodeTypeOf.call(a) !== 1 || nameOf(a) === 'br') && blank(a)) a = prevSib.call(a);
     if (a && (nodeTypeOf.call(a) === 3 || nodeTypeOf.call(a) === 1)) {
       var t = textIn(a, 401).trim();
-      if ((nodeTypeOf.call(a) === 1 && matches.call(a, '.moz-cite-prefix')) || (t.length <= 400 && ATTRIBUTION.test(t))) return { first: a, last: c };
+      if ((nodeTypeOf.call(a) === 1 && matches.call(a, '.moz-cite-prefix')) || (t.length <= 400 && attribution(t))) return { first: a, last: c };
     }
     return { first: c, last: c };
   }
@@ -1277,9 +1467,11 @@
     if (!TRACKERS) throw TRACKERS_ERROR;
     var ctx = {
       cids: cids, origin: origin, base: base, parts: parts,
-      partBase: partBaseFor(opts.partBase, origin, !!opts.partsOnly),
-      remoteImages: !!opts.remoteImages && !opts.partsOnly,
+      partBase: partBaseFor(opts.partBase, origin),
+      imgBase: imgBaseFor(opts.imgBase, origin, !!opts.partsOnly),
+      images: opts.images !== null && typeof opts.images === 'object' ? opts.images : null,
       partsOnly: !!opts.partsOnly,
+      unmapped: [], unmappedSeen: Object.create(null), // mapImages: what the page may ask for
       colors: false, // set by postProcess: the mail declares its own colors
       trackers: [], // receipt pixels postProcess removed (dropped)
       drops: [], dropURLs: Object.create(null), // the same, once per URL
@@ -1300,7 +1492,7 @@
     var doc = root.ownerDocument;
     var A = Pneu.actions;
     var action = A && A.declaredAction ? A.declaredAction(ld, [origin, location.origin]) : null;
-    var remote = postProcess(root, ctx);
+    postProcess(root, ctx);
     var folded = opts.fold ? foldQuote(root, doc, !!opts.quotesOpen) : false;
     var themed = ctx.colors ? null : themedRule(opts.theme);
 
@@ -1309,7 +1501,7 @@
       head = doc.createElement('head');
       root.insertBefore(head, root.firstChild);
     }
-    var csp = cspFor(origin, ctx.remoteImages, ctx.partBase, ctx.partsOnly);
+    var csp = cspFor(origin, ctx.imgBase, ctx.partBase, ctx.partsOnly);
     function meta(attr, name, content) {
       var m = doc.createElement('meta');
       setAttr.call(m, attr, name);
@@ -1341,7 +1533,7 @@
     var b = blockedList(ctx.drops);
 
     return {
-      srcdoc: '<!DOCTYPE html>' + root.outerHTML, csp: csp, remote: remote,
+      srcdoc: '<!DOCTYPE html>' + root.outerHTML, csp: csp, unmapped: ctx.unmapped,
       colors: ctx.colors, sheet: !themed, action: action, ldBlocks: ld.length, folded: folded,
       trackers: trackers, trackersMore: more,
       blocked: b.blocked, blockedMore: b.more, blockedNamed: b.named, blockedImages: ctx.drops.length,
@@ -1428,21 +1620,28 @@
     })();
   }
 
-  // renderMailFrame(html, cids, origin, opts) → { frame, remote, colors, sheet, action, folded,
+  // renderMailFrame(html, cids, origin, opts) → { frame, unmapped, colors, sheet, action, folded,
   //   trackers, trackersMore, blocked, blockedMore, blockedNamed, blockedImages }
   //   html    raw message HTML (untrusted)
   //   cids    { "<content-id without brackets>": "/part/…/n" }
   //   origin  the app origin, for img-src and the same-origin checks
-  //   opts.remoteImages  relax img-src to https: (the default in app.js;
-  //                      spam and trash only after a click)
+  //   opts.images        the frame's image map from the server, { url:
+  //                      '/img/<account>/<gen>/<n>' }: a remote URL it
+  //                      holds is rewritten to its path (mapImages)
+  //   opts.imgBase       this frame's image prefix, '/img/<account>/<gen>/'
+  //                      (imgBaseOf reads it off the map). Names img-src's
+  //                      image source; a value of the map is used only if
+  //                      it is this followed by a canonical decimal.
+  //                      Missing or invalid (imgBaseFor), nothing is mapped
+  //                      and no image source is named.
   //   opts.partsOnly     the phone's frame: this message's parts and data:
-  //                      only, remoteImages ignored (cspFor)
+  //                      only, imgBase ignored and nothing listed (cspFor)
   //   opts.partBase      this message's part prefix, e.g.
   //                      '/part/personal/' + encodeURIComponent(msgid) + '/'
   //                      (matching the server's url.PathEscape). Narrows
   //                      img-src and the same-origin filter; missing or
-  //                      invalid, /part/ on the desk and nothing (data:
-  //                      only) with partsOnly.
+  //                      invalid (partBaseFor), nothing of the app's: no
+  //                      part loads, on the desk too.
   //   opts.frame         re-render into this existing iframe
   //   opts.onKeydown     receives keydown events from inside the frame
   //   opts.onKeyup       receives keyup events from inside the frame
@@ -1452,7 +1651,10 @@
   //   opts.theme         { bg, fg, accent: '#rrggbb', scheme: 'light'|'dark' }:
   //                      the app's colors, for a mail that declares none.
   //                      Missing or malformed: the light sheet.
-  // remote is true when the message references remote images or CSS; colors
+  // unmapped is the distinct remote https URLs, at most 2,048 bytes and 100
+  // of them, in document order, that would load as an image and the map
+  // doesn't hold: what the page may ask the server for (none with
+  // partsOnly). colors
   // when it declares its own background or text color; sheet when the frame
   // renders as the light sheet (colors, or no usable theme), which is also
   // the frame's class. action is the message's declared JSON-LD action,
@@ -1492,7 +1694,7 @@
     frame.srcdoc = built.srcdoc;
     watchParse(frame, old);
     return {
-      frame: frame, remote: built.remote, colors: built.colors, sheet: built.sheet,
+      frame: frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
       action: built.action, ldBlocks: built.ldBlocks, folded: built.folded,
       trackers: built.trackers, trackersMore: built.trackersMore,
       blocked: built.blocked, blockedMore: built.blockedMore, blockedNamed: built.blockedNamed,
@@ -1501,5 +1703,10 @@
   };
 
   Pneu.assembleMailDocument = assemble;
+  // The page's half of the image map (app.js, viewer.js): the base its
+  // values name, what to ask for, the control's words, the POST batches.
+  Pneu.mailImages = Object.freeze({
+    imgBaseOf: imgBaseOf, imagesToAsk: imagesToAsk, imagesLabel: imagesLabel, imageBatches: imageBatches,
+  });
   Pneu.MAILFRAME_SANDBOX = SANDBOX;
 })(this);

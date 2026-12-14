@@ -2,7 +2,9 @@
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
 everywhere, and this file is its detail for `internal/imgproxy`,
-`internal/imgstore`, `web/static/trackers.js` and the `/img` routes.
+`internal/imgstore`, `web/static/trackers.js`, the `/img` routes and the
+frame's image map (mailframe.js `mapImages`, `cspFor`; app.js and
+viewer.js's asks).
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - `internal/imgproxy` is the only code that fetches a URL a message names
@@ -81,6 +83,31 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   content (the body's `html`, or an `analyze` attachment `partView`
   renders as `html` or `markdown`, never the body's part), as written or
   entities decoded once. Nothing else widens what a caller may ask for.
+- The frame classifies and drops on the URLs as the message wrote them,
+  and only then maps (`mapImages`, `postProcess`'s last pass). What it
+  maps never goes back through classification or into `ctx.parts`, and a
+  `/img/` path a message writes is a same-origin URL, dropped as one: a
+  message never names the cache.
+- A URL maps only as an own property of `opts.images`, only an https URL
+  as written of at most 2,048 bytes, and only to `imgBase` followed by a
+  canonical decimal; anything else stays remote, which the policy
+  refuses. `unmapped`, what the page may ask for, is the rest of those,
+  distinct, in document order, 100 at most, and only where the URL would
+  load as an image: `imageAttr`'s attributes, an `<img>`'s first remote
+  srcset candidate beside a src that isn't remote, CSS `url()` the filter
+  kept (comments aside, never `@font-face`); never a `<source>`'s, a
+  `<div src>` or anything on the phone.
+- `cspFor` names this frame's image base, this message's part prefix and
+  `data:`: never a scheme source or a host, and a prefix that doesn't
+  validate (`imgBaseFor`, `partBaseFor`) names nothing, on the desk too.
+  A path source is no segment boundary in either engine (Chromium
+  compares the whole path decoded, as a prefix: hostile 76), so the
+  routes under `/img/` and `/part/` are the wall for what it admits:
+  `GET /img` serves only its canonical path, and neither may redirect.
+- The page asks by itself only for `legacy` and `evicted`, never where it
+  was rendered held, with `auto`; a click asks with `retry`; an
+  attachment's frame only on a click. A `/body` without `gen` (the phone,
+  no store) means no image base, no ask and no control.
 - Link cleaning is mailframe.js's `cleanLink` and nothing else's, in the
   fixed order: unwrap (at most twice), strip, recheck with the consumer's
   own `ok`. A value is decoded once, never twice. Strip works on the

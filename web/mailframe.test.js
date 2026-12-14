@@ -20,52 +20,150 @@ function directives(csp) {
   return out;
 }
 
-test('the desk frame: parts and data:, https: only with remote images', () => {
-  assert.equal(M.cspFor(desk, false, narrow, false),
+const gen = 'ab'.repeat(32);
+const img = '/img/personal/' + gen + '/';
+
+// One policy on both: this frame's images and this message's parts by
+// path, data:, and never a scheme source, whatever the frame is given.
+test('the frame: its image base, its part base, data:, and never a scheme source', () => {
+  assert.equal(M.cspFor(desk, img, narrow, false),
+    "default-src 'none'; img-src " + desk + img + ' ' + desk + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
+  assert.equal(M.cspFor(desk, '', narrow, false),
     "default-src 'none'; img-src " + desk + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
-  assert.equal(M.cspFor(desk, true, narrow, false),
-    "default-src 'none'; img-src " + desk + narrow + " data: https:; style-src 'unsafe-inline'; font-src data:");
-  assert.equal(M.cspFor(desk, true, '/part/'),
-    "default-src 'none'; img-src " + desk + "/part/ data: https:; style-src 'unsafe-inline'; font-src data:");
+  assert.equal(M.cspFor(desk, '', '', false), "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:");
+  // The phone (partsOnly) names no image base until 4d, whatever it is given.
+  assert.equal(M.cspFor(phone, img, narrow, true),
+    "default-src 'none'; img-src " + phone + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
 });
 
-// The phone's frame names no scheme but data:, and no host but its own
-// origin with the message's own part path, whatever else it is asked; with
-// no valid prefix, nothing of the app's at all.
-test('the phone frame: never a scheme source', () => {
-  const bads = ['/part/a/../../status/', '/part/x y/', "/part/a/'; img-src https:/", undefined, '/part/', '/status/'];
-  const bases = [narrow].concat(bads.map((b) => M.partBaseFor(b, phone, true)));
-  for (const remote of [false, true, 'yes', 1]) {
-    for (const base of bases) {
-      const csp = M.cspFor(phone, remote, base, true);
-      const d = directives(csp);
-      assert.deepEqual(Object.keys(d).sort(), ['default-src', 'font-src', 'img-src', 'style-src'], csp);
-      assert.deepEqual(d['default-src'], ["'none'"], csp);
-      assert.deepEqual(d['style-src'], ["'unsafe-inline'"], csp);
-      assert.deepEqual(d['font-src'], ['data:'], csp);
-      assert.deepEqual(d['img-src'], base === narrow ? [phone + narrow, 'data:'] : ['data:'], csp);
-      for (const sources of Object.values(d)) {
-        for (const s of sources) {
-          assert.ok(!/^(https?|wss?|blob|filesystem):$/i.test(s), csp);
-          assert.ok(!s.includes('*'), csp);
-          assert.ok(s === 'data:' || s.startsWith("'") || s === phone + narrow, s);
+// No scheme, no host but the frame's own origin with one of its two
+// prefixes; with no valid prefix, nothing of the app's at all. The bases
+// go through the validators, as assemble passes them.
+test('the frame: never a scheme source, on the desk or the phone', () => {
+  const bads = ['/part/a/../../status/', '/part/x y/', "/part/a/'; img-src https:/", undefined, '/part/', '/status/',
+    '/img/a/' + gen + '/../../status/', "/img/a/' https:/", '/img/', 'https:'];
+  for (const origin of [desk, phone]) {
+    for (const partsOnly of [false, true]) {
+      const parts = [narrow].concat(bads).map((b) => M.partBaseFor(b, origin));
+      const imgs = [img].concat(bads).map((b) => M.imgBaseFor(b, origin, partsOnly));
+      for (const p of parts) {
+        for (const i of imgs) {
+          const csp = M.cspFor(origin, i, p, partsOnly);
+          const d = directives(csp);
+          assert.deepEqual(Object.keys(d).sort(), ['default-src', 'font-src', 'img-src', 'style-src'], csp);
+          assert.deepEqual(d['default-src'], ["'none'"], csp);
+          assert.deepEqual(d['style-src'], ["'unsafe-inline'"], csp);
+          assert.deepEqual(d['font-src'], ['data:'], csp);
+          const want = (i === img && !partsOnly ? [origin + img] : []).concat(p === narrow ? [origin + narrow] : [], ['data:']);
+          assert.deepEqual(d['img-src'], want, csp);
+          for (const sources of Object.values(d)) {
+            for (const s of sources) {
+              assert.ok(!/^[a-z][a-z0-9+.-]*:$/i.test(s) || s === 'data:', csp);
+              assert.ok(!s.includes('*'), csp);
+            }
+          }
         }
       }
     }
   }
 });
 
-test('partBaseFor: a stable path under /part/, else /part/ on the desk and nothing on the phone', () => {
-  for (const partsOnly of [false, true]) {
-    assert.equal(M.partBaseFor(narrow, phone, partsOnly), narrow);
-    for (const bad of ['/part/a/../../status/', '/status/', '/part/a', '/part/a b/', "/part/a';/", 'https://evil.example/part/', null, undefined, '']) {
-      assert.equal(M.partBaseFor(bad, phone, partsOnly), partsOnly ? '' : '/part/', String(bad));
+test('partBaseFor and imgBaseFor: two escaped segments that survive normalisation, else nothing, on the desk too', () => {
+  for (const origin of [desk, phone]) {
+    assert.equal(M.partBaseFor(narrow, origin), narrow);
+    assert.equal(M.partBaseFor('/part/work/a(b)%2Fc+d=e:f@g!$&*~/', origin), '/part/work/a(b)%2Fc+d=e:f@g!$&*~/');
+    for (const bad of ['/part/a/../../status/', '/part/a/./', '/part/a/%2e%2e/', '/part/a/%2E/', '/status/', '/part/a', '/part/a b/',
+      "/part/a';/", '/part/a/b"/', '/part/a/b\\/', '/part/a/b;/', '/part/a/b,/', '/part/a/b%/', '/part/a/b%2/', '/part/a/b%zz/',
+      '/part/a/b/c/', '/part/a/', '/part//b/', '/part/', 'https://evil.example/part/a/b/', '//evil.example/part/a/b/',
+      '/PART/a/b/', '/part/a/b', ' /part/a/b/', '/part/a/b/ ', null, undefined, '', 7]) {
+      assert.equal(M.partBaseFor(bad, origin), '', String(bad));
+    }
+    for (const partsOnly of [false, true]) {
+      assert.equal(M.imgBaseFor(img, origin, partsOnly), partsOnly ? '' : img);
+      assert.equal(M.imgBaseFor('/img/a%40b/' + gen + '/', origin, partsOnly), partsOnly ? '' : '/img/a%40b/' + gen + '/');
+      for (const bad of ['/img/personal/' + gen.toUpperCase() + '/', '/img/personal/' + gen.slice(1) + '/', '/img/personal/' + gen + '0/',
+        '/img/personal/' + gen, '/img/personal/' + gen + '/0', '/img/personal/x/' + gen + '/', '/img/' + gen + '/',
+        '/img/../' + gen + '/', '/img/%2e%2e/' + gen + '/', '/img/a%2Fb/' + gen + '/'.replace('/', '') + 'x', '/img/a b/' + gen + '/',
+        "/img/a'/" + gen + '/', '/part/personal/' + gen + '/', null, undefined, '']) {
+        assert.equal(M.imgBaseFor(bad, origin, partsOnly), '', String(bad));
+      }
     }
   }
-  // '/part/' itself, every account's parts, is no message's prefix: the
-  // desk's fallback, nothing on the phone.
-  assert.equal(M.partBaseFor('/part/', phone, false), '/part/');
-  assert.equal(M.partBaseFor('/part/', phone, true), '');
+  // '%2F' is a segment's text, not a separator, and stays one segment.
+  assert.equal(M.imgBaseFor('/img/a%2Fb/' + gen + '/', desk, false), '/img/a%2Fb/' + gen + '/');
+});
+
+test('imgBaseOf: the base every value names, ending in the generation', () => {
+  const v = (n) => img + n;
+  assert.equal(M.imgBaseOf({ 'https://a.example/1.png': v(0), 'https://a.example/2.png': v(7) }, gen), img);
+  assert.equal(M.imgBaseOf({}, gen), '');
+  assert.equal(M.imgBaseOf(null, gen), '');
+  assert.equal(M.imgBaseOf({ a: v(0) }, 'cd'.repeat(32)), '');
+  assert.equal(M.imgBaseOf({ a: v(0) }, gen.toUpperCase()), '');
+  assert.equal(M.imgBaseOf({ a: v(0), b: '/img/other/' + gen + '/1' }, gen), '');
+  assert.equal(M.imgBaseOf({ a: v(0), b: 3 }, gen), '');
+  assert.equal(M.imgBaseOf({ a: gen }, gen), '');
+  assert.equal(M.imgBaseOf({ a: '/img/personal/x' + gen + '/0' }, gen), '');
+  // Inherited values are no values.
+  assert.equal(M.imgBaseOf(Object.create({ a: '/img/x/' + gen + '/0' }), gen), '');
+});
+
+test('mappedPath: an own property, https, the base and a canonical decimal', () => {
+  const u = 'https://cdn.example/logo.png';
+  const map = (v) => ({ [u]: v });
+  assert.equal(M.mappedPath(map(img + '0'), img, u), img + '0');
+  assert.equal(M.mappedPath(map(img + '59'), img, u), img + '59');
+  for (const bad of [img + '00', img + '01', img + '-1', img + '+1', img + '1x', img + '1 ', img, img + '1/2', img + '1?x', img + '1#x',
+    img + '%31', img + '１', '/img/personal/' + 'cd'.repeat(32) + '/0', '/part/personal/m%40hostile.test/1', 'https://cdn.example/0',
+    img.toUpperCase() + '0', 0, null, undefined, [img + '0'], { toString: () => img + '0' }]) {
+    assert.equal(M.mappedPath(map(bad), img, u), null, String(bad));
+  }
+  assert.equal(M.mappedPath(map(img + '0'), '', u), null);
+  assert.equal(M.mappedPath(null, img, u), null);
+  assert.equal(M.mappedPath(Object.create({ [u]: img + '0' }), img, u), null);
+  assert.equal(M.mappedPath({ ['http://cdn.example/logo.png']: img + '0' }, img, 'http://cdn.example/logo.png'), null);
+  const long = 'https://cdn.example/' + 'x'.repeat(2048);
+  assert.equal(M.mappedPath({ [long]: img + '0' }, img, long), null);
+});
+
+test('askable: an absolute https URL of at most 2,048 bytes as UTF-8', () => {
+  const at = (n, ch) => 'https://a.example/' + ch.repeat(n);
+  assert.ok(M.askable('https://a.example/x.png'));
+  assert.ok(M.askable('HTTPS://A.example/x.png'));
+  assert.ok(M.askable(at(2048 - 18, 'x')));
+  assert.ok(!M.askable(at(2048 - 17, 'x')));
+  assert.ok(M.askable(at((2048 - 18) / 2, 'é')));
+  assert.ok(!M.askable(at((2048 - 18) / 2 + 1, 'é')));
+  for (const bad of ['http://a.example/x.png', '//a.example/x.png', '/img/x/0', 'data:image/png;base64,AA', 'cid:a', 'https:x', 'https://', null, 3]) {
+    assert.ok(!M.askable(bad), String(bad));
+  }
+});
+
+test('imagesToAsk and imagesLabel: auto asks for what has no entry, a click for all but final', () => {
+  const failed = { b: 'final', c: 'retry', d: 'other' };
+  assert.deepEqual(M.imagesToAsk(['a', 'b', 'c', 'd'], failed, true), ['a']);
+  assert.deepEqual(M.imagesToAsk(['a', 'b', 'c', 'd'], failed, false), ['a', 'c', 'd']);
+  assert.deepEqual(M.imagesToAsk(['toString', 'a'], {}, true), ['toString', 'a']);
+  assert.deepEqual(M.imagesToAsk(['a'], null, true), ['a']);
+  assert.deepEqual(M.imagesToAsk(undefined, failed, false), []);
+  assert.equal(M.imagesLabel(1), 'Load 1 image');
+  assert.equal(M.imagesLabel(7), 'Load 7 images');
+});
+
+test('imageBatches: at most 100 URLs and 60 KiB of JSON a batch, in order', () => {
+  const urls = Array.from({ length: 250 }, (_, i) => 'https://a.example/' + i);
+  const b = M.imageBatches(urls);
+  assert.deepEqual(b.map((x) => x.length), [100, 100, 50]);
+  assert.deepEqual([].concat(...b), urls);
+  const big = Array.from({ length: 100 }, (_, i) => 'https://a.example/' + i + '/' + 'é'.repeat(1000));
+  const bb = M.imageBatches(big);
+  assert.ok(bb.length > 1);
+  assert.deepEqual([].concat(...bb), big);
+  for (const x of bb) assert.ok(Buffer.byteLength(JSON.stringify(x)) <= 60 * 1024, String(Buffer.byteLength(JSON.stringify(x))));
+  // A control character's JSON escape counts as the six bytes it is.
+  const ctl = Array.from({ length: 30 }, (_, i) => 'https://a.example/' + i + '\u0001'.repeat(600));
+  for (const x of M.imageBatches(ctl)) assert.ok(Buffer.byteLength(JSON.stringify(x)) <= 60 * 1024);
+  assert.deepEqual(M.imageBatches([]), []);
 });
 
 // Every spelling of the app's own origin is the app; anything else isn't.
@@ -387,13 +485,44 @@ test('rewriteCssCids: what the old global replace did, and linear', () => {
   assert.equal(linear('spaces', () => M.rewriteCssCids(spaced, ctx)), spaced);
 });
 
-test('cssRemote: what the old CSS_REMOTE matched, and linear', () => {
-  const OLD = /url\(\s*['"]?\s*(?!data:|cid:)[^\s'")]|image-set\(|@import/i;
-  const table = ['url(x)', 'url( "x")', "url(' cid:a')", 'url(data:x)', 'url("  DATA:x")', 'url( )', 'url("")',
-    'image-set(', '@IMPORT', 'url(\'"x\')'];
-  for (const s of table) assert.equal(M.cssRemote(s), OLD.test(s), JSON.stringify(s));
-  for (const s of strings(['url(', 'data:', 'cid:', 'x', ')', '"', "'", ' ', '\t', ' '], 50000, 7, 6))
-    assert.equal(M.cssRemote(s), OLD.test(s), JSON.stringify(s));
-  assert.equal(linear('spaces', () => M.cssRemote('url(' + ' '.repeat(N) + ')')), false);
-  assert.equal(linear('spaces around a quote', () => M.cssRemote('url(' + ' '.repeat(N) + '"' + ' '.repeat(N) + ')')), false);
+test('cssLength: the language and number of the old LEN_CSS', () => {
+  const OLD = /^(\d*\.?\d+)px$/;
+  const old = (v) => { const m = OLD.exec(v || ''); return m ? parseFloat(m[1]) : null; };
+  const table = ['1px', '0px', '.5px', '0.5px', '5.px', '1.2.3px', '..5px', '1..5px', '1PX', '1 px', ' 1px', '1px ', 'px', '',
+    '1e3px', '-1px', '+1px', '00.000px', '1', 'var(--x)', null, undefined];
+  for (const v of table) assert.equal(M.cssLength(v), old(v), JSON.stringify(v));
+  for (const v of strings(['1', '0', '.', 'p', 'x', 'X', 'e', '-', ' '], 50000, 9, 7))
+    assert.equal(M.cssLength(v), old(v), JSON.stringify(v));
+});
+
+// The old expression's two optional runs of digits met over the same
+// characters: a width of many digits before a var() took it quadratic
+// time. Bound at 300,000 digits, which it takes tens of seconds over.
+test('cssLength: linear in a long run of digits', () => {
+  assert.equal(linear('digits', () => M.cssLength('1'.repeat(N) + 'x')), null);
+  assert.equal(linear('digits after a dot', () => M.cssLength('.' + '1'.repeat(N) + 'x')), null);
+  assert.equal(linear('digits, a dot, digits', () => M.cssLength('1'.repeat(N) + '.' + '1'.repeat(N) + 'p')), null);
+  assert.equal(linear('digits then px', () => M.cssLength('1'.repeat(N) + 'px')), parseFloat('1'.repeat(N)));
+});
+
+test('attribution: the language of the old ATTRIBUTION', () => {
+  const OLD = /(?:wrote|[ée]crit|schrieb[^:]*|escribi[óo]|scritto|schreef|escreveu)\s*:$/i;
+  const table = ['On Mon, Ann wrote:', 'Ann wrote :', 'Ann wrote\n:', 'Ann WROTE:', 'Ann wrote: ', 'Ann wrote', 'wrote:', ':',
+    '', 'Ann a écrit :', 'Ann a ÉCRIT:', 'Ann a ecrit :', 'Am Mo. schrieb Ann <a@b>:', 'Am Mo. schrieb Ann: x:', 'schrieb:',
+    'SCHRIEB x:', 'schrieb x: y:', 'schreef:', 'escribió:', 'ESCRIBIO :', 'escribiö:', 'ha scritto:', 'escreveu:', 'wrote x:',
+    'wrotewrote:', 'xwrote:', 'wrote::', 'wrote :\t', 'Ann wrote\u00a0:', 'Ann wrote\u2028:', 'a:schrieb:', 'schrieb\n\nx\n:'];
+  for (const s of table) assert.equal(M.attribution(s), OLD.test(s), JSON.stringify(s));
+  for (const s of strings(['wrote', 'écrit', 'schrieb', 'escribió', 'scritto', 'schreef', 'escreveu', 'WROTE', 'Schrieb',
+    ':', ' ', '\t', '\n', ' ', 'x', 'e', 'o', 'é', 'ó'], 100000, 8, 8))
+    assert.equal(M.attribution(s), OLD.test(s), JSON.stringify(s));
+});
+
+// schrieb's [^:]* and \s* both took the whitespace after it, at every
+// start: cubic, 1.6s at 6,400 characters. Bound at 600,000 and more.
+test('attribution: linear in runs of the words and of whitespace', () => {
+  assert.equal(linear('schrieb repeated, then spaces', () => M.attribution('schrieb'.repeat(N / 7) + ' '.repeat(N) + 'x')), false);
+  assert.equal(linear('schrieb repeated, then spaces and a colon', () => M.attribution('schrieb'.repeat(N / 7) + ' '.repeat(N) + ':')), true);
+  assert.equal(linear('wrote repeated, then spaces', () => M.attribution('wrote '.repeat(N / 6) + ' '.repeat(N) + 'x:')), false);
+  assert.equal(linear('spaces, then wrote', () => M.attribution(' '.repeat(N) + 'wrote' + ' '.repeat(N) + ':')), true);
+  assert.equal(linear('colons', () => M.attribution(':'.repeat(N))), false);
 });

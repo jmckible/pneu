@@ -34,7 +34,7 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8">
 const EVAL = `window.evalOne = async function (html) {
   var holder = document.getElementById('f');
   holder.replaceChildren();
-  var built = Pneu.renderMailFrame(String(html), {}, location.origin, { remoteImages: false });
+  var built = Pneu.renderMailFrame(String(html), {}, location.origin, {});
   var loaded = new Promise(function (r) { built.frame.addEventListener('load', r, { once: true }); setTimeout(r, 8000); });
   holder.appendChild(built.frame);
   await loaded;

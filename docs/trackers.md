@@ -82,8 +82,11 @@ that sentence becomes two tools.
 **As built.** `scripts/trackeval <account> [N=300]` prints one JSON
 object: `messages`, `errors`, `blockedRequests`, `trackersMore`;
 `imageHosts` (per host: `messages`, `droppedHost`, `droppedShape`, and
-`kept`, remote image URLs left in the assembled document from img src and
-srcset, poster, background and CSS `url()`); `linkHosts` (per host of a
+`kept`, the remote image URLs the frame would ask for or load, each once
+a message: what it lists, `unmapped`, and the https URLs the assembled
+document still holds where they load as an image, img src, video poster,
+a drawn `background`, SVG image and CSS `url()`, which `unmapped` holds
+too but for its cap of 100); `linkHosts` (per host of a
 surviving http(s) link: `messages`, `links`, `urlParams`, parameter names
 whose value decoded once is an absolute http(s) URL, with counts);
 `params` (per name: `senders`, distinct From domains counted and never
@@ -95,8 +98,13 @@ message. A hostname can itself identify the recipient (a subdomain made
 for one person), so rare ones are aggregated: a host is printed only if
 seen in 2 or more messages, a name only if it came from a `name=value`
 pair, matches `^[A-Za-z][A-Za-z0-9_.-]{0,39}$` and 2 or more senders use
-it; everything else is counted as `(other)`. Bodies are assembled with
-remote images on and then only parsed (DOMParser), never put in a frame.
+it; everything else is counted as `(other)`. Bodies are assembled as the
+desk renders a message whose images the server hasn't fetched (no image
+map) and then only parsed (DOMParser), never put in a frame. Since 4c
+there is no remote-images option: `kept` was the remote URLs left in
+img src and srcset, poster, background and CSS, and now leaves out a
+`<source>`'s, an `<img>`'s srcset candidates but its first, an `http:`
+URL and one over 2,048 bytes, none of which the frame loads or asks for.
 Shared with ctaeval and under its contract (docs/actions.md, "Evaluating
 it"): the extractor (internal/testmail/cmd/ctaeval, built as
 `trackeval`), the wrapper's temp dir and process supervision
@@ -219,8 +227,8 @@ web/trackers_test.go (the framing), actions.test.js (the line and the
 chip), hostile 72 and 74, `picture-linear` (a generated picture of
 thousands of sources and images, its work counted) and
 `app-blocked-sinks` (its list's computed `overflow-y` and a moving
-`scrollTop`; app.js's own click-to-load on a held thread page redrawing
-the header chip, a new node the same as the old). The fixture's Weekend
+`scrollTop`; app.js's own image control on a held thread page, since
+4c, redrawing the header chip, a new node the same as the old). The fixture's Weekend
 Reader issue carries a Substack pixel and an unnamed 1×1, so the chip
 reads `blocked · Substack pixel` on the fixture.
 
@@ -575,6 +583,61 @@ gives its throwaway server its own `XDG_CACHE_HOME`.
   remote one can't be reached) beside the fetcher's Go tests; prefix
   matching is tested with encoded slashes, percent signs, dot segments
   and a sibling generation, on both origins, in both engines.
+
+**As built.** mailframe.js's `cspFor(origin, imgBase, partBase,
+partsOnly)` names `img-src <origin><imgBase> <origin><partBase> data:`,
+either prefix only when valid (`imgBaseFor`, `partBaseFor`: exactly two
+segments of unreserved characters and `%XX` escapes that survive the URL
+parser, the image base's second 64 lowercase hex), so an invalid part
+prefix now names nothing on the desk too, and with `partsOnly` no image
+base. `postProcess` classifies and drops as before, on the URLs as
+written; its last pass, `mapImages`, walks the document once more and
+rewrites what the map holds (`mappedPath`: an own property, an https URL
+as written, at most 2,048 bytes, whose value is the base and a canonical
+decimal) and lists the rest (`unmapped`), where a URL would load as an
+image: `imageAttr`'s attributes, an `<img>`'s and a picture `<source>`'s
+srcset, style attributes and `<style>` rules (rebuilt only when one
+changed), never an `@font-face`. A `<source>`'s candidates are mapped
+where an image beside it would load them, and never listed; in a srcset
+an unmapped remote candidate goes. `cssRemote` and `remote` are gone.
+The page's half is `Pneu.mailImages` (`imgBaseOf`, the prefix every
+value of the map names, ending in the generation, else none and nothing
+mapped; `imagesToAsk`; `imagesLabel`; `imageBatches`). app.js
+(`takeBody`, `startImages`, `loadImages`, `askImages`,
+`syncImageControl`) keeps `/body`'s fields on the frame's state; a
+`/body` without a valid `gen`, or any on the phone, paints with no image
+base, asks nothing and shows no control. Held is the page's
+`data-remote-images="click"`, `/body`'s `hold` or the state `held`. The
+page paints once more only when an answer maps a URL its map didn't; an
+answer is the generation's whole maps and replaces both. A failed ask,
+or a second 409, leaves the control for another click; aborting the
+thread drops the asks. viewer.js (`imagesAsk`) asks only from a
+server-rendered part link (`POST /img/<account>/<msgid>` with `part`)
+and only on the desk. With 4c, `LEN_CSS` is `cssLength`
+(`^(\d+(?:\.\d+)?|\.\d+)px$`) and `ATTRIBUTION` the function
+`attribution` (a final colon by index; `schrieb` anywhere after the last
+colon before it; else the trailing whitespace stepped over by index and
+the fixed words anchored at the end), each tested against the old
+expression inline on a table and random strings, and for time at
+300,000 and 600,000 characters, which the old took quadratic and cubic
+time over. What the corpus found: neither engine matches a path source segment by
+segment. Chromium percent-decodes the whole path and compares it as a
+string prefix, so `/img/personal/<gen>%2F0`, `/img/personal%2F<gen>/0`,
+`<gen>/%30` and `<gen>/..%2F..%2Fstatus` pass the image source, and
+`/part/personal/<msgid>%2Fx/1` the part source; WebKit admits fewer,
+and decodes `%30` before the request. Each reaches the server as sent:
+`GET /img` answers only the canonical path, so the image source admits
+this generation's images alone; a part path is a route, so the part
+source admits the parts of a message whose Message-ID is this one's
+followed by `/`. Only a URL the frame holds is ever requested, and no
+message can put one there (same-origin URLs are dropped before mapping,
+mapped values are validated), so this is the second wall's width, not a
+way in; 76 pins each engine's list. WebKit reports a ResizeObserver loop
+as a frame's images arrive (mailframe.js sizing it) as a muted `Script
+error.`; the harness's thread pages count it apart. Tests:
+web/mailframe.test.js, web/viewer.test.js, trackeval_test.go, hostile
+75–79, `picture-linear`'s mapped half, `app-blocked-sinks`, the
+`page-images-*` checks and the re-pinned cases (README.md).
 
 ### Settled for 4b and 4c before the build (2026-12-14)
 

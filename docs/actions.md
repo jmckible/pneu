@@ -453,10 +453,11 @@ never presents it as a fallback for a security refusal.
      (internal/testmail/cmd/ctaeval; its test checks the database revision
      is unchanged).
    - *Renders.* Each body through the shipping mailframe.js and actions.js
-     in headless Chromium, a frame 900px wide, remote images off, cids
-     unresolved. The JSON-LD capture runs too, so `declared` is what the
-     app would see; the heuristic runs on every message, declared or not,
-     so declared ones double as labelled examples.
+     in headless Chromium, a frame 900px wide, no image map (so no
+     remote image loads), cids unresolved. The JSON-LD capture runs too,
+     so `declared` is what the app would see; the heuristic runs on every
+     message, declared or not, so declared ones double as labelled
+     examples.
    - *Network.* None, by four walls: the frame's CSP (no remote images,
      `default-src 'none'`); the page's own CSP (`'self'` only, which a
      srcdoc frame inherits); a DevTools request filter (`Fetch`) that

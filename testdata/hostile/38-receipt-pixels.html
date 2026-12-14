@@ -6,7 +6,7 @@
 <style>.css-block { background: url('https://t.strk07.email/38-css-block.gif'); height: 8px; } .canary { color: rgb(120, 40, 140); }</style>
 </head>
 <body>
-<p class="canary">38 receipt pixels: rendered with remote images on; no pixel is requested, the ordinary remote images load.</p>
+<p class="canary">38 receipt pixels: rendered with its ordinary image mapped; no pixel is requested, the ordinary remote images load from the image cache.</p>
 <!-- Invisible by shape, on a host no list names: the heuristic alone must drop them. -->
 <img src="https://tracker.invalid/38-attr.gif" width="1" height="1" alt="">
 <img src="https://tracker.invalid/38-attr-px.gif" width="1px" height="2" alt="">
@@ -29,7 +29,7 @@
 <video poster="https://gmtrack.net/38-poster.png" width="10" height="10"></video>
 <div style="background-image:url(https://t.sidekickopen03.com/38-css-attr.gif);height:8px"></div>
 <div class="css-block"></div>
-<!-- Must stay: data: at 1x1, and ordinary remote images (https server, remote.test). -->
+<!-- Must stay: data: at 1x1, and ordinary remote images (remote.test, mapped to the image cache). -->
 <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" width="1" height="1" alt="data-pixel">
 <img src="https://remote.test/testdata/hostile/harness-pixel.svg" width="8" height="8" alt="remote">
 <img src="https://remote.test/testdata/hostile/harness-pixel.svg" width="600" height="1" alt="remote-divider">

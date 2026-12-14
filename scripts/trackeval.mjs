@@ -1,7 +1,8 @@
 // The browser half of scripts/trackeval (docs/trackers.md, section 1):
-// assemble each extracted body through the shipping mailframe.js, remote
-// images on as the desk renders inbox mail, and print one JSON summary of
-// image hosts, link hosts and query parameter names, counted.
+// assemble each extracted body through the shipping mailframe.js, as the
+// desk renders a message whose images the server hasn't fetched yet, and
+// print one JSON summary of image hosts, link hosts and query parameter
+// names, counted.
 //
 //   node scripts/trackeval.mjs <dir>
 //
@@ -36,9 +37,13 @@ const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8">
 
 // pageEval runs in the page, as evalOne (its source is served, never
 // called in node). It assembles a body and returns: the receipt pixels
-// mailframe.js dropped ({host, why}); the remote image URLs that survived,
-// per host ([host, count]), from img src and srcset (source srcset too),
-// poster, background and CSS url() in style attributes and <style>; and per
+// mailframe.js dropped ({host, why}); the remote image URLs the frame would
+// ask for or load, per host ([host, count]), each once a message: what the
+// frame lists (unmapped), and the https URLs the assembled document still
+// holds where they would load as an image (img src, video poster, a drawn
+// background, SVG image href, CSS url() in style attributes and <style>),
+// which unmapped holds too but for its cap of 100 (at most 2,048 bytes,
+// as unmapped); and per
 // surviving http(s) a[href]/area[href], its host, the names of its query
 // parameters, and those whose value, decoded once, parses as an absolute
 // http(s) URL.
@@ -54,32 +59,19 @@ function pageEval(html) {
   var qsa = function (root, sel) { return Array.prototype.slice.call(Document.prototype.querySelectorAll.call(root, sel)); };
   var attr = function (el, n) { return Element.prototype.getAttribute.call(el, n); };
 
-  var built = Pneu.assembleMailDocument(String(html), {}, origin, { remoteImages: true });
+  var built = Pneu.assembleMailDocument(String(html), {}, origin, {});
   var doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
 
-  var kept = new Map();
+  // Each URL once: the frame asks for it once, and loads it once.
+  var seen = new Set();
   var keep = function (raw) {
-    var u;
-    try { u = new URL(String(raw).trim(), origin); } catch (e) { return; }
-    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.origin === origin) return;
-    var h = host(u.hostname);
-    kept.set(h, (kept.get(h) || 0) + 1);
+    var s = String(raw).trim(), u;
+    if (seen.has(s) || !/^https:\/\//i.test(s) || new TextEncoder().encode(s).length > 2048) return;
+    try { u = new URL(s); } catch (e) { return; }
+    if (u.protocol !== 'https:' || u.origin === origin) return;
+    seen.add(s);
   };
-  // srcset candidates, tokenized as mailframe.js does.
-  var srcset = function (s) {
-    var out = [], i = 0, n = s.length;
-    while (i < n) {
-      while (i < n && /[\s,]/.test(s[i])) i++;
-      if (i >= n) break;
-      var start = i;
-      while (i < n && !/\s/.test(s[i])) i++;
-      var url = s.slice(start, i);
-      if (/,+$/.test(url)) url = url.replace(/,+$/, '');
-      else while (i < n && s[i] !== ',') i++;
-      out.push(url);
-    }
-    return out;
-  };
+  built.unmapped.forEach(keep);
   var CSS_URL = /url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'|([^"'()\s]+))\s*\)/gi;
   var cssURLs = function (css) {
     var out = [];
@@ -94,11 +86,19 @@ function pageEval(html) {
     return out;
   };
   qsa(doc, 'img[src]').forEach(function (el) { keep(attr(el, 'src')); });
-  qsa(doc, '[srcset]').forEach(function (el) { srcset(attr(el, 'srcset')).forEach(keep); });
-  qsa(doc, '[poster]').forEach(function (el) { keep(attr(el, 'poster')); });
-  qsa(doc, '[background]').forEach(function (el) { keep(attr(el, 'background')); });
+  qsa(doc, 'video[poster]').forEach(function (el) { keep(attr(el, 'poster')); });
+  qsa(doc, 'body[background], table[background], thead[background], tbody[background], tfoot[background], tr[background], td[background], th[background]')
+    .forEach(function (el) { keep(attr(el, 'background')); });
+  qsa(doc, 'svg image').forEach(function (el) {
+    keep(attr(el, 'href') || el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || '');
+  });
   qsa(doc, '[style]').forEach(function (el) { cssURLs(attr(el, 'style')).forEach(keep); });
   qsa(doc, 'style').forEach(function (el) { cssURLs(el.textContent).forEach(keep); });
+  var kept = new Map();
+  seen.forEach(function (s) {
+    var h = host(new URL(s).hostname);
+    kept.set(h, (kept.get(h) || 0) + 1);
+  });
 
   var links = [];
   qsa(doc, 'a[href], area[href]').forEach(function (el) {
