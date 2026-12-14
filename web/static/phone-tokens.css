@@ -85,8 +85,30 @@
 /* The floating controls go solid: under Reduce Transparency where an
    engine reports it (WebKit doesn't, webkit.org/b/175497), and under
    Increase Contrast, which WebKit does. */
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+@media (prefers-reduced-transparency: reduce) {
   :root[data-phone] { --glass: var(--cell); --blur: none; }
+}
+/* Increase Contrast also raises the labels, the hairlines and the red
+   (iOS's own labels are under 4.5:1 at their usual opacities): the
+   secondary label to 4.5:1 and more on every ground, the red as iOS's
+   accessible red. */
+@media (prefers-contrast: more) {
+  :root[data-phone] {
+    --glass: var(--cell);
+    --blur: none;
+    --l2: rgb(60 60 67 / 0.8);
+    --l3: rgb(60 60 67 / 0.5);
+    --sep: rgb(60 60 67 / 0.5);
+    --red: #d70015;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root[data-phone] {
+    --l2: rgb(235 235 245 / 0.8);
+    --l3: rgb(235 235 245 / 0.5);
+    --sep: rgb(84 84 88 / 0.9);
+    --red: #ff6961;
+  }
 }
 
 /* WebKit sizes -apple-system-body by the Text Size setting (17px at the

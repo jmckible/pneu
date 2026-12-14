@@ -308,6 +308,20 @@
 
   function rowKey(r) { return { thread: r.dataset.thread, account: r.dataset.account }; }
 
+  // keyed: a hardware keyboard is driving the phone's list, which then
+  // draws its selection (app.css main.list.keyed), so a key that acts on
+  // the selection acts on a row in sight. A touch puts it away again.
+  var keyed = false;
+  function setKeyed(on) {
+    keyed = on;
+    if (L.root) L.root.classList.toggle('keyed', on);
+  }
+  if (phone) {
+    document.addEventListener('pointerdown', function (e) {
+      if (keyed && e.pointerType === 'touch') setKeyed(false);
+    }, true);
+  }
+
   // initList drives root: the page's own list, or one fetched into the left
   // pane (which replaced the previous element, and its listeners with it).
   // want ({thread, account, index}) places the cursor; without it the cursor
@@ -319,10 +333,11 @@
     L.items = Array.prototype.slice.call(root.querySelectorAll('li.row'));
     L.sel = -1;
     var ol = root.querySelector('ol');
-    // No cursor drawn on the phone: no keys move it there. The selection
-    // stays as state (a held row's sheet acts on it), and every reader of
-    // L.cursor takes null.
+    // No cursor drawn on the phone: the selection stays as state (a held
+    // row's sheet acts on it), drawn only while a keyboard drives the list
+    // (setKeyed), and every reader of L.cursor takes null.
     L.cursor = mo && ol && !phone ? new mo.Cursor(ol) : null;
+    if (phone) root.classList.toggle('keyed', keyed);
     // What this render showed, for telling new mail in the next (loadList).
     L.shown = { url: L.url, keys: L.items.map(function (r) { return rowId(r.dataset.account, r.dataset.thread); }) };
     if (!want) {
@@ -1903,7 +1918,14 @@
       statusEl.setAttribute('aria-live', 'polite');
       document.body.appendChild(statusEl);
     }
-    statusEl.textContent = text;
+    // The phone's text is an element of its own, which its toast clamps
+    // to two lines beside an Undo that always shows (app.css #status).
+    if (phone) {
+      var msg = document.createElement('span');
+      msg.className = 'msg';
+      msg.textContent = text;
+      statusEl.replaceChildren(msg);
+    } else statusEl.textContent = text;
     // An undoable action gets a button beside the text (the z hint stays for
     // keyboard users); the flash lasts longer so the click has a target.
     if (action && action.label) {
@@ -3445,6 +3467,7 @@
     // Enter on a focused link, button or quote fold keeps its native meaning.
     if (e.key === 'Enter' && t && t.nodeType === 1 && t.closest('a, button, summary')) return;
     e.preventDefault();
+    if (phone && kind === 'list' && fn === map[key]) setKeyed(true);
     if (L.cursor) L.cursor.settle(); // a new key finishes the list's motion: it acts on the end state
     fn(e, ident);
     learnKey(kind, key); // the hint for a key used often enough steps aside

@@ -3773,6 +3773,34 @@ body { margin: 0; font: 13px monospace; }
       if (i < 0 || stops[i + 1] !== next) fails.push('after row a1\'s Actions Tab reaches ' + (stops[i + 1] ? stops[i + 1].outerHTML.slice(0, 80) : 'nothing'));
     });
 
+    // A hardware keyboard on the phone's list: a key that moves the
+    // selection draws it (main.list.keyed), so t or a acts on a row in
+    // sight; a finger puts it away, and a mouse doesn't.
+    await run('keyed', listHTML, {}, async ({ W, D, row, at, ptr, fails }) => {
+      const list = D.querySelector('main.list');
+      const ground = (el) => W.getComputedStyle(el).backgroundColor;
+      const clear = (c) => c === 'transparent' || /rgba\(.*, 0\)$/.test(c);
+      const sel = () => D.querySelector('main.list li.row.selected');
+      if (list.classList.contains('keyed')) fails.push('keyed before any key');
+      if (sel() && !clear(ground(sel()))) fails.push('the selection is drawn before any key: ' + ground(sel()));
+      const key = (k) => D.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      key('j');
+      await sleep(300);
+      if (!list.classList.contains('keyed')) fails.push('j left the list unkeyed');
+      if (!sel()) fails.push('j selected nothing');
+      else if (clear(ground(sel()))) fails.push('the keyed selection is not drawn');
+      for (const r of D.querySelectorAll('main.list li.row:not(.selected)')) if (!clear(ground(r))) fails.push('an unselected row is drawn: ' + r.dataset.thread);
+      const mouse = new W.PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: 1, clientY: 1 });
+      D.body.dispatchEvent(mouse);
+      if (!list.classList.contains('keyed')) fails.push('a mouse put the selection away');
+      const p = at(row(1));
+      ptr('pointerdown', row(1), p);
+      ptr('pointercancel', row(1), p);
+      await sleep(300);
+      if (list.classList.contains('keyed')) fails.push('a touch left the list keyed');
+      if (sel() && !clear(ground(sel()))) fails.push('the selection is drawn after a touch: ' + ground(sel()));
+    });
+
     // The tab's storage refusing every write: an action's Undo on the
     // page that did it still undoes it, by its id; and a thread's action,
     // whose toast can't be handed to the list, is said on the thread,

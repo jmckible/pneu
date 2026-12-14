@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"fmt"
 	"html"
 	"image"
 	"image/color"
@@ -224,52 +225,161 @@ func TestLaunchImages(t *testing.T) {
 }
 
 // The colours are the phone's: phone-tokens.css's --bg and --fg for each
-// scheme. The mark's size and colour are the empty list's watermark in
-// app.css, which nothing on the phone overrides.
+// scheme, as the cascade takes them (the last of each in its block, and
+// no other block of the file setting either). The mark's size and colour
+// are the empty list's watermark in app.css, which no rule on the phone
+// overrides: no rule whose selector names both, however it is wrapped.
 func TestLaunchColours(t *testing.T) {
-	read := func(name string) string {
+	read := func(name string) []cssRule {
 		b, err := assets.Static.ReadFile("static/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(b)
-	}
-	block := func(css, open string) string {
-		i := strings.Index(css, open)
-		if i < 0 {
-			t.Fatalf("no %q", open)
+		rules, err := cssRules(string(b))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		rest := css[i+len(open):]
-		return rest[:strings.Index(rest, "}")]
+		return rules
+	}
+	// rule is the one rule with exactly this selector under exactly these
+	// at-rules.
+	rule := func(rules []cssRule, at, sel string) cssRule {
+		var found []cssRule
+		for _, r := range rules {
+			if r.at == at && r.sel == sel {
+				found = append(found, r)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("%d rules %q under %q", len(found), sel, at)
+		}
+		return found[0]
 	}
 	tokens := read("phone-tokens.css")
+	at := map[string]string{"light": "", "dark": "@media (prefers-color-scheme: dark)"}
 	for _, sc := range launchSchemes {
-		blk := block(tokens, ":root[data-phone] {")
-		if sc.Name == "dark" {
-			blk = block(tokens, "@media (prefers-color-scheme: dark) {\n  :root[data-phone] {")
-		}
-		if !strings.Contains(blk, " --bg: "+sc.BG+";") || !strings.Contains(blk, " --fg: "+sc.FG+";") {
-			t.Errorf("%s: phone-tokens.css's colours aren't %s on %s", sc.Name, sc.FG, sc.BG)
+		r := rule(tokens, at[sc.Name], ":root[data-phone]")
+		if bg, fg := r.last("--bg"), r.last("--fg"); bg != sc.BG || fg != sc.FG {
+			t.Errorf("%s: phone-tokens.css's colours are %s on %s, want %s on %s", sc.Name, fg, bg, sc.FG, sc.BG)
 		}
 	}
-	if strings.Contains(tokens, "empty-mark") {
-		t.Error("phone-tokens.css styles the mark")
+	for _, r := range tokens {
+		if r.sel == ":root[data-phone]" && (r.at == at["light"] || r.at == at["dark"]) {
+			continue
+		}
+		if r.last("--bg") != "" || r.last("--fg") != "" {
+			t.Errorf("phone-tokens.css sets --bg or --fg in %q under %q", r.sel, r.at)
+		}
+		if strings.Contains(r.sel, "empty-mark") {
+			t.Errorf("phone-tokens.css styles the mark: %q", r.sel)
+		}
 	}
 	css := read("app.css")
-	for _, line := range strings.Split(css, "\n") {
-		if strings.Contains(line, "empty-mark") && strings.Contains(line, "data-phone") {
-			t.Errorf("app.css styles the mark on the phone: %q", line)
+	for _, r := range css {
+		if strings.Contains(r.sel, "empty-mark") && strings.Contains(r.sel, "data-phone") {
+			t.Errorf("app.css styles the mark on the phone: %q", r.sel)
 		}
 	}
-	mark := block(css, ".empty-mark {")
-	for _, want := range []string{
-		"width: " + strconv.Itoa(launchMarkSide) + "px;", "height: " + strconv.Itoa(launchMarkSide) + "px;",
-		"color: color-mix(in srgb, var(--fg) " + strconv.Itoa(launchMarkMix) + "%, var(--bg));",
+	mark := rule(css, "", ".empty-mark")
+	for prop, want := range map[string]string{
+		"width":  strconv.Itoa(launchMarkSide) + "px",
+		"height": strconv.Itoa(launchMarkSide) + "px",
+		"color":  "color-mix(in srgb, var(--fg) " + strconv.Itoa(launchMarkMix) + "%, var(--bg))",
 	} {
-		if !strings.Contains(mark, want) {
-			t.Errorf(".empty-mark lacks %q", want)
+		if got := mark.last(prop); got != want {
+			t.Errorf(".empty-mark's %s is %q, want %q", prop, got, want)
 		}
 	}
+}
+
+// cssRule is a style rule: its selector and the at-rules around it, each
+// with its whitespace runs made one space, and its declarations in order.
+type cssRule struct {
+	at, sel string
+	decls   [][2]string
+}
+
+// last is the value of the rule's last declaration of prop, "" if none.
+func (r cssRule) last(prop string) string {
+	v := ""
+	for _, d := range r.decls {
+		if d[0] == prop {
+			v = d[1]
+		}
+	}
+	return v
+}
+
+// cssRules reads a stylesheet's style rules, nested in at-rules or not:
+// enough CSS for the two files it reads (comments, strings, url(),
+// blocks and declarations), failing rather than misplacing a rule.
+func cssRules(css string) ([]cssRule, error) {
+	var out []cssRule
+	var stack []string // the preludes of the open blocks
+	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	buf := ""
+	for i := 0; i < len(css); i++ {
+		c := css[i]
+		switch {
+		case strings.HasPrefix(css[i:], "/*"):
+			j := strings.Index(css[i+2:], "*/")
+			if j < 0 {
+				return nil, fmt.Errorf("an unclosed comment")
+			}
+			i += j + 3
+		case c == '"' || c == '\'':
+			j := i + 1
+			for ; j < len(css) && css[j] != c; j++ {
+				if css[j] == '\\' || css[j] == '\n' {
+					return nil, fmt.Errorf("an escape or newline in the string at byte %d", i)
+				}
+			}
+			if j == len(css) {
+				return nil, fmt.Errorf("an unclosed string at byte %d", i)
+			}
+			buf += css[i : j+1]
+			i = j
+		case strings.HasPrefix(css[i:], "url(") && !strings.HasPrefix(css[i+4:], "\"") && !strings.HasPrefix(css[i+4:], "'"):
+			j := strings.IndexByte(css[i:], ')')
+			if j < 0 {
+				return nil, fmt.Errorf("an unclosed url( at byte %d", i)
+			}
+			buf += css[i : i+j+1]
+			i += j
+		case c == '{':
+			stack = append(stack, norm(buf))
+			buf = ""
+		case c == '}':
+			if len(stack) == 0 {
+				return nil, fmt.Errorf("an unopened } at byte %d", i)
+			}
+			sel := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if !strings.HasPrefix(sel, "@") {
+				r := cssRule{at: strings.Join(stack, " "), sel: sel}
+				for _, d := range strings.Split(buf, ";") {
+					if d = strings.TrimSpace(d); d == "" {
+						continue
+					}
+					k, v, ok := strings.Cut(d, ":")
+					if !ok {
+						return nil, fmt.Errorf("%q in %q", d, sel)
+					}
+					r.decls = append(r.decls, [2]string{strings.TrimSpace(k), norm(v)})
+				}
+				out = append(out, r)
+			}
+			buf = ""
+		case c == ';' && len(stack) == 0:
+			buf = "" // a statement at-rule, @import or the like
+		default:
+			buf += string(c)
+		}
+	}
+	if len(stack) != 0 || strings.TrimSpace(buf) != "" {
+		return nil, fmt.Errorf("an unclosed block")
+	}
+	return out, nil
 }
 
 // The mark is read as M, L, V and Z in absolute coordinates inside its

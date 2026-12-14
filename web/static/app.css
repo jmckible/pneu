@@ -1763,12 +1763,22 @@ body[data-phone] #accounts .meter { width: 64px; }
    then the subject, which wraps to two lines before it is cut. The
    sender leads at body size; unread is weight alone, and read mail is
    regular, not dimmed (grey text is disabled text on iOS). No cursor is
-   drawn (app.js gives the phone's list none); a pressed row is the
-   selection's ground. Hairlines are inset to the text. */
+   drawn (app.js gives the phone's list none); the selected row takes the
+   selection's ground only while a keyboard drives the list (app.js
+   setKeyed: a key on the list puts .keyed on, a touch takes it off), as
+   a pressed row does. Hairlines are inset to the text. */
 body[data-phone] main.list > .pager { top: calc(var(--top) + var(--acc-h)); }
 body[data-phone] main.list > .pager[aria-hidden] { display: none; }
 body[data-phone] main.list > .pager { --pager-h: 44px; font-size: var(--t-foot); line-height: var(--lh-foot); background: var(--bg); border-bottom: 0.5px solid var(--sep); }
 body[data-phone] .pager .pg { min-height: 44px; padding: 0 4px; }
+/* Short of room the timeline's track narrows first, then the dates are
+   cut; whatever is left over is clipped inside the middle, never drawn
+   over newer and older. */
+body[data-phone] .pager :is(.tnow, .tend) { font-size: var(--t-foot); line-height: var(--lh-foot); }
+body[data-phone] .pager .pspan { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+body[data-phone] .pager .tl { flex-shrink: 100; min-width: min-content; }
+body[data-phone] .pager .ptrack { min-width: 16px; }
+body[data-phone] .pager .pmid { overflow: hidden; }
 html:has(body[data-phone] main.list > nav.pager) { scroll-padding-top: calc(var(--bar-h) + env(safe-area-inset-top) + var(--acc-h) + 44px); }
 body[data-phone] .row {
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -1788,6 +1798,7 @@ body[data-phone] .row {
 }
 body[data-phone] .row::before { content: ""; position: absolute; left: 16px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
 body[data-phone] .row.selected { background: transparent; }
+body[data-phone] main.list.keyed .row.selected { background: var(--selection); }
 body[data-phone] .row .authors { grid-area: authors; white-space: nowrap; color: var(--fg); font-weight: 400; }
 body[data-phone] .row .date { grid-area: date; font-size: var(--t-sub); line-height: var(--lh-sub); white-space: nowrap; color: var(--l2); }
 body[data-phone] .row .subject {
@@ -1897,17 +1908,25 @@ body[data-phone] .fold > a::after {
    strip the page fades into it. A mail body that brings no colours
    paints its card's (app.js surfaceHex reads the card's background, so
    --card stays an opaque #rrggbb); one that brings its own is the
-   off-white sheet, inset in the card. */
+   off-white sheet, inset in the card.
+   The floating chrome, the grouped ground and the fades key on the bar
+   holding Back, not on a thread being on the page: a list document wide
+   enough to open a thread in a pane beside it keeps its own bar, and
+   only that pane takes the ground (the split rules below). */
 body[data-phone]:has(main.thread) {
   /* The monogram's grey, as iOS's contacts draw one with no photo. */
   --monogram: linear-gradient(#a8adb9, #848995);
   --monogram-ink: #ffffff;
+}
+body[data-phone]:has(#bar .back) {
   --top: calc(env(safe-area-inset-top) + 50px);
   padding-top: calc(env(safe-area-inset-top) + 56px);
   background: var(--group);
 }
-:root[data-phone]:has(main.thread) { scroll-padding-top: calc(env(safe-area-inset-top) + 58px); background: var(--group); }
-body[data-phone]:has(main.thread) #bar {
+:root[data-phone]:has(#bar .back) { scroll-padding-top: calc(env(safe-area-inset-top) + 58px); background: var(--group); }
+body[data-phone].split #panes > main.list { background: var(--bg); }
+body[data-phone].split #panes > main.thread { background: var(--group); }
+body[data-phone]:has(#bar .back) #bar {
   position: fixed;
   left: 0;
   right: 0;
@@ -1919,7 +1938,7 @@ body[data-phone]:has(main.thread) #bar {
   border: 0;
   pointer-events: none;
 }
-body[data-phone]:has(main.thread) #bar :is(.line, .find, .resync) { display: none; }
+body[data-phone] #bar:has(.back) :is(.line, .find, .resync) { display: none; }
 body[data-phone] #bar .back {
   justify-content: center;
   width: 44px;
@@ -1934,8 +1953,8 @@ body[data-phone] #bar .back {
 }
 body[data-phone] #bar .back:active { background: var(--selection); }
 body[data-phone] #bar .back .ico { width: 24px; height: 24px; }
-body[data-phone]:has(main.thread)::before,
-body[data-phone]:has(main.thread)::after {
+body[data-phone]:has(#bar .back)::before,
+body[data-phone]:has(#bar .back)::after {
   content: "";
   position: fixed;
   z-index: 4;
@@ -1943,18 +1962,18 @@ body[data-phone]:has(main.thread)::after {
   right: 0;
   pointer-events: none;
 }
-body[data-phone]:has(main.thread)::before {
+body[data-phone]:has(#bar .back)::before {
   top: 0;
   height: calc(env(safe-area-inset-top) + 64px);
   background: linear-gradient(var(--group) env(safe-area-inset-top), color-mix(in srgb, var(--group) 80%, transparent) calc(env(safe-area-inset-top) + 24px), transparent);
 }
-body[data-phone]:has(main.thread)::after {
+body[data-phone]:has(#bar .back)::after {
   bottom: 0;
   height: calc(var(--float) + var(--strip-h) + 32px);
   background: linear-gradient(transparent, color-mix(in srgb, var(--group) 86%, transparent) 55%, var(--group));
 }
 /* An account with something to say, a card under Back. */
-body[data-phone]:has(main.thread) #accounts { position: static; margin: 0 12px 8px; padding: 10px 14px; background: var(--card); border: 0; border-radius: var(--r-card); }
+body[data-phone]:has(#bar .back) #accounts { position: static; margin: 0 12px 8px; padding: 10px 14px; background: var(--card); border: 0; border-radius: var(--r-card); }
 
 body[data-phone] main.thread { padding: 0 12px calc(var(--float) + var(--strip-h) + 33vh); margin: 0 auto; }
 body[data-phone] main.thread > h1 { margin: 8px 4px 12px; font-size: var(--t-title2); line-height: var(--lh-title2); font-weight: 700; color: var(--fg); }
@@ -2027,8 +2046,9 @@ body[data-phone] article.message > header time { grid-column: 3; grid-row: 1; fo
 body[data-phone] article.message > header :is(.rcpt, .snip) { grid-column: 2 / -1; grid-row: 2; font-size: var(--t-sub); line-height: var(--lh-sub); }
 /* The link chip (actions.js chip): a button of two lines, the link's
    name in the accent, then where it goes; a guess says so at the right
-   of the first. No key on a touch screen, no arrow. */
-body[data-phone] article.message > header > .cta {
+   of the first. No key on a touch screen, no arrow; none on a collapsed
+   message, as on the desk. */
+body[data-phone] article.message:not(.collapsed) > header > .cta {
   grid-column: 1 / -1;
   grid-row: 3;
   display: grid;
@@ -2055,10 +2075,13 @@ body[data-phone] .cta .dest { grid-column: 1 / -1; grid-row: 2; font-size: var(-
 body[data-phone] article.message > header > .blocked { margin: 8px 0 0; padding: 4px 12px; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); background: var(--fill); border: 0; border-radius: var(--r-chip); }
 body[data-phone] .blocked .blist { padding: 8px 12px; background: var(--card); border: 0.5px solid var(--sep); border-radius: var(--r-chip); box-shadow: var(--float-shadow); }
 /* The body: a plain-text one in the system font at body size; a frame
-   clipped to the card's corners. */
+   clipped to the card's corners. A frame in the card's colours, last in
+   its card, stands 12px clear of the bottom, where the clip rounds: a
+   mail can set its margin to 0. */
 body[data-phone] .body pre { padding: 0 14px 14px; font: var(--t-body)/var(--lh-body) var(--prose); }
 body[data-phone] article.message > .body { overflow: hidden; }
 body[data-phone] article.message > .body:last-child { border-radius: 0 0 var(--r-card) var(--r-card); }
+body[data-phone] article.message > .body:last-child:has(> iframe.mail:not(.sheet)) { padding-bottom: 12px; }
 body[data-phone] iframe.mail.sheet { margin: 0 8px 8px; width: calc(100% - 16px); border: 0.5px solid var(--sep); border-radius: var(--r-chip); }
 body[data-phone] .attachments { margin: 0 14px; padding: 4px 0 8px; list-style: none; border-top: 0.5px solid var(--sep); }
 body[data-phone] .attachments + .drive-files { padding-top: 0; }
@@ -2120,7 +2143,9 @@ body[data-phone] #keybar {
 /* The toast (#status): one block on the toast's own names, for the local
    inbox's shell to share. A floating capsule of glass over the home
    indicator, or over the thread's strip; Undo is a word, and its button
-   covers the whole toast, so a tap anywhere on it undoes. */
+   covers the whole toast, so a tap anywhere on it undoes. The text
+   (app.js flash, .msg) is two lines at most at any Text Size, and Undo
+   never gives way to it. */
 body[data-phone] #status {
   position: fixed;
   left: calc(16px + env(safe-area-inset-left));
@@ -2148,6 +2173,14 @@ body[data-phone] #status {
   box-shadow: var(--float-shadow);
 }
 body[data-phone]:has(#strip) #status { bottom: calc(var(--float) + var(--strip-h) + 10px); }
+body[data-phone] #status > .msg {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
 body[data-phone] #status:has(button.undo) { padding-right: 8px; }
 body[data-phone] #status.wrap:has(button.undo) { padding: 8px 20px 8px 8px; }
 body[data-phone] #status:not(.show) { visibility: hidden; }
@@ -2405,7 +2438,12 @@ body[data-phone] dialog#attn ol.levels li.cur button { color: var(--bg); backgro
    the desk's alone. */
 body[data-phone] dialog#attn .scope { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 body[data-phone] dialog#attn .scope button { white-space: normal; }
-body[data-phone] dialog#attn .scope button.on { font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+/* The tint is 10% in light, where the accent on 16% fell under 4.5:1
+   (4.6:1 at 10%); dark keeps 16% (5.4:1). */
+body[data-phone] dialog#attn .scope button.on { font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+@media (prefers-color-scheme: dark) {
+  body[data-phone] dialog#attn .scope button.on { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+}
 body[data-phone] dialog#attn .binding .note { display: none; }
 body[data-phone] dialog:is(#attn, #unsub) .note { font-size: var(--t-sub); line-height: var(--lh-sub); }
 body[data-phone] dialog:is(#attn, #unsub) .note.bad { padding: 10px 12px; color: var(--fg); background: var(--fill); border: 0; border-radius: var(--r-chip); }

@@ -767,15 +767,15 @@ func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, pho
 
 // monogram is the initials on a message's card on the phone: the first
 // letter of each of the first two words of name (the name the page
-// shows), upper-cased, a word's letter being its first letter or digit
-// and a word with none passed over; else addr's first; else "?". Never
-// empty.
+// shows), upper-cased, a word's letter being its first visible letter or
+// digit with the combining marks that follow it, and a word with none
+// passed over; else addr's first; else "?". Never empty.
 func monogram(name, addr string) string {
 	var b strings.Builder
 	n := 0
 	for _, w := range strings.Fields(name) {
-		if r, ok := firstLetter(w); ok {
-			b.WriteRune(unicode.ToUpper(r))
+		if l := initial(w); l != "" {
+			b.WriteString(l)
 			if n++; n == 2 {
 				break
 			}
@@ -784,19 +784,46 @@ func monogram(name, addr string) string {
 	if n > 0 {
 		return b.String()
 	}
-	if r, ok := firstLetter(addr); ok {
-		return string(unicode.ToUpper(r))
+	if l := initial(addr); l != "" {
+		return l
 	}
 	return "?"
 }
 
-func firstLetter(s string) (rune, bool) {
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return r, true
+// initialMarks bounds the combining marks an initial keeps: a name of
+// stacked marks would otherwise put all of them in the page.
+const initialMarks = 3
+
+// initial is s's first letter or digit, upper-cased, with up to
+// initialMarks combining marks after it (a decomposed é is e and U+0301),
+// or "" when s has none. The Hangul fillers are letters that draw
+// nothing, so they are passed over, as is a mark with no letter before it.
+func initial(s string) string {
+	rs := []rune(s)
+	for i, r := range rs {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r)) || invisibleLetter(r) {
+			continue
 		}
+		out := []rune{unicode.ToUpper(r)}
+		for _, m := range rs[i+1:] {
+			if !unicode.Is(unicode.M, m) || len(out) > initialMarks {
+				break
+			}
+			out = append(out, m)
+		}
+		return string(out)
 	}
-	return 0, false
+	return ""
+}
+
+// invisibleLetter: the default-ignorable code points Unicode files as
+// letters, the Hangul fillers.
+func invisibleLetter(r rune) bool {
+	switch r {
+	case 0x115F, 0x1160, 0x3164, 0xFFA0:
+		return true
+	}
+	return false
 }
 
 // ---- gmail -----------------------------------------------------------------

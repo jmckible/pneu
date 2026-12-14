@@ -293,6 +293,17 @@ func TestMonogram(t *testing.T) {
 		{"", "+1555@sms.example", "1"},
 		{"«»", "", "?"},
 		{"", "", "?"},
+		// Letters that draw nothing are passed over, the address after them.
+		{"ㅤ", "kai@larchlodge.example", "K"},
+		{"ᅟᅠ ﾠ", "", "?"},
+		{"ㅤOwen ㅤPryce", "", "OP"},
+		{"​Anna ⁦Bell⁩", "", "AB"},
+		// A mark with no letter before it is passed over; a letter keeps
+		// the marks after it (decomposed é), up to three.
+		{"́émile Zola", "", "ÉZ"},
+		{"émile", "", "É"},
+		{"à́̂̃̄", "", "À́̂"},
+		{"", "̈o@x.example", "O"},
 	} {
 		if got := monogram(c.name, c.addr); got != c.want {
 			t.Errorf("monogram(%q, %q) = %q, want %q", c.name, c.addr, got, c.want)
