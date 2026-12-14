@@ -74,9 +74,17 @@ func checkResponses(t *testing.T, s *Server) {
 			return
 		}
 		// What the client would proxy it must also admit: the server's
-		// own answers pass the proxy's boundary whole.
+		// own answers pass the proxy's boundary whole. A gzip answer is
+		// the exception, and only to a request that took gzip: the proxy
+		// asks for identity, and Admit refuses any other coding.
 		if rt != nil && !rt.Local && !rt.PeerOnly && !rt.PhoneOnly && rt != &phoneGate && status >= 200 {
-			if _, err := c.Admit(rt, status, h, r); err != nil {
+			if len(h.Values("Content-Encoding")) > 0 {
+				if !acceptsGzip(r.Header.Values("Accept-Encoding")) || h.Get("Content-Encoding") != "gzip" {
+					t.Errorf("%s %s → %d: Content-Encoding %q to Accept-Encoding %q", r.Method, r.URL, status, h.Values("Content-Encoding"), r.Header.Values("Accept-Encoding"))
+				} else if _, err := c.Admit(rt, status, h, r); err == nil {
+					t.Errorf("%s %s → %d: the proxy admitted a gzip answer", r.Method, r.URL, status)
+				}
+			} else if _, err := c.Admit(rt, status, h, r); err != nil {
 				t.Errorf("%s %s → %d on %s: the proxy wouldn't admit it: %v", r.Method, r.URL, status, rt.Pattern, err)
 			}
 		}

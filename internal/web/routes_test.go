@@ -124,6 +124,12 @@ func TestPolicyHeaderSets(t *testing.T) {
 		{"/gmail redirect", do(s, "GET", strings.Replace(thread, "/t/", "/gmail/", 1), withCookie), 303, "text/html; charset=utf-8", wantHeaders(PolicyApp, CacheNoStore)},
 		{"theme", do(s, "GET", "/theme.css", withCookie), 200, "text/css; charset=utf-8", wantHeaders(PolicyData, CacheNoStore)},
 		{"static", do(s, "GET", "/static/app.js", withCookie), 200, "", wantHeaders(PolicyData, CacheRevalidate)},
+		{"static, pinned", do(s, "GET", pinnedURL(t, "app.js"), withCookie), 200, "text/javascript; charset=utf-8", wantHeaders(PolicyData, CachePinned)},
+		{"static, pinned HEAD", do(s, "HEAD", pinnedURL(t, "app.js"), withCookie), 200, "text/javascript; charset=utf-8", wantHeaders(PolicyData, CachePinned)},
+		{"static, pinned 304", do(s, "GET", pinnedURL(t, "app.js"), ifNoneMatch), 304, "", wantHeaders(PolicyData, CachePinned)},
+		{"static, wrong v", do(s, "GET", "/static/app.js?v=0000000000000000", withCookie), 200, "", wantHeaders(PolicyData, CacheRevalidate)},
+		{"static, missing file with a v", do(s, "GET", "/static/nope.js?v=0000000000000000", withCookie), 404, "text/plain; charset=utf-8", wantHeaders(PolicyData, CacheRevalidate)},
+		{"static SVG with a v", do(s, "GET", "/static/favicon.svg?v=0000000000000000", withCookie), 200, "image/svg+xml", wantHeaders(PolicyStaticSVG, CacheRevalidate)},
 		{"no session", do(s, "GET", "/", nil), 403, "text/plain; charset=utf-8", wantHeaders(PolicyData, CacheNoStore)},
 		{"no route", do(s, "GET", "/nope", withCookie), 404, "text/plain; charset=utf-8", wantHeaders(PolicyData, CacheNoStore)},
 	}
@@ -211,7 +217,8 @@ func TestPolicyInformational(t *testing.T) {
 	}
 }
 
-// Static files revalidate against a content ETag; no directory listings.
+// Static files revalidate against a content ETag when their URL names no
+// hash (TestStaticPinned); no directory listings.
 func TestStaticRevalidates(t *testing.T) {
 	s := newServer(t)
 	w := do(s, "GET", "/static/app.js", withCookie)
@@ -314,6 +321,9 @@ func TestRouteTable(t *testing.T) {
 		}
 		if rt.ClientOnly != strings.HasPrefix(rt.Pattern, "/client/") {
 			t.Errorf("%s: ClientOnly %v", key, rt.ClientOnly)
+		}
+		if rt.Versioned != (rt.Pattern == "/static/") {
+			t.Errorf("%s: Versioned %v", key, rt.Versioned)
 		}
 		if rt.Upstream != (rt.Pattern == "/events") || rt.PeerOnly != (rt.Pattern == "/peer/hello") {
 			t.Errorf("%s: Upstream %v, PeerOnly %v", key, rt.Upstream, rt.PeerOnly)

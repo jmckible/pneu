@@ -2909,3 +2909,59 @@ device" item where it names one.
    syncing again". Doing it again sends one more (three a day at most).
    An expired token shows the reauth wording the same way, once, when it
    happens.
+
+## As built: launch
+
+Measured on the fixture phone server (headless Chromium, warm cache),
+first paint waited for the page and then for 17 conditional requests
+on `/static/` (16 scripts and app.css, each a 304): two round trips
+where one would do. Nothing was compressed, and after each update the
+files were fetched again whole. Now the pages name each file by its
+hash, so a warm launch fetches the page and no file under `/static/`,
+and a cold one fetches the files gzipped.
+
+- **Pinned.** base.html names app.css and every script it lists through
+  the template func `static` (`/static/app.js?v=<v>`; an unknown name,
+  or the SVG, is a template error). `v` is 16 hex of a SHA-256 over the
+  file's bytes and the header lines a pinned answer carries (`data`'s
+  set, its Content-Type, the pinned Cache-Control; not `Pneu-Instance`,
+  which is random per process): the browser keeps a pinned answer's
+  headers as long as its body, so a repaired header is a changed URL
+  too. A GET or HEAD whose query has exactly one `v`, the file's
+  current one, answered 200, 206 or 304, goes out `Cache-Control:
+  max-age=31536000, immutable` (`CachePinned`, through the route's
+  `Versioned` flag and the policy writer, never set by the handler).
+  Anything else on `/static/`, a missing, wrong or doubled `v` and the
+  404s included, is `no-cache` as before. The identity ETag is still
+  the content hash.
+- **Why `no-cache`'s reason still holds.** `/static/` is `no-cache` so
+  that a repaired file replaces a bad one at the next load. Pages are
+  `no-store` and name each file's current hash, so a repaired file is a
+  new URL at the next page load, and the bad one is never asked for
+  again. Reset window data and `pneu phone reset` (`Clear-Site-Data`
+  cache) still clear the store.
+- **Not pinned.** The favicon: an SVG's sandbox is another class's
+  header, and a favicon blocks no paint, so base.html links it as
+  written. The scripts a page's JS loads later by a fixed path (app.js's
+  fallbacks for trackers.js, mailframe.js and triage.js, viewer.js's
+  marked.umd.js) stay unversioned and revalidated. The committed harness
+  pages are compared and written with the `?v=` taken out
+  (`TestHarnessThreadPage`), so an edit to a static file doesn't
+  regenerate them, and the corpus serves the plain paths.
+- **A client daemon never pins.** Its proxy drops the server's
+  Cache-Control and ETag and applies the route's own, and nothing on
+  its side marks an answer pinned: it can't check a hash the server's
+  page named, so it stays `no-cache`, revalidating by refetch as N2
+  says (docs/client.md).
+- **gzip, for `/static/` only.** At start each `.js`, `.css` and `.svg`
+  is gzipped (best compression) and kept if smaller: 754 KB of files
+  become 240 KB. A GET or HEAD with no `Range` whose `Accept-Encoding`
+  lists `gzip` with a non-zero q gets `Content-Encoding: gzip` and the
+  ETag `"<hash>-gz"`, the compressed bytes' own hash; every answer for a
+  file with a gzip form, its 304s too, carries `Vary: Accept-Encoding`.
+  A range is served from the identity bytes. The client proxy strips
+  `Accept-Encoding`, and `Admit` refuses any coding, so the link carries
+  identity as before. Pages, mail and JSON stay uncompressed: they put
+  text a sender controls beside text that is private, which compressed
+  under TLS is the shape BREACH reads back. The static files are
+  public, the same for everyone.

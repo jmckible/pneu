@@ -10,25 +10,25 @@
 <meta name="apple-mobile-web-app-title" content="pneu">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="/phone/icon.png?v=5484d2dc">
-{{end}}<link rel="stylesheet" href="/static/app.css">
+{{end}}<link rel="stylesheet" href="{{static "app.css"}}">
 {{if not .Phone}}<link rel="stylesheet" href="/theme.css">
 {{end}}<link rel="expect" href="#tube" blocking="render">
-<script src="/static/triage.js"></script>
-<script src="/static/tube.js"></script>
-<script src="/static/purify.min.js"></script>
-<script src="/static/trackers.js"></script>
-<script src="/static/mailframe.js"></script>
-<script src="/static/motion.js"></script>
-<script src="/static/link.js"></script>
-<script src="/static/push.js"></script>
-<script src="/static/viewer.js"></script>
-<script src="/static/actions.js"></script>
-<script src="/static/attn.js"></script>
-<script src="/static/compose.js"></script>
-{{if .Phone}}<script src="/static/resume.js"></script>
-<script src="/static/touch.js"></script>
-<script src="/static/notify.js"></script>
-{{end}}<script src="/static/app.js" defer></script>
+<script src="{{static "triage.js"}}"></script>
+<script src="{{static "tube.js"}}"></script>
+<script src="{{static "purify.min.js"}}"></script>
+<script src="{{static "trackers.js"}}"></script>
+<script src="{{static "mailframe.js"}}"></script>
+<script src="{{static "motion.js"}}"></script>
+<script src="{{static "link.js"}}"></script>
+<script src="{{static "push.js"}}"></script>
+<script src="{{static "viewer.js"}}"></script>
+<script src="{{static "actions.js"}}"></script>
+<script src="{{static "attn.js"}}"></script>
+<script src="{{static "compose.js"}}"></script>
+{{if .Phone}}<script src="{{static "resume.js"}}"></script>
+<script src="{{static "touch.js"}}"></script>
+<script src="{{static "notify.js"}}"></script>
+{{end}}<script src="{{static "app.js"}}" defer></script>
 </head>
 <body {{if .PartsOnly}}data-images="parts" {{end}}data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}"{{if .Phone}} data-worker="/phone/push/worker.js" data-worker-scope="/phone/push/" data-phone{{end}}>
 {{if .Phone}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>

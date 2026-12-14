@@ -6,6 +6,7 @@ import (
 	"flag"
 	"html/template"
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/jmckible/pneu/internal/gmi"
@@ -21,7 +22,8 @@ var updateHarness = flag.Bool("update-harness", false, "rewrite testdata/hostile
 // split (app-list.html). app-phone-thread.html and app-phone-list.html
 // are the same two as the phone listener renders them (Page.Phone), the
 // list's second row starred and its first unread, for the touch cases.
-// They are checked in so the harness needs no server; this test fails
+// They are checked in so the harness needs no server, with each static
+// file's pinned query taken out (unpinned); this test fails
 // when the templates change until they are regenerated with
 //
 //	go test ./internal/web -run TestHarnessThreadPage -update-harness
@@ -31,6 +33,13 @@ const (
 	harnessPhonePage = "../../testdata/hostile/app-phone-thread.html"
 	harnessPhoneList = "../../testdata/hostile/app-phone-list.html"
 )
+
+// pinnedRE is a static file's pinned query, which the committed pages
+// leave out: the corpus serves the plain paths, and an edit to a static
+// file needn't regenerate them.
+var pinnedRE = regexp.MustCompile(`(/static/[^"?]+)\?v=[0-9a-f]+`)
+
+func unpinned(b []byte) []byte { return pinnedRE.ReplaceAll(b, []byte("$1")) }
 
 func TestHarnessThreadPage(t *testing.T) {
 	pages, err := parsePages()
@@ -116,6 +125,7 @@ func TestHarnessThreadPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string][]byte{harnessPage: b.Bytes(), harnessList: lb.Bytes(), harnessPhonePage: tb.Bytes(), harnessPhoneList: plb.Bytes()} {
+		want = unpinned(want)
 		if *updateHarness {
 			if err := os.WriteFile(path, want, 0o644); err != nil {
 				t.Fatal(err)
@@ -126,7 +136,7 @@ func TestHarnessThreadPage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(got, want) {
+		if !bytes.Equal(unpinned(got), want) {
 			t.Fatalf("%s is stale: the templates changed; rerun with -update-harness", path)
 		}
 	}

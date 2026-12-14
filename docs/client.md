@@ -981,7 +981,10 @@ Where the code differs from the plan above:
   nothing to `no-store`). `/static/` sends `no-cache`. In server mode it
   also sends a strong ETag (its content hash; embedded files have no
   modtime), so the browser revalidates with a 304: the server is the
-  source of truth for its own files. **N2 stands for the proxy:** the
+  source of truth for its own files. The server's own pages name each
+  file by its hash, and a URL naming the current one is answered
+  `max-age=31536000, immutable` instead (docs/phone.md, "As built:
+  launch"); a client daemon never does. **N2 stands for the proxy:** the
   client strips `If-None-Match`, `If-Modified-Since`, `If-Match`,
   `If-Unmodified-Since` and `If-Range` from `/static/` requests and `ETag`
   and `Last-Modified` from the answers, and always fetches the body (the

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -233,6 +234,18 @@ func TestEndToEnd(t *testing.T) {
 	resp, body = r.get("/static/app.css", map[string]string{"If-None-Match": "*", "If-Modified-Since": time.Now().UTC().Format(http.TimeFormat)})
 	if resp.StatusCode != 200 || len(body) < 100 || resp.Header.Get("ETag") != "" || resp.Header.Get("Last-Modified") != "" || resp.Header.Get("Cache-Control") != "no-cache" {
 		t.Fatalf("static: %d %v", resp.StatusCode, resp.Header)
+	}
+	// A pinned URL the server's page names, asking for gzip: the client
+	// can't check the hash, so it never pins, and it asks for identity.
+	_, page := r.get("/", nil)
+	app := regexp.MustCompile(`"(/static/app\.js\?v=[0-9a-f]{16})"`).FindStringSubmatch(page)
+	if app == nil {
+		t.Fatal("the page names no pinned app.js")
+	}
+	resp, body = r.get(app[1], map[string]string{"Accept-Encoding": "gzip"})
+	if resp.StatusCode != 200 || !strings.Contains(body, "function") || resp.Header.Get("Content-Encoding") != "" ||
+		resp.Header.Get("ETag") != "" || resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("pinned static: %d %v", resp.StatusCode, resp.Header)
 	}
 	// The favicon, an SVG, only as static-svg: a sandbox if navigated to.
 	if resp, _ := r.get("/static/favicon.svg", nil); resp.StatusCode != 200 || resp.Header.Get(web.PolicyHeader) != "static-svg" ||

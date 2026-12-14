@@ -119,16 +119,16 @@ func TestInbox(t *testing.T) {
 	body := getOK(t, s, "/")
 	for _, want := range []string{
 		`<body data-origin="http://pneu.localhost:7317" data-epoch="` + s.view.epoch + `" data-gen="0">`,
-		`<link rel="stylesheet" href="/static/app.css">`,
-		`<script src="/static/purify.min.js"></script>`,
-		`<script src="/static/app.js" defer></script>`,
+		`<link rel="stylesheet" href="` + pinnedURL(t, "app.css") + `">`,
+		`<script src="` + pinnedURL(t, "purify.min.js") + `"></script>`,
+		`<script src="` + pinnedURL(t, "app.js") + `" defer></script>`,
 		// One page, so not paged: no oldest date, and the pager row is
 		// there but empty, so a paged list's rows sit where these do.
 		`<main class="list" data-view="inbox">
 <div class="pager" aria-hidden="true"></div>`,
 		`<link rel="expect" href="#tube" blocking="render">`, // tube.js's pagereveal sees the tube
-		`<script src="/static/triage.js"></script>
-<script src="/static/tube.js"></script>`, // the layout thresholds before the fold
+		`<script src="` + pinnedURL(t, "triage.js") + `"></script>
+<script src="` + pinnedURL(t, "tube.js") + `"></script>`, // the layout thresholds before the fold
 		// The tube: the ghost search station, the main line, the drop, the
 		// bins; the capsule only on the active station.
 		`<div class="line"><span class="main"><span class="q ghost" data-station="q"><a href="/search" title="Search (/)"><kbd>/</kbd><span class="nm">search</span></a></span>` +

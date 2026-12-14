@@ -6,7 +6,6 @@ import (
 	"embed"
 	"html/template"
 	"io"
-	"io/fs"
 	"log"
 	"net/http"
 	"slices"
@@ -19,7 +18,6 @@ import (
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/unsub"
-	assets "github.com/jmckible/pneu/web"
 )
 
 //go:embed templates
@@ -156,7 +154,7 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	static, err := fs.Sub(assets.Static, "static")
+	static, err := staticTable()
 	if err != nil {
 		return nil, err
 	}
@@ -184,9 +182,7 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 		s.order[a.Name] = i
 	}
 
-	if s.static, err = staticHandler(static); err != nil {
-		return nil, err
-	}
+	s.static = staticHandler(static)
 	s.handler = s.Auth.Middleware(s.serveRoutes())
 	return s, nil
 }
@@ -196,7 +192,7 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 // <svg viewBox="0 0 15 15">: the client's error page.
 var Mark = sync.OnceValue(func() template.HTML {
 	var b strings.Builder
-	t := template.Must(template.ParseFS(templateFS, "templates/base.html"))
+	t := template.Must(parseTemplate("base.html"))
 	if err := t.ExecuteTemplate(&b, "mark", nil); err != nil {
 		panic(err)
 	}
@@ -205,7 +201,7 @@ var Mark = sync.OnceValue(func() template.HTML {
 
 // parsePages gives each page its own set: every page redefines "content".
 func parsePages() (map[string]*template.Template, error) {
-	base, err := template.ParseFS(templateFS, "templates/base.html")
+	base, err := parseTemplate("base.html")
 	if err != nil {
 		return nil, err
 	}
@@ -218,12 +214,17 @@ func parsePages() (map[string]*template.Template, error) {
 		pages[name] = t
 	}
 	// The phone's pages stand alone: no app script, no base.
-	phone, err := template.ParseFS(templateFS, "templates/phone.html")
+	phone, err := parseTemplate("phone.html")
 	if err != nil {
 		return nil, err
 	}
 	pages["phone"] = phone
 	return pages, nil
+}
+
+// parseTemplate parses a template file with the static func registered.
+func parseTemplate(name string) (*template.Template, error) {
+	return template.New(name).Funcs(templateFuncs).ParseFS(templateFS, "templates/"+name)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }

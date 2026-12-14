@@ -110,7 +110,7 @@ func TestPhoneAppPages(t *testing.T) {
 		if !strings.HasPrefix(body, `<body data-images="parts" data-origin="`+phoneOrigin+`" `) || !strings.HasSuffix(body, ` data-phone>`) {
 			t.Errorf("%s: %s", p, body)
 		}
-		if strings.Contains(page, "/theme.css") || !strings.Contains(page, `<script src="/static/resume.js"></script>`) || strings.Contains(page, "evil.example") {
+		if strings.Contains(page, "/theme.css") || !strings.Contains(page, `<script src="`+pinnedURL(t, "resume.js")+`"></script>`) || strings.Contains(page, "evil.example") {
 			t.Errorf("%s: the phone's page:\n%s", p, page[:strings.Index(page, "<body")])
 		}
 	}

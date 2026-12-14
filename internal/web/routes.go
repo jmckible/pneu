@@ -1,15 +1,11 @@
 package web
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -54,6 +50,10 @@ type Route struct {
 	// user adds the page, so its GET may come with no Sec-Fetch-Site, or
 	// with none, and is still never served to another site's request.
 	Icon bool
+	// Versioned: an answer the handler marks pinned (pinResponse, a URL
+	// naming its file's hash) goes out CachePinned in place of Cache.
+	// Only /static/.
+	Versioned bool
 	// Worker is the phone's one service worker script (PhoneWorkerPath;
 	// docs/phone.md, "As built: step 5a"): the only route that answers a
 	// request carrying Service-Worker, and it answers nothing else.
@@ -116,6 +116,11 @@ const (
 	// CacheRevalidate: /static/. Stored, but checked on every use against
 	// its ETag, so a repaired file replaces a bad one at the next load.
 	CacheRevalidate CacheRule = "no-cache"
+	// CachePinned: a /static/ answer to a URL naming the file's current
+	// hash (Route.Versioned). Pages are no-store and name each file's
+	// hash, so a repaired file is a new URL at the next load, which is
+	// what CacheRevalidate's revalidation was for.
+	CachePinned CacheRule = "max-age=31536000, immutable"
 )
 
 // anyInert in Types allows any media type /part may serve.
@@ -156,7 +161,7 @@ func handler(f func(*Server, http.ResponseWriter, *http.Request)) func(*Server) 
 var Routes = []Route{
 	{Method: "GET", Pattern: "/open", Local: true, Types: redirectTypes, Location: LocLocal, Cache: CacheNoStore,
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.Auth.Open) }},
-	{Method: "GET", Pattern: "/static/", Phone: true, Cache: CacheRevalidate,
+	{Method: "GET", Pattern: "/static/", Phone: true, Versioned: true, Cache: CacheRevalidate,
 		Types:   map[Policy][]string{PolicyData: {"text/css", "text/javascript", "application/javascript", "text/plain"}, PolicyStaticSVG: {"image/svg+xml"}},
 		Handler: func(s *Server) http.Handler { return s.static }},
 	// On the phone, the server's hub itself: no client daemon between.
@@ -355,43 +360,6 @@ func hasWorkerHeader(r *http.Request) bool {
 func workerScript(r *http.Request) bool {
 	v := r.Header.Values("Service-Worker")
 	return len(v) == 1 && v[0] == "script"
-}
-
-// staticHandler serves the embedded assets with a strong ETag each (their
-// content hash): embedded files have no modtime, so FileServerFS alone
-// sends no validator and a revalidation would refetch every file. No
-// directory listings.
-func staticHandler(static fs.FS) (http.Handler, error) {
-	tags := map[string]string{}
-	err := fs.WalkDir(static, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := fs.ReadFile(static, p)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(b)
-		tags[p] = `"` + hex.EncodeToString(sum[:16]) + `"`
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	files := http.FileServerFS(static)
-	return http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tag, ok := tags[r.URL.Path]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		if path.Ext(r.URL.Path) == ".svg" {
-			usePolicy(w, PolicyStaticSVG)
-		}
-		w.Header().Set("ETag", tag)
-		singleRange(r)
-		files.ServeHTTP(w, r)
-	})), nil
 }
 
 // singleRange drops a multi-range request's Range, so it gets the whole

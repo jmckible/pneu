@@ -209,6 +209,9 @@ type policyWriter struct {
 	untyped bool
 	// clearSite: this response carries ClearSiteData (Auth.ArmClearSite).
 	clearSite bool
+	// pinned: the handler found the request naming its file's current
+	// hash (pinResponse); a Versioned route then answers CachePinned.
+	pinned bool
 	// check sees every response once its headers are final, and whether
 	// the phone's writer answered it; tests only.
 	check func(rt *Route, status int, h http.Header, r *http.Request, phone bool)
@@ -290,6 +293,9 @@ func (w *policyWriter) WriteHeader(code int) {
 	cache := CacheNoStore
 	if w.route != nil {
 		cache = w.route.Cache
+		if w.pinned && w.route.Versioned && (code == http.StatusOK || code == http.StatusPartialContent || code == http.StatusNotModified) {
+			cache = CachePinned
+		}
 	}
 	h.Set("Cache-Control", string(cache))
 	if w.check != nil {
@@ -354,6 +360,15 @@ func findPolicyWriter(w http.ResponseWriter) *policyWriter {
 		default:
 			return nil
 		}
+	}
+}
+
+// pinResponse marks the response as answering a URL that names its
+// content's hash (staticHandler). Outside the middleware (a handler under
+// test on its own) it does nothing.
+func pinResponse(w http.ResponseWriter) {
+	if pw := findPolicyWriter(w); pw != nil {
+		pw.pinned = true
 	}
 }
 
