@@ -7,7 +7,9 @@
  },
  "page-phone-shown": {
   "gen": "0387ef6685ff70ade98dcf58cf20186a80089029322eabab17dbf57e443aad3a",
-  "serve": []
+  "serve": [
+   0
+  ]
  },
  "page-images-legacy": {
   "gen": "4d23e8539551aa49e066fb7f1d909e5eac6d2a78709f74b919d6b71a72e4237b",
@@ -28,7 +30,10 @@
  },
  "page-images-pending": {
   "gen": "1b3976909262567b2a78d897011523ac830b9167aa66fc242384abf5fc0cee32",
-  "serve": []
+  "serve": [
+   0,
+   1
+  ]
  },
  "page-images-scanned": {
   "gen": "20bffb3616c7be0e69cef33253524add1432869f7dc5f2f957ef25fb2b73be57",
@@ -123,5 +128,43 @@
  "page-images-viewer-final-failed": {
   "gen": "74174e9a74ee15bd748062bf8b7d2ceba0d7c13078c87ea834325d9701fde6f0",
   "serve": []
+ },
+ "page-phone-held": {
+  "gen": "eef0af378324bd97f886cc0242abc6d8a007dd2e828f83d05fbc6daaaa151505",
+  "serve": []
+ },
+ "page-images-pending-join": {
+  "gen": "c0aad8b9bca7f09073e6930da3867f52d67b496759510abc270066285b6d222f",
+  "serve": [
+   0,
+   1
+  ]
+ },
+ "page-images-phone-pending": {
+  "gen": "85bede2f788c87e0ee5c6f5ba6cebb804d1b3fc6b62d0ae81328b4b543015a8c",
+  "serve": [
+   0,
+   1
+  ]
+ },
+ "page-images-phone-legacy": {
+  "gen": "596be833dc950639e929fcf3ad39f707fe6f3ac3cd9c5a929f7e77562ff20cf0",
+  "serve": [
+   0,
+   1
+  ]
+ },
+ "page-images-phone-held": {
+  "gen": "7838626a14b2608c0e25eb70cc06bf5c4b4350e5537985512c1098b8351c76d5",
+  "serve": [
+   0,
+   1
+  ]
+ },
+ "page-images-phone-viewer": {
+  "gen": "2caf1dec52c30d0585ad232c103bf0c5ac9e18854901bee85d2b9f9631539d36",
+  "serve": [
+   0
+  ]
  }
 }

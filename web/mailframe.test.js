@@ -23,44 +23,48 @@ function directives(csp) {
 const gen = 'ab'.repeat(32);
 const img = '/img/personal/' + gen + '/';
 
-// One policy on both: this frame's images and this message's parts by
-// path, data:, and never a scheme source, whatever the frame is given.
+// One policy on both (docs/trackers.md 4d): this frame's images and this
+// message's parts by path, data:, and never a scheme source, whatever the
+// frame is given.
 test('the frame: its image base, its part base, data:, and never a scheme source', () => {
-  assert.equal(M.cspFor(desk, img, narrow, false),
-    "default-src 'none'; img-src " + desk + img + ' ' + desk + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
-  assert.equal(M.cspFor(desk, '', narrow, false),
-    "default-src 'none'; img-src " + desk + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
-  assert.equal(M.cspFor(desk, '', '', false), "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:");
-  // The phone (partsOnly) names no image base until 4d, whatever it is given.
-  assert.equal(M.cspFor(phone, img, narrow, true),
-    "default-src 'none'; img-src " + phone + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
+  for (const origin of [desk, phone]) {
+    assert.equal(M.cspFor(origin, img, narrow),
+      "default-src 'none'; img-src " + origin + img + ' ' + origin + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
+    assert.equal(M.cspFor(origin, '', narrow),
+      "default-src 'none'; img-src " + origin + narrow + " data:; style-src 'unsafe-inline'; font-src data:");
+    assert.equal(M.cspFor(origin, img, ''),
+      "default-src 'none'; img-src " + origin + img + " data:; style-src 'unsafe-inline'; font-src data:");
+    assert.equal(M.cspFor(origin, '', ''), "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:");
+  }
 });
 
-// No scheme, no host but the frame's own origin with one of its two
-// prefixes; with no valid prefix, nothing of the app's at all. The bases
-// go through the validators, as assemble passes them.
-test('the frame: never a scheme source, on the desk or the phone', () => {
+// No scheme but data:, no host but the frame's own origin and only with
+// one of its two prefixes; with no valid prefix, nothing of the app's at
+// all. Every combination of valid and invalid bases, on the desk's origin
+// and the phone's. The bases go through the validators, as assemble
+// passes them.
+test('the frame: never a scheme source nor another host, on the desk or the phone', () => {
   const bads = ['/part/a/../../status/', '/part/x y/', "/part/a/'; img-src https:/", undefined, '/part/', '/status/',
-    '/img/a/' + gen + '/../../status/', "/img/a/' https:/", '/img/', 'https:'];
+    '/img/a/' + gen + '/../../status/', "/img/a/' https:/", '/img/', 'https:', '//evil.example/part/a/b/',
+    'https://evil.example' + img, '/img/a/' + gen + '/ https://evil.example/', '/part/a/b/ *'];
   for (const origin of [desk, phone]) {
-    for (const partsOnly of [false, true]) {
-      const parts = [narrow].concat(bads).map((b) => M.partBaseFor(b, origin));
-      const imgs = [img].concat(bads).map((b) => M.imgBaseFor(b, origin, partsOnly));
-      for (const p of parts) {
-        for (const i of imgs) {
-          const csp = M.cspFor(origin, i, p, partsOnly);
-          const d = directives(csp);
-          assert.deepEqual(Object.keys(d).sort(), ['default-src', 'font-src', 'img-src', 'style-src'], csp);
-          assert.deepEqual(d['default-src'], ["'none'"], csp);
-          assert.deepEqual(d['style-src'], ["'unsafe-inline'"], csp);
-          assert.deepEqual(d['font-src'], ['data:'], csp);
-          const want = (i === img && !partsOnly ? [origin + img] : []).concat(p === narrow ? [origin + narrow] : [], ['data:']);
-          assert.deepEqual(d['img-src'], want, csp);
-          for (const sources of Object.values(d)) {
-            for (const s of sources) {
-              assert.ok(!/^[a-z][a-z0-9+.-]*:$/i.test(s) || s === 'data:', csp);
-              assert.ok(!s.includes('*'), csp);
-            }
+    const parts = [narrow].concat(bads).map((b) => M.partBaseFor(b, origin));
+    const imgs = [img].concat(bads).map((b) => M.imgBaseFor(b, origin));
+    for (const p of parts) {
+      for (const i of imgs) {
+        const csp = M.cspFor(origin, i, p);
+        const d = directives(csp);
+        assert.deepEqual(Object.keys(d).sort(), ['default-src', 'font-src', 'img-src', 'style-src'], csp);
+        assert.deepEqual(d['default-src'], ["'none'"], csp);
+        assert.deepEqual(d['style-src'], ["'unsafe-inline'"], csp);
+        assert.deepEqual(d['font-src'], ['data:'], csp);
+        const want = (i === img ? [origin + img] : []).concat(p === narrow ? [origin + narrow] : [], ['data:']);
+        assert.deepEqual(d['img-src'], want, csp);
+        for (const sources of Object.values(d)) {
+          for (const s of sources) {
+            assert.ok(!/^[a-z][a-z0-9+.-]*:$/i.test(s) || s === 'data:', csp);
+            assert.ok(!s.includes('*'), csp);
+            assert.ok(s.startsWith("'") || s === 'data:' || s.startsWith(origin + '/'), csp);
           }
         }
       }
@@ -78,19 +82,17 @@ test('partBaseFor and imgBaseFor: two escaped segments that survive normalisatio
       '/PART/a/b/', '/part/a/b', ' /part/a/b/', '/part/a/b/ ', null, undefined, '', 7]) {
       assert.equal(M.partBaseFor(bad, origin), '', String(bad));
     }
-    for (const partsOnly of [false, true]) {
-      assert.equal(M.imgBaseFor(img, origin, partsOnly), partsOnly ? '' : img);
-      assert.equal(M.imgBaseFor('/img/a%40b/' + gen + '/', origin, partsOnly), partsOnly ? '' : '/img/a%40b/' + gen + '/');
-      for (const bad of ['/img/personal/' + gen.toUpperCase() + '/', '/img/personal/' + gen.slice(1) + '/', '/img/personal/' + gen + '0/',
-        '/img/personal/' + gen, '/img/personal/' + gen + '/0', '/img/personal/x/' + gen + '/', '/img/' + gen + '/',
-        '/img/../' + gen + '/', '/img/%2e%2e/' + gen + '/', '/img/a%2Fb/' + gen + '/'.replace('/', '') + 'x', '/img/a b/' + gen + '/',
-        "/img/a'/" + gen + '/', '/part/personal/' + gen + '/', null, undefined, '']) {
-        assert.equal(M.imgBaseFor(bad, origin, partsOnly), '', String(bad));
-      }
+    assert.equal(M.imgBaseFor(img, origin), img);
+    assert.equal(M.imgBaseFor('/img/a%40b/' + gen + '/', origin), '/img/a%40b/' + gen + '/');
+    for (const bad of ['/img/personal/' + gen.toUpperCase() + '/', '/img/personal/' + gen.slice(1) + '/', '/img/personal/' + gen + '0/',
+      '/img/personal/' + gen, '/img/personal/' + gen + '/0', '/img/personal/x/' + gen + '/', '/img/' + gen + '/',
+      '/img/../' + gen + '/', '/img/%2e%2e/' + gen + '/', '/img/a%2Fb/' + gen + '/'.replace('/', '') + 'x', '/img/a b/' + gen + '/',
+      "/img/a'/" + gen + '/', '/part/personal/' + gen + '/', null, undefined, '']) {
+      assert.equal(M.imgBaseFor(bad, origin), '', String(bad));
     }
   }
   // '%2F' is a segment's text, not a separator, and stays one segment.
-  assert.equal(M.imgBaseFor('/img/a%2Fb/' + gen + '/', desk, false), '/img/a%2Fb/' + gen + '/');
+  assert.equal(M.imgBaseFor('/img/a%2Fb/' + gen + '/', desk), '/img/a%2Fb/' + gen + '/');
 });
 
 test('imgBaseOf: the base every value names, ending in the generation', () => {

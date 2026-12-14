@@ -143,6 +143,7 @@ var (
 		"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search",
 		"GET /t/{account}/{thread}", "GET /body/{account}/{msgid}",
 		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
+		"GET /img/{account}/{gen}/{n}", "POST /img/{account}/{msgid}",
 		"POST /tag", "POST /sync",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull",

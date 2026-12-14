@@ -279,11 +279,6 @@ type Page struct {
 	// attention.later, unread threads whose unread inbox mail is at later
 	// (0 without one). tube.js keeps it from hello and SSE `status`.
 	LaterUnread int
-	// PartsOnly: the page is the phone's (docs/phone.md, "Mail on an HTTPS
-	// origin"). Its mail frames load their message's parts and data: and
-	// nothing else, with no click-to-load: on its https origin, https:
-	// would reach pneu itself.
-	PartsOnly bool
 	// Phone: the page is the phone listener's (docs/phone.md, "As built:
 	// step 3b"). It keeps the phone's own light and dark (app.css's, no
 	// desk theme), comes back from a suspension through resume.js, and
@@ -365,7 +360,7 @@ func (p Page) Here() NavLink {
 func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
 	_, phone := phoneOf(r)
 	return Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
-		Attention: s.attnAny(), LaterUnread: s.laterUnread(), PartsOnly: phone, Phone: phone}
+		Attention: s.attnAny(), LaterUnread: s.laterUnread(), Phone: phone}
 }
 
 // laterUnread is the last status doc's attention.later, 0 without one.

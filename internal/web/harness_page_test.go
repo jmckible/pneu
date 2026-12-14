@@ -109,23 +109,13 @@ func TestHarnessThreadPage(t *testing.T) {
 	if err := pages["list"].ExecuteTemplate(&lb, "base", list); err != nil {
 		t.Fatal(err)
 	}
-	// The phone's page differs only in data-images, which the harness's
-	// phone check puts in the same place (harness.html pagePhoneChecks).
-	data.PartsOnly = true
-	var pb bytes.Buffer
-	if err := pages["thread"].ExecuteTemplate(&pb, "base", data); err != nil {
-		t.Fatal(err)
-	}
-	if want := bytes.Replace(b.Bytes(), []byte(`<body data-origin=`), []byte(`<body data-images="parts" data-origin=`), 1); !bytes.Equal(pb.Bytes(), want) {
-		t.Fatal("the phone's thread page differs from the desk's by more than data-images")
-	}
-	// The phone's: its listener's origin, parts only, and its page.
+	// The phone's: its listener's origin and its page.
 	data.Origin, data.Phone = "https://host.tailnet-example.ts.net:7321", true
 	var tb bytes.Buffer
 	if err := pages["thread"].ExecuteTemplate(&tb, "base", data); err != nil {
 		t.Fatal(err)
 	}
-	list.Origin, list.PartsOnly, list.Phone = data.Origin, true, true
+	list.Origin, list.Phone = data.Origin, true
 	list.Rows[0].Class, list.Rows[1].Class = "row unread", "row flagged"
 	var plb bytes.Buffer
 	if err := pages["list"].ExecuteTemplate(&plb, "base", list); err != nil {

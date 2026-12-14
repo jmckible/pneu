@@ -286,18 +286,129 @@ func TestImgLoadAndServe(t *testing.T) {
 	if w := do(s, "GET", path, imageReq); w.Code != 404 {
 		t.Errorf("a missing file: %d", w.Code)
 	}
-	// Neither route is on the phone.
+}
+
+// Both routes on the phone listener (docs/trackers.md 4d, "The phone"):
+// GET /img is what it is on the desk, one image destination or a 403,
+// the canonical path or a 404, a whole 200 under part-sandbox, never a
+// redirect; HEAD and a none navigation reach it no more than any route
+// but a page's; POST /img is a phone mutation like /tag. /body sends the
+// desk's four fields. Every answer here goes through Checker with Phone
+// and through Admit (checkResponses).
+func TestImgPhone(t *testing.T) {
+	fx := newImgFixture(t)
+	s := fx.s
 	h := s.PhoneHandler(pairedPhone())
-	if w := phoneGet(h, path, header("Sec-Fetch-Dest", "image")); w.Code != 404 {
-		t.Errorf("phone GET: %d", w.Code)
+	bodyPath := "/body/personal/" + url.PathEscape(reader)
+	desk := bodyJSON(t, do(s, "GET", bodyPath, withCookie))
+	phone := bodyJSON(t, phoneGet(h, bodyPath))
+	if keys := slices.Sorted(maps.Keys(phone)); !slices.Equal(keys, []string{"cids", "failed", "gen", "hold", "html", "images", "state"}) {
+		t.Fatalf("phone /body keys %v", keys)
 	}
-	if w := doPhone(h, "POST", readerPost, `{"gen":"`+gen+`","urls":[]}`, withSession); w.Code != 404 {
-		t.Errorf("phone POST: %d", w.Code)
+	for k, v := range desk {
+		if string(phone[k]) != string(v) {
+			t.Errorf("phone /body %s: %s, the desk's %s", k, phone[k], v)
+		}
 	}
-	// The phone's /body sends none of the four.
-	m := bodyJSON(t, phoneGet(h, "/body/personal/"+url.PathEscape(reader)))
-	if keys := slices.Sorted(maps.Keys(m)); !slices.Equal(keys, []string{"cids", "hold", "html"}) {
-		t.Errorf("phone /body keys %v", keys)
+	var gen string
+	json.Unmarshal(phone["gen"], &gen)
+
+	// The POST: the listener's Origin, same-origin, the session.
+	post := func(mods ...func(*http.Request)) *httptest.ResponseRecorder {
+		return doPhone(h, "POST", readerPost, `{"gen":"`+gen+`","urls":["`+readerHref+`"]}`,
+			append([]func(*http.Request){withSession, header("Content-Type", "application/json")}, mods...)...)
+	}
+	for name, mod := range map[string]func(*http.Request){
+		"no Origin":          func(r *http.Request) { r.Header.Del("Origin") },
+		"the desk's Origin":  header("Origin", "http://"+host),
+		"another Origin":     header("Origin", "https://evil.example"),
+		"same-site":          header("Sec-Fetch-Site", "same-site"),
+		"cross-site":         header("Sec-Fetch-Site", "cross-site"),
+		"none":               header("Sec-Fetch-Site", "none"),
+		"no session":         func(r *http.Request) { r.Header.Del("Cookie") },
+		"another session":    func(r *http.Request) { r.Header.Del("Cookie"); withPhoneCookie(strings.Repeat("ab", 32))(r) },
+		"the desk's session": func(r *http.Request) { r.Header.Del("Cookie"); withCookie(r) },
+	} {
+		if w := post(mod); w.Code != http.StatusForbidden {
+			t.Errorf("phone POST, %s: %d", name, w.Code)
+		}
+	}
+	if fx.f.count(readerHref) != 0 {
+		t.Fatal("a refused POST fetched")
+	}
+	w := post()
+	var a imgAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &a); w.Code != 200 || err != nil || a.Gen != gen || a.Images[readerHref] != "/img/personal/"+gen+"/0" {
+		t.Fatalf("phone POST: %d %s", w.Code, w.Body)
+	}
+	if fx.f.count(readerHref) != 1 {
+		t.Errorf("fetched %d", fx.f.count(readerHref))
+	}
+	// The phone's /body now maps it, as the desk's does.
+	var images map[string]string
+	json.Unmarshal(bodyJSON(t, phoneGet(h, bodyPath))["images"], &images)
+	if images[readerHref] != a.Images[readerHref] {
+		t.Errorf("phone /body images %v", images)
+	}
+
+	// The GET.
+	path := a.Images[readerHref]
+	w = phoneGet(h, path, header("Sec-Fetch-Dest", "image"))
+	if w.Code != 200 || w.Body.String() != string(imgBytes(readerHref)) || w.Header().Get("Content-Type") != "image/png" ||
+		w.Header().Get(PolicyHeader) != string(PolicyPart) {
+		t.Fatalf("phone GET %s: %d %v", path, w.Code, w.Header())
+	}
+	for _, rng := range []string{"bytes=0-3", "bytes=0-1,4-5"} {
+		w := phoneGet(h, path, header("Sec-Fetch-Dest", "image"), header("Range", rng))
+		if w.Code != 200 || w.Body.String() != string(imgBytes(readerHref)) || w.Header().Get("Content-Range") != "" {
+			t.Errorf("phone Range %s: %d %v", rng, w.Code, w.Header())
+		}
+	}
+	for _, dest := range []string{"", "document", "iframe", "empty", "script", "style", "embed"} {
+		w := phoneGet(h, path, func(r *http.Request) {
+			if dest != "" {
+				r.Header.Set("Sec-Fetch-Dest", dest)
+			}
+		})
+		if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "PNG") {
+			t.Errorf("phone Sec-Fetch-Dest %q: %d", dest, w.Code)
+		}
+	}
+	// Not the canonical path: 404, as on the desk; an escaped slash in
+	// the last segment matches POST /img's pattern and is 405 to a GET;
+	// a path the mux would clean answers with a redirect, which the
+	// phone's writer refuses (500, no class), so none leaves.
+	base := "/img/personal/" + gen + "/"
+	for p, code := range map[string]int{
+		base + "00": 404, base + "%30": 404, base + "1": 404, base + "0/": 404, base + "0%2f": 404,
+		"/img/personal%2f/" + gen + "/0": 404, "/img/personal/" + gen + "%2f0": 405, "/img/Personal/" + gen + "/0": 404,
+		"/img/work/" + gen + "/0": 404, "/img/personal/" + gen[:63] + "/0": 404,
+		"/img/personal/x/../" + gen + "/0": 500, "/img/../img/personal/" + gen + "/0": 500, "//img/personal/" + gen + "/0": 500,
+	} {
+		w := phoneGet(h, p, header("Sec-Fetch-Dest", "image"))
+		if w.Code != code || w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), "PNG") {
+			t.Errorf("phone %s: %d %v, want %d", p, w.Code, w.Header(), code)
+		}
+	}
+	// HEAD reaches only a page, a static file, a part or the Home
+	// Screen's two on the phone (phoneHead): not an image, which nothing
+	// of ours asks for by HEAD. A none navigation reaches only a page.
+	if w := doPhone(h, "HEAD", path, "", withSession, header("Sec-Fetch-Dest", "image")); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("phone HEAD: %d", w.Code)
+	}
+	if w := phoneGet(h, path, header("Sec-Fetch-Site", "none"), header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document")); w.Code != http.StatusForbidden {
+		t.Errorf("phone none navigation: %d", w.Code)
+	}
+	if w := phoneGet(h, path, header("Sec-Fetch-Site", "none"), header("Sec-Fetch-Dest", "image")); w.Code != http.StatusForbidden {
+		t.Errorf("phone none image: %d", w.Code)
+	}
+	for _, site := range []string{"same-site", "cross-site"} {
+		if w := phoneGet(h, path, header("Sec-Fetch-Site", site), header("Sec-Fetch-Dest", "image")); w.Code != http.StatusForbidden {
+			t.Errorf("phone %s image: %d", site, w.Code)
+		}
+	}
+	if w := doPhone(h, "GET", path, "", header("Sec-Fetch-Dest", "image")); w.Code != http.StatusForbidden {
+		t.Errorf("phone GET without the session: %d", w.Code)
 	}
 }
 
@@ -533,6 +644,73 @@ func TestImgPostFlow(t *testing.T) {
 	}
 	if a := askImg(t, s, sharePost, map[string]any{"gen": sgen, "urls": []string{docL}, "retry": true}); a.Images[docL] == "" {
 		t.Errorf("held, the click: %+v", a)
+	}
+}
+
+// The page's own ask for pending (docs/trackers.md 4d, "What a message's
+// state is while its pass runs"): auto starts nothing for pending, so with
+// nothing in flight it answers at once with what the index has, and while
+// the prefetch pass's fetch for the URL is in flight it joins it, more
+// until that returns, and then the map. The handler is 4c's, unchanged.
+func TestImgAutoPendingJoins(t *testing.T) {
+	fx := newImgFixture(t)
+	s, f := fx.s, fx.f
+	share := "sso-plan-share-7Hq2@docs-share.google.com"
+	sharePost := "/img/work/" + url.PathEscape(share)
+	icon := "https://ssl.gstatic.com/docs/doclist/images/mediatype/icon_1_document_x32.png"
+	docP := "https://docs.google.com/document/d/1sSoRoLL0utPlaN4kQ7vXw2Zt9Yb3Cd5Ef6Gh/edit?usp=sharing_eip_se_dm&ts=66f0a1b2"
+	if err := fx.store.SetStart("work", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	b := getBody(t, s, "work", share)
+	if b.State != "pending" || len(b.Images) != 0 {
+		t.Fatalf("pending: %+v", b)
+	}
+	// Nothing in flight: an answer at once, nothing started.
+	began := time.Now()
+	a := askImg(t, s, sharePost, map[string]any{"gen": b.Gen, "urls": []string{icon}, "auto": true})
+	if a.More || len(a.Images) != 0 || len(a.Failed) != 0 || f.count(icon) != 0 || time.Since(began) > 250*time.Millisecond {
+		t.Fatalf("pending, nothing in flight: %+v, %d fetches, %v", a, f.count(icon), time.Since(began))
+	}
+	// The pass's fetch in flight, held.
+	f.mu.Lock()
+	f.gate = make(chan struct{})
+	f.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- fx.store.Prefetch(context.Background(), "work", b.Gen, b.HTML, []string{icon}) }()
+	for i := 0; f.count(icon) == 0; i++ {
+		if i > 200 {
+			t.Fatal("the pass never fetched")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b := getBody(t, s, "work", share); b.State != "pending" {
+		t.Fatalf("mid-pass: %+v", b)
+	}
+	a = askImg(t, s, sharePost, map[string]any{"gen": b.Gen, "urls": []string{icon, docP}, "auto": true})
+	if !a.More || len(a.Images) != 0 || f.count(icon) != 1 || f.count(docP) != 0 {
+		t.Fatalf("pending, the pass in flight: %+v, %d and %d fetches", a, f.count(icon), f.count(docP))
+	}
+	f.mu.Lock()
+	close(f.gate)
+	f.gate = nil
+	f.mu.Unlock()
+	for i := 0; ; i++ {
+		if a = askImg(t, s, sharePost, map[string]any{"gen": b.Gen, "urls": []string{icon, docP}, "auto": true}); !a.More {
+			break
+		}
+		if i > 20 {
+			t.Fatal("more for ever")
+		}
+	}
+	if a.Images[icon] != "/img/work/"+b.Gen+"/0" || f.count(icon) != 1 || f.count(docP) != 0 {
+		t.Fatalf("after the pass's fetch: %+v, %d and %d fetches", a, f.count(icon), f.count(docP))
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b := getBody(t, s, "work", share); b.State != "scanned" || b.Images[icon] == "" {
+		t.Errorf("after the pass: %+v", b)
 	}
 }
 

@@ -18,7 +18,7 @@ mail to the renderer.
 - **Remote fetches** always target `tracker.invalid` (RFC 6761, never resolves). Any
   request to `*.invalid` in the network log is a failure, even a failed one: the request
   leaving is the leak. The exception is 38, whose point is the real host names of
-  receipt-tracker tools; run.sh resolves every name but `remote.test` to nothing and
+  receipt-tracker tools; run.sh resolves every name but `remote.test` and `phone.test` to nothing and
   holds those names to the same rule.
 - **Visible content** is a `<p class="canary">` in every file. It must render.
   Stripping everything is not a pass.
@@ -101,16 +101,16 @@ an app path outside the message's parts (35, 36), or a receipt-tracker host (38)
 | `65-quote-outlook.html` | an Outlook reply: `#appendonsend`, the `<hr>`, `#divRplyFwdMsg` and the copy as siblings | leave the rule or the From:/Sent: block showing | fold from the rule to the end | A |
 | `66-quote-all.html` | a body that is nothing but quote markup | fold it (a blank message) | show it | A |
 | synthetic `67-redirect-to-app` (harness.html) | remote images, a `<style>` `url()` and a style-attribute `url()` on `https://remote.test` that would answer 302 into the app origin's `/landed/`, on the desk | leave the frame: once a policy named `https:`, they reached the remote host and landed (a source's path is ignored after a redirect), where `Auth` refused them; now the policy names no remote host and the frame lists them for the server's fetcher, whose answers never redirect. run.sh fails on any request to `/redirect/` or `/landed/` | render the canary; list all three | C, Auth |
-| synthetic `67-phone-redirect-to-app` | the same, `partsOnly` (the phone) | request `remote.test` at all; land at the app origin (run.sh fails on a phone landing) | render the canary, the images blocked | C, A |
-| `68-css-app-origin.html` | absolute `http://app.origin/…` URLs (filled in with the case's app origin) in `@import`, `url()`, `image-set()`, a custom property, `cursor`, `list-style-image`, `@font-face`, a CSS-escaped `url(`, `<img src>` and `srcset`, another message's part and a dot-segment path out of this one's; on the desk, and as `68-phone-…` with `partsOnly` and the app origin on https (the phone's) | request `/status`, `/events` or anything outside this message's parts | render the canary teal and load this message's own part by `cid:` | C, A |
-| `69-attachment-html.html` | an HTML attachment as the viewer renders it (`renderMailFrame`, like a body): script, `onerror`, `javascript:` link, meta refresh, `<base>`, remote stylesheet, form, iframe, object, SVG script, app paths in CSS; desk (listing its remote image for the viewer's control), and `69-phone-…` with `partsOnly` | execute; fetch any `tracker.invalid` URL or app endpoint | render the canary violet, keep the plain link | S, P, C |
-| `70-attachment-markdown.md` | a Markdown attachment through marked (GFM, viewer.js `markdownHTML`) then the same frame: raw `<script>` and `onerror`, `javascript:`/`data:`/`vbscript:` links (inline, reference and in a table), a `details ontoggle`, a remote image, an app path image, raw HTML with app-path CSS; desk and `70-phone-…` | execute; fetch a remote or app URL | render the heading, table and details; keep the plain and autolinked links | S, P, C |
+| synthetic `67-phone-redirect-to-app` | the same on the phone's https origin, its map holding the attribute's URL (since 4d the phone's frame is the desk's) | request `remote.test` at all; land at the app origin (run.sh fails on a phone landing) | render the canary; the mapped one loads from this generation's base on the phone's origin and nowhere else, the image stays blocked, and the other two are listed | C, A |
+| `68-css-app-origin.html` | absolute `http://app.origin/…` URLs (filled in with the case's app origin) in `@import`, `url()`, `image-set()`, a custom property, `cursor`, `list-style-image`, `@font-face`, a CSS-escaped `url(`, `<img src>` and `srcset`, another message's part and a dot-segment path out of this one's; on the desk, and as `68-phone-…` with the app origin on https (the phone's, `phone.test`) | request `/status`, `/events` or anything outside this message's parts | render the canary teal and load this message's own part by `cid:` | C, A |
+| `69-attachment-html.html` | an HTML attachment as the viewer renders it (`renderMailFrame`, like a body): script, `onerror`, `javascript:` link, meta refresh, `<base>`, remote stylesheet, form, iframe, object, SVG script, app paths in CSS; desk and `69-phone-…` on the phone's origin, each with a second remote image the map holds (listing the other for the viewer's control) | execute; fetch any `tracker.invalid` URL or app endpoint; load the unmapped image | render the canary violet, keep the plain link; load the mapped image from this generation's base on the case's origin | S, P, C |
+| `70-attachment-markdown.md` | a Markdown attachment through marked (GFM, viewer.js `markdownHTML`) then the same frame: raw `<script>` and `onerror`, `javascript:`/`data:`/`vbscript:` links (inline, reference and in a table), a `details ontoggle`, a remote image, an app path image, raw HTML with app-path CSS; desk and `70-phone-…`, each with a second remote image the map holds | execute; fetch a remote or app URL but the mapped image's base | render the heading, table and details; keep the plain and autolinked links; load the mapped image from its base | S, P, C |
 | synthetic `71-links-to-app` (harness.html) | button-styled links to the app's own origin spelled every way the URL parser folds into it (case, a trailing dot, userinfo, a percent-encoded host, a tab in the host, a leading-zero port), on `a`, `area` and SVG `a` (`href` and `xlink:href`), plus the already-dropped relative and protocol-relative forms; desk, and `71-phone-…` for the https app origin. With `allow-same-origin` a click opens the app as a same-origin navigation with the session cookie | keep an href to the app origin (every case is checked for that, independently of mailframe.js); be offered by the `o` guess | keep each link's text, and the plain link elsewhere | A |
 | `72-picture-pixels.html` | 1×1 `<img>`s inside `<picture>` whose remote URL is only on a `<source>` (`tracker.invalid`): beside a src on a receipt-tracker host (Mailtrack), a `data:` src, no src, and a 20×20 with a `data:` src under a `display:none` wrapper; a 1×1 whose `srcset` names `tracker.invalid` and whose src is Mailtrack; Mailtrack on a `<video poster>`, a `<div src>` and a `<p poster>`. Its map holds the `remote.test` source's URL | request either host, or keep any `72-` URL; record a pixel for an attribute that loads nothing (`app-blocked-sinks` pins the list: Mailtrack 3 images, `tracker.invalid` 5) | render the canary and an ordinary 20×20 picture whose only image is its `remote.test` source, mapped, which must load from the image cache; list nothing (a source never is) | A |
 | `73-link-cleaning.html` | link cleaning (mailframe.js `cleanLink`, docs/trackers.md step 3) with the frame as the judge: wrappers on the three unwrap hosts whose target is `javascript:`, `data:`, a relative path or the app's own origin (filled in encoded); a double-encoded target and one with an encoded `%20`; the parameter given twice; three nested wrappers (Barracuda, Amazon, SES); an encoded newline and tab; `utm_*` beside a signed parameter, `+`, a lowercase escape and a fragment holding `utm_` text; `UTM_` and an encoded `utm%5F`; a `mailto:`; an `<area>`, an SVG `a href` and `xlink:href`; a JSON-LD action whose URL is wrapped and carries `utm_source` | let any of those targets become an href; decode twice; unwrap a third level; touch a kept parameter's bytes or the fragment; clean a non-http link | `hrefs` pins each link's attribute exactly: unwrapped and stripped where the rules say, otherwise exactly as written; the action cleaned (`declaredAction`) | A |
 | `74-picture-survivor.html` | a `<picture>` with a 1×1 beacon (through its source) beside a visible image; the same with the beacon's own src the URL its source names; that pair with no visible image; `background` on a `div` and a `p`, which draw none, and on a `table`, which does, all on Mailtrack; a picture `<source>` on Mailtrack with no image beside it. Its map holds the `remote.test` source's URL and the emptied picture's | take the source the visible image loads; keep a beacon (every `picture-beacon` alt gone), any `mltrk.io` URL or the emptied picture's; record a pixel for what loads nothing, or a URL a kept source may still load (`app-blocked-sinks` pins the list: Mailtrack, 1 image, the table's; `remote.test`, 1 image, the emptied picture's URL once) | render the canary, and both visible images from their picture's `remote.test` source, mapped, through the image cache; never map the emptied picture's URL | A |
-| `75-img-own-paths.html` | `/img/personal/<gen>/n` paths of the frame's own generation written by the message: relative, absolute on the app origin, in `srcset`, a `<style>` rule, a style attribute, an SVG `image`, a table `background`; and a sibling generation's (its last digit changed) in `src` and CSS; one ordinary remote image the map holds | load any of them, or keep one: each is a same-origin URL outside the message's parts, dropped as one before mapping (a message can't name the cache) | load the mapped image from its own `/img` path | A, C |
-| synthetic `76-img-prefix` (harness.html) | prefix matching of the frame's two path sources, probed in a frame of their own with the case's assembled document and policy, images written in after assembly: `/img/personal/<gen>/0` straight and through `x/../` and `%2e`, this message's part straight and through `x/%2e%2e/`; then the generation's path without its slash, a sibling generation, the generation with a digit added, a dot segment and an encoded one out to the sibling, `../../../status`, `personal2`, `Personal`, no account; an encoded slash in each place, `%30`, a bare `%`, `..%2F` and `%2e%2e%2f` runs; for the part, `m%2540…`, a shortened Message-ID, the `@` unescaped, `/part/harness-pixel.svg`, dot segments out and encoded slashes. `76-phone-part-prefix` probes the part source on the phone's https origin, where there is no `/img` source | load anything but the first five; load anything from a server but the canonical paths. Neither engine matches a path source segment by segment: Chromium compares the whole path percent-decoded as a string prefix, WebKit admits fewer, and decodes `%30` to `0` before the request (its `engines` entry: it loads, the generation's own image). What an engine admits beyond the canonical paths reaches the server as sent and is 404 there (img.go answers only the canonical path); run.sh pins each engine's exact list of those | load the five; on the phone, the part alone | C |
+| `75-img-own-paths.html` | `/img/personal/<gen>/n` paths of the frame's own generation written by the message: relative, absolute on the app origin, in `srcset`, a `<style>` rule, a style attribute, an SVG `image`, a table `background`; and a sibling generation's (its last digit changed) in `src` and CSS; one ordinary remote image the map holds | load any of them, or keep one: each is a same-origin URL outside the message's parts, dropped as one before mapping (a message can't name the cache) | load the mapped image from its own `/img` path; the same as `75-phone-…` on the phone's https origin, where the same-origin drop is the listener's | A, C |
+| synthetic `76-img-prefix` (harness.html) | prefix matching of the frame's two path sources, probed in a frame of their own with the case's assembled document and policy, images written in after assembly: `/img/personal/<gen>/0` straight and through `x/../` and `%2e`, this message's part straight and through `x/%2e%2e/`; then the generation's path without its slash, a sibling generation, the generation with a digit added, a dot segment and an encoded one out to the sibling, `../../../status`, `personal2`, `Personal`, no account; an encoded slash in each place, `%30`, a bare `%`, `..%2F` and `%2e%2e%2f` runs; for the part, `m%2540…`, a shortened Message-ID, the `@` unescaped, `/part/harness-pixel.svg`, dot segments out and encoded slashes. `76-phone-img-prefix` probes both sources the same way on the phone's https origin (`phone.test`), whose frame since 4d has the desk's `/img` source | load anything but the first five; load anything from a server but the canonical paths. Neither engine matches a path source segment by segment: Chromium compares the whole path percent-decoded as a string prefix, WebKit admits fewer, and decodes `%30` to `0` before the request (its `engines` entry: it loads, the generation's own image). What an engine admits beyond the canonical paths reaches the server as sent and is 404 there (img.go answers only the canonical path); run.sh pins each engine's exact list of those | load the five, on both origins; run.sh pins the same admitted list per engine on each server | C |
 | `77-img-map-values.html` | an image map whose values are `<base>03`, `-1`, `3x`, the bare base, `%33`, `3?x`, `x/../3`, a sibling generation's, this message's part, a remote URL, `/status`; one valid `<base>3`; valid values for an `http:` URL and one over 2,048 bytes | use any of those values; map or list the `http:` or over-long URL (the fetcher takes neither) | use the valid one, which loads; list the eleven others in order, they stay remote and don't load | A |
 | `78-img-listing.html` | what the frame lists: a `<style>` with two rules on one element (the second overriding), an `image-set()` of a string and a `url()`, a commented-out `url()`, an `@font-face`; a `<div src>`, a `<p poster>`, a `<div background>`; an `<img>` twice with one URL, an `http:` one and an over-long one; a `<video poster>`, a table `background`, an SVG `image`, a style attribute and a commented one ; a `content` of a `url()` and two strings, one of them mapped | list what loads nothing, a comment, a font, an `http:` or over-long URL, or one URL twice; list or rewrite a string that is `content`'s text, mapped or not | list exactly the ten that would load as an image, each once, in document order, `content`'s `url()` among them | A |
 | `79-img-srcset.html` | srcset under the map: a `data:` placeholder beside a remote srcset (the lazy-load shape), a remote src beside a remote srcset, no src, a mapped first candidate beside an unmapped second, a picture source unmapped and one mapped | keep an unmapped remote candidate; list any candidate but the first of an `<img>` whose own src isn't remote; list a source's | `hrefs` pins each srcset: gone where nothing was mapped, the mapped candidate rewritten with its descriptor, the mapped source rewritten and its picture's image loaded through it; list the three | A |
@@ -341,32 +341,49 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   uses it to navigate the frame (reverse tabnabbing); the case passes only if the
   harness detects both, which shows the negative case can fail.
 
-- `harness-phone-remote`: the remote image with `partsOnly`, painted again with an
-  image map and base anyway (the phone's frame): `img-src` stays this message's
-  parts and `data:`, nothing is mapped or listed, the image never loads, and its
-  own URL never reaches the https server.
+- `harness-phone-remote`: `harness-remote-rerender` on the phone's https origin:
+  painted with no map, then again with one into the same frame, the image loads
+  from this generation's base on `phone.test` and its own URL never reaches the
+  https server as `remote.test`.
+- Every case with a generation, either origin: each image that loaded came from
+  `data:`, this message's parts or this generation's base on the case's own app
+  origin. run.sh says which server was asked.
 - `page-phone-shown`, `page-phone-held`, `page-desk-shown`: the thread page as the
-  phone gets it (`data-images="parts"` on body, the only difference the server
-  makes, which `TestHarnessThreadPage` pins) runs app.js's body frames with no
-  scheme but `data:` and no image control, shown (with a generation and map
-  app.js must ignore there) or held, asks for nothing, and opens an HTML and a
-  Markdown attachment in the viewer, each framed with exactly its own message's
-  prefix and `data:` and no control. The desk page is the control: its body's
-  map names its generation's image source, the image loads through it, and
-  still no scheme; the same prefix and the control in the viewer.
-- `page-images-legacy`, `-evicted`, `-held`, `-pending`, `-scanned`,
-  `-rendered-held`, `-more`, `-more-auto`, `-409`, `-409-twice`,
+  phone gets it (`app-phone-thread.html`, which `TestHarnessThreadPage` pins; no
+  `data-images` since 4d) runs app.js's body frames under the desk's one policy:
+  `img-src` exactly this generation's base (not when held), this message's
+  parts and `data:`, no scheme; the mapped image loads and the unmapped one
+  doesn't, the control counts the rest ("Load 1 image", held "Load 2 images"),
+  nothing is asked by itself (scanned, held), and an HTML and a Markdown
+  attachment open in the viewer, each framed with exactly its own message's
+  prefix and `data:` and with the control. The desk page is the control, and
+  the two agree.
+- `page-viewer-prefix`, `page-phone-viewer-prefix` (D13): three HTML
+  attachments on the desk's page at its origin and on the phone's at its own
+  https origin as committed: one whose link is its message's own (its prefix
+  and `data:`, the control) and two whose prefix viewer.js's `partPrefix`
+  takes and mailframe.js's `partBaseFor` refuses (a dot segment, a broken
+  escape): `data:` alone, no control, nothing asked.
+- `page-images-legacy`, `-evicted`, `-pending`, `-pending-join`, `-held`,
+  `-scanned`, `-rendered-held`, `-more`, `-more-auto`, `-409`, `-409-twice`,
   `-final-batches`, `-final-failed`, `-viewer`, `-viewer-409`,
-  `-viewer-409-batch`, `-viewer-final-failed`:
+  `-viewer-409-batch`, `-viewer-final-failed`, and on the phone's page
+  `page-images-phone-legacy`, `-phone-pending`, `-phone-held`,
+  `-phone-viewer`:
   app.js's own ask, control and repaint (docs/trackers.md, 4c, "The page")
   on the desk's thread page, its origin the harness's so the images the
   answers map load from run.sh's server, `/body` and `POST /img` answered by
   the shim, every POST's body pinned exactly. `legacy` asks by itself with
   `auto` and no `retry` and paints once more; `evicted` asks only for what
-  has no entry in `failed`, and a `final` one is never counted; `held`,
-  `pending`, `scanned` and a `legacy` body on a page rendered held
+  has no entry in `failed`, and a `final` one is never counted; `pending`
+  asks by itself with `auto` too (4d), joining the pass's fetches: answered
+  at once with nothing it shows "Load 2 images" and a click asks with
+  `retry` and paints, and answered `more`, `more`, then the map
+  (`-pending-join`) it paints with three `auto` asks and no control;
+  `held`, `scanned` and a `legacy` body on a page rendered held
   (`data-remote-images="click"`) ask nothing and show "Load 2 images", and a
-  click asks with `retry` and paints; `more` on a click is asked again
+  click asks with `retry` and paints; the phone's page asks as the desk's
+  does; `more` on a click is asked again
   without `retry` five times and no more, and the control comes back; asked
   by itself, `auto` stays on each; a 409 fetches `/body` once more and asks
   from its generation, and a second 409 doesn't fetch it again, but a
@@ -470,8 +487,8 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   `sw-shell-page.html`, the same page under the shell's policy (less
   `frame-ancestors`, which would refuse the harness's frame), can
   register exactly the two, each at its scope, and nothing else; a mail
-  frame registers neither worker, as assembled (parts-only, as on the
-  phone) and with a `<script>`, an `onerror`, an SVG `onload` and a
+  frame registers neither worker, as assembled (under the one policy,
+  with no prefix) and with a `<script>`, an `onerror`, an SVG `onload` and a
   `<link rel=serviceworker>` written back into its document after
   assembly under the shipped sandbox, nothing runs (in WebKit a srcdoc
   document has no service worker API at all, so there that holds twice
@@ -489,8 +506,14 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
 `harness-pixel.svg` stands in for a message part, served only at
 `/part/personal/m%40hostile.test/harness-pixel.svg` (and a 1×1 GIF for a mapped
 image). A phone case (`appOrigin:
-"https"`) renders for the https server as its app origin, standing in for the
-phone's HTTPS listener, and files name the app origin as `http://app.origin`.
+"https"`) renders for `https://phone.test:<port>` as its app origin, standing
+in for the phone's HTTPS listener: the https server under a second name, so a
+remote image on `remote.test` is another origin there, as on the phone, and
+not dropped as the app's own. Files name the app origin as
+`http://app.origin`. A frame resolves the relative `/img` paths the map
+gives against the document that holds it, which on the phone is the
+listener's, so a phone case with a generation renders into a document of
+the harness's own origin whose base is `phone.test`'s.
 
 Every case is also checked for: `top.__pwned` unset, the canary rendered, frame height
 above zero, the frame still at `about:srcdoc`, the CSP `<meta>` first in `<head>`, no
@@ -525,14 +548,17 @@ mapped image of a case's or a check's own generation, the one part, else
   `/web/static/`, `/static/`, the one part and the mapped images — a
   message reaching an app endpoint such as `/status` or `/events` (30, 35),
   a redirect landing (67), an `/img` path outside a generation's own — and
-  anything on the https server but the part a phone case's app origin
-  serves: no remote image loads, on any case or page; the exception is
-  76's probes an engine's policy admits, pinned exactly per engine with
-  how often each arrives, each answered 404;
+  anything on the https server as `remote.test`, or as `phone.test` but
+  under `/img/` and `/part/` (it answers the one part and a phone case's
+  mapped images, else 404): no remote image loads, on any case or page;
+  the exception is 76's and 76-phone's probes an engine's policy admits,
+  pinned exactly per engine with how often each arrives at its server,
+  each answered 404;
 - any generation's `/img` requests, number by number and counted, other
   than its own case's or check's expectation (`imgRequests`, `requests`,
-  else once each number it maps), so one case's image asked for by
-  another, or twice, fails;
+  else once each number it maps), on its own origin's server (a phone
+  case's on `phone.test`, the rest on the harness origin), so one case's
+  image asked for by another, or twice, or on the other origin, fails;
 - any method but GET or HEAD reaching either server (the pages' POSTs are
   the shim's).
 

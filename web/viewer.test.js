@@ -5,6 +5,7 @@ process.env.TZ = 'UTC'; // before any Date: UTC times render in "local" time
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const V = require('./static/viewer.js');
+const M = require('./static/mailframe.js');
 
 test('charset: the label, else utf-8', () => {
   assert.equal(V.charset('text/plain; charset=ISO-8859-1'), 'ISO-8859-1');
@@ -129,5 +130,28 @@ test('imagesAsk: the POST /img path and part of a server-rendered part link, els
   for (const bad of ['/part/a/b/05', '/part/a/b/x', '/part/a/b/', '/part/a/5', '/part/a/b/c/5', '/img/a/b/5', 'https://x.example/part/a/b/5',
     '/part/a/b/5?x', '/part/a/b/5#x', '/part/a/b/1234567890', null, undefined, '']) {
     assert.equal(V.imagesAsk(bad), null, String(bad));
+  }
+});
+
+// D13 (docs/trackers.md 4d): an attachment's frame gets an image base, a
+// map and an ask only once partBaseFor has taken the prefix its link
+// gave, on the desk's origin and the phone's alike.
+test('frameScope: an image base, a map and an ask only with a valid part prefix', () => {
+  const gen = 'cd'.repeat(32);
+  const images = { 'https://remote.example/a.png': '/img/personal/' + gen + '/0' };
+  for (const origin of ['http://pneu.localhost:7317', 'https://host.tailnet-example.ts.net:7321']) {
+    const ok = V.frameScope(M, '/part/personal/m%40x.example/5', origin, images, gen);
+    assert.deepEqual(ok, { partBase: '/part/personal/m%40x.example/', imgBase: '/img/personal/' + gen + '/', images,
+      ask: { path: '/img/personal/m%40x.example', part: 5 } });
+    assert.equal(V.frameScope(M, '/part/personal/m%40x.example/5', origin, {}, '').imgBase, '');
+    // partPrefix takes each of these; partBaseFor refuses it.
+    for (const href of ['/part/personal/../5', '/part/personal/%2e%2e/5', '/part/personal/m%40x%2/5', '/part/personal/m x/5',
+      "/part/personal/m'/5", '/part/personal/m;x/5']) {
+      assert.ok(V.partPrefix(href), href);
+      assert.deepEqual(V.frameScope(M, href, origin, images, gen), { partBase: '', imgBase: '', images: {}, ask: null }, href);
+    }
+    for (const href of ['/part/personal/5', 'https://evil.example/part/a/b/5', null, undefined]) {
+      assert.deepEqual(V.frameScope(M, href, origin, images, gen), { partBase: '', imgBase: '', images: {}, ask: null }, String(href));
+    }
   }
 });

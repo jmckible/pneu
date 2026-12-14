@@ -208,8 +208,10 @@
   }
 
   // partPrefix is the message's part prefix an attachment's server-rendered
-  // link (/part/<account>/<msgid>/<n>) carries, for the frame's img-src, or
-  // undefined for anything else (mailframe.js then names no part).
+  // link (/part/<account>/<msgid>/<n>) carries, or undefined for anything
+  // else. Only what mailframe.js's partBaseFor then takes is the frame's:
+  // its part source, and the condition for its image base, control and
+  // ask (frame, below).
   function partPrefix(href) {
     var m = /^(\/part\/[^\/?#]+\/[^\/?#]+\/)[0-9]+$/.exec(String(href || ''));
     return m ? m[1] : undefined;
@@ -223,6 +225,18 @@
     return m ? { path: '/img/' + m[1], part: parseInt(m[2], 10) } : null;
   }
 
+  // frameScope is what an attachment's frame may name and ask for (docs/
+  // trackers.md 4d, D13), the desk and the phone alike: the part prefix
+  // its link gave, as mailframe.js's partBaseFor takes it (mi is
+  // Pneu.mailImages), and only with that prefix the image base its map
+  // names, the map, and the POST /img target. Without it, nothing: the
+  // frame names data: alone, has no control and asks for nothing.
+  function frameScope(mi, href, origin, images, gen) {
+    var partBase = mi.partBaseFor(partPrefix(href), origin);
+    if (!partBase) return { partBase: '', imgBase: '', images: {}, ask: null };
+    return { partBase: partBase, imgBase: gen ? mi.imgBaseOf(images, gen) : '', images: images || {}, ask: imagesAsk(href) };
+  }
+
   // markdownHTML is what a Markdown attachment renders as: marked's GFM
   // output in a reading measure (the frame's own style sets the font). It
   // goes to renderMailFrame like a body; the hostile corpus runs it too.
@@ -233,6 +247,7 @@
   var V = {
     TEXT_CAP: TEXT_CAP, CSV_ROWS: CSV_ROWS, CSV_COLS: CSV_COLS, CSV_CELLS: CSV_CELLS, charset: charset, decode: decode, parseCSV: parseCSV,
     icsFields: icsFields, size: size, markdownHTML: markdownHTML, partPrefix: partPrefix, imagesAsk: imagesAsk,
+    frameScope: frameScope,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = V;
@@ -243,7 +258,6 @@
   // open(ctx) shows ctx.items[ctx.index]. ctx (from app.js):
   //   items          [{ href, name, kind, inline }] in document order
   //   origin         the app origin, for renderMailFrame
-  //   partsOnly      the phone's frames: parts and data: only, no image control
   //   askImages      app.js's: POSTs an image batch for a frame, (path, ask,
   //                  urls, signal) → {gen, images, failed}
   //   theme(el)      the frame theme for a body painted on el (app.js frameTheme)
@@ -461,7 +475,10 @@
   // one's, and its images load only on a click (docs/trackers.md, 4c): the
   // control POSTs what the frame listed, naming the part, learns the
   // frame's generation from the answer, and paints again into the same
-  // frame. On the phone (ctx.partsOnly), no control.
+  // frame. The desk and the phone alike. A frame gets an image base, a
+  // control and an ask only once partBaseFor has taken the prefix its link
+  // gave (docs/trackers.md 4d, D13): without one it names data: alone, by
+  // construction, as no part and no image of the cache is its.
   function frame(html, it) {
     var ctx = state.ctx;
     var stage = els.stage;
@@ -471,17 +488,17 @@
     var mail = { frame: null, gen: '', images: {}, failed: {}, unmapped: [], asking: false };
     var M = Pneu.mailImages;
     function paint() {
+      var sc = frameScope(M, it.href, ctx.origin, mail.images, mail.gen);
       var built = Pneu.renderMailFrame(html, {}, ctx.origin, {
         frame: mail.frame || undefined, onKeydown: onKey, theme: ctx.theme(stage),
-        images: mail.images, imgBase: mail.gen ? M.imgBaseOf(mail.images, mail.gen) : '',
-        partsOnly: !!ctx.partsOnly, partBase: partPrefix(it.href),
+        images: sc.images, imgBase: sc.imgBase, partBase: sc.partBase || undefined,
       });
       mail.frame = built.frame;
       mail.unmapped = built.unmapped;
       return built;
     }
     paint();
-    var ask = imagesAsk(it.href);
+    var ask = frameScope(M, it.href, ctx.origin, {}, '').ask;
     var btn = null;
     function sync() {
       var n = mail.asking ? 0 : M.imagesToAsk(mail.unmapped, mail.failed, false).length;
@@ -541,7 +558,7 @@
         if (!gone()) sync();
       });
     }
-    if (!ctx.partsOnly && ask && ctx.askImages && M) sync();
+    if (ask && ctx.askImages) sync();
     stage.appendChild(mail.frame);
   }
 

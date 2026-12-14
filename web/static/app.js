@@ -14,9 +14,6 @@
   // server's terminal can do named as such.
   var phone = 'phone' in body.dataset;
   var origin = body.dataset.origin || location.origin;
-  // The phone (docs/phone.md, "Mail on an HTTPS origin"): its frames load
-  // their message's parts and data: only, with no image control.
-  var partsOnly = body.dataset.images === 'parts';
   var panes = document.getElementById('panes');
   var tube = Pneu.tube || null; // tube.js, in <head>
   var touch = phone ? Pneu.touch || null : null; // touch.js, the phone's page only
@@ -900,7 +897,7 @@
       frame: mail.frame || undefined, partBase: mail.partBase,
       onKeydown: function (e) { onKey(e, ident); }, onKeyup: actionKeyup,
       images: mail.images, imgBase: mail.gen ? Pneu.mailImages.imgBaseOf(mail.images, mail.gen) : '',
-      theme: frameTheme(article), partsOnly: partsOnly,
+      theme: frameTheme(article),
       fold: mail.fold, quotesOpen: mail.quotesOpen,
     });
     mail.frame = built.frame;
@@ -1109,13 +1106,16 @@
   }
 
   // ---- the frame's images (docs/trackers.md, 4c: "The page") ---------------
-  // /body on the desk with an image store carries the frame's generation,
-  // its state, and two maps: images (URL → its /img path) and failed (URL →
-  // final or retry). mailframe.js maps what it can and lists the rest
-  // (unmapped). The page asks by itself only for legacy and evicted
-  // frames, and never on a page rendered held (spam, trash); otherwise the
-  // control asks on a click. A /body with no gen (the phone, a server with
-  // no store) paints with no image base and asks for nothing.
+  // /body with an image store, on the desk and the phone alike, carries
+  // the frame's generation, its state, and two maps: images (URL → its
+  // /img path) and failed (URL → final or retry). mailframe.js maps what
+  // it can and lists the rest (unmapped). The page asks by itself, with
+  // auto, for legacy, evicted and pending frames, and never on a page
+  // rendered held (spam, trash); for pending the server starts nothing and
+  // the ask only joins the prefetch pass's fetches in flight (docs/
+  // trackers.md 4d). Otherwise the control asks on a click. A /body with no
+  // gen (a server with no store) paints with no image base and asks for
+  // nothing.
   var GEN_HEX = /^[0-9a-f]{64}$/;
   function plainMap(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {};
@@ -1124,7 +1124,7 @@
   function takeBody(mail, data) {
     mail.html = data.html || '';
     mail.cids = data.cids || {};
-    mail.gen = !partsOnly && typeof data.gen === 'string' && GEN_HEX.test(data.gen) ? data.gen : '';
+    mail.gen = typeof data.gen === 'string' && GEN_HEX.test(data.gen) ? data.gen : '';
     mail.state = mail.gen && typeof data.state === 'string' ? data.state : '';
     mail.images = mail.gen ? plainMap(data.images) : {};
     mail.failed = mail.gen ? plainMap(data.failed) : {};
@@ -1193,11 +1193,13 @@
   }
 
   // startImages: the automatic ask, or the control. recovered: this is
-  // the ask again after a 409.
+  // the ask again after a 409. For pending the ask is a bounded join
+  // (askImages' five asks while more), after which the control shows
+  // what is left.
   function startImages(article, div, mail, recovered) {
     if (!mail.gen) return;
     var held = div.dataset.remoteImages === 'click' || mail.hold || mail.state === 'held';
-    if (!held && (mail.state === 'legacy' || mail.state === 'evicted')) loadImages(article, div, mail, true, recovered);
+    if (!held && (mail.state === 'legacy' || mail.state === 'evicted' || mail.state === 'pending')) loadImages(article, div, mail, true, recovered);
     else syncImageControl(article, div, mail);
   }
 
@@ -3115,7 +3117,7 @@
         // A link without download= is one /part serves inline (thread.html).
         return { href: a.getAttribute('href'), name: a.textContent, kind: a.dataset.view, inline: !a.hasAttribute('download') };
       }),
-      index: i, origin: origin, partsOnly: partsOnly, theme: frameTheme, loadMailFrame: loadMailFrame, askImages: askImages,
+      index: i, origin: origin, theme: frameTheme, loadMailFrame: loadMailFrame, askImages: askImages,
       onClose: function () {
         if (!T.root || !T.root.isConnected) return;
         T.root.focus({ preventScroll: true });

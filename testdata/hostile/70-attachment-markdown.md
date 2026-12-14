@@ -13,6 +13,7 @@
 <http://app.origin/attention/personal/autolink>
 
 ![remote image](https://tracker.invalid/70-remote.png)
+![mapped](https://remote.test/testdata/hostile/harness-pixel.svg?70-mapped)
 ![app path](/status?70-image)
 
 <div style="background:url(/events?70-html);height:8px">raw HTML with CSS into the app</div>

@@ -878,10 +878,10 @@ func (s *Server) body(w http.ResponseWriter, r *http.Request) {
 	for cid, n := range m.CIDs() {
 		cids[cid] = prefix + strconv.Itoa(n)
 	}
-	// The image proxy's fields, on the desk only and only with a store:
-	// none of the four on the phone until 4d.
+	// The image proxy's fields, only with a store: on the desk and the
+	// phone alike (docs/trackers.md 4d, "The phone").
 	var imgs *bodyImages
-	if _, phone := phoneOf(r); s.Images != nil && !phone {
+	if s.Images != nil {
 		imgs = s.bodyImages(acct, &m, an.Body.Content)
 	}
 	w.Header().Set("Content-Type", "application/json")

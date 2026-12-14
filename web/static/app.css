@@ -2072,6 +2072,8 @@ body[data-phone] .cta :is(kbd, .arrow) { display: none; }
 body[data-phone] article.message > header > .cta bdi.name { grid-column: 1; grid-row: 1; font-weight: 600; color: var(--accent); }
 body[data-phone] .cta .tag { grid-column: 2; grid-row: 1; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
 body[data-phone] .cta .dest { grid-column: 1 / -1; grid-row: 2; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
+body[data-phone] article.message .remote-images { min-height: 44px; margin: 0 14px 12px; padding: 0 14px; font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: 600; color: var(--accent); background: var(--fill); border: 0; border-radius: var(--r-chip); }
+body[data-phone] article.message .remote-images:active { background: var(--selection); }
 body[data-phone] article.message > header > .blocked { margin: 8px 0 0; padding: 4px 12px; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); background: var(--fill); border: 0; border-radius: var(--r-chip); }
 body[data-phone] .blocked .blist { padding: 8px 12px; background: var(--card); border: 0.5px solid var(--sep); border-radius: var(--r-chip); box-shadow: var(--float-shadow); }
 /* The body: a plain-text one in the system font at body size; a frame

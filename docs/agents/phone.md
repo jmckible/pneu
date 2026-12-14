@@ -87,7 +87,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   docs/phone.md "As built: step 3b" names with its reason
   (`TestListenerRoutes` pins the three listeners' sets by name; never
   `/open`, the reauth routes or `/theme.css`; compose and `/send` wait on
-  the phone's send being designed). The phone's page (`Page.Phone`,
+  the phone's send being designed). Both `/img` routes are on it since
+  docs/trackers.md 4d: its mail frames have the desk's one image policy
+  on the listener's origin and its pages ask as the desk's do, `GET
+  /img` an image load only (no `HEAD`, no `none` navigation) and `POST
+  /img` a same-origin mutation with the listener's Origin and cookie;
+  there is no phone image mode to bring back (no `PartsOnly`, no
+  `data-images`, no `partsOnly`). The phone's page (`Page.Phone`,
   `data-phone`) links no desk theme, ignores SSE `theme`, shows a reauth
   as `pneu account auth` at the server, and loads `resume.js`, which owns
   its one stream: on a load, a back-forward restore or a return from

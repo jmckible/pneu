@@ -1212,6 +1212,43 @@ an at-rule's prelude ends at `{`, `;` or `}`; a custom property's
 declaration ends at `;` or the `}` it didn't open, its brackets counted;
 `<image>`, which the parser makes an `img`, is not taken.
 
+**As built (piece 2: the phone).** Both `/img` routes carry `Phone:
+true` (routes.go), and `/body` sends the image fields wherever the
+server has a store (read.go), so the listener's `/body` is the desk's
+byte for byte (`TestImgPhone`). `Page.PartsOnly`, `data-images="parts"`
+and `partsOnly` in mailframe.js, app.js and viewer.js are deleted;
+`cspFor(origin, imgBase, partBase)` and `imgBaseFor(raw, origin)` have
+no mode. viewer.js's `frameScope(mi, href, origin, images, gen)` is the
+one place an attachment's frame gets its part base, image base, map
+and ask, each only when `partBaseFor` took the link's prefix (D13), and
+node tests it on both origins with prefixes `partPrefix` takes and
+`partBaseFor` refuses. mailframe.js exports `partBaseFor` on
+`Pneu.mailImages` for it. app.js's `startImages` asks by itself with
+`auto` for `pending` as for `legacy` and `evicted`; img.go is unchanged
+but for comments, and `TestImgAutoPendingJoins` shows such an ask
+answers at once with nothing in flight (no fetch) and `more` and then
+the map while a `Prefetch` is fetching. On the listener `GET /img` is
+an image load only: `HEAD` answers 405 (phoneHead admits pages,
+versioned static files, parts and the Home Screen's routes; nothing of
+ours HEADs an image), a `none` navigation 403, and a non-canonical path
+404, but an escaped slash in the last segment, which matches `POST
+/img`'s pattern and is 405 to a GET, and a path ServeMux would clean
+(a dot segment, `//`), whose redirect the phone's writer refuses (500,
+no class), as it does on any route there. The phone's remote-images
+control is app.css's one rule beside the chip's. Where the design was
+silent: the corpus's https server, which had stood in for both
+`remote.test` and the phone's origin, now answers as a second name,
+`phone.test`, the phone's origin (so a remote image is another origin
+there and not dropped as the app's own), and serves `/img` there for a
+phone case's generation; and because a frame resolves the map's relative
+`/img` paths against the document that holds it (on the phone, the
+listener's), a phone case with a generation renders into a document of
+the harness's origin whose base is `phone.test`'s. run.sh counts each
+generation's images on its own origin's server, and pins 76-phone's
+admitted probes (now `76-phone-img-prefix`, both sources) to the same
+per-engine lists as 76's, Chromium asking its mapped image twice as on
+the desk. No engine's skipped inventory changed.
+
 ## Order
 
 1 before 2 and 3: the tables come from it. 2 and 3 are independent of each

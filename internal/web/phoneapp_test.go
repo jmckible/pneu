@@ -92,8 +92,8 @@ func TestPhoneSite(t *testing.T) {
 }
 
 // The app's pages on the phone: the inbox at /, in place of the paired
-// page; the listener's origin, never a header; parts-only frames; no desk
-// theme; the return through resume.js; the phone's twin class. The
+// page; the listener's origin, never a header; no mode for its frames
+// (the desk's one image policy, docs/trackers.md 4d); no desk theme; the return through resume.js; the phone's twin class. The
 // desk's pages say none of it.
 func TestPhoneAppPages(t *testing.T) {
 	s := newServer(t)
@@ -107,10 +107,10 @@ func TestPhoneAppPages(t *testing.T) {
 		}
 		body := page[strings.Index(page, "<body"):]
 		body = body[:strings.Index(body, ">")+1]
-		if !strings.HasPrefix(body, `<body data-images="parts" data-origin="`+phoneOrigin+`" `) || !strings.HasSuffix(body, ` data-phone>`) {
+		if !strings.HasPrefix(body, `<body data-origin="`+phoneOrigin+`" `) || !strings.HasSuffix(body, ` data-phone>`) {
 			t.Errorf("%s: %s", p, body)
 		}
-		if strings.Contains(page, "/theme.css") || !strings.Contains(page, `<script src="`+pinnedURL(t, "resume.js")+`"></script>`) || strings.Contains(page, "evil.example") {
+		if strings.Contains(page, "data-images") || strings.Contains(page, "/theme.css") || !strings.Contains(page, `<script src="`+pinnedURL(t, "resume.js")+`"></script>`) || strings.Contains(page, "evil.example") {
 			t.Errorf("%s: the phone's page:\n%s", p, page[:strings.Index(page, "<body")])
 		}
 	}

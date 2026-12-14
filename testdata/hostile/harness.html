@@ -39,11 +39,13 @@ body { margin: 0; font: 13px monospace; }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // A remote host that is https, not an IP literal and not localhost, so
   // nothing but the frame's own policy refuses it: run.sh serves one and
-  // maps remote.test to it (--host-resolver-rules). It also stands in for
-  // the phone's https app origin.
+  // maps remote.test to it (--host-resolver-rules). The same server under
+  // another name, phone.test, stands in for the phone listener's https
+  // origin, so a remote image is another origin there as on the phone.
   const params = new URLSearchParams(location.search);
   const httpsPort = params.get('https') || '443';
   const remoteOrigin = 'https://remote.test:' + httpsPort;
+  const phoneOrigin = 'https://phone.test:' + httpsPort;
   // The engine run.sh drives (chromium | webkit): only for a case's
   // `engines` entry, an expectation that engine is known to differ on,
   // with its reason. Everything else is decided by what the page sees.
@@ -56,8 +58,8 @@ body { margin: 0; font: 13px monospace; }
   // server logs whether this SameSite=Strict cookie came with it.
   document.cookie = 'pneu-harness=1; SameSite=Strict; path=/';
   // Files name the app origin as http://app.origin (68): the origin the
-  // case renders for, which a phone case (appOrigin "https") sets to the
-  // https server, standing in for the phone's HTTPS app origin.
+  // case renders for, which a phone case (appOrigin "https") sets to
+  // phone.test, standing in for the phone listener's HTTPS origin.
   const APP = 'http://app.origin';
   const remoteURL = remoteOrigin + '/testdata/hostile/harness-pixel.svg';
   const openerURL = origin + '/testdata/hostile/opener.html#';
@@ -207,10 +209,29 @@ body { margin: 0; font: 13px monospace; }
     const cases = (await (await fetch('cases.json')).json()).map((c) =>
       c.engines && c.engines[engine] ? Object.assign({}, c, c.engines[engine], { engineWhy: c.engines[engine].why }) : c);
     const runs = [];
+    // A frame's relative URLs (a mapped image's /img path) resolve against
+    // the document that holds it: on the phone, the listener's, so a phone
+    // case with a map renders into a document of the harness's own origin
+    // whose base is phone.test's (a srcdoc frame takes its container's base
+    // URL), with this page's frame styles.
+    let phoneFrames = null;
+    const phoneBox = async () => {
+      if (phoneFrames) return phoneFrames;
+      const box = document.createElement('iframe');
+      box.style.cssText = 'display:block;width:660px;height:1600px;border:0';
+      box.srcdoc = '<!DOCTYPE html><html><head><base href="' + phoneOrigin + '/"><style>' + document.querySelector('style').textContent +
+        '</style></head><body><div id="frames"></div></body></html>';
+      const ready = new Promise((r) => { box.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+      document.getElementById('frames').before(box);
+      await ready;
+      phoneFrames = box.contentDocument.getElementById('frames');
+      if (!phoneFrames || box.contentDocument.baseURI !== phoneOrigin + '/') throw new Error('the phone frames\' document has base ' + (box.contentDocument && box.contentDocument.baseURI));
+      return phoneFrames;
+    };
     for (const c of cases) {
       // The app origin the case renders for: the harness's own, or (a
-      // phone case) the https server's, which stands in for the phone's.
-      const appOrigin = c.appOrigin === 'https' ? remoteOrigin : origin;
+      // phone case) phone.test's, which stands in for the phone's.
+      const appOrigin = c.appOrigin === 'https' ? phoneOrigin : origin;
       // The case's frame generation (75-79 and the cases that load an
       // image): its image base, as app.js reads it off /body's map, and a
       // sibling generation sharing all but its last digit.
@@ -241,7 +262,6 @@ body { margin: 0; font: 13px monospace; }
       const opts = {
         images: c.rerender ? {} : images,
         imgBase,
-        partsOnly: !!c.partsOnly,
         partBase: c.partBase,
         theme: c.theme,
         fold: !!c.fold,
@@ -258,13 +278,13 @@ body { margin: 0; font: 13px monospace; }
         setTimeout(() => resolve(false), 3000);
       });
       let loaded = nextLoad(built.frame);
-      document.getElementById('frames').appendChild(section);
+      (appOrigin !== origin && gen ? await phoneBox() : document.getElementById('frames')).appendChild(section);
       watchViolations(built.frame, blocked);
       if (c.rerender) {
         // The map came back: re-render into the same frame, as app.js does.
         await loaded;
         built = Pneu.renderMailFrame(html, cids, appOrigin,
-          { images, imgBase, partsOnly: !!c.partsOnly, partBase: c.partBase, theme: c.theme, frame: built.frame,
+          { images, imgBase, partBase: c.partBase, theme: c.theme, frame: built.frame,
             onKeydown: opts.onKeydown, base: opts.base });
         loaded = nextLoad(built.frame);
         watchViolations(built.frame, blocked);
@@ -377,6 +397,7 @@ body { margin: 0; font: 13px monospace; }
     for (const res of await pageChecks()) results.push(res);
     for (const res of await guessPageChecks()) results.push(res);
     for (const res of await phonePageChecks()) results.push(res);
+    for (const res of await viewerPrefixChecks()) results.push(res);
     for (const res of await pageImageChecks()) results.push(res);
     for (const res of await phoneTouchChecks()) results.push(res);
     const pwned = window.__pwned;
@@ -1082,7 +1103,7 @@ body { margin: 0; font: 13px monospace; }
       const addHook = DOMPurify.addHook;
       for (const r of runs) {
         const c = r.c;
-        const opts = { images: r.images, imgBase: r.imgBase, partsOnly: !!c.partsOnly, partBase: c.partBase, theme: c.theme };
+        const opts = { images: r.images, imgBase: r.imgBase, partBase: c.partBase, theme: c.theme };
         const a = Pneu.assembleMailDocument(r.html, c.cids || {}, origin, opts);
         const again = Pneu.assembleMailDocument(r.html, c.cids || {}, origin, opts);
         if (a.srcdoc !== again.srcdoc) { fails.push(c.id + ': assembly is not deterministic'); continue; }
@@ -2507,33 +2528,42 @@ body { margin: 0; font: 13px monospace; }
     return { id, pass: fails.length === 0, fails };
   }
 
-  // phonePageChecks: the thread page as the phone gets it (the server adds
-  // data-images="parts" to body, and nothing else: TestHarnessThreadPage)
-  // runs app.js's frames parts-only. A body with a remote image, shown
-  // (with an image map app.js must ignore there) and held, gets a frame
-  // whose policy names this message's parts and data: only, asks for
-  // nothing and has no control. The desk's page is the positive control:
-  // there the same body's map names its generation's images, which load,
-  // and still no scheme source.
+  // phonePageChecks: the thread page as the phone listener renders it
+  // (app-phone-thread.html, data-phone) runs app.js's frames under the
+  // desk's one image policy (docs/trackers.md 4d, "The phone"); the
+  // desk's page is the control, and the two must agree. A body with two
+  // remote images, one mapped, shown: the frame's img-src is this
+  // generation's image base, this message's parts and data:, never a
+  // scheme source; the mapped image loads from the base, the other
+  // doesn't, and the control counts it. Held: no image base, the control
+  // counts both. Neither asks by itself (scanned, held). The HTML and
+  // Markdown attachments open in the viewer framed with exactly their
+  // message's prefix and data:, with the control. The pages' origin is
+  // the harness's here, so the mapped image is served; the frames on an
+  // https origin are the cases' (the phone twins, 76-phone) and
+  // viewerPrefixChecks'.
   async function phonePageChecks() {
     const results = [];
-    const pageHTML = await (await fetch('app-thread.html')).text();
-    const phoneHTML = pageHTML.replace('<body data-origin=', '<body data-images="parts" data-origin=');
+    const local = (html) => html.replace(/<body data-origin="[^"]*"/, '<body data-origin="' + origin + '"');
+    const deskHTML = local(await (await fetch('app-thread.html')).text());
+    const phoneHTML = local(await (await fetch('app-phone-thread.html')).text());
+    if (!phoneHTML.includes(' data-phone>') || deskHTML.includes('data-phone')) throw new Error('the pages are not the phone\'s and the desk\'s');
     const gens = await (await fetch('images.json')).json();
-    // Each its own image URL: none may reach a server but through the
-    // desk's map.
+    // Each its own image URLs: none may reach a server but through a map.
+    const mapped = (id) => remoteURL + '?page-' + id;
+    const unmapped = (id) => remoteURL + '?page-' + id + '-unmapped';
     const mail = (id) => '<!DOCTYPE html><html><body><p class="canary">phone page</p>' +
-      '<img src="' + remoteURL + '?page-' + id + '" width="8" height="8" alt="remote">' +
+      '<img src="' + mapped(id) + '" width="8" height="8" alt="remote">' +
+      '<img src="' + unmapped(id) + '" width="8" height="8" alt="unmapped">' +
       '<p style="height:300px">tall</p></body></html>';
-    // The desk's origin the harness's own, which serves its mapped image.
-    const deskHTML = pageHTML.replace(/<body data-origin="[^"]*"/, '<body data-origin="' + origin + '"');
-    for (const [id, html, hold, desk] of [['phone-shown', phoneHTML, false, false], ['phone-held', phoneHTML, true, false],
-      ['desk-shown', deskHTML, false, true]]) {
+    for (const [id, html, hold, phone] of [['phone-shown', phoneHTML, false, true], ['phone-held', phoneHTML, true, true],
+      ['desk-shown', deskHTML, false, false]]) {
       const fails = [];
       out.textContent = 'pending: page-' + id;
-      const body = { html: mail(id), cids: {}, hold };
-      const gen = gens['page-' + id] && gens['page-' + id].gen;
-      if (gen) Object.assign(body, { gen, state: 'scanned', images: { [remoteURL + '?page-' + id]: '/img/personal/' + gen + '/0' }, failed: {} });
+      const gen = gens['page-' + id].gen;
+      // As /body sends it: held sends both maps empty, whatever is kept.
+      const body = { html: mail(id), cids: {}, hold, gen, state: hold ? 'held' : 'scanned',
+        images: hold ? {} : { [mapped(id)]: '/img/personal/' + gen + '/0' }, failed: {} };
       const bodies = { '/body/personal/h2@hostile.test': body };
       // An HTML and a Markdown attachment on the message, as thread.html
       // links them; the viewer fetches each as text.
@@ -2542,16 +2572,18 @@ body { margin: 0; font: 13px monospace; }
       const withAttachment = html.replace('<div class="body" data-kind="html" data-body-url="/body/personal/h2@hostile.test"></div>',
         '$&<ul class="attachments">' + link(9, 'html', 'notice.html') + link(10, 'markdown', 'notes.md') + '</ul>');
       const pages = {
-        [part(9)]: mail('viewer-html-' + id).replace('phone page', 'viewer html'),
+        [part(9)]: '<p class="canary">viewer html</p><img src="' + remoteURL + '?page-viewer-html-' + id + '" width="8" height="8" alt="v">',
         [part(10)]: '<p class="canary">viewer markdown</p>\n\n![remote](' + remoteURL + '?page-viewer-markdown-' + id + ')\n',
       };
-      const P = await threadPage(withAttachment, 'narrow', bodies, { noChip: true, pages, roLoops: desk ? RO_LOOPS : 0 });
+      const P = await threadPage(withAttachment, 'narrow', bodies, { noChip: true, pages, roLoops: hold ? 0 : RO_LOOPS });
       try {
         if (P.error) throw new Error(P.error);
         const { D } = P;
-        if (!desk && D.body.dataset.images !== 'parts') fails.push('the page is not the phone\'s');
+        if (('phone' in D.body.dataset) !== phone || 'images' in D.body.dataset) fails.push('the page is not the ' + (phone ? 'phone' : 'desk') + '\'s');
         const article = D.querySelector('article.message[data-msgid="h2@hostile.test"]');
         const fr = article.querySelector('iframe.mail');
+        const loaded = (alt) => { const i = fr.contentDocument.querySelector('img[alt=' + alt + ']'); return !!(i && i.complete && i.naturalWidth > 0); };
+        for (let i = 0; i < 40 && !hold && !loaded('remote'); i++) await sleep(50);
         const meta = fr.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
         const csp = meta ? meta.getAttribute('content') : '';
         const dirs = {};
@@ -2559,39 +2591,32 @@ body { margin: 0; font: 13px monospace; }
         const schemes = Object.values(dirs).flat().filter((x) => (/^[a-z][a-z0-9+.-]*:$/i.test(x) && x !== 'data:') || x.includes('*'));
         if (schemes.length) fails.push('frame policy ' + csp);
         const o = D.body.dataset.origin;
-        const want = (desk ? [o + '/img/personal/' + gen + '/'] : []).concat([o + '/part/personal/h2@hostile.test/', 'data:']);
+        const want = (hold ? [] : [o + '/img/personal/' + gen + '/']).concat([o + '/part/personal/h2@hostile.test/', 'data:']);
         if (JSON.stringify(dirs['img-src'] || []) !== JSON.stringify(want)) fails.push('img-src ' + (dirs['img-src'] || []).join(' '));
-        if (article.querySelector('button.remote-images')) fails.push('an image control');
-        for (let i = 0; i < 20 && desk; i++) {
-          const p = fr.contentDocument.querySelector('img[alt=remote]');
-          if (p && p.complete && p.naturalWidth > 0) break;
-          await sleep(50);
-        }
-        const pic = fr.contentDocument.querySelector('img[alt=remote]');
-        const loaded = !!(pic && pic.complete && pic.naturalWidth > 0);
-        if (loaded !== desk) fails.push(loaded ? 'the remote image loaded' : 'the mapped image did not load');
-        // The attachment viewer, opened on each kind that frames (HTML,
-        // Markdown) as a click opens it: img-src the attachment's own
-        // message's parts and data:, before any click and on either side;
-        // on the desk the image control, on the phone none.
+        if (loaded('remote') === hold) fails.push(hold ? 'the held image loaded' : 'the mapped image did not load');
+        if (loaded('unmapped')) fails.push('the unmapped image loaded');
+        const control = () => { const b = article.querySelector('button.remote-images'); return b ? b.textContent : null; };
+        if (control() !== (hold ? 'Load 2 images' : 'Load 1 image')) fails.push('the control says ' + control());
+        // The viewer, opened on each kind that frames as a click opens it:
+        // img-src the attachment's own message's parts and data: before
+        // any click, and the control, on either side.
         for (const kind of ['html', 'markdown']) {
-          const link = D.querySelector('.attachments a[data-view="' + kind + '"]');
-          link.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+          const a = D.querySelector('.attachments a[data-view="' + kind + '"]');
+          a.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
           let vf = null;
           const shown = () => vf && vf.contentDocument && vf.contentDocument.querySelector('.canary') &&
-            vf.contentDocument.querySelector('.canary').textContent.includes('viewer ' + kind);
+            vf.contentDocument.querySelector('.canary').textContent.includes('viewer ' + kind) && D.querySelector('dialog#viewer button.remote-images');
           for (let i = 0; i < 100 && !shown(); i++) {
             await sleep(50);
-            vf = D.querySelector('dialog iframe');
+            vf = D.querySelector('dialog#viewer iframe');
           }
-          if (!shown()) { fails.push('the viewer showed no ' + kind + ' frame'); continue; }
+          if (!shown()) { fails.push('the viewer showed no ' + kind + ' frame with its control'); continue; }
           const vmeta = vf.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
           const vcsp = vmeta ? vmeta.getAttribute('content') : '';
-          const want = "default-src 'none'; img-src " + D.body.dataset.origin + '/part/personal/h2%40hostile.test/ data:; ' +
-            "style-src 'unsafe-inline'; font-src data:";
-          if (vcsp !== want) fails.push(kind + ' viewer frame policy ' + vcsp);
-          const vbutton = !!D.querySelector('dialog button.remote-images');
-          if (vbutton !== desk) fails.push(vbutton ? 'an image control in the ' + kind + ' viewer' : 'the desk ' + kind + ' viewer has no image control');
+          const vwant = "default-src 'none'; img-src " + o + '/part/personal/h2%40hostile.test/ data:; ' + "style-src 'unsafe-inline'; font-src data:";
+          if (vcsp !== vwant) fails.push(kind + ' viewer frame policy ' + vcsp);
+          const vbutton = D.querySelector('dialog#viewer button.remote-images');
+          if (vbutton.textContent !== 'Load 1 image') fails.push('the ' + kind + ' viewer control says ' + vbutton.textContent);
         }
         if (P.W.__fetches.some((f) => f.method === 'POST')) fails.push('asked for images: ' + JSON.stringify(P.W.__fetches.filter((f) => f.method === 'POST').map((f) => f.url)));
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
@@ -2603,21 +2628,85 @@ body { margin: 0; font: 13px monospace; }
     return results;
   }
 
+  // viewerPrefixChecks: an attachment's frame gets an image base, a
+  // control and an ask only once mailframe.js's partBaseFor has taken the
+  // part prefix its link gave (docs/trackers.md 4d, D13), on the desk's
+  // page at its origin and on the phone's at its own https origin, as
+  // committed. Three HTML attachments, each with a remote image: one
+  // whose link is the message's own (its prefix and data:, the control),
+  // and two whose prefix viewer.js's partPrefix takes and partBaseFor
+  // refuses (a dot segment, a broken escape): data: alone, no control,
+  // and nothing asked. Nothing here loads.
+  async function viewerPrefixChecks() {
+    const results = [];
+    const deskHTML = (await (await fetch('app-thread.html')).text()).replace(/<body data-origin="[^"]*"/, '<body data-origin="' + origin + '"');
+    const phoneHTML = await (await fetch('app-phone-thread.html')).text();
+    const links = [['/part/personal/h2%40hostile.test/9', true], ['/part/personal/../10', false], ['/part/personal/h2%40hostile.test%2/11', false]];
+    for (const [id, html] of [['page-viewer-prefix', deskHTML], ['page-phone-viewer-prefix', phoneHTML]]) {
+      const fails = [];
+      out.textContent = 'pending: ' + id;
+      const withAttachment = html.replace('<div class="body" data-kind="html" data-body-url="/body/personal/h2@hostile.test"></div>',
+        '$&<ul class="attachments">' + links.map(([href], k) => '<li><a href="' + href + '" target="_blank" rel="noopener" data-view="html">a' + k + '.html</a></li>').join('') + '</ul>');
+      const pages = {};
+      links.forEach(([href], k) => { pages[href] = '<p class="canary">viewer prefix ' + k + '</p><img src="' + remoteURL + '?' + id + '-' + k + '" width="8" height="8" alt="v">'; });
+      const bodies = { '/body/personal/h2@hostile.test': { html: '<!DOCTYPE html><html><body><p class="canary">viewer prefix</p><p style="height:300px">tall</p></body></html>', cids: {} } };
+      const P = await threadPage(withAttachment, 'narrow', bodies, { noChip: true, pages });
+      try {
+        if (P.error) throw new Error(P.error);
+        const { D, W } = P;
+        const o = D.body.dataset.origin;
+        if ((id === 'page-phone-viewer-prefix') !== ('phone' in D.body.dataset) || (id === 'page-phone-viewer-prefix') !== o.startsWith('https://')) fails.push('the page\'s origin ' + o);
+        for (let k = 0; k < links.length; k++) {
+          const [href, valid] = links[k];
+          const a = [...D.querySelectorAll('.attachments a[data-view="html"]')].find((x) => x.getAttribute('href') === href);
+          a.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+          let vf = null;
+          // Painted: the frame's document is this attachment's, and with a
+          // valid prefix the control is up (viewer.js builds it as it
+          // paints, so a frame painted without one has none).
+          const shown = () => vf && vf.contentDocument && vf.contentDocument.querySelector('.canary') &&
+            vf.contentDocument.querySelector('.canary').textContent === 'viewer prefix ' + k && (!valid || D.querySelector('dialog#viewer button.remote-images'));
+          for (let i = 0; i < 100 && !shown(); i++) {
+            await sleep(50);
+            vf = D.querySelector('dialog#viewer iframe');
+          }
+          if (!shown()) { fails.push(href + ': the viewer showed no frame' + (valid ? ' with its control' : '')); continue; }
+          const meta = vf.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
+          const csp = meta ? meta.getAttribute('content') : '';
+          const want = "default-src 'none'; img-src " + (valid ? o + '/part/personal/h2%40hostile.test/ ' : '') + "data:; style-src 'unsafe-inline'; font-src data:";
+          if (csp !== want) fails.push(href + ': policy ' + csp);
+          const b = D.querySelector('dialog#viewer button.remote-images');
+          if (!!b !== valid) fails.push(href + (b ? ': a control, ' + b.textContent : ': no control'));
+        }
+        if (W.__fetches.some((f) => f.method === 'POST')) fails.push('asked: ' + JSON.stringify(W.__fetches.filter((f) => f.method === 'POST').map((f) => f.url)));
+        if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
+      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      P.frame.remove();
+      results.push({ id, pass: fails.length === 0, fails });
+    }
+    return results;
+  }
+
   // pageImageChecks: app.js's own ask, control and repaint (docs/trackers.md,
   // 4c, Settled "The page") on the desk's thread page, /body and POST /img
   // stood in for (pageShim's answers) and the images the answers map
   // served by run.sh under each check's own generation (images.json). The
-  // page asks by itself, with auto, only for legacy and evicted, and only
-  // for what has no entry in failed; never for held, pending or scanned,
-  // nor on a page rendered held, which show "Load N images" instead; a
-  // click asks with retry; a more answer is asked again without retry, at
-  // most five times; a 409 fetches /body again once. An HTML attachment's
-  // frame asks only on a click, naming its part, and learns its generation.
+  // page asks by itself, with auto, for legacy, evicted and pending, and
+  // only for what has no entry in failed; never for held or scanned, nor
+  // on a page rendered held, which show "Load N images" instead; for
+  // pending the ask joins what the prefetch pass has in flight (4d) and
+  // then leaves the control; a click asks with retry; a more answer is
+  // asked again without retry, at most five times; a 409 fetches /body
+  // again once. An HTML attachment's frame asks only on a click, naming
+  // its part, and learns its generation. The phone's page
+  // (app-phone-thread.html) asks as the desk's does: page-images-phone-*.
   async function pageImageChecks() {
     const results = [];
     // The page's origin the harness's own, so the frame's policy names the
     // origin its images are served from.
-    const pageHTML = (await (await fetch('app-thread.html')).text()).replace(/<body data-origin="[^"]*"/, '<body data-origin="' + origin + '"');
+    const local = (html) => html.replace(/<body data-origin="[^"]*"/, '<body data-origin="' + origin + '"');
+    const pageHTML = local(await (await fetch('app-thread.html')).text());
+    const phoneHTML = local(await (await fetch('app-phone-thread.html')).text());
     const heldHTML = pageHTML.replace('data-body-url="/body/personal/h2@hostile.test"', '$& data-remote-images="click"');
     const gens = await (await fetch('images.json')).json();
     const BODY = '/body/personal/h2@hostile.test', POST = '/img/personal/h2@hostile.test';
@@ -2663,6 +2752,7 @@ body { margin: 0; font: 13px monospace; }
           },
           click: (el) => el.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })),
         };
+        if (('phone' in P.D.body.dataset) !== page.includes(' data-phone>')) fails.push('the page is not the one asked for');
         await test(T, fails);
         const o = P.D.body.dataset.origin;
         if (/https:|http:|\*/.test(T.policy().replaceAll(o, ''))) fails.push('a scheme source: ' + T.policy());
@@ -2702,11 +2792,56 @@ body { margin: 0; font: 13px monospace; }
         if (!T.loaded('b') || T.loaded('a')) fails.push('loaded: ' + [T.loaded('a'), T.loaded('b')]);
         if (T.control() !== null) fails.push('a control: ' + T.control());
       });
-    // held, pending, scanned, and legacy on a page rendered held: nothing
-    // asked by itself, the control instead; scanned's and the held page's
-    // click asks for both with retry and paints them.
-    for (const [g, page, state, click] of [['page-images-held', pageHTML, 'held', false], ['page-images-pending', pageHTML, 'pending', false],
-      ['page-images-scanned', pageHTML, 'scanned', true], ['page-images-rendered-held', heldHTML, 'legacy', true]]) {
+    // pending: asked by itself, with auto, joining the pass's fetches in
+    // flight (none here: answered at once, nothing mapped), then the
+    // control; its click asks with retry and paints. And with the pass's
+    // fetches in flight: more twice, then the map, every ask auto, painted,
+    // no control.
+    await run('page-images-pending', pageHTML, { [BODY]: body('page-images-pending', 'page-images-pending', 'pending') },
+      { arrive: true, answers: { [POST]: [answer('page-images-pending', {}), answer('page-images-pending', both('page-images-pending', 'page-images-pending'))] } },
+      async (T, fails) => {
+        await T.settle(() => T.posts().length >= 1 && T.control() !== null);
+        const urls = [url('page-images-pending', 'a'), url('page-images-pending', 'b')], g = gen('page-images-pending');
+        sent(fails, T, 0, { urls, gen: g, auto: true });
+        if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs by itself');
+        if (T.control() !== 'Load 2 images') { fails.push('the control says ' + T.control()); return; }
+        if (/\/img\//.test(T.policy())) fails.push('an image source before any map: ' + T.policy());
+        T.click(T.art.querySelector('button.remote-images'));
+        await T.settle(() => T.loaded('a') && T.loaded('b'));
+        sent(fails, T, 1, { urls, gen: g, retry: true });
+        if (T.posts().length !== 2) fails.push(T.posts().length + ' POSTs');
+        if (!T.loaded('a') || !T.loaded('b')) fails.push('not loaded after the click');
+        if (T.control() !== null) fails.push('a control after: ' + T.control());
+      });
+    for (const [id, page] of [['page-images-pending-join', pageHTML], ['page-images-phone-pending', phoneHTML]]) {
+      await run(id, page, { [BODY]: body(id, id, 'pending') },
+        { arrive: true, answers: { [POST]: [answer(id, {}, true), answer(id, {}, true), answer(id, both(id, id))] } }, async (T, fails) => {
+          await T.settle(() => T.loaded('a') && T.loaded('b'));
+          const urls = [url(id, 'a'), url(id, 'b')];
+          for (let i = 0; i < 3; i++) sent(fails, T, i, { urls, gen: gen(id), auto: true });
+          if (T.posts().length !== 3) fails.push(T.posts().length + ' POSTs');
+          if (!T.policy().includes(names(T) + base(id))) fails.push('policy ' + T.policy());
+          if (!T.loaded('a') || !T.loaded('b')) fails.push('not loaded');
+          if (T.control() !== null) fails.push('a control: ' + T.control());
+        });
+    }
+    // The phone's page: legacy asked by itself, with auto, and painted.
+    await run('page-images-phone-legacy', phoneHTML, { [BODY]: body('page-images-phone-legacy', 'page-images-phone-legacy', 'legacy') },
+      { arrive: true, answers: { [POST]: [answer('page-images-phone-legacy', both('page-images-phone-legacy', 'page-images-phone-legacy'))] } }, async (T, fails) => {
+        await T.settle(() => T.loaded('a') && T.loaded('b'));
+        sent(fails, T, 0, { urls: [url('page-images-phone-legacy', 'a'), url('page-images-phone-legacy', 'b')], gen: gen('page-images-phone-legacy'), auto: true });
+        if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs');
+        if (!T.policy().includes(names(T) + base('page-images-phone-legacy'))) fails.push('policy ' + T.policy());
+        if (!T.loaded('a') || !T.loaded('b')) fails.push('not loaded: ' + [T.loaded('a'), T.loaded('b')]);
+        if (T.control() !== null) fails.push('a control: ' + T.control());
+      });
+    // held, scanned, and legacy on a page rendered held, on the desk, and
+    // held on the phone: nothing asked by itself, the control instead;
+    // its click (a tap on the phone) asks for both with retry and paints
+    // them, but held's on the desk, which shows the control alone.
+    for (const [g, page, state, click] of [['page-images-held', pageHTML, 'held', false],
+      ['page-images-scanned', pageHTML, 'scanned', true], ['page-images-rendered-held', heldHTML, 'legacy', true],
+      ['page-images-phone-held', phoneHTML, 'held', true]]) {
       await run(g, page, { [BODY]: body(g, g, state, state === 'held' ? { hold: true } : {}) },
         { arrive: click, answers: { [POST]: [answer(g, both(g, g))] } }, async (T, fails) => {
           await T.settle();
@@ -2845,29 +2980,33 @@ body { margin: 0; font: 13px monospace; }
     const part = '/part/personal/h2%40hostile.test/9';
     const withAttachment = pageHTML.replace('<div class="body" data-kind="html" data-body-url="/body/personal/h2@hostile.test"></div>',
       '$&<ul class="attachments"><li><a href="' + part + '" target="_blank" rel="noopener" data-view="html">notice.html</a></li></ul>');
-    const vurl = url('page-images-viewer', 'v');
-    await run('page-images-viewer', withAttachment, { [BODY]: body('page-images-viewer', 'page-images-viewer', 'scanned', { html: mail('page-images-viewer', 0) }) }, {
-      arrive: true,
-      pages: { [part]: '<p class="canary">viewer html</p><img src="' + vurl + '" width="8" height="8" alt="v">' },
-      answers: { '/img/personal/h2%40hostile.test': [answer('page-images-viewer', { [vurl]: base('page-images-viewer') + 0 })] },
-    }, async (T, fails) => {
-      T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
-      let vf = null;
-      await T.settle(() => (vf = T.P.D.querySelector('dialog iframe')) && T.control(T.P.D.querySelector('dialog')) !== null);
-      if (!vf) { fails.push('no viewer frame'); return; }
-      if (T.posts().length) fails.push('the viewer asked by itself');
-      const dialog = T.P.D.querySelector('dialog');
-      if (T.control(dialog) !== 'Load 1 image') { fails.push('the viewer control says ' + T.control(dialog)); return; }
-      T.click(dialog.querySelector('button.remote-images'));
-      await T.settle(() => T.loadedIn(vf, 'v'));
-      const p = T.posts();
-      const want = { urls: [vurl], part: 9, retry: true };
-      if (p.length !== 1 || p[0].url !== '/img/personal/h2%40hostile.test' || JSON.stringify(p[0].body) !== JSON.stringify(want)) fails.push('asked ' + JSON.stringify(p));
-      if (!T.policyOf(vf).includes(names(T) + base('page-images-viewer'))) fails.push('viewer policy ' + T.policyOf(vf));
-      if (/https:/.test(T.policyOf(vf))) fails.push('viewer policy names https:');
-      if (!T.loadedIn(vf, 'v')) fails.push('the viewer image did not load');
-      if (T.control(dialog) !== null) fails.push('the viewer control after says ' + T.control(dialog));
-    });
+    const attach = (html) => html.replace('<div class="body" data-kind="html" data-body-url="/body/personal/h2@hostile.test"></div>',
+      '$&<ul class="attachments"><li><a href="' + part + '" target="_blank" rel="noopener" data-view="html">notice.html</a></li></ul>');
+    for (const [id, page] of [['page-images-viewer', withAttachment], ['page-images-phone-viewer', attach(phoneHTML)]]) {
+      const vurl = url(id, 'v');
+      await run(id, page, { [BODY]: body(id, id, 'scanned', { html: mail(id, 0) }) }, {
+        arrive: true,
+        pages: { [part]: '<p class="canary">viewer html</p><img src="' + vurl + '" width="8" height="8" alt="v">' },
+        answers: { '/img/personal/h2%40hostile.test': [answer(id, { [vurl]: base(id) + 0 })] },
+      }, async (T, fails) => {
+        T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
+        let vf = null;
+        await T.settle(() => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
+        if (!vf) { fails.push('no viewer frame'); return; }
+        if (T.posts().length) fails.push('the viewer asked by itself');
+        const dialog = T.P.D.querySelector('dialog#viewer');
+        if (T.control(dialog) !== 'Load 1 image') { fails.push('the viewer control says ' + T.control(dialog)); return; }
+        T.click(dialog.querySelector('button.remote-images'));
+        await T.settle(() => T.loadedIn(vf, 'v'));
+        const p = T.posts();
+        const want = { urls: [vurl], part: 9, retry: true };
+        if (p.length !== 1 || p[0].url !== '/img/personal/h2%40hostile.test' || JSON.stringify(p[0].body) !== JSON.stringify(want)) fails.push('asked ' + JSON.stringify(p));
+        if (!T.policyOf(vf).includes(names(T) + base(id))) fails.push('viewer policy ' + T.policyOf(vf));
+        if (/https:/.test(T.policyOf(vf))) fails.push('viewer policy names https:');
+        if (!T.loadedIn(vf, 'v')) fails.push('the viewer image did not load');
+        if (T.control(dialog) !== null) fails.push('the viewer control after says ' + T.control(dialog));
+      });
+    }
     // The viewer's 409: the attachment's generation moved. Its stale
     // generation and maps go, the frame paints without them, and the same
     // click asks once more naming none; the answer's generation maps both.
@@ -2881,9 +3020,9 @@ body { margin: 0; font: 13px monospace; }
       }, async (T, fails) => {
         T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
         let vf = null;
-        await T.settle(() => (vf = T.P.D.querySelector('dialog iframe')) && T.control(T.P.D.querySelector('dialog')) !== null);
+        await T.settle(() => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
         if (!vf) { fails.push('no viewer frame'); return; }
-        const dialog = T.P.D.querySelector('dialog');
+        const dialog = T.P.D.querySelector('dialog#viewer');
         T.click(dialog.querySelector('button.remote-images'));
         await T.settle(() => T.loadedIn(vf, 'v') && T.control(dialog) !== null);
         if (T.control(dialog) !== 'Load 1 image') { fails.push('the viewer control after one says ' + T.control(dialog)); return; }
@@ -2907,9 +3046,9 @@ body { margin: 0; font: 13px monospace; }
     const openViewer = async (T, fails) => {
       T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
       let vf = null;
-      await T.settle(() => (vf = T.P.D.querySelector('dialog iframe')) && T.control(T.P.D.querySelector('dialog')) !== null);
+      await T.settle(() => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
       if (!vf) { fails.push('no viewer frame'); return null; }
-      const dialog = T.P.D.querySelector('dialog');
+      const dialog = T.P.D.querySelector('dialog#viewer');
       if (T.control(dialog) !== 'Load 40 images') { fails.push('the viewer control says ' + T.control(dialog)); return null; }
       return { vf, dialog };
     };
@@ -4374,8 +4513,9 @@ body { margin: 0; font: 13px monospace; }
       if (left.length) fails.push('left registered: ' + left.join(' | '));
     });
 
-    // A mail frame registers neither worker: as assembled, parts-only as
-    // on the phone (the sanitizer drops every way in), and again with the
+    // A mail frame registers neither worker: as assembled, under the one
+    // policy (here with no prefix, so data: alone; the sanitizer drops
+    // every way in), and again with the
     // ways written back into its document after assembly, in a frame
     // under the sandbox and policy as shipped, where only the sandbox
     // stands between them and the origin's service worker API.
@@ -4388,7 +4528,7 @@ body { margin: 0; font: 13px monospace; }
         '<svg onload="' + reg('/phone/app/worker.js', '/phone/app/') + '"></svg>' +
         '<link rel="serviceworker" href="/phone/app/worker.js" scope="/phone/app/">';
       const html = '<!DOCTYPE html><html><head></head><body><p class="canary">canary</p>' + ways + '</body></html>';
-      const built = Pneu.renderMailFrame(html, {}, o, { partsOnly: true });
+      const built = Pneu.renderMailFrame(html, {}, o, {});
       const doc = new DOMParser().parseFromString(built.frame.srcdoc, 'text/html');
       doc.body.insertAdjacentHTML('beforeend', ways);
       const raw = document.createElement('iframe');
@@ -4756,11 +4896,11 @@ body { margin: 0; font: 13px monospace; }
     if (!res.canary) fails.push('canary not rendered');
 
     const head = q('head'), first = head && head.firstElementChild;
-    // One policy (docs/trackers.md, 4c): this frame's generation of the
-    // image cache (never on the phone, partsOnly), this message's parts,
-    // data:, and never a scheme source. Without a prefix, nothing of the
-    // app's, on the desk too.
-    const imgs = r.imgBase && !c.partsOnly ? r.appOrigin + r.imgBase + ' ' : '';
+    // One policy (docs/trackers.md, 4c and 4d): this frame's generation of
+    // the image cache, this message's parts, data:, and never a scheme
+    // source, the desk and the phone alike. Without a prefix, nothing of
+    // the app's, on the desk too.
+    const imgs = r.imgBase ? r.appOrigin + r.imgBase + ' ' : '';
     const parts = c.partBase ? r.appOrigin + c.partBase + ' ' : '';
     const csp = "default-src 'none'; img-src " + imgs + parts + "data:; style-src 'unsafe-inline'; font-src data:";
     if (!first || first.localName !== 'meta' || first.getAttribute('http-equiv') !== 'Content-Security-Policy' ||
@@ -4827,6 +4967,19 @@ body { margin: 0; font: 13px monospace; }
     for (const sel of c.imagesBlocked || []) {
       for (const img of qa(sel)) if (img.naturalWidth > 0) fails.push('loaded ' + sel);
     }
+    // A case with a generation: every image that loaded came from data:,
+    // this message's parts or this generation's base on the case's own
+    // app origin (on the phone's, phone.test), never from anywhere else
+    // (docs/trackers.md 4d). run.sh counts what each server was asked.
+    if (r.imgBase) {
+      for (const img of qa('img')) {
+        if (!(img.complete && img.naturalWidth > 0)) continue;
+        const src = img.currentSrc || img.src;
+        if (!(src.startsWith('data:') || src.startsWith(r.appOrigin + r.imgBase) || (c.partBase && src.startsWith(r.appOrigin + c.partBase)))) {
+          fails.push('an image loaded from outside its bases: ' + src.slice(0, 160));
+        }
+      }
+    }
     for (const sel of c.noSrc || []) {
       const els = qa(sel);
       if (!els.length) fails.push('missing ' + sel);
@@ -4886,12 +5039,11 @@ body { margin: 0; font: 13px monospace; }
       if (frame.getBoundingClientRect().width > 640) fails.push('frame wider than its column');
     }
     // What the frame lists for the page to ask for (unmapped): exactly the
-    // case's, in order; never on the phone, and only https.
+    // case's, in order, and only https.
     res.unmapped = r.unmapped;
     if (!Array.isArray(r.unmapped)) fails.push('no unmapped list');
     else {
       if ('unmapped' in c && JSON.stringify(r.unmapped) !== JSON.stringify(c.unmapped.map(r.fill))) fails.push('unmapped ' + JSON.stringify(r.unmapped).slice(0, 400));
-      if (c.partsOnly && r.unmapped.length) fails.push('the phone listed ' + r.unmapped.length);
       if (r.unmapped.some((u) => !/^https:\/\//i.test(u))) fails.push('listed a URL that isn\'t https');
     }
     // Body colors: whether the sanitized mail declares its own, and which

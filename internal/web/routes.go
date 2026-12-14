@@ -209,10 +209,11 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/part/{account}/{msgid}/{n}/zip", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: time.Minute, Handler: handler((*Server).partZip)},
 	// The image proxy (img.go; docs/trackers.md, 4b): a generation's
 	// cached image, which never fetches, and the POST that loads a
-	// message's own images into it ({msgid} as for /body). Not on the
-	// phone until prefetch (4d).
-	{Method: "GET", Pattern: "/img/{account}/{gen}/{n}", Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).img)},
-	{Method: "POST", Pattern: "/img/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).imgLoad)},
+	// message's own images into it ({msgid} as for /body). On the phone
+	// since prefetch (4d), as on the desk: its frames have the desk's one
+	// image policy (docs/phone.md "As built: step 3b").
+	{Method: "GET", Pattern: "/img/{account}/{gen}/{n}", Phone: true, Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).img)},
+	{Method: "POST", Pattern: "/img/{account}/{msgid}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).imgLoad)},
 	// Waits on the Xapian lock up to notmuch.TagTimeout.
 	{Method: "POST", Pattern: "/tag", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).tag)},
 	{Method: "POST", Pattern: "/sync", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).syncNow)},

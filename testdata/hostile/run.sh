@@ -12,7 +12,9 @@
 # an https server mapped to remote.test (a remote image host that is not an
 # IP literal, not localhost, and https, so that only the frame's policy
 # refuses it; its /redirect/ would answer 302 to the harness origin's
-# /landed/, case 67; and the phone's https app origin). Loads harness.html
+# /landed/, case 67) and to phone.test (the phone listener's https
+# origin, another origin than remote.test's as on the phone, which
+# answers /img/ and /part/ as the harness origin does). Loads harness.html
 # in headless Chromium, or in
 # WebKitGTK (webkit.py; below), and it renders every case in cases.json
 # through web/static/mailframe.js, the file the app ships. Fails if
@@ -27,13 +29,15 @@
 #     one part (/part/personal/m%40hostile.test/harness-pixel.svg) and an
 #     image a case's or a page check's map names (cases.json, images.json:
 #     its own generation, a number it maps), or the https server for
-#     anything but that part (the phone's app origin, 68 and 76): so
-#     nothing remote loads (14, 38, 67, 72, 74, 75-79), no app endpoint is
+#     anything as remote.test, or as phone.test for anything but that part
+#     and an image a phone case's map names (its own generation, on the
+#     phone's origin and never the harness's): so nothing remote loads
+#     (14, 38, 67, 72, 74, 75-79 and the phone twins), no app endpoint is
 #     reached (30, 35: /status, /events; 67's /landed/), and no /img path
 #     outside a generation's own. The exception is pinned exactly: the
-#     probes of case 76 an engine's policy lets reach a server (Chromium
-#     matches a path source on the decoded path), each answered 404 as
-#     the app's routes answer a non-canonical path; and on thread paths
+#     probes of case 76 and 76-phone an engine's policy lets reach a server
+#     (Chromium matches a path source on the decoded path), each answered
+#     404 as the app's routes answer a non-canonical path; and on thread paths
 #     only the phone thread page the harness loads at its own and the
 #     phone's two navigations to one that isn't there (a row's tap, an
 #     archive's next thread), each a GET exactly as often as pinned,
@@ -142,7 +146,7 @@ ln -s "$root/web/static" "$tmp/site/static"
 printf ':root { --bg: #1e1e2e; --fg: #cdd6f4; --accent: #89b4fa; --selection: #45475a; color-scheme: dark; }\n' >"$tmp/site/theme.css"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
-  -addext subjectAltName=DNS:remote.test \
+  -addext subjectAltName=DNS:remote.test,DNS:phone.test \
   -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
 
 # Port 0: each server picks a free port and prints it. Both log every
@@ -337,23 +341,52 @@ port_of() {
 }
 port=$(port_of "$tmp/http.log")
 
-python3 -I -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" "$port" "$here/harness-pixel.svg" >"$tmp/https.log" 2>&1 <<'PY' &
-import functools, http.server, ssl, sys
-site, cert, key, port, pixel = sys.argv[1:6]
+python3 -I -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" "$port" "$here/harness-pixel.svg" "$here" >"$tmp/https.log" 2>&1 <<'PY' &
+import base64, functools, http.server, json, re, ssl, sys, threading
+site, cert, key, port, pixel, corpus = sys.argv[1:7]
+lock = threading.Lock()
+def log(line):
+    with lock:
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
 pixel = open(pixel, "rb").read()
+# The images a phone case may load, as the harness origin's: each
+# generation's mapped numbers (run.sh's checks hold each generation to
+# its own case's origin).
+served = {}
+for c in json.load(open(corpus + "/cases.json", encoding="utf-8")):
+    if c.get("gen"):
+        served.setdefault(c["gen"], set()).update(v for v in c.get("images", {}).values() if isinstance(v, int))
+GIF = base64.b64decode("R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==")
+PART = "/part/personal/m%40hostile.test/harness-pixel.svg"
 class H(http.server.SimpleHTTPRequestHandler):
+    # Every line names the Host it was asked as: remote.test is a remote
+    # host and must never be asked anything; phone.test is the phone's
+    # origin.
+    def log_message(self, fmt, *args):
+        log("%s - - [%s] %s host=%s" % (self.address_string(), self.log_date_time_string(), fmt % args,
+                                         (self.headers.get("Host") if getattr(self, "headers", None) else None) or "-"))
     def do_GET(self):
-        # The phone's app origin (68, 76): the one part, exactly; anything
-        # else under /part/ or /img/ is 404, as the app answers it.
+        # The phone's app origin (68, 69, 70, 76 and the twins): the one
+        # part, exactly, and an image a case maps under its generation, as
+        # phone.test only; anything else under /part/ or /img/ is 404, as
+        # the app answers it.
         if self.path.startswith(("/part/", "/img/")):
-            if self.path != "/part/personal/m%40hostile.test/harness-pixel.svg":
+            img = self.path.startswith("/img/")
+            m = re.fullmatch(r"/img/personal/([0-9a-f]{64})/(0|[1-9][0-9]{0,8})", self.path)
+            phone = (self.headers.get("Host") or "").split(":")[0] == "phone.test"
+            ok = phone and (bool(m and int(m.group(2)) in served.get(m.group(1), ())) if img else self.path == PART)
+            log("%s %s host=%s dest=%s answer=%d" % ("IMG" if img else "PART", self.path, self.headers.get("Host") or "-",
+                                                      self.headers.get("Sec-Fetch-Dest") or "-", 200 if ok else 404))
+            if not ok:
                 self.send_error(404)
                 return
+            body = GIF if img else pixel
             self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml")
-            self.send_header("Content-Length", str(len(pixel)))
+            self.send_header("Content-Type", "image/gif" if img else "image/svg+xml")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(pixel)
+            self.wfile.write(body)
             return
         # 67: a remote image that would redirect into the app origin.
         if self.path.startswith("/redirect/"):
@@ -388,7 +421,7 @@ if [[ $engine == chromium ]]; then
   "$chromium" --headless=new --disable-gpu --no-sandbox \
     --user-data-dir="$tmp/profile" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
-    --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
+    --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
     --virtual-time-budget=4800000 --log-net-log="$tmp/net.json" \
     --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
@@ -401,7 +434,7 @@ if [[ $engine == chromium ]]; then
   "$chromium" --headless=new --disable-gpu --no-sandbox \
     --user-data-dir="$tmp/profile-workers" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
-    --host-resolver-rules="MAP remote.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
+    --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --timeout=150000 --log-net-log="$tmp/net-workers.json" \
     --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log" || {
     echo "run.sh: chromium failed (workers)" >&2; tail -n 20 "$tmp/chromium-workers.log" >&2; exit 1; }
@@ -448,7 +481,8 @@ PY
   grep -qx "dns listening" "$tmp/dns.log" || { echo "run.sh: the DNS recorder did not start" >&2; cat "$tmp/dns.log" >&2; exit 2; }
   dns_alive probe-before.pneu-harness.invalid
   # The recording proxy: every request line is logged; only a CONNECT to
-  # remote.test:<https port> is tunnelled, to the https server.
+  # remote.test:<https port> or phone.test:<https port> is tunnelled, to
+  # the https server.
   python3 -I -u - "$sport" >"$tmp/proxy.log" 2>&1 <<'PY' &
 import http.server, select, socket, sys, threading
 sport = sys.argv[1]
@@ -466,7 +500,7 @@ class P(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_OPTIONS = refuse
     def do_CONNECT(self):
         log("PROXY CONNECT %s" % self.path)
-        if self.path != "remote.test:" + sport:
+        if self.path not in ("remote.test:" + sport, "phone.test:" + sport):
             self.send_error(403)
             return
         up = socket.create_connection(("127.0.0.1", int(sport)))
@@ -666,16 +700,17 @@ if engine == "chromium":
             urls |= set(re.findall(r'"url":"([^"]+)"', text))
 else:
     urls = set(wk.get("requests", []))
-    # The proxy saw everything that left for another host: only the tunnel
-    # to remote.test may appear, and no name may have been looked up.
+    # The proxy saw everything that left for another host: only the tunnels
+    # to remote.test and phone.test may appear, and no name may have been
+    # looked up.
     for line in proxy_log.splitlines():
-        if line.startswith("PROXY ") and line != "PROXY CONNECT remote.test:" + sport:
+        if line.startswith("PROXY ") and line not in ("PROXY CONNECT remote.test:" + sport, "PROXY CONNECT phone.test:" + sport):
             urls.add("proxy://" + line.split(" ", 2)[-1].replace("http://", "").split("/")[0])
     for line in dns_log.splitlines():
         if line.startswith("QUERY "):
             urls.add("dns://" + line[6:])
 browser = re.compile(r"(^|\.)(google\.com|googleapis\.com|gvt1\.com|gstatic\.com)$")
-expected = {f"127.0.0.1:{port}", f"remote.test:{sport}"}
+expected = {f"127.0.0.1:{port}", f"remote.test:{sport}", f"phone.test:{sport}"}
 page, background = set(), set()
 for u in urls:
     parts = urlsplit(u)
@@ -740,8 +775,11 @@ if len(set(gens)) != len(gens):
 # reaches the server as sent and is 404 there: img.go answers only the
 # canonical path, and the harness answers only the one part's exact
 # spelling. Pinned exactly, per engine: a change either way fails.
+# 76-phone is the same probes on the phone's https origin (phone.test),
+# its image base and part prefix both (docs/trackers.md 4d), pinned the
+# same way on the https server.
 c76 = next(c for c in cases if c["id"] == "76-img-prefix")
-p76 = next(c for c in cases if c["id"] == "76-phone-part-prefix")
+p76 = next(c for c in cases if c["id"] == "76-phone-img-prefix")
 def fill76(c, t):
     g = c["gen"]
     return t.replace("{gen}", g).replace("{sibling}", g[:63] + ("1" if g[63] == "0" else "0"))
@@ -755,67 +793,71 @@ ADMITTED = {
     "webkit": ["/img/personal/{gen}/%", "/img/personal/{gen}/..%2F..%2F..%2Fstatus", "/img/personal/{gen}/..%2F..%2F..%2Fstatus",
                "/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus"],
 }[engine]
-ADMITTED_PHONE = {
-    "chromium": ["/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test%2Fx/harness-pixel.svg",
-                 "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus", "/part/personal%2Fm%40hostile.test/harness-pixel.svg"],
-    "webkit": ["/part/personal/m@hostile.test/harness-pixel.svg", "/part/personal/m%40hostile.test/..%2F..%2F..%2Fstatus"],
-}[engine]
+ADMITTED_PHONE = ADMITTED
 admitted = Counter(fill76(c76, t) for t in ADMITTED)
-admitted_phone = {fill76(p76, t) for t in ADMITTED_PHONE}
+admitted_phone = Counter(fill76(p76, t) for t in ADMITTED_PHONE)
 lines = [l.split() for l in http_log.splitlines() if l.startswith(("IMG ", "PART "))]
-# Each pinned probe reaches the server as often as pinned, and nothing
+plines = [l.split() for l in https_log.splitlines() if l.startswith(("IMG ", "PART "))]
+# Each pinned probe reaches its server as often as pinned, and nothing
 # else is refused.
-refused = Counter(l[1] for l in lines if l[-1] == "answer=404")
-for l in lines:
-    if l[-1] == "answer=404":
-        print("note: 76's probe reached the server and was refused:", l[1])
-if refused != admitted:
-    ok = False
-    print("FAIL /img and /part paths answered 404 differ from", engine + "'s pinned 76 probes, counts included:")
-    for x in sorted(set(refused) | set(admitted)):
-        if refused[x] != admitted[x]:
-            print("    %s: %d requests, want %d" % (x, refused[x], admitted[x]))
+for name, got_lines, want in (("the harness origin", lines, admitted), ("phone.test", plines, admitted_phone)):
+    refused = Counter(l[1] for l in got_lines if l[-1] == "answer=404")
+    for l in got_lines:
+        if l[-1] == "answer=404":
+            print("note: a 76 probe reached %s and was refused: %s" % (name, l[1]))
+    if refused != want:
+        ok = False
+        print("FAIL /img and /part paths %s answered 404 differ from %s's pinned probes, counts included:" % (name, engine))
+        for x in sorted(set(refused) | set(want)):
+            if refused[x] != want[x]:
+                print("    %s: %d requests, want %d" % (x, refused[x], want[x]))
+# The https server's /img and /part are the phone's origin's: asked as
+# phone.test, never as remote.test.
+for l in plines:
+    if l[2] != "host=phone.test:" + sport:
+        ok = False
+        print("FAIL the https server's /img or /part asked as another host:", " ".join(l))
 # The images served, per generation and so per case or page check (each
-# generation is one's own): each number requested exactly as often as its
-# owner expects, engine overrides applied: imgRequests (cases.json) or
-# requests (images.json), number to count, else every number it maps or
-# serves once. So one case's image asked for by another, or asked twice,
-# is a failure, as is one that never loads.
+# generation is one's own), on its owner's origin (a phone case's on
+# phone.test, every other on the harness origin): each number requested
+# exactly as often as its owner expects, engine overrides applied:
+# imgRequests (cases.json) or requests (images.json), number to count,
+# else every number it maps or serves once. So one case's image asked
+# for by another, or asked twice, or on the other origin, is a failure,
+# as is one that never loads.
 def merged(c):
     return {**c, **c.get("engines", {}).get(engine, {})}
 want_img = {}
 for c in map(merged, cases):
     if c.get("gen"):
         nums = {v for v in c.get("images", {}).values() if isinstance(v, int)}
-        want_img[c["gen"]] = (c["id"], Counter({int(k): v for k, v in c["imgRequests"].items()}) if "imgRequests" in c else Counter(nums))
+        server = "phone.test" if c.get("appOrigin") == "https" else "harness"
+        want_img[(server, c["gen"])] = (c["id"], Counter({int(k): v for k, v in c["imgRequests"].items()}) if "imgRequests" in c else Counter(nums))
 for k, v in json.load(open(os.path.join(os.path.dirname(cases_path), "images.json"), encoding="utf-8")).items():
     v = merged(v)
-    want_img[v["gen"]] = (k, Counter({int(n): c for n, c in v["requests"].items()}) if "requests" in v else Counter(v["serve"]))
+    want_img[("harness", v["gen"])] = (k, Counter({int(n): c for n, c in v["requests"].items()}) if "requests" in v else Counter(v["serve"]))
 got_img = {}
-for l in lines:
-    m = re.fullmatch(r"/img/personal/([0-9a-f]{64})/(0|[1-9][0-9]*)", l[1])
-    if l[0] == "IMG" and l[-1] == "answer=200" and m:
-        got_img.setdefault(m.group(1), Counter())[int(m.group(2))] += 1
-for g in sorted(set(want_img) | set(got_img)):
-    owner, want = want_img.get(g, ("no case", Counter()))
-    got = got_img.get(g, Counter())
+for server, got_lines in (("harness", lines), ("phone.test", plines)):
+    for l in got_lines:
+        m = re.fullmatch(r"/img/personal/([0-9a-f]{64})/(0|[1-9][0-9]*)", l[1])
+        if l[0] == "IMG" and l[-1] == "answer=200" and m:
+            got_img.setdefault((server, m.group(1)), Counter())[int(m.group(2))] += 1
+for key in sorted(set(want_img) | set(got_img)):
+    owner, want = want_img.get(key, ("no case", Counter()))
+    got = got_img.get(key, Counter())
     if +got != +want:
         ok = False
-        print("FAIL /img requests of %s (%s): %s, want %s" % (owner, g[:12], dict(sorted(got.items())), dict(sorted((+want).items()))))
+        print("FAIL /img requests of %s (%s on %s): %s, want %s" % (owner, key[1][:12], key[0], dict(sorted(got.items())), dict(sorted((+want).items()))))
 stray = [p for p in requested(http_log)
          if (p if p.startswith("/t/") else p.split("?")[0]) not in harness and not p.startswith(("/web/static/", "/static/", "/img/", "/part/"))]
 # A thread path by any method but GET.
 stray += [m + " " + p for m, p in requests_of(http_log) if p.startswith("/t/") and m != "GET"]
-# The https server: the part the phone's app origin serves (68, 76), and
-# 76's phone probes its policy admits, which are 404, each once.
-https_ok = {"/part/personal/m%40hostile.test/harness-pixel.svg"} | admitted_phone
-https_got = requested(https_log)
-stray += ["https " + p for p in https_got if p not in https_ok]
-https_n = Counter(https_got)
-wrong = ["%s: %d" % (p, https_n[p]) for p in sorted(admitted_phone) if https_n[p] != 1]
-if wrong:
-    ok = False
-    print("FAIL 76's phone probes", engine, "admits reached the https server other than once:", wrong)
+# The https server: nothing as remote.test, a remote host (no remote
+# image loads, the phone's included); as phone.test, the phone's app
+# origin, only /img and /part, counted above.
+https_reqs = [(m.group(2), m.group(3)) for m in re.finditer(r'"([A-Z]+) (\S+) HTTP/[\d.]+" .*? host=(\S+)', https_log)]
+https_got = [p for p, _ in https_reqs]
+stray += ["https as %s %s" % (h, p) for p, h in https_reqs if h != "phone.test:" + sport or not p.startswith(("/img/", "/part/"))]
 if stray:
     ok = False
     print("FAIL unexpected requests to the harness servers:")

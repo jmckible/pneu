@@ -331,8 +331,10 @@ func TestRouteTable(t *testing.T) {
 		if part != (partRoute || imgRoute) || (rt.Dest == DestImage) != imgRoute {
 			t.Errorf("%s: part-sandbox off the part and image routes, or DestImage off the image route", key)
 		}
-		if imgRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], rasterTypes) || rt.Phone || rt.Location != LocNone) {
-			t.Errorf("%s: the four raster types under part-sandbox, errors as data, off the phone, no redirect", key)
+		// On the phone since 4d, as on the desk, and never a page there:
+		// no HomeScreen, no PhoneOnly.
+		if imgRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], rasterTypes) || !rt.Phone || rt.PhoneOnly || rt.HomeScreen || rt.Location != LocNone) {
+			t.Errorf("%s: the four raster types under part-sandbox, errors as data, on the phone as on the desk, no redirect", key)
 		}
 		if rt.Local != (slices.Contains([]string{"/open", "/theme.css", "/events"}, rt.Pattern) || rt.ClientOnly) {
 			t.Errorf("%s: Local %v", key, rt.Local)

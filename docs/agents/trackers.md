@@ -121,8 +121,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   anything, and `DestImage` in `Checker.Check` holds every answer below
   400 to a whole 200 raster under `part-sandbox` to an image destination,
   and every error to `text/plain` under `data`.
-  Neither `/img` route has `Phone: true`, and the phone's `/body` sends
-  none of `gen`, `state`, `images`, `failed` until 4d.
+  Both `/img` routes have `Phone: true` (4d), and nothing else of the
+  phone's differs: on the listener `GET` is still an image load only
+  (a `none` navigation and `HEAD` refused), `POST` a same-origin
+  mutation with the listener's Origin and cookie, and `/body` sends
+  `gen`, `state`, `images`, `failed` there as on the desk. `Checker`
+  with `Phone` holds `/img` to `DestImage` exactly as without.
 - `POST /img` takes a URL only if it occurs whole in the frame's own
   content (the body's `html`, or an `analyze` attachment `partView`
   renders as `html` or `markdown`, never the body's part), as written or
@@ -141,18 +145,26 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   srcset candidate beside a src that isn't remote, CSS `url()` and
   image-set candidates the filter kept (comments aside, never
   `@font-face`); never a CSS string that is text (`content`'s), a
-  `<source>`'s, a `<div src>` or anything on the phone.
-- `cspFor` names this frame's image base, this message's part prefix and
-  `data:`: never a scheme source or a host, and a prefix that doesn't
-  validate (`imgBaseFor`, `partBaseFor`) names nothing, on the desk too.
+  `<source>`'s or a `<div src>`. The phone is the desk here (4d): there
+  is no second policy, no `partsOnly`, and none may come back.
+- `cspFor(origin, imgBase, partBase)` names this frame's image base,
+  this message's part prefix and `data:`, on the page's own origin (the
+  listener's on the phone): never a scheme source or another host, and a
+  prefix that doesn't validate (`imgBaseFor`, `partBaseFor`) names
+  nothing, on the desk too. An attachment's frame takes an image base,
+  a map, a control and an ask only once `partBaseFor` has taken the
+  prefix its link gave (viewer.js `frameScope`, D13).
   A path source is no segment boundary in either engine (Chromium
   compares the whole path decoded, as a prefix: hostile 76), so the
   routes under `/img/` and `/part/` are the wall for what it admits:
   `GET /img` serves only its canonical path, and neither may redirect.
-- The page asks by itself only for `legacy` and `evicted`, never where it
-  was rendered held, with `auto`; a click asks with `retry`; an
-  attachment's frame only on a click. A `/body` without `gen` (the phone,
-  no store) means no image base, no ask and no control.
+- The page asks by itself, with `auto`, for `legacy`, `evicted` and
+  `pending` (the last only joins what the pass has in flight, and the
+  server starts nothing for it), never for `held` or `scanned`, never
+  where it was rendered held; a click asks with `retry`; an attachment's
+  frame only on a click. The phone's page asks as the desk's does. A
+  `/body` without `gen` (no store) means no image base, no ask and no
+  control.
 - Link cleaning is mailframe.js's `cleanLink` and nothing else's, in the
   fixed order: unwrap (at most twice), strip, recheck with the consumer's
   own `ok`. A value is decoded once, never twice. Strip works on the

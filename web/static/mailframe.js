@@ -49,12 +49,12 @@
   // the message has no business making. Never a scheme source: the desk's
   // app origin, loopback and the LAN are plain http, the phone's is https,
   // and either would let the message's CSS reach them, or any host it
-  // chose. An empty base names nothing: data: alone.
-  //
-  // partsOnly is the phone's frame (docs/phone.md, "Mail on an HTTPS
-  // origin"): until 4d it names no image base, whatever it is given.
-  function cspFor(origin, imgBase, partBase, partsOnly) {
-    var img = 'img-src ' + (imgBase && !partsOnly ? origin + imgBase + ' ' : '') + (partBase ? origin + partBase + ' ' : '') + 'data:';
+  // chose. An empty base names nothing: data: alone. The desk and the
+  // phone alike (docs/trackers.md 4d, "The phone"): the phone's origin is
+  // its listener's, https://<name>:<port>, and a path source under it
+  // names no other host.
+  function cspFor(origin, imgBase, partBase) {
+    var img = 'img-src ' + (imgBase ? origin + imgBase + ' ' : '') + (partBase ? origin + partBase + ' ' : '') + 'data:';
     return "default-src 'none'; " + img + "; style-src 'unsafe-inline'; font-src data:";
   }
 
@@ -80,9 +80,8 @@
   function partBaseFor(raw, origin) {
     return stableBase(raw, PART_BASE_OK, origin);
   }
-  // partsOnly (the phone, until 4d): no image base at all.
-  function imgBaseFor(raw, origin, partsOnly) {
-    return partsOnly ? '' : stableBase(raw, IMG_BASE_OK, origin);
+  function imgBaseFor(raw, origin) {
+    return stableBase(raw, IMG_BASE_OK, origin);
   }
 
   // imgBaseOf is the image base a map's own values name, for the page to
@@ -1327,7 +1326,7 @@
     if (!isRemote(url, ctx)) return null;
     var path = mappedPath(ctx.images, ctx.imgBase, url);
     if (path) return path;
-    if (list && !ctx.partsOnly && askable(url) && !ctx.unmappedSeen[url] && ctx.unmapped.length < ctx.unmappedMax) {
+    if (list && askable(url) && !ctx.unmappedSeen[url] && ctx.unmapped.length < ctx.unmappedMax) {
       ctx.unmappedSeen[url] = true;
       ctx.unmapped.push(url);
     }
@@ -1528,9 +1527,8 @@
     var ctx = {
       cids: cids, origin: origin, base: base, parts: parts,
       partBase: partBaseFor(opts.partBase, origin),
-      imgBase: imgBaseFor(opts.imgBase, origin, !!opts.partsOnly),
+      imgBase: imgBaseFor(opts.imgBase, origin),
       images: opts.images !== null && typeof opts.images === 'object' ? opts.images : null,
-      partsOnly: !!opts.partsOnly,
       unmapped: [], unmappedSeen: Object.create(null), // mapImages: what the page may ask for
       // trackeval counts every one (listAll); the page asks for 100 at most.
       unmappedMax: opts.listAll === true ? Infinity : UNMAPPED_MAX,
@@ -1563,7 +1561,7 @@
       head = doc.createElement('head');
       root.insertBefore(head, root.firstChild);
     }
-    var csp = cspFor(origin, ctx.imgBase, ctx.partBase, ctx.partsOnly);
+    var csp = cspFor(origin, ctx.imgBase, ctx.partBase);
     function meta(attr, name, content) {
       var m = doc.createElement('meta');
       setAttr.call(m, attr, name);
@@ -1696,8 +1694,6 @@
   //                      it is this followed by a canonical decimal.
   //                      Missing or invalid (imgBaseFor), nothing is mapped
   //                      and no image source is named.
-  //   opts.partsOnly     the phone's frame: this message's parts and data:
-  //                      only, imgBase ignored and nothing listed (cspFor)
   //   opts.partBase      this message's part prefix, e.g.
   //                      '/part/personal/' + encodeURIComponent(msgid) + '/'
   //                      (matching the server's url.PathEscape). Narrows
@@ -1715,8 +1711,7 @@
   //                      Missing or malformed: the light sheet.
   // unmapped is the distinct remote https URLs, at most 2,048 bytes and 100
   // of them, in document order, that would load as an image and the map
-  // doesn't hold: what the page may ask the server for (none with
-  // partsOnly). colors
+  // doesn't hold: what the page may ask the server for. colors
   // when it declares its own background or text color; sheet when the frame
   // renders as the light sheet (colors, or no usable theme), which is also
   // the frame's class. action is the message's declared JSON-LD action,
@@ -1767,9 +1762,11 @@
   Pneu.assembleMailDocument = assemble;
   // The page's half of the image map (app.js, viewer.js): the base its
   // values name, what to ask for, the control's words, the POST batches.
+  // partBaseFor is the viewer's: a frame gets its image base, control and
+  // ask only once this has taken its part prefix (docs/trackers.md 4d, D13).
   Pneu.mailImages = Object.freeze({
     imgBaseOf: imgBaseOf, imagesToAsk: imagesToAsk, imagesLabel: imagesLabel, imageBatches: imageBatches,
-    keepFinal: keepFinal,
+    keepFinal: keepFinal, partBaseFor: partBaseFor,
   });
   Pneu.MAILFRAME_SANDBOX = SANDBOX;
 })(this);

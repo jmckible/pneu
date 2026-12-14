@@ -83,19 +83,18 @@ here does, and a new area rule goes there, not here.
   in Chromium and in WebKit (the phone's engine): `go test -count=1 ./testdata/hostile`
   runs both, WebKit headless in namespaces of its own that reach nothing but
   its loopback (testdata/hostile/README.md), and skips an engine that isn't
-  installed. On the desk a mail frame's `img-src` is this message's
-  parts, this frame's generation of the image cache (`/img/<account>/<gen>/`)
-  and `data:`, never a scheme source; a remote image loads only through
-  the server's map (`opts.images`, docs/trackers.md 4c), and a prefix
-  that isn't valid names nothing, on the desk too. A page on the phone
-  listener renders every mail frame
-  parts-only (`Page.PartsOnly`, `data-images="parts"`, mailframe.js
-  `partsOnly`): `img-src` this message's parts and `data:`, no `https:`, no
-  image control, the origin the listener's own (`Server.origin`), never a
-  scheme source (docs/phone.md "As built: step 3a"). An attachment's frame
-  names its own message's parts, from its server-rendered link, on the
-  desk too; with no valid prefix the phone's names `data:` alone, never
-  `/part/`. The corpus records a check an engine can't run as skipped,
+  installed. A mail frame has one policy, on the desk and the phone
+  listener alike (docs/trackers.md 4d): `img-src` this message's parts,
+  this frame's generation of the image cache (`/img/<account>/<gen>/`)
+  and `data:`, on the page's own origin (the listener's on the phone,
+  `Server.origin`), never a scheme source nor another host; a remote
+  image loads only through the server's map (`opts.images`,
+  docs/trackers.md 4c), and a prefix that isn't valid names nothing. An
+  attachment's frame names its own message's parts, from its
+  server-rendered link, and gets an image base, a control and an ask
+  only once mailframe.js's `partBaseFor` has taken that prefix; with no
+  valid prefix it names `data:` alone, never `/part/` nor `/img/`
+  (viewer.js `frameScope`). The corpus records a check an engine can't run as skipped,
   never passed; run.sh pins each engine's exact inventory of skipped
   (case, check) pairs and fails any case with a recorded failure.
 - Attachments (docs: SPEC.md, Thread page): the server picks each one's viewer

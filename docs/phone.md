@@ -322,14 +322,36 @@ message make the browser fetch any path of pneu itself, and any other
 service on the machine's name, with the session cookie attached. The URL
 filter checks only the first URL, so a redirect reaches the same places.
 
-- **On the phone a mail frame loads this message's parts and `data:`, and
-  nothing else.** No remote images, and no click-to-load, which would need
-  the same `https:`. The frame's policy is built from the listener's
-  origin, and a test holds that the phone's never contains a scheme
-  source.
-- Remote images come to the phone with the image proxy (PLAN.md, Later),
-  which fetches server-side and narrows `img-src` to the app origin
-  everywhere. Not before.
+- **On the phone a mail frame loads this message's parts, this frame's
+  generation of the image cache and `data:`, and nothing else**: the
+  desk's one policy since docs/trackers.md 4d, built from the listener's
+  origin. Until 4d it was parts and `data:` alone (no remote images, no
+  click-to-load); the image proxy is what changed that, as this section
+  said it would.
+- **What an HTTPS frame may name, and why a message still can't aim the
+  cookie.** Every source is a path on the listener's own origin, never a
+  scheme (`https:`) nor another host, which a node test holds for every
+  combination of valid and invalid bases on both origins. A message
+  never writes a path that reaches the server: a remote URL loads only
+  as the value the server's map gives it (mailframe.js `mappedPath`: an
+  own property, under this frame's base, a canonical number), a URL of
+  the app's own origin is dropped before mapping, and the two prefixes
+  are validated (`imgBaseFor`, `partBaseFor`) before they're named. What
+  an engine admits beyond them (a percent-escaped slash or dot segment
+  under a prefix: Chromium matches a path source on the decoded path)
+  reaches only `GET /img/{account}/{gen}/{n}` or `/part`, both of which
+  answer only their canonical spelling and 404 the rest, never a
+  redirect; the corpus pins those probes per engine on the https origin
+  too (76-phone). On the listener `GET /img` is admitted only as an
+  image (`Sec-Fetch-Dest: image`), and `POST /img` only as a same-origin
+  mutation with the listener's Origin and the session cookie.
+- **What the phone tells a sender.** Mail the cache already holds tells
+  no sender anything, on the phone as on the desk. Opening old mail
+  (legacy) or mail whose images were evicted asks the server to fetch
+  them from the page by itself, so the sender learns when it was opened
+  (docs/trackers.md decision 8); mail still in its prefetch pass
+  (pending) asks too, which only joins the fetches already in flight.
+  That holds on the phone now as it does on the desk.
 - **`/part` on the phone is never active and never framed:** a PDF is an
   attachment under `part-sandbox`, not the desk's one unsandboxed frame;
   the same holds for a range request and for a direct navigation to the
@@ -1090,6 +1112,12 @@ step that adds them will.
   phone's policy never names a scheme source but `data:`, and the corpus
   holds the page, the viewer and the frames to it in both engines. The
   desk's and a peer's pages and frames are unchanged, and pinned so.
+  *Replaced by docs/trackers.md 4d (2026-12-14):* the phone's frames
+  now have the desk's one image policy and its map, control and ask;
+  `Page.PartsOnly`, `data-images="parts"` and `partsOnly` are deleted.
+  What stays from here: the policy's origin is the listener's own, and
+  an attachment's frame with no valid prefix names `data:` alone (and
+  now has no image base, control or ask either, on the desk too).
 - **`/part` on the phone serves a PDF as an attachment under
   `part-sandbox`,** for a fetch, a range, a navigation, a frame or an
   embed request alike: the request's shape never chooses the class.
@@ -1275,6 +1303,18 @@ phone's handler, and `TestPhoneAffirmative` shows a route added without
 - **`/t/{account}/{thread}`, `/body/…`, `/part/…` and its `/zip` listing:**
   the thread page and the reads its script and the attachment viewer make.
   `/part` keeps step 3a's rules (a PDF a sandboxed attachment).
+- **`GET /img/{account}/{gen}/{n}` and `POST /img/{account}/{msgid}`**
+  (since docs/trackers.md 4d): the phone's frames have the desk's image
+  policy, so its pages ask for a message's remote images and load them
+  from the cache as the desk's do. `GET` is an image load only (any
+  other `Sec-Fetch-Dest`, a `none` navigation included, is refused, as
+  are `same-site` and `cross-site`), on the canonical path only, never
+  partial and never a redirect; `HEAD` answers 405, since only pages,
+  versioned static files, parts and the Home Screen's routes take one
+  there and nothing of ours HEADs an image. `POST` is a same-origin
+  mutation with the listener's Origin and the session cookie, like
+  `POST /tag`. `/body` sends a message's image fields (`gen`, `state`,
+  `images`, `failed`) on the phone as on the desk.
 - **`/static/`:** the page's scripts, stylesheet and favicon.
 - **`/events`:** the server's hub itself, as designed. Each of its writes
   gets the listener's write timeout of its own (`web.PhoneWriteWait`,
@@ -1339,7 +1379,8 @@ writer gives, refusals before the guard included, is checked with
 `Checker{Phone: true}` and the listener's origin.
 
 **The page on the phone** (`Page.Phone`, `data-phone`): the listener's
-origin from `Server.origin`, parts-only frames (3a), no theme link,
+origin from `Server.origin`, parts-only frames (3a; since
+docs/trackers.md 4d, the desk's one image policy), no theme link,
 `resume.js`, and the desk's markup otherwise. The desk's and a peer's
 pages are byte for byte as before (the hostile harness's checked-in pages
 still match).

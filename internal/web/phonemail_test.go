@@ -203,8 +203,8 @@ func TestPhonePart(t *testing.T) {
 
 var attachLinkRE = regexp.MustCompile(`<a href="(/part/[^"]+)"( target="_blank" rel="noopener"| download="[^"]*")(?: data-view="([a-z]+)")?>`)
 
-// The phone's thread page: its frames are parts-only (data-images, read
-// by app.js), it runs in the listener's origin, and every attachment's
+// The phone's thread page: it runs in the listener's origin, with no mode
+// for its frames (no data-images: the desk's one image policy, 4d), and every attachment's
 // link agrees with what /part serves the phone: inline exactly when the
 // answer is, never the PDF viewer, never part-pdf. The desk's and a
 // peer's pages are unchanged.
@@ -217,7 +217,7 @@ func TestPhoneThreadAttachments(t *testing.T) {
 	if w.Code != 200 || w.Header().Get(PolicyHeader) != "phone-app" {
 		t.Fatalf("phone thread: %d %v", w.Code, w.Header())
 	}
-	if !strings.Contains(page, `<body data-images="parts" data-origin="`+phoneOrigin+`"`) {
+	if !strings.Contains(page, `<body data-origin="`+phoneOrigin+`"`) || strings.Contains(page, "data-images") {
 		t.Fatalf("phone thread body: %s", page[strings.Index(page, "<body"):][:200])
 	}
 	if strings.Contains(page, `data-view="pdf"`) || !strings.Contains(page, `<a href="`+survey1+`5" download="survey.pdf">survey.pdf</a>`) {

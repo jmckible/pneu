@@ -17,8 +17,8 @@ import (
 
 // The image proxy's routes (docs/trackers.md, 4b): GET /img serves what
 // the store holds and never fetches; POST /img loads a message's own
-// images into it. Neither is on the phone until 4d. Nothing here logs a
-// URL, a request's body or a fetch's error: a category at most.
+// images into it. Both are on the phone as on the desk (4d). Nothing here
+// logs a URL, a request's body or a fetch's error: a category at most.
 
 const (
 	// maxImgBody bounds POST /img's body; maxImgURLs its URLs, each at most
@@ -255,7 +255,7 @@ func (s *Server) imgStateAt(acct notmuch.Account, m *notmuch.Message, gen string
 	return s.Images.State(acct.Name, gen, holdImages(m.Tags), newest)
 }
 
-// bodyImages are /body's image fields on the desk (docs/trackers.md,
+// bodyImages are /body's image fields, desk and phone (docs/trackers.md,
 // "Settled"): the body's generation, its state, and its maps, both empty
 // when held, whatever the cache holds.
 type bodyImages struct {
