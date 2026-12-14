@@ -1739,7 +1739,6 @@ body[data-phone] #bar .ico { flex: none; width: 22px; height: 22px; }
 body[data-phone] #bar :is(.find, .resync) { justify-content: center; padding: 0; color: var(--accent); }
 body[data-phone] #bar .views { min-width: 0; flex: 0 1 auto; font-weight: 600; }
 body[data-phone] #bar .views .nm { overflow: hidden; text-overflow: ellipsis; }
-body[data-phone] #bar .back { color: var(--accent); gap: 3px; padding-left: 2px; }
 /* The sync line, quiet, between: what the tube's foot says on the desk. */
 body[data-phone] #bar .line {
   flex: 1 1 0;
@@ -1887,27 +1886,201 @@ body[data-phone] .fold > a::after {
   body[data-phone] .row:hover { background: transparent; }
 }
 
-/* The thread: the strip along the bottom, in the thumb's reach, as icons
-   (docs/inbox.md "3. Icons on the phone"; the set is base.html
-   phone-icons). The thread's level is in the accent; Star is filled once
-   the thread is starred, as an Unstar item in a sheet is. */
-body[data-phone] main.thread { padding: 4px 8px calc(var(--strip-h) + 33vh); margin: 0 auto; }
-body[data-phone] main.thread > h1 { font-size: var(--t-body); line-height: var(--lh-body); }
-body[data-phone] main.thread > h1 > .attn { float: none; display: block; margin: 4px 0 0; line-height: normal; }
-body[data-phone] article.message { scroll-margin-top: calc(var(--top) + 8px); }
-body[data-phone] article.message > header { min-height: 44px; }
-body[data-phone] article.message.collapsed > header { grid-template-columns: 100px minmax(0, 1fr) auto; padding: 12px 0; }
-body[data-phone] .attachments a { display: inline-block; padding: 10px 0; }
-body[data-phone] #strip {
+/* The thread (docs/phone-native.md, "A thread" and "The thread, the
+   sheets, the toast, the dialogs"): Back alone, round, floating at the
+   top left; the subject as the title, its level a capsule under it; each
+   message a card on the grouped ground, a monogram, the sender's name,
+   "to" and the time, no address; the actions in a capsule floating above
+   the home indicator, as icons (the set is base.html phone-icons; the
+   level in the accent, a starred thread's star filled). The status bar's
+   band is opaque in the page's ground, and under Back and above the
+   strip the page fades into it. A mail body that brings no colours
+   paints its card's (app.js surfaceHex reads the card's background, so
+   --card stays an opaque #rrggbb); one that brings its own is the
+   off-white sheet, inset in the card. */
+body[data-phone]:has(main.thread) {
+  /* The monogram's grey, as iOS's contacts draw one with no photo. */
+  --monogram: linear-gradient(#a8adb9, #848995);
+  --monogram-ink: #ffffff;
+  --top: calc(env(safe-area-inset-top) + 50px);
+  padding-top: calc(env(safe-area-inset-top) + 56px);
+  background: var(--group);
+}
+:root[data-phone]:has(main.thread) { scroll-padding-top: calc(env(safe-area-inset-top) + 58px); background: var(--group); }
+body[data-phone]:has(main.thread) #bar {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
+  z-index: 5;
+  height: auto;
+  margin: 0;
+  padding: calc(env(safe-area-inset-top) + 6px) calc(12px + env(safe-area-inset-right)) 0 calc(12px + env(safe-area-inset-left));
+  background: none;
+  border: 0;
+  pointer-events: none;
+}
+body[data-phone]:has(main.thread) #bar :is(.line, .find, .resync) { display: none; }
+body[data-phone] #bar .back {
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+  color: var(--fg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border-radius: 50%;
+  box-shadow: var(--float-shadow);
+  pointer-events: auto;
+}
+body[data-phone] #bar .back:active { background: var(--selection); }
+body[data-phone] #bar .back .ico { width: 24px; height: 24px; }
+body[data-phone]:has(main.thread)::before,
+body[data-phone]:has(main.thread)::after {
+  content: "";
+  position: fixed;
   z-index: 4;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+body[data-phone]:has(main.thread)::before {
+  top: 0;
+  height: calc(env(safe-area-inset-top) + 64px);
+  background: linear-gradient(var(--group) env(safe-area-inset-top), color-mix(in srgb, var(--group) 80%, transparent) calc(env(safe-area-inset-top) + 24px), transparent);
+}
+body[data-phone]:has(main.thread)::after {
+  bottom: 0;
+  height: calc(var(--float) + var(--strip-h) + 32px);
+  background: linear-gradient(transparent, color-mix(in srgb, var(--group) 86%, transparent) 55%, var(--group));
+}
+/* An account with something to say, a card under Back. */
+body[data-phone]:has(main.thread) #accounts { position: static; margin: 0 12px 8px; padding: 10px 14px; background: var(--card); border: 0; border-radius: var(--r-card); }
+
+body[data-phone] main.thread { padding: 0 12px calc(var(--float) + var(--strip-h) + 33vh); margin: 0 auto; }
+body[data-phone] main.thread > h1 { margin: 8px 4px 12px; font-size: var(--t-title2); line-height: var(--lh-title2); font-weight: 700; color: var(--fg); }
+body[data-phone] main.thread > h1 > .attn {
+  float: none;
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 8px 0 0;
+  padding: 3px 10px;
+  font-size: var(--t-foot);
+  line-height: var(--lh-foot);
+  font-weight: 600;
+  color: var(--l2);
+  background: var(--fill);
+  border-radius: 999px;
+}
+body[data-phone] main.thread > h1 > .attn[data-level="now"] { color: var(--fg); }
+body[data-phone] main.thread[data-changed] > h1::before { float: none; display: block; margin: 0 0 4px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 400; color: var(--l2); }
+body[data-phone] main.thread > .day { justify-content: center; margin: 16px 0 8px; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
+body[data-phone] main.thread > h1 + .day { margin-top: 4px; }
+body[data-phone] main.thread > .day::before,
+body[data-phone] main.thread > .day::after { content: none; }
+
+body[data-phone] article.message,
+body[data-phone] article.message:not(.collapsed) {
+  --tile: var(--card);
+  margin: 0 0 8px;
+  border: 0;
+  border-radius: var(--r-card);
+  box-shadow: none;
+  scroll-margin-top: calc(var(--top) + 8px);
+}
+body[data-phone] article.message.collapsed:hover { background: var(--tile); }
+body[data-phone] article.message > header,
+body[data-phone] article.message.collapsed > header {
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 0 10px;
+  min-height: 44px;
+  margin: 0 14px;
+  padding: 14px 0 12px;
+  color: var(--l2);
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] article.message.collapsed > header { padding: 10px 0; }
+body[data-phone] article.message:not(.collapsed) > header { border-bottom: 0; }
+body[data-phone] article.message > header .mono {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  font-size: var(--t-sub);
+  line-height: 1;
+  font-weight: 600;
+  color: var(--monogram-ink);
+  background: var(--monogram);
+  border-radius: 50%;
+  -webkit-user-select: none;
+  user-select: none;
+}
+body[data-phone] article.message > header .from { grid-column: 2; grid-row: 1; }
+body[data-phone] article.message > header > .from > .name { font-weight: 600; color: var(--fg); }
+body[data-phone] article.message > header .addr { display: none; }
+body[data-phone] article.message.flagged > header .from::after { color: var(--orange); }
+body[data-phone] article.message > header time { grid-column: 3; grid-row: 1; font-size: var(--t-sub); line-height: var(--lh-sub); }
+body[data-phone] article.message > header :is(.rcpt, .snip) { grid-column: 2 / -1; grid-row: 2; font-size: var(--t-sub); line-height: var(--lh-sub); }
+/* The link chip (actions.js chip): a button of two lines, the link's
+   name in the accent, then where it goes; a guess says so at the right
+   of the first. No key on a touch screen, no arrow. */
+body[data-phone] article.message > header > .cta {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-height: 44px;
+  margin: 12px 0 0;
+  padding: 9px 14px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  color: var(--accent);
+  background: var(--fill);
+  border: 0;
+  border-radius: var(--r-chip);
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] article.message > header > .cta:active { background: var(--selection); }
+body[data-phone] article.message > header > .cta.reveal { box-shadow: 0 0 0 2px var(--accent); }
+body[data-phone] .cta :is(kbd, .arrow) { display: none; }
+body[data-phone] article.message > header > .cta bdi.name { grid-column: 1; grid-row: 1; font-weight: 600; color: var(--accent); }
+body[data-phone] .cta .tag { grid-column: 2; grid-row: 1; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
+body[data-phone] .cta .dest { grid-column: 1 / -1; grid-row: 2; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
+body[data-phone] article.message > header > .blocked { margin: 8px 0 0; padding: 4px 12px; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); background: var(--fill); border: 0; border-radius: var(--r-chip); }
+body[data-phone] .blocked .blist { padding: 8px 12px; background: var(--card); border: 0.5px solid var(--sep); border-radius: var(--r-chip); box-shadow: var(--float-shadow); }
+/* The body: a plain-text one in the system font at body size; a frame
+   clipped to the card's corners. */
+body[data-phone] .body pre { padding: 0 14px 14px; font: var(--t-body)/var(--lh-body) var(--prose); }
+body[data-phone] article.message > .body { overflow: hidden; }
+body[data-phone] article.message > .body:last-child { border-radius: 0 0 var(--r-card) var(--r-card); }
+body[data-phone] iframe.mail.sheet { margin: 0 8px 8px; width: calc(100% - 16px); border: 0.5px solid var(--sep); border-radius: var(--r-chip); }
+body[data-phone] .attachments { margin: 0 14px; padding: 4px 0 8px; list-style: none; border-top: 0.5px solid var(--sep); }
+body[data-phone] .attachments + .drive-files { padding-top: 0; }
+body[data-phone] .drive-files { gap: 8px; }
+body[data-phone] .attachments a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 100%; }
+body[data-phone] a.drive { padding: 0 12px; white-space: normal; background: var(--fill); border: 0; border-radius: var(--r-chip); }
+body[data-phone] a.drive .kind { font-size: var(--t-foot); line-height: var(--lh-foot); }
+
+body[data-phone] #strip {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left));
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: var(--float);
+  z-index: 5;
   display: flex;
-  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-  background: var(--bar);
-  border-top: 0.5px solid var(--sep);
+  padding: 0 6px;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border: 0;
+  border-radius: calc(var(--strip-h) / 2);
+  box-shadow: var(--float-shadow);
 }
 body[data-phone] #strip button {
   flex: 1 1 0;
@@ -1924,10 +2097,11 @@ body[data-phone] #strip button {
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #strip button[hidden] { display: none; }
-body[data-phone] #strip .ico { flex: none; width: 20px; height: 20px; }
+body[data-phone] #strip .ico { flex: none; width: 24px; height: 24px; }
 body[data-phone] #strip button[data-act=level] { color: var(--accent); }
+body[data-phone] #strip button[data-verb=unstar] { color: var(--orange); }
 body[data-phone] :is(#strip [data-verb=unstar], dialog.sheet .item[data-act=unstar]) .ico g { fill: currentColor; }
-body[data-phone] #strip button:active { background: var(--selection); }
+body[data-phone] #strip button:active { opacity: 0.4; }
 
 /* The toast: the status line, lifted off the hidden key bar above the
    home indicator (and the strip). An undo's button covers the whole

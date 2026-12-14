@@ -277,3 +277,91 @@ func TestPartViewPhone(t *testing.T) {
 		t.Error("the phone's PDF")
 	}
 }
+
+// monogram: the first letters of the name's first two words, upper-cased;
+// the address's when there is no name; "?" with neither.
+func TestMonogram(t *testing.T) {
+	for _, c := range []struct{ name, addr, want string }{
+		{"Owen Pryce", "owen@northwind.example", "OP"},
+		{"Kai", "kai@larchlodge.example", "K"},
+		{"Tessa Lund (via Google Docs)", "x@google.com", "TL"},
+		{"łukasz wiśniewski", "lukasz@tlumacze.example", "ŁW"},
+		{"  Renée   François  Jr ", "", "RF"},
+		{"me", "robin@hale.example", "M"},
+		{"- Anna", "", "A"},
+		{"", "nobody@example.com", "N"},
+		{"", "+1555@sms.example", "1"},
+		{"«»", "", "?"},
+		{"", "", "?"},
+	} {
+		if got := monogram(c.name, c.addr); got != c.want {
+			t.Errorf("monogram(%q, %q) = %q, want %q", c.name, c.addr, got, c.want)
+		}
+	}
+}
+
+// The phone's card: a monogram the page doesn't read aloud, and a sender
+// with no name shown by its address. The desk's bytes for that sender
+// are what they were: an empty name, the address beside it, no monogram.
+func TestPhoneThreadCard(t *testing.T) {
+	pages, err := parsePages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := threadPage{
+		Page:    Page{Origin: "http://pneu.localhost:7317", Title: "Hello", Label: viewLabel{Epoch: "00000000000000e1", Gen: 1}},
+		Account: "personal", Thread: "00000000000000a1", Subject: "Hello",
+		Messages: []messageView{
+			{ID: "a@x", MsgID: "a@x", Pos: 1, Class: "message", FromName: "Robin Hale", FromAddr: "robin@example.com", Monogram: "RH", Kind: "text"},
+			{ID: "b@x", MsgID: "b@x", Pos: 2, Class: "message", FromAddr: "nobody@example.com", Monogram: "N", Kind: "text"},
+			{ID: "c@x", MsgID: "c@x", Pos: 3, Class: "message me", FromName: "Me Myself", FromAddr: "me@example.com", FromMe: true, Monogram: "M", Kind: "text"},
+		},
+		Total: 3,
+	}
+	render := func(phone bool) string {
+		data.Phone = phone
+		var b strings.Builder
+		if err := pages["thread"].ExecuteTemplate(&b, "base", data); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	desk, phone := render(false), render(true)
+	for _, want := range []string{
+		"<header>\n" + `<div class="from"><span class="name">Robin Hale</span> <span class="addr">&lt;robin@example.com&gt;</span></div>`,
+		"<header>\n" + `<div class="from"><span class="name"></span> <span class="addr">&lt;nobody@example.com&gt;</span></div>`,
+		"<header>\n" + `<div class="from"><span class="name">me</span> <span class="addr">&lt;me@example.com&gt;</span></div>`,
+	} {
+		if !strings.Contains(desk, want) {
+			t.Errorf("desk: no %q", want)
+		}
+	}
+	if strings.Contains(desk, `class="mono"`) {
+		t.Error("desk: a monogram")
+	}
+	for _, want := range []string{
+		"<header>\n" + `<span class="mono" aria-hidden="true">RH</span><div class="from"><span class="name">Robin Hale</span> <span class="addr">&lt;robin@example.com&gt;</span></div>`,
+		"<header>\n" + `<span class="mono" aria-hidden="true">N</span><div class="from"><span class="name">nobody@example.com</span> <span class="addr">&lt;nobody@example.com&gt;</span></div>`,
+		"<header>\n" + `<span class="mono" aria-hidden="true">M</span><div class="from"><span class="name">me</span> <span class="addr">&lt;me@example.com&gt;</span></div>`,
+	} {
+		if !strings.Contains(phone, want) {
+			t.Errorf("phone: no %q", want)
+		}
+	}
+
+	// The server fills it from the sender, on the phone's page only.
+	s := newServer(t)
+	thread := threadURL(t, s, "/", "November offsite venue")
+	w := phoneGet(s.PhoneHandler(pairedPhone()), thread)
+	if w.Code != 200 {
+		t.Fatalf("phone: %d", w.Code)
+	}
+	for _, want := range []string{`<span class="mono" aria-hidden="true">K</span><div class="from"><span class="name">Kai</span>`, `<span class="mono" aria-hidden="true">OP</span><div class="from"><span class="name">Owen Pryce</span>`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("phone thread: no %q", want)
+		}
+	}
+	if strings.Contains(getOK(t, s, thread), `class="mono"`) {
+		t.Error("desk thread: a monogram")
+	}
+}

@@ -71,13 +71,13 @@ func TestHarnessThreadPage(t *testing.T) {
 		Messages: []messageView{
 			{
 				ID: "h1@hostile.test", MsgID: "h1@hostile.test", Pos: 1, Class: "message collapsed",
-				FromName: "Robin Hale", FromAddr: "robin@example.com", To: "you@example.com",
+				FromName: "Robin Hale", FromAddr: "robin@example.com", Monogram: "RH", To: "you@example.com",
 				Date: "Mon, Sep 28, 9:12 AM", ISO: "2026-09-28T09:12:00Z", Kind: "text",
 				Text: RenderText("An earlier message. Sign in with this link:\n\nhttps://login.example/m/1\n\n-- \nRobin https://robin.example", false, false),
 			},
 			{
 				ID: "h2@hostile.test", MsgID: "h2@hostile.test", Pos: 2, Class: "message collapsed",
-				FromName: "GitHub", FromAddr: "notifications@github.com", To: "you@example.com",
+				FromName: "GitHub", FromAddr: "notifications@github.com", Monogram: "G", To: "you@example.com",
 				Date: "Mon, Sep 28, 10:40 AM", ISO: "2026-09-28T10:40:00Z", Kind: "html",
 				BodyURL: "/body/personal/h2@hostile.test",
 			},

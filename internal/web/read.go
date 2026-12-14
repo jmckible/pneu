@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/notmuch"
@@ -548,6 +549,9 @@ type messageView struct {
 	Class    string
 	FromName string
 	FromAddr string
+	// Monogram is the phone's card's initials (monogram), from the name
+	// the page shows.
+	Monogram string
 	To       string
 	Cc       string
 	Date     string // long, for the tooltip
@@ -720,6 +724,11 @@ func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, pho
 	}
 	when := time.Unix(m.Timestamp, 0).Local()
 	an := analyzeFold(m, fold, phone)
+	me := acct.Email != "" && strings.EqualFold(addr, acct.Email)
+	shown := name
+	if me {
+		shown = "me"
+	}
 	v := messageView{
 		ID:       m.ID,
 		MsgID:    esc,
@@ -727,13 +736,14 @@ func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, pho
 		Class:    class,
 		FromName: name,
 		FromAddr: addr,
+		Monogram: monogram(shown, addr),
 		To:       m.Headers["To"],
 		Cc:       m.Headers["Cc"],
 		Date:     longDate(when),
 		Clock:    clock(when),
 		Rel:      relDay(when, s.now()),
 		when:     when,
-		FromMe:   acct.Email != "" && strings.EqualFold(addr, acct.Email),
+		FromMe:   me,
 		Snippet:  snippet(m),
 		ToNames:  recipientNames(m.Headers["To"], acct.Email),
 		CcNames:  recipientNames(m.Headers["Cc"], acct.Email),
@@ -753,6 +763,40 @@ func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, pho
 		v.Attach = append(v.Attach, attachView{Href: prefix + strconv.Itoa(a.Part), Name: a.Name, Inline: partInline(mt, phone), View: partView(mt, phone)})
 	}
 	return v
+}
+
+// monogram is the initials on a message's card on the phone: the first
+// letter of each of the first two words of name (the name the page
+// shows), upper-cased, a word's letter being its first letter or digit
+// and a word with none passed over; else addr's first; else "?". Never
+// empty.
+func monogram(name, addr string) string {
+	var b strings.Builder
+	n := 0
+	for _, w := range strings.Fields(name) {
+		if r, ok := firstLetter(w); ok {
+			b.WriteRune(unicode.ToUpper(r))
+			if n++; n == 2 {
+				break
+			}
+		}
+	}
+	if n > 0 {
+		return b.String()
+	}
+	if r, ok := firstLetter(addr); ok {
+		return string(unicode.ToUpper(r))
+	}
+	return "?"
+}
+
+func firstLetter(s string) (rune, bool) {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r, true
+		}
+	}
+	return 0, false
 }
 
 // ---- gmail -----------------------------------------------------------------
