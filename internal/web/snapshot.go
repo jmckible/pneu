@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -161,13 +162,14 @@ func snapRowOf(it listItem, snip string) snapRow {
 	for _, id := range rest {
 		n += len(id)
 	}
+	usable := usableIDs(ids, rest)
 	r := snapRow{
 		Account: it.Account,
 		Thread:  it.Thread,
 		URL:     it.URL,
 		IDs:     ids,
 		Rest:    rest,
-		Heavy:   len(ids)+len(rest) > snapIDsMax || n > snapIDsBytes,
+		Heavy:   len(ids)+len(rest) > snapIDsMax || n > snapIDsBytes || !usable,
 		Authors: snapText(it.Authors, snapTextMax),
 		Subject: snapText(it.Subject, snapTextMax),
 		Total:   it.t.Total,
@@ -189,7 +191,7 @@ func snapRowOf(it listItem, snip string) snapRow {
 		// own, goes out as one that can't be acted on from the copy,
 		// never as one that would make the phone refuse the whole
 		// snapshot.
-		if r.Msg == "" || len(r.Msg) > snapMsgMax || !slices.Contains(ids, r.Msg) {
+		if !usable || r.Msg == "" || len(r.Msg) > snapMsgMax || !slices.Contains(ids, r.Msg) {
 			r.Msg, r.Heavy = "", true
 		}
 	}
@@ -209,6 +211,27 @@ func cleanIDs(ids []string) []string {
 		out[i] = string([]rune(id))
 	}
 	return out
+}
+
+// usableIDs reports whether the shell would take a row's ids as they
+// are (shell-list.js validRow): one matched id or more, none empty, none
+// holding a control character, none twice. A Message-ID is whatever its
+// sender wrote, and a row whose ids the shell wouldn't take goes out
+// heavy, never as one that makes the phone refuse the whole snapshot.
+func usableIDs(ids, rest []string) bool {
+	if len(ids) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(ids)+len(rest))
+	for _, l := range [][]string{ids, rest} {
+		for _, id := range l {
+			if id == "" || seen[id] || strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r >= 0x7f && r <= 0x9f }) {
+				return false
+			}
+			seen[id] = true
+		}
+	}
+	return true
 }
 
 // snapText is s as JSON will carry it (each invalid byte U+FFFD, as

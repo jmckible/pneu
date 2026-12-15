@@ -1164,15 +1164,18 @@ the new key.
   boundary after each invalid byte is made U+FFFD as the encoder would,
   so the count is the shell's; ids counted in UTF-8 bytes, multibyte ids
   at the boundary included. A row is `heavy`, with `ids` and `rest` both
-  `[]` and its snippet kept, for any of three reasons. Its ids number
+  `[]` and its snippet kept, for any of four reasons. Its ids number
   more than 500, or hold more than 16 KiB: it keeps its `msg`
   (`TestSnapshotHeavySnippet`, a 501-message thread). Its `msg` is over
   1 KiB: an id cut short names no message, so it is refused, not cut,
   and `msg` is `""`. It is sorted and its `msg` is `""` or not one of its
   matched ids (no matched ids at all, or a decider among the thread's
-  others): `msg` is `""`. The shell takes a light sorted row only with
-  `msg` among its `ids`, and one row it refuses refuses the whole
-  snapshot, so the server never sends one (`TestSnapshotRowsTheShellTakes`
+  others): `msg` is `""`. Its ids aren't ones the shell takes as they
+  are (`usableIDs`: no matched id, an empty one, one holding a control
+  character, one twice; a Message-ID is whatever its sender wrote):
+  `msg` is `""`. The shell takes a light row only with usable ids and,
+  when sorted, `msg` among its `ids`, and one row it refuses refuses the
+  whole snapshot, so the server never sends one (`TestSnapshotRowsTheShellTakes`
   runs such rows through shell-list.js). A body over 1 MiB is an error
   (`snapshotMax`), never a shorter object: the route answers 500 in
   words and the check-in `"snapshot":""` (`TestSnapshotTooLarge`). `ts`

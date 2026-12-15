@@ -383,10 +383,10 @@ func TestShellListTakesSnapshots(t *testing.T) {
 // refuse, sent as it was, would refuse the whole snapshot.
 func TestSnapshotRowsTheShellTakes(t *testing.T) {
 	long := strings.Repeat("m", snapMsgMax) + "@x"
-	var rows []snapRow
+	var rows, plain []snapRow
 	// Each row its own thread: a snapshot names a thread once.
 	own := func(r snapRow) snapRow {
-		r.Thread = fmt.Sprintf("%016x", len(rows)+1)
+		r.Thread = fmt.Sprintf("%016x", len(rows)+len(plain)+1)
 		r.URL = "/t/personal/" + r.Thread
 		return r
 	}
@@ -409,6 +409,22 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 		}
 		rows = append(rows, r)
 	}
+	// Ids the shell wouldn't take as they are, in a row nothing sorted.
+	for name, c := range map[string]struct{ matched, other []string }{
+		"unsorted, no matched ids":  {nil, []string{"r@x"}},
+		"an empty id":               {[]string{"m@x", ""}, nil},
+		"a control character":       {[]string{"m\x01@x"}, nil},
+		"a C1 control character":    {[]string{"m\u0085@x"}, nil},
+		"an id twice":               {[]string{"m@x", "m@x"}, nil},
+		"an id matched and not":     {[]string{"m@x"}, []string{"m@x"}},
+		"a control character, rest": {[]string{"m@x"}, []string{"r\t@x"}},
+	} {
+		r := own(snapRowOf(threadOf(name, "a", c.matched, c.other), "the snippet"))
+		if !r.Heavy || r.Msg != "" || len(r.IDs) != 0 || len(r.Rest) != 0 || r.Snip != "the snippet" {
+			t.Errorf("%s: %+v", name, r)
+		}
+		plain = append(plain, r)
+	}
 	it := threadOf("decided", "a", []string{"m@x"}, []string{"r@x"})
 	it.Attn, it.AttnBy, it.msg, it.sec = attention.Now, byUser, "m@x", sectionNow
 	it.why = whyOf(byUser, "")
@@ -418,7 +434,7 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 		rows = append(rows, r)
 	}
 	doc := func(rows []snapRow) []byte {
-		b, err := json.Marshal(snapshotDoc{Version: 1, Accounts: []string{"personal"}, Failed: []string{}, Sections: true, Rows: rows, Fold: []snapFold{}})
+		b, err := json.Marshal(snapshotDoc{Version: 1, Accounts: []string{"personal"}, Failed: []string{}, Sections: rows[0].Attn != "", Rows: rows, Fold: []snapFold{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -427,8 +443,11 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 	// A row as it would be without the rule.
 	bare := rows[0]
 	bare.Heavy, bare.Msg, bare.IDs, bare.Rest = false, "r@x", []string{"m@x"}, []string{"r@x"}
-	got := shellTakes(t, [][]byte{doc(rows), doc([]snapRow{bare})})
-	if want := []string{"6 rows 0 failed 5 heavy", "refused"}; !slices.Equal(got, want) {
+	// And one with a control character in an id.
+	ctl := plain[0]
+	ctl.Heavy, ctl.IDs = false, []string{"m\x01@x"}
+	got := shellTakes(t, [][]byte{doc(rows), doc([]snapRow{bare}), doc(plain), doc([]snapRow{ctl})})
+	if want := []string{"6 rows 0 failed 5 heavy", "refused", "7 rows 0 failed 7 heavy", "refused"}; !slices.Equal(got, want) {
 		t.Errorf("the shell: %q, want %q", got, want)
 	}
 }

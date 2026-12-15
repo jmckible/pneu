@@ -685,7 +685,14 @@ func TestSnapshotBounds(t *testing.T) {
 		"multibyte at 16 KiB":             {mbIDs(16, 512), mbIDs(16, 512), false},
 		"multibyte past 16 KiB by a byte": {mbIDs(16, 512), append(mbIDs(16, 512)[:15], mbIDs(1, 513)...), true},
 	} {
-		it := threadOf("s", "a", c.matched, c.other)
+		// The thread's other messages have ids of their own, as long.
+		other := slices.Clone(c.other)
+		for i, id := range other {
+			if base, ok := strings.CutSuffix(id, "@x"); ok {
+				other[i] = base + "@y"
+			}
+		}
+		it := threadOf("s", "a", c.matched, other)
 		it.Attn, it.AttnBy, it.msg = attention.Now, byUser, c.matched[0]
 		r := snapRowOf(it, "the snippet")
 		if r.Heavy != c.heavy {
