@@ -632,10 +632,14 @@ files both documents link, never written twice:
 
 - **Scripts.** `triage.js`, `touch.js`, `attn.js` and `resume.js` become
   shell files as they are (`shellFiles`, `static: true`, as
-  phone-tokens.css is). `attn.js` needs three things of actions.js
-  (`Arming`, `dialogKey`, `field` with what it calls): they move to
-  `web/static/dialog.js`, which both link and actions.js takes them from,
-  so each exists once. The shell never loads actions.js or app.js.
+  phone-tokens.css is), but for this. touch.js reads sessionStorage and
+  listens for `pagereveal` as it loads; on the shell's document (a fixed
+  attribute on its root) it does neither until an admitted shell.js
+  starts it. `attn.js` needs three things of actions.js (`Arming`,
+  `dialogKey`, `field` with what it calls): they move to
+  `web/static/dialog.js`, which attn.js and actions.js both take them
+  from, so each exists once. The shell never loads actions.js or app.js.
+  Its icons are the whole `phone-icons` set.
 - **Styles.** app.css's phone blocks for `dialog.sheet`, `#status` and
   `dialog#attn` move whole to `web/static/phone-sheets.css`, linked by
   the phone's pages and the shell. What the shell lacks from app.css's
@@ -658,11 +662,13 @@ files both documents link, never written twice:
 would refuse the second archive of a run: the first write changes the
 server's hash, and until the new snapshot lands the rows are `stored`. So
 the rule is the design's own ("Actions"): a row acts when its snapshot is
-**vouched for**, its bytes fetched in this page load, or their sum
-answered by a check-in in it. `data-copy` and the line keep their
+**vouched for**: its bytes fetched, or their sum answered by a check-in,
+by a refresh that began since the page last came to the front. Going
+hidden ends it, so a return acts on nothing until the server has spoken
+again (a reset, a removed account). `data-copy` and the line keep their
 meaning. It is a property of the bytes drawn: new bytes start without it
-unless they were fetched or matched. A partial snapshot fetched in this
-load counts. Once an Erase or a retire has begun, nothing acts for the
+unless they were fetched or matched. A partial snapshot so fetched
+counts. Once an Erase or a retire has begun, nothing acts for the
 rest of the load.
 
 A row that can't act, and why, in this order: an Erase begun ("This
@@ -670,9 +676,9 @@ phone's copy was erased: reopen pneu to act on mail."); not vouched for
 ("Checking with the server…" while a check-in is out, else "Not checked
 with the server: it needs a connection."); heavy (`tri.TOO_MANY`, as the
 online list says). Its sheet opens with that line and no items, and when
-the same bytes become vouched for under an open sheet, the items come in
-under touch.js's arming (a press that went down before they were drawn
-picks nothing).
+the same bytes become vouched for under an open sheet, a new sheet with
+the items takes its place, its arming fresh (a press that went down
+before it was drawn picks nothing).
 
 ### Writes (3a)
 
@@ -683,17 +689,20 @@ picks nothing).
   Never `thread`. What it acts on is taken when the sheet opens; if that
   row is no longer drawn with those ids at the pick, nothing is sent and
   it says the list changed.
-- One write at a time, in the order asked, one action one request. `locked`
-  (503) is sent again once after its Retry-After, and nothing else is ever
-  sent again. No `X-Pneu-Window`: the page's own view event is a check-in
-  like any other.
-- A write's outcome is *done*, *refused* (an answer from pneu that says
-  nothing was written: 400, 403, 404, 409, 413, `locked` twice) or
-  *unknown* (no answer, `uncertain`, an answer that can't be read, any
-  other status). Refused puts the row back and says the server's words (a
-  409 names the account still in its first download). Unknown puts the
-  row back, says it may have been applied, and checks in. 403 also checks
-  in, which is how a lost session is learnt.
+- One write at a time, in the order asked, an Undo in its turn, one
+  action one request, each ended within 40 seconds. `locked` (503) is
+  sent again once after its Retry-After, and nothing else is ever sent
+  again. No `X-Pneu-Window`: the page's own view event is a check-in like
+  any other. Once a retire has begun, what hasn't been sent isn't.
+- The body says the outcome, not the status (tag.go `failed`,
+  `uncertain`, `undoFail`; correct.go). *Done*: pneu's `ok`; with no `id`
+  (nothing changed) the toast has no Undo. *Refused*: pneu's JSON with any
+  other `error` (a clean failure is a 500, attention unavailable a 503,
+  a first pull, attention off or an expired rule token a 409): nothing was
+  written, the mark ends and the toast is the server's words. *Unknown*:
+  `uncertain`, no answer, or one that isn't pneu's JSON: the mark ends,
+  the toast says it may have been applied. Every outcome ends in a
+  check-in, which is also how a lost session is learnt.
 - Attention is `attn.js`'s chooser with the ident app.js builds for a
   row, posting `/attention` and `/attention/rule` as app.js does. It is
   offered only on a row with an `attn`.
@@ -701,25 +710,39 @@ picks nothing).
 ### What the page shows between a write and the server's word (3a)
 
 A list of **marks** kept in memory over the snapshot drawn, never in the
-copy, whose bytes stay the server's. A mark is {account, thread, gone or
-the flags changed, the write's number, settled at}. The rows drawn are
-the snapshot's with the marks applied (a pure function in shell-list.js,
-so sections, headers and the empty state follow from the rows left).
+copy, whose bytes stay the server's. A mark is a row of those bytes
+(account, thread) and what a write does to it: gone, or a flag. The rows
+drawn are the snapshot's with the marks applied in order (a pure function
+in shell-list.js, so sections, headers, the empty state and the minute's
+dates all follow from the rows left).
 
-- A mark goes on at the pick, before the request.
-- A refresh numbers itself before its check-in goes out. A mark ends when
-  a refresh that began after its write was answered has its bytes drawn
-  or matched, because those bytes include the write; one begun before
-  can't end it, so a late snapshot never brings an archived row back.
-- Refused, unknown, or undone: the mark ends at once.
-- Marks on one thread apply in order; ending one leaves the others.
+- A mark goes on at the pick, before the request. It ends at once when its
+  write is refused, unknown or undone.
+- **A refresh that overlapped a write adopts nothing.** It notes, as its
+  check-in goes out, how many writes have been asked for and ended. If
+  one was out then, or either count has moved when its bytes would be
+  stored, drawn, matched or set waiting, it does none of these and another
+  check-in is owed. (Its retire answers are still obeyed.) So bytes that
+  are adopted include every write and undo before them, and adopting them
+  ends every mark, in one step with drawing them: no late snapshot brings
+  an archived row back or takes an undone one away, and a mark never
+  covers a reply its write didn't touch.
+- Bytes waiting under a hold are dropped, and a check-in owed, when a
+  write is asked for meanwhile.
+- A record read from the store ends no mark, and while there are marks
+  one that isn't the bytes drawn isn't drawn. A partial that isn't drawn
+  (2b: a complete copy stays) ends none.
 - The removed row closes its gap (200ms, none under Reduce Motion), then
   the rows are redrawn. Nothing is redrawn while the page **holds**: a
   finger down, a sheet, the chooser, search or the erase question open, a
-  row leaving, a swipe or a pull under way. What waited is drawn when the
-  last hold ends, by 2b's rules for a waiting copy.
-- An answered write asks for a check-in one quiet second after the last
-  write ended, whether or not its view event came.
+  row leaving, a swipe or a pull under way. A redraw owed is remembered
+  apart from bytes waiting, and done when the last hold ends: after the
+  pick or the choice that ended it has run (`touch.sheet` calls `closed`
+  before `pick`), and with every hold looked at again after the store's
+  generation is read. A row leaving and a gesture end by a timer or a
+  hidden page if nothing else ends them.
+- The last write to end asks for a check-in one quiet second later,
+  whether or not its view event came.
 
 ### Undo and the toast (3a)
 
@@ -729,9 +752,13 @@ so sections, headers and the empty state follow from the rows left).
 - The entries are the tab's one stack (`pneu:undo` as app.js names it,
   through `tri.push` and `tri.take`), so an Undo carried from a thread
   works here and one made here works there; with storage refused, the
-  page's own copy of the entry serves.
-- An undone removal brings the row back at once if its snapshot is still
-  the one drawn, else with the next. The outcomes are `tri.undoOutcome`'s.
+  page's own copy of the entry serves. No `id`, no Undo.
+- An Undo that worked ends its write's mark, which brings the row back
+  when the bytes drawn still have it; else the next snapshot does. One
+  that restored nothing (`spent`, or attention's `kept` and `ruleKept`)
+  says so in the online page's words, and the check-in draws the truth:
+  the shell never rebuilds a row of its own. The outcomes are
+  `tri.undoOutcome`'s.
 - A view event marking the entry's thread written elsewhere says so as
   the online toast does (`tri.undoConflicts`).
 - A toast handed over by a thread (`pneu:flash`) is taken and shown on
@@ -739,22 +766,28 @@ so sections, headers and the empty state follow from the rows left).
 
 ### The stream (3a)
 
-`resume.js`'s, one at a time, over `/events`. A launch and a return
-check in at once, as since 1c; then the stream's hello is a check-in, as
-is each `view` event, all through the one flight and its one trailing
-repeat, and view events wait for 500ms without another (3 seconds at
-most), so a sync that lands twenty messages is not twenty builds. The
-launch's and the return's quiet `/sync` is resume.js's `syncer` under the
-same storage key as the online pages. Retiring closes the stream, and a
-page that began retiring opens none. The server caches nothing: a warm
+`resume.js`'s, one at a time, over `/events`, opened after the first
+frame. A launch and a return check in at once, as since 1c; the stream's
+hello then asks for another through the one flight, as its trailing
+repeat when the first is still out, because a change between the first's
+answer and the hello would otherwise be missed. A hello before the first
+check-in is that check-in. iOS loads the page in the background,
+hidden and never painted ("The next morning"), so nothing here happens on
+a load alone: a page that hasn't been shown opens no stream, asks for no
+sync, takes no toast in hand, sets no flag and restores no scroll. Each `view` event asks too, once 500ms have
+passed without another (3 seconds at most), so a sync that lands twenty
+messages is not twenty builds. The launch's and the return's quiet
+`/sync` is resume.js's `syncer` under the same storage key as the online
+pages. Retiring closes the stream, and every callback, timer and owed
+retry of it does nothing from then on. The server caches nothing: a warm
 check-in is one notmuch command an account.
 
 ### Storage (3a, 3b)
 
 sessionStorage, which ends with the app, holds only the keys the online
 pages already share: the undo stack, the toast in hand, the last sync's
-time, and in 3b the tap's handoff, the thread's pop record and the view
-last listed. No mail's words are put there by the shell. localStorage,
+time, and in 3b the tap's handoff, the thread's pop record and the
+shell's own flag. No mail's words are put there by the shell. localStorage,
 the copy's database and the caches gain nothing. Retiring removes those
 keys.
 
@@ -764,24 +797,33 @@ keys.
   A new `tri.fromURL(v)` is `v` when it is exactly `/phone/app/` or a
   list `listURL` returns as it came, else null. It replaces the `listURL`
   test where a value is only a place to go back to: `handoff`,
-  `claimOpened`, `openedFrom`, and touch.js's `aList` and the pop's list.
+  `claimOpened`, `openedFrom`, and touch.js's `aList`, the pop's list and
+  the page it is revealed on (`revealType` asks `pathKind` today).
   On the desk nothing passes `/phone/app/`.
 - A tap on a row with a thread path (`tri.threadPath`) writes `pneu:from`
   ({list: `/phone/app/`, thread, at, next: the thread paths under it as
   drawn, marks applied}) and goes there. Reading needs no vouching, and a
-  heavy row opens too. With writes still out it first waits for them, two
-  seconds at most, then goes.
-- Offline (`navigator.onLine` false, or the latest check-in got no
-  answer): a Home Screen app that fails to load a page has no way back.
-  The tap first asks for the thread with a HEAD, two seconds at most. No
-  answer: nothing opens, and the toast says "This thread needs a
-  connection." Any answer: it goes.
+  heavy row opens too. The shell leaves (a tap, search, a view, a reload
+  for a new worker) only with no write out. A tap waits two seconds for
+  that, then stays and says it is still saving. An Undo still on the
+  toast goes along (`pneu:flash`, without the subject), and only once its
+  entry is read back from the tab.
+- Offline (`navigator.onLine` false, or no answer to the latest check-in
+  or none yet): a Home Screen app that fails to load a page has no way
+  back. The tap first asks for the thread with a HEAD, two seconds at
+  most. A 200: it goes. Another answer: the toast says the thread isn't
+  there any more, and the page checks in. None: "This thread needs a
+  connection." It goes only if the page is still visible and no later tap
+  came, and writes its handoff just before; one unclaimed a second after
+  (the page is still here) is removed.
 - The way back is `history.back()`, as for any list. The shell keeps its
-  scroll in `history.state` on `pagehide` and restores it once its rows
-  are painted, on a traversal only. `pneu.view` is set to `/phone/app/`
-  by an admitted shell, so a thread opened from a notification goes back
-  there too; the online pages' Views sheet sends Inbox there while it is
-  set so, or while the tab came from the shell.
+  scroll in `history.state` on `pagehide` and restores it once, on a
+  traversal, when rows (not the empty first paint) are drawn and the user
+  hasn't scrolled.
+- An admitted shell sets `pneu:shell`. While the tab has it, the online
+  pages' way back with no list to name (`storedView` answering `/`: a
+  thread from a notification) and their Views sheet's Inbox go to
+  `/phone/app/`. `pneu.view` and the split's `paneView` don't change.
 - Transitions are touch.js's, with app.css's names: push as today; pop on
   the shell only if its rows are painted when it is revealed, else a cut.
 
@@ -801,13 +843,15 @@ mail until those syncs' `sync` events, or 60 seconds.
 
 Left only, whole swipe only: no button waits behind a half-open row.
 
-- A pure state machine beside `Press` in touch.js. A finger on a row that
-  leaves the slop is a swipe when it goes left and at least 1.5 times as
-  far across as down; anything else is the scroll's. `touch-action:
-  pan-y` on the row gives the browser the vertical. A press that starts
-  within 24px of either edge is never a swipe (iOS's back and forward).
-  Claiming ends the hold and swallows the click. A second finger, a
-  `pointercancel`, a scroll or a hidden page puts the row back.
+- `Press` becomes one machine for a finger on a row, with one end: tap,
+  hold, swipe or nothing (the scroll's). Once a hold has fired the finger
+  can't swipe, and once it swipes it can't hold. A finger that leaves the
+  slop swipes when it goes left and at least 1.5 times as far across as
+  down. `touch-action: pan-y` on the row gives the browser the vertical. A
+  press that starts within 24px of either edge is never a swipe (iOS's
+  back and forward). Only that gesture's own click is swallowed, never
+  the next tap's. A second finger, a `pointercancel`, a scroll or a
+  hidden page puts the row back. The online list's use is unchanged.
 - The row follows the finger over an accent ground with the archive icon,
   which fills at the point where letting go archives: 40% of the width,
   or a flick (0.5px a millisecond leftward at the lift, past 64px).
@@ -819,11 +863,22 @@ Left only, whole swipe only: no button waits behind a half-open row.
 
 WebKit lets the page be dragged past its top, and `scrollY` goes
 negative: pull reads that, and never prevents a scroll. The mark above
-the title draws itself with the distance and is whole at 72px. Reaching
-it with a finger down (`touchstart` to `touchend`; the browser ends
-pointer events when it takes a scroll) is the Sync button's tap, once a
-gesture; a bounce with no finger down is nothing. An engine whose
-`scrollY` never goes negative has the button alone.
+the title draws itself with the distance and is whole at 72px. A pull is
+one finger that came down with the page at its top and at rest, and then
+moved it there (`touchstart` to `touchend`; the browser ends pointer
+events when it takes a scroll). Crossing 72px is the Sync button's tap,
+once a gesture; a finger laid on a bounce is nothing, and a second
+finger, `touchcancel` or a hidden page ends it. An engine whose `scrollY`
+never goes negative has the button alone.
+
+### From the review
+
+Codex, 2026-12-15, on this contract before any code; twelve findings, all
+taken, two in another way. Where it asked for a number on every mark and
+undo, a refresh that overlapped a write adopts nothing: one rule for the
+three races. And a write asked for before the page was hidden is still
+sent on the return, not checked again: it names only the ids the user
+acted on.
 
 ## As built: 1a
 
