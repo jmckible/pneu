@@ -465,8 +465,9 @@ var phoneDomainRE = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?
 func validDomain(d string) bool { return len(d) <= 253 && phoneDomainRE.MatchString(d) }
 
 // ResetPhone advances name's reset count and arms Clear-Site-Data for its
-// next navigation. Once the request is sent, a lost or late reply, or the
-// daemon stopping first, is ErrOutcomeUnknown: the count may have been
+// next navigation. Once the request is sent, a lost or late reply, the
+// daemon stopping first, or its write of the count reading back after it
+// reported an error, is ErrOutcomeUnknown: the count may have been
 // written.
 func ResetPhone(path, name string) error {
 	return resetPhone(path, name, uidSelf())

@@ -143,6 +143,13 @@ type Server struct {
 	ledgerOff bool
 	unwritten bool
 
+	// rmu orders resets.json's writes (resets.go); taken before mu, never
+	// while holding mu or pmu. writeResets writes the file; roff: Close
+	// has fenced it, and nothing in this process writes it again.
+	rmu         sync.Mutex
+	writeResets func(path string, b []byte) error
+	roff        bool
+
 	// mu orders the live generation, the connections (being admitted and
 	// registered), the listeners, the node's identity and the certificate.
 	// A connection is verified and registered under it only if its record
@@ -162,15 +169,17 @@ type Server struct {
 	pending  map[*conn]struct{} // reserved at accept, until registered or abandoned
 	conns    map[*conn]struct{} // registered, until finished
 	bySource map[netip.Addr]int // pending and registered, by source address
-	clear    map[string]bool    // phone-reset or pairing's Continue, until the phone's next navigation
+	// clear is each phone's armed Clear-Site-Data (phone-reset or
+	// pairing's Continue), by name, holding the session hash it was armed
+	// for, until the phone's next navigation with that session.
+	clear map[string]string
 	// resets is resets.json (resets.go), read at Start; rbroken: it
-	// didn't read, and is never written. writeResets writes it.
-	resets      resetsMap
-	rbroken     bool
-	writeResets func(path string, b []byte) error
-	started     bool // the ledger and the first generation are in (T1)
-	closed      bool
-	lock        *DaemonLock // held from Start to the end of a joined Close
+	// didn't read, and is never written. Both change under rmu and mu.
+	resets  resetsMap
+	rbroken bool
+	started bool // the ledger and the first generation are in (T1)
+	closed  bool
+	lock    *DaemonLock // held from Start to the end of a joined Close
 
 	rkick, ckick chan struct{} // wake the reconcile and certificate loops
 	stop         chan struct{}
@@ -270,7 +279,7 @@ func New(cfg Config) *Server {
 		pending:     map[*conn]struct{}{},
 		conns:       map[*conn]struct{}{},
 		bySource:    map[netip.Addr]int{},
-		clear:       map[string]bool{},
+		clear:       map[string]string{},
 		writeResets: writeAtomic,
 		rkick:       make(chan struct{}, 1),
 		ckick:       make(chan struct{}, 1),
@@ -589,12 +598,13 @@ func (s *Server) running() bool {
 
 // Close stops listening, cancels the listener's own I/O, closes every
 // phone connection, joins every admission, admitted handler and control
-// call and fences the pairing file, all within joinWait of entering it
-// (review T3, U3), and only then releases daemon.lock. Past the bound it
-// keeps the lock and returns ErrCloseTimeout: the process is exiting, and
-// the kernel releases the flock only once no thread of it is left to
-// write. Every caller waits for the same completion. pneu's shutdown runs
-// it beside the mail's, so neither waits on the other.
+// call and fences the pairing file and resets.json, all within joinWait
+// of entering it (review T3, U3), and only then releases daemon.lock.
+// Past the bound it keeps the lock and returns ErrCloseTimeout: the
+// process is exiting, and the kernel releases the flock only once no
+// thread of it is left to write. Every caller waits for the same
+// completion. pneu's shutdown runs it beside the mail's, so neither waits
+// on the other.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
 		defer close(s.closeDone)
@@ -660,6 +670,9 @@ func (s *Server) closeAll(deadline time.Time) bool {
 		s.pmu.Lock()
 		s.ledgerOff = true
 		s.pmu.Unlock()
+		s.rmu.Lock()
+		s.roff = true
+		s.rmu.Unlock()
 		return false
 	}
 	select {
@@ -726,18 +739,23 @@ func (s *Server) join(deadline time.Time) bool {
 	return ok
 }
 
-// fence closes the pairing file to this process, before anything is
-// waited on: nothing here writes it again, whatever still runs. False if
-// a stalled writer holds pmu past the deadline.
+// fence closes the pairing file and resets.json to this process, before
+// anything is waited on: nothing here writes either again, whatever still
+// runs. False if a stalled writer holds pmu or rmu past the deadline.
 func (s *Server) fence(deadline time.Time) bool {
-	for !s.pmu.TryLock() {
-		if time.Now().After(deadline) {
-			return false
+	for _, f := range []struct {
+		mu  *sync.Mutex
+		off *bool
+	}{{&s.pmu, &s.ledgerOff}, {&s.rmu, &s.roff}} {
+		for !f.mu.TryLock() {
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		time.Sleep(5 * time.Millisecond)
+		*f.off = true
+		f.mu.Unlock()
 	}
-	defer s.pmu.Unlock()
-	s.ledgerOff = true
 	return true
 }
 
@@ -827,8 +845,8 @@ func (s *Server) swapGeneration(f Snapshot) (drop, wait []*conn, err error) {
 	}
 	s.file, s.hash = f.File.clone(), f.Hash
 	s.dropAttemptsLocked()
-	for name := range s.clear {
-		if r := s.file.Lookup(name); r == nil || r.State != Paired {
+	for name, session := range s.clear {
+		if r := s.file.Lookup(name); r == nil || r.State != Paired || !equalHex(r.Session, session) {
 			delete(s.clear, name)
 		}
 	}
@@ -957,9 +975,11 @@ func (s *Server) State() (state, domain string) {
 // to resets.json, which the shell's check-in answers from then on, and
 // only once that is written, Clear-Site-Data ("cache", "storage") armed
 // for the phone's next navigation with its session, held in memory until
-// then or a restart. A write that fails changes nothing and arms nothing.
-// It signs nothing out and closes no connection: the cookie is kept;
-// pneu phone remove revokes it.
+// then or a restart. A write that fails changes nothing and arms nothing,
+// unless the file reads back with the new count: then the count is live
+// and the clear armed, and the outcome is unknown, since the write's
+// durability is. It signs nothing out and closes no connection: the
+// cookie is kept; pneu phone remove revokes it.
 func (s *Server) Reset(name string) error {
 	err := s.guard(func() error { return s.reset(name) })
 	if errors.Is(err, errClosing) {
@@ -973,27 +993,58 @@ func (s *Server) reset(name string) error {
 	if !s.running() {
 		return errors.New("phone: the listener isn't running, or is still starting")
 	}
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	next, want, err := s.nextReset(name)
+	if err != nil {
+		return err
+	}
+	unknown := false
+	if err := s.writeResetsRLocked(next); err != nil {
+		if errors.Is(err, errResetsOff) {
+			return err
+		}
+		back, ok := s.readBackResets()
+		if !ok || back[name] != want {
+			return errResetsWrite
+		}
+		next, unknown = back, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resets = next
+	if r := s.file.Lookup(name); r == nil || r.State != Paired || !equalHex(r.Session, want.Session) {
+		return fmt.Errorf("%s was removed or paired again meanwhile; nothing was reset", name)
+	}
+	s.armLocked(name, want.Session)
+	if unknown {
+		log.Printf("phone %s: reset; %s holds the new count, but its write reported an error, so whether it is on disk to stay isn't known", name, ResetsFile)
+		return fmt.Errorf("%w (%s holds the reset, but its write reported an error; running the reset again is safe)", control.ErrOutcomeUnknown, ResetsFile)
+	}
+	log.Printf("phone %s: reset; its cache and storage clear at its next visit", name)
+	return nil
+}
+
+// nextReset is the live set with name's count advanced, and that entry,
+// taken under mu; the caller holds rmu.
+func (s *Server) nextReset(name string) (resetsMap, resetEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.file.Lookup(name)
 	if r == nil || r.State != Paired {
-		return fmt.Errorf("no paired phone named %s", name)
+		return nil, resetEntry{}, fmt.Errorf("no paired phone named %s", name)
 	}
-	if s.rbroken {
-		return errResetsOff
+	if s.rbroken || s.roff {
+		return nil, resetEntry{}, errResetsOff
 	}
 	next := s.liveResetsLocked()
 	e := next[name]
 	if e.Count >= MaxResets-1 {
-		return fmt.Errorf("%s has been reset as often as pneu counts; pneu phone remove %s, then add it again", name, name)
+		return nil, resetEntry{}, fmt.Errorf("%s has been reset as often as pneu counts; pneu phone remove %s, then add it again", name, name)
 	}
-	next[name] = resetEntry{Session: r.Session, Count: e.Count + 1}
-	if err := s.saveResetsLocked(next); err != nil {
-		return err
-	}
-	s.armLocked(name)
-	log.Printf("phone %s: reset; its cache and storage clear at its next visit", name)
-	return nil
+	want := resetEntry{Session: r.Session, Count: e.Count + 1}
+	next[name] = want
+	return next, want, nil
 }
 
 // ArmClearSite arms Clear-Site-Data for id's next navigation with its
@@ -1003,12 +1054,13 @@ func (s *Server) ArmClearSite(id web.PhoneID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r := s.file.Lookup(id.Name); id.Paired && r != nil && r.State == Paired && equalHex(r.Session, id.Session) {
-		s.armLocked(id.Name)
+		s.armLocked(id.Name, r.Session)
 	}
 }
 
-// armLocked is the one in-memory flag TakeClearSite takes; under mu.
-func (s *Server) armLocked(name string) { s.clear[name] = true }
+// armLocked is the one in-memory flag TakeClearSite takes, for the
+// pairing with session alone; under mu.
+func (s *Server) armLocked(name, session string) { s.clear[name] = session }
 
 // Woke is the wake callback's (internal/wake; review U1): the machine
 // slept, so every lease and pairing timer stood still while the wall
@@ -1039,11 +1091,13 @@ func (s *Server) revokeAll() []*conn {
 	return s.revokeLocked(func(*conn) bool { return true })
 }
 
-// TakeClearSite reports, once, that phone-reset armed id's phone.
+// TakeClearSite reports, once, that a reset or pairing's Continue armed
+// id's phone for id's session.
 func (s *Server) TakeClearSite(id web.PhoneID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !id.Paired || !s.clear[id.Name] {
+	session, ok := s.clear[id.Name]
+	if !id.Paired || !ok || !equalHex(session, id.Session) {
 		return false
 	}
 	delete(s.clear, id.Name)

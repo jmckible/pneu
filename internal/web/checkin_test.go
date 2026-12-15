@@ -15,7 +15,7 @@ import (
 	"github.com/jmckible/pneu/internal/notmuch"
 )
 
-const testMark = "1797300000.2"
+const testMark = "3f9a0c1e5b7d2468.2"
 
 // The check-in's two answers, byte for byte: a session gets its pairing's
 // reset mark and the oldest shell; anything else only that it has no
@@ -60,8 +60,8 @@ func TestPhoneCheckin(t *testing.T) {
 	// The mark is the pairing's as Identify gives it, on every request,
 	// and another phone's is its own.
 	other := pairedPhone()
-	other.id.Name, other.id.Reset = "ipad", "1797400000.0"
-	for f, want := range map[*fakePhone]string{paired: "1797300000.3", other: "1797400000.0"} {
+	other.id.Name, other.id.Reset = "ipad", "c0ffee0123456789.0"
+	for f, want := range map[*fakePhone]string{paired: "3f9a0c1e5b7d2468.3", other: "c0ffee0123456789.0"} {
 		f.mu.Lock()
 		if f == paired {
 			f.id.Reset = want
@@ -74,11 +74,13 @@ func TestPhoneCheckin(t *testing.T) {
 		}
 	}
 
-	// The mark goes into the answer as it is, so only digits, one dot and
-	// digits do; anything else, or none, is a 503 the shell acts on as an
-	// outage, and its words carry nothing of it.
-	for _, mark := range []string{"", "1", "1.", ".1", "1.2.3", "-1.2", "1.-2", "1.2 ", `1.2","x":"`, `1.2\`, "1.2\n", "１.2", "1.12345678",
-		"123456789012345678901.1", "1e3.1", "0x1.1"} {
+	// The mark goes into the answer as it is, so only 16 lowercase hex
+	// digits, one dot and digits do; anything else, or none, is a 503 the
+	// shell acts on as an outage, and its words carry nothing of it.
+	const h16 = "3f9a0c1e5b7d2468"
+	for _, mark := range []string{"", "1", h16, h16 + ".", ".1", h16 + ".2.3", h16 + ".-2", h16 + ".2 ", " " + h16 + ".2", h16 + `.2","x":"`, h16 + `.2\`,
+		h16 + ".2\n", h16 + ".12345678", h16[:15] + ".2", h16 + "0.2", strings.ToUpper(h16) + ".2", h16[:15] + "g.2", h16[:15] + "１.2",
+		"1797300000.2", "0.0", h16 + ".1e3", h16 + ".0x1", "-" + h16[1:] + ".2"} {
 		f := pairedPhone()
 		f.id.Reset = mark
 		w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", withSession)
@@ -86,7 +88,7 @@ func TestPhoneCheckin(t *testing.T) {
 			t.Errorf("mark %q: %d %q", mark, w.Code, w.Body)
 		}
 	}
-	for _, mark := range []string{"0.0", "1797300000.2", "12345678901234567890.1234567"} {
+	for _, mark := range []string{"0000000000000000.0", h16 + ".2", "ffffffffffffffff.9999999", h16 + ".1234567"} {
 		if !validMark(mark) {
 			t.Errorf("%q refused", mark)
 		}

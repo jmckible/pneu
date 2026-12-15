@@ -343,9 +343,15 @@ func TestPhoneRemove(t *testing.T) {
 // reset is one control call; each outcome says only what is true.
 func TestPhoneReset(t *testing.T) {
 	e, _, out := testPhoneEnv(t)
-	if err := e.reset("iphone"); err == nil || !strings.Contains(err.Error(), "isn't running: nothing was reset") {
+	if err := e.reset("iphone"); err == nil || !strings.Contains(err.Error(), "pneu couldn't be reached") || !strings.Contains(err.Error(), "this command reset nothing") ||
+		strings.Contains(err.Error(), "isn't running") {
 		t.Fatalf("%v", err)
 	}
+	e.sockErr = errors.New("no runtime dir")
+	if err := e.reset("iphone"); err == nil || !strings.Contains(err.Error(), "this command reset nothing") || strings.Contains(err.Error(), "isn't running") {
+		t.Fatalf("no socket: %v", err)
+	}
+	e.sockErr = nil
 	var got string
 	phoneDaemon(t, e, control.Handler{PhoneReset: func(n string) error {
 		switch n {

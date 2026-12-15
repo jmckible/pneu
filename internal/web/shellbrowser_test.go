@@ -224,9 +224,9 @@ type seenReq struct {
 // The rig's marks: the record's at the start, after a reset, and the
 // record a pairing makes; and the session that pairing sets.
 const (
-	rigMark      = "1797300000.0"
-	rigMarkReset = "1797300000.1"
-	rigMarkPair  = "1797300600.0"
+	rigMark      = "a1b2c3d4e5f60718.0"
+	rigMarkReset = "a1b2c3d4e5f60718.1"
+	rigMarkPair  = "9e8d7c6b5a493827.0"
 	rigToken2    = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 )
 
@@ -237,23 +237,44 @@ func rigPaired() PhoneID {
 	return id
 }
 
+// rigRepaired is the record the terminal's confirmation of a new
+// pairing makes: paired, with rigToken2's session.
+func rigRepaired() PhoneID {
+	id := rigPaired()
+	id.Session, id.Reset = hashHex(rigToken2), rigMarkPair
+	return id
+}
+
 // rigPhone is the rig's stand-in guard: the paired phone, whose record a
-// check changes (its reset mark, its session), and whose Continue
-// answers ContinueSet once when armed, the record then paired again with
-// a session of its own (rigToken2) as the daemon's would be.
+// check changes (its reset mark, its session). Its Continue, once armed,
+// answers ContinueSet only to a request identified as rigRepaired, as
+// the daemon's does once the terminal has confirmed the number; its
+// ArmClearSite arms only the record it holds now, with that record's
+// session, as the daemon's does, and counts what it refuses.
 type rigPhone struct {
 	previewPhone
-	armed atomic.Bool
+	armed     atomic.Bool
+	continued atomic.Pointer[PhoneID] // the id the latest Continue was asked as
+	refused   atomic.Int32
 }
 
 func (g *rigPhone) Continue(id PhoneID, attempt string) PairContinue {
-	if !g.armed.CompareAndSwap(true, false) {
+	g.continued.Store(&id)
+	if want := rigRepaired(); !id.Paired || id.Name != want.Name || id.Session != want.Session || !g.armed.CompareAndSwap(true, false) {
 		return PairContinue{Outcome: ContinueGone}
 	}
-	next := rigPaired()
-	next.Session, next.Reset = hashHex(rigToken2), rigMarkPair
-	g.set(next)
 	return PairContinue{Outcome: ContinueSet, Token: rigToken2}
+}
+
+func (g *rigPhone) ArmClearSite(id PhoneID) {
+	g.mu.Lock()
+	cur := g.id
+	g.mu.Unlock()
+	if !id.Paired || !cur.Paired || id.Name != cur.Name || id.Session != cur.Session {
+		g.refused.Add(1)
+		return
+	}
+	g.fakePhone.ArmClearSite(id)
 }
 
 // set makes id the record every request is identified as.
@@ -1666,7 +1687,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.retired("a rollback", pushReg)
 		var probed bool
 		for _, r := range p.rig.take() {
-			probed = probed || r.Target == PhoneShellWorkerPath && r.Worker && r.Cookie
+			// The page's probe, not the browser's own registration
+			// traffic for the script.
+			probed = probed || r.Target == PhoneShellWorkerPath && r.Worker && r.Dest != "serviceworker"
 		}
 		if !probed {
 			t.Fatal("the worker script was never asked")
@@ -1697,8 +1720,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("store: %s", v)
 		}
 		p.registered("both", pushReg, shellReg)
-		if v := p.value(recordedJS); !strings.HasPrefix(v, `"1797`) {
-			t.Fatalf("the recorded mark before: %s", v)
+		if id, _ := p.rig.guard.Identify(nil); p.value(recordedJS) != strconv.Quote(id.Reset) {
+			t.Fatalf("the recorded mark before: %s, not %q", p.value(recordedJS), id.Reset)
 		}
 		// The phone being paired again: the pairing form, wherever it goes.
 		p.rig.guard.set(pairingPhone().id)
@@ -1707,6 +1730,10 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(`!!document.querySelector('form[action="/phone/pair"]')`); v != "true" {
 			t.Fatalf("not the pairing form: %s", v)
 		}
+		// The terminal confirms the number: the record is paired, with the
+		// new session, before the phone presses Continue, and the browser
+		// still carries the old cookie.
+		p.rig.guard.set(rigRepaired())
 		p.rig.guard.armed.Store(true)
 		p.rig.take()
 		p.rig.takeCleared()
@@ -1729,6 +1756,12 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if !posted || landed == nil || landed.Mode != "navigate" || !landed.Cookie2 || landed.Cookie {
 			t.Fatalf("posted %v, then %+v", posted, landed)
 		}
+		if id := p.rig.guard.continued.Load(); id == nil || *id != rigRepaired() {
+			t.Fatalf("Continue was asked as %+v", id)
+		}
+		if n, r := p.rig.guard.arms.Load(), p.rig.guard.refused.Load(); n != 1 || r != 0 {
+			t.Fatalf("%d arms, %d refused, for the first press", n, r)
+		}
 		if got, want := p.rig.takeCleared(), []string{`GET / "cache", "storage"`}; !slices.Equal(got, want) {
 			t.Fatalf("answered with Clear-Site-Data: %q", got)
 		}
@@ -1748,12 +1781,17 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if !slices.Equal(got.Regs, want.Regs) || got.Local != want.Local || got.Caches != want.Caches || got.Recorded != want.Recorded {
 			t.Fatalf("%s cleared %+v, did %+v", engine, got, want)
 		}
+		// The guard refuses an arm for any record but the one it holds,
+		// as the daemon does: the old session's, a pairing record's.
+		for _, id := range []PhoneID{rigPaired(), pairingPhone().id} {
+			p.rig.guard.ArmClearSite(id)
+		}
+		if n, r := p.rig.guard.arms.Load(), p.rig.guard.refused.Load(); n != 1 || r != 2 {
+			t.Fatalf("%d arms, %d refused, after arming the old session and a pairing", n, r)
+		}
 		// A second press, carrying the new session (from this page a
 		// fetch: its form posts would say Origin null): nothing armed,
 		// nothing cleared.
-		if n := p.rig.guard.arms.Load(); n != 1 {
-			t.Fatalf("%d arms for the first press", n)
-		}
 		p.rig.guard.armed.Store(true)
 		p.rig.take()
 		if v := p.value(`(localStorage.setItem('pneu-c4', 'y'), fetch('/phone/pair/continue', { method: 'POST', body: new URLSearchParams('attempt=a'), redirect: 'manual' })).then(r => r.type)`); v != `"opaqueredirect"` {

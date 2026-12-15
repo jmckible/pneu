@@ -44,9 +44,9 @@
   var CHECKIN = '/phone/checkin';
   var MAX_ANSWER = 512;
   var GONE = 'gone';
-  // A reset mark (checkin.go): the pairing's added time and its reset
+  // A reset mark (checkin.go): a name for the pairing and its reset
   // count. The shell only ever compares one for equality.
-  var MARK = /^[0-9]{1,20}\.[0-9]{1,7}$/;
+  var MARK = /^[0-9a-f]{16}\.[0-9]{1,7}$/;
 
   // seen is what the shell read of one answer: {type, redirected,
   // status, instance (Pneu-Instance), ctype (Content-Type), bytes (the
@@ -351,9 +351,8 @@
   // taken off as one starts and put back only by one that ends current.
   // The flight ends whatever checkOnce does, a throw included. Once
   // retiring has begun this document checks in no more.
-  var inFlight = false, again = false, checked = false;
+  var inFlight = false, again = false;
   function checkIn() {
-    checked = true;
     if (retiring) return;
     if (inFlight) { again = true; return; }
     inFlight = true;
@@ -369,19 +368,31 @@
     });
   }
 
-  // The first check-in is after the first paint, once: a page loaded
-  // hidden paints when it is first shown, and that showing checks in, so
-  // the frame callback, which comes after it, doesn't.
+  // The first check-in is after the first paint, once: after a frame, as
+  // the page is drawn, and for a page loaded hidden, after a frame once it
+  // is first shown. Returns after the first check in at once.
+  var first = false;
+  function afterFrame() {
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        if (first) return;
+        first = true;
+        checkIn();
+      }, 0);
+    });
+  }
+  function back() {
+    if (first) checkIn();
+    else afterFrame();
+  }
   function show() {
     document.getElementById('launch').textContent = served
       ? 'pneu is installed on this phone. Nothing is saved on it yet.'
       : 'pneu is not installed on this phone yet. Nothing is saved on it yet.';
-    requestAnimationFrame(function () {
-      setTimeout(function () { if (!checked) checkIn(); }, 0);
-    });
+    afterFrame();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
   else show();
-  window.addEventListener('pageshow', function (e) { if (e.persisted) checkIn(); });
-  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') checkIn(); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted) back(); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') back(); });
 })();

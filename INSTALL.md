@@ -1216,7 +1216,8 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   does not sign the phone out. pneu must be running. The clearing is
   held in memory only, so a pneu restart before that visit forgets it;
   the reset itself is written, and outlasts a restart. If the command
-  gets no answer it says so, and running it again is safe.
+  can't learn whether the reset was taken (no answer, or a write pneu
+  couldn't confirm) it says so, and running it again is safe.
 - **Notifications.** They go through Apple's push service: pneu sends
   each one, encrypted to the phone, to `web.push.apple.com` over HTTPS,
   so this machine needs outbound HTTPS to it. Apple learns this

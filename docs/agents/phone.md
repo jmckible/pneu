@@ -172,21 +172,32 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   nothing of resets: a pairing's reset count is the daemon's own
   `phone/resets.json` (resets.go), with subs.json's discipline and its
   unreadable case (Start goes on, resets refused, the file never
-  written over), read once at Start, kept under `mu`, keyed by name and
-  session hash so that a removal or re-pairing drops its entry where it
-  drops the subscriptions. The check-in answers it as the reset mark,
-  `<added unix seconds>.<count>` (`PhoneID.Reset`, "" while unknown, then
-  the check-in's 503). `pneu phone reset` is one control call: the
-  daemon refuses a record that isn't paired and a count that would
-  reach 1,000,000, writes the count, and only once it is written arms
-  `Clear-Site-Data` (cache, storage) for the next navigation with the
-  session, in memory only; a failed write changes nothing. No answer is
-  `ErrOutcomeUnknown`, and the command says the outcome isn't known
-  and that running it again is safe. It is not a sign-out (`remove`
-  is). Pairing's Continue, the first time it hands a session to a
-  browser not carrying it, arms the same flag through the guard
-  (`ArmClearSite`, which the daemon honours only for the session the
-  record is paired with now); the 303's `GET /` takes it on its 200. No
+  written over), read once at Start, keyed by name and session hash so
+  that a removal or re-pairing drops its entry where it drops the
+  subscriptions. Its writes hold `rmu`, never `mu` (as the pairing
+  file's hold `pmu` and subs.json's `nmu`): the live set is taken under
+  `mu`, written under `rmu`, and published, and armed, under `mu` once
+  the pairing is checked to be the one written for; Close fences it.
+  The check-in answers it as the reset mark, `<16 lowercase hex>.<count>`,
+  the hex the first 16 of SHA-256 over `"pneu-reset-mark\x00"` and the
+  record's session hash, so it names the pairing, never its added time
+  (`PhoneID.Reset`, "" while unknown, then the check-in's 503).
+  `pneu phone reset` is one control call: the daemon refuses a record
+  that isn't paired and a count that would reach 1,000,000, writes the
+  count, and only once it is written arms `Clear-Site-Data` (cache,
+  storage) for the next navigation with the session, in memory only; a
+  failed write changes nothing unless the file reads back with the new
+  count (a failure after the rename), which makes it live, arms, and
+  answers the unknown outcome. No answer is `ErrOutcomeUnknown`, and
+  the command says the outcome isn't known and that running it again is
+  safe; with no socket answering, that pneu couldn't be reached and the
+  command reset nothing. It is not a sign-out (`remove` is). Pairing's
+  Continue, the first time it hands a session to a browser not carrying
+  it, arms the same flag through the guard (`ArmClearSite`, which the
+  daemon honours only for the session the record is paired with now);
+  an arm is held for its session alone (`TakeClearSite` gives it to
+  that session only, and a generation whose record has another session
+  drops it); the 303's `GET /` takes it on its 200. No
   pairing answer carries the header, a `Pairing` route never takes an
   arm, and the header comes only from the writer
   (docs/phone-local.md "As built: 1c").
@@ -251,8 +262,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   never an automatic redirect, since the worker answered without the
   server seeing it. The same fallback stands when the script fails. It
   reloads on a new controller only when it had one at its start, and
-  only with no finger down. An admitted launch checks in, after its
-  first paint and on every return, one at a time: `GET /phone/checkin`
+  only with no finger down. An admitted launch checks in after its
+  first paint (after a frame; a page loaded hidden, after a frame once
+  first shown) and then at once on every return, one at a time: `GET /phone/checkin`
   (checkin.go; `PhoneOnly`, `Pairing`, `data`, `application/json`,
   `no-store`, at its path as spelled with no query), which answers a
   session `{"version":1,"session":true,"reset":"<mark>","oldest":M}` and
@@ -271,11 +283,17 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   (`TestShellNumber`). `data-checkin="current"` says what the latest
   check-in found. Retiring is one routine: the copy, then, once the
   register and update chain in flight has settled, the shell's
-  registration alone (the push worker's stays), the `pneu-shell-*`
-  caches, the recorded mark last, each checked gone, then
-  `location.replace('/')` once, never under a finger; a failed step
-  stops it there for the next launch, nothing is consumed, and once it
-  has begun the page registers, updates and checks in no more. The
+  registration alone (the push worker's stays; the registrations listed
+  again only when `unregister()` answered false), the `pneu-shell-*`
+  caches (listed again after: that catches a cache made up to that
+  moment, not one made after), the recorded mark last (a committed
+  transaction, not read back), then `location.replace('/')` once, never
+  under a finger; a failed step stops it there, nothing is consumed, a
+  retire that stopped part way is finished by the next admitted launch
+  of a shell (on a rollback server there is none: what is left then is
+  caches and a mark with no mail in them, and the fallback link), and
+  once it has begun the page registers, updates and checks in no more.
+  The
   WebKitGTK rig keeps its website data persistent, under the test's
   temporary HOME, as a Home Screen app's is. The
   desk's page unregisters every registration; the phone's

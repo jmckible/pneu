@@ -22,9 +22,14 @@ import (
 // O_NOFOLLOW, size-capped, parsed by token, temp + fsync + rename +
 // fsync dir). A pairing is its name and session hash, as subs.json keys
 // one: a removal or a re-pairing drops its entry where it drops the
-// phone's subscriptions. Read once at Start and kept under mu; a file
-// that doesn't read leaves resets refused, and the mark unknown, until a
-// restart reads it, and is never written over.
+// phone's subscriptions. Read once at Start; a file that doesn't read
+// leaves resets refused, and the mark unknown, until a restart reads it,
+// and is never written over.
+//
+// rmu orders the file's writes, as pmu does the pairing file's and nmu
+// subs.json's: no write holds mu. A write takes the live set under mu,
+// writes under rmu alone, and publishes, and arms, under mu once more,
+// after checking the pairing is still the one it wrote for.
 
 const (
 	ResetsFile    = "resets.json"
@@ -132,6 +137,8 @@ func parseResets(b []byte) (resetsMap, error) {
 
 // loadResets reads resets.json at Start. One that isn't there is none.
 func (s *Server) loadResets() {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, err := readPrivate(s.store.path(ResetsFile), MaxResetsFile)
@@ -165,10 +172,10 @@ func (s *Server) liveResetsLocked() resetsMap {
 	return next
 }
 
-// saveResetsLocked writes m and makes it the live set; on failure nothing
-// changes. Under mu, and never once Close has begun.
-func (s *Server) saveResetsLocked(m resetsMap) error {
-	if s.rbroken || s.closed {
+// writeResetsRLocked writes m to resets.json; under rmu, never mu. It
+// publishes nothing.
+func (s *Server) writeResetsRLocked(m resetsMap) error {
+	if s.rbroken || s.roff {
 		return errResetsOff
 	}
 	b, err := encodeResets(m)
@@ -177,40 +184,65 @@ func (s *Server) saveResetsLocked(m resetsMap) error {
 	}
 	if err != nil {
 		log.Printf("phone: couldn't write %s: %v", ResetsFile, err)
-		return fmt.Errorf("couldn't write %s; nothing changed (see the daemon's log)", ResetsFile)
 	}
-	s.resets = m
-	return nil
+	return err
 }
 
-// errResetsOff: resets.json didn't read at Start, or Close has begun.
+// readBackResets is resets.json as it is on disk now, after a write that
+// reported an error: the error can come after the rename, the new bytes
+// in place.
+func (s *Server) readBackResets() (resetsMap, bool) {
+	b, err := readPrivate(s.store.path(ResetsFile), MaxResetsFile)
+	if err != nil {
+		return nil, false
+	}
+	m, err := parseResets(b)
+	return m, err == nil
+}
+
+// errResetsOff: resets.json didn't read at Start, or Close has fenced it.
 var errResetsOff = errors.New("resets are unavailable: see the daemon's log")
+
+// errResetsWrite: a write that changed nothing on disk.
+var errResetsWrite = fmt.Errorf("couldn't write %s; nothing changed (see the daemon's log)", ResetsFile)
 
 // pruneResets drops the counts of pairings the live generation no longer
 // holds. A reload calls it before its ack, Start after the first
 // generation, as with the subscriptions.
 func (s *Server) pruneResets() error {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.rbroken {
-		return nil
-	}
+	broken := s.rbroken
 	next := s.liveResetsLocked()
-	if len(next) == len(s.resets) {
+	gone := len(s.resets) - len(next)
+	s.mu.Unlock()
+	if broken || gone == 0 {
 		return nil
 	}
-	gone := len(s.resets) - len(next)
-	if err := s.saveResetsLocked(next); err != nil {
-		return err
+	if err := s.writeResetsRLocked(next); err != nil {
+		if errors.Is(err, errResetsOff) {
+			return err
+		}
+		return errResetsWrite
 	}
+	s.mu.Lock()
+	s.resets = next
+	s.mu.Unlock()
 	log.Printf("phone: dropped the reset count of %d phone(s) removed or paired again", gone)
 	return nil
 }
 
+// markDomain separates the mark's hash from every other hash of a
+// session.
+const markDomain = "pneu-reset-mark\x00"
+
 // markLocked is the reset mark the check-in answers r's session with:
-// the pairing's added time in Unix seconds and its count, "" while
-// resets.json is unread. A new pairing has a new added time, so its mark
-// is none of an earlier pairing's.
+// the first 16 hex digits of a hash of the pairing's session hash, and
+// its count; "" while resets.json is unread. Each pairing has a session
+// of its own, so its mark is none of an earlier pairing's, whenever
+// either was made. The phone holds the token the session hash is made
+// from, so the mark tells it nothing.
 func (s *Server) markLocked(r Record) string {
 	if s.rbroken || s.resets == nil {
 		return ""
@@ -219,5 +251,5 @@ func (s *Server) markLocked(r Record) string {
 	if e, ok := s.resets[r.Name]; ok && equalHex(e.Session, r.Session) {
 		n = e.Count
 	}
-	return strconv.FormatInt(r.Added.Unix(), 10) + "." + strconv.FormatUint(n, 10)
+	return SHA(markDomain + r.Session)[:16] + "." + strconv.FormatUint(n, 10)
 }

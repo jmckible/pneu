@@ -2,6 +2,8 @@ package phone
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,8 +50,11 @@ func markOf(t *testing.T, c *http.Client) (string, bool) {
 	return body, reused
 }
 
+// markFor is the mark r's pairing has after n resets: the first 16 hex
+// digits of SHA-256 over the domain and r's session hash, a dot, n.
 func markFor(r Record, n int) string {
-	return strconv.FormatInt(r.Added.Unix(), 10) + "." + strconv.Itoa(n)
+	sum := sha256.Sum256([]byte("pneu-reset-mark\x00" + r.Session))
+	return hex.EncodeToString(sum[:8]) + "." + strconv.Itoa(n)
 }
 
 func (h *harness) record(t *testing.T, name string) Record {
@@ -100,7 +106,7 @@ func without(rs []Record, name string) []Record {
 	return out
 }
 
-// The mark is the pairing's added time and its count; a reset moves it
+// The mark names the pairing and its count; a reset moves it
 // on the very next request of a connection already open, leaving that
 // connection open, and moves no other phone's.
 func TestResetMark(t *testing.T) {
@@ -210,12 +216,12 @@ func TestResetWriteFails(t *testing.T) {
 	if err := h.s.Reset("iphone"); err != nil {
 		t.Fatal(err)
 	}
-	id := web.PhoneID{Name: "iphone", Paired: true}
+	id := web.PhoneID{Name: "iphone", Paired: true, Session: SHA(token)}
 	h.s.TakeClearSite(id)
 	before := h.resetsFile(t)
-	h.s.mu.Lock()
+	h.s.rmu.Lock()
 	h.s.writeResets = func(string, []byte) error { return errors.New("disk full") }
-	h.s.mu.Unlock()
+	h.s.rmu.Unlock()
 	err := h.s.Reset("iphone")
 	if err == nil || !strings.Contains(err.Error(), "nothing changed") {
 		t.Fatalf("%v", err)
@@ -237,9 +243,11 @@ func TestResetBound(t *testing.T) {
 	h := newHarness(t, nil)
 	h.start()
 	h.pairPhone("iphone", token)
+	h.s.rmu.Lock()
 	h.s.mu.Lock()
 	h.s.resets = resetsMap{"iphone": {SHA(token), MaxResets - 2}}
 	h.s.mu.Unlock()
+	h.s.rmu.Unlock()
 	if err := h.s.Reset("iphone"); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +262,8 @@ func TestResetBound(t *testing.T) {
 
 // A removal and a re-pairing drop the pairing's entry before the reload's
 // ack, as they drop its subscriptions; a phone paired again under the
-// same name has a new added time, so its mark is none of the old one's.
+// same name has a session of its own, so its mark is none of the old
+// one's, even in the same second.
 func TestResetDropped(t *testing.T) {
 	h := newHarness(t, nil)
 	h.start()
@@ -270,10 +279,9 @@ func TestResetDropped(t *testing.T) {
 	}
 	oldMark := h.mark("iphone")
 
-	// Paired again: the same name and node, another session and time.
+	// Paired again: the same name, node and added time, another session.
 	h.reload(func(f *File) error {
-		r := f.Lookup("iphone")
-		r.Session, r.Added = SHA("again"), r.Added.Add(time.Minute)
+		f.Lookup("iphone").Session = SHA("again")
 		return nil
 	})
 	m, _ := parseResets(h.resetsFile(t))
@@ -365,23 +373,33 @@ func TestResetsFile(t *testing.T) {
 	}
 	good := string(b)
 	r := func(old, new string) string { return strings.Replace(good, old, new, 1) }
+	var entries []string
+	for i := range MaxPhones + 1 {
+		n := fmt.Sprintf("p%d", i)
+		entries = append(entries, `{"name":"`+n+`","session":"`+SHA(n)+`","count":1}`)
+	}
+	tooMany := `{"version":1,"phones":[` + strings.Join(entries, ",") + `]}`
+	if m, err := parseResets([]byte(`{"version":1,"phones":[` + strings.Join(entries[:MaxPhones], ",") + `]}`)); err != nil || len(m) != MaxPhones {
+		t.Fatalf("MaxPhones distinct phones: %d %v", len(m), err)
+	}
 	for name, bad := range map[string]string{
-		"empty":           ``,
-		"null":            `null`,
-		"trailing":        good + `{}`,
-		"version 2":       r(`"version": 1`, `"version": 2`),
-		"no version":      `{"phones":[]}`,
-		"no phones":       `{"version":1}`,
-		"phones null":     `{"version":1,"phones":null}`,
-		"unknown key":     r(`"version": 1`, `"version": 1, "x": 1`),
-		"version twice":   r(`"version": 1`, `"version": 1, "version": 1`),
-		"count 0":         r(`"count": 3`, `"count": 0`),
-		"count at bound":  r(`"count": 999999`, `"count": 1000000`),
-		"count negative":  r(`"count": 3`, `"count": -3`),
-		"count fraction":  r(`"count": 3`, `"count": 3.0`),
-		"count string":    r(`"count": 3`, `"count": "3"`),
-		"count null":      r(`"count": 3`, `"count": null`),
-		"field missing":   r(`"count": 3`, `"countx": 3`),
+		"empty":          ``,
+		"null":           `null`,
+		"trailing":       good + `{}`,
+		"version 2":      r(`"version": 1`, `"version": 2`),
+		"no version":     `{"phones":[]}`,
+		"no phones":      `{"version":1}`,
+		"phones null":    `{"version":1,"phones":null}`,
+		"unknown key":    r(`"version": 1`, `"version": 1, "x": 1`),
+		"version twice":  r(`"version": 1`, `"version": 1, "version": 1`),
+		"count 0":        r(`"count": 3`, `"count": 0`),
+		"count at bound": r(`"count": 999999`, `"count": 1000000`),
+		"count negative": r(`"count": 3`, `"count": -3`),
+		"count fraction": r(`"count": 3`, `"count": 3.0`),
+		"count string":   r(`"count": 3`, `"count": "3"`),
+		"count null":     r(`"count": 3`, `"count": null`),
+		"field missing": r(`,
+      "count": 3`, ``),
 		"field twice":     r(`"count": 3`, `"count": 3, "count": 3`),
 		"extra field":     r(`"count": 3`, `"count": 3, "added": 1`),
 		"bad name":        r(`"iphone"`, `"iPhone"`),
@@ -389,19 +407,43 @@ func TestResetsFile(t *testing.T) {
 		"short session":   r(SHA(token), "ab"),
 		"phone twice":     r(`"ipad"`, `"iphone"`),
 		"not an object":   r(`"phones": [`, `"phones": [1,`),
-		"too many phones": `{"version":1,"phones":[` + strings.Repeat(`{"name":"a","session":"`+SHA("a")+`","count":1},`, MaxPhones) + `{"name":"b","session":"` + SHA("b") + `","count":1}]}`,
+		"too many phones": tooMany,
 	} {
 		if _, err := parseResets([]byte(bad)); err == nil {
 			t.Errorf("%s: read", name)
 		}
 	}
-	// The daemon reads at most MaxResetsFile bytes, and never writes more.
-	h := newHarness(t, nil)
-	if err := writeAtomic(h.store.path(ResetsFile), []byte(good+strings.Repeat(" ", MaxResetsFile))); err != nil {
+}
+
+// The daemon reads at most MaxResetsFile bytes: a longer resets.json, well
+// formed but for its length, is the unreadable case at Start.
+func TestResetsFileCap(t *testing.T) {
+	h := newHarness(t, markHandler)
+	h.update(func(f *File) error {
+		f.Phones = append(f.Phones, Record{Name: "iphone", Node: phoneNode, State: Paired, Session: SHA(token), Added: added()})
+		return nil
+	})
+	b, err := encodeResets(resetsMap{"iphone": {SHA(token), 2}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readPrivate(h.store.path(ResetsFile), MaxResetsFile); err == nil {
-		t.Error("read past the cap")
+	big := append(b[:len(b)-1:len(b)-1], []byte(strings.Repeat(" ", MaxResetsFile)+"\n")...)
+	if _, err := parseResets(big); err != nil {
+		t.Fatalf("the oversized file doesn't parse as JSON: %v", err)
+	}
+	if err := writeAtomic(h.store.path(ResetsFile), big); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	h.waitState(control.PhoneListening)
+	if err := h.s.Reset("iphone"); !errors.Is(err, errResetsOff) {
+		t.Fatalf("%v", err)
+	}
+	if m, _ := markOf(t, h.client(false)); m != "" {
+		t.Fatalf("a mark %q from a file past the cap", m)
+	}
+	if !bytes.Equal(h.resetsFile(t), big) {
+		t.Fatal("the file was written over")
 	}
 }
 
@@ -623,8 +665,7 @@ func TestStartOnOlderDirectory(t *testing.T) {
 	}
 	h.start()
 	h.waitState(control.PhoneListening)
-	added, _ := time.Parse(time.RFC3339, addedAt)
-	if m, _ := markOf(t, h.client(false)); m != strconv.FormatInt(added.Unix(), 10)+".0" {
+	if m, _ := markOf(t, h.client(false)); m != markFor(Record{Session: SHA(token)}, 0) {
 		t.Fatalf("the mark %q", m)
 	}
 	if err := h.s.Close(); err != nil {
@@ -686,5 +727,131 @@ func TestArmClearSite(t *testing.T) {
 		if got := ask("/"); got != "false" {
 			t.Fatalf("armed by %+v", id)
 		}
+	}
+}
+
+// The mark names the pairing, not the second it was made: two pairings of
+// one name with the same added time and no resets have different marks,
+// each as the shell's MARK reads one.
+func TestResetMarkNamesPairing(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	h.pairPhone("iphone", token)
+	first := h.mark("iphone")
+	h.reload(func(f *File) error {
+		f.Lookup("iphone").Session = SHA("again")
+		return nil
+	})
+	second := h.mark("iphone")
+	shape := regexp.MustCompile(`^[0-9a-f]{16}\.[0-9]{1,7}$`)
+	if first == second || !shape.MatchString(first) || !shape.MatchString(second) || !strings.HasSuffix(first, ".0") || !strings.HasSuffix(second, ".0") {
+		t.Fatalf("the first pairing's mark %q, the second's %q", first, second)
+	}
+	if second != markFor(h.record(t, "iphone"), 0) {
+		t.Fatalf("the mark %q", second)
+	}
+}
+
+// A write that fails after its rename has put the new count in place:
+// read back, the count is live and the clear armed, and the outcome is
+// unknown. One whose file then doesn't read changes nothing in memory.
+func TestResetWriteFailsAfterRename(t *testing.T) {
+	h := newHarness(t, markHandler)
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	rec := h.record(t, "iphone")
+	id := web.PhoneID{Name: "iphone", Paired: true, Session: SHA(token)}
+	failAfter := func(write []byte) {
+		h.s.rmu.Lock()
+		h.s.writeResets = func(path string, b []byte) error {
+			if write != nil {
+				b = write
+			}
+			if err := writeAtomic(path, b); err != nil {
+				return err
+			}
+			return errors.New("syncing the directory: input/output error")
+		}
+		h.s.rmu.Unlock()
+	}
+
+	failAfter(nil)
+	err := h.s.Reset("iphone")
+	if !errors.Is(err, control.ErrOutcomeUnknown) || !strings.Contains(err.Error(), "again is safe") {
+		t.Fatalf("%v", err)
+	}
+	if m, _ := markOf(t, h.client(false)); m != markFor(rec, 1) {
+		t.Fatalf("the mark after the write's late failure %q", m)
+	}
+	if m, err := parseResets(h.resetsFile(t)); err != nil || m["iphone"] != (resetEntry{SHA(token), 1}) {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if !h.s.TakeClearSite(id) {
+		t.Fatal("the count is in, and the clear isn't armed")
+	}
+
+	failAfter([]byte("{}\n"))
+	err = h.s.Reset("iphone")
+	if err == nil || errors.Is(err, control.ErrOutcomeUnknown) || !strings.Contains(err.Error(), "nothing changed") {
+		t.Fatalf("%v", err)
+	}
+	if m, _ := markOf(t, h.client(false)); m != markFor(rec, 1) {
+		t.Fatalf("the mark after a write that didn't read back %q", m)
+	}
+	if h.s.TakeClearSite(id) {
+		t.Fatal("a write that didn't read back armed the clearing")
+	}
+}
+
+// The clear is armed for a session: a record paired again with another
+// session in one reload never takes the old pairing's arm, and
+// TakeClearSite gives an arm only to the session it was made for.
+func TestResetClearFollowsSession(t *testing.T) {
+	const token2 = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	ws, err := web.New(nil, "pneu.localhost:7317", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(s *Server) http.Handler { return ws.PhoneHandler(s) })
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	if err := h.s.Reset("iphone"); err != nil {
+		t.Fatal(err)
+	}
+	if h.s.TakeClearSite(web.PhoneID{Name: "iphone", Paired: true, Session: SHA(token2)}) {
+		t.Fatal("taken by another session")
+	}
+	h.reload(func(f *File) error {
+		f.Lookup("iphone").Session = SHA(token2)
+		return nil
+	})
+	visit := func() string {
+		t.Helper()
+		resp, body := do(t, h.client(false), req("GET", "/", "", func(r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: token2})
+		}, nav))
+		if resp.StatusCode != 200 {
+			t.Fatalf("%d %s", resp.StatusCode, body)
+		}
+		return resp.Header.Get("Clear-Site-Data")
+	}
+	if v := visit(); v != "" {
+		t.Fatalf("the new pairing took the old one's arm: %q", v)
+	}
+	// An arm left for the old session, as if the generation had kept it,
+	// is still not the new session's.
+	h.s.mu.Lock()
+	h.s.armLocked("iphone", SHA(token))
+	h.s.mu.Unlock()
+	if v := visit(); v != "" {
+		t.Fatalf("the new session took an arm made for the old: %q", v)
+	}
+	if err := h.s.Reset("iphone"); err != nil {
+		t.Fatal(err)
+	}
+	if v := visit(); v == "" {
+		t.Fatal("the new pairing's own reset wasn't taken")
 	}
 }

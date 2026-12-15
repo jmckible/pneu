@@ -14,7 +14,8 @@ const S = require('./static/shell.js');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'static/shell.js'), 'utf8');
 const N = S.SHELL_NUMBER;
-const M = '1797300000.3';
+const M = 'a1b2c3d4e5f60718.3';
+const OTHER = 'a1b2c3d4e5f60718.2';
 
 // seen is an answer as the shell reads one: a 200 of the server's JSON
 // unless told otherwise.
@@ -37,9 +38,10 @@ test('the two shapes are read', () => {
   assert.deepEqual(S.readAnswer(seen()), { session: true, reset: M, oldest: 1 });
   assert.deepEqual(S.readAnswer(body('{"version":1,"session":false}')), { session: false });
   // Key order and the media type's parameters don't matter; the bound does.
-  assert.deepEqual(S.readAnswer(body('{"oldest":2,"reset":"0.0","session":true,"version":1}')), { session: true, reset: '0.0', oldest: 2 });
+  assert.deepEqual(S.readAnswer(body('{"oldest":2,"reset":"0000000000000000.0","session":true,"version":1}')),
+    { session: true, reset: '0000000000000000.0', oldest: 2 });
   assert.deepEqual(S.readAnswer(seen({ ctype: 'Application/JSON; charset=utf-8' })), { session: true, reset: M, oldest: 1 });
-  for (const mark of ['12345678901234567890.1234567', '0.0', '1.1']) {
+  for (const mark of ['ffffffffffffffff.9999999', '0000000000000000.0', '0123456789abcdef.1']) {
     assert.deepEqual(S.readAnswer(withReset(mark)), { session: true, reset: mark, oldest: 1 }, mark);
   }
   const pad = '{"version":1,"session":false}' + ' '.repeat(512 - 29);
@@ -57,7 +59,7 @@ test('numbers and keys are judged as JSON.parse reads them', () => {
   assert.deepEqual(S.readAnswer(body(`{"version":1,"session":true,"reset":"${M}","oldest":1e0}`)), { session: true, reset: M, oldest: 1 });
   assert.deepEqual(S.readAnswer(body('{"version":1.0,"session":false}')), { session: false });
   assert.deepEqual(S.readAnswer(body('{"version":1,"session":true,"session":false}')), { session: false });
-  assert.deepEqual(S.readAnswer(body(`{"version":1,"session":false,"session":true,"reset":"1.2","reset":"${M}","oldest":1}`)),
+  assert.deepEqual(S.readAnswer(body(`{"version":1,"session":false,"session":true,"reset":"${OTHER}","reset":"${M}","oldest":1}`)),
     { session: true, reset: M, oldest: 1 });
 });
 
@@ -111,7 +113,9 @@ test('anything else is not an answer', () => {
     'oldest past safe': body(`{"version":1,"session":true,"reset":"${M}","oldest":9007199254740992}`),
     '__proto__': body('{"version":1,"session":false,"__proto__":{}}'),
   };
-  const marks = [3, '3', '3.', '.3', '1.2.3', '-1.2', ' 1.2', '1.2 ', '1.12345678', '1'.repeat(21) + '.1', '1e3.1', '１.2', null, [1], { a: 1 }, '', '1.2\n',
+  const h = 'a1b2c3d4e5f60718';
+  const marks = [3, '3', h, h + '.', '.3', h + '.2.3', h + '.-2', ' ' + h + '.2', h + '.2 ', h + '.12345678', h.slice(1) + '.2', h + '0.2',
+    h.toUpperCase() + '.2', h.slice(1) + 'g.2', h.slice(1) + '１.2', '1797300000.3', '0.0', h + '.1e3', null, [1], { a: 1 }, '', h + '.2\n',
     true, 1.5];
   for (const mark of marks) bad['reset ' + JSON.stringify(mark)] = withReset(mark);
   bad['reset missing its quotes'] = body(`{"version":1,"session":true,"reset":${M},"oldest":1}`);
@@ -131,10 +135,10 @@ test('what the shell does with each answer', () => {
     ['session, the shell older, unreadable', ok(M, N + 1), S.UNREAD, 'retire'],
     ['session, none recorded', ok(M), undefined, 'record'],
     ['session, the same mark', ok(M), M, 'current'],
-    ['session, the same mark, 0.0', ok('0.0'), '0.0', 'current'],
-    ['session, another count recorded', ok(M), '1797300000.4', 'retire'],
-    ['session, another pairing recorded', ok(M), '1797300001.3', 'retire'],
-    ['session, a number recorded', ok('3.0'), 3, 'retire'],
+    ['session, the same mark, all zeros', ok('0000000000000000.0'), '0000000000000000.0', 'current'],
+    ['session, another count recorded', ok(M), 'a1b2c3d4e5f60718.4', 'retire'],
+    ['session, another pairing recorded', ok(M), 'b1b2c3d4e5f60718.3', 'retire'],
+    ['session, a number recorded', ok('0000000000000003.0'), 3, 'retire'],
     ['session, null recorded', ok(M), null, 'retire'],
     ['session, unreadable', ok(M), S.UNREAD, 'nothing'],
     ['session, the shell exactly the oldest', ok(M, N), M, 'current'],
@@ -205,10 +209,11 @@ function defaultServer(st, url) {
 // phone is what outlives one launch: the registrations, Cache Storage, the
 // copy's database, the server, and a log of every effect in order (st.log).
 // Hooks (st.hooks) hold or change one kind of call: each is called with
-// the call and returns undefined for the default.
+// the call and returns undefined for the default. registerSlot is the
+// slot a registration register() makes holds its worker in.
 function phone(over = {}) {
   const st = {
-    mark: M, standalone: true, referrer: '', controller: true,
+    mark: M, standalone: true, referrer: '', controller: true, registerSlot: 'active',
     caches: new Set(['pneu-shell-v1']), regs: [], idb: new Map([['reset', M]]), dbExists: true,
     log: [], hooks: {}, server: defaultServer, ...over,
   };
@@ -216,9 +221,10 @@ function phone(over = {}) {
   return st;
 }
 
-function registration(st, scope, script) {
-  return {
-    scope: ORIGIN + scope, active: { scriptURL: ORIGIN + script }, waiting: null, installing: null,
+// registration is one with its worker in slot alone.
+function registration(st, scope, script, slot = 'active') {
+  const r = {
+    scope: ORIGIN + scope, active: null, waiting: null, installing: null,
     unregister() {
       st.log.push('unregister ' + this.scope);
       if (st.hooks.unregister) {
@@ -233,6 +239,8 @@ function registration(st, scope, script) {
       return (st.hooks.update && st.hooks.update()) || Promise.resolve();
     },
   };
+  r[slot] = { scriptURL: ORIGIN + script };
+  return r;
 }
 
 function drop(st, r) {
@@ -242,6 +250,19 @@ function drop(st, r) {
 const shellRegs = (st) => st.regs.filter((r) => r.scope === SHELL_SCOPE);
 const effects = (st) => st.log.filter((e) => /^(unregister|delete cache|delete reset|put reset|replace|reload)/.test(e));
 
+// Every page launched in a test, so that each test ends by finding none
+// collected an exception: from a handler the page added, a frame or timer
+// callback, or a fake the page misused. A test whose subject is one says
+// so with L.expectErrors().
+let pages = [];
+test.afterEach(() => {
+  const all = pages;
+  pages = [];
+  for (const L of all) {
+    if (!L.errorsExpected) assert.deepEqual(L.errors, [], 'an exception the harness collected');
+  }
+});
+
 // launch runs the whole script as an admitted Home Screen launch (unless
 // st says otherwise) over st, and returns the page.
 function launch(st, opts = {}) {
@@ -249,7 +270,19 @@ function launch(st, opts = {}) {
   const docOn = {};
   const winOn = {};
   const line = { textContent: '' };
-  const L = { fetches: [], frames: [], sw: [], swOn: {}, moves: [], idbOpens: 0, errors: [], attrs, line, docOn, winOn };
+  const L = { fetches: [], frames: [], sw: [], swOn: {}, moves: [], idbOpens: 0, errors: [], attrs, line, docOn, winOn, errorsExpected: false };
+  L.expectErrors = () => { L.errorsExpected = true; };
+  pages.push(L);
+  // misuse records a call no browser would accept, and throws as one would.
+  const misuse = (ok, what, E = TypeError) => {
+    if (ok) return;
+    const e = new E(what);
+    L.errors.push(e);
+    throw e;
+  };
+  const guarded = (f) => (...a) => {
+    try { return f(...a); } catch (e) { L.errors.push(e); return undefined; }
+  };
   const doc = {
     readyState: opts.readyState || 'interactive',
     visibilityState: opts.hidden ? 'hidden' : 'visible',
@@ -276,7 +309,7 @@ function launch(st, opts = {}) {
       st.log.push('register');
       const make = () => {
         let r = st.regs.find((x) => x.scope === ORIGIN + o.scope);
-        if (!r) st.regs.push(r = registration(st, o.scope, script));
+        if (!r) st.regs.push(r = registration(st, o.scope, script, st.registerSlot));
         return r;
       };
       const h = st.hooks.register && st.hooks.register();
@@ -284,35 +317,70 @@ function launch(st, opts = {}) {
     },
     addEventListener(t, f) { L.sw.push('addEventListener'); L.swOn[t] = f; },
   };
+  let listings = 0;
   const caches = {
-    keys() { return Promise.resolve([...st.caches]); },
+    keys() {
+      listings++;
+      const h = st.hooks.cacheKeys && st.hooks.cacheKeys(listings);
+      return (h || Promise.resolve()).then(() => [...st.caches]);
+    },
     delete(name) {
       st.log.push('delete cache ' + name);
       const h = st.hooks.cacheDelete && st.hooks.cacheDelete(name);
       return Promise.resolve(h !== undefined ? h : st.caches.delete(name));
     },
   };
+  // The copy's database as IndexedDB runs one: a write in a readonly
+  // transaction throws; a transaction's requests succeed first, each
+  // request's result set then, and the transaction completes after, the
+  // hook st.hooks.tx(mode, ops) able to hold it between or end it in
+  // 'fail' (a request's error: the transaction's error, then its abort)
+  // or 'abort' (aborted after its requests succeeded: abort alone, no
+  // error); its writes reach st.idb only on completion.
   function database() {
     return {
       close() {},
-      createObjectStore(name) { assert.equal(name, 'meta'); st.log.push('create meta'); },
+      createObjectStore(name) { misuse(name === 'meta', 'store ' + name); st.log.push('create meta'); },
       transaction(name, mode) {
-        assert.equal(name, 'meta');
-        const tx = {};
+        misuse(name === 'meta', 'store ' + name, Error);
+        misuse(mode === 'readonly' || mode === 'readwrite', 'mode ' + mode);
+        const tx = { mode, error: null };
         const ops = [];
         tx.objectStore = (n) => {
-          assert.equal(n, 'meta');
+          misuse(n === 'meta', 'store ' + n, Error);
+          const request = (op, k, v) => {
+            if (op !== 'get' && mode !== 'readwrite') {
+              const e = new Error('a ' + op + ' in a readonly transaction');
+              e.name = 'ReadOnlyError';
+              throw e;
+            }
+            const req = { result: undefined, error: null, op, key: k };
+            ops.push([op, k, v, req]);
+            return req;
+          };
           return {
-            get(k) { ops.push(['get', k]); return { result: st.idb.get(k) }; },
-            put(v, k) { ops.push(['put', k, v]); return { result: k }; },
-            delete(k) { ops.push(['delete', k]); return { result: undefined }; },
+            get(k) { return request('get', k); },
+            put(v, k) { return request('put', k, v); },
+            delete(k) { return request('delete', k); },
           };
         };
         setImmediate(async () => {
+          const view = new Map(st.idb);
+          for (const [op, k, v, req] of ops) {
+            if (op === 'get') req.result = view.get(k);
+            if (op === 'put') { view.set(k, v); req.result = k; }
+            if (op === 'delete') view.delete(k);
+            if (req.onsuccess) guarded(req.onsuccess)();
+          }
           const outcome = st.hooks.tx && await st.hooks.tx(mode, ops);
           if (outcome === 'fail') {
             tx.error = new Error('the transaction failed');
-            if (tx.onerror) tx.onerror();
+            if (tx.onerror) guarded(tx.onerror)();
+            if (tx.onabort) guarded(tx.onabort)();
+            return;
+          }
+          if (outcome === 'abort') {
+            if (tx.onabort) guarded(tx.onabort)();
             return;
           }
           for (const [op, k, v] of ops) {
@@ -320,7 +388,7 @@ function launch(st, opts = {}) {
             if (op === 'delete') st.idb.delete(k);
             if (op !== 'get') st.log.push(op + ' ' + k);
           }
-          if (tx.oncomplete) tx.oncomplete();
+          if (tx.oncomplete) guarded(tx.oncomplete)();
         });
         return tx;
       },
@@ -328,16 +396,21 @@ function launch(st, opts = {}) {
   }
   const indexedDB = {
     open(name, version) {
-      assert.deepEqual([name, version], ['pneu-local', 1]);
+      misuse(name === 'pneu-local' && version === 1, 'open ' + name + ' ' + version);
       L.idbOpens++;
-      const req = {};
+      const req = { result: undefined, error: null };
       setImmediate(() => {
+        if (st.hooks.open && st.hooks.open() === 'fail') {
+          req.error = new Error('the database could not be opened');
+          if (req.onerror) guarded(req.onerror)();
+          return;
+        }
         req.result = database();
         if (!st.dbExists) {
           st.dbExists = true;
-          req.onupgradeneeded();
+          guarded(req.onupgradeneeded)();
         }
-        req.onsuccess();
+        guarded(req.onsuccess)();
       });
       return req;
     },
@@ -363,19 +436,17 @@ function launch(st, opts = {}) {
   const navigator = { standalone: st.standalone, serviceWorker: sw };
   const run = vm.runInThisContext('(function (window, document, navigator, location, caches, indexedDB, fetch, requestAnimationFrame, setTimeout, TextDecoder, URL) {\n' +
     (opts.src || SRC) + '\n})');
-  run(win, doc, navigator, location, caches, indexedDB, fetch, (f) => { L.frames.push(f); }, (f) => setImmediate(f), TextDecoder, URL);
+  run(win, doc, navigator, location, caches, indexedDB, fetch, (f) => { L.frames.push(f); }, (f) => setImmediate(guarded(f)), TextDecoder, URL);
 
   const fire = (list, ev) => {
-    for (const f of list || []) {
-      try { f(ev); } catch (e) { L.errors.push(e); }
-    }
+    for (const f of list || []) guarded(f)(ev);
   };
-  L.frame = () => { for (const f of L.frames.splice(0)) f(); };
+  L.frame = () => { for (const f of L.frames.splice(0)) guarded(f)(); };
   L.show = () => { doc.visibilityState = 'visible'; fire(docOn.visibilitychange, {}); };
   L.hide = () => { doc.visibilityState = 'hidden'; fire(docOn.visibilitychange, {}); };
   L.pageshow = (persisted) => fire(winOn.pageshow, { persisted });
   L.touch = (type, n) => fire(winOn[type], { touches: { length: n } });
-  L.controllerchange = () => L.swOn.controllerchange();
+  L.controllerchange = () => fire([L.swOn.controllerchange], {});
   L.checkin = () => attrs.get('data-checkin') ?? null;
   L.checkins = () => L.fetches.filter((f) => f.url === '/phone/checkin').length;
   return L;
@@ -432,7 +503,7 @@ test('an admitted launch registers, checks in once after its first frame, and is
 });
 
 test('another mark retires in order: the registration, then the shell caches, then the mark, then one move to /', async () => {
-  const st = phone({ idb: new Map([['reset', '1797300000.2']]) });
+  const st = phone({ idb: new Map([['reset', OTHER]]) });
   st.caches.add('another-origin-thing');
   const L = await launched(st);
   assertRetired(st, L, ['another-origin-thing']);
@@ -453,7 +524,7 @@ test('no session, and a shell older than the oldest, retire', async () => {
 
 test('retiring waits for the register and update chain in flight, and then registers and updates nothing', async () => {
   // Held at the worker check: register is never called.
-  let st = phone({ idb: new Map([['reset', '1797300000.2']]) });
+  let st = phone({ idb: new Map([['reset', OTHER]]) });
   const listed = deferred();
   st.hooks.getRegistrations = once(() => listed.promise);
   let L = await launched(st);
@@ -465,7 +536,7 @@ test('retiring waits for the register and update chain in flight, and then regis
 
   // Held at register: update is never called, and nothing is unregistered
   // before it settles.
-  st = phone({ idb: new Map([['reset', '1797300000.2']]) });
+  st = phone({ idb: new Map([['reset', OTHER]]) });
   const registered = deferred();
   st.hooks.register = once(() => registered.promise);
   L = await launched(st);
@@ -478,7 +549,7 @@ test('retiring waits for the register and update chain in flight, and then regis
 });
 
 test('a reload waiting on a finger is dropped when retiring begins, a new controller then moves nothing, and the one move to / waits for the finger', async () => {
-  const st = phone({ idb: new Map([['reset', '1797300000.2']]) });
+  const st = phone({ idb: new Map([['reset', OTHER]]) });
   const unregistered = deferred();
   st.hooks.unregister = (r) => unregistered.promise.then((v) => { drop(st, r); return v; });
   const L = launch(st);
@@ -526,7 +597,7 @@ test('a new controller reloads once, never under a finger, and not for the first
 });
 
 test('a retire that stops part way leaves the rest for the next launch, which finishes it', async () => {
-  const other = () => new Map([['reset', '1797300000.2']]);
+  const other = () => new Map([['reset', OTHER]]);
   const stops = {
     'unregister rejects': (st) => { st.hooks.unregister = () => Promise.reject(new Error('no')); },
     'unregister answers false and the registration is still listed': (st) => { st.hooks.unregister = () => Promise.resolve(false); },
@@ -535,18 +606,28 @@ test('a retire that stops part way leaves the rest for the next launch, which fi
       st.hooks.cacheDelete = once((name) => { st.caches.delete(name); st.caches.add('pneu-shell-v2'); return true; });
     },
     'forgetting the mark fails': (st) => { st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete') ? 'fail' : undefined); },
-    'listing the caches fails': (st) => { st.hooks.cacheDelete = () => Promise.reject(new Error('no')); },
+    'forgetting the mark aborts': (st) => { st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete') ? 'abort' : undefined); },
+    'a cache delete rejects': (st) => { st.hooks.cacheDelete = () => Promise.reject(new Error('no')); },
+    'the first listing of the caches fails': (st) => { st.hooks.cacheKeys = (n) => (n === 1 ? Promise.reject(new Error('no')) : undefined); },
+    'the listing after the deletes fails': (st) => { st.hooks.cacheKeys = (n) => (n === 2 ? Promise.reject(new Error('no')) : undefined); },
   };
   for (const [name, setup] of Object.entries(stops)) {
     const st = phone({ idb: other() });
     setup(st);
     const L = await launched(st);
     assert.deepEqual(L.moves, [], name);
-    assert.equal(st.idb.get('reset'), '1797300000.2', name);
+    assert.equal(st.idb.get('reset'), OTHER, name);
     const fx = effects(st);
     if (name.startsWith('unregister')) {
       assert.deepEqual(fx, ['unregister ' + SHELL_SCOPE], name);
       assert.deepEqual([...st.caches], ['pneu-shell-v1'], name);
+    }
+    if (name === 'the first listing of the caches fails') {
+      assert.deepEqual(fx, ['unregister ' + SHELL_SCOPE], name);
+      assert.deepEqual([...st.caches], ['pneu-shell-v1'], name);
+    }
+    if (name === 'the listing after the deletes fails') {
+      assert.deepEqual(fx, ['unregister ' + SHELL_SCOPE, 'delete cache pneu-shell-v1'], name);
     }
     // Stopped: a return doesn't check in again in this document.
     L.show();
@@ -560,7 +641,7 @@ test('a retire that stops part way leaves the rest for the next launch, which fi
 });
 
 test('a check-in asked for while a retire runs never runs, and the retire is not begun twice', async () => {
-  const st = phone({ idb: new Map([['reset', '1797300000.2']]) });
+  const st = phone({ idb: new Map([['reset', OTHER]]) });
   const unregistered = deferred();
   st.hooks.unregister = (r) => unregistered.promise.then((v) => { drop(st, r); return v; });
   const L = await launched(st);
@@ -575,7 +656,7 @@ test('a check-in asked for while a retire runs never runs, and the retire is not
 });
 
 test('unregister answering false with the registration gone goes on', async () => {
-  const st = phone({ idb: new Map([['reset', '1797300000.2']]) });
+  const st = phone({ idb: new Map([['reset', OTHER]]) });
   st.hooks.unregister = (r) => { drop(st, r); return Promise.resolve(false); };
   assertRetired(st, await launched(st));
 });
@@ -609,11 +690,11 @@ test('a failed write of the mark leaves the page not current, and the next check
 });
 
 test('an unreadable database records nothing, retires nothing on a mark, and leaves the page not current', async () => {
-  const st = phone({ idb: new Map([['reset', '1797300000.2']]) });
+  const st = phone({ idb: new Map([['reset', OTHER]]) });
   st.hooks.tx = (mode) => (mode === 'readonly' ? 'fail' : undefined);
   const L = await launched(st);
   assert.equal(L.checkin(), null);
-  assert.equal(st.idb.get('reset'), '1797300000.2');
+  assert.equal(st.idb.get('reset'), OTHER);
   assert.deepEqual(effects(st), []);
 });
 
@@ -656,25 +737,42 @@ test('returns check in: shown again, and a pageshow restoring the page, not a pa
   assert.equal(L.checkins(), 3);
 });
 
-test('the first check-in is after the first frame, and a page loaded hidden checks in once, when first shown', async () => {
+test('the first check-in is after the first frame, and a page loaded hidden checks in once, after a frame once first shown', async () => {
   let st = phone();
   let L = launch(st);
+  await flush();
+  assert.equal(L.checkins(), 0);
+  // A return before the first frame is no check-in of its own.
+  L.show();
+  L.pageshow(true);
   await flush();
   assert.equal(L.checkins(), 0);
   L.frame();
   await flush();
   assert.equal(L.checkins(), 1);
+  L.frame();
+  await flush();
+  assert.equal(L.checkins(), 1);
 
+  // Loaded hidden: shown, it waits for a frame, and checks in once.
   st = phone();
   L = launch(st, { hidden: true });
   await flush();
   assert.equal(L.checkins(), 0);
   L.show();
   await flush();
+  assert.equal(L.checkins(), 0);
+  L.frame();
+  await flush();
   assert.equal(L.checkins(), 1);
   L.frame();
   await flush();
   assert.equal(L.checkins(), 1);
+  // Returns after the first check in at once.
+  L.hide();
+  L.show();
+  await flush();
+  assert.equal(L.checkins(), 2);
 
   // A document still loading draws its line, and asks for its frame, at
   // DOMContentLoaded.
@@ -757,4 +855,101 @@ test('an answer that is not the server\'s well-formed word removes nothing', asy
     const probed = L.fetches.some((f) => f.url === '/phone/app/worker.js');
     assert.equal(probed, c.checkin !== 'throw' && c.checkin.status === 404 && c.probe !== false, name);
   }
+});
+
+test('the page is not current while the mark\'s write is uncommitted, nor if the write aborts', async () => {
+  // Held between its request's success and its transaction's completion.
+  let st = phone({ idb: new Map(), dbExists: false });
+  const committed = deferred();
+  let put = null;
+  st.hooks.tx = (mode, ops) => {
+    const p = ops.find((o) => o[0] === 'put');
+    if (!p) return undefined;
+    put = p[3];
+    return committed.promise;
+  };
+  let L = await launched(st);
+  assert.equal(put && put.result, 'reset');
+  assert.equal(L.checkin(), null);
+  assert.equal(st.idb.has('reset'), false);
+  committed.resolve();
+  await flush();
+  assert.equal(L.checkin(), 'current');
+  assert.equal(st.idb.get('reset'), M);
+
+  // Aborted after its request succeeded: abort alone, no error. The
+  // flight ends, and a return records it.
+  st = phone({ idb: new Map(), dbExists: false });
+  let aborted = false;
+  st.hooks.tx = (mode, ops) => (!aborted && ops.some((o) => o[0] === 'put') ? (aborted = true, 'abort') : undefined);
+  L = await launched(st);
+  assert.equal(L.checkin(), null);
+  assert.equal(st.idb.has('reset'), false);
+  L.show();
+  await flush();
+  assert.equal(L.checkins(), 2);
+  assert.equal(L.checkin(), 'current');
+  assert.equal(st.idb.get('reset'), M);
+});
+
+test('a database that fails to open records and retires nothing, and the flight ends for the next check-in', async () => {
+  const st = phone({ idb: new Map([['reset', OTHER]]) });
+  st.hooks.open = once(() => 'fail');
+  const L = await launched(st);
+  assert.equal(L.idbOpens, 1);
+  assert.equal(L.checkin(), null);
+  assert.deepEqual(effects(st), []);
+  // The next check-in reads the other mark, and retires.
+  L.show();
+  await flush();
+  assert.equal(L.checkins(), 2);
+  assertRetired(st, L);
+});
+
+test('retiring waits for an update() still held, then unregisters', async () => {
+  const st = phone({ idb: new Map([['reset', OTHER]]) });
+  const updated = deferred();
+  st.hooks.update = once(() => updated.promise);
+  const L = await launched(st);
+  assert.equal(L.checkins(), 1);
+  assert.deepEqual(st.log, ['register', 'update']);
+  assert.deepEqual(effects(st), []);
+  updated.resolve();
+  await flush();
+  assertRetired(st, L);
+});
+
+test('a registration whose only worker is installing or waiting is policed, and retired, as an active one is', async () => {
+  for (const slot of ['installing', 'waiting']) {
+    // Another script at the shell's scope: unregistered before the shell
+    // registers; the push worker in the same slot is kept.
+    let st = phone({ regs: [] });
+    st.regs = [registration(st, '/phone/app/', '/phone/app/old.js', slot), registration(st, '/phone/push/', '/phone/push/worker.js', slot)];
+    st.registerSlot = slot;
+    let L = await launched(st);
+    assert.deepEqual(st.log.slice(0, 3), ['unregister ' + SHELL_SCOPE, 'register', 'update'], slot);
+    assert.deepEqual(st.regs.map((r) => [r.scope, r[slot] && r[slot].scriptURL]),
+      [[PUSH_SCOPE, ORIGIN + '/phone/push/worker.js'], [SHELL_SCOPE, ORIGIN + '/phone/app/worker.js']], slot);
+    assert.equal(L.checkin(), 'current', slot);
+
+    // The shell's own, in that slot alone: retiring unregisters it.
+    st = phone({ regs: [], idb: new Map([['reset', OTHER]]) });
+    st.regs = [registration(st, '/phone/app/', '/phone/app/worker.js', slot), registration(st, '/phone/push/', '/phone/push/worker.js')];
+    L = await launched(st);
+    assertRetired(st, L);
+
+    // Registered by this launch into that slot alone: the same.
+    st = phone({ regs: [], idb: new Map([['reset', OTHER]]), registerSlot: slot });
+    st.regs = [registration(st, '/phone/push/', '/phone/push/worker.js')];
+    L = await launched(st);
+    assert.equal(st.log[0], 'register', slot);
+    assertRetired(st, L);
+  }
+});
+
+test('retiring deletes every shell cache and no other', async () => {
+  const st = phone({ idb: new Map([['reset', OTHER]]), caches: new Set(['pneu-shell-v1', 'unrelated', 'pneu-shell-v2']) });
+  const L = await launched(st);
+  assertRetired(st, L, ['unrelated']);
+  assert.deepEqual(effects(st), ['unregister ' + SHELL_SCOPE, 'delete cache pneu-shell-v1', 'delete cache pneu-shell-v2', 'delete reset', 'replace /']);
 });

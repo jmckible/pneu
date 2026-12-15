@@ -46,19 +46,20 @@ func (s *Server) phoneCheckin(w http.ResponseWriter, r *http.Request) {
 }
 
 // validMark reports whether m is a reset mark as the shell reads one:
-// digits, one dot, digits (shell.js MARK), so it goes into the answer's
-// JSON string as it is, with nothing to escape.
+// 16 lowercase hex digits, one dot, at most 7 digits (shell.js MARK), so
+// it goes into the answer's JSON string as it is, with nothing to escape.
 func validMark(m string) bool {
-	whole, frac, ok := strings.Cut(m, ".")
-	return ok && digits(whole, 20) && digits(frac, 7)
-}
-
-func digits(s string, max int) bool {
-	if s == "" || len(s) > max {
+	name, count, ok := strings.Cut(m, ".")
+	if !ok || len(name) != 16 || count == "" || len(count) > 7 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
+	for i := 0; i < len(name); i++ {
+		if !('0' <= name[i] && name[i] <= '9' || 'a' <= name[i] && name[i] <= 'f') {
+			return false
+		}
+	}
+	for i := 0; i < len(count); i++ {
+		if count[i] < '0' || count[i] > '9' {
 			return false
 		}
 	}
