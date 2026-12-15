@@ -339,7 +339,11 @@ func (s *Server) answerPhone(cmd Command) (reply string, handled bool) {
 		case s.h.Client || s.h.PhoneReset == nil || s.phonesOff():
 			return off()
 		}
-		if err := s.h.PhoneReset(name); err != nil {
+		err := s.h.PhoneReset(name)
+		switch {
+		case errors.Is(err, ErrOutcomeUnknown):
+			return "unknown", true
+		case err != nil:
 			return "error " + oneLine(err.Error()), true
 		}
 		return "ok", true
@@ -460,7 +464,10 @@ var phoneDomainRE = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?
 
 func validDomain(d string) bool { return len(d) <= 253 && phoneDomainRE.MatchString(d) }
 
-// ResetPhone arms Clear-Site-Data for name's next navigation.
+// ResetPhone advances name's reset count and arms Clear-Site-Data for its
+// next navigation. Once the request is sent, a lost or late reply, or the
+// daemon stopping first, is ErrOutcomeUnknown: the count may have been
+// written.
 func ResetPhone(path, name string) error {
 	return resetPhone(path, name, uidSelf())
 }
@@ -470,11 +477,17 @@ func resetPhone(path, name string, uid int) error {
 		return errors.New("control: bad phone name")
 	}
 	reply, err := exchange(path, string(PhoneReset)+" "+name, Timeout, uid)
+	if errors.Is(err, errReplyLost) {
+		return fmt.Errorf("%w (%v)", ErrOutcomeUnknown, err)
+	}
 	if err != nil {
 		return err
 	}
-	if reply == "ok" {
+	switch reply {
+	case "ok":
 		return nil
+	case "unknown":
+		return ErrOutcomeUnknown
 	}
 	return phoneError(PhoneReset, reply)
 }

@@ -30,9 +30,10 @@ type PhoneID struct {
 	// names this pairing.
 	Paired           bool
 	Session, Pairing string
-	// Reset is the record's reset number, which the check-in answers a
-	// session with (checkin.go).
-	Reset uint64
+	// Reset is the paired record's reset mark, which the check-in answers
+	// a session with (checkin.go): the shell only compares it for
+	// equality. "" while it isn't known.
+	Reset string
 }
 
 // PhoneGuard is the phone listener's view of a request (phone.Server):
@@ -51,9 +52,12 @@ type PhoneGuard interface {
 	// Continue is the number page's button: the session token once the
 	// number was confirmed at the terminal and that generation is live.
 	Continue(id PhoneID, attempt string) PairContinue
-	// TakeClearSite reports, once, that `pneu phone reset` armed
-	// Clear-Site-Data for this phone.
+	// TakeClearSite reports, once, that `pneu phone reset` or
+	// ArmClearSite armed Clear-Site-Data for this phone.
 	TakeClearSite(id PhoneID) bool
+	// ArmClearSite arms it as `pneu phone reset` does: Continue handing
+	// this pairing's session to a browser that doesn't carry it yet.
+	ArmClearSite(id PhoneID)
 }
 
 // PairOutcome is what came of a code typed on the phone.
@@ -400,15 +404,14 @@ func (s *Server) phonePair(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// phoneContinuePath is the pairing form's last post, whose 303 sets the
-// session cookie.
-const phoneContinuePath = "/phone/pair/continue"
-
 // phoneContinue is POST /phone/pair/continue: the session cookie, once the
 // terminal has confirmed the number, for the browser that holds the
-// attempt. That 303 also clears the origin's cache and storage
-// (clearSiteOnPairing), so a new pairing starts with no shell, copy or
-// worker left from before it.
+// attempt. The first time it hands the session to a browser that doesn't
+// carry it, it arms Clear-Site-Data, which the 303's GET / takes, so a new
+// pairing starts with no shell, copy or worker left from before it. A
+// repeat (Back to the number page, a double tap) carries the cookie the
+// first set and arms nothing, so it never clears what the new pairing has
+// made since.
 func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 	p, _ := phoneOf(r)
 	attempt, ok := pairForm(w, r, "attempt")
@@ -423,7 +426,9 @@ func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 			Name: PhoneCookie, Value: c.Token, Path: "/", MaxAge: PhoneCookieAge,
 			Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		})
-		clearSiteOnPairing(w)
+		if !phoneSession(r, p.id) {
+			p.g.ArmClearSite(p.id)
+		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	case ContinueWaiting:
 		s.renderPhone(w, http.StatusConflict, phonePage{Kind: "number", Number: c.Number, Attempt: attempt,

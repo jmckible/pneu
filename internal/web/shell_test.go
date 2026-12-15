@@ -656,9 +656,10 @@ func TestWorkerPairsAgree(t *testing.T) {
 			t.Errorf("shell.js says %q %d times, want %d", want, got, n)
 		}
 	}
-	// Retiring waits for the register and update chain before it
-	// unregisters, and forgets the number last, before it moves.
-	if !regexp.MustCompile(`eraseCopy\(\)\.then\(deleteCaches\)\.then\(function \(\) \{\s*return registering;\s*\}\)\.then\(unregisterShell\)\.then\(forgetNumber\)\.then\(`).MatchString(code) {
+	// Retiring waits for the register and update chain, unregisters,
+	// deletes the shell's caches, and forgets the mark last, before it
+	// moves.
+	if !regexp.MustCompile(`eraseCopy\(\)\.then\(function \(\) \{\s*return registering;\s*\}\)\.then\(unregisterShell\)\.then\(deleteCaches\)\.then\(forgetMark\)\.then\(`).MatchString(code) {
 		t.Error("shell.js doesn't retire in order")
 	}
 	// Refused, it returns before anything else; admitted, its first act

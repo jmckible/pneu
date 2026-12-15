@@ -216,13 +216,31 @@ func startChromium(t *testing.T, bin, origin, spki string) (shellDriver, error) 
 // session cookie.
 type seenReq struct {
 	Method, Target, Mode, Dest, Body, Probe string
-	Worker, Cookie                          bool
+	// Cookie: the session the driver starts with; Cookie2: the one the
+	// rig's pairing sets.
+	Worker, Cookie, Cookie2 bool
+}
+
+// The rig's marks: the record's at the start, after a reset, and the
+// record a pairing makes; and the session that pairing sets.
+const (
+	rigMark      = "1797300000.0"
+	rigMarkReset = "1797300000.1"
+	rigMarkPair  = "1797300600.0"
+	rigToken2    = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+)
+
+// rigPaired is the record the rig starts as.
+func rigPaired() PhoneID {
+	id := pairedPhone().id
+	id.Reset = rigMark
+	return id
 }
 
 // rigPhone is the rig's stand-in guard: the paired phone, whose record a
-// check changes (its reset number, its session), and whose Continue
-// answers ContinueSet once when armed, the record then paired as the
-// daemon's would be.
+// check changes (its reset mark, its session), and whose Continue
+// answers ContinueSet once when armed, the record then paired again with
+// a session of its own (rigToken2) as the daemon's would be.
 type rigPhone struct {
 	previewPhone
 	armed atomic.Bool
@@ -232,8 +250,10 @@ func (g *rigPhone) Continue(id PhoneID, attempt string) PairContinue {
 	if !g.armed.CompareAndSwap(true, false) {
 		return PairContinue{Outcome: ContinueGone}
 	}
-	g.set(pairedPhone().id)
-	return PairContinue{Outcome: ContinueSet, Token: phoneToken}
+	next := rigPaired()
+	next.Session, next.Reset = hashHex(rigToken2), rigMarkPair
+	g.set(next)
+	return PairContinue{Outcome: ContinueSet, Token: rigToken2}
 }
 
 // set makes id the record every request is identified as.
@@ -276,6 +296,9 @@ type shellRig struct {
 	// guard is the stand-in guard; phone the handler over its table.
 	guard *rigPhone
 	phone atomic.Pointer[http.Handler]
+	// cleared is each request answered with Clear-Site-Data, as its
+	// target and that header.
+	cleared []string
 }
 
 func newShellRig(t *testing.T) *shellRig {
@@ -286,18 +309,21 @@ func newShellRig(t *testing.T) *shellRig {
 	}
 	addr := ln.Addr().String()
 	rig := &shellRig{t: t, s: s, addr: addr, origin: "https://" + addr, holds: map[string]chan struct{}{}}
-	rig.guard = &rigPhone{previewPhone: previewPhone{pairedPhone(), addr, &previewNotify{}}}
+	guard := pairedPhone()
+	guard.id = rigPaired()
+	rig.guard = &rigPhone{previewPhone: previewPhone{guard, addr, &previewNotify{}}}
 	rig.setRoutes(Routes)
 	rig.h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
-		cookie := false
+		cookie, cookie2 := false, false
 		for _, c := range r.Cookies() {
 			cookie = cookie || c.Name == PhoneCookie && c.Value == phoneToken
+			cookie2 = cookie2 || c.Name == PhoneCookie && c.Value == rigToken2
 		}
 		rig.mu.Lock()
 		rig.seen = append(rig.seen, seenReq{Method: r.Method, Target: r.RequestURI, Mode: r.Header.Get("Sec-Fetch-Mode"), Dest: r.Header.Get("Sec-Fetch-Dest"),
-			Body: string(body), Probe: r.Header.Get("X-Pneu-Probe"), Worker: hasWorkerHeader(r), Cookie: cookie})
+			Body: string(body), Probe: r.Header.Get("X-Pneu-Probe"), Worker: hasWorkerHeader(r), Cookie: cookie, Cookie2: cookie2})
 		refuse, answer, hold := rig.refuse, rig.answer, rig.holds[r.URL.Path]
 		rig.mu.Unlock()
 		if hold != nil {
@@ -321,6 +347,11 @@ func newShellRig(t *testing.T) *shellRig {
 			}
 		}
 		(*rig.phone.Load()).ServeHTTP(w, r)
+		if v := w.Header().Get("Clear-Site-Data"); v != "" {
+			rig.mu.Lock()
+			rig.cleared = append(rig.cleared, r.Method+" "+r.RequestURI+" "+v)
+			rig.mu.Unlock()
+		}
 	})
 	rig.serve(ln)
 	t.Cleanup(rig.stop)
@@ -413,6 +444,16 @@ func (rig *shellRig) hold(path string) func() {
 		rig.mu.Unlock()
 		close(ch)
 	}
+}
+
+// takeCleared is each answer with Clear-Site-Data since the last
+// takeCleared.
+func (rig *shellRig) takeCleared() []string {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	out := rig.cleared
+	rig.cleared = nil
+	return out
 }
 
 // take is what the server has seen since the last take.
@@ -705,8 +746,8 @@ func toCheckin(r seenReq) bool { return r.Target == PhoneCheckinPath }
 
 func toRootOrCheckin(r seenReq) bool { return toRoot(r) || toCheckin(r) }
 
-// recordedJS is the reset number the shell recorded, read as the shell
-// stores it: a number, 'absent' with the database there and no number,
+// recordedJS is the reset mark the shell recorded, read as the shell
+// stores it: a string, 'absent' with the database there and no mark,
 // 'no database' with none. It never makes the database.
 const recordedJS = `indexedDB.databases().then(ds => !ds.some(d => d.name === 'pneu-local') ? 'no database' : new Promise(res => {
   const o = indexedDB.open('pneu-local');
@@ -721,8 +762,8 @@ const recordedJS = `indexedDB.databases().then(ds => !ds.some(d => d.name === 'p
 }))`
 
 // kept is what a check-in must leave as it was: where the page is, the
-// shell's caches, the registrations and the recorded number; and whether
-// the page holds itself current.
+// origin's caches by name, the registrations and the recorded mark; and
+// whether the page holds itself current.
 type kept struct {
 	Path, Checkin string
 	Caches, Regs  []string
@@ -736,7 +777,7 @@ func (p *shellPhone) kept() kept {
 		Caches        []string
 	}
 	if err := p.eval(`caches.keys().then(ks => ({ path: location.pathname, checkin: document.documentElement.getAttribute('data-checkin') || '',
-  caches: ks.filter(k => k.startsWith('pneu-shell-')) }))`, &k); err != nil {
+  caches: ks.sort() }))`, &k); err != nil {
 		p.t.Fatal(err)
 	}
 	return kept{Path: k.Path, Checkin: k.Checkin, Caches: k.Caches, Regs: p.registrations(), Recorded: p.value(recordedJS)}
@@ -748,20 +789,36 @@ func (p *shellPhone) current() {
 	p.until("the check-in current", `document.documentElement.getAttribute('data-checkin')`, 15*time.Second, func(v string) bool { return v == `"current"` })
 }
 
-// retired waits for retiring to end at /: the shell's caches and
-// registration gone, the recorded number gone, the push registration
-// (pushReg, when set) kept.
+// unrelatedCache is a cache of this origin that isn't the shell's,
+// which retiring leaves.
+const unrelatedCache = "not-the-shell"
+
+// unrelated puts unrelatedCache in place, with one entry.
+func (p *shellPhone) unrelated() {
+	p.t.Helper()
+	if v := p.value(`caches.open('` + unrelatedCache + `').then(c => c.put('/not-the-shell', new Response('x'))).then(() => 'ok')`); v != `"ok"` {
+		p.t.Fatalf("the unrelated cache: %s", v)
+	}
+}
+
+// retired waits for retiring to end at /: the shell's cache and
+// registration gone, the recorded mark gone, unrelatedCache and the push
+// registration (pushReg, when set) kept, and the page at / not marked
+// current.
 func (p *shellPhone) retired(what, pushReg string) {
 	p.t.Helper()
 	p.until(what+": the page at /", `location.pathname`, 30*time.Second, func(v string) bool { return v == `"/"` })
-	p.until(what+": the shell's caches gone", `caches.keys().then(ks => ks.filter(k => k.startsWith('pneu-shell-')))`, 10*time.Second, func(v string) bool { return v == "[]" })
+	p.until(what+": the unrelated cache alone", `caches.keys().then(ks => ks.sort())`, 10*time.Second, func(v string) bool { return v == `["`+unrelatedCache+`"]` })
 	if pushReg != "" {
 		p.registered(what+": the push registration alone", pushReg)
 	} else {
 		p.registered(what + ": no registration")
 	}
 	if v := p.value(recordedJS); v != `"absent"` {
-		p.t.Fatalf("%s: the recorded number %s", what, v)
+		p.t.Fatalf("%s: the recorded mark %s", what, v)
+	}
+	if v := p.value(`document.documentElement.getAttribute('data-checkin')`); v != "null" {
+		p.t.Fatalf("%s: data-checkin %s at /", what, v)
 	}
 }
 
@@ -1258,15 +1315,19 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			if got, ok := p.fromWorker(); ok && len(got) > 0 {
 				t.Fatalf("%d: the worker answered %v", code, got)
 			}
-			// The refusal over, the shell registers again, and the launch
-			// after is the phone's.
+			// The refusal over, one launch online registers the shell
+			// again, and with the server stopped the launch after comes
+			// from the phone.
 			p.rig.setRefuse(nil)
 			p.open(PhoneShellPath)
-			p.settled()
+			on := p.settled()
 			p.controlledBy(worker)
+			p.rig.stop()
 			p.open(PhoneShellPath)
-			if l := p.settled(); !l.Controlled || l.Line != lineInstalled {
-				t.Fatalf("%d: the launch after: %+v", code, l)
+			l := p.settled()
+			p.rig.start()
+			if !l.Controlled || l.Line != lineInstalled || l.CSS != on.CSS || l.JS != on.JS || !tokened(l, p.rig.s.currentShell()) {
+				t.Fatalf("%d: the launch after, offline: %+v", code, l)
 			}
 			if got := p.registrations(); !slices.Equal(got, []string{shellReg}) {
 				if chromium {
@@ -1281,7 +1342,10 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	})
 
 	check("a launch not admitted that the worker answers shows the fallback, registers nothing and goes nowhere", func(t *testing.T, p *shellPhone) {
-		// The last launch's check-in over first: what follows is this one's.
+		// A launch online, its check-in over first: what follows is this
+		// one's.
+		p.open(PhoneShellPath)
+		p.settled()
 		p.current()
 		// No navigator.standalone.
 		p.do("standalone", map[string]any{"on": false})
@@ -1330,13 +1394,13 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	})
 
 	// The check-in (docs/phone-local.md, "As built: 1c"). Every admitted
-	// launch above checked in and recorded the guard's number, 0.
-	check("an admitted launch checks in after its paint and is current with the number it recorded, and its returns check in one at a time", func(t *testing.T, p *shellPhone) {
+	// launch above checked in and recorded the guard's mark, rigMark.
+	check("an admitted launch checks in after its paint and is current with the mark it recorded, and its returns check in one at a time", func(t *testing.T, p *shellPhone) {
 		p.rig.take()
 		p.open(PhoneShellPath)
 		p.settled()
 		p.current()
-		if v := p.value(recordedJS); v != "0" {
+		if v := p.value(recordedJS); v != strconv.Quote(rigMark) {
 			t.Fatalf("recorded %s", v)
 		}
 		n := 0
@@ -1374,7 +1438,119 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.current()
 	})
 
-	check("the reset number changing retires the shell, never under a finger, and the launch after records the new number and stays", func(t *testing.T, p *shellPhone) {
+	// answerAs answers the check-in with status, ctype and body, and
+	// Pneu-Instance instance unless it is empty.
+	answerAs := func(p *shellPhone, instance string, status int, ctype, body string, h ...string) func() func() {
+		return func() func() {
+			p.rig.setAnswer(func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != PhoneCheckinPath {
+					return false
+				}
+				if instance != "" {
+					w.Header().Set(InstanceHeader, instance)
+				}
+				w.Header().Set("Content-Type", ctype)
+				for i := 0; i+1 < len(h); i += 2 {
+					w.Header().Set(h[i], h[i+1])
+				}
+				w.WriteHeader(status)
+				io.WriteString(w, body)
+				return true
+			})
+			return func() { p.rig.setAnswer(nil) }
+		}
+	}
+
+	check("a check-in that fails after one that found the page current, in the same document, leaves it not current and removes nothing", func(t *testing.T, p *shellPhone) {
+		p.open(PhoneShellPath)
+		p.settled()
+		p.current()
+		before := p.kept()
+		undo := answerAs(p, "a-pneu", http.StatusInternalServerError, "text/plain; charset=utf-8", "no")()
+		defer undo()
+		p.rig.take()
+		p.value(`(document.dispatchEvent(new Event('visibilitychange')), 'ok')`)
+		p.saw("the second check-in", 5*time.Second, toCheckin)
+		p.until("data-checkin taken off", `document.documentElement.getAttribute('data-checkin')`, 10*time.Second, func(v string) bool { return v == "null" })
+		time.Sleep(1500 * time.Millisecond)
+		if k := p.kept(); k.Path != PhoneShellPath || k.Checkin != "" || !slices.Equal(k.Caches, before.Caches) || !slices.Equal(k.Regs, before.Regs) || k.Recorded != before.Recorded {
+			t.Fatalf("after the failure: %+v, was %+v", k, before)
+		}
+		undo()
+		p.value(`(document.dispatchEvent(new Event('visibilitychange')), 'ok')`)
+		p.current()
+	})
+
+	check("an answer that isn't the server's well-formed word removes nothing, a 404 of the check-in alone and the server stopped included", func(t *testing.T, p *shellPhone) {
+		p.open(PhoneShellPath)
+		p.settled()
+		p.current()
+		before := p.kept()
+		id, _ := p.rig.guard.Identify(nil)
+		if before.Path != PhoneShellPath || !slices.ContainsFunc(before.Caches, func(c string) bool { return strings.HasPrefix(c, "pneu-shell-") }) ||
+			!slices.Contains(before.Regs, shellReg) || before.Recorded != strconv.Quote(id.Reset) {
+			t.Fatalf("before: %+v", before)
+		}
+		answer := func(status int, ctype, body string, h ...string) func() func() {
+			return answerAs(p, "a-pneu", status, ctype, body, h...)
+		}
+		refuse := func(code int, worker bool) func() func() {
+			return func() func() {
+				p.rig.setRefuse(func(r *http.Request) int {
+					// The shell's probe of the worker script, not the
+					// browser's own update check.
+					probe := worker && r.URL.Path == PhoneShellWorkerPath && r.Header.Get("Sec-Fetch-Dest") != "serviceworker"
+					if r.URL.Path == PhoneCheckinPath || probe {
+						return code
+					}
+					return 0
+				})
+				return func() { p.rig.setRefuse(nil) }
+			}
+		}
+		var newer []Route
+		for _, rt := range Routes {
+			if rt.Pattern != PhoneCheckinPath {
+				newer = append(newer, rt)
+			}
+		}
+		for _, c := range []struct {
+			name    string
+			stopped bool
+			setup   func() func()
+		}{
+			{"a 404 for the check-in alone, from pneu, the worker script still served", false, func() func() {
+				p.rig.setRoutes(newer)
+				return func() { p.rig.setRoutes(Routes) }
+			}},
+			{"a 404 not from pneu", false, refuse(http.StatusNotFound, false)},
+			{"the check-in and the worker script both a 404 not from pneu", false, refuse(http.StatusNotFound, true)},
+			{"no session, not from pneu", false, answerAs(p, "", 200, "application/json", `{"version":1,"session":false}`)},
+			{"a 500", false, answer(http.StatusInternalServerError, "text/plain; charset=utf-8", "no")},
+			{"a redirect", false, answer(http.StatusSeeOther, "text/plain; charset=utf-8", "", "Location", "/")},
+			{"a redirect not from pneu", false, refuse(http.StatusFound, false)},
+			{"a body of the wrong shape", false, answer(200, "application/json", `{"version":2,"session":false}`)},
+			{"another mark spelled as a number", false, answer(200, "application/json", `{"version":1,"session":true,"reset":7,"oldest":1}`)},
+			{"no session, as text", false, answer(200, "text/plain", `{"version":1,"session":false}`)},
+			{"the server stopped", true, func() func() { p.rig.stop(); return p.rig.start }},
+		} {
+			undo := c.setup()
+			p.rig.take()
+			p.open(PhoneShellPath)
+			p.settled()
+			if !c.stopped {
+				p.saw(c.name+": the check-in", 10*time.Second, toCheckin)
+			}
+			time.Sleep(1500 * time.Millisecond)
+			k := p.kept()
+			undo()
+			if k.Path != PhoneShellPath || k.Checkin != "" || !slices.Equal(k.Caches, before.Caches) || !slices.Equal(k.Regs, before.Regs) || k.Recorded != before.Recorded {
+				t.Fatalf("%s: %+v, was %+v", c.name, k, before)
+			}
+		}
+	})
+
+	check("the reset mark changing retires the shell, never under a finger, and the launch after records the new mark and stays", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
 		p.settled()
 		if v := p.value(`navigator.serviceWorker.register('/phone/push/worker.js', { scope: '/phone/push/', updateViaCache: 'none' }).then(() => 'ok', e => String(e))`); v != `"ok"` {
@@ -1383,13 +1559,14 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.until("the push worker active", `navigator.serviceWorker.getRegistration('/phone/push/').then(r => !!(r && r.active && !r.installing && !r.waiting))`,
 			15*time.Second, func(v string) bool { return v == "true" })
 		p.registered("both", pushReg, shellReg)
+		p.unrelated()
 		release := p.rig.hold(PhoneCheckinPath)
 		defer func() {
 			if release != nil {
 				release()
 			}
 		}()
-		p.rig.guard.change(func(id *PhoneID) { id.Reset = 1 })
+		p.rig.guard.change(func(id *PhoneID) { id.Reset = rigMarkReset })
 		p.rig.take()
 		p.open(PhoneShellPath)
 		p.settled()
@@ -1402,25 +1579,25 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		release()
 		release = nil
 		if touch {
-			p.until("the shell's caches gone under the finger", `caches.keys().then(ks => ks.filter(k => k.startsWith('pneu-shell-')))`, 15*time.Second,
-				func(v string) bool { return v == "[]" })
-			p.until("the number forgotten under the finger", recordedJS, 15*time.Second, func(v string) bool { return v == `"absent"` })
+			p.until("the shell's cache gone under the finger", `caches.keys().then(ks => ks.sort())`, 15*time.Second,
+				func(v string) bool { return v == `["`+unrelatedCache+`"]` })
+			p.until("the mark forgotten under the finger", recordedJS, 15*time.Second, func(v string) bool { return v == `"absent"` })
 			time.Sleep(1500 * time.Millisecond)
-			if v := p.value(`location.pathname`); v != strconv.Quote(PhoneShellPath) || p.loads() != 1 {
-				t.Fatalf("moved under a finger: %s, %d loads", v, p.loads())
+			if v := p.value(`[location.pathname, document.documentElement.getAttribute('data-checkin')]`); v != fmt.Sprintf(`[%q,null]`, PhoneShellPath) || p.loads() != 1 {
+				t.Fatalf("under a finger: %s, %d loads", v, p.loads())
 			}
 			p.do("touch", map[string]any{"phase": "end"})
 		}
-		p.retired("a new number", pushReg)
+		p.retired("a new mark", pushReg)
 		p.open(PhoneShellPath)
 		p.settled()
 		p.current()
-		if v := p.value(recordedJS); v != "1" {
+		if v := p.value(recordedJS); v != strconv.Quote(rigMarkReset) {
 			t.Fatalf("the launch after recorded %s", v)
 		}
 		p.controlledBy(worker)
 		time.Sleep(2 * time.Second)
-		if k := p.kept(); k.Path != PhoneShellPath || k.Checkin != "current" || len(k.Caches) != 1 {
+		if k := p.kept(); k.Path != PhoneShellPath || k.Checkin != "current" || len(k.Caches) != 2 {
 			t.Fatalf("the launch after: %+v", k)
 		}
 	})
@@ -1429,6 +1606,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.open(PhoneShellPath)
 		p.settled()
 		p.current()
+		p.unrelated()
 		p.rig.guard.change(func(id *PhoneID) { id.Session = hashHex("another phone's token") })
 		defer p.rig.guard.change(func(id *PhoneID) { id.Session = hashHex(phoneToken) })
 		p.open(PhoneShellPath)
@@ -1458,6 +1636,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if err != nil {
 			t.Fatal(err)
 		}
+		p.unrelated()
 		p.rig.s.shell.Store(older)
 		defer p.rig.s.shell.Store(cur)
 		p.open(PhoneShellPath)
@@ -1473,6 +1652,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.open(PhoneShellPath)
 		p.settled()
 		p.current()
+		p.unrelated()
 		var older []Route
 		for _, rt := range Routes {
 			if !strings.HasPrefix(rt.Pattern, PhoneShellPath) && rt.Pattern != PhoneCheckinPath {
@@ -1498,84 +1678,18 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.controlledBy(worker)
 	})
 
-	check("an answer that isn't the server's well-formed word removes nothing, a 404 of the check-in alone included", func(t *testing.T, p *shellPhone) {
-		p.open(PhoneShellPath)
-		p.settled()
-		p.current()
-		before := p.kept()
-		reset, _ := p.rig.guard.Identify(nil)
-		if before.Path != PhoneShellPath || len(before.Caches) != 1 || !slices.Contains(before.Regs, shellReg) || before.Recorded != strconv.FormatUint(reset.Reset, 10) {
-			t.Fatalf("before: %+v", before)
-		}
-		answer := func(status int, ctype, body string, h ...string) func() func() {
-			return func() func() {
-				p.rig.setAnswer(func(w http.ResponseWriter, r *http.Request) bool {
-					if r.URL.Path != PhoneCheckinPath {
-						return false
-					}
-					w.Header().Set(InstanceHeader, "a-pneu")
-					w.Header().Set("Content-Type", ctype)
-					for i := 0; i+1 < len(h); i += 2 {
-						w.Header().Set(h[i], h[i+1])
-					}
-					w.WriteHeader(status)
-					io.WriteString(w, body)
-					return true
-				})
-				return func() { p.rig.setAnswer(nil) }
-			}
-		}
-		refuse := func(code int) func() func() {
-			return func() func() {
-				p.rig.setRefuse(func(r *http.Request) int {
-					if r.URL.Path == PhoneCheckinPath {
-						return code
-					}
-					return 0
-				})
-				return func() { p.rig.setRefuse(nil) }
-			}
-		}
-		var newer []Route
-		for _, rt := range Routes {
-			if rt.Pattern != PhoneCheckinPath {
-				newer = append(newer, rt)
-			}
-		}
-		for _, c := range []struct {
-			name    string
-			stopped bool
-			setup   func() func()
-		}{
-			{"a 404 for the check-in alone, from pneu, the worker script still served", false, func() func() {
-				p.rig.setRoutes(newer)
-				return func() { p.rig.setRoutes(Routes) }
-			}},
-			{"a 404 not from pneu", false, refuse(http.StatusNotFound)},
-			{"a 500", false, answer(http.StatusInternalServerError, "text/plain; charset=utf-8", "no")},
-			{"a redirect", false, answer(http.StatusSeeOther, "text/plain; charset=utf-8", "", "Location", "/")},
-			{"a redirect not from pneu", false, refuse(http.StatusFound)},
-			{"a body of the wrong shape", false, answer(200, "application/json", `{"version":2,"session":false}`)},
-			{"no session, as text", false, answer(200, "text/plain", `{"version":1,"session":false}`)},
-			{"the server stopped", true, func() func() { p.rig.stop(); return p.rig.start }},
-		} {
-			undo := c.setup()
-			p.rig.take()
-			p.open(PhoneShellPath)
-			p.settled()
-			if !c.stopped {
-				p.saw(c.name+": the check-in", 10*time.Second, toCheckin)
-			}
-			time.Sleep(1500 * time.Millisecond)
-			k := p.kept()
-			undo()
-			if k.Path != PhoneShellPath || k.Checkin != "" || !slices.Equal(k.Caches, before.Caches) || !slices.Equal(k.Regs, before.Regs) || k.Recorded != before.Recorded {
-				t.Fatalf("%s: %+v, was %+v", c.name, k, before)
-			}
-		}
-	})
-
-	check("the 303 that completes pairing clears the origin's storage and keeps the session it sets", func(t *testing.T, p *shellPhone) {
+	// What Clear-Site-Data clears on a 200 navigation, as each engine
+	// does it today: localStorage, Cache Storage, the recorded mark's
+	// database, registrations.
+	type clearedBy struct {
+		Local, Caches, Recorded string
+		Regs                    []string
+	}
+	pairCleared := map[string]clearedBy{
+		"chromium": {Local: "null", Caches: "[]", Recorded: `"no database"`},
+		"webkit":   {Local: "null", Caches: "[]", Recorded: `"no database"`},
+	}
+	check("pairing again arms Clear-Site-Data, and the first GET / with the new session takes it", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
 		p.settled()
 		p.current()
@@ -1583,47 +1697,79 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("store: %s", v)
 		}
 		p.registered("both", pushReg, shellReg)
+		if v := p.value(recordedJS); !strings.HasPrefix(v, `"1797`) {
+			t.Fatalf("the recorded mark before: %s", v)
+		}
 		// The phone being paired again: the pairing form, wherever it goes.
 		p.rig.guard.set(pairingPhone().id)
-		defer p.rig.guard.set(pairedPhone().id)
+		defer p.rig.guard.set(rigPaired())
 		p.open("/")
 		if v := p.value(`!!document.querySelector('form[action="/phone/pair"]')`); v != "true" {
 			t.Fatalf("not the pairing form: %s", v)
 		}
 		p.rig.guard.armed.Store(true)
 		p.rig.take()
+		p.rig.takeCleared()
 		p.value(`(() => { const f = document.createElement('form'); f.method = 'POST'; f.action = '/phone/pair/continue';
   const i = document.createElement('input'); i.name = 'attempt'; i.value = 'a'; f.appendChild(i); document.body.appendChild(f); f.submit(); return 'ok'; })()`)
 		p.until("the inbox after pairing", `[location.pathname, !!document.querySelector('main.list')]`, 20*time.Second, func(v string) bool { return v == `["/",true]` })
-		var posted, landed bool
+		var posted bool
+		var landed *seenReq
 		for _, r := range p.rig.take() {
-			posted = posted || r.Method == "POST" && r.Target == "/phone/pair/continue"
-			landed = landed || posted && r.Method == "GET" && r.Target == "/" && r.Mode == "navigate" && r.Cookie
+			if r.Method == "POST" && r.Target == "/phone/pair/continue" {
+				posted = true
+				if !r.Cookie || r.Cookie2 {
+					t.Fatalf("the press: %+v", r)
+				}
+			}
+			if posted && landed == nil && r.Method == "GET" && r.Target == "/" {
+				landed = &r
+			}
 		}
-		if !posted || !landed {
-			t.Fatalf("posted %v, then / with the session %v", posted, landed)
+		if !posted || landed == nil || landed.Mode != "navigate" || !landed.Cookie2 || landed.Cookie {
+			t.Fatalf("posted %v, then %+v", posted, landed)
 		}
-		if v := p.value(`fetch('/phone/checkin', { cache: 'no-store' }).then(r => r.json()).then(j => j.session)`); v != "true" {
+		if got, want := p.rig.takeCleared(), []string{`GET / "cache", "storage"`}; !slices.Equal(got, want) {
+			t.Fatalf("answered with Clear-Site-Data: %q", got)
+		}
+		if v := p.value(`fetch('/phone/checkin', { cache: 'no-store' }).then(r => r.json()).then(j => j.session + ' ' + j.reset)`); v != strconv.Quote("true "+rigMarkPair) {
 			t.Fatalf("the session after: %s", v)
 		}
-		// What the engine did with Clear-Site-Data on that 303.
-		ls, cs, rec := p.value(`localStorage.getItem('pneu-c4')`), p.value(`caches.keys()`), p.value(recordedJS)
-		regs := p.registrations()
-		t.Logf("note: after pairing's 303: localStorage %s, caches %s, registrations %v, the recorded number %s", ls, cs, regs, rec)
-		if chromium {
-			p.until("localStorage cleared", `localStorage.getItem('pneu-c4')`, 10*time.Second, func(v string) bool { return v == "null" })
-			p.until("the caches cleared", `caches.keys()`, 10*time.Second, func(v string) bool { return v == "[]" })
-			p.until("the recorded number cleared", recordedJS, 10*time.Second, func(v string) bool { return v == `"no database"` })
-			p.registered("no registration")
+		want := pairCleared[engine]
+		var got clearedBy
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			got = clearedBy{Local: p.value(`localStorage.getItem('pneu-c4')`), Caches: p.value(`caches.keys()`), Recorded: p.value(recordedJS), Regs: p.registrations()}
+			if slices.Equal(got.Regs, want.Regs) && got.Local == want.Local && got.Caches == want.Caches && got.Recorded == want.Recorded || time.Now().After(end) {
+				break
+			}
 		}
-		// Beside it, for the record: the same header on a session's 200
-		// navigation, as pneu phone reset arms it.
-		if v := p.value(`(localStorage.setItem('pneu-c4', 'x'), caches.open('pneu-c4').then(c => c.put('/pneu-c4', new Response('x')))).then(() => 'ok')`); v != `"ok"` {
-			t.Fatalf("store: %s", v)
+		t.Logf("note: %s, after the first GET / with the new session: localStorage %s, caches %s, the recorded mark %s, registrations %v",
+			engine, got.Local, got.Caches, got.Recorded, got.Regs)
+		if !slices.Equal(got.Regs, want.Regs) || got.Local != want.Local || got.Caches != want.Caches || got.Recorded != want.Recorded {
+			t.Fatalf("%s cleared %+v, did %+v", engine, got, want)
 		}
-		p.rig.guard.clear.Store(true)
+		// A second press, carrying the new session (from this page a
+		// fetch: its form posts would say Origin null): nothing armed,
+		// nothing cleared.
+		if n := p.rig.guard.arms.Load(); n != 1 {
+			t.Fatalf("%d arms for the first press", n)
+		}
+		p.rig.guard.armed.Store(true)
+		p.rig.take()
+		if v := p.value(`(localStorage.setItem('pneu-c4', 'y'), fetch('/phone/pair/continue', { method: 'POST', body: new URLSearchParams('attempt=a'), redirect: 'manual' })).then(r => r.type)`); v != `"opaqueredirect"` {
+			t.Fatalf("the second press: %s", v)
+		}
+		p.saw("the second press", 5*time.Second, func(r seenReq) bool { return r.Method == "POST" && r.Target == "/phone/pair/continue" && r.Cookie2 })
 		p.open("/")
-		t.Logf("note: after a 200 navigation with it: localStorage %s, caches %s", p.value(`localStorage.getItem('pneu-c4')`), p.value(`caches.keys()`))
+		if n := p.rig.guard.arms.Load(); n != 1 {
+			t.Fatalf("%d arms after a press with the session", n)
+		}
+		if got := p.rig.takeCleared(); len(got) != 0 {
+			t.Fatalf("after a press with the session, answered with Clear-Site-Data: %q", got)
+		}
+		if v := p.value(`localStorage.getItem('pneu-c4')`); v != `"y"` {
+			t.Fatalf("a press with the session cleared localStorage: %s", v)
+		}
 	})
 
 	for _, s := range skips {
@@ -1705,7 +1851,7 @@ func insideNamespace(t *testing.T) {
 		}
 	}
 	shellChecks(t, "webkit", func(origin, _ string) (shellDriver, error) {
-		cmd := exec.Command("python3", "-I", "../../scripts/shellworker.py", origin, phoneToken)
+		cmd := exec.Command("python3", "-I", "../../scripts/shellworker.py", origin, phoneToken, filepath.Join(home, "webkit"))
 		cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + run, "XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "XDG_DATA_HOME=" + filepath.Join(home, ".local/share"),
 			"PATH=/usr/bin:/bin", "LANG=C.UTF-8", "GDK_BACKEND=broadway", "BROADWAY_DISPLAY=:5", "NO_AT_BRIDGE=1"}

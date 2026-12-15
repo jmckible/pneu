@@ -359,7 +359,8 @@ every launch after it has painted, on every return, and with each
 stream hello. Its answer is a versioned JSON object, and only a
 well-formed one is acted on. (As built in 1c: `GET /phone/checkin`, a
 `Pairing` route so that "no session" is said in words; the shell's own
-number is `SHELL_NUMBER` in shell.js; the number it records lives in the
+number is `SHELL_NUMBER` in shell.js; the reset number is a mark, a
+string the shell only compares, and the mark it records lives in the
 copy's database, `pneu-local`, store `meta`, key `reset`.)
 
 | Answer | The shell |
@@ -374,8 +375,9 @@ copy's database, `pneu-local`, store `meta`, key `reset`.)
   snapshot. This is what a label alone couldn't give: page script can
   write the store, labels included, but it can't make the server vouch
   for rows it invented.
-- **The reset number.** `pneu phone reset` advances a number kept with
-  the phone's record. A shell that sees a number other than the one it
+- **The reset number.** `pneu phone reset` advances a number kept for
+  the phone's pairing (as built, a count in the daemon's resets.json,
+  answered as a mark with the pairing's time). A shell that sees a number other than the one it
   recorded removes the copy, the shell and its worker and goes to `/`;
   a fresh shell records the number it first sees. Nothing is consumed:
   an interrupted cleanup, or WebKit's parallel request, leaves the
@@ -386,9 +388,9 @@ copy's database, `pneu-local`, store `meta`, key `reset`.)
   download) otherwise leaves the old one serving for good.
 
 A removal before TLS has no answer and looks like an outage: the copy
-stays until its 7 days run out. A new pairing starts clean: the response
-that completes pairing carries `Clear-Site-Data` for storage, through
-the writer. An account added or removed at the server changes the
+stays until its 7 days run out. A new pairing starts clean: completing
+it arms `Clear-Site-Data` for storage as a reset does, and the first
+page the new session navigates to carries it, through the writer. An account added or removed at the server changes the
 snapshot's hash, and takes effect at the first contact, not before the
 first paint.
 
@@ -564,10 +566,10 @@ one (no `importScripts`, no request outside its manifest answered), and
 the corpus's worker load covers both in both engines.
 
 **1c. The check-in.** Its route and versioned answers, the reset number
-in the phone's record (`phones.json`, a new format version, advanced by
-`pneu phone reset` beside the `Clear-Site-Data` it arms today), the
-oldest supported shell, `Clear-Site-Data` for storage on the response
-that completes pairing, and the shell acting on each answer. Rollback
+kept for the phone's pairing (advanced by `pneu phone reset` beside the
+`Clear-Site-Data` it arms today; as built, the daemon's resets.json),
+the oldest supported shell, `Clear-Site-Data` for storage armed when
+pairing completes, and the shell acting on each answer. Rollback
 is tested against a build without the routes.
 
 **2. The snapshot.** The shared list data out of `read.go`, the route,
@@ -840,151 +842,181 @@ and type from it.
 
 ## As built: 1c
 
-The check-in, the reset number and a clean start at pairing. Still no
-mail: the copy's database holds one thing, the reset number the shell
+The check-in, the reset mark and a clean start at pairing. Still no
+mail: the copy's database holds one thing, the reset mark the shell
 recorded. The snapshot and its hash in the check-in, the copy's rows and
 the 7 days are step 2.
 
-- **The reset number** is the phone's record's (`Record.Reset`).
-  phones.json's format is version 2: every record carries `"reset"`, a
-  JSON number from 0 to 2^53 read by token as `generation` is. A build
-  reads version 1, which has the key in no record, as 0 for each, and
-  writes version 2, so the owner's file is read untouched and becomes
-  version 2 at its next write. A version 1 record with the key, a version
-  2 record without it and any other version are refused, judged once the
-  whole object is read, since `version` may come after `phones`
-  (`TestParseReset`). `sameRecord` compares it: a reload that changes
-  only the number closes the phone's connections like any other change
-  to its record, with no special case, and it is no removal or
-  re-pairing: the session, the subscriptions (active and pending), a send
-  in flight and the ledgers are as they were (`TestIdentifyReset`,
-  `TestResetKeepsPairing`). `Identify` hands it on as `PhoneID.Reset`,
-  from the live generation, on every request. Pairing completing keeps
-  the record's number, and `pneu phone add` starts at 0.
-- **`pneu phone reset <name>`**, under phones.lock: the record must exist
-  and be paired, or nothing is written ("no paired phone named");
-  the number is advanced, refused at its bound; the generation is
-  applied as `remove` applies one; and only when that is live is
-  `Clear-Site-Data` armed through `phone-reset`, as before, in memory.
-  Each outcome says what is true and no more (`TestPhoneReset`): live and
-  armed (the clearing at the next visit online, the local inbox removed
-  at the next check-in, still signed in, a restart forgets the first and
-  keeps the second); live with the arming refused (the number is live,
-  the clearing isn't armed, and the error); next start (the number is
-  written and applies then; nothing armed), now a success where it was
-  an error; pending, as `remove`'s.
+- **The reset mark** is a string, `<added>.<count>`: the pairing's
+  `added` time in Unix seconds and how many times `pneu phone reset`
+  has been taken for it. The shell only compares it for equality. The
+  count is the daemon's own file, `phone/resets.json`
+  (`internal/phone/resets.go`), not phones.json, whose format and bytes
+  are 781077c's, so a build that never knew of resets still reads the
+  owner's phones.json (`TestStartOnOlderDirectory`); the pairing file's
+  version is a constant of its own (`pairingVersion`), so phones.json's
+  may move without it. resets.json has subs.json's discipline: 0600 in
+  the 0700 phone directory, `O_NOFOLLOW`, size-capped, parsed by token
+  (exactly `version`, 1, and `phones`, each entry exactly `name`,
+  `session`, `count` from 1 to 999,999, no name twice;
+  `TestResetsFile`), written temp, fsync, rename, fsync of the
+  directory. It is read once at Start and kept under the server's lock.
+  An entry is a pairing as subs.json keys one, name and session hash: a
+  reload that removes the phone or pairs it again drops the entry
+  before its ack, and Start drops those of pairings phones.json no
+  longer holds (`TestResetDropped`, `TestResetDroppedAtStart`). A file
+  that doesn't read is subs.json's unreadable case exactly: Start goes
+  on, the reason is logged, resets are refused with words to see the
+  log, the mark is unknown, and the file is never written over until a
+  restart reads it (`TestResetsUnreadable`). A new pairing has a new
+  `added` time and a count of 0, so its mark is none of an earlier
+  pairing's. `Identify` hands the mark on as `PhoneID.Reset`, "" while
+  it isn't known.
+- **`pneu phone reset <name>`** is one control call, `phone-reset`. The
+  daemon refuses a name with no record and a record still pairing ("no
+  paired phone named"; `TestResetRefused`), and a count that would reach
+  1,000,000 (remove the phone and add it again; `TestResetBound`); it
+  writes the advanced count, and only once that is written arms
+  `Clear-Site-Data` for the phone's next navigation with its session, in
+  memory. A failed write changes nothing and arms nothing
+  (`TestResetWriteFails`). A restart keeps the count and forgets the
+  arm (`TestResetRestart`). It is no removal or re-pairing: the record,
+  the session, the subscriptions (active and pending), a send in flight
+  and the ledgers are as they were, in memory and on disk, and the
+  phone's connection stays open (`TestResetKeepsPairing`,
+  `TestResetMark`). The command says, on success, that the next visit
+  online clears the cached pages and stored data and the next check-in
+  removes the local inbox, that the phone stays signed in, and that a
+  restart first forgets the clearing and keeps the reset; with pneu not
+  running, that nothing was reset; with no answer (the daemon stopped or
+  was slow, `ErrOutcomeUnknown`), that it isn't known whether the phone
+  was reset and that running the command again is safe; a refusal in
+  the daemon's words (`TestPhoneReset`, `TestResetPhoneReplyLost`).
 - **`GET /phone/checkin`** (`PhoneCheckinPath`, checkin.go): `PhoneOnly`,
   `Pairing`, class `data`, `application/json`, `no-store`, outside the
   worker's scope. To a request carrying the phone's session
   (`phoneSession`) it answers
-  `{"version":1,"session":true,"reset":<N>,"oldest":1}`, and to anything
-  else (no cookie, another, a record still pairing)
-  `{"version":1,"session":false}`, both 200, read nothing else of the
-  request and nothing of mail or accounts. Only at its path as spelled
-  with no query, not even `?`; it is no page, so a `none` navigation to
-  it is refused and HEAD is 405 (`TestPhoneCheckin`). It exists on the
-  phone listener alone (`TestListenerRoutes`, `TestPhoneShellOnlyOnPhone`).
+  `{"version":1,"session":true,"reset":"<mark>","oldest":1}`, and to
+  anything else (no cookie, another, a record still pairing)
+  `{"version":1,"session":false}`, both 200. With the mark unknown it
+  answers a session 503, which the shell treats as an outage. It reads
+  nothing else of the request, runs no notmuch command and reads no
+  account (`TestPhoneCheckinReadsNoMail`). Only at its path as spelled
+  with no query, not even `?`: such a target reaches the handler and is
+  its 404, session or not; a target the mux doesn't give the route is
+  404 to a session and, without one, the 403 every route that isn't
+  `Pairing` gives. It is no page, so a `none` navigation to it is
+  refused and HEAD is 405 (`TestPhoneCheckin`). It exists on the phone
+  listener alone (`TestListenerRoutes`, `TestPhoneShellOnlyOnPhone`).
   `oldestShell` is 1 and the shell's `SHELL_NUMBER` is 1, one line in
   shell.js; `TestShellNumber` fails unless `oldestShell` is at most it
   and both are at least 1, since a server that called its own shell too
   old would retire every phone at every launch.
-- **A clean start at pairing.** The 303 of `POST /phone/pair/continue`
-  that sets the session cookie carries `Clear-Site-Data: "cache",
-  "storage"`, not cookies, so the cookie it sets stays. The handler only
-  marks the answer (`clearSiteOnPairing`, beside `usePolicy` and
-  `pinResponse`); the phone's writer adds the header for that mark on
-  that route's 303 alone, and no other answer of pairing has it
-  (`TestPairingClearsSite`, `TestClearSiteOnPairingWriter`). `Checker`
-  with `Phone` holds the header to its one value, on a navigation to a
-  route that isn't `Pairing` (a session's, once reset armed it) and on
-  this 303 (`TestCheckerClearSite`). In the browser rig: Chromium 159
-  clears localStorage, Cache Storage, IndexedDB and every registration
-  on that 303, and the next request carries the cookie. WebKitGTK 2.54
-  doesn't act on the header on a 303 at all: all four are kept. On a 200
-  navigation it clears localStorage and Cache Storage, as 1b found. So
-  on WebKit the pairing's clean start isn't had from this header; what
-  the iPhone does is step 4's to see.
+- **A clean start at pairing.** `POST /phone/pair/continue`, the first
+  time it answers `ContinueSet` to a request that doesn't carry that
+  session, arms the phone's `Clear-Site-Data` through the guard
+  (`ArmClearSite`, the same flag and lock as reset); its 303 leads to
+  `GET /`, a navigation carrying the new session, which takes the arm
+  on its 200 through `TakeClearSite`, as a reset's is taken. A repeat
+  (Back to the number page, a double tap) carries the cookie the first
+  303 set and arms nothing, so it never clears what the new pairing has
+  made since (`TestPairingArmsClearSite`: three presses and a fourth
+  after a reset, one arm; `TestArmClearSite`: the daemon arms only the
+  session the record is paired with now). No pairing answer carries the
+  header, and an armed clear is never taken by a `Pairing` route (the
+  check-in, the manifest, pair.css): it waits for the next page
+  navigation (`TestClearSiteNotOnPairingRoutes`). In the browser rig,
+  with the pairing setting a session other than the one the browser
+  started with, the first `GET /` after the 303 carries the new cookie
+  and its answer the header, and both Chromium 159 and WebKitGTK 2.54
+  clear localStorage, Cache Storage, the copy's database and every
+  registration on it.
 - **The shell** (shell.js) checks in only on an admitted launch: once
-  after its first paint, and on every return (`pageshow` restoring it,
-  `visibilitychange` to visible), one at a time, one asked for while
-  another is in flight running after it, once. The request is
+  after its first paint (a page loaded hidden paints when first shown,
+  and that showing is its check-in), and on every return (`pageshow`
+  restoring it, `visibilitychange` to visible), one at a time, one asked
+  for while another is in flight running after it, once; a check-in
+  that throws still ends its flight. The request is
   `fetch('/phone/checkin', {cache: 'no-store', credentials:
   'same-origin', redirect: 'manual'})`, nothing of the page's URL in it.
   An answer is acted on only when it is `basic`, not redirected, with a
   `Pneu-Instance`; a 200 must be `application/json`, at most 512 bytes,
-  a plain object with exactly one shape's keys, `version` 1, `reset` a
-  safe integer from 0, `oldest` from 1 (`readAnswer`). Then (`decide`):
-  a session with the number recorded is current, with none recorded it
-  records the number and is current, with another number (greater or
-  less), its `SHELL_NUMBER` under `oldest`, or no session it retires; a
-  404 from pneu asks `GET /phone/app/worker.js` with `Service-Worker:
-  script`, and a 404 from pneu there too is a rollback, which retires;
-  anything else (a throw, a redirect, another status, a 404 without
-  `Pneu-Instance`, a 404 whose worker script still answers, a body it
-  can't read) removes nothing and records nothing. Current is this
-  load's, shown as `data-checkin="current"` on the root; the line
-  doesn't change. The recorded number lives in IndexedDB `pneu-local`,
+  a plain object with exactly one shape's keys as `JSON.parse` reads
+  them, `version` 1, `reset` a string matching
+  `^[0-9]{1,20}\.[0-9]{1,7}$`, `oldest` a safe integer from 1
+  (`readAnswer`). Then (`decide`): a session with the mark recorded is
+  current, with none recorded it records the mark and is current, with
+  another mark, its `SHELL_NUMBER` under `oldest`, or no session it
+  retires; a 404 from pneu asks `GET /phone/app/worker.js` with
+  `Service-Worker: script`, and a 404 from pneu there too is a rollback,
+  which retires; anything else (a throw, a redirect, another status, a
+  404 without `Pneu-Instance`, a 404 whose worker script still answers,
+  a body it can't read) removes nothing and records nothing.
+  `data-checkin="current"` on the root says what the latest check-in
+  found: it is taken off as one starts and put back only by one that
+  ends current, after the mark is written when it records one; the line
+  doesn't change. The recorded mark lives in IndexedDB `pneu-local`,
   version 1, store `meta`, key `reset`, read and written only in
   transactions; the database is never deleted. Unreadable, nothing is
-  recorded and nothing is retired on a number.
+  recorded and nothing is retired on a mark.
 - **Retiring** is one routine for all four causes, each step awaited, a
   failed step stopping it there for the next launch to run again:
-  erase the copy (none yet), delete every `pneu-shell-*` cache,
-  unregister the registration whose scope is `/phone/app/` and no other,
-  delete the recorded number, then `location.replace('/')` once, never
+  erase the copy (none yet), wait for the register and update chain in
+  flight, unregister the registration whose scope is `/phone/app/` and
+  no other (listed again after, and stopped if it is still there),
+  delete every `pneu-shell-*` cache (listed again after, and stopped if
+  one is still there, as an install in flight can make one late),
+  delete the recorded mark, then `location.replace('/')` once, never
   with a finger down (the same rule as the reload on a new controller,
-  and retiring's move replaces a reload still waiting). Once it has
-  begun the page registers and updates nothing and drops a late answer,
-  and it waits for a register and update chain in flight before it
-  unregisters. The redirect is allowed here where the unadmitted
-  launch's isn't: this launch was admitted, and the server has just
-  answered the page's own same-origin request.
-- **Without a browser:** `node --test web/shell.test.js` runs `readAnswer`
-  and `decide`, which the script exports under node and returns before
-  anything a page does: the table above, row by row, and every malformed
-  answer (`TestWorkerPairsAgree` also pins the script's one fetch, its
-  one database, the caches it may only list and delete, and the order of
-  retiring).
-- **In a browser,** `TestShellWorkerBrowser` (19 checks in Chromium 159
+  and retiring drops a reload still waiting). Once it has begun the
+  page registers, updates and checks in no more. The redirect is
+  allowed here where the unadmitted launch's isn't: this launch was
+  admitted, and the server has just answered the page's own
+  same-origin request.
+- **Without a browser:** `node --test web/shell.test.js` runs
+  `readAnswer` and `decide`, which the script exports under node, row by
+  row with every malformed answer and every bad spelling of the mark;
+  and runs the whole script in a `vm` against fakes (the root's
+  attributes and events, `navigator.standalone` and `serviceWorker` with
+  registrations whose calls the test holds or fails, `caches`, enough
+  `indexedDB` for one store, a `fetch` it answers or holds, `location`,
+  touch, visibility, the frame callback): admission, registration, the
+  check-in's timing and flight, recording, each retire, each stop and
+  the launch that finishes it. `TestWorkerPairsAgree` also pins the
+  script's one fetch, its one database, the caches it may only list and
+  delete, and the order of retiring.
+- **In a browser,** `TestShellWorkerBrowser` (20 checks in Chromium 159
   and WebKitGTK 2.54) adds: an unadmitted launch makes no check-in; an
-  admitted one checks in once, records 0 and is current, and returns
-  check in one at a time; the number changing retires (the shell's caches
-  and registration gone, the push registration kept, the number gone,
-  the page at `/`), held under a finger in Chromium, and the launch after
-  records the new number and stays; no session retires to the gate's
-  page; a shell built with `SHELL_NUMBER` 0 retires; a rollback, served
-  by the phone handler over a table without the shell's routes and the
-  check-in, retires; and a 404 of the check-in alone, a 404 without
-  `Pneu-Instance`, a 500, a redirect (from pneu or not), a body of the
-  wrong shape or type and the server stopped each leave the page, the
-  caches, the registrations and the number as they were; and the
-  pairing 303 above. The rig's stand-in guard now takes a changed record
-  and answers `Continue` once; the finger is WebKitGTK's named skip, as
-  before.
-- **Seen, not ours: the rig's WebKitGTK store.** After the check where
-  the server refuses the shell's files and the worker retires, a launch
-  with the server stopped failed in WebKitGTK (`respondWith` got a
-  network error), on cc0d437 too. The cause is the rig's ephemeral data
-  store (`WebsiteDataManager.new_ephemeral()` in `scripts/shellworker.py`),
-  not the worker. Once no page or worker of the origin has Cache Storage
-  open (here the retired worker gone and the server's 403 page navigated
-  away; equally an origin left on `about:blank` for 40s while its worker
-  stops), WebKitGTK 2.54's in-memory store drops a cache's entries and
-  keeps its name, and from then on a `put` to any URL the cache held at
-  that moment resolves and is never seen by `match` or `keys`; a URL it
-  didn't hold can be put. So the shell, registered again at the same
-  version (the cache name unchanged), installed with every listed byte
-  checked and put, but only `shell.css`, the entry the check had deleted
-  beforehand, landed; each online launch after went through the worker,
-  found three URLs missing, fetched and checked them, "stored" them, and
-  answered from the fetched bytes, so it looked whole and never was; with
-  the server stopped the repair fetches threw and the launch went to the
-  network. `caches.delete` of the name clears it until the next time the
-  origin goes idle. With a persistent store (base directories in the
-  rig's home) the same sequence keeps every entry across the
-  unregistration and the idle, and both offline launches after it come
-  from the phone; Chromium 159, whose rig profile is on disk, keeps them
-  too. A Home Screen app's storage on iOS is persistent, so the phone
-  shouldn't see this; what would show it there is an offline launch
-  failing right after an online one, after the app sat closed or after
-  a retire and re-register (step 4's to check).
+  admitted one checks in once, records the mark and is current, and
+  returns check in one at a time; a check-in that fails after one that
+  found the page current leaves it not current and removes nothing; a
+  404 of the check-in alone, a 404 without `Pneu-Instance` (of the
+  check-in, and of the check-in and the worker script both), no session
+  without `Pneu-Instance`, a 500, a redirect (from pneu or not), a body
+  of the wrong shape or type and the server stopped each leave the page,
+  the caches, the registrations and the mark as they were; the mark
+  changing retires (the shell's cache and registration gone, an
+  unrelated cache and the push registration kept, the mark gone, the
+  page at `/` and not marked current), held under a finger in Chromium,
+  and the launch after records the new mark and stays; no session
+  retires to the gate's page; a shell built with `SHELL_NUMBER` 0
+  retires; a rollback, served by the phone handler over a table without
+  the shell's routes and the check-in, retires; and the clean start at
+  pairing above. After each check where the server refuses the shell's
+  files and the worker retires (403 and 404), the refusal lifted, one
+  launch online and then, with the server stopped, a launch from the
+  phone. The finger and which answers came from the worker are
+  WebKitGTK's named skips, as before.
+- **The rig's WebKitGTK store is persistent**, as a Home Screen app's
+  is: `scripts/shellworker.py` keeps its website data under a directory
+  the test makes in its temporary HOME. With the ephemeral store it had,
+  once no page or worker of the origin held Cache Storage open (a
+  retired worker gone and the server's 403 page navigated away; equally
+  an origin left on `about:blank` for 40s while its worker stops),
+  WebKitGTK 2.54 dropped a cache's entries and kept its name, and from
+  then on a `put` to any URL the cache had held resolved and was never
+  seen by `match` or `keys`. A shell registered again at the same
+  version then looked whole online, repairing from the network on every
+  launch, and failed offline. What would show the same on an iPhone is
+  an offline launch failing right after an online one, after the app sat
+  closed or after a retire and re-register (step 4's to check).

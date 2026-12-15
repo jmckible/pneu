@@ -109,6 +109,9 @@ func TestPhoneStateAndReset(t *testing.T) {
 	domain.Store("")
 	_, path := startServer(t, Handler{PhoneState: func() (string, string) { return state.Load().(string), domain.Load().(string) },
 		PhoneReset: func(name string) error {
+			if name == "ipod" {
+				return fmt.Errorf("wrapped: %w", ErrOutcomeUnknown)
+			}
 			if name != "iphone" {
 				return errors.New("no paired phone named " + name)
 			}
@@ -153,6 +156,13 @@ func TestPhoneStateAndReset(t *testing.T) {
 	}
 	if err := ResetPhone(path, "ipad"); err == nil || !strings.Contains(err.Error(), "no paired phone") {
 		t.Fatalf("reset unknown: %v", err)
+	}
+	// The daemon stopping before it answered: the count may be written.
+	if got := raw(t, path, []byte("phone-reset ipod\n")); got != "unknown\n" {
+		t.Fatalf("an unknown outcome %q", got)
+	}
+	if err := ResetPhone(path, "ipod"); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("an unknown outcome: %v", err)
 	}
 	if got := raw(t, path, []byte("phone-reset Bad\n")); got != "error bad phone-reset\n" {
 		t.Fatalf("bad reset %q", got)
@@ -377,6 +387,44 @@ func TestPhoneNotifyCommands(t *testing.T) {
 	}
 	if ran.Load() != 0 {
 		t.Fatal("a client's daemon ran a notification handler")
+	}
+}
+
+// Once phone-reset's line is written, a reply that never comes whole is
+// ErrOutcomeUnknown: the count may have been written. Before the line is
+// written (no daemon) it is ErrNotRunning.
+func TestResetPhoneReplyLost(t *testing.T) {
+	path := filepath.Join(sockDir(t), "pneu", "control")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetPhone(path, "iphone"); !errors.Is(err, ErrNotRunning) || errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("no daemon: %v", err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for _, answer := range []string{"", "o", "ok"} {
+		got := make(chan string, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				got <- ""
+				return
+			}
+			defer c.Close()
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			got <- line
+			c.Write([]byte(answer))
+		}()
+		if err := ResetPhone(path, "iphone"); !errors.Is(err, ErrOutcomeUnknown) {
+			t.Errorf("reply %q: %v", answer, err)
+		}
+		if l := <-got; l != "phone-reset iphone\n" {
+			t.Errorf("sent %q", l)
+		}
 	}
 }
 

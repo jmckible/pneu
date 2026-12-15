@@ -39,6 +39,7 @@ type fakePhone struct {
 	attempts   []string
 	identifies atomic.Int32
 	clear      atomic.Bool
+	arms       atomic.Int32
 }
 
 func pairingPhone() *fakePhone {
@@ -69,6 +70,10 @@ func (f *fakePhone) Continue(id PhoneID, attempt string) PairContinue {
 	return f.cont
 }
 func (f *fakePhone) TakeClearSite(PhoneID) bool { return f.clear.CompareAndSwap(true, false) }
+func (f *fakePhone) ArmClearSite(PhoneID) {
+	f.arms.Add(1)
+	f.clear.Store(true)
+}
 
 // phoneServer is a Server with no accounts behind the checker.
 func phoneServer(t *testing.T) *Server {

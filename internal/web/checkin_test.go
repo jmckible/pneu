@@ -1,18 +1,24 @@
 package web
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jmckible/pneu/internal/notmuch"
 )
 
-// The check-in's two answers, byte for byte: a session gets its record's
-// reset number and the oldest shell; anything else only that it has no
+const testMark = "1797300000.2"
+
+// The check-in's two answers, byte for byte: a session gets its pairing's
+// reset mark and the oldest shell; anything else only that it has no
 // session. Either way a 200 of data, application/json, no-store.
 func TestPhoneCheckin(t *testing.T) {
 	s := phoneServer(t)
@@ -31,20 +37,19 @@ func TestPhoneCheckin(t *testing.T) {
 	}
 
 	paired := pairedPhone()
-	paired.id.Reset = 41
+	paired.id.Reset = testMark
 	const none = `{"version":1,"session":false}`
 	for _, c := range []struct {
-		name  string
-		f     *fakePhone
-		mods  []func(*http.Request)
-		want  string
-		reset uint64
+		name string
+		f    *fakePhone
+		mods []func(*http.Request)
+		want string
 	}{
-		{"the session", paired, []func(*http.Request){withSession}, `{"version":1,"session":true,"reset":41,"oldest":1}`, 41},
-		{"no cookie", paired, nil, none, 0},
-		{"another token", paired, []func(*http.Request){withPhoneCookie(strings.Repeat("0", 64))}, none, 0},
-		{"a short one", paired, []func(*http.Request){withPhoneCookie(phoneToken[:63])}, none, 0},
-		{"a phone still pairing, with the token", pairingPhone(), []func(*http.Request){withSession}, none, 0},
+		{"the session", paired, []func(*http.Request){withSession}, `{"version":1,"session":true,"reset":"` + testMark + `","oldest":1}`},
+		{"no cookie", paired, nil, none},
+		{"another token", paired, []func(*http.Request){withPhoneCookie(strings.Repeat("0", 64))}, none},
+		{"a short one", paired, []func(*http.Request){withPhoneCookie(phoneToken[:63])}, none},
+		{"a phone still pairing, with the token", pairingPhone(), []func(*http.Request){withSession}, none},
 	} {
 		w := doPhone(s.PhoneHandler(c.f), "GET", PhoneCheckinPath, "", c.mods...)
 		if w.Code != 200 || w.Body.String() != c.want || w.Header().Get("Content-Type") != "application/json" ||
@@ -52,12 +57,39 @@ func TestPhoneCheckin(t *testing.T) {
 			t.Errorf("%s: %d %q %v", c.name, w.Code, w.Body, w.Header())
 		}
 	}
-	// The number is the record's as Identify gives it, on every request.
-	paired.mu.Lock()
-	paired.id.Reset = 1 << 53
-	paired.mu.Unlock()
-	if w := doPhone(s.PhoneHandler(paired), "GET", PhoneCheckinPath, "", withSession); w.Body.String() != `{"version":1,"session":true,"reset":9007199254740992,"oldest":1}` {
-		t.Errorf("the bound: %q", w.Body)
+	// The mark is the pairing's as Identify gives it, on every request,
+	// and another phone's is its own.
+	other := pairedPhone()
+	other.id.Name, other.id.Reset = "ipad", "1797400000.0"
+	for f, want := range map[*fakePhone]string{paired: "1797300000.3", other: "1797400000.0"} {
+		f.mu.Lock()
+		if f == paired {
+			f.id.Reset = want
+		}
+		f.mu.Unlock()
+		w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", withSession)
+		var got struct{ Reset string }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Reset != want {
+			t.Errorf("%s: %q %v", f.id.Name, w.Body, err)
+		}
+	}
+
+	// The mark goes into the answer as it is, so only digits, one dot and
+	// digits do; anything else, or none, is a 503 the shell acts on as an
+	// outage, and its words carry nothing of it.
+	for _, mark := range []string{"", "1", "1.", ".1", "1.2.3", "-1.2", "1.-2", "1.2 ", `1.2","x":"`, `1.2\`, "1.2\n", "１.2", "1.12345678",
+		"123456789012345678901.1", "1e3.1", "0x1.1"} {
+		f := pairedPhone()
+		f.id.Reset = mark
+		w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", withSession)
+		if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "{") || mark != "" && strings.Contains(w.Body.String(), mark) {
+			t.Errorf("mark %q: %d %q", mark, w.Code, w.Body)
+		}
+	}
+	for _, mark := range []string{"0.0", "1797300000.2", "12345678901234567890.1234567"} {
+		if !validMark(mark) {
+			t.Errorf("%q refused", mark)
+		}
 	}
 
 	h := s.PhoneHandler(paired)
@@ -77,18 +109,67 @@ func TestPhoneCheckin(t *testing.T) {
 	if w := doPhone(h, "GET", PhoneCheckinPath, "", withSession, header("Sec-Fetch-Site", "same-site")); w.Code != http.StatusForbidden {
 		t.Errorf("same-site: %d", w.Code)
 	}
-	// Only at its path as spelled, with no query, not even "?". Without a
-	// session, a path that isn't the route's is refused as any other.
-	for _, target := range []string{PhoneCheckinPath + "?", PhoneCheckinPath + "?x=1", PhoneCheckinPath + "?v=1", "/phone/%63heckin", PhoneCheckinPath + "/", "/phone/checkin.json"} {
+	// Only at its path as spelled, with no query, not even "?". A target
+	// the mux gives the route is the handler's 404, with a session or
+	// without (a Pairing route needs none to reach its handler); one it
+	// doesn't is no route: 404 to a session, and without one the 403 every
+	// fetch that isn't a pairing route's gets.
+	for target, without := range map[string]int{
+		PhoneCheckinPath + "?":    http.StatusNotFound,
+		PhoneCheckinPath + "?x=1": http.StatusNotFound,
+		PhoneCheckinPath + "?v=1": http.StatusNotFound,
+		"/phone/%63heckin":        http.StatusNotFound,
+		PhoneCheckinPath + "/":    http.StatusForbidden,
+		"/phone/checkin.json":     http.StatusForbidden,
+		"/phone/checkin/x":        http.StatusForbidden,
+		"/phone/" + "Checkin":     http.StatusForbidden,
+		"/phone/checkin%2f":       http.StatusForbidden,
+	} {
 		for _, mods := range [][]func(*http.Request){{withSession}, nil} {
+			want := without
+			if mods != nil {
+				want = http.StatusNotFound
+			}
 			w := doPhone(h, "GET", target, "", mods...)
-			if w.Code != http.StatusNotFound && (mods != nil || w.Code != http.StatusForbidden) || strings.Contains(w.Body.String(), "{") {
-				t.Errorf("%s, session %v: %d %q", target, mods != nil, w.Code, w.Body)
+			if w.Code != want || strings.Contains(w.Body.String(), "{") {
+				t.Errorf("%s, session %v: %d %q, want %d", target, mods != nil, w.Code, w.Body, want)
 			}
 		}
 	}
 	if w := doPhone(h, "POST", PhoneCheckinPath, "", withSession); w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST: %d", w.Code)
+	}
+}
+
+// The check-in reads nothing of mail or accounts: on a server with
+// accounts, whatever it answers, no notmuch command runs.
+func TestPhoneCheckinReadsNoMail(t *testing.T) {
+	s, _ := whyFixture(t)
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	script := filepath.Join(dir, "notmuch")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+ran+"'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := notmuch.Binary
+	notmuch.Binary = script
+	t.Cleanup(func() { notmuch.Binary = saved })
+	paired := pairedPhone()
+	paired.id.Reset = testMark
+	for _, f := range []*fakePhone{paired, pairingPhone()} {
+		for _, mods := range [][]func(*http.Request){{withSession}, nil} {
+			if w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", mods...); w.Code != 200 {
+				t.Fatalf("%d %q", w.Code, w.Body)
+			}
+		}
+	}
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Fatal("the check-in ran notmuch")
+	}
+	// The script is the one a page runs.
+	doPhone(s.PhoneHandler(paired), "GET", "/", "", withSession)
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatal("the stand-in notmuch isn't the one the server runs")
 	}
 }
 
@@ -109,12 +190,14 @@ func TestShellNumber(t *testing.T) {
 	}
 }
 
-// The 303 that completes pairing clears the origin's cache and storage,
-// and nothing else of pairing does: not the number again, not an ended
-// attempt, not a bad form, not the code's post.
-func TestPairingClearsSite(t *testing.T) {
+// Pairing's Continue arms Clear-Site-Data the first time it hands the
+// session to a browser that doesn't carry it, and the 303's GET / takes
+// it; a repeat carries the cookie the first set and arms nothing, so it
+// never clears what the new pairing made since. No answer of pairing
+// carries the header itself.
+func TestPairingArmsClearSite(t *testing.T) {
 	s := phoneServer(t)
-	f := pairingPhone()
+	f := pairedPhone()
 	h := s.PhoneHandler(f)
 	for name, c := range map[string]struct {
 		cont PairContinue
@@ -126,140 +209,67 @@ func TestPairingClearsSite(t *testing.T) {
 		"bad form": {PairContinue{Outcome: ContinueSet, Token: phoneToken}, "attempt=a&attempt=b", http.StatusBadRequest},
 	} {
 		f.cont = c.cont
-		if w := doPhone(h, "POST", "/phone/pair/continue", c.body); w.Code != c.code || w.Header().Get("Clear-Site-Data") != "" {
-			t.Errorf("%s: %d %v", name, w.Code, w.Header())
+		if w := doPhone(h, "POST", "/phone/pair/continue", c.body); w.Code != c.code || w.Header().Get("Clear-Site-Data") != "" || f.arms.Load() != 0 {
+			t.Errorf("%s: %d %v, %d arms", name, w.Code, w.Header(), f.arms.Load())
 		}
-	}
-	f.entry = PairEntry{Outcome: PairRight, Number: "482913", Attempt: "a"}
-	if w := doPhone(h, "POST", "/phone/pair", "code=ABCD-EFGH"); w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" {
-		t.Errorf("the code: %d %v", w.Code, w.Header())
 	}
 	f.cont = PairContinue{Outcome: ContinueSet, Token: phoneToken}
-	w := doPhone(h, "POST", "/phone/pair/continue", "attempt=a")
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || len(w.Header().Values("Set-Cookie")) != 1 {
-		t.Fatalf("continue: %d %v", w.Code, w.Header())
-	}
-	if v := w.Header().Values("Clear-Site-Data"); len(v) != 1 || v[0] != ClearSiteData {
-		t.Fatalf("Clear-Site-Data %q", v)
-	}
-	// The pairing gate's own pages, and the pairing routes, never.
-	for _, target := range []string{"/", PhoneShellPath, "/phone/pair.css", PhoneManifestPath, PhoneCheckinPath} {
-		for _, mods := range [][]func(*http.Request){nil, {header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document")}} {
-			if w := doPhone(h, "GET", target, "", mods...); w.Header().Get("Clear-Site-Data") != "" {
-				t.Errorf("%s: cleared", target)
-			}
+	cont := func(mods ...func(*http.Request)) {
+		t.Helper()
+		w := doPhone(h, "POST", "/phone/pair/continue", "attempt=a", mods...)
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || len(w.Header().Values("Set-Cookie")) != 1 || w.Header().Get("Clear-Site-Data") != "" {
+			t.Fatalf("continue: %d %v", w.Code, w.Header())
 		}
+	}
+	page := func() string {
+		t.Helper()
+		w := doPhone(h, "GET", "/", "", withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document"))
+		if w.Code != 200 {
+			t.Fatalf("GET /: %d", w.Code)
+		}
+		return w.Header().Get("Clear-Site-Data")
+	}
+	cont()
+	cont(withSession)
+	cont(withSession)
+	if n := f.arms.Load(); n != 1 {
+		t.Fatalf("%d arms for three presses", n)
+	}
+	if got := page(); got != ClearSiteData {
+		t.Fatalf("the 303's GET /: %q", got)
+	}
+	if got := page(); got != "" {
+		t.Fatal("cleared twice")
+	}
+	// A reset after it arms as before; a fourth press arms nothing.
+	f.clear.Store(true)
+	if got := page(); got != ClearSiteData {
+		t.Fatal("the reset's arm")
+	}
+	cont(withSession)
+	if n, got := f.arms.Load(), page(); n != 1 || got != "" {
+		t.Fatalf("a fourth press: %d arms, %q", n, got)
 	}
 }
 
-// The mark is the phone writer's, on that route's 303 alone: the desk's
-// writer, another route and another status ignore it, and whatever a
-// handler set itself is replaced.
-func TestClearSiteOnPairingWriter(t *testing.T) {
-	var cont, pair *Route
-	for i := range Routes {
-		switch Routes[i].Method + " " + Routes[i].Pattern {
-		case "POST " + phoneContinuePath:
-			cont = &Routes[i]
-		case "POST /phone/pair":
-			pair = &Routes[i]
-		}
-	}
-	for _, c := range []struct {
-		name  string
-		phone bool
-		rt    *Route
-		code  int
-		want  bool
-	}{
-		{"the phone's 303", true, cont, http.StatusSeeOther, true},
-		{"the desk's writer", false, cont, http.StatusSeeOther, false},
-		{"another route", true, pair, http.StatusSeeOther, false},
-		{"no route", true, nil, http.StatusSeeOther, false},
-		{"a 302", true, cont, http.StatusFound, false},
-		{"a 200", true, cont, http.StatusOK, false},
-	} {
-		for _, marked := range []bool{false, true} {
-			rec := httptest.NewRecorder()
-			pw := &policyWriter{ResponseWriter: rec, r: httptest.NewRequest("POST", phoneContinuePath, nil), route: c.rt, phone: c.phone}
-			pw.Header().Set("Clear-Site-Data", `"*"`)
-			if marked {
-				clearSiteOnPairing(pw)
-			}
-			pw.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			pw.WriteHeader(c.code)
-			got := rec.Header().Values("Clear-Site-Data")
-			if want := c.want && marked; want != (len(got) == 1 && got[0] == ClearSiteData) || !want && len(got) != 0 {
-				t.Errorf("%s, marked %v: %q", c.name, marked, got)
+// An armed clearing never goes out on a Pairing route, navigation or not:
+// it stays armed for the next page navigation.
+func TestClearSiteNotOnPairingRoutes(t *testing.T) {
+	s := phoneServer(t)
+	f := pairedPhone()
+	f.id.Reset = testMark
+	h := s.PhoneHandler(f)
+	f.clear.Store(true)
+	navSame := []func(*http.Request){withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document")}
+	for _, target := range []string{PhoneCheckinPath, PhoneManifestPath, "/phone/pair.css"} {
+		for _, mods := range [][]func(*http.Request){navSame, {withSession}} {
+			w := doPhone(h, "GET", target, "", mods...)
+			if w.Code != 200 || w.Header().Get("Clear-Site-Data") != "" || !f.clear.Load() {
+				t.Errorf("%s: %d %v, armed %v", target, w.Code, w.Header(), f.clear.Load())
 			}
 		}
 	}
-}
-
-// Checker holds Clear-Site-Data on the phone to a navigation on a route
-// that isn't a pairing one, and to pairing's 303, with the one value.
-func TestCheckerClearSite(t *testing.T) {
-	var cont, list, checkin *Route
-	for i := range Routes {
-		switch Routes[i].Method + " " + Routes[i].Pattern {
-		case "POST " + phoneContinuePath:
-			cont = &Routes[i]
-		case "GET /{$}":
-			list = &Routes[i]
-		case "GET " + PhoneCheckinPath:
-			checkin = &Routes[i]
-		}
-	}
-	c := Checker{Origin: phoneOrigin, Phone: true}
-	nav := func() *http.Request {
-		r := httptest.NewRequest("GET", "/", nil)
-		r.Header.Set("Sec-Fetch-Mode", "navigate")
-		r.Header.Set("Sec-Fetch-Dest", "document")
-		return r
-	}
-	fetch := httptest.NewRequest("GET", "/", nil)
-	post := httptest.NewRequest("POST", phoneContinuePath, nil)
-	hdr := func(p Policy, ctype string, cs ...string) http.Header {
-		h := http.Header{}
-		h.Set(PolicyHeader, string(p))
-		if ctype != "" {
-			h.Set("Content-Type", ctype)
-		}
-		for _, v := range cs {
-			h.Add("Clear-Site-Data", v)
-		}
-		return h
-	}
-	redirect := func(cs ...string) http.Header {
-		h := hdr(PolicyData, "", cs...)
-		h.Set("Location", "/")
-		return h
-	}
-	for _, k := range []struct {
-		name   string
-		rt     *Route
-		status int
-		h      http.Header
-		r      *http.Request
-		ok     bool
-	}{
-		{"pairing's 303", cont, http.StatusSeeOther, redirect(ClearSiteData), post, true},
-		{"pairing's 303 without it", cont, http.StatusSeeOther, redirect(), post, true},
-		{"pairing's 409", cont, http.StatusConflict, hdr(PolicyData, "text/plain", ClearSiteData), post, false},
-		{"another value", cont, http.StatusSeeOther, redirect(`"*"`), post, false},
-		{"twice", cont, http.StatusSeeOther, redirect(ClearSiteData, ClearSiteData), post, false},
-		{"a session's navigation", list, 200, hdr(PolicyPhoneApp, "text/html", ClearSiteData), nav(), true},
-		{"an unrouted navigation", nil, 404, hdr(PolicyData, "text/plain", ClearSiteData), nav(), true},
-		{"a fetch", list, 200, hdr(PolicyPhoneApp, "text/html", ClearSiteData), fetch, false},
-		{"a pairing route's navigation", checkin, 200, hdr(PolicyData, "application/json", ClearSiteData), nav(), false},
-		{"the gate's page", &phoneGate, 200, hdr(PolicyPhonePair, "text/html", ClearSiteData), nav(), false},
-	} {
-		if err := c.Check(k.rt, k.status, k.h, k.r); (err == nil) != k.ok {
-			t.Errorf("%s: %v", k.name, err)
-		}
-	}
-	// Off the phone the rule isn't this one's.
-	if err := (Checker{Origin: "http://pneu.localhost:7317"}).Check(list, 200, hdr(PolicyApp, "text/html", ClearSiteData), fetch); err != nil {
-		t.Errorf("the desk: %v", err)
+	if w := doPhone(h, "GET", "/", "", navSame...); w.Header().Get("Clear-Site-Data") != ClearSiteData {
+		t.Fatalf("the next page navigation: %v", w.Header())
 	}
 }

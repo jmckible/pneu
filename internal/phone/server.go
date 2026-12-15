@@ -162,10 +162,15 @@ type Server struct {
 	pending  map[*conn]struct{} // reserved at accept, until registered or abandoned
 	conns    map[*conn]struct{} // registered, until finished
 	bySource map[netip.Addr]int // pending and registered, by source address
-	clear    map[string]bool    // phone-reset, until the phone's next navigation
-	started  bool               // the ledger and the first generation are in (T1)
-	closed   bool
-	lock     *DaemonLock // held from Start to the end of a joined Close
+	clear    map[string]bool    // phone-reset or pairing's Continue, until the phone's next navigation
+	// resets is resets.json (resets.go), read at Start; rbroken: it
+	// didn't read, and is never written. writeResets writes it.
+	resets      resetsMap
+	rbroken     bool
+	writeResets func(path string, b []byte) error
+	started     bool // the ledger and the first generation are in (T1)
+	closed      bool
+	lock        *DaemonLock // held from Start to the end of a joined Close
 
 	rkick, ckick chan struct{} // wake the reconcile and certificate loops
 	stop         chan struct{}
@@ -252,28 +257,29 @@ func New(cfg Config) *Server {
 		refreshEvery: RefreshEvery, refreshBelow: RefreshBelow, backoffMin: BackoffMin, backoffMax: BackoffMax,
 		certTimeout: tailscale.CertTimeout, lockWait: daemonLockWait, joinWait: JoinWait,
 		maxConns: MaxConns, maxPerNode: MaxPerNode, maxRenewals: MaxRenewals,
-		now:       func() time.Time { return time.Now().Round(0) },
-		clock:     peer.SystemClock(),
-		listen:    net.Listen,
-		writeFile: writeAtomic,
-		file:      File{Phones: []Record{}},
-		state:     control.PhoneStarting,
-		tries:     map[string]*tries{},
-		attempts:  map[string]*attempt{},
-		lost:      map[string]string{},
-		lns:       map[netip.Addr]*boundListener{},
-		pending:   map[*conn]struct{}{},
-		conns:     map[*conn]struct{}{},
-		bySource:  map[netip.Addr]int{},
-		clear:     map[string]bool{},
-		rkick:     make(chan struct{}, 1),
-		ckick:     make(chan struct{}, 1),
-		stop:      make(chan struct{}),
-		closeDone: make(chan struct{}),
-		nsubs:     subsMap{},
-		nsends:    map[*sendJob]struct{}{},
-		writeSubs: writeAtomic,
-		nbackoff:  sendBackoffMin, nbackoffMax: sendBackoffMax, ntestWait: control.NotifyTimeout - 3*time.Second, nwindow: NotifyWindow,
+		now:         func() time.Time { return time.Now().Round(0) },
+		clock:       peer.SystemClock(),
+		listen:      net.Listen,
+		writeFile:   writeAtomic,
+		file:        File{Phones: []Record{}},
+		state:       control.PhoneStarting,
+		tries:       map[string]*tries{},
+		attempts:    map[string]*attempt{},
+		lost:        map[string]string{},
+		lns:         map[netip.Addr]*boundListener{},
+		pending:     map[*conn]struct{}{},
+		conns:       map[*conn]struct{}{},
+		bySource:    map[netip.Addr]int{},
+		clear:       map[string]bool{},
+		writeResets: writeAtomic,
+		rkick:       make(chan struct{}, 1),
+		ckick:       make(chan struct{}, 1),
+		stop:        make(chan struct{}),
+		closeDone:   make(chan struct{}),
+		nsubs:       subsMap{},
+		nsends:      map[*sendJob]struct{}{},
+		writeSubs:   writeAtomic,
+		nbackoff:    sendBackoffMin, nbackoffMax: sendBackoffMax, ntestWait: control.NotifyTimeout - 3*time.Second, nwindow: NotifyWindow,
 		writeLedger: writeAtomic,
 		mail:        cfg.Mail,
 		accounts:    cfg.Accounts,
@@ -436,6 +442,7 @@ func (s *Server) Start() (err error) {
 	s.loadTries()
 	s.loadSubs()
 	s.loadLedgers()
+	s.loadResets()
 	f, err := s.store.Load()
 	switch {
 	case errors.Is(err, ErrNoPhones):
@@ -457,6 +464,9 @@ func (s *Server) Start() (err error) {
 	}
 	if err := s.pruneSubs(s.closeWait); err != nil {
 		log.Printf("phone: notifications: %v", err)
+	}
+	if err := s.pruneResets(); err != nil {
+		log.Printf("phone: resets: %v", err)
 	}
 	s.recoverSubs()
 	return nil
@@ -769,6 +779,9 @@ func (s *Server) reload(gen uint64, hash string) error {
 	if perr := s.pruneSubs(s.closeWait); perr != nil {
 		return perr
 	}
+	if perr := s.pruneResets(); perr != nil {
+		return perr
+	}
 	return err
 }
 
@@ -940,12 +953,20 @@ func (s *Server) State() (state, domain string) {
 	return s.state, ""
 }
 
-// Reset is phone-reset: Clear-Site-Data ("cache", "storage") on that
-// phone's next navigation with its session, held in memory until then
-// or a restart. It signs nothing out: the cookie is kept; pneu phone
-// remove revokes it.
+// Reset is phone-reset: the pairing's reset count advanced and written
+// to resets.json, which the shell's check-in answers from then on, and
+// only once that is written, Clear-Site-Data ("cache", "storage") armed
+// for the phone's next navigation with its session, held in memory until
+// then or a restart. A write that fails changes nothing and arms nothing.
+// It signs nothing out and closes no connection: the cookie is kept;
+// pneu phone remove revokes it.
 func (s *Server) Reset(name string) error {
-	return s.guard(func() error { return s.reset(name) })
+	err := s.guard(func() error { return s.reset(name) })
+	if errors.Is(err, errClosing) {
+		// The write may still have been made.
+		return fmt.Errorf("%w (%w)", control.ErrOutcomeUnknown, err)
+	}
+	return err
 }
 
 func (s *Server) reset(name string) error {
@@ -954,13 +975,40 @@ func (s *Server) reset(name string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r := s.file.Lookup(name); r == nil || r.State != Paired {
+	r := s.file.Lookup(name)
+	if r == nil || r.State != Paired {
 		return fmt.Errorf("no paired phone named %s", name)
 	}
-	s.clear[name] = true
-	log.Printf("phone %s: its cache and storage clear at its next visit", name)
+	if s.rbroken {
+		return errResetsOff
+	}
+	next := s.liveResetsLocked()
+	e := next[name]
+	if e.Count >= MaxResets-1 {
+		return fmt.Errorf("%s has been reset as often as pneu counts; pneu phone remove %s, then add it again", name, name)
+	}
+	next[name] = resetEntry{Session: r.Session, Count: e.Count + 1}
+	if err := s.saveResetsLocked(next); err != nil {
+		return err
+	}
+	s.armLocked(name)
+	log.Printf("phone %s: reset; its cache and storage clear at its next visit", name)
 	return nil
 }
+
+// ArmClearSite arms Clear-Site-Data for id's next navigation with its
+// session, as Reset does: pairing's Continue, the first time it hands
+// this pairing's session to a browser that doesn't carry it yet.
+func (s *Server) ArmClearSite(id web.PhoneID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.file.Lookup(id.Name); id.Paired && r != nil && r.State == Paired && equalHex(r.Session, id.Session) {
+		s.armLocked(id.Name)
+	}
+}
+
+// armLocked is the one in-memory flag TakeClearSite takes; under mu.
+func (s *Server) armLocked(name string) { s.clear[name] = true }
 
 // Woke is the wake callback's (internal/wake; review U1): the machine
 // slept, so every lease and pairing timer stood still while the wall
@@ -1841,7 +1889,11 @@ func (s *Server) Identify(r *http.Request) (web.PhoneID, bool) {
 	if rec == nil || !sameRecord(*rec, c.rec) || !s.liveLocked(*rec) {
 		return web.PhoneID{}, false
 	}
-	return web.PhoneID{Name: rec.Name, Node: rec.Node, Paired: rec.State == Paired, Session: rec.Session, Pairing: rec.Code, Reset: rec.Reset}, true
+	id := web.PhoneID{Name: rec.Name, Node: rec.Node, Paired: rec.State == Paired, Session: rec.Session, Pairing: rec.Code}
+	if id.Paired {
+		id.Reset = s.markLocked(*rec)
+	}
+	return id, true
 }
 
 // track admits each request against its connection, so a reload or Close

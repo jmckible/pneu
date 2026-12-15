@@ -250,7 +250,7 @@ var Routes = []Route{
 	// itself and the one-tap page are the gate's, at whatever path a
 	// navigation without a session asked for.
 	{Method: "POST", Pattern: "/phone/pair", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Cache: CacheNoStore, Handler: handler((*Server).phonePair)},
-	{Method: "POST", Pattern: phoneContinuePath, PhoneOnly: true, Pairing: true, Types: phonePageTypes, Location: LocLocal, Cache: CacheNoStore,
+	{Method: "POST", Pattern: "/phone/pair/continue", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Location: LocLocal, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneContinue)},
 	{Method: "GET", Pattern: "/phone/pair.css", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneCSS)},
@@ -573,34 +573,11 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 	if p == PolicyData && rt.Disposition == DispPart && status < 400 {
 		return errors.New("a part as data: only its errors are")
 	}
-	if err := c.clearSite(rt, status, h, r); err != nil {
-		return err
-	}
 	if err := checkDisposition(rt, p, status, mt, h, c.Phone); err != nil {
 		return err
 	}
 	_, err := c.location(rt, status, h, r)
 	return err
-}
-
-// clearSite holds Clear-Site-Data on the phone to the two answers that
-// may carry it: a navigation on a route that isn't a Pairing one (a
-// session's, once pneu phone reset armed it), and the 303 that completes
-// pairing. Its one value is ClearSiteData.
-func (c Checker) clearSite(rt *Route, status int, h http.Header, r *http.Request) error {
-	cs := h.Values("Clear-Site-Data")
-	if !c.Phone || len(cs) == 0 {
-		return nil
-	}
-	if len(cs) != 1 || cs[0] != ClearSiteData {
-		return fmt.Errorf("Clear-Site-Data %q", cs)
-	}
-	paired := rt.Method == http.MethodPost && rt.Pattern == phoneContinuePath && status == http.StatusSeeOther
-	navigation := r != nil && Navigation(r) && !rt.Pairing && rt != &phoneGate
-	if !paired && !navigation {
-		return errors.New("Clear-Site-Data on an answer that is neither a session's navigation nor pairing's 303")
-	}
-	return nil
 }
 
 func typeAllowed(allowed []string, mt string) bool {

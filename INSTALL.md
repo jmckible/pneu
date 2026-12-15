@@ -1212,9 +1212,11 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
 - **`pneu phone reset <name>`** clears the installed app's cached pages and
   stored data the next time it opens pneu online, and removes its local
   inbox (the saved copy and the installed shell) the next time that
-  checks in; it does not sign the phone out. The clearing is held in
-  memory only, so a pneu restart before that visit forgets it; the
-  removal is written with the phone's record, and outlasts a restart.
+  checks in (one that has recorded nothing yet just notes the reset); it
+  does not sign the phone out. pneu must be running. The clearing is
+  held in memory only, so a pneu restart before that visit forgets it;
+  the reset itself is written, and outlasts a restart. If the command
+  gets no answer it says so, and running it again is safe.
 - **Notifications.** They go through Apple's push service: pneu sends
   each one, encrypted to the phone, to `web.push.apple.com` over HTTPS,
   so this machine needs outbound HTTPS to it. Apple learns this

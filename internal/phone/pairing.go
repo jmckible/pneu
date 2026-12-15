@@ -20,6 +20,10 @@ import (
 // many wrong numbers.
 const CodeTries = 5
 
+// pairingVersion is the pairing file's format, its own: phones.json's
+// Version may move without it.
+const pairingVersion = 1
+
 var randRead = func(b []byte) { rand.Read(b) }
 
 func randHex(n int) string {
@@ -126,7 +130,7 @@ func (s *Server) saveTriesLocked() error {
 			w[code] = map[string]any{"codes": t.Codes, "numbers": t.Numbers, "used": t.Used, "ended": t.Ended, "open": t.Open}
 		}
 	}
-	b, err := json.MarshalIndent(map[string]any{"version": Version, "pairings": w}, "", "  ")
+	b, err := json.MarshalIndent(map[string]any{"version": pairingVersion, "pairings": w}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -217,8 +221,8 @@ func parseTries(b []byte) (map[string]*tries, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !seen["version"] || !seen["pairings"] || version != Version {
-		return nil, fmt.Errorf("version %d, want %d", version, Version)
+	if !seen["version"] || !seen["pairings"] || version != pairingVersion {
+		return nil, fmt.Errorf("version %d, want %d", version, pairingVersion)
 	}
 	return out, nil
 }

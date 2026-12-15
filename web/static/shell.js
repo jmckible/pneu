@@ -22,11 +22,11 @@
 // Then the check-in: once after the first paint and on every return, one
 // at a time. Only a well-formed answer from the server is acted on
 // (readAnswer, decide): a session the server vouches for, with the reset
-// number this shell recorded, is current; no session, another number, a
-// shell older than the server supports, or a rollback (the check-in and
-// the worker script both gone from pneu) retires the shell. Anything
-// else removes nothing. The decision is pure, and web/shell.test.js runs
-// it under node.
+// mark this shell recorded, is current; no session, another mark, a shell
+// older than the server supports, or a rollback (the check-in and the
+// worker script both gone from pneu) retires the shell. Anything else
+// removes nothing. The decision is pure, and web/shell.test.js runs it,
+// and the whole script against fakes, under node.
 (function () {
   'use strict';
 
@@ -44,6 +44,9 @@
   var CHECKIN = '/phone/checkin';
   var MAX_ANSWER = 512;
   var GONE = 'gone';
+  // A reset mark (checkin.go): the pairing's added time and its reset
+  // count. The shell only ever compares one for equality.
+  var MARK = /^[0-9]{1,20}\.[0-9]{1,7}$/;
 
   // seen is what the shell read of one answer: {type, redirected,
   // status, instance (Pneu-Instance), ctype (Content-Type), bytes (the
@@ -68,7 +71,10 @@
 
   // readAnswer is a check-in's answer as the shell takes it: {session:
   // true, reset, oldest}, {session: false}, GONE (a 404 from pneu), or
-  // null for anything else.
+  // null for anything else. The body is judged as JSON.parse reads it: a
+  // number spelled so that it parses to an allowed value (1.0, 1e0) is
+  // that value, and a key given twice is its last value. The server's
+  // bytes are fixed; what this guards is that nothing else is acted on.
   function readAnswer(seen) {
     if (!fromPneu(seen)) return null;
     if (seen.status === 404) return GONE;
@@ -79,7 +85,8 @@
     if (o === null || typeof o !== 'object' || Array.isArray(o) || Object.getPrototypeOf(o) !== Object.prototype) return null;
     if (o.version !== 1) return null;
     if (sameKeys(o, ['version', 'session']) && o.session === false) return { session: false };
-    if (sameKeys(o, ['version', 'session', 'reset', 'oldest']) && o.session === true && safeFrom(o.reset, 0) && safeFrom(o.oldest, 1)) {
+    if (sameKeys(o, ['version', 'session', 'reset', 'oldest']) && o.session === true && typeof o.reset === 'string' && MARK.test(o.reset) &&
+      safeFrom(o.oldest, 1)) {
       return { session: true, reset: o.reset, oldest: o.oldest };
     }
     return null;
@@ -91,13 +98,13 @@
     return fromPneu(seen) && seen.status === 404;
   }
 
-  // UNREAD stands for a recorded number IndexedDB couldn't give.
+  // UNREAD stands for a recorded mark IndexedDB couldn't give.
   var UNREAD = {};
 
   // decide is what the shell does with an answer: 'current', 'record'
-  // (the number, then current), 'retire' or 'nothing'. rollback is
+  // (the mark, then current), 'retire' or 'nothing'. rollback is
   // workerGone of the worker script's answer, asked only after GONE;
-  // recorded the number this shell recorded (undefined: none; UNREAD:
+  // recorded the mark this shell recorded (undefined: none; UNREAD:
   // unreadable); number this shell's.
   function decide(answer, rollback, recorded, number) {
     if (answer === GONE) return rollback === true ? 'retire' : 'nothing';
@@ -131,6 +138,7 @@
 
   var sw = navigator.serviceWorker || null;
   var served = !!(sw && sw.controller);
+  var root = document.documentElement;
   var retiring = false;
   function noop() {}
 
@@ -156,7 +164,8 @@
 
   // The page moves (a reload on a new controller, or retiring's move to
   // /) once, and only with no finger down: a touch in progress waits for
-  // its end. Retiring's move replaces a reload still waiting.
+  // its end. Retiring drops a reload still waiting, and sets its own move
+  // only once everything before it is done.
   var fingers = 0, next = null, moving = false;
   function move() {
     if (!next || fingers > 0 || moving) return;
@@ -197,7 +206,7 @@
 
   // The copy's database (docs/phone-local.md, "The copy"; step 2 adds its
   // rows): only ever opened, read and written in transactions, never
-  // deleted. 1c keeps one thing in it, the reset number, under 'reset'.
+  // deleted. 1c keeps one thing in it, the reset mark, under 'reset'.
   function openCopy() {
     return new Promise(function (resolve, reject) {
       var req = indexedDB.open('pneu-local', 1);
@@ -232,42 +241,59 @@
     });
   }
 
-  function recordedNumber() {
+  function recordedMark() {
     return meta('readonly', function (st) { return st.get('reset'); }).catch(function () { return UNREAD; });
   }
 
   // Retiring (docs/phone-local.md, "As built: 1c"), in order, each step
-  // awaited; a step that fails stops it there, and the next launch runs
-  // it again: nothing is consumed, on the phone or at the server.
+  // awaited; a step that fails, or finds what it removed still there,
+  // stops it, and the next launch runs it again: nothing is consumed, on
+  // the phone or at the server. The caches go after the registration: an
+  // install still in flight when it was removed can make one late.
   function eraseCopy() {
     // Step 2's rows; in 1c there are none.
     return Promise.resolve();
   }
-  function deleteCaches() {
-    return caches.keys().then(function (keys) {
-      return Promise.all(keys.filter(function (k) { return k.indexOf('pneu-shell-') === 0; }).map(function (k) {
-        return caches.delete(k);
-      }));
+  function shellRegs() {
+    if (!sw || typeof sw.getRegistrations !== 'function') return Promise.resolve([]);
+    return sw.getRegistrations().then(function (regs) {
+      return (regs || []).filter(function (r) { return r.scope === origin + SHELL_WORKER[1]; });
     });
   }
   function unregisterShell() {
-    if (!sw || typeof sw.getRegistrations !== 'function') return Promise.resolve();
-    return sw.getRegistrations().then(function (regs) {
-      return (regs || []).filter(function (r) { return r.scope === origin + SHELL_WORKER[1]; }).reduce(function (p, r) {
-        return p.then(function () { return r.unregister(); });
+    return shellRegs().then(function (regs) {
+      return regs.reduce(function (p, r) {
+        return p.then(function () { return r.unregister(); }).then(function (gone) {
+          if (gone === true) return null;
+          return shellRegs().then(function (left) {
+            if (left.length > 0) throw new Error('the shell is still registered');
+          });
+        });
       }, Promise.resolve());
     });
   }
-  function forgetNumber() {
+  function shellCaches() {
+    return caches.keys().then(function (keys) {
+      return keys.filter(function (k) { return k.indexOf('pneu-shell-') === 0; });
+    });
+  }
+  function deleteCaches() {
+    return shellCaches().then(function (keys) {
+      return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+    }).then(shellCaches).then(function (left) {
+      if (left.length > 0) throw new Error('a shell cache is still there');
+    });
+  }
+  function forgetMark() {
     return meta('readwrite', function (st) { return st.delete('reset'); });
   }
   function retire() {
-    if (retiring) return Promise.resolve();
     retiring = true;
-    document.documentElement.removeAttribute('data-checkin');
-    return eraseCopy().then(deleteCaches).then(function () {
+    next = null;
+    root.removeAttribute('data-checkin');
+    return eraseCopy().then(function () {
       return registering;
-    }).then(unregisterShell).then(forgetNumber).then(function () {
+    }).then(unregisterShell).then(deleteCaches).then(forgetMark).then(function () {
       next = function () { location.replace('/'); };
       move();
     }).catch(noop);
@@ -288,19 +314,21 @@
     });
   }
 
+  function current() {
+    root.setAttribute('data-checkin', 'current');
+  }
+
+  // act runs inside a check-in's flight, and retiring begins only from
+  // act, so no retire starts while act is running.
   function act(answer, rollback) {
-    if (retiring) return null;
-    var read = answer && answer !== GONE && answer.session === true ? recordedNumber() : Promise.resolve(undefined);
+    var read = answer && answer !== GONE && answer.session === true ? recordedMark() : Promise.resolve(undefined);
     return read.then(function (recorded) {
-      if (retiring) return null;
       switch (decide(answer, rollback, recorded, SHELL_NUMBER)) {
         case 'current':
-          document.documentElement.setAttribute('data-checkin', 'current');
+          current();
           return null;
         case 'record':
-          return meta('readwrite', function (st) { return st.put(answer.reset, 'reset'); }).then(function () {
-            if (!retiring) document.documentElement.setAttribute('data-checkin', 'current');
-          }, noop);
+          return meta('readwrite', function (st) { return st.put(answer.reset, 'reset'); }).then(current, noop);
         case 'retire':
           return retire();
       }
@@ -319,13 +347,20 @@
   }
 
   // One check-in at a time: one asked for while another is in flight
-  // runs after it, once.
-  var inFlight = false, again = false;
+  // runs after it, once. data-checkin says what the latest found: it is
+  // taken off as one starts and put back only by one that ends current.
+  // The flight ends whatever checkOnce does, a throw included. Once
+  // retiring has begun this document checks in no more.
+  var inFlight = false, again = false, checked = false;
   function checkIn() {
+    checked = true;
     if (retiring) return;
     if (inFlight) { again = true; return; }
     inFlight = true;
-    checkOnce().catch(noop).then(function () {
+    root.removeAttribute('data-checkin');
+    var p;
+    try { p = Promise.resolve(checkOnce()); } catch (e) { p = Promise.resolve(); }
+    p.catch(noop).then(function () {
       inFlight = false;
       if (again) {
         again = false;
@@ -334,11 +369,16 @@
     });
   }
 
+  // The first check-in is after the first paint, once: a page loaded
+  // hidden paints when it is first shown, and that showing checks in, so
+  // the frame callback, which comes after it, doesn't.
   function show() {
     document.getElementById('launch').textContent = served
       ? 'pneu is installed on this phone. Nothing is saved on it yet.'
       : 'pneu is not installed on this phone yet. Nothing is saved on it yet.';
-    requestAnimationFrame(function () { setTimeout(checkIn, 0); });
+    requestAnimationFrame(function () {
+      setTimeout(function () { if (!checked) checkIn(); }, 0);
+    });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
   else show();

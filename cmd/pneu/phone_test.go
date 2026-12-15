@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -341,129 +340,38 @@ func TestPhoneRemove(t *testing.T) {
 	})
 }
 
-// reset advances the record's number, applies the generation as remove
-// does, and arms Clear-Site-Data only once that is live; each outcome
-// says only what is true.
+// reset is one control call; each outcome says only what is true.
 func TestPhoneReset(t *testing.T) {
-	write := func(t *testing.T, e *phoneEnv) {
-		lock, _ := e.store.Lock(context.Background())
-		defer lock.Unlock()
-		if _, err := lock.Update(func(f *phone.File) error {
-			now := time.Now().UTC().Truncate(time.Second)
-			f.Phones = []phone.Record{
-				{Name: "iphone", Node: phNode, State: phone.Paired, Session: strings.Repeat("ab", 32), Added: now, Reset: 3},
-				{Name: "ipad", Node: "nIPAD1CNTRL", State: phone.Pairing, Code: strings.Repeat("cd", 32), Expires: now.Add(10 * time.Minute), Added: now},
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+	e, _, out := testPhoneEnv(t)
+	if err := e.reset("iphone"); err == nil || !strings.Contains(err.Error(), "isn't running: nothing was reset") {
+		t.Fatalf("%v", err)
 	}
-	number := func(t *testing.T, e *phoneEnv) (uint64, uint64) {
-		f, err := e.store.Load()
-		if err != nil {
-			t.Fatal(err)
+	var got string
+	phoneDaemon(t, e, control.Handler{PhoneReset: func(n string) error {
+		switch n {
+		case "ipod":
+			return control.ErrOutcomeUnknown
+		case "ipad":
+			return errors.New("no paired phone named ipad")
 		}
-		return f.Lookup("iphone").Reset, f.Generation
+		got = n
+		return nil
+	}})
+	if err := e.reset("iphone"); err != nil || got != "iphone" || !strings.HasPrefix(out.String(), "reset: ") {
+		t.Fatalf("%v %q\n%s", err, got, out)
 	}
-	t.Run("live and armed", func(t *testing.T) {
-		e, _, out := testPhoneEnv(t)
-		write(t, e)
-		var order []string
-		phoneDaemon(t, e, control.Handler{
-			PhonesReload: func(g uint64, _ string) error { order = append(order, fmt.Sprint("reload ", g)); return nil },
-			PhoneReset:   func(n string) error { order = append(order, "arm "+n); return nil },
-		})
-		if err := e.reset("iphone"); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		if n, g := number(t, e); n != 4 || g != 2 || strings.Join(order, ",") != "reload 2,arm iphone" {
-			t.Fatalf("number %d, generation %d, %v", n, g, order)
-		}
-		s := out.String()
-		for _, w := range []string{"generation 2 is live and its connections are closed", "next time iphone opens pneu online",
-			"cached pages and stored data are cleared", "at its next check-in its local inbox (the saved copy and the installed shell) is removed",
-			"stays signed in", "pneu phone remove iphone", "restarts first, it forgets the clearing and keeps the removal"} {
-			if !strings.Contains(s, w) {
-				t.Errorf("missing %q:\n%s", w, s)
-			}
-		}
-	})
-	t.Run("live, arming failed", func(t *testing.T) {
-		e, _, out := testPhoneEnv(t)
-		write(t, e)
-		phoneDaemon(t, e, control.Handler{
-			PhonesReload: func(uint64, string) error { return nil },
-			PhoneReset:   func(string) error { return errors.New("no paired phone named iphone") },
-		})
-		err := e.reset("iphone")
-		if err == nil || !strings.Contains(out.String(), "generation 2 is live") || !strings.Contains(out.String(), "wasn't armed") ||
-			strings.Contains(out.String(), "are cleared") {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		if n, _ := number(t, e); n != 4 {
-			t.Fatalf("number %d", n)
-		}
-	})
-	t.Run("next start", func(t *testing.T) {
-		e, _, out := testPhoneEnv(t)
-		write(t, e)
-		if err := e.reset("iphone"); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		s := out.String()
-		if n, _ := number(t, e); n != 4 || !strings.Contains(s, "applies when pneu next starts") || !strings.Contains(s, "Nothing is armed") ||
-			strings.Contains(s, "is live") || strings.Contains(s, "are cleared") {
-			t.Fatalf("number %d\n%s", n, s)
-		}
-	})
-	t.Run("pending", func(t *testing.T) {
-		e, _, out := testPhoneEnv(t)
-		write(t, e)
-		armed := false
-		phoneDaemon(t, e, control.Handler{
-			PhonesReload: func(uint64, string) error { return errors.New("a connection still running") },
-			PhoneReset:   func(string) error { armed = true; return nil },
-		})
-		if err := e.reset("iphone"); !errors.Is(err, errPending) || armed || !strings.Contains(out.String(), "hasn't confirmed") || strings.Contains(out.String(), "is live") {
-			t.Fatalf("%v armed %v\n%s", err, armed, out)
-		}
-		if n, _ := number(t, e); n != 4 {
-			t.Fatalf("not written: %d", n)
-		}
-	})
-	t.Run("nothing written", func(t *testing.T) {
-		e, _, _ := testPhoneEnv(t)
-		reloaded := false
-		phoneDaemon(t, e, control.Handler{
-			PhonesReload: func(uint64, string) error { reloaded = true; return nil },
-			PhoneReset:   func(string) error { reloaded = true; return nil },
-		})
-		if err := e.reset("iphone"); err == nil || !strings.Contains(err.Error(), "no paired phone named iphone") {
-			t.Fatalf("no phones.json: %v", err)
-		}
-		write(t, e)
-		_, gen := number(t, e)
-		for _, name := range []string{"ipad", "android", "Bad Name"} {
-			if err := e.reset(name); err == nil {
-				t.Fatalf("%s: reset", name)
-			}
-		}
-		if n, g := number(t, e); n != 3 || g != gen || reloaded {
-			t.Fatalf("written: number %d, generation %d, reloaded %v", n, g, reloaded)
-		}
-		// At the bound, refused, and nothing written.
-		lock, _ := e.store.Lock(context.Background())
-		lock.Update(func(f *phone.File) error { f.Lookup("iphone").Reset = phone.MaxReset; return nil })
-		lock.Unlock()
-		_, gen = number(t, e)
-		if err := e.reset("iphone"); err == nil || reloaded {
-			t.Fatal("reset past the bound")
-		}
-		if n, g := number(t, e); n != phone.MaxReset || g != gen {
-			t.Fatalf("written at the bound: %d %d", n, g)
-		}
-	})
+	out.Reset()
+	err := e.reset("ipod")
+	if err == nil || !strings.Contains(err.Error(), "isn't known whether ipod was reset") || !strings.Contains(err.Error(), "again is safe") ||
+		strings.Contains(err.Error(), "armed") || out.Len() != 0 {
+		t.Fatalf("unknown: %v\n%s", err, out)
+	}
+	if err := e.reset("ipad"); err == nil || !strings.Contains(err.Error(), "no paired phone named ipad") || out.Len() != 0 {
+		t.Fatalf("refused: %v\n%s", err, out)
+	}
+	if err := e.reset("Bad Name"); err == nil {
+		t.Fatal("bad name")
+	}
 }
 
 func listeningOn(d string) func() (string, string) {
@@ -608,21 +516,18 @@ func TestPhoneAddFinish(t *testing.T) {
 }
 
 // Q12: reset says what it does: storage cleared at the next visit, not a
-// sign-out, the clearing forgotten on a restart.
+// sign-out, forgotten on a restart.
 func TestPhoneResetWords(t *testing.T) {
 	e, _, out := testPhoneEnv(t)
-	lock, _ := e.store.Lock(context.Background())
-	lock.Update(func(f *phone.File) error {
-		f.Phones = []phone.Record{{Name: "iphone", Node: phNode, State: phone.Paired, Session: strings.Repeat("ab", 32), Added: time.Now().UTC().Truncate(time.Second)}}
-		return nil
-	})
-	lock.Unlock()
-	phoneDaemon(t, e, control.Handler{PhonesReload: func(uint64, string) error { return nil }, PhoneReset: func(string) error { return nil }})
+	phoneDaemon(t, e, control.Handler{PhoneReset: func(string) error { return nil }})
 	if err := e.reset("iphone"); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
-	for _, w := range []string{"next time iphone opens pneu", "stays signed in", "pneu phone remove iphone", "restarts first"} {
+	for _, w := range []string{"next time iphone opens pneu online", "cached pages and stored data are cleared",
+		"its local inbox (the saved copy and the installed shell) is removed the next time the shell checks in",
+		"a shell that has recorded nothing yet just notes the reset", "stays signed in", "pneu phone remove iphone",
+		"restarts first, it forgets the clearing and keeps the reset"} {
 		if !strings.Contains(s, w) {
 			t.Fatalf("missing %q:\n%s", w, s)
 		}

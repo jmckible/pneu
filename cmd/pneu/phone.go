@@ -859,50 +859,28 @@ func (e *phoneEnv) testNotify(name string) error {
 	return fmt.Errorf("not sent: %s", strings.TrimPrefix(err.Error(), "control: phone-notify-test: "))
 }
 
-// reset advances the phone's reset number, which its shell compares at
-// each check-in, and then arms Clear-Site-Data ("cache", "storage") for
-// its next visit. The number is written first and outlives a restart;
-// the arming is in the running pneu's memory, so only a live generation
-// is armed. It signs nothing out: remove is what revokes the cookie.
+// reset asks the running pneu to reset the phone: it advances the
+// pairing's reset count in resets.json, which the shell's check-in
+// answers, and arms Clear-Site-Data ("cache", "storage") for its next
+// visit. The daemon writes the count, so it needs the daemon. It signs
+// nothing out: remove is what revokes the cookie.
 func (e *phoneEnv) reset(name string) error {
 	if !control.ValidPhoneName(name) {
 		return fmt.Errorf("%q isn't a phone name", name)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), phone.LockWait)
-	defer cancel()
-	lock, err := e.store.Lock(ctx)
-	if err != nil {
+	if e.sockErr != nil {
+		return fmt.Errorf("reset needs the running pneu, through its control socket: %w", e.sockErr)
+	}
+	err := control.ResetPhone(e.socket, name)
+	switch {
+	case errors.Is(err, control.ErrNotRunning):
+		return errors.New("pneu isn't running: nothing was reset (the running pneu is what records a reset)")
+	case errors.Is(err, control.ErrOutcomeUnknown):
+		return fmt.Errorf("no answer from pneu (it may have stopped, or been slow): it isn't known whether %s was reset. Running pneu phone reset %s again is safe", name, name)
+	case err != nil:
 		return err
 	}
-	defer lock.Unlock()
-	snap, err := lock.Update(func(f *phone.File) error {
-		r := f.Lookup(name)
-		if r == nil || r.State != phone.Paired {
-			return fmt.Errorf("no paired phone named %s", name)
-		}
-		if r.Reset >= phone.MaxReset {
-			return fmt.Errorf("%s's reset number is at its bound; pneu phone remove %s, then add it again", name, name)
-		}
-		r.Reset++
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	switch e.apply(snap.Generation, snap.Hash) {
-	case "live":
-	case "next-start":
-		fmt.Fprintf(e.stdout, "reset %s: generation %d applies when pneu next starts, and the first time %s checks in after that its local inbox (the saved copy and the installed shell) is removed. Nothing is armed to clear its cached pages and stored data: that is held in memory while pneu runs. It stays signed in (pneu phone remove %s signs it out).\n", name, snap.Generation, name, name)
-		return nil
-	default:
-		fmt.Fprintf(e.stdout, "reset %s in phones.json (generation %d), but the running pneu hasn't confirmed it: restart it (systemctl --user restart pneu) to be sure\n", name, snap.Generation)
-		return errPending
-	}
-	if err := control.ResetPhone(e.socket, name); err != nil {
-		fmt.Fprintf(e.stdout, "reset %s: generation %d is live and its connections are closed, but clearing its cached pages and stored data wasn't armed\n", name, snap.Generation)
-		return err
-	}
-	fmt.Fprintf(e.stdout, "reset %s: generation %d is live and its connections are closed. The next time %s opens pneu online, its cached pages and stored data are cleared, and at its next check-in its local inbox (the saved copy and the installed shell) is removed. It stays signed in (pneu phone remove %s signs it out). If pneu restarts first, it forgets the clearing and keeps the removal.\n", name, snap.Generation, name, name)
+	fmt.Fprintf(e.stdout, "reset: the next time %s opens pneu online, its cached pages and stored data are cleared, and its local inbox (the saved copy and the installed shell) is removed the next time the shell checks in (a shell that has recorded nothing yet just notes the reset). It stays signed in (pneu phone remove %s signs it out). If pneu restarts first, it forgets the clearing and keeps the reset.\n", name, name)
 	return nil
 }
 

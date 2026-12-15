@@ -47,15 +47,12 @@ const (
 	DaemonLockFile = "daemon.lock"
 )
 
-// Bounds. Version is the one encode writes; Parse also reads version 1,
-// whose records carry no reset number and read as Reset 0.
+// Bounds.
 const (
-	Version   = 2
+	Version   = 1
 	MaxFile   = 32 << 10
 	MaxPhones = 16
 	maxGen    = 1 << 53
-	// MaxReset bounds a record's reset number, as maxGen the generation.
-	MaxReset = maxGen
 )
 
 // CodeTTL is how long a pairing code may be entered; AttemptTTL how long
@@ -97,9 +94,6 @@ type Record struct {
 	// Session is the SHA-256 (hex) of the cookie's token; paired only.
 	Session string
 	Added   time.Time
-	// Reset is advanced by `pneu phone reset`; the shell retires its copy
-	// when it differs from the one it recorded (docs/phone-local.md).
-	Reset uint64
 }
 
 // File is phones.json's content.
@@ -137,8 +131,7 @@ func (f *File) ByNode(node string) *Record {
 
 func sameRecord(a, b Record) bool {
 	return a.Name == b.Name && a.Node == b.Node && a.State == b.State && a.Code == b.Code &&
-		a.Expires.Equal(b.Expires) && a.Session == b.Session && a.Added.Equal(b.Added) &&
-		a.Reset == b.Reset
+		a.Expires.Equal(b.Expires) && a.Session == b.Session && a.Added.Equal(b.Added)
 }
 
 // ErrNoPhones: there is no phones.json (pneu phone init was never run),
@@ -290,8 +283,6 @@ func (r Record) validate() error {
 		return fmt.Errorf("phone %s: bad node", r.Name)
 	case !validTime(r.Added):
 		return fmt.Errorf("phone %s: bad added time", r.Name)
-	case r.Reset > maxGen:
-		return fmt.Errorf("phone %s: bad reset number", r.Name)
 	}
 	switch r.State {
 	case Pairing:
@@ -310,13 +301,10 @@ func (r Record) validate() error {
 
 // Parse reads phones.json's bytes by token: exactly the known keys, each
 // once, no null, nothing after, every field bounded and valid. consent is
-// the one optional key. Version 2's records each carry reset and version
-// 1's none, judged once the whole object is read: version may come after
-// phones.
+// the one optional key.
 func Parse(b []byte) (File, error) {
 	f := File{Phones: []Record{}}
 	var version uint64
-	withReset := 0
 	seen := map[string]bool{}
 	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
 		seen[key] = true
@@ -335,11 +323,8 @@ func Parse(b []byte) (File, error) {
 			f.Consent = &c
 		case "phones":
 			err = strictjson.Array(dec, MaxPhones, func(int) error {
-				r, has, err := parseRecord(dec)
+				r, err := parseRecord(dec)
 				f.Phones = append(f.Phones, r)
-				if has {
-					withReset++
-				}
 				return err
 			})
 		default:
@@ -355,12 +340,8 @@ func Parse(b []byte) (File, error) {
 			return File{}, fmt.Errorf("field %q missing", k)
 		}
 	}
-	switch {
-	case version == 1 && withReset == 0, version == Version && withReset == len(f.Phones):
-	case version == 1 || version == Version:
-		return File{}, fmt.Errorf("version %d: reset on %d of %d phones", version, withReset, len(f.Phones))
-	default:
-		return File{}, fmt.Errorf("version %d, want 1 or %d", version, Version)
+	if version != Version {
+		return File{}, fmt.Errorf("version %d, want %d", version, Version)
 	}
 	if f.Generation == 0 {
 		return File{}, errors.New("generation 0")
@@ -391,43 +372,22 @@ func fields(dec *json.Decoder, want map[string]*string, max int) error {
 	return err
 }
 
-// parseRecord reads one record; hasReset says whether it carried reset,
-// which only the version can judge.
-func parseRecord(dec *json.Decoder) (r Record, hasReset bool, err error) {
+func parseRecord(dec *json.Decoder) (Record, error) {
+	var r Record
 	var st, expires, added string
-	want := map[string]*string{"name": &r.Name, "node": &r.Node, "state": &st, "code": &r.Code,
-		"expires": &expires, "session": &r.Session, "added": &added}
-	seen := 0
-	err = strictjson.Object(dec, func(key string) error {
-		if key == "reset" {
-			hasReset = true
-			var err error
-			r.Reset, err = strictjson.Uint(dec, maxGen)
-			return err
-		}
-		dst, ok := want[key]
-		if !ok {
-			return strictjson.ErrUnknown
-		}
-		seen++
-		var err error
-		*dst, err = strictjson.String(dec, 128)
-		return err
-	})
-	if err == nil && seen != len(want) {
-		err = errors.New("fields missing")
-	}
-	if err != nil {
-		return Record{}, false, err
+	if err := fields(dec, map[string]*string{"name": &r.Name, "node": &r.Node, "state": &st, "code": &r.Code,
+		"expires": &expires, "session": &r.Session, "added": &added}, 128); err != nil {
+		return Record{}, err
 	}
 	r.State = State(st)
+	var err error
 	if expires != "" {
 		if r.Expires, err = parseTime(expires); err != nil {
-			return Record{}, false, err
+			return Record{}, err
 		}
 	}
 	r.Added, err = parseTime(added)
-	return r, hasReset, err
+	return r, err
 }
 
 type wireRecord struct {
@@ -438,7 +398,6 @@ type wireRecord struct {
 	Expires string `json:"expires"`
 	Session string `json:"session"`
 	Added   string `json:"added"`
-	Reset   uint64 `json:"reset"`
 }
 
 type wireConsent struct {
@@ -460,7 +419,7 @@ func encode(f File) ([]byte, error) {
 		w.Consent = &wireConsent{f.Consent.Domain, formatTime(f.Consent.At)}
 	}
 	for _, r := range f.Phones {
-		wr := wireRecord{Name: r.Name, Node: r.Node, State: string(r.State), Code: r.Code, Session: r.Session, Added: formatTime(r.Added), Reset: r.Reset}
+		wr := wireRecord{Name: r.Name, Node: r.Node, State: string(r.State), Code: r.Code, Session: r.Session, Added: formatTime(r.Added)}
 		if !r.Expires.IsZero() {
 			wr.Expires = formatTime(r.Expires)
 		}

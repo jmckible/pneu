@@ -3,13 +3,15 @@ docs/phone-local.md "As built: 1b"): the test decides every step and
 every check; this only does what each line on stdin says and answers one
 line on stdout. The same protocol as scripts/shellworker.mjs.
 
-    python3 -I shellworker.py <origin> <cookie>
+    python3 -I shellworker.py <origin> <cookie> <data-dir>
 
 The test runs this inside namespaces of its own (user, network, mount,
 pid) whose only network is their loopback, on a private broadwayd, as
 testdata/hostile/run.sh runs WebKit. origin is the test's phone listener
 (https://127.0.0.1:<port>), whose certificate errors are ignored; every
-other host goes to a proxy that isn't there. The data is ephemeral.
+other host goes to a proxy that isn't there. The website data is
+persistent, as a Home Screen app's is, and kept under data-dir, a
+directory the test makes in its own temporary HOME and removes with it.
 
 Every new document records, before its scripts run, each service worker
 call any script makes in window.__swCalls (scripts/swcalls.js).
@@ -33,12 +35,15 @@ gi.require_version("WebKit2", "4.1")
 gi.require_version("Soup", "3.0")
 from gi.repository import GLib, Gtk, Soup, WebKit2  # noqa: E402
 
-origin, cookie = sys.argv[1], sys.argv[2]
+origin, cookie, data_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 
 # A broadway display with no client has no resolution (webkit.py).
 Gtk.Settings.get_default().set_property("gtk-xft-dpi", 96 * 1024)
 
-data = WebKit2.WebsiteDataManager.new_ephemeral()
+data = WebKit2.WebsiteDataManager(
+    base_data_directory=os.path.join(data_dir, "data"),
+    base_cache_directory=os.path.join(data_dir, "cache"),
+)
 data.set_tls_errors_policy(WebKit2.TLSErrorsPolicy.IGNORE)
 data.set_network_proxy_settings(
     WebKit2.NetworkProxyMode.CUSTOM,

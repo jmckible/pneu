@@ -168,21 +168,28 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   socket. `phones.json` has push state's file discipline (dir 0700,
   files 0600, `O_NOFOLLOW`, parsed by token, generation and hash,
   `phones.lock` never replaced). Tests use `tailscaletest` (a fake
-  LocalAPI and a CA), never the real tailscaled. A record carries a
-  reset number (`Record.Reset`, phones.json version 2; a build reads
-  version 1, whose records have none, as 0, and writes 2), compared by
-  `sameRecord`: a reload that changes only the number closes the phone's
-  connections and is no removal or re-pairing, so its session,
-  subscriptions, sends and ledgers stay. `pneu phone reset` advances it
-  under phones.lock (a paired record, or nothing written), applies the
-  generation as `remove` does, and only once that is live arms
-  `Clear-Site-Data` (cache, storage) for the next visit, in memory only;
-  what it prints claims no more than was acknowledged, and it is not a
-  sign-out (`remove` is). The 303 that completes pairing carries the
-  same header, marked by `clearSiteOnPairing` and written only by the
-  phone's writer on that route's 303; `Checker` with `Phone` allows it
-  there and on a navigation to a route that isn't `Pairing`, nowhere
-  else (docs/phone-local.md "As built: 1c").
+  LocalAPI and a CA), never the real tailscaled. phones.json carries
+  nothing of resets: a pairing's reset count is the daemon's own
+  `phone/resets.json` (resets.go), with subs.json's discipline and its
+  unreadable case (Start goes on, resets refused, the file never
+  written over), read once at Start, kept under `mu`, keyed by name and
+  session hash so that a removal or re-pairing drops its entry where it
+  drops the subscriptions. The check-in answers it as the reset mark,
+  `<added unix seconds>.<count>` (`PhoneID.Reset`, "" while unknown, then
+  the check-in's 503). `pneu phone reset` is one control call: the
+  daemon refuses a record that isn't paired and a count that would
+  reach 1,000,000, writes the count, and only once it is written arms
+  `Clear-Site-Data` (cache, storage) for the next navigation with the
+  session, in memory only; a failed write changes nothing. No answer is
+  `ErrOutcomeUnknown`, and the command says the outcome isn't known
+  and that running it again is safe. It is not a sign-out (`remove`
+  is). Pairing's Continue, the first time it hands a session to a
+  browser not carrying it, arms the same flag through the guard
+  (`ArmClearSite`, which the daemon honours only for the session the
+  record is paired with now); the 303's `GET /` takes it on its 200. No
+  pairing answer carries the header, a `Pairing` route never takes an
+  arm, and the header comes only from the writer
+  (docs/phone-local.md "As built: 1c").
   The phone origin has two worker scripts, the two routes with the
   `Worker` flag, each `no-store` and never `Service-Worker-Allowed`
   (docs/phone.md "The service worker" and "As built: step 5a";
@@ -248,25 +255,29 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   first paint and on every return, one at a time: `GET /phone/checkin`
   (checkin.go; `PhoneOnly`, `Pairing`, `data`, `application/json`,
   `no-store`, at its path as spelled with no query), which answers a
-  session `{"version":1,"session":true,"reset":N,"oldest":M}` and
+  session `{"version":1,"session":true,"reset":"<mark>","oldest":M}` and
   anything else `{"version":1,"session":false}`, reads nothing else of
   the request and nothing of mail, and so tells a node without a session
   only that it has none. The shell acts only on a well-formed answer
   from pneu (`basic`, not redirected, `Pneu-Instance`, exactly one of
   the two shapes; `readAnswer` and `decide`, which `web/shell.test.js`
-  runs): the reset number it recorded in IndexedDB `pneu-local` (store
-  `meta`, key `reset`, only in transactions, the database never deleted)
-  is current; another number, no session, its `SHELL_NUMBER` under
+  runs, with the whole script in a `vm` against fakes): the reset mark it
+  recorded in IndexedDB `pneu-local` (store `meta`, key `reset`, only in
+  transactions, the database never deleted) is current; another mark, a
+  string compared for equality, no session, its `SHELL_NUMBER` under
   `oldest`, or a rollback (the check-in and the shell's worker script
   both a 404 from pneu) retires it; anything else removes nothing.
   `oldestShell` never passes the shell's own number
-  (`TestShellNumber`). Retiring is one routine: the copy, the
-  `pneu-shell-*` caches, the shell's registration alone (the push
-  worker's stays), the recorded number last, then `location.replace('/')`
-  once, never under a finger; a failed step stops it there for the next
-  launch, nothing is consumed, and once it has begun the page registers
-  and updates nothing and waits for a chain in flight before it
-  unregisters. The
+  (`TestShellNumber`). `data-checkin="current"` says what the latest
+  check-in found. Retiring is one routine: the copy, then, once the
+  register and update chain in flight has settled, the shell's
+  registration alone (the push worker's stays), the `pneu-shell-*`
+  caches, the recorded mark last, each checked gone, then
+  `location.replace('/')` once, never under a finger; a failed step
+  stops it there for the next launch, nothing is consumed, and once it
+  has begun the page registers, updates and checks in no more. The
+  WebKitGTK rig keeps its website data persistent, under the test's
+  temporary HOME, as a Home Screen app's is. The
   desk's page unregisters every registration; the phone's
   (`notify.js`, or app.js on a phone page without it) and the shell's
   (`shell.js`, admitted) unregister every one that isn't exactly one of
