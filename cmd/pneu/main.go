@@ -231,6 +231,7 @@ func serve(args []string) error {
 		// counts toward the account's failures. A first pull's end is a
 		// `sync` to the page too: the list refreshes.
 		OnSynced: func(account string, r gmi.Result) {
+			srv.Synced(account)
 			if r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed) {
 				srv.Hub.Broadcast("sync", web.SyncEvent{Account: account, Op: string(r.Op), Changed: r.Changed, At: r.Started.Add(r.Duration)})
 				if r.Changed {

@@ -611,3 +611,43 @@ exec "` + real + `" "$@" <"$fifo" 3<&-
 		t.Fatalf("a killed write committed %d messages (%v)", n, err)
 	}
 }
+
+// Texts reads exactly the messages named, a trashed one and one with an
+// awkward id included, never the rest of their threads, with each plain
+// part's text and no HTML part's content; none named, no run.
+func TestTexts(t *testing.T) {
+	a := setup(t)
+	ctx := context.Background()
+	if err := a.Tag(ctx, []string{"+trash"}, []string{weirdID}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := a.Texts(ctx, []string{weirdID, "a2@example.com", "nobody@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*Message{}
+	for i := range msgs {
+		got[msgs[i].ID] = &msgs[i]
+	}
+	if len(got) != 2 || got[weirdID] == nil || got["a2@example.com"] == nil {
+		t.Fatalf("%d messages", len(msgs))
+	}
+	if p := PlainPart(got[weirdID].Body); p == nil || p.Content != "café" {
+		t.Errorf("plain part %+v", p)
+	}
+	if p := PlainPart(got["a2@example.com"].Body); p == nil || p.Content != "Reply body.\n" {
+		t.Errorf("plain part %+v", p)
+	}
+	Walk(got[weirdID].Body, func(p *Part) bool {
+		if strings.EqualFold(p.ContentType, "text/html") && p.Content != "" {
+			t.Errorf("HTML content read: %q", p.Content)
+		}
+		return true
+	})
+	saved := Binary
+	Binary = "/nonexistent/notmuch"
+	defer func() { Binary = saved }()
+	if msgs, err := a.Texts(ctx, nil); msgs != nil || err != nil {
+		t.Fatalf("none named: %v %v", msgs, err)
+	}
+}

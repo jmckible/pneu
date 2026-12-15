@@ -4,22 +4,24 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/jmckible/pneu/internal/notmuch"
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 const testMark = "3f9a0c1e5b7d2468.2"
 
+// emptySnapshot is the snapshot of a server with no accounts.
+const emptySnapshot = `{"version":1,"accounts":[],"failed":[],"sections":false,"rows":[],"fold":[],"more":false,"unsorted":0}`
+
 // The check-in's two answers, byte for byte: a session gets its pairing's
-// reset mark and the oldest shell; anything else only that it has no
-// session. Either way a 200 of data, application/json, no-store.
+// reset mark, the oldest shell and the snapshot's hash; anything else
+// only that it has no session. Either way a 200 of data,
+// application/json, no-store.
 func TestPhoneCheckin(t *testing.T) {
 	s := phoneServer(t)
 	var rt *Route
@@ -45,7 +47,7 @@ func TestPhoneCheckin(t *testing.T) {
 		mods []func(*http.Request)
 		want string
 	}{
-		{"the session", paired, []func(*http.Request){withSession}, `{"version":1,"session":true,"reset":"` + testMark + `","oldest":1}`},
+		{"the session", paired, []func(*http.Request){withSession}, `{"version":1,"session":true,"reset":"` + testMark + `","oldest":1,"snapshot":"` + hashHex(emptySnapshot) + `"}`},
 		{"no cookie", paired, nil, none},
 		{"another token", paired, []func(*http.Request){withPhoneCookie(strings.Repeat("0", 64))}, none},
 		{"a short one", paired, []func(*http.Request){withPhoneCookie(phoneToken[:63])}, none},
@@ -143,35 +145,67 @@ func TestPhoneCheckin(t *testing.T) {
 	}
 }
 
-// The check-in reads nothing of mail or accounts: on a server with
-// accounts, whatever it answers, no notmuch command runs.
-func TestPhoneCheckinReadsNoMail(t *testing.T) {
+// Without the session the check-in reads nothing of mail or accounts, and
+// a session's mark that isn't known stops it before any: on a server with
+// accounts, no notmuch command runs.
+func TestPhoneCheckinWithoutSessionReadsNoMail(t *testing.T) {
 	s, _ := whyFixture(t)
-	dir := t.TempDir()
-	ran := filepath.Join(dir, "ran")
-	script := filepath.Join(dir, "notmuch")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+ran+"'\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	saved := notmuch.Binary
-	notmuch.Binary = script
-	t.Cleanup(func() { notmuch.Binary = saved })
-	paired := pairedPhone()
-	paired.id.Reset = testMark
-	for _, f := range []*fakePhone{paired, pairingPhone()} {
-		for _, mods := range [][]func(*http.Request){{withSession}, nil} {
-			if w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", mods...); w.Code != 200 {
+	runs := notmuchLog(t)
+	unknown := pairedPhone()
+	for _, f := range []*fakePhone{pairedPhone(), pairingPhone()} {
+		for _, mods := range [][]func(*http.Request){{withPhoneCookie(strings.Repeat("0", 64))}, nil} {
+			if w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", mods...); w.Code != 200 || w.Body.String() != `{"version":1,"session":false}` {
 				t.Fatalf("%d %q", w.Code, w.Body)
 			}
 		}
 	}
-	if _, err := os.Stat(ran); !os.IsNotExist(err) {
-		t.Fatal("the check-in ran notmuch")
+	if w := doPhone(s.PhoneHandler(unknown), "GET", PhoneCheckinPath, "", withSession); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("an unknown mark: %d", w.Code)
 	}
-	// The script is the one a page runs.
-	doPhone(s.PhoneHandler(paired), "GET", "/", "", withSession)
-	if _, err := os.Stat(ran); err != nil {
+	if got := runs(); len(got) != 0 {
+		t.Fatalf("the check-in ran notmuch: %q", got)
+	}
+	// The log is of the notmuch the server runs.
+	paired := pairedPhone()
+	paired.id.Reset = testMark
+	doPhone(s.PhoneHandler(paired), "GET", PhoneCheckinPath, "", withSession)
+	if len(runs()) == 0 {
 		t.Fatal("the stand-in notmuch isn't the one the server runs")
+	}
+}
+
+// A session's check-in reads what the snapshot reads, the same commands
+// on a server as cold as the snapshot's, and writes nothing: no tag, no
+// new, the database's revision and its unread mail as they were.
+func TestPhoneCheckinReadsWhatSnapshotReads(t *testing.T) {
+	env := testmail.Setup(t)
+	before := mailState(t, env)
+	s1, s2 := serverFor(t, env.Accounts), serverFor(t, env.Accounts)
+	w, _ := whyFixture(t)
+	s1.Attention, s2.Attention = w.Attention, w.Attention
+	paired := pairedPhone()
+	paired.id.Reset = testMark
+	runs := notmuchLog(t)
+	if w := doPhone(s1.PhoneHandler(paired), "GET", PhoneCheckinPath, "", withSession); w.Code != 200 {
+		t.Fatalf("check-in %d", w.Code)
+	}
+	checkin := runs()
+	if w := doPhone(s2.PhoneHandler(paired), "GET", PhoneSnapshotPath, "", withSession); w.Code != 200 {
+		t.Fatalf("snapshot %d", w.Code)
+	}
+	snap := runs()[len(checkin):]
+	slices.Sort(checkin)
+	slices.Sort(snap)
+	if len(checkin) == 0 || !slices.Equal(checkin, snap) {
+		t.Errorf("the check-in ran\n%q\nthe snapshot\n%q", checkin, snap)
+	}
+	for _, c := range checkin {
+		if sub := strings.Fields(c)[1]; !slices.Contains([]string{"search", "show", "count", "config"}, sub) {
+			t.Errorf("the check-in ran notmuch %s", sub)
+		}
+	}
+	if after := mailState(t, env); after != before {
+		t.Errorf("the mail changed:\n%s\n%s", before, after)
 	}
 }
 

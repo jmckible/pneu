@@ -47,6 +47,8 @@
   // A reset mark (checkin.go): a name for the pairing and its reset
   // count. The shell only ever compares one for equality.
   var MARK = /^[0-9a-f]{16}\.[0-9]{1,7}$/;
+  // The snapshot's hash in a check-in: lowercase SHA-256 hex, or none.
+  var SNAPSHOT = /^([0-9a-f]{64})?$/;
 
   // seen is what the shell read of one answer: {type, redirected,
   // status, instance (Pneu-Instance), ctype (Content-Type), bytes (the
@@ -85,7 +87,10 @@
     if (o === null || typeof o !== 'object' || Array.isArray(o) || Object.getPrototypeOf(o) !== Object.prototype) return null;
     if (o.version !== 1) return null;
     if (sameKeys(o, ['version', 'session']) && o.session === false) return { session: false };
-    if (sameKeys(o, ['version', 'session', 'reset', 'oldest']) && o.session === true && typeof o.reset === 'string' && MARK.test(o.reset) &&
+    // A session's answer carries the snapshot's hash ("" when the server
+    // couldn't build one), which this shell reads past.
+    var snap = sameKeys(o, ['version', 'session', 'reset', 'oldest', 'snapshot']) && typeof o.snapshot === 'string' && SNAPSHOT.test(o.snapshot);
+    if ((snap || sameKeys(o, ['version', 'session', 'reset', 'oldest'])) && o.session === true && typeof o.reset === 'string' && MARK.test(o.reset) &&
       safeFrom(o.oldest, 1)) {
       return { session: true, reset: o.reset, oldest: o.oldest };
     }

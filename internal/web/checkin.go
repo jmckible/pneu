@@ -1,6 +1,9 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,11 +24,16 @@ const PhoneCheckinPath = "/phone/checkin"
 const oldestShell = 1
 
 // phoneCheckin answers whether the request carries this phone's session
-// and, if it does, the pairing's reset mark and the oldest shell. It
-// reads nothing else of the request and nothing of mail or accounts. Only
-// at its path as spelled with no query: anything else is a 404. A session
-// whose mark isn't known (resets.json didn't read) is a 503, which the
-// shell acts on as an outage: it removes nothing.
+// and, if it does, the pairing's reset mark, the oldest shell and the
+// SHA-256 of the snapshot PhoneSnapshotPath would answer now, built by the
+// same function, so a copy that hashes to it is the server's and current.
+// A snapshot that can't be built (over its bound) is "": the shell still
+// acts on the mark and the oldest shell, and proves nothing. It reads
+// nothing else of the request, and without the session nothing of mail
+// or accounts. Only at its path as spelled with no query: anything else
+// is a 404. A session whose mark isn't known (resets.json didn't read) is
+// a 503, which the shell acts on as an outage: it removes nothing, and no
+// mail is read for it.
 func (s *Server) phoneCheckin(w http.ResponseWriter, r *http.Request) {
 	p, ok := phoneOf(r)
 	if !ok || r.URL.EscapedPath() != PhoneCheckinPath || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -38,7 +46,14 @@ func (s *Server) phoneCheckin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the reset mark isn't known", http.StatusServiceUnavailable)
 			return
 		}
-		b = []byte(`{"version":1,"session":true,"reset":"` + p.id.Reset + `","oldest":` + strconv.Itoa(oldestShell) + `}`)
+		sum := ""
+		if snap, err := s.snapshotBytes(r.Context()); err != nil {
+			log.Printf("check-in: snapshot: %v", err)
+		} else {
+			h := sha256.Sum256(snap)
+			sum = hex.EncodeToString(h[:])
+		}
+		b = []byte(`{"version":1,"session":true,"reset":"` + p.id.Reset + `","oldest":` + strconv.Itoa(oldestShell) + `,"snapshot":"` + sum + `"}`)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))

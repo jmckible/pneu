@@ -267,12 +267,15 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   first shown) and then at once on every return, one at a time: `GET /phone/checkin`
   (checkin.go; `PhoneOnly`, `Pairing`, `data`, `application/json`,
   `no-store`, at its path as spelled with no query), which answers a
-  session `{"version":1,"session":true,"reset":"<mark>","oldest":M}` and
-  anything else `{"version":1,"session":false}`, reads nothing else of
-  the request and nothing of mail, and so tells a node without a session
-  only that it has none. The shell acts only on a well-formed answer
-  from pneu (`basic`, not redirected, `Pneu-Instance`, exactly one of
-  the two shapes; `readAnswer` and `decide`, which `web/shell.test.js`
+  session `{"version":1,"session":true,"reset":"<mark>","oldest":M,"snapshot":"<hex>"}`
+  (the SHA-256 of the bytes `GET /phone/snapshot` would answer now, from
+  the same function, `""` when it can't be built; docs/phone-local.md
+  "As built: 2a") and anything else `{"version":1,"session":false}`,
+  reads nothing else of the request and, without the session, nothing
+  of mail, and so tells a node without a session only that it has none.
+  The shell acts only on a well-formed answer from pneu (`basic`, not
+  redirected, `Pneu-Instance`, exactly one of the shapes, a session's
+  with `snapshot` or without, which it reads past; `readAnswer` and `decide`, which `web/shell.test.js`
   runs, with the whole script in a `vm` against fakes): the reset mark it
   recorded in IndexedDB `pneu-local` (store `meta`, key `reset`, only in
   transactions, the database never deleted) is current; another mark, a

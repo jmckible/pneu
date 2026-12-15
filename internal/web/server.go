@@ -149,6 +149,8 @@ type Server struct {
 	// scans caches each sorted account's inbox and unread inbox by
 	// attention (attention.go).
 	scans scans
+	// snippets keeps the phone's snapshot's snippets (snapshot.go).
+	snippets snippetCache
 	// onLabel runs right after a page reads its label; tests only.
 	onLabel func()
 	// shell is the local inbox's shell the phone listener serves

@@ -44,6 +44,13 @@ test('the two shapes are read', () => {
   for (const mark of ['ffffffffffffffff.9999999', '0000000000000000.0', '0123456789abcdef.1']) {
     assert.deepEqual(S.readAnswer(withReset(mark)), { session: true, reset: mark, oldest: 1 }, mark);
   }
+  // The snapshot's hash, or none, is read past.
+  for (const sum of ['', 'a'.repeat(64), '0123456789abcdef'.repeat(4)]) {
+    assert.deepEqual(S.readAnswer(body(`{"version":1,"session":true,"reset":"${M}","oldest":1,"snapshot":"${sum}"}`)), { session: true, reset: M, oldest: 1 }, sum);
+  }
+  for (const sum of ['"' + 'A'.repeat(64) + '"', '"' + 'a'.repeat(63) + '"', '"' + 'a'.repeat(65) + '"', 'null', '0', '"g' + 'a'.repeat(63) + '"']) {
+    assert.equal(S.readAnswer(body(`{"version":1,"session":true,"reset":"${M}","oldest":1,"snapshot":${sum}}`)), null, sum);
+  }
   const pad = '{"version":1,"session":false}' + ' '.repeat(512 - 29);
   assert.deepEqual(S.readAnswer(body(pad)), { session: false });
   // A 404 from pneu is GONE, whatever its body.

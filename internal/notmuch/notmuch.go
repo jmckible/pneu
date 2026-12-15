@@ -569,8 +569,22 @@ func (a Account) Message(ctx context.Context, messageID string) (Message, error)
 	return Message{}, fmt.Errorf("%w: %s [%s]", ErrNotFound, messageID, a.Name)
 }
 
+// Texts returns the messages named by ids (not their threads), excluded
+// tags or not, with their bodies but no HTML part's content: what a
+// message's plain text is read from, in one run for them all.
+func (a Account) Texts(ctx context.Context, ids []string) ([]Message, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return a.showArgs(ctx, IDsQuery(ids), "--entire-thread=false", "--exclude=false")
+}
+
 func (a Account) show(ctx context.Context, query string, flags ...string) ([]Message, error) {
-	args := append([]string{"show", "--format=json", "--include-html"}, flags...)
+	return a.showArgs(ctx, query, append([]string{"--include-html"}, flags...)...)
+}
+
+func (a Account) showArgs(ctx context.Context, query string, flags ...string) ([]Message, error) {
+	args := append([]string{"show", "--format=json"}, flags...)
 	var threads [][]threadNode
 	if err := a.runJSON(ctx, &threads, append(args, "--", query)...); err != nil {
 		return nil, err

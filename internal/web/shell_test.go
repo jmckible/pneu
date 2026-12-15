@@ -741,7 +741,7 @@ func TestPhoneShellOnlyOnPhone(t *testing.T) {
 	files := sh.files
 	targets := []string{PhoneShellPath, PhoneShellPath + "phone-tokens.css?v=" + files["phone-tokens.css"].sum,
 		PhoneShellPath + "shell.css?v=" + files["shell.css"].sum, PhoneShellPath + "shell.js?v=" + files["shell.js"].sum,
-		PhoneManifestPath, PhoneShellWorkerPath, PhoneCheckinPath}
+		PhoneManifestPath, PhoneShellWorkerPath, PhoneCheckinPath, PhoneSnapshotPath}
 	client := ClientRoutes(func(*Route) http.Handler { return http.NotFoundHandler() })
 	for _, target := range targets {
 		for name, mod := range map[string]func(*http.Request){

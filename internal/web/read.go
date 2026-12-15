@@ -168,44 +168,35 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 		data.View = view
 		status := http.StatusOK
 		if strings.TrimSpace(query) != "" {
-			m := s.merged(r, query, page, attnViews[view])
-			threads, more, errs := m.threads, m.more, m.errs
-			selves := s.selves(r.Context())
-			data.Sections = view == "inbox" && m.cut
-			var to map[string]string
-			if view == "sent" {
-				to = s.sentTo(r.Context(), threads, selves)
+			d := s.listData(r.Context(), view, query, page)
+			for _, name := range d.failed {
+				log.Printf("search %q: %v", query, d.errs[name])
 			}
-			for _, t := range threads {
-				rw := s.row(t, selves[t.Account])
-				if v, ok := to[t.Account+"/"+t.Thread]; ok {
-					rw.Authors, rw.AllAuthors = v, v
+			for _, a := range s.Accounts {
+				if err, ok := d.nameErrs[a.Name]; ok {
+					log.Printf("list %s: user.name: %v", a.Name, err)
 				}
-				rw.Attn = m.levels[t.Account+"/"+t.Thread]
-				if rw.Attn != "" {
-					var id string
-					var kind attention.Kind
-					rw.AttnBy, id, kind = s.attnBy(t.Account, matchedIDs(t.Query[0]), rw.Attn)
-					rw.AttnMsg = url.PathEscape(id)
-					if view == "later" || view == "noise" {
-						rw.Why = whyOf(rw.AttnBy, kind)
-					}
+			}
+			data.Sections = d.sections
+			for i, it := range d.rows {
+				rw := it.row
+				if view == "later" || view == "noise" {
+					rw.Why = it.why
 				}
-				if n := len(data.Rows); data.Sections && (n == 0 || section(data.Rows[n-1].Attn) != section(rw.Attn)) {
-					rw.Section = sectionToday
-					if section(rw.Attn) == 0 {
-						rw.Section = sectionNow
-					}
+				if i == 0 || d.rows[i-1].sec != it.sec {
+					rw.Section = it.sec
 				}
 				data.Rows = append(data.Rows, rw)
 			}
-			if data.Sections {
-				data.Fold = s.fold(m.snaps, selves)
-			}
+			data.Fold = d.fold
 			data.Sweep = (view == "later" || view == "noise") && len(data.Rows) > 0
-			if len(errs) > 0 {
+			if len(d.failed) > 0 {
+				errs := make([]error, len(d.failed))
+				for i, name := range d.failed {
+					errs[i] = d.errs[name]
+				}
 				data.Err = errors.Join(errs...).Error()
-				if len(threads) == 0 {
+				if len(d.rows) == 0 {
 					status = http.StatusBadRequest
 					if view != "search" {
 						status = http.StatusInternalServerError
@@ -229,14 +220,14 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 			if page > 0 {
 				data.Prev = pageURL(min(page-1, maxListPage))
 			}
-			if more {
+			if d.more {
 				data.Next = pageURL(page + 1)
-			} else if m.unsorted > 0 {
-				data.Unsorted = time.Unix(m.unsorted, 0).Local().Format("Jan 2, 2006")
+			} else if d.unsorted > 0 {
+				data.Unsorted = time.Unix(d.unsorted, 0).Local().Format("Jan 2, 2006")
 			}
 			// A list cut by attention has no exact oldest short of reading
 			// every thread: its timeline stays hidden.
-			if data.Paged() && len(data.Rows) > 0 && !m.cut {
+			if data.Paged() && len(data.Rows) > 0 && !d.cut {
 				data.Oldest = s.viewOldest(r.Context(), data.Label, query, view == "search")
 			}
 		}
@@ -245,6 +236,82 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 		data.Empty = data.Err == "" && strings.TrimSpace(query) != ""
 		s.render(w, status, "list", data)
 	}
+}
+
+// listData is what a list shows, made once for every way of showing it:
+// the page (list) and the phone's snapshot (snapshot.go) both read it, so
+// the two share the merge, the attention order, the folds and the errors.
+// It reads no request and no clock but what row's dates read, which only
+// the page shows.
+type listData struct {
+	rows []listItem
+	fold []foldRow
+	// sections: Inbox with some account sorted by attention, in Now and
+	// Today, Later and Noise folded under it.
+	sections bool
+	more     bool
+	// cut: attention cut the list, so it isn't the query's every thread.
+	cut      bool
+	unsorted int64 // mergedList's
+	// failed names the accounts whose query failed, in the server's order;
+	// errs is each one's error, for the caller to log as it may.
+	failed []string
+	errs   map[string]error
+	// nameErrs is each account whose user.name didn't read: its rows show
+	// the name, not "me".
+	nameErrs map[string]error
+}
+
+// listItem is one thread of a list: the page's row, and what the page
+// draws only on some rows or not at all.
+type listItem struct {
+	row
+	t notmuch.ThreadSummary
+	// msg is the message that decided the thread's attention (attnBy),
+	// raw; "" when the row has none.
+	msg string
+	// why is the why-line of every row a verdict placed; the page draws
+	// it on Later and Noise alone.
+	why *rowWhy
+	// sec is the row's own section on a sectioned list; the page draws
+	// its header above the first row of each.
+	sec *listSection
+}
+
+// listData is page (0-based) of view, query's threads merged across the
+// accounts.
+func (s *Server) listData(ctx context.Context, view, query string, page int) listData {
+	m := s.merged(ctx, query, page, attnViews[view])
+	selves, nameErrs := s.selves(ctx)
+	d := listData{sections: view == "inbox" && m.cut, more: m.more, cut: m.cut, unsorted: m.unsorted, failed: m.failed, errs: m.errs, nameErrs: nameErrs}
+	var to map[string]string
+	if view == "sent" {
+		to = s.sentTo(ctx, m.threads, selves)
+	}
+	for _, t := range m.threads {
+		it := listItem{row: s.row(t, selves[t.Account]), t: t}
+		if v, ok := to[t.Account+"/"+t.Thread]; ok {
+			it.Authors, it.AllAuthors = v, v
+		}
+		it.Attn = m.levels[t.Account+"/"+t.Thread]
+		if it.Attn != "" {
+			var kind attention.Kind
+			it.AttnBy, it.msg, kind = s.attnBy(t.Account, matchedIDs(t.Query[0]), it.Attn)
+			it.AttnMsg = url.PathEscape(it.msg)
+			it.why = whyOf(it.AttnBy, kind)
+		}
+		if d.sections {
+			it.sec = sectionToday
+			if section(it.Attn) == 0 {
+				it.sec = sectionNow
+			}
+		}
+		d.rows = append(d.rows, it)
+	}
+	if d.sections {
+		d.fold = s.fold(m.snaps, selves)
+	}
+	return d
 }
 
 // mergedList is one page of a merged view. levels are the threads'
@@ -260,7 +327,10 @@ type mergedList struct {
 	more     bool
 	cut      bool
 	unsorted int64
-	errs     []error
+	// failed names the accounts whose query failed, in the server's
+	// order, and errs holds each one's error.
+	failed []string
+	errs   map[string]error
 }
 
 // maxListPage bounds ?page=: past it a list is empty, as past its end, and
@@ -284,7 +354,7 @@ func pageInRange(page, per int) bool {
 // inbox snapshot (scan), which is the whole inbox, so the merge is as exact
 // as an unsorted one; any other gives its every inbox thread to a list that
 // shows today (Inbox) and none to the others.
-func (s *Server) merged(r *http.Request, query string, page int, levels []attention.Level) mergedList {
+func (s *Server) merged(ctx context.Context, query string, page int, levels []attention.Level) mergedList {
 	per := s.PerPage
 	sorted := make([]bool, len(s.Accounts))
 	for i, a := range s.Accounts {
@@ -309,7 +379,7 @@ func (s *Server) merged(r *http.Request, query string, page int, levels []attent
 		case sorted[i]:
 			wg.Go(func() {
 				res := &results[i]
-				v, _, err := s.scan(r.Context(), a, scanInbox)
+				v, _, err := s.scan(ctx, a, scanInbox)
 				if res.err = err; err == nil {
 					res.snap = v.(*inboxSnap)
 					res.threads, res.levels = res.snap.pick(levels, limit)
@@ -318,7 +388,7 @@ func (s *Server) merged(r *http.Request, query string, page int, levels []attent
 		case levels != nil && !slices.Contains(levels, attention.Today):
 		default:
 			wg.Go(func() {
-				results[i].threads, results[i].err = a.Search(r.Context(), query, notmuch.SearchOpts{Limit: limit})
+				results[i].threads, results[i].err = a.Search(ctx, query, notmuch.SearchOpts{Limit: limit})
 			})
 		}
 	}
@@ -331,8 +401,11 @@ func (s *Server) merged(r *http.Request, query string, page int, levels []attent
 	for i, a := range s.Accounts {
 		res := results[i]
 		if res.err != nil {
-			log.Printf("search %q: %v", query, res.err)
-			out.errs = append(out.errs, res.err)
+			if out.errs == nil {
+				out.errs = map[string]error{}
+			}
+			out.failed = append(out.failed, a.Name)
+			out.errs[a.Name] = res.err
 			continue
 		}
 		for j, t := range res.threads {
@@ -412,9 +485,11 @@ func (m self) author(n string) bool { return (m.Name != "" && n == m.Name) || m.
 func (m self) address(a string) bool { return m.Email != "" && strings.EqualFold(a, m.Email) }
 
 // selves reads each account's user.name once and keeps it; a failed read
-// is retried on the next list (the row then shows the name, not "me").
-func (s *Server) selves(ctx context.Context) map[string]self {
+// is retried on the next list (the row then shows the name, not "me"),
+// and is in errs by account.
+func (s *Server) selves(ctx context.Context) (map[string]self, map[string]error) {
 	out := make(map[string]self, len(s.Accounts))
+	var errs map[string]error
 	for _, a := range s.Accounts {
 		if v, ok := s.userNames.Load(a.Name); ok {
 			out[a.Name] = self{v.(string), a.Email}
@@ -422,13 +497,16 @@ func (s *Server) selves(ctx context.Context) map[string]self {
 		}
 		name, err := a.UserName(ctx)
 		if err != nil {
-			log.Printf("list %s: user.name: %v", a.Name, err)
+			if errs == nil {
+				errs = map[string]error{}
+			}
+			errs[a.Name] = err
 		} else {
 			s.userNames.Store(a.Name, name)
 		}
 		out[a.Name] = self{name, a.Email}
 	}
-	return out
+	return out, errs
 }
 
 // authors is notmuch's author list (matched, then "| " and unmatched;

@@ -190,9 +190,9 @@ var Routes = []Route{
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Handler: handler((*Server).theme)},
 	// Inbox, Later and Noise are tag:inbox cut by attention (attnViews):
 	// Later and Noise exist with attention off, and are empty.
-	listRoute("/{$}", "inbox", "Inbox", "tag:inbox"),
-	listRoute("/later", "later", "Later", "tag:inbox"),
-	listRoute("/noise", "noise", "Noise", "tag:inbox"),
+	listRoute("/{$}", "inbox", "Inbox", inboxQuery),
+	listRoute("/later", "later", "Later", inboxQuery),
+	listRoute("/noise", "noise", "Noise", inboxQuery),
 	listRoute("/starred", "starred", "Starred", "tag:flagged"),
 	listRoute("/sent", "sent", "Sent", "tag:sent"),
 	listRoute("/spam", "spam", "Spam", "tag:spam"),
@@ -285,6 +285,10 @@ var Routes = []Route{
 	// 1c"), outside the worker's scope. Pairing: a phone without a session
 	// is answered that it has none, in words.
 	{Method: "GET", Pattern: PhoneCheckinPath, PhoneOnly: true, Pairing: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).phoneCheckin)},
+	// The local inbox's snapshot (snapshot.go; docs/phone-local.md, "As
+	// built: 2a"): Inbox's first page as the shell keeps it, to the
+	// session alone, outside the worker's scope.
+	{Method: "GET", Pattern: PhoneSnapshotPath, PhoneOnly: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).phoneSnapshot)},
 }
 
 // onLoopback and onPeer say which of a server's listeners serves a
