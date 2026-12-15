@@ -437,6 +437,112 @@ func TestSnapshotPartial(t *testing.T) {
 	}(), doc)
 }
 
+// logMarker is what a failing stand-in notmuch writes on its stderr.
+const logMarker = "pneu-stderr-marker-61d4"
+
+// snapshotLogRE is every line the snapshot's and the check-in's paths
+// may log: an account's name, a count and fixed words.
+var snapshotLogRE = regexp.MustCompile(`^(snapshot (personal|work): (the inbox didn't read|user\.name didn't read|[0-9]+ snippets didn't read)` +
+	`|attention (personal|work): the mail or its verdicts kept changing during a scan` +
+	`|snapshot: (not built in time|over its size bound|didn't encode)` +
+	`|check-in: (the snapshot wasn't built in time|snapshot: over its size bound|snapshot: didn't encode))$`)
+
+// failNotmuch puts a stand-in notmuch in front of the real one that
+// records each run as "<account> <args>" and fails the nth run recorded
+// as key, logMarker on its stderr; it runs the real one otherwise.
+func failNotmuch(t *testing.T, real, key string, nth int) (runs func() []string) {
+	t.Helper()
+	fail := filepath.Join(t.TempDir(), "fail")
+	if err := os.WriteFile(fail, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return notmuchScript(t, `key="$(basename "$(dirname "$NOTMUCH_CONFIG")") $*"
+printf '%s\n' "$key" >> "$LOG"
+if [ "$key" = "$(cat '`+fail+`')" ] && [ "$(grep -cxF -e "$key" "$LOG")" = `+strconv.Itoa(nth)+` ]; then
+	echo "Error: `+logMarker+` $key" >&2
+	exit 1
+fi
+exec '`+real+`' "$@"
+`)
+}
+
+// loggedBy is what fn logs, line by line, without the date.
+func loggedBy(fn func()) []string {
+	var b bytes.Buffer
+	flags := log.Flags()
+	log.SetOutput(&b)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(os.Stderr)
+		log.SetFlags(flags)
+	}()
+	fn()
+	if b.Len() == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+}
+
+// checkSnapshotLogs runs ask on a fixture server with an account sorted
+// and one not: healthy, it logs nothing at all; then, on a fresh server
+// each, with each notmuch run the healthy one made failing in turn, every
+// occurrence of each, nothing notmuch wrote reaches the log, and every
+// line logged is an account's name, a count and fixed words.
+func checkSnapshotLogs(t *testing.T, ask func(*testing.T, *Server)) {
+	real, err := exec.LookPath("notmuch")
+	if err != nil {
+		t.Skip("notmuch not on PATH")
+	}
+	s, _ := whyFixture(t)
+	runs := failNotmuch(t, real, "", 0)
+	if got := loggedBy(func() { ask(t, s) }); len(got) != 0 {
+		t.Fatalf("a healthy build logged %q", got)
+	}
+	calls := runs()
+	for _, sub := range []string{"config", "count", "search", "show"} {
+		if !slices.ContainsFunc(calls, func(c string) bool { return strings.Fields(c)[1] == sub }) {
+			t.Fatalf("no notmuch %s among %q", sub, calls)
+		}
+	}
+	seen := map[string]int{}
+	var all []string
+	for i, key := range calls {
+		seen[key]++
+		nth := seen[key]
+		f := strings.Fields(key)
+		t.Run(fmt.Sprintf("%d %s %s #%d", i, f[0], f[1], nth), func(t *testing.T) {
+			s, _ := whyFixture(t)
+			runs := failNotmuch(t, real, key, nth)
+			got := loggedBy(func() { ask(t, s) })
+			all = append(all, got...)
+			if n := len(slices.DeleteFunc(runs(), func(r string) bool { return r != key })); n < nth {
+				t.Fatalf("%q ran %d times", key, n)
+			}
+			for _, l := range got {
+				if strings.Contains(l, logMarker) || !snapshotLogRE.MatchString(l) {
+					t.Errorf("logged %q", l)
+				}
+			}
+		})
+	}
+	for _, want := range []string{"the inbox didn't read", "user.name didn't read", "snippets didn't read"} {
+		for _, a := range []string{"personal", "work"} {
+			if !slices.ContainsFunc(all, func(l string) bool { return strings.HasPrefix(l, "snapshot "+a+": ") && strings.HasSuffix(l, want) }) {
+				t.Errorf("no failure logged that %s's %s: %q", a, want, all)
+			}
+		}
+	}
+}
+
+// The snapshot route's log, healthy and with each notmuch run failing.
+func TestSnapshotLogs(t *testing.T) {
+	checkSnapshotLogs(t, func(t *testing.T, s *Server) {
+		if w := phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath); w.Code != 200 {
+			t.Fatalf("snapshot: %d %q", w.Code, w.Body)
+		}
+	})
+}
+
 // The route is the phone's alone, to the session alone: on loopback, a
 // peer and a client it doesn't exist; on the phone without a session it
 // is refused, as is a navigation the user started and HEAD; only at its

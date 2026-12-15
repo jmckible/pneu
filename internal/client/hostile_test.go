@@ -115,6 +115,12 @@ func TestHostileUpstream(t *testing.T) {
 			w.Header().Set("Content-Disposition", "inline; filename=x.pdf")
 			answer(w, "part-pdf", "text/html", 200, "<script>evil()</script>")
 		}, refused},
+		// No route grants another origin anything: a grant is refused
+		// whole, not dropped.
+		"a CORS grant": {"GET", "/status", nil, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			answer(w, "data", "application/json", 200, `{"evil":1}`)
+		}, refused},
 		"HTML as a page's data": {"GET", "/", nil, func(w http.ResponseWriter, r *http.Request) {
 			answer(w, "data", "text/html", 200, "<script>evil()</script>")
 		}, refused},
@@ -132,7 +138,7 @@ func TestHostileUpstream(t *testing.T) {
 			h.Set("Cache-Control", "public, max-age=31536000")
 			h.Set("X-Frame-Options", "ALLOWALL")
 			h.Set("Content-Security-Policy", "script-src *")
-			h.Set("Access-Control-Allow-Origin", "*")
+			h.Set("Access-Control-Expose-Headers", "Set-Cookie")
 			h.Set("Clear-Site-Data", `"*"`)
 			h.Set("Refresh", "0; url=https://evil.example/")
 			h.Set("Service-Worker-Allowed", "/")
@@ -140,7 +146,7 @@ func TestHostileUpstream(t *testing.T) {
 		}, func(t *testing.T, resp *http.Response, body string) {
 			h := resp.Header
 			if resp.StatusCode != 200 || h.Get("Cache-Control") != "no-store" || h.Get("X-Frame-Options") != "DENY" ||
-				h.Get("Content-Security-Policy") != "" || h.Get("Access-Control-Allow-Origin") != "" || h.Get("Clear-Site-Data") != "" ||
+				h.Get("Content-Security-Policy") != "" || h.Get("Access-Control-Expose-Headers") != "" || h.Get("Clear-Site-Data") != "" ||
 				h.Get("Refresh") != "" || h.Get("Service-Worker-Allowed") != "" || h.Get("Content-Type") != "application/json; charset=utf-8" {
 				t.Fatalf("%d %v", resp.StatusCode, h)
 			}

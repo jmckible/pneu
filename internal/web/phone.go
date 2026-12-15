@@ -56,7 +56,9 @@ type PhoneGuard interface {
 	// ArmClearSite armed Clear-Site-Data for this phone.
 	TakeClearSite(id PhoneID) bool
 	// ArmClearSite arms it as `pneu phone reset` does: Continue handing
-	// this pairing's session to a browser that doesn't carry it yet.
+	// this pairing's session to a browser that doesn't carry it yet. It
+	// arms a pairing at most once, so two presses that both leave before
+	// either has the cookie arm once.
 	ArmClearSite(id PhoneID)
 }
 

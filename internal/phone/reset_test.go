@@ -237,6 +237,49 @@ func TestResetWriteFails(t *testing.T) {
 	}
 }
 
+// A panic in a reset is the outcome unknown once the write has begun,
+// since the count may be on disk; before it, the internal error, with
+// nothing written.
+func TestResetPanics(t *testing.T) {
+	t.Run("before the write", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.start()
+		h.pairPhone("iphone", token)
+		h.s.inject = func(at string) {
+			if at == "reset" {
+				panic("before the write")
+			}
+		}
+		err := h.s.Reset("iphone")
+		if !errors.Is(err, errInternal) || errors.Is(err, control.ErrOutcomeUnknown) {
+			t.Fatalf("%v", err)
+		}
+		if b := h.resetsFile(t); b != nil {
+			t.Fatalf("written: %s", b)
+		}
+	})
+	t.Run("after the write", func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.start()
+		h.pairPhone("iphone", token)
+		h.s.rmu.Lock()
+		h.s.writeResets = func(path string, b []byte) error {
+			if err := writeAtomic(path, b); err != nil {
+				return err
+			}
+			panic("after the write")
+		}
+		h.s.rmu.Unlock()
+		err := h.s.Reset("iphone")
+		if !errors.Is(err, control.ErrOutcomeUnknown) || !errors.Is(err, errInternal) {
+			t.Fatalf("%v", err)
+		}
+		if back, ok := h.s.readBackResets(); !ok || back["iphone"].Count != 1 {
+			t.Fatalf("on disk: %v %v", back, ok)
+		}
+	})
+}
+
 // The bound: the reset that would reach MaxResets is refused, with
 // nothing changed.
 func TestResetBound(t *testing.T) {
@@ -727,6 +770,71 @@ func TestArmClearSite(t *testing.T) {
 		if got := ask("/"); got != "false" {
 			t.Fatalf("armed by %+v", id)
 		}
+	}
+}
+
+// ArmClearSite arms a pairing once while its record is live: a second
+// Continue arriving after the first's GET / took the arm arms nothing,
+// one arriving before (the first 303 lost) leaves the one arm to take, a
+// reset still arms, and a new pairing of the name arms again.
+func TestArmClearSiteOnce(t *testing.T) {
+	h := newHarness(t, func(s *Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id, ok := s.Identify(r)
+			if !ok {
+				http.Error(w, "no", 403)
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/arm") {
+				s.ArmClearSite(id)
+			}
+			if r.URL.Path == "/armonly" {
+				return
+			}
+			io.WriteString(w, strconv.FormatBool(s.TakeClearSite(id)))
+		})
+	})
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	c := h.client(false)
+	ask := func(path string) string {
+		t.Helper()
+		resp, body := do(t, c, req("GET", path, ""))
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, body)
+		}
+		return body
+	}
+	ask("/armonly")
+	ask("/armonly")
+	if got := ask("/"); got != "true" {
+		t.Fatalf("a press whose 303 was lost, then another: took %s", got)
+	}
+	if got := ask("/"); got != "false" {
+		t.Fatalf("two presses armed twice: took %s", got)
+	}
+	if got := ask("/arm"); got != "false" {
+		t.Fatalf("armed again for the same pairing after its arm was taken: took %s", got)
+	}
+	if err := h.s.Reset("iphone"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("/arm"); got != "true" {
+		t.Fatalf("a reset after Continue's arm: took %s", got)
+	}
+	if got := ask("/arm"); got != "false" {
+		t.Fatalf("armed again after a reset's arm was taken: took %s", got)
+	}
+	h.reload(func(f *File) error {
+		f.Lookup("iphone").Session = SHA("again")
+		return nil
+	})
+	if got := ask("/arm"); got != "true" {
+		t.Fatalf("a new pairing of the name: took %s", got)
+	}
+	if got := ask("/arm"); got != "false" {
+		t.Fatalf("the new pairing armed twice: took %s", got)
 	}
 }
 

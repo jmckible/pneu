@@ -466,9 +466,10 @@ func validDomain(d string) bool { return len(d) <= 253 && phoneDomainRE.MatchStr
 
 // ResetPhone advances name's reset count and arms Clear-Site-Data for its
 // next navigation. Once the request is sent, a lost or late reply, the
-// daemon stopping first, or its write of the count reading back after it
-// reported an error, is ErrOutcomeUnknown: the count may have been
-// written.
+// daemon stopping first, its write of the count reading back after it
+// reported an error, or a whole reply that is neither ok nor an error
+// line, is ErrOutcomeUnknown: the count may have been written. Only an
+// error line is a refusal.
 func ResetPhone(path, name string) error {
 	return resetPhone(path, name, uidSelf())
 }
@@ -484,11 +485,13 @@ func resetPhone(path, name string, uid int) error {
 	if err != nil {
 		return err
 	}
-	switch reply {
-	case "ok":
+	switch {
+	case reply == "ok":
 		return nil
-	case "unknown":
+	case reply == "unknown":
 		return ErrOutcomeUnknown
+	case !strings.HasPrefix(reply, "error "):
+		return fmt.Errorf("%w (an answer this command doesn't read: %q)", ErrOutcomeUnknown, oneLine(reply))
 	}
 	return phoneError(PhoneReset, reply)
 }

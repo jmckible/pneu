@@ -876,7 +876,7 @@ func (e *phoneEnv) reset(name string) error {
 	case errors.Is(err, control.ErrNotRunning):
 		return errors.New("pneu couldn't be reached through its control socket: this command reset nothing (the running pneu is what records a reset)")
 	case errors.Is(err, control.ErrOutcomeUnknown):
-		return fmt.Errorf("pneu didn't confirm the reset (it may have stopped or been slow, or couldn't tell whether its write reached the disk; its log says which): it isn't known whether %s was reset. Running pneu phone reset %s again is safe", name, name)
+		return fmt.Errorf("pneu didn't confirm the reset (it may have stopped or been slow, couldn't tell whether its write reached the disk, or answered in words this command doesn't read): it isn't known whether %s was reset. Running pneu phone reset %s again is safe", name, name)
 	case err != nil:
 		return err
 	}

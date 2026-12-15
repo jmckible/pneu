@@ -380,6 +380,36 @@ func TestPhoneReset(t *testing.T) {
 	}
 }
 
+// A whole answer to phone-reset that is neither ok nor an error line is
+// the unknown outcome, in the same words, the answer not echoed.
+func TestPhoneResetUnreadableAnswer(t *testing.T) {
+	e, _, out := testPhoneEnv(t)
+	if err := os.MkdirAll(filepath.Dir(e.socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", e.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(c).ReadString('\n')
+			io.WriteString(c, "reset-done 7\n")
+			c.Close()
+		}
+	}()
+	err = e.reset("iphone")
+	if err == nil || !strings.Contains(err.Error(), "isn't known whether iphone was reset") || !strings.Contains(err.Error(), "again is safe") ||
+		strings.Contains(err.Error(), "reset-done") || out.Len() != 0 {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 func listeningOn(d string) func() (string, string) {
 	return func() (string, string) { return control.PhoneListening, d }
 }

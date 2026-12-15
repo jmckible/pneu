@@ -239,13 +239,22 @@ func (s *Server) phoneSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("snapshot: %v", err)
+		log.Printf("snapshot: %s", snapshotFailure(err))
 		http.Error(w, "the inbox couldn't be read", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 	w.Write(b)
+}
+
+// snapshotFailure is what the log says of a snapshot that wasn't built:
+// fixed words, never an error's own.
+func snapshotFailure(err error) string {
+	if errors.Is(err, errSnapshotSize) {
+		return "over its size bound"
+	}
+	return "didn't encode"
 }
 
 // ---- snippets --------------------------------------------------------------

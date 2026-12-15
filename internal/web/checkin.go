@@ -60,7 +60,7 @@ func (s *Server) phoneCheckin(w http.ResponseWriter, r *http.Request) {
 		if snap, err := s.snapshotBytes(ctx); err != nil && ctx.Err() != nil {
 			log.Print("check-in: the snapshot wasn't built in time")
 		} else if err != nil {
-			log.Printf("check-in: snapshot: %v", err)
+			log.Printf("check-in: snapshot: %s", snapshotFailure(err))
 		} else {
 			h := sha256.Sum256(snap)
 			sum = hex.EncodeToString(h[:])

@@ -188,13 +188,16 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   storage) for the next navigation with the session, in memory only; a
   failed write changes nothing unless the file reads back with the new
   count (a failure after the rename), which makes it live, arms, and
-  answers the unknown outcome. No answer is `ErrOutcomeUnknown`, and
-  the command says the outcome isn't known and that running it again is
+  answers the unknown outcome. No answer, a whole answer that is
+  neither `ok` nor an `error` line, and a panic once the write has begun
+  are `ErrOutcomeUnknown` (an `error` line is a refusal), and the
+  command says the outcome isn't known and that running it again is
   safe; with no socket answering, that pneu couldn't be reached and the
   command reset nothing. It is not a sign-out (`remove` is). Pairing's
   Continue, the first time it hands a session to a browser not carrying
   it, arms the same flag through the guard (`ArmClearSite`, which the
-  daemon honours only for the session the record is paired with now);
+  daemon honours only for the session the record is paired with now,
+  and once while that record is live);
   an arm is held for its session alone (`TakeClearSite` gives it to
   that session only, and a generation whose record has another session
   drops it); the 303's `GET /` takes it on its 200. No

@@ -390,9 +390,10 @@ func TestPhoneNotifyCommands(t *testing.T) {
 	}
 }
 
-// Once phone-reset's line is written, a reply that never comes whole is
-// ErrOutcomeUnknown: the count may have been written. Before the line is
-// written (no daemon) it is ErrNotRunning.
+// Once phone-reset's line is written, a reply that never comes whole, or
+// a whole one that is neither ok nor an error line, is ErrOutcomeUnknown:
+// the count may have been written. Before the line is written (no
+// daemon) it is ErrNotRunning, and an error line stays a refusal.
 func TestResetPhoneReplyLost(t *testing.T) {
 	path := filepath.Join(sockDir(t), "pneu", "control")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -406,6 +407,33 @@ func TestResetPhoneReplyLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	answer := func(reply string) <-chan string {
+		got := make(chan string, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				got <- ""
+				return
+			}
+			defer c.Close()
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			got <- line
+			c.Write([]byte(reply))
+		}()
+		return got
+	}
+	for _, reply := range []string{"okay\n", "OK\n", "wrong 2\n", "unknown now\n", "\n", "error\n"} {
+		got := answer(reply)
+		if err := ResetPhone(path, "iphone"); !errors.Is(err, ErrOutcomeUnknown) {
+			t.Errorf("reply %q: %v", reply, err)
+		}
+		<-got
+	}
+	got := answer("error no paired phone named iphone\n")
+	if err := ResetPhone(path, "iphone"); err == nil || errors.Is(err, ErrOutcomeUnknown) || !strings.Contains(err.Error(), "no paired phone named iphone") {
+		t.Errorf("a refusal: %v", err)
+	}
+	<-got
 	for _, answer := range []string{"", "o", "ok"} {
 		got := make(chan string, 1)
 		go func() {

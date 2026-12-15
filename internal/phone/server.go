@@ -173,6 +173,11 @@ type Server struct {
 	// pairing's Continue), by name, holding the session hash it was armed
 	// for, until the phone's next navigation with that session.
 	clear map[string]string
+	// continued is each pairing ArmClearSite has armed, by name, holding
+	// its session hash, until a generation drops or replaces its record:
+	// a second Continue that arrives after the first's GET / took the arm
+	// must not clear what the new pairing has made since.
+	continued map[string]string
 	// resets is resets.json (resets.go), read at Start; rbroken: it
 	// didn't read, and is never written. Both change under rmu and mu.
 	resets  resetsMap
@@ -280,6 +285,7 @@ func New(cfg Config) *Server {
 		conns:       map[*conn]struct{}{},
 		bySource:    map[netip.Addr]int{},
 		clear:       map[string]string{},
+		continued:   map[string]string{},
 		writeResets: writeAtomic,
 		rkick:       make(chan struct{}, 1),
 		ckick:       make(chan struct{}, 1),
@@ -845,9 +851,11 @@ func (s *Server) swapGeneration(f Snapshot) (drop, wait []*conn, err error) {
 	}
 	s.file, s.hash = f.File.clone(), f.Hash
 	s.dropAttemptsLocked()
-	for name, session := range s.clear {
-		if r := s.file.Lookup(name); r == nil || r.State != Paired || !equalHex(r.Session, session) {
-			delete(s.clear, name)
+	for _, m := range []map[string]string{s.clear, s.continued} {
+		for name, session := range m {
+			if r := s.file.Lookup(name); r == nil || r.State != Paired || !equalHex(r.Session, session) {
+				delete(m, name)
+			}
 		}
 	}
 	for c := range s.allLocked() {
@@ -981,25 +989,31 @@ func (s *Server) State() (state, domain string) {
 // durability is. It signs nothing out and closes no connection: the
 // cookie is kept; pneu phone remove revokes it.
 func (s *Server) Reset(name string) error {
-	err := s.guard(func() error { return s.reset(name) })
-	if errors.Is(err, errClosing) {
+	var writing atomic.Bool
+	err := s.guard(func() error { return s.reset(name, &writing) })
+	switch {
+	case errors.Is(err, errClosing), errors.Is(err, errInternal) && writing.Load():
 		// The write may still have been made.
 		return fmt.Errorf("%w (%w)", control.ErrOutcomeUnknown, err)
 	}
 	return err
 }
 
-func (s *Server) reset(name string) error {
+// reset sets writing as it begins the write: a panic from then on may
+// follow a count on disk.
+func (s *Server) reset(name string, writing *atomic.Bool) error {
 	if !s.running() {
 		return errors.New("phone: the listener isn't running, or is still starting")
 	}
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
+	s.at("reset")
 	next, want, err := s.nextReset(name)
 	if err != nil {
 		return err
 	}
 	unknown := false
+	writing.Store(true)
 	if err := s.writeResetsRLocked(next); err != nil {
 		if errors.Is(err, errResetsOff) {
 			return err
@@ -1049,13 +1063,22 @@ func (s *Server) nextReset(name string) (resetsMap, resetEntry, error) {
 
 // ArmClearSite arms Clear-Site-Data for id's next navigation with its
 // session, as Reset does: pairing's Continue, the first time it hands
-// this pairing's session to a browser that doesn't carry it yet.
+// this pairing's session to a browser that doesn't carry it yet. It arms
+// a pairing at most once while its record is live; an arm not yet taken
+// stays armed, so a press whose 303 was lost is still cleared by the
+// next.
 func (s *Server) ArmClearSite(id web.PhoneID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r := s.file.Lookup(id.Name); id.Paired && r != nil && r.State == Paired && equalHex(r.Session, id.Session) {
-		s.armLocked(id.Name, r.Session)
+	r := s.file.Lookup(id.Name)
+	if !id.Paired || r == nil || r.State != Paired || !equalHex(r.Session, id.Session) {
+		return
 	}
+	if done, ok := s.continued[id.Name]; ok && equalHex(done, r.Session) {
+		return
+	}
+	s.continued[id.Name] = r.Session
+	s.armLocked(id.Name, r.Session)
 }
 
 // armLocked is the one in-memory flag TakeClearSite takes, for the

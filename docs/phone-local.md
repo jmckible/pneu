@@ -911,10 +911,14 @@ the 7 days are step 2.
   answering on the control socket, or no socket found, that pneu
   couldn't be reached and this command reset nothing (a missing socket
   doesn't prove pneu isn't running); with the outcome unknown (no
-  answer, the daemon stopped or slow, or the write read back as above;
-  `ErrOutcomeUnknown`), that it isn't known whether the phone was reset
-  and that running the command again is safe; a refusal in the
-  daemon's words (`TestPhoneReset`, `TestResetPhoneReplyLost`).
+  answer, the daemon stopped or slow, the write read back as above, a
+  panic recovered once the write had begun, or a whole answer that is
+  neither `ok` nor an `error` line; `ErrOutcomeUnknown`), that it isn't
+  known whether the phone was reset and that running the command again
+  is safe; an `error` line is a refusal, in the daemon's words
+  (`TestPhoneReset`, `TestResetPhoneReplyLost`, `TestResetPanics`,
+  `TestPhoneResetUnreadableAnswer`). A panic before the write is the
+  internal error, with nothing written.
 - **`GET /phone/checkin`** (`PhoneCheckinPath`, checkin.go): `PhoneOnly`,
   `Pairing`, class `data`, `application/json`, `no-store`, outside the
   worker's scope. To a request carrying the phone's session
@@ -945,7 +949,13 @@ the 7 days are step 2.
   303 set and arms nothing, so it never clears what the new pairing has
   made since (`TestPairingArmsClearSite`: three presses and a fourth
   after a reset, one arm; `TestArmClearSite`: the daemon arms only the
-  session the record is paired with now). An arm, a reset's or
+  session the record is paired with now). Two presses can both leave
+  before either has the cookie, so the daemon also arms a pairing at
+  most once while its record is live, in memory, dropped with the
+  record: a second press after the first's `GET /` took the arm arms
+  nothing, and one after a first whose 303 was lost finds that arm still
+  waiting (`TestArmClearSiteOnce`, which also holds that a reset still
+  arms and a new pairing of the name arms again). An arm, a reset's or
   Continue's, is held for the session it was made for: `TakeClearSite`
   gives it only to a request with that session, and a generation whose
   record of that name has another session drops it, so a record
@@ -957,7 +967,7 @@ the 7 days are step 2.
   stand-in guard holds the new paired record, with a session other than
   the one the browser started with, before Continue is pressed (as the
   terminal's confirmation makes it), identifies the press as that
-  record, and arms only that record's session; the press carries the
+  record, and arms only that record's session, once; the press carries the
   old cookie, the first `GET /` after the 303 the new one, and its
   answer the header, and both Chromium 159 and WebKitGTK 2.54 clear
   localStorage, Cache Storage, the copy's database and every
@@ -1239,9 +1249,16 @@ the new key.
   is of those bytes (`TestSnapshotPartial`).
 - **Logs** on the snapshot's and the check-in's path name an account and
   a count or a fixed phrase: the inbox didn't read, user.name didn't
-  read, so many snippets didn't read, the size error, not built in
-  time. Never a query, a path, notmuch's words, an id or anything the
-  mail wrote (`TestSnapshotPartial`, `TestSnapshotSnippetFails`).
+  read, so many snippets didn't read, over its size bound, not built in
+  time, and the scan's mail kept changing. Never a query, a path,
+  notmuch's words, an error's own words, an id or anything the mail
+  wrote (`TestSnapshotPartial`, `TestSnapshotSnippetFails`).
+  `TestSnapshotLogs` and `TestPhoneCheckinLogs` hold it for every call:
+  healthy, a build logs nothing at all; then each notmuch run the
+  healthy build made (the scan's counts and search, the other account's
+  search, each account's user.name and snippets) fails in turn, each
+  occurrence on a fresh server, with words on its stderr, and every
+  line logged is one of those phrases and none of the words.
 - **Cost.** A session's check-in builds the snapshot to hash it, which
   is what rendering Inbox's first page costs, plus the snippets. On an
   account Inbox doesn't sort: one `search` (51 threads), the uncached

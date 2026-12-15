@@ -45,6 +45,7 @@ func TestAdmit(t *testing.T) {
 		"no class":       up("Content-Type", "application/json"),
 		"html as data":   up(PolicyHeader, "data", "Content-Type", "text/html"),
 		"redirect on it": up(PolicyHeader, "data", "Content-Type", "application/json", "Location", "/"),
+		"a CORS grant":   up(PolicyHeader, "data", "Content-Type", "application/json", "Access-Control-Allow-Origin", "*"),
 	} {
 		if _, err := c.Admit(status, 200, h, req); err == nil {
 			t.Errorf("%s admitted", name)

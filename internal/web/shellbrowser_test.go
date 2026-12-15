@@ -251,9 +251,11 @@ func rigRepaired() PhoneID {
 // answers ContinueSet only to a request identified as rigRepaired, as
 // the daemon's does once the terminal has confirmed the number; its
 // ArmClearSite arms only the record it holds now, with that record's
-// session, as the daemon's does, and counts what it refuses.
+// session, and that session once, as the daemon's does, and counts what
+// it refuses.
 type rigPhone struct {
 	previewPhone
+	once      string // the session ArmClearSite last armed, under mu
 	armed     atomic.Bool
 	continued atomic.Pointer[PhoneID] // the id the latest Continue was asked as
 	refused   atomic.Int32
@@ -270,8 +272,12 @@ func (g *rigPhone) Continue(id PhoneID, attempt string) PairContinue {
 func (g *rigPhone) ArmClearSite(id PhoneID) {
 	g.mu.Lock()
 	cur := g.id
+	ok := id.Paired && cur.Paired && id.Name == cur.Name && id.Session == cur.Session && id.Session != g.once
+	if ok {
+		g.once = id.Session
+	}
 	g.mu.Unlock()
-	if !id.Paired || !cur.Paired || id.Name != cur.Name || id.Session != cur.Session {
+	if !ok {
 		g.refused.Add(1)
 		return
 	}
@@ -2680,12 +2686,13 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("%s cleared %+v, did %+v", engine, got, want)
 		}
 		// The guard refuses an arm for any record but the one it holds,
-		// as the daemon does: the old session's, a pairing record's.
-		for _, id := range []PhoneID{rigPaired(), pairingPhone().id} {
+		// and a second for that one, as the daemon does: the old
+		// session's, a pairing record's, the new pairing's again.
+		for _, id := range []PhoneID{rigPaired(), pairingPhone().id, rigRepaired()} {
 			p.rig.guard.ArmClearSite(id)
 		}
-		if n, r := p.rig.guard.arms.Load(), p.rig.guard.refused.Load(); n != 1 || r != 2 {
-			t.Fatalf("%d arms, %d refused, after arming the old session and a pairing", n, r)
+		if n, r := p.rig.guard.arms.Load(), p.rig.guard.refused.Load(); n != 1 || r != 3 {
+			t.Fatalf("%d arms, %d refused, after arming the old session, a pairing and the new pairing again", n, r)
 		}
 		// A second press, carrying the new session (from this page a
 		// fetch: its form posts would say Origin null): nothing armed,

@@ -501,6 +501,9 @@ func Untyped(status int) bool {
 	return status == http.StatusNoContent || status == http.StatusNotModified || RedirectStatus(status)
 }
 
+// corsGrant begins every CORS response header that grants something.
+const corsGrant = "Access-Control-Allow-"
+
 // Check reports why a response with status and headers h, answering r on
 // route rt (nil: unrouted), breaks the route's contract.
 func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) error {
@@ -514,6 +517,11 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 		// 300 and the rest aren't redirects to Fetch: their body would
 		// render as the document.
 		return fmt.Errorf("status %d", status)
+	}
+	for k := range h {
+		if len(k) >= len(corsGrant) && strings.EqualFold(k[:len(corsGrant)], corsGrant) {
+			return fmt.Errorf("%s: no route grants another origin anything", k)
+		}
 	}
 	pv := h.Values(PolicyHeader)
 	if len(pv) != 1 {

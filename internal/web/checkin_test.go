@@ -174,6 +174,18 @@ func TestPhoneCheckinWithoutSessionReadsNoMail(t *testing.T) {
 	}
 }
 
+// A session's check-in logs nothing when the mail reads, and with each
+// notmuch run failing logs only account names, counts and fixed words.
+func TestPhoneCheckinLogs(t *testing.T) {
+	checkSnapshotLogs(t, func(t *testing.T, s *Server) {
+		paired := pairedPhone()
+		paired.id.Reset = testMark
+		if w := doPhone(s.PhoneHandler(paired), "GET", PhoneCheckinPath, "", withSession); w.Code != 200 {
+			t.Fatalf("check-in: %d %q", w.Code, w.Body)
+		}
+	})
+}
+
 // A session's check-in reads what the snapshot reads, the same commands
 // on a server as cold as the snapshot's, and writes nothing: no tag, no
 // new, the database's revision and its unread mail as they were.
