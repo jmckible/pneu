@@ -1760,3 +1760,86 @@ link to the online thread.
   is a link where it used to press. `TestPhonePreview`'s guard carries
   a reset mark, so `scripts/phoneshot` captures the shell with a real
   check-in.
+
+## As built: 3a
+
+The stream, reconciling and the row's actions, to the contract above. A
+tap on a row is still a link; the handoff, the floating controls and the
+gestures are 3b's and 3c's.
+
+- **Shared files.** `triage.js`, `touch.js`, `attn.js`, `resume.js` and
+  the new `dialog.js` (`Arming`, `dialogKey`, `field`, out of actions.js)
+  are shell files, and the sheet's, the toast's and the chooser's rules
+  are `phone-sheets.css`. The shell's root has `data-shell`, under which
+  touch.js reads no storage and hears no `pagereveal` until its `start`
+  is called. Nothing calls it yet: 3a has no transition and no handoff.
+  The lists' and threads' goldens hold the online pages to the new links
+  alone.
+- **`shell-act.js`** is the shell's third script of its own: pure
+  functions (`outcome`, `cannot`, `markOf`, `handed`) and `start(page)`,
+  which shell.js calls at an admitted launch's `show`. shell.js hands it
+  the rows drawn, whether a row still stands, why it may not act, and
+  `mark`, `unmark`, `asked`, `ended`, `ease`, `checkIn`; it answers
+  whether it holds the page.
+- **Vouched for** is one flag beside the bytes drawn. `fronts` counts the
+  times the page left the front; a refresh carries the one it began
+  under, and its bytes vouch only if that is still the count. One begun
+  hidden carries none.
+- **A refresh that overlapped a write** is told by two counts, writes
+  asked for and ended. `live`, which every store, match and draw of a
+  refresh already asked, now also wants both unmoved since its check-in
+  went out, and equal. The check-in owed is the one a second after the
+  last write ends.
+- **Marks** are `pneuList.marked(doc, marks)`, a new document each time;
+  the copy's is never changed. Adopting bytes empties the list of marks.
+  Bytes that are the ones already drawn end them at once, and the rows
+  are drawn again when the hold ends.
+- **Holds** are asked for in one place (`held`), and looked at again
+  (`ease`) after the event that ended one has run whole.
+- **The sheet of a row that can't act** has the reason as a line of its
+  own (`touch.sheet`'s new `note`) and only Cancel.
+- **Each row has an Actions button**, unseen, as the online list's rows
+  do, so VoiceOver and a keyboard reach the sheet a hold opens.
+
+What departs from the contract, and why:
+
+- A reload for a new worker waits for the writes out and for an open
+  sheet, not only for a finger: it would lose the answer, its toast and
+  its mark. Retiring still waits for neither.
+- An attention Undo that restored nothing (`kept`) leaves its mark on
+  until the check-in: the contract ends an undone write's mark, but here
+  nothing was undone, and the row would come back for a second.
+- The desk's and the online phone's `attn.js` listens for the window's
+  `blur` as it loads, so a document that isn't admitted has that one
+  listener, which does nothing with no chooser open.
+- A toast in hand whose Undo is an Archive all's shows its words without
+  the Undo: that one is several requests, which the shell never sends.
+
+Tests. `web/shell.test.js` runs the shell's eight scripts whole in its fake
+phone, which gains a tab's storage, an event stream, dialogs and a server that
+writes, locks, refuses and goes quiet. Each rule of the contract has its
+own test, named for it: a write before, during and after each step of a
+refresh; an undo inside one; bytes waiting under a sheet when a write is
+asked for; a partial; another window's store and another window's erase;
+each outcome with the server's real bodies; a return; a retire with a
+write out; a hidden load. Each was checked by breaking the rule and
+seeing it fail, but two, which nothing a test could do reaches, because
+the sheet is closed or replaced first: that a row still stands compares
+its ids as well as its thread, and that the pick looks again at whether
+the row may act. `TestShellTextOnly` covers shell-act.js with the same
+lists, and `TestWorkerPairsAgree` pins its requests and its storage keys.
+`TestShellWorkerBrowser`, in both engines, holds a row (the engine's
+events, synthesized), archives it and reads the server's list, undoes it,
+is refused by a first pull with the row back, and reloads to the server's
+list. In WebKit the stream's hello can come before the first check-in, so
+a launch is one check-in or two.
+
+### Known and accepted (3a)
+
+- With the event stream open, Chromium can start the old worker again in
+  the moment a new version takes over, and then waits out that worker's
+  30 idle seconds with the page between the two. The browser test waits
+  45. It hasn't been seen in WebKit, the phone's engine.
+- Bytes that arrive under an open sheet wait, so the sheet of a row that
+  wasn't vouched for can go on saying it isn't checked until it is
+  closed, though the server has answered.

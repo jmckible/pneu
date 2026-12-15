@@ -285,8 +285,8 @@ var pneuAct = (function () {
       return !!line;
     }
 
-    // sheet is the open sheet: {row, li, why, open (touch.js's handle)}. What it acts on is row, as
-    // drawn when it opened. One that can't act opens with the reason and
+    // sheet is the open sheet: {row, li, why, open (touch.js's handle)}.
+    // What it acts on is row, as drawn when it opened. One that can't act opens with the reason and
     // no items, and a new one takes its place when that changes: with the
     // items, its arming is its own, so a press already down picks nothing.
     var sheet = null;

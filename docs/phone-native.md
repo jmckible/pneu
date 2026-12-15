@@ -573,11 +573,14 @@ cards, with a why-line when the row has one, Today a plain list under
 its heading, Later and Noise in
 one inset card, an empty inbox as the mark alone, and "Erase this
 phone's copy" at the foot with its inline ask. Every size, colour and
-shape is a token. A row is still an ordinary link to the online thread,
-so the thread's Back and Archive go to the online list. Not built, for
-step 3: the floating bottom controls, the sheets, the toast, the
-chooser, swipe to archive, pull to sync, and the handoff a tap would
-leave for the thread page.
+shape is a token. A held row opens the same sheet the online
+list's does, with the same chooser and the same toast and Undo, from the
+same files (docs/phone-local.md "As built: 3a"); a row an action takes
+away closes its gap. A tap on a row is still an ordinary link to the
+online thread, so the thread's Back and Archive go to the online list.
+Not built, for the rest of step 3: the floating bottom controls and the
+views sheet, the handoff a tap would leave for the thread page (3b),
+swipe to archive and pull to sync (3c).
 
 ## Where it lands
 
@@ -588,6 +591,8 @@ leave for the thread page.
   its own time. Until that shell is the phone's list, `list.html` has no
   snippet and no why on a Now row; whether the online list is restyled in
   the meantime is to settle with that build.
+- **The sheet, the toast and the chooser** are `phone-sheets.css`, which
+  the phone's pages and the shell both link.
 - **Everything else** is the phone's own: `app.css`'s phone block,
   `base.html`'s phone bar, sheets and icons, `thread.html`, `touch.js`,
   and `app.js` where it wires them.

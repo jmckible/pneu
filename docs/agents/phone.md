@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -128,9 +128,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   the root, and a typing field is never under 16px), a colour only from
   the tokens, a floating control's ground only from `--glass`,
   `--blur` and `--float-shadow`, and never `!important`. The sheet's,
-  the toast's and the chooser's rules each stay one block that selects
-  on the component's own names. The phone's list draws no cursor: the
-  selection is state, drawn (`keyed`) only while a hardware keyboard
+  the toast's and the chooser's rules are in `web/static/phone-sheets.css`,
+  linked by the phone's pages and the local inbox's shell, each one block
+  under `body[data-phone]` that selects on the component's own names; what
+  both scripts' dialogs need (`Arming`, `dialogKey`, `field`) is
+  `web/static/dialog.js`. Neither is written a second time for the shell.
+  The phone's list draws no cursor: the selection is state, drawn (`keyed`)
+  only while a hardware keyboard
   moves it. A hard-wrapped plain-text body is unwrapped only on the
   phone and only when it is known not to be format=flowed
   (`textbody.go`; every byte still through `linkify`). A
@@ -272,9 +276,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   never an automatic redirect, since the worker answered without the
   server seeing it. The same fallback stands when the script fails. It
   reloads on a new controller only when it had one at its start, and
-  only with no finger down. An admitted launch checks in after its
-  first paint (after a frame; a page loaded hidden, after a frame once
-  first shown) and then at once on every return, one at a time: `GET /phone/checkin`
+  only with no finger down, no write out and no sheet open. An admitted
+  launch checks in after its first paint (after a frame; a page loaded
+  hidden, after a frame once
+  first shown) and then at once on every return, at its event
+  stream's hello, after a run of `view` events and a second after its
+  last write ends, one at a time: `GET /phone/checkin`
   (checkin.go; `PhoneOnly`, `Pairing`, `data`, `application/json`,
   `no-store`, at its path as spelled with no query), which answers a
   session `{"version":1,"session":true,"reset":"<mark>","oldest":M,"snapshot":"<hex>"}`
@@ -323,7 +330,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   store can't take it or the mark isn't recorded, which the line says).
   The copy is that snapshot's bytes under `copy` (`{text, proved, sum}`,
   nothing else), beside `erase`, the erase generation, and `reset`, the
-  mark; no other key, and no other storage. Only a complete snapshot
+  mark; no other key. sessionStorage holds only the three the online
+  pages share (the undo stack, a toast in hand, the last sync's time),
+  which retiring removes. Only a complete snapshot
   (`failed` empty) is stored. One refresh reads `erase` once, before its
   check-in, and every write of that refresh (the copy, `proved`, the
   reset mark) compares it inside its own transaction, so nothing
@@ -331,8 +340,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   and the erase of a bad copy also compare the whole record read (bytes,
   `proved` and `sum`), so which write landed last decides, never the
   phone's clock, and a refresh that finds the record changed reads the
-  store again and draws what it holds. Everything drawn or waiting under
-  a finger carries the generation it was made under, and is dropped when
+  store again and draws what it holds. Everything drawn or waiting under a
+  hold carries the generation it was made under, and is dropped when
   the store says it moved. Each store operation and the digest end
   within 5 seconds, each fetch (its body included) within 20, with late
   completions ignored; a body is read to its bound and no further.
@@ -358,11 +367,23 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   elements, icons cloned from shell.html's `#icons` template, and puts
   them on the page in one step; rows that won't build change nothing
   drawn. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
-  `document.write` in either script, no URL or style set as a property,
+  `document.write` in any of its own scripts, no URL or style set as a property,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
-  list asks for no thread, body or part; a row is an ordinary link to
-  the online reader. The shell's document stays mail-free and the same
+  list asks for no thread, body or part; a tap on a row is an ordinary
+  link to the online reader. A held row opens the online list's own sheet
+  (`shell-act.js`, docs/phone-local.md "As built: 3a"), and what it sends
+  names only the ids the snapshot carries, never `thread`. A row acts
+  only while its bytes are vouched for: fetched, or their sum answered by
+  a check-in, by a refresh begun since the page last came to the front;
+  never from the saved copy alone, and not after an Erase. A write is a
+  mark in memory over the rows, never in the copy; a refresh a write or
+  an undo overlapped stores and draws nothing, and bytes that are adopted
+  end every mark. Only an answer's body says whether it was written;
+  nothing but a `locked` is sent twice. Nothing is redrawn while a
+  finger, a sheet, the chooser, the erase question or a leaving row holds
+  the page. A page never shown opens no stream, asks for no sync and
+  takes no toast. The shell's document stays mail-free and the same
   bytes for every phone.
   The
   WebKitGTK rig keeps its website data persistent, under the test's
