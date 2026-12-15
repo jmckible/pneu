@@ -502,7 +502,26 @@ which test holds it. What the owner should know of it:
   when mail arrived between its chunks (fixed, `TestAttentionScanEnds`),
   and `Checker.Check` now fails any `Access-Control-Allow-*` header.
 
-Next is 3, then 4. How it has been built, and should go on:
+Step 3 has a contract, written and reviewed before any code
+(docs/phone-local.md "Step 3: the contract"), and is three pieces. 3a is
+built and on main (2026-12-15): the event stream, reconciling, and a held
+row's sheet with its writes, its Undo and the attention chooser ("As
+built: 3a"). Two reviews and two fix rounds shaped it; the second round
+(4acf890) had the full checks and no review pass of its own, so 3b's
+reviewers read shell.js and shell-act.js whole. Next are 3b (a tap's
+handoff to the thread, Back, the floating controls) and 3c (swipe to
+archive, pull to sync), then step 4. For the owner to know:
+
+- A row acts once the server has vouched for its snapshot since the page
+  last came to the front, not only while the list is current: else the
+  second archive of a run would be refused.
+- "Erase this phone's copy" doesn't take back mail actions already asked
+  for: they are sent, and the toast's Undo works, without a subject.
+- While what is drawn isn't the server's last word (an account that
+  can't be read), a visible page checks in again, about once a minute at
+  the slowest.
+
+How it has been built, and should go on:
 
 - In the worktree `../pneu-local` on branch `phone-local`, rebased onto
   main and landed by `git merge --ff-only`; then rebuild and restart
