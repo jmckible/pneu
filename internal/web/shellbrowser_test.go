@@ -559,10 +559,58 @@ func (rig *shellRig) take() []seenReq {
 	return out
 }
 
-// takeover bounds a wait for a new version to take the page. With the
-// page's event stream open, Chromium's has been seen to take 30 to 45
-// seconds more. Why isn't established: it looks like a timing race in
-// the handover.
+// stagesJS notes, in the tab, when each stage of a new version's takeover
+// came: each document, and on the shell's the new worker's states, the
+// controller's change and the document's end. Its value is "" until the
+// page is at /, then the notes: [what, ms since the epoch] each.
+const stagesJS = `(() => {
+  const key = 'test-stages', all = () => JSON.parse(sessionStorage.getItem(key) || '[]');
+  const note = (what, at) => sessionStorage.setItem(key, JSON.stringify(all().concat([[what, at || Date.now()]])));
+  const shell = location.pathname === '/phone/app/';
+  if (!window.__stages) {
+    window.__stages = true;
+    note('a document at ' + location.pathname, performance.timeOrigin);
+    if (shell) {
+      addEventListener('pagehide', () => note('that document left'));
+      navigator.serviceWorker.addEventListener('controllerchange', () => note('the controller changed'));
+      navigator.serviceWorker.getRegistration('/phone/app/').then((r) => {
+        const follow = (w) => {
+          if (!w) return;
+          note('a new worker ' + w.state);
+          w.addEventListener('statechange', () => note('the new worker ' + w.state));
+        };
+        if (!r) return;
+        follow(r.installing || r.waiting);
+        r.addEventListener('updatefound', () => follow(r.installing));
+      });
+    }
+  }
+  return shell ? '' : sessionStorage.getItem(key);
+})()`
+
+// stages waits for the page opened at from to come to /, and logs each
+// stage on the way with its time since then.
+func (p *shellPhone) stages(what string, from time.Time) {
+	p.t.Helper()
+	v := p.until(what+": the page at /", stagesJS, takeover, func(v string) bool { return v != `""` })
+	var text string
+	var notes [][2]any
+	if json.Unmarshal([]byte(v), &text) != nil || json.Unmarshal([]byte(text), &notes) != nil {
+		p.t.Fatalf("%s: the stages: %s", what, v)
+	}
+	for _, n := range notes {
+		at, _ := n[1].(float64)
+		p.t.Logf("%s: %6.2fs %v", what, (at-float64(from.UnixMilli()))/1000, n[0])
+	}
+	p.value(`sessionStorage.removeItem('test-stages')`)
+}
+
+// takeover bounds a wait for a new version to take the page. Some
+// of the time, with the page's event stream open, Chromium's new worker
+// waits 30.0 seconds between installed and activating (stages logs it);
+// every other stage is within two. Why isn't established: the time is
+// Chromium's own for a worker at rest, as if the old one weren't told to
+// end.
 const takeover = 75 * time.Second
 
 // later is the embedded shell with one file's bytes changed, as a later
@@ -2931,7 +2979,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.unrelated()
 		p.rig.s.shell.Store(older)
 		defer p.rig.s.shell.Store(cur)
+		from := time.Now()
 		p.open(PhoneShellPath)
+		p.stages("a shell under the oldest", from)
 		p.retired("a shell under the oldest", pushReg)
 		p.rig.s.shell.Store(cur)
 		p.open(PhoneShellPath)
