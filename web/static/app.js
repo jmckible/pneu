@@ -307,11 +307,12 @@
     location.href = to;
   }
 
-  // from returns the remembered list for this thread page, if it opened it.
+  // from is the desk's: the remembered list for this thread page, if it
+  // opened it. The phone's is its history entry's (openedFrom).
   function from() {
     var v = null;
     try { v = JSON.parse(storage(function (s) { return s.getItem(FROM_KEY); })); } catch (e) { /* none */ }
-    if (!v || !tri || !tri.fromURL(v.list)) return null;
+    if (!v || typeof v.list !== 'string' || !tri || tri.listURL(v.list) !== v.list) return null;
     v.here = v.thread === location.pathname;
     return v;
   }
@@ -1371,6 +1372,7 @@
   // u / Esc: in the split, hand the keys back to the list and keep the pane.
   function backToList() {
     if (split && L.root) { setFocus('list'); return; }
+    if (touch) { leave(); return; }
     var f = from();
     location.href = f && f.here ? f.list : storedView();
   }
@@ -1482,8 +1484,17 @@
     // view: the list this entry's thread was shown beside, for a reload.
     var st = withSearchFrom({ view: L.root ? L.url : undefined });
     if (op === 'push') history.pushState(st, '', url);
-    else if (op === 'replace') history.replaceState(st, '', url);
+    else if (op === 'replace') history.replaceState(keepFrom(st, url), '', url);
     setPrimary(tri.pathKind(url));
+  }
+
+  // keepFrom adds to st, which takes the place of this entry's state, the
+  // list the entry was opened from (claimOpened): the one before it is
+  // still that list, while url is a thread. The threads under it stay with
+  // the same thread alone. The desk's entries have neither.
+  function keepFrom(st, url) {
+    var list = tri.threadPath(url) && openedFrom();
+    return list ? Object.assign(st, { fromList: list }, url === location.pathname ? { next: history.state.next } : null) : st;
   }
 
   // show puts the thread at url into the right pane. opts.history is 'push'
@@ -1668,7 +1679,7 @@
       L.url = url;
       storage(function (s) { s.setItem(VIEW_KEY, url); });
       if (tri.pathKind(location.pathname + location.search) === 'list') setURL(url, true);
-      else history.replaceState(withSearchFrom({ view: url }), ''); // the thread's reload shows this page beside it
+      else history.replaceState(keepFrom(withSearchFrom({ view: url }), location.pathname), ''); // the thread's reload shows this page beside it
       loadList({ index: index });
     };
   }
@@ -2543,7 +2554,16 @@
   // whole ask's time, every HEAD's together; GONE_MS how long a page that
   // asked to be replaced may still be here before the replace is taken
   // not to have happened.
+  // slow is the handoff of a replace so taken back: the page was only slow
+  // if it hides after all, and leaves it again then (leftSlow).
   var advancing = false;
+  var slow = null;
+  function leftSlow() {
+    if (!slow) return;
+    var json = JSON.stringify(Object.assign(slow, { at: Date.now() }));
+    slow = null;
+    storage(function (s) { s.setItem(FROM_KEY, json); });
+  }
   var NEXT_MS = 2000;
   var GONE_MS = 1000;
 
@@ -2596,7 +2616,7 @@
       var left = deadline - Date.now();
       if (i >= tries.length || !(left > 0)) { back(); return; }
       headOK(tries[i], left).then(function (ok) {
-        if (ok) go(tries[i]);
+        if (ok && Date.now() < deadline) go(tries[i]);
         else ask(i + 1);
       });
     }
@@ -2623,6 +2643,7 @@
       }
       setTimeout(function () {
         storage(function (s) { if (s.getItem(FROM_KEY) === json) s.removeItem(FROM_KEY); });
+        slow = h;
         settle();
       }, GONE_MS);
     }
@@ -4752,6 +4773,7 @@
   // nothing.
   if (touch && T.root) {
     window.addEventListener('pagehide', function () {
+      leftSlow();
       var list = openedFrom();
       if (list) storage(function (s) { s.setItem(touch.POP_KEY, JSON.stringify({ at: Date.now(), list: list })); });
     });

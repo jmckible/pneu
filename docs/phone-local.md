@@ -1866,14 +1866,17 @@ test in `web/shell.test.js`, "what the reviews of 3a found".
   and `wrote` aborts the copy on its way in, its transaction made or not.
 - A stored record the page knows to be older than what it has shown is
   never drawn over it: what the store held before the server's word for
-  other bytes (`older`, a sum, set in the one place bytes are adopted). It
-  is known so until the store is read holding other bytes, or another
-  window has erased.
-- While what is drawn isn't reconciled with the server, a check-in is
-  owed (`owe`, asked as every refresh ends and as what waited is drawn):
-  after a second, then twice as long each time, a minute at most, only
-  while the page shows. With no connection, the next return or hello is
-  it. So a list the server can't confirm, an account it can't read
+  other bytes (`older`, a sum, set in the one place bytes are adopted,
+  from what the store last held, `kept`, so one that can't be read then
+  changes nothing). It is known so until the store is read holding other
+  bytes, or another window has erased.
+- A reconciliation owed is its own fact (`due`): anything that asks for a
+  check-in sets it, and only one that adopted or matched ends it. While it
+  is set, rows or none, another is asked for (`owe`, as every refresh ends
+  and as what waited is let go): after a second, then twice as long each
+  time, a minute at most, only while the page shows. So a 502, or a 503
+  for a first snapshot, is asked again. With no connection, the next
+  return or hello is it. So a list the server can't confirm, an account it can't read
   included, is asked about once a minute while it is looked at.
 - A hash that is the drawn bytes' vouches for them at once, though the
   fetch that follows fails or they are a partial, never stored. Vouching
@@ -1909,10 +1912,12 @@ test in `web/shell.test.js`, "what the reviews of 3a found".
 ### Known and accepted (3a)
 
 - With the event stream open, Chromium has been seen to take 30 to 45
-  seconds more to hand the page to a new version. Why isn't established:
-  it looks like a timing race in the handover. The browser test waits 75
-  (45 failed about one run in four, before 3b as after). It
-  hasn't been seen in WebKit, the phone's engine.
+  seconds more to hand the page to a new version. The browser test logs
+  the stages: the new worker waits 30.0 seconds between installed and
+  activating, two runs in six, and nothing else takes more than about
+  one. Why isn't established: it is Chromium's own time for a worker at
+  rest. The test waits 75 seconds. It hasn't been seen in WebKit, the
+  phone's engine.
 - Bytes that arrive under an open sheet wait, so the sheet of a row that
   wasn't vouched for can go on saying it isn't checked until it is
   closed, though the server has answered.
@@ -1927,10 +1932,24 @@ To a thread and Back, and the floating controls, to the contract above.
   out, an Erase under way or a sheet open holding it, and `want` goes
   before a new worker's reload. A later tap replaces it; a hidden page
   and a retire drop it.
+- **Leaving is one state** (`going`), from the moment the browser is
+  asked until the page has gone or is known to have stayed: ten seconds
+  with no navigation, or a return to the front. Meanwhile a newer tap
+  takes its place, no write, Erase or reload starts (a row's sheet says
+  "Opening the thread…"), and check-ins and the stream go on. A chosen
+  thread outranks a reload, which waits for the page to have stayed; what
+  else was held off resumes then too.
 - **The way to a thread** leaves `pneu:from` and the toast's entry
-  (`depart`) and takes both back a second later if the page is still
-  here. The page was only slow if it hides after that, so both are left
-  again as it does.
+  (`depart`) and takes both back once the page has stayed. It was only
+  slow if it hides after that, so both are left again as it does, stamped
+  then. The threads under the row are the list's as it was tapped.
+- **Whether there is a connection** is looked at at the tap and again as
+  the page leaves, and an answer from before the page last came to the
+  front says nothing. The tap's own 200 stands.
+- **A deadline is a time on the clock**, looked at when the answer comes
+  and not only by its timer: a tap's two seconds, a HEAD's, a fetch's
+  twenty, each account's sixty after a Sync. A write's answer is the
+  exception: late, it still says what was done.
 - **Back's scroll** is put back after the line and the Erase button are
   drawn, since they give the page its height; a touch, a wheel or a key
   first wins over it.
@@ -1939,7 +1958,9 @@ To a thread and Back, and the floating controls, to the contract above.
   made of too. The sheet lists every view; `shell.css` shows Later and
   Noise while the list is sorted. The dialogs stay in the document and
   are closed or open; one open counts as a hold (`holding`).
-- **Sync** is `left`, the accounts the answer queued that haven't ended.
+- **Sync** is `left`, the accounts the answer queued that haven't ended,
+  each for its own 60 seconds. Its answer, after a check-in that found no
+  connection, is a connection: the page checks in.
   One whose `sync` event came before the answer isn't waited for. When
   the last ends the page checks in, whether or not anything came: the
   line then says when the rows were proved, not when mail last moved.
@@ -1956,8 +1977,17 @@ What departs from the contract, and why:
 - An answer without `Pneu-Instance` (a proxy's 502) is no connection, not
   a thread that is gone.
 - A leave waits for an Erase under way as it does for a write.
-- A finger that lifts with a tap waiting is given 100ms for its click,
-  which may be a later tap.
+- A finger that lifts is given 100ms for its click, and until that has
+  run nothing is redrawn and nothing leaves but a retire: the click would
+  land on a row no longer there.
+- The contract's second before an unclaimed handoff is removed is ten: a
+  slow tunnel takes more than one. An Undo on the toast is as a rule over
+  by then; a return to the front brings it back sooner.
+- On the narrow phone a keyboard's Back is the bar's (`leave`). In the
+  wide split an entry that takes another's place keeps the list it was
+  opened from (`keepFrom`), though not the threads under it when the
+  thread is another. An advance whose page was only slow leaves its
+  handoff again as it hides (`leftSlow`).
 
 Tests. `web/shell.test.js` has a test for each rule and interleaving, and
 `web/phoneback.test.js` runs app.js's own functions for the way back.

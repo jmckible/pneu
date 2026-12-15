@@ -53,12 +53,14 @@ var pneuAct = (function () {
     return typeof d.error === 'string' && d.error !== 'uncertain' ? 'refused' : 'unknown';
   }
 
-  // cannot is why a row can't act, '' when it can: s is {erased,
-  // vouched, checking, lacks (the accounts the server couldn't read, when
-  // that is why its answer isn't what is drawn; or null)}, heavy the
-  // row's, tooMany triage.js's words.
+  // cannot is why a row can't act, '' when it can: s is {erased, going
+  // (what the page says as it leaves, or ''), vouched, checking, lacks
+  // (the accounts the server couldn't read, when that is why its answer
+  // isn't what is drawn; or null)}, heavy the row's, tooMany triage.js's
+  // words.
   function cannot(s, heavy, tooMany) {
     if (s.erased) return ERASED;
+    if (s.going) return s.going;
     if (!s.vouched && s.lacks) return "The server couldn't read " + s.lacks.join(', ') + ", so this list isn't checked.";
     if (!s.vouched) return s.checking ? CHECKING : UNCHECKED;
     return heavy ? tooMany : '';
@@ -97,7 +99,8 @@ var pneuAct = (function () {
   // function giving row as a write now asked for is sent on it; asked() and
   // ended(), each write once; ease(), a hold may have ended; checkIn();
   // visit(to, line), the way to an online list, line what it says when
-  // there is no connection; said(), what syncing() says has changed.
+  // there is no connection; reached(), pneu answered; said(), what
+  // syncing() says has changed.
   function start(page) {
     var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume;
     var dead = false;
@@ -194,12 +197,16 @@ var pneuAct = (function () {
       storage(function (s) { s.setItem(FLASH_KEY, json); });
     }
 
+    function takeBack(from) {
+      storage(function (s) { if (from && s.getItem(touch.FROM_KEY) === from) s.removeItem(touch.FROM_KEY); });
+    }
+
     // there asks whether path is there, before a page that may have no
     // connection goes to it: 'yes' for a 200 of pneu's, 'no' for another
-    // answer of its (a redirect is one), 'none' for none within ms. A
-    // page's HEAD marks nothing read.
+    // answer of its (a redirect is one), 'none' for none within ms, by the
+    // clock. A page's HEAD marks nothing read.
     function there(path, ms) {
-      var ctl = new AbortController(), timer = 0;
+      var ctl = new AbortController(), timer = 0, until = Date.now() + ms;
       var late = new Promise(function (resolve) {
         timer = setTimeout(function () {
           ctl.abort();
@@ -213,7 +220,7 @@ var pneuAct = (function () {
       }, function () { return 'none'; });
       return Promise.race([asked, late]).then(function (how) {
         clearTimeout(timer);
-        return how;
+        return Date.now() < until ? how : 'none';
       });
     }
 
@@ -453,27 +460,34 @@ var pneuAct = (function () {
 
     // asking: a Sync tapped is on its way. over names the accounts whose
     // sync ended meanwhile, before its answer. left are the accounts it
-    // queued whose end hasn't come, until leftTill: leftTimer says so,
-    // and a page that was frozen past it has only the clock.
-    var asking = false, over = [], left = [], leftTill = 0, leftTimer = 0;
+    // queued whose end hasn't come, each {name, till}: past its own till,
+    // by the clock, one isn't waited for, and leftTimer says so.
+    var asking = false, over = [], left = [], leftTimer = 0;
+    function still() {
+      left = left.filter(function (x) { return Date.now() < x.till; });
+      return left;
+    }
+    function leftNext() {
+      clearTimeout(leftTimer);
+      if (still().length === 0) return;
+      leftTimer = setTimeout(function () {
+        leftNext();
+        page.said();
+      }, Math.min.apply(null, left.map(function (x) { return x.till; })) - Date.now());
+    }
+    function not(names) { return function (x) { return names.indexOf(x.name) < 0; }; }
     function synced(name) {
       if (asking) over.push(name);
-      if (left.indexOf(name) < 0) return;
-      left = left.filter(function (n) { return n !== name; });
-      if (left.length === 0) {
-        clearTimeout(leftTimer);
-        viewed();
-      }
+      if (still().every(not([name]))) return;
+      left = left.filter(not([name]));
+      leftNext();
+      if (left.length === 0) viewed();
       page.said();
     }
     function checkFor(names) {
-      left = left.concat(names.filter(function (n) { return left.indexOf(n) < 0; }));
-      leftTill = Date.now() + SYNC_MS;
-      clearTimeout(leftTimer);
-      leftTimer = setTimeout(function () {
-        left = [];
-        page.said();
-      }, SYNC_MS);
+      var till = Date.now() + SYNC_MS;
+      left = still().filter(not(names)).concat(names.map(function (n) { return { name: n, till: till }; }));
+      leftNext();
     }
     page.els.resync.addEventListener('click', function () {
       if (dead || asking) return;
@@ -484,8 +498,9 @@ var pneuAct = (function () {
         if (dead) return;
         asking = false;
         var how = outcome(a), queued = how === 'done' && Array.isArray(a.data.queued) ? a.data.queued : [];
-        var still = queued.filter(function (n) { return over.indexOf(n) < 0; });
-        if (still.length > 0) checkFor(still);
+        var yet = queued.filter(function (n) { return over.indexOf(n) < 0; });
+        if (how === 'done') page.reached();
+        if (yet.length > 0) checkFor(yet);
         else if (queued.length > 0) viewed();
         if (how === 'refused') flash('Sync failed: ' + a.data.error, 'error');
         else if (how !== 'done') flash('Sync needs a connection.', 'error');
@@ -589,7 +604,7 @@ var pneuAct = (function () {
       holding: function () { return !!sheet || touch.active() || attn.active() || views.open || find.open; },
       // syncing is what a Sync tapped is checking: null for nothing, its
       // accounts, or none named while its answer is out.
-      syncing: function () { return left.length > 0 && Date.now() < leftTill ? left : asking ? [] : null; },
+      syncing: function () { return still().length > 0 ? left.map(function (x) { return x.name; }) : asking ? [] : null; },
       // drawn: the rows on the page are new ones. Each has the button a
       // hold's sheet opens from for whoever can only click (VoiceOver, a
       // keyboard), never drawn, as the online rows do.
@@ -616,17 +631,19 @@ var pneuAct = (function () {
         stream.start();
       },
       away: function () { if (stream) stream.pagehide(); },
-      // leaving: the page is going, to a thread with from its handoff.
-      // stayed: it is still here, so what it left is taken back.
-      leaving: function (from) {
+      // leaving: the page is going, to a thread with from its handoff, in
+      // the place of was, what it had left for one before. stayed: it is
+      // still here, so what it left is taken back.
+      leaving: function (from, was) {
         if (dead) return;
+        takeBack(was);
         if (from) storage(function (s) { s.setItem(touch.FROM_KEY, from); });
         carry();
         quiet();
       },
       stayed: function (from) {
         if (dead) return;
-        storage(function (s) { if (from && s.getItem(touch.FROM_KEY) === from) s.removeItem(touch.FROM_KEY); });
+        takeBack(from);
         takeFlash();
       },
       there: there,
@@ -650,6 +667,8 @@ var pneuAct = (function () {
         dead = true;
         clearTimeout(viewTimer);
         clearTimeout(leftTimer);
+        left = [];
+        asking = false;
         quiet();
         if (stream && stream.current()) stream.current().close();
         attn.cancel();

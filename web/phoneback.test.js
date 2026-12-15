@@ -14,7 +14,7 @@ const tri = require('./static/triage.js');
 const touchJS = require('./static/touch.js');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'static', 'app.js'), 'utf8');
-const NAMES = ['storage', 'homeURL', 'storedView', 'from', 'backToList', 'leave', 'claimOpened', 'openedFrom'];
+const NAMES = ['storage', 'homeURL', 'storedView', 'from', 'backToList', 'leave', 'claimOpened', 'openedFrom', 'withSearchFrom', 'keepFrom', 'setURL', 'phoneLeft', 'leftSlow'];
 const cut = NAMES.map((n) => {
   const m = [...SRC.matchAll(new RegExp('^  function ' + n + '\\(.*\\{\\n[^]*?^  \\}$', 'gm'))];
   assert.equal(m.length, 1, n);
@@ -25,15 +25,23 @@ const THREAD = '/t/personal/1f';
 const NOW = 1_000_000;
 
 // page is a thread's page: kept the tab's storage, state its history
-// entry's, phone whether touch.js is on it.
+// entry's, phone whether touch.js is on it. Time stands at P.now, and a
+// timer runs when P.later is called.
 function page(kept = {}, { state = null, phone = true, at = THREAD } = {}) {
   const tab = new Map(Object.entries(kept));
-  const P = { went: [], tab };
-  const history = { state, length: 2, back() { P.went.push('back'); }, replaceState(s) { this.state = s; } };
-  const location = { pathname: at, set href(v) { P.went.push(v); } };
+  const P = { went: [], tab, now: NOW, timers: [], later: () => P.timers.splice(0).forEach((f) => f()) };
+  const history = { state, length: 2, back() { P.went.push('back'); }, replaceState(s, t, url) { this.state = s; if (url) location.pathname = url; }, pushState(s, t, url) { this.replaceState(s, t, url); } };
+  const location = { pathname: at, search: '', set href(v) { P.went.push(v); }, replace(v) { P.went.push('replace ' + v); } };
+  const h1 = {}, root = { dataset: { account: 'personal', thread: '1f' }, querySelector: () => h1 };
+  P.root = root;
+  P.head = () => Promise.resolve(true);
+  // What phoneLeft stands on besides: the write's entry is u1.
+  const rest = { GONE_MS: 1000, NEXT_MS: 2000, T: { root }, slow: null, advancing: false, leaving: true, searchFrom: null, pageUndos: { u1: {} }, statusUndo: { id: 'u1', until: NOW + 10000 },
+    document: { visibilityState: 'visible' }, setTimeout: (f) => { P.timers.push(f); }, setPrimary() {}, subjectOf: () => '', done() {}, undoAction: () => ({}), touchHolds: () => false, touchReleased() {},
+    keptUndo: () => true, flashLater: () => true, toList: () => P.went.push('list'), headOK: (u, ms) => P.head(u, ms) };
   const window = { sessionStorage: { getItem: (k) => tab.get(k) ?? null, setItem: (k, v) => tab.set(k, v), removeItem: (k) => tab.delete(k) } };
-  const f = vm.runInThisContext('(function (window, history, location, tri, touch, Date, split, L, FROM_KEY, VIEW_KEY) {\n' + cut +
-    '\nreturn { ' + NAMES.join(', ') + ' }; })')(window, history, location, tri, phone ? touchJS : null, { now: () => NOW }, false, {}, 'pneu:from', 'pneu.view');
+  const f = vm.runInThisContext('(function (window, history, location, tri, touch, Date, split, L, FROM_KEY, VIEW_KEY, ' + Object.keys(rest).join(', ') + ') {\n' + cut +
+    '\nreturn { ' + NAMES.join(', ') + ' }; })')(window, history, location, tri, phone ? touchJS : null, { now: () => P.now }, false, {}, 'pneu:from', 'pneu.view', ...Object.values(rest));
   return Object.assign(P, f, { history });
 }
 const handoff = (o) => JSON.stringify({ list: '/phone/app/', thread: THREAD, at: NOW - 100, next: ['/t/personal/2f'], ...o });
@@ -59,14 +67,75 @@ test('no other path is claimed, taken from the entry\'s state, or gone back to',
     P.claimOpened();
     assert.equal(P.history.state, null, JSON.stringify(list));
     assert.equal(page({}, { state: { fromList: list } }).openedFrom(), null, JSON.stringify(list));
-    const Q = page({ 'pneu:from': handoff({ list }) });
+    const Q = page({ 'pneu:from': handoff({ list }) }, { phone: false });
     assert.equal(Q.from(), null, JSON.stringify(list));
     Q.backToList();
     assert.deepEqual(Q.went, ['/'], JSON.stringify(list));
   }
-  const P = page({ 'pneu:from': handoff() });
+});
+
+test('on the desk nothing passes the local inbox, and a list is gone back to as before', () => {
+  const P = page({ 'pneu:from': handoff() }, { phone: false });
+  assert.equal(P.from(), null);
   P.backToList();
-  assert.deepEqual(P.went, ['/phone/app/']);
+  P.leave();
+  assert.deepEqual(P.went, ['/', '/']);
+  const Q = page({ 'pneu:from': handoff({ list: '/later' }), 'pneu.view': '/starred' }, { phone: false });
+  Q.backToList();
+  Q.leave();
+  assert.deepEqual(Q.went, ['/later', 'back']);
+  // The split's entries gain nothing.
+  Q.setURL('/t/personal/2f', false);
+  assert.deepEqual(Q.history.state, { view: undefined });
+});
+
+test('a keyboard\'s Back on the narrow phone is the bar\'s: the list the thread was opened from, claimed', () => {
+  const P = page({ 'pneu:from': handoff(), 'pneu.view': '/starred' });
+  P.claimOpened();
+  P.backToList();
+  assert.deepEqual(P.went, ['back']);
+});
+
+test('a thread that takes another\'s place in the split keeps the list it was opened from; a new entry, or a list, doesn\'t', () => {
+  for (const [url, push, want] of [['/t/personal/2f', false, '/phone/app/'], ['/t/personal/2f', true, null], ['/later', false, null]]) {
+    const P = page({ 'pneu:from': handoff() });
+    P.claimOpened();
+    P.setURL(url, push);
+    assert.equal(P.openedFrom(), want, url + push);
+    assert.equal(P.history.state.next, undefined);
+  }
+  // The list paged beside the same thread.
+  const P = page({ 'pneu:from': handoff() });
+  P.claimOpened();
+  assert.deepEqual(P.keepFrom({ view: '/' }, THREAD), { view: '/', fromList: '/phone/app/', next: ['/t/personal/2f'] });
+  assert.ok(SRC.includes('history.replaceState(keepFrom(withSearchFrom({ view: url }), location.pathname), \'\');'));
+});
+
+test('an advance whose page was only slow leaves its handoff again as it hides', async () => {
+  const P = page({ 'pneu:from': handoff() });
+  P.claimOpened();
+  P.phoneLeft('archive', P.root, 'u1');
+  await new Promise(setImmediate);
+  assert.deepEqual(P.went, ['replace /t/personal/2f']);
+  P.later();
+  assert.equal(P.tab.has('pneu:from'), false);
+  P.now += 40000;
+  P.leftSlow();
+  assert.deepEqual(JSON.parse(P.tab.get('pneu:from')), { list: '/phone/app/', thread: '/t/personal/2f', at: P.now, next: [] });
+  // Once.
+  P.tab.delete('pneu:from');
+  P.leftSlow();
+  assert.equal(P.tab.has('pneu:from'), false);
+  assert.ok(SRC.includes("window.addEventListener('pagehide', function () {\n      leftSlow();\n"));
+});
+
+test('an advance\'s two seconds are the clock\'s', async () => {
+  const P = page({ 'pneu:from': handoff() });
+  P.claimOpened();
+  P.head = () => { P.now += 2000; return Promise.resolve(true); };
+  P.phoneLeft('archive', P.root, 'u1');
+  await new Promise(setImmediate);
+  assert.deepEqual(P.went, ['list']);
 });
 
 test('with no list to name, a tab that has shown the local inbox goes back to it; another list, another tab and the desk don\'t change', () => {

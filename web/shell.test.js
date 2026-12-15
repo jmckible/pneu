@@ -1530,6 +1530,7 @@ test('a new controller reloads once, never under a finger, and not for the first
   L.touch('touchend', 0);
   L.controllerchange();
   L.touch('touchend', 0);
+  await advance(st, 100);
   assert.deepEqual(L.moves, ['reload']);
 
   st = phone({ controller: false });
@@ -2241,7 +2242,7 @@ test('new rows wait for a finger to lift, and keep the scroll position', async (
   assert.equal(L.subjects()[0], 'Dinner Friday?');
   assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.equal(L.subjects()[0], 'Dinner Saturday?');
   assert.equal(L.copy(), 'proved');
   assert.equal(L.win.scrollY, 300);
@@ -2402,7 +2403,7 @@ test('a replacement past its 7 days when the finger lifts is dropped, and so are
   assert.equal(L.subjects()[0], 'Dinner Friday?');
   st.clock = NOW + 8 * DAY;
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.deepEqual(L.rows(), []);
   assert.equal(L.copy(), null);
 });
@@ -2476,7 +2477,7 @@ test('a replacement waiting under a finger is dropped when another document eras
   assert.equal(A.subjects()[0], 'Dinner Friday?');
   await eraseElsewhere(st, SNAP2);
   A.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.deepEqual(A.rows(), []);
   assert.equal(A.copy(), null);
 });
@@ -2494,7 +2495,7 @@ test('a return that finds the generation moved drops what waits under the finger
   await flush();
   assert.deepEqual(A.rows(), []);
   A.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.deepEqual(A.rows(), []);
   assert.equal(A.copy(), null);
 });
@@ -2901,7 +2902,7 @@ test('old rows are not proved while their replacement waits under a finger, nor 
   assert.equal(L.copy(), 'stored');
   assert.equal(L.text('launch'), 'Saved copy from 3:00 PM');
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.equal(L.subjects()[0], 'Dinner Saturday?');
   assert.equal(L.copy(), 'proved');
 });
@@ -3036,7 +3037,7 @@ test('a partial snapshot never replaces a complete copy waiting under a finger',
   await flush();
   assert.equal(L.snapshots(), 1);
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.equal(L.subjects().length, 4);
   assert.equal(L.copy(), 'stored');
   assert.equal(L.text('note'), "Couldn't read work.");
@@ -3055,7 +3056,7 @@ test('a second refresh doesn\'t unprove a waiting replacement whose bytes still 
   await flush();
   assert.equal(L.subjects()[0], 'Dinner Friday?');
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.equal(L.subjects()[0], 'Dinner Saturday?');
   assert.equal(L.copy(), 'proved');
 });
@@ -3076,7 +3077,7 @@ test('a replacement is dropped when the store goes back to the rows shown', asyn
   A.show();
   await flush();
   A.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.equal(A.subjects()[0], 'Dinner Friday?');
   assert.equal(A.copy(), 'stored');
 });
@@ -3818,13 +3819,16 @@ test('nothing is redrawn while a sheet, the chooser, the erase question or a lea
 
   // A write's answer under a hold: the mark it ends is drawn off when the
   // hold ends, with no new bytes.
-  st.hooks.post = () => tagBody({ ok: false, error: 'notmuch failed' });
+  const d = deferred();
+  st.hooks.post = () => d.promise.then(() => tagBody({ ok: false, error: 'notmuch failed' }));
   await L.act('three', 'Star');
+  await flush();
   L.touch('touchstart', 1);
+  d.resolve();
   await flush();
   assert.equal(L.row('three').getAttribute('class'), 'row flagged attach');
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.equal(L.row('three').getAttribute('class'), 'row attach');
   assert.equal(L.toast(), '! Star failed: notmuch failed');
 });
@@ -4875,7 +4879,7 @@ test('rows the store refused: the record under them stays older until another wi
   K.hello();
   await flush();
   K.touch('touchend', 0);
-  await flush();
+  await advance(b, 100);
   assert.equal(K.subjects()[1], 'Moved on');
 });
 
@@ -4955,8 +4959,10 @@ test('a complete copy that waits outlives the server\'s word for the partial dra
     L.hello();
     await flush();
     assert.deepEqual(L.subjects(), some);
-    if (end === 'online') L.touch('touchend', 0);
-    else {
+    if (end === 'online') {
+      L.touch('touchend', 0);
+      await advance(st, 100);
+    } else {
       offline(st);
       L.hide();
       L.show();
@@ -4986,7 +4992,7 @@ test('a complete copy that waits outlives the server\'s word for the partial dra
   L.hello();
   await flush();
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 100);
   assert.equal(L.subjects()[0], DINNER);
 });
 
@@ -5133,9 +5139,10 @@ test('an undo entry\'s row is the one its write was sent on: a write refused bef
     const L = await launched(st);
     const d = deferred();
     st.hooks.post = once((url, form) => d.promise.then(() => (refused ? tagBody({ ok: false, error: 'notmuch failed' }) : st.apply(url, form))));
-    await L.act(DINNER, 'Mark read');
-    await L.act(DINNER, 'Unstar');
-    await L.act(DINNER, 'Mark unread');
+    for (const act of ['Mark read', 'Unstar', 'Mark unread']) {
+      await L.act(DINNER, act);
+      await flush();
+    }
     d.resolve();
     await flush();
     const prevs = JSON.parse(st.session.get('pneu:undo')).map((e) => [e.action, e.prev]);
@@ -5399,10 +5406,8 @@ test('a tap on a row goes to its thread, with the handoff: the list, and the thr
   assert.deepEqual(L.moves, ['assign ' + dinner]);
   assert.deepEqual(handoff(st), { list: '/phone/app/', thread: dinner, at: NOW, next: [build, many, old] });
   assert.deepEqual(L.heads(), []);
-  // Once: nothing more leaves while it goes.
-  L.tapRow(BUILD);
-  L.link('/starred');
-  await advance(st, 3000);
+  // Once: a page slow to go isn't asked for again.
+  await advance(st, 60000);
   assert.deepEqual(L.moves, ['assign ' + dinner]);
 
   // A row archived here is under no other, though its gap still closes.
@@ -5593,39 +5598,51 @@ test('a tap that waited goes nowhere once a later one came, a sheet opened, or t
   }
 });
 
-test('a handoff nobody claimed is taken back a second after, with the Undo, and left again if the page hides after all', async () => {
+test('a handoff nobody claimed is taken back ten seconds after, with the Undo, and left again if the page hides after all', async () => {
   const st = acting();
   const L = await launched(st);
   await L.act(BUILD, 'Archive');
   await flush();
   L.tapRow(DINNER);
   const left = st.session.get('pneu:from'), flash = st.session.get('pneu:flash');
-  // While it goes, a return takes nothing left for the next document.
+  // While it goes, nothing left for the next document is taken.
   L.show();
-  await advance(st, 999);
+  await advance(st, 9999);
   assert.deepEqual([st.session.get('pneu:from'), st.session.get('pneu:flash')], [left, flash]);
   await advance(st, 1);
   assert.deepEqual([st.session.has('pneu:from'), st.session.has('pneu:flash')], [false, false]);
-  assert.equal(L.toast(), 'Archived | Undo');
+  // Its Undo's ten seconds are over too. Back at the front sooner, the
+  // page has stayed, and shows it.
+  assert.equal(L.toast(), null);
+  await L.act(OLD, 'Star');
+  await flush();
+  L.tapRow(DINNER);
+  await advance(st, 500);
+  assert.equal(JSON.parse(st.session.get('pneu:flash')).undo.id, 'ab2');
+  L.hide();
+  L.show();
+  await flush();
+  assert.deepEqual([st.session.has('pneu:from'), st.session.has('pneu:flash')], [false, false]);
+  assert.equal(L.toast(), 'Starred | Undo');
   // The page was only slow.
   L.pagehide();
-  assert.equal(st.session.get('pneu:from'), left);
-  assert.equal(JSON.parse(st.session.get('pneu:flash')).undo.id, 'ab1');
+  assert.deepEqual(handoff(st), { ...JSON.parse(left), at: st.clock });
+  assert.equal(JSON.parse(st.session.get('pneu:flash')).undo.id, 'ab2');
   // Brought back whole: what the thread didn't claim is gone, and the
   // page can be left again.
   L.pageshow(true);
   await flush();
   assert.equal(st.session.has('pneu:from'), false);
-  assert.equal(L.toast(), 'Archived | Undo');
+  assert.equal(L.toast(), 'Starred | Undo');
   L.tapRow(DINNER);
-  assert.deepEqual(L.moves, ['assign ' + T_DINNER, 'assign ' + T_DINNER]);
+  assert.deepEqual(L.moves, Array(3).fill('assign ' + T_DINNER));
   // Claimed, it isn't left a second time.
   st.session.delete('pneu:from');
   L.pagehide();
   assert.equal(st.session.has('pneu:from'), false);
   // Another's handoff isn't this page's to take.
   st.session.set('pneu:from', '{}');
-  await advance(st, 1000);
+  await advance(st, 10000);
   assert.equal(st.session.get('pneu:from'), '{}');
   // Brought back, and then hidden by something else: none.
   st.session.delete('pneu:from');
@@ -5725,7 +5742,7 @@ test('retiring drops a tap waiting, and takes every key this tab held for it', a
   K.touch('touchstart', 1);
   b.mark = OTHER;
   K.hello();
-  await advance(b, 1000);
+  await advance(b, 10000);
   K.pagehide();
   assert.deepEqual([...b.session], []);
   assert.deepEqual(K.moves, ['assign ' + T_DINNER, 'replace /']);
@@ -5815,7 +5832,7 @@ test('a scroll of the user\'s own wins over the one kept; the browser\'s doesn\'
     else if (by) for (const f of L.winOn[by]) f({});
     L.scroll(30);
     d.resolve();
-    await flush();
+    await advance(st, 100);
     assert.deepEqual(L.subjects(), ALL);
     assert.equal(L.win.scrollY, want, String(by));
   }
@@ -6071,4 +6088,538 @@ test('retiring closes the sheets, forgets the words, and leaves the controls dea
     await flush();
     assert.deepEqual([open(L), sent(L).length], [[], n]);
   }
+});
+
+// ---- what the review of 3b found -----------------------------------------------------
+
+const OPENING = 'Opening the thread…';
+const NOT_ERASED = 'Still erasing. Try again in a moment.';
+const posted = (L, path) => sent(L).filter((s) => s.startsWith(path)).length;
+const bad = (st, url, a) => {
+  const server = st.server;
+  st.server = (s, u, init) => (u === url ? a : server(s, u, init));
+  return () => { st.server = server; };
+};
+
+test('while the page is leaving no write and no Erase starts, and a row says the thread is opening, until it has stayed', async () => {
+  let st = acting();
+  let L = await launched(st);
+  L.click('erase');
+  L.tapRow(DINNER);
+  await L.hold(BUILD);
+  assert.deepEqual([L.sheet().note, L.sheet().items], [OPENING, []]);
+  L.click('erase-yes');
+  await flush();
+  assert.equal(st.idb.has('copy'), true);
+  assert.equal(L.toast(), OPENING);
+  assert.equal(posted(L, '/tag'), 0);
+  // It has stayed: the sheet open gains its items, and both can be done.
+  await advance(st, 9400);
+  assert.equal(L.sheet().note, OPENING);
+  await advance(st, 200);
+  assert.equal(L.sheet().note, '');
+  L.tap('Archive');
+  await flush();
+  assert.equal(posted(L, '/tag'), 1);
+  L.click('erase-yes');
+  await flush();
+  assert.equal(st.idb.has('copy'), false);
+
+  // A list, and a reload.
+  for (const [f, line] of [[(K) => K.link('/later'), 'Opening the list…'], [(K) => K.controllerchange(), 'Reloading…']]) {
+    st = acting();
+    L = await launched(st);
+    f(L);
+    assert.equal(L.moves.length, 1);
+    await L.hold(BUILD);
+    assert.equal(L.sheet().note, line);
+  }
+});
+
+test('the check-ins and the stream go on while the page is leaving', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.tapRow(DINNER);
+  const n = L.checkins();
+  st.change((d) => { d.rows.shift(); });
+  L.stream().say('view', { epoch: 'e1', gen: 9, threads: [] });
+  await advance(st, 500);
+  assert.equal(L.checkins(), n + 1);
+  assert.equal(L.stream().closed, false);
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+});
+
+test('a newer tap takes the place of the one the page is leaving for, its handoff with it', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const [dinner, build, many, old] = urls(st);
+  L.tapRow(DINNER);
+  await advance(st, 4000);
+  L.tapRow(BUILD);
+  assert.deepEqual(L.moves, ['assign ' + dinner, 'assign ' + build]);
+  assert.deepEqual(handoff(st), { list: '/phone/app/', thread: build, at: NOW + 4000, next: [many, old] });
+  // Its own ten seconds, not the first's.
+  await advance(st, 9999);
+  assert.equal(st.session.has('pneu:from'), true);
+  // A list leaves none.
+  L.link('/later');
+  assert.equal(L.moves[2], 'assign /later');
+  assert.equal(st.session.has('pneu:from'), false);
+});
+
+test('a chosen thread outranks a reload, which waits for the page to have stayed', async () => {
+  for (const when of ['before', 'after']) {
+    const st = acting();
+    const L = await launched(st);
+    const write = holdPost(st);
+    await L.act(BUILD, 'Archive');
+    await advance(st, 200);
+    if (when === 'before') L.controllerchange();
+    L.tapRow(DINNER);
+    await write.go();
+    if (when === 'after') L.controllerchange();
+    await advance(st, 9999);
+    assert.deepEqual(L.moves, ['assign ' + T_DINNER], when);
+    await advance(st, 1);
+    assert.deepEqual(L.moves, ['assign ' + T_DINNER, 'reload'], when);
+    // The reload leaves no handoff, though the thread's was taken back.
+    L.pagehide();
+    assert.equal(st.session.has('pneu:from'), false);
+    assert.equal(JSON.parse(st.session.get('pneu:flash')).undo.id, 'ab1');
+  }
+});
+
+test('a tap that takes a reload\'s place leaves it waiting', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.controllerchange();
+  L.tapRow(DINNER);
+  await advance(st, 10000);
+  assert.deepEqual(L.moves, ['reload', 'assign ' + T_DINNER, 'reload']);
+});
+
+test('a page back at the front has stayed: it checks in, its stream goes on, its rows act', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.tapRow(DINNER);
+  await advance(st, 300);
+  L.hide();
+  const n = L.checkins(), s = L.streams.length;
+  L.show();
+  await flush();
+  assert.equal(st.session.has('pneu:from'), false);
+  assert.equal(L.checkins(), n + 1);
+  assert.equal(L.streams.length, s + 1);
+  await L.hold(BUILD);
+  assert.equal(L.sheet().note, '');
+  // The old ten seconds end nothing of a tap made since.
+  L.tap('Cancel');
+  await flush();
+  await advance(st, 5000);
+  L.tapRow(BUILD);
+  await advance(st, 6000);
+  assert.equal(handoff(st).thread, urls(st)[1]);
+});
+
+test('a first check-in that a reload got ahead of is made once the page has stayed', async () => {
+  const st = acting();
+  const L = launch(st);
+  await flush();
+  L.controllerchange();
+  L.frame();
+  await flush();
+  assert.equal(L.checkins(), 0);
+  await advance(st, 10000);
+  L.frame();
+  await flush();
+  assert.deepEqual([L.moves, L.checkins(), L.streams.length], [['reload'], 1, 1]);
+});
+
+test('whether there is a connection is looked at as the page leaves', async () => {
+  for (const head of ['throw', answer(200, 'text/html', '')]) {
+    const st = acting();
+    const L = await launched(st);
+    const write = holdPost(st);
+    await L.act(BUILD, 'Archive');
+    await advance(st, 200);
+    L.tapRow(DINNER);
+    assert.deepEqual(L.heads(), []);
+    st.head = () => head;
+    without(st, '/phone/checkin');
+    L.hello();
+    await advance(st, 1900);
+    await write.go();
+    assert.deepEqual(L.heads(), [T_DINNER]);
+    assert.deepEqual([L.moves, L.toast()], head === 'throw' ? [[], NO_THREAD] : [['assign ' + T_DINNER], null]);
+  }
+  // The tap's own 200 stands, whatever a check-in says after.
+  const [st, L] = await doubtful['no answer']();
+  const write = holdPost(st);
+  L.link('/starred');
+  await flush();
+  assert.deepEqual(L.moves, ['assign /starred']);
+  await write.go();
+});
+
+test('a connection heard of before the page left the front says nothing on its return', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const open1 = deferred();
+  L.hide();
+  st.hooks.open = () => open1.promise;
+  st.head = () => 'throw';
+  L.show();
+  L.tapRow(DINNER);
+  await flush();
+  assert.deepEqual([L.heads(), L.moves, L.toast()], [[T_DINNER], [], NO_THREAD]);
+  open1.resolve();
+  await flush();
+
+  // Nor does an answer to the check-in sent before it.
+  const b = acting();
+  const K = await launched(b);
+  b.change((d) => { d.rows.pop(); });
+  const first = holdFetch(b, '/phone/checkin'), snap = holdFetch(b, '/phone/snapshot');
+  K.hello();
+  await flush();
+  K.hide();
+  K.show();
+  b.head = never;
+  await first.go();
+  assert.equal(K.snapshots(), 2);
+  K.tapRow(DINNER);
+  assert.deepEqual([K.heads(), K.moves], [[T_DINNER], []]);
+  await snap.go();
+});
+
+test('a tap\'s two seconds are the clock\'s, whichever timer has run', async () => {
+  // Its HEAD's answer after them.
+  let [st, L] = await doubtful['the phone says so']();
+  const d = deferred();
+  st.head = () => d.promise.then(() => answer(200, 'text/html', ''));
+  L.tapRow(DINNER);
+  await flush();
+  st.clock += 2000;
+  d.resolve();
+  await flush();
+  assert.deepEqual([L.moves, L.toast()], [[], NO_THREAD]);
+  // A write's end after them.
+  st = acting();
+  L = await launched(st);
+  const write = holdPost(st);
+  await L.act(BUILD, 'Archive');
+  await advance(st, 200);
+  L.tapRow(DINNER);
+  await flush();
+  st.clock += 2000;
+  await write.go();
+  assert.deepEqual([L.moves, L.toast()], [[], SAVING]);
+});
+
+test('a tap an Erase outlasts says so', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const d = deferred();
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete') ? d.promise : undefined);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  L.tapRow(DINNER);
+  await advance(st, 2000);
+  assert.deepEqual([L.moves, L.toast()], [[], NOT_ERASED]);
+  d.resolve();
+  await flush();
+  assert.deepEqual(L.moves, []);
+});
+
+test('an answer that comes after its fetch\'s bound by the clock is none', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const check = holdFetch(st, '/phone/checkin');
+  L.hello();
+  await flush();
+  st.clock += FETCH_MS;
+  await check.go();
+  assert.equal(L.sync(), 'offline');
+});
+
+test('the handoff names the threads under the row in the list tapped, whatever came since', async () => {
+  for (const how of ['a refresh', 'an Erase']) {
+    const [st, L] = await doubtful['the phone says so']();
+    const next = urls(st).slice(1);
+    const d = deferred();
+    st.head = () => d.promise.then(() => answer(200, 'text/html', ''));
+    L.tapRow(DINNER);
+    await flush();
+    if (how === 'a refresh') {
+      st.change((x) => { x.rows.splice(1, 1); });
+      L.hello();
+    } else {
+      // Asked for before the tap was: its question's Erase is a click.
+      for (const f of L.byId['erase-yes'].on.click) f.f({});
+    }
+    await flush();
+    assert.equal(L.subjects().length, how === 'a refresh' ? 3 : 0);
+    d.resolve();
+    await flush();
+    assert.deepEqual(handoff(st), { list: '/phone/app/', thread: T_DINNER, at: NOW, next }, how);
+  }
+});
+
+test('a handoff taken back is left again, stamped as the page hides', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.tapRow(DINNER);
+  await advance(st, 45000);
+  assert.equal(st.session.has('pneu:from'), false);
+  L.pagehide();
+  assert.deepEqual([handoff(st).at, handoff(st).next], [NOW + 45000, urls(st).slice(1)]);
+  L.pageshow(true);
+  assert.equal(st.session.has('pneu:from'), false);
+});
+
+test('between a finger\'s lift and its click nothing is redrawn and nothing reloads', async () => {
+  // Another row's gap closes under the finger.
+  let st = acting();
+  let L = await launched(st);
+  await L.act(BUILD, 'Archive');
+  const li = L.row(DINNER), a = li.children[0];
+  L.touch('touchstart', 1);
+  await advance(st, 300);
+  L.touch('touchend', 0);
+  await flush();
+  assert.equal(L.row(DINNER), li);
+  a.dispatch('click', { detail: 1 });
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+  await flush();
+  assert.deepEqual(L.subjects(), [DINNER, MANY, OLD]);
+  // A new worker came under it.
+  st = acting();
+  L = await launched(st);
+  const b = L.row(DINNER).children[0];
+  L.touch('touchstart', 1);
+  L.controllerchange();
+  L.touch('touchend', 0);
+  await flush();
+  assert.deepEqual(L.moves, []);
+  b.dispatch('click', { detail: 1 });
+  await flush();
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+  // Either may come in between as well.
+  st = acting();
+  L = await launched(st);
+  const c = L.row(DINNER);
+  L.touch('touchstart', 1);
+  L.touch('touchend', 0);
+  L.controllerchange();
+  st.change((d) => { d.rows[0].snip = 'Changed'; });
+  L.hello();
+  await flush();
+  assert.deepEqual([L.moves, L.row(DINNER) === c], [[], true]);
+  c.children[0].dispatch('click', { detail: 1 });
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+  // With no click, both follow a moment later; with one that goes nowhere,
+  // once it has run; a touch taken away has none to wait for.
+  for (const how of ['none', 'nowhere', 'cancelled']) {
+    st = acting();
+    L = await launched(st);
+    L.touch('touchstart', 1);
+    st.change((d) => { d.rows.shift(); });
+    L.hello();
+    await flush();
+    L.touch(how === 'cancelled' ? 'touchcancel' : 'touchend', 0);
+    if (how === 'nowhere') L.click('note');
+    await flush();
+    assert.equal(L.subjects().length, how === 'none' ? 4 : 3, how);
+    await advance(st, 100);
+    assert.equal(L.subjects().length, 3, how);
+  }
+});
+
+test('a record older than what was shown stays so though the store couldn\'t be read when the server spoke', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  let shut = true;
+  st.hooks.open = () => (shut ? 'fail' : undefined);
+  await advance(st, 1000);
+  assert.deepEqual([L.subjects(), L.copy()], [[BUILD, MANY, OLD], 'proved']);
+  assert.match(said(L), /not saved on this phone/);
+  shut = false;
+  offline(st);
+  L.hide();
+  L.show();
+  await flush();
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+});
+
+test('a check-in asked for is owed until one adopts: after a 502, and with no rows after a 503', async () => {
+  let st = acting();
+  let L = await launched(st);
+  st.change((d) => { d.rows.shift(); });
+  let heal = bad(st, '/phone/checkin', answer(502, 'text/plain', ''));
+  L.stream().say('view', { epoch: 'e1', gen: 9, threads: [] });
+  await advance(st, 500);
+  assert.deepEqual([L.subjects(), L.sync()], [ALL, 'failed']);
+  heal();
+  await advance(st, 1000);
+  assert.deepEqual([L.subjects(), L.copy()], [[BUILD, MANY, OLD], 'proved']);
+  let n = L.checkins();
+  await advance(st, 300000);
+  assert.equal(L.checkins(), n);
+
+  st = acting();
+  heal = bad(st, '/phone/snapshot', answer(503, 'text/plain', ''));
+  L = await launched(st);
+  assert.deepEqual([L.subjects(), L.sync()], [[], 'failed']);
+  heal();
+  await advance(st, 1000);
+  assert.deepEqual([L.subjects(), L.copy()], [ALL, 'proved']);
+  n = L.checkins();
+  await advance(st, 300000);
+  assert.equal(L.checkins(), n);
+});
+
+test('bytes dropped as they are let go of are owed again', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.touch('touchstart', 1);
+  st.change((d) => { d.rows.shift(); });
+  L.hello();
+  await flush();
+  const n = L.checkins();
+  // Another window erased: what waited goes, and nothing is stored.
+  st.idb.delete('copy');
+  st.idb.set('erase', 7);
+  L.touch('touchend', 0);
+  await advance(st, 1100);
+  assert.equal(L.checkins(), n + 1);
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+});
+
+test('a check-in whose rows won\'t build has adopted nothing, and another is owed', async () => {
+  const st = acting();
+  stored(st);
+  let broken = true;
+  st.hooks.create = () => { if (broken) throw new Error('no element'); };
+  const L = await launched(st);
+  assert.deepEqual(L.subjects(), []);
+  broken = false;
+  await advance(st, 1000);
+  assert.deepEqual([L.subjects(), L.copy()], [ALL, 'proved']);
+});
+
+test('once a snapshot has come only its own sum vouches, not the check-in\'s before it', async () => {
+  const st = acting();
+  const L = await launched(st);
+  st.change((d) => { d.rows[1].subject = 'B'; });
+  const named = st.snap;
+  const snap = holdFetch(st, '/phone/checkin');
+  L.hello();
+  await flush();
+  st.change((d) => { d.rows[1].subject = 'C'; });
+  const body = holdFetch(st, '/phone/snapshot');
+  await snap.go();
+  st.idb.set('copy', rec(named, st.clock));
+  await body.go();
+  assert.deepEqual([L.subjects()[1], L.copy()], ['B', 'stored']);
+  await advance(st, 1000);
+  assert.deepEqual([L.subjects()[1], L.copy()], ['C', 'proved']);
+});
+
+test('each account a Sync queued has its own sixty seconds', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.hello();
+  await flush();
+  let queued = ['work'];
+  st.hooks.post = (url) => (url === '/sync' ? tagBody({ ok: true, queued }) : undefined);
+  L.control('resync');
+  await advance(st, 45000);
+  queued = ['personal'];
+  L.control('resync');
+  await flush();
+  assert.equal(said(L), 'Checking work, personal for mail…');
+  L.stream().say('sync', { account: 'personal', op: 'pull' });
+  assert.equal(said(L), 'Checking work for mail…');
+  await advance(st, 14999);
+  assert.equal(said(L), 'Checking work for mail…');
+  await advance(st, 1);
+  assert.match(said(L), /^Updated /);
+  // The other way about: the later one goes on past the first's end.
+  queued = ['work'];
+  L.control('resync');
+  await advance(st, 45000);
+  queued = ['personal'];
+  L.control('resync');
+  await advance(st, 15000);
+  assert.equal(said(L), 'Checking personal for mail…');
+  await advance(st, 45000);
+  assert.match(said(L), /^Updated /);
+});
+
+test('a Sync the server took says what it checks, and checks in, though the last check-in found no connection', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const heal = without(st, '/phone/checkin');
+  L.hello();
+  await flush();
+  assert.match(said(L), /no connection/);
+  heal();
+  const check = holdFetch(st, '/phone/checkin');
+  L.control('resync');
+  await flush();
+  assert.equal(said(L), CHECKING_MAIL);
+  await check.go();
+  assert.deepEqual([said(L), L.sync()], [CHECKING_MAIL, 'ok']);
+});
+
+test('a retired page names no account a Sync was checking', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.control('resync');
+  await flush();
+  // A finger down, so the page stays to be looked at.
+  L.touch('touchstart', 1);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  assert.doesNotMatch(said(L), /personal|work|for mail/);
+  await advance(st, 120000);
+  assert.doesNotMatch(said(L), /personal|work|for mail/);
+});
+
+test('new bytes from a refresh whose check-in went out before the page hid don\'t vouch', async () => {
+  const st = acting();
+  const L = await launched(st);
+  st.change((d) => { d.rows[1].subject = 'Changed'; });
+  const snap = holdFetch(st, '/phone/snapshot');
+  L.hello();
+  await flush();
+  L.hide();
+  const second = holdFetch(st, '/phone/checkin');
+  L.show();
+  await snap.go();
+  assert.equal(L.subjects()[1], 'Changed');
+  await L.hold(DINNER);
+  assert.equal(L.sheet().note, 'Checking with the server…');
+  await second.go();
+  assert.equal(L.sheet().note, '');
+});
+
+test('a stored record that waited under a finger is neither vouched for nor proved once it is let go', async () => {
+  const st = acting();
+  const L = await launched(st);
+  st.idb.set('copy', rec(elsewhereText('Elsewhere'), NOW));
+  offline(st);
+  L.touch('touchstart', 1);
+  L.hello();
+  await flush();
+  assert.equal(L.subjects()[1], BUILD);
+  L.touch('touchend', 0);
+  await advance(st, 100);
+  assert.deepEqual([L.subjects()[1], L.copy()], ['Elsewhere', 'stored']);
+  await L.hold('Elsewhere');
+  assert.equal(L.sheet().note, 'Not checked with the server: it needs a connection.');
 });

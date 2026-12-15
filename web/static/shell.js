@@ -221,104 +221,170 @@
     });
   }
 
-  // The page moves (a reload on a new controller, retiring's move to /,
-  // or where a tap asked to go, want) once, and only with no finger down:
-  // a touch in progress waits for its end. Retiring drops what was still
-  // waiting, and sets its own move only once everything before it is
-  // done. A redraw of the rows waits for the finger the same way
-  // (present, release).
-  var fingers = 0, next = null, moving = false;
+  // The one way off the page. want is where the latest tap asked to go,
+  // next a move of the page's own (a reload on a new controller,
+  // retiring's move to /), and going the way out asked of the browser,
+  // from then until the page has gone or is known to have stayed (stay).
+  // move asks for one when nothing holds it: no finger down, and but for
+  // retiring no lift whose click may be to come, write out, Erase under
+  // way or sheet open. A tap goes before the page's own move, and takes
+  // the place of whatever the page is leaving for; next waits for the page
+  // to have stayed. Retiring drops a tap waiting, and sets its own move
+  // only once everything before it is done.
+  var SAVING = 'Still saving. Try again in a moment.', ERASING = 'Still erasing. Try again in a moment.';
+  var fingers = 0, lifting = 0, next = null, want = null, going = null;
   function move() {
-    if (!next && !want || fingers > 0 || moving) return;
-    // All but retiring waits for a write's answer, an Erase and an open
-    // sheet, and a tap's own for the server's word on what it names.
-    if (!retiring && (asks !== ends || eraseState === 'erasing' || acts && acts.holding() || want && (!want.ok || lifting))) return;
-    moving = true;
-    if (want) depart(want);
-    else next();
-  }
-  // A finger that lifts may be about to say where else to go: with a tap
-  // waiting, its click, which comes just after, is waited for.
-  var LIFT_MS = 100, lifting = 0;
-  function touches(e) {
-    fingers = e.touches ? e.touches.length : 0;
-    if (want && fingers === 0) {
-      clearTimeout(lifting);
-      lifting = setTimeout(function () {
-        lifting = 0;
-        move();
-      }, LIFT_MS);
+    if (fingers > 0 || !want && (!next || going)) return;
+    if (!retiring) {
+      var busy = asks !== ends ? SAVING : eraseState === 'erasing' ? ERASING : '';
+      if (want && busy) want.busy = busy;
+      if (want && late(want)) return;
+      if (busy || lifting || acts && acts.holding()) return;
     }
-    if (fingers === 0) ease();
-    move();
+    if (want) {
+      if (want.out) return;
+      if (want.sure || connected()) depart(want);
+      else probe(want);
+      return;
+    }
+    var f = next;
+    next = null;
+    leave({ line: 'Reloading…', again: f, hid: false }, null, f);
   }
-  ['touchstart', 'touchend', 'touchcancel'].forEach(function (t) {
-    window.addEventListener(t, touches, { capture: true, passive: true });
-  });
-  // Any later click, a held row's lift included, drops a tap waiting.
-  window.addEventListener('click', function () {
-    want = null;
+
+  // A finger that lifts may be about to say where to go, or what to do:
+  // its click comes just after, and until it has run, or LIFT_MS have
+  // passed without one, nothing is drawn again and nothing leaves. A touch
+  // the browser took away has none. Any click drops a tap waiting.
+  var LIFT_MS = 100;
+  function settle(ms) {
+    clearTimeout(lifting);
+    lifting = setTimeout(function () {
+      lifting = 0;
+      ease();
+      move();
+    }, ms);
+  }
+  function settled() {
     clearTimeout(lifting);
     lifting = 0;
+    ease();
+  }
+  ['touchstart', 'touchend', 'touchcancel'].forEach(function (t) {
+    window.addEventListener(t, function (e) {
+      fingers = e.touches ? e.touches.length : 0;
+      if (fingers > 0) return;
+      if (t === 'touchend' && !retiring) {
+        settle(LIFT_MS);
+        return;
+      }
+      settled();
+      move();
+    }, { capture: true, passive: true });
+  });
+  window.addEventListener('click', function () {
+    want = null;
+    settle(0);
   }, true);
 
-  // Every tap that leaves goes through go. want is the latest one's, {to,
-  // thread (or it names a list), ok (nothing is left to ask the server)}:
-  // it waits GO_MS at most for the writes out, then the page stays. A
-  // Home Screen app that fails to load a page has no way back, so with no
-  // answer of pneu's to the latest check-in (heard) the page is first
-  // asked for with a HEAD. A later tap takes its place, and the page
-  // leaving the front drops it.
-  var GO_MS = 2000, GONE_MS = 1000;
-  var want = null, left = null, heard = false;
+  // Every tap that leaves goes through go. want is {to, thread (or it
+  // names a list), line (what it says with no connection), under (the
+  // threads from it down in the list tapped), until, busy (what it last
+  // waited for), out (a HEAD is), sure (a HEAD said it is there)}. It
+  // waits GO_MS at most, then the page stays. A Home Screen app that fails
+  // to load a page has no way back, so when nothing says there is a
+  // connection, as the tap comes or as the page would leave, the page is
+  // first asked for with a HEAD. A later tap takes its place, and the page
+  // leaving the front drops it. heard: the latest check-in was answered by
+  // pneu, since the page last came to the front.
+  var GO_MS = 2000, heard = false;
+  function connected() { return heard && navigator.onLine !== false; }
   function go(to, thread, line) {
-    if (retiring || moving) return;
-    var w = want = { to: to, thread: thread, ok: heard && navigator.onLine !== false };
-    if (!w.ok) {
-      acts.there(to, GO_MS).then(function (how) {
-        if (want !== w) return;
-        if (how === 'yes' || how === 'no' && !thread) {
-          w.ok = true;
-          move();
-          return;
-        }
-        want = null;
-        acts.say(how === 'no' ? "That thread isn't there any more." : line, 'error');
-        if (how === 'no') checkIn();
-        move();
-      });
-    }
-    setTimeout(function () {
-      if (want !== w || !w.ok) return;
-      want = null;
-      if (asks !== ends) acts.say('Still saving. Try again in a moment.');
-      move();
-    }, GO_MS);
+    if (retiring) return;
+    var doc = thread ? list.marked(shown ? shown.doc : null, marks) : null, under = doc ? doc.rows.map(function (r) { return r.url; }) : [];
+    var w = want = { to: to, thread: thread, line: line, under: under.slice(Math.max(0, under.indexOf(to))), until: 0, busy: '', out: false, sure: false };
+    bound(w);
+    settled();
+    if (connected()) move();
+    else probe(w);
+  }
+  function bound(w) {
+    w.until = Date.now() + GO_MS;
+    setTimeout(function () { late(w); }, GO_MS);
+  }
+  // late drops w once its time is up by the clock, and says what it
+  // waited for; with a HEAD out that answer's own bound does.
+  function late(w) {
+    if (want !== w || w.out || Date.now() < w.until) return false;
+    want = null;
+    if (w.busy) acts.say(w.busy);
     move();
+    return true;
+  }
+  function probe(w) {
+    w.out = true;
+    bound(w);
+    acts.there(w.to, GO_MS).then(function (how) {
+      if (want !== w) return;
+      w.out = false;
+      if (how === 'yes' || how === 'no' && !w.thread) {
+        w.sure = true;
+        move();
+        return;
+      }
+      want = null;
+      acts.say(how === 'no' ? "That thread isn't there any more." : w.line, 'error');
+      if (how === 'no') checkIn();
+      move();
+    });
   }
 
   // depart leaves for w, a thread's with the handoff its page claims
-  // (tri.handoff): the list, and the threads under the row as drawn. The
-  // page may still be here a moment later: the load failed, or is slow.
-  // What was left for the next document is then taken back, and left
-  // again if this one hides after all (pagehide).
+  // (tri.handoff). left is what this page left for a thread, {w, from (as
+  // it was last written)}: taken back once the page has stayed, and left
+  // again if it hides after all, for it was only slow (pagehide).
+  var left = null;
+  function handoff(w) {
+    var h = w.thread && tri.handoff(tri.SHELL_PATH, w.under, w.to, Date.now());
+    return h ? JSON.stringify(h) : '';
+  }
   function depart(w) {
     want = null;
-    left = { from: '' };
-    var mine = left;
-    if (w.thread) {
-      var doc = list.marked(shown ? shown.doc : null, marks), under = doc ? doc.rows.map(function (r) { return r.url; }) : [];
-      var h = tri.handoff(tri.SHELL_PATH, under.slice(Math.max(0, under.indexOf(w.to))), w.to, Date.now());
-      if (h) mine.from = JSON.stringify(h);
-    }
-    acts.leaving(mine.from);
-    location.assign(w.to);
+    leave({ line: w.thread ? 'Opening the thread…' : 'Opening the list…', again: null, hid: false }, { w: w, from: handoff(w) }, function () { location.assign(w.to); });
+  }
+
+  // leave begins going, {line (what a row says meanwhile), again (the
+  // page's own move, to be asked for anew), hid (the page has left the
+  // front since)}, in place of one before it. Until the page has gone or
+  // stayed no write, Erase or reload begins; check-ins and the stream go
+  // on. It has stayed when it is back at the front, or STAY_MS later if
+  // still there: a tunnel can take seconds. Then what was held off
+  // resumes: a move of its own, a return or a first frame passed over
+  // (missed). The browser drops a move made as the page hides, so its own
+  // is asked for again on a return; and a tap that takes its place leaves
+  // it waiting.
+  var STAY_MS = 10000, missed = false;
+  function leave(g, l, f) {
+    var was = left ? left.from : '';
+    if (going && !next) next = going.again;
+    going = g;
+    left = l;
+    if (acts) acts.leaving(l ? l.from : '', was);
+    say();
+    f();
     setTimeout(function () {
-      if (left !== mine) return;
-      moving = false;
-      acts.stayed(mine.from);
-      move();
-    }, GONE_MS);
+      if (going === g && document.visibilityState === 'visible') stay(false);
+    }, STAY_MS);
+  }
+  function stay(returned) {
+    var g = going;
+    going = null;
+    if (returned && !next) next = g.again;
+    move();
+    if (going) return;
+    if (acts) acts.stayed(left ? left.from : '');
+    say();
+    if (missed && !returned) resume();
   }
 
   // tapped is every click on a link of the page: a row's goes to its
@@ -354,10 +420,7 @@
       // build in between leaves this older page until the next navigation.
       if (!had) { had = true; return; }
       if (retiring) return;
-      next = function () {
-        if (acts) acts.leaving();
-        location.reload();
-      };
+      next = function () { location.reload(); };
       move();
     });
     registering = police().then(function () {
@@ -399,7 +462,11 @@
   // of the record known to be older than what was shown: what the store
   // held before the server's word for other bytes (adopt). It is never
   // drawn over them, and is known so until the store holds other bytes.
-  var marks = [], asks = 0, ends = 0, unsettled = false, older = null;
+  // kept is the sum of the record the store held when last read or written,
+  // null for none, for when it can't be read. due: a check-in was asked
+  // for, or what one gave was let go of, and none since has adopted
+  // anything (owe).
+  var marks = [], asks = 0, ends = 0, unsettled = false, older = null, kept = null, due = false;
   // drawn is the doc last put on the page, marks applied; items its rows,
   // [{li, row}]. owed: marks have changed since, and the rows are to be
   // drawn again once nothing holds. leaving are the rows closing their
@@ -452,9 +519,9 @@
   }
 
   // held: something is under way that new rows would take away: a finger
-  // down, a sheet or the chooser, the erase question, a row leaving.
+  // down or its click to come, a sheet or the chooser, the erase question, a row leaving.
   function held() {
-    return fingers > 0 || asking || leaving.length > 0 || !!acts && acts.holding();
+    return fingers > 0 || lifting !== 0 || asking || leaving.length > 0 || !!acts && acts.holding();
   }
 
   // ease: a hold may have ended. Looked at once the event that ended it
@@ -595,11 +662,11 @@
   // brings here, take the new proof at once, and stay stored if they were;
   // the marks over them end, and the rows are drawn again once nothing
   // holds. What waited is dropped, but a complete copy never for a
-  // partial.
+  // partial. False when it was neither drawn nor set waiting.
   function present(copy, by) {
-    if (retiring) return;
+    if (retiring) return false;
     if (same(copy, shown)) {
-      if (!list.fresh(copy.at, Date.now())) return;
+      if (!list.fresh(copy.at, Date.now())) return false;
       if (shown.stored && !copy.stored) {
         copy = { text: copy.text, doc: copy.doc, sum: copy.sum, complete: copy.complete, stored: true, at: copy.at, saved: false, gen: copy.gen };
       }
@@ -613,23 +680,25 @@
         redraw();
       }
       say();
-      return;
+      return true;
     }
     if (held()) {
       waiting = { copy: copy, ok: by !== null, by: by };
-      return;
+      return true;
     }
-    paint(copy, by !== null, by);
+    return paint(copy, by !== null, by);
   }
 
-  // adopt presents copy as the server's word, given to the refresh c.
-  // Unless the store holds those bytes too (kept), the record c read before
-  // its check-in is older than they are, if it isn't what is drawn or
-  // waits.
-  function adopt(copy, c, kept) {
-    present(copy, c.front);
-    if (kept) older = null;
-    else if (c.copy && !same(c.copy, target())) older = c.copy.sum;
+  // adopt presents copy as the server's word, given to the refresh c, and
+  // with it nothing is due. Unless the store holds those bytes too
+  // (saved), the record it last held is older than they are, if it isn't
+  // what is drawn or waits.
+  function adopt(copy, c, saved) {
+    if (present(copy, c.front)) due = false;
+    if (saved) {
+      older = null;
+      kept = copy.sum;
+    } else if (kept !== null && (!target() || kept !== target().sum)) older = kept;
   }
 
   // clear takes the rows away at once, a finger or not: what an erase, a
@@ -677,13 +746,10 @@
     confirm(w.copy.gen).then(function (how) {
       if (waiting !== w || held() || retiring) return;
       expire(Date.now());
-      if (waiting !== w) return owe();
-      if (how === 'moved') {
-        waiting = null;
-        fly(function () { return refresh(false); });
-        return;
-      }
-      if (!paint(w.copy, w.ok, w.by)) waiting = null;
+      // Whatever becomes of it but its drawing as the server's last word.
+      if (waiting !== w || how === 'moved' || !paint(w.copy, w.ok, w.by) || !w.ok) due = true;
+      if (waiting === w) waiting = null;
+      if (how === 'moved') fly(function () { return refresh(false); });
       owe();
     });
   }
@@ -724,6 +790,7 @@
       if (ep !== epoch || retiring) return r;
       var moved = seenErase !== null && r.at !== seenErase;
       seenErase = r.at;
+      kept = r.copy ? r.copy.sum : null;
       if (moved) {
         if (shown || waiting) clear();
         unsettled = false;
@@ -795,19 +862,18 @@
     move();
   }
 
-  // owe: while what is drawn isn't what the server last said, marks and
-  // all, and nothing that is waits, another check-in is owed, asked at the
-  // end of every refresh and as what waited is drawn. It comes after a
-  // quiet second, each in a row twice as long after as the last, a minute
-  // at most. With no connection or the page hidden, the next return or
-  // hello is it; a write out asks as it ends; and an Erase has ended all
-  // that could be adopted.
+  // owe: while a check-in is due, rows or none, another is asked for at
+  // the end of every refresh and as what waited is let go: one that a 502
+  // answered is no answer. It comes after a quiet second, each in a row
+  // twice as long after as the last, a minute at most. With no connection
+  // or the page hidden, the next return or hello is it; a write out asks
+  // as it ends; and an Erase has ended all that could be adopted.
   function owe() {
-    if (!unsettled && (!shown || proved)) {
+    if (!due) {
       wait = QUIET_MS;
       return;
     }
-    if (waiting && waiting.ok || !first || inFlight || quiet !== null || asks !== ends || retiring || eraseState !== null ||
+    if (!first || inFlight || quiet !== null || asks !== ends || retiring || eraseState !== null ||
       status === 'offline' || document.visibilityState !== 'visible') return;
     soon(wait);
     wait = Math.min(2 * wait, QUIET_MOST_MS);
@@ -820,13 +886,14 @@
     say();
   }
 
-  // settle ends a refresh whose write found the store changed under it
+  // resettle ends a refresh whose write found the store changed under it
   // (another window stored, renewed or erased): what the store now holds
-  // is drawn, proved only when its bytes are ones the server just vouched
-  // for (sums).
-  function settle(c, sums) {
+  // is drawn, proved only when its bytes are the ones the server just
+  // vouched for (sum, null for none): a snapshot's once one has come,
+  // else the check-in's.
+  function resettle(c, sum) {
     return load(c.ep).then(function (r) {
-      if (live(c) && r.copy && sums.indexOf(r.copy.sum) >= 0) {
+      if (live(c) && r.copy && r.copy.sum === sum) {
         failed = null;
         adopt(storedOf(r.copy, r.at), c, true);
       }
@@ -854,7 +921,7 @@
     var fromMemory = function () {
       return confirm(c.at).then(function (how) {
         if (!live(c)) return ended();
-        if (how === 'moved') return settle(c, [snap.sum]);
+        if (how === 'moved') return resettle(c, snap.sum);
         status = 'ok';
         failed = complete ? null : snap.doc.failed.slice();
         failedBy = c.front;
@@ -866,7 +933,7 @@
     if (!complete || c.at === null || !c.write) return fromMemory();
     return list.store({ text: snap.text, proved: now, sum: snap.sum }, c.at, c.raw).then(function (how) {
       if (!live(c)) return ended();
-      if (how !== 'stored') return settle(c, [snap.sum, c.hash]);
+      if (how !== 'stored') return resettle(c, snap.sum);
       failed = null;
       status = 'ok';
       adopt(storedOf({ text: snap.text, doc: snap.doc, sum: snap.sum, proved: now }, c.at), c, true);
@@ -902,14 +969,14 @@
         var now = Date.now();
         return list.renew(c.raw, now, c.at).then(function (ok) {
           if (!live(c)) return ended();
-          if (!ok) return settle(c, [c.hash]);
+          if (!ok) return resettle(c, c.hash);
           failed = null;
           status = 'ok';
           adopt(storedOf({ text: c.copy.text, doc: c.copy.doc, sum: c.copy.sum, proved: now }, c.at), c, true);
         }, function () {
           return confirm(c.at).then(function (how) {
             if (!live(c)) return ended();
-            if (how === 'moved') return settle(c, [c.hash]);
+            if (how === 'moved') return resettle(c, c.hash);
             failed = null;
             status = 'ok';
             var m = storedOf(c.copy, c.at);
@@ -1014,9 +1081,10 @@
 
   // ask fetches url as the check-in does, and reads what readAnswer
   // needs: with max, the body of a 200, read to max bytes and no further.
-  // The whole of it, the body included, ends within FETCH_MS.
+  // The whole of it, the body included, ends within FETCH_MS, by the clock
+  // too: a page that was suspended can hear an answer before its timer.
   function ask(url, headers, max) {
-    var ctl = new AbortController();
+    var ctl = new AbortController(), until = Date.now() + FETCH_MS;
     var timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);
     return fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers, signal: ctl.signal }).then(function (res) {
       var seen = { type: res.type, redirected: res.redirected, status: res.status, instance: res.headers.get('Pneu-Instance'),
@@ -1037,6 +1105,7 @@
       });
     }).then(function (seen) {
       clearTimeout(timer);
+      if (Date.now() >= until) throw new Error('too late');
       return seen;
     }, function (e) {
       clearTimeout(timer);
@@ -1097,7 +1166,7 @@
       if (d === 'record' && c.at !== null) {
         return list.recordMark(answer.reset, c.at).then(function (ok) {
           if (retiring) return null;
-          if (!ok) return settle(c, []);
+          if (!ok) return resettle(c, null);
           current();
           c.hash = answer.snapshot;
           c.write = true;
@@ -1131,7 +1200,7 @@
     say();
     return ask(CHECKIN, {}, MAX_ANSWER).then(function (seen) {
       var answer = readAnswer(seen);
-      heard = fromPneu(seen);
+      heard = fromPneu(seen) && c.front === fronts;
       if (answer !== GONE) return act(answer, false, c);
       return ask(SHELL_WORKER[0], { 'Service-Worker': 'script' }, 0).then(function (w) {
         return act(answer, workerGone(w), c);
@@ -1185,12 +1254,21 @@
     });
   }
   function checkIn() {
+    due = true;
     if (flown && !dispatched) return;
     fly(function () {
       flown = true;
       root.removeAttribute('data-checkin');
       return refresh(true);
     });
+  }
+
+  // reached: pneu answered something other than a check-in. With none to
+  // the latest of those, that is there being a connection again.
+  function reached() {
+    if (status !== 'offline') return;
+    status = 'checking';
+    checkIn();
   }
 
   // The first check-in is after the first paint, once: after a frame, as
@@ -1202,20 +1280,30 @@
   function afterFrame() {
     requestAnimationFrame(function () {
       setTimeout(function () {
-        if (first || moving) return;
+        if (first) return;
+        if (going) {
+          missed = true;
+          return;
+        }
         first = true;
         checkIn();
         if (!retiring) acts.shown();
       }, 0);
     });
   }
-  // A page on its way out does none of it: what is left in hand is for
-  // the document that follows.
+  // A page on its way out does none of it yet: what is left in hand is
+  // for the document that follows. Back from having left the front, it
+  // has stayed.
   function back() {
     if (!els) return;
     returns++;
-    move();
-    if (moving) return;
+    if (going && going.hid) stay(true);
+    else move();
+    if (going) missed = true;
+    else resume();
+  }
+  function resume() {
+    missed = false;
     ticking();
     rest();
     if (first) checkIn();
@@ -1224,15 +1312,20 @@
   }
 
   // away: the page has left the front. Nothing drawn is vouched for until
-  // a refresh begun after its return says so, a row leaving is gone, and a
-  // finger whose lift is never heard of holds nothing.
+  // a refresh begun after its return says so, nor is there known to be a
+  // connection; a row leaving is gone, and a finger whose lift or click is
+  // never heard of holds nothing.
   function away() {
     fronts++;
     vouched = false;
+    heard = false;
     fingers = 0;
+    clearTimeout(lifting);
+    lifting = 0;
     want = null;
     leaving.slice().forEach(function (done) { done(); });
     move();
+    if (going) going.hid = true;
     if (!acts) return;
     acts.away();
     acts.changed();
@@ -1264,6 +1357,10 @@
   // question held a redraw that may be owed, and no longer does.
   function erase() {
     if (eraseState === 'erasing' || retiring) return;
+    if (going) {
+      acts.say(going.line);
+      return;
+    }
     eraseState = 'erasing';
     asking = false;
     epoch++;
@@ -1295,10 +1392,10 @@
       rows: function () { return items; },
       stands: stillDrawn,
       state: function () {
-        return { erased: eraseState !== null, vouched: vouched, checking: checking(),
+        return { erased: eraseState !== null, going: going ? going.line : '', vouched: vouched, checking: checking(),
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
-      mark: mark, unmark: unmark, was: was, asked: wrote, ended: answered, ease: ease, checkIn: checkIn, visit: visit,
+      mark: mark, unmark: unmark, was: was, asked: wrote, ended: answered, ease: ease, checkIn: checkIn, visit: visit, reached: reached,
       said: say,
     });
     els.erase.addEventListener('click', function () {
@@ -1339,17 +1436,19 @@
   else show();
   window.addEventListener('pagehide', function () {
     keepPlace();
-    if (left && !moving) acts.leaving(left.from);
+    if (left && !going) {
+      left.from = handoff(left.w);
+      acts.leaving(left.from, '');
+    }
     away();
   });
-  // A page brought back whole is still here whatever move it had begun: a
-  // browser drops one made as the page hides.
+  // A page brought back whole had gone: what it left then is claimed, or
+  // isn't wanted.
   window.addEventListener('pageshow', function (e) {
     if (!e.persisted) return;
-    moving = false;
-    if (left) acts.stayed(left.from);
-    left = null;
+    if (left && !going) acts.stayed(left.from);
     back();
+    if (!going) left = null;
   });
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') back();

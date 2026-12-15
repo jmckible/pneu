@@ -333,8 +333,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   store can't take it or the mark isn't recorded, which the line says).
   The copy is that snapshot's bytes under `copy` (`{text, proved, sum}`,
   nothing else), beside `erase`, the erase generation, and `reset`, the
-  mark; no other key. sessionStorage holds only the three the online
-  pages share (the undo stack, a toast in hand, the last sync's time),
+  mark; no other key. sessionStorage holds only the six keys the
+  online pages share (the undo stack, a toast in hand, the last sync's
+  time, a tap's handoff, a thread's pop record, the shell's own flag),
   which retiring removes. Only a complete snapshot
   (`failed` empty) is stored. One refresh reads `erase` once, before its
   check-in, and every write of that refresh (the copy, `proved`, the
@@ -377,8 +378,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a fold, a view, a search, a new worker's reload) is `move()`, which
   waits for a write out, an Erase and an open sheet and asks for the page
   with a HEAD first when the connection is in doubt; a second way out is
-  a bug (docs/phone-local.md "As built: 3b"). `/phone/app/` is only ever
-  a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
+  a bug (docs/phone-local.md "As built: 3b"). From then until the page has
+  gone or stayed (`going`: ten seconds, or a return to the front) no
+  write, Erase or reload starts, but a newer tap may. `/phone/app/` is
+  only ever a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
   and is never fetched into a page. The floating controls' sheets are
   base.html's templates, static in the shell, with no counts, no query
   and no Notifications; each control has a view-transition name of its
@@ -397,8 +400,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   seconds. An Erase stops no write already asked for, nor the toast's
   Undo, but from its tap no toast says mail's words. An Undo crosses a
   new worker's reload in `pneu:flash`, without the subject. Nothing is
-  redrawn while a finger, a sheet, the chooser, the erase question or a
-  leaving row holds the page. A page never shown opens no stream, asks for no sync and
+  redrawn while a finger (or the click its lift may bring), a sheet, the
+  chooser, the erase question or a leaving row holds the page. A page never shown opens no stream, asks for no sync and
   takes no toast. The shell's document stays mail-free and the same
   bytes for every phone.
   The

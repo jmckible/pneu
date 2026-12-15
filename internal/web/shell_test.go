@@ -807,7 +807,7 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"var SHELL_WORKER = WORKER_PAIRS[1];",
 		"sw.register(SHELL_WORKER[0], { scope: SHELL_WORKER[1], updateViaCache: 'none' })",
 		"return reg.update();",
-		"if (!next && !want || fingers > 0 || moving) return;",
+		"if (fingers > 0 || !want && (!next || going)) return;",
 		"to = x && tri.threadPath(x.row.url);",
 		"if (to) go(to, true, 'This thread needs a connection.');",
 		"visit(a.getAttribute('href'), 'This list needs a connection.');",
