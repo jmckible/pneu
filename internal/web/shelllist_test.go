@@ -538,3 +538,29 @@ func TestShellListStore(t *testing.T) {
 		}
 	}
 }
+
+// The hostile corpus draws the shell's list on a page of its own
+// (testdata/hostile/shell-list-page.html), which copies the shell's
+// icons: the copy is the template the shell document serves, or the
+// corpus would pass on icons the shell no longer has.
+func TestShellListCorpusIcons(t *testing.T) {
+	sh, err := embeddedShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	corpus, err := os.ReadFile(filepath.Join("..", "..", "testdata", "hostile", "shell-list-page.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	icons := func(name string, doc []byte) string {
+		_, rest, ok := strings.Cut(string(doc), `<template id="icons">`)
+		body, _, end := strings.Cut(rest, `</template>`)
+		if !ok || !end {
+			t.Fatalf("%s has no icons template", name)
+		}
+		return strings.Join(strings.Fields(strings.ReplaceAll(body, "><", "> <")), " ")
+	}
+	if got, want := icons("the corpus page", corpus), icons("the shell", sh.page); got != want {
+		t.Errorf("the corpus page's icons aren't the shell's:\n%s\nwant\n%s", got, want)
+	}
+}
