@@ -292,24 +292,29 @@ var pneuList = (function () {
     });
   }
 
-  // writes are the refresh's readwrite transactions not yet ended, which
-  // abortWrites ends.
+  // writes are the refresh's writes not yet ended, each as its {abort},
+  // from before its database is open, which abortWrites ends.
   var writes = [];
 
   // within runs f(store, out) in one transaction of mode, resolving with
   // out.value once the transaction is complete, or failing once it fails,
   // aborts or takes longer than STORE_MS from the open (then aborted, and
   // its late completion ignored). f's later requests are made from its
-  // earlier ones' success, inside the same transaction. A tracked
-  // transaction is one abortWrites ends.
+  // earlier ones' success, inside the same transaction. A tracked one is
+  // what abortWrites ends.
   function within(mode, f, tracked) {
     return new Promise(function (resolve, reject) {
       var tx = null, db = null, over = false;
+      var mine = { abort: function () {
+        if (!tx) { end(false, new Error('aborted')); return; }
+        try { tx.abort(); } catch (e) { /* it ended meanwhile */ }
+      } };
+      if (tracked) writes.push(mine);
       function end(ok, v) {
         if (over) return;
         over = true;
         clearTimeout(timer);
-        var i = writes.indexOf(tx);
+        var i = writes.indexOf(mine);
         if (i >= 0) writes.splice(i, 1);
         if (db) db.close();
         if (ok) resolve(v);
@@ -329,7 +334,6 @@ var pneuList = (function () {
           tx = d.transaction('meta', mode);
           tx.oncomplete = function () { end(true, out.value); };
           tx.onerror = tx.onabort = function () { end(false, tx.error || new Error('aborted')); };
-          if (tracked) writes.push(tx);
           f(tx.objectStore('meta'), out);
         } catch (e) {
           if (tx) {
@@ -341,13 +345,12 @@ var pneuList = (function () {
     });
   }
 
-  // abortWrites ends every refresh write still open, before an erase
-  // issues its own transaction; one already committing lands first, and
-  // the erase after it takes it away.
+  // abortWrites ends every refresh write still open, its transaction made
+  // or not: before an erase issues its own, and when a write to the mail
+  // is asked for, which the bytes going in may lack. One already
+  // committing lands; an erase after it takes it away.
   function abortWrites() {
-    writes.slice().forEach(function (tx) {
-      try { tx.abort(); } catch (e) { /* it ended meanwhile */ }
-    });
+    writes.slice().forEach(function (w) { w.abort(); });
   }
 
   function gen(v) { return safe(v, 0) ? v : 0; }

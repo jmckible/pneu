@@ -559,10 +559,10 @@ func (rig *shellRig) take() []seenReq {
 	return out
 }
 
-// takeover bounds a wait for a new version to take the page. An installed
-// version activates once the old one is idle, and Chromium starts the old
-// one again, for its 30 idle seconds, when a request of the page (its
-// event stream, the check-in) reaches it in the moment of the handover.
+// takeover bounds a wait for a new version to take the page. With the
+// page's event stream open, Chromium's has been seen to take 30 seconds
+// more. Why isn't established: it looks like a timing race in the
+// handover.
 const takeover = 45 * time.Second
 
 // later is the embedded shell with one file's bytes changed, as a later

@@ -375,14 +375,18 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   (`shell-act.js`, docs/phone-local.md "As built: 3a"), and what it sends
   names only the ids the snapshot carries, never `thread`. A row acts
   only while its bytes are vouched for: fetched, or their sum answered by
-  a check-in, by a refresh begun since the page last came to the front;
+  a check-in, sent since the page last came to the front;
   never from the saved copy alone, and not after an Erase. A write is a
   mark in memory over the rows, never in the copy; a refresh a write or
-  an undo overlapped stores and draws nothing, and bytes that are adopted
-  end every mark. Only an answer's body says whether it was written;
-  nothing but a `locked` is sent twice. Nothing is redrawn while a
-  finger, a sheet, the chooser, the erase question or a leaving row holds
-  the page. A page never shown opens no stream, asks for no sync and
+  an undo overlapped stores and draws nothing (a copy on its way in is
+  aborted), bytes that are adopted end every mark, and until some are, no
+  other stored record is drawn. Only an answer's body says whether it was
+  written; nothing but a `locked` is sent twice, within the one 40
+  seconds. An Erase stops no write already asked for, nor the toast's
+  Undo, but from its tap no toast says mail's words. An Undo crosses a
+  new worker's reload in `pneu:flash`, without the subject. Nothing is
+  redrawn while a finger, a sheet, the chooser, the erase question or a
+  leaving row holds the page. A page never shown opens no stream, asks for no sync and
   takes no toast. The shell's document stays mail-free and the same
   bytes for every phone.
   The

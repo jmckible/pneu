@@ -663,16 +663,22 @@ would refuse the second archive of a run: the first write changes the
 server's hash, and until the new snapshot lands the rows are `stored`. So
 the rule is the design's own ("Actions"): a row acts when its snapshot is
 **vouched for**: its bytes fetched, or their sum answered by a check-in,
-by a refresh that began since the page last came to the front. Going
-hidden ends it, so a return acts on nothing until the server has spoken
+by a refresh whose check-in went out since the page last came to the
+front. Going hidden ends it, so a return acts on nothing until the server has spoken
 again (a reset, a removed account). `data-copy` and the line keep their
 meaning. It is a property of the bytes drawn: new bytes start without it
 unless they were fetched or matched. A partial snapshot so fetched
 counts. Once an Erase or a retire has begun, nothing acts for the
-rest of the load.
+rest of the load. An Erase removes the phone's copy; it doesn't take back
+what the user already did to mail. So at its first tap (the question's
+Erase) an open sheet and the chooser close, and nothing new can be asked
+for but the Undo on the toast.
 
 A row that can't act, and why, in this order: an Erase begun ("This
-phone's copy was erased: reopen pneu to act on mail."); not vouched for
+phone's copy was erased: reopen pneu to act on mail."); the server's
+answer since the page came to the front a partial that isn't drawn, a
+complete copy staying ("The server couldn't read <accounts>, so this list
+isn't checked."); not vouched for
 ("Checking with the server…" while a check-in is out, else "Not checked
 with the server: it needs a connection."); heavy (`tri.TOO_MANY`, as the
 online list says). Its sheet opens with that line and no items, and when
@@ -690,10 +696,15 @@ before it was drawn picks nothing).
   row is no longer drawn with those ids at the pick, nothing is sent and
   it says the list changed.
 - One write at a time, in the order asked, an Undo in its turn, one
-  action one request, each ended within 40 seconds. `locked` (503) is
+  action one request, each ended within 40 seconds, `locked`'s second
+  try and the wait before it included. `locked` (503) is
   sent again once after its Retry-After, and nothing else is ever sent
   again. No `X-Pneu-Window`: the page's own view event is a check-in like
-  any other. Once a retire has begun, what hasn't been sent isn't.
+  any other. Once a retire has begun, what hasn't been sent isn't. An
+  Erase stops none of them: what was asked for before it is still sent,
+  and the toast's Undo still works. But from its first tap no toast says
+  mail's words: the one on screen becomes the action's words alone, and
+  later outcomes say the same.
 - The body says the outcome, not the status (tag.go `failed`,
   `uncertain`, `undoFail`; correct.go). *Done*: pneu's `ok`; with no `id`
   (nothing changed) the toast has no Undo. *Refused*: pneu's JSON with any
@@ -729,8 +740,13 @@ dates all follow from the rows left).
   covers a reply its write didn't touch.
 - Bytes waiting under a hold are dropped, and a check-in owed, when a
   write is asked for meanwhile.
-- A record read from the store ends no mark, and while there are marks
-  one that isn't the bytes drawn isn't drawn. A partial that isn't drawn
+- From the first write asked for until a refresh that overlapped none is
+  adopted, no record read from the store is drawn unless it is the bytes
+  drawn, marks or none: an undo ends its mark, and the bytes stored
+  between the two still lack the row. A copy on its way into the store as
+  a write is asked for is aborted. A record read from the store ends no
+  mark. Another window's erase ends this, as it takes the rows and their
+  marks: what is stored after it is drawn. A partial that isn't drawn
   (2b: a complete copy stays) ends none.
 - The removed row closes its gap (200ms, none under Reduce Motion), then
   the rows are redrawn. Nothing is redrawn while the page **holds**: a
@@ -760,7 +776,11 @@ dates all follow from the rows left).
   the shell never rebuilds a row of its own. The outcomes are
   `tri.undoOutcome`'s.
 - A view event marking the entry's thread written elsewhere says so as
-  the online toast does (`tri.undoConflicts`).
+  the online toast does (`tri.undoConflicts`), at once: only one that may
+  be the write now out's own waits, for that write's end.
+- A reload for a new worker takes the toast's Undo along (`pneu:flash`:
+  its id, its time and the action's words, never the subject), and only
+  once its entry is read back from the tab.
 - A toast handed over by a thread (`pneu:flash`) is taken and shown on
   load and on a return, with the time it has left.
 
@@ -770,8 +790,9 @@ dates all follow from the rows left).
 frame. A launch and a return check in at once, as since 1c; the stream's
 hello then asks for another through the one flight, as its trailing
 repeat when the first is still out, because a change between the first's
-answer and the hello would otherwise be missed. A hello before the first
-check-in is that check-in. iOS loads the page in the background,
+answer and the hello would otherwise be missed. Whatever asks before a
+check-in has gone out (a hello, the two events of one return) is that
+check-in. iOS loads the page in the background,
 hidden and never painted ("The next morning"), so nothing here happens on
 a load alone: a page that hasn't been shown opens no stream, asks for no
 sync, takes no toast in hand, sets no flag and restores no scroll. Each `view` event asks too, once 500ms have
@@ -1782,9 +1803,9 @@ gestures are 3b's and 3c's.
   `mark`, `unmark`, `asked`, `ended`, `ease`, `checkIn`; it answers
   whether it holds the page.
 - **Vouched for** is one flag beside the bytes drawn. `fronts` counts the
-  times the page left the front; a refresh carries the one it began
-  under, and its bytes vouch only if that is still the count. One begun
-  hidden carries none.
+  times the page left the front; a refresh carries the one its check-in
+  went out under, and its bytes vouch only if that is still the count.
+  One sent hidden carries none.
 - **A refresh that overlapped a write** is told by two counts, writes
   asked for and ended. `live`, which every store, match and draw of a
   refresh already asked, now also wants both unmoved since its check-in
@@ -1804,8 +1825,8 @@ gestures are 3b's and 3c's.
 What departs from the contract, and why:
 
 - A reload for a new worker waits for the writes out and for an open
-  sheet, not only for a finger: it would lose the answer, its toast and
-  its mark. Retiring still waits for neither.
+  sheet, not only for a finger: it would lose the answer and its mark.
+  Retiring still waits for neither.
 - An attention Undo that restored nothing (`kept`) leaves its mark on
   until the check-in: the contract ends an undone write's mark, but here
   nothing was undone, and the row would come back for a second.
@@ -1823,10 +1844,11 @@ refresh; an undo inside one; bytes waiting under a sheet when a write is
 asked for; a partial; another window's store and another window's erase;
 each outcome with the server's real bodies; a return; a retire with a
 write out; a hidden load. Each was checked by breaking the rule and
-seeing it fail, but two, which nothing a test could do reaches, because
-the sheet is closed or replaced first: that a row still stands compares
-its ids as well as its thread, and that the pick looks again at whether
-the row may act. `TestShellTextOnly` covers shell-act.js with the same
+seeing it fail. Two that nothing the page does reaches, because the sheet
+is closed or replaced first (that a row still stands compares its ids as
+well as its thread, and that the pick looks again at whether the row may
+act), are asked of what the two scripts hand each other.
+`TestShellTextOnly` covers shell-act.js with the same
 lists, and `TestWorkerPairsAgree` pins its requests and its storage keys.
 `TestShellWorkerBrowser`, in both engines, holds a row (the engine's
 events, synthesized), archives it and reads the server's list, undoes it,
@@ -1834,12 +1856,42 @@ is refused by a first pull with the row back, and reloads to the server's
 list. In WebKit the stream's hello can come before the first check-in, so
 a launch is one check-in or two.
 
+### What the reviews changed (3a)
+
+Codex and a second reviewer, 2026-12-15, on the code; each sequence is a
+test in `web/shell.test.js`, "what the reviews of 3a found".
+
+- The copy could bring a row back, or take an undone one away, after its
+  mark had ended. `unsettled` holds from a write until bytes are adopted,
+  and `wrote` aborts the copy on its way in, its transaction made or not.
+- Rows held in memory, because the store refused them, gave way on the
+  next refresh to the older record they were fetched over. They remember
+  it now (`over`), and only another record is drawn in their place.
+- A hash that is the drawn bytes' vouches for them at once, though the
+  fetch that follows fails or they are a partial, never stored.
+- An Erase left its toast with the subject on screen; the ruling is in
+  the contract. It also left a redraw owed under its question undone.
+- An Undo was lost to a new worker's reload.
+- A `locked` write could take 40 seconds twice over.
+- Another window's write on the toast's thread was said only once every
+  write here had ended, and never with the tab's storage refused.
+- An entry made here didn't say how the row was (`prev`), so an online
+  list in the same tab couldn't put its flags back.
+- A retire that waited for a finger never moved if the page hid first,
+  and its minute went on.
+- A shared file that failed to load broke the launch after the fallback
+  was hidden. shell.js asks for all of them before it admits.
+- A check-in asked for before the one in flight had gone out was a
+  second.
+- With the server unable to read an account, every row said it needed a
+  connection.
+
 ### Known and accepted (3a)
 
-- With the event stream open, Chromium can start the old worker again in
-  the moment a new version takes over, and then waits out that worker's
-  30 idle seconds with the page between the two. The browser test waits
-  45. It hasn't been seen in WebKit, the phone's engine.
+- With the event stream open, Chromium has been seen to take 30 seconds
+  more to hand the page to a new version. Why isn't established: it looks
+  like a timing race in the handover. The browser test waits 45. It
+  hasn't been seen in WebKit, the phone's engine.
 - Bytes that arrive under an open sheet wait, so the sheet of a row that
   wasn't vouched for can go on saying it isn't checked until it is
   closed, though the server has answered.

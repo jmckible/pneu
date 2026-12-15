@@ -175,7 +175,10 @@
   var origin = location.origin;
   var list = typeof pneuList === 'object' && pneuList ? pneuList : null;
   var actions = typeof pneuAct === 'object' && pneuAct ? pneuAct : null;
-  if (!list || !actions) return;
+  // Every file shell-act.js stands on as well: with one that didn't load
+  // the launch is left to the static fallback, which still has its link.
+  var shared = window.Pneu || {};
+  if (!list || !actions || !['triage', 'dialog', 'attn', 'resume', 'touch'].every(function (n) { return !!shared[n]; })) return;
 
   function admitted() {
     if (navigator.standalone !== true) return false;
@@ -250,7 +253,10 @@
       // build in between leaves this older page until the next navigation.
       if (!had) { had = true; return; }
       if (retiring) return;
-      next = function () { location.reload(); };
+      next = function () {
+        if (acts) acts.leaving();
+        location.reload();
+      };
       move();
     });
     registering = police().then(function () {
@@ -284,8 +290,10 @@
   // own say the same (pneuList.marked), in order, in memory alone. asks
   // and ends count the writes asked for and ended: a refresh one of them
   // overlapped adopts nothing (live), so bytes that are adopted hold
-  // every write before them, and end every mark.
-  var marks = [], asks = 0, ends = 0;
+  // every write before them, and end every mark. unsettled: a write has
+  // been asked for since bytes were last adopted, so a record in the store
+  // may lack it, marks or none, and isn't drawn (load).
+  var marks = [], asks = 0, ends = 0, unsettled = false;
   // drawn is the doc last put on the page, marks applied; items its rows,
   // [{li, row}]. owed: marks have changed since, and the rows are to be
   // drawn again once nothing holds. leaving are the rows closing their
@@ -295,19 +303,22 @@
   var acts = null;
   // status is what the latest check-in found: checking, offline, failed
   // or ok. failed names the accounts a partial snapshot couldn't read,
-  // until a copy is proved. eraseState is this load's Erase: null,
+  // until a copy is proved, and failedBy is the front it was asked for
+  // under. eraseState is this load's Erase: null,
   // erasing, erased or failed; once one has begun the load fetches,
   // stores and renews no copy, and still checks in and retires. epoch
   // moves with every Erase and retire, and a refresh begun under another
   // writes and draws no copy. seenErase is the erase generation the
   // latest read of the store found.
-  var status = 'checking', failed = null, eraseState = null, asking = false, epoch = 0, seenErase = null;
+  var status = 'checking', failed = null, failedBy = -1, eraseState = null, asking = false, epoch = 0, seenErase = null;
 
   function storedOf(c, gen) {
     return { text: c.text, doc: c.doc, sum: c.sum, complete: true, stored: true, at: c.proved, saved: true, gen: gen };
   }
-  function memoryOf(s, at, gen) {
-    return { text: s.text, doc: s.doc, sum: s.sum, complete: s.doc.failed.length === 0, stored: false, at: at, saved: false, gen: gen };
+  // over is the record the store held when the server sent these bytes:
+  // older than they are, so never drawn in their place (load).
+  function memoryOf(s, at, gen, over) {
+    return { text: s.text, doc: s.doc, sum: s.sum, complete: s.doc.failed.length === 0, stored: false, at: at, saved: false, gen: gen, over: over };
   }
 
   // target is what will be drawn once every finger is up.
@@ -426,6 +437,7 @@
     try { built = list.render(copy.doc, Date.now()); } catch (e) { return false; }
     waiting = null;
     marks = [];
+    unsettled = false;
     owed = false;
     shown = copy;
     proved = ok;
@@ -452,6 +464,7 @@
       shown = copy;
       proved = ok;
       vouched = vouched || by === fronts;
+      unsettled = false;
       if (marks.length > 0) {
         marks = [];
         redraw();
@@ -542,24 +555,29 @@
   // load is a refresh's first step: the store examined, and what it
   // holds drawn when it is neither what is drawn nor what waits (another
   // window stored it); the rows gone when the erase generation moved, or
-  // the store is empty under stored rows. Under marks, a record that
-  // isn't the bytes drawn isn't drawn: it may predate the writes they
-  // show. A store that can't be read changes nothing drawn, and is {at:
-  // null}: never an erase.
+  // the store is empty under stored rows. While unsettled, a record that
+  // isn't the bytes drawn isn't drawn: it may predate the writes asked
+  // for. Nor is the one rows held in memory were fetched over. An erase
+  // elsewhere takes the rows those writes were on, and what is stored
+  // since is drawn. A store that can't be read changes nothing drawn, and
+  // is {at: null}: never an erase.
   function load(ep) {
     return examine(true).then(function (r) {
       if (ep !== epoch || retiring) return r;
       var moved = seenErase !== null && r.at !== seenErase;
       seenErase = r.at;
-      if (moved && (shown || waiting)) clear();
+      if (moved) {
+        if (shown || waiting) clear();
+        unsettled = false;
+      }
       if (r.copy) {
-        var c = r.copy;
+        var c = r.copy, t = target();
         if (waiting && same(c, waiting.copy)) {
           refreshed(waiting.copy, c, r.at);
         } else if (shown && same(c, shown)) {
           waiting = null;
           refreshed(shown, c, r.at);
-        } else if (marks.length === 0) {
+        } else if (!unsettled && !(t && !t.stored && t.over !== undefined && list.sameRecord(r.raw, t.over))) {
           present(storedOf(c, r.at), false, null);
         }
       } else {
@@ -593,13 +611,16 @@
     return c.ep === epoch && !retiring && eraseState === null && c.asks === c.ends && c.asks === asks;
   }
 
-  // A write asked for drops bytes waiting under a hold: they are from
-  // before it. One quiet second after the last to end comes a check-in,
-  // whether or not its view event came.
+  // A write asked for drops bytes waiting under a hold, and aborts those
+  // on their way into the store: they are from before it. One quiet
+  // second after the last to end comes a check-in, whether or not its view
+  // event came.
   var QUIET_MS = 1000, quiet = null;
   function wrote() {
     asks++;
+    unsettled = true;
     waiting = null;
+    list.abortWrites();
     clearTimeout(quiet);
   }
   function answered() {
@@ -653,11 +674,12 @@
         status = 'ok';
         if (ok) {
           failed = null;
-          present(memoryOf(snap, now, c.at), true, c.front);
+          present(memoryOf(snap, now, c.at, c.raw), true, c.front);
         } else {
           failed = snap.doc.failed.slice();
+          failedBy = c.front;
           var t = target();
-          if (!t || !t.complete) present(memoryOf(snap, now, c.at), false, c.front);
+          if (!t || !t.complete) present(memoryOf(snap, now, c.at, c.raw), false, c.front);
         }
         say();
       });
@@ -671,6 +693,19 @@
       status = 'ok';
       present(storedOf({ text: snap.text, doc: snap.doc, sum: snap.sum, proved: now }, c.at), true, c.front);
     }, function () { return fromMemory(true); });
+  }
+
+  // matched takes the hash for the bytes drawn, or waiting, when it is
+  // theirs, though the store needs them sent again or can't have them (a
+  // partial, rows held in memory): the server has spoken for them,
+  // whatever the fetch that follows does.
+  function matched(c) {
+    if (waiting && waiting.copy.sum === c.hash) {
+      waiting.ok = waiting.copy.complete;
+      waiting.by = c.front;
+    } else if (shown && shown.sum === c.hash) {
+      present(shown, shown.complete, c.front);
+    }
   }
 
   // copyStep is a current answer's hash put to the copy (proof). Rows
@@ -710,6 +745,7 @@
           });
         });
     }
+    matched(c);
     say();
     return ask(SNAPSHOT_PATH, {}, SNAPSHOT_MAX).then(function (got) {
       if (!live(c)) return ended();
@@ -786,6 +822,7 @@
     epoch++;
     next = null;
     clearTimeout(quiet);
+    clearTimeout(tick);
     leaving = [];
     if (acts) acts.retire();
     root.removeAttribute('data-checkin');
@@ -906,10 +943,13 @@
   }
 
   // checkOnce is the check-in and what follows from it; whatever happens
-  // in it, data-sync ends in a final state.
+  // in it, data-sync ends in a final state. The writes it overlaps and the
+  // front it speaks to are those as it goes out.
   function checkOnce(c) {
+    dispatched = true;
     c.asks = asks;
     c.ends = ends;
+    c.front = document.visibilityState === 'visible' ? fronts : -1;
     status = 'checking';
     say();
     return ask(CHECKIN, {}, MAX_ANSWER).then(function (seen) {
@@ -930,21 +970,22 @@
   // read (and what it holds drawn), then, with check, the check-in and
   // what follows from it. The erase generation it read holds to its end.
   function refresh(check) {
-    var ep = epoch, front = document.visibilityState === 'visible' ? fronts : -1;
+    var ep = epoch;
     expire(Date.now());
     return load(ep).then(function (r) {
       if (!check || retiring) return null;
-      return checkOnce({ ep: ep, at: r.at, copy: r.copy, raw: r.raw, hash: '', write: false, front: front, asks: 0, ends: 0 });
+      return checkOnce({ ep: ep, at: r.at, copy: r.copy, raw: r.raw, hash: '', write: false, front: -1, asks: 0, ends: 0 });
     });
   }
 
   // One refresh at a time: one asked for while another is in flight runs
-  // after it, once. data-checkin says what the latest check-in found: it
-  // is taken off as one starts and put back only by one that ends
-  // current. The flight ends whatever the refresh does, a throw included,
+  // after it, once; a check-in asked for before the one in flight has gone
+  // out (dispatched) is that one. data-checkin says what the latest
+  // check-in found: it is taken off as one starts and put back only by one
+  // that ends current. The flight ends whatever the refresh does, a throw included,
   // and every step in it is bounded. Once retiring has begun this
   // document checks in no more. checking: one is out, or about to be.
-  var inFlight = false, again = false, flown = false;
+  var inFlight = false, again = false, flown = false, dispatched = false;
   function checking() { return !first || again || flown; }
   function fly(job) {
     if (retiring) return;
@@ -955,6 +996,7 @@
     p.catch(noop).then(function () {
       inFlight = false;
       flown = false;
+      dispatched = false;
       if (again) {
         again = false;
         checkIn();
@@ -962,6 +1004,7 @@
     });
   }
   function checkIn() {
+    if (flown && !dispatched) return;
     fly(function () {
       flown = true;
       root.removeAttribute('data-checkin');
@@ -987,6 +1030,7 @@
   }
   function back() {
     if (!els) return;
+    move();
     ticking();
     if (first) checkIn();
     else afterFrame();
@@ -1001,6 +1045,7 @@
     vouched = false;
     fingers = 0;
     leaving.slice().forEach(function (done) { done(); });
+    move();
     if (!acts) return;
     acts.away();
     acts.changed();
@@ -1008,10 +1053,10 @@
   }
 
   // While the page is visible the line and the dates are said again each
-  // minute, and the 7 days held.
+  // minute, and the 7 days held, until the page retires.
   var tick = null;
   function ticking() {
-    if (tick !== null || document.visibilityState !== 'visible') return;
+    if (retiring || tick !== null || document.visibilityState !== 'visible') return;
     tick = setTimeout(function () {
       tick = null;
       if (document.visibilityState !== 'visible') return;
@@ -1026,8 +1071,10 @@
   // aborted, then one transaction, the copy deleted and the generation
   // advanced; the rows go once it is done. A failed erase says so and
   // leaves the rows and the button to try again. From the first tap on,
-  // this load fetches, stores and renews no copy; it still checks in. The
-  // shell and its worker stay.
+  // this load fetches, stores and renews no copy, no row acts and no toast
+  // says mail's words (acts.erased); it still checks in, and the writes
+  // already asked for are still sent. The shell and its worker stay. The
+  // question held a redraw that may be owed, and no longer does.
   function erase() {
     if (eraseState === 'erasing' || retiring) return;
     eraseState = 'erasing';
@@ -1037,6 +1084,8 @@
     waiting = null;
     els.ask.setAttribute('hidden', '');
     say();
+    acts.erased();
+    ease();
     list.abortWrites();
     list.eraseAll().then(function () {
       eraseState = 'erased';
@@ -1055,7 +1104,10 @@
       els: { rows: els.rows, status: byId('status') },
       rows: function () { return items; },
       stands: stillDrawn,
-      state: function () { return { erased: eraseState !== null, vouched: vouched, checking: checking() }; },
+      state: function () {
+        return { erased: eraseState !== null, vouched: vouched, checking: checking(),
+          lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
+      },
       mark: mark, unmark: unmark, asked: wrote, ended: answered, ease: ease, checkIn: checkIn,
     });
     els.erase.addEventListener('click', function () {
@@ -1093,7 +1145,13 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
   else show();
   window.addEventListener('pagehide', away);
-  window.addEventListener('pageshow', function (e) { if (e.persisted) back(); });
+  // A page brought back whole is still here whatever move it had begun: a
+  // browser drops one made as the page hides.
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    moving = false;
+    back();
+  });
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible') back();
     else away();

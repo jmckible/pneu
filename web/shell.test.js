@@ -21,8 +21,8 @@ const SRC = fs.readFileSync(path.join(__dirname, 'static/shell.js'), 'utf8');
 const LIST_SRC = fs.readFileSync(path.join(__dirname, 'static/shell-list.js'), 'utf8');
 const ACT_SRC = fs.readFileSync(path.join(__dirname, 'static/shell-act.js'), 'utf8');
 // The online pages' files the shell links too, in shell.html's order.
-const SHARED_SRC = ['triage.js', 'dialog.js', 'attn.js', 'resume.js', 'touch.js']
-  .map((n) => fs.readFileSync(path.join(__dirname, 'static', n), 'utf8'));
+const SHARED = ['triage.js', 'dialog.js', 'attn.js', 'resume.js', 'touch.js'];
+const SHARED_SRC = Object.fromEntries(SHARED.map((n) => [n, fs.readFileSync(path.join(__dirname, 'static', n), 'utf8')]));
 const N = S.SHELL_NUMBER;
 const M = 'a1b2c3d4e5f60718.3';
 const OTHER = 'a1b2c3d4e5f60718.2';
@@ -808,7 +808,8 @@ function database(st, L, misuse, guarded) {
 
 // launch runs the whole script (the shared files, then shell-list.js,
 // shell-act.js and shell.js, as the document loads them) as an admitted Home Screen launch (unless st says
-// otherwise) over st, and returns the page.
+// otherwise) over st, and returns the page. opts.omit is a shared file
+// that didn't load.
 function launch(st, opts = {}) {
   const attrs = new Map();
   const docOn = {};
@@ -1225,7 +1226,7 @@ function launch(st, opts = {}) {
       },
     },
   };
-  const shared = vm.runInThisContext('(function (window, document, fetch, requestAnimationFrame, setTimeout, clearTimeout, Date) {\n' + SHARED_SRC.join('\n') + '\n})');
+  const shared = vm.runInThisContext('(function (window, document, fetch, requestAnimationFrame, setTimeout, clearTimeout, Date) {\n' + SHARED.filter((n) => n !== opts.omit).map((n) => SHARED_SRC[n]).join('\n') + '\n})');
   const run = vm.runInThisContext('(function (window, document, navigator, location, caches, indexedDB, fetch, requestAnimationFrame, setTimeout, clearTimeout, TextDecoder, URL, Date, crypto, EventSource) {\n' +
     (opts.listSrc ?? LIST_SRC) + '\n' + (opts.actSrc ?? ACT_SRC) + '\n' + (opts.src || SRC) + '\n})');
   L.setTimeout = setTimeoutFake;
@@ -3238,7 +3239,7 @@ test('Archive from a held row\'s sheet: exactly the online list\'s request, the 
   assert.equal(L.toast(), null);
   await held.go();
   assert.equal(L.toast(), 'Archived: Dinner Friday? | Undo');
-  assert.deepEqual(JSON.parse(st.session.get('pneu:undo')), [{ id: 'ab1', action: 'archive', account: 'personal', thread: '0000000000000a1b', prev: null,
+  assert.deepEqual(JSON.parse(st.session.get('pneu:undo')), [{ id: 'ab1', action: 'archive', account: 'personal', thread: '0000000000000a1b', prev: { unread: true, flagged: true },
     at: st.clock, epoch: 'e1', gen: 2 }]);
   // The copy's bytes stay the server's.
   assert.equal(st.idb.get('copy').text, goodText());
@@ -3380,7 +3381,7 @@ test('a partial snapshot the server just sent is vouched for; a record read from
   assert.equal(L.sheet().note, 'Not checked with the server: it needs a connection.');
 });
 
-test('a heavy row says what the online list says, and an erase ends acting for the load, the chooser\'s choice with it', async () => {
+test('a heavy row says what the online list says, and an erase ends acting for the load, and closes the chooser', async () => {
   const st = acting();
   let L = await launched(st);
   await L.hold(MANY);
@@ -3394,11 +3395,10 @@ test('a heavy row says what the online list says, and an erase ends acting for t
   L.click('erase');
   L.click('erase-yes');
   await flush();
-  L.frame();
-  L.frame();
-  L.tap('Later');
-  await flush();
-  assert.equal(L.toast(), '! ' + erased);
+  assert.equal(L.dialog(), null);
+  await L.hold(DINNER);
+  assert.deepEqual(L.sheet(), { title: DINNER, note: erased, items: [] });
+  L.tap('Cancel');
   await L.hold(MANY);
   assert.equal(L.sheet().note, erased);
   assert.deepEqual(sent(L), []);
@@ -4150,4 +4150,774 @@ test('each row has an Actions button, unseen, for whoever can only click', async
   assert.deepEqual([b.tagName, b.getAttribute('aria-label'), b.textContent], ['BUTTON', 'Actions', '']);
   b.click();
   assert.equal(L.sheet().title, DINNER);
+});
+
+// ---- what the reviews of 3a found -------------------------------------------------
+
+// holdRequest holds the next request of the copy's database that is(op,
+// key): {go()}.
+function holdRequest(st, is) {
+  const d = deferred();
+  let held = false;
+  st.hooks.request = (op, key) => {
+    if (held || !is(op, key)) return undefined;
+    held = true;
+    return d.promise;
+  };
+  return { held: () => held, go: () => { d.resolve(); return flush(); } };
+}
+const offline = (st) => { st.server = () => 'throw'; };
+const A1B = [{ account: 'personal', thread: '0000000000000a1b' }];
+
+test('a write asked for while a refresh\'s copy is going into the store aborts it, opened or not', async () => {
+  for (const where of ['the put', 'the open']) {
+    const st = acting();
+    const L = await launched(st);
+    await L.act(DINNER, 'Archive');
+    await advance(st, 200);
+    const before = st.idb.get('copy').text;
+    let held;
+    if (where === 'the put') held = holdRequest(st, (op, key) => op === 'put' && key === 'copy');
+    else {
+      // The open that follows the snapshot's digest is the copy's write.
+      const d = deferred();
+      let digested = false;
+      st.hooks.digest = (data) => { digested ||= new TextDecoder().decode(data) === st.snap; };
+      held = { held: () => digested, go: () => { d.resolve(); return flush(); } };
+      st.hooks.open = () => (digested ? d.promise : undefined);
+    }
+    await advance(st, 800);
+    assert.equal(held.held(), true, where);
+    const undo = holdPost(st);
+    L.undo();
+    await held.go();
+    assert.equal(st.idb.get('copy').text, before, where);
+    await undo.go();
+    assert.deepEqual(L.subjects(), ALL, where);
+    offline(st);
+    L.hello();
+    await flush();
+    assert.deepEqual(L.subjects(), ALL, where);
+  }
+});
+
+test('from a write until bytes are adopted no other stored copy is drawn, though no mark is left', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  L.click('erase');
+  await advance(st, 800);
+  // The archived snapshot is stored, and waits under the question.
+  assert.equal(st.idb.get('copy').text, st.snap);
+  assert.equal(JSON.parse(st.snap).rows.length, 3);
+  const server = st.server;
+  L.undo();
+  await flush();
+  L.click('erase-no');
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  offline(st);
+  await advance(st, 1000);
+  assert.deepEqual(L.subjects(), ALL);
+  L.hide();
+  L.show();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  // Once the server's bytes are adopted, a later record is drawn again.
+  st.server = server;
+  const elsewhere = async (name) => {
+    L.hello();
+    await flush();
+    offline(st);
+    st.idb.set('copy', rec(goodText((d) => { d.rows[1].subject = name; }), NOW));
+    L.hello();
+    await flush();
+    st.server = server;
+    return L.subjects()[1];
+  };
+  assert.equal(await elsewhere('Elsewhere'), 'Elsewhere');
+  // The same with bytes that are new, not those already drawn.
+  L.hello();
+  await flush();
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  st.change((d) => { d.rows[0].subject = 'Moved on'; });
+  assert.equal(await elsewhere('Elsewhere too'), 'Elsewhere too');
+});
+
+test('an Erase keeps what was asked for before it, and its Undo, and from its tap no toast says mail\'s words', async () => {
+  // The toast on the screen, and its Undo.
+  let st = acting();
+  let L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 4000);
+  assert.equal(L.toast(), 'Archived: Dinner Friday? | Undo');
+  L.click('erase');
+  assert.equal(L.toast(), 'Archived: Dinner Friday? | Undo');
+  L.click('erase-yes');
+  assert.equal(L.toast(), 'Archived | Undo');
+  await advance(st, 5999);
+  assert.equal(L.toast(), 'Archived | Undo');
+  L.undo();
+  await flush();
+  assert.equal(L.toast(), 'Undid archive');
+  assert.equal(sent(L).pop(), '/tag action=undo&id=ab1');
+  assert.deepEqual(L.subjects(), []);
+
+  // It stays no longer for that.
+  st = acting();
+  L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 4000);
+  L.click('erase');
+  L.click('erase-yes');
+  await advance(st, 6000);
+  assert.equal(L.toast(), null);
+
+  // Writes out and waiting: both sent, each said without its subject.
+  st = acting();
+  L = await launched(st);
+  const write = holdPost(st);
+  await L.act(DINNER, 'Archive');
+  await L.act(BUILD, 'Star');
+  await advance(st, 200);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  assert.equal(sent(L).length, 1);
+  const said = [];
+  const set = L.byId.status.replaceChildren;
+  L.byId.status.replaceChildren = function (...a) { set.apply(this, a); said.push(a[0].textContent); };
+  await write.go();
+  assert.deepEqual(said, ['Archived', 'Starred']);
+  assert.equal(L.toast(), 'Starred | Undo');
+  assert.equal(sent(L).length, 2);
+
+  // One another page leaves meanwhile: its action's words, or nothing.
+  const hand = async (text, entry) => {
+    st.session.set('pneu:undo', JSON.stringify(entry ? [{ id: 'ab9', account: 'personal', thread: '0000000000000a1b', at: NOW, ...entry }] : []));
+    st.session.set('pneu:flash', JSON.stringify({ text, at: st.clock, kind: '', undo: entry ? { id: 'ab9', until: st.clock + 6000 } : undefined }));
+    L.hide();
+    L.show();
+    await flush();
+    return L.toast();
+  };
+  assert.equal(await hand('Moved to trash: Dinner Friday?', { action: 'trash' }), 'Moved to trash | Undo');
+  assert.equal(await hand('Attention: Later, this thread', { action: 'attention' }), 'Attention: Later, this thread | Undo');
+  await advance(st, 6000);
+  assert.equal(await hand('Opened dinner.example', null), null);
+
+  // A handed toast already up, its entry gone: no words are left to it.
+  st = acting();
+  st.session.set('pneu:flash', JSON.stringify({ text: 'Archived: Dinner Friday?', at: NOW, kind: '' }));
+  L = await launched(st);
+  assert.equal(L.toast(), 'Archived: Dinner Friday?');
+  L.click('erase');
+  L.click('erase-yes');
+  assert.equal(L.toast(), null);
+});
+
+test('an Erase closes a row\'s sheet at its tap', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.hold(DINNER);
+  L.click('erase');
+  L.click('erase-yes');
+  assert.equal(L.dialog(), null);
+  await flush();
+  assert.equal(L.dialog(), null);
+  assert.deepEqual(sent(L), []);
+});
+
+test('an Undo goes across a new worker\'s reload, without the subject, and only with its entry kept', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const write = holdPost(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  L.controllerchange();
+  const before = st.clock;
+  await write.go();
+  assert.deepEqual(L.moves, ['reload']);
+  assert.deepEqual(JSON.parse(st.session.get('pneu:flash')), { text: 'Archived', at: before, kind: '', undo: { id: 'ab1', until: before + 10000 } });
+  // The document that takes its place.
+  st.timers = [];
+  st.clock += 3000;
+  const K = await launched(st);
+  assert.equal(K.toast(), 'Archived | Undo');
+  assert.deepEqual(K.subjects(), [BUILD, MANY, OLD]);
+  await advance(st, 6999);
+  assert.equal(K.toast(), 'Archived | Undo');
+  K.undo();
+  await flush();
+  assert.equal(K.toast(), 'Undid archive');
+  assert.equal(sent(K).pop(), '/tag action=undo&id=ab1');
+  await advance(st, 1000);
+  assert.deepEqual(K.subjects(), ALL);
+
+  // No entry in the tab, or no Undo showing: nothing is handed on.
+  for (const how of ['entry gone', 'time up']) {
+    const b = acting();
+    const M1 = await launched(b);
+    await M1.act(DINNER, 'Archive');
+    await advance(b, 200);
+    if (how === 'entry gone') b.session.delete('pneu:undo');
+    else b.clock += 10000;
+    M1.controllerchange();
+    assert.deepEqual(M1.moves, ['reload'], how);
+    assert.equal(b.session.has('pneu:flash'), false, how);
+  }
+});
+
+test('an undo entry says how the row was, as the online list\'s does', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const prevs = () => JSON.parse(st.session.get('pneu:undo')).map((e) => e.prev);
+  await L.act(DINNER, 'Mark read');
+  await flush();
+  await L.act(DINNER, 'Unstar');
+  await L.act(BUILD, 'Star');
+  await flush();
+  assert.deepEqual(prevs(), [{ unread: true, flagged: true }, { unread: false, flagged: true }, { unread: false, flagged: false }]);
+});
+
+test('a locked write\'s retry, its wait and its first answer are within the one 40 seconds', async () => {
+  const locked = { ...tagBody({ ok: false, status: 503, error: 'locked' }), retry: '3' };
+  let st = acting();
+  let L = await launched(st);
+  let n = 0;
+  st.hooks.post = () => (n++ ? never() : locked);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 39999);
+  assert.equal(sent(L).length, 2);
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+  await advance(st, 1);
+  assert.equal(L.toast(), '! Archive may have partly applied; the list is refreshed.');
+  assert.deepEqual(L.subjects(), ALL);
+
+  // Locked with a second to go: the wait ends with the time, nothing more
+  // is sent, and nothing was written.
+  st = acting();
+  L = await launched(st);
+  const d = deferred();
+  st.hooks.post = () => d.promise.then(() => locked);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 39000);
+  d.resolve();
+  await advance(st, 1000);
+  assert.equal(L.toast(), '! Archive failed: locked');
+  await advance(st, 60000);
+  assert.equal(sent(L).length, 1);
+});
+
+test('an Erase that fails draws what was owed under its question', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const write = holdPost(st, true);
+  st.hooks.post = once(() => new Promise((r) => { write.refuse = () => { r(tagBody({ ok: false, error: 'notmuch failed' })); return flush(); }; }));
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  L.click('erase');
+  await write.refuse();
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete') ? 'fail' : undefined);
+  L.click('erase-yes');
+  await flush();
+  assert.equal(L.text('note'), "The saved copy couldn't be erased.");
+  assert.deepEqual(L.subjects(), ALL);
+});
+
+test('the check-in\'s hash vouches for the bytes drawn, whatever their fetch or the store does', async () => {
+  // A partial, whose snapshot isn't sent again.
+  let st = acting({ snap: null });
+  st.change((d) => { d.failed = ['work']; d.rows = d.rows.filter((r) => r.account !== 'work'); });
+  let L = await launched(st);
+  const noSnapshot = () => {
+    const server = st.server;
+    st.server = (s, url, init) => (url === '/phone/snapshot' ? 'throw' : server(s, url, init));
+  };
+  noSnapshot();
+  L.hide();
+  L.show();
+  await flush();
+  assert.equal(L.snapshots(), 2);
+  await L.hold(DINNER);
+  assert.equal(L.sheet().note, '');
+  assert.equal(L.copy(), null);
+  assert.equal(st.idb.has('copy'), false);
+
+  // Rows the store wouldn't take, over an older copy it holds.
+  const old = rec(goodText((d) => { d.rows[1].subject = 'Older'; }), NOW - 60000);
+  st = acting({ idb: new Map([['reset', M], ['copy', old]]) });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  L = await launched(st);
+  assert.deepEqual(L.subjects(), ALL);
+  noSnapshot();
+  L.hide();
+  L.show();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  await L.hold(DINNER);
+  assert.equal(L.sheet().note, '');
+  assert.equal(L.copy(), 'proved');
+  assert.deepEqual(st.idb.get('copy'), old);
+  L.tap('Cancel');
+  // Another window's later record is another matter: it landed last.
+  st.hooks.tx = undefined;
+  st.idb.set('copy', rec(goodText((d) => { d.rows[1].subject = 'Elsewhere'; }), NOW));
+  offline(st);
+  L.hello();
+  await flush();
+  assert.equal(L.subjects()[1], 'Elsewhere');
+
+  // Bytes waiting under a hold: theirs too.
+  st = acting({ snap: null });
+  const partial = (subject) => st.change((d) => { Object.assign(d, goodDoc()); d.failed = ['work']; d.rows = d.rows.filter((r) => r.account !== 'work'); d.rows[0].subject = subject; });
+  partial(DINNER);
+  L = await launched(st);
+  await L.hold(OLD);
+  partial('Moved on');
+  L.hello();
+  await flush();
+  noSnapshot();
+  L.hide();
+  L.show();
+  await flush();
+  L.tap('Cancel');
+  await flush();
+  assert.equal(L.subjects()[0], 'Moved on');
+  await L.hold('Moved on');
+  assert.equal(L.sheet().note, '');
+});
+
+test('another window\'s event is weighed at once though a write is out; one that may be this page\'s own waits for that write alone', async () => {
+  for (const refused of [false, true]) {
+    const st = acting();
+    if (refused) st.hooks.session = () => 'fail';
+    const L = await launched(st);
+    await L.act(DINNER, 'Archive');
+    await advance(st, 200);
+    const write = holdPost(st, true);
+    await L.act(BUILD, 'Star');
+    await flush();
+    L.stream().say('view', { epoch: 'e1', gen: 9, from: '', threads: A1B });
+    assert.equal(L.toast(), 'Changed elsewhere · Undo takes yours back anyway | Undo', String(refused));
+    L.undo();
+    await write.go();
+    assert.equal(sent(L).pop(), '/tag action=undo&id=ab1', String(refused));
+  }
+  // On the very thread the write is on: the desk's names its window.
+  for (const [from, at] of [['w2', 'at once'], ['', 'at the write\'s end']]) {
+    const st = acting();
+    const L = await launched(st);
+    await L.act(DINNER, 'Unstar');
+    await flush();
+    const write = holdPost(st, true);
+    await L.act(DINNER, 'Mark read');
+    const last = holdRest(st);
+    await L.act(BUILD, 'Star');
+    await flush();
+    L.stream().say('view', { epoch: 'e1', gen: 9, from, threads: A1B });
+    const changed = 'Changed elsewhere · Undo takes yours back anyway | Undo';
+    assert.equal(L.toast(), from ? changed : 'Unstarred: Dinner Friday? | Undo', at);
+    await write.go();
+    // Its end weighs it, the third write still out.
+    assert.deepEqual(JSON.parse(st.session.get('pneu:undo')).map((e) => !!e.conflict), [true, !from], at);
+    await last.go();
+  }
+  // A rule may reach any thread of its account, and none of another's.
+  const st = acting();
+  withPreview(st);
+  const L = await launched(st);
+  await L.act(BUILD, 'Star');
+  await flush();
+  const write = holdPost(st, true);
+  await L.act(DINNER, 'Attention…');
+  await flush();
+  L.frame();
+  L.frame();
+  L.tap('Never');
+  await flush();
+  const e = st.gen;
+  L.stream().say('view', { epoch: 'e1', gen: e, from: '', threads: [{ account: 'personal', thread: '00000000000000ff' }, { account: 'work', thread: goodDoc().rows[1].thread }] });
+  assert.equal(L.toast(), 'Starred: [pneu] build passed | Undo');
+  await write.go();
+  assert.equal(JSON.parse(st.session.get('pneu:undo'))[0].conflict, undefined);
+});
+
+// holdRest holds every POST after the one already held: {go()}.
+function holdRest(st) {
+  const first = st.hooks.post, d = deferred();
+  st.hooks.post = (url, form) => {
+    const h = first(url, form);
+    return h !== undefined ? h : d.promise.then(() => st.apply(url, form));
+  };
+  return { go: () => { d.resolve(); return flush(); } };
+}
+
+test('a retire that waits for a finger moves when the page hides, or comes back, and the minute says nothing more', async () => {
+  let st = acting();
+  let L = await launched(st);
+  L.touch('touchstart', 1);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  assert.deepEqual(L.moves, []);
+  L.hide();
+  await flush();
+  assertRetired(st, L);
+
+  // A browser drops a move made as the page hides; one brought back whole
+  // makes it again.
+  L.pageshow(true);
+  assert.deepEqual(L.moves, ['replace /', 'replace /']);
+
+  // The minute's timer, started while the page showed, or by its return.
+  const minute = () => st.timers.filter((t) => t.due - st.clock > 40000);
+  st = acting();
+  L = await launched(st);
+  assert.equal(minute().length, 1);
+  L.touch('touchstart', 1);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  assert.deepEqual(minute(), []);
+  st = acting();
+  L = await launched(st);
+  L.hide();
+  await advance(st, 60000);
+  L.touch('touchstart', 1);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  L.show();
+  assert.deepEqual(minute(), []);
+});
+
+test('a shared file that didn\'t load leaves the launch to the static fallback', async () => {
+  for (const omit of SHARED) {
+    const st = acting();
+    const L = launch(st, { omit });
+    await flush();
+    L.frame();
+    await flush();
+    assert.equal(L.attrs.has('data-admitted'), false, omit);
+    assert.deepEqual([L.fetches, L.idbOpens, L.sw], [[], 0, []], omit);
+  }
+});
+
+test('a check-in asked for before the first has gone out is that one; after, another follows', async () => {
+  // The store's digest holds the launch's, its stream open.
+  let st = acting({ idb: new Map([['reset', M], ['copy', rec(goodText(), NOW - 60000)]]) });
+  let d = deferred();
+  let L = await launched(st);
+  assert.equal(L.checkins(), 1);
+  st.hooks.digest = once(() => d.promise);
+  L.hide();
+  L.show();
+  L.pageshow(true);
+  L.hello();
+  await flush();
+  assert.equal(L.checkins(), 1);
+  const check = holdFetch(st, '/phone/checkin');
+  d.resolve();
+  await flush();
+  assert.equal(L.checkins(), 2);
+  L.hello();
+  L.hello();
+  await check.go();
+  assert.equal(L.checkins(), 3);
+
+  // One begun before the page went hidden, and gone out since it came
+  // back, speaks to the return.
+  st = acting({ idb: new Map([['reset', M], ['copy', rec(goodText(), NOW - 60000)]]) });
+  L = await launched(st);
+  d = deferred();
+  st.hooks.digest = once(() => d.promise);
+  L.hello();
+  await flush();
+  L.hide();
+  L.show();
+  d.resolve();
+  await flush();
+  assert.equal(L.checkins(), 2);
+  await L.hold(DINNER);
+  assert.equal(L.sheet().note, '');
+});
+
+test('a row refuses for the accounts the server couldn\'t read while the complete copy stays drawn, and only then', async () => {
+  const s = (over) => ({ erased: false, vouched: false, checking: true, lacks: ['work', 'home'], ...over });
+  const lacks = "The server couldn't read work, home, so this list isn't checked.";
+  assert.equal(A.cannot(s({ erased: true }), true, 'big'), "This phone's copy was erased: reopen pneu to act on mail.");
+  assert.equal(A.cannot(s({}), true, 'big'), lacks);
+  assert.equal(A.cannot(s({ checking: false }), true, 'big'), lacks);
+  assert.equal(A.cannot(s({ vouched: true }), true, 'big'), 'big');
+
+  const st = acting({ idb: new Map([['reset', M], ['copy', rec(goodText(), NOW - 60000)]]) });
+  st.change((d) => { d.failed = ['work']; d.rows = d.rows.filter((r) => r.account !== 'work'); });
+  const L = await launched(st);
+  assert.deepEqual(L.subjects(), ALL);
+  await L.hold(DINNER);
+  assert.deepEqual(L.sheet(), { title: DINNER, note: "The server couldn't read work, so this list isn't checked.", items: [] });
+  L.tap('Cancel');
+  // A return that reaches no server has its own reason.
+  offline(st);
+  L.hide();
+  L.show();
+  await flush();
+  await L.hold(DINNER);
+  assert.equal(L.sheet().note, 'Not checked with the server: it needs a connection.');
+
+  // A partial drawn, and another waiting under the sheet: what is drawn
+  // is no complete copy, and the accounts aren't why.
+  const b = acting({ snap: null });
+  const partial = (subject) => b.change((d) => { Object.assign(d, goodDoc()); d.failed = ['work']; d.rows = d.rows.filter((r) => r.account !== 'work'); d.rows[0].subject = subject; });
+  partial(DINNER);
+  const K = await launched(b);
+  await K.hold(OLD);
+  partial('Moved on');
+  K.hide();
+  K.show();
+  await flush();
+  assert.equal(K.text('note'), "Couldn't read work.");
+  assert.equal(K.sheet().note, 'Not checked with the server: it needs a connection.');
+});
+
+// ---- rules no test held ------------------------------------------------------------
+
+test('after a retire nothing of the actions goes on: no retry, stream, sync, stored entry, toast or chooser', async () => {
+  const locked = { ...tagBody({ ok: false, status: 503, error: 'locked' }), retry: '3' };
+  // A finger holds the page there, as the move to / would end it.
+  const retired = async (st, L) => {
+    L.touch('touchstart', 1);
+    st.mark = OTHER;
+    L.hello();
+    await flush();
+    assert.deepEqual(L.byId.rows.children, []);
+    assert.equal(st.idb.has('reset'), false);
+  };
+  // A locked write waiting out its Retry-After.
+  let st = acting();
+  let L = await launched(st);
+  st.hooks.post = (url) => (url === '/tag' ? locked : undefined);
+  await L.act(DINNER, 'Archive');
+  await flush();
+  assert.equal(L.toast(), 'Mail database busy, retrying…');
+  await retired(st, L);
+  assert.equal(L.toast(), null);
+  await advance(st, 10000);
+  assert.equal(sent(L).filter((p) => p.startsWith('/tag')).length, 1);
+  assert.equal(L.toast(), null);
+
+  // A return, its hello and a view event.
+  const n = L.fetches.length;
+  L.hide();
+  L.touch('touchstart', 1);
+  L.show();
+  L.pageshow(true);
+  assert.equal(L.streams.length, 1);
+  assert.equal(L.stream().closed, true);
+  L.hello();
+  L.stream().say('view', { epoch: 'e1', gen: 9, from: '', threads: A1B });
+  await advance(st, 30000);
+  assert.equal(L.fetches.length, n);
+  assert.deepEqual([...st.session], []);
+
+  // A write answered since, an undo entry in the tab (another page's) and
+  // a sync's answer still on its way: nothing is stored or said.
+  st = acting();
+  L = await launched(st);
+  const sync = deferred(), write = deferred();
+  st.hooks.post = (url, form) => {
+    const a = st.apply(url, form);
+    return (url === '/sync' ? sync : write).promise.then(() => a);
+  };
+  L.hello();
+  await flush();
+  assert.deepEqual(sent(L), ['/sync ']);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  await retired(st, L);
+  const theirs = JSON.stringify([{ id: 'ff9', action: 'trash', account: 'personal', thread: '0000000000000a1b', at: NOW, epoch: 'e1', gen: 1 }]);
+  st.session.set('pneu:undo', theirs);
+  sync.resolve();
+  write.resolve();
+  L.stream().say('view', { epoch: 'e1', gen: 9, from: 'w2', threads: A1B });
+  await advance(st, 30000);
+  assert.deepEqual([...st.session], [['pneu:undo', theirs]]);
+  assert.equal(L.toast(), null);
+
+  // The chooser.
+  st = acting();
+  withPreview(st);
+  L = await launched(st);
+  await L.act(DINNER, 'Attention…');
+  await flush();
+  assert.notEqual(L.dialog(), null);
+  await retired(st, L);
+  assert.equal(L.dialog(), null);
+});
+
+test('a sync owed for later isn\'t asked for once retired', async () => {
+  const st = acting();
+  const L = await launched(st);
+  st.hooks.post = (url) => (url === '/sync' ? tagBody({ ok: true, queued: [], wait: 5 }) : undefined);
+  L.hello();
+  await flush();
+  assert.deepEqual(sent(L), ['/sync ']);
+  L.touch('touchstart', 1);
+  st.mark = OTHER;
+  L.hello();
+  await advance(st, 20000);
+  assert.deepEqual(sent(L), ['/sync ']);
+
+  // Nor the launch's own, its stream's first hello coming after.
+  const b = acting({ mark: OTHER });
+  const K = launch(b);
+  await flush();
+  K.touch('touchstart', 1);
+  K.frame();
+  await flush();
+  assert.equal(K.streams.length, 1);
+  K.hello();
+  await flush();
+  assert.deepEqual(sent(K), []);
+  assert.deepEqual([...b.session], []);
+});
+
+test('a chooser\'s rule refuses as its level does when the row isn\'t what it was opened on', async () => {
+  const st = acting();
+  withPreview(st);
+  const L = await launched(st);
+  await L.act(DINNER, 'Attention…');
+  await flush();
+  L.frame();
+  L.frame();
+  st.idb.delete('copy');
+  st.idb.set('erase', 7);
+  st.change((d) => { d.rows[0].ids = ['a9@x.example']; d.rows[0].msg = 'a9@x.example'; });
+  L.hello();
+  await flush();
+  L.tap('Never');
+  await flush();
+  assert.equal(L.toast(), '! The list changed: nothing done');
+  assert.deepEqual(sent(L), ['/sync ']);
+});
+
+test('the Undo of a toast since replaced does nothing, nor one with no entry, nor a sweep\'s', async () => {
+  let st = acting();
+  let L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  const old = L.byId.status.children[1];
+  await L.act(BUILD, 'Star');
+  await flush();
+  const n = sent(L).length;
+  old.click();
+  await flush();
+  assert.equal(sent(L).length, n);
+  assert.equal(L.toast(), 'Starred: [pneu] build passed | Undo');
+
+  for (const entries of [[], [{ id: 'ab9', action: 'archive', account: 'personal', thread: '0000000000000a1b', at: NOW, sweep: [{ id: 'ab9', account: 'personal' }] }]]) {
+    st = acting();
+    L = launch(st);
+    await flush();
+    st.session.set('pneu:flash', JSON.stringify({ text: 'Archived', at: NOW, kind: '', undo: { id: 'ab9', until: NOW + 6000 } }));
+    L.frame();
+    await flush();
+    assert.equal(L.toast(), 'Archived | Undo');
+    // Another page's stack, since the toast was taken.
+    st.session.set('pneu:undo', JSON.stringify(entries));
+    L.undo();
+    await flush();
+    assert.equal(L.toast(), 'Nothing to undo');
+    assert.deepEqual(sent(L), []);
+  }
+});
+
+test('an answer that isn\'t basic, or isn\'t JSON by its type, is unknown; locked is tried again only under 503', async () => {
+  const ok = '{"ok":true,"id":"ab1"}';
+  for (const [name, a] of [
+    ['opaque', answer(200, 'application/json', ok, { type: 'opaqueredirect' })], ['cors', answer(200, 'application/json', ok, { type: 'cors' })],
+    ['text', answer(200, 'text/plain', ok)], ['no type', answer(200, null, ok)],
+  ]) {
+    const st = acting();
+    const L = await launched(st);
+    st.hooks.post = () => a;
+    await L.act(DINNER, 'Archive');
+    await advance(st, 200);
+    assert.equal(L.toast(), '! Archive may have partly applied; the list is refreshed.', name);
+    assert.deepEqual(L.subjects(), ALL, name);
+  }
+  for (const status of [500, 409]) {
+    const st = acting();
+    const L = await launched(st);
+    st.hooks.post = () => ({ ...tagBody({ ok: false, status, error: 'locked' }), retry: '1' });
+    await L.act(DINNER, 'Archive');
+    await advance(st, 5000);
+    assert.equal(sent(L).length, 1, String(status));
+    assert.equal(L.toast(), '! Archive failed: locked', String(status));
+  }
+});
+
+test('hiding lets every finger go: what it held is drawn', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.touch('touchstart', 2);
+  st.change((d) => { d.rows[1].subject = 'Moved on'; });
+  L.hello();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  L.hide();
+  await flush();
+  assert.equal(L.subjects()[1], 'Moved on');
+});
+
+// The two looks nothing the page does can reach, since the sheet closes or
+// is replaced first, asked of what the scripts hand each other.
+test('a row still stands only with the ids it had', async () => {
+  let page = null;
+  globalThis.pneuTakesPage = (p) => { page = p; };
+  const actSrc = ACT_SRC + '\nvar pneuAct = (function (real) { return { start: function (p) { pneuTakesPage(p); return real.start(p); } }; })(pneuAct);';
+  const L = await launched(acting(), { actSrc });
+  delete globalThis.pneuTakesPage;
+  const row = page.rows()[0].row;
+  assert.equal(L.subjects().includes(row.subject), true);
+  assert.equal(page.stands(row), true);
+  assert.equal(page.stands({ ...row, ids: row.ids.slice(1) }), false);
+  assert.equal(page.stands({ ...row, rest: [] }), false);
+  assert.equal(page.stands({ ...row, account: 'work' }), false);
+});
+
+test('the pick looks again at whether the row may act', () => {
+  const T = require('./static/triage.js'), R = require('./static/resume.js');
+  const row = goodDoc().rows[0], li = {};
+  let state, stands, open, asked, hold, words;
+  const status = { setAttribute() {}, replaceChildren(msg) { words = msg.textContent; } };
+  const was = { window: globalThis.window, document: globalThis.document };
+  globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
+  globalThis.window = { Pneu: { triage: T, resume: R, attn: {}, touch: {
+    hold(_, sel, f) { hold = f; }, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
+  } } };
+  try {
+    A.start({ els: { rows: {}, status }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+      ended() {}, ease() {}, checkIn() {} });
+    for (const [s, there, want] of [
+      [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],
+      [{ vouched: false, checking: true }, true, 'Checking with the server…'],
+      [{ vouched: true }, false, 'The list changed: nothing done'],
+    ]) {
+      [state, stands, asked, words] = [{ vouched: true }, true, 0, ''];
+      hold(li);
+      [state, stands] = [s, there];
+      open.pick('archive');
+      assert.deepEqual([asked, words], [0, want]);
+    }
+  } finally {
+    for (const k of Object.keys(was)) {
+      if (was[k] === undefined) delete globalThis[k];
+      else globalThis[k] = was[k];
+    }
+  }
 });
