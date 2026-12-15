@@ -134,7 +134,9 @@ try {
     async loads() { return loads; },
     async fromWorker() { const out = fromWorker; fromWorker = []; return out; },
     async touch({ phase }) {
-      const p = { x: 195, y: 600 };
+      // On the shell's title, which no link covers: a tap there
+      // navigates nowhere.
+      const p = { x: 195, y: 24 };
       await must('Input.dispatchTouchEvent', { type: phase === 'start' ? 'touchStart' : 'touchEnd', touchPoints: phase === 'start' ? [p] : [] });
     },
   };

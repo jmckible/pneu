@@ -19,10 +19,11 @@ import (
 )
 
 // The local inbox's shell on the phone (docs/phone-local.md, "As built:
-// 1a" and "As built: 1b"): a mail-free page at PhoneShellPath, its files
-// (the phone's tokens, its stylesheet and script) named by hash, the web
-// app manifest, and a second worker script, which answers the shell's
-// launch and files from the phone. Every route is PhoneOnly.
+// 1a", "As built: 1b" and "As built: 2b"): a mail-free page at
+// PhoneShellPath, its files (the phone's tokens, its stylesheet, the
+// list's script and its own) named by hash, the web app manifest, and a
+// second worker script, which answers the shell's launch and files from
+// the phone. Every route is PhoneOnly.
 const (
 	// PhoneShellPath is the shell's page, the manifest's start_url.
 	PhoneShellPath = "/phone/app/"
@@ -42,6 +43,7 @@ const (
 var shellFiles = map[string]shellKind{
 	"phone-tokens.css": {ctype: "text/css; charset=utf-8", static: true},
 	"shell.css":        {ctype: "text/css; charset=utf-8"},
+	"shell-list.js":    {ctype: "text/javascript; charset=utf-8"},
 	"shell.js":         {ctype: "text/javascript; charset=utf-8"},
 }
 
@@ -111,8 +113,9 @@ func buildShell(raw map[string][]byte) (*shellSet, error) {
 		return nil, err
 	}
 	var b bytes.Buffer
-	if err := t.ExecuteTemplate(&b, "shell", struct{ Tokens, CSS, JS string }{
-		shellAssetURL(files["phone-tokens.css"], "phone-tokens.css"), shellAssetURL(files["shell.css"], "shell.css"), shellAssetURL(files["shell.js"], "shell.js"),
+	if err := t.ExecuteTemplate(&b, "shell", struct{ Tokens, CSS, List, JS string }{
+		shellAssetURL(files["phone-tokens.css"], "phone-tokens.css"), shellAssetURL(files["shell.css"], "shell.css"),
+		shellAssetURL(files["shell-list.js"], "shell-list.js"), shellAssetURL(files["shell.js"], "shell.js"),
 	}); err != nil {
 		return nil, err
 	}

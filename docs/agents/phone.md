@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -296,6 +296,37 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   of a shell (on a rollback server there is none: what is left then is
   caches and a mark with no mail in them, and the fallback link), and
   once it has begun the page registers, updates and checks in no more.
+  The list in the shell (docs/phone-local.md "As built: 2b") is Inbox's
+  first page from `GET /phone/snapshot` (snapshot.go; `PhoneOnly`, the
+  session, `data`, `application/json`, `no-store`): rows, folds and
+  their bounds, never a body, a part, an image, an address beyond the
+  row's senders, or a clock, zone or request value. The copy is that
+  snapshot's bytes in `pneu-local`'s `meta` under `copy`
+  (`{text, proved, sum}`, nothing else), beside `erase`, the erase
+  generation: only a complete snapshot (`failed` empty) is stored; one
+  refresh reads `erase` once, before its check-in, and every write of
+  that refresh (the copy, `proved`, the reset mark) compares it inside
+  its own transaction, so nothing answered after an erase puts back
+  what it erased; a renewal and the erase of a bad copy also compare
+  the record's `sum` there. Erasing is one transaction (delete `copy`,
+  advance `erase`), the first step of retiring and the foot's "Erase
+  this phone's copy". A copy proved more than 7 days ago, or more than
+  5 minutes ahead of the phone's clock, is erased unread and never
+  drawn; a storage failure is never an erase and never shows mail
+  as current (`data-copy="proved"` only after the check-in's hash or a
+  fetch in this load). `shell-list.js` validates the whole snapshot
+  before anything of it is stored or drawn, on read as on write: exact
+  keys, the server's bounds and word lists (`TestShellListWords` holds
+  them to the server's), each row's `url` the one it builds from its
+  account and thread, each fold's `href` `/later` or `/noise`; one bad
+  field rejects it all. It draws every field with `textContent` and
+  created elements, icons cloned from shell.html's `#icons` template;
+  no `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`
+  in either script, and no URL but a validated `url` or `href`
+  (`TestShellTextOnly`, and the node harness's elements refuse each).
+  Opening the list asks for no thread, body or part; a row is an
+  ordinary link to the online reader. The shell's document stays
+  mail-free and the same bytes for every phone.
   The
   WebKitGTK rig keeps its website data persistent, under the test's
   temporary HOME, as a Home Screen app's is. The

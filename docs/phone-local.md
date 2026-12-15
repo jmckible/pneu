@@ -2,8 +2,11 @@
 
 Design, 2026-12-14. Step 0 is built and its first sitting on the iPhone
 is in; 1a to 1c, the shell's routes, its worker and its check-in, are
-built ("As built: 1a" to "As built: 1c"), and nothing after them: no mail
-is kept on the phone yet. The running phone still follows [the phone design](phone.md) and
+built ("As built: 1a" to "As built: 1c"), and step 2 is: the server's
+snapshot ("As built: 2a") and the shell's copy of it and its list
+("As built: 2b"). The shell now keeps Inbox's first page on the phone
+and draws it before the network answers; nothing in it acts on mail
+yet, and a row opens the online thread (step 3). The running phone still follows [the phone design](phone.md) and
 [its working rules](agents/phone.md). This changes the phone alone: the
 desk, the peer link, lieer, notmuch and attention stay as they are.
 
@@ -1068,12 +1071,6 @@ the 7 days are step 2.
 
 ### Known and accepted (1c)
 
-- **Two documents at once.** A second document of the origin open at the
-  same time (the Home Screen app has one) can record a mark another has
-  just forgotten while retiring. Step 2's erase generation, compared
-  inside the write's own transaction, closes it for the mark and the
-  copy together. Until then there is no copy, and what such a document
-  records is the mark the server has just answered it.
 - **A new controller just before a retiring answer.** A
   `controllerchange` in the moment before a retiring answer arrives
   reloads the page in place of the move to `/`. The reloaded document
@@ -1221,3 +1218,120 @@ the new key.
   manual `pneu gmi`, which runs lieer in its own process, or a hand
   edit) keeps the snippet read before it until the account's next sync
   through the engine ends, at most a sync interval.
+
+## As built: 2b
+
+The shell's half of step 2: the copy, its erase, and the list drawn from
+it in the phone's look. Nothing in the list acts on mail; a row is a
+link to the online thread.
+
+- **Two scripts.** The store, the validator, the renderer, the dates and
+  the sync line are `web/static/shell-list.js`, a fourth shell file
+  (`shellFiles`, a route entry, a parser-blocking `<script>` in the head
+  before shell.js, so the worker's manifest lists it). It defines
+  `pneuList` and runs nothing. shell.js keeps 1c's admission, policing,
+  registering, check-in and retiring, and gains the refresh; it is 688
+  lines, over the 600 the split was for, because 1c's half is most of
+  it and moving that would change what 1c's tests pin.
+- **The copy** is `pneu-local`'s `meta` under `copy`: `{text, proved,
+  sum}`. `text` is the response body decoded with a fatal UTF-8 decoder
+  that keeps a BOM, so it encodes back to exactly the bytes received and
+  `sum` (SHA-256 of `TextEncoder` over it) is the hash the server took
+  of its bytes; a body that isn't UTF-8 is no snapshot. `erase` beside it
+  is the generation, 0 when absent. A refresh reads `copy` and `erase`
+  in one transaction before its check-in goes out (`load`). Each write
+  of that refresh runs in a readwrite transaction that first reads
+  `erase` and writes only while it is the value the refresh read
+  (`when`): the mark (`recordMark`), the snapshot (`store`) and the
+  renewal of `proved` (`renew`, which also compares `sum`). A write that
+  finds the generation moved, or the record changed under it, writes
+  nothing and the refresh draws what the store now holds (`settle`). So
+  a second document's late answer can't record a mark a retire just
+  forgot, nor put back a copy an Erase just took: the first item of
+  "Known and accepted (1c)" is closed.
+- **A copy another window proved meanwhile** is not overwritten: `store`
+  refuses (`newer`) when the record is another sum proved after this
+  refresh began. Without it, a slow fetch begun before a second window's
+  newer one would land last and win.
+- **What a refresh reads.** `judge` takes a record only with exactly its
+  three keys, `proved` within 7 days and not more than 5 minutes ahead,
+  `text` a valid, complete snapshot and `sum` its own digest. Anything
+  else stored is erased unread and never drawn (`eraseIf`, which
+  erases only while the store still holds the record it examined, so a
+  fresh copy another window stored in between stays), then the store is
+  read once more. The list is unpainted (`data-loading`) until that read
+  ends, or a second has passed, so a launch with a copy never shows the
+  empty state first. A read that fails is `{at: null}`: no erase, nothing
+  drawn as current, and a fetched snapshot is drawn from memory for
+  this load.
+- **The check-in's hash** decides (`proof`): `""` is "couldn't check"
+  (the server couldn't build it; the 4-key answer of a 2a-less server
+  reads the same); the stored copy's `sum` proves it and only `proved`
+  is renewed; a complete snapshot this load already holds in memory with
+  that sum is stored without a second fetch; anything else fetches
+  `/phone/snapshot` (`cache: 'no-store'`, same-origin credentials,
+  `redirect: 'manual'`), and only pneu's 200 of JSON within 1 MiB that
+  validates whole is used. A complete one is stored with `proved` now
+  and drawn proved; a partial one is never stored, names the accounts it
+  lacks under the line, and is drawn for this load only when no complete
+  copy is shown. A store that refuses the write leaves the fetched rows
+  drawn, proved for this load, and the line says they aren't saved.
+- **Validation** (`pneuList.snapshot`) is on read as on write: exact
+  keys at every level, version 1, the server's bounds (50 rows, 300 code
+  points of authors and subject, 240 of snippet, `msg` 1 KiB, ids 500
+  and 16 KiB, the body 1 MiB), account names as the config takes them,
+  thread ids as notmuch gives them, `url` exactly the one built from the
+  row's account and thread, each fold's `view`, `name` and `href` one of
+  two constants, `count` as `commas()` writes it. The word lists are
+  one line each so `TestShellListWords` reads them and holds them, the
+  keys and the bounds to the server's. A row nothing sorted has `attn`,
+  `by`, `msg` `""` and `why` null; a sorted row's `msg` is one of its ids
+  unless the row is heavy (then it may be `""`). `TestShellListTakesSnapshots`
+  runs it under node on the route's bytes from the fixture: sorted,
+  unsorted, levels only, partial and heavy.
+- **Drawing** is `createElement`, `setAttribute` and `textContent`
+  only; icons are clones of `#icons` in shell.html (base.html's
+  `phone-ico` set for Now, Inbox, Later, Noise and the star, and a
+  paperclip, static SVG markup because the shell's policy has no
+  `data:` image). Rows keep list.html's names. A why-line is drawn on
+  Now's rows, the cards, as docs/phone-native.md draws them; Today's
+  rows have none. Dates are `shortDate`'s three forms in the
+  phone's zone and clock, redrawn on every return. A new set of rows
+  waits for every finger to lift, the old ones staying as they were,
+  proved or not, and a redraw keeps the scroll position.
+- **The root's marks.** `data-copy` is `proved` (hashed or fetched in
+  this load, or drawn from memory after a refused write) or `stored`
+  (painted from the phone, not yet proved), absent with none or a
+  partial; `data-sync` is the refresh's state, `checking`, `ok`,
+  `offline` or `failed`. Step 3 lets a row act only under `proved`.
+- **Erase this phone's copy** sits at the foot when a copy is stored.
+  Its ask is inline, an `alertdialog` with Cancel and Erase. Erase is one
+  transaction, the rows go at once, and the page fetches, stores and
+  checks in no more for the rest of its load; the shell and its worker
+  stay, and the next launch starts from none. A failed erase says so
+  under the line.
+- **Retiring** erases the copy first (1c's routine, unchanged in order),
+  and the rows go before anything else is removed.
+- **Tests.** `web/shell.test.js` runs both scripts whole in a `vm` with
+  elements that refuse `innerHTML`, `outerHTML`, `insertAdjacentHTML`,
+  `setHTMLUnsafe` and `document.write`, transactions that run one at a
+  time as IndexedDB's do, and a clock: the validator against one
+  mutation per rule, the 7 days and the 5 minutes, the dates against
+  `shortDate`'s cases across a DST change, the line, and the
+  interleavings (an erase while the check-in or the snapshot is out, a
+  copy another window stored before an erase and after a hash, an older
+  fetch landing last, a refused write). `TestShellTextOnly` reads both
+  scripts for every markup sink and every `href` set from anything but
+  `r.url` or `f.href`. `TestShellWorkerBrowser`, in both engines, adds:
+  the goal (online, then the server stopped and the same rows from the
+  phone), a copy changed in IndexedDB with its sum made to match drawn
+  as saved and never proved until the server's replaces it, a tag change
+  redrawn on a return, a copy 8 days old and one an hour ahead erased
+  and never drawn, Erase with the snapshot still out, a partial
+  snapshot not saved, hostile strings drawn as text and a `javascript:`
+  url refusing the snapshot whole, no request for `/t/`, `/body`,
+  `/part` or `/img`, the copy gone after every retire, and rows held
+  under a finger (Chromium; WebKitGTK has no touch input). The rig's
+  touch is on the title now: a row is a link where it used to press.
+  `TestPhonePreview`'s guard carries a reset mark, so `scripts/phoneshot`
+  captures the shell with a real check-in.

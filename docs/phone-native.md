@@ -557,6 +557,24 @@ Left open for the owner: whether HTML mail follows Text Size (the
 frame's default is 14px and isn't touched); the grabber, which doesn't
 drag; and everything under "Verify on the device".
 
+### The list, in the shell
+
+The local inbox's shell now draws Inbox's first page from the copy it
+keeps (docs/phone-local.md "As built: 2b"): the large title, the sync
+line under it with the mark (checking; updated just now or how long ago;
+saved copy from when, no connection; nothing saved), the small centred
+title under an opaque band once scrolled, rows of three parts with the
+unread dot in the accent and read mail not dimmed, the star in
+`--orange` and the attachment mark by the date, Now as cards each with
+its why-line, Today a plain list under its heading, Later and Noise in
+one inset card, an empty inbox as the mark alone, and "Erase this
+phone's copy" at the foot with its inline ask. Every size, colour and
+shape is a token. A row is still an ordinary link to the online thread,
+so the thread's Back and Archive go to the online list. Not built, for
+step 3: the floating bottom controls, the sheets, the toast, the
+chooser, swipe to archive, pull to sync, and the handoff a tap would
+leave for the thread page.
+
 ## Where it lands
 
 - **The list** is drawn once, in the local inbox's shell

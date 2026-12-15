@@ -1,10 +1,143 @@
-/* The local inbox's shell (docs/phone-local.md, "As built: 1b"). Its
-   colours and type are the phone's tokens (phone-tokens.css, linked
-   first), which also size the root. The fallback shows unless shell.js
-   marked the launch admitted; main, hidden in the markup, shows only
-   then. */
+/* The local inbox's shell (docs/phone-local.md, "As built: 1b" and "As
+   built: 2b"). Its colours, type and shapes are the phone's tokens
+   (phone-tokens.css, linked first), which also size the root. The
+   fallback shows unless shell.js marked the launch admitted; main,
+   hidden in the markup, shows only then. The list is docs/phone-native.md's
+   ("What was chosen", "Ruled"; the drawings in docs/mockups/phone-native/),
+   with list.html's names. */
 :root { color-scheme: light dark; }
-body { margin: 0; padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem 1.5rem; background: var(--bg); color: var(--fg); font-family: var(--font); font-size: var(--t-body); line-height: var(--lh-body); }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font); font-size: var(--t-body); line-height: var(--lh-body); }
 a { color: var(--accent); }
+#fallback { padding: max(24px, env(safe-area-inset-top)) 20px 24px; }
 html[data-admitted] #fallback { display: none; }
 html[data-admitted] main[hidden] { display: block; }
+html[data-loading] body[data-phone] main { visibility: hidden; }
+
+/* The band under the status bar stays opaque (docs/phone.md "The status
+   bar and the safe areas"), and the small title shows on it once the
+   large one has scrolled away. */
+body[data-phone]::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); pointer-events: none; }
+body[data-phone] main { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 32px); }
+body[data-phone] #mini {
+  position: fixed;
+  z-index: 5;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: env(safe-area-inset-top) 16px 0;
+  font-size: var(--t-body);
+  line-height: 44px;
+  font-weight: 600;
+  text-align: center;
+  background: var(--bg);
+  border-bottom: 0.5px solid var(--sep);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms;
+}
+html[data-scrolled] body[data-phone] #mini { opacity: 1; }
+body[data-phone] main > h1 { margin: 0; padding: 4px 16px 0; font-size: var(--t-large); line-height: var(--lh-large); font-weight: 700; }
+body[data-phone] #sync { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
+body[data-phone] #sync .mark { flex: none; width: 15px; height: 15px; margin-top: calc((var(--t-sub) * var(--lh-sub) - 15px) / 2); color: var(--accent); }
+body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 600; color: var(--fg); }
+
+/* Rows: senders, count and date; the subject on one line; two lines of
+   the message, and none drawn for a row without one. Unread is a
+   semibold sender and a dot in the accent; read mail is regular and not
+   dimmed. */
+body[data-phone] #rows { margin: 0; padding: 0; list-style: none; }
+body[data-phone] li.row { position: relative; }
+body[data-phone] li.row > a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "authors count date" "subject subject subject" "snip snip snip" "why why why";
+  align-items: baseline;
+  gap: 1px 8px;
+  padding: 9px 16px 10px 30px;
+  color: inherit;
+  text-decoration: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] li.row > a:active { background: var(--selection); }
+body[data-phone] li.row::after { content: ""; position: absolute; left: 30px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
+body[data-phone] li.row.unread::before { content: ""; position: absolute; left: 10px; top: calc(9px + (var(--t-body) * var(--lh-body) - 10px) / 2); width: 10px; height: 10px; background: var(--accent); border-radius: 50%; }
+body[data-phone] li.row .authors { grid-area: authors; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+body[data-phone] li.row.unread .authors { font-weight: 600; }
+body[data-phone] li.row .count {
+  grid-area: count;
+  align-self: center;
+  min-width: 22px;
+  padding: 1px 7px;
+  box-sizing: border-box;
+  font-size: var(--t-foot);
+  line-height: var(--lh-foot);
+  text-align: center;
+  color: var(--l2);
+  background: var(--fill);
+  border-radius: var(--r-chip);
+}
+body[data-phone] li.row .date { grid-area: date; white-space: nowrap; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
+body[data-phone] li.row .date .ico { width: 13px; height: 13px; margin-right: 4px; vertical-align: -1px; }
+body[data-phone] li.row .subject { grid-area: subject; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sub); line-height: var(--lh-sub); }
+body[data-phone] li.row .subject .ico { width: 13px; height: 13px; margin-right: 4px; vertical-align: -1px; color: var(--orange); }
+body[data-phone] li.row .subject .ico path { fill: currentColor; }
+body[data-phone] li.row .snip {
+  grid-area: snip;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+  color: var(--l2);
+}
+body[data-phone] li.row .why { grid-area: why; margin-top: 6px; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
+body[data-phone] li.row .why.mine { color: var(--accent); }
+
+/* A section: its name as a heading, Now's bell in the accent. */
+body[data-phone] li.sec { display: flex; align-items: center; gap: 7px; padding: 24px 16px 6px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; }
+body[data-phone] #rows > li.sec:first-child { padding-top: 10px; }
+body[data-phone] li.sec .ico { flex: none; width: 19px; height: 19px; color: var(--l2); }
+body[data-phone] li.sec[data-sec=now] .ico { color: var(--accent); }
+body[data-phone] li.sec[data-sec=now] .ico path:first-child { fill: currentColor; }
+
+/* Now is notices: a card for each thread, lifted off the page, with its
+   why-line. Today stays a plain list. */
+body[data-phone] main[data-sections] li.row[data-sec=now] { margin: 10px 14px 0; overflow: hidden; background: var(--card); border-radius: var(--r-card); box-shadow: var(--lift); }
+body[data-phone] main[data-sections] li.row[data-sec=now] > a { padding: 13px 16px 14px 34px; }
+body[data-phone] main[data-sections] li.row[data-sec=now]::after { display: none; }
+body[data-phone] main[data-sections] li.row[data-sec=now].unread::before { left: 14px; top: calc(13px + (var(--t-body) * var(--lh-body) - 10px) / 2); }
+body[data-phone] main[data-sections] li.row[data-sec=now] .authors { font-weight: 600; }
+body[data-phone] main[data-sections] li.row[data-sec=now] + li.sec { padding-top: 30px; }
+
+/* Later and Noise, folded into one inset card under the rows. */
+body[data-phone] #fold:not(:empty) { margin: 28px 16px 0; overflow: hidden; background: var(--sheet); border-radius: var(--r-card); }
+body[data-phone] #fold > a { position: relative; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 16px; color: var(--fg); text-decoration: none; -webkit-tap-highlight-color: transparent; }
+body[data-phone] #fold > a:active { background: var(--selection); }
+body[data-phone] #fold > a + a::before { content: ""; position: absolute; top: 0; left: 50px; right: 0; border-top: 0.5px solid var(--sep); }
+body[data-phone] #fold .ico { flex: none; width: 22px; height: 22px; color: var(--accent); }
+body[data-phone] #fold .nm { flex: none; }
+body[data-phone] #fold .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
+body[data-phone] #fold .n { flex: none; color: var(--l2); font-variant-numeric: tabular-nums; }
+body[data-phone] #fold > a::after { content: ""; flex: none; width: 8px; height: 8px; margin: 0 4px 0 2px; border: solid var(--l3); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+body[data-phone] .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* With no rows: the mark alone, then the fold. */
+body[data-phone] .empty-mark { display: none; }
+body[data-phone] main[data-empty] .empty-mark { display: block; width: 88px; height: 88px; margin: 96px auto 0; color: var(--l3); }
+
+/* The foot: erasing the copy, asked inline, and the online inbox. */
+body[data-phone] main > footer { margin: 40px 16px 0; text-align: center; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
+body[data-phone] #erase,
+body[data-phone] #ask button { min-height: 44px; padding: 0 16px; font: inherit; font-size: var(--t-body); color: var(--red); background: var(--fill); border: 0; border-radius: var(--r-chip); -webkit-tap-highlight-color: transparent; }
+body[data-phone] #ask { max-width: 320px; margin: 0 auto; padding: 16px; background: var(--sheet); border-radius: var(--r-card); }
+body[data-phone] #ask p { margin: 0 0 12px; font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; color: var(--fg); }
+body[data-phone] #ask button { min-width: 112px; margin: 0 4px; background: var(--cell); }
+body[data-phone] #ask #erase-no { color: var(--accent); }
+body[data-phone] #erase:active,
+body[data-phone] #ask button:active { background: var(--selection); }
+body[data-phone] main > footer p { margin: 16px 0 0; }

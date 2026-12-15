@@ -90,7 +90,10 @@ func TestPhonePreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := "pneu-preview.test:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-	srv := httptest.NewUnstartedServer(s.PhoneHandler(previewPhone{pairedPhone(), host, &previewNotify{}}))
+	// A reset mark, as a pairing has: the shell's check-in answers with it.
+	guard := pairedPhone()
+	guard.id.Reset = "a1b2c3d4e5f60718.0"
+	srv := httptest.NewUnstartedServer(s.PhoneHandler(previewPhone{guard, host, &previewNotify{}}))
 	srv.Listener.Close()
 	srv.Listener = ln
 	srv.EnableHTTP2 = true

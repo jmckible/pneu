@@ -342,7 +342,7 @@ func TestRouteTable(t *testing.T) {
 		if rt.ClientOnly != strings.HasPrefix(rt.Pattern, "/client/") {
 			t.Errorf("%s: ClientOnly %v", key, rt.ClientOnly)
 		}
-		if rt.Versioned != slices.Contains([]string{"/static/", "/phone/app/phone-tokens.css", "/phone/app/shell.css", "/phone/app/shell.js"}, rt.Pattern) {
+		if rt.Versioned != slices.Contains([]string{"/static/", "/phone/app/phone-tokens.css", "/phone/app/shell.css", "/phone/app/shell-list.js", "/phone/app/shell.js"}, rt.Pattern) {
 			t.Errorf("%s: Versioned %v", key, rt.Versioned)
 		}
 		if rt.Upstream != (rt.Pattern == "/events") || rt.PeerOnly != (rt.Pattern == "/peer/hello") {

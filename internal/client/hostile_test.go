@@ -407,6 +407,7 @@ func TestRefusedLocally(t *testing.T) {
 		// The local inbox's shell is the phone listener's alone.
 		{"GET", "/phone/app/", nil, 404},
 		{"GET", "/phone/app/shell.css?v=0", nil, 404},
+		{"GET", "/phone/app/shell-list.js?v=0", nil, 404},
 		{"GET", "/phone/app/shell.js?v=0", nil, 404},
 		{"GET", "/phone/app/app.webmanifest", nil, 404},
 		{"GET", "/phone/app/worker.js", nil, 404},

@@ -56,9 +56,16 @@ func TestPhoneShell(t *testing.T) {
 		}
 	}
 	body := string(page)
-	// data-phone on the root and the body, for the tokens; no other data-.
-	if strings.Count(body, "data-") != 2 || !strings.Contains(body, `<html lang="en" data-phone>`) || !strings.Contains(body, `<body data-phone>`) {
+	// data-phone on the root and the body, for the tokens, and each static
+	// icon's name, which the list clones them by; no other data-.
+	icons := []string{"now", "inbox", "later", "noise", "starred", "attach"}
+	if strings.Count(body, "data-") != 2+len(icons) || !strings.Contains(body, `<html lang="en" data-phone>`) || !strings.Contains(body, `<body data-phone>`) {
 		t.Errorf("the shell's data attributes:\n%s", body)
+	}
+	for _, name := range icons {
+		if strings.Count(body, `data-ico="`+name+`"`) != 1 {
+			t.Errorf("the shell's icon %s", name)
+		}
 	}
 	for _, bad := range []string{"personal", "work", "robin", phoneHost, "host.tailnet", "https:", mail.view.epoch, empty.view.epoch, "iphone", "ipad", "/static/", control.Instance()} {
 		if strings.Contains(body, bad) {
@@ -83,16 +90,22 @@ func TestPhoneShell(t *testing.T) {
 		// The tokens first: shell.css takes its colours and type from them.
 		`<link rel="stylesheet" href="/phone/app/phone-tokens.css?v=` + files["phone-tokens.css"].sum + `">` + "\n" +
 			`<link rel="stylesheet" href="/phone/app/shell.css?v=` + files["shell.css"].sum + `">` + "\n" +
-			`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>`,
+			// The list's script, then the shell's, both in the head.
+			`<script src="/phone/app/shell-list.js?v=` + files["shell-list.js"].sum + `"></script>` + "\n" +
+			`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>` + "\n</head>",
 		`<div id="fallback">` + "\n<p>The inbox opens from the server.</p>\n" + `<p><a href="/">Open the inbox</a></p>` + "\n</div>",
-		`<main hidden>`,
-		`<p id="launch"></p>`,
+		`<main id="list" hidden>`,
+		`<span id="launch"></span>`,
+		`<ol id="rows"></ol>`,
+		`<nav id="fold" aria-label="Later and Noise"></nav>`,
+		`<button type="button" id="erase" hidden>Erase this phone's copy</button>`,
+		`<template id="icons">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	if strings.Count(body, "<script") != 1 || strings.Count(body, `rel="stylesheet"`) != 2 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
+	if strings.Count(body, "<script") != 2 || strings.Count(body, `rel="stylesheet"`) != 2 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
 		t.Errorf("the shell's scripts or launch images:\n%s", body)
 	}
 	// HEAD, as for any page: the headers, no body.
@@ -165,7 +178,8 @@ func TestPhoneShellAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := sh.files
-	types := map[string]string{"phone-tokens.css": "text/css; charset=utf-8", "shell.css": "text/css; charset=utf-8", "shell.js": "text/javascript; charset=utf-8"}
+	types := map[string]string{"phone-tokens.css": "text/css; charset=utf-8", "shell.css": "text/css; charset=utf-8", "shell-list.js": "text/javascript; charset=utf-8",
+		"shell.js": "text/javascript; charset=utf-8"}
 	if !slices.Equal(slices.Sorted(maps.Keys(types)), slices.Sorted(maps.Keys(shellFiles))) || len(files) != len(types) {
 		t.Fatalf("the shell's files: %v", slices.Sorted(maps.Keys(shellFiles)))
 	}
@@ -416,7 +430,7 @@ func TestShellWorkerManifest(t *testing.T) {
 		}
 		names = append(names, strings.TrimPrefix(f.URL[:strings.IndexByte(f.URL, '?')], PhoneShellPath))
 	}
-	if !slices.Equal(names, []string{"phone-tokens.css", "shell.css", "shell.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
+	if !slices.Equal(names, []string{"phone-tokens.css", "shell-list.js", "shell.css", "shell.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
 		t.Errorf("files %v", names)
 	}
 
@@ -635,9 +649,10 @@ func TestWorkerPairsAgree(t *testing.T) {
 		".textContent = ",
 		"var SHELL_NUMBER = 1;",
 		"fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers })",
-		"ask(CHECKIN, {}, true)",
-		"ask(SHELL_WORKER[0], { 'Service-Worker': 'script' }, false)",
-		"indexedDB.open('pneu-local', 1)",
+		"ask(CHECKIN, {}, MAX_ANSWER)",
+		"ask(SHELL_WORKER[0], { 'Service-Worker': 'script' }, 0)",
+		"ask(SNAPSHOT_PATH, {}, SNAPSHOT_MAX)",
+		"var SNAPSHOT_PATH = '/phone/snapshot';",
 		"return k.indexOf('pneu-shell-') === 0;",
 		"return r.scope === origin + SHELL_WORKER[1];",
 		"next = function () { location.replace('/'); };",
@@ -647,10 +662,11 @@ func TestWorkerPairsAgree(t *testing.T) {
 			t.Errorf("shell.js lacks %q", want)
 		}
 	}
-	// Its one request, the check-in and the worker script's probe; one
-	// database; the shell's caches only listed and deleted; one way to
-	// leave the page each, a reload and retiring's move to /.
-	for want, n := range map[string]int{"fetch(": 1, "ask(": 3, "indexedDB": 1, "caches.": 2, "location.replace(": 1, "location.reload(": 1,
+	// Its one request, for the check-in, the worker script's probe and the
+	// snapshot; the database only through shell-list.js; the shell's
+	// caches only listed and deleted; one way to leave the page each, a
+	// reload and retiring's move to /.
+	for want, n := range map[string]int{"fetch(": 1, "ask(": 4, "indexedDB": 0, "caches.": 2, "location.replace(": 1, "location.reload(": 1,
 		".unregister()": 2} {
 		if got := strings.Count(code, want); got != n {
 			t.Errorf("shell.js says %q %d times, want %d", want, got, n)
