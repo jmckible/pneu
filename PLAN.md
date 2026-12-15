@@ -542,15 +542,19 @@ Next is 3, then 4. How it has been built, and should go on:
   '^TestShellWorkerBrowser$' ./internal/web`, and the hostile corpus
   with `-v` (a plain `ok` doesn't say an engine ran).
 
-Open, none of it holding step 3 up: the lab's run 9 (the copy the next
-morning, in airplane mode) and, with the lab restarted, one launch
-online for the trace's new `sw=` word, which says whether iOS's own
-check of a worker script could be admitted (the owner's to allow; the
-doc's "What it means"). On the device at step 4: how iOS treats a
-registration made just after a worker retires itself (the engines
-differ; "As built: 1b"); whether iOS honours `Clear-Site-Data` on the
-page after pairing; and whether its Cache Storage keeps the shell's
-entries through an idle day (run 9 says).
+The lab's run 9 passed (2026-12-15): the copy, the shell's files and the
+worker were all there the next morning, in airplane mode. The trace says
+iOS's own check of a worker script carries `Service-Worker: script` and
+the cookie, so it can be admitted narrowly (docs/phone-local.md, "The
+next morning" and "What it means").
+
+Open, none of it holding step 3 up: whether to admit that check on the
+two worker paths, the owner's to allow. On the device at step 4: how iOS
+treats a registration made just after a worker retires itself (the
+engines differ; "As built: 1b"); whether iOS honours `Clear-Site-Data`
+on the page after pairing; and whether its storage keeps the shell and
+the copy through days with no launch (run 9 shows a night, its longest
+stretch with no load under ten hours).
 
 **The phone, at home on iOS** (2026-12-14). The phone's look is
 redesigned from iOS's conventions and not the desk's:

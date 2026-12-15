@@ -253,19 +253,40 @@ hung server).
   local launch hides the wait for the first screen and not for the
   first tap after it. It deserves its own look.
 
-**What it means.** Step 0 says go, for the worker design below. Two
-things are left of it and neither holds the design up: run 9 (is the
-copy still there the next morning), and more samples of the idle wait
-(`lab online` first, whenever the phone has sat ten minutes).
+**The next morning** (2026-12-15: run 9, and the trace's `sw=` word).
 
-A third came out of building 1b: iOS's own check of a worker script, a
+- **The copy is kept overnight.** In airplane mode at 08:30 `lab local`
+  opened from the phone with every row, the copy 22 h 18 min old: rows
+  at 142 ms, painted at 157. The shell's files and the worker were kept
+  with it. The first launch online after it had rows at 266 ms and the
+  server's answer at 296, with no long wait.
+- **It didn't sit untouched for all of that.** With the lab off, iOS
+  loaded the page four times by itself, at 13:32, 13:50, 19:03 and
+  22:38, each hidden and never painted; the owner had not opened it.
+  Each was within 20 seconds of the real pneu's phone connecting, on the
+  same host name and another port; why isn't established. The longest
+  stretch with no load was the last, 9 h 52 min. So a night is shown,
+  and a whole idle day, or the 7 days a copy may live, is not.
+- **A Home Screen page can be loaded with nobody looking.** The shell
+  already holds its check-in until it is first shown ("As built: 1c"),
+  so such a load asks for no mail.
+- **iOS's own check of the worker script carries `Service-Worker:
+  script`** and the Strict cookie, and no `Sec-Fetch` field (one
+  request, 0.9 s after the page's own).
+
+**What it means.** Step 0 says go, for the worker design below. One
+thing is left of it and doesn't hold the design up: more samples of the
+idle wait (`lab online` first, whenever the phone has sat ten minutes).
+
+Another came out of building 1b: iOS's own check of a worker script, a
 second after each launch, comes without `Sec-Fetch-Site`, so the phone
 listener refuses it, and an update reaches a phone only when the page or
 the worker asks. Admitting that one request on the two worker paths
 would be a repair path that needs nothing of ours to run, and it widens
-admission, so it is Jordan's to allow. First the lab's trace says
-whether that request carries `Service-Worker: script` (`sw=` on its
-line, from the next launch of `lab local` with the lab restarted).
+admission, so it is Jordan's to allow. It can be told apart: it passes
+`WorkerGate` as it is (a GET of the exact path with one `Service-Worker:
+script`) and has the session's cookie, so the exemption would be a
+missing `Sec-Fetch-Site` on those two paths and nothing else.
 
 ## The design
 
