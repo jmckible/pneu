@@ -82,7 +82,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `PhoneHandler`'s own list of the two paths, as spelled; docs/phone.md
   "As built: the Home Screen icon" and "As built: launch"): iOS keeps
   what it read for good, so the pages link each by a hash of what makes
-  it; never give a third route that. A route is on the
+  it; never give a third route that. The one other request let in with no
+  `Sec-Fetch-Site` is iOS's own check of a worker script
+  (`phoneWorkerCheck`, `TestPhoneWorkerCheck`): only with the field
+  absent, only past `WorkerGate` on its two paths, and only with the
+  session; never `none` there, and never wider. A route is on the
   phone only by its own `Phone` or `PhoneOnly` flag, each one a choice
   docs/phone.md "As built: step 3b" names with its reason
   (`TestListenerRoutes` pins the three listeners' sets by name; never

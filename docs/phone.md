@@ -154,7 +154,10 @@ deserves. What is actually exposed, and what answers it:
 - A page from that server, open on the phone, is same-site with pneu, so
   `SameSite=Strict` lets its requests carry the cookie. So every request
   on the phone listener must also say `Sec-Fetch-Site: same-origin`, or
-  `none` for a navigation the user started (the Home Screen launch). A
+  `none` for a navigation the user started (the Home Screen launch);
+  what iOS itself asks for without saying is the Home Screen's two
+  images and its check of a worker script (docs/phone-local.md, "What it
+  means"), and nothing else. A
   cross-port request says `same-site` and is refused before any handler.
   Mutations need the exact Origin as well (Requests).
 - That server can **overwrite** the cookie (`__Host-` stops a sibling
@@ -757,7 +760,9 @@ each with its reason:
    table's checker): a phone being paired gets the pairing form, a paired
    one the one-tap page. Every other request without a session is a 403.
 6. **A request without `Sec-Fetch-Site`, or cross-site, is refused,** a
-   navigation another app started included. The one-tap page assumes such
+   navigation another app started included (without it, all but the Home
+   Screen's two images and, since 2026-12-15, iOS's check of a worker
+   script: docs/phone-local.md, "What it means"). The one-tap page assumes such
    a navigation arrives as `none`; if WebKit sends `cross-site` (device
    check 7), the one-tap page needs that case admitted, by review.
 7. **Continue needs the attempt's secret:** a 256-bit value that only the

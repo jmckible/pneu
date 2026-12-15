@@ -150,7 +150,8 @@ func phoneSession(r *http.Request, id PhoneID) bool {
 // "Requests"), in order: Host exactly the certificate's name and port;
 // Sec-Fetch-Site same-origin, or none for a GET or HEAD navigation the
 // user started (a Home Screen launch), so nothing another site or app
-// started, same-site or cross-site, gets past it;
+// started, same-site or cross-site, gets past it (a worker script's
+// fetch may leave it out, phoneWorkerCheck);
 // Origin exactly the listener's on anything but GET and HEAD; the
 // connection a live phone's (Identify); HEAD only on a page, a static
 // file or a part; then the session cookie, which every route but the
@@ -197,8 +198,9 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 		home := rt != nil && rt.HomeScreen && r.URL.EscapedPath() == rt.Pattern &&
 			(rt.Pattern == PhoneIconPath || rt.Pattern == PhoneLaunchPath)
 		// One Sec-Fetch-Site field or none: the checks below read the
-		// first, and a second could say what the first denies.
-		if len(r.Header.Values("Sec-Fetch-Site")) > 1 || !phoneSite(r) && !(home && phoneHomeScreenSite(r)) {
+		// first, and a second could say what the first denies. What
+		// carries Service-Worker here has passed WorkerGate.
+		if len(r.Header.Values("Sec-Fetch-Site")) > 1 || !phoneSite(r) && !(home && phoneHomeScreenSite(r)) && !phoneWorkerCheck(r) {
 			http.Error(w, "cross-site request refused", http.StatusForbidden)
 			return
 		}
@@ -279,6 +281,18 @@ func phoneHomeScreenSite(r *http.Request) bool {
 		return true
 	}
 	return false
+}
+
+// phoneWorkerCheck reports whether r is iOS's own check for a newer worker
+// script, about a second after a launch: the browser makes it outside any
+// page, with the session's cookie, Service-Worker: script and no
+// Sec-Fetch-Site (measured, docs/phone-local.md "The next morning"). It is
+// read only past WorkerGate, which lets Service-Worker through on a GET of
+// exactly the two worker paths, and the session is still needed. A field
+// that is there, an empty one included, is judged by phoneSite.
+func phoneWorkerCheck(r *http.Request) bool {
+	_, said := r.Header["Sec-Fetch-Site"]
+	return !said && workerScript(r)
 }
 
 // phonePageRoute reports whether rt answers an app page or the shell: the

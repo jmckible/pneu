@@ -274,19 +274,24 @@ hung server).
   script`** and the Strict cookie, and no `Sec-Fetch` field (one
   request, 0.9 s after the page's own).
 
-**What it means.** Step 0 says go, for the worker design below. One
-thing is left of it and doesn't hold the design up: more samples of the
-idle wait (`lab online` first, whenever the phone has sat ten minutes).
+**What it means.** Step 0 says go, for the worker design below. The
+lab is finished (2026-12-15) and its icons can go; the idle wait was
+left at the samples above, its cause unknown, the owner's choice.
 
-Another came out of building 1b: iOS's own check of a worker script, a
-second after each launch, comes without `Sec-Fetch-Site`, so the phone
-listener refuses it, and an update reaches a phone only when the page or
-the worker asks. Admitting that one request on the two worker paths
-would be a repair path that needs nothing of ours to run, and it widens
-admission, so it is Jordan's to allow. It can be told apart: it passes
-`WorkerGate` as it is (a GET of the exact path with one `Service-Worker:
-script`) and has the session's cookie, so the exemption would be a
-missing `Sec-Fetch-Site` on those two paths and nothing else.
+Another came out of building 1b, and is settled: iOS's own check of a
+worker script, a second after each launch, comes without
+`Sec-Fetch-Site`, so the phone listener refused it, and an update
+reached a phone only when the page or the worker asked. The owner
+allowed it on 2026-12-15, as a repair path that needs nothing of ours to
+run: `phoneWorkerCheck` (phone.go) lets a request past the site check
+when it has no `Sec-Fetch-Site` field at all and passed `WorkerGate` as
+a worker fetch, so a GET of exactly one of the two worker paths with one
+`Service-Worker: script`. The host, the node and the session's cookie
+are still needed, a field that is there is judged as everywhere, an
+empty one included, and no other route gains anything
+(`TestPhoneWorkerCheck`). The design still relies on the page's and the
+worker's own calls; that iOS installs what its check finds is for the
+device, at step 4.
 
 ## The design
 
@@ -319,8 +324,8 @@ exemption: the two-route rule in docs/agents/phone.md stands. The
 pairing page's policy (`phone-pair`, `default-src 'none'`) gains
 `manifest-src 'self'` to link it. iOS's own check of the worker script,
 a second after launch, comes with the cookie and no `Sec-Fetch` field
-at all; the page's `update()` carries them, and is the one the design
-relies on.
+at all, and is admitted since 2026-12-15 ("What it means"); the page's
+`update()` carries them, and is the one the design relies on.
 
 One more thing that run showed: the new icon's first request carried a
 cookie set in Safari a few seconds before. iOS seeds a Home Screen app's
@@ -676,8 +681,8 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   gate reads, not `Sec-Fetch-Dest`: a page's own fetch can set it and
   gets the script, which is public code. What the gate holds is that
   nothing else answers a worker fetch. (iOS's own update check, a second
-  after each launch, sends no `Sec-Fetch-Site` and is refused like any
-  such request; the page's `update()` is the one that counts.) `Checker` holds
+  after each launch, sends no `Sec-Fetch-Site`: refused when this was
+  built, admitted since 2026-12-15, "What it means".) `Checker` holds
   `phone-worker` to the push worker's route and `phone-shell-worker` to
   this one. The push worker's route, script, policy and scope are
   unchanged.
@@ -759,8 +764,8 @@ and type from it.
   `registration.update()` inside `waitUntil`, errors swallowed, so finding
   a newer build never depends on the page's script running: a broken
   version's page may not run it. The page's own `update()` stays. (iOS's
-  own update check comes without `Sec-Fetch-Site` and is refused; a
-  worker's or a page's call is what counts.)
+  own update check, refused when this was built, is admitted since
+  2026-12-15: "What it means".)
 - **The page** (`shell.js`) admits a launch only with
   `navigator.standalone === true` and a referrer empty or its own
   origin's, reading nothing of its URL. Admitted, it marks the root

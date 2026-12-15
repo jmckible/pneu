@@ -80,6 +80,70 @@ func TestPhoneWorkerRoute(t *testing.T) {
 	}
 }
 
+// iOS's own check for a newer worker script says nothing of where it came
+// from: it gets either script with the session, and leaving Sec-Fetch-Site
+// out gets nothing else anything.
+func TestPhoneWorkerCheck(t *testing.T) {
+	h := phoneServer(t).PhoneHandler(pairedPhone())
+	// The request as the phone sends it: the cookie, Service-Worker, and
+	// no Sec-Fetch field.
+	bare := func(r *http.Request) {
+		for k := range r.Header {
+			if strings.HasPrefix(k, "Sec-Fetch-") {
+				r.Header.Del(k)
+			}
+		}
+	}
+	script := header("Service-Worker", "script")
+	// A stream that wasn't refused ends with its context, and fails.
+	brief := func(r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		t.Cleanup(cancel)
+		*r = *r.WithContext(ctx)
+	}
+	for _, p := range []string{PhoneWorkerPath, PhoneShellWorkerPath} {
+		page := doPhone(h, "GET", p, "", withSession, sw)
+		w := doPhone(h, "GET", p, "", withSession, script, bare)
+		if w.Code != 200 || w.Body.String() != page.Body.String() || !maps.Equal(pinned(w.Header()), pinned(page.Header())) {
+			t.Errorf("%s: %d %v", p, w.Code, w.Header())
+		}
+		for name, c := range map[string]struct {
+			method, target string
+			want           int
+			mods           []func(*http.Request)
+		}{
+			"no session":             {"GET", p, 403, []func(*http.Request){script, bare}},
+			"no Service-Worker":      {"GET", p, 403, []func(*http.Request){withSession, bare}},
+			"Service-Worker: x":      {"GET", p, 404, []func(*http.Request){withSession, header("Service-Worker", "x"), bare}},
+			"a query":                {"GET", p + "?x", 404, []func(*http.Request){withSession, script, bare}},
+			"HEAD":                   {"HEAD", p, 404, []func(*http.Request){withSession, script, bare}},
+			"POST":                   {"POST", p, 404, []func(*http.Request){withSession, script, bare}},
+			"another host":           {"GET", p, 421, []func(*http.Request){withSession, script, bare, func(r *http.Request) { r.Host = "elsewhere.test" }}},
+			"an empty site":          {"GET", p, 403, []func(*http.Request){withSession, script, bare, header("Sec-Fetch-Site", "")}},
+			"none":                   {"GET", p, 403, []func(*http.Request){withSession, script, bare, header("Sec-Fetch-Site", "none")}},
+			"same-site":              {"GET", p, 403, []func(*http.Request){withSession, script, bare, header("Sec-Fetch-Site", "same-site")}},
+			"cross-site":             {"GET", p, 403, []func(*http.Request){withSession, script, bare, header("Sec-Fetch-Site", "cross-site")}},
+			"two sites, first empty": {"GET", p, 403, []func(*http.Request){withSession, script, func(r *http.Request) { r.Header["Sec-Fetch-Site"] = []string{"", "same-origin"} }}},
+		} {
+			if w := doPhone(h, c.method, c.target, "", c.mods...); w.Code != c.want {
+				t.Errorf("%s, %s: %d, want %d", p, name, w.Code, c.want)
+			}
+		}
+	}
+	for _, rt := range Routes {
+		if !onPhone(&rt) || rt.Method != "GET" || rt.Worker {
+			continue
+		}
+		target := samplePath(rt.Pattern)
+		if w := doPhone(h, "GET", target, "", withSession, script, bare, brief); w.Code != 404 {
+			t.Errorf("%s with Service-Worker: %d", rt.Pattern, w.Code)
+		}
+		if w := doPhone(h, "GET", target, "", withSession, bare, brief); !rt.HomeScreen && w.Code != 403 {
+			t.Errorf("%s without: %d", rt.Pattern, w.Code)
+		}
+	}
+}
+
 // Only the worker route answers a request carrying Service-Worker, on
 // every listener: a page's script can make itself a worker only from a
 // URL that answers one (docs/phone.md, "The service worker").
