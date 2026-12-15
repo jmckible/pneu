@@ -12,6 +12,7 @@
 <link rel="apple-touch-icon" href="/phone/icon.png?v=5484d2dc">
 {{template "phone-launch"}}{{end}}<link rel="stylesheet" href="{{static "app.css"}}">
 {{if .Phone}}<link rel="stylesheet" href="{{static "phone-tokens.css"}}">
+<link rel="stylesheet" href="{{static "phone-sheets.css"}}">
 {{else}}<link rel="stylesheet" href="/theme.css">
 {{end}}<link rel="expect" href="#tube" blocking="render">
 <script src="{{static "triage.js"}}"></script>
@@ -23,6 +24,7 @@
 <script src="{{static "link.js"}}"></script>
 <script src="{{static "push.js"}}"></script>
 <script src="{{static "viewer.js"}}"></script>
+<script src="{{static "dialog.js"}}"></script>
 <script src="{{static "actions.js"}}"></script>
 <script src="{{static "attn.js"}}"></script>
 <script src="{{static "compose.js"}}"></script>
@@ -79,10 +81,10 @@
    icon clones from it into the thread's strip and the sheets, and
    nothing else draws them. Each is a station-ico, so in its stroke; a
    level's is its list's. */}}
-{{define "phone-icons"}}<template id="icons">
+{{define "phone-icons"}}<template id="icons">{{template "phone-icon-set"}}</template>{{end}}
+{{define "phone-icon-set"}}
 {{- template "phone-ico" "archive"}}{{template "phone-ico" "trash"}}{{template "phone-ico" "starred"}}{{template "phone-ico" "unread"}}{{template "phone-ico" "read"}}{{template "phone-ico" "spam"}}{{template "phone-ico" "more"}}
-{{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise" -}}
-</template>{{end}}
+{{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}{{end}}
 {{define "phone-ico"}}<svg class="ico" data-ico="{{.}}" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .}}</svg>{{end}}
 {{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if .Unread}}{{template "station-count" .Unread}}{{end}}</a>{{end}}
 {{define "search-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="6" cy="6" r="4.2"/><path d="M9.1 9.1 12.6 12.6"/></g>{{end}}

@@ -237,7 +237,7 @@ function loadDOM() {
     AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame: (cb) => frames.push(cb),
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/actions.js'), 'utf8'), ctx);
+  for (const f of ['dialog.js', 'actions.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, 'static', f), 'utf8'), ctx);
   const flushFrames = () => { while (frames.length) frames.shift()(); };
   return { A: win.Pneu.actions, calls, pending, body, flushFrames };
 }

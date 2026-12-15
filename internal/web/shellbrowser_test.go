@@ -736,11 +736,13 @@ func asCurrent(e logEntry) bool {
 	return e.Copy == "proved" || strings.HasPrefix(e.Line, "Updated ")
 }
 
-// tokened is whether l linked the tokens and then shell.css at sh's URLs
-// and both applied: --bg one of the tokens' two grounds, and the body
+// tokened is whether l linked the tokens, the shared sheets and then
+// shell.css at sh's URLs, and the first and last applied: --bg one of
+// the tokens' two grounds, and the body
 // painted with it.
 func tokened(l launch, sh *shellSet) bool {
-	return slices.Equal(l.Sheets, []string{shellAssetURL(sh.files["phone-tokens.css"], "phone-tokens.css"), shellAssetURL(sh.files["shell.css"], "shell.css")}) &&
+	return slices.Equal(l.Sheets, []string{shellAssetURL(sh.files["phone-tokens.css"], "phone-tokens.css"),
+		shellAssetURL(sh.files["phone-sheets.css"], "phone-sheets.css"), shellAssetURL(sh.files["shell.css"], "shell.css")}) &&
 		(l.Bg == "#ffffff" && l.Ground == "rgb(255, 255, 255)" || l.Bg == "#000000" && l.Ground == "rgb(0, 0, 0)")
 }
 
@@ -1260,15 +1262,16 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if !l.Controlled || !online(l) || l.CSS != css1 || l.JS != js1 || !tokened(l, v1) {
 			t.Fatalf("second launch %+v", l)
 		}
-		tokens1 := shellAssetURL(v1.files["phone-tokens.css"], "phone-tokens.css")
-		list1 := shellAssetURL(v1.files["shell-list.js"], "shell-list.js")
-		want := []string{rig.origin + PhoneShellPath, rig.origin + tokens1, rig.origin + list1, rig.origin + css1, rig.origin + js1}
+		want := []string{rig.origin + PhoneShellPath}
+		for name, f := range v1.files {
+			want = append(want, rig.origin+shellAssetURL(f, name))
+		}
 		slices.Sort(want)
 		if got, ok := p.fromWorker(); ok && !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 			t.Fatalf("the worker answered %v", got)
 		}
 		for _, r := range p.rig.take() {
-			if r.Target == PhoneShellPath || r.Target == js1 || r.Target == css1 || r.Target == tokens1 || r.Target == list1 {
+			if slices.Contains(want, rig.origin+r.Target) {
 				p.t.Logf("note: the server saw %s %s (mode %s) on a controlled launch", r.Method, r.Target, r.Mode)
 			}
 		}
@@ -1921,7 +1924,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		slices.Sort(wantURLs)
 		var words []string
 		for _, s := range subjects(doc) {
-			if len([]rune(s)) >= 8 {
+			// "(no subject)" is pneu's word for none, attn.js's too.
+			if len([]rune(s)) >= 8 && s != "(no subject)" {
 				words = append(words, s)
 			}
 		}

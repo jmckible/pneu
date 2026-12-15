@@ -56,10 +56,11 @@ func TestPhoneShell(t *testing.T) {
 		}
 	}
 	body := string(page)
-	// data-phone on the root and the body, for the tokens, and each static
-	// icon's name, which the list clones them by; no other data-.
-	icons := []string{"now", "inbox", "later", "noise", "starred", "attach"}
-	if strings.Count(body, "data-") != 2+len(icons) || !strings.Contains(body, `<html lang="en" data-phone>`) || !strings.Contains(body, `<body data-phone>`) {
+	// data-phone on the root and the body, for the tokens, data-shell on
+	// the root, which touch.js waits on, and each static icon's name, which
+	// the list and the sheets clone them by; no other data-.
+	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach"}
+	if strings.Count(body, "data-") != 3+len(icons) || !strings.Contains(body, `<html lang="en" data-phone data-shell>`) || !strings.Contains(body, `<body data-phone>`) {
 		t.Errorf("the shell's data attributes:\n%s", body)
 	}
 	for _, name := range icons {
@@ -87,10 +88,17 @@ func TestPhoneShell(t *testing.T) {
 		`<link rel="apple-touch-icon" href="` + PhoneIconPath + "?v=" + hex.EncodeToString(iconSum[:4]) + `">`,
 		`<link rel="apple-touch-startup-image"`,
 		`<link rel="manifest" href="/phone/app/app.webmanifest">`,
-		// The tokens first: shell.css takes its colours and type from them.
+		// The tokens first: the others take their colours and type from
+		// them. The scripts all in the head, each after what it reads as
+		// it loads (triage.js before touch.js), the shell's own last.
 		`<link rel="stylesheet" href="/phone/app/phone-tokens.css?v=` + files["phone-tokens.css"].sum + `">` + "\n" +
+			`<link rel="stylesheet" href="/phone/app/phone-sheets.css?v=` + files["phone-sheets.css"].sum + `">` + "\n" +
 			`<link rel="stylesheet" href="/phone/app/shell.css?v=` + files["shell.css"].sum + `">` + "\n" +
-			// The list's script, then the shell's, both in the head.
+			`<script src="/phone/app/triage.js?v=` + files["triage.js"].sum + `"></script>` + "\n" +
+			`<script src="/phone/app/dialog.js?v=` + files["dialog.js"].sum + `"></script>` + "\n" +
+			`<script src="/phone/app/attn.js?v=` + files["attn.js"].sum + `"></script>` + "\n" +
+			`<script src="/phone/app/resume.js?v=` + files["resume.js"].sum + `"></script>` + "\n" +
+			`<script src="/phone/app/touch.js?v=` + files["touch.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell-list.js?v=` + files["shell-list.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>` + "\n</head>",
 		`<div id="fallback">` + "\n<p>The inbox opens from the server.</p>\n" + `<p><a href="/">Open the inbox</a></p>` + "\n</div>",
@@ -105,7 +113,7 @@ func TestPhoneShell(t *testing.T) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	if strings.Count(body, "<script") != 2 || strings.Count(body, `rel="stylesheet"`) != 2 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
+	if strings.Count(body, "<script") != 7 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
 		t.Errorf("the shell's scripts or launch images:\n%s", body)
 	}
 	// HEAD, as for any page: the headers, no body.
@@ -168,8 +176,8 @@ func TestPhoneShellGate(t *testing.T) {
 
 // The shell's files: only at the URL naming their SHA-256, that answer
 // pinned and whole; anything else on their paths a 404 under no-store.
-// Never under /static/, but the tokens, which the online pages link there
-// too: the same bytes at both.
+// Never under /static/, but the shared ones, which the online pages link
+// there too: the same bytes at both.
 func TestPhoneShellAssets(t *testing.T) {
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
@@ -178,8 +186,10 @@ func TestPhoneShellAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := sh.files
-	types := map[string]string{"phone-tokens.css": "text/css; charset=utf-8", "shell.css": "text/css; charset=utf-8", "shell-list.js": "text/javascript; charset=utf-8",
-		"shell.js": "text/javascript; charset=utf-8"}
+	const css, js = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
+	types := map[string]string{"attn.js": js, "dialog.js": js, "phone-sheets.css": css, "phone-tokens.css": css, "resume.js": js, "shell-list.js": js,
+		"shell.css": css, "shell.js": js, "touch.js": js, "triage.js": js}
+	shared := []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "touch.js", "triage.js"}
 	if !slices.Equal(slices.Sorted(maps.Keys(types)), slices.Sorted(maps.Keys(shellFiles))) || len(files) != len(types) {
 		t.Fatalf("the shell's files: %v", slices.Sorted(maps.Keys(shellFiles)))
 	}
@@ -199,7 +209,7 @@ func TestPhoneShellAssets(t *testing.T) {
 		if name == "shell.css" {
 			otherSum = files["shell.js"].sum
 		}
-		if f.ctype != ctype || shellFiles[name].static != (name == "phone-tokens.css") {
+		if f.ctype != ctype || shellFiles[name].static != slices.Contains(shared, name) {
 			t.Errorf("%s: %+v", name, shellFiles[name])
 		}
 		for _, c := range []struct {
@@ -234,9 +244,9 @@ func TestPhoneShellAssets(t *testing.T) {
 		if w := doPhone(h, "GET", good, ""); w.Code != 403 {
 			t.Errorf("%s without a session: %d", name, w.Code)
 		}
-		if name == "phone-tokens.css" {
-			// The tokens are under /static/ too, for the online pages,
-			// at its own pinned URL: the same bytes as the shell's.
+		if slices.Contains(shared, name) {
+			// Under /static/ too, for the online pages, at its own pinned
+			// URL: the same bytes as the shell's.
 			u, err := staticURL(name)
 			if err != nil {
 				t.Fatal(err)
@@ -259,6 +269,73 @@ func TestPhoneShellAssets(t *testing.T) {
 		}
 		if _, err := staticURL(name); err == nil {
 			t.Errorf("/static/ pins %s", name)
+		}
+	}
+}
+
+// phone-sheets.css is the phone's alone, every rule under
+// body[data-phone], and fetches nothing. The rules it says again for the
+// shell, under :where() so they weigh nothing on the online pages, are
+// app.css's own: each declaration is one of an unscoped rule there for
+// the same name. And app.css keeps no phone rule for the names that
+// moved, so each is in one place.
+func TestPhoneSheets(t *testing.T) {
+	read := func(name string) (string, []cssRule) {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, err := cssRules(string(b))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return string(b), rules
+	}
+	raw, sheets := read("phone-sheets.css")
+	if code := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(raw, ""); strings.Contains(code, "url(") || strings.Contains(code, "@import") || strings.Contains(code, "!important") {
+		t.Error("phone-sheets.css fetches, or says !important")
+	}
+	_, app := read("app.css")
+	has := func(sel string, d [2]string) bool {
+		for _, r := range app {
+			if r.at != "" || !slices.Contains(r.decls, d) {
+				continue
+			}
+			for _, one := range strings.Split(strings.ReplaceAll(r.sel, "dialog:is(#unsub, #attn)", "dialog#attn"), ", ") {
+				if one == sel || one == sel[strings.LastIndexByte(sel, ' ')+1:] {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	const base = ":where(body[data-phone]) "
+	n := 0
+	for _, r := range sheets {
+		sel, again := strings.CutPrefix(r.sel, base)
+		if !again {
+			if !strings.HasPrefix(r.sel, "body[data-phone]") {
+				t.Errorf("%q isn't under body[data-phone]", r.sel)
+			}
+			continue
+		}
+		if strings.HasPrefix(sel, ":where(") {
+			continue // box-sizing and touch-action, app.css's for every element and button
+		}
+		for _, d := range r.decls {
+			n++
+			if !has(sel, d) {
+				t.Errorf("app.css has no unscoped %s { %s: %s }", sel, d[0], d[1])
+			}
+		}
+	}
+	if n < 50 {
+		t.Errorf("%d declarations read", n)
+	}
+	for _, r := range app {
+		if strings.Contains(r.sel, "data-phone") && !strings.HasPrefix(r.sel, ":root[data-phone] #status") &&
+			(strings.Contains(r.sel, "dialog.sheet") || strings.Contains(r.sel, "#attn") || strings.Contains(r.sel, "#status")) {
+			t.Errorf("app.css still has %q", r.sel)
 		}
 	}
 }
@@ -430,7 +507,8 @@ func TestShellWorkerManifest(t *testing.T) {
 		}
 		names = append(names, strings.TrimPrefix(f.URL[:strings.IndexByte(f.URL, '?')], PhoneShellPath))
 	}
-	if !slices.Equal(names, []string{"phone-tokens.css", "shell-list.js", "shell.css", "shell.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
+	if !slices.Equal(names, []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "shell-list.js", "shell.css", "shell.js",
+		"touch.js", "triage.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
 		t.Errorf("files %v", names)
 	}
 
@@ -760,7 +838,7 @@ func TestShellWorkerGate(t *testing.T) {
 	}
 }
 
-// The six routes are the phone's alone: loopback, the peer listener and
+// The shell's routes are the phone's alone: loopback, the peer listener and
 // a client daemon's matcher answer none of them.
 func TestPhoneShellOnlyOnPhone(t *testing.T) {
 	s := newServer(t)
@@ -769,9 +847,10 @@ func TestPhoneShellOnlyOnPhone(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := sh.files
-	targets := []string{PhoneShellPath, PhoneShellPath + "phone-tokens.css?v=" + files["phone-tokens.css"].sum,
-		PhoneShellPath + "shell.css?v=" + files["shell.css"].sum, PhoneShellPath + "shell.js?v=" + files["shell.js"].sum,
-		PhoneManifestPath, PhoneShellWorkerPath, PhoneCheckinPath, PhoneSnapshotPath}
+	targets := []string{PhoneShellPath, PhoneManifestPath, PhoneShellWorkerPath, PhoneCheckinPath, PhoneSnapshotPath}
+	for name, f := range files {
+		targets = append(targets, shellAssetURL(f, name))
+	}
 	client := ClientRoutes(func(*Route) http.Handler { return http.NotFoundHandler() })
 	for _, target := range targets {
 		for name, mod := range map[string]func(*http.Request){

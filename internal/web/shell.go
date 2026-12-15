@@ -20,8 +20,8 @@ import (
 
 // The local inbox's shell on the phone (docs/phone-local.md, "As built:
 // 1a", "As built: 1b" and "As built: 2b"): a mail-free page at
-// PhoneShellPath, its files (the phone's tokens, its stylesheet, the
-// list's script and its own) named by hash, the web app manifest, and a
+// PhoneShellPath, its files (shellFiles: those the online pages
+// share, and its own) named by hash, the web app manifest, and a
 // second worker script, which answers the shell's launch and files from
 // the phone. Every route is PhoneOnly.
 const (
@@ -41,17 +41,24 @@ const (
 // /phone/app/<name>?v=<its hash>. Only one marked static is also under
 // /static/ (buildStatic leaves the others out).
 var shellFiles = map[string]shellKind{
+	"attn.js":          {ctype: "text/javascript; charset=utf-8", static: true},
+	"dialog.js":        {ctype: "text/javascript; charset=utf-8", static: true},
+	"phone-sheets.css": {ctype: "text/css; charset=utf-8", static: true},
 	"phone-tokens.css": {ctype: "text/css; charset=utf-8", static: true},
-	"shell.css":        {ctype: "text/css; charset=utf-8"},
+	"resume.js":        {ctype: "text/javascript; charset=utf-8", static: true},
 	"shell-list.js":    {ctype: "text/javascript; charset=utf-8"},
+	"shell.css":        {ctype: "text/css; charset=utf-8"},
 	"shell.js":         {ctype: "text/javascript; charset=utf-8"},
+	"touch.js":         {ctype: "text/javascript; charset=utf-8", static: true},
+	"triage.js":        {ctype: "text/javascript; charset=utf-8", static: true},
 }
 
 // shellKind is what a shell file is: its type, and whether the online
-// pages link it from /static/ too. phone-tokens.css is: the phone's pages
-// and the shell take their type and colours from the one file, and the
-// shell, whose policy is default-src 'none' and whose files are named by
-// hash, can't link /static/.
+// pages link it from /static/ too. The shared ones are: the phone's pages
+// and the shell take their type and colours, the sheets, the toast and
+// the chooser from the same files, and the shell, whose policy is
+// default-src 'none' and whose files are named by hash, can't link
+// /static/.
 type shellKind struct {
 	ctype  string
 	static bool
@@ -99,7 +106,7 @@ var embeddedShell = sync.OnceValues(func() (*shellSet, error) {
 // same bytes for every request and every phone (the worker holds its
 // hash), so it carries no origin, generation, account or session.
 func buildShell(raw map[string][]byte) (*shellSet, error) {
-	files := map[string]*shellFile{}
+	files, urls := map[string]*shellFile{}, map[string]string{}
 	for name, k := range shellFiles {
 		b, ok := raw[name]
 		if !ok {
@@ -107,16 +114,14 @@ func buildShell(raw map[string][]byte) (*shellSet, error) {
 		}
 		sum := sha256.Sum256(b)
 		files[name] = &shellFile{raw: b, ctype: k.ctype, sum: hex.EncodeToString(sum[:])}
+		urls[name] = shellAssetURL(files[name], name)
 	}
 	t, err := parseTemplate("base.html", "shell.html")
 	if err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
-	if err := t.ExecuteTemplate(&b, "shell", struct{ Tokens, CSS, List, JS string }{
-		shellAssetURL(files["phone-tokens.css"], "phone-tokens.css"), shellAssetURL(files["shell.css"], "shell.css"),
-		shellAssetURL(files["shell-list.js"], "shell-list.js"), shellAssetURL(files["shell.js"], "shell.js"),
-	}); err != nil {
+	if err := t.ExecuteTemplate(&b, "shell", urls); err != nil {
 		return nil, err
 	}
 	return &shellSet{files: files, page: b.Bytes()}, nil

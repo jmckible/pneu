@@ -14,9 +14,11 @@ body { margin: 0; font: 13px monospace; }
 <!-- The same files the app serves, by relative path: this page tests the
      shipping assembly, not a copy of it. Served from the repo root by run.sh. -->
 <script src="../../web/static/purify.min.js"></script>
-<!-- declaredAction, which mailframe.js calls for the o action (46–53).
+<!-- declaredAction, which mailframe.js calls for the o action (46–53),
+     and dialog.js, which actions.js takes its strings and arming from.
      First, so Pneu exists for trackers.js, the table mailframe.js checks
      as it loads. -->
+<script src="../../web/static/dialog.js"></script>
 <script src="../../web/static/actions.js"></script>
 <script src="../../web/static/trackers.js"></script>
 <script src="../../web/static/mailframe.js"></script>
@@ -1218,6 +1220,7 @@ body { margin: 0; font: 13px monospace; }
       'body { overflow: hidden; } main.thread { --col: 110ch; --tube-at: 0px; position: absolute; left: 0; top: 0; width: 600px; height: 360px;' +
       ' overflow-y: auto; padding-bottom: 0; box-sizing: border-box; } .filler { height: 900px; }</style>' +
       '<script src="' + origin + '/web/static/purify.min.js"><\/script>' +
+      '<script src="' + origin + '/web/static/dialog.js"><\/script>' +
       '<script src="' + origin + '/web/static/actions.js"><\/script>' +
       '<script src="' + origin + '/web/static/trackers.js"><\/script>' +
       '<script src="' + origin + '/web/static/mailframe.js"><\/script>' +

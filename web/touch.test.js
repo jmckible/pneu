@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const T = require('./static/touch.js');
 
 test('a still finger held past the timer is a hold, once; its click is swallowed', () => {
@@ -109,7 +110,10 @@ test('a level\'s icon is its list\'s', () => {
 
 test('every icon named is in the page\'s one set, and the set is drawn once', () => {
   const base = fs.readFileSync(path.join(__dirname, '..', 'internal', 'web', 'templates', 'base.html'), 'utf8');
-  const set = base.slice(base.indexOf('{{define "phone-icons"}}'));
+  const set = base.slice(base.indexOf('{{define "phone-icon-set"}}'));
+  assert.ok(base.includes('{{define "phone-icons"}}<template id="icons">{{template "phone-icon-set"}}</template>{{end}}'));
+  const shell = fs.readFileSync(path.join(__dirname, '..', 'internal', 'web', 'templates', 'shell.html'), 'utf8');
+  assert.equal((shell.match(/template "phone-icon-set"/g) || []).length, 1, 'the shell has the whole set too, once');
   const names = [...set.slice(0, set.indexOf('{{end}}')).matchAll(/\{\{-? ?template "phone-ico" "([a-z]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(names).size, names.length, 'an icon twice in the set');
   const want = new Set([...Object.values(T.ICONS), ...['now', 'today', 'later', 'never'].map(T.levelIcon)]);
@@ -197,4 +201,23 @@ test('pageDy: the old main\'s distance below the new one off the group\'s keyfra
     f('', ''), f('matrix(1, 0, 0, 1, 0, 64)'), [], null, undefined, f('rotate(oops)', 'none'), [{ transform: 7 }, { transform: 'none' }]]) {
     assert.ok(Number.isNaN(T.pageDy(k, ty)), JSON.stringify(k));
   }
+});
+
+test('on the shell\'s document it waits to be started: no storage read, no pagereveal, until then, and once', () => {
+  const load = (shell) => {
+    const did = [];
+    const win = { Pneu: { triage: require('./static/triage.js') }, sessionStorage: { getItem: (k) => { did.push('read ' + k); return null; } },
+      addEventListener: (type) => did.push('on ' + type) };
+    const document = { documentElement: { hasAttribute: (n) => shell && n === 'data-shell' } };
+    vm.runInNewContext('(function () {\n' + fs.readFileSync(path.join(__dirname, 'static', 'touch.js'), 'utf8') + '\n}).call(win)', { win, document });
+    return { T: win.Pneu.touch, did };
+  };
+  const want = ['read ' + T.FROM_KEY, 'on pagereveal'];
+  const page = load(false);
+  assert.deepEqual(page.did, want, 'the online page, as it loads');
+  const shell = load(true);
+  assert.deepEqual(shell.did, []);
+  shell.T.start();
+  shell.T.start();
+  assert.deepEqual(shell.did, want);
 });

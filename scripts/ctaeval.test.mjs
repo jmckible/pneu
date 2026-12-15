@@ -21,7 +21,7 @@ test('the server: the page and the scripts, no body route, its own Host only', a
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
   try {
-    for (const p of ['/', '/eval.js', '/static/actions.js', '/static/trackers.js', '/static/mailframe.js', '/static/purify.min.js']) {
+    for (const p of ['/', '/eval.js', '/static/dialog.js', '/static/actions.js', '/static/trackers.js', '/static/mailframe.js', '/static/purify.min.js']) {
       assert.equal((await get(port, p)).status, 200, p);
     }
     const page = await get(port, '/eval.js');

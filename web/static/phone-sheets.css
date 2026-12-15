@@ -1,0 +1,377 @@
+/* phone-sheets.css — the phone's toast, sheets and attention chooser
+   (docs/phone-native.md "The thread, the sheets, the toast, the
+   dialogs"), on their own names: the one file the phone's pages link,
+   after app.css and the tokens, and the local inbox's shell links at its
+   own hashed URL, after the tokens, so no @import and no url().
+
+   The shell has no app.css. The unscoped rules of it that the toast and
+   the chooser stand on are said again first, under :where(), which
+   weighs nothing: on the phone's pages they are what app.css already
+   says, at the weight it says it. Change one there and it changes here. */
+:where(body[data-phone]) :where(#status, dialog.sheet, dialog#attn),
+:where(body[data-phone]) :where(#status, dialog.sheet, dialog#attn) * { box-sizing: border-box; }
+:where(body[data-phone]) :where(#status, dialog.sheet, dialog#attn) button { touch-action: manipulation; }
+:where(body[data-phone]) #status { opacity: 0; overflow: hidden; text-overflow: ellipsis; transition: opacity 120ms; }
+:where(body[data-phone]) #status.show { opacity: 1; }
+:where(body[data-phone]) #status:not(.show) { pointer-events: none; }
+:where(body[data-phone]) #status button.undo { font: inherit; cursor: pointer; }
+
+:where(body[data-phone]) dialog#attn { max-height: calc(100vh - 32px); font: inherit; overflow: auto; }
+:where(body[data-phone]) dialog#attn[open] { display: flex; flex-direction: column; }
+:where(body[data-phone]) dialog#attn::backdrop { background: rgb(0 0 0 / 0.45); }
+:where(body[data-phone]) dialog#attn:focus { outline: none; }
+:where(body[data-phone]) dialog#attn [tabindex="0"]:focus-visible { outline: 1px dashed var(--accent); outline-offset: 1px; }
+:where(body[data-phone]) dialog#attn h2 { margin: 0; font-weight: normal; }
+:where(body[data-phone]) dialog#attn p { margin: 0; }
+:where(body[data-phone]) dialog#attn bdi.untrusted { unicode-bidi: isolate; overflow-wrap: anywhere; white-space: break-spaces; }
+:where(body[data-phone]) dialog#attn .ctl {
+  color: var(--accent);
+  border: 1px dashed color-mix(in oklab, var(--accent) 50%, var(--bg));
+  border-radius: 2px;
+  padding: 0 1px;
+}
+:where(body[data-phone]) dialog#attn .label { color: var(--muted); }
+:where(body[data-phone]) dialog#attn .note { padding: 4px 1ch; color: var(--muted); }
+:where(body[data-phone]) dialog#attn .dest {
+  flex: none;
+  display: grid;
+  grid-template-columns: 8ch minmax(0, 1fr);
+  gap: 1ch;
+  min-height: 1.4em;
+}
+:where(body[data-phone]) dialog#attn .dest bdi { min-width: 0; color: var(--fg); }
+:where(body[data-phone]) dialog#attn button { font: inherit; cursor: pointer; white-space: nowrap; }
+:where(body[data-phone]) dialog#attn .subject { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(body[data-phone]) dialog#attn .subject bdi.untrusted { white-space: nowrap; }
+:where(body[data-phone]) dialog#attn .about { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; }
+:where(body[data-phone]) dialog#attn .about > * { flex: none; }
+:where(body[data-phone]) dialog#attn .foot { flex: none; display: flex; flex-direction: column; gap: 8px; }
+:where(body[data-phone]) dialog#attn .notes { display: flex; flex-direction: column; gap: 4px; max-height: 6.5em; overflow: auto; }
+:where(body[data-phone]) dialog#attn ol.levels { list-style: none; margin: 0; padding: 0; }
+:where(body[data-phone]) dialog#attn ol.levels button { width: 100%; white-space: normal; }
+:where(body[data-phone]) dialog#attn ol.levels li.off button { opacity: 0.5; cursor: default; }
+:where(body[data-phone]) dialog#attn .binding { display: flex; flex-direction: column; gap: 4px; }
+:where(body[data-phone]) dialog#attn .dest .what { min-width: 0; color: var(--fg); }
+:where(body[data-phone]) dialog#attn .dest bdi.untrusted { display: inline; }
+:where(body[data-phone]) dialog#attn .signed { color: var(--muted); }
+:where(body[data-phone]) dialog#attn .recent ol { list-style: none; margin: 2px 0 0; padding: 0; }
+:where(body[data-phone]) dialog#attn .recent li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2ch; }
+:where(body[data-phone]) dialog#attn .recent li bdi.untrusted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(body[data-phone]) dialog#attn .recent .date { color: var(--muted); }
+:where(body[data-phone]) dialog#attn .scope { align-items: center; }
+:where(body[data-phone]) dialog#attn .scope button[aria-disabled=true] { opacity: 0.5; cursor: default; }
+
+/* The toast (#status): a floating capsule of glass over the home
+   indicator, or over the thread's strip; Undo is a word, and its button
+   covers the whole toast, so a tap anywhere on it undoes. The text
+   (.msg) is two lines at most at any Text Size, and Undo never gives way
+   to it. */
+body[data-phone] #status {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left));
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: fit-content;
+  max-width: none;
+  min-height: 48px;
+  margin: 0 auto;
+  padding: 8px 20px;
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border: 0;
+  border-radius: 24px;
+  box-shadow: var(--float-shadow);
+}
+body[data-phone]:has(#strip) #status { bottom: calc(var(--float) + var(--strip-h) + 10px); }
+body[data-phone] #status > .msg {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+body[data-phone] #status:has(button.undo) { padding-right: 8px; }
+body[data-phone] #status.wrap:has(button.undo) { padding: 8px 20px 8px 8px; }
+body[data-phone] #status:not(.show) { visibility: hidden; }
+body[data-phone] #status.show { pointer-events: auto; }
+body[data-phone] #status.error { color: var(--red); }
+body[data-phone] #status button.undo {
+  flex: none;
+  min-height: 32px;
+  margin: 0 0 0 auto;
+  padding: 0 12px;
+  font-weight: 600;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  border-radius: 16px;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #status.wrap button.undo { margin: 0; }
+body[data-phone] #status button.undo:is(:hover, :focus-visible) { color: var(--accent); background: none; }
+body[data-phone] #status button.undo:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+body[data-phone] #status button.undo:active { opacity: 0.4; }
+body[data-phone] #status button.undo::after { content: ""; position: absolute; inset: 0; }
+
+/* The sheets (dialog.sheet). A held row's actions and the thread's
+   More (touch.js sheet), the views and notifications float up from the
+   bottom, inset from the screen's edges, a grabber at the top that is
+   only drawn (it doesn't drag). Their items are grouped cells: an hr is
+   the gap between two groups. A tap outside closes a sheet (touch.js
+   armed: the inset beside and under it is the backdrop too), so its
+   Cancel or Close isn't drawn: it stays for VoiceOver and a keyboard,
+   hidden as .sr-only is, and shows as a cell of its own once focused.
+   Search drops from the top, where the keyboard can't cover it, and
+   draws its Cancel. */
+body[data-phone] dialog.sheet {
+  box-sizing: border-box;
+  width: auto;
+  max-width: none;
+  max-height: calc(100dvh - env(safe-area-inset-top) - 16px);
+  margin: auto calc(8px + env(safe-area-inset-right)) 8px calc(8px + env(safe-area-inset-left));
+  padding: 0;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--sheet);
+  border: 0;
+  border-radius: var(--r-sheet);
+  box-shadow: 0 0 0 0.5px var(--glass-edge);
+  overscroll-behavior: contain;
+}
+body[data-phone] dialog.sheet.top { margin: calc(env(safe-area-inset-top) + 4px) calc(8px + env(safe-area-inset-right)) auto calc(8px + env(safe-area-inset-left)); border-radius: 26px; }
+body[data-phone] dialog.sheet::backdrop { background: rgb(0 0 0 / 0.3); }
+body[data-phone] dialog.sheet:focus { outline: none; }
+body[data-phone] dialog.sheet .box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 16px max(16px, calc(env(safe-area-inset-bottom) - 6px));
+}
+body[data-phone] dialog.sheet:not(.top) .box::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 5px;
+  background: var(--l3);
+  border-radius: 3px;
+  pointer-events: none;
+}
+body[data-phone] dialog.sheet.top .box { flex-direction: row; align-items: center; gap: 8px; padding: 10px 14px 10px 10px; }
+body[data-phone] dialog.sheet .title {
+  margin: 0 0 10px;
+  padding: 0 8px;
+  font-size: var(--t-foot);
+  line-height: var(--lh-foot);
+  text-align: center;
+  color: var(--l2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body[data-phone] dialog.sheet .items { display: flex; flex-direction: column; }
+body[data-phone] dialog.sheet hr { flex: none; width: 100%; height: 0; margin: 4px 0; border: 0; }
+body[data-phone] dialog.sheet .item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 50px;
+  padding: 0 16px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  text-decoration: none;
+  background: var(--cell);
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] dialog.sheet .item[hidden] { display: none; }
+/* A group's first and last cells are rounded; the hairline between two
+   is inset to the text (past the 22px icon and its gap). */
+body[data-phone] dialog.sheet .item:not(.item + .item) { border-top-left-radius: var(--r-cell); border-top-right-radius: var(--r-cell); }
+body[data-phone] dialog.sheet .item:not(:has(+ .item:not(.cancel))) { border-bottom-left-radius: var(--r-cell); border-bottom-right-radius: var(--r-cell); }
+body[data-phone] dialog.sheet .item + .item:not(.cancel)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 52px;
+  right: 0;
+  border-top: 0.5px solid var(--sep);
+  pointer-events: none;
+}
+body[data-phone] dialog.sheet .item:active { background: linear-gradient(var(--fill), var(--fill)) var(--cell); }
+body[data-phone] dialog.sheet .item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+body[data-phone] dialog.sheet .ico { flex: none; width: 22px; height: 22px; color: var(--fg); }
+body[data-phone] dialog.sheet .item:is([data-act=trash], [data-act=spam]),
+body[data-phone] dialog.sheet .item:is([data-act=trash], [data-act=spam]) .ico { color: var(--red); }
+body[data-phone] dialog.sheet .item[data-act=attention] .ico { color: var(--accent); }
+body[data-phone] dialog.sheet .item[data-act=unstar] .ico g { fill: currentColor; }
+/* The views: the current one ticked in the accent at the right, a
+   count before the tick in the secondary label. */
+body[data-phone] dialog.sheet .station .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-phone] dialog.sheet .station .ct { margin-left: auto; color: var(--l2); font-variant-numeric: tabular-nums; }
+body[data-phone] dialog.sheet .station[aria-current]::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 13px;
+  margin: 0 6px 4px auto;
+  border: solid var(--accent);
+  border-width: 0 2.2px 2.2px 0;
+  transform: rotate(45deg);
+}
+body[data-phone] dialog.sheet .station[aria-current]:has(.ct)::after { margin-left: 0; }
+/* Cancel and Close: not drawn until a keyboard reaches them. */
+body[data-phone] dialog.sheet:not(.top) .item.cancel:not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  min-height: 0;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+body[data-phone] dialog.sheet:not(.top) .item.cancel:focus-visible {
+  justify-content: center;
+  margin-top: 8px;
+  font-weight: 600;
+  color: var(--accent);
+  border-radius: var(--r-cell);
+}
+/* Notifications (notify.js): the state in words, the command to run at
+   the server in a cell, and the one button, a cell in the accent. */
+body[data-phone] dialog.sheet .notify-open .nstate { margin-left: auto; color: var(--l2); }
+body[data-phone] dialog.sheet .ntext { margin: 0 0 12px; padding: 0 4px; font-size: var(--t-sub); line-height: var(--lh-sub); }
+body[data-phone] dialog.sheet .ncmd { margin: 0 0 12px; }
+body[data-phone] dialog.sheet .ncmd code {
+  display: block;
+  padding: 12px 16px;
+  font: var(--t-sub)/var(--lh-sub) var(--mono);
+  color: var(--fg);
+  background: var(--cell);
+  border-radius: var(--r-cell);
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+body[data-phone] dialog.sheet .nact { justify-content: center; font-weight: 600; color: var(--accent); }
+/* Search: the field a capsule, focus shown by its ground and edge, not
+   a ring; Cancel a plain word in the accent. */
+body[data-phone] dialog.sheet input[type=search] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  padding: 0 16px;
+  font: max(16px, var(--t-body)) var(--font);
+  color: var(--fg);
+  caret-color: var(--accent);
+  background: var(--fill);
+  border: 0;
+  border-radius: 22px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+body[data-phone] dialog.sheet input[type=search]::placeholder { color: var(--l2); }
+body[data-phone] dialog.sheet input[type=search]:focus { outline: none; background: var(--cell); box-shadow: 0 0 0 0.5px var(--sep); }
+body[data-phone] dialog.sheet.top .item.cancel {
+  flex: none;
+  min-height: 44px;
+  padding: 0 6px;
+  color: var(--accent);
+  background: none;
+  border-radius: var(--r-chip);
+}
+body[data-phone] dialog.sheet.top .item.cancel:active { background: none; opacity: 0.4; }
+
+/* The attention chooser (dialog#attn) and unsubscribe (dialog#unsub): an
+   alert's shape: centred, the heading and the subject centred, the
+   choices filled cells, the current level filled in the accent, the
+   chosen scope tinted, the actions words in the accent. No key hints:
+   the buttons are the way. */
+body[data-phone] dialog:is(#attn, #unsub) {
+  width: min(360px, calc(100vw - 32px));
+  padding: 20px 16px 16px;
+  color: var(--fg);
+  background: var(--sheet);
+  border: 0;
+  border-radius: 20px;
+  box-shadow: 0 0 0 0.5px var(--sep);
+}
+body[data-phone] dialog:is(#attn, #unsub)[open] { gap: 12px; }
+body[data-phone] dialog:is(#attn, #unsub) kbd { display: none; }
+body[data-phone] dialog:is(#attn, #unsub) h2 { font-size: var(--t-foot); line-height: var(--lh-foot); text-align: center; color: var(--l2); }
+body[data-phone] dialog#attn .subject { font-weight: 600; text-align: center; }
+/* The region that scrolls keeps the heading and the subject in view, and
+   no more, so the alert hugs what it says. */
+body[data-phone] dialog#attn .about { min-height: 2.75em; }
+body[data-phone] dialog#attn :is(.binding, .recent) { font-size: var(--t-sub); line-height: var(--lh-sub); }
+body[data-phone] dialog:is(#attn, #unsub) .dest { padding: 8px 12px; background: var(--cell); border: 0; border-radius: var(--r-chip); }
+body[data-phone] dialog:is(#attn, #unsub) button {
+  min-height: 44px;
+  padding: 4px 12px;
+  color: var(--fg);
+  background: var(--cell);
+  border: 0;
+  border-radius: var(--r-chip);
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] dialog:is(#attn, #unsub) button:active { background: linear-gradient(var(--fill), var(--fill)) var(--cell); }
+body[data-phone] dialog:is(#attn, #unsub) button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The levels: four across, each its list's icon over its name; what
+   each does is the desk's words. */
+body[data-phone] dialog#attn ol.levels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+body[data-phone] dialog#attn ol.levels button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 8px 0;
+  font-size: var(--t-foot);
+  line-height: var(--lh-foot);
+  text-align: center;
+}
+body[data-phone] dialog#attn ol.levels .where { display: none; }
+body[data-phone] dialog#attn ol.levels .ico { flex: none; width: 24px; height: 24px; }
+body[data-phone] dialog#attn ol.levels li.cur button { color: var(--bg); background: var(--accent); border: 0; }
+/* The scope, side by side, the chosen one in the accent on its tint;
+   what Now does is the line under it, so the binding's longer note is
+   the desk's alone. */
+body[data-phone] dialog#attn .scope { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+body[data-phone] dialog#attn .scope button { white-space: normal; }
+/* The tint is 10% in light, where the accent on 16% fell under 4.5:1
+   (4.6:1 at 10%); dark keeps 16% (5.4:1). */
+body[data-phone] dialog#attn .scope button.on { font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+@media (prefers-color-scheme: dark) {
+  body[data-phone] dialog#attn .scope button.on { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+}
+body[data-phone] dialog#attn .binding .note { display: none; }
+body[data-phone] dialog:is(#attn, #unsub) .note { font-size: var(--t-sub); line-height: var(--lh-sub); }
+body[data-phone] dialog:is(#attn, #unsub) .note.bad { padding: 10px 12px; color: var(--fg); background: var(--fill); border: 0; border-radius: var(--r-chip); }
+body[data-phone] dialog:is(#attn, #unsub) .actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin-top: 4px; }
+body[data-phone] dialog:is(#attn, #unsub) .actions:empty { display: none; }
+body[data-phone] dialog:is(#attn, #unsub) .actions button { font-weight: 600; color: var(--accent); }
+
+/* Every dialog but a sheet, centred inside the safe areas. */
+body[data-phone] dialog:not(.sheet):modal {
+  top: env(safe-area-inset-top);
+  bottom: env(safe-area-inset-bottom);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px);
+}

@@ -16,7 +16,7 @@
 // The pure half decides what the chooser offers (chooser, scopeOf), the
 // keys that pick it (keymap) and the held key (Hold); the dialog only draws
 // and dispatches what they return. It runs under node (web/attn.test.js);
-// the DOM half needs actions.js (Arming, dialogKey, field), and on the
+// the DOM half needs dialog.js (Arming, dialogKey, field), and on the
 // phone touch.js (icon).
 (function (root) {
   'use strict';
@@ -384,7 +384,7 @@
 
   var C = null;
   var hold = new Hold();
-  var X = function () { return root.Pneu.actions; };
+  var X = function () { return root.Pneu.dialog; };
   function phone() { return !!document.body && document.body.hasAttribute('data-phone'); }
 
   function el(tag, cls, text) {

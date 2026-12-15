@@ -22,7 +22,7 @@ import { createServer as serve, inBrowser, staticFile } from './evalbrowser.mjs'
 const PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:">
 <style>body{margin:0} #f iframe.mail{display:block;width:900px;border:0;height:0}</style>
-<script src="/static/purify.min.js"></script><script src="/static/actions.js"></script>
+<script src="/static/purify.min.js"></script><script src="/static/dialog.js"></script><script src="/static/actions.js"></script>
 <script src="/static/trackers.js"></script><script src="/static/mailframe.js"></script><script src="/eval.js"></script>
 </head><body><div id="f"></div></body></html>`;
 // evalOne renders a body (the string it is called with) and reports what o
@@ -64,6 +64,7 @@ export function createServer() {
     '/static/purify.min.js': staticFile('purify.min.js'),
     '/static/trackers.js': staticFile('trackers.js'),
     '/static/mailframe.js': staticFile('mailframe.js'),
+    '/static/dialog.js': staticFile('dialog.js'),
     '/static/actions.js': staticFile('actions.js'),
   });
 }

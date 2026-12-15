@@ -1,5 +1,5 @@
 // touch.js — the phone's touch controls (docs/phone.md, "As built: step
-// 3c"). Only the phone's page loads it (base.html); the desk never does.
+// 3c"). Only the phone's pages load it (base.html); the desk never does.
 //
 // A list row's actions are a sheet a press and hold opens: not swipes,
 // which fight the scroll and the edge's back gesture. The press is
@@ -18,6 +18,11 @@
 // The strip's buttons and the sheets' items show icons cloned from the
 // page's one set (base.html phone-icons, by station-ico name); none is
 // built here.
+//
+// The local inbox's shell links this file too (shell.html), for the
+// sheet, the hold and the words. On its document it touches neither
+// sessionStorage nor the page's transitions until an admitted shell
+// starts it (start).
 (function (root) {
   'use strict';
 
@@ -245,9 +250,14 @@
   // parsed: app.js is deferred, and may run, and claimOpened take it,
   // before the first reveal. A later reveal (a restore from the
   // back-forward cache) reads the tab as it is then.
-  var landed = null, first = true;
-  try { landed = root.sessionStorage.getItem(FROM_KEY); } catch (err) { /* no storage: no type */ }
-  root.addEventListener('pagereveal', function (e) {
+  var landed = null, first = true, started = false;
+  function start() {
+    if (started) return;
+    started = true;
+    try { landed = root.sessionStorage.getItem(FROM_KEY); } catch (err) { /* no storage: no type */ }
+    root.addEventListener('pagereveal', reveal);
+  }
+  function reveal(e) {
     var from = null, pop = null;
     try {
       var s = root.sessionStorage;
@@ -267,7 +277,7 @@
       return;
     }
     skip(vt);
-  });
+  }
 
   // navType is this document's navigation's type, or '' where the engine
   // doesn't say.
@@ -489,4 +499,7 @@
   T.armed = armed;
   T.sheet = sheet;
   T.active = function () { return !!open; };
+  T.start = start;
+  // shell.html's root says which document this is: a fixed attribute.
+  if (!document.documentElement.hasAttribute('data-shell')) start();
 })(this);

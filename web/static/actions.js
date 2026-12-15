@@ -1,8 +1,9 @@
 // actions.js — message actions that act on what the sender wrote
 // (docs/actions.md): the unsubscribe confirmation (X), the declared
 // primary link (o: JSON-LD, shown as a chip), link hints (L), and the
-// pieces they share: the browser-open check and the arming rule for
-// confirming controls. The pure half also runs under node --test
+// browser-open check they share. What the confirmation shares with the
+// attention chooser (how a sender's string is drawn, the arming) is
+// dialog.js's, loaded first. The pure half also runs under node --test
 // (web/actions.test.js); the DOM half only in the browser.
 //
 // The sender is the adversary. Every sender-supplied string reaches this
@@ -14,49 +15,10 @@
 
   // ---- pure -----------------------------------------------------------------
 
-  var CF = /[\p{Cf}\p{Cs}\u2028\u2029]/u;
-
-  // shown reports whether code point ch is drawn as an escape: format and
-  // bidi controls, lone surrogates, line/paragraph separators, and C0/C1
-  // controls (a multiline field keeps its newlines and tabs).
-  function shown(ch, multiline) {
-    var c = ch.codePointAt(0);
-    if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) return !(multiline && (c === 0x0a || c === 0x09));
-    return CF.test(ch);
-  }
-
-  function escapeCp(ch) {
-    var h = ch.codePointAt(0).toString(16).toUpperCase();
-    while (h.length < 4) h = '0' + h;
-    return '\\u{' + h + '}';
-  }
-
-  // segments splits s into plain runs {t} and escaped controls {c}.
-  function segments(s, multiline) {
-    var out = [], run = '';
-    for (var ch of String(s == null ? '' : s)) {
-      if (shown(ch, multiline)) {
-        if (run) { out.push({ t: run }); run = ''; }
-        out.push({ c: escapeCp(ch) });
-      } else {
-        run += ch;
-      }
-    }
-    if (run) out.push({ t: run });
-    return out;
-  }
-
-  // visible is segments as one string, as the page draws it.
-  function visible(s, multiline) {
-    return segments(s, multiline).map(function (g) { return g.t != null ? g.t : g.c; }).join('');
-  }
-
-  // cap cuts s to n code points (before escaping), marking a cut with '…'.
-  function cap(s, n) {
-    var a = Array.from(String(s == null ? '' : s));
-    if (a.length <= n) return { text: a.join(''), cut: false };
-    return { text: a.slice(0, n).join('') + '…', cut: true };
-  }
+  // What the dialogs share (dialog.js): how a sender's string is drawn,
+  // and the arming of a confirming control.
+  var D = typeof module === 'object' && module.exports ? require('./dialog.js') : root.Pneu.dialog;
+  var segments = D.segments, visible = D.visible, cap = D.cap, Arming = D.Arming, dialogKey = D.dialogKey, el = D.el, field = D.field;
 
   // Caps in code points. Labels are cut with a visible '…'. Fields that say
   // what will be sent or opened (url, subject, body) are never cut: past
@@ -108,49 +70,6 @@
       if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
       return u.protocol + '//' + u.host;
     } catch (e) { return null; }
-  }
-
-  // Arming: a confirming control acts only once its dialog has rendered and
-  // the key that brought it up has been released. Until then every key and
-  // click is dropped; repeats always are. init is that key's event ({code,
-  // key}), or null when a click brought it up.
-  function Arming(init) {
-    this.code = (init && init.code) || '';
-    this.key = (init && init.key) || '';
-    this.released = !init;
-    this.drawn = false;
-  }
-  Arming.prototype.rendered = function () { this.drawn = true; };
-  Arming.prototype.keyup = function (e) {
-    if (this.released || !e) return;
-    if (this.code ? e.code === this.code : String(e.key).toLowerCase() === this.key.toLowerCase()) this.released = true;
-  };
-  Arming.prototype.armed = function () { return this.drawn && this.released; };
-  Arming.prototype.accept = function (e) { return !(e && e.repeat) && this.armed(); };
-
-  // Keys that inspect the armed dialog natively: Tab moves between the
-  // disclosure and the scrollable fields; the rest scroll the focused one.
-  var SCROLL = { ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1, PageUp: 1, PageDown: 1, Home: 1, End: 1, ' ': 1 };
-
-  // dialogKey decides a keydown inside the dialog (which never lets one
-  // reach the app's map). armed: the dialog's arming (Arming.armed());
-  // keys: the phase's key map; target: 'button', 'summary' or 'other', what
-  // has focus. Returns
-  //   'act'    run keys[e.key]
-  //   'press'  Enter/Space on a focused button: run that button's action
-  //   'native' leave the browser's default (focus, toggle, scroll)
-  //   'drop'   nothing
-  // Nothing but 'drop' before arming; acting never on a repeat.
-  function dialogKey(e, armed, keys, target) {
-    if (!armed || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return 'drop';
-    var k = e.key;
-    if (keys && Object.prototype.hasOwnProperty.call(keys, k) && typeof keys[k] === 'function') return e.repeat ? 'drop' : 'act';
-    if (k === 'Tab') return 'native'; // from any focus, a button's included
-    var press = k === 'Enter' || k === ' ';
-    if (target === 'button') return press && !e.repeat ? 'press' : 'drop';
-    if (target === 'summary' && press) return e.repeat ? 'drop' : 'native';
-    if (SCROLL[k] === 1) return 'native';
-    return 'drop';
   }
 
   // previewURL is the GET for msgid (as data-msgid carries it: already
@@ -762,27 +681,6 @@
     return c;
   }
   A.openInBrowser = openInBrowser;
-
-  function el(tag, cls, text) {
-    var e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-  }
-
-  // field is one untrusted string: its own isolated <bdi>, controls drawn as
-  // escapes. n caps a label; whole (a limit) refuses rather than cuts.
-  function field(s, opts) {
-    opts = opts || {};
-    var b = el('bdi', 'untrusted' + (opts.cls ? ' ' + opts.cls : ''));
-    var text = String(s == null ? '' : s);
-    if (opts.cap) text = cap(text, opts.cap).text;
-    segments(text, opts.multiline).forEach(function (g) {
-      if (g.t != null) b.appendChild(document.createTextNode(g.t));
-      else b.appendChild(el('span', 'ctl', g.c));
-    });
-    return b;
-  }
 
   function tooLong(s, limit) { return Array.from(String(s == null ? '' : s)).length > limit; }
 
