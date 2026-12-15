@@ -576,11 +576,12 @@ phone's copy" at the foot with its inline ask. Every size, colour and
 shape is a token. A held row opens the same sheet the online
 list's does, with the same chooser and the same toast and Undo, from the
 same files (docs/phone-local.md "As built: 3a"); a row an action takes
-away closes its gap. A tap on a row is still an ordinary link to the
-online thread, so the thread's Back and Archive go to the online list.
-Not built, for the rest of step 3: the floating bottom controls and the
-views sheet, the handoff a tap would leave for the thread page (3b),
-swipe to archive and pull to sync (3c).
+away closes its gap. A tap on a row slides to its thread, whose Back and
+Archive come back to this list, and the floating controls are as drawn
+above: the views button, the search capsule and Sync, the page fading
+out under them and the toast over them (docs/phone-local.md "As built:
+3b"). Not built, for the rest of step 3: swipe to archive and pull to
+sync (3c).
 
 ## Where it lands
 

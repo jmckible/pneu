@@ -560,10 +560,10 @@ func (rig *shellRig) take() []seenReq {
 }
 
 // takeover bounds a wait for a new version to take the page. With the
-// page's event stream open, Chromium's has been seen to take 30 seconds
-// more. Why isn't established: it looks like a timing race in the
-// handover.
-const takeover = 45 * time.Second
+// page's event stream open, Chromium's has been seen to take 30 to 45
+// seconds more. Why isn't established: it looks like a timing race in
+// the handover.
+const takeover = 75 * time.Second
 
 // later is the embedded shell with one file's bytes changed, as a later
 // build's would be.
@@ -2360,6 +2360,78 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 		if _, now := p.rig.snapshot(); !slices.Equal(subjects(now), subjects(doc)) {
 			t.Fatal("the list isn't as it was")
+		}
+		p.rig.takeMail()
+	})
+
+	check("the floating controls: over the list's foot and the toast, gone under a sheet; a view and a search leave for their lists", func(t *testing.T, p *shellPhone) {
+		_, doc := p.rig.snapshot()
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) {
+			t.Fatalf("before: %+v", l)
+		}
+		// Each is under a finger at its middle, and the last line of the
+		// list, scrolled to its end, and a toast end above them all.
+		const layout = `(() => {
+			const box = (e) => e.getBoundingClientRect(), bar = ['to-views', 'to-find', 'resync'].map((id) => document.getElementById(id));
+			window.scrollTo(0, document.documentElement.scrollHeight);
+			const top = Math.min(...bar.map((e) => box(e).top)), toast = document.getElementById('status');
+			return {
+				hit: bar.map((e) => { const b = box(e), x = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!x && e.contains(x); }),
+				over: getComputedStyle(document.getElementById('controls')).viewTransitionName === 'none' && bar.every((e) =>
+					+getComputedStyle(e).zIndex > +getComputedStyle(document.body, '::after').zIndex),
+				apart: bar.every((e, i) => i === 0 || box(bar[i - 1]).right < box(e).left) && box(bar[0]).left >= 8 && box(bar[2]).right <= innerWidth - 8,
+				size: bar.every((e) => box(e).height === 48 && box(e).width >= 48 && box(e).bottom <= innerHeight - 8),
+				foot: Math.max(...[...document.querySelectorAll('#rows > li, main > footer > *')].map((e) => box(e).bottom)) <= top,
+				toast: !toast.classList.contains('show') || box(toast).bottom < top,
+				shown: getComputedStyle(document.getElementById('controls')).visibility,
+			};
+		})()`
+		const clear = `{"apart":true,"foot":true,"hit":[true,true,true],"over":true,"shown":"visible","size":true,"toast":true}`
+		if v := p.value(layout); v != clear {
+			t.Fatalf("the controls: %s", v)
+		}
+		// The launch's quiet sync may have taken the turn already; the
+		// second tap is held off either way.
+		const word = `[document.getElementById('status').classList.contains('show') && /^Synced a moment ago/.test(document.getElementById('status').textContent),
+			/^Checking [a-z, ]+ for mail…$/.test(document.getElementById('launch').textContent)]`
+		press(p, "#resync")
+		if v := p.until("the sync's word", word, 5*time.Second, func(v string) bool { return v != "[false,false]" }); v == "[false,true]" {
+			press(p, "#resync")
+			p.until("the second sync held off", word, 5*time.Second, func(v string) bool { return v == "[true,true]" })
+		}
+		if v := p.value(layout); v != clear {
+			t.Fatalf("the controls with a toast: %s", v)
+		}
+
+		// The views: Later and Noise among them while the list is sorted.
+		want := []string{"/", "/starred", "/sent", "/all", "/later", "/noise", "/spam", "/trash"}
+		if !doc.Sections {
+			want = []string{"/", "/starred", "/sent", "/all", "/spam", "/trash"}
+		}
+		press(p, "#to-views")
+		const sheet = `[document.getElementById('views').open, getComputedStyle(document.getElementById('controls')).visibility,
+			[...document.querySelectorAll('#views a')].filter((a) => a.getClientRects().length).map((a) => a.getAttribute('href'))]`
+		links, _ := json.Marshal(want)
+		if v := p.value(sheet); v != `[true,"hidden",`+string(links)+`]` {
+			t.Fatalf("the views sheet: %s", v)
+		}
+		press(p, `#views a[aria-current="page"]`)
+		p.until("the sheet closed", sheet, 5*time.Second, func(v string) bool { return strings.HasPrefix(v, `[false,"visible"`) })
+		press(p, "#to-views")
+		press(p, `#views a[href="/starred"]`)
+		at(p, "/starred")
+
+		p.open(PhoneShellPath)
+		p.settled()
+		press(p, "#to-find")
+		if v := p.value(`[document.getElementById('find').open, document.activeElement === document.querySelector('#find input')]`); v != "[true,true]" {
+			t.Fatalf("the search sheet: %s", v)
+		}
+		p.value(`(() => { const i = document.querySelector('#find input'); i.value = "it's a&b + c"; i.form.requestSubmit(); return 'ok'; })()`)
+		at(p, "/search")
+		if v := p.value(`[new URLSearchParams(location.search).get('q'), document.querySelector('#find input').value, location.href.split('?')[1]]`); v != `["it's a\u0026b + c","it's a\u0026b + c","q=it%27s%20a%26b%20%2B%20c"]` {
+			t.Fatalf("searched for %s", v)
 		}
 		p.rig.takeMail()
 	})

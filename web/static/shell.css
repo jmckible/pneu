@@ -10,14 +10,14 @@ body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--fo
 a { color: var(--accent); }
 #fallback { padding: max(24px, env(safe-area-inset-top)) 20px 24px; }
 html[data-admitted] #fallback { display: none; }
-html[data-admitted] main[hidden] { display: block; }
+html[data-admitted] :is(main, #controls)[hidden] { display: block; }
 html[data-loading] body[data-phone] main { visibility: hidden; }
 
 /* The band under the status bar stays opaque (docs/phone.md "The status
    bar and the safe areas"), and the small title shows on it once the
    large one has scrolled away. */
 body[data-phone]::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); pointer-events: none; }
-body[data-phone] main { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 32px); }
+body[data-phone] main { padding: env(safe-area-inset-top) 0 var(--under); }
 body[data-phone] #mini {
   position: fixed;
   z-index: 5;
@@ -152,26 +152,87 @@ body[data-phone] #erase:active,
 body[data-phone] #ask button:active { background: var(--selection); }
 body[data-phone] main > footer p { margin: 16px 0 0; }
 
+/* The floating controls: the views, search and Sync over the home
+   indicator, the page fading out under them. The list's foot ends above
+   the fade, and the toast above the controls. A sheet open over the page
+   has them gone. */
+:root[data-phone] { --control: 48px; --under: calc(var(--float) + var(--control) + 36px); scroll-padding-bottom: var(--under); }
+html[data-admitted] body[data-phone]::after { content: ""; position: fixed; z-index: 4; left: 0; right: 0; bottom: 0; height: var(--under); background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 86%, transparent) 55%, var(--bg)); pointer-events: none; }
+body[data-phone] #controls button {
+  position: fixed;
+  z-index: 5;
+  bottom: var(--float);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: var(--control);
+  height: var(--control);
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border: 0;
+  border-radius: calc(var(--control) / 2);
+  box-shadow: var(--float-shadow);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
+body[data-phone] #controls #to-views { left: calc(16px + env(safe-area-inset-left)); }
+body[data-phone] #controls #resync { right: calc(16px + env(safe-area-inset-right)); }
+body[data-phone] #controls #to-find {
+  left: calc(26px + var(--control) + env(safe-area-inset-left));
+  right: calc(28px + var(--control) + env(safe-area-inset-right));
+  justify-content: flex-start;
+  gap: 8px;
+  width: auto;
+  padding: 0 16px;
+  color: var(--l2);
+}
+body[data-phone] #controls button:active > * { opacity: 0.4; }
+body[data-phone] #controls button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }
+body[data-phone]:has(#controls) #status { bottom: calc(var(--float) + var(--control) + 10px); }
+
+/* Later and Noise are views only while some account sorts its mail, as
+   the online sheet has it; the station above them is then the last. */
+body[data-phone]:not(:has(main[data-sections])) #views :is([href="/later"], [href="/noise"]) { display: none; }
+body[data-phone]:not(:has(main[data-sections])) #views .station:has(+ [href="/later"]) { border-bottom-left-radius: var(--r-cell); border-bottom-right-radius: var(--r-cell); }
+
 /* Page transitions (docs/phone-native.md "Page transitions"), as app.css
    has them, whose rules and names these are (TestShellTransitions): the
    shell is a thread's list, pushed from and popped back to. The small
-   title is the bar's part, which cuts; the page's own ground isn't
-   captured. */
+   title is the bar's part and the search capsule the strip's, which cut
+   as the round buttons do. Each control has a name of its own: named as
+   one, their glass would blur nothing but themselves. The page's own
+   ground isn't captured. */
 @view-transition { navigation: auto; }
 @media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }
 :root { view-transition-name: none; }
 ::view-transition { pointer-events: none; }
 :root[data-phone] main { view-transition-name: page; }
 :root[data-phone] #mini { view-transition-name: bar; }
+:root[data-phone] #to-find { view-transition-name: strip; }
+:root[data-phone] #to-views { view-transition-name: views; }
+:root[data-phone] #resync { view-transition-name: resync; }
 :root[data-phone] #status { view-transition-name: toast; }
 :root[data-phone]::view-transition-group(bar),
 :root[data-phone]::view-transition-group(strip),
+:root[data-phone]::view-transition-group(views),
+:root[data-phone]::view-transition-group(resync),
 :root[data-phone]::view-transition-group(toast) { z-index: 2; animation: none; }
 :root[data-phone]::view-transition-old(bar),
 :root[data-phone]::view-transition-old(strip),
+:root[data-phone]::view-transition-old(views),
+:root[data-phone]::view-transition-old(resync),
 :root[data-phone]::view-transition-old(toast) { animation: none; opacity: 0; }
 :root[data-phone]::view-transition-new(bar),
 :root[data-phone]::view-transition-new(strip),
+:root[data-phone]::view-transition-new(views),
+:root[data-phone]::view-transition-new(resync),
 :root[data-phone]::view-transition-new(toast) { animation: none; }
 :root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
 :root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page),

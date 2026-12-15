@@ -373,8 +373,16 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `document.write` in any of its own scripts, no URL or style set as a property,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
-  list asks for no thread, body or part; a tap on a row is an ordinary
-  link to the online reader. A held row opens the online list's own sheet
+  list asks for no thread, body or part. Every way off the page (a row,
+  a fold, a view, a search, a new worker's reload) is `move()`, which
+  waits for a write out, an Erase and an open sheet and asks for the page
+  with a HEAD first when the connection is in doubt; a second way out is
+  a bug (docs/phone-local.md "As built: 3b"). `/phone/app/` is only ever
+  a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
+  and is never fetched into a page. The floating controls' sheets are
+  base.html's templates, static in the shell, with no counts, no query
+  and no Notifications; each control has a view-transition name of its
+  own, since a named ancestor leaves its glass nothing to blur. A held row opens the online list's own sheet
   (`shell-act.js`, docs/phone-local.md "As built: 3a"), and what it sends
   names only the ids the snapshot carries, never `thread`. A row acts
   only while its bytes are vouched for: fetched, or their sum answered by

@@ -325,6 +325,7 @@
   // thread, the others' to an online list, and no other way out is left
   // to the browser.
   function tapped(e) {
+    if (e.defaultPrevented) return;
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
     e.preventDefault();
@@ -335,8 +336,10 @@
       else acts.say('This row has no thread to open', 'error');
       return;
     }
-    var view = a.getAttribute('href');
-    if (tri.listURL(view) === view) go(view, false, 'This list needs a connection.');
+    visit(a.getAttribute('href'), 'This list needs a connection.');
+  }
+  function visit(to, line) {
+    if (tri.listURL(to) === to) go(to, false, line);
   }
 
   // registering is the register and update chain, which retiring waits
@@ -438,7 +441,7 @@
     else root.removeAttribute('data-copy');
     root.setAttribute('data-sync', status);
     els.line.textContent = list.syncLine({ copy: state, at: shown ? shown.at : 0, saved: !!shown && shown.saved, stored: !!shown && shown.stored,
-      status: status, erase: eraseState }, Date.now());
+      status: status, erase: eraseState, mail: acts ? acts.syncing() : null }, Date.now());
     var note = eraseState === 'failed' ? "The saved copy couldn't be erased." : failed && failed.length ? "Couldn't read " + failed.join(', ') + '.' : '';
     els.note.textContent = note;
     if (note) els.note.removeAttribute('hidden');
@@ -1287,14 +1290,16 @@
     els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), fold: byId('fold'), erase: byId('erase'),
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no') };
     acts = actions.start({
-      els: { rows: els.rows, status: byId('status') },
+      els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), resync: byId('resync'),
+        views: byId('views'), find: byId('find') },
       rows: function () { return items; },
       stands: stillDrawn,
       state: function () {
         return { erased: eraseState !== null, vouched: vouched, checking: checking(),
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
-      mark: mark, unmark: unmark, was: was, asked: wrote, ended: answered, ease: ease, checkIn: checkIn,
+      mark: mark, unmark: unmark, was: was, asked: wrote, ended: answered, ease: ease, checkIn: checkIn, visit: visit,
+      said: say,
     });
     els.erase.addEventListener('click', function () {
       asking = true;

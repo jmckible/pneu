@@ -1,6 +1,7 @@
 // The local inbox's actions (docs/phone-local.md, "Step 3: the
 // contract"): a held row's sheet and the attention chooser, the writes
-// they send, the toast with its Undo, and the server's event stream. It
+// they send, the toast with its Undo, the floating controls with their
+// two sheets, and the server's event stream. It
 // draws no row and reads no copy: shell.js hands it, at an admitted
 // launch's show, what is drawn and whether it may act (page), and takes
 // back what holds a redraw (start). Nothing here runs before that, and
@@ -31,6 +32,9 @@ var pneuAct = (function () {
   // The launch's and the returns' quiet sync, spaced across the app's
   // pages (app.js RETURN_SYNC_GAP).
   var SYNC_GAP = 20000;
+  // How long a Sync asked for is said to be checking with no word of its
+  // end.
+  var SYNC_MS = 60000;
 
   var CHANGED = 'The list changed: nothing done';
   var ERASED = "This phone's copy was erased: reopen pneu to act on mail.";
@@ -86,11 +90,14 @@ var pneuAct = (function () {
 
   function encoded(ids) { return ids.map(encodeURIComponent).join(' '); }
 
-  // start wires it to page (shell.js show): page.els {rows, status};
+  // start wires it to page (shell.js show): page.els {rows, status, and
+  // the controls and their sheets: toViews, toFind, resync, views, find};
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
-  // ended(), each write once; ease(), a hold may have ended; checkIn().
+  // ended(), each write once; ease(), a hold may have ended; checkIn();
+  // visit(to, line), the way to an online list, line what it says when
+  // there is no connection; said(), what syncing() says has changed.
   function start(page) {
     var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume;
     var dead = false;
@@ -410,6 +417,83 @@ var pneuAct = (function () {
 
     touch.hold(page.els.rows, 'li.row', openOn);
 
+    // ---- the floating controls ------------------------------------------------------
+
+    // The two sheets are the document's own and stay in it, each open or
+    // not. A tap on a view closes its sheet first, for the page to leave.
+    var views = page.els.views, find = page.els.find, words = find.querySelector('input');
+    function closing(d) {
+      return function (e) {
+        if (e.target.closest('button.cancel') || e.target.closest('a[href]')) d.close();
+        if (e.target.closest('[aria-current="page"]')) e.preventDefault(); // it is here
+      };
+    }
+    [views, find].forEach(function (d) {
+      touch.armed(d, closing(d));
+      d.addEventListener('close', page.ease);
+    });
+    page.els.toViews.addEventListener('click', function () {
+      if (dead || views.open) return;
+      views.showModal();
+      views.querySelector('[aria-current="page"]').focus({ preventScroll: true });
+    });
+    page.els.toFind.addEventListener('click', function () {
+      if (dead || find.open) return;
+      find.showModal();
+      words.focus();
+      words.select();
+    });
+    // The document's policy lets no form go anywhere.
+    find.querySelector('form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var q = words.value.trim();
+      find.close();
+      if (q) page.visit('/search?q=' + encodeURIComponent(q), 'Search needs a connection.');
+    });
+
+    // asking: a Sync tapped is on its way. over names the accounts whose
+    // sync ended meanwhile, before its answer. left are the accounts it
+    // queued whose end hasn't come, until leftTill: leftTimer says so,
+    // and a page that was frozen past it has only the clock.
+    var asking = false, over = [], left = [], leftTill = 0, leftTimer = 0;
+    function synced(name) {
+      if (asking) over.push(name);
+      if (left.indexOf(name) < 0) return;
+      left = left.filter(function (n) { return n !== name; });
+      if (left.length === 0) {
+        clearTimeout(leftTimer);
+        viewed();
+      }
+      page.said();
+    }
+    function checkFor(names) {
+      left = left.concat(names.filter(function (n) { return left.indexOf(n) < 0; }));
+      leftTill = Date.now() + SYNC_MS;
+      clearTimeout(leftTimer);
+      leftTimer = setTimeout(function () {
+        left = [];
+        page.said();
+      }, SYNC_MS);
+    }
+    page.els.resync.addEventListener('click', function () {
+      if (dead || asking) return;
+      asking = true;
+      over = [];
+      page.said();
+      postSync().then(function (a) {
+        if (dead) return;
+        asking = false;
+        var how = outcome(a), queued = how === 'done' && Array.isArray(a.data.queued) ? a.data.queued : [];
+        var still = queued.filter(function (n) { return over.indexOf(n) < 0; });
+        if (still.length > 0) checkFor(still);
+        else if (queued.length > 0) viewed();
+        if (how === 'refused') flash('Sync failed: ' + a.data.error, 'error');
+        else if (how !== 'done') flash('Sync needs a connection.', 'error');
+        else if (queued.length === 0) flash(tri.spacedLine(a.data.wait));
+        page.said();
+      });
+    });
+
     // ---- the stream -----------------------------------------------------------------
 
     // done names the writes this page applied by their place in the
@@ -477,14 +561,20 @@ var pneuAct = (function () {
         onView(ev);
         viewed();
       });
+      // A sync's end; a push's, which sends labels, isn't one.
+      es.addEventListener('sync', function (e) {
+        var d = data(e);
+        if (!dead && d && d.op !== 'push') synced(d.account);
+      });
       return es;
     }
+    function postSync() { return send('/sync', ''); }
     var askSync = resume.syncer({
       last: function () { return Number(storage(function (s) { return s.getItem(SYNC_KEY); })) || 0; },
       ack: function (t) { if (!dead) storage(function (s) { s.setItem(SYNC_KEY, String(t)); }); },
       post: function () {
         if (dead) return Promise.reject(new Error('retired'));
-        return send('/sync', '').then(function (a) {
+        return postSync().then(function (a) {
           if (outcome(a) !== 'done') throw new Error('not queued');
           return { queued: Array.isArray(a.data.queued) && a.data.queued.length > 0, wait: a.data.wait };
         });
@@ -496,7 +586,10 @@ var pneuAct = (function () {
     // stream is resume.js's, made once the page has been shown.
     var stream = null;
     return {
-      holding: function () { return !!sheet || touch.active() || attn.active(); },
+      holding: function () { return !!sheet || touch.active() || attn.active() || views.open || find.open; },
+      // syncing is what a Sync tapped is checking: null for nothing, its
+      // accounts, or none named while its answer is out.
+      syncing: function () { return left.length > 0 && Date.now() < leftTill ? left : asking ? [] : null; },
       // drawn: the rows on the page are new ones. Each has the button a
       // hold's sheet opens from for whoever can only click (VoiceOver, a
       // keyboard), never drawn, as the online rows do.
@@ -556,10 +649,14 @@ var pneuAct = (function () {
       retire: function () {
         dead = true;
         clearTimeout(viewTimer);
+        clearTimeout(leftTimer);
         quiet();
         if (stream && stream.current()) stream.current().close();
         attn.cancel();
         if (sheet) sheet.open.close();
+        views.close();
+        find.close();
+        words.value = '';
         storage(function (s) { [UNDO_KEY, FLASH_KEY, SYNC_KEY, touch.FROM_KEY, touch.POP_KEY, touch.SHELL_KEY].forEach(function (k) { s.removeItem(k); }); });
       },
     };

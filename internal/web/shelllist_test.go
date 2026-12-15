@@ -614,8 +614,35 @@ func TestShellTransitions(t *testing.T) {
 		t.Error("shell.css slides under Reduce Motion")
 	}
 	for _, n := range regexp.MustCompile(`view-transition-name: ([a-z]+)`).FindAllStringSubmatch(shell, -1) {
-		if n[1] != "none" && !regexp.MustCompile(`:root\[data-phone\] [^{}]*\{ view-transition-name: `+n[1]+`; \}`).MatchString(app) {
-			t.Errorf("shell.css names %s, and app.css nothing", n[1])
+		for _, part := range []string{"old", "new"} {
+			if n[1] != "none" && n[1] != "page" && !strings.Contains(app, ":root[data-phone]::view-transition-"+part+"("+n[1]+")") {
+				t.Errorf("shell.css names %s, and app.css says nothing of its %s picture", n[1], part)
+			}
 		}
+	}
+	// Glass under a named ancestor has only that to blur.
+	if strings.Count(shell, "view-transition-name: ") != 7 || regexp.MustCompile(`#controls \{[^}]*view-transition-name`).MatchString(shell) {
+		t.Error("the floating controls aren't named each for itself")
+	}
+}
+
+// TestShellControls: the floating controls' ground is the tokens' glass,
+// which phone-tokens.css makes solid under Reduce Transparency and
+// Increase Contrast, and nothing in shell.css overrides by force.
+func TestShellControls(t *testing.T) {
+	b, err := webStatic("shell.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
+	glass := "  background: var(--glass);\n  -webkit-backdrop-filter: var(--blur);\n  backdrop-filter: var(--blur);\n"
+	var grounds []string
+	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|to-views|to-find|resync)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		if strings.Contains(r[2], "background") || strings.Contains(r[2], "backdrop-filter") || strings.Contains(r[2], "box-shadow") {
+			grounds = append(grounds, r[2])
+		}
+	}
+	if len(grounds) != 1 || !strings.Contains(grounds[0], glass) || !strings.Contains(grounds[0], "  box-shadow: var(--float-shadow);\n") || strings.Contains(css, "!important") {
+		t.Errorf("the controls' ground: %q", grounds)
 	}
 }

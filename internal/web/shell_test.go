@@ -108,12 +108,36 @@ func TestPhoneShell(t *testing.T) {
 		`<ol id="rows"></ol>`,
 		`<nav id="fold" aria-label="Later and Noise"></nav>`,
 		`<button type="button" id="erase" hidden>Erase this phone's copy</button>`,
-		"</main>\n" + `<div id="status" role="status" aria-live="polite"></div>`,
+		"</main>\n" + `<div id="controls" hidden>` + "\n" + `<button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg`,
+		`<button type="button" id="to-find" aria-haspopup="dialog" aria-controls="find"><svg`,
+		"</svg>Search</button>\n" + `<button type="button" id="resync" aria-label="Sync now"><svg`,
+		"</svg></button>\n</div>\n" + `<div id="status" role="status" aria-live="polite"></div>`,
+		`<dialog id="views" class="sheet" aria-label="Views"><div class="box"><nav class="items" aria-label="Views">`,
+		`<button class="item cancel" type="button">Close</button></div></dialog>`,
+		`<dialog id="find" class="sheet top" aria-label="Search mail"><form class="box" action="/search" method="get" role="search"><input type="search" name="q" value="" `,
 		`<template id="icons">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the shell lacks %s", want)
 		}
+	}
+	// Its links: the fallback's, the foot's, and the online lists as the
+	// views sheet names them, the Inbox the one it is on; no count and
+	// nothing of notifications.
+	var links []string
+	for _, m := range regexp.MustCompile(`<a [^>]*href="([^"]*)"([^>]*)>`).FindAllStringSubmatch(body, -1) {
+		links = append(links, m[1]+m[2])
+	}
+	if !slices.Equal(links, []string{"/", "/", `/ aria-current="page"`, "/starred", "/sent", "/all", "/later", "/noise", "/spam", "/trash"}) {
+		t.Errorf("the shell links %q", links)
+	}
+	for _, not := range []string{`class="ct"`, "unread,", "otification", "nstate"} {
+		if strings.Contains(body, not) {
+			t.Errorf("the shell's sheets say %s", not)
+		}
+	}
+	if strings.Count(body, "<dialog") != 2 || strings.Count(body, "<form") != 1 || strings.Count(body, "<input") != 1 || strings.Count(body, "<button") != 8 {
+		t.Errorf("the shell's sheets:\n%s", body)
 	}
 	if strings.Count(body, "<script") != 8 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
 		t.Errorf("the shell's scripts or launch images:\n%s", body)
@@ -747,7 +771,7 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"fetch(path, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin', redirect: 'manual', signal: ctl.signal })": 1, "touch.FROM_KEY, from": 1,
 		"fetch(url, { method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'manual',": 1, "setTimeout(function () { ctl.abort(); }, WRITE_MS)": 1,
 		"var WRITE_MS = 40000;": 1, "write('/tag', ": 1, "write('/attention', ": 1, "write('/attention/rule', ": 1, "attempt('/tag', ": 1, "send('/sync', '')": 1,
-		"send(": 4, "attempt(": 3} {
+		"send(": 4, "attempt(": 3, "page.visit('/search?q=' + encodeURIComponent(q), 'Search needs a connection.');": 1, "page.visit(": 1, "postSync()": 3} {
 		if got := strings.Count(code, want); got != n {
 			t.Errorf("shell-act.js says %q %d times, want %d", want, got, n)
 		}
@@ -786,7 +810,8 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"if (!next && !want || fingers > 0 || moving) return;",
 		"to = x && tri.threadPath(x.row.url);",
 		"if (to) go(to, true, 'This thread needs a connection.');",
-		"if (tri.listURL(view) === view) go(view, false, 'This list needs a connection.');",
+		"visit(a.getAttribute('href'), 'This list needs a connection.');",
+		"if (tri.listURL(to) === to) go(to, false, line);",
 		"location.assign(w.to);",
 		".textContent = ",
 		"var SHELL_NUMBER = 1;",

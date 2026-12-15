@@ -1793,7 +1793,7 @@ gestures are 3b's and 3c's.
   are shell files, and the sheet's, the toast's and the chooser's rules
   are `phone-sheets.css`. The shell's root has `data-shell`, under which
   touch.js reads no storage and hears no `pagereveal` until its `start`
-  is called. Nothing calls it yet: 3a has no transition and no handoff.
+  is called (3a had no transition and no handoff, and didn't).
   The lists' and threads' goldens hold the online pages to the new links
   alone.
 - **`shell-act.js`** is the shell's third script of its own: pure
@@ -1908,10 +1908,72 @@ test in `web/shell.test.js`, "what the reviews of 3a found".
 
 ### Known and accepted (3a)
 
-- With the event stream open, Chromium has been seen to take 30 seconds
-  more to hand the page to a new version. Why isn't established: it looks
-  like a timing race in the handover. The browser test waits 45. It
+- With the event stream open, Chromium has been seen to take 30 to 45
+  seconds more to hand the page to a new version. Why isn't established:
+  it looks like a timing race in the handover. The browser test waits 75
+  (45 failed about one run in four, before 3b as after). It
   hasn't been seen in WebKit, the phone's engine.
 - Bytes that arrive under an open sheet wait, so the sheet of a row that
   wasn't vouched for can go on saying it isn't checked until it is
   closed, though the server has answered.
+
+## As built: 3b
+
+To a thread and Back, and the floating controls, to the contract above.
+
+- **One way out.** A tap on any link, a view and a search are one `want`
+  in shell.js: where to, whether it is a thread, what to say with no
+  connection. `move()` is still the only way off the page, with a write
+  out, an Erase under way or a sheet open holding it, and `want` goes
+  before a new worker's reload. A later tap replaces it; a hidden page
+  and a retire drop it.
+- **The way to a thread** leaves `pneu:from` and the toast's entry
+  (`depart`) and takes both back a second later if the page is still
+  here. The page was only slow if it hides after that, so both are left
+  again as it does.
+- **Back's scroll** is put back after the line and the Erase button are
+  drawn, since they give the page its height; a touch, a wheel or a key
+  first wins over it.
+- **The views sheet's links and the search sheet** are base.html's
+  `phone-stations` and `phone-find`, which the online pages' sheets are
+  made of too. The sheet lists every view; `shell.css` shows Later and
+  Noise while the list is sorted. The dialogs stay in the document and
+  are closed or open; one open counts as a hold (`holding`).
+- **Sync** is `left`, the accounts the answer queued that haven't ended.
+  One whose `sync` event came before the answer isn't waited for. When
+  the last ends the page checks in, whether or not anything came: the
+  line then says when the rows were proved, not when mail last moved.
+- **The controls are named one by one** for the page transition (`views`,
+  `strip`, `resync`, in app.css's rules too). A name on what holds them
+  makes it the root of their backdrop, and the glass blurs nothing:
+  the captures showed it.
+
+What departs from the contract, and why:
+
+- A list is asked for with the HEAD too when the connection is in doubt,
+  not only a thread: a Home Screen app has no way back from either. Any
+  answer of pneu's lets a list go.
+- An answer without `Pneu-Instance` (a proxy's 502) is no connection, not
+  a thread that is gone.
+- A leave waits for an Erase under way as it does for a write.
+- A finger that lifts with a tap waiting is given 100ms for its click,
+  which may be a later tap.
+
+Tests. `web/shell.test.js` has a test for each rule and interleaving, and
+`web/phoneback.test.js` runs app.js's own functions for the way back.
+`TestShellTransitions` holds shell.css's transitions to app.css's,
+`TestShellControls` the glass to the tokens, and `TestPhoneShell` the
+document's links, forms and buttons. `TestShellWorkerBrowser`, in both
+engines: a row, its thread and Back to where the list was; Archive to the
+next thread and from the last to the list with its Undo; where the
+controls sit, a view, and a search that arrives with its words. Each rule
+was checked by breaking it.
+
+### Known and accepted (3b)
+
+- WebKitGTK ends its web process on a cross-document view transition, so
+  its test opts the pages out, and the slide is checked in Chromium
+  alone.
+- Back to a shell that was dropped is a cut, not a slide: the rows come
+  from the store after the page is first shown. Brought back whole, it
+  slides.

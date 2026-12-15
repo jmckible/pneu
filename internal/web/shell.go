@@ -107,7 +107,10 @@ var embeddedShell = sync.OnceValues(func() (*shellSet, error) {
 // same bytes for every request and every phone (the worker holds its
 // hash), so it carries no origin, generation, account or session.
 func buildShell(raw map[string][]byte) (*shellSet, error) {
-	files, urls := map[string]*shellFile{}, map[string]string{}
+	// Page is what the shell's two sheets say of the views: the Inbox the
+	// current one, and Later and Noise listed, which shell.css shows while
+	// the list is sorted.
+	files, data := map[string]*shellFile{}, map[string]any{"Page": Page{View: "inbox", Attention: true}}
 	for name, k := range shellFiles {
 		b, ok := raw[name]
 		if !ok {
@@ -115,14 +118,14 @@ func buildShell(raw map[string][]byte) (*shellSet, error) {
 		}
 		sum := sha256.Sum256(b)
 		files[name] = &shellFile{raw: b, ctype: k.ctype, sum: hex.EncodeToString(sum[:])}
-		urls[name] = shellAssetURL(files[name], name)
+		data[name] = shellAssetURL(files[name], name)
 	}
 	t, err := parseTemplate("base.html", "shell.html")
 	if err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
-	if err := t.ExecuteTemplate(&b, "shell", urls); err != nil {
+	if err := t.ExecuteTemplate(&b, "shell", data); err != nil {
 		return nil, err
 	}
 	return &shellSet{files: files, page: b.Bytes()}, nil

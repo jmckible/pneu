@@ -501,6 +501,12 @@ test('the line under the title says what the latest check-in found and when the 
     [{ copy: 'stored', erase: 'failed' }, 'Saved copy from 3:00 PM'],
     [{ copy: 'proved' }, 'Updated just now'],
     [{ copy: 'proved', status: 'checking' }, 'Updated just now'],
+    [{ copy: 'proved', mail: null }, 'Updated just now'],
+    [{ copy: 'proved', mail: [] }, 'Checking for mail…'],
+    [{ copy: 'proved', mail: ['personal'] }, 'Checking personal for mail…'],
+    [{ copy: 'stored', mail: ['personal', 'work'] }, 'Checking personal, work for mail…'],
+    [{ copy: 'proved', status: 'offline', mail: ['personal'] }, 'Updated just now · no connection'],
+    [{ copy: 'none', erase: 'erasing', mail: ['personal'] }, "Erasing this phone's copy…"],
     [{ copy: 'proved', at: now - 60000 }, 'Updated 1 minute ago'],
     [{ copy: 'proved', at: now - 59 * 60000 }, 'Updated 59 minutes ago'],
     [{ copy: 'proved', at: now - 3600000 }, 'Updated 1 hour ago'],
@@ -670,7 +676,10 @@ test.afterEach(() => {
 
 // The elements shell.html gives the scripts, by id, and the icons its
 // template holds.
-const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', fold: 'nav', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div' };
+const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', fold: 'nav', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
+  'to-views': 'button', 'to-find': 'button', resync: 'button' };
+// The views sheet's links, the first the one the page is on.
+const STATIONS = ['/', '/starred', '/sent', '/all', '/later', '/noise', '/spam', '/trash'];
 const HIDDEN_IDS = ['list', 'note', 'erase', 'ask'];
 const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 'now', 'inbox', 'later', 'noise', 'attach'];
 // The attributes the scripts may set, each with the values it may take:
@@ -1038,6 +1047,21 @@ function launch(st, opts = {}) {
     svg.attrs.set('data-ico', name);
     byId.icons.content.appendChild(svg);
   }
+  // The document's own two sheets, as shell.html has them.
+  for (const [id, parts] of [['views', STATIONS.map((h) => ['a', { href: h, ...(h === '/' ? { 'aria-current': 'page' } : {}) }])], ['find', [['form', {}]]]]) {
+    const d = byId[id] = new LooseEl('dialog');
+    for (const [tag, set] of parts) {
+      const e = d.appendChild(new LooseEl(tag));
+      for (const [k, v] of Object.entries(set)) e.attrs.set(k, v);
+    }
+    const c = new LooseEl('button');
+    c.attrs.set('class', 'item cancel');
+    (id === 'find' ? d.children[0] : d).appendChild(c);
+    body.appendChild(d);
+  }
+  const input = byId.find.children[0].appendChild(new LooseEl('input'));
+  input.value = '';
+  input.select = () => { L.selected = input; };
   const line = byId.launch;
   L.line = line;
   L.byId = byId;
@@ -1276,6 +1300,19 @@ function launch(st, opts = {}) {
     a.attrs.set('href', href);
     return a.dispatch('click', { detail: 1 });
   };
+  // controls: a tap on one of the floating controls, on a view of the
+  // views sheet, and a search typed and sent.
+  L.control = (id) => { L.touch('touchstart', 1); L.touch('touchend', 0); return byId[id].dispatch('click', { detail: 1 }); };
+  L.view = (href, pressed = true) => {
+    const a = byId.views.children.find((e) => e.getAttribute('href') === href);
+    if (pressed) a.dispatch('pointerdown', { pointerId: 3 });
+    return a.dispatch('click', { detail: 1 });
+  };
+  L.search = (q) => {
+    input.value = q;
+    return byId.find.children[0].dispatch('submit');
+  };
+  L.input = input;
   L.heads = () => L.fetches.filter((f) => f.init.method === 'HEAD').map((f) => f.url);
   L.controllerchange = () => fire([L.swOn.controllerchange], {});
   L.loaded = () => { doc.readyState = 'interactive'; fire(docOn.DOMContentLoaded, {}); };
@@ -5320,10 +5357,11 @@ test('the pick looks again at whether the row may act', () => {
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
   globalThis.window = { Pneu: { triage: T, resume: R, attn: {}, touch: {
-    hold(_, sel, f) { hold = f; }, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
+    hold(_, sel, f) { hold = f; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
-    A.start({ els: { rows: {}, status }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+    const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
+    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), resync: dialog() }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
       ended() {}, ease() {}, checkIn() {} });
     for (const [s, there, want] of [
       [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],
@@ -5803,4 +5841,234 @@ test('the list slides back in only with its rows already painted, and takes the 
   st.session.set('pneu:pop', JSON.stringify({ at: NOW, list: '/' }));
   assert.equal(L.reveal(), '');
   assert.equal(L.reveal(), '');
+});
+
+// ---- the floating controls (docs/phone-local.md "As built: 3b") -----------------
+
+const CHECKING_MAIL = 'Checking personal, work for mail…';
+const said = (L) => L.text('launch');
+const open = (L) => ['views', 'find'].filter((id) => L.byId[id].open);
+
+test('the views button opens the sheet on the Inbox, and a view leaves once it has closed', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.control('to-views');
+  assert.deepEqual(open(L), ['views']);
+  assert.equal(L.active.getAttribute('href'), '/');
+  // Again, and it stays the one.
+  L.control('to-views');
+  const e = L.view('/later');
+  assert.equal(e.defaultPrevented, true);
+  await flush();
+  assert.deepEqual([open(L), L.moves], [[], ['assign /later']]);
+  assert.equal(st.session.has('pneu:from'), false);
+});
+
+test('the Inbox, where the page is, Close and the backdrop only close the views', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const d = L.byId.views;
+  for (const f of [() => assert.equal(L.view('/').defaultPrevented, true), () => L.tap(''), () => { d.dispatch('pointerdown', { pointerId: 3 }); d.dispatch('click', { detail: 1 }); }]) {
+    L.control('to-views');
+    f();
+    await flush();
+    assert.deepEqual([open(L), L.moves, L.heads()], [[], [], []]);
+  }
+  // The press that opened the sheet is not a tap on it.
+  L.control('to-views');
+  assert.equal(L.view('/later', false).defaultPrevented, true);
+  await flush();
+  assert.deepEqual([open(L), L.moves], [['views'], []]);
+});
+
+test('a view and a search wait for the write out, as a row does', async () => {
+  for (const [go, to] of [[(L) => { L.control('to-views'); L.view('/all'); }, '/all'], [(L) => { L.control('to-find'); L.search('tuesday'); }, '/search?q=tuesday']]) {
+    const st = acting();
+    const L = await launched(st);
+    const write = holdPost(st);
+    await L.act(BUILD, 'Archive');
+    await advance(st, 200);
+    go(L);
+    await advance(st, 1500);
+    assert.deepEqual(L.moves, []);
+    await write.go();
+    assert.deepEqual(L.moves, ['assign ' + to]);
+    // Its Undo goes along.
+    assert.equal(JSON.parse(st.session.get('pneu:flash')).undo.id, 'ab1');
+  }
+});
+
+test('search leaves for its words, encoded, and for none of them when there are none', async () => {
+  for (const [q, to] of [['  dinner on tuesday ', '/search?q=dinner%20on%20tuesday'], ['a&b=c#d?e+f%', '/search?q=a%26b%3Dc%23d%3Fe%2Bf%25'], ['//evil.example', '/search?q=%2F%2Fevil.example'], ['', null], ['   ', null]]) {
+    const st = acting();
+    const L = await launched(st);
+    L.control('to-find');
+    assert.deepEqual([open(L), L.active, L.selected], [['find'], L.input, L.input]);
+    assert.equal(L.search(q).defaultPrevented, true);
+    await flush();
+    assert.deepEqual([open(L), L.moves], [[], to ? ['assign ' + to] : []], q);
+  }
+  // With no connection it says so and stays.
+  const [st, L] = await doubtful['the phone says so']();
+  st.head = () => 'throw';
+  L.control('to-find');
+  L.search('dinner');
+  await flush();
+  assert.deepEqual([L.moves, L.toast()], [[], '! Search needs a connection.']);
+});
+
+test('an open sheet holds a redraw and a reload, and its close lets them go', async () => {
+  for (const id of ['views', 'find']) {
+    const st = acting();
+    const L = await launched(st);
+    L.control('to-' + id);
+    const rows = L.subjects();
+    st.change((d) => { d.rows.shift(); });
+    L.hello();
+    await flush();
+    assert.deepEqual(L.subjects(), rows, id);
+    L.controllerchange();
+    await flush();
+    assert.deepEqual(L.moves, [], id);
+    L.byId[id].close();
+    await flush();
+    assert.equal(L.moves.length, 1, id);
+
+    const b = acting();
+    const K = await launched(b);
+    K.control('to-' + id);
+    b.change((d) => { d.rows.shift(); });
+    K.hello();
+    await flush();
+    K.byId[id].close();
+    await flush();
+    assert.equal(K.subjects().length, rows.length - 1, id);
+  }
+});
+
+test('Sync says it checks for mail until each account it queued has ended', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const d = deferred();
+  st.hooks.post = (url) => (url === '/sync' ? d.promise.then(() => tagBody({ ok: true, queued: ['personal', 'work'] })) : undefined);
+  L.hello();
+  await flush();
+  d.resolve();
+  await flush();
+  // The launch's own sync is quiet.
+  assert.equal(said(L), 'Updated just now');
+  const before = sent(L).length;
+  const held = deferred();
+  st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => tagBody({ ok: true, queued: ['personal', 'work'] })) : undefined);
+  L.control('resync');
+  L.control('resync');
+  await flush();
+  assert.equal(said(L), 'Checking for mail…');
+  assert.deepEqual(sent(L).slice(before), ['/sync ']);
+  held.resolve();
+  await flush();
+  assert.equal(said(L), CHECKING_MAIL);
+  // A push is not a sync's end, nor another account's one of these.
+  L.stream().say('sync', { account: 'personal', op: 'push' });
+  L.stream().say('sync', { account: 'other', op: 'pull' });
+  for (const bad of ['{', 'null', '{}']) L.stream().say('sync', bad);
+  assert.equal(said(L), CHECKING_MAIL);
+  L.stream().say('sync', { account: 'personal', op: 'pull' });
+  assert.equal(said(L), 'Checking work for mail…');
+  const n = L.checkins();
+  L.stream().say('sync', { account: 'work', op: 'pull' });
+  assert.equal(said(L), 'Updated just now');
+  // The rows are asked after then, whether or not it brought anything.
+  await advance(st, 500);
+  assert.equal(L.checkins(), n + 1);
+  assert.equal(L.toast(), null);
+});
+
+test('a sync that ends before its answer arrives isn\'t waited for', async () => {
+  for (const ends of [['personal'], ['personal', 'work']]) {
+    const st = acting();
+    const L = await launched(st);
+    L.hello();
+    await flush();
+    const held = deferred();
+    st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => tagBody({ ok: true, queued: ['personal', 'work'] })) : undefined);
+    L.control('resync');
+    await flush();
+    const n = L.checkins();
+    for (const account of ends) L.stream().say('sync', { account, op: 'pull' });
+    assert.equal(said(L), 'Checking for mail…');
+    held.resolve();
+    await flush();
+    assert.equal(said(L), ends.length === 2 ? 'Updated just now' : 'Checking work for mail…');
+    await advance(st, 500);
+    assert.equal(L.checkins(), ends.length === 2 ? n + 1 : n);
+    // The next Sync waits for its own.
+    L.stream().say('sync', { account: 'work', op: 'pull' });
+    L.control('resync');
+    await flush();
+    assert.equal(said(L), CHECKING_MAIL);
+  }
+});
+
+test('with no word of their end it says so for 60 seconds, by the clock too', async () => {
+  let st = acting();
+  let L = await launched(st);
+  // Off the line's own minute.
+  await advance(st, 1234);
+  L.control('resync');
+  await flush();
+  await advance(st, 59999);
+  assert.equal(said(L), CHECKING_MAIL);
+  await advance(st, 1);
+  assert.match(said(L), /^Updated /);
+  // A page frozen past it, whose timer hasn't run.
+  st = acting();
+  L = await launched(st);
+  L.control('resync');
+  await flush();
+  st.clock += 60000;
+  L.hello();
+  await flush();
+  assert.match(said(L), /^Updated /);
+});
+
+test('Sync says when it was held off, refused, or got no answer', async () => {
+  for (const [a, toast] of [
+    [() => tagBody({ ok: true, queued: [], wait: 12 }), 'Synced a moment ago. Again in 12 seconds.'],
+    [() => tagBody({ ok: false, status: 503, error: 'sync unavailable' }), '! Sync failed: sync unavailable'],
+    [() => 'throw', '! Sync needs a connection.'],
+  ]) {
+    const st = acting();
+    const L = await launched(st);
+    st.hooks.post = (url) => (url === '/sync' ? a() : undefined);
+    L.control('resync');
+    await flush();
+    assert.deepEqual([L.toast(), said(L)], [toast, 'Updated just now']);
+    // And it can be asked again.
+    const n = sent(L).length;
+    L.control('resync');
+    await flush();
+    assert.equal(sent(L).length, n + 1);
+  }
+});
+
+test('retiring closes the sheets, forgets the words, and leaves the controls dead', async () => {
+  for (const id of ['views', 'find']) {
+    const st = acting();
+    const L = await launched(st);
+    L.control('resync');
+    await flush();
+    L.control('to-' + id);
+    L.input.value = 'dinner';
+    // A finger down, so the page stays to be looked at.
+    L.touch('touchstart', 1);
+    st.mark = OTHER;
+    L.hello();
+    await flush();
+    assert.deepEqual([open(L), L.input.value], [[], '']);
+    const n = sent(L).length;
+    for (const c of ['to-views', 'to-find', 'resync']) L.byId[c].dispatch('click', { detail: 1 });
+    await flush();
+    assert.deepEqual([open(L), sent(L).length], [[], n]);
+  }
 });
