@@ -55,6 +55,10 @@ func (e *Error) Unwrap() error { return e.Err }
 // ErrLocked means the Xapian write lock stayed held past the retry budget.
 var ErrLocked = errors.New("notmuch: database write lock held")
 
+// ErrOutputBound means notmuch wrote more than its caller's bound: the run
+// was stopped there and its output dropped.
+var ErrOutputBound = errors.New("notmuch: output over its bound")
+
 func (a Account) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	return a.runEnv(ctx, nil, stdin, args...)
 }
@@ -62,22 +66,54 @@ func (a Account) run(ctx context.Context, stdin io.Reader, args ...string) ([]by
 // runEnv is run with env added last (the last value of a key wins).
 // ctx's end kills notmuch with SIGKILL (exec.CommandContext's default).
 func (a Account) runEnv(ctx context.Context, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	return a.runBounded(ctx, env, stdin, 0, args...)
+}
+
+// runBounded is runEnv reading at most max bytes of output (0: no bound).
+// Past it the pipe closes, notmuch ends on the broken pipe, and the run is
+// ErrOutputBound.
+func (a Account) runBounded(ctx context.Context, env []string, stdin io.Reader, max int, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, Binary, args...)
 	cmd.Env = append(append(os.Environ(), "NOTMUCH_CONFIG="+a.ConfigPath), env...)
 	cmd.Stdin = stdin
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	stdout := &bounded{max: max}
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	err := cmd.Run()
+	if stdout.over {
+		return nil, &Error{Account: a.Name, Args: args, Err: ErrOutputBound}
+	}
+	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = fmt.Errorf("%w (%w)", ctxErr, err)
 		}
 		return nil, &Error{Account: a.Name, Args: args, Stderr: stderr.String(), Err: err}
 	}
-	return stdout.Bytes(), nil
+	return stdout.buf.Bytes(), nil
+}
+
+// bounded is a run's stdout, refusing any write that would take it past
+// max (0: no bound).
+type bounded struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (b *bounded) Write(p []byte) (int, error) {
+	if b.max > 0 && b.buf.Len()+len(p) > b.max {
+		b.over = true
+		return 0, ErrOutputBound
+	}
+	return b.buf.Write(p)
 }
 
 func (a Account) runJSON(ctx context.Context, v any, args ...string) error {
-	out, err := a.run(ctx, nil, args...)
+	return a.runJSONBounded(ctx, v, 0, args...)
+}
+
+func (a Account) runJSONBounded(ctx context.Context, v any, max int, args ...string) error {
+	out, err := a.runBounded(ctx, nil, nil, max, args...)
 	if err != nil {
 		return err
 	}
@@ -569,24 +605,35 @@ func (a Account) Message(ctx context.Context, messageID string) (Message, error)
 	return Message{}, fmt.Errorf("%w: %s [%s]", ErrNotFound, messageID, a.Name)
 }
 
+// TextsMax bounds the output Texts reads. notmuch's JSON carries every
+// text part's content, a text attachment's included, so the bound is what
+// keeps a batch of mail with large attachments from being buffered whole.
+const TextsMax = 8 << 20
+
 // Texts returns the messages named by ids (not their threads), excluded
 // tags or not, with their bodies but no HTML part's content: what a
-// message's plain text is read from, in one run for them all.
+// message's plain text is read from, in one run for them all. Output past
+// TextsMax fails the whole batch with ErrOutputBound.
 func (a Account) Texts(ctx context.Context, ids []string) ([]Message, error) {
+	return a.texts(ctx, ids, TextsMax)
+}
+
+func (a Account) texts(ctx context.Context, ids []string, max int) ([]Message, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	return a.showArgs(ctx, IDsQuery(ids), "--entire-thread=false", "--exclude=false")
+	return a.showArgs(ctx, max, IDsQuery(ids), "--entire-thread=false", "--exclude=false")
 }
 
 func (a Account) show(ctx context.Context, query string, flags ...string) ([]Message, error) {
-	return a.showArgs(ctx, query, append([]string{"--include-html"}, flags...)...)
+	return a.showArgs(ctx, 0, query, append([]string{"--include-html"}, flags...)...)
 }
 
-func (a Account) showArgs(ctx context.Context, query string, flags ...string) ([]Message, error) {
+// showArgs is notmuch show with flags, its output bounded by max (0: none).
+func (a Account) showArgs(ctx context.Context, max int, query string, flags ...string) ([]Message, error) {
 	args := append([]string{"show", "--format=json"}, flags...)
 	var threads [][]threadNode
-	if err := a.runJSON(ctx, &threads, append(args, "--", query)...); err != nil {
+	if err := a.runJSONBounded(ctx, &threads, max, append(args, "--", query)...); err != nil {
 		return nil, err
 	}
 	var out []Message

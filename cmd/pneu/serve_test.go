@@ -3,18 +3,27 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/config"
+	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/imgproxy"
 	"github.com/jmckible/pneu/internal/imgstore"
 	"github.com/jmckible/pneu/internal/link/linktest"
+	"github.com/jmckible/pneu/internal/notmuch"
+	"github.com/jmckible/pneu/internal/prefetch"
+	"github.com/jmckible/pneu/internal/testmail"
 	"github.com/jmckible/pneu/internal/web"
 	pneuweb "github.com/jmckible/pneu/web"
 )
@@ -125,5 +134,89 @@ func TestImageStore(t *testing.T) {
 	src, _ := pneuweb.Static.ReadFile("static/trackers.js")
 	if _, err := imgproxy.ParseTable(src); err != nil {
 		t.Fatalf("the embedded table: %v", err)
+	}
+}
+
+// syncGuard admits every request as one paired phone.
+type syncGuard struct{ id web.PhoneID }
+
+func (g syncGuard) Identify(*http.Request) (web.PhoneID, bool)  { return g.id, true }
+func (syncGuard) Host() string                                  { return "phone.tailnet.example:7321" }
+func (syncGuard) EnterCode(web.PhoneID, string) web.PairEntry   { return web.PairEntry{} }
+func (syncGuard) Continue(web.PhoneID, string) web.PairContinue { return web.PairContinue{} }
+func (syncGuard) TakeClearSite(web.PhoneID) bool                { return false }
+func (syncGuard) ArmClearSite(web.PhoneID)                      {}
+
+// The daemon's OnSynced drops the account's snippets: after a sync the
+// phone's next snapshot reads that account's snippets again, and only
+// that account's; without one it reads none.
+func TestOnSyncedDropsSnippets(t *testing.T) {
+	env := testmail.Setup(t)
+	var accounts []notmuch.Account
+	for _, a := range env.Accounts {
+		accounts = append(accounts, notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig})
+	}
+	srv, err := web.New(accounts, "pneu.localhost:7317", strings.Repeat("0", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := exec.LookPath("notmuch")
+	if err != nil {
+		t.Skip("notmuch not on PATH")
+	}
+	dir := t.TempDir()
+	runs, script := filepath.Join(dir, "runs"), filepath.Join(dir, "notmuch")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s %s\\n' \"$NOTMUCH_CONFIG\" \"$1\" >> '"+runs+"'\nexec '"+real+"' \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := notmuch.Binary
+	notmuch.Binary = script
+	t.Cleanup(func() { notmuch.Binary = saved })
+	shows := func() map[string]int {
+		b, _ := os.ReadFile(runs)
+		out := map[string]int{}
+		for _, l := range strings.Split(string(b), "\n") {
+			if cfg, sub, ok := strings.Cut(l, " "); ok && sub == "show" {
+				out[cfg]++
+			}
+		}
+		return out
+	}
+	token := strings.Repeat("5a", 32)
+	sum := sha256.Sum256([]byte(token))
+	g := syncGuard{web.PhoneID{Name: "iphone", Node: "nPHONE", Paired: true, Session: hex.EncodeToString(sum[:])}}
+	h := srv.PhoneHandler(g)
+	snapshot := func() map[string]int {
+		t.Helper()
+		before := shows()
+		r := httptest.NewRequest("GET", web.PhoneSnapshotPath, nil)
+		r.Host = g.Host()
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: token})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"snip":"`) {
+			t.Fatalf("snapshot: %d %.200q", w.Code, w.Body)
+		}
+		out := map[string]int{}
+		for cfg, n := range shows() {
+			if n > before[cfg] {
+				out[cfg] = n - before[cfg]
+			}
+		}
+		return out
+	}
+	personal, work := env.Account(t, "personal").NotmuchConfig, env.Account(t, "work").NotmuchConfig
+	if n := snapshot(); n[personal] != 1 || n[work] != 1 {
+		t.Fatalf("the first snapshot's shows: %v", n)
+	}
+	if n := snapshot(); len(n) != 0 {
+		t.Fatalf("kept snippets read again: %v", n)
+	}
+	var att *attention.Engine
+	var pf *prefetch.Prefetcher
+	onSynced(srv, nil, &att, &pf)("personal", gmi.Result{Op: gmi.OpSync})
+	if n := snapshot(); n[personal] != 1 || len(n) != 1 {
+		t.Errorf("after a sync of personal: %v", n)
 	}
 }

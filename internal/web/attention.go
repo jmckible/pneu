@@ -219,7 +219,12 @@ type inboxSnap struct {
 func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attention.Snapshot) (*inboxSnap, error) {
 	out := &inboxSnap{}
 	seen := map[string]bool{}
-	for offset := 0; ; {
+	// Mail arriving between chunks shifts the list, so a chunk can repeat
+	// threads and the offset reach the bound with fewer threads than it.
+	// The scan ends there all the same (fly's revision check reads it
+	// again), and never asks for a limit of zero, which notmuch reads as
+	// none.
+	for offset := 0; offset <= snapBound; {
 		// One past the bound says whether there is more.
 		n := min(snapChunk, snapBound+1-offset)
 		ts, err := a.Search(ctx, "tag:inbox", notmuch.SearchOpts{Limit: n, Offset: offset})
@@ -244,6 +249,7 @@ func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attentio
 			return out, nil
 		}
 	}
+	return out, nil
 }
 
 // pick is the snapshot's threads at one of levels in the lists' order

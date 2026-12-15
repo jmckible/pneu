@@ -651,3 +651,51 @@ func TestTexts(t *testing.T) {
 		t.Fatalf("none named: %v %v", msgs, err)
 	}
 }
+
+// Texts reads at most TextsMax of output: a text attachment comes out of
+// notmuch show too, and past the bound the batch fails whole, the run
+// stopped rather than read to its end. Under it, the same batch reads.
+func TestTextsBounded(t *testing.T) {
+	if TextsMax != 8<<20 {
+		t.Fatalf("TextsMax %d", TextsMax)
+	}
+	a := setup(t)
+	ctx := context.Background()
+	line := strings.Repeat("a", 299) + "\n"
+	big := "From: Alice <alice@example.com>\nTo: me@example.com\nSubject: Big\nDate: Wed, 02 Dec 2026 09:00:00 +0000\nMessage-ID: <big@example.com>\n" +
+		"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\n\nThe note.\n--b\n" +
+		"Content-Type: text/plain; name=log.txt\nContent-Disposition: attachment; filename=log.txt\n\n" +
+		strings.Repeat(line, TextsMax/len(line)+1) + "--b--\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(a.ConfigPath), "mail", "cur", "big:2,"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.run(ctx, nil, "new", "--quiet"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	msgs, err := a.Texts(ctx, []string{"big@example.com", "a2@example.com"})
+	if !errors.Is(err, ErrOutputBound) || msgs != nil {
+		t.Fatalf("past the bound: %d messages, %v", len(msgs), err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("the bounded run took %v", d)
+	}
+	if msgs, err := a.Texts(ctx, []string{"a2@example.com"}); err != nil || len(msgs) != 1 {
+		t.Fatalf("under the bound: %d messages, %v", len(msgs), err)
+	}
+	// The bound is on the bytes read, whatever the batch.
+	one, err := a.texts(ctx, []string{"a2@example.com"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := a.run(ctx, nil, "show", "--format=json", "--entire-thread=false", "--exclude=false", "--", IDsQuery([]string{"a2@example.com"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.texts(ctx, []string{"a2@example.com"}, len(raw)); err != nil || len(got) != len(one) {
+		t.Errorf("at the bound: %d messages, %v", len(got), err)
+	}
+	if _, err := a.texts(ctx, []string{"a2@example.com"}, len(raw)-1); !errors.Is(err, ErrOutputBound) {
+		t.Errorf("a byte under: %v", err)
+	}
+}

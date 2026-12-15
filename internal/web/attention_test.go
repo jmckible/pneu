@@ -20,6 +20,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/attention/model"
+	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/testmail"
 	assets "github.com/jmckible/pneu/web"
 )
@@ -671,6 +672,66 @@ func TestAttentionScanPerAccount(t *testing.T) {
 	rows(t, s, "/")
 	if scanned["personal"] != 4 || scanned["work"] != 2 {
 		t.Errorf("a write on personal: %v", scanned)
+	}
+}
+
+// A scan ends when mail arrives between its chunks: with A B C read of
+// A B C D and X arriving at the front, the next chunk repeats C, and the
+// offset reaches the bound with fewer threads than it. The scan stops
+// there, never asks for a limit of none, and the revision check reads it
+// again, X included.
+func TestAttentionScanEnds(t *testing.T) {
+	s, _ := attnFixture(t)
+	defer func(b, c int, d time.Duration) { snapBound, snapChunk, snapTimeout = b, c, d }(snapBound, snapChunk, snapTimeout)
+	snapBound, snapChunk, snapTimeout = 4, 3, 5*time.Second
+	dir := t.TempDir()
+	line := func(name string, ts int) string {
+		return fmt.Sprintf(`{"thread":"00000000000000%s%s","timestamp":%d,"date_relative":"","matched":1,"total":1,"authors":"%s","subject":"%s","query":["id:\"%s@x\"",null],"tags":["inbox"]}`,
+			name, name, ts, name, name, name)
+	}
+	before := []string{line("a", 400), line("b", 300), line("c", 200), line("d", 100)}
+	for name, ls := range map[string][]string{"before": before, "after": append([]string{line("e", 500)}, before...)} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Join(ls, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs := notmuchScript(t, `D='`+dir+`'
+printf '%s\n' "$*" >> "$LOG"
+case "$1" in
+count) if [ -e "$D/arrived" ]; then printf '0\tu\t2\n'; else printf '0\tu\t1\n'; fi; exit 0;;
+search) ;;
+*) exit 1;;
+esac
+n=$(cat "$D/searches" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$D/searches"
+[ "$n" -eq 2 ] && touch "$D/arrived"
+list="$D/before"; [ -e "$D/arrived" ] && list="$D/after"
+off=0; lim=0
+for a; do case "$a" in --offset=*) off=${a#--offset=};; --limit=*) lim=${a#--limit=};; esac; done
+if [ "$lim" -gt 0 ]; then rows=$(tail -n +$((off+1)) "$list" | head -n "$lim"); else rows=$(tail -n +$((off+1)) "$list"); fi
+printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
+`)
+	a := notmuch.Account{Name: "personal", ConfigPath: filepath.Join(dir, "notmuch-config")}
+	v, stable, err := s.scan(context.Background(), a, scanInbox)
+	got := runs()
+	if err != nil || !stable {
+		t.Fatalf("%v, stable %v, %d runs", err, stable, len(got))
+	}
+	t.Logf("%d notmuch runs", len(got))
+	if len(got) > 10 {
+		t.Fatalf("%d notmuch runs: %q", len(got), got[:10])
+	}
+	for _, r := range got {
+		if strings.Contains(r, "--limit=0") || strings.HasPrefix(r, "search") && !strings.Contains(r, "--limit=") {
+			t.Errorf("a search with no limit: %s", r)
+		}
+	}
+	in := v.(*inboxSnap)
+	var subjects []string
+	for _, th := range in.threads {
+		subjects = append(subjects, th.Subject)
+	}
+	if !slices.Equal(subjects, []string{"e", "a", "b", "c"}) || in.cut != 200 {
+		t.Errorf("read %q, cut %d", subjects, in.cut)
 	}
 }
 

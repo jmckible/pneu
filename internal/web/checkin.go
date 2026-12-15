@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
@@ -23,14 +24,21 @@ const PhoneCheckinPath = "/phone/checkin"
 // (TestShellNumber).
 const oldestShell = 1
 
+// snapshotWait bounds building the snapshot for the check-in and for
+// PhoneSnapshotPath: a third of the phone listener's write deadline
+// (PhoneWriteWait), so either answers in time whatever mail does, and a
+// shell learns a reset or a retire while a scan is slow. A variable for
+// tests.
+var snapshotWait = PhoneWriteWait / 3
+
 // phoneCheckin answers whether the request carries this phone's session
 // and, if it does, the pairing's reset mark, the oldest shell and the
 // SHA-256 of the snapshot PhoneSnapshotPath would answer now, built by the
 // same function, so a copy that hashes to it is the server's and current.
-// A snapshot that can't be built (over its bound) is "": the shell still
-// acts on the mark and the oldest shell, and proves nothing. It reads
-// nothing else of the request, and without the session nothing of mail
-// or accounts. Only at its path as spelled with no query: anything else
+// A snapshot that can't be built (over its bound, or not within
+// snapshotWait) is "": the shell still acts on the mark and the oldest
+// shell, and proves nothing. It reads nothing else of the request, and
+// without the session nothing of mail or accounts. Only at its path as spelled with no query: anything else
 // is a 404. A session whose mark isn't known (resets.json didn't read) is
 // a 503, which the shell acts on as an outage: it removes nothing, and no
 // mail is read for it.
@@ -46,8 +54,12 @@ func (s *Server) phoneCheckin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the reset mark isn't known", http.StatusServiceUnavailable)
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), snapshotWait)
+		defer cancel()
 		sum := ""
-		if snap, err := s.snapshotBytes(r.Context()); err != nil {
+		if snap, err := s.snapshotBytes(ctx); err != nil && ctx.Err() != nil {
+			log.Print("check-in: the snapshot wasn't built in time")
+		} else if err != nil {
 			log.Printf("check-in: snapshot: %v", err)
 		} else {
 			h := sha256.Sum256(snap)

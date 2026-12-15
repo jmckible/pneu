@@ -96,12 +96,17 @@ type snapWhy struct {
 	Mine bool   `json:"mine"`
 }
 
-// snapshotBytes is the snapshot's bytes now, or errSnapshotSize. An
+// snapshotBytes is the snapshot's bytes now, or errSnapshotSize, or ctx's
+// error once ctx has ended: a read that ctx cut short is no failed account
+// and no missing snippet, so nothing of that build is hashed or kept. An
 // account whose query failed is named in failed and has no rows; a
 // snippet that didn't read is "". It writes nothing and marks nothing
 // read.
 func (s *Server) snapshotBytes(ctx context.Context) ([]byte, error) {
 	d := s.listData(ctx, "inbox", inboxQuery, 0)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for _, name := range d.failed {
 		log.Printf("snapshot %s: the inbox didn't read", name)
 	}
@@ -114,7 +119,10 @@ func (s *Server) snapshotBytes(ctx context.Context) ([]byte, error) {
 	if len(items) > PerPage {
 		items, more = items[:PerPage], true
 	}
-	snips := s.snippetsOf(ctx, items)
+	snips, err := s.snippetsOf(ctx, items)
+	if err != nil {
+		return nil, err
+	}
 	doc := snapshotDoc{
 		Version:  1,
 		Accounts: make([]string, 0, len(s.Accounts)),
@@ -175,11 +183,15 @@ func snapRowOf(it listItem, snip string) snapRow {
 		if it.why != nil {
 			r.Why = &snapWhy{Kind: it.why.Kind, By: it.why.By, Mine: it.why.Mine}
 		}
-	}
-	// An id can't be cut and still name its message: a msg past its bound
-	// is none, and its row can't be acted on from the copy.
-	if len(r.Msg) > snapMsgMax {
-		r.Msg, r.Heavy = "", true
+		// The shell takes a sorted row's msg only as one of its matched
+		// ids. An id can't be cut and still name its message, so one past
+		// its bound is none; and a row whose msg is none, or no id of its
+		// own, goes out as one that can't be acted on from the copy,
+		// never as one that would make the phone refuse the whole
+		// snapshot.
+		if r.Msg == "" || len(r.Msg) > snapMsgMax || !slices.Contains(ids, r.Msg) {
+			r.Msg, r.Heavy = "", true
+		}
 	}
 	if r.Heavy {
 		r.IDs, r.Rest = []string{}, []string{}
@@ -212,13 +224,20 @@ func snapText(s string, max int) string {
 // phoneSnapshot answers the snapshot to the phone's session (the route
 // isn't a Pairing one, so nothing reaches it without). Only at its path as
 // spelled, with no query. A snapshot over its bound is a 500, never a
-// shorter object.
+// shorter object; one not built within snapshotWait is a 503.
 func (s *Server) phoneSnapshot(w http.ResponseWriter, r *http.Request) {
 	if _, ok := phoneOf(r); !ok || r.URL.EscapedPath() != PhoneSnapshotPath || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		http.NotFound(w, r)
 		return
 	}
-	b, err := s.snapshotBytes(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), snapshotWait)
+	defer cancel()
+	b, err := s.snapshotBytes(ctx)
+	if err != nil && ctx.Err() != nil {
+		log.Print("snapshot: not built in time")
+		http.Error(w, "the inbox took too long to read", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		log.Printf("snapshot: %v", err)
 		http.Error(w, "the inbox couldn't be read", http.StatusInternalServerError)
@@ -307,8 +326,14 @@ func (s *Server) Synced(account string) { s.snippets.drop(account) }
 // the newest matched message, the last of the matched ids (notmuch lists
 // them oldest first, as attnBy reads them), never an unmatched reply.
 // What the cache lacks is read in one notmuch run an account. A read that
-// fails leaves its rows "" and is never kept; it is logged as a count.
-func (s *Server) snippetsOf(ctx context.Context, items []listItem) map[string]string {
+// fails leaves its rows "" and is never kept; it is logged as a count. Once
+// ctx has ended it returns ctx's error and keeps nothing it read.
+func (s *Server) snippetsOf(ctx context.Context, items []listItem) (map[string]string, error) {
+	type read struct {
+		account, id, v string
+		epoch          uint64
+	}
+	var keep []read
 	out := map[string]string{}
 	want := map[string]map[string]string{} // account → id → "account/thread"
 	for _, it := range items {
@@ -338,6 +363,9 @@ func (s *Server) snippetsOf(ctx context.Context, items []listItem) map[string]st
 		slices.Sort(ids)
 		epoch := s.snippets.epochOf(a.Name)
 		msgs, err := a.Texts(ctx, ids)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			log.Printf("snapshot %s: %d snippets didn't read", a.Name, len(ids))
 			continue
@@ -352,11 +380,17 @@ func (s *Server) snippetsOf(ctx context.Context, items []listItem) map[string]st
 			got[m.ID] = true
 			v := snippet(m)
 			out[key] = v
-			s.snippets.put(a.Name, epoch, m.ID, v)
+			keep = append(keep, read{a.Name, m.ID, v, epoch})
 		}
 		if n := len(ids) - len(got); n > 0 {
 			log.Printf("snapshot %s: %d snippets didn't read", a.Name, n)
 		}
 	}
-	return out
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for _, k := range keep {
+		s.snippets.put(k.account, k.epoch, k.id, k.v)
+	}
+	return out, nil
 }

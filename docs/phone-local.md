@@ -1100,9 +1100,11 @@ the new key.
   the errors are one code path. The page draws a why-line only on Later
   and Noise and a section header only above the first row of each, as
   before; its output for every view is what it was, byte for byte (the
-  list tests, `TestHarnessThreadPage`; and, once, every view's page on
-  the desk and the phone, sorted, unsorted, unhealthy, paged and with an
-  account failing, captured before the change and compared after).
+  list tests, `TestHarnessThreadPage`, and `TestListPagesGolden`, which
+  holds every view's page on the desk and on the phone listener, sorted
+  and unsorted, paged, over the sorting bound and with an account
+  failing, on a fixed clock, zone and generation, to
+  `internal/web/testdata/lists`, written by the build before `listData`).
   `merged` and `selves` return their errors and log nothing; the page
   logs them as it did. `TestSnapshotIsThePage` runs the fixture's real
   `GET /` and `GET /phone/snapshot` on one server, sorted, unsorted,
@@ -1112,8 +1114,10 @@ the new key.
 - **The bytes are the mail's, the verdicts' and the config's alone.**
   No clock, zone, view label, generation, session, origin or request
   value is in them. Asked twice, from a second server on the same mail,
-  by another phone, after a view bump, and a day on with `time.Local`
-  another zone, they are the same bytes (`TestSnapshotDeterministic`).
+  by another phone with its own session on another origin, after a view
+  bump, and from servers whose clocks stand on either side of a new year
+  with `time.Local` and notmuch's `TZ` in other zones, they are the same
+  bytes, while the page beside them changes (`TestSnapshotDeterministic`).
   So the design's view label "taken before the query" and the
   snapshot's own time are not carried: neither can be in bytes a hash
   proves. The copy's age is the shell's own record of when a check-in
@@ -1129,30 +1133,42 @@ the new key.
   0 for none). A row: `account`, `thread`, `url` (`/t/` and the two
   path-escaped, which for a config's account names and notmuch's hex
   thread ids is what `encodeURIComponent` gives), `ids` (the matched
-  ids, raw, oldest first), `rest` (the thread's others), `heavy`,
-  `authors` (the page's short form), `subject` (`(no subject)` as the
+  ids, raw, oldest first), `rest` (the thread's others), `heavy` (the
+  bounds, below), `authors` (the page's short form), `subject` (`(no subject)` as the
   page has it), `total`, `unread`, `flagged`, `attach`, `ts`, `attn`,
   `by` (correct.go's words, `none` for a sorted row nothing judged),
   `msg` (attnBy's message: the decider's, or with none the last matched
-  id), `why` (on every row a verdict placed, Now's included; null
+  id; `""` on a row the bounds made heavy for it), `why` (on every row a
+  verdict placed, Now's included; null
   otherwise), `sec` (on every row of a sectioned Inbox: `now` or
   `today`, an unsorted account's rows `today` with `attn` ""), `snip`.
   A fold: `view`, `name`, `authors`, `count` ("1,234"), `more`, `href`.
   Every array is `[]` when empty, never null. `AllAuthors` and the Gmail
   path are not carried. Go's encoder escapes `<`, `>`, `&`, U+2028 and
   U+2029, and the hash is over the bytes as sent.
-- **Bounds** (`TestSnapshotBounds`): at most `PerPage` rows (a server
-  configured for more cuts and says `more`); authors, subject and a
-  fold's authors 300 code points, the snippet 240, cut on a rune
+- **Bounds** (`TestSnapshotBounds`, and `TestSnapshotProductionBounds`
+  for the values as built): at most `PerPage` rows (a server configured
+  for more cuts and says `more`: `TestSnapshotPerPage`, 51 threads at 60
+  a page); authors, subject and a fold's authors 300 code points
+  (`TestSnapshotFoldAuthorsCut`), the snippet 240, cut on a rune
   boundary after each invalid byte is made U+FFFD as the encoder would,
-  so the count is the shell's. A row whose `ids` and `rest` number more
-  than 500 or hold more than 16 KiB is `heavy`, with both `[]`, and keeps
-  its `msg` and snippet (`TestSnapshotHeavySnippet`, a 501-message
-  thread). `msg` is bounded at 1 KiB by refusing, not cutting: an id cut
-  short names no message, so a longer one is `""` and its row heavy. A
-  body over 1 MiB is an error (`snapshotMax`), never a shorter object:
-  the route answers 500 in words and the check-in `"snapshot":""`
-  (`TestSnapshotTooLarge`).
+  so the count is the shell's; ids counted in UTF-8 bytes, multibyte ids
+  at the boundary included. A row is `heavy`, with `ids` and `rest` both
+  `[]` and its snippet kept, for any of three reasons. Its ids number
+  more than 500, or hold more than 16 KiB: it keeps its `msg`
+  (`TestSnapshotHeavySnippet`, a 501-message thread). Its `msg` is over
+  1 KiB: an id cut short names no message, so it is refused, not cut,
+  and `msg` is `""`. It is sorted and its `msg` is `""` or not one of its
+  matched ids (no matched ids at all, or a decider among the thread's
+  others): `msg` is `""`. The shell takes a light sorted row only with
+  `msg` among its `ids`, and one row it refuses refuses the whole
+  snapshot, so the server never sends one (`TestSnapshotRowsTheShellTakes`
+  runs such rows through shell-list.js). A body over 1 MiB is an error
+  (`snapshotMax`), never a shorter object: the route answers 500 in
+  words and the check-in `"snapshot":""` (`TestSnapshotTooLarge`). `ts`
+  is the thread's date as notmuch gives it, whatever zone its Date
+  header was written in, and `unsorted` the date sorting stopped at
+  (`TestSnapshotDates`).
 - **The snippet** is `snippet()`, the thread page's function, of the
   row's newest matched message (the last matched id, taken before the
   heavy rule), never a newer reply outside the inbox, and not the
@@ -1160,14 +1176,24 @@ the new key.
   also holds every fixture row to the thread page's snippet, an
   HTML-only message and an empty one to `""`). The ids the cache lacks
   are read in one `notmuch show --entire-thread=false --exclude=false`
-  an account (`notmuch.Texts`, which leaves out `--include-html`: only
-  the plain part is read; `TestTexts`). The cache is in memory, by
-  account and id, 2048 entries, the oldest dropped (`TestSnippetCache`).
-  Every sync's end (gmi's `OnSynced`, whatever it did) calls
+  an account (`notmuch.Texts`; `TestTexts`). It leaves out
+  `--include-html`, so an HTML part comes without its content, but every
+  other text part comes with it, a text attachment's included; the
+  snippet is read from the first `text/plain` part that isn't an
+  attachment or under one (`notmuch.PlainPart`). So `Texts` reads at
+  most `notmuch.TextsMax` (8 MiB) of output: past it the run is stopped
+  and the batch fails whole, which is snippets that failed
+  (`TestTextsBounded`, `TestSnapshotSnippetsOverTheirBound`). The cache
+  is in memory, by account and id, 2048 entries, the oldest dropped
+  (`TestSnippetCache`). Every sync's end (gmi's `OnSynced`, whatever it
+  did; cmd/pneu `onSynced`, `TestOnSyncedDropsSnippets`) calls
   `Server.Synced`, which drops the account's entries and advances its
-  epoch; a read begun before the drop is never stored after it. A read
-  that fails is `""` for its rows, kept nowhere, and logged as a count
-  with the account's name (`TestSnapshotSnippetFails`). Reading writes
+  epoch; a read begun before the drop is never stored after it
+  (`TestSnippetCacheAcrossASync`: a `show` held after it read the old
+  text, a sync, a build that keeps the new text, then the held one
+  released, and the next build has the new text). A read that fails is
+  `""` for its rows, kept nowhere, and logged as a count with the
+  account's name (`TestSnapshotSnippetFails`). Reading writes
   nothing: the tests compare each account's `count --lastmod` and its
   unread mail before and after, and allow only `search`, `show`, `count`
   and `config` among the commands run.
@@ -1177,7 +1203,22 @@ the new key.
   at its path as spelled with no query; HEAD 405; a `none` navigation
   refused; without the session 403, or the gate's page to a navigation
   (`TestSnapshotRoute`). On the phone listener alone
-  (`TestListenerRoutes`, `TestPhoneShellOnlyOnPhone`).
+  (`TestListenerRoutes`, `TestPhoneShellOnlyOnPhone`). A snapshot not
+  built within `snapshotWait` is a 503 in words (below).
+- **In time, and cut short.** The route and the check-in build the
+  snapshot under `snapshotWait` (checkin.go), a third of the phone
+  listener's write deadline (`PhoneWriteWait`, 30 seconds, so 10).
+  Past it the check-in answers its mark and the oldest shell with
+  `"snapshot":""`, so a shell learns a reset or a retire however slow
+  the mail is, and the route answers 503 (`TestSnapshotDeadline`, a
+  `search` held past it, with an account sorted and without). A build
+  whose context ended, by that deadline or the phone going away, is an
+  error and nothing else: not a failed account, not a missing snippet;
+  nothing of it is hashed, kept in the cache or logged as either
+  (`TestSnapshotCancelled`, cancelled during the list and during the
+  snippets). A sorted account's scan is shared and runs under its own
+  minute, so it goes on after the request leaves and the next check-in
+  may find it done.
 - **The check-in** answers a session
   `{"version":1,"session":true,"reset":"<mark>","oldest":1,"snapshot":"<hex>"}`,
   the lowercase SHA-256 of `snapshotBytes`, the function the route
@@ -1198,17 +1239,24 @@ the new key.
   is of those bytes (`TestSnapshotPartial`).
 - **Logs** on the snapshot's and the check-in's path name an account and
   a count or a fixed phrase: the inbox didn't read, user.name didn't
-  read, so many snippets didn't read, the size error. Never a query, a
-  path, notmuch's words, an id or anything the mail wrote
-  (`TestSnapshotPartial`, `TestSnapshotSnippetFails`).
+  read, so many snippets didn't read, the size error, not built in
+  time. Never a query, a path, notmuch's words, an id or anything the
+  mail wrote (`TestSnapshotPartial`, `TestSnapshotSnippetFails`).
 - **Cost.** A session's check-in builds the snapshot to hash it, which
   is what rendering Inbox's first page costs, plus the snippets. On an
   account Inbox doesn't sort: one `search` (51 threads), the uncached
   snippets' one `show`, and `config get user.name` once per process. On
   a sorted account: `count --lastmod` to find its scan cached, and on a
-  miss the scan (a `count`, `search` in chunks of 2000, a `count`).
+  miss the scan (a `count`, `search` in chunks of 2000, a `count`). The
+  scan ends once its offset passes the bound or a chunk comes back
+  short, and never asks for a limit of none: mail arriving between
+  chunks makes a chunk repeat threads, and the revision check reads the
+  scan again (`TestAttentionScanEnds`: nine notmuch runs in that
+  interleaving, where a limit of none would run it until its minute is
+  up).
   Warm, a check-in is one notmuch command an account. On the fixture the
-  snapshot is 10,014 bytes sorted and 11,046 unsorted, 21 rows. Nothing
+  snapshot is 17 rows and 10,014 bytes sorted, and 21 rows and 11,046
+  bytes unsorted. Nothing
   caches the bytes or the hash; step 3, where each hello and view event
   is a check-in, decides whether it needs to.
 
@@ -1217,7 +1265,7 @@ the new key.
 - **Mail changed under a Message-ID outside the server's engine** (a
   manual `pneu gmi`, which runs lieer in its own process, or a hand
   edit) keeps the snippet read before it until the account's next sync
-  through the engine ends, at most a sync interval.
+  through the engine ends, which can be late.
 
 ## As built: 2b
 

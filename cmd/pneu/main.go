@@ -230,26 +230,7 @@ func serve(args []string) error {
 		// The status file takes every end, pushes included: a failed push
 		// counts toward the account's failures. A first pull's end is a
 		// `sync` to the page too: the list refreshes.
-		OnSynced: func(account string, r gmi.Result) {
-			srv.Synced(account)
-			if r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed) {
-				srv.Hub.Broadcast("sync", web.SyncEvent{Account: account, Op: string(r.Op), Changed: r.Changed, At: r.Started.Add(r.Duration)})
-				if r.Changed {
-					srv.ViewChanged()
-				}
-			}
-			if r.Changed && att != nil {
-				att.Kick(account)
-			}
-			// Never for a push that only carried our own tag writes: a
-			// keystroke starts no pass.
-			if pf != nil && (r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed)) {
-				pf.Kick(account)
-			}
-			srv.StatusChanged()
-			srv.AccountChanged(account)
-			phoneAccount(phs, srv, account)
-		},
+		OnSynced: onSynced(srv, phs, &att, &pf),
 		// A first pull's progress: SSE `account` every report, the status
 		// file when the bar's figure moves.
 		OnProgress: func(account string, _ gmi.Progress) { srv.AccountChanged(account) },
@@ -546,6 +527,33 @@ func watchAccounts(ctx context.Context, phs *phone.Server, srv *web.Server, acco
 
 // phoneAccount hands the phone listener an account's sync status after a
 // run or a re-auth, for its account notifications; it only queues.
+// onSynced is gmi's OnSynced, every sync's end whatever it did. att and
+// pf are read at each call: both are set after the sync engine is made.
+func onSynced(srv *web.Server, phs *phone.Server, att **attention.Engine, pf **prefetch.Prefetcher) func(string, gmi.Result) {
+	return func(account string, r gmi.Result) {
+		// The phone's snapshot reads each snippet again: the sync may have
+		// replaced the file under a Message-ID.
+		srv.Synced(account)
+		if r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed) {
+			srv.Hub.Broadcast("sync", web.SyncEvent{Account: account, Op: string(r.Op), Changed: r.Changed, At: r.Started.Add(r.Duration)})
+			if r.Changed {
+				srv.ViewChanged()
+			}
+		}
+		if r.Changed && *att != nil {
+			(*att).Kick(account)
+		}
+		// Never for a push that only carried our own tag writes: a
+		// keystroke starts no pass.
+		if *pf != nil && (r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed)) {
+			(*pf).Kick(account)
+		}
+		srv.StatusChanged()
+		srv.AccountChanged(account)
+		phoneAccount(phs, srv, account)
+	}
+}
+
 func phoneAccount(phs *phone.Server, srv *web.Server, account string) {
 	if phs == nil || srv.Syncer == nil {
 		return

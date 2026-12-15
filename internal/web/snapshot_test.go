@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -302,30 +303,59 @@ func TestSnapshotIsThePage(t *testing.T) {
 	}
 }
 
+// hostPhone is a fakePhone answering on another host.
+type hostPhone struct {
+	*fakePhone
+	host string
+}
+
+func (h hostPhone) Host() string { return h.host }
+
 // The bytes are the mail's, the verdicts' and the config's alone: asked
-// twice, from a second server on the same mail, by another phone, after
-// a view bump, a day on with another zone, they are the same.
+// twice, from a second server on the same mail, by another phone with its
+// own session on another origin, after a view bump, and from servers whose
+// clocks stand on either side of a new year (a day and a year apart in
+// their zones) with time.Local and notmuch's TZ elsewhere, they are the
+// same. The page made beside them differs, so the clock and the zones
+// reached what they could.
 func TestSnapshotDeterministic(t *testing.T) {
 	env := testmail.Setup(t)
-	s1, s2 := serverFor(t, env.Accounts), serverFor(t, env.Accounts)
 	w, _ := whyFixture(t)
-	s1.Attention, s2.Attention = w.Attention, w.Attention
+	s1 := serverWith(t, env, w.Attention)
 	first, _ := getSnapshot(t, s1)
 	again, _ := getSnapshot(t, s1)
-	other, _ := getSnapshot(t, s2)
-	ipad := pairedPhone()
-	ipad.id.Name, ipad.id.Node = "ipad", "nIPAD"
-	byIpad := phoneGet(s1.PhoneHandler(ipad), PhoneSnapshotPath).Body.Bytes()
+	other, _ := getSnapshot(t, serverWith(t, env, w.Attention))
+	const ipadToken = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	ipad := hostPhone{pairedPhone(), "ipad.tailnet-example.ts.net:7400"}
+	ipad.id.Name, ipad.id.Node, ipad.id.Session = "ipad", "nIPAD", hashHex(ipadToken)
+	iw := doPhone(s1.PhoneHandler(ipad), "GET", PhoneSnapshotPath, "", withPhoneCookie(ipadToken), func(r *http.Request) { r.Host = ipad.host })
+	if iw.Code != 200 {
+		t.Fatalf("another phone: %d", iw.Code)
+	}
 	s1.ViewChanged()
-	s1.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+
 	saved := time.Local
-	time.Local = time.FixedZone("elsewhere", -11*3600)
-	later, _ := getSnapshot(t, s1)
-	time.Local = saved
-	for name, b := range map[string][]byte{"again": again, "another server": other, "another phone": byIpad, "a day on, elsewhere": later} {
+	t.Cleanup(func() { time.Local = saved })
+	east, west := time.FixedZone("east", 14*3600), time.FixedZone("west", -11*3600)
+	time.Local = east
+	t.Setenv("TZ", "Pacific/Kiritimati")
+	s1.now = func() time.Time { return time.Date(2026, 12, 31, 23, 59, 59, 0, east) }
+	late, _ := getSnapshot(t, s1)
+	latePage := getOK(t, s1, "/")
+	time.Local = west
+	t.Setenv("TZ", "Pacific/Pago_Pago")
+	s3 := serverWith(t, env, w.Attention)
+	s3.now = func() time.Time { return time.Date(2027, 1, 1, 0, 0, 1, 0, west) }
+	newYear, _ := getSnapshot(t, s3)
+	newYearPage := getOK(t, s3, "/")
+	for name, b := range map[string][]byte{"again": again, "another server": other, "another phone": iw.Body.Bytes(), "a year's last second, east": late,
+		"a cold server in the new year, west": newYear} {
 		if !bytes.Equal(b, first) {
 			t.Errorf("%s:\n%s\n%s", name, first, b)
 		}
+	}
+	if latePage == newYearPage {
+		t.Error("the clock and the zones changed nothing of the page")
 	}
 	if !utf8.Valid(first) || bytes.Count(first, []byte("null")) != bytes.Count(first, []byte(`"why":null,`)) {
 		t.Errorf("bytes: %s", first)
@@ -545,6 +575,9 @@ func TestSnapshotBounds(t *testing.T) {
 		"16 KiB":                 {ids(16, 512), ids(16, 512), false},
 		"past 16 KiB by a byte":  {ids(16, 512), append(ids(16, 512)[:15], strings.Repeat("y", 513)), true},
 		"matched alone past 500": {ids(501, 10), nil, true},
+		// Bytes, not code points: 32 ids of 253 two-byte letters each.
+		"multibyte at 16 KiB":             {mbIDs(16, 512), mbIDs(16, 512), false},
+		"multibyte past 16 KiB by a byte": {mbIDs(16, 512), append(mbIDs(16, 512)[:15], mbIDs(1, 513)...), true},
 	} {
 		it := threadOf("s", "a", c.matched, c.other)
 		it.Attn, it.AttnBy, it.msg = attention.Now, byUser, c.matched[0]
@@ -579,6 +612,17 @@ func TestSnapshotBounds(t *testing.T) {
 	if !bytes.Contains(b, []byte(`"ids":["a@x"],"rest":[],"heavy":false,`)) || !bytes.Contains(b, []byte(`"why":null,"sec":"","snip":""}`)) {
 		t.Errorf("row bytes %s", b)
 	}
+}
+
+// mbIDs is n ids of size UTF-8 bytes each, two bytes a letter.
+func mbIDs(n, size int) []string {
+	out := make([]string, n)
+	for i := range out {
+		base := fmt.Sprintf("%04d", i)
+		rest := size - len(base) - 2
+		out[i] = base + strings.Repeat("é", rest/2) + strings.Repeat("a", rest%2) + "@x"
+	}
+	return out
 }
 
 // deliverMail files msgs into acct's maildir and indexes them; those whose
@@ -812,5 +856,325 @@ exec '`+real+`' "$@"
 	getSnapshot(t, s)
 	if shows(runs()[n:])[env.Accounts[0].NotmuchConfig] != 1 {
 		t.Error("a failed read was kept")
+	}
+}
+
+// The bounds as built.
+func TestSnapshotProductionBounds(t *testing.T) {
+	if snapshotMax != 1<<20 || snippetKeep != 2048 || PerPage != 50 || snapTextMax != 300 || snippetMax != 240 || snapMsgMax != 1<<10 ||
+		snapIDsMax != 500 || snapIDsBytes != 16<<10 || notmuch.TextsMax != 8<<20 {
+		t.Errorf("snapshotMax %d, snippetKeep %d, PerPage %d, text %d, snippet %d, msg %d, ids %d and %d, Texts %d",
+			snapshotMax, snippetKeep, PerPage, snapTextMax, snippetMax, snapMsgMax, snapIDsMax, snapIDsBytes, notmuch.TextsMax)
+	}
+	// A third of the phone listener's write deadline (internal/phone
+	// WriteTimeout is PhoneWriteWait).
+	if snapshotWait != PhoneWriteWait/3 {
+		t.Errorf("snapshotWait %v, PhoneWriteWait %v", snapshotWait, PhoneWriteWait)
+	}
+}
+
+// holdNotmuch puts a stand-in notmuch in front of the real one that,
+// when hold (a shell condition) is true, touches the file it returns and
+// sleeps in notmuch's place until it is killed.
+func holdNotmuch(t *testing.T, hold string) (held string, runs func() []string) {
+	t.Helper()
+	real, err := exec.LookPath("notmuch")
+	if err != nil {
+		t.Skip("notmuch not on PATH")
+	}
+	held = filepath.Join(t.TempDir(), "held")
+	return held, notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
+if `+hold+`; then touch '`+held+`'; exec sleep 5; fi
+exec '`+real+`' "$@"
+`)
+}
+
+func waitFile(t *testing.T, path string) {
+	t.Helper()
+	for range 500 {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s never came", path)
+}
+
+// A check-in answers in time whatever mail does: with notmuch held past
+// snapshotWait it answers the mark and the oldest shell with an empty
+// hash, so the shell still learns a reset or a retire; the snapshot's
+// route answers 503. Neither waits for notmuch.
+func TestSnapshotDeadline(t *testing.T) {
+	env := testmail.Setup(t)
+	saved := snapshotWait
+	snapshotWait = 300 * time.Millisecond
+	t.Cleanup(func() { snapshotWait = saved })
+	for name, prep := range map[string]func(*Server){
+		"unsorted": func(*Server) {},
+		// A sorted account's scan outlives the request; only work's
+		// search is held, so the flight ends on its own.
+		"sorted": func(s *Server) { w, _ := whyFixture(t); s.Attention = w.Attention },
+	} {
+		s := serverFor(t, env.Accounts)
+		prep(s)
+		held, _ := holdNotmuch(t, `[ "$1" = search ] && [ "$NOTMUCH_CONFIG" = '`+env.Accounts[1].NotmuchConfig+`' ]`)
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+		f := pairedPhone()
+		f.id.Reset = testMark
+		start := time.Now()
+		w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", withSession)
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: the check-in took %v", name, d)
+		}
+		if want := `{"version":1,"session":true,"reset":"` + testMark + `","oldest":1,"snapshot":""}`; w.Code != 200 || w.Body.String() != want {
+			t.Errorf("%s: check-in %d %q", name, w.Code, w.Body)
+		}
+		waitFile(t, held)
+		start = time.Now()
+		w = phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath)
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: the snapshot took %v", name, d)
+		}
+		if w.Code != http.StatusServiceUnavailable || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || strings.Contains(w.Body.String(), "{") {
+			t.Errorf("%s: snapshot %d %v %q", name, w.Code, w.Header(), w.Body)
+		}
+		log.SetOutput(os.Stderr)
+		if strings.Contains(logged.String(), "didn't read") || !strings.Contains(logged.String(), "in time") {
+			t.Errorf("%s: log %s", name, logged.String())
+		}
+	}
+}
+
+// A build cancelled during the list or during the snippets is no
+// snapshot: an error, not a failed account nor missing snippets, nothing
+// logged as either, and nothing it read kept.
+func TestSnapshotCancelled(t *testing.T) {
+	env := testmail.Setup(t)
+	personal, work := env.Accounts[0].NotmuchConfig, env.Accounts[1].NotmuchConfig
+	for name, hold := range map[string]string{
+		"the list": `[ "$1" = search ]`,
+		// personal's snippets read; work's are held.
+		"the snippets": `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '` + work + `' ]`,
+	} {
+		s := serverFor(t, env.Accounts)
+		held, runs := holdNotmuch(t, hold)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for range 500 {
+				if _, err := os.Stat(held); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+		}()
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		b, err := s.snapshotBytes(ctx)
+		log.SetOutput(os.Stderr)
+		cancel()
+		if b != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %d bytes, %v", name, len(b), err)
+		}
+		if logged.Len() != 0 {
+			t.Errorf("%s: logged %s", name, logged.String())
+		}
+		if len(s.snippets.m) != 0 {
+			t.Errorf("%s: kept %d snippets", name, len(s.snippets.m))
+		}
+		if name == "the snippets" && shows(runs())[personal] != 1 {
+			t.Errorf("personal's snippets weren't read: %q", runs())
+		}
+	}
+}
+
+// More rows than a page holds: a server configured for 60 a page shows
+// 51 threads, and the snapshot carries the first 50 of them and says
+// there are more.
+func TestSnapshotPerPage(t *testing.T) {
+	env := testmail.Setup(t)
+	msgs := map[string]string{}
+	var inbox []string
+	for i := range 30 {
+		id := fmt.Sprintf("more%02d@x", i)
+		msgs[fmt.Sprintf("more%02d", i)] = mailMsg(id, time.Date(2026, 11, 1, 0, i, 0, 0, time.UTC).Format(time.RFC1123Z), fmt.Sprintf("More %02d", i), "", "", "Body.\n")
+		inbox = append(inbox, id)
+	}
+	deliverMail(t, env.Account(t, "personal"), inbox, msgs)
+	s := serverFor(t, env.Accounts)
+	s.PerPage = 60
+	page := getOK(t, s, "/")
+	rows, _ := pageRows(page)
+	if len(rows) != 51 || strings.Contains(page, `rel="next"`) {
+		t.Fatalf("the page: %d rows", len(rows))
+	}
+	_, doc := getSnapshot(t, s)
+	if len(doc.Rows) != PerPage || !doc.More {
+		t.Fatalf("%d rows, more %v", len(doc.Rows), doc.More)
+	}
+	for i, r := range doc.Rows {
+		if r.Thread != rows[i].attrs["data-thread"] {
+			t.Errorf("row %d: %s, the page's %s", i, r.Thread, rows[i].attrs["data-thread"])
+		}
+	}
+}
+
+// A fold's authors are cut at 300 code points like a row's, on a rune
+// boundary.
+func TestSnapshotFoldAuthorsCut(t *testing.T) {
+	env := testmail.Setup(t)
+	name := strings.Repeat("Ωx", 150) + "Ω"
+	m := strings.Replace(mailMsg("long@x", "Tue, 01 Dec 2026 09:00:00 +0000", "Long name", "", "", "Hi.\n"), "Sam Ortiz", name, 1)
+	deliverMail(t, env.Account(t, "personal"), []string{"long@x"}, map[string]string{"long": m})
+	s := serverFor(t, env.Accounts)
+	_, f := attnFixture(t)
+	f.set("personal", "long@x", attention.Later)
+	s.Attention = f
+	_, doc := getSnapshot(t, s)
+	if len(doc.Fold) == 0 || doc.Fold[0].View != "later" {
+		t.Fatalf("folds %+v", doc.Fold)
+	}
+	if got := doc.Fold[0].Authors; got != string([]rune(name)[:snapTextMax]) {
+		t.Errorf("Later's authors, %d code points: %q", utf8.RuneCountInString(got), got)
+	}
+}
+
+// A row's ts is its message's date, whatever zone the Date header was
+// written in; unsorted is the date sorting stopped at when an inbox is
+// over the bound, and 0 when none is.
+func TestSnapshotDates(t *testing.T) {
+	env := testmail.Setup(t)
+	personal := env.Account(t, "personal")
+	deliverMail(t, personal, []string{"when@x"}, map[string]string{"when": mailMsg("when@x", "Thu, 31 Dec 2026 23:30:00 -0800", "When", "", "", "Hi.\n")})
+	s := serverFor(t, env.Accounts)
+	w, _ := whyFixture(t)
+	s.Attention = w.Attention
+	_, doc := getSnapshot(t, s)
+	var found bool
+	for _, r := range doc.Rows {
+		if r.Subject == "When" {
+			found = true
+			if want := time.Date(2027, 1, 1, 7, 30, 0, 0, time.UTC).Unix(); r.TS != want {
+				t.Errorf("ts %d, want %d", r.TS, want)
+			}
+		}
+	}
+	if !found || doc.Unsorted != 0 {
+		t.Fatalf("found %v, unsorted %d", found, doc.Unsorted)
+	}
+	defer func(b, c int) { snapBound, snapChunk = b, c }(snapBound, snapChunk)
+	snapBound, snapChunk = 4, 3
+	var newest []notmuch.ThreadSummary
+	if err := json.Unmarshal(personal.Notmuch(t, "search", "--format=json", "--output=summary", "--sort=newest-first", "--exclude=all", "--limit=4", "tag:inbox"), &newest); err != nil || len(newest) != 4 {
+		t.Fatalf("%d threads: %v", len(newest), err)
+	}
+	// The bound isn't part of a scan's key: the next one reads again.
+	s.scans.mu.Lock()
+	s.scans.done = nil
+	s.scans.mu.Unlock()
+	_, doc = getSnapshot(t, s)
+	if doc.Unsorted <= 0 || doc.Unsorted != newest[3].Timestamp {
+		t.Errorf("unsorted %d, the fourth newest %d", doc.Unsorted, newest[3].Timestamp)
+	}
+}
+
+// The snippet cache through its caller: a build whose notmuch show read
+// the old text and is held there while the message changes, the account
+// syncs and a second build reads and keeps the new text, keeps nothing
+// when it is released; the next build has the new text, from the cache.
+func TestSnippetCacheAcrossASync(t *testing.T) {
+	env := testmail.Setup(t)
+	personal := env.Account(t, "personal")
+	deliverMail(t, personal, []string{"cache@x"}, map[string]string{"cache": mailMsg("cache@x", "Wed, 02 Dec 2026 09:00:00 +0000", "Cached", "", "", "Old text.\n")})
+	s := serverFor(t, env.Accounts)
+	real, err := exec.LookPath("notmuch")
+	if err != nil {
+		t.Skip("notmuch not on PATH")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "arm"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runs := notmuchScript(t, `D='`+dir+`'
+printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
+if [ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '`+personal.NotmuchConfig+`' ] && mv "$D/arm" "$D/held" 2>/dev/null; then
+  out=$('`+real+`' "$@") || exit 1
+  touch "$D/read"
+  while [ -e "$D/held" ]; do sleep 0.02; done
+  printf '%s\n' "$out"
+  exit 0
+fi
+exec '`+real+`' "$@"
+`)
+	snip := func(doc snapshotDoc) string {
+		for _, r := range doc.Rows {
+			if r.Subject == "Cached" {
+				return r.Snip
+			}
+		}
+		t.Fatal("no row Cached")
+		return ""
+	}
+	first := make(chan []byte, 1)
+	go func() { first <- phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath).Body.Bytes() }()
+	waitFile(t, filepath.Join(dir, "read"))
+	if err := os.WriteFile(filepath.Join(personal.Root, "gmail", "mail", "cur", "cache:2,"), []byte(mailMsg("cache@x", "Wed, 02 Dec 2026 09:00:00 +0000", "Cached", "", "", "New text.\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.Synced("personal")
+	if _, doc := getSnapshot(t, s); snip(doc) != "New text." {
+		t.Fatalf("the second build: %q", snip(doc))
+	}
+	os.Remove(filepath.Join(dir, "held"))
+	var doc snapshotDoc
+	if err := json.Unmarshal(<-first, &doc); err != nil || snip(doc) != "Old text." {
+		t.Fatalf("the held build: %v %q", err, snip(doc))
+	}
+	n := len(runs())
+	if _, doc := getSnapshot(t, s); snip(doc) != "New text." || shows(runs()[n:])[personal.NotmuchConfig] != 0 {
+		t.Errorf("the next build: %q, shows %v", snip(doc), shows(runs()[n:]))
+	}
+}
+
+// A batch whose notmuch show passes notmuch.TextsMax (a large text
+// attachment comes out with it) is snippets that failed: that account's
+// rows have none, nothing of it is kept, and it is logged as a count. The
+// other account's are read.
+func TestSnapshotSnippetsOverTheirBound(t *testing.T) {
+	env := testmail.Setup(t)
+	personal := env.Account(t, "personal")
+	line := strings.Repeat("a", 299) + "\n"
+	big := "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n"
+	body := "--b\nContent-Type: text/plain\n\nThe note.\n--b\nContent-Type: text/plain; name=log.txt\nContent-Disposition: attachment; filename=log.txt\n\n" +
+		strings.Repeat(line, notmuch.TextsMax/len(line)+1) + "--b--\n"
+	deliverMail(t, personal, []string{"big@x"}, map[string]string{"big": mailMsg("big@x", "Wed, 02 Dec 2026 09:00:00 +0000", "Big log", "", big, body)})
+	s := serverFor(t, env.Accounts)
+	runs := notmuchLog(t)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	_, doc := getSnapshot(t, s)
+	log.SetOutput(os.Stderr)
+	var work int
+	for _, r := range doc.Rows {
+		if r.Account == "personal" && r.Snip != "" {
+			t.Errorf("%s: %q", r.Subject, r.Snip)
+		}
+		if r.Account == "work" && r.Snip != "" {
+			work++
+		}
+	}
+	if work == 0 || len(doc.Failed) != 0 {
+		t.Errorf("%d work snippets, failed %v", work, doc.Failed)
+	}
+	if !regexp.MustCompile(`snapshot personal: [0-9]+ snippets didn't read`).MatchString(logged.String()) || strings.Contains(logged.String(), "work") {
+		t.Errorf("log: %s", logged.String())
+	}
+	n := len(runs())
+	getSnapshot(t, s)
+	if got := shows(runs()[n:]); got[personal.NotmuchConfig] != 1 || len(got) != 1 {
+		t.Errorf("the next build's shows: %v", got)
 	}
 }
