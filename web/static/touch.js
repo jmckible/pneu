@@ -439,10 +439,10 @@
   }
 
   // sheet opens the actions sheet: o.label names it to a screen reader,
-  // o.title is drawn at its top as text (a subject), o.items its buttons
-  // ({id, label, ico}: the word, its icon beside it); o.pick(id) runs
-  // after it has closed, o.closed() when it has gone either way. One at
-  // a time.
+  // o.title is drawn at its top as text (a subject), o.note a line of
+  // pneu's own words under it, o.items its buttons ({id, label, ico}: the
+  // word, its icon beside it); o.pick(id) runs after it has closed,
+  // o.closed() when it has gone either way. One at a time.
   var open = null;
   function sheet(o) {
     if (open) open.close();
@@ -453,6 +453,7 @@
     d.setAttribute('aria-label', o.label);
     var box = el('div', 'box');
     if (o.title) box.appendChild(el('p', 'title', o.title));
+    if (o.note) box.appendChild(el('p', 'ntext', o.note));
     var list = el('div', 'items');
     o.items.forEach(function (it) {
       var b = el('button', 'item', it.label);

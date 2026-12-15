@@ -51,7 +51,14 @@ body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot
    semibold sender and a dot in the accent; read mail is regular and not
    dimmed. */
 body[data-phone] #rows { margin: 0; padding: 0; list-style: none; }
-body[data-phone] li.row { position: relative; }
+body[data-phone] li.row { position: relative; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+body[data-phone] li.row.pressing { background: var(--selection); }
+/* A row a write takes away, as its gap closes (shell.js mark). */
+body[data-phone] li.row[data-leaving] { box-sizing: border-box; overflow: hidden; pointer-events: none; }
+/* Its Actions, for whoever can only click: never drawn, as app.css has
+   it for the online rows. */
+body[data-phone] li.row > .acts { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+body[data-phone] li.row:has(> .acts:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 body[data-phone] li.row > a {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;

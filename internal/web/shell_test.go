@@ -100,6 +100,7 @@ func TestPhoneShell(t *testing.T) {
 			`<script src="/phone/app/resume.js?v=` + files["resume.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/touch.js?v=` + files["touch.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell-list.js?v=` + files["shell-list.js"].sum + `"></script>` + "\n" +
+			`<script src="/phone/app/shell-act.js?v=` + files["shell-act.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>` + "\n</head>",
 		`<div id="fallback">` + "\n<p>The inbox opens from the server.</p>\n" + `<p><a href="/">Open the inbox</a></p>` + "\n</div>",
 		`<main id="list" hidden>`,
@@ -107,13 +108,14 @@ func TestPhoneShell(t *testing.T) {
 		`<ol id="rows"></ol>`,
 		`<nav id="fold" aria-label="Later and Noise"></nav>`,
 		`<button type="button" id="erase" hidden>Erase this phone's copy</button>`,
+		"</main>\n" + `<div id="status" role="status" aria-live="polite"></div>`,
 		`<template id="icons">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	if strings.Count(body, "<script") != 7 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
+	if strings.Count(body, "<script") != 8 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
 		t.Errorf("the shell's scripts or launch images:\n%s", body)
 	}
 	// HEAD, as for any page: the headers, no body.
@@ -187,7 +189,7 @@ func TestPhoneShellAssets(t *testing.T) {
 	}
 	files := sh.files
 	const css, js = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
-	types := map[string]string{"attn.js": js, "dialog.js": js, "phone-sheets.css": css, "phone-tokens.css": css, "resume.js": js, "shell-list.js": js,
+	types := map[string]string{"attn.js": js, "dialog.js": js, "phone-sheets.css": css, "phone-tokens.css": css, "resume.js": js, "shell-act.js": js, "shell-list.js": js,
 		"shell.css": css, "shell.js": js, "touch.js": js, "triage.js": js}
 	shared := []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "touch.js", "triage.js"}
 	if !slices.Equal(slices.Sorted(maps.Keys(types)), slices.Sorted(maps.Keys(shellFiles))) || len(files) != len(types) {
@@ -507,8 +509,8 @@ func TestShellWorkerManifest(t *testing.T) {
 		}
 		names = append(names, strings.TrimPrefix(f.URL[:strings.IndexByte(f.URL, '?')], PhoneShellPath))
 	}
-	if !slices.Equal(names, []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "shell-list.js", "shell.css", "shell.js",
-		"touch.js", "triage.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
+	if !slices.Equal(names, []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "shell-act.js", "shell-list.js", "shell.css",
+		"shell.js", "touch.js", "triage.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
 		t.Errorf("files %v", names)
 	}
 
@@ -705,29 +707,67 @@ func TestWorkerPairsAgree(t *testing.T) {
 		}
 	}
 	// Mail is kept in one place, the copy's database, and goes nowhere
-	// else: neither script names another store or another way out, and
-	// shell-list.js none of the caches nor the network.
+	// else: none of the three scripts names another store or another way
+	// out; shell-list.js and shell-act.js none of the caches nor the
+	// worker, and shell-list.js not the network. shell-act.js has the
+	// tab's storage and the event stream, each counted below.
 	bad := []string{"location.hash", "location.search", "location.href", "location.pathname", "location.assign",
 		"location =", "window.open", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "XMLHttpRequest", "deleteDatabase",
 		"localStorage", "sessionStorage", "caches.open", "caches.match", "caches.put", "eval", "Function(", ".hidden", "document.cookie",
 		"sendBeacon", "BroadcastChannel", "postMessage", "WebSocket", "EventSource", "cookieStore", "MessageChannel", "SharedWorker"}
-	for name, more := range map[string][]string{"shell.js": nil, "shell-list.js": {"caches", "fetch(", "serviceWorker", "location"}} {
+	for name, more := range map[string][]string{"shell.js": nil, "shell-list.js": {"caches", "fetch(", "serviceWorker", "location"},
+		"shell-act.js": {"caches", "serviceWorker", "location", "indexedDB", "pneuList", "history", "X-Pneu-Window"}} {
 		b, err := webStatic(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		code := stripComments(string(b))
 		for _, w := range append(slices.Clone(bad), more...) {
+			if name == "shell-act.js" && (w == "sessionStorage" || w == "EventSource") {
+				continue
+			}
 			if strings.Contains(code, w) {
 				t.Errorf("%s says %q", name, w)
 			}
+		}
+	}
+	act, err := webStatic("shell-act.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := stripComments(string(act))
+	for want, n := range map[string]int{"window.sessionStorage": 1, "sessionStorage": 1, "new EventSource('/events')": 1, "EventSource": 1, "fetch(": 1,
+		"fetch(url, { method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'manual',": 1, "setTimeout(function () { ctl.abort(); }, WRITE_MS)": 1,
+		"var WRITE_MS = 40000;": 1, "write('/tag', ": 1, "write('/attention', ": 1, "write('/attention/rule', ": 1, "attempt('/tag', ": 1, "send('/sync', '')": 1,
+		"send(": 4, "attempt(": 3} {
+		if got := strings.Count(code, want); got != n {
+			t.Errorf("shell-act.js says %q %d times, want %d", want, got, n)
+		}
+	}
+	// The tab's storage under the online pages' three keys and no other.
+	var keys []string
+	for _, m := range regexp.MustCompile(`\b(get|set|remove)Item\(([^,)]*)`).FindAllStringSubmatch(code, -1) {
+		keys = append(keys, m[2])
+	}
+	slices.Sort(keys)
+	if got := strings.Join(slices.Compact(keys), " "); got != "FLASH_KEY SYNC_KEY UNDO_KEY k" ||
+		!strings.Contains(code, "[UNDO_KEY, FLASH_KEY, SYNC_KEY].forEach(function (k) { s.removeItem(k); });") {
+		t.Errorf("shell-act.js's storage keys: %s", got)
+	}
+	app, err := webStatic("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"UNDO_KEY = 'pneu:undo'", "FLASH_KEY = 'pneu:flash'", "SYNC_KEY = 'pneu:phone-sync'"} {
+		if !strings.Contains(code, "var "+k+";") || !strings.Contains(string(app), k+";") {
+			t.Errorf("shell-act.js and app.js don't both say %s", k)
 		}
 	}
 	b, err := webStatic("shell.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := stripComments(string(b))
+	code = stripComments(string(b))
 	for _, want := range []string{
 		"if (navigator.standalone !== true) return false;",
 		"if (ref === '') return true;",

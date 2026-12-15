@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/gmi"
 )
 
 // TestShellWorkerBrowser drives the shell's worker through its life in a
@@ -303,6 +306,7 @@ func (g *rigPhone) change(f func(id *PhoneID)) {
 // the same port, and the shell it serves, which a check changes as a
 // later build would.
 type shellRig struct {
+	sync   *fakeSyncer // the server's, whose first pulls a check can begin
 	t      *testing.T
 	s      *Server
 	h      http.Handler
@@ -334,12 +338,14 @@ type shellRig struct {
 
 func newShellRig(t *testing.T) *shellRig {
 	s, _ := whyFixture(t)
+	syncer := &fakeSyncer{pushes: map[string]int{}}
+	s.Syncer = syncer
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	rig := &shellRig{t: t, s: s, addr: addr, origin: "https://" + addr, holds: map[string]chan struct{}{}}
+	rig := &shellRig{t: t, s: s, sync: syncer, addr: addr, origin: "https://" + addr, holds: map[string]chan struct{}{}}
 	guard := pairedPhone()
 	guard.id = rigPaired()
 	rig.guard = &rigPhone{previewPhone: previewPhone{guard, addr, &previewNotify{}}}
@@ -552,6 +558,12 @@ func (rig *shellRig) take() []seenReq {
 	rig.seen = nil
 	return out
 }
+
+// takeover bounds a wait for a new version to take the page. An installed
+// version activates once the old one is idle, and Chromium starts the old
+// one again, for its 30 idle seconds, when a request of the page (its
+// event stream, the check-in) reaches it in the moment of the handover.
+const takeover = 45 * time.Second
 
 // later is the embedded shell with one file's bytes changed, as a later
 // build's would be.
@@ -769,10 +781,18 @@ func (p *shellPhone) drawn() launch {
 }
 
 // settled is the launch once the line says how the check went
-// (data-sync, the shell's word for it, no longer checking).
+// (data-sync, the shell's word for it, no longer checking) and goes on
+// saying it: a launch checks in again at its event stream's hello.
 func (p *shellPhone) settled() launch {
 	p.t.Helper()
-	p.until("the check said", `document.documentElement.getAttribute('data-sync')`, 15*time.Second, func(v string) bool {
+	p.until("the check said", `(async () => {
+  const said = () => document.documentElement.getAttribute('data-sync');
+  for (let i = 0; i < 6; i++) {
+    if (!said() || said() === 'checking') break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return said();
+})()`, 15*time.Second, func(v string) bool {
 		return v != "null" && v != `"checking"`
 	})
 	return p.drawn()
@@ -851,15 +871,15 @@ func (p *shellPhone) serving(sh *shellSet) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	p.until("the version active", activeShell, 20*time.Second, func(v string) bool { return v == "true" })
-	p.until("its cache alone", `caches.keys()`, 20*time.Second, func(v string) bool { return v == `["pneu-shell-`+m.Version+`"]` })
-	p.until("the version active", activeShell, 20*time.Second, func(v string) bool { return v == "true" })
+	p.until("the version active", activeShell, takeover, func(v string) bool { return v == "true" })
+	p.until("its cache alone", `caches.keys()`, takeover, func(v string) bool { return v == `["pneu-shell-`+m.Version+`"]` })
+	p.until("the version active", activeShell, takeover, func(v string) bool { return v == "true" })
 }
 
 // controlledBy waits for the page's controller to be the shell's worker.
 func (p *shellPhone) controlledBy(worker string) {
 	p.t.Helper()
-	p.until("the worker in control", `navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL`, 20*time.Second,
+	p.until("the worker in control", `navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL`, takeover,
 		func(v string) bool { return v == strconv.Quote(worker) })
 }
 
@@ -978,7 +998,7 @@ func (p *shellPhone) unrelated() {
 // current.
 func (p *shellPhone) retired(what, pushReg string) {
 	p.t.Helper()
-	p.until(what+": the page at /", `location.pathname`, 30*time.Second, func(v string) bool { return v == `"/"` })
+	p.until(what+": the page at /", `location.pathname`, takeover, func(v string) bool { return v == `"/"` })
 	p.until(what+": the unrelated cache alone", `caches.keys().then(ks => ks.sort())`, 10*time.Second, func(v string) bool { return v == `["`+unrelatedCache+`"]` })
 	if pushReg != "" {
 		p.registered(what+": the push registration alone", pushReg)
@@ -1501,7 +1521,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		release()
 		release = nil
 		if touch {
-			for end := time.Now().Add(20 * time.Second); ; time.Sleep(150 * time.Millisecond) {
+			for end := time.Now().Add(takeover); ; time.Sleep(150 * time.Millisecond) {
 				if p.loads() > 1 {
 					t.Fatal("reloaded under a finger")
 				}
@@ -1510,7 +1530,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 					break
 				}
 				if time.Now().After(end) {
-					t.Fatal("no new controller in 20s")
+					t.Fatal("no new controller")
 				}
 			}
 			time.Sleep(1500 * time.Millisecond)
@@ -1519,7 +1539,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			}
 			p.do("touch", map[string]any{"phase": "end"})
 		}
-		p.until("the reload", `document.querySelector('script[src^="/phone/app/shell.js?"]').getAttribute('src')`, 20*time.Second,
+		p.until("the reload", `document.querySelector('script[src^="/phone/app/shell.js?"]').getAttribute('src')`, takeover,
 			func(v string) bool { return v == strconv.Quote(js2) })
 		l := p.settled()
 		time.Sleep(3 * time.Second)
@@ -1555,7 +1575,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			} else {
 				time.Sleep(time.Second)
 			}
-			p.until("the install over", `navigator.serviceWorker.getRegistration('/phone/app/').then(r => !r.installing && !r.waiting)`, 20*time.Second,
+			p.until("the install over", `navigator.serviceWorker.getRegistration('/phone/app/').then(r => !r.installing && !r.waiting)`, takeover,
 				func(v string) bool { return v == "true" })
 		}
 		if n := p.loads(); n != 1 {
@@ -1586,7 +1606,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		css4, js4 := shellURLs(v4)
 		p.rig.s.shell.Store(v4)
 		p.open(PhoneShellPath)
-		p.until("the later shell", `document.querySelector('script[src^="/phone/app/shell.js?"]') && document.querySelector('script[src^="/phone/app/shell.js?"]').getAttribute('src')`, 20*time.Second,
+		p.until("the later shell", `document.querySelector('script[src^="/phone/app/shell.js?"]') && document.querySelector('script[src^="/phone/app/shell.js?"]').getAttribute('src')`, takeover,
 			func(v string) bool { return v == strconv.Quote(js4) })
 		if l := p.settled(); l.CSS != css4 || l.JS != js4 {
 			t.Fatalf("the launch: %+v", l)
@@ -1746,17 +1766,32 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(recordedJS); v != strconv.Quote(rigMark) {
 			t.Fatalf("recorded %s", v)
 		}
-		n := 0
+		// Its own after the first paint, and its event stream's hello's:
+		// one and the same when the hello came before the first went out.
+		// Either way one goes out once the stream has been asked for.
+		n, after, opened := 0, 0, false
 		for _, r := range p.rig.take() {
+			if r.Target == "/events" {
+				opened = true
+			}
 			if toCheckin(r) {
 				n++
+				if opened {
+					after++
+				}
 				if r.Method != "GET" || !r.Cookie || r.Worker || r.Body != "" || r.Mode == "navigate" {
 					t.Fatalf("the check-in as sent: %+v", r)
 				}
+				if n > 2 {
+					t.Fatal("a third check-in for one launch")
+				}
+			}
+			if r.Method == "POST" && r.Target != "/sync" {
+				t.Fatalf("a launch sent %s", r.Target)
 			}
 		}
-		if n != 1 {
-			t.Fatalf("%d check-ins for one launch", n)
+		if !opened || after == 0 {
+			t.Fatalf("the stream opened: %v, %d check-ins after it", opened, after)
 		}
 		release := p.rig.hold(PhoneCheckinPath)
 		defer func() {
@@ -1912,7 +1947,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 
 		// What the origin holds after a launch with mail drawn: the shell's
 		// one cache, holding the document and its files and no mail; the one
-		// database, its one store, its three keys; no web storage.
+		// database, its one store, its three keys; nothing in localStorage.
 		m, err := p.rig.s.currentShell().manifest(p.rig.origin)
 		if err != nil {
 			t.Fatal(err)
@@ -1945,11 +1980,11 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			Erase  string
 			Reset  any
 			Local  int
-			Sess   int
+			Sess   []string
 		}
 		if err := p.eval(`(async () => {
   const words = `+string(wordsJSON)+`;
-  const out = { caches: {}, dbs: null, stores: [], keys: [], copy: [], erase: '', reset: null, local: localStorage.length, sess: sessionStorage.length };
+  const out = { caches: {}, dbs: null, stores: [], keys: [], copy: [], erase: '', reset: null, local: localStorage.length, sess: Object.entries(sessionStorage).map(([k, v]) => k + (/^[0-9]+$/.test(v) ? ' number' : ' ' + v)) };
   for (const name of await caches.keys()) {
     const c = await caches.open(name);
     out.caches[name] = [];
@@ -2002,8 +2037,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			!slices.Equal(inv.Copy, []string{"proved", "sum", "text"}) || inv.Erase != "number true" || inv.Reset != id.Reset {
 			t.Fatalf("pneu-local holds %+v", inv)
 		}
-		if inv.Local != 0 || inv.Sess != 0 {
-			t.Fatalf("web storage: %d in localStorage, %d in sessionStorage", inv.Local, inv.Sess)
+		// The tab's own storage: when its last Sync was taken, once one was.
+		if inv.Local != 0 || len(inv.Sess) > 0 && !slices.Equal(inv.Sess, []string{"pneu:phone-sync number"}) {
+			t.Fatalf("web storage: %d in localStorage, sessionStorage %q", inv.Local, inv.Sess)
 		}
 
 		p.rig.take()
@@ -2069,6 +2105,159 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 		if stale < 0 || fresh < stale {
 			t.Fatalf("the old rows never drawn as stored before the new ones (%d, %d): %+v", stale, fresh, h)
+		}
+		noMail(p)
+	})
+
+	// A row's actions (docs/phone-local.md, "As built: 3a"). hold is a
+	// finger held on the nth row until its sheet opens, then lifted, by
+	// the events the engine would give; tap a tap on the open sheet's
+	// button for that action.
+	hold := func(p *shellPhone, n int) {
+		p.t.Helper()
+		p.value(fmt.Sprintf(`(() => {
+  const a = document.querySelectorAll('#rows li.row')[%d].querySelector('a'), b = a.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, pointerId: 7, isPrimary: true, pointerType: 'touch', clientX: b.left + 40, clientY: b.top + 10 };
+  const touches = (type, n) => a.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches: Array(n) }));
+  a.dispatchEvent(new PointerEvent('pointerdown', at));
+  touches('touchstart', 1);
+  window.__lift = () => { a.dispatchEvent(new PointerEvent('pointerup', at)); touches('touchend', 0); a.click(); };
+  return 'ok';
+})()`, n))
+		p.until("the row's sheet", `!!document.querySelector('dialog#sheet[open]')`, 10*time.Second, func(v string) bool { return v == "true" })
+		p.value(`(window.__lift(), 'ok')`)
+		if l := p.launch(); l.Path != PhoneShellPath {
+			p.t.Fatalf("the hold's own click went to %s", l.Path)
+		}
+	}
+	const sheetJS = `(() => {
+  const d = document.querySelector('dialog#sheet[open]');
+  return d ? { title: (d.querySelector('.title') || {}).textContent || '', note: (d.querySelector('.ntext') || {}).textContent || '',
+    items: Array.from(d.querySelectorAll('.items button'), (b) => b.textContent), drawn: ` + drawnJS + `(d) && d.getBoundingClientRect().height > 100 } : null;
+})()`
+	type sheet struct {
+		Title, Note string
+		Items       []string
+		Drawn       bool
+	}
+	tap := func(p *shellPhone, act string) {
+		p.t.Helper()
+		if v := p.value(fmt.Sprintf(`(() => { const b = document.querySelector('dialog#sheet[open] button[data-act=%q]'); if (!b) return 'no'; b.click(); return 'ok'; })()`, act)); v != `"ok"` {
+			p.t.Fatalf("no %s on the sheet", act)
+		}
+	}
+	const toastJS = `(() => {
+  const s = document.getElementById('status'), drawn = ` + drawnJS + `;
+  return s.classList.contains('show') && drawn(s) ? [s.className, Array.from(s.children, (e) => e.textContent).join(' | ')] : null;
+})()`
+	toast := func(p *shellPhone, want ...string) {
+		p.t.Helper()
+		b, _ := json.Marshal(want)
+		p.until("the toast", toastJS, 10*time.Second, func(v string) bool { return v == string(b) })
+	}
+	listed := func(p *shellPhone, what string, want []string) launch {
+		p.t.Helper()
+		var l launch
+		p.until(what, shellState, 10*time.Second, func(v string) bool {
+			l = launch{}
+			return json.Unmarshal([]byte(v), &l) == nil && slices.Equal(l.Subjects, want)
+		})
+		return l
+	}
+	posted := func(p *shellPhone) []string {
+		var out []string
+		for _, r := range p.rig.take() {
+			if r.Method == "POST" && r.Target != "/sync" {
+				v, _ := url.ParseQuery(r.Body)
+				out = append(out, strings.TrimSpace(r.Target+" "+v.Get("action")+" "+v.Get("account")+" "+v.Get("ids")))
+			}
+		}
+		return out
+	}
+
+	check("Archive from a held row's sheet and its Undo, an action a first pull refuses, and the list after a reload", func(t *testing.T, p *shellPhone) {
+		b0, doc := p.rig.snapshot()
+		seed(p, string(b0), true)
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) || !slices.Equal(l.Subjects, subjects(doc)) {
+			t.Fatalf("before: %+v", l)
+		}
+		row := doc.Rows[0]
+		all := subjects(doc)
+		esc := func(ids []string) string {
+			out := make([]string, len(ids))
+			for i, id := range ids {
+				out[i] = strings.ReplaceAll(url.QueryEscape(id), "+", "%20")
+			}
+			return strings.Join(out, " ")
+		}
+		ids := esc(append(slices.Clone(row.IDs), row.Rest...))
+		open := func() sheet {
+			t.Helper()
+			hold(p, 0)
+			var s sheet
+			if err := p.eval(sheetJS, &s); err != nil {
+				t.Fatal(err)
+			}
+			if s.Title != row.Subject || s.Note != "" || len(s.Items) < 5 || s.Items[0] != "Archive" || !s.Drawn {
+				t.Fatalf("the sheet: %+v", s)
+			}
+			return s
+		}
+		open()
+		p.rig.take()
+		tap(p, "archive")
+		listed(p, "the row gone", all[1:])
+		toast(p, "show", "Archived: "+row.Subject+" | Undo")
+		if got := posted(p); !slices.Equal(got, []string{"/tag archive " + row.Account + " " + ids}) {
+			t.Fatalf("sent %q", got)
+		}
+		b1, doc1 := p.rig.snapshot()
+		if slices.Equal(subjects(doc1), all) {
+			t.Fatal("the server still lists it")
+		}
+		// The server's own bytes end the mark: the copy, then the rows.
+		p.until("the copy without it", copyJS, 10*time.Second, func(v string) bool { return strings.Contains(v, hashHex(string(b1))) })
+		if l := listed(p, "the server's rows", subjects(doc1)); !online(l) {
+			t.Fatalf("after the archive: %+v", l)
+		}
+		p.value(`(document.querySelector('#status button.undo').click(), 'ok')`)
+		toast(p, "show", "Undid archive")
+		listed(p, "the row back", all)
+		p.until("the copy with it", copyJS, 10*time.Second, func(v string) bool { return strings.Contains(v, hashHex(string(b0))) })
+
+		// A first pull refuses it: nothing written, the row back.
+		p.rig.sync.setStatus(row.Account, pulling(10, 100))
+		open()
+		tap(p, "archive")
+		toast(p, "show error", "Archive failed: "+readOnlyMsg(row.Account))
+		listed(p, "the refused row back", all)
+		p.rig.sync.setStatus(row.Account, gmi.Status{State: gmi.StateReady, Pulled: true})
+		if b, _ := p.rig.snapshot(); string(b) != string(b0) {
+			t.Fatal("a refused archive changed the list")
+		}
+
+		// Archived again, and the page reloaded: the server's list, from
+		// the copy and then the check-in.
+		open()
+		tap(p, "archive")
+		toast(p, "show", "Archived: "+row.Subject+" | Undo")
+		p.until("the copy without it again", copyJS, 10*time.Second, func(v string) bool { return strings.Contains(v, hashHex(string(b1))) })
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) || !slices.Equal(l.Subjects, subjects(doc1)) {
+			t.Fatalf("after a reload: %+v", l)
+		}
+		for _, e := range p.history() {
+			if slices.Contains(e.Subjects, row.Subject) && !slices.Contains(subjects(doc1), row.Subject) {
+				t.Fatalf("the archived row drawn after a reload: %+v", e)
+			}
+		}
+		// Put back for the checks after.
+		if v := p.value(`fetch('/tag', { method: 'POST', body: new URLSearchParams({ action: 'undo', id: JSON.parse(sessionStorage.getItem('pneu:undo')).pop().id }) }).then((r) => r.json()).then((d) => d.ok)`); v != "true" {
+			t.Fatalf("the undo: %s", v)
+		}
+		if b, _ := p.rig.snapshot(); string(b) != string(b0) {
+			t.Fatal("the list isn't as it was")
 		}
 		noMail(p)
 	})

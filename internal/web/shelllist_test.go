@@ -193,20 +193,36 @@ func TestShellTextOnly(t *testing.T) {
 			"a.setAttribute('href', f.href)",
 			"a.setAttribute('data-fold', f.view)",
 		},
+		"shell-act.js": {
+			"page.els.status.setAttribute('class', '')",
+			"msg.setAttribute('class', 'msg')",
+			"b.setAttribute('type', 'button')",
+			"b.setAttribute('class', 'undo')",
+			"page.els.status.setAttribute('class', kind === 'error' ? 'show error' : 'show')",
+			"b.setAttribute('type', 'button')",
+			"b.setAttribute('class', 'acts')",
+			"b.setAttribute('aria-label', 'Actions')",
+		},
 	}
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
-	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "hidden", "data-sections", "data-empty"}
+	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty"}
 	call := regexp.MustCompile(`([A-Za-z_.]+)\.setAttribute\((.*)\);`)
 	propWrite := regexp.MustCompile(`\.(href|src|action|formAction|srcdoc|ping|target|title|id|className|cssText|style)\s*(=[^=]|\+=)`)
-	for _, name := range []string{"shell.js", "shell-list.js"} {
+	for _, name := range []string{"shell.js", "shell-list.js", "shell-act.js"} {
 		raw, err := webStatic(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		src := string(raw)
 		for _, sink := range sinks {
-			if strings.Contains(src, sink) {
+			said := src
+			if name == "shell-act.js" && sink == ".action" {
+				// An undo entry's action, read; a form's would be written,
+				// which propWrite finds.
+				said = strings.NewReplacer("resp.action,", "", "e.action", "").Replace(src)
+			}
+			if strings.Contains(said, sink) {
 				t.Errorf("%s says %q", name, sink)
 			}
 		}
@@ -235,8 +251,16 @@ func TestShellTextOnly(t *testing.T) {
 			t.Errorf("%s sets\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	raw, _ := webStatic("shell-list.js")
+	// shell-act.js makes a span and two buttons of its own, and its words
+	// go in as text.
+	raw, _ := webStatic("shell-act.js")
 	src := string(raw)
+	if strings.Count(src, "createElement(") != 3 || strings.Count(src, "createElement('span')") != 1 || strings.Count(src, "createElement('button')") != 2 ||
+		strings.Count(src, ".textContent = ") != 2 {
+		t.Error("shell-act.js makes other elements")
+	}
+	raw, _ = webStatic("shell-list.js")
+	src = string(raw)
 	// The url the validator takes is the one it builds from the row's own
 	// account and thread, and a fold's href is one of two constants.
 	if !strings.Contains(src, "if (r.url !== '/t/' + encodeURIComponent(r.account) + '/' + encodeURIComponent(r.thread)) return false;") {

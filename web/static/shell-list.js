@@ -513,19 +513,43 @@ var pneuList = (function () {
     return a;
   }
 
+  // put is o with k set to v, o unchanged.
+  function put(o, k, v) {
+    var out = {};
+    Object.keys(o).forEach(function (n) { out[n] = o[n]; });
+    out[k] = v;
+    return out;
+  }
+
+  // marked is doc with marks applied in order, what writes not yet in the
+  // server's bytes do to its rows (shell.js marks): {account, thread,
+  // gone: true} takes the row away, {account, thread, flag, on} sets its
+  // unread or its flagged. doc itself is never changed.
+  function marked(doc, marks) {
+    if (!doc || marks.length === 0) return doc;
+    return put(doc, 'rows', marks.reduce(function (rows, m) {
+      var is = function (r) { return r.account === m.account && r.thread === m.thread; };
+      if (m.gone) return rows.filter(function (r) { return !is(r); });
+      return rows.map(function (r) { return is(r) ? put(r, m.flag, m.on) : r; });
+    }, doc.rows));
+  }
+
   // render builds doc's rows and folds off the document: {rows, fold},
-  // each a list of elements for its container; with doc null, none. It
+  // each a list of elements for its container, and of, the row each of
+  // rows is, null for a section's header; with doc null, none. It
   // throws, having put nothing on the page, if any of it won't build.
   function render(doc, now) {
-    var out = { rows: [], fold: [] };
+    var out = { rows: [], fold: [], of: [] };
     if (!doc) return out;
     var sec = '';
     doc.rows.forEach(function (r) {
       if (doc.sections && r.sec !== sec) {
         sec = r.sec;
         out.rows.push(sectionItem(sec));
+        out.of.push(null);
       }
       out.rows.push(rowItem(r, now));
+      out.of.push(r);
     });
     doc.fold.forEach(function (f) { out.fold.push(foldItem(f)); });
     return out;
@@ -550,7 +574,7 @@ var pneuList = (function () {
     MAX_BYTES: MAX_BYTES, KEEP_MS: KEEP_MS, AHEAD_MS: AHEAD_MS, STORE_MS: STORE_MS,
     snapshot: snapshot, record: record, sameRecord: sameRecord, fresh: fresh, digest: digest, judge: judge, shortDate: shortDate, ago: ago,
     syncLine: syncLine, read: read, generation: generation, mark: mark, recordMark: recordMark, forgetMark: forgetMark, store: store,
-    renew: renew, eraseAll: eraseAll, eraseIf: eraseIf, abortWrites: abortWrites, render: render, dates: dates,
+    renew: renew, eraseAll: eraseAll, eraseIf: eraseIf, abortWrites: abortWrites, marked: marked, render: render, dates: dates,
   });
 })();
 if (typeof module === 'object' && module.exports) module.exports = pneuList;

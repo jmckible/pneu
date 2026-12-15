@@ -46,6 +46,7 @@ var shellFiles = map[string]shellKind{
 	"phone-sheets.css": {ctype: "text/css; charset=utf-8", static: true},
 	"phone-tokens.css": {ctype: "text/css; charset=utf-8", static: true},
 	"resume.js":        {ctype: "text/javascript; charset=utf-8", static: true},
+	"shell-act.js":     {ctype: "text/javascript; charset=utf-8"},
 	"shell-list.js":    {ctype: "text/javascript; charset=utf-8"},
 	"shell.css":        {ctype: "text/css; charset=utf-8"},
 	"shell.js":         {ctype: "text/javascript; charset=utf-8"},

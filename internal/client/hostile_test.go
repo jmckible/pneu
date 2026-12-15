@@ -416,6 +416,7 @@ func TestRefusedLocally(t *testing.T) {
 		{"GET", "/phone/app/phone-sheets.css?v=0", nil, 404},
 		{"GET", "/phone/app/triage.js?v=0", nil, 404},
 		{"GET", "/phone/app/touch.js?v=0", nil, 404},
+		{"GET", "/phone/app/shell-act.js?v=0", nil, 404},
 		{"GET", "/phone/app/shell-list.js?v=0", nil, 404},
 		{"GET", "/phone/app/shell.js?v=0", nil, 404},
 		{"GET", "/phone/app/app.webmanifest", nil, 404},

@@ -29,6 +29,7 @@
 <script src="{{index . "resume.js"}}"></script>
 <script src="{{index . "touch.js"}}"></script>
 <script src="{{index . "shell-list.js"}}"></script>
+<script src="{{index . "shell-act.js"}}"></script>
 <script src="{{index . "shell.js"}}"></script>
 </head>
 <body data-phone>
@@ -53,6 +54,7 @@
 <p><a href="/">Open the inbox online</a></p>
 </footer>
 </main>
+<div id="status" role="status" aria-live="polite"></div>
 <template id="icons">
 {{- template "phone-icon-set"}}
 {{- /* A paperclip, app.css's mask for an attachment drawn as markup: the

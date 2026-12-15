@@ -515,7 +515,7 @@ func TestPhoneSyncSpacing(t *testing.T) {
 func TestPhoneNavigationAndHead(t *testing.T) {
 	pages := []string{"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search", "GET /t/{account}/{thread}",
 		"GET /phone/icon.png", "GET /phone/launch.png", "GET /phone/app/{$}"}
-	heads := append(slices.Clone(pages), "GET /static/", "GET /part/{account}/{msgid}/{n}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js")
+	heads := append(slices.Clone(pages), "GET /static/", "GET /part/{account}/{msgid}/{n}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js")
 	s := phoneServer(t)
 	var hit string
 	routes := slices.Clone(Routes)
