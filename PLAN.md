@@ -474,9 +474,34 @@ section's "Known and accepted" lists four small things left, one of
 which (a second document recording a mark another just forgot) step 2's
 erase generation closes.
 
-Next is 2 (the snapshot, the store and the list, in the look of
-docs/phone-native.md), then 3 and 4. How it has been built, and should
-go on:
+Step 2 is built too, on main and in the running service the same day:
+2a, Inbox's first page as a deterministic JSON snapshot at
+`/phone/snapshot` (the page's own list by one function, `listData`) with
+its SHA-256 in the check-in; and 2b, the shell fetching it, keeping a
+copy in IndexedDB for at most 7 days, proving it against that hash,
+drawing it as text in the look of docs/phone-native.md, and "Erase this
+phone's copy". "As built: 2a" and "As built: 2b" say what holds and
+which test holds it. What the owner should know of it:
+
+- Each row carries up to 240 code points of its newest matched
+  message's plain text (two-line snippets, from phone-native's "What was
+  chosen"), so that much of a message's words is on the phone for up to
+  7 days. The local-inbox design had left snippets unconfirmed; this is
+  his to overturn.
+- Three rulings made while fixing it: after Erase the page still checks
+  in and still retires, but fetches and stores no mail for that load; a
+  copy is shown as current only while the server's latest answer
+  matched it; a failed Erase keeps the rows and the button and says so.
+- A row is a plain link to its thread online. Acting on a row from the
+  copy, the handoff and Back are step 3. The snapshot marks a row
+  `heavy` when the phone can't act on it from the copy (too many ids,
+  or ids the shell wouldn't take), and carries no mark for an account
+  still in its first pull, so step 3's sheet must expect `/tag`'s 409.
+- Outside the piece: the attention scan could loop until its timeout
+  when mail arrived between its chunks (fixed, `TestAttentionScanEnds`),
+  and `Checker.Check` now fails any `Access-Control-Allow-*` header.
+
+Next is 3, then 4. How it has been built, and should go on:
 
 - In the worktree `../pneu-local` on branch `phone-local`, rebased onto
   main and landed by `git merge --ff-only`; then rebuild and restart
@@ -497,7 +522,15 @@ go on:
   rollback and the ignored 303 above, and a second Codex pass over the
   fixes found a mark that could repeat across pairings and a node
   harness whose fakes let wrong code pass; a fix commit gets a pass of
-  its own when it touched pairing or a file format.
+  its own when it touched pairing or a file format. On step 2 Codex
+  read each half as it landed and the reviewer both together: Codex
+  found the scan that didn't end, a check-in a slow scan could hold
+  past the phone's patience, expired mail left on screen by a storage
+  failure and an Erase that a late answer could undo; the reviewer
+  found admission and the trust rules sound and the text-only and
+  storage tests to be denylists. The step's fix commits (5425512,
+  d944216, e4850f5, 649788e) had the full checks and no review pass of
+  their own.
 - The browser rig's WebKitGTK uses a persistent data manager under its
   temporary HOME. An ephemeral one drops Cache Storage entries while
   the origin is idle and swallows writes, which read as a lost offline
@@ -508,7 +541,7 @@ go on:
   '^TestShellWorkerBrowser$' ./internal/web`, and the hostile corpus
   with `-v` (a plain `ok` doesn't say an engine ran).
 
-Open, none of it holding step 2 up: the lab's run 9 (the copy the next
+Open, none of it holding step 3 up: the lab's run 9 (the copy the next
 morning, in airplane mode) and, with the lab restarted, one launch
 online for the trace's new `sw=` word, which says whether iOS's own
 check of a worker script could be admitted (the owner's to allow; the
