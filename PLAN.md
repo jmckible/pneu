@@ -450,18 +450,33 @@ and why). A session picking this up starts here.
 way is [docs/phone-local.md](docs/phone-local.md): a mail-free shell at
 `/phone/app/` that a second service worker serves from the phone, with
 the first page of Inbox kept locally. Its step 0 (the launch lab,
-`scripts/phonelab`) and its four decisions are done, and so are build
-pieces 1a (the shell's routes, policy classes and the two-path worker
-gate) and 1b (the worker, the shell page that registers and admits
+`scripts/phonelab`) and its four decisions are done, and so is all of
+step 1: 1a (the shell's routes, policy classes and the two-path worker
+gate), 1b (the worker, the shell page that registers and admits
 itself, the two-pair rule in the page scripts, a browser lifecycle test
-and the corpus's worker checks). Both are on main and in the running
-service; nothing on the owner's phone uses them until a new icon is
-made at step 4. The doc's "As built: 1a" and "As built: 1b" say what
-holds and which test holds it.
+and the corpus's worker checks) and 1c (the check-in at
+`/phone/checkin`, the shell retiring itself on a reset, no session, a
+shell too old or a rollback, and pairing's clean start). All three are
+on main and in the running service; nothing on the owner's phone uses
+them until a new icon is made at step 4. The doc's "As built" sections
+say what holds and which test holds it.
 
-Next is 1c, the check-in (the doc's "The check-in" and "Build order"),
-then 2 (the snapshot, the store and the list, in the look of
-docs/phone-native.md), 3 and 4. How it has been built, and should go on:
+1c departed from the design in three ways, each in "As built: 1c".
+phones.json keeps its format: a reset's count is in a file the daemon
+owns, `phone/resets.json`, because a new phones.json version made the
+rollback the check-in exists for unreachable (an older pneu refuses the
+file). So `pneu phone reset` needs the running pneu, as before 1c, and
+closes no connection. The mark the check-in answers is a string, a hash
+of the pairing's session and that count, compared only for equality.
+And pairing clears the origin by arming `Clear-Site-Data` for the page
+after Continue, not on Continue's 303, which WebKit ignores. The
+section's "Known and accepted" lists four small things left, one of
+which (a second document recording a mark another just forgot) step 2's
+erase generation closes.
+
+Next is 2 (the snapshot, the store and the list, in the look of
+docs/phone-native.md), then 3 and 4. How it has been built, and should
+go on:
 
 - In the worktree `../pneu-local` on branch `phone-local`, rebased onto
   main and landed by `git merge --ff-only`; then rebuild and restart
@@ -478,20 +493,30 @@ docs/phone-native.md), 3 and 4. How it has been built, and should go on:
   by test and by mutation. Codex declined those areas twice on 1a.
   On 1b the two together found a launch that stayed blank for good in
   WebKit, a redirect that turned a cross-site visit into a same-origin
-  one, and five rules no test held.
+  one, and five rules no test held. On 1c they found the unreachable
+  rollback and the ignored 303 above, and a second Codex pass over the
+  fixes found a mark that could repeat across pairings and a node
+  harness whose fakes let wrong code pass; a fix commit gets a pass of
+  its own when it touched pairing or a file format.
+- The browser rig's WebKitGTK uses a persistent data manager under its
+  temporary HOME. An ephemeral one drops Cache Storage entries while
+  the origin is idle and swallows writes, which read as a lost offline
+  launch.
 - Before a merge: `go vet`, the four test packages, `node --test
   web/*.test.js shell/*.test.js`, `omarchy plugin validate .`,
   `PNEU_SHELL_BROWSER=chromium,webkit go test -run
   '^TestShellWorkerBrowser$' ./internal/web`, and the hostile corpus
   with `-v` (a plain `ok` doesn't say an engine ran).
 
-Open, none of it holding 1c up: the lab's run 9 (the copy the next
+Open, none of it holding step 2 up: the lab's run 9 (the copy the next
 morning, in airplane mode) and, with the lab restarted, one launch
 online for the trace's new `sw=` word, which says whether iOS's own
 check of a worker script could be admitted (the owner's to allow; the
-doc's "What it means"); and on the device at step 4, how iOS treats a
+doc's "What it means"). On the device at step 4: how iOS treats a
 registration made just after a worker retires itself (the engines
-differ; "As built: 1b").
+differ; "As built: 1b"); whether iOS honours `Clear-Site-Data` on the
+page after pairing; and whether its Cache Storage keeps the shell's
+entries through an idle day (run 9 says).
 
 **The phone, at home on iOS** (2026-12-14). The phone's look is
 redesigned from iOS's conventions and not the desk's:
