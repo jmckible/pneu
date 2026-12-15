@@ -225,8 +225,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   GET navigation (mode `navigate`, destination `document`) to exactly
   `/phone/app/` and a GET, not a navigation, of a shell file at its exact
   `?v=` URL; anything else returns before `respondWith` with nothing of
-  the request read, so mail, every mutation and every other navigation
-  under its scope reach the server as with no worker. The server writes
+  the request read, so mail, every mutation and every other request
+  reach the server as with no worker. A page it controls sends it every
+  request, whatever the path: `/phone/checkin` and `/phone/snapshot`
+  pass because the handler returns before `respondWith` for anything
+  not on its list, not because of the scope. The server writes
   its manifest into it per listener (`shellSet.workerScript`): each URL's
   SHA-256 and type, and the document's headers, made from the
   `phone-shell` class for that origin (less `Pneu-Instance`, with
@@ -299,34 +302,61 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   The list in the shell (docs/phone-local.md "As built: 2b") is Inbox's
   first page from `GET /phone/snapshot` (snapshot.go; `PhoneOnly`, the
   session, `data`, `application/json`, `no-store`): rows, folds and
-  their bounds, never a body, a part, an image, an address beyond the
-  row's senders, or a clock, zone or request value. The copy is that
-  snapshot's bytes in `pneu-local`'s `meta` under `copy`
-  (`{text, proved, sum}`, nothing else), beside `erase`, the erase
-  generation: only a complete snapshot (`failed` empty) is stored; one
-  refresh reads `erase` once, before its check-in, and every write of
-  that refresh (the copy, `proved`, the reset mark) compares it inside
-  its own transaction, so nothing answered after an erase puts back
-  what it erased; a renewal and the erase of a bad copy also compare
-  the record's `sum` there. Erasing is one transaction (delete `copy`,
-  advance `erase`), the first step of retiring and the foot's "Erase
-  this phone's copy". A copy proved more than 7 days ago, or more than
-  5 minutes ahead of the phone's clock, is erased unread and never
-  drawn; a storage failure is never an erase and never shows mail
-  as current (`data-copy="proved"` only after the check-in's hash or a
-  fetch in this load). `shell-list.js` validates the whole snapshot
-  before anything of it is stored or drawn, on read as on write: exact
-  keys, the server's bounds and word lists (`TestShellListWords` holds
-  them to the server's), each row's `url` the one it builds from its
-  account and thread, each fold's `href` `/later` or `/noise`; one bad
-  field rejects it all. It draws every field with `textContent` and
-  created elements, icons cloned from shell.html's `#icons` template;
-  no `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`
-  in either script, and no URL but a validated `url` or `href`
-  (`TestShellTextOnly`, and the node harness's elements refuse each).
-  Opening the list asks for no thread, body or part; a row is an
-  ordinary link to the online reader. The shell's document stays
-  mail-free and the same bytes for every phone.
+  their bounds, never a part, an image, an address beyond the row's
+  senders, or a clock, zone or request value. Each row carries up to 240
+  code points of the newest matched message's plain text (`snip`), kept
+  on the phone for at most 7 days. The page reads the check-in's
+  `snapshot` key, the hash of the bytes that route would answer now.
+  Three things are separate, and the line under the title says each:
+  what the latest check-in proved (`data-copy="proved"` only while its
+  hash is the drawn rows' sum, or the rows were fetched since; once a
+  check-in answers another hash they are `stored` until a refresh proves
+  them again), what is saved (the copy in `pneu-local`'s `meta`), and
+  what is held only in memory (a snapshot drawn for this load when the
+  store can't take it or the mark isn't recorded, which the line says).
+  The copy is that snapshot's bytes under `copy` (`{text, proved, sum}`,
+  nothing else), beside `erase`, the erase generation, and `reset`, the
+  mark; no other key, and no other storage. Only a complete snapshot
+  (`failed` empty) is stored. One refresh reads `erase` once, before its
+  check-in, and every write of that refresh (the copy, `proved`, the
+  reset mark) compares it inside its own transaction, so nothing
+  answered after an erase puts back what it erased; a write, a renewal
+  and the erase of a bad copy also compare the whole record read (bytes,
+  `proved` and `sum`), so which write landed last decides, never the
+  phone's clock, and a refresh that finds the record changed reads the
+  store again and draws what it holds. Everything drawn or waiting under
+  a finger carries the generation it was made under, and is dropped when
+  the store says it moved. Each store operation and the digest end
+  within 5 seconds, each fetch (its body included) within 20, with late
+  completions ignored; a body is read to its bound and no further.
+  Erasing is one transaction (delete `copy`, advance `erase`), the first
+  step of retiring and the foot's "Erase this phone's copy", which first
+  aborts any refresh write still open; its rows go when it is done, and
+  a failed one says so and keeps the rows and the button. After it the
+  load fetches and stores no copy, and still checks in and retires. A
+  copy proved more than 7 days ago, or more than 5 minutes ahead of the
+  phone's clock, is erased unread and never drawn, and rows drawn leave
+  the screen at their 7 days by the clock alone, whatever the store
+  does; a storage failure is never an erase and never shows mail as
+  current. `shell-list.js` validates the whole snapshot before anything
+  of it is stored or drawn, on read as on write: exact keys, the
+  server's bounds and word lists (`TestShellListWords` holds them to the
+  server's), and the relationships the producer keeps (sections and
+  levels, deciders and why-lines, one row per thread, usable and unique
+  ids, canonical fold counts, no lone surrogate, a `ts` a Date can
+  hold): a check of the producer's rules, not a second producer. Each
+  row's `url` is the one it builds from its account and thread, each
+  fold's `href` `/later` or `/noise`; one bad field rejects it all. It
+  builds the rows off the document with `textContent` and created
+  elements, icons cloned from shell.html's `#icons` template, and puts
+  them on the page in one step; rows that won't build change nothing
+  drawn. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
+  `document.write` in either script, no URL or style set as a property,
+  and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
+  and the node harness's elements refuse anything else). Opening the
+  list asks for no thread, body or part; a row is an ordinary link to
+  the online reader. The shell's document stays mail-free and the same
+  bytes for every phone.
   The
   WebKitGTK rig keeps its website data persistent, under the test's
   temporary HOME, as a Home Screen app's is. The

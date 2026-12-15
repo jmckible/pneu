@@ -561,12 +561,16 @@ drag; and everything under "Verify on the device".
 
 The local inbox's shell now draws Inbox's first page from the copy it
 keeps (docs/phone-local.md "As built: 2b"): the large title, the sync
-line under it with the mark (checking; updated just now or how long ago;
-saved copy from when, no connection; nothing saved), the small centred
-title under an opaque band once scrolled, rows of three parts with the
-unread dot in the accent and read mail not dimmed, the star in
-`--orange` and the attachment mark by the date, Now as cards each with
-its why-line, Today a plain list under its heading, Later and Noise in
+line under it with the mark (updated just now or how long ago, said
+again each minute, only while the latest check-in proved the rows; not
+saved on this phone, for rows held in memory; saved copy from when,
+with no connection or couldn't check, once the server's word is
+another; checking; nothing saved), the small centred title under an
+opaque band once scrolled, rows of three parts with the unread dot in
+the accent, the sender bold only when unread, and read mail not dimmed,
+the star in `--orange` and the attachment mark by the date, Now as
+cards, with a why-line when the row has one, Today a plain list under
+its heading, Later and Noise in
 one inset card, an empty inbox as the mark alone, and "Erase this
 phone's copy" at the foot with its inline ask. Every size, colour and
 shape is a token. A row is still an ordinary link to the online thread,

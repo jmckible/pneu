@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,14 +72,14 @@ func TestShellListWords(t *testing.T) {
 	src := string(raw)
 	sorted := func(s []string) []string { return slices.Sorted(slices.Values(s)) }
 
-	levels := []string{string(attention.Now), string(attention.Today), string(attention.Later), string(attention.Never)}
-	for _, l := range levels {
-		if _, err := attention.ParseLevel(l); err != nil {
-			t.Fatal(err)
-		}
+	// A snapshot is Inbox's first page: its sorted rows are the levels
+	// Inbox shows, and the rest are folded or not sorted.
+	var levels []string
+	for _, l := range attnViews["inbox"] {
+		levels = append(levels, string(l))
 	}
-	if got := jsList(t, src, "LEVELS"); !slices.Equal(got, levels) {
-		t.Errorf("LEVELS %q, the server's %q", got, levels)
+	if got := jsList(t, src, "INBOX_LEVELS"); !slices.Equal(got, levels) {
+		t.Errorf("INBOX_LEVELS %q, the server's %q", got, levels)
 	}
 	if got, want := jsList(t, src, "DECIDERS"), []string{byUser, byRule, byModel, byAuto, byNone}; !slices.Equal(got, want) {
 		t.Errorf("DECIDERS %q, the server's %q", got, want)
@@ -90,30 +91,49 @@ func TestShellListWords(t *testing.T) {
 	if got := jsList(t, src, "WHY_KINDS"); !slices.Equal(sorted(got), sorted(kinds)) {
 		t.Errorf("WHY_KINDS %q, the server's %q", got, kinds)
 	}
+	// Each decider's word as whyOf writes it, and none for no verdict; the
+	// why is the user's own only for a rule's.
 	var by []string
-	for _, w := range byWords {
-		by = append(by, w)
+	for _, d := range []string{byUser, byRule, byModel, byAuto} {
+		by = append(by, d+": '"+byWords[d]+"'")
 	}
-	if got := jsList(t, src, "WHY_BY"); !slices.Equal(sorted(got), sorted(by)) {
-		t.Errorf("WHY_BY %q, the server's %q", got, by)
+	if want := "  var WHY_BY = { " + strings.Join(by, ", ") + " };\n"; len(byWords) != 4 || whyOf(byNone, "") != nil || !strings.Contains(src, want) {
+		t.Errorf("WHY_BY is not %q", want)
 	}
-	// The sections a sectioned Inbox draws, by key.
-	var secs []string
-	for _, s := range []listSection{{Key: "now"}, {Key: "today"}} {
-		secs = append(secs, s.Key)
+	for _, d := range []string{byUser, byRule, byModel, byAuto} {
+		if w := whyOf(d, ""); w.Mine != (d == "rule") {
+			t.Errorf("whyOf(%s).Mine %v: shell-list.js holds mine to the rule's alone", d, w.Mine)
+		}
 	}
-	if got := jsList(t, src, "SECTIONS"); !slices.Equal(got, secs) {
+	if !strings.Contains(src, "w.by === WHY_BY[by] && w.mine === (by === 'rule');") {
+		t.Error("shell-list.js no longer holds why.by and why.mine to the decider")
+	}
+	// The sections a sectioned Inbox draws, by key, with their names and
+	// icons, and the level each holds.
+	secs := []*listSection{sectionNow, sectionToday}
+	if got := jsList(t, src, "SECTIONS"); !slices.Equal(got, []string{secs[0].Key, secs[1].Key}) || !slices.Equal(got, levels) {
 		t.Errorf("SECTIONS %q", got)
 	}
-	// The folds: Later and Noise as the tube names them.
-	var folds []string
+	var names []string
+	for _, s := range secs {
+		names = append(names, s.Key+": ['"+s.Name+"', '"+s.Icon+"']")
+	}
+	if want := "  var SECTION_NAMES = { " + strings.Join(names, ", ") + " };\n"; !strings.Contains(src, want) {
+		t.Errorf("SECTION_NAMES is not %q", want)
+	}
+	// The folds: Later and Noise as the tube names them, in its order.
+	var folds, order []string
 	for _, l := range navViews {
 		if l.View == "later" || l.View == "noise" {
 			folds = append(folds, l.View+": ['"+l.Name+"', '"+l.Href+"']")
+			order = append(order, l.View)
 		}
 	}
 	if want := "  var FOLDS = { " + strings.Join(folds, ", ") + " };\n"; len(folds) != 2 || !strings.Contains(src, want) {
 		t.Errorf("FOLDS is not %q", want)
+	}
+	if got := jsList(t, src, "FOLD_ORDER"); !slices.Equal(got, order) {
+		t.Errorf("FOLD_ORDER %q, the tube's %q", got, order)
 	}
 
 	for name, want := range map[string]int{"MAX_BYTES": snapshotMax, "ROWS_MAX": PerPage, "TEXT_MAX": snapTextMax, "SNIP_MAX": snippetMax,
@@ -151,42 +171,153 @@ func TestShellListWords(t *testing.T) {
 }
 
 // The shell's two scripts draw mail only as text: no way of parsing a
-// string as markup appears in either, no string is evaluated, and the
-// only URLs set on the page are a row's url and a fold's href, which the
-// validator built and compared before.
+// string as markup appears in either, no string is evaluated, no URL or
+// style is set as a property, and every attribute set is one of a short
+// list, by a literal name: in shell-list.js, the exact (name, value)
+// pairs below, the only URLs a row's url and a fold's href, which the
+// validator built and compared before, and the only classes literals.
 func TestShellTextOnly(t *testing.T) {
+	sinks := []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "createContextualFragment",
+		"setHTMLUnsafe", "parseHTMLUnsafe", "srcdoc", "eval(", "Function(", ".src", "'src'", "style", "javascript:", "location.href", "location.assign",
+		"window.open", "postMessage", "importScripts", "import(", ".action", ".formAction", ".ping", ".title",
+		".className", ".dataset", ".attributes", "setAttributeNS", "toggleAttribute", "setAttributeNode", "['setAttribute']",
+		"Reflect.", "Object.assign(", "Object.defineProperty("}
+	allowed := map[string][]string{
+		"shell-list.js": {
+			"e.setAttribute('class', cls)",
+			"li.setAttribute('data-sec', sec)",
+			"li.setAttribute('data-attn', r.attn)",
+			"li.setAttribute('data-sec', r.sec)",
+			"a.setAttribute('href', r.url)",
+			"time.setAttribute('datetime', new Date(r.ts * 1000).toISOString())",
+			"a.setAttribute('href', f.href)",
+			"a.setAttribute('data-fold', f.view)",
+		},
+	}
+	// shell.js's own attributes, each on its own element or the root,
+	// none of them a URL.
+	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "hidden", "data-sections", "data-empty"}
+	call := regexp.MustCompile(`([A-Za-z_.]+)\.setAttribute\((.*)\);`)
+	propWrite := regexp.MustCompile(`\.(href|src|action|formAction|srcdoc|ping|target|title|id|className|cssText|style)\s*(=[^=]|\+=)`)
 	for _, name := range []string{"shell.js", "shell-list.js"} {
 		raw, err := webStatic(name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		src := string(raw)
-		for _, sink := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "createContextualFragment",
-			"setHTMLUnsafe", "parseHTMLUnsafe", "srcdoc", "eval(", "Function(", ".src =", "'src'", "style", "javascript:", "location.href", "location.assign",
-			"window.open", "postMessage", "importScripts", "import("} {
+		for _, sink := range sinks {
 			if strings.Contains(src, sink) {
 				t.Errorf("%s says %q", name, sink)
 			}
 		}
-		sets := regexp.MustCompile(`setAttribute\('([a-z-]+)', ([^)]*)\)`).FindAllStringSubmatch(src, -1)
-		for _, m := range sets {
-			if m[1] == "href" && m[2] != "r.url" && m[2] != "f.href" {
-				t.Errorf("%s sets href to %s", name, m[2])
+		if m := propWrite.FindString(src); m != "" {
+			t.Errorf("%s writes %q", name, m)
+		}
+		var got []string
+		for _, l := range strings.Split(src, "\n") {
+			if !strings.Contains(l, "setAttribute(") {
+				continue
 			}
-			if strings.HasPrefix(m[1], "on") || m[1] == "src" || m[1] == "action" || m[1] == "formaction" {
-				t.Errorf("%s sets %s", name, m[1])
+			m := call.FindAllStringSubmatch(l, -1)
+			if len(m) != 1 || strings.Count(l, "setAttribute(") != 1 {
+				t.Errorf("%s: a setAttribute this test can't read: %s", name, strings.TrimSpace(l))
+				continue
+			}
+			got = append(got, m[0][1]+".setAttribute("+m[0][2]+")")
+			if name == "shell.js" {
+				lit := regexp.MustCompile(`^'([a-z-]+)', (?:'[a-z]*'|state|status)$`).FindStringSubmatch(m[0][2])
+				if lit == nil || !slices.Contains(names, lit[1]) {
+					t.Errorf("shell.js sets %s", m[0][2])
+				}
 			}
 		}
-		if name == "shell-list.js" && len(sets) == 0 {
-			t.Error("shell-list.js sets no attribute: the pattern no longer reads it")
+		if want, ok := allowed[name]; ok && !slices.Equal(got, want) {
+			t.Errorf("%s sets\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
+	raw, _ := webStatic("shell-list.js")
+	src := string(raw)
 	// The url the validator takes is the one it builds from the row's own
 	// account and thread, and a fold's href is one of two constants.
-	raw, _ := webStatic("shell-list.js")
-	if !strings.Contains(string(raw), "if (r.url !== '/t/' + encodeURIComponent(r.account) + '/' + encodeURIComponent(r.thread)) return false;") {
+	if !strings.Contains(src, "if (r.url !== '/t/' + encodeURIComponent(r.account) + '/' + encodeURIComponent(r.thread)) return false;") {
 		t.Error("shell-list.js no longer takes only the url it builds")
 	}
+	if !strings.Contains(src, "return f.name === want[0] && f.href === want[1] &&") {
+		t.Error("shell-list.js no longer takes only a fold's own href")
+	}
+	// A class is a literal, or a literal and the words of a row's flags.
+	if strings.Count(src, "createElement(") != 1 || !strings.Contains(src, "var e = document.createElement(tag);") {
+		t.Error("shell-list.js makes elements other than through el")
+	}
+	classes := []string{"", "null", "'sec'", "'nm'", "'authors'", "'count'", "'date'", "'subject'", "'snip'", "'who'", "'n'", "'sr-only'",
+		"'row' + (r.unread ? ' unread' : '') + (r.flagged ? ' flagged' : '') + (r.attach ? ' attach' : '')",
+		"'why' + (r.why.mine ? ' mine' : '')"}
+	n := 0
+	for _, c := range jsCalls(src, "el") {
+		n++
+		if len(c) == 0 || !slices.Contains([]string{"'li'", "'a'", "'span'", "'time'"}, c[0]) {
+			t.Errorf("el(%s)", strings.Join(c, ", "))
+			continue
+		}
+		cls := ""
+		if len(c) > 1 {
+			cls = c[1]
+		}
+		if !slices.Contains(classes, cls) {
+			t.Errorf("el gives the class %s", cls)
+		}
+	}
+	if n < 10 {
+		t.Errorf("el is called %d times: the pattern no longer reads it", n)
+	}
+}
+
+// jsCalls is each call of the function name in src (not a method), as
+// its top-level arguments, split at commas outside brackets and quotes.
+func jsCalls(src, name string) [][]string {
+	var out [][]string
+	at := regexp.MustCompile(`(^|[^A-Za-z0-9_.$])` + name + `\(`)
+	for _, m := range at.FindAllStringIndex(src, -1) {
+		i := m[1]
+		if strings.HasPrefix(src[m[0]:], "function") || strings.HasSuffix(src[:m[0]+1], "function ") {
+			continue
+		}
+		var args []string
+		depth, start, quote := 0, i, byte(0)
+		for ; i < len(src); i++ {
+			ch := src[i]
+			if quote != 0 {
+				if ch == '\\' {
+					i++
+				} else if ch == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch ch {
+			case '\'', '"':
+				quote = ch
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				if depth == 0 {
+					if a := strings.TrimSpace(src[start:i]); a != "" || len(args) > 0 {
+						args = append(args, a)
+					}
+					out = append(out, args)
+					i = len(src)
+					continue
+				}
+				depth--
+			case ',':
+				if depth == 0 {
+					args = append(args, strings.TrimSpace(src[start:i]))
+					start = i + 1
+				}
+			}
+		}
+	}
+	return out
 }
 
 // shellTakes runs shell-list.js's validator under node on each body and
@@ -253,6 +384,12 @@ func TestShellListTakesSnapshots(t *testing.T) {
 func TestSnapshotRowsTheShellTakes(t *testing.T) {
 	long := strings.Repeat("m", snapMsgMax) + "@x"
 	var rows []snapRow
+	// Each row its own thread: a snapshot names a thread once.
+	own := func(r snapRow) snapRow {
+		r.Thread = fmt.Sprintf("%016x", len(rows)+1)
+		r.URL = "/t/personal/" + r.Thread
+		return r
+	}
 	for name, c := range map[string]struct {
 		matched, other []string
 		msg            string
@@ -264,23 +401,24 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 		"an id past 1 KiB":  {[]string{long}, nil, long},
 	} {
 		it := threadOf(name, "a", c.matched, c.other)
-		it.Attn, it.AttnBy, it.msg = attention.Later, byModel, c.msg
+		it.Attn, it.AttnBy, it.msg, it.sec = attention.Now, byModel, c.msg, sectionNow
 		it.why = whyOf(byModel, attention.KindBulk)
-		r := snapRowOf(it, "the snippet")
+		r := own(snapRowOf(it, "the snippet"))
 		if !r.Heavy || r.Msg != "" || len(r.IDs) != 0 || len(r.Rest) != 0 || r.By != "model" || r.Why == nil || r.Snip != "the snippet" {
 			t.Errorf("%s: %+v", name, r)
 		}
 		rows = append(rows, r)
 	}
 	it := threadOf("decided", "a", []string{"m@x"}, []string{"r@x"})
-	it.Attn, it.AttnBy, it.msg = attention.Now, byUser, "m@x"
-	if r := snapRowOf(it, ""); r.Heavy || r.Msg != "m@x" {
+	it.Attn, it.AttnBy, it.msg, it.sec = attention.Now, byUser, "m@x", sectionNow
+	it.why = whyOf(byUser, "")
+	if r := own(snapRowOf(it, "")); r.Heavy || r.Msg != "m@x" {
 		t.Errorf("a row its own message decided: %+v", r)
 	} else {
 		rows = append(rows, r)
 	}
 	doc := func(rows []snapRow) []byte {
-		b, err := json.Marshal(snapshotDoc{Version: 1, Accounts: []string{"personal"}, Failed: []string{}, Rows: rows, Fold: []snapFold{}})
+		b, err := json.Marshal(snapshotDoc{Version: 1, Accounts: []string{"personal"}, Failed: []string{}, Sections: true, Rows: rows, Fold: []snapFold{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,4 +480,42 @@ func fixtureSnapshots(t *testing.T) [][]byte {
 	s.Attention = verdictAttention{f, map[string]attention.Verdict{"big007@x": {Attention: attention.Now, By: attention.ByModel}}}
 	b, _ = getSnapshot(t, s)
 	return append(out, b)
+}
+
+// The copy's database is pneu-local, version 1, one store, meta, opened
+// in one place, and it holds three keys: copy, erase and reset. Nothing
+// else of the phone's storage is named (TestWorkerPairsAgree).
+func TestShellListStore(t *testing.T) {
+	raw, err := webStatic("shell-list.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := stripComments(string(raw))
+	for want, n := range map[string]int{"indexedDB.open('pneu-local', 1)": 1, "indexedDB": 1, "createObjectStore('meta')": 1, "createObjectStore": 1,
+		"d.transaction('meta', mode)": 1, ".transaction(": 1, "deleteObjectStore": 0, "objectStore('meta')": 1, ".objectStore(": 1} {
+		if got := strings.Count(code, want); got != n {
+			t.Errorf("shell-list.js says %q %d times, want %d", want, got, n)
+		}
+	}
+	keys := map[string]bool{}
+	reads := regexp.MustCompile(`st\.(get|delete)\('([a-z]+)'\)`).FindAllStringSubmatch(code, -1)
+	puts := regexp.MustCompile(`st\.put\([^\n]*, '([a-z]+)'\);`).FindAllStringSubmatch(code, -1)
+	for _, m := range reads {
+		keys[m[2]] = true
+	}
+	for _, m := range puts {
+		keys[m[1]] = true
+	}
+	calls := strings.Count(code, ".get(") + strings.Count(code, ".delete(") + strings.Count(code, ".put(")
+	if calls != len(reads)+len(puts) || len(reads) == 0 || len(puts) == 0 {
+		t.Errorf("shell-list.js makes %d store calls, %d of them on a literal key", calls, len(reads)+len(puts))
+	}
+	if got := slices.Sorted(maps.Keys(keys)); !slices.Equal(got, []string{"copy", "erase", "reset"}) {
+		t.Errorf("shell-list.js's store keys %q", got)
+	}
+	for _, other := range []string{".clear(", ".add(", "getAll", "openCursor", "openKeyCursor", "createIndex", ".count("} {
+		if strings.Contains(code, other) {
+			t.Errorf("shell-list.js says %q", other)
+		}
+	}
 }

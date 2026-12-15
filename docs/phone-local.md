@@ -1278,40 +1278,61 @@ link to the online thread.
   (`shellFiles`, a route entry, a parser-blocking `<script>` in the head
   before shell.js, so the worker's manifest lists it). It defines
   `pneuList` and runs nothing. shell.js keeps 1c's admission, policing,
-  registering, check-in and retiring, and gains the refresh; it is 688
-  lines, over the 600 the split was for, because 1c's half is most of
-  it and moving that would change what 1c's tests pin.
+  registering, check-in and retiring, and gains the refresh. 1c's half
+  stays where it was because moving it would change what 1c's tests pin.
+- **Three things, kept apart.** What the latest check-in proved, what
+  is saved, and what is held only in memory are separate, and the line
+  under the title says each. *Proved* is the server's latest word: the
+  check-in's `snapshot` key (the hash of the bytes `/phone/snapshot`
+  would answer now) is the drawn rows' sum, or the rows were fetched
+  since. Once a check-in answers another hash the rows are `stored`
+  until a refresh proves them again; an answer that never came (no
+  connection, a timeout) leaves the proof and says so. *Saved* is the
+  copy in IndexedDB. *Memory* is a snapshot drawn for this load alone
+  because the store couldn't take it or the mark wasn't recorded: proved,
+  and "not saved on this phone".
 - **The copy** is `pneu-local`'s `meta` under `copy`: `{text, proved,
   sum}`. `text` is the response body decoded with a fatal UTF-8 decoder
   that keeps a BOM, so it encodes back to exactly the bytes received and
   `sum` (SHA-256 of `TextEncoder` over it) is the hash the server took
   of its bytes; a body that isn't UTF-8 is no snapshot. `erase` beside it
-  is the generation, 0 when absent. A refresh reads `copy` and `erase`
+  is the generation, 0 when absent, and `reset` the mark; the store holds
+  no other key (`TestShellListStore`). A refresh reads `copy` and `erase`
   in one transaction before its check-in goes out (`load`). Each write
   of that refresh runs in a readwrite transaction that first reads
-  `erase` and writes only while it is the value the refresh read
-  (`when`): the mark (`recordMark`), the snapshot (`store`) and the
-  renewal of `proved` (`renew`, which also compares `sum`). A write that
-  finds the generation moved, or the record changed under it, writes
-  nothing and the refresh draws what the store now holds (`settle`). So
-  a second document's late answer can't record a mark a retire just
+  `erase` and `copy`, and writes only while the generation is the one
+  the refresh read and the record is the one it read, bytes, `proved`
+  and `sum` (`when`, `sameRecord`): the mark (`recordMark`), the
+  snapshot (`store`) and the renewal of `proved` (`renew`). Which write
+  landed last decides, never the phone's clock: a copy proved a minute
+  ahead by a clock since corrected is replaced like any other. A write
+  that finds the generation moved or the record changed writes nothing,
+  and the refresh reads the store again and draws what it holds, proved
+  only when its bytes are ones the server just vouched for (`settle`).
+  So a second document's late answer can't record a mark a retire just
   forgot, nor put back a copy an Erase just took: the first item of
   "Known and accepted (1c)" is closed.
-- **A copy another window proved meanwhile** is not overwritten: `store`
-  refuses (`newer`) when the record is another sum proved after this
-  refresh began. Without it, a slow fetch begun before a second window's
-  newer one would land last and win.
+- **Bounds.** Each store operation (the open and the transaction
+  together) and each digest ends within 5 seconds (`STORE_MS`), aborted
+  past it; each fetch, its body included, within 20 (`FETCH_MS`, an
+  `AbortController`). A late completion changes nothing. A body is read
+  through its stream to its bound and no further, and one whose
+  `Content-Length` is past it is not read at all.
 - **What a refresh reads.** `judge` takes a record only with exactly its
   three keys, `proved` within 7 days and not more than 5 minutes ahead,
   `text` a valid, complete snapshot and `sum` its own digest. Anything
   else stored is erased unread and never drawn (`eraseIf`, which
-  erases only while the store still holds the record it examined, so a
-  fresh copy another window stored in between stays), then the store is
-  read once more. The list is unpainted (`data-loading`) until that read
-  ends, or a second has passed, so a launch with a copy never shows the
-  empty state first. A read that fails is `{at: null}`: no erase, nothing
-  drawn as current, and a fetched snapshot is drawn from memory for
-  this load.
+  erases only while the generation and the record are the ones it
+  examined, so a copy another window stored or renewed in between, the
+  same bytes included, stays), then the store is read once more. The
+  list is unpainted (`data-loading`) until that read ends, or a second
+  has passed, so a launch with a copy never shows the empty state first.
+  A read that fails is `{at: null}`: no erase, nothing drawn as current.
+- **The 7 days hold in memory too.** Rows drawn, or waiting under a
+  finger, leave at their 7 days (or once dated more than 5 minutes
+  ahead) by the phone's clock alone, on a return, at a finger's lift and
+  each minute while the page is visible, whatever the store does; the
+  store's copy is erased at the next read that works.
 - **The check-in's hash** decides (`proof`): `""` is "couldn't check"
   (the server couldn't build it; the 4-key answer of a 2a-less server
   reads the same); the stored copy's `sum` proves it and only `proved`
@@ -1319,67 +1340,113 @@ link to the online thread.
   that sum is stored without a second fetch; anything else fetches
   `/phone/snapshot` (`cache: 'no-store'`, same-origin credentials,
   `redirect: 'manual'`), and only pneu's 200 of JSON within 1 MiB that
-  validates whole is used. A complete one is stored with `proved` now
+  validates whole is used, whether or not mail changed between the
+  check-in and the fetch. A complete one is stored with `proved` now
   and drawn proved; a partial one is never stored, names the accounts it
   lacks under the line, and is drawn for this load only when no complete
-  copy is shown. A store that refuses the write leaves the fetched rows
-  drawn, proved for this load, and the line says they aren't saved.
+  copy is shown or waiting. Rows that won't build are a failure of their
+  own: nothing stored, nothing drawn changed.
+- **One path for storage failures.** Whichever of the copy's read, the
+  mark's read and the mark's write fails, the page isn't marked current,
+  the snapshot is fetched and drawn from memory, and `data-sync` ends in
+  a final state. A renewal the store refuses keeps the rows proved and
+  says "couldn't save".
+- **Generations on what is drawn.** Everything drawn or waiting carries
+  the erase generation it was read or fetched under. Rows from memory,
+  a replacement released at a finger's lift, and rows a return finds
+  under a moved generation are dropped when the store says another
+  document erased; with no store to ask, the generation the page saw
+  last stands.
 - **Validation** (`pneuList.snapshot`) is on read as on write: exact
   keys at every level, version 1, the server's bounds (50 rows, 300 code
   points of authors and subject, 240 of snippet, `msg` 1 KiB, ids 500
   and 16 KiB, the body 1 MiB), account names as the config takes them,
   thread ids as notmuch gives them, `url` exactly the one built from the
   row's account and thread, each fold's `view`, `name` and `href` one of
-  two constants, `count` as `commas()` writes it. The word lists are
-  one line each so `TestShellListWords` reads them and holds them, the
-  keys and the bounds to the server's. A row nothing sorted has `attn`,
-  `by`, `msg` `""` and `why` null; a sorted row's `msg` is one of its ids
-  unless the row is heavy (then it may be `""`). `TestShellListTakesSnapshots`
+  two constants, `count` as `commas()` writes it, no lone surrogate in
+  any string, and a `ts` a Date can hold. It is a check of the
+  producer's rules, not a second producer: it holds the relationships
+  snapshot.go, read.go and correct.go keep. Only a sectioned Inbox is
+  sorted, its rows Now or Today with `sec` to match; an unsorted row has
+  `attn`, `by`, `msg` `""` and `why` null; a decider has its why-line,
+  its word as `whyOf` writes it, the user's own only for a rule's, and
+  `none` has none; a row that isn't heavy has ids, none empty, repeated
+  across `ids` and `rest` or holding a control character, and its `msg`
+  one of them; a thread appears once; folds come only under sections,
+  Later before Noise. The word lists are one line each so
+  `TestShellListWords` reads them and holds them, the section names,
+  the keys and the bounds to the server's. `TestShellListTakesSnapshots`
   runs it under node on the route's bytes from the fixture: sorted,
   unsorted, levels only, partial and heavy.
-- **Drawing** is `createElement`, `setAttribute` and `textContent`
-  only; icons are clones of `#icons` in shell.html (base.html's
-  `phone-ico` set for Now, Inbox, Later, Noise and the star, and a
-  paperclip, static SVG markup because the shell's policy has no
-  `data:` image). Rows keep list.html's names. A why-line is drawn on
-  Now's rows, the cards, as docs/phone-native.md draws them; Today's
-  rows have none. Dates are `shortDate`'s three forms in the
-  phone's zone and clock, redrawn on every return. A new set of rows
-  waits for every finger to lift, the old ones staying as they were,
-  proved or not, and a redraw keeps the scroll position.
-- **The root's marks.** `data-copy` is `proved` (hashed or fetched in
-  this load, or drawn from memory after a refused write) or `stored`
-  (painted from the phone, not yet proved), absent with none or a
-  partial; `data-sync` is the refresh's state, `checking`, `ok`,
-  `offline` or `failed`. Step 3 lets a row act only under `proved`.
+- **Drawing** builds the rows off the document (`render`) with
+  `createElement`, `setAttribute` and `textContent` only, and puts them
+  on the page in one step; icons are clones of `#icons` in shell.html
+  (base.html's `phone-ico` set for Now, Inbox, Later, Noise and the
+  star, and a paperclip, static SVG markup because the shell's policy
+  has no `data:` image). Rows keep list.html's names. A why-line is
+  drawn on a Now card when the row has one, as docs/phone-native.md
+  draws them; Today's rows have none. Dates are `shortDate`'s three
+  forms in the phone's zone and clock, redrawn on every return and each
+  minute. A new set of rows waits for every finger to lift, the old ones
+  staying as they were; at the lift the generation is read again first.
+  What waits is reconciled as what is drawn is: a partial never replaces
+  a complete copy waiting, a second refresh never unproves a waiting
+  replacement whose bytes still match, and one the store has since gone
+  back from is dropped. A redraw keeps the scroll position.
+- **The root's marks.** `data-copy` is `proved` or `stored` (on the
+  phone, not proved by the latest word), absent with none or for a
+  partial held in memory; `data-sync` is the refresh's state,
+  `checking`, `ok`, `offline` or `failed`, and always ends in one of the
+  last three. Step 3 lets a row act only under `proved`.
 - **Erase this phone's copy** sits at the foot when a copy is stored.
-  Its ask is inline, an `alertdialog` with Cancel and Erase. Erase is one
-  transaction, the rows go at once, and the page fetches, stores and
-  checks in no more for the rest of its load; the shell and its worker
-  stay, and the next launch starts from none. A failed erase says so
-  under the line.
+  Its ask is inline, an `alertdialog` with Cancel and Erase. Erase first
+  aborts any write of a refresh still open (one already committing lands
+  first, and the erase takes it away), then runs one transaction; a
+  second tap while it runs is nothing. The rows stay, under "Erasing
+  this phone's copy…", until it is done, then go; a failed one says so,
+  keeps the rows and the button, and can be tried again. From the first
+  tap the load fetches, stores and renews no copy, and it still checks
+  in on a return and retires on a reset or a rollback. The shell and its
+  worker stay, and the next launch starts from none.
 - **Retiring** erases the copy first (1c's routine, unchanged in order),
   and the rows go before anything else is removed.
-- **Tests.** `web/shell.test.js` runs both scripts whole in a `vm` with
-  elements that refuse `innerHTML`, `outerHTML`, `insertAdjacentHTML`,
-  `setHTMLUnsafe` and `document.write`, transactions that run one at a
-  time as IndexedDB's do, and a clock: the validator against one
-  mutation per rule, the 7 days and the 5 minutes, the dates against
-  `shortDate`'s cases across a DST change, the line, and the
-  interleavings (an erase while the check-in or the snapshot is out, a
-  copy another window stored before an erase and after a hash, an older
-  fetch landing last, a refused write). `TestShellTextOnly` reads both
-  scripts for every markup sink and every `href` set from anything but
-  `r.url` or `f.href`. `TestShellWorkerBrowser`, in both engines, adds:
-  the goal (online, then the server stopped and the same rows from the
-  phone), a copy changed in IndexedDB with its sum made to match drawn
-  as saved and never proved until the server's replaces it, a tag change
+- **A return before the page is shown** (a `visibilitychange` or a
+  `pageshow` while the document is still loading) is no check-in: the
+  first goes out after `show` and a frame.
+- **Tests.** `web/shell.test.js` runs both scripts whole in a `vm` over
+  a fake phone that two documents can share: elements that refuse every
+  markup sink, a URL or style set as a property and any attribute not on
+  the pinned list; IndexedDB's rules (structured clones, readonly
+  transactions that overlap, readwrite ones in order, a request outside
+  its transaction's active time throwing, one request failing alone,
+  `abort()` and its end); and holds on each boundary (a request, a
+  commit, the open, the digest, a fetch's body after its headers),
+  with timers that fire in order on a fake clock that a bare `new
+  Date()` follows. It covers the validator against one mutation per
+  rule, the 7 days and the 5 minutes, the dates across a DST change, the
+  line, the bounds, the storage-failure path, Erase against a write in
+  flight and a late check-in, and the two-document cases (an erase or a
+  store by another document between a read and a write). Each rule was
+  checked by breaking it and seeing a test fail. `TestShellTextOnly`
+  pins every `setAttribute` in shell-list.js as an exact (name, value)
+  pair and every class as a literal, and refuses a property write of a
+  URL or style; `TestWorkerPairsAgree` runs its word list over both
+  scripts. The hostile corpus draws the list under the shell page's
+  policy in both engines (testdata/hostile/README.md).
+  `TestShellWorkerBrowser`, in both engines, adds: the goal (online,
+  then the server stopped and the same rows, in order, from the phone),
+  the origin's whole storage after a launch with mail drawn (one shell
+  cache with the document and its files, `pneu-local`/`meta` with
+  exactly its three keys, no other storage), a copy changed in IndexedDB
+  with its sum made to match drawn as saved and never proved until the
+  server's replaces it, watched over the whole launch, a tag change
   redrawn on a return, a copy 8 days old and one an hour ahead erased
   and never drawn, Erase with the snapshot still out, a partial
-  snapshot not saved, hostile strings drawn as text and a `javascript:`
-  url refusing the snapshot whole, no request for `/t/`, `/body`,
-  `/part` or `/img`, the copy gone after every retire, and rows held
-  under a finger (Chromium; WebKitGTK has no touch input). The rig's
-  touch is on the title now: a row is a link where it used to press.
-  `TestPhonePreview`'s guard carries a reset mark, so `scripts/phoneshot`
-  captures the shell with a real check-in.
+  snapshot not saved, hostile strings in every drawn field read back as
+  text and a `javascript:` url refusing the snapshot whole, no request
+  for `/t/`, `/body`, `/part` or `/img`, the copy gone after every
+  retire, and rows held under a finger until the lift (Chromium;
+  WebKitGTK has no touch input). The rig's touch is on the title: a row
+  is a link where it used to press. `TestPhonePreview`'s guard carries
+  a reset mark, so `scripts/phoneshot` captures the shell with a real
+  check-in.

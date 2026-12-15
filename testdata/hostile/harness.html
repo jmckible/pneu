@@ -201,7 +201,7 @@ body { margin: 0; font: 13px monospace; }
     document.body.appendChild(hold);
     let summary;
     try {
-      const results = await workerChecks();
+      const results = [await shellListCheck(), ...await workerChecks()];
       summary = { engine, pass: results.every((r) => !(r.fails || []).length && (r.pass || r.skipped)), cases: results };
     } catch (e) {
       summary = { pass: false, error: String(e && e.stack || e) };
@@ -4276,6 +4276,135 @@ body { margin: 0; font: 13px monospace; }
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a2) fails.push('archive posted ' + t.map(String).join(' | '));
     });
     return results;
+  }
+
+  // shellListCheck: the local inbox's list (docs/phone-local.md "As built:
+  // 2b"), drawn by shell-list.js in a page at a real URL that run.sh serves
+  // under the shell's own policy (less frame-ancestors). shell-list-page.js
+  // gives it a snapshot whose authors, subjects, snippets and fold authors
+  // are markup naming tracker.invalid and this origin's /shell-list-canary/
+  // (run.sh fails on either reaching a server or the net log), and the
+  // same snapshot with one row's url javascript:. Every element drawn is
+  // one of the list's own, an icon exactly as the page's template holds
+  // it, each string reads back as text, every link is the row's own
+  // /t/<account>/<hex> or the fold's view on this origin, and the
+  // javascript: one draws nothing.
+  async function shellListCheck() {
+    const id = 'shell-list', fails = [], notes = [];
+    out.textContent = 'pending: ' + id;
+    window.__pwned = undefined;
+    const src = '/testdata/hostile/shell-list-page.html';
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:fixed;left:0;top:0;width:390px;height:700px;border:0;background:#fff';
+    const loaded = new Promise((r) => { f.addEventListener('load', () => r(true), { once: true }); setTimeout(() => r(false), 5000); });
+    f.src = src;
+    document.body.appendChild(f);
+    try {
+      if (!await loaded) fails.push('the page never loaded');
+      const W = f.contentWindow, D = f.contentDocument;
+      let got = null;
+      for (let i = 0; i < 100; i++) {
+        got = W.__list;
+        if (got && got.done) break;
+        await sleep(50);
+      }
+      if (!got || !got.done) throw new Error('the page never drew' + (got ? ': ' + JSON.stringify(got.errors) : ''));
+      // Anything the drawn strings could load has its chance to.
+      await sleep(1500);
+      const policy = (await fetch(src, { cache: 'no-store' })).headers.get('Content-Security-Policy') || '';
+      const shellPage = (await (await fetch('worker-headers.json', { cache: 'no-store' })).json()).shellPage.csp;
+      const want = shellPage.split('; ').filter((d) => !d.startsWith('frame-ancestors ')).join('; ').replaceAll('{origin}', window.origin);
+      if (policy !== want) fails.push('the page\'s policy is ' + JSON.stringify(policy) + ', not the shell\'s ' + JSON.stringify(want));
+      if (window.__pwned !== undefined || W.__pwned !== undefined) fails.push('a script ran: ' + (window.__pwned || W.__pwned));
+      if (got.errors.length) fails.push('page errors: ' + got.errors.join(' | '));
+      if (got.violations.length) fails.push('policy violations (nothing should have tried): ' + got.violations.join(' | '));
+      if (!got.valid) fails.push('the hostile snapshot did not validate');
+      if (!got.refused) fails.push('the javascript: snapshot validated');
+      const doc = got.doc;
+      const hostile = (s) => s === '' || s.includes('<') || s.includes('javascript:');
+      for (const r of doc.rows) for (const k of ['authors', 'subject', 'snip']) if (!hostile(r[k])) fails.push(r.thread + ' ' + k + ' is not hostile');
+      for (const fo of doc.fold) if (!hostile(fo.authors)) fails.push(fo.view + ' authors is not hostile');
+
+      // Every element drawn: the list's own tags and attributes, or an
+      // icon that is the template's, whole.
+      const icons = {};
+      for (const c of D.getElementById('icons').content.children) icons[c.getAttribute('data-ico')] = c.outerHTML;
+      const ATTRS = { LI: ['class', 'data-attn', 'data-sec'], A: ['href', 'data-fold'], SPAN: ['class'], TIME: ['datetime'] };
+      let drawn = 0;
+      const walk = (n) => {
+        for (const e of n.children) {
+          drawn++;
+          if (e.shadowRoot) fails.push('a shadow root on ' + e.tagName);
+          if (e.namespaceURI === 'http://www.w3.org/2000/svg') {
+            if (e.tagName !== 'svg' || icons[e.getAttribute('data-ico')] !== e.outerHTML) fails.push('an svg that is not an icon: ' + e.outerHTML.slice(0, 120));
+            continue;
+          }
+          if (!ATTRS[e.tagName]) { fails.push('drew a ' + e.tagName); continue; }
+          for (const a of e.attributes) if (!ATTRS[e.tagName].includes(a.name)) fails.push(e.tagName + ' has ' + a.name);
+          walk(e);
+        }
+      };
+      const rows = D.getElementById('rows'), fold = D.getElementById('fold');
+      walk(rows);
+      walk(fold);
+      const sameOrigin = (a, path) => a.getAttribute('href') === path && a.href === window.origin + path && new URL(a.href).origin === window.origin;
+      const items = rows.querySelectorAll(':scope > li.row');
+      if (items.length !== doc.rows.length) fails.push('drew ' + items.length + ' rows of ' + doc.rows.length);
+      doc.rows.forEach((r, i) => {
+        const li = items[i];
+        if (!li) return;
+        const links = li.querySelectorAll('a');
+        const a = links[0];
+        if (links.length !== 1 || li.children.length !== 1 || li.children[0] !== a) { fails.push(r.thread + ': not one link'); return; }
+        if (!/^\/t\/[A-Za-z0-9._-]+\/[0-9a-f]+$/.test(a.getAttribute('href')) || !sameOrigin(a, '/t/' + r.account + '/' + r.thread))
+          fails.push(r.thread + ': its link is ' + a.getAttribute('href') + ' (' + a.href + ')');
+        const one = (sel) => Array.from(a.children).filter((c) => c.matches(sel));
+        const text = (sel, want, what) => {
+          const els = one(sel);
+          if (want === null) { if (els.length) fails.push(r.thread + ': drew ' + what); return; }
+          if (els.length !== 1 || els[0].textContent !== want) fails.push(r.thread + ': ' + what + ' reads ' + JSON.stringify(els.map((e) => e.textContent)));
+        };
+        text('.authors', r.authors, 'authors');
+        text('.subject', r.subject, 'subject');
+        text('.snip', r.snip === '' ? null : r.snip, 'snip');
+        const why = r.sec === 'now' && r.why;
+        text('.why', why ? (r.why.kind ? r.why.kind + ' · ' : '') + r.why.by : null, 'why');
+        if (why && one('.why')[0] && one('.why')[0].classList.contains('mine') !== r.why.mine) fails.push(r.thread + ': why mine is wrong');
+        const subj = one('.subject')[0];
+        if (subj && Array.from(subj.children).filter((c) => c.tagName === 'SPAN').length !== 1) fails.push(r.thread + ': subject is not one span');
+      });
+      const folds = fold.querySelectorAll(':scope > a');
+      if (folds.length !== doc.fold.length) fails.push('drew ' + folds.length + ' folds of ' + doc.fold.length);
+      doc.fold.forEach((fo, i) => {
+        const a = folds[i];
+        if (!a) return;
+        if (!sameOrigin(a, fo.href)) fails.push(fo.view + ': its link is ' + a.getAttribute('href'));
+        const who = a.querySelectorAll('.who');
+        if (who.length !== 1 || who[0].textContent !== fo.authors) fails.push(fo.view + ': authors read ' + (who[0] && JSON.stringify(who[0].textContent)));
+      });
+      const whys = rows.querySelectorAll('.why').length;
+      if (whys !== doc.rows.filter((r) => r.sec === 'now' && r.why).length) fails.push(whys + ' why lines');
+
+      // The javascript: snapshot drew nothing at all.
+      for (const k of ['refused-rows', 'refused-fold']) if (D.getElementById(k).childNodes.length) fails.push(k + ' holds ' + D.getElementById(k).innerHTML.slice(0, 120));
+      // The whole document: its two scripts and nothing of the strings'.
+      const scripts = Array.from(D.scripts).map((s) => s.getAttribute('src'));
+      if (scripts.join() !== '/web/static/shell-list.js,/testdata/hostile/shell-list-page.js') fails.push('scripts: ' + scripts.join());
+      const foreign = D.querySelectorAll('img, image, iframe, frame, object, embed, link, style, base, form, input, video, audio, source, picture, math, meta[http-equiv], noscript, marquee, details, isindex, keygen, template:not(#icons)');
+      if (foreign.length) fails.push('the document holds ' + Array.from(foreign).map((e) => e.tagName).join());
+      for (const e of D.querySelectorAll('*')) {
+        for (const a of e.attributes) if (/^on/i.test(a.name)) fails.push(e.tagName + ' has ' + a.name);
+        const h = e.getAttribute('href');
+        if (h !== null && !/^\/(t\/[A-Za-z0-9._-]+\/[0-9a-f]+|later|noise)$/.test(h)) fails.push(e.tagName + ' links to ' + h);
+      }
+      if (D.baseURI !== window.origin + src) fails.push('the base is ' + D.baseURI);
+      notes.push(items.length + ' rows, ' + folds.length + ' folds, ' + whys + ' why lines, ' + drawn + ' elements drawn; javascript: refused');
+    } catch (e) {
+      fails.push('harness error: ' + (e && e.stack || e));
+    } finally {
+      f.remove();
+    }
+    return { id, pass: fails.length === 0, fails, notes };
   }
 
   // workerChecks: the phone's two service workers, push (docs/phone.md

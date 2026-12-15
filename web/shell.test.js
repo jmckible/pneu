@@ -42,6 +42,7 @@ test('the scripts export their pure parts and nothing runs under node', () => {
   assert.equal(N, 1);
   assert.deepEqual(Object.keys(S).sort(), ['GONE', 'SHELL_NUMBER', 'UNREAD', 'decide', 'proof', 'readAnswer', 'snapshotText', 'workerGone']);
   assert.equal(Object.isFrozen(P), true);
+  assert.equal(P.STORE_MS, 5000);
 });
 
 test('the two shapes are read, and a session\'s carries the snapshot\'s hash', () => {
@@ -256,6 +257,12 @@ const goodText = (f) => {
   if (f) f(d);
   return JSON.stringify(d);
 };
+// rowFor is row as another thread's, the nth.
+const rowFor = (row, n) => {
+  const thread = (0x1000 + n).toString(16).padStart(16, '0');
+  const id = 'n' + n + '@y.example';
+  return { ...row, thread, url: '/t/' + row.account + '/' + thread, ids: [id], rest: [], msg: row.attn ? id : '' };
+};
 
 test('a snapshot as the server writes it validates, Go\'s escapes and the bounds\' edges included', () => {
   assert.deepEqual(P.snapshot(goodText()), goodDoc());
@@ -270,8 +277,18 @@ test('a snapshot as the server writes it validates, Go\'s escapes and the bounds
     '500 ids': (d) => { d.rows[0].ids = Array.from({ length: 499 }, (_, i) => 'i' + i); d.rows[0].ids.push(d.rows[0].msg); d.rows[0].rest = []; },
     '16 KiB of ids': (d) => { d.rows[0].ids = ['x'.repeat(16 * 1024 - 12), d.rows[0].msg]; d.rows[0].rest = []; },
     'msg of 1 KiB on a heavy row': (d) => { d.rows[2].msg = 'm'.repeat(1024); },
-    '50 rows': (d) => { while (d.rows.length < 50) d.rows.push({ ...d.rows[1] }); },
-    'not sectioned': (d) => { d.sections = false; d.rows.forEach((r) => { r.sec = ''; }); d.fold = []; },
+    '50 rows': (d) => { while (d.rows.length < 50) d.rows.push(rowFor(d.rows[1], d.rows.length)); },
+    'not sectioned': (d) => {
+      d.sections = false;
+      d.rows.forEach((r) => { Object.assign(r, { attn: '', by: '', msg: '', why: null, sec: '' }); });
+      d.fold = [];
+    },
+    'the widest dates a Date holds': (d) => { d.rows[0].ts = 8640000000000; d.rows[1].ts = -8640000000000; },
+    'a rule\'s verdict, mine': (d) => { d.rows[0].by = 'rule'; d.rows[0].why = { kind: 'bulk', by: 'your rule', mine: true }; },
+    'the user\'s verdict': (d) => { d.rows[0].by = 'user'; d.rows[0].why = { kind: '', by: 'you', mine: false }; },
+    'one fold': (d) => { d.fold = [d.fold[1]]; },
+    'a count in the thousands and millions': (d) => { d.fold[0].count = '1,000,000'; },
+    'astral text whole': (d) => { d.rows[0].subject = 'a 😀 b'; d.rows[0].ids = ['😀@x', d.rows[0].msg]; },
     'a failed account, its rows gone': (d) => { d.failed = ['work']; d.rows = d.rows.filter((r) => r.account !== 'work'); },
     'no rows': (d) => { d.rows = []; },
     'an account escaped in its url': (d) => { d.accounts.push('a.b_c-d'); d.rows[1].account = 'a.b_c-d'; d.rows[1].url = '/t/a.b_c-d/00000000000000ff'; },
@@ -297,7 +314,7 @@ test('one bad field rejects the whole snapshot', () => {
     'failed not an account': (d) => { d.failed = ['other']; },
     'sections a string': (d) => { d.sections = 'true'; },
     'rows not an array': (d) => { d.rows = {}; },
-    '51 rows': (d) => { while (d.rows.length < 51) d.rows.push({ ...d.rows[1] }); },
+    '51 rows': (d) => { while (d.rows.length < 51) d.rows.push(rowFor(d.rows[1], d.rows.length)); },
     'more a number': (d) => { d.more = 1; },
     'unsorted negative': (d) => { d.unsorted = -1; },
     'unsorted fractional': (d) => { d.unsorted = 1.5; },
@@ -331,6 +348,47 @@ test('one bad field rejects the whole snapshot', () => {
     'a row: attach 1': row((r) => { r.attach = 1; }),
     'a row: ts fractional': row((r) => { r.ts = 1.5; }),
     'a row: ts a string': row((r) => { r.ts = '1797000000'; }),
+    'a row: ts past what a Date holds': row((r) => { r.ts = 8640000000001; }),
+    'a row: ts before what a Date holds': row((r) => { r.ts = -8640000000001; }),
+    'a row: total 0': row((r) => { r.total = 0; }),
+    'a row: Now in Today': (d) => { d.rows[1].attn = 'now'; },
+    'a row: Today in Now': row((r) => { r.attn = 'today'; }),
+    'a row: an unsorted row in Now': (d) => { d.rows[3].sec = 'now'; },
+    'a row: Later in Inbox': (d) => { d.rows[1].attn = 'later'; },
+    'a row: Never in Inbox': (d) => { d.rows[1].attn = 'never'; },
+    'a row: sorted, not in sections': (d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; }); },
+    'a row: by none with a why': (d) => { d.rows[2].why = { kind: '', by: 'model', mine: false }; },
+    'a row: a decider without its why': row((r) => { r.why = null; }),
+    'a row: a model\'s verdict said as your rule\'s': row((r) => { r.why.by = 'your rule'; }),
+    'a row: a rule\'s verdict not mine': row((r) => { r.by = 'rule'; r.why = { kind: 'bulk', by: 'your rule', mine: false }; }),
+    'a row: the user\'s verdict mine': row((r) => { r.by = 'user'; r.why = { kind: '', by: 'you', mine: true }; }),
+    'a row: pneu\'s rule said as the model': (d) => { d.rows[1].why.by = 'model'; },
+    'a row: the same thread twice': (d) => { d.rows.push({ ...d.rows[1], ids: ['w9@y.example'], msg: 'w9@y.example' }); },
+    'a row: no ids, not heavy': (d) => { d.rows[3].ids = []; },
+    'a row: an id in ids and rest': row((r) => { r.rest = ['a1@x.example']; }),
+    'a row: an id twice in ids': row((r) => { r.ids = ['a2@x.example', 'a2@x.example']; }),
+    'a row: an empty id': row((r) => { r.rest = ['']; }),
+    'a row: an id with a control character': row((r) => { r.rest = ['a\u0007@x']; }),
+    'a row: an id with a C1 control': row((r) => { r.rest = ['a\u0085@x']; }),
+    'a row: an id a lone surrogate': row((r) => { r.rest = ['a\ud800@x']; }),
+    'a row: two ids whose halves pair across them': row((r) => {
+      r.ids = ['x'.repeat(16 * 1024 - 20) + '\ud83d', '\ude00' + 'y', r.msg]; r.rest = [];
+    }),
+    'a row: a subject with a lone surrogate': row((r) => { r.subject = 'a\udc00b'; }),
+    'a row: authors with a lone surrogate': row((r) => { r.authors = '\ud800'; }),
+    'a row: a snippet with a lone surrogate': row((r) => { r.snip = 'x\udbff'; }),
+    'a fold: authors with a lone surrogate': fold((f) => { f.authors = '\udc00'; }),
+    'a row: rest over 500 with ids': row((r) => { r.rest = Array.from({ length: 500 }, (_, i) => 'r' + i); }),
+    'a row: rest past 16 KiB with ids': row((r) => { r.rest = ['r'.repeat(16 * 1024)]; }),
+    'a fold: a count of 0': fold((f) => { f.count = '0'; }),
+    'a fold: a count 01': fold((f) => { f.count = '01'; }),
+    'a fold: a count 000': fold((f) => { f.count = '000'; }),
+    'a fold: a count 0,123': fold((f) => { f.count = '0,123'; }),
+    'a fold: noise before later': (d) => { d.fold.reverse(); },
+    'a fold: without sections': (d) => {
+      d.sections = false;
+      d.rows.forEach((r) => { Object.assign(r, { attn: '', by: '', msg: '', why: null, sec: '' }); });
+    },
     'a row: a level the server lacks': row((r) => { r.attn = 'urgent'; }),
     'a row: no level, a decider': row((r) => { r.attn = ''; r.msg = ''; r.why = null; }),
     'a row: no level, a msg': row((r) => { r.attn = ''; r.by = ''; r.why = null; }),
@@ -425,29 +483,52 @@ test('dates are shortDate\'s: the time today, the month and day this year, the n
   assert.equal(P.shortDate(Date.UTC(2026, 11, 14, 3, 0) / 1000, now), 'Dec 13');
 });
 
-test('the line under the title says the copy\'s state in a few words', () => {
+test('the line under the title says what the latest check-in found and when the rows were last proved', () => {
   const now = new Date(2026, 11, 14, 15, 0).getTime();
-  const line = (s) => P.syncLine({ copy: 'stored', at: now, status: 'ok', unsaved: false, erased: false, ...s }, now);
+  const line = (s) => P.syncLine({ copy: 'stored', at: now, status: 'ok', stored: true, saved: true, erase: null, ...s }, now);
   const rows = [
     [{ copy: 'none', status: 'checking' }, 'Nothing is saved on this phone yet. It needs a connection.'],
     [{ copy: 'none', status: 'offline' }, 'Nothing is saved on this phone, and there is no connection.'],
     [{ copy: 'none', status: 'failed' }, "Nothing is saved on this phone yet · couldn't check"],
     [{ copy: 'none', status: 'ok' }, 'Nothing is saved on this phone yet.'],
-    [{ copy: 'none', erased: true }, 'Nothing is saved on this phone.'],
+    [{ copy: 'none', erase: 'erased' }, 'Nothing is saved on this phone.'],
+    [{ copy: 'none', erase: 'erased', status: 'offline' }, 'Nothing is saved on this phone.'],
+    [{ copy: 'stored', erase: 'erasing' }, "Erasing this phone's copy…"],
+    [{ copy: 'stored', erase: 'failed' }, 'Saved copy from 3:00 PM'],
     [{ copy: 'proved' }, 'Updated just now'],
+    [{ copy: 'proved', status: 'checking' }, 'Updated just now'],
     [{ copy: 'proved', at: now - 60000 }, 'Updated 1 minute ago'],
     [{ copy: 'proved', at: now - 59 * 60000 }, 'Updated 59 minutes ago'],
     [{ copy: 'proved', at: now - 3600000 }, 'Updated 1 hour ago'],
     [{ copy: 'proved', at: now - 5 * 3600000 }, 'Updated 5 hours ago'],
     [{ copy: 'proved', at: now - 2 * DAY }, 'Updated Dec 12'],
-    [{ copy: 'proved', unsaved: true }, 'Updated just now · not saved on this phone'],
-    [{ copy: 'memory' }, 'Not saved on this phone'],
+    [{ copy: 'proved', at: now - 60000, status: 'offline' }, 'Updated 1 minute ago · no connection'],
+    [{ copy: 'proved', status: 'failed' }, "Updated just now · couldn't check"],
+    [{ copy: 'proved', stored: false, saved: false }, 'Updated just now · not saved on this phone'],
+    [{ copy: 'proved', stored: true, saved: false }, "Updated just now · couldn't save"],
+    [{ copy: 'memory', stored: false, saved: false }, 'Not saved on this phone'],
+    [{ copy: 'memory', stored: false, saved: false, status: 'offline' }, 'Not saved on this phone · no connection'],
     [{ copy: 'stored', status: 'checking', at: new Date(2026, 11, 14, 9, 5).getTime() }, 'Checking · saved copy from 9:05 AM'],
     [{ copy: 'stored', status: 'offline', at: new Date(2026, 11, 12, 9, 5).getTime() }, 'Saved copy from Dec 12 · no connection'],
     [{ copy: 'stored', status: 'failed' }, "Saved copy from 3:00 PM · couldn't check"],
     [{ copy: 'stored', status: 'ok' }, 'Saved copy from 3:00 PM'],
   ];
   for (const [s, want] of rows) assert.equal(line(s), want, JSON.stringify(s));
+});
+
+test('sameRecord: the same bytes, proof and sum, or none for none, or no record for none', () => {
+  const t = goodText();
+  const r = { text: t, proved: 5, sum: sha(t) };
+  assert.equal(P.sameRecord({ ...r }, r), true);
+  assert.equal(P.sameRecord(undefined, undefined), true);
+  assert.equal(P.sameRecord({ ...r, proved: 6 }, r), false);
+  assert.equal(P.sameRecord({ ...r, text: t + ' ' }, r), false);
+  assert.equal(P.sameRecord({ ...r, sum: 'b'.repeat(64) }, r), false);
+  assert.equal(P.sameRecord(undefined, r), false);
+  assert.equal(P.sameRecord(r, undefined), false);
+  assert.equal(P.sameRecord('junk', undefined), false);
+  assert.equal(P.sameRecord('junk', { x: 1 }), true);
+  assert.equal(P.sameRecord(r, { x: 1 }), false);
 });
 
 // ---- the whole script, in a page of fakes ----------------------------------
@@ -458,14 +539,19 @@ const PUSH_SCOPE = ORIGIN + '/phone/push/';
 const CHECKIN_INIT = { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: {} };
 const PROBE_INIT = { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: { 'Service-Worker': 'script' } };
 const SNAPSHOT_INIT = CHECKIN_INIT;
-// The phone's clock in the tests that set one: 3 PM on 2026-12-14, here.
+// The phone's clock: 3 PM on 2026-12-14, here, unless a test moves it.
 const NOW = new Date(2026, 11, 14, 15, 0).getTime();
+const STORE_MS = 5000;
+const FETCH_MS = 20000;
 
 function deferred() {
   let resolve, reject;
   const promise = new Promise((a, b) => { resolve = a; reject = b; });
   return { promise, resolve, reject };
 }
+
+// never is a hold nothing releases.
+const never = () => new Promise(() => {});
 
 // once is a hook that acts on its first call alone.
 function once(f) {
@@ -474,11 +560,28 @@ function once(f) {
 }
 
 async function flush() {
-  for (let i = 0; i < 300; i++) await new Promise((r) => setImmediate(r));
+  for (let i = 0; i < 1500; i++) await new Promise((r) => setImmediate(r));
+}
+
+// advance moves the phone's clock on by ms, firing each timer that falls
+// due in the order of its time, and settling after each.
+async function advance(st, ms) {
+  const end = st.clock + ms;
+  for (;;) {
+    await flush();
+    st.timers.sort((a, b) => a.due - b.due || a.id - b.id);
+    const t = st.timers[0];
+    if (!t || t.due > end) break;
+    st.timers.shift();
+    st.clock = t.due;
+    t.f();
+  }
+  st.clock = end;
+  await flush();
 }
 
 // An answer as the fake server gives one: from pneu (Pneu-Instance) unless
-// instance is null.
+// instance is null. length overrides Content-Length (null: none sent).
 const answer = (status, ctype, text, over = {}) => ({ status, ctype, body: text, instance: 'i1', ...over });
 const sessionAnswer = (mark, oldest = 1, snapshot = '') =>
   answer(200, 'application/json', `{"version":1,"session":true,"reset":"${mark}","oldest":${oldest},"snapshot":"${snapshot}"}`);
@@ -493,18 +596,20 @@ function defaultServer(st, url) {
   return answer(404, 'text/plain', 'not found');
 }
 
-// phone is what outlives one launch: the registrations, Cache Storage, the
-// copy's database, the server, the clock, and a log of every effect in
-// order (st.log). Hooks (st.hooks) hold or change one kind of call: each
-// is called with the call and returns undefined for the default.
-// registerSlot is the slot a registration register() makes holds its
-// worker in. snap is the snapshot the server would send (none: null),
-// clock the phone's time in ms (undefined: the real one).
+// phone is what outlives one launch, shared by every document launched on
+// it: the registrations, Cache Storage, the copy's database (st.idb, as
+// committed, and the transactions live on it), the server, the clock and
+// its timers, and a log of every effect in order (st.log). Hooks
+// (st.hooks) hold or change one kind of call: each is called with the
+// call and returns undefined for the default. registerSlot is the slot a
+// registration register() makes holds its worker in. snap is the
+// snapshot the server would send (none: null), clock the phone's time in
+// ms.
 function phone(over = {}) {
   const st = {
     mark: M, standalone: true, referrer: '', controller: true, registerSlot: 'active',
     caches: new Set(['pneu-shell-v1']), regs: [], idb: new Map([['reset', M]]), dbExists: true,
-    log: [], hooks: {}, server: defaultServer, snap: null, clock: undefined, ...over,
+    log: [], hooks: {}, server: defaultServer, snap: null, clock: NOW, timers: [], txs: [], read: {}, ...over,
   };
   if (!over.regs) st.regs = [registration(st, '/phone/app/', '/phone/app/worker.js'), registration(st, '/phone/push/', '/phone/push/worker.js')];
   return st;
@@ -559,6 +664,137 @@ test.afterEach(() => {
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', fold: 'nav', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button' };
 const HIDDEN_IDS = ['list', 'note', 'erase', 'ask'];
 const ICONS = ['now', 'inbox', 'later', 'noise', 'starred', 'attach'];
+// The attributes the scripts may set, each with the values it may take:
+// on an element (shell-list.js's rows and folds, shell.js's own
+// elements) and on the root. A class is made of the list's names alone.
+const CLASSES = ['row', 'unread', 'flagged', 'attach', 'sec', 'nm', 'authors', 'count', 'date', 'subject', 'snip', 'why', 'mine', 'who', 'n', 'sr-only'];
+const ATTRS = {
+  class: (v) => v.split(' ').every((c) => CLASSES.includes(c)),
+  'data-sec': (v) => ['now', 'today'].includes(v),
+  'data-attn': (v) => ['now', 'today'].includes(v),
+  'data-fold': (v) => ['later', 'noise'].includes(v),
+  href: (v) => /^\/t\/[A-Za-z0-9._-]+\/[0-9a-f]+$/.test(v) || v === '/later' || v === '/noise',
+  datetime: (v) => /^[-+]?\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v),
+  hidden: (v) => v === '',
+  'data-sections': (v) => v === '',
+  'data-empty': (v) => v === '',
+};
+const ROOT_ATTRS = {
+  'data-admitted': (v) => v === '',
+  'data-checkin': (v) => v === 'current',
+  'data-copy': (v) => v === 'proved' || v === 'stored',
+  'data-sync': (v) => ['checking', 'ok', 'offline', 'failed'].includes(v),
+  'data-loading': (v) => v === '',
+  'data-scrolled': (v) => v === '',
+};
+
+// The copy's database as IndexedDB runs one, shared by the documents of
+// one phone. Transactions run as their scopes allow: a readwrite one only
+// once every transaction made before it has finished, a readonly one
+// beside others. A transaction is active while the task that made it
+// runs and while a request's success is dispatched, and a request made
+// outside that throws. Requests run one at a time, each in a step of its
+// own, against the transaction's own view: st.hooks.request(op, key,
+// mode, req) can hold one (a promise) or fail it alone ('fail': its
+// error, then the transaction's, then the abort). Then the commit:
+// st.hooks.tx(mode, ops) can hold it, or end it in 'fail' (an error, then
+// the abort) or 'abort' (the abort alone, no error); an abort() before
+// then ends it, and one during or after it throws. Values are structured
+// clones, in and out. Writes reach st.idb only on completion.
+function database(st, L, misuse, guarded) {
+  const later = () => new Promise((r) => setImmediate(r));
+  const named = (name, what) => Object.assign(new Error(what), { name });
+  function schedule() {
+    st.txs.forEach((tx, i) => {
+      if (tx.started) return;
+      if (st.txs.slice(0, i).some((e) => e.mode === 'readwrite' || tx.mode === 'readwrite')) return;
+      tx.started = true;
+      tx.go();
+    });
+  }
+  function finish(tx) {
+    tx.state = 'finished';
+    st.txs = st.txs.filter((t) => t !== tx);
+    schedule();
+  }
+  return {
+    close() {},
+    createObjectStore(name) { misuse(name === 'meta', 'store ' + name); st.log.push('create meta'); },
+    transaction(name, mode) {
+      misuse(name === 'meta', 'store ' + name, Error);
+      misuse(mode === 'readonly' || mode === 'readwrite', 'mode ' + mode);
+      const tx = { mode, error: null, state: 'active', started: false, aborted: false, requests: [] };
+      const request = (op, key, value) => {
+        misuse(tx.state === 'active', 'a ' + op + ' outside its transaction\'s active time', Error);
+        if (op !== 'get' && mode !== 'readwrite') throw named('ReadOnlyError', 'a ' + op + ' in a readonly transaction');
+        const req = { result: undefined, error: null, op, key, value: value === undefined ? undefined : structuredClone(value) };
+        tx.requests.push(req);
+        return req;
+      };
+      const store = {
+        get(k) { return request('get', k); },
+        put(v, k) { return request('put', k, v); },
+        delete(k) { return request('delete', k); },
+      };
+      tx.objectStore = (n) => {
+        misuse(n === 'meta', 'store ' + n, Error);
+        return store;
+      };
+      const end = (error) => {
+        finish(tx);
+        tx.error = error || null;
+        if (error && tx.onerror) guarded(tx.onerror)();
+        if (tx.onabort) guarded(tx.onabort)();
+      };
+      tx.abort = () => {
+        if (tx.state === 'committing' || tx.state === 'finished') throw named('InvalidStateError', 'the transaction has ended');
+        tx.aborted = true;
+        st.log.push('abort ' + mode);
+        finish(tx);
+        setImmediate(() => { if (tx.onabort) guarded(tx.onabort)(); });
+      };
+      tx.go = async () => {
+        await later();
+        const view = new Map(st.idb);
+        for (let i = 0; i < tx.requests.length; i++) {
+          if (tx.aborted) return;
+          const req = tx.requests[i];
+          const outcome = st.hooks.request ? await st.hooks.request(req.op, req.key, mode, req) : undefined;
+          if (tx.aborted) return;
+          if (outcome === 'fail') {
+            req.error = named('UnknownError', 'the request failed');
+            if (req.onerror) guarded(req.onerror)();
+            end(req.error);
+            return;
+          }
+          if (req.op === 'get') req.result = structuredClone(view.get(req.key));
+          if (req.op === 'put') { view.set(req.key, structuredClone(req.value)); req.result = req.key; }
+          if (req.op === 'delete') view.delete(req.key);
+          tx.state = 'active';
+          if (req.onsuccess) guarded(req.onsuccess)();
+          tx.state = 'inactive';
+          await later();
+        }
+        if (tx.aborted) return;
+        tx.state = 'committing';
+        const outcome = st.hooks.tx ? await st.hooks.tx(mode, tx.requests.map((r) => [r.op, r.key, r.value, r])) : undefined;
+        if (outcome === 'fail') return end(named('UnknownError', 'the transaction failed'));
+        if (outcome === 'abort') return end(null);
+        for (const r of tx.requests) {
+          if (r.op === 'put') st.idb.set(r.key, structuredClone(r.value));
+          if (r.op === 'delete') st.idb.delete(r.key);
+          if (r.op !== 'get') st.log.push(r.op + ' ' + r.key);
+        }
+        finish(tx);
+        if (tx.oncomplete) guarded(tx.oncomplete)();
+      };
+      st.txs.push(tx);
+      setImmediate(() => { if (tx.state === 'active') tx.state = 'inactive'; });
+      schedule();
+      return tx;
+    },
+  };
+}
 
 // launch runs the whole script (shell-list.js, then shell.js, as the
 // document loads them) as an admitted Home Screen launch (unless st says
@@ -567,7 +803,7 @@ function launch(st, opts = {}) {
   const attrs = new Map();
   const docOn = {};
   const winOn = {};
-  const L = { fetches: [], frames: [], sw: [], swOn: {}, moves: [], idbOpens: 0, errors: [], created: [], attrs, docOn, winOn, errorsExpected: false };
+  const L = { fetches: [], signals: [], frames: [], sw: [], swOn: {}, moves: [], idbOpens: 0, errors: [], created: [], attrs, docOn, winOn, errorsExpected: false };
   L.expectErrors = () => { L.errorsExpected = true; };
   pages.push(L);
   // misuse records a call no browser would accept, or one the scripts
@@ -586,9 +822,10 @@ function launch(st, opts = {}) {
     addEventListener(t, f) { (winOn[t] ||= []).push(f); },
     scrollTo(x, y) { this.scrollY = y; },
   };
-  // An element as far as the scripts may use one: attributes, children,
-  // text, clones and click listeners. Markup never goes in: every way of
-  // parsing a string as HTML is a misuse.
+  // An element as far as the scripts may use one: the attributes in
+  // ATTRS with their values, children, text, clones and click listeners.
+  // Markup never goes in: every way of parsing a string as HTML, a URL
+  // set as a property and an attribute not in ATTRS are each a misuse.
   class El {
     constructor(tag) {
       this.tagName = tag.toUpperCase();
@@ -598,7 +835,8 @@ function launch(st, opts = {}) {
       this.on = {};
     }
     setAttribute(k, v) {
-      misuse(typeof k === 'string' && !/^on/i.test(k) && !['style', 'srcdoc', 'src'].includes(k.toLowerCase()), 'setAttribute ' + k);
+      misuse(typeof k === 'string' && Object.hasOwn(ATTRS, k), 'setAttribute ' + k);
+      misuse(ATTRS[k](String(v)), 'setAttribute ' + k + ' to ' + JSON.stringify(String(v)));
       this.attrs.set(k, String(v));
     }
     getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
@@ -610,11 +848,11 @@ function launch(st, opts = {}) {
       return c;
     }
     replaceChildren(...a) {
-      misuse(a.length === 0, 'replaceChildren with nodes');
-      this.children = [];
+      misuse(a.every((c) => c instanceof El), 'replaceChildren with something not an element');
+      this.children = a;
       this.text = '';
       // A list emptied is a page that shrinks: the browser's scroll goes.
-      if (this === byId.rows) win.scrollY = 0;
+      if (this === byId.rows && a.length === 0) win.scrollY = 0;
     }
     get textContent() { return this.text + this.children.map((c) => c.textContent).join(''); }
     set textContent(v) { this.children = []; this.text = String(v); }
@@ -644,6 +882,12 @@ function launch(st, opts = {}) {
       return out;
     }
   }
+  for (const p of ['href', 'src', 'action', 'formAction', 'srcdoc', 'ping', 'target', 'title', 'id', 'style', 'dataset', 'className']) {
+    Object.defineProperty(El.prototype, p, {
+      get() { return misuse(false, p + ' read'); },
+      set(v) { misuse(false, p + ' set'); },
+    });
+  }
   const byId = {};
   for (const [id, tag] of Object.entries(ELEMENT_IDS)) {
     byId[id] = new El(tag);
@@ -666,7 +910,10 @@ function launch(st, opts = {}) {
     visibilityState: opts.hidden ? 'hidden' : 'visible',
     referrer: st.referrer,
     documentElement: {
-      setAttribute(k, v) { attrs.set(k, String(v)); },
+      setAttribute(k, v) {
+        misuse(typeof k === 'string' && Object.hasOwn(ROOT_ATTRS, k) && ROOT_ATTRS[k](String(v)), 'the root\'s ' + k);
+        attrs.set(k, String(v));
+      },
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
       removeAttribute(k) { attrs.delete(k); },
       hasAttribute(k) { return attrs.has(k); },
@@ -675,6 +922,7 @@ function launch(st, opts = {}) {
     getElementById(id) { return byId[id] || null; },
     createElement(tag) {
       L.created.push(tag);
+      if (st.hooks.create) st.hooks.create(tag);
       return new El(tag);
     },
     write() { misuse(false, 'document.write'); },
@@ -713,87 +961,19 @@ function launch(st, opts = {}) {
       return Promise.resolve(h !== undefined ? h : st.caches.delete(name));
     },
   };
-  // The copy's database as IndexedDB runs one: a write in a readonly
-  // transaction throws; a transaction's requests succeed first, each
-  // request's result set then, and the transaction completes after, the
-  // hook st.hooks.tx(mode, ops) able to hold it between or end it in
-  // 'fail' (a request's error: the transaction's error, then its abort)
-  // or 'abort' (aborted after its requests succeeded: abort alone, no
-  // error); its writes reach st.idb only on completion.
-  function database() {
-    return {
-      close() {},
-      createObjectStore(name) { misuse(name === 'meta', 'store ' + name); st.log.push('create meta'); },
-      transaction(name, mode) {
-        misuse(name === 'meta', 'store ' + name, Error);
-        misuse(mode === 'readonly' || mode === 'readwrite', 'mode ' + mode);
-        const tx = { mode, error: null };
-        const ops = [];
-        tx.objectStore = (n) => {
-          misuse(n === 'meta', 'store ' + n, Error);
-          const request = (op, k, v) => {
-            if (op !== 'get' && mode !== 'readwrite') {
-              const e = new Error('a ' + op + ' in a readonly transaction');
-              e.name = 'ReadOnlyError';
-              throw e;
-            }
-            const req = { result: undefined, error: null, op, key: k };
-            ops.push([op, k, v, req]);
-            return req;
-          };
-          return {
-            get(k) { return request('get', k); },
-            put(v, k) { return request('put', k, v); },
-            delete(k) { return request('delete', k); },
-          };
-        };
-        // One transaction at a time, in the order they were made, as
-        // IndexedDB runs transactions whose scopes overlap.
-        const body = async () => {
-          const view = new Map(st.idb);
-          for (const [op, k, v, req] of ops) {
-            if (op === 'get') req.result = view.get(k);
-            if (op === 'put') { view.set(k, v); req.result = k; }
-            if (op === 'delete') view.delete(k);
-            if (req.onsuccess) guarded(req.onsuccess)();
-          }
-          // Requests made from a request's success are the transaction's
-          // too: the loop above has taken them in.
-          const outcome = st.hooks.tx && await st.hooks.tx(mode, ops);
-          if (outcome === 'fail') {
-            tx.error = new Error('the transaction failed');
-            if (tx.onerror) guarded(tx.onerror)();
-            if (tx.onabort) guarded(tx.onabort)();
-            return;
-          }
-          if (outcome === 'abort') {
-            if (tx.onabort) guarded(tx.onabort)();
-            return;
-          }
-          for (const [op, k, v] of ops) {
-            if (op === 'put') st.idb.set(k, v);
-            if (op === 'delete') st.idb.delete(k);
-            if (op !== 'get') st.log.push(op + ' ' + k);
-          }
-          if (tx.oncomplete) guarded(tx.oncomplete)();
-        };
-        st.txq = (st.txq || Promise.resolve()).then(() => new Promise((done) => setImmediate(() => body().then(done, done))));
-        return tx;
-      },
-    };
-  }
   const indexedDB = {
     open(name, version) {
       misuse(name === 'pneu-local' && version === 1, 'open ' + name + ' ' + version);
       L.idbOpens++;
       const req = { result: undefined, error: null };
-      setImmediate(() => {
-        if (st.hooks.open && st.hooks.open() === 'fail') {
+      setImmediate(async () => {
+        const outcome = st.hooks.open ? await st.hooks.open() : undefined;
+        if (outcome === 'fail') {
           req.error = new Error('the database could not be opened');
           if (req.onerror) guarded(req.onerror)();
           return;
         }
-        req.result = database();
+        req.result = database(st, L, misuse, guarded);
         if (!st.dbExists) {
           st.dbExists = true;
           guarded(req.onupgradeneeded)();
@@ -803,18 +983,52 @@ function launch(st, opts = {}) {
       return req;
     },
   };
+  // fetch answers from st.server, honouring the request's AbortSignal at
+  // every step. A body is read through its stream in 64 KiB chunks (each
+  // counted in st.read by URL), st.hooks.body(url) able to hold or fail
+  // it after its headers have come.
+  const aborted = () => Object.assign(new Error('the fetch was aborted'), { name: 'AbortError' });
   function fetch(url, init) {
     if (st.hooks.fetchThrow && st.hooks.fetchThrow(url)) throw new TypeError('refused at once');
-    L.fetches.push({ url, init });
-    return Promise.resolve(st.server(st, url, init)).then((a) => {
+    const { signal, ...rest } = init || {};
+    misuse(signal instanceof AbortSignal, 'a fetch without a signal');
+    L.fetches.push({ url, init: rest });
+    L.signals.push(signal);
+    const watch = (p) => new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(aborted());
+      signal.addEventListener('abort', () => reject(aborted()), { once: true });
+      p.then(resolve, reject);
+    });
+    return watch(Promise.resolve(st.server(st, url, init)).then((a) => {
       if (a === 'throw') throw new TypeError('Load failed');
-      const h = { 'content-type': a.ctype ?? null, 'pneu-instance': a.instance ?? null };
+      const bytes = a.bytes ? new Uint8Array(a.bytes) : new TextEncoder().encode(a.body ?? '');
+      const length = a.length !== undefined ? a.length : String(bytes.length);
+      const h = { 'content-type': a.ctype ?? null, 'pneu-instance': a.instance ?? null, 'content-length': length };
+      let off = 0, held = false;
+      const reader = {
+        read() {
+          return watch((async () => {
+            if (!held) {
+              held = true;
+              const o = st.hooks.body ? await st.hooks.body(url) : undefined;
+              if (o === 'fail') throw new TypeError('the body failed');
+            }
+            if (off >= bytes.length) return { done: true, value: undefined };
+            const value = bytes.slice(off, off + 65536);
+            off += value.byteLength;
+            st.read[url] = (st.read[url] || 0) + value.byteLength;
+            return { done: false, value };
+          })());
+        },
+        cancel() { return Promise.resolve(); },
+      };
       return {
         type: a.type ?? 'basic', redirected: !!a.redirected, status: a.status ?? 200,
         headers: { get(k) { return h[k.toLowerCase()] ?? null; } },
-        async arrayBuffer() { return a.bytes ? new Uint8Array(a.bytes).buffer : new TextEncoder().encode(a.body ?? '').buffer; },
+        body: { getReader() { return reader; } },
+        arrayBuffer() { return misuse(false, 'a body read whole'); },
       };
-    });
+    }));
   }
   const location = {
     origin: ORIGIN,
@@ -822,21 +1036,48 @@ function launch(st, opts = {}) {
     replace(u) { L.moves.push('replace ' + u); st.log.push('replace ' + u); },
   };
   const navigator = { standalone: st.standalone, serviceWorker: sw };
-  // The phone's clock, and SHA-256 that answers within a flush.
+  // The phone's clock, which every Date follows, and its timers: one of
+  // no delay runs as the next task, a longer one when advance() brings
+  // the clock to it.
   class PhoneDate extends Date {
-    static now() { return st.clock !== undefined ? st.clock : Date.now(); }
+    constructor(...a) {
+      if (a.length === 0) super(st.clock);
+      else super(...a);
+    }
+    static now() { return st.clock; }
   }
+  st.timerID ||= 0;
+  const setTimeoutFake = (f, ms) => {
+    const id = ++st.timerID;
+    const g = guarded(f);
+    if (!(ms > 0)) setImmediate(() => { if (!st.cleared?.has(id)) g(); });
+    else st.timers.push({ id, due: st.clock + ms, f: g });
+    return id;
+  };
+  const clearTimeoutFake = (id) => {
+    (st.cleared ||= new Set()).add(id);
+    st.timers = st.timers.filter((t) => t.id !== id);
+  };
+  // SHA-256 that answers at once, unless st.hooks.digest holds or fails it.
   const crypto = {
     subtle: {
       digest(alg, data) {
         misuse(alg === 'SHA-256' && data instanceof Uint8Array, 'digest ' + alg);
-        return Promise.resolve(new Uint8Array(createHash('sha256').update(data).digest()).buffer);
+        const sum = new Uint8Array(createHash('sha256').update(data).digest()).buffer;
+        const h = st.hooks.digest && st.hooks.digest(data);
+        return Promise.resolve(h).then((o) => {
+          if (o === 'fail') throw new Error('the digest failed');
+          return sum;
+        });
       },
     },
   };
-  const run = vm.runInThisContext('(function (window, document, navigator, location, caches, indexedDB, fetch, requestAnimationFrame, setTimeout, TextDecoder, URL, Date, crypto) {\n' +
+  const run = vm.runInThisContext('(function (window, document, navigator, location, caches, indexedDB, fetch, requestAnimationFrame, setTimeout, clearTimeout, TextDecoder, URL, Date, crypto) {\n' +
     (opts.listSrc ?? LIST_SRC) + '\n' + (opts.src || SRC) + '\n})');
-  run(win, doc, navigator, location, caches, indexedDB, fetch, (f) => { L.frames.push(f); }, (f) => setImmediate(guarded(f)), TextDecoder, URL, PhoneDate, crypto);
+  L.setTimeout = setTimeoutFake;
+  L.clearTimeout = clearTimeoutFake;
+  L.Date = PhoneDate;
+  run(win, doc, navigator, location, caches, indexedDB, fetch, (f) => { L.frames.push(f); }, setTimeoutFake, clearTimeoutFake, TextDecoder, URL, PhoneDate, crypto);
 
   const fire = (list, ev) => {
     for (const f of list || []) guarded(f)(ev);
@@ -847,10 +1088,12 @@ function launch(st, opts = {}) {
   L.pageshow = (persisted) => fire(winOn.pageshow, { persisted });
   L.touch = (type, n) => fire(winOn[type], { touches: { length: n } });
   L.controllerchange = () => fire([L.swOn.controllerchange], {});
+  L.loaded = () => { doc.readyState = 'interactive'; fire(docOn.DOMContentLoaded, {}); };
   L.checkin = () => attrs.get('data-checkin') ?? null;
   L.checkins = () => L.fetches.filter((f) => f.url === '/phone/checkin').length;
   L.snapshots = () => L.fetches.filter((f) => f.url === '/phone/snapshot').length;
   L.copy = () => attrs.get('data-copy') ?? null;
+  L.sync = () => attrs.get('data-sync') ?? null;
   L.text = (id) => byId[id].textContent;
   L.shown = (id) => !byId[id].hasAttribute('hidden');
   L.click = (id) => byId[id].click();
@@ -879,7 +1122,6 @@ async function launched(st, opts) {
   await flush();
   return L;
 }
-
 // retired: the copy, the shell's registration, its caches and the recorded
 // mark gone, the push registration and any other cache kept, the rows
 // gone, and one move, to /.
@@ -1558,13 +1800,19 @@ test('a copy past its 7 days, dated ahead, or not its own sum is erased before i
     assert.equal(L.created.length, 0, name);
     assert.equal(L.copy(), null, name);
   }
-  // A read that fails erases nothing, and draws nothing as current.
+  // A read that fails erases nothing and draws nothing of the store: the
+  // mark unread too, the page isn't current, and the server's snapshot is
+  // drawn from memory, proved by its own answer and saved nowhere.
   const st = withCopy(SNAP, NOW - DAY, { snap: SNAP });
   st.hooks.tx = (mode) => (mode === 'readonly' ? 'fail' : undefined);
   const L = await launched(st);
   assert.equal(st.log.includes('delete copy'), false);
   assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW - DAY));
-  assert.notEqual(L.copy(), 'stored');
+  assert.equal(L.copy(), 'proved');
+  assert.equal(L.checkin(), null);
+  assert.equal(L.snapshots(), 1);
+  assert.equal(L.text('launch'), 'Updated just now · not saved on this phone');
+  assert.equal(L.shown('erase'), false);
 });
 
 test('an expired copy another window replaced before the erase is not erased', async () => {
@@ -1621,8 +1869,11 @@ test('a mark is recorded only under the erase generation the refresh read, and a
   assert.equal(st.idb.has('copy'), true);
   L.click('erase');
   L.click('erase-yes');
-  assert.deepEqual(L.rows(), []);
+  // The rows stay until the erase is done, and the line says it is under way.
+  assert.equal(L.text('launch'), "Erasing this phone's copy…");
+  assert.equal(L.shown('erase'), false);
   await flush();
+  assert.deepEqual(L.rows(), []);
   held.resolve();
   await flush();
   assert.equal(st.idb.has('copy'), false);
@@ -1630,13 +1881,19 @@ test('a mark is recorded only under the erase generation the refresh read, and a
   assert.deepEqual(L.rows(), []);
   assert.equal(L.text('launch'), 'Nothing is saved on this phone.');
   assert.equal(L.shown('erase'), false);
+  // It still checks in on a return, so a reset reaches it; it fetches and
+  // stores nothing, and says what the check-in found.
   L.show();
-  L.pageshow(true);
   await flush();
-  assert.equal(L.checkins(), 1);
+  assert.equal(L.checkins(), 2);
+  assert.equal(L.snapshots(), 1);
+  assert.equal(puts(st), 0);
+  assert.equal(L.checkin(), 'current');
+  assert.equal(L.sync(), 'ok');
+  assert.equal(L.text('launch'), 'Nothing is saved on this phone.');
 });
 
-test('a copy another window proved after this refresh began is not overwritten by this one\'s older fetch', async () => {
+test('a copy another window stored after this refresh read the store is not overwritten by this one\'s fetch', async () => {
   const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
   const held = deferred();
   st.server = (s, url) => (url === '/phone/snapshot' ? held.promise.then(() => defaultServer(s, url)) : defaultServer(s, url));
@@ -1703,6 +1960,7 @@ test('new rows wait for a finger to lift, and keep the scroll position', async (
   assert.equal(L.subjects()[0], 'Dinner Friday?');
   assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
   L.touch('touchend', 0);
+  await flush();
   assert.equal(L.subjects()[0], 'Dinner Saturday?');
   assert.equal(L.copy(), 'proved');
   assert.equal(L.win.scrollY, 300);
@@ -1719,4 +1977,894 @@ test('the dates follow the phone\'s clock on each return', async () => {
   const later = L.byId.rows.all((e) => e.tagName === 'TIME').map((e) => e.textContent);
   assert.notDeepEqual(first, later);
   assert.deepEqual(later, [1797000000, 1796900000, 1796800000, 1796700000].map((ts) => P.shortDate(ts, st.clock)));
+});
+
+// ---- the harness's own rules ------------------------------------------------------
+
+test('the fake store keeps IndexedDB\'s rules: clones, overlapping reads, the active time, one request failing alone', async () => {
+  const st = phone();
+  const errors = [];
+  const misuse = (ok, what, E = TypeError) => { if (!ok) { const e = new E(what); errors.push(e); throw e; } };
+  const db = database(st, { errors }, misuse, (f) => f);
+  // Two readonly transactions run side by side: the second's request
+  // succeeds while the first's commit is held.
+  const held = deferred();
+  st.hooks.tx = once(() => held.promise);
+  const a = db.transaction('meta', 'readonly');
+  const ga = a.objectStore('meta').get('reset');
+  const b = db.transaction('meta', 'readonly');
+  const gb = b.objectStore('meta').get('reset');
+  let bDone = false;
+  b.oncomplete = () => { bDone = true; };
+  await flush();
+  assert.equal(bDone, true);
+  assert.equal(gb.result, M);
+  // A readwrite one waits for the held reader.
+  const w = db.transaction('meta', 'readwrite');
+  const obj = { n: 1 };
+  w.objectStore('meta').put(obj, 'copy');
+  obj.n = 2;
+  let wDone = false;
+  w.oncomplete = () => { wDone = true; };
+  await flush();
+  assert.equal(wDone, false);
+  held.resolve();
+  await flush();
+  assert.equal(wDone, true);
+  assert.equal(ga.result, M);
+  // What was put is a clone taken at the put, and what is read another.
+  assert.deepEqual(st.idb.get('copy'), { n: 1 });
+  const r = db.transaction('meta', 'readonly');
+  const g = r.objectStore('meta').get('copy');
+  await flush();
+  assert.deepEqual(g.result, { n: 1 });
+  assert.notEqual(g.result, st.idb.get('copy'));
+  // A request after the active time throws.
+  assert.throws(() => r.objectStore('meta').get('copy'));
+  assert.equal(errors.length, 1);
+  // One request fails alone: the transaction aborts with its error, and
+  // nothing of it lands.
+  st.hooks.request = (op, key) => (key === 'erase' ? 'fail' : undefined);
+  const f = db.transaction('meta', 'readwrite');
+  const s = f.objectStore('meta');
+  s.put('x', 'reset');
+  const e = s.get('erase');
+  let failed = null;
+  f.onabort = () => { failed = f.error; };
+  await flush();
+  assert.equal(failed && failed.name, 'UnknownError');
+  assert.equal(e.error && e.error.name, 'UnknownError');
+  assert.equal(st.idb.get('reset'), M);
+  // abort() ends a transaction before its commit, and throws after.
+  st.hooks = {};
+  const x = db.transaction('meta', 'readwrite');
+  x.objectStore('meta').put('y', 'reset');
+  x.abort();
+  await flush();
+  assert.equal(st.idb.get('reset'), M);
+  assert.throws(() => x.abort(), /ended/);
+});
+
+test('timers fire in the order of their delay on the phone\'s clock, and a Date made bare reads it', async () => {
+  const st = phone({ standalone: false });
+  const L = launch(st);
+  assert.deepEqual(L.fetches, []);
+  const seen = [];
+  L.setTimeout(() => seen.push(['b', L.Date.now(), new L.Date().getTime()]), 2000);
+  L.setTimeout(() => seen.push(['a', L.Date.now(), new L.Date().getTime()]), 1000);
+  const gone = L.setTimeout(() => seen.push(['c']), 1500);
+  L.clearTimeout(gone);
+  await advance(st, 1999);
+  assert.deepEqual(seen, [['a', NOW + 1000, NOW + 1000]]);
+  await advance(st, 1);
+  assert.deepEqual(seen, [['a', NOW + 1000, NOW + 1000], ['b', NOW + 2000, NOW + 2000]]);
+  assert.equal(new L.Date(5).getTime(), 5);
+});
+
+// ---- the 7 days, without the store -----------------------------------------------
+
+test('rows past their 7 days leave the screen on a return whatever the store does, and the erase is tried again', async () => {
+  for (const [name, move] of Object.entries({
+    'eight days on': (st) => { st.clock = NOW + 8 * DAY; },
+    'the clock a year back': (st) => { st.clock = NOW - 365 * DAY; },
+  })) {
+    for (const [how, fail] of Object.entries({
+      'the read fails': (mode) => (mode === 'readonly' ? 'fail' : undefined),
+      'the erase aborts': (mode, ops) => (ops.some((o) => o[0] === 'delete' && o[1] === 'copy') ? 'abort' : undefined),
+    })) {
+      const what = name + ', ' + how;
+      const st = withCopy(SNAP, NOW, { snap: SNAP });
+      const L = await launched(st);
+      assert.equal(L.copy(), 'proved', what);
+      move(st);
+      st.server = () => 'throw';
+      st.hooks.tx = fail;
+      L.show();
+      await flush();
+      assert.deepEqual(L.rows(), [], what);
+      assert.equal(L.copy(), null, what);
+      assert.equal(L.shown('erase'), false, what);
+      assert.equal(L.text('launch'), 'Nothing is saved on this phone, and there is no connection.', what);
+      assert.equal(st.idb.has('copy'), true, what);
+      // The store answers again: the next return erases it.
+      st.hooks = {};
+      L.show();
+      await flush();
+      assert.equal(st.idb.has('copy'), false, what);
+      assert.deepEqual(effects(st).filter((e) => ERASE.includes(e)), ERASE, what);
+    }
+  }
+});
+
+test('rows held only in memory leave after their 7 days too', async () => {
+  const st = phone({ snap: SNAP });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  const L = await launched(st);
+  assert.equal(L.copy(), 'proved');
+  assert.equal(L.subjects().length, 4);
+  st.clock = NOW + 7 * DAY + 1;
+  st.server = () => 'throw';
+  L.show();
+  await flush();
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.copy(), null);
+});
+
+test('a replacement past its 7 days when the finger lifts is dropped, and so are the rows under it', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const L = launch(st);
+  await flush();
+  L.touch('touchstart', 1);
+  L.frame();
+  await flush();
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  assert.equal(L.subjects()[0], 'Dinner Friday?');
+  st.clock = NOW + 8 * DAY;
+  L.touch('touchend', 0);
+  await flush();
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.copy(), null);
+});
+
+// ---- everything drawn under its generation ------------------------------------
+
+const PARTIAL = goodText((d) => { d.failed = ['work']; d.rows = d.rows.filter((r) => r.account !== 'work'); });
+
+// another launches a second document on st, which stores and draws snap
+// and then erases it: the generation moves.
+async function eraseElsewhere(st, snap) {
+  const keep = st.server;
+  st.server = (s, url) => (url === '/phone/checkin' ? sessionAnswer(s.mark, 1, sha(snap)) : url === '/phone/snapshot' ? snapshotAnswer(snap) : defaultServer(s, url));
+  const B = await launched(st);
+  assert.equal(B.copy(), 'proved');
+  B.click('erase');
+  B.click('erase-yes');
+  await flush();
+  assert.equal(B.text('launch'), 'Nothing is saved on this phone.');
+  st.server = keep;
+  return B;
+}
+
+test('a partial snapshot that lands after another document\'s erase is not drawn', async () => {
+  const st = phone({ snap: PARTIAL });
+  const held = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/snapshot' && n++ === 0 ? held.promise.then(() => snapshotAnswer(PARTIAL)) : defaultServer(s, url));
+  const A = await launched(st);
+  assert.equal(A.snapshots(), 1);
+  await eraseElsewhere(st, SNAP);
+  assert.equal(st.idb.get('erase'), 1);
+  held.resolve();
+  await flush();
+  assert.deepEqual(A.rows(), []);
+  assert.equal(A.copy(), null);
+  assert.equal(A.text('note'), '');
+});
+
+test('a snapshot whose write aborts after another document\'s erase is not drawn from memory', async () => {
+  const st = phone({ snap: SNAP2 });
+  const held = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/snapshot' && n++ === 0 ? held.promise.then(() => snapshotAnswer(SNAP2)) : defaultServer(s, url));
+  const A = await launched(st);
+  await eraseElsewhere(st, SNAP);
+  st.hooks.tx = (mode, ops) => (mode === 'readwrite' && ops.some((o) => o[0] === 'get' && o[1] === 'copy') ? 'abort' : undefined);
+  held.resolve();
+  await flush();
+  assert.deepEqual(A.rows(), []);
+  assert.equal(A.copy(), null);
+  assert.equal(st.idb.has('copy'), false);
+  // With the store answering nothing at all, a fetched snapshot is drawn
+  // from memory: the store can't say the generation moved.
+  const st2 = phone({ snap: SNAP2 });
+  st2.hooks.open = () => 'fail';
+  const C = await launched(st2);
+  assert.equal(C.copy(), 'proved');
+  assert.equal(C.subjects()[0], 'Dinner Saturday?');
+  assert.equal(C.text('launch'), 'Updated just now · not saved on this phone');
+});
+
+test('a replacement waiting under a finger is dropped when another document erased before it lifts', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const A = launch(st);
+  await flush();
+  A.touch('touchstart', 1);
+  A.frame();
+  await flush();
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  assert.equal(A.subjects()[0], 'Dinner Friday?');
+  await eraseElsewhere(st, SNAP2);
+  A.touch('touchend', 0);
+  await flush();
+  assert.deepEqual(A.rows(), []);
+  assert.equal(A.copy(), null);
+});
+
+test('a return that finds the generation moved drops what waits under the finger', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const A = launch(st);
+  await flush();
+  A.touch('touchstart', 1);
+  A.frame();
+  await flush();
+  await eraseElsewhere(st, SNAP2);
+  st.server = () => 'throw';
+  A.show();
+  await flush();
+  assert.deepEqual(A.rows(), []);
+  A.touch('touchend', 0);
+  await flush();
+  assert.deepEqual(A.rows(), []);
+  assert.equal(A.copy(), null);
+});
+
+test('rows held in memory leave when a return finds another document erased', async () => {
+  const st = phone({ snap: SNAP2 });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  const A = await launched(st);
+  assert.equal(A.text('launch'), 'Updated just now · not saved on this phone');
+  st.hooks = {};
+  await eraseElsewhere(st, SNAP);
+  st.server = () => 'throw';
+  A.show();
+  await flush();
+  assert.deepEqual(A.rows(), []);
+  assert.equal(A.copy(), null);
+});
+
+// ---- nothing waits for ever ---------------------------------------------------
+
+test('a store that never answers is given up after its bound, and the first check-in goes out then', async () => {
+  const st = withCopy(SNAP, NOW - DAY, { snap: SNAP });
+  st.hooks.request = once(() => never());
+  const L = launch(st);
+  await flush();
+  assert.equal(L.attrs.has('data-loading'), true);
+  L.frame();
+  await flush();
+  assert.equal(L.checkins(), 0);
+  // The second's reveal shows the list, and recovers nothing.
+  await advance(st, 1000);
+  assert.equal(L.attrs.has('data-loading'), false);
+  assert.equal(L.checkins(), 0);
+  await advance(st, STORE_MS - 1000);
+  assert.equal(st.log.includes('abort readonly'), true);
+  assert.equal(L.checkins(), 1);
+  assert.equal(L.copy(), 'proved');
+});
+
+test('a check-in that never answers is aborted after its bound, and the next return checks in', async () => {
+  const st = withCopy(SNAP, NOW - DAY, { snap: SNAP });
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/checkin' && n++ === 0 ? never() : defaultServer(s, url));
+  const L = await launched(st);
+  assert.equal(L.sync(), 'checking');
+  L.show();
+  await flush();
+  assert.equal(L.checkins(), 1);
+  await advance(st, FETCH_MS);
+  assert.equal(L.signals[0].aborted, true);
+  assert.equal(L.checkins(), 2);
+  assert.equal(L.copy(), 'proved');
+});
+
+test('a snapshot whose body stops after its headers is aborted after its bound, and says no connection', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  st.hooks.body = (url) => (url === '/phone/snapshot' ? never() : undefined);
+  const L = await launched(st);
+  assert.equal(L.sync(), 'checking');
+  await advance(st, FETCH_MS);
+  assert.equal(L.sync(), 'offline');
+  assert.equal(L.copy(), 'stored');
+  assert.equal(L.text('launch'), 'Saved copy from 2:00 PM · no connection');
+  st.hooks = {};
+  L.show();
+  await flush();
+  assert.equal(L.checkins(), 2);
+  assert.equal(L.copy(), 'proved');
+});
+
+test('a digest that never ends is given up after its bound', async () => {
+  const st = phone({ snap: SNAP });
+  st.hooks.digest = () => never();
+  const L = await launched(st);
+  assert.equal(L.sync(), 'checking');
+  await advance(st, STORE_MS);
+  assert.equal(L.sync(), 'failed');
+  assert.equal(st.idb.has('copy'), false);
+  assert.equal(L.text('launch'), "Nothing is saved on this phone yet · couldn't check");
+  st.hooks = {};
+  L.show();
+  await flush();
+  assert.equal(L.copy(), 'proved');
+});
+
+test('a write held past its bound is aborted, and its late end changes nothing', async () => {
+  const st = phone({ idb: new Map(), dbExists: false, snap: SNAP });
+  const held = deferred();
+  st.hooks.request = (op, key) => (op === 'put' && key === 'reset' ? held.promise : undefined);
+  const L = await launched(st);
+  await advance(st, STORE_MS);
+  assert.equal(st.log.includes('abort readwrite'), true);
+  assert.equal(L.checkin(), null);
+  assert.equal(L.sync(), 'ok');
+  assert.equal(L.copy(), 'proved');
+  assert.equal(L.text('launch'), 'Updated just now · not saved on this phone');
+  held.resolve();
+  await flush();
+  assert.equal(st.idb.has('reset'), false);
+  assert.equal(L.checkin(), null);
+});
+
+// ---- Erase against a refresh in flight -------------------------------------------
+
+test('Erase aborts the refresh\'s write still open before its own transaction, and runs once', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const held = deferred();
+  st.hooks.request = (op, key, mode) => (mode === 'readwrite' && op === 'put' && key === 'copy' ? held.promise : undefined);
+  const L = await launched(st);
+  assert.equal(L.snapshots(), 1);
+  L.click('erase');
+  L.click('erase-yes');
+  L.click('erase-yes');
+  await flush();
+  held.resolve();
+  await flush();
+  assert.deepEqual(effects(st), ERASE);
+  assert.ok(st.log.indexOf('abort readwrite') < st.log.indexOf('delete copy'));
+  assert.equal(st.idb.has('copy'), false);
+  assert.equal(st.idb.get('erase'), 1);
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.text('launch'), 'Nothing is saved on this phone.');
+});
+
+test('a write already committing when Erase comes lands first, and the erase takes it away', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const held = deferred();
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? held.promise : undefined);
+  const L = await launched(st);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  held.resolve();
+  await flush();
+  assert.deepEqual(effects(st), ['put copy', ...ERASE]);
+  assert.equal(st.idb.has('copy'), false);
+  assert.deepEqual(L.rows(), []);
+});
+
+test('a check-in answered after Erase still retires, or says what it found, and fetches no snapshot', async () => {
+  for (const [name, a] of Object.entries({
+    'another mark': sessionAnswer('a1b2c3d4e5f60718.4', 1, sha(SNAP2)),
+    'no session': answer(200, 'application/json', '{"version":1,"session":false}'),
+    'current': sessionAnswer(M, 1, sha(SNAP2)),
+  })) {
+    const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+    const held = deferred();
+    let n = 0;
+    st.server = (s, url) => (url === '/phone/checkin' && n++ === 0 ? held.promise.then(() => a) : defaultServer(s, url));
+    const L = await launched(st);
+    L.click('erase');
+    L.click('erase-yes');
+    await flush();
+    assert.equal(st.idb.get('erase'), 1, name);
+    held.resolve();
+    await flush();
+    assert.equal(L.snapshots(), 0, name);
+    assert.equal(puts(st), 0, name);
+    if (name === 'current') {
+      assert.equal(L.checkin(), 'current', name);
+      assert.equal(L.sync(), 'ok', name);
+      assert.equal(st.idb.get('reset'), M, name);
+      assert.deepEqual(L.moves, [], name);
+    } else {
+      assertRetired(st, L);
+    }
+  }
+});
+
+test('a rollback found after Erase retires: the worker script is asked, nothing else', async () => {
+  const st = withCopy(SNAP, NOW - 3600000);
+  const held = deferred();
+  st.server = (s, url) => (url === '/phone/checkin' ? held.promise.then(() => answer(404, 'text/plain', 'no')) : answer(404, 'text/plain', 'no'));
+  const L = await launched(st);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  held.resolve();
+  await flush();
+  assert.deepEqual(L.fetches.map((f) => f.url), ['/phone/checkin', '/phone/app/worker.js']);
+  assertRetired(st, L);
+});
+
+// ---- one storage-failure path ------------------------------------------------------
+
+test('whichever of the copy read, the mark read and the mark write fails, the page isn\'t current and draws the snapshot from memory', async () => {
+  const cases = {
+    'the mark\'s write aborts after its request succeeded': (st) => {
+      st.idb = new Map();
+      st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'reset') ? 'abort' : undefined);
+    },
+    'the mark\'s read fails, the copy\'s read doesn\'t': (st) => {
+      st.hooks.request = (op, key, mode) => (op === 'get' && key === 'reset' && mode === 'readonly' ? 'fail' : undefined);
+    },
+    'the copy\'s read fails, the mark is absent': (st) => {
+      st.idb = new Map();
+      st.hooks.request = (op, key, mode) => (op === 'get' && key === 'copy' && mode === 'readonly' ? 'fail' : undefined);
+    },
+    'the database never opens': (st) => { st.hooks.open = () => 'fail'; },
+  };
+  for (const [name, setup] of Object.entries(cases)) {
+    const st = phone({ snap: SNAP });
+    setup(st);
+    const L = await launched(st);
+    assert.equal(L.checkin(), null, name);
+    assert.equal(L.snapshots(), 1, name);
+    assert.equal(L.subjects().length, 4, name);
+    assert.equal(L.copy(), 'proved', name);
+    assert.equal(L.sync(), 'ok', name);
+    assert.equal(L.text('launch'), 'Updated just now · not saved on this phone', name);
+    assert.equal(st.idb.has('copy'), false, name);
+  }
+});
+
+// ---- drawn whole or not at all -------------------------------------------------------
+
+test('rows that won\'t build are their own failure: nothing stored, nothing changed on the screen, nothing proved', async () => {
+  let st = phone({ snap: SNAP });
+  st.hooks.create = (tag) => { if (tag === 'time') throw new Error('no'); };
+  let L = await launched(st);
+  assert.equal(st.idb.has('copy'), false);
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.copy(), null);
+  assert.equal(L.sync(), 'failed');
+  assert.equal(L.text('launch'), "Nothing is saved on this phone yet · couldn't check");
+
+  st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  L = launch(st);
+  await flush();
+  st.hooks.create = (tag) => { if (tag === 'time') throw new Error('no'); };
+  L.frame();
+  await flush();
+  assert.equal(L.subjects()[0], 'Dinner Friday?');
+  assert.equal(L.copy(), 'stored');
+  assert.equal(L.sync(), 'failed');
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW - 3600000));
+});
+
+test('a ts a Date can\'t hold refuses the snapshot whole', async () => {
+  const bad = goodText((d) => { d.rows[1].ts = 8640000000001; });
+  const st = phone({ snap: bad });
+  const L = await launched(st);
+  assert.equal(L.snapshots(), 1);
+  assert.equal(st.idb.has('copy'), false);
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.sync(), 'failed');
+});
+
+// ---- what another document wrote ---------------------------------------------
+
+test('expiry never erases a copy another document renewed meanwhile, the same bytes included', async () => {
+  const st = phone({ idb: new Map([['reset', M], ['copy', rec(SNAP, NOW - 7 * DAY + 1000)]]), snap: SNAP });
+  const checkin = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/checkin' && n++ === 0 ? checkin.promise.then(() => defaultServer(s, url)) : defaultServer(s, url));
+  // B shows the copy, its check-in out.
+  const B = await launched(st);
+  assert.equal(B.copy(), 'stored');
+  // A reads the copy, and its read is held until the copy is past its days.
+  const read = deferred();
+  st.hooks.tx = once((mode) => (mode === 'readonly' ? read.promise : undefined));
+  const A = launch(st);
+  await flush();
+  st.clock += 2000;
+  checkin.resolve();
+  await flush();
+  read.resolve();
+  await flush();
+  // B renewed it first: A finds it fresh, and erases nothing.
+  assert.equal(B.copy(), 'proved');
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW + 2000));
+  assert.equal(st.log.includes('delete copy'), false);
+  assert.equal(A.subjects().length, 4);
+  assert.equal(A.copy(), 'stored');
+});
+
+test('which write landed last decides, never the phone\'s clock: a copy proved a minute ahead is replaced', async () => {
+  const st = withCopy(SNAP, NOW + 60000, { snap: SNAP2 });
+  const L = await launched(st);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  assert.equal(L.subjects()[0], 'Dinner Saturday?');
+  assert.equal(L.copy(), 'proved');
+});
+
+test('a copy another document stored in the same millisecond is not overwritten by an older fetch', async () => {
+  const SNAP3 = goodText((d) => { d.rows[0].subject = 'Dinner Sunday?'; });
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const held = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/snapshot' && n++ === 0 ? held.promise.then(() => snapshotAnswer(SNAP2)) : defaultServer(s, url));
+  const A = await launched(st);
+  st.snap = SNAP3;
+  const B = await launched(st);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP3, NOW));
+  held.resolve();
+  await flush();
+  assert.equal(puts(st), 1);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP3, NOW));
+  assert.equal(A.subjects()[0], 'Dinner Sunday?');
+  assert.equal(A.copy(), 'stored');
+  assert.equal(B.copy(), 'proved');
+});
+
+test('a copy another document stored that is the one just fetched is drawn proved', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const held = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/snapshot' && n++ === 0 ? held.promise.then(() => snapshotAnswer(SNAP2)) : defaultServer(s, url));
+  const A = await launched(st);
+  await launched(st);
+  held.resolve();
+  await flush();
+  assert.equal(puts(st), 1);
+  assert.equal(A.subjects()[0], 'Dinner Saturday?');
+  assert.equal(A.copy(), 'proved');
+});
+
+// ---- writes against another document -------------------------------------------------------------
+
+test('a renewal never writes over a copy another document stored after this one read it', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const held = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/checkin' && n++ === 0 ? held.promise.then(() => sessionAnswer(M, 1, sha(SNAP))) : defaultServer(s, url));
+  const A = await launched(st);
+  st.snap = SNAP2;
+  await launched(st);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  held.resolve();
+  await flush();
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  assert.equal(A.subjects()[0], 'Dinner Saturday?');
+  assert.equal(A.copy(), 'stored');
+});
+
+test('neither a renewal nor a copy is written after another document\'s erase', async () => {
+  // The renewal: the check-in answers after the erase.
+  let st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  let held = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/checkin' && n++ === 0 ? held.promise.then(() => defaultServer(s, url)) : defaultServer(s, url));
+  let A = await launched(st);
+  await eraseElsewhere(st, SNAP);
+  held.resolve();
+  await flush();
+  assert.equal(st.idb.has('copy'), false);
+  assert.deepEqual(A.rows(), []);
+  assert.equal(A.copy(), null);
+  // The copy: the snapshot answers after it.
+  st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  held = deferred();
+  n = 0;
+  st.server = (s, url) => (url === '/phone/snapshot' && n++ === 0 ? held.promise.then(() => snapshotAnswer(SNAP2)) : defaultServer(s, url));
+  A = await launched(st);
+  await eraseElsewhere(st, SNAP);
+  const before = puts(st);
+  held.resolve();
+  await flush();
+  assert.equal(puts(st), before);
+  assert.equal(st.idb.has('copy'), false);
+  assert.deepEqual(A.rows(), []);
+});
+
+// ---- refreshes, returns and fingers -------------------------------------------------------------------
+
+test('no second refresh starts while the snapshot is out', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const held = deferred();
+  let n = 0;
+  st.server = (s, url) => (url === '/phone/snapshot' && n++ === 0 ? held.promise.then(() => snapshotAnswer(SNAP2)) : defaultServer(s, url));
+  const L = await launched(st);
+  L.show();
+  L.pageshow(true);
+  await flush();
+  assert.equal(L.checkins(), 1);
+  held.resolve();
+  await flush();
+  assert.equal(L.checkins(), 2);
+  assert.equal(L.snapshots(), 1);
+});
+
+test('a return that finds the store empty takes the stored rows away', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const L = await launched(st);
+  assert.equal(L.subjects().length, 4);
+  st.idb.delete('copy');
+  st.server = () => 'throw';
+  L.show();
+  await flush();
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.copy(), null);
+});
+
+test('old rows are not proved while their replacement waits under a finger, nor after the hash moved', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const L = await launched(st);
+  assert.equal(L.copy(), 'proved');
+  st.snap = SNAP2;
+  L.touch('touchstart', 1);
+  L.show();
+  await flush();
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  assert.equal(L.subjects()[0], 'Dinner Friday?');
+  assert.equal(L.copy(), 'stored');
+  assert.equal(L.text('launch'), 'Saved copy from 3:00 PM');
+  L.touch('touchend', 0);
+  await flush();
+  assert.equal(L.subjects()[0], 'Dinner Saturday?');
+  assert.equal(L.copy(), 'proved');
+});
+
+test('a hash that moves unproves the rows shown, whatever the fetch then does', async () => {
+  for (const [name, a, line] of [
+    ['a 500', answer(500, 'text/plain', 'no'), "Saved copy from 3:00 PM · couldn't check"],
+    ['refused', 'throw', 'Saved copy from 3:00 PM · no connection'],
+    ['a body that won\'t validate', snapshotAnswer('{}'), "Saved copy from 3:00 PM · couldn't check"],
+  ]) {
+    const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+    const L = await launched(st);
+    assert.equal(L.copy(), 'proved', name);
+    st.snap = SNAP2;
+    st.server = (s, url) => (url === '/phone/snapshot' ? a : defaultServer(s, url));
+    L.show();
+    await flush();
+    assert.equal(L.copy(), 'stored', name);
+    assert.equal(L.text('launch'), line, name);
+  }
+  // No hash at all is no proof either.
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const L = await launched(st);
+  st.snap = null;
+  L.show();
+  await flush();
+  assert.equal(L.copy(), 'stored');
+  assert.equal(L.text('launch'), "Saved copy from 3:00 PM · couldn't check");
+  // No answer leaves the proof, and says so.
+  st.snap = SNAP;
+  L.show();
+  await flush();
+  assert.equal(L.copy(), 'proved');
+  st.server = () => 'throw';
+  L.show();
+  await flush();
+  assert.equal(L.copy(), 'proved');
+  assert.equal(L.text('launch'), 'Updated just now · no connection');
+});
+
+test('a renewal clears the accounts a partial snapshot couldn\'t read', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: PARTIAL });
+  const L = await launched(st);
+  assert.equal(L.text('note'), "Couldn't read work.");
+  assert.equal(L.shown('note'), true);
+  st.snap = SNAP;
+  L.show();
+  await flush();
+  assert.equal(L.copy(), 'proved');
+  assert.equal(L.text('note'), '');
+  assert.equal(L.shown('note'), false);
+});
+
+test('a valid snapshot is taken though mail changed between the check-in and the fetch', async () => {
+  const st = phone({ snap: SNAP });
+  st.server = (s, url) => (url === '/phone/snapshot' ? snapshotAnswer(SNAP2) : defaultServer(s, url));
+  const L = await launched(st);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  assert.equal(L.subjects()[0], 'Dinner Saturday?');
+  assert.equal(L.copy(), 'proved');
+});
+
+// ---- the line ----------------------------------------------------------------
+
+test('a renewal the store refuses keeps the rows proved and says it couldn\'t save', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  const L = await launched(st);
+  assert.equal(L.copy(), 'proved');
+  assert.equal(L.text('launch'), "Updated just now · couldn't save");
+  assert.equal(L.shown('erase'), true);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW - 3600000));
+});
+
+test('"Updated" is said again each minute while the page is visible', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const L = await launched(st);
+  assert.equal(L.text('launch'), 'Updated just now');
+  await advance(st, 60000);
+  assert.equal(L.text('launch'), 'Updated 1 minute ago');
+  await advance(st, 59 * 60000);
+  assert.equal(L.text('launch'), 'Updated 1 hour ago');
+  L.hide();
+  await advance(st, 3 * 3600000);
+  assert.equal(L.text('launch'), 'Updated 1 hour ago');
+  st.server = () => 'throw';
+  L.show();
+  await flush();
+  assert.equal(L.text('launch'), 'Updated 4 hours ago · no connection');
+  await advance(st, 3600000);
+  assert.equal(L.text('launch'), 'Updated 5 hours ago · no connection');
+});
+
+// ---- a failed Erase --------------------------------------------------------------
+
+test('a failed Erase says so, leaves the rows and the button, and can be tried again', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const L = await launched(st);
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete' && o[1] === 'copy') ? 'fail' : undefined);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  assert.equal(L.subjects().length, 4);
+  assert.equal(L.shown('erase'), true);
+  assert.equal(L.text('note'), "The saved copy couldn't be erased.");
+  assert.doesNotMatch(L.text('launch'), /Nothing/);
+  assert.equal(st.idb.has('copy'), true);
+  // Nothing is fetched, stored or renewed while it stands.
+  L.show();
+  await flush();
+  assert.equal(L.checkins(), 2);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW));
+  st.hooks = {};
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  assert.equal(st.idb.has('copy'), false);
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.text('note'), '');
+  assert.equal(L.text('launch'), 'Nothing is saved on this phone.');
+});
+
+// ---- what waits under a finger -------------------------------------------------------
+
+test('a partial snapshot never replaces a complete copy waiting under a finger', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: PARTIAL });
+  const L = launch(st);
+  L.touch('touchstart', 1);
+  await flush();
+  assert.deepEqual(L.rows(), []);
+  L.frame();
+  await flush();
+  assert.equal(L.snapshots(), 1);
+  L.touch('touchend', 0);
+  await flush();
+  assert.equal(L.subjects().length, 4);
+  assert.equal(L.copy(), 'stored');
+  assert.equal(L.text('note'), "Couldn't read work.");
+  assert.equal(L.shown('erase'), true);
+});
+
+test('a second refresh doesn\'t unprove a waiting replacement whose bytes still match', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const L = launch(st);
+  await flush();
+  L.touch('touchstart', 1);
+  L.frame();
+  await flush();
+  st.server = () => 'throw';
+  L.show();
+  await flush();
+  assert.equal(L.subjects()[0], 'Dinner Friday?');
+  L.touch('touchend', 0);
+  await flush();
+  assert.equal(L.subjects()[0], 'Dinner Saturday?');
+  assert.equal(L.copy(), 'proved');
+});
+
+test('a replacement is dropped when the store goes back to the rows shown', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP2 });
+  const A = launch(st);
+  await flush();
+  A.touch('touchstart', 1);
+  A.frame();
+  await flush();
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP2, NOW));
+  st.snap = SNAP;
+  const B = await launched(st);
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW));
+  assert.equal(B.copy(), 'proved');
+  st.server = () => 'throw';
+  A.show();
+  await flush();
+  A.touch('touchend', 0);
+  await flush();
+  assert.equal(A.subjects()[0], 'Dinner Friday?');
+  assert.equal(A.copy(), 'stored');
+});
+
+// ---- a return before show ----------------------------------------------------------
+
+test('a return before the page\'s elements exist is no check-in: the first goes out after show and a frame', async () => {
+  const st = withCopy(SNAP, NOW - DAY, { snap: SNAP });
+  const L = launch(st, { readyState: 'loading', hidden: true });
+  L.show();
+  L.pageshow(true);
+  L.frame();
+  await flush();
+  assert.equal(L.checkins(), 0);
+  L.loaded();
+  await flush();
+  assert.equal(L.copy(), 'stored');
+  L.frame();
+  await flush();
+  assert.equal(L.checkins(), 1);
+  assert.equal(L.copy(), 'proved');
+});
+
+// ---- a body read to its bound and no further ------------------------------------------
+
+test('a body past its bound is read no further than the bound, and one whose length says so not at all', async () => {
+  const big = SNAP + ' '.repeat((1 << 20) * 2);
+  let st = phone({ snap: SNAP });
+  st.server = (s, url) => (url === '/phone/snapshot' ? { ...snapshotAnswer(big), length: null } : defaultServer(s, url));
+  let L = await launched(st);
+  assert.equal(L.snapshots(), 1);
+  assert.ok(st.read['/phone/snapshot'] <= (1 << 20) + 65536, String(st.read['/phone/snapshot']));
+  assert.equal(L.signals[1].aborted, true);
+  assert.equal(st.idb.has('copy'), false);
+  assert.equal(L.sync(), 'failed');
+
+  st = phone({ snap: SNAP });
+  st.server = (s, url) => (url === '/phone/snapshot' ? snapshotAnswer(big) : defaultServer(s, url));
+  L = await launched(st);
+  assert.equal(st.read['/phone/snapshot'], undefined);
+  assert.equal(L.signals[1].aborted, true);
+  assert.equal(L.sync(), 'failed');
+  // A check-in's body is bounded the same way, at its own 512 bytes.
+  st = phone();
+  st.server = (s, url) => (url === '/phone/checkin' ? { ...sessionAnswer(M), body: '{' + ' '.repeat(1 << 16) + '}', length: null } : defaultServer(s, url));
+  L = await launched(st);
+  assert.ok(st.read['/phone/checkin'] <= 65536);
+  assert.equal(L.checkin(), null);
+});
+
+// ---- the text-only rule, as an allowlist ------------------------------------------------
+
+test('a URL set as a property, or an attribute the list doesn\'t name, fails the page', async () => {
+  const mutations = {
+    'a.href = r.subject': ["a.setAttribute('href', r.url);", "a.href = r.subject;"],
+    'li id from the subject': ["if (r.attn !== '') li.setAttribute('data-attn', r.attn);", "li.setAttribute('id', r.subject);"],
+    'a ping from the subject': ["a.setAttribute('href', r.url);", "a.setAttribute('href', r.url); a.setAttribute('ping', r.subject);"],
+    'a target from the snippet': ["a.setAttribute('href', r.url);", "a.setAttribute('href', r.url); a.setAttribute('target', r.snip);"],
+    'a title from the authors': ["a.setAttribute('href', r.url);", "a.setAttribute('href', r.url); a.setAttribute('title', r.authors);"],
+    'an aria-label from the subject': ["a.setAttribute('href', r.url);", "a.setAttribute('href', r.url); a.setAttribute('aria-label', r.subject);"],
+    'a class from the subject': ["var li = el('li', 'row'", "var li = el('li', r.subject + ' row'"],
+    'an href from the subject': ["a.setAttribute('href', r.url);", "a.setAttribute('href', r.subject);"],
+  };
+  for (const [name, [from, to]] of Object.entries(mutations)) {
+    const src = LIST_SRC.replace(from, to);
+    assert.notEqual(src, LIST_SRC, name);
+    const st = phone({ snap: SNAP });
+    const L = await launched(st, { listSrc: src });
+    L.expectErrors();
+    assert.notDeepEqual(L.errors, [], name);
+  }
 });

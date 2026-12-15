@@ -155,6 +155,11 @@ test('only the exact launch navigation and the listed files get respondWith; the
     ['https://other.example/phone/app/', {}],
     ['https://other.example/phone/app/shell.js?v=' + sha(JS), { mode: 'no-cors', destination: 'script' }],
     [ORIGIN + '/phone/notify/state', { mode: 'cors', destination: '' }],
+    // The shell's own requests, from the page the worker controls: they
+    // reach its fetch handler whatever their path, and pass because it
+    // returns before respondWith for anything not on its list.
+    [ORIGIN + '/phone/checkin', { mode: 'cors', destination: '' }],
+    [ORIGIN + '/phone/snapshot', { mode: 'cors', destination: '' }],
     [ORIGIN + '/tag', { method: 'POST', mode: 'cors', destination: '' }],
   ];
   for (const [u, over] of passed) {

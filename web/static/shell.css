@@ -25,11 +25,15 @@ body[data-phone] #mini {
   left: 0;
   right: 0;
   margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: content-box;
+  height: 44px;
   padding: env(safe-area-inset-top) 16px 0;
   font-size: var(--t-body);
-  line-height: 44px;
+  line-height: var(--lh-body);
   font-weight: 600;
-  text-align: center;
   background: var(--bg);
   border-bottom: 0.5px solid var(--sep);
   opacity: 0;
@@ -111,7 +115,6 @@ body[data-phone] main[data-sections] li.row[data-sec=now] { margin: 10px 14px 0;
 body[data-phone] main[data-sections] li.row[data-sec=now] > a { padding: 13px 16px 14px 34px; }
 body[data-phone] main[data-sections] li.row[data-sec=now]::after { display: none; }
 body[data-phone] main[data-sections] li.row[data-sec=now].unread::before { left: 14px; top: calc(13px + (var(--t-body) * var(--lh-body) - 10px) / 2); }
-body[data-phone] main[data-sections] li.row[data-sec=now] .authors { font-weight: 600; }
 body[data-phone] main[data-sections] li.row[data-sec=now] + li.sec { padding-top: 30px; }
 
 /* Later and Noise, folded into one inset card under the rows. */

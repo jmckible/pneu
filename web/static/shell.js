@@ -49,6 +49,9 @@
   var MAX_ANSWER = 512;
   var SNAPSHOT_MAX = 1 << 20;
   var GONE = 'gone';
+  // Each fetch, its body included, ends within this; past it the fetch is
+  // aborted and its late completion ignored.
+  var FETCH_MS = 20000;
   // A reset mark (checkin.go): a name for the pairing and its reset
   // count. The shell only ever compares one for equality.
   var MARK = /^[0-9a-f]{16}\.[0-9]{1,7}$/;
@@ -209,8 +212,8 @@
   // /) once, and only with no finger down: a touch in progress waits for
   // its end. Retiring drops a reload still waiting, and sets its own move
   // only once everything before it is done. A redraw of the rows waits
-  // for the finger the same way (present).
-  var fingers = 0, next = null, moving = false, waiting;
+  // for the finger the same way (present, release).
+  var fingers = 0, next = null, moving = false;
   function move() {
     if (!next || fingers > 0 || moving) return;
     moving = true;
@@ -218,7 +221,7 @@
   }
   function touches(e) {
     fingers = e.touches ? e.touches.length : 0;
-    if (fingers === 0 && waiting) present(waiting.copy, waiting.proved);
+    if (fingers === 0 && waiting) release(waiting);
     move();
   }
   ['touchstart', 'touchend', 'touchcancel'].forEach(function (t) {
@@ -251,22 +254,38 @@
 
   // ---- what is drawn ----------------------------------------------------------
 
-  // shown is the copy drawn: {text, doc, sum, stored (the store holds it),
-  // at (when it was last proved, ms), complete (no account failed)}, or
-  // null. proved: it was fetched, or matched the check-in's hash, in this
-  // load. status is what the latest check-in found (checking, offline,
-  // failed, ok); failed names the accounts a partial snapshot couldn't
-  // read, until something proves a copy. erased: this load erased the
-  // copy, and fetches and stores nothing more. epoch moves with every
-  // erase and retire, and a refresh begun under another writes and draws
-  // nothing. seenErase is the erase generation the latest read found.
-  var els = null, shown = null, proved = false, status = 'checking', failed = null, erased = false, eraseFailed = false, epoch = 0, seenErase = null;
+  // shown is the copy drawn: {text, doc, sum, complete (no account
+  // failed), stored (the store holds these bytes), at (when they were
+  // last proved, ms), saved (the store holds that proof), gen (the erase
+  // generation of the refresh that read or fetched it; null when the
+  // store couldn't say)}, or null. proved: the latest check-in's hash was
+  // its sum, or it was fetched since. waiting is a replacement held while
+  // a finger is down, {copy, ok}, reconciled as what is drawn is.
+  var els = null, shown = null, proved = false, waiting = null;
+  // status is what the latest check-in found: checking, offline, failed
+  // or ok. failed names the accounts a partial snapshot couldn't read,
+  // until a copy is proved. eraseState is this load's Erase: null,
+  // erasing, erased or failed; once one has begun the load fetches,
+  // stores and renews no copy, and still checks in and retires. epoch
+  // moves with every Erase and retire, and a refresh begun under another
+  // writes and draws no copy. seenErase is the erase generation the
+  // latest read of the store found.
+  var status = 'checking', failed = null, eraseState = null, asking = false, epoch = 0, seenErase = null;
 
-  function stored(c) {
-    return { text: c.text, doc: c.doc, sum: c.sum, stored: true, at: c.proved, complete: true };
+  function storedOf(c, gen) {
+    return { text: c.text, doc: c.doc, sum: c.sum, complete: true, stored: true, at: c.proved, saved: true, gen: gen };
   }
-  function memory(s, at) {
-    return { text: s.text, doc: s.doc, sum: s.sum, stored: false, at: at, complete: s.doc.failed.length === 0 };
+  function memoryOf(s, at, gen) {
+    return { text: s.text, doc: s.doc, sum: s.sum, complete: s.doc.failed.length === 0, stored: false, at: at, saved: false, gen: gen };
+  }
+
+  // target is what will be drawn once every finger is up.
+  function target() {
+    return waiting ? waiting.copy : shown;
+  }
+
+  function same(a, b) {
+    return a === b || !!a && !!b && a.sum === b.sum;
   }
 
   function say() {
@@ -275,48 +294,23 @@
     if (state === 'proved' || state === 'stored') root.setAttribute('data-copy', state);
     else root.removeAttribute('data-copy');
     root.setAttribute('data-sync', status);
-    var now = Date.now();
-    els.line.textContent = list.syncLine({ copy: state, at: shown ? shown.at : 0, status: status, unsaved: !!shown && !shown.stored, erased: erased }, now);
-    var note = eraseFailed ? "The saved copy couldn't be erased." : failed && failed.length ? "Couldn't read " + failed.join(', ') + '.' : '';
+    els.line.textContent = list.syncLine({ copy: state, at: shown ? shown.at : 0, saved: !!shown && shown.saved, stored: !!shown && shown.stored,
+      status: status, erase: eraseState }, Date.now());
+    var note = eraseState === 'failed' ? "The saved copy couldn't be erased." : failed && failed.length ? "Couldn't read " + failed.join(', ') + '.' : '';
     els.note.textContent = note;
     if (note) els.note.removeAttribute('hidden');
     else els.note.setAttribute('hidden', '');
-    if (shown && shown.stored && !erased) els.erase.removeAttribute('hidden');
+    if (shown && shown.stored && !asking && !retiring && eraseState !== 'erasing') els.erase.removeAttribute('hidden');
     else els.erase.setAttribute('hidden', '');
   }
 
-  function same(a, b) {
-    return a === b || !!a && !!b && a.sum === b.sum;
-  }
-
-  // present makes copy what is drawn, and ok whether it is proved: the
-  // two change together. A new set of rows waits for a finger to lift,
-  // and until then the old rows stay as they were, proved or not; a
-  // redraw keeps the scroll position.
-  function present(copy, ok) {
-    if (retiring) return;
-    if (same(copy, shown)) {
-      waiting = undefined;
-      shown = copy;
-      proved = ok;
-      say();
-      return;
-    }
-    if (fingers > 0) {
-      waiting = { copy: copy, proved: ok };
-      return;
-    }
-    waiting = undefined;
-    shown = copy;
-    proved = ok;
-    draw();
-    say();
-  }
-
-  function draw() {
+  // swap puts rows built off the document (pneuList.render) on the page
+  // in one step, keeping the scroll position.
+  function swap(built) {
     var y = window.scrollY;
     var doc = shown ? shown.doc : null;
-    list.draw(doc, els.rows, els.fold, Date.now());
+    els.rows.replaceChildren.apply(els.rows, built.rows);
+    els.fold.replaceChildren.apply(els.fold, built.fold);
     if (doc && doc.sections) els.main.setAttribute('data-sections', '');
     else els.main.removeAttribute('data-sections');
     if (!doc || doc.rows.length === 0) els.main.setAttribute('data-empty', '');
@@ -324,135 +318,287 @@
     if (window.scrollY !== y) window.scrollTo(0, y);
   }
 
-  // clear takes the rows away at once, a finger or not: what an erase or
-  // a retire removes isn't kept on the screen.
+  // paint draws copy, proved or not, once its rows are built: a copy
+  // whose rows won't build changes nothing on the screen.
+  function paint(copy, ok) {
+    if (!list.fresh(copy.at, Date.now())) return false;
+    var built;
+    try { built = list.render(copy.doc, Date.now()); } catch (e) { return false; }
+    waiting = null;
+    shown = copy;
+    proved = ok;
+    swap(built);
+    say();
+    return true;
+  }
+
+  // present makes copy what is drawn, and ok whether it is proved: the
+  // two change together. A new set of rows waits for every finger to
+  // lift, the old ones staying as they were, proved or not. The same
+  // bytes already drawn take the new proof at once, and stay stored if
+  // they were.
+  function present(copy, ok) {
+    if (retiring) return;
+    if (same(copy, shown)) {
+      if (!list.fresh(copy.at, Date.now())) return;
+      if (shown.stored && !copy.stored) {
+        copy = { text: copy.text, doc: copy.doc, sum: copy.sum, complete: copy.complete, stored: true, at: copy.at, saved: false, gen: copy.gen };
+      }
+      waiting = null;
+      shown = copy;
+      proved = ok;
+      say();
+      return;
+    }
+    if (fingers > 0) {
+      waiting = { copy: copy, ok: ok || !!waiting && same(copy, waiting.copy) && waiting.ok };
+      return;
+    }
+    paint(copy, ok);
+  }
+
+  // clear takes the rows away at once, a finger or not: what an erase, a
+  // retire or the 7 days remove isn't kept on the screen.
   function clear() {
-    waiting = undefined;
+    waiting = null;
     shown = null;
     proved = false;
-    if (els) draw();
+    if (els) swap({ rows: [], fold: [] });
     say();
+  }
+
+  // expire takes rows proved more than 7 days ago, or dated ahead, off
+  // the screen and out of waiting, by the phone's clock alone: a store
+  // that can't be read or erased keeps none of them drawn. The store's
+  // copy is erased at the next read that works.
+  function expire(now) {
+    if (waiting && !list.fresh(waiting.copy.at, now)) waiting = null;
+    if (shown && !list.fresh(shown.at, now)) clear();
+  }
+
+  // stands: the erase generation g, read now, is the one a copy read or
+  // fetched under gen was, as far as the page knows; a refresh that
+  // couldn't read the store has the generation the page saw last.
+  function stands(gen, g) {
+    var was = gen !== null ? gen : seenErase;
+    return was === null || g === was;
+  }
+
+  // confirm is whether gen still stands: 'same', 'moved', or 'unknown'
+  // when the store can't say.
+  function confirm(gen) {
+    return list.generation().then(function (g) {
+      return stands(gen, g) ? 'same' : 'moved';
+    }, function () { return 'unknown'; });
+  }
+
+  // release draws what waited under a finger once every finger is up,
+  // if its generation still stands where the store can say; one that
+  // doesn't is dropped, and the store read again for what it holds.
+  function release(w) {
+    confirm(w.copy.gen).then(function (how) {
+      if (waiting !== w || fingers > 0 || retiring) return;
+      expire(Date.now());
+      if (waiting !== w) return;
+      if (how === 'moved') {
+        waiting = null;
+        fly(function () { return refresh(false); });
+        return;
+      }
+      if (!paint(w.copy, w.ok)) waiting = null;
+    });
   }
 
   // ---- the copy -------------------------------------------------------------------
 
-  // examine reads the store at the start of a refresh: {at, copy}, at the
-  // erase generation, copy the stored copy when it is whole, complete,
-  // its own sum and inside its 7 days. Anything else stored is erased,
-  // unread, and the store read once more; a storage failure is {at:
-  // null}, and is never an erase.
+  // examine reads the store at the start of a refresh: {at, copy, raw},
+  // at the erase generation, copy the stored copy when it is whole,
+  // complete, its own sum and inside its 7 days, raw the value stored as
+  // read. Anything else stored is erased, unread, while the store still
+  // holds it (eraseIf), and the store read once more.
   function examine(again) {
     return list.read().then(function (got) {
       return list.judge(got.copy, Date.now()).then(function (j) {
-        if (!j.bad) return { at: got.erase, copy: j.copy || null };
-        if (!again) return { at: got.erase, copy: null };
-        return list.eraseIf(got.copy).then(function () { return examine(false); });
+        if (!j.bad) return { at: got.erase, copy: j.copy || null, raw: got.copy };
+        if (!again) return { at: got.erase, copy: null, raw: got.copy };
+        return list.eraseIf(got.copy, got.erase).then(function () { return examine(false); });
       });
     });
   }
 
-  // load is a refresh's first step: the store examined, and what it holds
-  // drawn when it isn't what is drawn (another window stored it), the
-  // rows gone when the store is empty under a stored copy or the erase
-  // generation moved.
+  // load is a refresh's first step: the store examined, and what it
+  // holds drawn when it is neither what is drawn nor what waits (another
+  // window stored it); the rows gone when the erase generation moved, or
+  // the store is empty under stored rows. A store that can't be read
+  // changes nothing drawn, and is {at: null}: never an erase.
   function load(ep) {
     return examine(true).then(function (r) {
-      if (ep !== epoch) return r;
+      if (ep !== epoch || retiring) return r;
       var moved = seenErase !== null && r.at !== seenErase;
       seenErase = r.at;
+      if (moved && (shown || waiting)) clear();
       if (r.copy) {
-        if (!same(r.copy, shown)) present(stored(r.copy), false);
-        else {
-          shown.stored = true;
-          shown.at = r.copy.proved;
+        var c = r.copy;
+        if (waiting && same(c, waiting.copy)) {
+          refreshed(waiting.copy, c, r.at);
+        } else if (shown && same(c, shown)) {
+          waiting = null;
+          refreshed(shown, c, r.at);
+        } else {
+          present(storedOf(c, r.at), false);
         }
-      } else if (shown && (shown.stored || moved)) {
-        present(null, false);
+      } else {
+        if (waiting && waiting.copy.stored) waiting = null;
+        if (shown && shown.stored) clear();
       }
       if (shown) list.dates(els.rows, shown.doc, Date.now());
       say();
       return r;
     }, function () {
-      return { at: null, copy: null };
+      return { at: null, copy: null, raw: undefined };
     });
   }
 
-  // keep takes a snapshot fetched (or drawn) in this load: complete, it
-  // is stored under the generation the refresh read and drawn proved; a
-  // generation that moved drops both. Partial, it is never stored: the
-  // copy drawn stays, or with none its rows are drawn for this load. A
-  // storage failure draws it from memory, proved for this load.
-  function keep(snap, ep, at, started) {
-    if (ep !== epoch || erased) return null;
-    if (snap.doc.failed.length > 0) {
-      failed = snap.doc.failed.slice();
-      status = 'ok';
-      if (!shown || !shown.complete) present(memory(snap, Date.now()), false);
-      else say();
-      return null;
+  // refreshed brings drawn (or waiting) rows up to the store's record of
+  // the same bytes, keeping the later proof.
+  function refreshed(d, c, gen) {
+    d.stored = true;
+    d.gen = gen;
+    if (c.proved >= d.at) {
+      d.at = c.proved;
+      d.saved = true;
     }
-    var now = Date.now();
-    var fromMemory = function () {
-      if (ep !== epoch || erased) return;
-      failed = null;
-      status = 'ok';
-      present(memory(snap, now), true);
-    };
-    if (at === null) return fromMemory();
-    return list.store({ text: snap.text, proved: now, sum: snap.sum }, at, started).then(function (how) {
-      if (ep !== epoch || erased) return null;
-      if (how !== 'stored') return settle(ep);
-      failed = null;
-      status = 'ok';
-      present({ text: snap.text, doc: snap.doc, sum: snap.sum, stored: true, at: now, complete: true }, true);
-    }, fromMemory);
+  }
+
+  // live: the refresh c may still write and draw a copy.
+  function live(c) {
+    return c.ep === epoch && !retiring && eraseState === null;
+  }
+
+  // ended says the check-in answered and the copy work it would have done
+  // was given up (an Erase or a retire since).
+  function ended() {
+    if (!retiring) status = 'ok';
+    say();
   }
 
   // settle ends a refresh whose write found the store changed under it
-  // (another window stored or erased): what the store now holds is
-  // drawn, unproved, for the next return to prove.
-  function settle(ep) {
-    return load(ep).then(function () {
-      if (ep !== epoch || erased) return;
-      status = 'ok';
-      say();
+  // (another window stored, renewed or erased): what the store now holds
+  // is drawn, proved only when its bytes are ones the server just vouched
+  // for (sums).
+  function settle(c, sums) {
+    return load(c.ep).then(function (r) {
+      if (live(c) && r.copy && sums.indexOf(r.copy.sum) >= 0) {
+        if (waiting && same(r.copy, waiting.copy)) waiting.ok = true;
+        else if (same(r.copy, shown)) {
+          proved = true;
+          failed = null;
+        }
+      }
+      ended();
     });
   }
 
-  // copyStep is a current answer's hash put to the copy (proof).
-  function copyStep(hash, ep, r, started) {
-    if (ep !== epoch || erased) return null;
-    switch (proof(hash, r.copy, shown && !shown.stored ? shown : null)) {
+  // keep takes a snapshot fetched (or held in memory) in this refresh,
+  // once its rows have built. Complete, it is stored under the refresh's
+  // generation over the record the refresh read, and drawn proved; a
+  // store that changed under it settles. Partial, it is never stored: a
+  // complete copy drawn or waiting stays, or with none its rows are drawn
+  // for this load. Where the store can't take it, it is drawn from
+  // memory, proved for this load, while the generation stands as far as
+  // the store can say.
+  function keep(snap, c) {
+    if (!live(c)) return ended();
+    try { list.render(snap.doc, Date.now()); } catch (e) {
+      status = 'failed';
+      say();
+      return null;
+    }
+    var now = Date.now();
+    var fromMemory = function (ok) {
+      return confirm(c.at).then(function (how) {
+        if (!live(c)) return ended();
+        if (how === 'moved') return settle(c, [snap.sum]);
+        status = 'ok';
+        if (ok) {
+          failed = null;
+          present(memoryOf(snap, now, c.at), true);
+        } else {
+          failed = snap.doc.failed.slice();
+          var t = target();
+          if (!t || !t.complete) present(memoryOf(snap, now, c.at), false);
+        }
+        say();
+      });
+    };
+    if (snap.doc.failed.length > 0) return fromMemory(false);
+    if (c.at === null || !c.write) return fromMemory(true);
+    return list.store({ text: snap.text, proved: now, sum: snap.sum }, c.at, c.raw).then(function (how) {
+      if (!live(c)) return ended();
+      if (how !== 'stored') return settle(c, [snap.sum, c.hash]);
+      failed = null;
+      status = 'ok';
+      present(storedOf({ text: snap.text, doc: snap.doc, sum: snap.sum, proved: now }, c.at), true);
+    }, function () { return fromMemory(true); });
+  }
+
+  // copyStep is a current answer's hash put to the copy (proof). Rows
+  // whose bytes aren't the hash's are proved no more, whatever the fetch
+  // that follows does. c.write is false when the store took no mark: the
+  // snapshot is then fetched for this load alone.
+  function copyStep(c) {
+    if (shown && shown.sum !== c.hash) proved = false;
+    if (waiting && waiting.copy.sum !== c.hash) waiting.ok = false;
+    if (!live(c)) return ended();
+    var t = target();
+    switch (proof(c.hash, c.write ? c.copy : null, t && !t.stored ? t : null)) {
       case 'none':
         status = 'failed';
         say();
         return null;
       case 'keep':
-        return keep(shown, ep, r.at, started);
+        return keep(t, c);
       case 'proved':
-        return list.renew(r.copy, Date.now(), r.at).then(function (ok) {
-          if (ep !== epoch || erased) return null;
-          if (!ok) return settle(ep);
+        var now = Date.now();
+        return list.renew(c.raw, now, c.at).then(function (ok) {
+          if (!live(c)) return ended();
+          if (!ok) return settle(c, [c.hash]);
           failed = null;
           status = 'ok';
-          present(stored({ text: r.copy.text, doc: r.copy.doc, sum: r.copy.sum, proved: Date.now() }), true);
+          present(storedOf({ text: c.copy.text, doc: c.copy.doc, sum: c.copy.sum, proved: now }, c.at), true);
         }, function () {
-          if (ep !== epoch || erased) return;
-          failed = null;
-          status = 'ok';
-          present(stored(r.copy), true);
+          return confirm(c.at).then(function (how) {
+            if (!live(c)) return ended();
+            if (how === 'moved') return settle(c, [c.hash]);
+            failed = null;
+            status = 'ok';
+            var m = storedOf(c.copy, c.at);
+            m.at = now;
+            m.saved = false;
+            present(m, true);
+          });
         });
     }
+    say();
     return ask(SNAPSHOT_PATH, {}, SNAPSHOT_MAX).then(function (got) {
-      var t = snapshotText(got), doc = t === null ? null : list.snapshot(t);
+      if (!live(c)) return ended();
+      var text = snapshotText(got), doc = text === null ? null : list.snapshot(text);
       if (!doc) {
-        if (ep === epoch && !erased) {
-          status = 'failed';
-          say();
-        }
+        status = 'failed';
+        say();
         return null;
       }
-      return list.digest(t).then(function (sum) { return keep({ text: t, doc: doc, sum: sum }, ep, r.at, started); });
+      return list.digest(text).then(function (sum) {
+        return keep({ text: text, doc: doc, sum: sum }, c);
+      }, function () {
+        if (!live(c)) return ended();
+        status = 'failed';
+        say();
+      });
+    }, function () {
+      if (!live(c)) return ended();
+      status = 'offline';
+      say();
     });
   }
 
@@ -467,6 +613,7 @@
   // still in flight when it was removed can make one late.
   function eraseCopy() {
     clear();
+    list.abortWrites();
     return list.eraseAll();
   }
   function shellRegs() {
@@ -503,6 +650,7 @@
     return list.forgetMark();
   }
   function retire() {
+    if (retiring) return null;
     retiring = true;
     epoch++;
     next = null;
@@ -518,18 +666,59 @@
   // ---- the check-in -------------------------------------------------------------
 
   // ask fetches url as the check-in does, and reads what readAnswer
-  // needs: with max, the body of a 200 no longer than max.
+  // needs: with max, the body of a 200, read to max bytes and no further.
+  // The whole of it, the body included, ends within FETCH_MS.
   function ask(url, headers, max) {
-    return fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers }).then(function (res) {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);
+    return fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers, signal: ctl.signal }).then(function (res) {
       var seen = { type: res.type, redirected: res.redirected, status: res.status, instance: res.headers.get('Pneu-Instance'),
         ctype: res.headers.get('Content-Type'), bytes: 0, text: null };
       if (!max || res.status !== 200) return seen;
-      return res.arrayBuffer().then(function (buf) {
-        seen.bytes = buf.byteLength;
-        if (buf.byteLength <= max) seen.text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
+      var length = Number(res.headers.get('Content-Length'));
+      if (length > max) {
+        seen.bytes = length;
+        ctl.abort();
+        return seen;
+      }
+      return upTo(res, max, ctl).then(function (got) {
+        seen.bytes = got.bytes;
+        if (got.data) {
+          try { seen.text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(got.data); } catch (e) { seen.text = null; }
+        }
         return seen;
       });
+    }).then(function (seen) {
+      clearTimeout(timer);
+      return seen;
+    }, function (e) {
+      clearTimeout(timer);
+      throw e;
     });
+  }
+
+  // upTo reads res's body until max bytes are passed, then stops and
+  // aborts the fetch: {bytes, data}, data the body when it was within max.
+  function upTo(res, max, ctl) {
+    if (!res.body) return Promise.resolve({ bytes: 0, data: new Uint8Array(0) });
+    var reader = res.body.getReader(), parts = [], n = 0;
+    function more() {
+      return reader.read().then(function (got) {
+        if (got.done) {
+          var data = new Uint8Array(n), at = 0;
+          parts.forEach(function (p) { data.set(p, at); at += p.byteLength; });
+          return { bytes: n, data: data };
+        }
+        n += got.value.byteLength;
+        if (n > max) {
+          ctl.abort();
+          return { bytes: n, data: null };
+        }
+        parts.push(got.value);
+        return more();
+      });
+    }
+    return more();
   }
 
   function recordedMark() {
@@ -541,70 +730,87 @@
   }
 
   // act runs inside a refresh's flight, and retiring begins only from
-  // act, so no retire starts while act is running. A storage that can't
-  // be read leaves the mark unchecked and nothing retired on it, and a
-  // snapshot is still fetched and drawn from memory for this load.
-  function act(answer, rollback, ep, r, started) {
+  // act, so no retire starts while act is running. Retiring stays live
+  // after an Erase: a page left open learns a reset on its next return.
+  // A mark that can't be read or recorded leaves the page not current,
+  // retires nothing on it, and fetches the snapshot for this load alone
+  // (one path, whichever of the reads and the write failed).
+  function act(answer, rollback, c) {
     var read = answer && answer !== GONE && answer.session === true ? recordedMark() : Promise.resolve(undefined);
     return read.then(function (recorded) {
-      switch (decide(answer, rollback, recorded, SHELL_NUMBER)) {
-        case 'current':
-          current();
-          return copyStep(answer.snapshot, ep, r, started);
-        case 'record':
-          if (r.at === null) break;
-          return list.recordMark(answer.reset, r.at).then(function (ok) {
-            if (!ok) return settle(ep);
-            current();
-            return copyStep(answer.snapshot, ep, r, started);
-          }, noop);
-        case 'retire':
-          return retire();
-        default:
-          if (recorded === UNREAD && r.at === null) return copyStep(answer.snapshot, ep, r, started);
+      if (retiring) return null;
+      var d = decide(answer, rollback, recorded, SHELL_NUMBER);
+      if (d === 'retire') return retire();
+      if (d === 'current') {
+        current();
+        c.hash = answer.snapshot;
+        c.write = c.at !== null;
+        return copyStep(c);
       }
+      if (d === 'record' && c.at !== null) {
+        return list.recordMark(answer.reset, c.at).then(function (ok) {
+          if (retiring) return null;
+          if (!ok) return settle(c, []);
+          current();
+          c.hash = answer.snapshot;
+          c.write = true;
+          return copyStep(c);
+        }, function () { return unrecorded(answer, c); });
+      }
+      if (d === 'record' || recorded === UNREAD) return unrecorded(answer, c);
       status = 'failed';
       say();
       return null;
     });
   }
 
-  function checkOnce(ep, r, started) {
+  function unrecorded(answer, c) {
+    if (retiring) return null;
+    c.hash = answer.snapshot;
+    c.write = false;
+    return copyStep(c);
+  }
+
+  // checkOnce is the check-in and what follows from it; whatever happens
+  // in it, data-sync ends in a final state.
+  function checkOnce(c) {
     status = 'checking';
     say();
     return ask(CHECKIN, {}, MAX_ANSWER).then(function (seen) {
       var answer = readAnswer(seen);
-      if (answer !== GONE) return act(answer, false, ep, r, started);
+      if (answer !== GONE) return act(answer, false, c);
       return ask(SHELL_WORKER[0], { 'Service-Worker': 'script' }, 0).then(function (w) {
-        return act(answer, workerGone(w), ep, r, started);
+        return act(answer, workerGone(w), c);
       });
-    }).catch(function () {
-      if (ep !== epoch || erased) return;
+    }, function () {
       status = 'offline';
+    }).catch(noop).then(function () {
+      if (status === 'checking') status = 'failed';
       say();
     });
   }
 
-  // refresh is one refresh: the store read (and what it holds drawn),
-  // then, with check, the check-in and what follows from it. The erase
-  // generation it read holds to its end.
+  // refresh is one refresh: what is drawn held to the 7 days, the store
+  // read (and what it holds drawn), then, with check, the check-in and
+  // what follows from it. The erase generation it read holds to its end.
   function refresh(check) {
-    var ep = epoch, started = Date.now();
+    var ep = epoch;
+    expire(Date.now());
     return load(ep).then(function (r) {
-      if (!check || ep !== epoch || retiring || erased) return null;
-      return checkOnce(ep, r, started);
+      if (!check || retiring) return null;
+      return checkOnce({ ep: ep, at: r.at, copy: r.copy, raw: r.raw, hash: '', write: false });
     });
   }
 
   // One refresh at a time: one asked for while another is in flight runs
   // after it, once. data-checkin says what the latest check-in found: it
   // is taken off as one starts and put back only by one that ends
-  // current. The flight ends whatever the refresh does, a throw included.
-  // Once retiring has begun, or the copy was erased here, this document
-  // checks in no more.
+  // current. The flight ends whatever the refresh does, a throw included,
+  // and every step in it is bounded. Once retiring has begun this
+  // document checks in no more.
   var inFlight = false, again = false;
   function fly(job) {
-    if (retiring || erased) return;
+    if (retiring) return;
     if (inFlight) { again = true; return; }
     inFlight = true;
     var p;
@@ -626,7 +832,9 @@
 
   // The first check-in is after the first paint, once: after a frame, as
   // the page is drawn, and for a page loaded hidden, after a frame once it
-  // is first shown. Returns after the first check in at once.
+  // is first shown. Returns after the first check in at once. A return
+  // before show has run is no check-in of its own: show asks for the
+  // first frame.
   var first = false;
   function afterFrame() {
     requestAnimationFrame(function () {
@@ -638,23 +846,48 @@
     });
   }
   function back() {
+    if (!els) return;
+    ticking();
     if (first) checkIn();
     else afterFrame();
   }
 
-  // erase is "Erase this phone's copy": one transaction, the copy
-  // deleted and the generation advanced, the rows gone at once; and for
-  // the rest of this load nothing is fetched or stored. The shell and
-  // its worker stay. A storage failure is said, never taken for an erase.
+  // While the page is visible the line and the dates are said again each
+  // minute, and the 7 days held.
+  var tick = null;
+  function ticking() {
+    if (tick !== null || document.visibilityState !== 'visible') return;
+    tick = setTimeout(function () {
+      tick = null;
+      if (document.visibilityState !== 'visible') return;
+      expire(Date.now());
+      if (shown) list.dates(els.rows, shown.doc, Date.now());
+      say();
+      ticking();
+    }, 60000);
+  }
+
+  // erase is "Erase this phone's copy": any write of a refresh in flight
+  // aborted, then one transaction, the copy deleted and the generation
+  // advanced; the rows go once it is done. A failed erase says so and
+  // leaves the rows and the button to try again. From the first tap on,
+  // this load fetches, stores and renews no copy; it still checks in. The
+  // shell and its worker stay.
   function erase() {
-    erased = true;
+    if (eraseState === 'erasing' || retiring) return;
+    eraseState = 'erasing';
+    asking = false;
     epoch++;
     failed = null;
+    waiting = null;
     els.ask.setAttribute('hidden', '');
-    clear();
-    root.removeAttribute('data-checkin');
-    list.eraseAll().then(noop, function () {
-      eraseFailed = true;
+    say();
+    list.abortWrites();
+    list.eraseAll().then(function () {
+      eraseState = 'erased';
+      clear();
+    }, function () {
+      eraseState = 'failed';
       say();
     });
   }
@@ -664,10 +897,12 @@
     els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), fold: byId('fold'), erase: byId('erase'),
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no') };
     els.erase.addEventListener('click', function () {
+      asking = true;
       els.ask.removeAttribute('hidden');
-      els.erase.setAttribute('hidden', '');
+      say();
     });
     els.no.addEventListener('click', function () {
+      asking = false;
       els.ask.setAttribute('hidden', '');
       say();
     });
@@ -676,11 +911,11 @@
       if (window.scrollY > 40) root.setAttribute('data-scrolled', '');
       else root.removeAttribute('data-scrolled');
     }, { passive: true });
-    draw();
+    swap({ rows: [], fold: [] });
     say();
     // The list stays unpainted until the store has been read, so a launch
     // with a copy never shows the empty state first; a store that doesn't
-    // answer within a second shows it.
+    // answer within a second shows it, and its read goes on.
     var reveal = function () { root.removeAttribute('data-loading'); };
     root.setAttribute('data-loading', '');
     setTimeout(reveal, 1000);
@@ -690,6 +925,7 @@
       return p;
     });
     afterFrame();
+    ticking();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
   else show();

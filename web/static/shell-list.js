@@ -13,7 +13,7 @@ var pneuList = (function () {
   'use strict';
 
   // The snapshot's bounds and words, the server's (snapshot.go, read.go,
-  // correct.go, attention); a Go test holds each list to the server's.
+  // correct.go, attention.go); a Go test holds each to the server's.
   var MAX_BYTES = 1 << 20;
   var ROWS_MAX = 50;
   var TEXT_MAX = 300;
@@ -21,16 +21,24 @@ var pneuList = (function () {
   var MSG_BYTES = 1024;
   var IDS_MAX = 500;
   var IDS_BYTES = 16 << 10;
-  var LEVELS = ['now', 'today', 'later', 'never'];
+  var INBOX_LEVELS = ['now', 'today'];
   var DECIDERS = ['user', 'rule', 'model', 'auto', 'none'];
   var WHY_KINDS = ['', 'person', 'transactional', 'notification', 'bulk', 'noise'];
-  var WHY_BY = ['you', 'your rule', 'model', 'rule'];
+  var WHY_BY = { user: 'you', rule: 'your rule', model: 'model', auto: 'rule' };
   var SECTIONS = ['now', 'today'];
+  var SECTION_NAMES = { now: ['Now', 'now'], today: ['Today', 'inbox'] };
   var FOLDS = { later: ['Later', '/later'], noise: ['Noise', '/noise'] };
+  var FOLD_ORDER = ['later', 'noise'];
   var ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
   var THREAD = /^[0-9a-f]{1,64}$/;
-  var COUNT = /^[0-9]{1,3}(,[0-9]{3})*$/;
+  var COUNT = /^[1-9][0-9]{0,2}(,[0-9]{3})*$/;
   var HEX = /^[0-9a-f]{64}$/;
+  // A lone surrogate: Go writes only well-formed UTF-8, so the server
+  // never sends one.
+  var LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  var CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
+  // The widest a Date holds, in seconds either side of 1970.
+  var TS_MAX = 8640000000000;
 
   var DOC_KEYS = ['version', 'accounts', 'failed', 'sections', 'rows', 'fold', 'more', 'unsorted'];
   var ROW_KEYS = ['account', 'thread', 'url', 'ids', 'rest', 'heavy', 'authors', 'subject', 'total', 'unread', 'flagged', 'attach',
@@ -43,6 +51,10 @@ var pneuList = (function () {
   // copy dated more than 5 minutes ahead of the phone's clock is erased.
   var KEEP_MS = 7 * 24 * 3600 * 1000;
   var AHEAD_MS = 5 * 60 * 1000;
+  // Each store operation, the open included, and the digest end within
+  // this; past it the operation is abandoned and its late completion
+  // ignored.
+  var STORE_MS = 5000;
 
   function plain(o) {
     return o !== null && typeof o === 'object' && !Array.isArray(o) && Object.getPrototypeOf(o) === Object.prototype;
@@ -56,6 +68,8 @@ var pneuList = (function () {
   function bool(v) { return v === true || v === false; }
 
   function safe(v, min) { return typeof v === 'number' && Number.isSafeInteger(v) && v >= min; }
+
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
 
   // Text is bounded in code points and ids in UTF-8 bytes, as the server
   // bounds them.
@@ -74,43 +88,57 @@ var pneuList = (function () {
 
   function bytes(s) { return new TextEncoder().encode(s).length; }
 
-  function text(v, max) { return typeof v === 'string' && points(v) <= max; }
+  function str(v) { return typeof v === 'string' && !LONE.test(v); }
 
-  function strings(v) { return Array.isArray(v) && v.every(function (s) { return typeof s === 'string'; }); }
+  function text(v, max) { return str(v) && points(v) <= max; }
 
-  function validWhy(w) {
-    return plain(w) && exactly(w, WHY_KEYS) && typeof w.kind === 'string' && WHY_KINDS.indexOf(w.kind) >= 0 &&
-      typeof w.by === 'string' && WHY_BY.indexOf(w.by) >= 0 && bool(w.mine);
+  // ids are a row's message ids as the shell may act on them: each a
+  // string that names something, none twice across ids and rest.
+  function ids(v) {
+    return Array.isArray(v) && v.every(function (s) { return str(s) && s !== '' && !CONTROL.test(s); });
   }
 
+  function validWhy(w, by) {
+    return plain(w) && exactly(w, WHY_KEYS) && typeof w.kind === 'string' && WHY_KINDS.indexOf(w.kind) >= 0 &&
+      w.by === WHY_BY[by] && w.mine === (by === 'rule');
+  }
+
+  // validRow checks the row's fields and the relationships Go keeps
+  // between them (snapshot.go snapRowOf, read.go listData, correct.go
+  // attnBy): a check of the producer's rules, not a second producer.
   function validRow(r, doc) {
     if (!plain(r) || !exactly(r, ROW_KEYS)) return false;
-    if (typeof r.account !== 'string' || doc.accounts.indexOf(r.account) < 0 || doc.failed.indexOf(r.account) >= 0) return false;
+    if (!str(r.account) || doc.accounts.indexOf(r.account) < 0 || doc.failed.indexOf(r.account) >= 0) return false;
     if (typeof r.thread !== 'string' || !THREAD.test(r.thread)) return false;
     if (r.url !== '/t/' + encodeURIComponent(r.account) + '/' + encodeURIComponent(r.thread)) return false;
-    if (!strings(r.ids) || !strings(r.rest) || !bool(r.heavy)) return false;
+    if (!ids(r.ids) || !ids(r.rest) || !bool(r.heavy)) return false;
     if (r.heavy) {
       if (r.ids.length !== 0 || r.rest.length !== 0) return false;
-    } else if (r.ids.length + r.rest.length > IDS_MAX || bytes(r.ids.concat(r.rest).join('')) > IDS_BYTES) {
-      return false;
+    } else {
+      var all = r.ids.concat(r.rest);
+      if (r.ids.length === 0 || all.length > IDS_MAX || !unique(all)) return false;
+      var n = 0;
+      for (var i = 0; i < all.length; i++) n += bytes(all[i]);
+      if (n > IDS_BYTES) return false;
     }
     if (!text(r.authors, TEXT_MAX) || !text(r.subject, TEXT_MAX) || !text(r.snip, SNIP_MAX)) return false;
-    if (!safe(r.total, 0) || !bool(r.unread) || !bool(r.flagged) || !bool(r.attach)) return false;
-    if (!safe(r.ts, -Number.MAX_SAFE_INTEGER)) return false;
-    if (typeof r.attn !== 'string' || typeof r.by !== 'string' || typeof r.msg !== 'string') return false;
+    if (!safe(r.total, 1) || !bool(r.unread) || !bool(r.flagged) || !bool(r.attach)) return false;
+    if (!safe(r.ts, -TS_MAX) || r.ts > TS_MAX) return false;
+    if (!str(r.attn) || !str(r.by) || !str(r.msg) || !str(r.sec)) return false;
     if (r.attn === '') {
       if (r.by !== '' || r.msg !== '' || r.why !== null) return false;
     } else {
-      if (LEVELS.indexOf(r.attn) < 0 || DECIDERS.indexOf(r.by) < 0 || bytes(r.msg) > MSG_BYTES) return false;
+      // Only a sectioned Inbox is sorted, and it holds Now and Today.
+      if (!doc.sections || INBOX_LEVELS.indexOf(r.attn) < 0 || DECIDERS.indexOf(r.by) < 0 || bytes(r.msg) > MSG_BYTES) return false;
       if (!r.heavy && r.ids.indexOf(r.msg) < 0) return false;
-      if (r.why !== null && !validWhy(r.why)) return false;
+      if (r.by === 'none' ? r.why !== null : !validWhy(r.why, r.by)) return false;
     }
-    if (typeof r.sec !== 'string') return false;
-    return doc.sections ? SECTIONS.indexOf(r.sec) >= 0 : r.sec === '';
+    if (!doc.sections) return r.sec === '';
+    return r.sec === (r.attn === 'now' ? 'now' : 'today');
   }
 
   function validFold(f) {
-    if (!plain(f) || !exactly(f, FOLD_KEYS) || typeof f.view !== 'string' || !Object.prototype.hasOwnProperty.call(FOLDS, f.view)) return false;
+    if (!plain(f) || !exactly(f, FOLD_KEYS) || typeof f.view !== 'string' || !has(FOLDS, f.view)) return false;
     var want = FOLDS[f.view];
     return f.name === want[0] && f.href === want[1] && text(f.authors, TEXT_MAX) && typeof f.count === 'string' && COUNT.test(f.count) && bool(f.more);
   }
@@ -124,11 +152,15 @@ var pneuList = (function () {
     var o;
     try { o = JSON.parse(t); } catch (e) { return null; }
     if (!plain(o) || !exactly(o, DOC_KEYS) || o.version !== 1) return null;
-    if (!strings(o.accounts) || !unique(o.accounts) || !o.accounts.every(function (a) { return ACCOUNT.test(a); })) return null;
-    if (!strings(o.failed) || !unique(o.failed) || !o.failed.every(function (a) { return o.accounts.indexOf(a) >= 0; })) return null;
+    if (!Array.isArray(o.accounts) || !unique(o.accounts) || !o.accounts.every(function (a) { return typeof a === 'string' && ACCOUNT.test(a); })) return null;
+    if (!Array.isArray(o.failed) || !unique(o.failed) || !o.failed.every(function (a) { return o.accounts.indexOf(a) >= 0; })) return null;
     if (!bool(o.sections) || !bool(o.more) || !safe(o.unsorted, 0)) return null;
     if (!Array.isArray(o.rows) || o.rows.length > ROWS_MAX || !o.rows.every(function (r) { return validRow(r, o); })) return null;
-    if (!Array.isArray(o.fold) || !o.fold.every(validFold) || !unique(o.fold.map(function (f) { return f.view; }))) return null;
+    if (!unique(o.rows.map(function (r) { return r.account + '/' + r.thread; }))) return null;
+    if (!Array.isArray(o.fold) || !o.fold.every(validFold)) return null;
+    // Later and Noise fold only under a sectioned Inbox, in that order.
+    var order = o.fold.map(function (f) { return FOLD_ORDER.indexOf(f.view); });
+    if ((!o.sections && o.fold.length > 0) || !order.every(function (n, i) { return i === 0 || n > order[i - 1]; })) return null;
     return o;
   }
 
@@ -136,6 +168,15 @@ var pneuList = (function () {
   // {text, proved, sum}, nothing else.
   function record(v) {
     return plain(v) && exactly(v, RECORD_KEYS) && typeof v.text === 'string' && safe(v.proved, 0) && typeof v.sum === 'string' && HEX.test(v.sum) ? v : null;
+  }
+
+  // sameRecord: the store holds now (cur) what was read before (was):
+  // the same bytes with the same proof and sum, or no copy for none, or
+  // for a value that isn't a copy's record, still none that is.
+  function sameRecord(cur, was) {
+    var a = record(cur), b = record(was);
+    if (a || b) return !!a && !!b && a.text === b.text && a.proved === b.proved && a.sum === b.sum;
+    return (cur === undefined) === (was === undefined);
   }
 
   // fresh: a copy proved at proved (ms) may still be kept at now.
@@ -147,10 +188,19 @@ var pneuList = (function () {
     return Array.prototype.map.call(new Uint8Array(buf), function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join('');
   }
 
+  // bounded is p, or a failure once ms have passed without it.
+  function bounded(p, ms) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error('timed out')); }, ms);
+      p.then(function (v) { clearTimeout(timer); resolve(v); }, function (e) { clearTimeout(timer); reject(e); });
+    });
+  }
+
   // digest is the lowercase hex SHA-256 of t as UTF-8, as the check-in
-  // hashes the snapshot's bytes.
+  // hashes the snapshot's bytes; local work, bounded as a store
+  // operation is.
   function digest(t) {
-    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)).then(hex);
+    return bounded(Promise.resolve().then(function () { return crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); }), STORE_MS).then(hex);
   }
 
   // judge is a stored record as the shell may use it, at now: {copy:
@@ -195,26 +245,29 @@ var pneuList = (function () {
     return shortDate(Math.floor(at / 1000), now);
   }
 
-  // syncLine is what the line under the title says. s: copy (none,
-  // stored, proved or memory: rows drawn for this load alone), at (when
-  // the copy was last proved, ms), status (checking, offline, failed or
-  // ok: what the latest check-in found), unsaved, erased.
+  var WHY_NOT = { offline: ' · no connection', failed: " · couldn't check" };
+
+  // syncLine is what the line under the title says: what the latest
+  // check-in found, and when the rows shown were last proved. s: copy
+  // (none; proved, by the latest check-in or fetched since; stored, held
+  // on the phone and not proved; memory, rows held for this load alone),
+  // at (when the rows were last proved, ms), stored (the store holds the
+  // rows), saved (it holds that proof too), status (checking, offline,
+  // failed or ok), erase (null, erasing, erased or failed).
   function syncLine(s, now) {
-    if (s.erased) return 'Nothing is saved on this phone.';
+    var why = WHY_NOT[s.status] || '';
+    if (s.erase === 'erasing') return "Erasing this phone's copy…";
     if (s.copy === 'none') {
+      if (s.erase === 'erased') return 'Nothing is saved on this phone.';
       if (s.status === 'checking') return 'Nothing is saved on this phone yet. It needs a connection.';
       if (s.status === 'offline') return 'Nothing is saved on this phone, and there is no connection.';
-      if (s.status === 'failed') return "Nothing is saved on this phone yet · couldn't check";
-      return 'Nothing is saved on this phone yet.';
+      return 'Nothing is saved on this phone yet' + (why || '.');
     }
-    if (s.copy === 'proved') return 'Updated ' + ago(s.at, now) + (s.unsaved ? ' · not saved on this phone' : '');
-    if (s.copy === 'memory') return 'Not saved on this phone';
+    if (s.copy === 'proved') return 'Updated ' + ago(s.at, now) + (s.saved ? '' : s.stored ? " · couldn't save" : ' · not saved on this phone') + why;
+    if (s.copy === 'memory') return 'Not saved on this phone' + why;
     var saved = 'saved copy from ' + shortDate(Math.floor(s.at / 1000), now);
     if (s.status === 'checking') return 'Checking · ' + saved;
-    var line = 'S' + saved.slice(1);
-    if (s.status === 'offline') return line + ' · no connection';
-    if (s.status === 'failed') return line + " · couldn't check";
-    return line;
+    return 'S' + saved.slice(1) + why;
   }
 
   // ---- the store ----------------------------------------------------------------
@@ -224,49 +277,95 @@ var pneuList = (function () {
   // Only ever opened, read and written in transactions, never deleted.
   function open() {
     return new Promise(function (resolve, reject) {
+      var done = false;
       var req = indexedDB.open('pneu-local', 1);
       req.onupgradeneeded = function () { req.result.createObjectStore('meta'); };
       req.onsuccess = function () {
         var db = req.result;
+        if (done) { db.close(); return; }
+        done = true;
         db.onversionchange = function () { db.close(); };
         resolve(db);
       };
-      req.onerror = function () { reject(req.error); };
-      req.onblocked = function () { reject(new Error('blocked')); };
+      req.onerror = function () { done = true; reject(req.error); };
+      req.onblocked = function () { done = true; reject(new Error('blocked')); };
     });
   }
 
+  // writes are the refresh's readwrite transactions not yet ended, which
+  // abortWrites ends.
+  var writes = [];
+
   // within runs f(store, out) in one transaction of mode, resolving with
-  // out.value once the transaction is complete. f's later requests are
-  // made from its earlier ones' success, inside the same transaction.
-  function within(mode, f) {
-    return open().then(function (db) {
-      return new Promise(function (resolve, reject) {
-        var tx, out = { value: undefined };
+  // out.value once the transaction is complete, or failing once it fails,
+  // aborts or takes longer than STORE_MS from the open (then aborted, and
+  // its late completion ignored). f's later requests are made from its
+  // earlier ones' success, inside the same transaction. A tracked
+  // transaction is one abortWrites ends.
+  function within(mode, f, tracked) {
+    return new Promise(function (resolve, reject) {
+      var tx = null, db = null, over = false;
+      function end(ok, v) {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        var i = writes.indexOf(tx);
+        if (i >= 0) writes.splice(i, 1);
+        if (db) db.close();
+        if (ok) resolve(v);
+        else reject(v);
+      }
+      var timer = setTimeout(function () {
+        if (tx) {
+          try { tx.abort(); } catch (e) { /* it ended meanwhile */ }
+        }
+        end(false, new Error('the store took too long'));
+      }, STORE_MS);
+      open().then(function (d) {
+        if (over) { d.close(); return; }
+        db = d;
+        var out = { value: undefined };
         try {
-          tx = db.transaction('meta', mode);
+          tx = d.transaction('meta', mode);
+          tx.oncomplete = function () { end(true, out.value); };
+          tx.onerror = tx.onabort = function () { end(false, tx.error || new Error('aborted')); };
+          if (tracked) writes.push(tx);
           f(tx.objectStore('meta'), out);
         } catch (e) {
-          db.close();
-          reject(e);
-          return;
+          if (tx) {
+            try { tx.abort(); } catch (x) { /* it ended meanwhile */ }
+          }
+          end(false, e);
         }
-        tx.oncomplete = function () { db.close(); resolve(out.value); };
-        tx.onerror = tx.onabort = function () { db.close(); reject(tx.error || new Error('aborted')); };
-      });
+      }, function (e) { end(false, e); });
+    });
+  }
+
+  // abortWrites ends every refresh write still open, before an erase
+  // issues its own transaction; one already committing lands first, and
+  // the erase after it takes it away.
+  function abortWrites() {
+    writes.slice().forEach(function (tx) {
+      try { tx.abort(); } catch (e) { /* it ended meanwhile */ }
     });
   }
 
   function gen(v) { return safe(v, 0) ? v : 0; }
 
-  function sumOf(v) { return plain(v) && typeof v.sum === 'string' ? v.sum : null; }
-
-  // read is {copy: the record as stored, erase: the generation}, in one
+  // read is {copy: the value stored, erase: the generation}, in one
   // transaction.
   function read() {
     return within('readonly', function (st, out) {
       var c = st.get('copy'), e = st.get('erase');
       e.onsuccess = function () { out.value = { copy: c.result, erase: gen(e.result) }; };
+    });
+  }
+
+  // generation is the erase generation now.
+  function generation() {
+    return within('readonly', function (st, out) {
+      var e = st.get('erase');
+      e.onsuccess = function () { out.value = gen(e.result); };
     });
   }
 
@@ -278,45 +377,47 @@ var pneuList = (function () {
   }
 
   // when runs f(st, copy) inside one readwrite transaction only while the
-  // generation is still at: true if it ran.
+  // generation is still at: 'done', 'erased' (the generation moved) or
+  // 'changed' (f found the copy changed and wrote nothing).
   function when(at, f) {
     return within('readwrite', function (st, out) {
       var c = st.get('copy'), e = st.get('erase');
       e.onsuccess = function () {
-        out.value = gen(e.result) === at && f(st, c.result) !== false;
+        if (gen(e.result) !== at) out.value = 'erased';
+        else out.value = f(st, c.result) === false ? 'changed' : 'done';
       };
-    });
+    }, true);
   }
 
-  // recordMark records the reset mark, only while the generation is at.
+  // recordMark records the reset mark, only while the generation is at:
+  // true if recorded.
   function recordMark(m, at) {
-    return when(at, function (st) { st.put(m, 'reset'); });
+    return when(at, function (st) { st.put(m, 'reset'); }).then(function (how) { return how === 'done'; });
   }
 
   function forgetMark() {
     return within('readwrite', function (st) { st.delete('reset'); });
   }
 
-  // store writes rec as the copy, only while the generation is at, and
-  // not over a copy another window proved after since (ms): 'stored',
-  // 'erased' (the generation moved) or 'newer'.
-  function store(rec, at, since) {
-    var why = 'erased';
+  // store writes rec as the copy, only while the generation is at and the
+  // store holds what the refresh read at its start (was): 'stored',
+  // 'erased' or 'changed'. Which write came last decides, never the
+  // phone's clock.
+  function store(rec, at, was) {
     return when(at, function (st, cur) {
-      var r = record(cur);
-      if (r && r.sum !== rec.sum && r.proved > since) { why = 'newer'; return false; }
+      if (!sameRecord(cur, was)) return false;
       st.put({ text: rec.text, proved: rec.proved, sum: rec.sum }, 'copy');
-    }).then(function (ok) { return ok ? 'stored' : why; });
+    }).then(function (how) { return how === 'done' ? 'stored' : how; });
   }
 
-  // renew writes proved for the copy whose sum is sum, the record that
-  // was hashed, only while the generation is at and the store still holds
-  // it: true if renewed.
-  function renew(copy, proved, at) {
+  // renew writes proved for the copy the refresh read and hashed (was),
+  // only while the generation is at and the store still holds that very
+  // record: true if renewed.
+  function renew(was, proved, at) {
     return when(at, function (st, cur) {
-      if (sumOf(cur) !== copy.sum) return false;
-      st.put({ text: copy.text, proved: proved, sum: copy.sum }, 'copy');
-    });
+      if (!sameRecord(cur, was)) return false;
+      st.put({ text: was.text, proved: proved, sum: was.sum }, 'copy');
+    }).then(function (how) { return how === 'done'; });
   }
 
   // eraseAll is the erase: the copy deleted and the generation advanced,
@@ -331,14 +432,15 @@ var pneuList = (function () {
     });
   }
 
-  // eraseIf erases as eraseAll does, only while the store holds the record
-  // examined (by its sum, or no sum for both): a copy another window
-  // stored since isn't erased for the one that was found wanting.
-  function eraseIf(examined) {
+  // eraseIf erases as eraseAll does, only while the generation is at and
+  // the store holds the record examined (sameRecord): a copy another
+  // window stored or renewed since isn't erased for the one that was
+  // found wanting. True if erased.
+  function eraseIf(examined, at) {
     return within('readwrite', function (st, out) {
       var c = st.get('copy'), e = st.get('erase');
       e.onsuccess = function () {
-        out.value = c.result !== undefined && sumOf(c.result) === sumOf(examined);
+        out.value = c.result !== undefined && gen(e.result) === at && sameRecord(c.result, examined);
         if (!out.value) return;
         st.delete('copy');
         st.put(gen(e.result) + 1, 'erase');
@@ -369,8 +471,6 @@ var pneuList = (function () {
     if (child) parent.appendChild(child);
     return child;
   }
-
-  var SECTION_NAMES = { now: ['Now', 'now'], today: ['Today', 'inbox'] };
 
   function sectionItem(sec) {
     var li = el('li', 'sec');
@@ -413,25 +513,25 @@ var pneuList = (function () {
     return a;
   }
 
-  // draw puts doc's rows and folds in rows and fold, replacing what they
-  // held; with doc null, nothing.
-  function draw(doc, rows, fold, now) {
-    rows.replaceChildren();
-    fold.replaceChildren();
-    if (!doc) return;
+  // render builds doc's rows and folds off the document: {rows, fold},
+  // each a list of elements for its container; with doc null, none. It
+  // throws, having put nothing on the page, if any of it won't build.
+  function render(doc, now) {
+    var out = { rows: [], fold: [] };
+    if (!doc) return out;
     var sec = '';
     doc.rows.forEach(function (r) {
       if (doc.sections && r.sec !== sec) {
         sec = r.sec;
-        rows.appendChild(sectionItem(sec));
+        out.rows.push(sectionItem(sec));
       }
-      rows.appendChild(rowItem(r, now));
+      out.rows.push(rowItem(r, now));
     });
-    doc.fold.forEach(function (f) { fold.appendChild(foldItem(f)); });
+    doc.fold.forEach(function (f) { out.fold.push(foldItem(f)); });
+    return out;
   }
 
-  // dates sets every drawn row's date again from its datetime, as now
-  // reads it.
+  // dates sets every drawn row's date again from its row, as now reads it.
   function dates(rows, doc, now) {
     if (!doc) return;
     var times = [];
@@ -447,10 +547,10 @@ var pneuList = (function () {
   }
 
   return Object.freeze({
-    MAX_BYTES: MAX_BYTES, LEVELS: LEVELS, DECIDERS: DECIDERS, WHY_KINDS: WHY_KINDS, WHY_BY: WHY_BY, KEEP_MS: KEEP_MS, AHEAD_MS: AHEAD_MS,
-    snapshot: snapshot, record: record, fresh: fresh, digest: digest, judge: judge, shortDate: shortDate, ago: ago, syncLine: syncLine,
-    read: read, mark: mark, recordMark: recordMark, forgetMark: forgetMark, store: store, renew: renew, eraseAll: eraseAll, eraseIf: eraseIf,
-    draw: draw, dates: dates,
+    MAX_BYTES: MAX_BYTES, KEEP_MS: KEEP_MS, AHEAD_MS: AHEAD_MS, STORE_MS: STORE_MS,
+    snapshot: snapshot, record: record, sameRecord: sameRecord, fresh: fresh, digest: digest, judge: judge, shortDate: shortDate, ago: ago,
+    syncLine: syncLine, read: read, generation: generation, mark: mark, recordMark: recordMark, forgetMark: forgetMark, store: store,
+    renew: renew, eraseAll: eraseAll, eraseIf: eraseIf, abortWrites: abortWrites, render: render, dates: dates,
   });
 })();
 if (typeof module === 'object' && module.exports) module.exports = pneuList;

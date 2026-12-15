@@ -626,18 +626,30 @@ func TestWorkerPairsAgree(t *testing.T) {
 			t.Errorf("%s names the shell's path", name)
 		}
 	}
+	// Mail is kept in one place, the copy's database, and goes nowhere
+	// else: neither script names another store or another way out, and
+	// shell-list.js none of the caches nor the network.
+	bad := []string{"location.hash", "location.search", "location.href", "location.pathname", "location.assign",
+		"location =", "window.open", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "XMLHttpRequest", "deleteDatabase",
+		"localStorage", "sessionStorage", "caches.open", "caches.match", "caches.put", "eval", "Function(", ".hidden", "document.cookie",
+		"sendBeacon", "BroadcastChannel", "postMessage", "WebSocket", "EventSource", "cookieStore", "MessageChannel", "SharedWorker"}
+	for name, more := range map[string][]string{"shell.js": nil, "shell-list.js": {"caches", "fetch(", "serviceWorker", "location"}} {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := stripComments(string(b))
+		for _, w := range append(slices.Clone(bad), more...) {
+			if strings.Contains(code, w) {
+				t.Errorf("%s says %q", name, w)
+			}
+		}
+	}
 	b, err := webStatic("shell.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	code := stripComments(string(b))
-	for _, bad := range []string{"location.hash", "location.search", "location.href", "location.pathname", "location.assign",
-		"location =", "window.open", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "XMLHttpRequest", "deleteDatabase",
-		"localStorage", "sessionStorage", "caches.open", "caches.match", "eval", "Function(", ".hidden", "document.cookie"} {
-		if strings.Contains(code, bad) {
-			t.Errorf("shell.js says %q", bad)
-		}
-	}
 	for _, want := range []string{
 		"if (navigator.standalone !== true) return false;",
 		"if (ref === '') return true;",
@@ -648,7 +660,9 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"if (!next || fingers > 0 || moving) return;",
 		".textContent = ",
 		"var SHELL_NUMBER = 1;",
-		"fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers })",
+		"fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers, signal: ctl.signal })",
+		"var timer = setTimeout(function () { ctl.abort(); }, FETCH_MS);",
+		"var FETCH_MS = 20000;",
 		"ask(CHECKIN, {}, MAX_ANSWER)",
 		"ask(SHELL_WORKER[0], { 'Service-Worker': 'script' }, 0)",
 		"ask(SNAPSHOT_PATH, {}, SNAPSHOT_MAX)",

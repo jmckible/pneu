@@ -37,10 +37,11 @@ import (
 // The server is the phone listener's handler behind a stand-in guard, on
 // the fixture mail, over TLS on a loopback port of its own (as
 // TestPhonePreview), at https://127.0.0.1:<port>; never the real
-// listener. Each check is a subtest, in order: each leaves the phone as
-// the next one needs it. The test decides every step; the drivers
-// (scripts/shellworker.mjs, scripts/shellworker.py) only do what each
-// step says.
+// listener. Each check is a subtest, in order: each leaves the worker and
+// its registrations as the next one needs them, and each that depends on
+// the copy's store seeds the store itself. The test decides every step;
+// the drivers (scripts/shellworker.mjs, scripts/shellworker.py) only do
+// what each step says.
 //
 // Chromium runs as scripts/phoneshot does, every host but 127.0.0.1
 // resolving nowhere. WebKitGTK runs as the hostile corpus's does, in
@@ -652,18 +653,35 @@ func (p *shellPhone) loads() int {
 	return n
 }
 
+// drawnJS is whether an element is drawn: connected, its own display
+// and visibility computed as shown, and no ancestor's display none (or
+// content-visibility hidden, where the engine says).
+const drawnJS = `((el) => {
+  if (!el || !el.isConnected) return false;
+  const s = getComputedStyle(el);
+  if (s.display === 'none' || s.visibility !== 'visible') return false;
+  if (typeof el.checkVisibility === 'function') return el.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true });
+  for (let e = el.parentElement; e; e = e.parentElement) if (getComputedStyle(e).display === 'none') return false;
+  return true;
+})`
+
 // The page's own view of one launch: where it is, what the line says,
 // whether the shell or its fallback shows (as drawn, not as marked), the
 // files it links (its stylesheets in order), the tokens' --bg and the
 // body's ground as computed, every service worker call its scripts made
 // (__swCalls, the drivers' recorder), and the list: the copy's state
-// (data-copy), and each row's subject and classes as drawn.
+// (data-copy), each drawn row's subject and classes, every item of the
+// rows and the fold as drawn (classes, section, text), the rows in the
+// document drawn or not (present), and whether Erase and its ask show.
 const shellState = `(() => {
+  const drawn = ` + drawnJS + `;
   const css = document.querySelector('link[rel=stylesheet][href^="/phone/app/shell.css?"]'), js = document.querySelector('script[src^="/phone/app/shell.js?"]');
   const sheets = Array.from(document.querySelectorAll('link[rel=stylesheet]'), (l) => l.getAttribute('href'));
   const line = document.getElementById('launch'), main = document.querySelector('main'), fb = document.getElementById('fallback');
-  const drawn = (el) => !!el && getComputedStyle(el).display !== 'none';
   const link = fb && fb.querySelector('a[href="/"]');
+  const rows = Array.from(document.querySelectorAll('#rows li.row')).filter(drawn);
+  const items = Array.from(document.querySelectorAll('#rows > li, #fold > a')).filter(drawn)
+    .map((e) => e.className + '|' + (e.getAttribute('data-sec') || '') + '|' + (e.getAttribute('data-attn') || '') + '|' + e.textContent);
   return { path: location.pathname, line: line ? line.textContent : null, shown: drawn(main),
     fallback: drawn(fb) && !!link && drawn(link) && link.textContent === 'Open the inbox',
     admitted: document.documentElement.hasAttribute('data-admitted'), ready: document.readyState,
@@ -671,16 +689,45 @@ const shellState = `(() => {
     bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(), ground: getComputedStyle(document.body).backgroundColor,
     controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller), calls: (window.__swCalls || []).slice(),
     copy: document.documentElement.getAttribute('data-copy') || '',
-    subjects: Array.from(document.querySelectorAll('#rows li.row .subject'), (e) => e.textContent),
-    rows: Array.from(document.querySelectorAll('#rows li.row'), (e) => e.className),
-    note: (document.getElementById('note') || {}).textContent || '' };
+    subjects: rows.map((e) => (e.querySelector('.subject') || {}).textContent || ''),
+    rows: rows.map((e) => e.className), items, present: document.querySelectorAll('#rows li.row, #fold > a').length,
+    erase: drawn(document.getElementById('erase')), ask: drawn(document.getElementById('ask')),
+    note: drawn(document.getElementById('note')) ? document.getElementById('note').textContent : '' };
 })()`
 
 type launch struct {
 	Path, Line, CSS, JS, Title, Ready     string
 	Bg, Ground, Copy, Note                string
 	Shown, Fallback, Admitted, Controlled bool
-	Calls, Sheets, Subjects, Rows         []string
+	Erase, Ask                            bool
+	Present                               int
+	Calls, Sheets, Subjects, Rows, Items  []string
+}
+
+// bare is a launch with no rows or fold in the document, drawn or not.
+func bare(l launch) bool { return l.Present == 0 && len(l.Subjects) == 0 && len(l.Items) == 0 }
+
+// logEntry is one state of the list the page could have drawn, as
+// scripts/swcalls.js records it.
+type logEntry struct {
+	Copy, Line     string
+	Subjects, Rows []string
+	At             float64
+}
+
+// history is every state of the list this document has had.
+func (p *shellPhone) history() []logEntry {
+	p.t.Helper()
+	var out []logEntry
+	if err := p.eval(`(window.__shellLog || []).slice()`, &out); err != nil {
+		p.t.Fatal(err)
+	}
+	return out
+}
+
+// asCurrent is whether e draws its rows as the server's current word.
+func asCurrent(e logEntry) bool {
+	return e.Copy == "proved" || strings.HasPrefix(e.Line, "Updated ")
 }
 
 // tokened is whether l linked the tokens and then shell.css at sh's URLs
@@ -700,11 +747,12 @@ func (p *shellPhone) launch() launch {
 	return l
 }
 
-// drawn is the launch once its line is drawn, the check-in perhaps still
-// out: the shell shown, the fallback not.
+// drawn is the launch once its line is drawn and the shell shows, the
+// check-in perhaps still out: the shell shown, the fallback not.
 func (p *shellPhone) drawn() launch {
 	p.t.Helper()
-	p.until("the shell's line", `(document.getElementById('launch') || {}).textContent || ''`, 15*time.Second, func(v string) bool { return v != `""` })
+	p.until("the shell's line, drawn", `[(document.getElementById('launch') || {}).textContent || '', `+drawnJS+`(document.querySelector('main'))]`, 15*time.Second,
+		func(v string) bool { return !strings.HasPrefix(v, `["",`) && strings.HasSuffix(v, ",true]") })
 	l := p.launch()
 	if !l.Shown || l.Fallback || !l.Admitted || l.Line == "" {
 		p.t.Fatalf("the shell: %+v", l)
@@ -998,6 +1046,156 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 	}
 
+	// The copy (docs/phone-local.md, "As built: 2b"): copyJS reads the
+	// record the shell keeps, as {sum, erase}, sum "" with none.
+	const copyJS = `new Promise((res) => {
+  const o = indexedDB.open('pneu-local', 1);
+  o.onerror = () => res('open failed');
+  o.onsuccess = () => {
+    const db = o.result, tx = db.transaction('meta'), st = tx.objectStore('meta'), c = st.get('copy'), e = st.get('erase');
+    tx.oncomplete = () => { db.close(); res({ sum: c.result && c.result.sum || '', erase: e.result || 0 }); };
+    tx.onerror = () => { db.close(); res('read failed'); };
+  };
+})`
+	type copyState struct {
+		Sum   string
+		Erase int
+	}
+	copyNow := func(p *shellPhone) copyState {
+		p.t.Helper()
+		var c copyState
+		if err := p.eval(copyJS, &c); err != nil {
+			p.t.Fatal(err)
+		}
+		return c
+	}
+	// putCopy stores text as the copy, its sum its own, proved at the
+	// phone's now plus ms.
+	putCopy := func(p *shellPhone, text string, ms int64) {
+		p.t.Helper()
+		js := fmt.Sprintf(`new Promise((res) => {
+  const o = indexedDB.open('pneu-local', 1);
+  o.onerror = () => res('open failed');
+  o.onsuccess = () => {
+    const db = o.result, tx = db.transaction('meta', 'readwrite');
+    tx.objectStore('meta').put({ text: %s, proved: Date.now() + %d, sum: %q }, 'copy');
+    tx.oncomplete = () => { db.close(); res('ok'); };
+    tx.onerror = () => { db.close(); res('write failed'); };
+  };
+})`, strconv.Quote(text), ms, hashHex(text))
+		if v := p.value(js); v != `"ok"` {
+			p.t.Fatalf("put the copy: %s", v)
+		}
+	}
+	// seed sets the store a check starts from, whatever earlier checks
+	// left in it: text as the copy, proved now, or with "" no copy, taken
+	// as an erase takes it (the generation advanced); and the guard's
+	// mark recorded, or with mark false none. It writes from a launch
+	// online once settled, when no refresh of that page is writing, and
+	// the check's own launches come after it.
+	seed := func(p *shellPhone, text string, mark bool) {
+		p.t.Helper()
+		p.open(PhoneShellPath)
+		p.settled()
+		id, _ := p.rig.guard.Identify(nil)
+		m, c := "null", "null"
+		if mark {
+			m = strconv.Quote(id.Reset)
+		}
+		if text != "" {
+			c = fmt.Sprintf(`{ text: %s, proved: Date.now(), sum: %q }`, strconv.Quote(text), hashHex(text))
+		}
+		js := fmt.Sprintf(`new Promise((res) => {
+  const copy = %s, mark = %s;
+  const o = indexedDB.open('pneu-local', 1);
+  o.onerror = () => res('open failed');
+  o.onsuccess = () => {
+    const db = o.result, tx = db.transaction('meta', 'readwrite'), st = tx.objectStore('meta'), e = st.get('erase');
+    e.onsuccess = () => {
+      if (copy) st.put(copy, 'copy');
+      else { st.delete('copy'); st.put((e.result || 0) + 1, 'erase'); }
+      if (mark === null) st.delete('reset'); else st.put(mark, 'reset');
+    };
+    tx.oncomplete = () => { db.close(); res('ok'); };
+    tx.onerror = () => { db.close(); res('write failed'); };
+  };
+})`, c, m)
+		if v := p.value(js); v != `"ok"` {
+			p.t.Fatalf("seed the store: %s", v)
+		}
+	}
+	subjects := func(doc snapshotDoc) []string {
+		var out []string
+		for _, r := range doc.Rows {
+			out = append(out, r.Subject)
+		}
+		return out
+	}
+	// classes is each row's classes as the list draws them from doc.
+	classes := func(doc snapshotDoc) []string {
+		var out []string
+		for _, r := range doc.Rows {
+			c := "row"
+			for _, f := range []struct {
+				on   bool
+				name string
+			}{{r.Unread, "unread"}, {r.Flagged, "flagged"}, {r.Attach, "attach"}} {
+				if f.on {
+					c += " " + f.name
+				}
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	// serveSnapshot answers the check-in with text's hash and the
+	// snapshot route with text, as the server would with that inbox.
+	serveSnapshot := func(p *shellPhone, text string) func() {
+		id, _ := p.rig.guard.Identify(nil)
+		checkin := fmt.Sprintf(`{"version":1,"session":true,"reset":%q,"oldest":1,"snapshot":%q}`, id.Reset, hashHex(text))
+		p.rig.setAnswer(func(w http.ResponseWriter, r *http.Request) bool {
+			var body string
+			switch r.URL.Path {
+			case PhoneCheckinPath:
+				body = checkin
+			case PhoneSnapshotPath:
+				body = text
+			default:
+				return false
+			}
+			w.Header().Set(InstanceHeader, "a-pneu")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			io.WriteString(w, body)
+			return true
+		})
+		return func() { p.rig.setAnswer(nil) }
+	}
+	returns := func(p *shellPhone) {
+		p.t.Helper()
+		p.value(`(document.dispatchEvent(new Event('visibilitychange')), 'ok')`)
+	}
+	noMail := func(p *shellPhone) {
+		p.t.Helper()
+		if got := p.rig.takeMail(); len(got) != 0 {
+			p.t.Fatalf("the shell asked for mail: %q", got)
+		}
+	}
+	// neverCurrent fails if this document never drew rows, or ever drew
+	// them as the server's current word.
+	neverCurrent := func(p *shellPhone, what string) {
+		p.t.Helper()
+		h := p.history()
+		if !slices.ContainsFunc(h, func(e logEntry) bool { return len(e.Subjects) > 0 }) {
+			p.t.Fatalf("%s: no rows recorded: %+v", what, h)
+		}
+		for i, e := range h {
+			if len(e.Subjects) > 0 && asCurrent(e) {
+				p.t.Fatalf("%s: state %d drew rows as current: %+v", what, i, e)
+			}
+		}
+	}
+
 	check("a launch not admitted, with no worker yet, shows the fallback, registers nothing and goes nowhere", func(t *testing.T, p *shellPhone) {
 		// The script blocked: the fallback. First, while no cache holds
 		// the script.
@@ -1071,12 +1269,16 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	})
 
 	check("with the server stopped, the shell still launches from the phone", func(t *testing.T, p *shellPhone) {
+		b, doc := p.rig.snapshot()
+		seed(p, string(b), true)
 		p.rig.stop()
 		defer p.rig.start()
 		p.open(PhoneShellPath)
-		if l := p.settled(); !l.Controlled || !offline(l) || l.CSS != css1 || l.JS != js1 || !tokened(l, v1) {
+		if l := p.settled(); !l.Controlled || !offline(l) || !slices.Equal(l.Subjects, subjects(doc)) || !slices.Equal(l.Rows, classes(doc)) ||
+			l.CSS != css1 || l.JS != js1 || !tokened(l, v1) {
 			t.Fatalf("offline launch %+v", l)
 		}
+		neverCurrent(p, "offline")
 	})
 
 	tamper := func(p *shellPhone, url, body, ctype string) {
@@ -1521,9 +1723,13 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 	})
 
-	// The check-in (docs/phone-local.md, "As built: 1c"). Every admitted
-	// launch above checked in and recorded the guard's mark, rigMark.
+	// The check-in (docs/phone-local.md, "As built: 1c").
 	check("an admitted launch checks in after its paint and is current with the mark it recorded, and its returns check in one at a time", func(t *testing.T, p *shellPhone) {
+		b, _ := p.rig.snapshot()
+		seed(p, string(b), false)
+		if v := p.value(recordedJS); v != `"absent"` {
+			t.Fatalf("seeded with no mark: %s", v)
+		}
 		p.rig.take()
 		p.open(PhoneShellPath)
 		p.settled()
@@ -1678,119 +1884,151 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 	})
 
-	// The copy (docs/phone-local.md, "As built: 2b"): copyJS reads the
-	// record the shell keeps, as {sum, erase}, sum "" with none.
-	const copyJS = `new Promise((res) => {
-  const o = indexedDB.open('pneu-local', 1);
-  o.onerror = () => res('open failed');
-  o.onsuccess = () => {
-    const db = o.result, tx = db.transaction('meta'), st = tx.objectStore('meta'), c = st.get('copy'), e = st.get('erase');
-    tx.oncomplete = () => { db.close(); res({ sum: c.result && c.result.sum || '', erase: e.result || 0 }); };
-    tx.onerror = () => { db.close(); res('read failed'); };
-  };
-})`
-	type copyState struct {
-		Sum   string
-		Erase int
-	}
-	copyNow := func(p *shellPhone) copyState {
-		p.t.Helper()
-		var c copyState
-		if err := p.eval(copyJS, &c); err != nil {
-			p.t.Fatal(err)
-		}
-		return c
-	}
-	// putCopy stores text as the copy, its sum its own, proved at the
-	// phone's now plus ms.
-	putCopy := func(p *shellPhone, text string, ms int64) {
-		p.t.Helper()
-		js := fmt.Sprintf(`new Promise((res) => {
-  const o = indexedDB.open('pneu-local', 1);
-  o.onerror = () => res('open failed');
-  o.onsuccess = () => {
-    const db = o.result, tx = db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put({ text: %s, proved: Date.now() + %d, sum: %q }, 'copy');
-    tx.oncomplete = () => { db.close(); res('ok'); };
-    tx.onerror = () => { db.close(); res('write failed'); };
-  };
-})`, strconv.Quote(text), ms, hashHex(text))
-		if v := p.value(js); v != `"ok"` {
-			p.t.Fatalf("put the copy: %s", v)
-		}
-	}
-	subjects := func(doc snapshotDoc) []string {
-		var out []string
-		for _, r := range doc.Rows {
-			out = append(out, r.Subject)
-		}
-		return out
-	}
-	// serveSnapshot answers the check-in with text's hash and the
-	// snapshot route with text, as the server would with that inbox.
-	serveSnapshot := func(p *shellPhone, text string) func() {
-		id, _ := p.rig.guard.Identify(nil)
-		checkin := fmt.Sprintf(`{"version":1,"session":true,"reset":%q,"oldest":1,"snapshot":%q}`, id.Reset, hashHex(text))
-		p.rig.setAnswer(func(w http.ResponseWriter, r *http.Request) bool {
-			var body string
-			switch r.URL.Path {
-			case PhoneCheckinPath:
-				body = checkin
-			case PhoneSnapshotPath:
-				body = text
-			default:
-				return false
-			}
-			w.Header().Set(InstanceHeader, "a-pneu")
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			io.WriteString(w, body)
-			return true
-		})
-		return func() { p.rig.setAnswer(nil) }
-	}
-	returns := func(p *shellPhone) {
-		p.t.Helper()
-		p.value(`(document.dispatchEvent(new Event('visibilitychange')), 'ok')`)
-	}
-	noMail := func(p *shellPhone) {
-		p.t.Helper()
-		if got := p.rig.takeMail(); len(got) != 0 {
-			p.t.Fatalf("the shell asked for mail: %q", got)
-		}
-	}
-
 	check("the list is the server's snapshot, drawn and saved, proved by the check-in's hash, and the next launch offline draws the copy", func(t *testing.T, p *shellPhone) {
+		seed(p, "", true)
+		// Web storage, cleared so that anything in it after the launch is
+		// the shell's: the page at / keeps state of its own there.
+		if v := p.value(`(localStorage.clear(), sessionStorage.clear(), 'ok')`); v != `"ok"` {
+			t.Fatalf("clear the web storage: %s", v)
+		}
 		p.rig.takeMail()
+		p.rig.take()
 		p.open(PhoneShellPath)
 		l := p.settled()
 		b, doc := p.rig.snapshot()
-		if !online(l) || !slices.Equal(l.Subjects, subjects(doc)) || copyNow(p).Sum != hashHex(string(b)) {
+		if !online(l) || !slices.Equal(l.Subjects, subjects(doc)) || !slices.Equal(l.Rows, classes(doc)) || copyNow(p).Sum != hashHex(string(b)) {
 			t.Fatalf("online: %+v, the copy %+v", l, copyNow(p))
 		}
+		p.saw("the snapshot fetched for an empty store", time.Second, func(r seenReq) bool { return r.Target == PhoneSnapshotPath })
+
+		// What the origin holds after a launch with mail drawn: the shell's
+		// one cache, holding the document and its files and no mail; the one
+		// database, its one store, its three keys; no web storage.
+		m, err := p.rig.s.currentShell().manifest(p.rig.origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantURLs := []string{m.Document.URL}
+		for _, f := range m.Files {
+			wantURLs = append(wantURLs, f.URL)
+		}
+		slices.Sort(wantURLs)
+		var words []string
+		for _, s := range subjects(doc) {
+			if len([]rune(s)) >= 8 {
+				words = append(words, s)
+			}
+		}
+		if len(words) == 0 {
+			t.Fatal("no subject to look for")
+		}
+		wordsJSON, _ := json.Marshal(words)
+		var inv struct {
+			Caches map[string][]struct {
+				URL  string
+				Mail []string
+			}
+			DBs    []string
+			Stores []string
+			Keys   []string
+			Copy   []string
+			Erase  string
+			Reset  any
+			Local  int
+			Sess   int
+		}
+		if err := p.eval(`(async () => {
+  const words = `+string(wordsJSON)+`;
+  const out = { caches: {}, dbs: null, stores: [], keys: [], copy: [], erase: '', reset: null, local: localStorage.length, sess: sessionStorage.length };
+  for (const name of await caches.keys()) {
+    const c = await caches.open(name);
+    out.caches[name] = [];
+    for (const req of await c.keys()) {
+      const t = await (await c.match(req)).text();
+      const u = new URL(req.url);
+      out.caches[name].push({ url: u.origin === location.origin ? u.pathname + u.search : req.url, mail: words.filter((w) => t.includes(w)) });
+    }
+  }
+  if (typeof indexedDB.databases === 'function') out.dbs = (await indexedDB.databases()).map((d) => d.name + ' v' + d.version).sort();
+  const db = await new Promise((res, rej) => { const o = indexedDB.open('pneu-local'); o.onsuccess = () => res(o.result); o.onerror = () => rej(o.error); });
+  out.stores = Array.from(db.objectStoreNames).sort();
+  if (out.stores.includes('meta')) {
+    const st = db.transaction('meta').objectStore('meta');
+    const all = await new Promise((res) => { const k = st.getAllKeys(), v = st.getAll(); v.onsuccess = () => res([k.result, v.result]); });
+    out.keys = all[0].map(String).sort();
+    all[0].forEach((k, i) => {
+      const v = all[1][i];
+      if (k === 'copy') out.copy = v && typeof v === 'object' ? Object.keys(v).sort() : [typeof v];
+      if (k === 'erase') out.erase = typeof v + ' ' + (Number.isSafeInteger(v) && v > 0);
+      if (k === 'reset') out.reset = v;
+    });
+  }
+  db.close();
+  return out;
+})()`, &inv); err != nil {
+			t.Fatal(err)
+		}
+		cacheName := "pneu-shell-" + m.Version
+		if len(inv.Caches) != 1 || inv.Caches[cacheName] == nil {
+			t.Fatalf("caches %+v, want %s alone", inv.Caches, cacheName)
+		}
+		var gotURLs []string
+		for _, e := range inv.Caches[cacheName] {
+			gotURLs = append(gotURLs, e.URL)
+			if len(e.Mail) > 0 {
+				t.Fatalf("the cached %s holds mail: %q", e.URL, e.Mail)
+			}
+		}
+		slices.Sort(gotURLs)
+		if !slices.Equal(gotURLs, wantURLs) {
+			t.Fatalf("the shell's cache holds %q, want %q", gotURLs, wantURLs)
+		}
+		if inv.DBs == nil {
+			p.skip("the origin's databases listed (no indexedDB.databases)", errors.New("unsupported"))
+		} else if !slices.Equal(inv.DBs, []string{"pneu-local v1"}) {
+			t.Fatalf("databases %q", inv.DBs)
+		}
+		if id, _ := p.rig.guard.Identify(nil); !slices.Equal(inv.Stores, []string{"meta"}) || !slices.Equal(inv.Keys, []string{"copy", "erase", "reset"}) ||
+			!slices.Equal(inv.Copy, []string{"proved", "sum", "text"}) || inv.Erase != "number true" || inv.Reset != id.Reset {
+			t.Fatalf("pneu-local holds %+v", inv)
+		}
+		if inv.Local != 0 || inv.Sess != 0 {
+			t.Fatalf("web storage: %d in localStorage, %d in sessionStorage", inv.Local, inv.Sess)
+		}
+
 		p.rig.take()
 		p.open(PhoneShellPath)
-		if l := p.settled(); !online(l) || !slices.Equal(l.Subjects, subjects(doc)) {
-			t.Fatalf("the launch after: %+v", l)
+		again := p.settled()
+		if !online(again) || !slices.Equal(again.Items, l.Items) {
+			t.Fatalf("the launch after: %+v, was %+v", again, l)
 		}
 		// Proved by the hash alone: the snapshot isn't fetched again.
 		p.sawNone("the snapshot fetched for a copy the hash proves", func(r seenReq) bool { return r.Target == PhoneSnapshotPath })
 		p.rig.stop()
 		p.open(PhoneShellPath)
-		l = p.settled()
+		off := p.settled()
 		p.rig.start()
-		if !offline(l) || !slices.Equal(l.Subjects, subjects(doc)) {
-			t.Fatalf("offline: %+v", l)
+		// The whole list, in order, as the launch online drew it: every
+		// row's subject and classes, the sections and the fold.
+		if !offline(off) || !slices.Equal(off.Subjects, l.Subjects) || !slices.Equal(off.Rows, l.Rows) || !slices.Equal(off.Items, l.Items) {
+			t.Fatalf("offline: %+v, online: %+v", off, l)
 		}
+		neverCurrent(p, "offline")
 		noMail(p)
 	})
 
 	check("a tag change moves the hash, and a return redraws the list from a new snapshot", func(t *testing.T, p *shellPhone) {
+		b0, _ := p.rig.snapshot()
+		seed(p, string(b0), true)
 		p.open(PhoneShellPath)
 		before := p.settled()
+		if !online(before) {
+			t.Fatalf("before: %+v", before)
+		}
 		p.rig.flag(true)
 		defer p.rig.flag(false)
 		b, doc := p.rig.snapshot()
+		n := len(p.history())
 		returns(p)
 		p.until("the flag drawn", shellState, 15*time.Second, func(v string) bool {
 			var l launch
@@ -1799,8 +2037,28 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if c := copyNow(p); c.Sum != hashHex(string(b)) {
 			t.Fatalf("the copy %+v, the snapshot %s", c, hashHex(string(b)))
 		}
-		if l := p.launch(); !slices.Equal(l.Subjects, subjects(doc)) {
+		if l := p.launch(); !slices.Equal(l.Subjects, subjects(doc)) || !slices.Equal(l.Rows, classes(doc)) {
 			t.Fatalf("after: %+v", l)
+		}
+		// After the return, the old rows stop being current once the
+		// check-in names another hash, before the new ones are drawn, and
+		// are never current again.
+		h := p.history()[n:]
+		stale, fresh := -1, -1
+		for i, e := range h {
+			old := slices.Equal(e.Rows, before.Rows)
+			if old && e.Copy == "stored" && stale < 0 {
+				stale = i
+			}
+			if old && stale >= 0 && asCurrent(e) {
+				t.Fatalf("the old rows current again at state %d: %+v", i, h)
+			}
+			if slices.Equal(e.Rows, classes(doc)) && fresh < 0 {
+				fresh = i
+			}
+		}
+		if stale < 0 || fresh < stale {
+			t.Fatalf("the old rows never drawn as stored before the new ones (%d, %d): %+v", stale, fresh, h)
 		}
 		noMail(p)
 	})
@@ -1834,6 +2092,11 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if c := copyNow(p); c.Sum != hashHex(string(b)) {
 			t.Fatalf("the copy %+v", c)
 		}
+		for i, e := range p.history() {
+			if slices.Contains(e.Subjects, "Changed on the phone") && asCurrent(e) {
+				t.Fatalf("the changed copy drawn as current at state %d: %+v", i, e)
+			}
+		}
 		noMail(p)
 	})
 
@@ -1848,10 +2111,15 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			p.open(PhoneShellPath)
 			p.drawn()
 			p.until("the erase", copyJS, 10*time.Second, func(v string) bool { return v == fmt.Sprintf(`{"erase":%d,"sum":""}`, before.Erase+1) })
-			l := p.launch()
+			l, h := p.launch(), p.history()
 			release()
-			if len(l.Subjects) != 0 || l.Copy != "" {
+			if !bare(l) || l.Copy != "" {
 				t.Fatalf("%d ms: %+v", ms, l)
+			}
+			for i, e := range h {
+				if len(e.Subjects) > 0 || e.Copy != "" {
+					t.Fatalf("%d ms: state %d drew the copy: %+v", ms, i, e)
+				}
 			}
 		}
 		p.open(PhoneShellPath)
@@ -1861,9 +2129,23 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		noMail(p)
 	})
 
-	check("Erase takes the copy away at once, and a snapshot that answers after it isn't brought back", func(t *testing.T, p *shellPhone) {
-		p.open(PhoneShellPath)
-		p.settled()
+	// blockJS holds a readwrite transaction on the shell's store open,
+	// asking it again on every answer until window.__block is false:
+	// every other write waits behind it.
+	const blockJS = `(window.__block = true, new Promise((res) => {
+  const o = indexedDB.open('pneu-local', 1);
+  o.onerror = () => res('open failed');
+  o.onsuccess = () => {
+    const db = o.result, tx = db.transaction('meta', 'readwrite'), st = tx.objectStore('meta');
+    const spin = () => { if (window.__block) st.get('erase').onsuccess = spin; };
+    tx.oncomplete = tx.onabort = () => db.close();
+    spin();
+    res('ok');
+  };
+}))`
+	check("Erase keeps the rows until the erase is done and then takes them away, a failed one keeps them and says so, and nothing answered after it brings them back", func(t *testing.T, p *shellPhone) {
+		b0, _ := p.rig.snapshot()
+		seed(p, string(b0), true)
 		p.rig.flag(true)
 		defer p.rig.flag(false)
 		release := p.rig.hold(PhoneSnapshotPath)
@@ -1875,101 +2157,318 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.take()
 		p.open(PhoneShellPath)
 		p.saw("the snapshot asked for", 10*time.Second, func(r seenReq) bool { return r.Target == PhoneSnapshotPath })
-		if v := p.value(`(document.getElementById('erase').click(), [getComputedStyle(document.getElementById('ask')).display !== 'none',
-  getComputedStyle(document.getElementById('erase')).display === 'none'])`); v != "[true,true]" {
-			t.Fatalf("the ask: %s", v)
+		before := p.drawn()
+		if before.Copy != "stored" || len(before.Subjects) == 0 || !before.Erase || before.Ask {
+			t.Fatalf("before: %+v", before)
 		}
-		p.value(`(document.getElementById('erase-yes').click(), 'ok')`)
-		if l := p.launch(); len(l.Subjects) != 0 || l.Line != "Nothing is saved on this phone." || l.Copy != "" {
-			t.Fatalf("erased: %+v", l)
+		was := copyNow(p)
+		block := func() {
+			t.Helper()
+			if v := p.value(blockJS); v != `"ok"` {
+				t.Fatalf("hold the store: %s", v)
+			}
 		}
+		unblock := func() { p.value(`(window.__block = false, 'ok')`) }
+		press := func() {
+			t.Helper()
+			p.value(`(document.getElementById('erase').click(), 'ok')`)
+			if l := p.launch(); !l.Ask || l.Erase {
+				t.Fatalf("the ask: %+v", l)
+			}
+			p.value(`(document.getElementById('erase-yes').click(), 'ok')`)
+			if l := p.launch(); l.Line != "Erasing this phone's copy…" || !slices.Equal(l.Subjects, before.Subjects) || !slices.Equal(l.Rows, before.Rows) ||
+				l.Copy != before.Copy || l.Erase || l.Ask {
+				t.Fatalf("erasing: %+v", l)
+			}
+		}
+		// An erase held past the store's bound fails: the rows, the copy
+		// and the button stay, and the note says so.
+		block()
+		press()
+		p.until("the erase failed", `(document.getElementById('note') || {}).textContent`, 10*time.Second,
+			func(v string) bool { return v == strconv.Quote("The saved copy couldn't be erased.") })
+		unblock()
+		if l := p.launch(); l.Note != "The saved copy couldn't be erased." || !l.Erase || !slices.Equal(l.Subjects, before.Subjects) || l.Copy != before.Copy ||
+			strings.HasPrefix(l.Line, "Erasing") || strings.HasPrefix(l.Line, "Nothing") {
+			t.Fatalf("a failed erase: %+v", l)
+		}
+		if c := copyNow(p); c != was {
+			t.Fatalf("a failed erase changed the store: %+v, was %+v", c, was)
+		}
+		// Again, the store held a moment: the rows stay while the erase
+		// waits, and go once it is done.
+		block()
+		press()
+		time.Sleep(500 * time.Millisecond)
+		if l := p.launch(); l.Line != "Erasing this phone's copy…" || !slices.Equal(l.Subjects, before.Subjects) || l.Copy != before.Copy {
+			t.Fatalf("erasing, a moment later: %+v", l)
+		}
+		unblock()
+		p.until("the erase done", shellState, 10*time.Second, func(v string) bool {
+			var l launch
+			return json.Unmarshal([]byte(v), &l) == nil && l.Line == "Nothing is saved on this phone." && bare(l) && l.Copy == "" && !l.Erase
+		})
+		if c := copyNow(p); c.Sum != "" || c.Erase != was.Erase+1 {
+			t.Fatalf("erased: the store %+v, was %+v", c, was)
+		}
+		// The snapshot answers after it: nothing is brought back.
 		release()
 		release = nil
 		time.Sleep(2 * time.Second)
-		if l, c := p.launch(), copyNow(p); len(l.Subjects) != 0 || c.Sum != "" || l.Line != "Nothing is saved on this phone." {
+		if l, c := p.launch(), copyNow(p); !bare(l) || c.Sum != "" || l.Line != "Nothing is saved on this phone." {
 			t.Fatalf("after the late snapshot: %+v, the copy %+v", l, c)
 		}
-		// Nothing checks in again in this document.
+		// Over the whole launch: the rows stayed while erasing, went once it
+		// was done, and never came back.
+		h := p.history()
+		gone, erasing := -1, 0
+		for i, e := range h {
+			if strings.HasPrefix(e.Line, "Erasing") {
+				erasing++
+				if !slices.Equal(e.Rows, before.Rows) {
+					t.Fatalf("state %d: the rows changed while erasing: %+v", i, h)
+				}
+			}
+			if gone < 0 && e.Line == "Nothing is saved on this phone." {
+				gone = i
+			}
+			if gone >= 0 && (len(e.Rows) > 0 || e.Copy != "") {
+				t.Fatalf("state %d: rows after the erase: %+v", i, h)
+			}
+		}
+		if gone < 0 || erasing == 0 {
+			t.Fatalf("never erasing, or never erased: %+v", h)
+		}
+		// A return still checks in, and fetches and stores nothing.
 		p.rig.take()
 		returns(p)
-		time.Sleep(time.Second)
-		p.sawNone("a check-in after Erase", toCheckin)
+		time.Sleep(1500 * time.Millisecond)
+		var checked, fetched bool
+		for _, r := range p.rig.take() {
+			checked = checked || toCheckin(r)
+			fetched = fetched || r.Target == PhoneSnapshotPath
+		}
+		if !checked || fetched {
+			t.Fatalf("a return after Erase: checked in %v, fetched the snapshot %v", checked, fetched)
+		}
+		if l, c := p.launch(), copyNow(p); !bare(l) || c.Sum != "" || l.Line != "Nothing is saved on this phone." {
+			t.Fatalf("after the return: %+v, the copy %+v", l, c)
+		}
+		// And a reset mark still retires it.
+		p.unrelated()
+		p.rig.guard.change(func(id *PhoneID) { id.Reset = rigMarkReset })
+		defer p.rig.guard.change(func(id *PhoneID) { id.Reset = rigMark })
+		returns(p)
+		p.retired("a reset after Erase", "")
+		p.rig.guard.change(func(id *PhoneID) { id.Reset = rigMark })
+		p.open(PhoneShellPath)
+		p.settled()
+		p.current()
+		p.controlledBy(worker)
 		noMail(p)
 	})
 
-	check("a partial snapshot is drawn for its load, names the account it lacks, and is never saved", func(t *testing.T, p *shellPhone) {
+	check("a partial snapshot names the account it lacks and is never saved: a saved copy stays drawn as saved, and with none it is drawn for its load", func(t *testing.T, p *shellPhone) {
+		b0, full := p.rig.snapshot()
 		_, doc := p.rig.snapshot()
 		doc.Failed = []string{"work"}
 		doc.Rows = slices.DeleteFunc(doc.Rows, func(r snapRow) bool { return r.Account == "work" })
 		partial, _ := json.Marshal(doc)
+		if len(doc.Rows) == len(full.Rows) {
+			t.Fatal("no row of work's to leave out")
+		}
+		// A saved copy: it stays drawn, saved and not proved, and the store
+		// keeps it.
+		seed(p, string(b0), true)
 		undo := serveSnapshot(p, string(partial))
 		defer undo()
 		p.open(PhoneShellPath)
 		l := p.settled()
+		if l.Copy != "stored" || !strings.HasPrefix(l.Line, "Saved copy from ") || l.Note != "Couldn't read work." || !slices.Equal(l.Subjects, subjects(full)) ||
+			copyNow(p).Sum != hashHex(string(b0)) {
+			t.Fatalf("partial over a saved copy: %+v, the copy %+v", l, copyNow(p))
+		}
+		neverCurrent(p, "partial over a saved copy")
+		undo()
+		// None saved: the partial rows for this load alone.
+		seed(p, "", true)
+		undo = serveSnapshot(p, string(partial))
+		p.open(PhoneShellPath)
+		l = p.settled()
 		if l.Copy != "" || l.Line != "Not saved on this phone" || l.Note != "Couldn't read work." || !slices.Equal(l.Subjects, subjects(doc)) || copyNow(p).Sum != "" {
 			t.Fatalf("partial: %+v, the copy %+v", l, copyNow(p))
 		}
 		noMail(p)
 	})
 
-	check("a snapshot's strings are drawn as text, and one with a javascript: url is refused whole", func(t *testing.T, p *shellPhone) {
+	check("a snapshot's strings are drawn as text in every field that carries them, and one with a javascript: url or a why not in the words is refused whole", func(t *testing.T, p *shellPhone) {
+		seed(p, "", true)
 		_, doc := p.rig.snapshot()
-		evil := `<img src=x onerror="window.__pwned=1"><script>window.__pwned=2</script>`
-		doc.Rows[0].Subject, doc.Rows[0].Authors, doc.Rows[0].Snip = evil, evil, evil
+		if !doc.Sections || len(doc.Rows) < 2 {
+			t.Fatalf("the fixture's Inbox isn't sectioned: %+v", doc)
+		}
+		// Every string the list draws from the mail, markup that would load
+		// a canary from the rig if it were ever parsed as HTML.
+		evil := func(field string) string {
+			s := fmt.Sprintf(`<img src="%s/canary-%s.png" onerror="window.__pwned='%[2]s'"><script>window.__pwned='%[2]s'</script>`+
+				`<a href="javascript:window.__pwned='%[2]s'">x</a><link rel=stylesheet href="/canary-%[2]s.css">&amp;`, p.rig.origin, field)
+			if len([]rune(s)) > 240 {
+				t.Fatalf("%s: %d code points", field, len([]rune(s)))
+			}
+			return s
+		}
+		r := &doc.Rows[0]
+		r.Authors, r.Subject, r.Snip = evil("authors"), evil("subject"), evil("snip")
+		// The first row in Now with a why-line: what it draws is the words'.
+		r.Attn, r.By, r.Sec, r.Why = "now", "rule", "now", &snapWhy{Kind: "person", By: "your rule", Mine: true}
+		if r.Msg = "m"; len(r.IDs) > 0 {
+			r.Msg = r.IDs[0]
+		}
+		if len(doc.Fold) == 0 {
+			doc.Fold = []snapFold{{View: "later", Name: "Later", Count: "1", Href: "/later"}}
+		}
+		doc.Fold[0].Authors = evil("fold")
 		hostile, _ := json.Marshal(doc)
 		undo := serveSnapshot(p, string(hostile))
+		defer undo()
+		p.rig.take()
 		p.open(PhoneShellPath)
 		l := p.settled()
-		if !online(l) || l.Subjects[0] != evil || p.value(`[document.querySelectorAll('#rows img, #rows script').length, typeof window.__pwned]`) != `[0,"undefined"]` {
+		if !online(l) {
 			t.Fatalf("hostile: %+v", l)
 		}
-		undo()
-		doc.Rows[0].Subject, doc.Rows[0].URL = "A link elsewhere", "javascript:window.__pwned=3"
-		bad, _ := json.Marshal(doc)
-		undo = serveSnapshot(p, string(bad))
-		defer undo()
-		p.open(PhoneShellPath)
-		l = p.settled()
-		if l.Copy != "stored" || l.Subjects[0] != evil || !strings.HasSuffix(l.Line, "couldn't check") || copyNow(p).Sum != hashHex(string(hostile)) ||
-			p.value(`Array.from(document.querySelectorAll('#rows a'), (a) => a.protocol).filter((x) => x !== 'https:').length`) != "0" {
-			t.Fatalf("a javascript: url: %+v", l)
+		var got struct {
+			Authors, Subject, Snip, Why, Fold *string
+			Markup                            int
+			Pwned                             string
+			Links                             []string
+		}
+		if err := p.eval(`(() => {
+  const drawn = `+drawnJS+`;
+  const row = document.querySelector('#rows li.row'), fold = document.querySelector('#fold > a');
+  const text = (el) => drawn(el) ? el.textContent : null;
+  return { authors: text(row.querySelector('.authors')), subject: text(row.querySelector('.subject')), snip: text(row.querySelector('.snip')),
+    why: text(row.querySelector('.why')), fold: text(fold && fold.querySelector('.who')),
+    markup: document.querySelectorAll('#rows :is(img, script, link, style, iframe, object, embed), #fold :is(img, script, link, style, iframe, object, embed)').length,
+    pwned: typeof window.__pwned,
+    links: Array.from(document.querySelectorAll('#rows a, #fold a'), (a) => a.protocol + a.host + ' ' + a.getAttribute('href')) };
+})()`, &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []struct {
+			name string
+			got  *string
+			want string
+		}{{"authors", got.Authors, evil("authors")}, {"subject", got.Subject, evil("subject")}, {"snip", got.Snip, evil("snip")},
+			{"why", got.Why, "person · your rule"}, {"fold", got.Fold, evil("fold")}} {
+			if f.got == nil || *f.got != f.want {
+				t.Errorf("%s drawn as %v, want %q", f.name, f.got, f.want)
+			}
+		}
+		if got.Markup != 0 || got.Pwned != "undefined" {
+			t.Fatalf("the markup ran: %d elements, __pwned %s", got.Markup, got.Pwned)
+		}
+		host := strings.TrimPrefix(p.rig.origin, "https://")
+		for _, a := range got.Links {
+			if !strings.HasPrefix(a, "https:"+host+" /t/") && !strings.HasPrefix(a, "https:"+host+" /later") && !strings.HasPrefix(a, "https:"+host+" /noise") {
+				t.Fatalf("a link %q", a)
+			}
+		}
+		time.Sleep(time.Second)
+		for _, r := range p.rig.take() {
+			if strings.Contains(r.Target, "canary") {
+				t.Fatalf("the page asked for %s", r.Target)
+			}
 		}
 		undo()
+		// One bad field refuses the whole snapshot: the copy saved before
+		// stays, drawn as saved, never as current.
+		refusedWhole := func(name string, bad snapshotDoc) {
+			t.Helper()
+			text, _ := json.Marshal(bad)
+			undo := serveSnapshot(p, string(text))
+			defer undo()
+			p.open(PhoneShellPath)
+			l := p.settled()
+			if l.Copy != "stored" || len(l.Subjects) == 0 || l.Subjects[0] != evil("subject") || !strings.HasSuffix(l.Line, "couldn't check") ||
+				copyNow(p).Sum != hashHex(string(hostile)) {
+				t.Fatalf("%s: %+v", name, l)
+			}
+			if v := p.value(`Array.from(document.querySelectorAll('#rows a'), (a) => a.protocol).filter((x) => x !== 'https:').length`); v != "0" {
+				t.Fatalf("%s: %s links not https:", name, v)
+			}
+			neverCurrent(p, name)
+		}
+		var withURL snapshotDoc
+		json.Unmarshal(hostile, &withURL)
+		withURL.Rows[0].Subject, withURL.Rows[0].URL = "A link elsewhere", "javascript:window.__pwned=3"
+		refusedWhole("a javascript: url", withURL)
+		var withWhy snapshotDoc
+		json.Unmarshal(hostile, &withWhy)
+		withWhy.Rows[0].Why = &snapWhy{Kind: evil("why"), By: "your rule", Mine: true}
+		refusedWhole("a why not in the words", withWhy)
 		p.open(PhoneShellPath)
-		if l := p.settled(); !online(l) || l.Subjects[0] == evil {
+		if l := p.settled(); !online(l) || l.Subjects[0] == evil("subject") {
 			t.Fatalf("the server's again: %+v", l)
 		}
 		noMail(p)
 	})
 
-	check("new rows wait for the finger to lift", func(t *testing.T, p *shellPhone) {
+	check("new rows are saved under a finger and drawn only after it lifts", func(t *testing.T, p *shellPhone) {
+		b0, _ := p.rig.snapshot()
+		seed(p, string(b0), true)
 		p.open(PhoneShellPath)
 		before := p.settled()
+		if !online(before) {
+			t.Fatalf("before: %+v", before)
+		}
 		p.rig.flag(true)
 		defer p.rig.flag(false)
+		b, doc := p.rig.snapshot()
 		p.rig.take()
 		_, err := p.d.do("touch", map[string]any{"phase": "start"})
 		if err != nil {
 			p.skip("the finger (the engine has no touch input)", err)
 			return
 		}
+		n := len(p.history())
 		returns(p)
 		p.saw("the snapshot asked for", 10*time.Second, func(r seenReq) bool { return r.Target == PhoneSnapshotPath })
-		time.Sleep(1500 * time.Millisecond)
-		if l := p.launch(); !slices.Equal(l.Rows, before.Rows) {
+		p.until("the new rows saved under the finger", copyJS, 10*time.Second, func(v string) bool { return strings.Contains(v, hashHex(string(b))) })
+		time.Sleep(500 * time.Millisecond)
+		if l := p.launch(); !slices.Equal(l.Rows, before.Rows) || !slices.Equal(l.Subjects, before.Subjects) {
 			t.Fatalf("redrawn under a finger: %+v", l)
 		}
+		for i, e := range p.history()[n:] {
+			if !slices.Equal(e.Rows, before.Rows) {
+				t.Fatalf("state %d: redrawn under a finger: %+v", n+i, e)
+			}
+		}
+		p.value(`(window.addEventListener('touchend', () => { window.__lifted = performance.now(); }, { capture: true, once: true }), 'ok')`)
 		p.do("touch", map[string]any{"phase": "end"})
 		p.until("the flag drawn", shellState, 10*time.Second, func(v string) bool {
 			var l launch
-			return json.Unmarshal([]byte(v), &l) == nil && online(l) && !slices.Equal(l.Rows, before.Rows)
+			return json.Unmarshal([]byte(v), &l) == nil && online(l) && slices.Equal(l.Rows, classes(doc))
 		})
+		var lifted float64
+		if err := p.eval(`window.__lifted`, &lifted); err != nil || lifted == 0 {
+			t.Fatalf("the lift's time: %v %v", lifted, err)
+		}
+		after := p.history()[n:]
+		if !slices.ContainsFunc(after, func(e logEntry) bool { return slices.Equal(e.Rows, classes(doc)) }) {
+			t.Fatalf("the new rows never recorded: %+v", after)
+		}
+		for i, e := range after {
+			if !slices.Equal(e.Rows, before.Rows) && e.At < lifted {
+				t.Fatalf("state %d drawn at %.1f, before the lift at %.1f: %+v", n+i, e.At, lifted, e)
+			}
+		}
 		noMail(p)
 	})
 
 	check("the reset mark changing retires the shell, never under a finger, and the launch after records the new mark and stays", func(t *testing.T, p *shellPhone) {
-		p.open(PhoneShellPath)
-		p.settled()
+		b0, _ := p.rig.snapshot()
+		seed(p, string(b0), true)
 		if v := p.value(`navigator.serviceWorker.register('/phone/push/worker.js', { scope: '/phone/push/', updateViaCache: 'none' }).then(() => 'ok', e => String(e))`); v != `"ok"` {
 			t.Fatalf("the push worker: %s", v)
 		}
@@ -2021,8 +2520,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	})
 
 	check("no session retires the shell, and / is the gate's", func(t *testing.T, p *shellPhone) {
-		p.open(PhoneShellPath)
-		p.settled()
+		b0, _ := p.rig.snapshot()
+		seed(p, string(b0), true)
 		p.current()
 		p.unrelated()
 		p.rig.guard.change(func(id *PhoneID) { id.Session = hashHex("another phone's token") })
@@ -2040,6 +2539,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	})
 
 	check("a shell under the oldest the server supports retires", func(t *testing.T, p *shellPhone) {
+		b0, _ := p.rig.snapshot()
+		seed(p, string(b0), true)
 		cur := p.rig.s.currentShell()
 		raw := map[string][]byte{}
 		for n, f := range cur.files {
@@ -2067,8 +2568,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	})
 
 	check("a rollback, the check-in and the worker script both gone from pneu, retires the shell", func(t *testing.T, p *shellPhone) {
-		p.open(PhoneShellPath)
-		p.settled()
+		b0, _ := p.rig.snapshot()
+		seed(p, string(b0), true)
 		p.current()
 		p.unrelated()
 		var older []Route

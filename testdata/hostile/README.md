@@ -509,6 +509,28 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   scripts. In Chromium an `update()` never settles while the load is
   held, so the phone check is last and nothing waits on one. Both engines
   run every worker check; none is in either inventory.
+- `shell-list`, first in the same load: the local inbox's list
+  (docs/phone-local.md "As built: 2b") as `shell-list.js` validates and
+  draws it, in `shell-list-page.html`, which run.sh serves at its real URL
+  under the shell's own policy (`shellPage` in `worker-headers.json`, less
+  `frame-ancestors`; the check reads the header back), with the shell's
+  `#icons` template. `shell-list-page.js` builds a snapshot, written with
+  Go's escapes, whose authors, subjects, snippets and fold authors are
+  markup (script, handlers, `<base>`, meta refresh, forms, media,
+  mXSS shapes, entities, a `javascript:` text) naming `tracker.invalid`
+  and this origin's `/shell-list-canary/`, a path the policy's `'self'`
+  sources would admit; its Now rows carry every `why` kind and decider.
+  Then the same snapshot with one row's `url` `javascript:`. Must: the
+  first validates, the second is refused whole (`snapshot` null, nothing
+  drawn); no script runs, no policy violation is reported (nothing tried
+  to load), no page error; every element drawn is the list's own (`li`,
+  `a`, `span`, `time`, each with only its own attributes) or an icon
+  exactly as the template holds it; every row's one link is its own
+  `/t/<account>/<hex>` on this origin and each fold's its view; each
+  string reads back exactly as `textContent`, and a why line is on each
+  Now row that has one and nowhere else. run.sh fails on any request for
+  `/shell-list-canary/` (and on `tracker.invalid` anywhere in the net log,
+  as for every case). In neither inventory.
 
 `harness-pixel.svg` stands in for a message part, served only at
 `/part/personal/m%40hostile.test/harness-pixel.svg` (and a 1×1 GIF for a mapped

@@ -14,7 +14,8 @@ persistent, as a Home Screen app's is, and kept under data-dir, a
 directory the test makes in its own temporary HOME and removes with it.
 
 Every new document records, before its scripts run, each service worker
-call any script makes in window.__swCalls (scripts/swcalls.js).
+call any script makes in window.__swCalls, and the shell's page every
+state of its list in window.__shellLog (scripts/swcalls.js).
 
 A request is {id, op, ...}: standalone {on} (navigator.standalone true in
 every new document, before its scripts, or not), navigate {url} (answers

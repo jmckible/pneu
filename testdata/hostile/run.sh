@@ -222,6 +222,9 @@ here = sys.argv[2].rsplit("/", 1)[0]
 pages = {"/testdata/hostile/page/" + f: here + "/" + f for f in ("app-list.html", "app-phone-list.html")}
 pages["/testdata/hostile/sw-page.html"] = here + "/sw-page.html"
 pages["/testdata/hostile/sw-shell-page.html"] = here + "/sw-page.html"
+# The shell's list drawn by shell-list.js from a hostile snapshot, under the
+# shell's policy as sw-shell-page.html is.
+pages["/testdata/hostile/shell-list-page.html"] = here + "/shell-list-page.html"
 # The phone's thread page at its own thread path: only a page at a thread
 # path claims a list's tap (app.js claimOpened).
 pages["/t/personal/00000000000000a1"] = here + "/app-phone-thread.html"
@@ -261,8 +264,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         # thread page at its thread path, exactly as spelled.
         if not sw and (self.path if path.startswith("/t/") else path) in pages:
             body = open(pages[path], "rb").read()
-            if path.endswith(("/sw-page.html", "/sw-shell-page.html")):
-                csp = shell_csp if path.endswith("/sw-shell-page.html") else page_csp
+            if path.endswith(("/sw-page.html", "/sw-shell-page.html", "/shell-list-page.html")):
+                csp = shell_csp if path.endswith(("/sw-shell-page.html", "/shell-list-page.html")) else page_csp
                 self.send_response(200)
                 self.send_header("Content-Security-Policy", csp.replace("{origin}", "http://" + self.headers.get("Host", "")))
             else:
@@ -766,7 +769,8 @@ if heads:
 harness = {"/testdata/hostile/" + f for f in
            ("harness.html", "cases.json", "images.json", "harness-pixel.svg", "opener.html", "app-thread.html", "app-list.html",
             "app-phone-thread.html", "app-phone-list.html", "worker-headers.json", "sw-probe.js", "sw-shell-probe.js", "sw-page.js", "sw-page.html",
-            "sw-shell-page.html", "page-shim.js", "hold", "release", "page/app-list.html", "page/app-phone-list.html")}
+            "sw-shell-page.html", "page-shim.js", "hold", "release", "page/app-list.html", "page/app-phone-list.html",
+            "shell-list-page.html", "shell-list-page.js")}
 harness |= {"/phone/push/worker.js", "/phone/push/", "/phone/app/worker.js", "/phone/app/"}
 harness |= {"/testdata/hostile/" + c["file"] for c in cases if "file" in c}
 harness |= {"/favicon.ico", "/theme.css"}
@@ -933,6 +937,12 @@ for want in ("/phone/push/worker.js?x sw=script cookie=True answer=404", "/phone
         print("FAIL the gate never refused:", want, workers)
 for w in sorted(set(workers)):
     print("note: worker request:", w)
+# The shell's list: what its hostile strings name on this origin is never
+# asked of either server (a stray above as well; this says which case).
+for p in requested(http_log) + https_got:
+    if "shell-list-canary" in p:
+        ok = False
+        print("FAIL shell-list: a drawn string reached a server:", p)
 
 ran = [c for c in res["cases"] if not c.get("skipped")]
 passed = sum(c["pass"] for c in ran)
