@@ -269,9 +269,18 @@
   // (reload, resize, link): every list page writes its own path+query here.
   var VIEW_KEY = 'pneu.view';
 
+  // homeURL is the inbox to go back to: on the phone, in a tab that has
+  // shown the local inbox's shell, that one.
+  function homeURL() {
+    return touch && storage(function (s) { return s.getItem(touch.SHELL_KEY); }) ? tri.SHELL_PATH : '/';
+  }
+
+  // storedView is the way back with no list to name: the last list this
+  // tab showed, or the inbox.
   function storedView() {
     var v = storage(function (s) { return s.getItem(VIEW_KEY); });
-    return tri ? tri.listURL(v) : '/';
+    var list = tri ? tri.listURL(v) : '/';
+    return list === '/' ? homeURL() : list;
   }
 
   function openRow() {
@@ -302,7 +311,7 @@
   function from() {
     var v = null;
     try { v = JSON.parse(storage(function (s) { return s.getItem(FROM_KEY); })); } catch (e) { /* none */ }
-    if (!v || typeof v.list !== 'string' || !tri || tri.listURL(v.list) !== v.list) return null;
+    if (!v || !tri || !tri.fromURL(v.list)) return null;
     v.here = v.thread === location.pathname;
     return v;
   }
@@ -4676,6 +4685,9 @@
     return true;
   }
 
+  var homeEl = viewsEl && viewsEl.querySelector('a[href="/"]');
+  if (homeEl) homeEl.href = homeURL();
+
   if (findEl) findEl.querySelector('form').addEventListener('submit', function (e) {
     if (!findEl.querySelector('input').value.trim()) { e.preventDefault(); findEl.close(); }
   });
@@ -4698,7 +4710,8 @@
   // page loads, from what the list's tap left in the tab a moment
   // before): a stored path alone would vouch for a later visit to the
   // same thread whose entry before it is the pairing page, or nothing.
-  // Every list URL a link is made of passes tri.listURL.
+  // Every list URL a link is made of passes tri.listURL, or where it is
+  // only a way back tri.fromURL.
   // The tap's note names the threads under the tapped one too (next): the
   // entry keeps them, checked, beside fromList, so a reload keeps both.
   // Only a page at a thread path as the server makes one claims a note.
@@ -4710,7 +4723,7 @@
     storage(function (s) { s.removeItem(FROM_KEY); });
     var age = v && typeof v.at === 'number' ? Date.now() - v.at : -1;
     if (!v || !tri.threadPath(location.pathname) || v.thread !== location.pathname || !(age >= 0 && age < tri.FROM_MS)) return;
-    if (typeof v.list !== 'string' || tri.listURL(v.list) !== v.list) return;
+    if (!tri.fromURL(v.list)) return;
     history.replaceState(Object.assign({}, st, { fromList: v.list, next: tri.nextPaths(v.next) }), '');
   }
 
@@ -4718,8 +4731,7 @@
   function openedFrom() {
     var st = history.state;
     if (!st || typeof st.fromList !== 'string') return null;
-    var v = tri.listURL(st.fromList);
-    return v === st.fromList ? v : null;
+    return tri.fromURL(st.fromList);
   }
 
   var backEl = barEl && barEl.querySelector('a.back');

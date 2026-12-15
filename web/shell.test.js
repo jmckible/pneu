@@ -547,6 +547,7 @@ const SNAPSHOT_INIT = CHECKIN_INIT;
 const NOW = new Date(2026, 11, 14, 15, 0).getTime();
 const STORE_MS = 5000;
 const FETCH_MS = 20000;
+const SESSION_KEYS = ['pneu:undo', 'pneu:flash', 'pneu:phone-sync', 'pneu:from', 'pneu:pop', 'pneu:shell'];
 
 function deferred() {
   let resolve, reject;
@@ -594,6 +595,7 @@ const snapshotAnswer = (text) => answer(200, 'application/json', text);
 // defaultServer answers as pneu does: the check-in with st.snap's hash
 // ("" with none), and the snapshot with st.snap.
 function defaultServer(st, url, init) {
+  if (init && init.method === 'HEAD') return st.head ? st.head(url) : answer(200, 'text/html', '');
   if (init && init.method === 'POST' && st.post) return st.post(url, new URLSearchParams(init.body), init);
   if (url === '/phone/checkin') return sessionAnswer(st.mark, 1, st.snap ? sha(st.snap) : '');
   if (url === '/phone/snapshot' && st.snap) return snapshotAnswer(st.snap);
@@ -609,12 +611,14 @@ function defaultServer(st, url, init) {
 // call and returns undefined for the default. registerSlot is the slot a
 // registration register() makes holds its worker in. snap is the
 // snapshot the server would send (none: null), clock the phone's time in
-// ms.
+// ms. traversed is whether the launch is a page gone back to, entry its
+// history entry's state, onLine the phone's word on its connection.
 function phone(over = {}) {
   const st = {
     mark: M, standalone: true, referrer: '', controller: true, registerSlot: 'active',
     caches: new Set(['pneu-shell-v1']), regs: [], idb: new Map([['reset', M]]), dbExists: true,
-    log: [], hooks: {}, session: new Map(), server: defaultServer, snap: null, clock: NOW, timers: [], txs: [], read: {}, ...over,
+    log: [], hooks: {}, session: new Map(), server: defaultServer, snap: null, clock: NOW, timers: [], txs: [], read: {},
+    traversed: false, entry: null, onLine: true, ...over,
   };
   if (!over.regs) st.regs = [registration(st, '/phone/app/', '/phone/app/worker.js'), registration(st, '/phone/push/', '/phone/push/worker.js')];
   return st;
@@ -828,20 +832,25 @@ function launch(st, opts = {}) {
   const guarded = (f) => (...a) => {
     try { return f(...a); } catch (e) { L.errors.push(e); return undefined; }
   };
+  const fire = (list, ev) => {
+    for (const f of (list || []).slice()) guarded(f)(ev);
+  };
   const win = {
     scrollY: 0,
     addEventListener(t, f) { (winOn[t] ||= []).push(f); },
     removeEventListener(t, f) { winOn[t] = (winOn[t] || []).filter((x) => x !== f); },
-    scrollTo(x, y) { this.scrollY = y; },
+    // With no rows the page is no longer than the window.
+    scrollTo(x, y) { this.scrollY = byId.rows.children.length > 0 ? y : 0; },
     matchMedia(q) {
       misuse(q === '(prefers-reduced-motion: reduce)', 'matchMedia ' + q);
       return { matches: !!st.reduce };
     },
-    // The tab's storage, which outlives a document: the three keys the
-    // shell shares with the online pages, and no other.
+    performance: { getEntriesByType: (t) => (t === 'navigation' ? [{ type: st.traversed ? 'back_forward' : 'navigate' }] : []) },
+    // The tab's storage, which outlives a document: the keys the shell
+    // shares with the online pages, and no other.
     get sessionStorage() {
       if (st.hooks.session && st.hooks.session() === 'fail') throw new Error('storage refused');
-      const key = (k) => { misuse(['pneu:undo', 'pneu:flash', 'pneu:phone-sync'].includes(k), 'sessionStorage ' + k); return k; };
+      const key = (k) => { misuse(SESSION_KEYS.includes(k), 'sessionStorage ' + k); return k; };
       return {
         getItem(k) { return st.session.get(key(k)) ?? null; },
         setItem(k, v) { st.session.set(key(k), String(v)); },
@@ -892,11 +901,11 @@ function launch(st, opts = {}) {
     // is: the selectors touch.js and attn.js ask by: a tag, a class and
     // one attribute.
     is(sel) {
-      const m = /^([a-z]*)((?:\.[a-z-]+)*)(?:\[([a-z-]+)="([^"]*)"\])?$/.exec(sel);
+      const m = /^([a-z]*)((?:\.[a-z-]+)*)(?:\[([a-z-]+)(?:="([^"]*)")?\])?$/.exec(sel);
       misuse(!!m, 'the selector ' + sel);
       const cls = (this.getAttribute('class') || '').split(' ');
       return (!m[1] || this.tagName === m[1].toUpperCase()) && m[2].split('.').filter(Boolean).every((c) => cls.includes(c)) &&
-        (!m[3] || this.getAttribute(m[3]) === m[4]);
+        (!m[3] || (m[4] === undefined ? this.hasAttribute(m[3]) : this.getAttribute(m[3]) === m[4]));
     }
     matches(sel) { return this.is(sel); }
     closest(sel) {
@@ -939,7 +948,8 @@ function launch(st, opts = {}) {
     }
     addEventListener(t, f, capture) { (this.on[t] ||= []).push({ f, capture: capture === true }); }
     // dispatch runs ev's listeners from the top down to this element,
-    // then back up, until one stops it.
+    // then back up, until one stops it; a click's from the window's
+    // (capturing, as the one there is) to the document's.
     dispatch(type, over = {}) {
       const ev = {
         type, target: this, detail: 0, stopped: false, defaultPrevented: false,
@@ -948,12 +958,14 @@ function launch(st, opts = {}) {
       };
       const up = [];
       for (let e = this; e; e = e.parent) up.push(e);
+      if (type === 'click') fire(winOn.click, ev);
       for (const [capture, path] of [[true, up.slice().reverse()], [false, up]]) {
         for (const e of path) {
           if (ev.stopped) return ev;
           for (const l of (e.on[type] || []).slice()) if (l.capture === capture && !ev.now) guarded(l.f)(ev);
         }
       }
+      if (type === 'click' && !ev.stopped) fire(docOn.click, ev);
       return ev;
     }
     click() { return this.dispatch('click'); }
@@ -1188,8 +1200,10 @@ function launch(st, opts = {}) {
     origin: ORIGIN,
     reload() { L.moves.push('reload'); st.log.push('reload'); },
     replace(u) { L.moves.push('replace ' + u); st.log.push('replace ' + u); },
+    assign(u) { L.moves.push('assign ' + u); st.log.push('assign ' + u); },
   };
-  const navigator = { standalone: st.standalone, serviceWorker: sw };
+  const history = { state: st.entry, replaceState(s, t) { misuse(t === '' && arguments.length === 2, 'replaceState'); this.state = st.entry = structuredClone(s); } };
+  const navigator = { standalone: st.standalone, serviceWorker: sw, get onLine() { return st.onLine; } };
   // The phone's clock, which every Date follows, and its timers: one of
   // no delay runs as the next task, a longer one when advance() brings
   // the clock to it.
@@ -1226,23 +1240,43 @@ function launch(st, opts = {}) {
       },
     },
   };
-  const shared = vm.runInThisContext('(function (window, document, fetch, requestAnimationFrame, setTimeout, clearTimeout, Date) {\n' + SHARED.filter((n) => n !== opts.omit).map((n) => SHARED_SRC[n]).join('\n') + '\n})');
-  const run = vm.runInThisContext('(function (window, document, navigator, location, caches, indexedDB, fetch, requestAnimationFrame, setTimeout, clearTimeout, TextDecoder, URL, Date, crypto, EventSource) {\n' +
+  const shared = vm.runInThisContext('(function (window, document, location, fetch, requestAnimationFrame, setTimeout, clearTimeout, Date) {\n' + SHARED.filter((n) => n !== opts.omit).map((n) => SHARED_SRC[n]).join('\n') + '\n})');
+  const run = vm.runInThisContext('(function (window, document, navigator, location, history, caches, indexedDB, fetch, requestAnimationFrame, setTimeout, clearTimeout, TextDecoder, URL, Date, crypto, EventSource) {\n' +
     (opts.listSrc ?? LIST_SRC) + '\n' + (opts.actSrc ?? ACT_SRC) + '\n' + (opts.src || SRC) + '\n})');
   L.setTimeout = setTimeoutFake;
   L.clearTimeout = clearTimeoutFake;
   L.Date = PhoneDate;
-  shared.call(win, win, looseDoc, fetch, (f) => { L.frames.push(f); }, setTimeoutFake, clearTimeoutFake, PhoneDate);
-  run(win, doc, navigator, location, caches, indexedDB, fetch, (f) => { L.frames.push(f); }, setTimeoutFake, clearTimeoutFake, TextDecoder, URL, PhoneDate, crypto, EventSource);
+  shared.call(win, win, looseDoc, { pathname: '/phone/app/', search: '' }, fetch, (f) => { L.frames.push(f); }, setTimeoutFake, clearTimeoutFake, PhoneDate);
+  run(win, doc, navigator, location, history, caches, indexedDB, fetch, (f) => { L.frames.push(f); }, setTimeoutFake, clearTimeoutFake, TextDecoder, URL, PhoneDate, crypto, EventSource);
 
-  const fire = (list, ev) => {
-    for (const f of list || []) guarded(f)(ev);
-  };
   L.frame = () => { for (const f of L.frames.splice(0)) guarded(f)(); };
   L.show = () => { doc.visibilityState = 'visible'; fire(docOn.visibilitychange, {}); };
   L.hide = () => { doc.visibilityState = 'hidden'; fire(docOn.visibilitychange, {}); };
   L.pageshow = (persisted) => fire(winOn.pageshow, { persisted });
   L.touch = (type, n) => fire(winOn[type], { touches: { length: n } });
+  L.pagehide = () => fire(winOn.pagehide, {});
+  L.scroll = (y) => { win.scrollY = y; fire(winOn.scroll, {}); };
+  // reveal is the page's first frame after a navigation that has a view
+  // transition: the type it was given, '' for none (skipped).
+  L.reveal = () => {
+    let type = '';
+    fire(winOn.pagereveal, { viewTransition: { types: { add(t) { type = t; } }, ready: never(), skipTransition() { type = ''; } } });
+    return type;
+  };
+  // tapRow is a tap on the row's link; link one on a link of the page's
+  // foot or fold.
+  L.tapRow = (subject) => {
+    const a = L.row(subject).children[0];
+    L.touch('touchstart', 1);
+    L.touch('touchend', 0);
+    return a.dispatch('click', { detail: 1 });
+  };
+  L.link = (href) => {
+    const a = new El('a');
+    a.attrs.set('href', href);
+    return a.dispatch('click', { detail: 1 });
+  };
+  L.heads = () => L.fetches.filter((f) => f.init.method === 'HEAD').map((f) => f.url);
   L.controllerchange = () => fire([L.swOn.controllerchange], {});
   L.loaded = () => { doc.readyState = 'interactive'; fire(docOn.DOMContentLoaded, {}); };
   L.checkin = () => attrs.get('data-checkin') ?? null;
@@ -3082,6 +3116,7 @@ test('a URL set as a property, or an attribute the list doesn\'t name, fails the
 // ---- the row's actions (shell-act.js, docs/phone-local.md "As built: 3a") ---------
 
 const A = require('./static/shell-act.js');
+const T_DINNER = '/t/personal/0000000000000a1b';
 const tagBody = (o) => answer(o.status || (o.ok ? 200 : 500), 'application/json', JSON.stringify(Object.assign({}, o, { status: undefined })));
 
 // acting is a phone whose server writes: st.doc is its Inbox, and st.snap
@@ -5307,4 +5342,465 @@ test('the pick looks again at whether the row may act', () => {
       else globalThis[k] = was[k];
     }
   }
+});
+
+// ---- to a thread and Back (docs/phone-local.md "As built: 3b") ------------------
+
+const urls = (st) => st.doc.rows.map((r) => r.url);
+// stored puts the Inbox in the phone's store, proved a minute ago.
+const stored = (st) => st.idb.set('copy', rec(goodText(), NOW - 60000));
+const handoff = (st) => JSON.parse(st.session.get('pneu:from') ?? 'null');
+const SAVING = 'Still saving. Try again in a moment.';
+const NO_THREAD = '! This thread needs a connection.', GONE_THREAD = "! That thread isn't there any more.";
+
+test('a tap on a row goes to its thread, with the handoff: the list, and the threads under it as drawn, marks applied', async () => {
+  let st = acting();
+  let L = await launched(st);
+  const [dinner, build, many, old] = urls(st);
+  assert.equal(L.tapRow(DINNER).defaultPrevented, true);
+  assert.deepEqual(L.moves, ['assign ' + dinner]);
+  assert.deepEqual(handoff(st), { list: '/phone/app/', thread: dinner, at: NOW, next: [build, many, old] });
+  assert.deepEqual(L.heads(), []);
+  // Once: nothing more leaves while it goes.
+  L.tapRow(BUILD);
+  L.link('/starred');
+  await advance(st, 3000);
+  assert.deepEqual(L.moves, ['assign ' + dinner]);
+
+  // A row archived here is under no other, though its gap still closes.
+  st = acting();
+  L = await launched(st);
+  await L.act(BUILD, 'Archive');
+  await flush();
+  assert.notEqual(L.row(BUILD), undefined);
+  L.tapRow(DINNER);
+  assert.deepEqual(handoff(st).next, [many, old]);
+
+  // A heavy row, and rows nothing vouches for.
+  st = acting();
+  L = await launched(st);
+  L.tapRow(MANY);
+  assert.deepEqual([L.moves, handoff(st).next], [['assign ' + many], [old]]);
+  st = acting({ snap: null });
+  stored(st);
+  L = await launched(st);
+  L.tapRow(DINNER);
+  assert.deepEqual(L.moves, ['assign ' + dinner]);
+});
+
+test('a tap waits for the write out, two seconds at most, then the page stays and says so', async () => {
+  for (const ms of [1999, 2000]) {
+    const st = acting();
+    const L = await launched(st);
+    const write = holdPost(st);
+    await L.act(BUILD, 'Archive');
+    await advance(st, 200);
+    L.tapRow(DINNER);
+    await advance(st, ms);
+    assert.deepEqual(L.moves, []);
+    assert.equal(st.session.has('pneu:from'), false);
+    assert.equal(L.toast(), ms < 2000 ? null : SAVING);
+    const at = st.clock;
+    await write.go();
+    assert.deepEqual(L.moves, ms < 2000 ? ['assign ' + T_DINNER] : [], String(ms));
+    if (ms < 2000) {
+      // Its Undo goes along, in the action's words alone.
+      assert.deepEqual(JSON.parse(st.session.get('pneu:flash')), { text: 'Archived', at, kind: '', undo: { id: 'ab1', until: at + 10000 } });
+      assert.equal(handoff(st).at, at);
+      assert.equal(L.toast(), null);
+    }
+  }
+});
+
+test('the Undo goes along only with its entry in the tab', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(BUILD, 'Archive');
+  await flush();
+  st.session.delete('pneu:undo');
+  L.tapRow(DINNER);
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+  assert.equal(st.session.has('pneu:flash'), false);
+});
+
+// doubtful is each way the phone may have no connection: what it says
+// itself, an unanswered check-in, and none answered yet.
+const doubtful = {
+  'the phone says so': async () => {
+    const st = acting(), L = await launched(st);
+    st.onLine = false;
+    return [st, L];
+  },
+  'no answer': async () => {
+    const st = acting(), L = await launched(st), server = st.server;
+    st.server = (s, url, init) => (url === '/phone/checkin' ? 'throw' : server(s, url, init));
+    L.hide();
+    L.show();
+    await flush();
+    assert.equal(L.sync(), 'offline');
+    return [st, L];
+  },
+  'an answer not pneu\'s': async () => {
+    const st = acting(), L = await launched(st), server = st.server;
+    st.server = (s, url, init) => (url === '/phone/checkin' ? answer(502, 'text/html', '', { instance: null }) : server(s, url, init));
+    L.hide();
+    L.show();
+    await flush();
+    return [st, L];
+  },
+  'none yet': async () => {
+    const st = acting(), L = await launched(st);
+    holdFetch(st, '/phone/checkin');
+    L.hide();
+    L.show();
+    await flush();
+    assert.equal(L.sync(), 'checking');
+    return [st, L];
+  },
+  'the snapshot unanswered': async () => {
+    const st = acting(), L = await launched(st), server = st.server;
+    st.server = (s, url, init) => (url === '/phone/snapshot' ? 'throw' : server(s, url, init));
+    st.change((d) => { d.rows[0].subject = 'Dinner'; });
+    L.hide();
+    L.show();
+    await flush();
+    assert.equal(L.sync(), 'offline');
+    return [st, L];
+  },
+};
+
+test('with the connection in doubt a tap asks for the thread first, and goes only on its 200', async () => {
+  for (const [why, set] of Object.entries(doubtful)) {
+    const [st, L] = await set();
+    const d = deferred();
+    st.head = () => d.promise.then(() => answer(200, 'text/html', ''));
+    L.tapRow(DINNER);
+    await flush();
+    assert.deepEqual(L.heads(), [T_DINNER], why);
+    assert.deepEqual(L.fetches[L.fetches.length - 1].init, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin', redirect: 'manual' });
+    assert.deepEqual([L.moves, st.session.has('pneu:from')], [[], false], why);
+    await advance(st, 1500);
+    d.resolve();
+    await flush();
+    assert.deepEqual(L.moves, ['assign ' + T_DINNER], why);
+    assert.equal(handoff(st).at, NOW + 1500);
+  }
+});
+
+test('its other answers: gone says so and checks in, none within two seconds needs a connection; either stays', async () => {
+  const noInstance = { instance: null };
+  for (const [a, toast, checks] of [
+    [answer(404, 'text/plain', ''), GONE_THREAD, 1],
+    [{ type: 'opaqueredirect', status: 0, instance: null }, GONE_THREAD, 1],
+    ['throw', NO_THREAD, 0],
+    [answer(200, 'text/html', '', noInstance), NO_THREAD, 0],
+    [answer(502, 'text/html', '', noInstance), NO_THREAD, 0],
+  ]) {
+    const [st, L] = await doubtful['the phone says so']();
+    const n = L.checkins();
+    st.head = () => a;
+    L.tapRow(DINNER);
+    await flush();
+    assert.equal(L.toast(), toast);
+    assert.equal(L.checkins(), n + checks);
+    await advance(st, 900);
+    assert.deepEqual([L.moves, st.session.has('pneu:from')], [[], false]);
+  }
+  const [st, L] = await doubtful['the phone says so']();
+  st.head = never;
+  L.tapRow(DINNER);
+  await advance(st, 1999);
+  assert.equal(L.toast(), null);
+  await advance(st, 1);
+  assert.equal(L.toast(), NO_THREAD);
+  assert.equal(L.signals[L.signals.length - 1].aborted, true);
+  assert.deepEqual(L.moves, []);
+});
+
+test('a tap that waited goes nowhere once a later one came, a sheet opened, or the page was hidden', async () => {
+  const later = {
+    'another row': (L) => { L.tapRow(BUILD); },
+    'anywhere else': (L) => { L.touch('touchstart', 1); L.touch('touchend', 0); L.click('note'); },
+    hidden: (L) => { L.hide(); L.show(); },
+    'a row held': (L) => L.hold(BUILD),
+    'the sheet closed again': async (L) => { await L.hold(BUILD); L.tap('Cancel'); },
+  };
+  for (const [how, f] of Object.entries(later)) {
+    const [st, L] = await doubtful['the phone says so']();
+    const d = deferred();
+    st.head = (url) => (url === T_DINNER ? d.promise.then(() => answer(200, 'text/html', '')) : answer(200, 'text/html', ''));
+    L.tapRow(DINNER);
+    await flush();
+    await f(L);
+    await flush();
+    d.resolve();
+    await advance(st, 5000);
+    assert.deepEqual(L.moves, how === 'another row' ? ['assign ' + urls(st)[1]] : [], how);
+  }
+  // A finger still down when the answer comes: its lift may be a tap.
+  for (const tapped of [true, false]) {
+    const [st, L] = await doubtful['the phone says so']();
+    const d = deferred();
+    st.head = () => d.promise.then(() => answer(200, 'text/html', ''));
+    L.tapRow(DINNER);
+    L.touch('touchstart', 1);
+    d.resolve();
+    await flush();
+    L.touch('touchend', 0);
+    await flush();
+    assert.deepEqual(L.moves, []);
+    if (tapped) L.click('note');
+    await advance(st, 100);
+    assert.deepEqual(L.moves, tapped ? [] : ['assign ' + T_DINNER]);
+  }
+});
+
+test('a handoff nobody claimed is taken back a second after, with the Undo, and left again if the page hides after all', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(BUILD, 'Archive');
+  await flush();
+  L.tapRow(DINNER);
+  const left = st.session.get('pneu:from'), flash = st.session.get('pneu:flash');
+  // While it goes, a return takes nothing left for the next document.
+  L.show();
+  await advance(st, 999);
+  assert.deepEqual([st.session.get('pneu:from'), st.session.get('pneu:flash')], [left, flash]);
+  await advance(st, 1);
+  assert.deepEqual([st.session.has('pneu:from'), st.session.has('pneu:flash')], [false, false]);
+  assert.equal(L.toast(), 'Archived | Undo');
+  // The page was only slow.
+  L.pagehide();
+  assert.equal(st.session.get('pneu:from'), left);
+  assert.equal(JSON.parse(st.session.get('pneu:flash')).undo.id, 'ab1');
+  // Brought back whole: what the thread didn't claim is gone, and the
+  // page can be left again.
+  L.pageshow(true);
+  await flush();
+  assert.equal(st.session.has('pneu:from'), false);
+  assert.equal(L.toast(), 'Archived | Undo');
+  L.tapRow(DINNER);
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER, 'assign ' + T_DINNER]);
+  // Claimed, it isn't left a second time.
+  st.session.delete('pneu:from');
+  L.pagehide();
+  assert.equal(st.session.has('pneu:from'), false);
+  // Another's handoff isn't this page's to take.
+  st.session.set('pneu:from', '{}');
+  await advance(st, 1000);
+  assert.equal(st.session.get('pneu:from'), '{}');
+  // Brought back, and then hidden by something else: none.
+  st.session.delete('pneu:from');
+  L.pageshow(true);
+  L.pagehide();
+  assert.equal(st.session.has('pneu:from'), false);
+  // A page hidden by anything else leaves none.
+  const b = acting();
+  const K = await launched(b);
+  K.pagehide();
+  assert.equal(b.session.has('pneu:from'), false);
+});
+
+test('every link of the page leaves the same way: a fold, the foot, and no other URL', async () => {
+  const st = acting();
+  let L = await launched(st);
+  const write = holdPost(st);
+  await L.act(BUILD, 'Archive');
+  await advance(st, 200);
+  assert.equal(L.link('/').defaultPrevented, true);
+  await advance(st, 1000);
+  assert.deepEqual(L.moves, []);
+  await write.go();
+  assert.deepEqual(L.moves, ['assign /']);
+  assert.equal(st.session.has('pneu:from'), false);
+  for (const href of ['//evil.example/', 'https://evil.example/', '/\\evil.example', '/phone/app/', '/compose', 'javascript:0', '/t/personal/1f']) {
+    L = await launched(acting());
+    assert.equal(L.link(href).defaultPrevented, true);
+    assert.deepEqual(L.moves, [], href);
+  }
+  // A list is asked for too when there may be no connection; any answer
+  // of pneu's is a page to go to.
+  for (const [a, moves, toast] of [['throw', [], '! This list needs a connection.'], [answer(500, 'text/html', ''), ['assign /later'], null]]) {
+    const [b, K] = await doubtful['the phone says so']();
+    b.head = () => a;
+    K.link('/later');
+    await flush();
+    assert.deepEqual([K.heads(), K.moves, K.toast()], [['/later'], moves, toast]);
+  }
+});
+
+test('a tap waiting goes before a new worker\'s reload does', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const write = holdPost(st);
+  await L.act(BUILD, 'Archive');
+  await advance(st, 200);
+  L.controllerchange();
+  L.tapRow(DINNER);
+  await write.go();
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+});
+
+test('an Erase under way ends before the page leaves', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const d = deferred();
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete') ? d.promise : undefined);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  L.tapRow(DINNER);
+  await advance(st, 1000);
+  assert.deepEqual(L.moves, []);
+  d.resolve();
+  await flush();
+  assert.equal(st.idb.has('copy'), false);
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+});
+
+test('retiring drops a tap waiting, and takes every key this tab held for it', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  const write = holdPost(st);
+  await L.act(BUILD, 'Archive');
+  L.tapRow(MANY);
+  for (const k of ['pneu:from', 'pneu:pop', 'pneu:flash']) st.session.set(k, '{}');
+  assert.deepEqual([...st.session.keys()].sort(), SESSION_KEYS.filter((k) => k !== 'pneu:phone-sync').sort());
+  st.session.set('pneu:phone-sync', '1');
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  assertRetired(st, L);
+  assert.deepEqual([...st.session], []);
+  await write.go();
+  await advance(st, 5000);
+  L.pagehide();
+  assert.deepEqual([...st.session], []);
+  assert.deepEqual(L.moves, ['replace /']);
+
+  // Retired as it leaves: nothing is left, and / is where it goes.
+  const b = acting();
+  const K = await launched(b);
+  K.tapRow(DINNER);
+  K.touch('touchstart', 1);
+  b.mark = OTHER;
+  K.hello();
+  await advance(b, 1000);
+  K.pagehide();
+  assert.deepEqual([...b.session], []);
+  assert.deepEqual(K.moves, ['assign ' + T_DINNER, 'replace /']);
+  K.pageshow(true);
+  K.pagehide();
+  assert.deepEqual([...b.session], []);
+});
+
+test('the tab is marked as the shell\'s once the page is shown, and not before', async () => {
+  const st = acting();
+  const L = launch(st, { hidden: true });
+  await flush();
+  assert.equal(st.session.has('pneu:shell'), false);
+  L.show();
+  L.frame();
+  await flush();
+  assert.equal(st.session.get('pneu:shell'), '1');
+});
+
+test('Back puts the list where it was, once, when its rows are drawn', async () => {
+  let st = acting();
+  let L = await launched(st);
+  L.scroll(640.4);
+  L.pagehide();
+  assert.deepEqual(st.entry, { scroll: 640 });
+
+  // Gone back to: not over the empty first paint, then with the copy's
+  // rows, and not again with the next.
+  st.traversed = true;
+  let d = deferred();
+  st.hooks.open = once(() => d.promise);
+  L = launch(st);
+  // As far down as the page is long: with its foot whole.
+  L.win.scrollTo = function (x, y) { this.scrollY = L.shown('erase') ? y : 0; };
+  await flush();
+  assert.equal(L.win.scrollY, 0);
+  // Left again before it was put back, it is where it was.
+  L.pagehide();
+  assert.deepEqual(st.entry, { scroll: 640 });
+  d.resolve();
+  await flush();
+  assert.equal(L.win.scrollY, 640);
+  L.scroll(100);
+  st.change((x) => { x.rows[0].subject = 'Dinner'; });
+  L.frame();
+  await flush();
+  assert.equal(L.subjects()[0], 'Dinner');
+  assert.equal(L.win.scrollY, 100);
+
+  // Opened anew, reloaded, or with nothing kept: at its top.
+  for (const over of [{ traversed: false, entry: { scroll: 640 } }, { traversed: true, entry: null }, { traversed: true, entry: { scroll: '640' } },
+    { traversed: true, entry: { scroll: -1 } }, { traversed: true, entry: 'x' }]) {
+    assert.equal((await launched(acting(over))).win.scrollY, 0, JSON.stringify(over));
+  }
+
+  // Not while the page is hidden; then as it is shown.
+  st = acting({ traversed: true, entry: { scroll: 640 } });
+  stored(st);
+  L = launch(st, { hidden: true });
+  await flush();
+  assert.equal(L.win.scrollY, 0);
+  L.show();
+  assert.equal(L.win.scrollY, 640);
+
+  // Shown before its rows are: with them.
+  st = acting({ traversed: true, entry: { scroll: 640 } });
+  stored(st);
+  d = deferred();
+  st.hooks.open = once(() => d.promise);
+  L = launch(st, { hidden: true });
+  L.show();
+  await flush();
+  d.resolve();
+  await flush();
+  assert.equal(L.win.scrollY, 640);
+});
+
+test('a scroll of the user\'s own wins over the one kept; the browser\'s doesn\'t', async () => {
+  for (const [by, want] of [['touchstart', 30], ['wheel', 30], ['keydown', 30], [null, 640]]) {
+    const st = acting({ traversed: true, entry: { scroll: 640 } });
+    const d = deferred();
+    st.hooks.open = once(() => d.promise);
+    stored(st);
+    const L = launch(st);
+    await flush();
+    if (by === 'touchstart') { L.touch('touchstart', 1); L.touch('touchend', 0); }
+    else if (by) for (const f of L.winOn[by]) f({});
+    L.scroll(30);
+    d.resolve();
+    await flush();
+    assert.deepEqual(L.subjects(), ALL);
+    assert.equal(L.win.scrollY, want, String(by));
+  }
+});
+
+test('the list slides back in only with its rows already painted, and takes the thread\'s word as it does', async () => {
+  const pop = JSON.stringify({ at: NOW, list: '/phone/app/' });
+  const st = acting({ traversed: true });
+  stored(st);
+  const d = deferred();
+  st.hooks.open = once(() => d.promise);
+  st.session.set('pneu:pop', pop);
+  const L = launch(st);
+  await flush();
+  assert.equal(L.reveal(), '');
+  assert.equal(st.session.has('pneu:pop'), false);
+  d.resolve();
+  await flush();
+  // Brought back whole, with its rows.
+  st.session.set('pneu:pop', pop);
+  assert.equal(L.reveal(), 'pop');
+  // Another list's record, or none.
+  st.session.set('pneu:pop', JSON.stringify({ at: NOW, list: '/' }));
+  assert.equal(L.reveal(), '');
+  assert.equal(L.reveal(), '');
 });

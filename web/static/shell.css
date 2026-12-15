@@ -151,3 +151,43 @@ body[data-phone] #ask #erase-no { color: var(--accent); }
 body[data-phone] #erase:active,
 body[data-phone] #ask button:active { background: var(--selection); }
 body[data-phone] main > footer p { margin: 16px 0 0; }
+
+/* Page transitions (docs/phone-native.md "Page transitions"), as app.css
+   has them, whose rules and names these are (TestShellTransitions): the
+   shell is a thread's list, pushed from and popped back to. The small
+   title is the bar's part, which cuts; the page's own ground isn't
+   captured. */
+@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }
+:root { view-transition-name: none; }
+::view-transition { pointer-events: none; }
+:root[data-phone] main { view-transition-name: page; }
+:root[data-phone] #mini { view-transition-name: bar; }
+:root[data-phone] #status { view-transition-name: toast; }
+:root[data-phone]::view-transition-group(bar),
+:root[data-phone]::view-transition-group(strip),
+:root[data-phone]::view-transition-group(toast) { z-index: 2; animation: none; }
+:root[data-phone]::view-transition-old(bar),
+:root[data-phone]::view-transition-old(strip),
+:root[data-phone]::view-transition-old(toast) { animation: none; opacity: 0; }
+:root[data-phone]::view-transition-new(bar),
+:root[data-phone]::view-transition-new(strip),
+:root[data-phone]::view-transition-new(toast) { animation: none; }
+:root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
+:root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page),
+:root[data-phone]:active-view-transition-type(push, pop)::view-transition-new(page) {
+  mix-blend-mode: normal;
+  animation-duration: 350ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  animation-fill-mode: both;
+}
+:root[data-phone]:active-view-transition-type(push)::view-transition-new(page),
+:root[data-phone]:active-view-transition-type(pop)::view-transition-old(page) { background: var(--group); }
+:root[data-phone]:active-view-transition-type(push)::view-transition-old(page) { animation-name: page-aside; }
+:root[data-phone]:active-view-transition-type(push)::view-transition-new(page) { animation-name: page-in; }
+:root[data-phone]:active-view-transition-type(pop)::view-transition-old(page) { z-index: 1; animation-name: page-out; }
+:root[data-phone]:active-view-transition-type(pop)::view-transition-new(page) { animation-name: page-back; }
+@keyframes page-aside { to { transform: translateX(-33%); filter: brightness(0.8); } }
+@keyframes page-in { from { transform: translateX(100%); } }
+@keyframes page-out { to { transform: translateX(100%); } }
+@keyframes page-back { from { transform: translateX(-33%); filter: brightness(0.8); } }

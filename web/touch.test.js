@@ -177,6 +177,16 @@ test('revealType: push for the thread the handoff names, pop for the list the th
     assert.equal(T.revealType(p, s, null, r, now, true), '', p + s + ' ' + r);
   }
   assert.equal(T.revealType(null, '', null, pop(), now, true), '');
+  // The local inbox is a list to come from and go back to, at its own
+  // path alone.
+  const app = '/phone/app/';
+  assert.equal(T.revealType('/t/a/1f', '', from({ list: app }), null, now), 'push');
+  assert.equal(T.revealType(app, '', null, pop({ list: app }), now, true), 'pop');
+  assert.equal(T.revealType(app, '', null, pop({ list: app }), now, false), '');
+  assert.equal(T.revealType(app, '', null, pop({ list: '/' }), now, true), '');
+  assert.equal(T.revealType('/', '', null, pop({ list: app }), now, true), '');
+  assert.equal(T.revealType(app, '?x=1', null, pop({ list: app + '?x=1' }), now, true), '');
+  assert.equal(T.revealType('/t/a/1f', '', from({ list: app + 'x' }), null, now), '');
 });
 
 test('traversal: a first reveal by its navigation\'s type, a later one (a restore) always', () => {

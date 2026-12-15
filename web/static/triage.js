@@ -268,6 +268,15 @@
     return u.origin === LIST_BASE && pathKind(u.pathname) === 'list' ? v : '/';
   }
 
+  // fromURL is v where a value is only a place to go back to: a list
+  // listURL passes as it came, or exactly the phone's local inbox
+  // (shell.js), which nothing on the desk names; else null. listURL stays
+  // the test for a list fetched into the page.
+  var SHELL_PATH = '/phone/app/';
+  function fromURL(v) {
+    return typeof v === 'string' && (v === SHELL_PATH || listURL(v) === v) ? v : null;
+  }
+
   // threadPath is v when it is exactly a thread path as the server makes
   // one, else null: the thread route's account (config.ValidName) and
   // thread id (read.go threadIDRE), nothing before, between or after them
@@ -310,7 +319,7 @@
   // and the rest of next after it. null when list or path isn't one.
   function handoff(list, next, path, now) {
     var p = threadPath(path);
-    if (typeof list !== 'string' || listURL(list) !== list || !p || typeof now !== 'number') return null;
+    if (!fromURL(list) || !p || typeof now !== 'number') return null;
     var all = nextPaths(next);
     var at = all.indexOf(p);
     return { list: list, thread: p, at: now, next: at < 0 ? [] : all.slice(at + 1) };
@@ -772,7 +781,7 @@
     nextIndex: nextIndex, push: push, pop: pop, take: take, parse: parse, removes: removes, skip: skip,
     sameIds: sameIds, uncertainLine: uncertainLine, NOTHING_LEFT: NOTHING_LEFT,
     retryAfter: retryAfter, label: label, verb: verb,
-    SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, historyOp: historyOp,
+    SPLIT_CH: SPLIT_CH, TUBE_CH: TUBE_CH, TUBE_FOLD_CH: TUBE_FOLD_CH, LIST_MIN_CH: LIST_MIN_CH, layout: layout, pathKind: pathKind, listURL: listURL, SHELL_PATH: SHELL_PATH, fromURL: fromURL, historyOp: historyOp,
     threadPath: threadPath, FROM_MS: FROM_MS, NEXT_MAX: NEXT_MAX, NEXT_TRIES: NEXT_TRIES, nextPaths: nextPaths, nextCandidates: nextCandidates, handoff: handoff, advanceStep: advanceStep, restoreIndex: restoreIndex, savedCursor: savedCursor,
     paneView: paneView, refreshStale: refreshStale, rgbHex: rgbHex, cycle: cycle,
     viewLabel: viewLabel, behind: behind, advance: advance, predates: predates, names: names, appliedKey: appliedKey,

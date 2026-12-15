@@ -177,7 +177,7 @@
   var actions = typeof pneuAct === 'object' && pneuAct ? pneuAct : null;
   // Every file shell-act.js stands on as well: with one that didn't load
   // the launch is left to the static fallback, which still has its link.
-  var shared = window.Pneu || {};
+  var shared = window.Pneu || {}, tri = shared.triage;
   if (!list || !actions || !['triage', 'dialog', 'attn', 'resume', 'touch'].every(function (n) { return !!shared[n]; })) return;
 
   function admitted() {
@@ -191,6 +191,9 @@
   // before the body is parsed: shell.css shows main and hides the
   // fallback from it, with no frame of either drawn first.
   document.documentElement.setAttribute('data-admitted', '');
+  // Before the first reveal, as the online pages' is: a thread's way back
+  // slides in only rows that are already painted.
+  shared.touch.start(function () { return items.length > 0 && !root.hasAttribute('data-loading'); });
 
   var sw = navigator.serviceWorker || null;
   var served = !!(sw && sw.controller);
@@ -218,28 +221,123 @@
     });
   }
 
-  // The page moves (a reload on a new controller, or retiring's move to
-  // /) once, and only with no finger down: a touch in progress waits for
-  // its end. Retiring drops a reload still waiting, and sets its own move
-  // only once everything before it is done. A redraw of the rows waits
-  // for the finger the same way (present, release).
+  // The page moves (a reload on a new controller, retiring's move to /,
+  // or where a tap asked to go, want) once, and only with no finger down:
+  // a touch in progress waits for its end. Retiring drops what was still
+  // waiting, and sets its own move only once everything before it is
+  // done. A redraw of the rows waits for the finger the same way
+  // (present, release).
   var fingers = 0, next = null, moving = false;
   function move() {
-    if (!next || fingers > 0 || moving) return;
-    // A reload for a new worker also waits for a write's answer and an
-    // open sheet; retiring waits for neither.
-    if (!retiring && (asks !== ends || acts && acts.holding())) return;
+    if (!next && !want || fingers > 0 || moving) return;
+    // All but retiring waits for a write's answer, an Erase and an open
+    // sheet, and a tap's own for the server's word on what it names.
+    if (!retiring && (asks !== ends || eraseState === 'erasing' || acts && acts.holding() || want && (!want.ok || lifting))) return;
     moving = true;
-    next();
+    if (want) depart(want);
+    else next();
   }
+  // A finger that lifts may be about to say where else to go: with a tap
+  // waiting, its click, which comes just after, is waited for.
+  var LIFT_MS = 100, lifting = 0;
   function touches(e) {
     fingers = e.touches ? e.touches.length : 0;
+    if (want && fingers === 0) {
+      clearTimeout(lifting);
+      lifting = setTimeout(function () {
+        lifting = 0;
+        move();
+      }, LIFT_MS);
+    }
     if (fingers === 0) ease();
     move();
   }
   ['touchstart', 'touchend', 'touchcancel'].forEach(function (t) {
     window.addEventListener(t, touches, { capture: true, passive: true });
   });
+  // Any later click, a held row's lift included, drops a tap waiting.
+  window.addEventListener('click', function () {
+    want = null;
+    clearTimeout(lifting);
+    lifting = 0;
+  }, true);
+
+  // Every tap that leaves goes through go. want is the latest one's, {to,
+  // thread (or it names a list), ok (nothing is left to ask the server)}:
+  // it waits GO_MS at most for the writes out, then the page stays. A
+  // Home Screen app that fails to load a page has no way back, so with no
+  // answer of pneu's to the latest check-in (heard) the page is first
+  // asked for with a HEAD. A later tap takes its place, and the page
+  // leaving the front drops it.
+  var GO_MS = 2000, GONE_MS = 1000;
+  var want = null, left = null, heard = false;
+  function go(to, thread, line) {
+    if (retiring || moving) return;
+    var w = want = { to: to, thread: thread, ok: heard && navigator.onLine !== false };
+    if (!w.ok) {
+      acts.there(to, GO_MS).then(function (how) {
+        if (want !== w) return;
+        if (how === 'yes' || how === 'no' && !thread) {
+          w.ok = true;
+          move();
+          return;
+        }
+        want = null;
+        acts.say(how === 'no' ? "That thread isn't there any more." : line, 'error');
+        if (how === 'no') checkIn();
+        move();
+      });
+    }
+    setTimeout(function () {
+      if (want !== w || !w.ok) return;
+      want = null;
+      if (asks !== ends) acts.say('Still saving. Try again in a moment.');
+      move();
+    }, GO_MS);
+    move();
+  }
+
+  // depart leaves for w, a thread's with the handoff its page claims
+  // (tri.handoff): the list, and the threads under the row as drawn. The
+  // page may still be here a moment later: the load failed, or is slow.
+  // What was left for the next document is then taken back, and left
+  // again if this one hides after all (pagehide).
+  function depart(w) {
+    want = null;
+    left = { from: '' };
+    var mine = left;
+    if (w.thread) {
+      var doc = list.marked(shown ? shown.doc : null, marks), under = doc ? doc.rows.map(function (r) { return r.url; }) : [];
+      var h = tri.handoff(tri.SHELL_PATH, under.slice(Math.max(0, under.indexOf(w.to))), w.to, Date.now());
+      if (h) mine.from = JSON.stringify(h);
+    }
+    acts.leaving(mine.from);
+    location.assign(w.to);
+    setTimeout(function () {
+      if (left !== mine) return;
+      moving = false;
+      acts.stayed(mine.from);
+      move();
+    }, GONE_MS);
+  }
+
+  // tapped is every click on a link of the page: a row's goes to its
+  // thread, the others' to an online list, and no other way out is left
+  // to the browser.
+  function tapped(e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    e.preventDefault();
+    var li = a.closest('li.row');
+    if (li) {
+      var x = items.filter(function (i) { return i.li === li; })[0], to = x && tri.threadPath(x.row.url);
+      if (to) go(to, true, 'This thread needs a connection.');
+      else acts.say('This row has no thread to open', 'error');
+      return;
+    }
+    var view = a.getAttribute('href');
+    if (tri.listURL(view) === view) go(view, false, 'This list needs a connection.');
+  }
 
   // registering is the register and update chain, which retiring waits
   // for before it unregisters; once retiring has begun nothing in it
@@ -379,6 +477,31 @@
     swap(built, doc);
   }
 
+  // resting is how far down the list was when a page gone back to was
+  // left (keepPlace), null once it has been put back, or the user has
+  // scrolled: it is put back once, when rows are drawn, the foot under
+  // them as tall as it will be, and in sight.
+  var resting = null, steered = false;
+  if (shared.touch.traversed()) {
+    var st = history.state;
+    if (st && safeFrom(st.scroll, 1)) resting = st.scroll;
+  }
+  function rest() {
+    if (resting === null || items.length === 0 || document.visibilityState !== 'visible') return;
+    var y = resting;
+    resting = null;
+    window.scrollTo(0, y);
+  }
+  function keepPlace() {
+    var y = resting !== null ? resting : Math.round(window.scrollY);
+    try { history.replaceState({ scroll: y }, ''); } catch (e) { /* Back starts at the top */ }
+  }
+  // A scroll with a finger, a wheel or a key behind it is the user's.
+  function steer() { steered = true; }
+  ['touchstart', 'wheel', 'keydown'].forEach(function (t) {
+    window.addEventListener(t, steer, { capture: true, passive: true });
+  });
+
   // mark puts m on the rows at once: a row it takes away closes its gap,
   // then the rows are drawn again. The timer ends a row's leaving, or the
   // page going hidden; none is seen under Reduce Motion.
@@ -458,6 +581,7 @@
     vouched = by === fronts;
     swap(built, copy.doc);
     say();
+    rest();
     return true;
   }
 
@@ -810,6 +934,7 @@
         say();
       });
     }, function () {
+      heard = false;
       if (!live(c)) return ended();
       status = 'offline';
       say();
@@ -868,6 +993,7 @@
     retiring = true;
     epoch++;
     next = null;
+    want = null;
     clearTimeout(quiet);
     clearTimeout(tick);
     leaving = [];
@@ -994,6 +1120,7 @@
   // front it speaks to are those as it goes out.
   function checkOnce(c) {
     dispatched = true;
+    heard = false;
     c.asks = asks;
     c.ends = ends;
     c.front = document.visibilityState === 'visible' ? fronts : -1;
@@ -1001,6 +1128,7 @@
     say();
     return ask(CHECKIN, {}, MAX_ANSWER).then(function (seen) {
       var answer = readAnswer(seen);
+      heard = fromPneu(seen);
       if (answer !== GONE) return act(answer, false, c);
       return ask(SHELL_WORKER[0], { 'Service-Worker': 'script' }, 0).then(function (w) {
         return act(answer, workerGone(w), c);
@@ -1086,6 +1214,7 @@
     move();
     if (moving) return;
     ticking();
+    rest();
     if (first) checkIn();
     else afterFrame();
     acts.back();
@@ -1098,6 +1227,7 @@
     fronts++;
     vouched = false;
     fingers = 0;
+    want = null;
     leaving.slice().forEach(function (done) { done(); });
     move();
     if (!acts) return;
@@ -1144,9 +1274,11 @@
     list.eraseAll().then(function () {
       eraseState = 'erased';
       clear();
+      move();
     }, function () {
       eraseState = 'failed';
       say();
+      move();
     });
   }
 
@@ -1176,7 +1308,9 @@
       ease();
     });
     els.yes.addEventListener('click', erase);
+    document.addEventListener('click', tapped);
     window.addEventListener('scroll', function () {
+      if (steered) resting = null;
       if (window.scrollY > 40) root.setAttribute('data-scrolled', '');
       else root.removeAttribute('data-scrolled');
     }, { passive: true });
@@ -1198,12 +1332,18 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
   else show();
-  window.addEventListener('pagehide', away);
+  window.addEventListener('pagehide', function () {
+    keepPlace();
+    if (left && !moving) acts.leaving(left.from);
+    away();
+  });
   // A page brought back whole is still here whatever move it had begun: a
   // browser drops one made as the page hides.
   window.addEventListener('pageshow', function (e) {
     if (!e.persisted) return;
     moving = false;
+    if (left) acts.stayed(left.from);
+    left = null;
     back();
   });
   document.addEventListener('visibilitychange', function () {

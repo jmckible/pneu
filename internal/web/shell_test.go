@@ -673,7 +673,8 @@ func TestShellWorkerScript(t *testing.T) {
 
 // The phone origin's two worker pairs are one line in each page script
 // that polices registrations, the same in all three and the same as the
-// server's paths; no other static script names the shell's path. And
+// server's paths; no other static script names the shell's path, but
+// triage.js, once, as the way back there. And
 // the shell's script reads nothing of its URL, draws only text and
 // registers only the shell's pair.
 func TestWorkerPairsAgree(t *testing.T) {
@@ -702,6 +703,12 @@ func TestWorkerPairsAgree(t *testing.T) {
 		case "static/notify.js", "static/app.js", "static/shell.js":
 			continue
 		}
+		if name == "static/triage.js" {
+			if strings.Count(string(b), "\n  var SHELL_PATH = '"+PhoneShellPath+"';\n") != 1 {
+				t.Errorf("triage.js's SHELL_PATH isn't %s", PhoneShellPath)
+			}
+			b = []byte(strings.Replace(string(b), "'"+PhoneShellPath+"'", "", 1))
+		}
 		if strings.Contains(string(b), "/phone/app/") {
 			t.Errorf("%s names the shell's path", name)
 		}
@@ -723,7 +730,7 @@ func TestWorkerPairsAgree(t *testing.T) {
 		}
 		code := stripComments(string(b))
 		for _, w := range append(slices.Clone(bad), more...) {
-			if name == "shell-act.js" && (w == "sessionStorage" || w == "EventSource") {
+			if name == "shell-act.js" && (w == "sessionStorage" || w == "EventSource") || name == "shell.js" && w == "location.assign" {
 				continue
 			}
 			if strings.Contains(code, w) {
@@ -736,7 +743,8 @@ func TestWorkerPairsAgree(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := stripComments(string(act))
-	for want, n := range map[string]int{"window.sessionStorage": 1, "sessionStorage": 1, "new EventSource('/events')": 1, "EventSource": 1, "fetch(": 1,
+	for want, n := range map[string]int{"window.sessionStorage": 1, "sessionStorage": 1, "new EventSource('/events')": 1, "EventSource": 1, "fetch(": 2,
+		"fetch(path, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin', redirect: 'manual', signal: ctl.signal })": 1, "touch.FROM_KEY, from": 1,
 		"fetch(url, { method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'manual',": 1, "setTimeout(function () { ctl.abort(); }, WRITE_MS)": 1,
 		"var WRITE_MS = 40000;": 1, "write('/tag', ": 1, "write('/attention', ": 1, "write('/attention/rule', ": 1, "attempt('/tag', ": 1, "send('/sync', '')": 1,
 		"send(": 4, "attempt(": 3} {
@@ -744,14 +752,14 @@ func TestWorkerPairsAgree(t *testing.T) {
 			t.Errorf("shell-act.js says %q %d times, want %d", want, got, n)
 		}
 	}
-	// The tab's storage under the online pages' three keys and no other.
+	// The tab's storage under the online pages' keys and no other.
 	var keys []string
 	for _, m := range regexp.MustCompile(`\b(get|set|remove)Item\(([^,)]*)`).FindAllStringSubmatch(code, -1) {
 		keys = append(keys, m[2])
 	}
 	slices.Sort(keys)
-	if got := strings.Join(slices.Compact(keys), " "); got != "FLASH_KEY SYNC_KEY UNDO_KEY k" ||
-		!strings.Contains(code, "[UNDO_KEY, FLASH_KEY, SYNC_KEY].forEach(function (k) { s.removeItem(k); });") {
+	if got := strings.Join(slices.Compact(keys), " "); got != "FLASH_KEY SYNC_KEY UNDO_KEY k touch.FROM_KEY touch.SHELL_KEY" ||
+		!strings.Contains(code, "[UNDO_KEY, FLASH_KEY, SYNC_KEY, touch.FROM_KEY, touch.POP_KEY, touch.SHELL_KEY].forEach(function (k) { s.removeItem(k); });") {
 		t.Errorf("shell-act.js's storage keys: %s", got)
 	}
 	app, err := webStatic("app.js")
@@ -775,7 +783,11 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"var SHELL_WORKER = WORKER_PAIRS[1];",
 		"sw.register(SHELL_WORKER[0], { scope: SHELL_WORKER[1], updateViaCache: 'none' })",
 		"return reg.update();",
-		"if (!next || fingers > 0 || moving) return;",
+		"if (!next && !want || fingers > 0 || moving) return;",
+		"to = x && tri.threadPath(x.row.url);",
+		"if (to) go(to, true, 'This thread needs a connection.');",
+		"if (tri.listURL(view) === view) go(view, false, 'This list needs a connection.');",
+		"location.assign(w.to);",
 		".textContent = ",
 		"var SHELL_NUMBER = 1;",
 		"fetch(url, { cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: headers, signal: ctl.signal })",
@@ -797,8 +809,10 @@ func TestWorkerPairsAgree(t *testing.T) {
 	// Its one request, for the check-in, the worker script's probe and the
 	// snapshot; the database only through shell-list.js; the shell's
 	// caches only listed and deleted; one way to leave the page each, a
-	// reload and retiring's move to /.
-	for want, n := range map[string]int{"fetch(": 1, "ask(": 4, "indexedDB": 0, "caches.": 2, "location.replace(": 1, "location.reload(": 1,
+	// reload, retiring's move to / and what a tap asked for (go); the
+	// history entry's state its scroll alone.
+	for want, n := range map[string]int{"fetch(": 1, "ask(": 4, "indexedDB": 0, "caches.": 2, "location.replace(": 1, "location.reload(": 1, "location.assign(": 1, " go(": 3,
+		"history.": 2, "history.replaceState({ scroll: y }, '')": 1,
 		".unregister()": 2} {
 		if got := strings.Count(code, want); got != n {
 			t.Errorf("shell.js says %q %d times, want %d", want, got, n)

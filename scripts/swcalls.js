@@ -1,5 +1,6 @@
 // Injected by scripts/shellworker.mjs and .py into every new document,
-// before its scripts. Two recorders for TestShellWorkerBrowser:
+// before its scripts. The recorders for TestShellWorkerBrowser:
+// window.__slide, the view transition the page was last revealed with;
 // window.__swCalls, each service worker call a script makes, by name, so
 // the test can see that a launch the shell doesn't admit registers,
 // polices and updates nothing; and, on the shell's page alone,
@@ -22,6 +23,8 @@
   };
   wrap(window.ServiceWorkerContainer && ServiceWorkerContainer.prototype, ['register', 'getRegistration', 'getRegistrations']);
   wrap(window.ServiceWorkerRegistration && ServiceWorkerRegistration.prototype, ['unregister', 'update']);
+
+  addEventListener('pagereveal', (e) => { window.__slide = e.viewTransition; });
 
   if (location.pathname !== '/phone/app/') return;
   const log = [];

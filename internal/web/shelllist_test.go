@@ -217,6 +217,11 @@ func TestShellTextOnly(t *testing.T) {
 		src := string(raw)
 		for _, sink := range sinks {
 			said := src
+			if name == "shell.js" && sink == "location.assign" {
+				// The one way a tap leaves; what it may name is
+				// TestWorkerPairsAgree's.
+				said = strings.Replace(src, "location.assign(w.to);", "", 1)
+			}
 			if name == "shell-act.js" && sink == ".action" {
 				// An undo entry's action, read; a form's would be written,
 				// which propWrite finds.
@@ -586,5 +591,31 @@ func TestShellListCorpusIcons(t *testing.T) {
 	}
 	if got, want := icons("the corpus page", corpus), icons("the shell", sh.page); got != want {
 		t.Errorf("the corpus page's icons aren't the shell's:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The shell's page transitions are app.css's phone ones, rule for rule:
+// either page may be the one that slides.
+func TestShellTransitions(t *testing.T) {
+	read := func(name string) string {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return regexp.MustCompile(`(?s)/\*.*?\*/\s*`).ReplaceAllString(string(b), "")
+	}
+	app, shell := read("app.css"), read("shell.css")
+	rules := regexp.MustCompile(`(?m)^(:root\[data-phone\][^{}]*::view-transition[^{}]*\{[^{}]*\}|@keyframes page-[a-z]+ \{.*\}|@view-transition \{.*\}|:root \{ view-transition-name: none; \})$`)
+	want, got := rules.FindAllString(app, -1), rules.FindAllString(shell, -1)
+	if len(want) != 16 || !slices.Equal(got, want) {
+		t.Errorf("shell.css's transitions\n%s\napp.css's (%d)\n%s", strings.Join(got, "\n"), len(want), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(shell, "@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }\n") {
+		t.Error("shell.css slides under Reduce Motion")
+	}
+	for _, n := range regexp.MustCompile(`view-transition-name: ([a-z]+)`).FindAllStringSubmatch(shell, -1) {
+		if n[1] != "none" && !regexp.MustCompile(`:root\[data-phone\] [^{}]*\{ view-transition-name: `+n[1]+`; \}`).MatchString(app) {
+			t.Errorf("shell.css names %s, and app.css nothing", n[1])
+		}
 	}
 }

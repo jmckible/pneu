@@ -9,8 +9,8 @@
 // The sheet, the chooser, the words and the stream's rules are the online
 // pages' own files: touch.js, attn.js, dialog.js, triage.js, resume.js.
 // Mail reaches the page only as text (TestShellTextOnly). sessionStorage
-// holds only the three keys the online pages share, and nothing of mail's
-// words goes into them from here.
+// holds only the keys the online pages share, and nothing of mail's words
+// goes into them from here.
 var pneuAct = (function () {
   'use strict';
 
@@ -185,6 +185,29 @@ var pneuAct = (function () {
       if (!toast || !(toast.until > Date.now()) || !tri.take(loadStack(), toast.id).entry) return;
       var json = JSON.stringify({ text: said.bare, at: Date.now(), kind: '', undo: { id: toast.id, until: toast.until } });
       storage(function (s) { s.setItem(FLASH_KEY, json); });
+    }
+
+    // there asks whether path is there, before a page that may have no
+    // connection goes to it: 'yes' for a 200 of pneu's, 'no' for another
+    // answer of its (a redirect is one), 'none' for none within ms. A
+    // page's HEAD marks nothing read.
+    function there(path, ms) {
+      var ctl = new AbortController(), timer = 0;
+      var late = new Promise(function (resolve) {
+        timer = setTimeout(function () {
+          ctl.abort();
+          resolve('none');
+        }, ms);
+      });
+      var asked = fetch(path, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin', redirect: 'manual', signal: ctl.signal }).then(function (res) {
+        if (res.type === 'opaqueredirect') return 'no';
+        if (res.type !== 'basic' || !res.headers.get('Pneu-Instance')) return 'none';
+        return res.status === 200 ? 'yes' : 'no';
+      }, function () { return 'none'; });
+      return Promise.race([asked, late]).then(function (how) {
+        clearTimeout(timer);
+        return how;
+      });
     }
 
     // ---- writes -------------------------------------------------------------------
@@ -494,15 +517,27 @@ var pneuAct = (function () {
       // shown: the page's first frame is on the screen.
       shown: function () {
         if (dead || stream) return;
+        storage(function (s) { s.setItem(touch.SHELL_KEY, '1'); });
         takeFlash();
         stream = resume.create({ open: open, close: function (es) { es.close(); }, hello: function () { page.checkIn(); }, back: askSync }, document.visibilityState !== 'visible');
         stream.start();
       },
       away: function () { if (stream) stream.pagehide(); },
-      leaving: function () {
+      // leaving: the page is going, to a thread with from its handoff.
+      // stayed: it is still here, so what it left is taken back.
+      leaving: function (from) {
+        if (dead) return;
+        if (from) storage(function (s) { s.setItem(touch.FROM_KEY, from); });
         carry();
         quiet();
       },
+      stayed: function (from) {
+        if (dead) return;
+        storage(function (s) { if (from && s.getItem(touch.FROM_KEY) === from) s.removeItem(touch.FROM_KEY); });
+        takeFlash();
+      },
+      there: there,
+      say: function (text, kind) { flash(text, kind); },
       // erased: an Erase has begun. What was asked for is still sent, and
       // the toast keeps its Undo, without mail's words; the sheet and the
       // chooser close, and no row acts from here on (cannot).
@@ -525,7 +560,7 @@ var pneuAct = (function () {
         if (stream && stream.current()) stream.current().close();
         attn.cancel();
         if (sheet) sheet.open.close();
-        storage(function (s) { [UNDO_KEY, FLASH_KEY, SYNC_KEY].forEach(function (k) { s.removeItem(k); }); });
+        storage(function (s) { [UNDO_KEY, FLASH_KEY, SYNC_KEY, touch.FROM_KEY, touch.POP_KEY, touch.SHELL_KEY].forEach(function (k) { s.removeItem(k); }); });
       },
     };
   }

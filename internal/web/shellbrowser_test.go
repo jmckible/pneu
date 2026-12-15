@@ -2037,8 +2037,10 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			!slices.Equal(inv.Copy, []string{"proved", "sum", "text"}) || inv.Erase != "number true" || inv.Reset != id.Reset {
 			t.Fatalf("pneu-local holds %+v", inv)
 		}
-		// The tab's own storage: when its last Sync was taken, once one was.
-		if inv.Local != 0 || len(inv.Sess) > 0 && !slices.Equal(inv.Sess, []string{"pneu:phone-sync number"}) {
+		// The tab's own storage: that it has shown the shell, and when its
+		// last Sync was taken, once one was.
+		slices.Sort(inv.Sess)
+		if inv.Local != 0 || !slices.Equal(inv.Sess, []string{"pneu:shell number"}) && !slices.Equal(inv.Sess, []string{"pneu:phone-sync number", "pneu:shell number"}) {
 			t.Fatalf("web storage: %d in localStorage, sessionStorage %q", inv.Local, inv.Sess)
 		}
 
@@ -2260,6 +2262,106 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatal("the list isn't as it was")
 		}
 		noMail(p)
+	})
+
+	// To a thread and Back (docs/phone-local.md, "As built: 3b"). press is
+	// a tap on sel, as a link or a button gets one; at waits for the page
+	// at path, its scripts run, and gives its history entry's state.
+	press := func(p *shellPhone, sel string) {
+		p.t.Helper()
+		if v := p.value(fmt.Sprintf(`(() => { const e = document.querySelector(%q); if (!e) return 'no'; e.click(); return 'ok'; })()`, sel)); v != `"ok"` {
+			p.t.Fatalf("nothing to tap at %s", sel)
+		}
+	}
+	at := func(p *shellPhone, path string) string {
+		p.t.Helper()
+		p.until("the page at "+path, `[location.pathname, document.readyState]`, 15*time.Second, func(v string) bool { return v == `["`+path+`","complete"]` })
+		return p.value(`history.state`)
+	}
+	tapRow := func(p *shellPhone, r snapRow) {
+		p.t.Helper()
+		press(p, fmt.Sprintf(`#rows li.row > a[href=%q]`, r.URL))
+	}
+	// slid is the page having been revealed with a slide of those types.
+	slid := func(p *shellPhone, types string) {
+		p.t.Helper()
+		if !chromium {
+			p.skip("the pages' slide (WebKitGTK here ends its web process on one)", errors.New("opted out"))
+			return
+		}
+		if v := p.value(`window.__slide ? [...window.__slide.types] : []`); v != types {
+			p.t.Fatalf("the page came in by %s, want %s", v, types)
+		}
+	}
+	check("a row opens its thread, and Back shows the list where it was", func(t *testing.T, p *shellPhone) {
+		_, doc := p.rig.snapshot()
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) {
+			t.Fatalf("before: %+v", l)
+		}
+		row := doc.Rows[len(doc.Rows)-1]
+		p.value(`(window.scrollTo(0, 1e6), 'ok')`)
+		y := p.until("the list scrolled", `Math.round(window.scrollY)`, 5*time.Second, func(v string) bool { return v != "0" })
+		for range 2 {
+			tapRow(p, row)
+			if v := at(p, row.URL); v != `{"fromList":"/phone/app/","next":[]}` {
+				t.Fatalf("the thread's entry: %s", v)
+			}
+			if v := p.value(`[sessionStorage.getItem('pneu:from'), sessionStorage.getItem('pneu:shell'), document.querySelector('#bar a.back').getAttribute('href')]`); v != `[null,"1","/phone/app/"]` {
+				t.Fatalf("the thread's page: %s", v)
+			}
+			slid(p, `["push"]`)
+			press(p, "#bar a.back")
+			at(p, PhoneShellPath)
+			l := p.settled()
+			if !online(l) || !slices.Equal(l.Subjects, subjects(doc)) {
+				t.Fatalf("gone back to: %+v", l)
+			}
+			if v := p.value(`Math.round(window.scrollY)`); v != y {
+				t.Fatalf("the list at %s, was at %s", v, y)
+			}
+		}
+		// Opened anew, it is at its top.
+		p.open(PhoneShellPath)
+		p.settled()
+		if v := p.value(`Math.round(window.scrollY)`); v != "0" {
+			t.Fatalf("a new launch at %s", v)
+		}
+		p.rig.takeMail()
+	})
+
+	check("Archive in a thread opened from the list goes to the next thread, and from the last one back to the list, with its toast and Undo", func(t *testing.T, p *shellPhone) {
+		_, doc := p.rig.snapshot()
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) {
+			t.Fatalf("before: %+v", l)
+		}
+		n := len(doc.Rows)
+		first, last := doc.Rows[n-2], doc.Rows[n-1]
+		tapRow(p, first)
+		if v := at(p, first.URL); v != `{"fromList":"/phone/app/","next":["`+last.URL+`"]}` {
+			t.Fatalf("the thread's entry: %s", v)
+		}
+		press(p, `#strip button[data-act="archive"]`)
+		if v := at(p, last.URL); v != `{"fromList":"/phone/app/","next":[]}` {
+			t.Fatalf("the next thread's entry: %s", v)
+		}
+		toast(p, "show", "Archived: "+first.Subject+" | Undo")
+		press(p, `#strip button[data-act="archive"]`)
+		at(p, PhoneShellPath)
+		toast(p, "show", "Archived: "+last.Subject+" | Undo")
+		listed(p, "the list without them", subjects(doc)[:n-2])
+		press(p, "#status button.undo")
+		toast(p, "show", "Undid archive")
+		listed(p, "the last one back", append(slices.Clone(subjects(doc)[:n-2]), last.Subject))
+		// Put back for the checks after, but for having been read.
+		if v := p.value(`fetch('/tag', { method: 'POST', body: new URLSearchParams({ action: 'undo', id: JSON.parse(sessionStorage.getItem('pneu:undo')).pop().id }) }).then((r) => r.json()).then((d) => d.ok)`); v != "true" {
+			t.Fatalf("the undo: %s", v)
+		}
+		if _, now := p.rig.snapshot(); !slices.Equal(subjects(now), subjects(doc)) {
+			t.Fatal("the list isn't as it was")
+		}
+		p.rig.takeMail()
 	})
 
 	check("a copy changed on the phone, its sum made to match, is drawn as saved and never as current, and the server's replaces it", func(t *testing.T, p *shellPhone) {

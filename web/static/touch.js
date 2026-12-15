@@ -22,7 +22,7 @@
 // The local inbox's shell links this file too (shell.html), for the
 // sheet, the hold and the words. On its document it touches neither
 // sessionStorage nor the page's transitions until an admitted shell
-// starts it (start).
+// starts it (start), and it pops only onto rows already painted.
 (function (root) {
   'use strict';
 
@@ -175,6 +175,10 @@
   var FROM_KEY = 'pneu:from';
   var POP_KEY = 'pneu:pop';
   var POP_MS = 5000;
+  // SHELL_KEY is there once this tab has shown the local inbox's shell
+  // (shell-act.js): the app's way back with no list to name is then the
+  // shell (app.js storedView).
+  var SHELL_KEY = 'pneu:shell';
 
   function record(json) {
     var v = null;
@@ -188,7 +192,7 @@
     return age >= 0 && age < ms;
   }
 
-  function aList(v) { return typeof v === 'string' && tri.listURL(v) === v; }
+  function aList(v) { return tri.fromURL(v) !== null; }
 
   // revealType is the transition for the page at path (location.pathname)
   // and search (location.search) as it is revealed at now: 'push' for a
@@ -202,7 +206,6 @@
       var f = record(fromJSON);
       return f && f.thread === path && aList(f.list) && fresh(f.at, now, tri.FROM_MS) ? 'push' : '';
     }
-    if (tri.pathKind(path) !== 'list') return '';
     var p = record(popJSON);
     var here = path + (typeof search === 'string' ? search : '');
     return traversed === true && p && aList(p.list) && p.list === here && fresh(p.at, now, POP_MS) ? 'pop' : '';
@@ -232,7 +235,7 @@
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, Press: Press,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon,
-    doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, revealType: revealType,
+    doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy,
   };
   if (typeof module === 'object' && module.exports) {
@@ -250,10 +253,13 @@
   // parsed: app.js is deferred, and may run, and claimOpened take it,
   // before the first reveal. A later reveal (a restore from the
   // back-forward cache) reads the tab as it is then.
-  var landed = null, first = true, started = false;
-  function start() {
+  // With painted (the shell's), a pop is shown only while it says the
+  // list is on the page: one with no rows yet would slide in empty.
+  var landed = null, first = true, started = false, painted = null;
+  function start(listed) {
     if (started) return;
     started = true;
+    painted = listed || null;
     try { landed = root.sessionStorage.getItem(FROM_KEY); } catch (err) { /* no storage: no type */ }
     root.addEventListener('pagereveal', reveal);
   }
@@ -265,12 +271,13 @@
       pop = s.getItem(POP_KEY);
       s.removeItem(POP_KEY);
     } catch (err) { /* no storage: no type */ }
-    var traversed = traversal(first, navType());
+    var back = traversal(first, navType());
     first = false;
     landed = null;
     var vt = e.viewTransition;
     if (!vt) return;
-    var type = tri ? revealType(location.pathname, location.search, from, pop, Date.now(), traversed) : '';
+    var type = tri ? revealType(location.pathname, location.search, from, pop, Date.now(), back) : '';
+    if (type === 'pop' && painted && !painted()) type = '';
     if (type && vt.types && typeof vt.types.add === 'function' && vt.ready && typeof vt.ready.then === 'function') {
       vt.types.add(type);
       vt.ready.then(function () { level(vt); }, function () { /* skipped */ });
@@ -278,6 +285,10 @@
     }
     skip(vt);
   }
+
+  // traversed is whether this document was come to by going back or
+  // forward.
+  function traversed() { return traversal(true, navType()); }
 
   // navType is this document's navigation's type, or '' where the engine
   // doesn't say.
@@ -501,6 +512,7 @@
   T.sheet = sheet;
   T.active = function () { return !!open; };
   T.start = start;
+  T.traversed = traversed;
   // shell.html's root says which document this is: a fixed attribute.
   if (!document.documentElement.hasAttribute('data-shell')) start();
 })(this);

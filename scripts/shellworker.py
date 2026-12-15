@@ -69,6 +69,16 @@ window.show_all()
 STANDALONE = "Object.defineProperty(Navigator.prototype, 'standalone', { get() { return true; }, configurable: true });"
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "swcalls.js"), encoding="utf-8") as f:
     SWCALLS = f.read()
+# WebKitGTK (2.54, no GPU) ends its web process when a page opted into
+# cross-document view transitions goes to another of its origin, so every
+# page here opts out again, after its own stylesheets (a constructed one,
+# which the shell's style-src doesn't cover): no slide is shown, or
+# checked, in this engine (testdata/hostile/harness.html noTransitions).
+CUTS = """document.addEventListener('DOMContentLoaded', () => {
+  const s = new CSSStyleSheet();
+  s.replaceSync('@view-transition { navigation: none; }');
+  document.adoptedStyleSheets = [s];
+});"""
 
 
 def user_script(src):
@@ -76,6 +86,7 @@ def user_script(src):
 
 
 content.add_script(user_script(SWCALLS))
+content.add_script(user_script(CUTS))
 state = {"loads": 0, "nav": None, "failed": None, "timer": 0}
 
 
@@ -139,6 +150,7 @@ def handle(req):
     if op == "standalone":
         content.remove_all_scripts()
         content.add_script(user_script(SWCALLS))
+        content.add_script(user_script(CUTS))
         if req.get("on"):
             content.add_script(user_script(STANDALONE))
         answer(rid)

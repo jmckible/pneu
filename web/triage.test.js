@@ -179,6 +179,16 @@ test('listURL: nothing a URL parser reads as another origin', () => {
   assert.equal(T.listURL('/later'), '/later');
 });
 
+test('fromURL: a list listURL passes as it came, or exactly the local inbox; listURL doesn\'t take that', () => {
+  for (const v of ['/', '/later', '/?page=3', '/search?q=a%20b', '/phone/app/']) assert.equal(T.fromURL(v), v);
+  for (const v of [null, undefined, 1, '', '/t/a/1f', '/compose', '//evil.example', '/\\evil.example/later', '/\t/x', 'https://evil.example/', 'later',
+    '/phone/app', '/phone/app/x', '/phone/app/?x=1', '/phone/app/#x', '//phone/app/', '/phone/app/../../later', '/phone/', '/%70hone/app/', ['/phone/app/']]) {
+    assert.equal(T.fromURL(v), null, JSON.stringify(v));
+  }
+  assert.equal(T.listURL('/phone/app/'), '/');
+  assert.equal(T.paneView({ view: '/phone/app/' }, '/phone/app/'), '/');
+});
+
 test('listURL: a search keeps its own text, whatever it is', () => {
   // The query is the search's: a pasted URL keeps a literal backslash in
   // location.search, and a search may be for anything.
@@ -792,6 +802,8 @@ test('handoff: the same list, the thread opened, now, and the rest of next after
   // The rest is checked again: a bad entry after it is dropped.
   assert.deepEqual(T.handoff('/', ['/t/a/1', '//evil', '/t/a/2'], '/t/a/1', 1).next, ['/t/a/2']);
   // No list, a hostile one, or a path that isn't one: nothing to hand off.
+  assert.deepEqual(T.handoff('/phone/app/', next, '/t/a/2', 9), { list: '/phone/app/', thread: '/t/a/2', at: 9, next: ['/t/a/3', '/t/a/4'] });
+  assert.equal(T.handoff('/phone/app/x', next, '/t/a/2', 1), null);
   assert.equal(T.handoff(null, next, '/t/a/2', 1), null);
   assert.equal(T.handoff('/\\evil.example/later', next, '/t/a/2', 1), null);
   assert.equal(T.handoff('/later', next, '//evil.example/t/a/2', 1), null);
