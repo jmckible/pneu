@@ -4522,8 +4522,9 @@ test('another window\'s event is weighed at once though a write is out; one that
     const changed = 'Changed elsewhere · Undo takes yours back anyway | Undo';
     assert.equal(L.toast(), from ? changed : 'Unstarred: Dinner Friday? | Undo', at);
     await write.go();
-    // Its end weighs it, the third write still out.
-    assert.deepEqual(JSON.parse(st.session.get('pneu:undo')).map((e) => !!e.conflict), [true, !from], at);
+    // Its end weighs it against its own entry too, the third write still out.
+    assert.deepEqual(JSON.parse(st.session.get('pneu:undo')).map((e) => !!e.conflict), [true, true], at);
+    assert.equal(L.toast(), changed, at);
     await last.go();
   }
   // A rule may reach any thread of its account, and none of another's.
@@ -4682,6 +4683,392 @@ test('a row refuses for the accounts the server couldn\'t read while the complet
   await flush();
   assert.equal(K.text('note'), "Couldn't read work.");
   assert.equal(K.sheet().note, 'Not checked with the server: it needs a connection.');
+});
+
+// ---- what the second review of 3a found ---------------------------------------------
+
+// suspended is ms with no timer run, as iOS leaves a page: then every one
+// overdue, in the order of its time, the clock already past them all.
+async function suspended(st, ms) {
+  st.clock += ms;
+  for (;;) {
+    await flush();
+    st.timers.sort((a, b) => a.due - b.due || a.id - b.id);
+    if (!st.timers[0] || st.timers[0].due > st.clock) return;
+    st.timers.shift().f();
+  }
+}
+const without = (st, url) => {
+  const server = st.server;
+  st.server = (s, u, init) => (u === url ? 'throw' : server(s, u, init));
+  return () => { st.server = server; };
+};
+const elsewhereText = (name) => goodText((d) => { d.rows[1].subject = name; });
+
+test('a record older than what was shown stays so, whatever vouched for the rows, until the store holds other bytes', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  L.click('erase');
+  await advance(st, 800);
+  const old = st.idb.get('copy');
+  assert.equal(JSON.parse(old.text).rows.length, 3);
+  L.undo();
+  await flush();
+  L.click('erase-no');
+  await flush();
+  // The check-in answers the drawn bytes' own sum; nothing more comes.
+  const back = without(st, '/phone/snapshot');
+  await advance(st, 1000);
+  assert.equal(L.copy(), 'proved');
+  assert.deepEqual(st.idb.get('copy'), old);
+  offline(st);
+  for (const again of ['', 'renewed elsewhere']) {
+    if (again) st.idb.set('copy', { ...old, proved: st.clock });
+    L.hide();
+    L.show();
+    await flush();
+    assert.deepEqual(L.subjects(), ALL, again);
+  }
+  // A read that fails forgets nothing, though the server speaks again.
+  back();
+  without(st, '/phone/snapshot');
+  st.hooks.open = () => 'fail';
+  L.hello();
+  await flush();
+  assert.equal(L.copy(), 'proved');
+  st.hooks.open = undefined;
+  offline(st);
+  L.hello();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  // Other bytes are drawn, and then those once older too: they came last.
+  st.idb.set('copy', rec(elsewhereText('Elsewhere'), st.clock));
+  L.hello();
+  await flush();
+  assert.equal(L.subjects()[1], 'Elsewhere');
+  st.idb.set('copy', { ...old, proved: st.clock });
+  L.hello();
+  await flush();
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+});
+
+test('a record passed over for bytes that wait is older than they are once the server says theirs', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  await L.hold(OLD);
+  st.change((d) => { d.rows[0].subject = 'Moved on'; });
+  await advance(st, 1000);
+  st.idb.set('copy', rec(elsewhereText('Elsewhere'), st.clock));
+  without(st, '/phone/snapshot');
+  L.hello();
+  await flush();
+  L.tap('Cancel');
+  await flush();
+  assert.deepEqual(L.subjects(), ['Moved on', MANY, OLD]);
+  offline(st);
+  L.hide();
+  L.show();
+  await flush();
+  assert.deepEqual(L.subjects(), ['Moved on', MANY, OLD]);
+});
+
+test('rows the store refused: the record under them stays older until another window\'s erase', async () => {
+  const old = rec(elsewhereText('Older'), NOW - 60000);
+  const st = acting({ idb: new Map([['reset', M], ['copy', old]]) });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  const L = await launched(st);
+  assert.deepEqual(L.subjects(), ALL);
+  offline(st);
+  L.hello();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  st.idb.set('erase', 7);
+  L.hello();
+  await flush();
+  assert.equal(L.subjects()[1], 'Older');
+  // Newer rows that wait, refused by the store as well, aren't dropped for
+  // the record of those drawn.
+  const b = acting();
+  const K = await launched(b);
+  b.hooks.tx = st.hooks.tx;
+  K.touch('touchstart', 1);
+  b.change((d) => { d.rows[1].subject = 'Moved on'; });
+  K.hello();
+  await flush();
+  offline(b);
+  K.hello();
+  await flush();
+  K.touch('touchend', 0);
+  await flush();
+  assert.equal(K.subjects()[1], 'Moved on');
+});
+
+test('a retry overdue when a suspended page wakes past the 40 seconds isn\'t sent', async () => {
+  for (const [away, want] of [[39999, 2], [40000, 1]]) {
+    const st = acting();
+    const L = await launched(st);
+    st.hooks.post = () => ({ ...tagBody({ ok: false, status: 503, error: 'locked' }), retry: '3' });
+    await L.act(DINNER, 'Archive');
+    await flush();
+    await suspended(st, away);
+    assert.equal(sent(L).length, want, String(away));
+    assert.equal(L.toast(), '! Archive failed: locked');
+  }
+});
+
+test('a return that finds a refresh reading the store reads it again before the one check-in goes out', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const n = L.checkins();
+  const d = deferred();
+  st.hooks.digest = once(() => d.promise);
+  L.hello();
+  await flush();
+  L.hide();
+  st.idb.delete('copy');
+  st.idb.set('erase', 7);
+  offline(st);
+  L.show();
+  L.pageshow(true);
+  const made = L.created.length;
+  d.resolve();
+  await flush();
+  assert.deepEqual(L.rows(), []);
+  assert.equal(L.copy(), null);
+  assert.equal(L.created.slice(made).includes('li'), false, 'the erased rows were built again');
+  assert.equal(L.checkins(), n + 1);
+
+  // A read begun since the page hid is no return's own either.
+  const b = acting();
+  const K = await launched(b);
+  const held = deferred();
+  K.hide();
+  b.hooks.digest = once(() => held.promise);
+  K.hello();
+  await flush();
+  b.idb.delete('copy');
+  b.idb.set('erase', 7);
+  offline(b);
+  K.show();
+  held.resolve();
+  await flush();
+  assert.deepEqual(K.rows(), []);
+});
+
+// partialOf is the server's Inbox with work unreadable.
+const partialOf = (st, subject = DINNER) => st.change((d) => {
+  Object.assign(d, goodDoc());
+  d.failed = ['work'];
+  d.rows = d.rows.filter((r) => r.account !== 'work');
+  d.rows[0].subject = subject;
+});
+
+test('a complete copy that waits outlives the server\'s word for the partial drawn', async () => {
+  for (const end of ['online', 'offline']) {
+    const st = acting({ snap: null });
+    partialOf(st);
+    const L = await launched(st);
+    const some = L.subjects();
+    assert.ok(some.length < ALL.length);
+    L.touch('touchstart', 1);
+    st.change((d) => { Object.assign(d, goodDoc()); });
+    L.hello();
+    await flush();
+    assert.equal(st.idb.get('copy').text, st.snap);
+    partialOf(st);
+    L.hello();
+    await flush();
+    assert.deepEqual(L.subjects(), some);
+    if (end === 'online') L.touch('touchend', 0);
+    else {
+      offline(st);
+      L.hide();
+      L.show();
+    }
+    await flush();
+    assert.deepEqual(L.subjects(), ALL, end);
+    assert.equal(L.shown('erase'), true, end);
+    // Drawn, it isn't the server's last word: a check-in is owed.
+    const n = L.checkins();
+    await advance(st, 1000);
+    assert.equal(L.checkins(), n + (end === 'online' ? 1 : 0), end);
+    offline(st);
+    L.hide();
+    L.show();
+    await flush();
+    assert.deepEqual(L.subjects(), ALL, end);
+  }
+  // A partial that waits is what the server has gone back on.
+  const st = acting({ snap: null });
+  partialOf(st);
+  const L = await launched(st);
+  L.touch('touchstart', 1);
+  partialOf(st, 'Moved on');
+  L.hello();
+  await flush();
+  partialOf(st);
+  L.hello();
+  await flush();
+  L.touch('touchend', 0);
+  await flush();
+  assert.equal(L.subjects()[0], DINNER);
+});
+
+test('what is drawn is never left unreconciled with nothing owed: another window\'s store, with a write or none', async () => {
+  for (const wrote of [true, false]) {
+    const st = acting();
+    const L = await launched(st);
+    if (wrote) {
+      await L.act(DINNER, 'Archive');
+      await advance(st, 200);
+      L.undo();
+      await flush();
+    }
+    st.change((d) => { d.rows[1].subject = 'Moved on'; });
+    const snap = holdFetch(st, '/phone/snapshot');
+    if (wrote) await advance(st, 1000);
+    else L.hello();
+    await flush();
+    st.idb.set('copy', rec(elsewhereText('Elsewhere'), st.clock));
+    await snap.go();
+    assert.equal(L.subjects()[1], wrote ? BUILD : 'Elsewhere');
+    const n = L.checkins();
+    await advance(st, 1000);
+    assert.equal(L.checkins(), n + 1);
+    assert.equal(L.subjects()[1], 'Moved on');
+    assert.deepEqual([L.copy(), L.sync()], ['proved', 'ok']);
+    await advance(st, 300000);
+    assert.equal(L.checkins(), n + 1);
+  }
+});
+
+test('a check-in owed comes again, further apart up to a minute, while the page shows and the server answers', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  const whole = JSON.parse(st.snap);
+  partialOf(st);
+  const from = st.clock, at = [];
+  let n = L.checkins();
+  for (let i = 0; i < 250; i++) {
+    await advance(st, 800);
+    if (L.checkins() > n) at.push(Math.round((st.clock - from) / 1000));
+    n = L.checkins();
+  }
+  assert.deepEqual(at.slice(1).map((t, i) => t - at[i]).filter((g) => g > 61), []);
+  assert.ok(at.length >= 7 && at.length <= 10, at.join(' '));
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+  // Hidden, none; and none once the server can't be reached, until a return.
+  L.hide();
+  await advance(st, 60000);
+  n = L.checkins();
+  await advance(st, 300000);
+  assert.equal(L.checkins(), n);
+  const server = st.server;
+  offline(st);
+  L.show();
+  await flush();
+  await advance(st, 300000);
+  assert.equal(L.checkins(), n + 1);
+  st.server = server;
+  st.change((d) => { Object.assign(d, whole); });
+  L.hello();
+  await flush();
+  assert.deepEqual([L.copy(), L.sync()], ['proved', 'ok']);
+  n = L.checkins();
+  await advance(st, 300000);
+  assert.equal(L.checkins(), n);
+
+  // The next one owed is a second away again: here the write's own check-in
+  // is answered by nothing of pneu's, the rows proved before it.
+  st.server = (s, url, init) => (url === '/phone/checkin' ? answer(502, 'text/plain', '', { instance: null }) : server(s, url, init));
+  await L.act(BUILD, 'Archive');
+  await advance(st, 1200);
+  assert.equal(L.checkins(), n + 1);
+  assert.deepEqual([L.copy(), L.sync()], ['proved', 'failed']);
+  st.server = server;
+  await advance(st, 1000);
+  assert.equal(L.checkins(), n + 2);
+  assert.deepEqual([L.copy(), L.sync()], ['proved', 'ok']);
+});
+
+test('nothing more is owed once the server\'s bytes wait under a hold, nor after an Erase', async () => {
+  let st = acting();
+  let L = await launched(st);
+  await L.hold(OLD);
+  st.change((d) => { d.rows[1].subject = 'Moved on'; });
+  L.hello();
+  await flush();
+  let n = L.checkins();
+  await advance(st, 300000);
+  assert.deepEqual([L.checkins(), L.subjects()], [n, ALL]);
+  L.tap('Cancel');
+  await flush();
+  assert.equal(L.subjects()[1], 'Moved on');
+
+  for (const how of ['done', 'fail']) {
+    st = acting();
+    L = await launched(st);
+    await L.act(DINNER, 'Archive');
+    await advance(st, 200);
+    L.click('erase');
+    if (how === 'fail') st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete') ? 'fail' : undefined);
+    L.click('erase-yes');
+    await advance(st, 1000);
+    n = L.checkins();
+    await advance(st, 300000);
+    assert.equal(L.checkins(), n, how);
+  }
+});
+
+test('a page brought back on its way out leaves the toast in hand for the document that follows', async () => {
+  const st = acting();
+  const L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await advance(st, 200);
+  L.touch('touchstart', 1);
+  L.controllerchange();
+  L.hide();
+  L.pageshow(true);
+  L.show();
+  await flush();
+  assert.deepEqual(L.moves, ['reload', 'reload']);
+  assert.equal(L.toast(), null);
+  st.timers = [];
+  const K = await launched(st);
+  assert.equal(K.toast(), 'Archived | Undo');
+
+  // A launch that is to reload before its first frame takes none either.
+  const b = acting();
+  const F = launch(b);
+  await flush();
+  b.session.set('pneu:flash', JSON.stringify({ text: 'Archived', at: NOW, kind: '', undo: { id: 'ab9', until: NOW + 6000 } }));
+  F.controllerchange();
+  F.frame();
+  await flush();
+  assert.deepEqual(F.moves, ['reload']);
+  assert.equal(b.session.has('pneu:flash'), true);
+});
+
+test('an undo entry\'s row is the one its write was sent on: a write refused before it changed nothing', async () => {
+  for (const refused of [true, false]) {
+    const st = acting();
+    const L = await launched(st);
+    const d = deferred();
+    st.hooks.post = once((url, form) => d.promise.then(() => (refused ? tagBody({ ok: false, error: 'notmuch failed' }) : st.apply(url, form))));
+    await L.act(DINNER, 'Mark read');
+    await L.act(DINNER, 'Unstar');
+    await L.act(DINNER, 'Mark unread');
+    d.resolve();
+    await flush();
+    const prevs = JSON.parse(st.session.get('pneu:undo')).map((e) => [e.action, e.prev]);
+    assert.deepEqual(prevs.slice(-2), [['unstar', { unread: refused, flagged: true }], ['unread', { unread: refused, flagged: false }]]);
+  }
 });
 
 // ---- rules no test held ------------------------------------------------------------

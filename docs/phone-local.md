@@ -1864,19 +1864,39 @@ test in `web/shell.test.js`, "what the reviews of 3a found".
 - The copy could bring a row back, or take an undone one away, after its
   mark had ended. `unsettled` holds from a write until bytes are adopted,
   and `wrote` aborts the copy on its way in, its transaction made or not.
-- Rows held in memory, because the store refused them, gave way on the
-  next refresh to the older record they were fetched over. They remember
-  it now (`over`), and only another record is drawn in their place.
+- A stored record the page knows to be older than what it has shown is
+  never drawn over it: what the store held before the server's word for
+  other bytes (`older`, a sum, set in the one place bytes are adopted). It
+  is known so until the store is read holding other bytes, or another
+  window has erased.
+- While what is drawn isn't reconciled with the server, a check-in is
+  owed (`owe`, asked as every refresh ends and as what waited is drawn):
+  after a second, then twice as long each time, a minute at most, only
+  while the page shows. With no connection, the next return or hello is
+  it. So a list the server can't confirm, an account it can't read
+  included, is asked about once a minute while it is looked at.
 - A hash that is the drawn bytes' vouches for them at once, though the
-  fetch that follows fails or they are a partial, never stored.
+  fetch that follows fails or they are a partial, never stored. Vouching
+  for a partial leaves a complete copy that waits.
+- A return reads the store again before its check-in goes out, one that
+  finds a refresh still reading it included (`returns`): another window
+  may have erased. It is still one check-in.
 - An Erase left its toast with the subject on screen; the ruling is in
   the contract. It also left a redraw owed under its question undone.
 - An Undo was lost to a new worker's reload.
-- A `locked` write could take 40 seconds twice over.
+- A `locked` write could take 40 seconds twice over, and one a suspended
+  page woke to was sent again past them.
 - Another window's write on the toast's thread was said only once every
-  write here had ended, and never with the tab's storage refused.
+  write here had ended, and never with the tab's storage refused. An event
+  not known to be this page's own is put to the entries there are at once,
+  and again as the write out ends, to its entry; one that may be that
+  write's is put to them all then.
 - An entry made here didn't say how the row was (`prev`), so an online
-  list in the same tab couldn't put its flags back.
+  list in the same tab couldn't put its flags back. It is the row the
+  write was sent on: the bytes drawn with the surviving marks of the
+  writes before it.
+- A page brought back with its reload begun took the toast it had left for
+  the next document. Once it moves it takes nothing and shows no Undo.
 - A retire that waited for a finger never moved if the page hid first,
   and its minute went on.
 - A shared file that failed to load broke the launch after the fallback

@@ -275,8 +275,9 @@
   // last proved, ms), saved (the store holds that proof), gen (the erase
   // generation of the refresh that read or fetched it; null when the
   // store couldn't say)}, or null. proved: the latest check-in's hash was
-  // its sum, or it was fetched since. waiting is a replacement held while
-  // the page holds (held), {copy, ok, by}, reconciled as what is drawn is.
+  // its sum, or it was fetched since, a partial's too. waiting is a
+  // replacement held while the page holds (held), {copy, ok (its proved),
+  // by}.
   var els = null, shown = null, proved = false, waiting = null;
   // vouched: the bytes drawn were fetched, or their sum answered by a
   // check-in, by a refresh that began since the page last came to the
@@ -284,16 +285,20 @@
   // times the page has left the front, and a refresh says which it began
   // under (its front, -1 while hidden): by, here and in waiting, is the
   // front of the refresh whose answer the bytes are, null for a record
-  // read from the store.
-  var vouched = false, fronts = 0;
+  // read from the store. returns counts the times the page came back, for
+  // a read of the store one of them overtook (load).
+  var vouched = false, fronts = 0, returns = 0;
   // marks are the writes shown over the bytes drawn before the server's
   // own say the same (pneuList.marked), in order, in memory alone. asks
   // and ends count the writes asked for and ended: a refresh one of them
   // overlapped adopts nothing (live), so bytes that are adopted hold
   // every write before them, and end every mark. unsettled: a write has
   // been asked for since bytes were last adopted, so a record in the store
-  // may lack it, marks or none, and isn't drawn (load).
-  var marks = [], asks = 0, ends = 0, unsettled = false;
+  // may lack it, marks or none, and isn't drawn (load). older is the sum
+  // of the record known to be older than what was shown: what the store
+  // held before the server's word for other bytes (adopt). It is never
+  // drawn over them, and is known so until the store holds other bytes.
+  var marks = [], asks = 0, ends = 0, unsettled = false, older = null;
   // drawn is the doc last put on the page, marks applied; items its rows,
   // [{li, row}]. owed: marks have changed since, and the rows are to be
   // drawn again once nothing holds. leaving are the rows closing their
@@ -315,10 +320,8 @@
   function storedOf(c, gen) {
     return { text: c.text, doc: c.doc, sum: c.sum, complete: true, stored: true, at: c.proved, saved: true, gen: gen };
   }
-  // over is the record the store held when the server sent these bytes:
-  // older than they are, so never drawn in their place (load).
-  function memoryOf(s, at, gen, over) {
-    return { text: s.text, doc: s.doc, sum: s.sum, complete: s.doc.failed.length === 0, stored: false, at: at, saved: false, gen: gen, over: over };
+  function memoryOf(s, at, gen) {
+    return { text: s.text, doc: s.doc, sum: s.sum, complete: s.doc.failed.length === 0, stored: false, at: at, saved: false, gen: gen };
   }
 
   // target is what will be drawn once every finger is up.
@@ -332,7 +335,7 @@
 
   function say() {
     if (!els) return;
-    var state = !shown ? 'none' : proved ? 'proved' : shown.stored ? 'stored' : 'memory';
+    var state = !shown ? 'none' : proved && shown.complete ? 'proved' : shown.stored ? 'stored' : 'memory';
     if (state === 'proved' || state === 'stored') root.setAttribute('data-copy', state);
     else root.removeAttribute('data-copy');
     root.setAttribute('data-sync', status);
@@ -404,6 +407,17 @@
     ease();
   }
 
+  // was remembers the marks there are as a write on row is asked for, and
+  // gives, as it is sent, the row it is sent on: the bytes drawn with
+  // those of them that survive. Null when they have no such row any more.
+  function was(row) {
+    var before = marks.slice();
+    return function () {
+      var doc = list.marked(shown ? shown.doc : null, marks.filter(function (m) { return before.indexOf(m) >= 0; }));
+      return doc && doc.rows.filter(function (r) { return r.account === row.account && r.thread === row.thread; })[0] || null;
+    };
+  }
+
   // stillDrawn: row is drawn, with the ids it had.
   function stillDrawn(row) {
     var ids = function (r) { return JSON.stringify([r.ids, r.rest]); };
@@ -447,22 +461,24 @@
     return true;
   }
 
-  // present makes copy what is drawn, and ok whether it is proved: the
-  // two change together. A new set of rows waits for whatever holds the
-  // page to end, the old ones staying as they were, proved or not. The
-  // same bytes already drawn take the new proof at once, and stay stored
-  // if they were; the marks over them end, and the rows are drawn again
-  // once nothing holds.
-  function present(copy, ok, by) {
+  // present makes copy what is drawn, proved but for a record read from
+  // the store (by null): the two change together. A new set of rows waits
+  // for whatever holds the page to end, the old ones staying as they were,
+  // proved or not. The same bytes already drawn, which only an answer
+  // brings here, take the new proof at once, and stay stored if they were;
+  // the marks over them end, and the rows are drawn again once nothing
+  // holds. What waited is dropped, but a complete copy never for a
+  // partial.
+  function present(copy, by) {
     if (retiring) return;
     if (same(copy, shown)) {
       if (!list.fresh(copy.at, Date.now())) return;
       if (shown.stored && !copy.stored) {
         copy = { text: copy.text, doc: copy.doc, sum: copy.sum, complete: copy.complete, stored: true, at: copy.at, saved: false, gen: copy.gen };
       }
-      waiting = null;
+      if (copy.complete || waiting && !waiting.copy.complete) waiting = null;
       shown = copy;
-      proved = ok;
+      proved = true;
       vouched = vouched || by === fronts;
       unsettled = false;
       if (marks.length > 0) {
@@ -473,11 +489,20 @@
       return;
     }
     if (held()) {
-      var was = waiting && same(copy, waiting.copy) ? waiting : null;
-      waiting = { copy: copy, ok: ok || !!was && was.ok, by: by === null && was ? was.by : by };
+      waiting = { copy: copy, ok: by !== null, by: by };
       return;
     }
-    paint(copy, ok, by);
+    paint(copy, by !== null, by);
+  }
+
+  // adopt presents copy as the server's word, given to the refresh c.
+  // Unless the store holds those bytes too (kept), the record c read before
+  // its check-in is older than they are, if it isn't what is drawn or
+  // waits.
+  function adopt(copy, c, kept) {
+    present(copy, c.front);
+    if (kept) older = null;
+    else if (c.copy && !same(c.copy, target())) older = c.copy.sum;
   }
 
   // clear takes the rows away at once, a finger or not: what an erase, a
@@ -525,13 +550,14 @@
     confirm(w.copy.gen).then(function (how) {
       if (waiting !== w || held() || retiring) return;
       expire(Date.now());
-      if (waiting !== w) return;
+      if (waiting !== w) return owe();
       if (how === 'moved') {
         waiting = null;
         fly(function () { return refresh(false); });
         return;
       }
       if (!paint(w.copy, w.ok, w.by)) waiting = null;
+      owe();
     });
   }
 
@@ -557,28 +583,35 @@
   // window stored it); the rows gone when the erase generation moved, or
   // the store is empty under stored rows. While unsettled, a record that
   // isn't the bytes drawn isn't drawn: it may predate the writes asked
-  // for. Nor is the one rows held in memory were fetched over. An erase
-  // elsewhere takes the rows those writes were on, and what is stored
-  // since is drawn. A store that can't be read changes nothing drawn, and
-  // is {at: null}: never an erase.
+  // for. Nor is one known to be older than they are, nor does it take the
+  // place of bytes that wait. An erase elsewhere takes the rows those
+  // writes were on, and what is stored since is drawn. A store that can't
+  // be read changes nothing drawn, and is {at: null}: never an erase. A
+  // read the page came back during is of the store before that return, and
+  // is made again before anything is done with it.
   function load(ep) {
-    return examine(true).then(function (r) {
+    var n = returns;
+    return examine(true).catch(function () { return null; }).then(function (r) {
+      if (n !== returns && ep === epoch && !retiring) return load(ep);
+      if (!r) return { at: null, copy: null, raw: undefined };
       if (ep !== epoch || retiring) return r;
       var moved = seenErase !== null && r.at !== seenErase;
       seenErase = r.at;
       if (moved) {
         if (shown || waiting) clear();
         unsettled = false;
+        older = null;
       }
       if (r.copy) {
-        var c = r.copy, t = target();
+        var c = r.copy;
+        if (c.sum !== older) older = null;
         if (waiting && same(c, waiting.copy)) {
           refreshed(waiting.copy, c, r.at);
         } else if (shown && same(c, shown)) {
-          waiting = null;
+          if (older === null) waiting = null;
           refreshed(shown, c, r.at);
-        } else if (!unsettled && !(t && !t.stored && t.over !== undefined && list.sameRecord(r.raw, t.over))) {
-          present(storedOf(c, r.at), false, null);
+        } else if (!unsettled && older === null) {
+          present(storedOf(c, r.at), null);
         }
       } else {
         if (waiting && waiting.copy.stored) waiting = null;
@@ -587,8 +620,6 @@
       if (shown) list.dates(els.rows, drawn, Date.now());
       say();
       return r;
-    }, function () {
-      return { at: null, copy: null, raw: undefined };
     });
   }
 
@@ -615,19 +646,44 @@
   // on their way into the store: they are from before it. One quiet
   // second after the last to end comes a check-in, whether or not its view
   // event came.
-  var QUIET_MS = 1000, quiet = null;
+  var QUIET_MS = 1000, QUIET_MOST_MS = 60000, quiet = null, wait = QUIET_MS;
+  function soon(ms) {
+    quiet = setTimeout(function () {
+      quiet = null;
+      checkIn();
+    }, ms);
+  }
   function wrote() {
     asks++;
     unsettled = true;
     waiting = null;
     list.abortWrites();
     clearTimeout(quiet);
+    quiet = null;
   }
   function answered() {
     ends++;
     if (retiring) return;
-    if (asks === ends) quiet = setTimeout(checkIn, QUIET_MS);
+    if (asks === ends) soon(QUIET_MS);
     move();
+  }
+
+  // owe: while what is drawn isn't what the server last said, marks and
+  // all, and nothing that is waits, another check-in is owed, asked at the
+  // end of every refresh and as what waited is drawn. It comes after a
+  // quiet second, each in a row twice as long after as the last, a minute
+  // at most. With no connection or the page hidden, the next return or
+  // hello is it; a write out asks as it ends; and an Erase has ended all
+  // that could be adopted.
+  function owe() {
+    if (!unsettled && (!shown || proved)) {
+      wait = QUIET_MS;
+      return;
+    }
+    if (waiting && waiting.ok || !first || inFlight || quiet !== null || asks !== ends || retiring || eraseState !== null ||
+      status === 'offline' || document.visibilityState !== 'visible') return;
+    soon(wait);
+    wait = Math.min(2 * wait, QUIET_MOST_MS);
   }
 
   // ended says the check-in answered and the copy work it would have done
@@ -645,7 +701,7 @@
     return load(c.ep).then(function (r) {
       if (live(c) && r.copy && sums.indexOf(r.copy.sum) >= 0) {
         failed = null;
-        present(storedOf(r.copy, r.at), true, c.front);
+        adopt(storedOf(r.copy, r.at), c, true);
       }
       ended();
     });
@@ -667,32 +723,27 @@
       return null;
     }
     var now = Date.now();
-    var fromMemory = function (ok) {
+    var complete = snap.doc.failed.length === 0;
+    var fromMemory = function () {
       return confirm(c.at).then(function (how) {
         if (!live(c)) return ended();
         if (how === 'moved') return settle(c, [snap.sum]);
         status = 'ok';
-        if (ok) {
-          failed = null;
-          present(memoryOf(snap, now, c.at, c.raw), true, c.front);
-        } else {
-          failed = snap.doc.failed.slice();
-          failedBy = c.front;
-          var t = target();
-          if (!t || !t.complete) present(memoryOf(snap, now, c.at, c.raw), false, c.front);
-        }
+        failed = complete ? null : snap.doc.failed.slice();
+        failedBy = c.front;
+        var t = target();
+        if (complete || !t || !t.complete) adopt(memoryOf(snap, now, c.at), c, false);
         say();
       });
     };
-    if (snap.doc.failed.length > 0) return fromMemory(false);
-    if (c.at === null || !c.write) return fromMemory(true);
+    if (!complete || c.at === null || !c.write) return fromMemory();
     return list.store({ text: snap.text, proved: now, sum: snap.sum }, c.at, c.raw).then(function (how) {
       if (!live(c)) return ended();
       if (how !== 'stored') return settle(c, [snap.sum, c.hash]);
       failed = null;
       status = 'ok';
-      present(storedOf({ text: snap.text, doc: snap.doc, sum: snap.sum, proved: now }, c.at), true, c.front);
-    }, function () { return fromMemory(true); });
+      adopt(storedOf({ text: snap.text, doc: snap.doc, sum: snap.sum, proved: now }, c.at), c, true);
+    }, fromMemory);
   }
 
   // matched takes the hash for the bytes drawn, or waiting, when it is
@@ -700,12 +751,8 @@
   // partial, rows held in memory): the server has spoken for them,
   // whatever the fetch that follows does.
   function matched(c) {
-    if (waiting && waiting.copy.sum === c.hash) {
-      waiting.ok = waiting.copy.complete;
-      waiting.by = c.front;
-    } else if (shown && shown.sum === c.hash) {
-      present(shown, shown.complete, c.front);
-    }
+    var said = [waiting && waiting.copy, shown].filter(function (copy) { return copy && copy.sum === c.hash; })[0];
+    if (said) adopt(said, c, false);
   }
 
   // copyStep is a current answer's hash put to the copy (proof). Rows
@@ -731,7 +778,7 @@
           if (!ok) return settle(c, [c.hash]);
           failed = null;
           status = 'ok';
-          present(storedOf({ text: c.copy.text, doc: c.copy.doc, sum: c.copy.sum, proved: now }, c.at), true, c.front);
+          adopt(storedOf({ text: c.copy.text, doc: c.copy.doc, sum: c.copy.sum, proved: now }, c.at), c, true);
         }, function () {
           return confirm(c.at).then(function (how) {
             if (!live(c)) return ended();
@@ -741,7 +788,7 @@
             var m = storedOf(c.copy, c.at);
             m.at = now;
             m.saved = false;
-            present(m, true, c.front);
+            adopt(m, c, true);
           });
         });
     }
@@ -1000,7 +1047,10 @@
       if (again) {
         again = false;
         checkIn();
-      } else if (acts) acts.changed();
+        return;
+      }
+      owe();
+      if (acts) acts.changed();
     });
   }
   function checkIn() {
@@ -1021,16 +1071,20 @@
   function afterFrame() {
     requestAnimationFrame(function () {
       setTimeout(function () {
-        if (first) return;
+        if (first || moving) return;
         first = true;
         checkIn();
         if (!retiring) acts.shown();
       }, 0);
     });
   }
+  // A page on its way out does none of it: what is left in hand is for
+  // the document that follows.
   function back() {
     if (!els) return;
+    returns++;
     move();
+    if (moving) return;
     ticking();
     if (first) checkIn();
     else afterFrame();
@@ -1108,7 +1162,7 @@
         return { erased: eraseState !== null, vouched: vouched, checking: checking(),
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
-      mark: mark, unmark: unmark, asked: wrote, ended: answered, ease: ease, checkIn: checkIn,
+      mark: mark, unmark: unmark, was: was, asked: wrote, ended: answered, ease: ease, checkIn: checkIn,
     });
     els.erase.addEventListener('click', function () {
       asking = true;

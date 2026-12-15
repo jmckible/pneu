@@ -280,8 +280,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   launch checks in after its first paint (after a frame; a page loaded
   hidden, after a frame once
   first shown) and then at once on every return, at its event
-  stream's hello, after a run of `view` events and a second after its
-  last write ends, one at a time: `GET /phone/checkin`
+  stream's hello, after a run of `view` events, a second after its
+  last write ends, and, while it shows and what is drawn isn't what the
+  server last said, again after a second, doubling to a minute (`owe`;
+  with no connection, not until a return or a hello), one at a time, the
+  store read again after a return and before it: `GET /phone/checkin`
   (checkin.go; `PhoneOnly`, `Pairing`, `data`, `application/json`,
   `no-store`, at its path as spelled with no query), which answers a
   session `{"version":1,"session":true,"reset":"<mark>","oldest":M,"snapshot":"<hex>"}`
@@ -380,7 +383,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   mark in memory over the rows, never in the copy; a refresh a write or
   an undo overlapped stores and draws nothing (a copy on its way in is
   aborted), bytes that are adopted end every mark, and until some are, no
-  other stored record is drawn. Only an answer's body says whether it was
+  other stored record is drawn, nor after that the one the store held
+  before them, until it holds other bytes (`older`). Only an answer's body says whether it was
   written; nothing but a `locked` is sent twice, within the one 40
   seconds. An Erase stops no write already asked for, nor the toast's
   Undo, but from its tap no toast says mail's words. An Undo crosses a

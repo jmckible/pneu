@@ -88,7 +88,8 @@ var pneuAct = (function () {
 
   // start wires it to page (shell.js show): page.els {rows, status};
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
-  // the ids it had; state() for cannot; mark(m) and unmark(m); asked() and
+  // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
+  // function giving row as a write now asked for is sent on it; asked() and
   // ended(), each write once; ease(), a hold may have ended; checkIn().
   function start(page) {
     var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume;
@@ -178,7 +179,8 @@ var pneuAct = (function () {
 
     // carry hands the Undo showing to the document a reload brings, in the
     // action's words alone, and only once its entry is read back from the
-    // tab: without it the Undo would find nothing.
+    // tab: without it the Undo would find nothing. This page's own toast
+    // then goes (leaving), so a tap here can't take the entry from it.
     function carry() {
       if (!toast || !(toast.until > Date.now()) || !tri.take(loadStack(), toast.id).entry) return;
       var json = JSON.stringify({ text: said.bare, at: Date.now(), kind: '', undo: { id: toast.id, until: toast.until } });
@@ -187,11 +189,13 @@ var pneuAct = (function () {
 
     // ---- writes -------------------------------------------------------------------
 
-    // limit is WRITE_MS from now: {signal, end}.
+    // limit is WRITE_MS from now: {signal, over, end}. A page that was
+    // suspended can run another timer before this one, so over asks the
+    // clock.
     function limit() {
-      var ctl = new AbortController();
+      var ctl = new AbortController(), until = Date.now() + WRITE_MS;
       var timer = setTimeout(function () { ctl.abort(); }, WRITE_MS);
-      return { signal: ctl.signal, end: function () { clearTimeout(timer); } };
+      return { signal: ctl.signal, over: function () { return Date.now() >= until; }, end: function () { clearTimeout(timer); } };
     }
 
     // send posts one form: {status, retry, data}, or null when no answer
@@ -221,7 +225,7 @@ var pneuAct = (function () {
           setTimeout(resolve, tri.retryAfter(a.retry));
           by.signal.addEventListener('abort', resolve);
         }).then(function () {
-          return dead || by.signal.aborted ? a : send(url, body, by);
+          return dead || by.over() ? a : send(url, body, by);
         });
       }).then(function (a) {
         by.end();
@@ -234,8 +238,8 @@ var pneuAct = (function () {
     // that overlapped one adopts nothing. One whose turn comes after a
     // retire isn't sent. writing is what the one whose request is out
     // writes, {account, thread (null: any, a rule's)}, and as it ends the
-    // events that might have been its own are weighed (onView), before
-    // page hears: the page may go.
+    // events that came meanwhile are weighed (onView) with its own entry
+    // among the others, before page hears: the page may go.
     var chain = Promise.resolve(), writing = null;
     function enqueue(job) {
       page.asked();
@@ -257,11 +261,15 @@ var pneuAct = (function () {
     }
 
     // write sends one action on row: mark, if it has one, shows at once
-    // and ends if the server refuses it or may not have done it. what
-    // names the action in a failure's words, words(resp, subject) is a
-    // success's, with the row's subject or with none.
+    // and ends if the server refuses it or may not have done it. prev(r)
+    // is what its entry keeps of the row as the server had it when the
+    // write was sent (page.was). what names the action in a failure's
+    // words, words(resp, subject) is a success's, with the row's subject
+    // or with none.
     function write(url, body, row, prev, mark, what, words) {
+      var sentOn = page.was(row);
       enqueue(function () {
+        var r = sentOn(), before = r && prev(r);
         writing = { account: row.account, thread: url === '/attention/rule' ? null : row.thread };
         return attempt(url, body).then(function (a) {
           if (dead) return;
@@ -272,7 +280,7 @@ var pneuAct = (function () {
             return;
           }
           applied(a.data);
-          flash(words(a.data, row.subject), '', undoFor(remember(a.data, row, prev, mark)), 0, words(a.data, ''));
+          flash(words(a.data, row.subject), '', undoFor(remember(a.data, row, before, mark)), 0, words(a.data, ''));
         });
       });
       if (mark) page.mark(mark);
@@ -350,9 +358,8 @@ var pneuAct = (function () {
       if (act === 'attention') { choose(row, li); return; }
       var args = tri.tagArgs(act, { account: row.account, threadIds: encoded(row.ids.concat(row.rest)), msgids: encoded(row.ids) }, 'row', true);
       if (args.refuse) { flash(args.refuse, 'error'); return; }
-      write('/tag', tri.body(act, args), row, { unread: row.unread, flagged: row.flagged }, markOf(row, act), tri.verb(act), function (resp, subject) {
-        return touch.doneText(tri.label(act), subject);
-      });
+      write('/tag', tri.body(act, args), row, function (r) { return { unread: r.unread, flagged: r.flagged }; }, markOf(row, act), tri.verb(act),
+        function (resp, subject) { return touch.doneText(tri.label(act), subject); });
     }
 
     function choose(row, li) {
@@ -363,7 +370,7 @@ var pneuAct = (function () {
       }, null, {
         set: function (id, level) {
           if (dead || refuses(row)) return;
-          write('/attention', attn.body(row.account, id.ids, level), row, { attn: row.attn, by: row.by },
+          write('/attention', attn.body(row.account, id.ids, level), row, function (r) { return { attn: r.attn, by: r.by }; },
             attn.leaves('inbox', level) ? markOf(row, 'attention') : null, 'Attention', function (resp) { return attn.doneText(resp); });
         },
         rule: function (id, p, level) {
@@ -371,7 +378,7 @@ var pneuAct = (function () {
           var b = new URLSearchParams();
           b.set('token', p.token);
           b.set('level', level);
-          write('/attention/rule', b.toString(), row, null, null, 'Making the rule', function (resp) { return attn.doneText(resp, p); });
+          write('/attention/rule', b.toString(), row, function () { return null; }, null, 'Making the rule', function (resp) { return attn.doneText(resp, p); });
         },
         flash: flash,
         onClose: page.ease,
@@ -384,7 +391,7 @@ var pneuAct = (function () {
 
     // done names the writes this page applied by their place in the
     // server's view generation; heard holds the events that came while one
-    // was out and may be its own, whose place isn't known yet.
+    // was out and aren't known to be this page's, for its end.
     var done = Object.create(null), doneOrder = [], heard = [];
     function applied(d) {
       var k = tri.appliedKey(d.epoch, d.gen);
@@ -405,11 +412,13 @@ var pneuAct = (function () {
 
     // onView marks the undo entries whose thread was written elsewhere
     // since, the tab's and this page's own, and says so when the toast's
-    // is one.
+    // is one. With a write out it does so again at the write's end, whose
+    // entry is still to come; one that may be of that write does it only
+    // then, when its place is known.
     function onView(ev) {
-      if (dead) return;
-      if (mayBeOurs(ev)) { heard.push(ev); return; }
-      if (done[tri.appliedKey(ev.epoch, ev.gen)]) return;
+      if (dead || done[tri.appliedKey(ev.epoch, ev.gen)]) return;
+      if (writing) heard.push(ev);
+      if (mayBeOurs(ev)) return;
       var id = toast ? toast.id : '', until = toast ? toast.until : 0;
       var turned = function () {
         var e = tri.take(loadStack(), id).entry;
@@ -490,7 +499,10 @@ var pneuAct = (function () {
         stream.start();
       },
       away: function () { if (stream) stream.pagehide(); },
-      leaving: carry,
+      leaving: function () {
+        carry();
+        quiet();
+      },
       // erased: an Erase has begun. What was asked for is still sent, and
       // the toast keeps its Undo, without mail's words; the sheet and the
       // chooser close, and no row acts from here on (cannot).
