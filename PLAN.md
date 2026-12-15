@@ -486,9 +486,10 @@ which test holds it. What the owner should know of it:
 - Each row carries up to 240 code points of its newest matched
   message's plain text (two-line snippets, from phone-native's "What was
   chosen"), so that much of a message's words is on the phone for up to
-  7 days. The local-inbox design had left snippets unconfirmed; this is
-  his to overturn.
-- Three rulings made while fixing it: after Erase the page still checks
+  7 days. The local-inbox design had left snippets unconfirmed; the
+  owner confirmed them 2026-12-14.
+- Three rulings made while fixing it, which he confirmed the same day:
+  after Erase the page still checks
   in and still retires, but fetches and stores no mail for that load; a
   copy is shown as current only while the server's latest answer
   matched it; a failed Erase keeps the rows and the button and says so.
