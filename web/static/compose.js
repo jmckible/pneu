@@ -1,6 +1,6 @@
 // compose.js — the browser half of reply and compose (internal/web/compose.go
 // is the contract): the HTML-only quote, address autocomplete, Cc/Bcc
-// reveal, localStorage drafts, Ctrl+Enter.
+// reveal, localStorage drafts, attachments, Ctrl+Enter.
 //
 // The top half is pure (no DOM, no fetch) and runs under node --test
 // (web/compose.test.js). The bottom half wires it to main.compose and only
@@ -167,7 +167,7 @@
   var DRAFT_CAP = 20;
   var FIELDS = ['to', 'cc', 'bcc', 'subject', 'body'];
 
-  // A draft is {fields…, at, id, idAt, sent}. id is its draft id, the
+  // A draft is {fields…, files, at, id, idAt, sent}. id is its draft id, the
   // form's message_id: the server's send log (compose.go, SendLog) answers
   // a repeat of it from its record instead of sending again, so it lives
   // with the draft and a reopened draft is the same send. idAt is when it
@@ -186,6 +186,7 @@
     if (typeof v.at !== 'number') v.at = 0;
     if (typeof v.id !== 'string' || !ID_RE.test(v.id) || typeof v.idAt !== 'number') { delete v.id; delete v.idAt; }
     v.sent = v.sent === true;
+    v.files = parseFiles(v.files);
     return v;
   }
 
@@ -238,7 +239,7 @@
   }
 
   function sameFields(a, b) {
-    return FIELDS.every(function (f) { return (a[f] || '') === (b[f] || ''); });
+    return FIELDS.every(function (f) { return (a[f] || '') === (b[f] || ''); }) && filesJSON(a.files) === filesJSON(b.files);
   }
 
   // prune takes [{key, at}] and returns the keys to delete so that at most
@@ -247,6 +248,106 @@
     cap = cap == null ? DRAFT_CAP : cap;
     var sorted = entries.slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
     return sorted.slice(cap).map(function (e) { return e.key; });
+  }
+
+  // ---- files ----------------------------------------------------------------
+  // A draft's files, its manifest (docs/compose-files.md): [{id, name, type,
+  // size, inline}], id the sha256 the server's outbox holds the bytes by. An
+  // entry with no id is an upload that never finished.
+
+  var FILE_ID_RE = /^[0-9a-f]{64}$/;
+  // outbox.go's maxFilesBytes and maxFiles; the rendered message's own
+  // length is the rule, which the server has.
+  var MAX_FILES_BYTES = 18000000;
+  var MAX_FILES = 100;
+  var RASTER = /^image\/(png|jpeg|gif|webp)$/;
+
+  // parseFiles reads a manifest, as JSON or the array itself. An entry that
+  // isn't whole stays, without its id: it blocks the send, where dropping it
+  // would let the message go without a file its writer thinks is on it.
+  function parseFiles(v) {
+    if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return []; } }
+    if (!Array.isArray(v)) return [];
+    return v.map(function (e) {
+      e = e && typeof e === 'object' ? e : {};
+      var whole = typeof e.name === 'string' && typeof e.type === 'string' && typeof e.size === 'number' && e.size >= 0;
+      var f = {
+        name: typeof e.name === 'string' ? e.name : 'file',
+        type: typeof e.type === 'string' ? e.type : '',
+        size: typeof e.size === 'number' && e.size >= 0 ? e.size : 0,
+        inline: e.inline === true,
+      };
+      if (whole && typeof e.id === 'string' && FILE_ID_RE.test(e.id)) f.id = e.id;
+      return f;
+    });
+  }
+
+  // filesJSON is the manifest as the form posts it: '' for none, and the
+  // same string for the same files.
+  function filesJSON(files) {
+    var list = parseFiles(files || []);
+    if (!list.length) return '';
+    return JSON.stringify(list.map(function (f) {
+      var e = { name: f.name, type: f.type, size: f.size, inline: f.inline };
+      if (f.id) e.id = f.id;
+      return e;
+    }));
+  }
+
+  function filesSize(files) {
+    return files.reduce(function (n, f) { return n + f.size; }, 0);
+  }
+
+  // sizeText is decimal, as the limit is.
+  function sizeText(n) {
+    if (n < 1000) return n + ' B';
+    if (n < 999500) return (n / 1000).toFixed(n < 10000 ? 1 : 0) + ' KB';
+    return (n / 1e6).toFixed(1) + ' MB';
+  }
+
+  // refuseFile is why a picked file can't join files, or ''.
+  function refuseFile(files, file) {
+    if (files.length >= MAX_FILES) return 'Not attached: ' + MAX_FILES + ' files is the most a message can have.';
+    if (filesSize(files) + file.size > MAX_FILES_BYTES) {
+      return 'Not attached: “' + file.name + '” (' + sizeText(file.size) + ') would take this message’s files past ' + sizeText(MAX_FILES_BYTES) + '.';
+    }
+    return '';
+  }
+
+  // sendBlock is why the message can't go yet, or ''. A file's state, beside
+  // its manifest entry: 'up' while it uploads, 'failed', 'gone' once the
+  // server says it doesn't have it.
+  function sendBlock(files) {
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i], name = '“' + f.name + '”';
+      if (f.state === 'up') return 'Not sent: ' + name + ' is still uploading.';
+      if (f.state === 'failed') return 'Not sent: ' + name + ' didn’t upload. Retry or remove it.';
+      if (f.state === 'gone') return 'Not sent: pneu no longer has ' + name + '. Remove it, and attach it again if you want it.';
+      if (!f.id) return 'Not sent: ' + name + ' didn’t finish uploading. Remove it, and attach it again if you want it.';
+    }
+    return '';
+  }
+
+  // markGone gives each file the server doesn't hold its state; held is the
+  // ids GET /outbox answered.
+  function markGone(files, held) {
+    files.forEach(function (f) { if (f.id && held.indexOf(f.id) < 0) f.state = 'gone'; });
+  }
+
+  // uploadError is what a chip says when its upload was answered with
+  // status (0: no answer) and body. A client daemon answers for the link
+  // itself, as JSON with link (internal/client/proxy.go).
+  function uploadError(status, body) {
+    if (status === 0) return 'the connection dropped';
+    // The page is the server's, so a route it names and this daemon doesn't
+    // know is this daemon's age.
+    if (status === 404) return 'pneu on this machine is too old: run pneu update';
+    if (status === 413) return 'too big';
+    var v = null;
+    try { v = JSON.parse(body); } catch (e) { /* the status says enough */ }
+    if (v && v.link === 'not-sent') return 'can’t reach the server';
+    if (v && v.link) return 'the server didn’t answer';
+    return 'failed (HTTP ' + status + ')';
   }
 
   // ---- pending send ---------------------------------------------------------
@@ -283,10 +384,23 @@
     return { drop: null, clear: false, id: marker.id || null };
   }
 
+  // discardDraft drops key's draft, and the pending-send marker when it is
+  // this draft's: left, the next draft under key would take the discarded
+  // id back from it (settle).
+  function discardDraft(local, session, key) {
+    try { local.removeItem(key); } catch (e) { /* nothing kept */ }
+    try {
+      var m = parseMarker(session.getItem(SENDING_KEY));
+      if (m && m.key === key) session.removeItem(SENDING_KEY);
+    } catch (e) { /* nothing kept */ }
+  }
+
   var C = {
     htmlToText: htmlToText, quote: quote, tokenAt: tokenAt, replaceToken: replaceToken,
     parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
-    parseMarker: parseMarker, settle: settle, SENDING_KEY: SENDING_KEY,
+    parseFiles: parseFiles, filesJSON: filesJSON, filesSize: filesSize, sizeText: sizeText, refuseFile: refuseFile, sendBlock: sendBlock, markGone: markGone, uploadError: uploadError,
+    MAX_FILES_BYTES: MAX_FILES_BYTES, MAX_FILES: MAX_FILES,
+    parseMarker: parseMarker, settle: settle, discardDraft: discardDraft, SENDING_KEY: SENDING_KEY,
     DRAFT_PREFIX: DRAFT_PREFIX, DRAFT_CAP: DRAFT_CAP, FIELDS: FIELDS,
   };
   if (typeof module === 'object' && module.exports) { module.exports = C; return; }
@@ -333,14 +447,21 @@
     var idEl = form.elements.namedItem('message_id');
     var idAt = Date.now();
     var sent = false; // submitted at least once: the draft keeps its id however it reads
+    // files is the manifest, each entry with its chip's own state beside it.
+    // Read before anything saves: a failed send's re-render saves at once,
+    // and its files are the form's. Kept apart from the field, too: setting a
+    // hidden input's value sets its defaultValue.
+    var filesEl = form.elements.namedItem('files');
+    var files = parseFiles(filesEl ? filesEl.value : '');
+    var serverFiles = files.slice();
 
     function current() {
-      var v = {};
+      var v = { files: parseFiles(files) };
       FIELDS.forEach(function (f) { v[f] = el[f] ? el[f].value : ''; });
       return v;
     }
     function server() {
-      var v = {};
+      var v = { files: serverFiles };
       FIELDS.forEach(function (f) { v[f] = el[f] ? el[f].defaultValue : ''; });
       return v;
     }
@@ -378,6 +499,7 @@
       else if (pending.id && idEl) { idEl.value = pending.id; sent = true; } // the draft lost it; the marker kept it
       if (d && !sameFields(d, server())) {
         FIELDS.forEach(function (f) { if (el[f]) el[f].value = d[f]; });
+        files = d.files;
         restored = true;
         flash('Draft restored');
       }
@@ -396,6 +518,13 @@
       if (sendBtn) sendBtn.textContent = on ? 'Sending' : sendLabel;
     }
     form.addEventListener('submit', function (e) {
+      var block = sendBlock(files);
+      if (block) {
+        e.preventDefault();
+        flash(block, 'error');
+        return;
+      }
+      if (filesEl) filesEl.value = filesJSON(files);
       // The draft, id and all, stays until the send's redirect lands
       // (settle); the server keeps the id's record from now. It must be on
       // disk first, or a reopened draft would be a second send.
@@ -439,14 +568,19 @@
 
     // ---- discard ----
 
-    // Discard drops the draft and leaves: back to where compose was opened
+    // Discard drops the draft, its files with it, and leaves: back to where compose was opened
     // from, or the inbox when there is no page to go back to (a fresh window,
     // or a failed send's re-render, whose Back is the compose form again).
     function discard() {
       if (submitting) return;
       clearTimeout(saveTimer);
       submitting = true; // no pagehide save
-      store(function (s) { s.removeItem(key); });
+      dropUploads();
+      discardDraft(store(function (s) { return s; }), session(function (s) { return s; }), key);
+      // Whether or not the draft names any now: a removed file's bytes are
+      // still there. keepalive: this page is leaving. One that doesn't
+      // arrive is the sweep's.
+      if (outbox()) fetch(outbox() + '/discard', { method: 'POST', credentials: 'same-origin', keepalive: true }).catch(function () {});
       if (history.length > 1 && !hadError) history.back();
       else location.replace('/');
     }
@@ -525,16 +659,182 @@
           var doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
           var q = quote(htmlToText(doc.body));
           if (!q) return;
-          var v = bodyEl.value;
+          var v = bodyEl.value, was = current();
           // Untouched, or typed into above the attribution only: append.
           if (v !== bodyEl.defaultValue && v.slice(-tail.length) !== tail) return;
           var a = bodyEl.selectionStart, b = bodyEl.selectionEnd, top = bodyEl.scrollTop;
           bodyEl.value = v + q;
           bodyEl.setSelectionRange(a, b);
           bodyEl.scrollTop = top;
-          if (v !== bodyEl.defaultValue) saveSoon();
+          // Whatever else made this a draft (a file, a recipient), it was
+          // saved without the quote, and a restored one isn't quoted again.
+          if (!sameFields(was, server())) saveSoon();
         })
         .catch(function (err) { flash('Could not quote the original: ' + err.message, 'error'); });
+    }
+
+    // ---- files ----
+
+    var listEl = form.querySelector('ul.files');
+    var attachBtn = form.querySelector('button.attach');
+    var picker = form.querySelector('input.picker');
+
+    // outbox is this draft's, by the id it is sent under.
+    function outbox() {
+      var m = /^<([0-9a-f]{32})@/.exec(idEl ? idEl.value : '');
+      return m ? '/outbox/' + m[1] : '';
+    }
+
+    if (attachBtn && picker && listEl) {
+      attachBtn.addEventListener('click', function () { picker.click(); });
+      picker.addEventListener('change', function () {
+        var picked = Array.prototype.slice.call(picker.files);
+        picker.value = ''; // the same file can be picked again
+        picked.forEach(attach);
+      });
+      files.forEach(addChip);
+      checkHeld();
+    }
+
+    function attach(file) {
+      var no = refuseFile(files, file);
+      if (no) { flash(no, 'error'); return; }
+      var f = { name: file.name, type: file.type, size: file.size, inline: false, state: 'up', file: file };
+      files.push(f);
+      addChip(f);
+      save();
+      pump();
+    }
+
+    // checkHeld asks which of the draft's files the server still has. With
+    // no answer the chips stand, and the send finds out.
+    function checkHeld() {
+      var asked = files.filter(function (f) { return f.id; });
+      if (!asked.length || !outbox()) return;
+      fetch(outbox(), { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (v) {
+          if (!v || !Array.isArray(v.ids)) return;
+          markGone(asked, v.ids);
+          asked.forEach(drawChip);
+        })
+        .catch(function () {});
+    }
+
+    // pump uploads one file at a time: a browser opens six connections to
+    // a host, and the rest of the page needs some.
+    var upload = null;
+    function pump() {
+      if (upload || submitting) return;
+      var f = files.filter(function (x) { return x.state === 'up'; })[0];
+      if (!f) return;
+      var xhr = new XMLHttpRequest(); // fetch reports no upload progress
+      upload = { f: f, xhr: xhr };
+      function done(status) {
+        if (!upload || upload.xhr !== xhr) return; // removed, or discarded
+        upload = null;
+        var got = status === 200 ? parseFiles('[' + xhr.responseText + ']')[0] : null;
+        if (got && got.id) {
+          f.id = got.id;
+          f.name = got.name;
+          f.type = got.type;
+          f.size = got.size;
+          f.state = '';
+          f.file = null;
+        } else {
+          f.state = 'failed';
+          f.why = uploadError(status, xhr.responseText);
+        }
+        drawChip(f);
+        save();
+        pump();
+      }
+      xhr.upload.addEventListener('progress', function (e) {
+        if (!e.lengthComputable || !e.total) return;
+        f.part = e.loaded / e.total;
+        drawChip(f);
+      });
+      xhr.addEventListener('load', function () { done(xhr.status); });
+      xhr.addEventListener('error', function () { done(0); });
+      xhr.open('POST', outbox() + '?name=' + encodeURIComponent(f.name));
+      xhr.send(f.file); // its type goes as the Content-Type
+    }
+
+    function dropUploads() {
+      var u = upload;
+      upload = null;
+      if (u) u.xhr.abort();
+    }
+
+    // removeFile takes f out of the draft and nothing else: another name may
+    // share its bytes.
+    function removeFile(f) {
+      var i = files.indexOf(f);
+      if (i < 0) return;
+      files.splice(i, 1);
+      if (upload && upload.f === f) dropUploads();
+      f.chip.li.remove();
+      listEl.hidden = !files.length;
+      var next = files[i] || files[i - 1];
+      (next ? next.chip.remove : attachBtn).focus();
+      save();
+      pump();
+    }
+
+    function addChip(f) {
+      var c = { li: document.createElement('li') };
+      ['name', 'size', 'state'].forEach(function (k) {
+        c[k] = document.createElement('span');
+        c[k].className = k;
+        c.li.appendChild(c[k]);
+      });
+      c.retry = button('retry', 'Retry', function () {
+        f.state = 'up';
+        f.part = 0;
+        drawChip(f);
+        c.remove.focus(); // Retry is gone from under the focus
+        pump();
+      });
+      c.remove = button('remove', '×', function () { removeFile(f); });
+      f.chip = c;
+      listEl.appendChild(c.li);
+      listEl.hidden = false;
+      drawChip(f);
+
+      function button(cls, text, run) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = cls;
+        b.textContent = text;
+        b.addEventListener('click', run);
+        c.li.appendChild(b);
+        return b;
+      }
+    }
+
+    function drawChip(f) {
+      var c = f.chip;
+      var stuck = f.state === 'failed' || f.state === 'gone' || f.state !== 'up' && !f.id;
+      c.name.textContent = f.name;
+      c.size.textContent = sizeText(f.size);
+      c.state.textContent = f.state === 'up' ? Math.floor((f.part || 0) * 100) + '%'
+        : f.state === 'failed' ? f.why
+          : f.state === 'gone' ? 'no longer here: attach it again'
+            : f.id ? '' : 'didn’t finish: attach it again';
+      c.li.className = f.state === 'up' ? 'up' : stuck ? 'stuck' : '';
+      c.li.style.setProperty('--part', String(f.part || 0));
+      c.retry.hidden = f.state !== 'failed';
+      c.retry.setAttribute('aria-label', 'Retry ' + f.name);
+      c.remove.setAttribute('aria-label', 'Remove ' + f.name);
+      c.remove.title = 'Remove';
+      var thumb = !!f.id && f.state !== 'gone' && RASTER.test(f.type);
+      if (thumb && !c.img) {
+        c.img = document.createElement('img');
+        c.img.alt = '';
+        c.img.addEventListener('error', function () { c.img.hidden = true; });
+        c.img.src = outbox() + '/' + f.id;
+        c.li.insertBefore(c.img, c.li.firstChild);
+      } else if (!thumb && c.img) c.img.hidden = true;
     }
 
     // ---- address autocomplete ----

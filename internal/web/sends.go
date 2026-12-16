@@ -81,24 +81,40 @@ func SendsPath() (string, error) {
 
 // OpenSendLog opens (creating) the log at dir and prunes it.
 func OpenSendLog(dir string) (*SendLog, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := privateDir(dir); err != nil {
 		return nil, err
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !fi.IsDir() {
-		return nil, fmt.Errorf("%s: not a directory", dir)
-	}
-	if fi.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return nil, err
-		}
 	}
 	l := &SendLog{dir: dir, now: time.Now, inFlight: map[string]bool{}, pinned: map[string]time.Time{}}
 	l.Prune()
 	return l, nil
+}
+
+// privateDir makes dir, or makes the one there, 0700.
+func privateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s: not a directory", dir)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
+}
+
+// syncDir makes a rename in dir durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 var errInFlight = errors.New("send in flight")
@@ -238,12 +254,7 @@ func (l *SendLog) write(rec sendRecord) error {
 			return err
 		}
 	}
-	d, err := os.Open(l.dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return syncDir(l.dir)
 }
 
 // Prune drops records last submitted more than SendKeep ago (one that

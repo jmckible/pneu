@@ -197,6 +197,13 @@ func TestHostileUpstream(t *testing.T) {
 				t.Fatalf("%d %v", resp.StatusCode, resp.Header)
 			}
 		}},
+		// A composer's thumbnail is held to the image route's rules here too.
+		"SVG as a thumbnail": {"GET", "/outbox/" + strings.Repeat("0a", 16) + "/" + strings.Repeat("0b", 32), map[string]string{"Sec-Fetch-Dest": "image"}, func(w http.ResponseWriter, r *http.Request) {
+			answer(w, "part-sandbox", "image/svg+xml", 200, "<svg onload=evil()>")
+		}, refused},
+		"thumbnail to a document": {"GET", "/outbox/" + strings.Repeat("0a", 16) + "/" + strings.Repeat("0b", 32), map[string]string{"Sec-Fetch-Dest": "document"}, func(w http.ResponseWriter, r *http.Request) {
+			answer(w, "part-sandbox", "image/png", 200, "evil")
+		}, refused},
 		// Content-Disposition is rebuilt: a format character (U+202E, which
 		// shows "gnp.exe" as "exe.png") and the raw parameters are gone.
 		"disposition rebuilt": {"GET", "/part/personal/m1/3", nil, func(w http.ResponseWriter, r *http.Request) {

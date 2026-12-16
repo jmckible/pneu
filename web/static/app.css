@@ -1521,6 +1521,49 @@ main.compose form.sending .send {
   background: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 30%, transparent);
 }
+/* Attach: the paperclip the lists mark a thread with (.row.attach). */
+main.compose .attach::before {
+  content: "";
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  vertical-align: -0.2em;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13.5 7.5 8 13a3.5 3.5 0 0 1-5-5l6-6a2.3 2.3 0 0 1 3.3 3.3l-6 6a1.2 1.2 0 0 1-1.7-1.7L10 4.2'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13.5 7.5 8 13a3.5 3.5 0 0 1-5-5l6-6a2.3 2.3 0 0 1 3.3 3.3l-6 6a1.2 1.2 0 0 1-1.7-1.7L10 4.2'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+/* The draft's files, a chip each; .up fills along its foot as it goes,
+   .stuck is one the message can't go with. */
+main.compose .files { display: flex; flex-wrap: wrap; gap: 4px 1ch; margin: 2px 0 0; padding: 0; list-style: none; }
+main.compose .files li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 0 1px 0.75ch;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+main.compose .files img { flex: none; width: 32px; height: 32px; object-fit: cover; border-radius: 1px; }
+main.compose .files .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }
+main.compose .files .size, main.compose .files .state { flex: none; color: var(--muted); }
+main.compose .files .state:empty { display: none; }
+main.compose .files button { flex: none; border-color: transparent; color: var(--muted); }
+main.compose .files button:hover, main.compose .files button:focus-visible { border-color: var(--accent); color: var(--fg); }
+main.compose .files li.up::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--accent);
+  transform: scaleX(var(--part, 0));
+  transform-origin: left;
+}
+main.compose .files li.stuck { border-color: color-mix(in srgb, #e06c75 60%, var(--border)); }
+main.compose .files li.stuck .state { color: var(--fg); }
 /* Sending: the form holds still under a sweep until the redirect lands. */
 main.compose form.sending > :not(.actions),
 main.compose form.sending .discard { opacity: 0.45; transition: opacity 200ms; }

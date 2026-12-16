@@ -544,9 +544,9 @@ func TestAddresses(t *testing.T) {
 	for i := range 30 {
 		many = append(many, notmuch.AddressEntry{Name: fmt.Sprintf("Zed %02d", i), Address: fmt.Sprintf("zed%02d@example.com", i)})
 	}
-	fx.s.outbox.mu.Lock()
-	fx.s.outbox.addrs["personal"] = addrCache{at: now, list: many}
-	fx.s.outbox.mu.Unlock()
+	fx.s.addrBook.mu.Lock()
+	fx.s.addrBook.addrs["personal"] = addrCache{at: now, list: many}
+	fx.s.addrBook.mu.Unlock()
 	got := lookup("zed")
 	if len(got) != maxAddresses || got[0] != "Zed 00 <zed00@example.com>" {
 		t.Errorf("cap: %d %v", len(got), got)

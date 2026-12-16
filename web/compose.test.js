@@ -116,7 +116,7 @@ test('replaceToken: swaps the token and appends ", "', () => {
 
 test('drafts: parse, compare, prune to the newest', () => {
   const d = { to: 'a', cc: '', bcc: '', subject: 's', body: 'b', at: 5 };
-  assert.deepEqual(C.parseDraft(JSON.stringify(d)), { ...d, sent: false });
+  assert.deepEqual(C.parseDraft(JSON.stringify(d)), { ...d, sent: false, files: [] });
   assert.equal(C.parseDraft('{"to":"a"}'), null);
   assert.equal(C.parseDraft('nope'), null);
   assert.equal(C.parseDraft('null'), null);
@@ -247,4 +247,98 @@ test('parseMarker rejects junk and foreign keys', () => {
   assert.equal(C.parseMarker(JSON.stringify({ key: 'pneu:undo' })), null);
   assert.equal(C.parseMarker(JSON.stringify({ key: 'pneu:draft:compose:p' })).id, '');
   assert.equal(C.SENDING_KEY, 'pneu:sending');
+});
+
+const sha = (c) => c.repeat(64);
+const file = (over) => ({ id: sha('a'), name: 'report.pdf', type: 'application/pdf', size: 1200, inline: false, ...over });
+
+test('files: a manifest round-trips, and an entry that isn\'t whole blocks rather than goes', () => {
+  const f = file();
+  assert.deepEqual(C.parseFiles(JSON.stringify([f])), [f]);
+  assert.deepEqual(C.parseFiles([f]), [f]);
+  assert.equal(C.filesJSON(C.parseFiles(C.filesJSON([f]))), C.filesJSON([f]));
+  assert.deepEqual(JSON.parse(C.filesJSON([f])), [f]);
+  for (const none of ['', '[]', 'nope', '{}', 'null', null, undefined, 7, []]) {
+    assert.deepEqual(C.parseFiles(none), [], String(none));
+    assert.equal(C.filesJSON(none), '');
+  }
+  for (const bad of [null, 7, {}, file({ id: undefined }), file({ id: sha('A') }), file({ id: 'a' }), file({ id: sha('a') + 'a' }),
+    file({ name: 7 }), file({ type: null }), file({ size: -1 }), file({ size: '9' })]) {
+    const got = C.parseFiles([bad]);
+    assert.equal(got.length, 1, JSON.stringify(bad));
+    assert.equal(got[0].id, undefined, JSON.stringify(bad));
+    assert.notEqual(C.sendBlock(got), '', JSON.stringify(bad));
+  }
+  // The page's own state never leaves it.
+  assert.equal(C.filesJSON([{ ...f, state: 'gone', chip: {}, file: {} }]), C.filesJSON([f]));
+});
+
+test('drafts: the files are the draft\'s, and one holding only a file is a draft', () => {
+  const empty = { to: '', cc: '', bcc: '', subject: '', body: '' };
+  assert.equal(C.sameFields({ ...empty, files: [file()] }, { ...empty, files: [] }), false);
+  assert.equal(C.sameFields({ ...empty, files: [file()] }, { ...empty, files: [file()] }), true);
+  assert.equal(C.sameFields({ ...empty, files: [file()] }, { ...empty, files: [file({ name: 'b.pdf' })] }), false);
+  assert.equal(C.sameFields(empty, { ...empty, files: [] }), true); // a draft from before files
+  const d = C.parseDraft(JSON.stringify({ ...empty, at: 1, files: [file(), file({ id: undefined, name: 'half.zip' })] }));
+  assert.deepEqual(d.files.map((f) => [f.name, f.id]), [['report.pdf', sha('a')], ['half.zip', undefined]]);
+});
+
+test('sendBlock: nothing goes while a file is uploading, unfinished, failed or gone', () => {
+  assert.equal(C.sendBlock([]), '');
+  assert.equal(C.sendBlock([file(), file({ state: '' })]), '');
+  assert.match(C.sendBlock([file(), file({ id: undefined, state: 'up', name: 'x.zip' })]), /“x\.zip” is still uploading/);
+  assert.match(C.sendBlock([file({ id: undefined, state: 'failed' })]), /didn’t upload/);
+  assert.match(C.sendBlock([file({ id: undefined })]), /didn’t finish/);
+  assert.match(C.sendBlock([file({ state: 'gone' })]), /no longer has “report\.pdf”/);
+});
+
+test('markGone: the ids the server doesn\'t hold', () => {
+  const files = [file(), file({ id: sha('b') }), file({ id: undefined })];
+  C.markGone(files, [sha('a')]);
+  assert.deepEqual(files.map((f) => f.state), [undefined, 'gone', undefined]);
+});
+
+test('refuseFile: the draft\'s files together, and how many', () => {
+  const half = file({ size: C.MAX_FILES_BYTES / 2 });
+  assert.equal(C.filesSize([half, half]), C.MAX_FILES_BYTES);
+  assert.equal(C.refuseFile([half], { name: 'b', size: half.size }), '');
+  assert.match(C.refuseFile([half], { name: 'b', size: half.size + 1 }), /“b” \(9\.0 MB\).* past 18\.0 MB/);
+  assert.equal(C.refuseFile(Array(C.MAX_FILES - 1).fill(file({ size: 1 })), { name: 'b', size: 1 }), '');
+  assert.match(C.refuseFile(Array(C.MAX_FILES).fill(file({ size: 1 })), { name: 'b', size: 1 }), /100 files/);
+  assert.deepEqual([0, 999, 1000, 12345, 999499, 999500, 18e6].map(C.sizeText),
+    ['0 B', '999 B', '1.0 KB', '12 KB', '999 KB', '1.0 MB', '18.0 MB']);
+});
+
+test('uploadError: an old client, too big, and a link that dropped', () => {
+  assert.match(C.uploadError(404, '404 page not found'), /pneu update/);
+  assert.match(C.uploadError(413, 'too large'), /too big/);
+  assert.match(C.uploadError(0, ''), /dropped/);
+  assert.match(C.uploadError(502, '{"ok":false,"error":"x","link":"not-sent"}'), /can’t reach/);
+  assert.match(C.uploadError(504, '{"ok":false,"error":"x","link":"unknown"}'), /didn’t answer/);
+  assert.match(C.uploadError(500, '<b>no</b>'), /HTTP 500/);
+  assert.match(C.uploadError(200, 'null'), /HTTP 200/); // an answer that isn't an entry
+});
+
+test('discardDraft: the marker goes with its own draft, and only with it', () => {
+  const mem = (o) => {
+    const m = new Map(Object.entries(o));
+    return { getItem: (k) => (m.has(k) ? m.get(k) : null), removeItem: (k) => m.delete(k) };
+  };
+  const key = 'pneu:draft:compose:personal';
+  const id = '<0123456789abcdef0123456789abcdef@pneu.server>';
+  let l = mem({ [key]: '{}' }), s = mem({ [C.SENDING_KEY]: JSON.stringify({ key, id, at: 1 }) });
+  C.discardDraft(l, s, key);
+  assert.equal(l.getItem(key), null);
+  // Left behind, this is how the next draft under key got the old id back.
+  assert.deepEqual(C.settle(C.parseMarker(s.getItem(C.SENDING_KEY)), { compose: true, key }), { drop: null, clear: false, id: null });
+
+  l = mem({ [key]: '{}' });
+  s = mem({ [C.SENDING_KEY]: JSON.stringify({ key: key + '2', id, at: 1 }) });
+  C.discardDraft(l, s, key);
+  assert.ok(s.getItem(C.SENDING_KEY), 'another draft\'s marker');
+  // Storage the browser refuses.
+  l = mem({ [key]: '{}' });
+  C.discardDraft(l, null, key);
+  assert.equal(l.getItem(key), null);
+  C.discardDraft(null, null, key);
 });

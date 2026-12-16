@@ -125,7 +125,8 @@ var (
 		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
 		"GET /img/{account}/{gen}/{n}", "POST /img/{account}/{msgid}",
 		"POST /tag", "POST /sync", "GET /status",
-		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send", "GET /addresses",
+		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send",
+		"POST /outbox/{draft}", "GET /outbox/{draft}", "POST /outbox/{draft}/discard", "GET /outbox/{draft}/{id}", "GET /addresses",
 		"GET /unsubscribe/{account}/{msgid}", "GET /unsubscribe-result/{token}", "POST /unsubscribe",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull", "POST /accounts/{account}/reauth", "POST /accounts/{account}/reauth/cancel",
@@ -137,7 +138,8 @@ var (
 		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
 		"GET /img/{account}/{gen}/{n}", "POST /img/{account}/{msgid}",
 		"POST /tag", "POST /sync", "GET /status",
-		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send", "GET /addresses",
+		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send",
+		"POST /outbox/{draft}", "GET /outbox/{draft}", "POST /outbox/{draft}/discard", "GET /outbox/{draft}/{id}", "GET /addresses",
 		"GET /unsubscribe/{account}/{msgid}", "GET /unsubscribe-result/{token}", "POST /unsubscribe",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull", "POST /accounts/{account}/reauth", "POST /accounts/{account}/reauth/cancel",
@@ -253,12 +255,12 @@ func TestListenerRoutes(t *testing.T) {
 			t.Errorf("%s %s on the phone: class %q", rt.Method, rt.Pattern, p)
 		}
 	}
-	for _, p := range []string{"/theme.css", "/open?nonce=x", "/status", "/compose", "/gmail/personal/0001", "/peer/hello", "/client/link", "/sw.js"} {
+	for _, p := range []string{"/theme.css", "/open?nonce=x", "/status", "/compose", "/outbox/0123456789abcdef0123456789abcdef", "/gmail/personal/0001", "/peer/hello", "/client/link", "/sw.js"} {
 		if w := doPhone(h, "GET", p, "", withPhoneCookie(phoneToken)); w.Code != http.StatusNotFound {
 			t.Errorf("phone GET %s: %d", p, w.Code)
 		}
 	}
-	for _, p := range []string{"/send", "/unsubscribe", "/accounts/personal/reauth", "/accounts/personal/reauth/cancel"} {
+	for _, p := range []string{"/send", "/outbox/0123456789abcdef0123456789abcdef", "/outbox/0123456789abcdef0123456789abcdef/discard", "/unsubscribe", "/accounts/personal/reauth", "/accounts/personal/reauth/cancel"} {
 		if w := doPhone(h, "POST", p, "", withPhoneCookie(phoneToken)); w.Code != http.StatusNotFound {
 			t.Errorf("phone POST %s: %d", p, w.Code)
 		}

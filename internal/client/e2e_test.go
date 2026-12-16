@@ -2,11 +2,14 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -469,4 +472,62 @@ func TestEventsEndToEnd(t *testing.T) {
 		t.Fatalf("later hello %+v", h2)
 	}
 	p.quiet(100 * time.Millisecond)
+}
+
+// A composer's file goes up, is asked after, shown and discarded over the
+// link: the raw body, its type and its name in the query arrive whole
+// (docs/compose-files.md).
+func TestOutboxEndToEnd(t *testing.T) {
+	keys := linktest.NewKeys(t)
+	port, srv := realServer(t, keys)
+	var err error
+	if srv.Outbox, err = web.OpenOutbox(filepath.Join(t.TempDir(), "outbox")); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, keys, port, nil)
+	r.waitUp()
+	draft := "/outbox/" + strings.Repeat("0a", 16)
+	body := "\x89PNG\r\n\x1a\n" + strings.Repeat("pixels", 500_000) // 3 MB, past one HTTP/2 window
+	sum := sha256.Sum256([]byte(body))
+	id := hex.EncodeToString(sum[:])
+
+	resp, got := r.do(r.req("POST", draft+"?name="+url.QueryEscape("caf\u00e9 1.png"), body, map[string]string{"Content-Type": "image/png"}))
+	var e struct {
+		ID, Name, Type string
+		Size           int
+	}
+	if resp.StatusCode != 200 || json.Unmarshal([]byte(got), &e) != nil || e.ID != id || e.Name != "caf\u00e9 1.png" || e.Type != "image/png" || e.Size != len(body) {
+		t.Fatalf("upload: %d %s", resp.StatusCode, got)
+	}
+	if resp, got := r.get(draft, nil); resp.StatusCode != 200 || strings.TrimSpace(got) != `{"ids":["`+id+`"]}` {
+		t.Errorf("held: %d %s", resp.StatusCode, got)
+	}
+	resp, got = r.get(draft+"/"+id, map[string]string{"Sec-Fetch-Dest": "image"})
+	if resp.StatusCode != 200 || got != body || resp.Header.Get("Content-Type") != "image/png" || resp.Header.Get(web.PolicyHeader) != string(web.PolicyPart) {
+		t.Errorf("thumbnail: %d %v, %d bytes", resp.StatusCode, resp.Header, len(got))
+	}
+	if resp, _ := r.get(draft+"/"+id, map[string]string{"Sec-Fetch-Dest": "document"}); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("thumbnail as a document: %d", resp.StatusCode)
+	}
+	if resp, _ := r.do(r.req("POST", draft+"/discard", "", nil)); resp.StatusCode != 200 {
+		t.Errorf("discard: %d", resp.StatusCode)
+	}
+	if resp, got := r.get(draft, nil); resp.StatusCode != 200 || strings.TrimSpace(got) != `{"ids":[]}` {
+		t.Errorf("held after the discard: %d %s", resp.StatusCode, got)
+	}
+
+	srv.Outbox = nil
+	if resp, _ := r.do(r.req("POST", draft+"?name=x", "x", nil)); resp.StatusCode != http.StatusNotFound || resp.Header.Get(LinkHeader) != "" {
+		t.Errorf("no outbox: %d %v", resp.StatusCode, resp.Header)
+	}
+	// The link down: nothing went, in the shape compose.js reads.
+	api := linktest.NewAPI()
+	api.Set(func(a *linktest.API) { a.State = "Stopped" })
+	r = newRig(t, keys, port, api)
+	waitState(t, r.link, link.TailscaleDown)
+	resp, got = r.do(r.req("POST", draft+"?name=x", "x", nil))
+	var fail struct{ Link string }
+	if resp.StatusCode != http.StatusBadGateway || json.Unmarshal([]byte(got), &fail) != nil || fail.Link != NotSent {
+		t.Errorf("link down: %d %s", resp.StatusCode, got)
+	}
 }

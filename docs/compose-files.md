@@ -1,6 +1,7 @@
 # Files in the composer
 
-Design, settled 2026-12-15; nothing here is built. A message pneu sends can
+Design, settled 2026-12-15; piece 1 of the build order is built ("As built:
+piece 1", below). A message pneu sends can
 carry files: attached from a picker, or, for an image, inline where it was
 dropped or pasted. The body stays a plain-text textarea. Desk only: compose
 isn't on the phone listener (docs/phone.md).
@@ -138,3 +139,58 @@ Nothing larger was tried: 25 MB is Gmail's own limit. So lieer needs no patch.
 
 Forwarding stays out (PLAN.md), though a forward's attachments could be
 copied into the outbox.
+
+## As built: piece 1
+
+`internal/web/outbox.go` (store, manifest, MIME part, routes), the send in
+`compose.go`, the page in `compose.js`. What departs from the design, or
+isn't plain from it:
+
+- **The upload's answer is the manifest entry**, name and type included: the
+  server cleans the name (`fileName`) and settles the type, and
+  `parseManifest` refuses any entry that isn't its own answer. An inline file
+  is refused there until piece 2.
+- **The type** is the bytes' for the four raster types, else the browser's.
+  `multipart/*` and `message/*` go out as `application/octet-stream`: neither
+  may be base64, so an `.eml` would break. Text that is valid UTF-8 says so
+  in its part's charset.
+- **Temp files are in the outbox's root**, not the draft's directory, so a
+  discard doesn't wait for an upload or lose its rename. The sweep runs on
+  opening and daily, on an upload's way past; last use is the directory's
+  mtime. Temp files go after an hour.
+- **A damaged file reads as missing** ("pneu no longer has …"): the cure is
+  the same. A fresh send with no outbox is `rejected` too.
+- **At most 100 files**, page and server, so the manifest has a bound.
+- **One upload at a time**: the browser allows six connections to the host,
+  and the rest of the page needs some.
+- **A stored entry that isn't whole keeps its chip and loses its id**, so it
+  blocks the send rather than vanishing from it. The check on restore also
+  runs on a failed send's re-render. With no answer the chips stand, and the
+  send finds out.
+- **Discard always posts**, whether or not the draft names a file now: one
+  removed left its bytes. It is sent `keepalive`, and the sweep has the rest.
+- **The HTML-only quote** is saved when it lands on a draft something else
+  already made one: a file attached first would have stored the draft
+  without it, and a restored draft isn't quoted again.
+
+Which test holds what:
+
+| Rule | Test |
+|---|---|
+| A hash without files is the earlier build's (a literal) | `TestHashWithoutFiles` |
+| A file missing or damaged: `rejected`, gmi never started, the manifest handed back, the same draft sendable after | `TestSendFileProblems` |
+| Too big, rendered or before base64 | `TestSendTooBig` |
+| A repeat answered with the directory gone; the outbox kept on unknown, busy and rejected, dropped once Gmail has it | `TestSendOutcomesAndOutbox` |
+| `mixed` around what the message was; names, base64, types | `TestSendFiles` |
+| Only 32 and 64 lowercase hex reach the filesystem | `TestOutboxPaths` |
+| No name or path in a log | `TestOutboxLogsNoName` |
+| An upload past its draft's discard; the sweep and what counts as use | `TestOutboxUploadAfterDiscard`, `TestOutboxSweep` |
+| The manifest's strictness; names and types their own answer | `TestParseManifest`, `TestFileNameAndType` |
+| The page's two limits are the server's | `TestOutboxPageLimits` |
+| Loopback and peer, never the phone; the upload's `Wait` | `TestListenerRoutes`, `TestRouteTable` |
+| Over the link, and an SVG or a page refused as a thumbnail | `TestOutboxEndToEnd`, `TestHostileUpstream` |
+| What blocks a send, the totals, the marker dropped on discard | `web/compose.test.js` |
+
+The page's wiring (the re-render's order, upload, retry, focus) has no test:
+it was driven once in Chromium on the fixture mail, through a failed send, a
+dropped connection, a restore, a send and a discard.

@@ -44,6 +44,7 @@ const (
 	msgMaybeSent = "May have been sent: check Sent in Gmail. pneu won't send this draft again; to send it anyway, copy the text, discard the draft and start again."
 	msgChanged   = "This draft was already sent, or may have been, with different content: check Sent in Gmail."
 	msgSending   = "This message is already being sent."
+	msgTooBig    = "Not sent: the message is over Gmail's 25 MB. Remove a file and send again."
 )
 
 // ---- state -----------------------------------------------------------------
@@ -82,6 +83,7 @@ type composePage struct {
 	InReplyTo  string // "<id>", as notmuch reply gives it
 	References string
 	MessageID  string // generated at render; POSTed back so a resubmit can't send twice
+	Files      string // the manifest (parseManifest) as the form posted it, for a re-render
 	QuoteFrom  string // HTML-only original: /body URL the browser quotes from
 	DraftKey   string // localStorage key: reply:<account>:<msgid> or compose:<account>
 	Err        string
@@ -340,6 +342,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		InReplyTo:  strings.TrimSpace(f.Get("in_reply_to")),
 		References: strings.TrimSpace(f.Get("references")),
 		MessageID:  f.Get("message_id"),
+		Files:      f.Get("files"),
 	}
 	if !generatedIDRE.MatchString(data.MessageID) {
 		data.MessageID = ""
@@ -407,6 +410,36 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only now are the files looked at: a repeat was answered above whatever
+	// has become of them. gmi hasn't started, so the id is free again.
+	reject := func(status int, msg string) {
+		s.Sends.record(rec, sendRejected, "")
+		fail(status, msg)
+	}
+	if len(out.files) > 0 {
+		if s.Outbox == nil {
+			reject(http.StatusServiceUnavailable, "Sending files is unavailable: no outbox.")
+			return
+		}
+		switch bad, err := s.Outbox.load(draftOf(data.MessageID), out.files); {
+		case errors.Is(err, errFilesBig):
+			reject(http.StatusRequestEntityTooLarge, msgTooBig)
+			return
+		case errors.Is(err, errFileGone):
+			reject(http.StatusConflict, "Not sent: pneu no longer has “"+bad.name+"”. Remove it, attach it again and send.")
+			return
+		case err != nil:
+			log.Printf("send %s %s: a file: %s", acct.Name, data.MessageID, causeOf(err))
+			reject(http.StatusInternalServerError, "Not sent: pneu couldn't read “"+bad.name+"”.")
+			return
+		}
+	}
+	msg := out.render(from, s.now())
+	if len(msg) > maxMessageBytes {
+		reject(http.StatusRequestEntityTooLarge, msgTooBig)
+		return
+	}
+
 	// ctx bounds only the wait for the account lock (a sync may hold it);
 	// once gmi starts, the send runs to completion.
 	wait := s.SendWait
@@ -415,7 +448,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	if res, err := s.Syncer.Send(ctx, acct.Name, bytes.NewReader(out.render(from, s.now()))); err != nil {
+	if res, err := s.Syncer.Send(ctx, acct.Name, bytes.NewReader(msg)); err != nil {
 		log.Printf("send %s %s: %v", acct.Name, data.MessageID, err)
 		switch {
 		case errors.Is(err, gmi.ErrBusy):
@@ -426,6 +459,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		case res.Accepted():
 			// Gmail has it: never resent. Pull so the sent copy shows up.
 			s.Sends.record(rec, sendNoCopy, "")
+			s.dropFiles(data.MessageID)
 			s.Syncer.SyncNow(acct.Name)
 			fail(http.StatusBadGateway, msgSentNoCopy)
 		case res.NotSent():
@@ -454,9 +488,17 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.Sends.record(rec, sendAccepted, dest)
+	s.dropFiles(data.MessageID)
 	// The sent copy is in the database now: Sent and the thread show it.
 	s.viewChanged(windowFrom(r), threads)
 	http.Redirect(w, r, dest+sentFragment, http.StatusSeeOther)
+}
+
+// dropFiles clears a sent message's outbox: Gmail has the files.
+func (s *Server) dropFiles(messageID string) {
+	if s.Outbox != nil {
+		s.Outbox.drop(draftOf(messageID))
+	}
 }
 
 // sentFragment marks the send's own redirect: compose.js deletes the draft
@@ -491,6 +533,7 @@ type outgoing struct {
 	refs        string
 	messageID   string
 	body        string // line ends normalized to \n
+	files       []outFile
 }
 
 // buildMessage renders the RFC 5322 message gmi sends. Errors are the
@@ -534,6 +577,10 @@ func prepareMessage(d composePage) (outgoing, error) {
 	if !generatedIDRE.MatchString(d.MessageID) {
 		return outgoing{}, errors.New("Bad Message-ID.")
 	}
+	files, err := parseManifest(d.Files)
+	if err != nil {
+		return outgoing{}, err
+	}
 	return outgoing{
 		to: lists["To"], cc: lists["Cc"], bcc: lists["Bcc"],
 		subject:   encodeSubject(d.Subject),
@@ -541,20 +588,31 @@ func prepareMessage(d composePage) (outgoing, error) {
 		refs:      strings.Join(refs, " "),
 		messageID: d.MessageID,
 		body:      strings.ReplaceAll(strings.ReplaceAll(d.Body, "\r\n", "\n"), "\r", "\n"),
+		files:     files,
 	}, nil
 }
 
 // hash is the send log's key for what goes out from account: each field
-// length-prefixed, so no two different messages share an encoding.
+// length-prefixed, so no two different messages share an encoding. The
+// files are as the manifest has them, and add nothing when there are none:
+// a record an earlier build wrote still matches its draft.
 func (o outgoing) hash(account string) string {
 	h := sha256.New()
-	for _, f := range []string{account, o.to, o.cc, o.bcc, o.subject, o.inReplyTo, o.refs, o.messageID, o.body} {
+	fields := []string{account, o.to, o.cc, o.bcc, o.subject, o.inReplyTo, o.refs, o.messageID, o.body}
+	for _, f := range o.files {
+		place := "attachment"
+		if f.inline {
+			place = "inline"
+		}
+		fields = append(fields, f.id, f.name, f.typ, place)
+	}
+	for _, f := range fields {
 		fmt.Fprintf(h, "%d:%s\n", len(f), f)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// render writes the message.
+// render writes the message; its files' data is loaded (Outbox.load).
 func (o outgoing) render(from mail.Address, now time.Time) []byte {
 	var b bytes.Buffer
 	header := func(name, value string) {
@@ -574,13 +632,38 @@ func (o outgoing) render(from mail.Address, now time.Time) []byte {
 	header("In-Reply-To", o.inReplyTo)
 	header("References", o.refs)
 	header("MIME-Version", "1.0")
+	if len(o.files) == 0 {
+		o.writeBody(&b)
+		return b.Bytes()
+	}
+	size := len(o.body)
+	for _, f := range o.files {
+		size += len(f.data)
+	}
+	b.Grow(size * 3 / 2)
+	boundary := newBoundary()
+	header("Content-Type", `multipart/mixed; boundary="`+boundary+`"`)
+	b.WriteString("\r\n--" + boundary + "\r\n")
+	o.writeBody(&b)
+	for i := range o.files {
+		b.WriteString("\r\n--" + boundary + "\r\n") // the CRLF before a delimiter belongs to it
+		o.files[i].writePart(&b)
+	}
+	b.WriteString("\r\n--" + boundary + "--\r\n")
+	return b.Bytes()
+}
+
+// writeBody writes the text's headers and content: the whole message's, or
+// its first part's.
+func (o outgoing) writeBody(b *bytes.Buffer) {
+	header := func(name, value string) { b.WriteString(foldHeader(name, value)) }
 	if !hasQuote(o.body) {
 		header("Content-Type", "text/plain; charset=utf-8")
 		body, cte := encodeBody(o.body)
 		header("Content-Transfer-Encoding", cte)
 		b.WriteString("\r\n")
 		b.WriteString(body)
-		return b.Bytes()
+		return
 	}
 	// A quote goes out with an HTML twin so clients can fold it (see
 	// quoteHTML); text/plain stays first and is the message of record.
@@ -598,7 +681,6 @@ func (o outgoing) render(from mail.Address, now time.Time) []byte {
 		b.WriteString(body + "\r\n") // the CRLF before a delimiter belongs to it
 	}
 	b.WriteString("--" + boundary + "--\r\n")
-	return b.Bytes()
 }
 
 func newBoundary() string {
@@ -824,7 +906,7 @@ func addrMatch(e notmuch.AddressEntry, q string) bool {
 
 // recipients is the account's sent-mail recipients, cached for addressTTL.
 func (s *Server) recipients(ctx context.Context, a notmuch.Account) ([]notmuch.AddressEntry, error) {
-	c := &s.outbox
+	c := &s.addrBook
 	c.mu.Lock()
 	e, ok := c.addrs[a.Name]
 	c.mu.Unlock()

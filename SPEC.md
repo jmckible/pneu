@@ -833,6 +833,20 @@ Reached by `c`. Plain text. Fields: from (account picker, defaults to the
 account of the current view's last-opened thread), to, cc, subject, body.
 Same send/discard keys as inline reply. *default*
 
+**Files.** The paperclip beside Send opens the file picker; each file is a
+chip under the body with its name, size and a remove button, a thumbnail
+when it is a PNG, JPEG, GIF or WebP, and its progress while it uploads, one
+at a time. Files are part of the draft: it restores with them, one holding
+only a file is a draft, and discarding it drops them. They are kept 30 days
+from their last use. A message goes only with every file it shows: Send is
+refused, with the file named, while one is uploading, failed (its chip says
+why and has Retry), didn't finish before the window closed, or is no longer
+on the server; removing it, or attaching it again, unblocks the send. A
+draft's files are at most 18 MB together and 100 in number; a message over
+Gmail's 25 MB is `Not sent`, and can be sent once a file is removed. Removing
+or adding a file edits the draft, so one already sent is refused as below.
+Not on the phone, as compose isn't. Design: docs/compose-files.md.
+
 **Sending is never repeated.** A draft keeps one id from its first render
 until it is sent, stored with the draft in the browser, so a resubmit, or
 the same draft reopened after the window closed, is the same send. The

@@ -324,17 +324,28 @@ func TestRouteTable(t *testing.T) {
 		if _, ok := rt.Types[PolicyStaticSVG]; ok != (rt.Pattern == "/static/") {
 			t.Errorf("%s: static-svg off /static/", key)
 		}
-		partRoute, imgRoute := rt.Pattern == "/part/{account}/{msgid}/{n}", key == "GET /img/{account}/{gen}/{n}"
+		partRoute, imgRoute, thumbRoute := rt.Pattern == "/part/{account}/{msgid}/{n}", key == "GET /img/{account}/{gen}/{n}", key == "GET /outbox/{draft}/{id}"
 		if (pdf || rt.Disposition == DispPart || rt.Dest == DestSVGImage) != partRoute {
 			t.Errorf("%s: part rules off the part route", key)
 		}
-		if part != (partRoute || imgRoute) || (rt.Dest == DestImage) != imgRoute {
-			t.Errorf("%s: part-sandbox off the part and image routes, or DestImage off the image route", key)
+		if part != (partRoute || imgRoute || thumbRoute) || (rt.Dest == DestImage) != (imgRoute || thumbRoute) {
+			t.Errorf("%s: part-sandbox off the part and image routes, or DestImage off the image routes", key)
 		}
 		// On the phone since 4d, as on the desk, and never a page there:
 		// no HomeScreen, no PhoneOnly.
 		if imgRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], rasterTypes) || !rt.Phone || rt.PhoneOnly || rt.HomeScreen || rt.Location != LocNone) {
 			t.Errorf("%s: the four raster types under part-sandbox, errors as data, on the phone as on the desk, no redirect", key)
+		}
+		// The composer's files are the desk's, as compose is.
+		if strings.HasPrefix(rt.Pattern, "/outbox/") && (onPhone(&rt) || !onClient(&rt) || !onPeer(&rt)) {
+			t.Errorf("%s: the outbox is on loopback and the link, never the phone", key)
+		}
+		if thumbRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], rasterTypes) || rt.Location != LocNone) {
+			t.Errorf("%s: the four raster types under part-sandbox, errors as data, no redirect", key)
+		}
+		// The client's timer covers the body going up.
+		if key == "POST /outbox/{draft}" && rt.Wait < 5*time.Minute {
+			t.Errorf("%s: Wait %v", key, rt.Wait)
 		}
 		if rt.Local != (slices.Contains([]string{"/open", "/theme.css", "/events"}, rt.Pattern) || rt.ClientOnly) {
 			t.Errorf("%s: Local %v", key, rt.Local)

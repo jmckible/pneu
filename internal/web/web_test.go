@@ -41,6 +41,9 @@ func serverFor(t *testing.T, fixture []testmail.Account) *Server {
 	if s.Sends, err = OpenSendLog(filepath.Join(t.TempDir(), "sends")); err != nil {
 		t.Fatal(err)
 	}
+	if s.Outbox, err = OpenOutbox(filepath.Join(t.TempDir(), "outbox")); err != nil {
+		t.Fatal(err)
+	}
 	checkResponses(t, s)
 	return s
 }

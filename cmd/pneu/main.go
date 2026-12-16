@@ -178,6 +178,13 @@ func serve(args []string) error {
 	if srv.Sends, err = web.OpenSendLog(sendsPath); err != nil {
 		return err
 	}
+	outboxPath, err := web.OutboxPath()
+	if err != nil {
+		return err
+	}
+	if srv.Outbox, err = web.OpenOutbox(outboxPath); err != nil {
+		return err
+	}
 
 	lns, err := listenLoopbacks(cfg.Port, *listen)
 	if err != nil {

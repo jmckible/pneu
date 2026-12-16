@@ -104,7 +104,8 @@ const (
 	// DestImage: an answer below 400 is exactly a 200 under part-sandbox
 	// with one of the four raster types, to a request whose one
 	// Sec-Fetch-Dest is image, with no Content-Range; data answers only its
-	// errors (GET /img, img.go; docs/trackers.md R10). The handler refuses
+	// errors (GET /img, img.go; docs/trackers.md R10; and the composer's
+	// thumbnails, outbox.go). The handler refuses
 	// any other destination before it reads a file, and Check holds a
 	// client's upstream to the same.
 	DestImage
@@ -173,8 +174,8 @@ func handler(f func(*Server, http.ResponseWriter, *http.Request)) func(*Server) 
 //
 // Not on the phone (docs/phone.md, "As built: step 3b"): /open, whose
 // nonce launch is the desk's; the reauth routes, whose consent ends at the
-// server's own port 8080; compose, reply, /send and /addresses, until the
-// phone's send is designed; unsubscribe, /gmail and /status, which no
+// server's own port 8080; compose, reply, /send, /outbox and /addresses, until
+// the phone's send is designed; unsubscribe, /gmail and /status, which no
 // control on the phone reaches; /theme.css, the desk's theme where the
 // phone keeps its own light and dark.
 var Routes = []Route{
@@ -223,6 +224,13 @@ var Routes = []Route{
 	// Answers with the re-rendered form, or a bodiless redirect to the sent message.
 	// SendWait for the account lock, then gmi's own PushTimeout.
 	{Method: "POST", Pattern: "/send", Types: composeTypes, Location: LocLocal, Cache: CacheNoStore, Wait: 5 * time.Minute, Handler: handler((*Server).send)},
+	// The composer's files (outbox.go; docs/compose-files.md): a file's
+	// upload, its raw body timed by Wait as it goes up; the ids a draft
+	// holds; its discard; and a chip's thumbnail, under /img's rules.
+	{Method: "POST", Pattern: "/outbox/{draft}", Types: jsonTypes, Cache: CacheNoStore, Wait: 10 * time.Minute, Handler: handler((*Server).outboxPut)},
+	{Method: "GET", Pattern: "/outbox/{draft}", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxHeld)},
+	{Method: "POST", Pattern: "/outbox/{draft}/discard", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxDiscard)},
+	{Method: "GET", Pattern: "/outbox/{draft}/{id}", Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).outboxFile)},
 	{Method: "GET", Pattern: "/addresses", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).addresses)},
 	// {msgid} as for /body. The literal "result" segment wins over {account}.
 	{Method: "GET", Pattern: "/unsubscribe/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).unsubPreview)},

@@ -85,7 +85,10 @@ type Server struct {
 	Hub      *Hub
 	Syncer   Syncer // nil in tests that don't care
 	// Sends is the send log (SendLog); POST /send refuses without one.
-	Sends     *SendLog
+	Sends *SendLog
+	// Outbox holds the composer's files (outbox.go); nil: its routes answer
+	// 404 and a message with files isn't sent.
+	Outbox    *Outbox
 	PerPage   int    // threads per list page; each account is asked for enough to fill it
 	ThemePath string // override for tests; default ThemePath()
 	// TagTimeout bounds a tag write's wait on the Xapian lock; 0 means
@@ -120,10 +123,10 @@ type Server struct {
 	userNames sync.Map
 	// oldest caches each paged list query's oldest date at a view
 	// generation (viewOldest).
-	oldest  oldestCache
-	outbox  composeState
-	handler http.Handler
-	static  http.Handler // /static/ (staticHandler)
+	oldest   oldestCache
+	addrBook composeState
+	handler  http.Handler
+	static   http.Handler // /static/ (staticHandler)
 	// RunStatus's wakeups, cap 1 so pending requests collapse.
 	statusNow, statusTags chan struct{}
 	marks                 accountMarks
