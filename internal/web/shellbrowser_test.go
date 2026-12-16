@@ -627,12 +627,13 @@ func (p *shellPhone) stages(what string, from time.Time) {
 	p.value(`sessionStorage.removeItem('test-stages')`)
 }
 
-// takeover bounds a wait for a new version to take the page. Some
-// of the time, with the page's event stream open, Chromium's new worker
-// waits 30.0 seconds between installed and activating (stages logs it);
-// every other stage is within two. Why isn't established: the time is
-// Chromium's own for a worker at rest, as if the old one weren't told to
-// end.
+// takeover bounds a wait for a new version to take the page. Some of the
+// time Chromium's new worker waits 30 to 54 seconds between installed and
+// activating (stages logs it); every other stage is within two. It comes
+// of the page and the old worker both calling update() on one launch: with
+// either alone it was never seen (docs/phone-local.md, "Known and
+// accepted (3a)").
+// WebKit doesn't do it, so both calls stay.
 const takeover = 75 * time.Second
 
 // later is the embedded shell with one file's bytes changed, as a later

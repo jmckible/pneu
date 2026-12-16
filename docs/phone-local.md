@@ -1911,13 +1911,16 @@ test in `web/shell.test.js`, "what the reviews of 3a found".
 
 ### Known and accepted (3a)
 
-- With the event stream open, Chromium has been seen to take 30 to 45
-  seconds more to hand the page to a new version. The browser test logs
-  the stages: the new worker waits 30.0 seconds between installed and
-  activating, two runs in six, and nothing else takes more than about
-  one. Why isn't established: it is Chromium's own time for a worker at
-  rest. The test waits 75 seconds. It hasn't been seen in WebKit, the
-  phone's engine.
+- Chromium sometimes takes 30 to 54 seconds to hand the page to a new
+  version, all of it between the new worker's installed and activating.
+  It comes of the page and the old worker both calling `update()` on one
+  launch. Measured 2026-12-15 on the browser test's oldest-shell check,
+  repeated: slow in 4 of 25 as built, in 4 of 25 with the worker's call
+  outside `waitUntil`, and in none of 25 with either call alone. WebKit,
+  the phone's engine, was never slow in 60 (0.14 seconds at most), so
+  both calls stay: the page's is the one the design relies on, and the
+  worker's is for a version whose page is broken. The test waits 75
+  seconds.
 - Bytes that arrive under an open sheet wait, so the sheet of a row that
   wasn't vouched for can go on saying it isn't checked until it is
   closed, though the server has answered.
