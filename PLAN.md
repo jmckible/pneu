@@ -507,10 +507,12 @@ Step 3 has a contract, written and reviewed before any code
 built and on main (2026-12-15): the event stream, reconciling, and a held
 row's sheet with its writes, its Undo and the attention chooser ("As
 built: 3a"). Two reviews and two fix rounds shaped it; the second round
-(4acf890) had the full checks and no review pass of its own, so 3b's
-reviewers read shell.js and shell-act.js whole. Next are 3b (a tap's
-handoff to the thread, Back, the floating controls) and 3c (swipe to
-archive, pull to sync), then step 4. For the owner to know:
+(4acf890) was reviewed with 3b. 3b is built too (2026-12-15): a tap's
+handoff to its thread, Back, and the floating controls ("As built: 3b"),
+with two fix rounds. The corpus caught what the first of them broke on
+the online thread page, so a fix round that touches app.js runs it
+(Chromium's takes 20 seconds). Next is 3c (swipe to archive, pull to
+sync), then step 4. For the owner to know:
 
 - A row acts once the server has vouched for its snapshot since the page
   last came to the front, not only while the list is current: else the
@@ -520,6 +522,10 @@ archive, pull to sync), then step 4. For the owner to know:
 - While what is drawn isn't the server's last word (an account that
   can't be read), a visible page checks in again, about once a minute at
   the slowest.
+- While a thread opens, no mail action starts from the list; a load
+  still out after ten seconds gives the list back, and a new version
+  waiting to reload then takes its place. With the connection in doubt
+  and a write still saving, a tap can wait four seconds.
 
 How it has been built, and should go on:
 
