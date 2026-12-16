@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,7 +86,7 @@ type composePage struct {
 	MessageID  string // generated at render; POSTed back so a resubmit can't send twice
 	Files      string // the manifest (parseManifest) as the form posted it, for a re-render
 	QuoteFrom  string // HTML-only original: /body URL the browser quotes from
-	DraftKey   string // localStorage key: reply:<account>:<msgid> or compose:<account>
+	DraftKey   string // localStorage key: reply:<account>:<msgid> or compose:<account>, the account it was opened under
 	Err        string
 }
 
@@ -343,6 +344,11 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		References: strings.TrimSpace(f.Get("references")),
 		MessageID:  f.Get("message_id"),
 		Files:      f.Get("files"),
+	}
+	// The draft stays where it was opened, whatever From says now: under the
+	// new account's key it would overwrite that account's own.
+	if key := f.Get("draft_key"); slices.ContainsFunc(s.Accounts, func(a notmuch.Account) bool { return key == draftKey(a.Name, data.InReplyTo) }) {
+		data.DraftKey = key
 	}
 	if !generatedIDRE.MatchString(data.MessageID) {
 		data.MessageID = ""

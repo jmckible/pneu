@@ -841,11 +841,22 @@ only a file is a draft, and discarding it drops them. They are kept 30 days
 from their last use. A message goes only with every file it shows: Send is
 refused, with the file named, while one is uploading, failed (its chip says
 why and has Retry), didn't finish before the window closed, or is no longer
-on the server; removing it, or attaching it again, unblocks the send. A
+on the server; removing it, or attaching it again, unblocks the send. A draft
+already sent once goes to the server even with a file gone: if Gmail took
+it, that is the answer. A
 draft's files are at most 18 MB together and 100 in number; a message over
 Gmail's 25 MB is `Not sent`, and can be sent once a file is removed. Removing
 or adding a file edits the draft, so one already sent is refused as below.
+If the browser doesn't store the draft when a file is attached or finishes
+uploading, the page says so, and to keep the window open.
 Not on the phone, as compose isn't. Design: docs/compose-files.md.
+
+**The draft** is the one for the account compose was opened under, or the
+message replied to, and stays that one when From changes. It restores with
+the From that was picked, if that account can still send; a changed From
+alone isn't a draft. Going Back to a compose page shows the draft as last
+saved, whichever page saved it; a page whose draft was since sent or
+discarded goes to the inbox.
 
 **Sending is never repeated.** A draft keeps one id from its first render
 until it is sent, stored with the draft in the browser, so a resubmit, or

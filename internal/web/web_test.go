@@ -30,6 +30,12 @@ func newServer(t *testing.T) *Server {
 
 func serverFor(t *testing.T, fixture []testmail.Account) *Server {
 	t.Helper()
+	return serverAt(t, fixture, host)
+}
+
+// serverAt is serverFor on a host of the test's own, for a real browser.
+func serverAt(t *testing.T, fixture []testmail.Account, host string) *Server {
+	t.Helper()
 	var accounts []notmuch.Account
 	for _, a := range fixture {
 		accounts = append(accounts, notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig, Maildir: filepath.Join(a.Root, "gmail", "mail")})

@@ -72,8 +72,11 @@ repeat.
   a chip that says it didn't finish, and it blocks the send until removed, so
   a message can't go out without a file its writer thinks is on it.
 - A restore asks the server which of the draft's files it holds, and the rest
-  say they are gone and block the send the same way. A draft whose id was
-  replaced at 30 days has lost its files, by design.
+  say they are gone and block the send the same way, unless the draft was
+  already submitted: Gmail may have had it and its answer been lost, so it
+  goes to the server, which answers from its record or names the missing
+  file. A draft whose id was replaced at 30 days has lost its files, by
+  design.
 - Discard drops the pending-send marker when it is this draft's, or the next
   draft under the key would take the discarded id back (a fault today, after
   a client's "didn't answer" page).
@@ -91,13 +94,17 @@ repeat.
 
 Known and left: two windows on one draft overwrite each other's draft, as they
 do today. With files, the worst of it is a send refused for a missing file.
+A server rolled back to a build without files, under a composer left open,
+would send the text alone; `pneu update` only goes forward.
 
 ## Sending
 
 - `multipart/mixed` (the attachments) holding `multipart/related` (the inline
   images; its `type` parameter names the alternative) holding
   `multipart/alternative`, less any layer with nothing to do. Base64 in
-  76-character CRLF lines. Names by RFC 2231 when not ASCII, beside a plain
+  76-character CRLF lines. A name that isn't ASCII is RFC 2231's
+  `filename*` with no plain `filename` beside it, which GMime (so notmuch)
+  and Python's email would take instead; `Content-Type`'s `name` has the
   ASCII fallback.
 - `outgoing.hash` covers each sent file's sha256, name, type and placement,
   length-prefixed as the rest, appended only when there are files: a record
@@ -157,7 +164,8 @@ isn't plain from it:
 - **Temp files are in the outbox's root**, not the draft's directory, so a
   discard doesn't wait for an upload or lose its rename. The sweep runs on
   opening and daily, on an upload's way past; last use is the directory's
-  mtime. Temp files go after an hour.
+  mtime. Temp files go after a day without a write, so a stalled upload's
+  isn't swept from under it.
 - **A damaged file reads as missing** ("pneu no longer has …"): the cure is
   the same. A fresh send with no outbox is `rejected` too.
 - **At most 100 files**, page and server, so the manifest has a bound.
@@ -167,6 +175,23 @@ isn't plain from it:
   blocks the send rather than vanishing from it. The check on restore also
   runs on a failed send's re-render. With no answer the chips stand, and the
   send finds out.
+- **A manifest that isn't one** is a single entry without an id, so it
+  blocks the send too.
+- **The draft's key is the form's**, posted as `draft_key` and kept by a
+  failed send's re-render when it is one of ours for that message: derived
+  from a changed From, it would overwrite the other account's draft. So the
+  draft carries the From picked (`account`), which a restore picks again
+  where it can. From alone makes no draft.
+- **Back to a cached page** (`pageshow`, persisted) takes the stored draft as
+  a load does, through the same function, since another page may have moved
+  it on; until it is edited it also follows the stored draft, for the page
+  it came back from may save its last keystrokes only then. One whose draft
+  is gone leaves for the inbox. `pagehide` aborts the upload under way. The
+  pages are `no-store`, which Chromium 159 doesn't cache; that is the
+  browser's choice, not a rule.
+- **A change to the files that the browser's storage didn't keep** says so,
+  or the file would be missing from a restore without a word. Typing
+  doesn't.
 - **Discard always posts**, whether or not the draft names a file now: one
   removed left its bytes. It is sent `keepalive`, and the sweep has the rest.
 - **The HTML-only quote** is saved when it lands on a draft something else
@@ -181,7 +206,8 @@ Which test holds what:
 | A file missing or damaged: `rejected`, gmi never started, the manifest handed back, the same draft sendable after | `TestSendFileProblems` |
 | Too big, rendered or before base64 | `TestSendTooBig` |
 | A repeat answered with the directory gone; the outbox kept on unknown, busy and rejected, dropped once Gmail has it | `TestSendOutcomesAndOutbox` |
-| `mixed` around what the message was; names, base64, types | `TestSendFiles` |
+| `mixed` around what the message was; names (as notmuch reads them too), base64, types | `TestSendFiles` |
+| A failed send's re-render keeps the draft's key | `TestSendKeepsDraftKey` |
 | Only 32 and 64 lowercase hex reach the filesystem | `TestOutboxPaths` |
 | No name or path in a log | `TestOutboxLogsNoName` |
 | An upload past its draft's discard; the sweep and what counts as use | `TestOutboxUploadAfterDiscard`, `TestOutboxSweep` |
@@ -189,8 +215,10 @@ Which test holds what:
 | The page's two limits are the server's | `TestOutboxPageLimits` |
 | Loopback and peer, never the phone; the upload's `Wait` | `TestListenerRoutes`, `TestRouteTable` |
 | Over the link, and an SVG or a page refused as a thumbnail | `TestOutboxEndToEnd`, `TestHostileUpstream` |
-| What blocks a send, the totals, the marker dropped on discard | `web/compose.test.js` |
+| What blocks a send, what a page takes from the stored draft, the totals, the marker dropped on discard | `web/compose.test.js` |
+| In Chromium: attach and restore, Back to a cached page, From changed and the send failed, a lost answer with the files gone, storage that refuses | `TestComposeBrowser` |
 
-The page's wiring (the re-render's order, upload, retry, focus) has no test:
-it was driven once in Chromium on the fixture mail, through a failed send, a
-dropped connection, a restore, a send and a discard.
+`TestComposeBrowser` runs wherever Chromium and node are installed, on
+`TestShellWorkerBrowser`'s driver, and takes `no-store` off the pages so that
+they are cached. Retry, focus and discard have no test: they were driven once
+in Chromium on the fixture mail.

@@ -1,7 +1,7 @@
 # lieer, sync, onboarding and sending: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/gmi`, the sync engine, the first pull and Reconnect, `/send` and `SendLog`, `pneu gmi`.
+everywhere, and this file is its detail for `internal/gmi`, the sync engine, the first pull and Reconnect, `/send`, `SendLog` and the outbox (`outbox.go`), `pneu gmi`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - `pneu gmi <account> <args>` takes the account's flock (the engine's lock,
@@ -73,3 +73,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   account, message and mailto. Known limit: httplib2 (lieer's transport)
   resends a POST whose connection dropped, so one `gmi send` can send
   twice; that is lieer's, not patched here.
+- A draft's files wait in the outbox (`$XDG_STATE_HOME/pneu/outbox/`,
+  docs/compose-files.md). Nothing about them but the manifest's shape is
+  checked before the reservation, so a repeat is answered from the record
+  whatever has become of them; a fresh send that fails on one is rejected,
+  gmi never started. The outbox goes only once Gmail has the message
+  (accepted, or accepted-no-local-copy). Bytes leave only with their draft:
+  a send, a discard or the sweep, never a removed chip. A file's name or
+  path is never logged.

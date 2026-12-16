@@ -258,6 +258,48 @@ func TestComposePage(t *testing.T) {
 	}
 }
 
+// A failed send's form keeps the draft key it was opened under, whatever
+// From says now; a key that isn't one of ours is derived again.
+func TestSendKeepsDraftKey(t *testing.T) {
+	fx := newTagFixture(t)
+	setSend(fx, "Traceback", errors.New("exit 1"))
+	compose := func() url.Values {
+		_, body := get(t, fx.s, "/compose?account=personal")
+		v := parseForm(t, body).values
+		v.Set("to", "sam@ortega.example")
+		v.Set("account", "work")
+		return v
+	}
+	reply := func() url.Values { return replyForm(t, fx.s, "personal", cabin3, false).values }
+	for _, c := range []struct {
+		name string
+		form func() url.Values
+		key  string // "" leaves the page's own
+		want string
+	}{
+		{"From changed", compose, "", "compose:personal"},
+		{"a reply", reply, "", "reply:personal:" + cabin3},
+		{"none, an older page's", compose, "none", "compose:work"},
+		{"no such account", compose, "compose:bogus", "compose:work"},
+		{"a reply's, on no reply", compose, "reply:personal:" + cabin3, "compose:work"},
+		{"another message's", reply, "reply:personal:" + cabin1, "reply:personal:" + cabin3},
+	} {
+		v := c.form()
+		switch c.key {
+		case "":
+		case "none":
+			v.Del("draft_key")
+		default:
+			v.Set("draft_key", c.key)
+		}
+		w := postSend(fx.s, v)
+		f := parseForm(t, w.Body.String())
+		if w.Code != http.StatusBadGateway || f.draftKey != c.want || f.values.Get("draft_key") != c.want {
+			t.Errorf("%s: %d, key %q, posted on as %q; want %q", c.name, w.Code, f.draftKey, f.values.Get("draft_key"), c.want)
+		}
+	}
+}
+
 func lastSent(t *testing.T, f *fakeSyncer, account string) *mail.Message {
 	t.Helper()
 	f.mu.Lock()

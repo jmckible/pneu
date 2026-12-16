@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 const draftHex = "0123456789abcdef0123456789abcdef"
@@ -347,15 +348,20 @@ func TestOutboxSweep(t *testing.T) {
 	}
 	stray := filepath.Join(o.dir, "stray")
 	oldTemp, newTemp := filepath.Join(o.dir, ".tmp-old"), filepath.Join(o.dir, ".tmp-new")
-	for p, age := range map[string]time.Duration{stray: 90 * 24 * time.Hour, oldTemp: 0, newTemp: -SendKeep - time.Hour} {
+	// By the first sweep the one has been idle a day, the other not quite.
+	first, day := SendKeep-time.Hour, 24*time.Hour
+	for p, age := range map[string]time.Duration{stray: 90 * day, oldTemp: day - first, newTemp: day - first - time.Minute} {
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		os.Chtimes(p, now.Add(-age), now.Add(-age))
 	}
 
-	now = now.Add(SendKeep - time.Hour)
+	now = now.Add(first)
 	o.sweep()
+	if !exists(stray) || exists(oldTemp) || !exists(newTemp) {
+		t.Errorf("stray %v, old temp %v, new temp %v", exists(stray), exists(oldTemp), exists(newTemp))
+	}
 	for what, d := range names {
 		if !exists(draftDir(s, d)) {
 			t.Errorf("%s: swept before its time", what)
@@ -374,9 +380,6 @@ func TestOutboxSweep(t *testing.T) {
 		if exists(draftDir(s, d)) != (what != "untouched") {
 			t.Errorf("%s: there %v", what, what == "untouched")
 		}
-	}
-	if !exists(stray) || exists(oldTemp) || !exists(newTemp) {
-		t.Errorf("stray %v, old temp %v, new temp %v", exists(stray), exists(oldTemp), exists(newTemp))
 	}
 	// Opening sweeps too.
 	old := now.Add(-3 * SendKeep)
@@ -506,14 +509,15 @@ func TestSendFiles(t *testing.T) {
 		t.Errorf("first part %v", p.Header)
 	}
 	want := []struct {
-		name, ctype, fallback string
-		data                  []byte
+		name, ctype string
+		fallback    string // Content-Type's name
+		data        []byte
 	}{
-		{`the "plan".pdf`, "application/pdf", `"the \"plan\".pdf"`, zeros},
-		{"Überblick €.txt", "text/plain", `"_berblick _.txt"`, notes},
-		{"old mail.eml", octetStream, `"old mail.eml"`, []byte("Subject: x\n\nhi\n")},
-		{"empty.bin", octetStream, `"empty.bin"`, nil},
-		{"plan copy.pdf", "application/pdf", `"plan copy.pdf"`, zeros},
+		{`the "plan".pdf`, "application/pdf", `the "plan".pdf`, zeros},
+		{"Überblick €.txt", "text/plain", "_berblick _.txt", notes},
+		{"old mail.eml", octetStream, "old mail.eml", []byte("Subject: x\n\nhi\n")},
+		{"empty.bin", octetStream, "empty.bin", nil},
+		{"plan copy.pdf", "application/pdf", "plan copy.pdf", zeros},
 	}
 	for i, c := range want {
 		p, err := mr.NextRawPart()
@@ -526,7 +530,7 @@ func TestSendFiles(t *testing.T) {
 		for h, key := range map[string]string{"Content-Type": "name", "Content-Disposition": "filename"} {
 			raw := p.Header.Get(h)
 			val, params, err := mime.ParseMediaType(raw)
-			if err != nil || params[key] != c.name || !strings.Contains(raw, key+"="+c.fallback) {
+			if wantName := map[string]string{"name": c.fallback, "filename": c.name}[key]; err != nil || params[key] != wantName {
 				t.Errorf("%s: %q: %v", c.name, raw, err)
 			}
 			if wantVal := map[string]string{"name": c.ctype, "filename": "attachment"}[key]; val != wantVal {
@@ -554,6 +558,27 @@ func TestSendFiles(t *testing.T) {
 	}
 	if _, err := mr.NextRawPart(); err != io.EOF {
 		t.Errorf("after the files: %v", err)
+	}
+
+	// notmuch, pneu's own reader (GMime), has every name whole.
+	a := fx.env.Account(t, "personal")
+	if err := os.WriteFile(filepath.Join(a.Root, "gmail", "mail", "cur", "sent-files:2,S"), fx.sync.sent[0].raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Notmuch(t, "new")
+	var names []string
+	for _, m := range regexp.MustCompile(`"filename": ("(?:[^"\\]|\\.)*")`).FindAllSubmatch(
+		a.Notmuch(t, "show", "--format=json", "--entire-thread=false", testmail.QuoteID(strings.Trim(v.Get("message_id"), "<>"))), -1) {
+		var name string
+		if err := json.Unmarshal(m[1], &name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	for _, c := range want {
+		if !slices.Contains(names, c.name) {
+			t.Errorf("notmuch has no %q: %q", c.name, names)
+		}
 	}
 }
 

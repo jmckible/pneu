@@ -20,7 +20,7 @@ here does, and a new area rule goes there, not here.
 | `internal/google`, `internal/push`, `pneu push`, `pneu account push` | `docs/agents/push.md` | Three constant Google hosts; nothing Google wrote reaches a log, a page or status.json. |
 | `internal/attention` and its `model`, `internal/web/correct.go`, `attn.js` | `docs/agents/attention.md` | Only `internal/attention/model` starts a classifier; inventing an arrival is the failure to avoid. |
 | `internal/update`, `internal/callout`, `pneu update`, `pneu agent` | `docs/agents/update.md` | Which build is older is only `git merge-base` in the recorded checkout; a prompt carries only local values. |
-| `internal/gmi`, the sync engine, the first pull, Reconnect, `/send`, `pneu gmi` | `docs/agents/lieer.md` | Never `gmi -f`; a send that may have gone out is never resent. |
+| `internal/gmi`, the sync engine, the first pull, Reconnect, `/send` and its outbox, `pneu gmi` | `docs/agents/lieer.md` | Never `gmi -f`; a send that may have gone out is never resent. |
 | `shell/`, `manifest.json`, `install/`, `brand/`, whatever writes status.json | `docs/agents/shell.md` | Nothing from status.json reaches a command; `omarchy plugin validate .` must pass, and it refuses a symlink anywhere in the repo. |
 
 ## Shape

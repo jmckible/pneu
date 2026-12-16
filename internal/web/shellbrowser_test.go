@@ -209,10 +209,32 @@ func (d *lineDriver) close() {
 	}
 }
 
-// startChromium runs scripts/shellworker.mjs on a profile of its own.
+// startChromium runs scripts/shellworker.mjs on a profile of its own,
+// paired as the phone.
 func startChromium(t *testing.T, bin, origin, spki string) (shellDriver, error) {
-	cmd := exec.Command("node", "../../scripts/shellworker.mjs", origin, phoneToken, spki)
-	cmd.Env = append(os.Environ(), "PROFILE="+t.TempDir(), "CHROMIUM="+bin)
+	return chromiumDriver(t, bin, origin, phoneToken, spki)
+}
+
+// chromiumDriver is startChromium with the phone's cookie given: "" is the
+// desk.
+func chromiumDriver(t *testing.T, bin, origin, cookie, spki string) (shellDriver, error) {
+	cmd := exec.Command("node", "../../scripts/shellworker.mjs", origin, cookie, spki)
+	// Not t.TempDir, whose removal fails the test: Chromium's children can
+	// still be writing to the profile when it has exited.
+	profile, err := os.MkdirTemp("", "pneu-chromium-")
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() {
+		for range 50 {
+			if os.RemoveAll(profile) == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Logf("the browser's profile is left at %s", profile)
+	})
+	cmd.Env = append(os.Environ(), "PROFILE="+profile, "CHROMIUM="+bin)
 	return startLineDriver(t, cmd)
 }
 

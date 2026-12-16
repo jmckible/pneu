@@ -42,6 +42,9 @@ const (
 	maxMessageBytes = 25_000_000
 	maxFiles        = 100 // a draft's files; compose.js has the same
 	maxFileName     = 255
+	// tempKeep is long past any stall an upload outlives: its temp file must
+	// not go from under it.
+	tempKeep = 24 * time.Hour
 )
 
 var (
@@ -210,7 +213,7 @@ func (o *Outbox) drop(draft string) {
 }
 
 // sweep removes the drafts last used more than SendKeep ago, and temp
-// files an interrupted upload left an hour or more ago.
+// files not written to for tempKeep.
 func (o *Outbox) sweep() {
 	now := o.now()
 	o.mu.Lock()
@@ -236,7 +239,7 @@ func (o *Outbox) sweepOne(name string, now time.Time) {
 	}
 	age := now.Sub(fi.ModTime())
 	switch {
-	case fi.Mode().IsRegular() && strings.HasPrefix(name, ".tmp-") && age >= time.Hour:
+	case fi.Mode().IsRegular() && strings.HasPrefix(name, ".tmp-") && age >= tempKeep:
 	case fi.IsDir() && draftDirRE.MatchString(name) && age > SendKeep:
 	default:
 		return
@@ -382,8 +385,9 @@ func (f *outFile) writePart(b *bytes.Buffer) {
 	if strings.HasPrefix(typ, "text/") && utf8.Valid(f.data) {
 		typ += "; charset=utf-8" // without one a reader may take it as ASCII
 	}
-	b.WriteString("Content-Type: " + typ + nameParam("name", f.name) + "\r\n")
-	b.WriteString("Content-Disposition: attachment" + nameParam("filename", f.name) + "\r\n")
+	name, filename := nameParams(f.name)
+	b.WriteString("Content-Type: " + typ + name + "\r\n")
+	b.WriteString("Content-Disposition: attachment" + filename + "\r\n")
 	b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
 	const raw = 57 // 76 characters
 	line := make([]byte, 0, 78)
@@ -395,21 +399,24 @@ func (f *outFile) writePart(b *bytes.Buffer) {
 	}
 }
 
-// nameParam is a header's parameter for a file name, each on a line of its
-// own: quoted, and for a name that isn't ASCII a fallback with "_" in place
-// of the rest, then RFC 2231's.
-func nameParam(key, name string) string {
+// nameParams is a file name as Content-Type's name and Content-Disposition's
+// filename, each on a line of its own. A name that isn't ASCII is RFC 2231's
+// filename* alone: beside a plain filename, GMime (notmuch's reader) and
+// Python's email take the plain one. The fallback, "_" for the rest, is
+// name's, which a reader uses only without a filename.
+func nameParams(name string) (ctype, disposition string) {
 	ascii := strings.Map(func(r rune) rune {
 		if r >= utf8.RuneSelf {
 			return '_'
 		}
 		return r
 	}, name)
-	out := ";\r\n " + key + `="` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(ascii) + `"`
+	quoted := `="` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(ascii) + `"`
+	ctype, disposition = ";\r\n name"+quoted, ";\r\n filename"+quoted
 	if ascii != name {
-		out += ";\r\n " + key + "*=UTF-8''" + rfc5987(name)
+		disposition = ";\r\n filename*=UTF-8''" + rfc5987(name)
 	}
-	return out
+	return ctype, disposition
 }
 
 // ---- routes -----------------------------------------------------------------

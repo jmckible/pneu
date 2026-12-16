@@ -167,7 +167,9 @@
   var DRAFT_CAP = 20;
   var FIELDS = ['to', 'cc', 'bcc', 'subject', 'body'];
 
-  // A draft is {fields…, files, at, id, idAt, sent}. id is its draft id, the
+  // A draft is {fields…, account, files, at, id, idAt, sent}. account is the
+  // From picked, '' on a reply, whose account is fixed, and absent from an
+  // older draft; alone it makes no draft (sameFields). id is its draft id, the
   // form's message_id: the server's send log (compose.go, SendLog) answers
   // a repeat of it from its record instead of sending again, so it lives
   // with the draft and a reopened draft is the same send. idAt is when it
@@ -186,6 +188,7 @@
     if (typeof v.at !== 'number') v.at = 0;
     if (typeof v.id !== 'string' || !ID_RE.test(v.id) || typeof v.idAt !== 'number') { delete v.id; delete v.idAt; }
     v.sent = v.sent === true;
+    if (typeof v.account !== 'string') delete v.account;
     v.files = parseFiles(v.files);
     return v;
   }
@@ -199,6 +202,46 @@
     if (d.sent) return d.id;
     var age = now - d.idAt;
     return age >= 0 && age < ID_KEEP ? d.id : null;
+  }
+
+  // takeDraft is what a page does with the stored draft d (or null), as it
+  // loads and again when it comes back from the back-forward cache, where
+  // its own fields may be older than what another page stored since. page:
+  // {now, id, idAt: the form's own, marker: settle's id, error: a failed
+  // send's re-render as it loads, had: this page's draft was in storage}.
+  // Returns {leave: the draft was sent or discarded elsewhere, draft: what
+  // to put on the page or null, id, idAt, sent}.
+  function takeDraft(d, page) {
+    var t = { leave: false, draft: d, id: page.id, idAt: page.idAt, sent: !!d && d.sent };
+    if (page.error) {
+      // The server re-rendered what was sent, under the id it was sent
+      // with: that is the draft now.
+      t.draft = null;
+      if (d && d.id === page.id) t.idAt = d.idAt;
+      return t;
+    }
+    var id = draftID(d, page.now);
+    if (id) { t.id = id; t.idAt = d.idAt; }
+    else if (page.marker) { t.id = page.marker; t.sent = true; } // the draft lost it; the marker kept it
+    else if (!d && page.had) t.leave = true;
+    return t;
+  }
+
+  // pickAccount is the draft's account when From offers it, or ''. options
+  // is the select's, or null when the account is fixed.
+  function pickAccount(account, options) {
+    return account && Array.prototype.some.call(options || [], function (o) { return o.value === account && !o.disabled; }) ? account : '';
+  }
+
+  // saveDraft stores draft under key and reads it back: false when the
+  // browser didn't keep it.
+  function saveDraft(local, key, draft) {
+    var json = JSON.stringify(draft);
+    try { capDrafts(local, key); } catch (e) { /* the store below decides */ }
+    try {
+      local.setItem(key, json);
+      return local.getItem(key) === json;
+    } catch (e) { return false; }
   }
 
   // persistForSend stores draft (with its id) in local, reads it back, and
@@ -264,13 +307,16 @@
 
   // parseFiles reads a manifest, as JSON or the array itself. An entry that
   // isn't whole stays, without its id: it blocks the send, where dropping it
-  // would let the message go without a file its writer thinks is on it.
+  // would let the message go without a file its writer thinks is on it. For
+  // the same reason a manifest that isn't one is a single such entry.
   function parseFiles(v) {
-    if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return []; } }
-    if (!Array.isArray(v)) return [];
+    if (v == null || v === '') return [];
+    if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = null; } }
+    if (!Array.isArray(v)) v = [null];
     return v.map(function (e) {
       e = e && typeof e === 'object' ? e : {};
-      var whole = typeof e.name === 'string' && typeof e.type === 'string' && typeof e.size === 'number' && e.size >= 0;
+      var whole = typeof e.name === 'string' && typeof e.type === 'string' && typeof e.size === 'number' && e.size >= 0 &&
+        typeof e.inline === 'boolean';
       var f = {
         name: typeof e.name === 'string' ? e.name : 'file',
         type: typeof e.type === 'string' ? e.type : '',
@@ -316,16 +362,25 @@
 
   // sendBlock is why the message can't go yet, or ''. A file's state, beside
   // its manifest entry: 'up' while it uploads, 'failed', 'gone' once the
-  // server says it doesn't have it.
-  function sendBlock(files) {
+  // server says it doesn't have it. A draft already submitted (sent) goes
+  // with one gone: Gmail may have it, and only the server's record can say.
+  function sendBlock(files, sent) {
     for (var i = 0; i < files.length; i++) {
       var f = files[i], name = '“' + f.name + '”';
       if (f.state === 'up') return 'Not sent: ' + name + ' is still uploading.';
       if (f.state === 'failed') return 'Not sent: ' + name + ' didn’t upload. Retry or remove it.';
-      if (f.state === 'gone') return 'Not sent: pneu no longer has ' + name + '. Remove it, and attach it again if you want it.';
+      if (f.state === 'gone' && !sent) return 'Not sent: pneu no longer has ' + name + '. Remove it, and attach it again if you want it.';
       if (!f.id) return 'Not sent: ' + name + ' didn’t finish uploading. Remove it, and attach it again if you want it.';
     }
     return '';
+  }
+
+  // fileNote is what f's chip says of it, or ''.
+  function fileNote(f, sent) {
+    if (f.state === 'up') return Math.floor((f.part || 0) * 100) + '%';
+    if (f.state === 'failed') return f.why;
+    if (f.state === 'gone') return sent ? 'no longer here' : 'no longer here: attach it again';
+    return f.id ? '' : 'didn’t finish: attach it again';
   }
 
   // markGone gives each file the server doesn't hold its state; held is the
@@ -397,8 +452,8 @@
 
   var C = {
     htmlToText: htmlToText, quote: quote, tokenAt: tokenAt, replaceToken: replaceToken,
-    parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
-    parseFiles: parseFiles, filesJSON: filesJSON, filesSize: filesSize, sizeText: sizeText, refuseFile: refuseFile, sendBlock: sendBlock, markGone: markGone, uploadError: uploadError,
+    parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, takeDraft: takeDraft, pickAccount: pickAccount, saveDraft: saveDraft, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
+    parseFiles: parseFiles, filesJSON: filesJSON, filesSize: filesSize, sizeText: sizeText, refuseFile: refuseFile, sendBlock: sendBlock, fileNote: fileNote, markGone: markGone, uploadError: uploadError,
     MAX_FILES_BYTES: MAX_FILES_BYTES, MAX_FILES: MAX_FILES,
     parseMarker: parseMarker, settle: settle, discardDraft: discardDraft, SENDING_KEY: SENDING_KEY,
     DRAFT_PREFIX: DRAFT_PREFIX, DRAFT_CAP: DRAFT_CAP, FIELDS: FIELDS,
@@ -454,9 +509,15 @@
     var filesEl = form.elements.namedItem('files');
     var files = parseFiles(filesEl ? filesEl.value : '');
     var serverFiles = files.slice();
+    var listEl = form.querySelector('ul.files');
+    var attachBtn = form.querySelector('button.attach');
+    var picker = form.querySelector('input.picker');
+    var fromEl = form.querySelector('select[name=account]:not([disabled])');
+    var had = false; // this page's draft is in storage, as far as it knows
+    var following = false; // back from the cache and not edited since
 
     function current() {
-      var v = { files: parseFiles(files) };
+      var v = { account: fromEl ? fromEl.value : '', files: parseFiles(files) };
       FIELDS.forEach(function (f) { v[f] = el[f] ? el[f].value : ''; });
       return v;
     }
@@ -466,47 +527,73 @@
       return v;
     }
 
+    // save is false when the browser didn't keep the draft.
     function save() {
       clearTimeout(saveTimer);
-      if (submitting) return;
+      if (submitting) return true;
+      following = false;
       var v = current();
-      store(function (s) {
-        if (sameFields(v, server()) && !hadError && !sent) { s.removeItem(key); return; }
-        v.at = Date.now();
-        if (idEl && idEl.value) { v.id = idEl.value; v.idAt = idAt; }
-        v.sent = sent;
-        capDrafts(s, key);
-        s.setItem(key, JSON.stringify(v));
-      });
-    }
-
-    function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); }
-
-    var pending = settle(marker(), { compose: true, key: key, error: hadError });
-    apply(pending);
-
-    var restored = false;
-    var d = parseDraft(store(function (s) { return s.getItem(key); }));
-    if (d) sent = d.sent;
-    if (hadError) {
-      // The server re-rendered what was sent, under the id it was sent
-      // with: that is the draft now.
-      if (d && idEl && d.id === idEl.value) idAt = d.idAt;
-      save();
-    } else {
-      var id = draftID(d, Date.now());
-      if (id && idEl) { idEl.value = id; idAt = d.idAt; }
-      else if (pending.id && idEl) { idEl.value = pending.id; sent = true; } // the draft lost it; the marker kept it
-      if (d && !sameFields(d, server())) {
-        FIELDS.forEach(function (f) { if (el[f]) el[f].value = d[f]; });
-        files = d.files;
-        restored = true;
-        flash('Draft restored');
+      if (sameFields(v, server()) && !hadError && !sent) {
+        store(function (s) { s.removeItem(key); });
+        had = false;
+        return true;
       }
+      v.at = Date.now();
+      if (idEl && idEl.value) { v.id = idEl.value; v.idAt = idAt; }
+      v.sent = sent;
+      var kept = store(function (s) { return saveDraft(s, key, v); }) === true;
+      if (kept) had = true;
+      return kept;
     }
+
+    function saveSoon() { following = false; clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); }
+
+    // take puts the stored draft on the page (takeDraft), at load and, with
+    // back, on a return from the back-forward cache. False: the page is done.
+    var restored = false;
+    function take(back) {
+      var pending = settle(marker(), { compose: true, key: key, error: hadError && !back });
+      apply(pending);
+      var d = parseDraft(store(function (s) { return s.getItem(key); }));
+      var t = takeDraft(d, { now: Date.now(), id: idEl ? idEl.value : '', idAt: idAt, marker: pending.id, error: hadError && !back, had: had });
+      if (t.leave) return false;
+      if (idEl) idEl.value = t.id;
+      idAt = t.idAt;
+      sent = t.sent;
+      if (d) had = true;
+      if (t.draft) {
+        if (!sameFields(d, back ? current() : server())) {
+          FIELDS.forEach(function (f) { if (el[f]) el[f].value = d[f]; });
+          restored = true;
+          flash('Draft restored');
+        }
+        files = d.files;
+        var from = pickAccount(d.account, fromEl && fromEl.options);
+        if (from) fromEl.value = from;
+      }
+      if (listEl) {
+        listEl.textContent = '';
+        listEl.hidden = true;
+        files.forEach(addChip);
+        checkHeld();
+      }
+      return true;
+    }
+    take(false);
+    if (hadError) save();
 
     form.addEventListener('input', saveSoon);
-    window.addEventListener('pagehide', function () { if (saveTimer) save(); });
+    window.addEventListener('pagehide', function () {
+      // The page may be back from the cache, its uploads not: each is an
+      // entry that didn't finish, as the stored draft has it.
+      dropUploads();
+      files.forEach(function (f) {
+        if (f.state !== 'up') return;
+        f.state = '';
+        drawChip(f);
+      });
+      if (saveTimer) save();
+    });
     var sendBtn = form.querySelector('button.send');
     var sendLabel = sendBtn ? sendBtn.textContent : '';
     function sending(on) {
@@ -518,7 +605,7 @@
       if (sendBtn) sendBtn.textContent = on ? 'Sending' : sendLabel;
     }
     form.addEventListener('submit', function (e) {
-      var block = sendBlock(files);
+      var block = sendBlock(files, sent);
       if (block) {
         e.preventDefault();
         flash(block, 'error');
@@ -543,13 +630,31 @@
         return;
       }
       sent = true;
+      had = true;
       idAt = now;
       arm(false);
       sending(true);
     });
-    // A page restored from the back-forward cache after a failed navigation
-    // is editable again.
-    window.addEventListener('pageshow', function (e) { if (e.persisted) sending(false); });
+    // A page back from the back-forward cache is editable again, on the
+    // draft as stored. Never reload(): a failed send's page is a POST's
+    // answer, and would prompt.
+    window.addEventListener('pageshow', function (e) {
+      if (!e.persisted) return;
+      sending(false);
+      following = true;
+      retake();
+    });
+    // The page it came back from saves its last keystrokes as it goes, which
+    // can be after this one is back.
+    window.addEventListener('storage', function (e) {
+      if (e.key === key && following && !submitting) retake();
+    });
+    function retake() {
+      if (take(true)) { showCc(); return; }
+      submitting = true; // no pagehide save
+      form.inert = true;
+      location.replace('/');
+    }
 
     // ---- keys ----
 
@@ -622,8 +727,16 @@
       var input = r.querySelector('input');
       if (input && !input.value.trim()) r.hidden = true;
     });
+    // showCc shows each row that has something in it.
+    function showCc() {
+      rows.forEach(function (r) {
+        var input = r.querySelector('input');
+        if (input && input.value.trim()) r.hidden = false;
+      });
+      if (toggle) toggle.hidden = !rows.some(function (r) { return r.hidden; });
+    }
+    showCc();
     if (toggle) {
-      toggle.hidden = !rows.some(function (r) { return r.hidden; });
       toggle.addEventListener('click', function () {
         revealCc();
         if (el.cc) el.cc.focus();
@@ -658,7 +771,7 @@
             document.body.dataset.origin || location.origin);
           var doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
           var q = quote(htmlToText(doc.body));
-          if (!q) return;
+          if (!q || restored) return; // restored since, from the cache
           var v = bodyEl.value, was = current();
           // Untouched, or typed into above the attribution only: append.
           if (v !== bodyEl.defaultValue && v.slice(-tail.length) !== tail) return;
@@ -675,10 +788,6 @@
 
     // ---- files ----
 
-    var listEl = form.querySelector('ul.files');
-    var attachBtn = form.querySelector('button.attach');
-    var picker = form.querySelector('input.picker');
-
     // outbox is this draft's, by the id it is sent under.
     function outbox() {
       var m = /^<([0-9a-f]{32})@/.exec(idEl ? idEl.value : '');
@@ -692,8 +801,12 @@
         picker.value = ''; // the same file can be picked again
         picked.forEach(attach);
       });
-      files.forEach(addChip);
-      checkHeld();
+    }
+
+    // saveFiles saves a change to the files, which the page shows as
+    // attached: one the browser didn't keep would be gone on a restore.
+    function saveFiles() {
+      if (!save()) flash('This draft isn’t saved: the browser didn’t store it. Keep this window open, and free some browser storage to send.', 'error');
     }
 
     function attach(file) {
@@ -702,7 +815,7 @@
       var f = { name: file.name, type: file.type, size: file.size, inline: false, state: 'up', file: file };
       files.push(f);
       addChip(f);
-      save();
+      saveFiles();
       pump();
     }
 
@@ -731,7 +844,7 @@
       var xhr = new XMLHttpRequest(); // fetch reports no upload progress
       upload = { f: f, xhr: xhr };
       function done(status) {
-        if (!upload || upload.xhr !== xhr) return; // removed, or discarded
+        if (!upload || upload.xhr !== xhr) return; // removed, discarded, or the page was left
         upload = null;
         var got = status === 200 ? parseFiles('[' + xhr.responseText + ']')[0] : null;
         if (got && got.id) {
@@ -746,11 +859,11 @@
           f.why = uploadError(status, xhr.responseText);
         }
         drawChip(f);
-        save();
+        saveFiles();
         pump();
       }
       xhr.upload.addEventListener('progress', function (e) {
-        if (!e.lengthComputable || !e.total) return;
+        if (!upload || upload.xhr !== xhr || !e.lengthComputable || !e.total) return;
         f.part = e.loaded / e.total;
         drawChip(f);
       });
@@ -814,14 +927,10 @@
 
     function drawChip(f) {
       var c = f.chip;
-      var stuck = f.state === 'failed' || f.state === 'gone' || f.state !== 'up' && !f.id;
       c.name.textContent = f.name;
       c.size.textContent = sizeText(f.size);
-      c.state.textContent = f.state === 'up' ? Math.floor((f.part || 0) * 100) + '%'
-        : f.state === 'failed' ? f.why
-          : f.state === 'gone' ? 'no longer here: attach it again'
-            : f.id ? '' : 'didn’t finish: attach it again';
-      c.li.className = f.state === 'up' ? 'up' : stuck ? 'stuck' : '';
+      c.state.textContent = fileNote(f, sent);
+      c.li.className = f.state === 'up' ? 'up' : sendBlock([f], sent) ? 'stuck' : '';
       c.li.style.setProperty('--part', String(f.part || 0));
       c.retry.hidden = f.state !== 'failed';
       c.retry.setAttribute('aria-label', 'Retry ' + f.name);

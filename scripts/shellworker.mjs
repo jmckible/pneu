@@ -1,5 +1,5 @@
 // Drive headless Chromium for TestShellWorkerBrowser (internal/web,
-// docs/phone-local.md "As built: 1b"): the test decides every step and
+// docs/phone-local.md "As built: 1b") and TestComposeBrowser: the test decides every step and
 // every check; this only does what each line on stdin says and answers
 // one line on stdout.
 //
@@ -8,7 +8,9 @@
 // origin is the test's phone listener (https://127.0.0.1:<port>), cookie
 // its paired phone's session, spki the base64 SHA-256 of its
 // certificate's public key, which Chromium is told to accept (a
-// certificate error would refuse the service worker). Every host but
+// certificate error would refuse the service worker). An empty cookie is
+// the desk: no phone session, touch or phone screen, and no spki, as its
+// origin is plain HTTP. Every host but
 // 127.0.0.1 resolves nowhere. PROFILE is a throwaway profile directory,
 // new for this run; the DevTools port is the one this Chromium chose and
 // wrote there, never a guessed one.
@@ -99,9 +101,11 @@ try {
   await must('Page.enable');
   await must('Runtime.enable');
   await must('Network.enable');
-  await must('Network.setCookie', { name: '__Host-pneu-phone', value: cookie, url: origin + '/', secure: true, httpOnly: true, sameSite: 'Strict', path: '/' });
-  await must('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  await must('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  if (cookie) {
+    await must('Network.setCookie', { name: '__Host-pneu-phone', value: cookie, url: origin + '/', secure: true, httpOnly: true, sameSite: 'Strict', path: '/' });
+    await must('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await must('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  }
 
   await must('Page.addScriptToEvaluateOnNewDocument', { source: fs.readFileSync(new URL('./swcalls.js', import.meta.url), 'utf8') });
 

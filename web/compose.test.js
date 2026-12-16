@@ -258,12 +258,19 @@ test('files: a manifest round-trips, and an entry that isn\'t whole blocks rathe
   assert.deepEqual(C.parseFiles([f]), [f]);
   assert.equal(C.filesJSON(C.parseFiles(C.filesJSON([f]))), C.filesJSON([f]));
   assert.deepEqual(JSON.parse(C.filesJSON([f])), [f]);
-  for (const none of ['', '[]', 'nope', '{}', 'null', null, undefined, 7, []]) {
+  for (const none of ['', '[]', null, undefined, []]) {
     assert.deepEqual(C.parseFiles(none), [], String(none));
     assert.equal(C.filesJSON(none), '');
   }
+  for (const bad of ['nope', '[', '{}', 'null', '7', {}, 7]) {
+    const got = C.parseFiles(bad);
+    assert.equal(got.length, 1, String(bad));
+    assert.equal(got[0].id, undefined);
+    assert.notEqual(C.sendBlock(got), '', String(bad));
+  }
   for (const bad of [null, 7, {}, file({ id: undefined }), file({ id: sha('A') }), file({ id: 'a' }), file({ id: sha('a') + 'a' }),
-    file({ name: 7 }), file({ type: null }), file({ size: -1 }), file({ size: '9' })]) {
+    file({ name: 7 }), file({ type: null }), file({ size: -1 }), file({ size: '9' }),
+    file({ inline: undefined }), file({ inline: 'false' }), file({ inline: 0 })]) {
     const got = C.parseFiles([bad]);
     assert.equal(got.length, 1, JSON.stringify(bad));
     assert.equal(got[0].id, undefined, JSON.stringify(bad));
@@ -290,6 +297,65 @@ test('sendBlock: nothing goes while a file is uploading, unfinished, failed or g
   assert.match(C.sendBlock([file({ id: undefined, state: 'failed' })]), /didn’t upload/);
   assert.match(C.sendBlock([file({ id: undefined })]), /didn’t finish/);
   assert.match(C.sendBlock([file({ state: 'gone' })]), /no longer has “report\.pdf”/);
+});
+
+test('a submitted draft with a file gone goes to the server, and its chip says only that', () => {
+  const gone = file({ state: 'gone' });
+  assert.equal(C.sendBlock([gone], true), '');
+  assert.match(C.sendBlock([gone, file({ id: undefined })], true), /didn’t finish/);
+  assert.match(C.sendBlock([file({ id: undefined, state: 'failed' })], true), /didn’t upload/);
+  assert.equal(C.fileNote(gone, true), 'no longer here');
+  assert.equal(C.fileNote(gone, false), 'no longer here: attach it again');
+  assert.equal(C.fileNote(file(), false), '');
+  assert.equal(C.fileNote(file({ state: 'up', part: 0.499 }), false), '49%');
+  assert.equal(C.fileNote(file({ state: 'failed', why: 'too big' }), false), 'too big');
+  assert.match(C.fileNote(file({ id: undefined }), true), /didn’t finish/);
+});
+
+test('takeDraft: the stored draft at load, and on a return from the cache', () => {
+  const id = (c) => '<' + c.repeat(32) + '@pneu.server>';
+  const d = C.parseDraft(JSON.stringify({ to: 'a', cc: '', bcc: '', subject: '', body: '', at: 9, id: id('a'), idAt: 5, sent: false }));
+  const page = { now: 10, id: id('b'), idAt: 7, marker: null, error: false, had: false };
+  const own = { leave: false, draft: null, id: id('b'), idAt: 7, sent: false };
+  assert.deepEqual(C.takeDraft(null, page), own);
+  assert.deepEqual(C.takeDraft(d, page), { leave: false, draft: d, id: id('a'), idAt: 5, sent: false });
+  const sent = { ...d, sent: true };
+  assert.deepEqual(C.takeDraft(sent, page), { leave: false, draft: sent, id: id('a'), idAt: 5, sent: true });
+  // Past the server's record: the page's own id.
+  assert.deepEqual(C.takeDraft(d, { ...page, now: 5 + C.ID_KEEP }), { ...own, draft: d });
+  // The draft lost its id and the marker kept it: submitted.
+  assert.deepEqual(C.takeDraft(null, { ...page, marker: id('c') }), { ...own, id: id('c'), sent: true });
+  // A failed send's re-render is the draft, under the id it was sent with.
+  assert.deepEqual(C.takeDraft({ ...sent, id: id('b') }, { ...page, error: true }), { ...own, idAt: 5, sent: true });
+  assert.deepEqual(C.takeDraft(sent, { ...page, error: true }), { ...own, sent: true });
+  // Back, with the draft gone: sent or discarded elsewhere, unless the
+  // marker says its send is still unanswered.
+  assert.equal(C.takeDraft(null, { ...page, had: true }).leave, true);
+  assert.equal(C.takeDraft(null, { ...page, had: true, marker: id('b') }).leave, false);
+  assert.equal(C.takeDraft(d, { ...page, had: true }).leave, false);
+});
+
+test('account: kept with the draft, restored only where From offers it, and no draft alone', () => {
+  const d = { to: 'a', cc: '', bcc: '', subject: '', body: '', account: 'work' };
+  assert.equal(C.parseDraft(JSON.stringify(d)).account, 'work');
+  assert.equal('account' in C.parseDraft(JSON.stringify({ ...d, account: 7 })), false);
+  assert.equal(C.sameFields(d, { ...d, account: 'personal' }), true);
+  const options = [{ value: 'personal', disabled: false }, { value: 'work', disabled: false }, { value: 'new', disabled: true }];
+  assert.equal(C.pickAccount('work', options), 'work');
+  assert.equal(C.pickAccount('new', options), '');
+  assert.equal(C.pickAccount('gone', options), '');
+  assert.equal(C.pickAccount(undefined, options), '');
+  assert.equal(C.pickAccount('work', null), '');
+});
+
+test('saveDraft: false when the browser didn\'t keep it', () => {
+  const m = new Map();
+  const mem = { setItem: (k, v) => m.set(k, v), getItem: (k) => m.get(k) ?? null, removeItem: (k) => m.delete(k), key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; } };
+  const draft = { to: 'a', files: [file()] };
+  assert.equal(C.saveDraft(mem, 'pneu:draft:compose:p', draft), true);
+  assert.deepEqual(JSON.parse(m.get('pneu:draft:compose:p')), draft);
+  assert.equal(C.saveDraft({ ...mem, setItem() { throw new Error('QuotaExceededError'); } }, 'pneu:draft:compose:p', { to: 'b' }), false);
+  assert.equal(C.saveDraft({ ...mem, setItem() {} }, 'pneu:draft:compose:p', { to: 'b' }), false); // takes it, keeps nothing
 });
 
 test('markGone: the ids the server doesn\'t hold', () => {
