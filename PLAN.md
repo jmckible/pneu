@@ -512,8 +512,11 @@ built: 3a"). Two reviews and two fix rounds shaped it; the second round
 handoff to its thread, Back, and the floating controls ("As built: 3b"),
 with two fix rounds. The corpus caught what the first of them broke on
 the online thread page, so a fix round that touches app.js runs it
-(Chromium's takes 20 seconds). Next is 3c (swipe to archive, pull to
-sync), then step 4. For the owner to know:
+(Chromium's takes 20 seconds). 3c is built (2026-12-15): a swipe left
+archives a row, and the inbox pulled past its top syncs ("As built:
+3c"), with one fix round. Step 3 is done; next is step 4, the owner's
+iPhone, which is also the only place a pull can be seen: no engine here
+drags a page past its top. For the owner to know:
 
 - A row acts once the server has vouched for its snapshot since the page
   last came to the front, not only while the list is current: else the
@@ -527,6 +530,11 @@ sync), then step 4. For the owner to know:
   still out after ten seconds gives the list back, and a new version
   waiting to reload then takes its place. With the connection in doubt
   and a write still saving, a tap can wait four seconds.
+- To judge on the phone: where the pull's mark sits under the status bar
+  (`#pull` in shell.css), whether 72px is the right pull (`PULL_PX` in
+  shell-act.js), the swipe beside the scroll and the back gesture, and
+  that the tap right after a swipe opens its row (which finger iOS says
+  a click is of is unknown).
 
 How it has been built, and should go on:
 
