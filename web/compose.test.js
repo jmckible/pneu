@@ -524,6 +524,24 @@ test('placeMarkers: on a line of its own, breaking only what needs it', () => {
   assert.equal(put('hi|', 'a.png', 'b.png'), 'hi\n[image: a.png]\n[image: b.png]\n|');
 });
 
+test('caretAfter: never at the head of a marker or a quote, nor on a marker or a quoted line', () => {
+  const m = '[image: a.png]\n';
+  for (const [value, at, want] of [
+    ['', 0, 0],
+    ['hi\n', 3, 3],
+    ['hi\nthere', 3, 3],
+    ['hi\n' + m, 3, 2],
+    ['\n' + m, 1, 0],
+    ['hi\n\n' + m, 4, 3],
+    [m + m, m.length, -1],
+    [m, 0, -1],
+    ['hi\n> q\n', 3, 2],
+    ['hi\nAnn wrote:\n> q\n', 3, 2],
+    ['> q\n' + m, 4, -1],
+    [m + 'text', m.length, m.length],
+  ]) assert.equal(C.caretAfter(value, at), want, JSON.stringify([value, at]));
+});
+
 test('removeMarkers: every one, their lines with them, as one edit', () => {
   const cut = (s, name = 'a.png') => {
     const m = C.removeMarkers(s, name);

@@ -510,6 +510,12 @@
     return '';
   }
 
+  // brittle: a letter typed at the head of text would unmake what it opens
+  // with, a quote, its attribution or a marker.
+  function brittle(text) {
+    return /^(?:.*wrote:[ \t]*\n)?>/.test(text) || markerName(text.split('\n', 1)[0]) !== '';
+  }
+
   // placeMarkers is the edit that puts names' markers in value at caret,
   // each on a line of its own: {at, text, caret: where it ends up}. A quoted
   // line, or another marker's, isn't split: they go after it. The caret ends
@@ -523,8 +529,7 @@
     var line = value.slice(start, end);
     if (quoted(line) || markerName(line)) caret = end;
     var text = (/[^ \t]/.test(value.slice(start, caret)) ? '\n' : '') + names.map(marker).join('\n');
-    var below = value.slice(end + 1);
-    if (/[^ \t]/.test(value.slice(caret, end)) || end === value.length || /^(?:.*wrote:[ \t]*\n)?>/.test(below) || markerName(below.split('\n', 1)[0])) {
+    if (/[^ \t]/.test(value.slice(caret, end)) || end === value.length || brittle(value.slice(end + 1))) {
       text += '\n';
       return { at: caret, text: text, caret: caret + text.length };
     }
@@ -545,6 +550,16 @@
       at = end;
     });
     return r;
+  }
+
+  // caretAfter is where typing can go on in value once a marker's line is gone
+  // from at: there, or at the end of the line above, or -1 when a letter would
+  // spoil either.
+  function caretAfter(value, at) {
+    if (!brittle(value.slice(at))) return at;
+    if (!at) return -1;
+    var above = value.slice(value.lastIndexOf('\n', at - 2) + 1, at - 1);
+    return at === 1 || !quoted(above) && !markerName(above) ? at - 1 : -1;
   }
 
   // trimEdit is the edit that puts text in place of value's [start, end), less
@@ -609,7 +624,7 @@
     htmlToText: htmlToText, quote: quote, tokenAt: tokenAt, replaceToken: replaceToken,
     parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, sentBlock: sentBlock, takeDraft: takeDraft, takeFiles: takeFiles, noteSave: noteSave, pickAccount: pickAccount, saveDraft: saveDraft, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
     parseFiles: parseFiles, filesJSON: filesJSON, filesSize: filesSize, sizeText: sizeText, refuseFile: refuseFile, sendBlock: sendBlock, fileNote: fileNote, markGone: markGone, uploadError: uploadError,
-    liveFiles: liveFiles, imageName: imageName, imageType: imageType, placeMarkers: placeMarkers, removeMarkers: removeMarkers, trimEdit: trimEdit, landAt: landAt,
+    liveFiles: liveFiles, imageName: imageName, imageType: imageType, placeMarkers: placeMarkers, removeMarkers: removeMarkers, caretAfter: caretAfter, trimEdit: trimEdit, landAt: landAt,
     MAX_FILES_BYTES: MAX_FILES_BYTES, MAX_FILES: MAX_FILES,
     parseMarker: parseMarker, settle: settle, discardDraft: discardDraft, SENDING_KEY: SENDING_KEY,
     DRAFT_PREFIX: DRAFT_PREFIX, DRAFT_CAP: DRAFT_CAP, FIELDS: FIELDS,
@@ -1200,20 +1215,22 @@
     // share its bytes. One in the text goes by its markers, so an undo has
     // it back.
     function removeFile(f) {
+      var shown = live(), i = shown.indexOf(f);
+      var next = shown[i + 1] || shown[i - 1];
+      function focusNext() { (next ? next.chip.remove : attachBtn).focus(); }
       if (f.inline) {
         var m = removeMarkers(bodyEl.value, f.name);
         if (!m) return;
         edit(m.start, m.end, m.text);
-        toBody(m.start);
+        var at = caretAfter(bodyEl.value, m.start);
+        if (at < 0) focusNext(); else toBody(at);
         return;
       }
-      var shown = live(), i = shown.indexOf(f);
       if (i < 0) return;
       files.splice(files.indexOf(f), 1);
       if (upload && upload.f === f) dropUploads();
       showChips();
-      var next = shown[i + 1] || shown[i - 1];
-      (next ? next.chip.remove : attachBtn).focus();
+      focusNext();
       save();
       pump();
     }

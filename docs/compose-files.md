@@ -288,6 +288,9 @@ or isn't plain from it:
   next letter typed there would unmake it. Where that line is a quote or its
   attribution, or another marker, which typing would spoil the same way, the
   caret gets an empty one. Another marker's line isn't split either.
+- **After a chip's remove** the caret is where the marker was, or at the end of
+  the line above when a marker or a quote is now under it; with a letter unsafe
+  in both, the focus goes to the next chip instead (`caretAfter`).
 - **A selection isn't replaced**: the marker goes at its end.
 - **The caret is the one at the drop or paste**, though the file's first bytes
   are read after it, unless the body has changed by then: then it is the
