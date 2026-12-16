@@ -2334,6 +2334,113 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		noMail(p)
 	})
 
+	// A finger (docs/phone-local.md, "As built: 3c"): the engine's own
+	// touches, from which it makes the events, the scroll and the click.
+	// drag puts one down at the first point and takes it to each of the
+	// others; it stays down. False where the driver has none.
+	type point struct{ X, Y int }
+	drag := func(p *shellPhone, to ...point) bool {
+		p.t.Helper()
+		for i, at := range to {
+			phase := "move"
+			if i == 0 {
+				phase = "start"
+			}
+			_, err := p.d.do("touch", map[string]any{"phase": phase, "x": at.X, "y": at.Y})
+			if err != nil && i == 0 {
+				p.skip("the finger (the engine has no touch input)", err)
+				return false
+			}
+			if err != nil {
+				p.t.Fatal(err)
+			}
+			time.Sleep(16 * time.Millisecond)
+		}
+		return true
+	}
+	lift := func(p *shellPhone) { p.t.Helper(); p.do("touch", map[string]any{"phase": "end"}) }
+	// line is n points from (x, y), (dx, dy) apart.
+	line := func(x, y, dx, dy, n int) []point {
+		out := make([]point, n)
+		for i := range out {
+			out[i] = point{x + i*dx, y + i*dy}
+		}
+		return out
+	}
+	check("a finger swipes a row: short of the limit it goes back, past it the row is archived, with its Undo; down the list it scrolls", func(t *testing.T, p *shellPhone) {
+		b0, doc := p.rig.snapshot()
+		seed(p, string(b0), true)
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) || !slices.Equal(l.Subjects, subjects(doc)) {
+			t.Fatalf("before: %+v", l)
+		}
+		row, all := doc.Rows[1], subjects(doc)
+		var y int
+		if err := p.eval(`(() => { const b = document.querySelectorAll('#rows li.row')[1].getBoundingClientRect(); return Math.round(b.top + b.height / 2); })()`, &y); err != nil {
+			t.Fatal(err)
+		}
+		// The row as it stands: its state, how far its link is from its
+		// place, and the ground under it.
+		const swipedJS = `(() => {
+  const li = document.querySelectorAll('#rows li.row')[1], g = li.querySelector('.ground');
+  return [li.getAttribute('data-swipe'), Math.round(li.querySelector('a').getBoundingClientRect().left - li.getBoundingClientRect().left), g ? g.querySelectorAll('svg').length : 0];
+})()`
+		atRest := func(what string) {
+			t.Helper()
+			p.until(what, swipedJS, 5*time.Second, func(v string) bool { return v == `[null,0,0]` })
+		}
+		p.rig.take()
+		if !drag(p, line(300, y, -20, 0, 6)...) {
+			return
+		}
+		p.until("the row under the finger", swipedJS, 5*time.Second, func(v string) bool { return v == `["on",-100,1]` })
+		// Still for longer than a flick looks back.
+		time.Sleep(200 * time.Millisecond)
+		lift(p)
+		atRest("the row back")
+		time.Sleep(300 * time.Millisecond)
+		if l := p.launch(); l.Path != PhoneShellPath || !slices.Equal(l.Subjects, all) {
+			t.Fatalf("after a short swipe: %+v", l)
+		}
+		if got := posted(p); len(got) != 0 {
+			t.Fatalf("a short swipe sent %q", got)
+		}
+
+		drag(p, line(300, y, -20, 0, 11)...)
+		p.until("the row past the limit", swipedJS, 5*time.Second, func(v string) bool { return v == `["past",-200,1]` })
+		time.Sleep(200 * time.Millisecond)
+		lift(p)
+		toast(p, "show", "Archived: "+row.Subject+" | Undo")
+		listed(p, "the row gone", append([]string{all[0]}, all[2:]...))
+		if got := posted(p); len(got) != 1 || !strings.HasPrefix(got[0], "/tag archive "+row.Account+" ") {
+			t.Fatalf("sent %q", got)
+		}
+		if _, now := p.rig.snapshot(); slices.Equal(subjects(now), all) {
+			t.Fatal("the server still lists it")
+		}
+		p.value(`(document.querySelector('#status button.undo').click(), 'ok')`)
+		toast(p, "show", "Undid archive")
+		listed(p, "the row back", all)
+		atRest("the row as it was")
+		if b, _ := p.rig.snapshot(); string(b) != string(b0) {
+			t.Fatal("the list isn't as it was")
+		}
+
+		// The same finger going up the page is the browser's.
+		p.rig.take()
+		drag(p, line(300, y+200, -1, -20, 10)...)
+		p.until("the list scrolled", `window.scrollY > 40`, 5*time.Second, func(v string) bool { return v == "true" })
+		if v := p.value(`document.querySelectorAll('[data-swipe]').length`); v != "0" {
+			t.Fatal("a scroll swiped a row")
+		}
+		lift(p)
+		time.Sleep(500 * time.Millisecond)
+		if l, got := p.launch(), posted(p); l.Path != PhoneShellPath || !slices.Equal(l.Subjects, all) || len(got) != 0 {
+			t.Fatalf("after a scroll: %+v, sent %q", l, got)
+		}
+		noMail(p)
+	})
+
 	// To a thread and Back (docs/phone-local.md, "As built: 3b"). press is
 	// a tap on sel, as a link or a button gets one; at waits for the page
 	// at path, its scripts run, and gives its history entry's state.

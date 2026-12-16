@@ -51,7 +51,7 @@ body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot
    semibold sender and a dot in the accent; read mail is regular and not
    dimmed. */
 body[data-phone] #rows { margin: 0; padding: 0; list-style: none; }
-body[data-phone] li.row { position: relative; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+body[data-phone] li.row { position: relative; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
 body[data-phone] li.row.pressing { background: var(--selection); }
 /* A row a write takes away, as its gap closes (shell.js mark). */
 body[data-phone] li.row[data-leaving] { box-sizing: border-box; overflow: hidden; pointer-events: none; }
@@ -60,6 +60,7 @@ body[data-phone] li.row[data-leaving] { box-sizing: border-box; overflow: hidden
 body[data-phone] li.row > .acts { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 body[data-phone] li.row:has(> .acts:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 body[data-phone] li.row > a {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas: "authors count date" "subject subject subject" "snip snip snip" "why why why";
@@ -73,7 +74,7 @@ body[data-phone] li.row > a {
 }
 body[data-phone] li.row > a:active { background: var(--selection); }
 body[data-phone] li.row::after { content: ""; position: absolute; left: 30px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
-body[data-phone] li.row.unread::before { content: ""; position: absolute; left: 10px; top: calc(9px + (var(--t-body) * var(--lh-body) - 10px) / 2); width: 10px; height: 10px; background: var(--accent); border-radius: 50%; }
+body[data-phone] li.row.unread > a::before { content: ""; position: absolute; left: 10px; top: calc(9px + (var(--t-body) * var(--lh-body) - 10px) / 2); width: 10px; height: 10px; background: var(--accent); border-radius: 50%; }
 body[data-phone] li.row .authors { grid-area: authors; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 body[data-phone] li.row.unread .authors { font-weight: 600; }
 body[data-phone] li.row .count {
@@ -109,6 +110,22 @@ body[data-phone] li.row .snip {
 body[data-phone] li.row .why { grid-area: why; margin-top: 6px; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
 body[data-phone] li.row .why.mine { color: var(--accent); }
 
+/* A swipe to archive (shell-act.js): the row, opaque, goes left over the
+   accent with the archive icon on it, which fills where letting go takes
+   the row; then it goes back, or on. */
+body[data-phone] li.row[data-swipe] { isolation: isolate; overflow: hidden; }
+body[data-phone] li.row > .ground { position: absolute; z-index: -1; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 28px; color: var(--bg); background: var(--accent); }
+body[data-phone] li.row > .ground .ico { width: 24px; height: 24px; }
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground .ico { transform: scale(1.2); }
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground .ico path { fill: currentColor; }
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground .ico path:last-child { stroke: var(--accent); }
+body[data-phone] li.row[data-swipe] > a { background: var(--bg); will-change: transform; }
+body[data-phone] main[data-sections] li.row[data-swipe][data-sec=now] > a { background: var(--card); }
+@media (prefers-reduced-motion: no-preference) {
+  body[data-phone] li.row > .ground .ico { transition: transform 120ms; }
+  body[data-phone] li.row:is([data-swipe=back], [data-swipe=gone]) > a { transition: transform 200ms ease-out; }
+}
+
 /* A section: its name as a heading, Now's bell in the accent. */
 body[data-phone] li.sec { display: flex; align-items: center; gap: 7px; padding: 24px 16px 6px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; }
 body[data-phone] #rows > li.sec:first-child { padding-top: 10px; }
@@ -121,7 +138,7 @@ body[data-phone] li.sec[data-sec=now] .ico path:first-child { fill: currentColor
 body[data-phone] main[data-sections] li.row[data-sec=now] { margin: 10px 14px 0; overflow: hidden; background: var(--card); border-radius: var(--r-card); box-shadow: var(--lift); }
 body[data-phone] main[data-sections] li.row[data-sec=now] > a { padding: 13px 16px 14px 34px; }
 body[data-phone] main[data-sections] li.row[data-sec=now]::after { display: none; }
-body[data-phone] main[data-sections] li.row[data-sec=now].unread::before { left: 14px; top: calc(13px + (var(--t-body) * var(--lh-body) - 10px) / 2); }
+body[data-phone] main[data-sections] li.row[data-sec=now].unread > a::before { left: 14px; top: calc(13px + (var(--t-body) * var(--lh-body) - 10px) / 2); }
 body[data-phone] main[data-sections] li.row[data-sec=now] + li.sec { padding-top: 30px; }
 
 /* Later and Noise, folded into one inset card under the rows. */

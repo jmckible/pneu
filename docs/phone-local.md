@@ -2019,3 +2019,38 @@ was checked by breaking it.
 - Back to a shell that was dropped is a cut, not a slide: the rows come
   from the store after the page is first shown. Brought back whole, it
   slides.
+
+## As built: 3c
+
+Swipe to archive, to the contract above.
+
+- **One press.** touch.js's `Press` takes the widths of the page and of
+  the row as it goes down (`room`), and without them, as on the online
+  lists, is what it was. With them a finger that leaves the slop to the
+  left swipes; `swipes` and `letsGo` are the two decisions, each pure.
+  The speed at the lift is over the last 100ms, by the events' own times,
+  so a finger that stopped before it lifted doesn't flick. `hold` takes
+  the swipe's four callbacks and ends one for whatever ends a press, and
+  on the shell for a `touchcancel` too.
+- **One Archive.** Letting go calls the sheet's `pick('archive')` with the
+  row the finger went down on, so what it sends, its refusals and their
+  words, its mark and its Undo are the sheet's.
+- **The row** is its link, moved by `transform` alone over a span with the
+  set's archive icon, which `[data-swipe]` fills past the limit. The
+  unread dot is the link's now, so that it goes along. A row that goes
+  back takes 200ms (none under Reduce Motion) and holds the page until it
+  is there (`swiped`, in `holding`); the rows being drawn anew, the page
+  hiding and an Erase have it back at once.
+- **Clicks.** A swipe's own click is swallowed however the swipe ended, by
+  the pointer that made it; the next press on a row ends that, so the next
+  tap's never is.
+- `TestShellTextOnly` pins the statements that set a style by their whole
+  text, and the node harness's elements take no other property or value.
+
+Tests. `web/touch.test.js` has the decisions, `web/shell.test.js` each rule
+and interleaving, each checked by breaking it. `TestShellWorkerBrowser`
+swipes with the engine's own touches in both engines: short of the limit,
+past it with its Undo, and up the page, which scrolls. WebKitGTK's driver
+gives the view GTK's touch events, so the checks with a finger down that
+only Chromium ran (a new build, a redraw and a retire, each waiting for
+the lift) run there too.

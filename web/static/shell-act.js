@@ -1,7 +1,7 @@
 // The local inbox's actions (docs/phone-local.md, "Step 3: the
-// contract"): a held row's sheet and the attention chooser, the writes
-// they send, the toast with its Undo, the floating controls with their
-// two sheets, and the server's event stream. It
+// contract"): a held row's sheet, a row's swipe and the attention
+// chooser, the writes they send, the toast with its Undo, the floating
+// controls with their two sheets, and the server's event stream. It
 // draws no row and reads no copy: shell.js hands it, at an admitted
 // launch's show, what is drawn and whether it may act (page), and takes
 // back what holds a redraw (start). Nothing here runs before that, and
@@ -35,6 +35,8 @@ var pneuAct = (function () {
   // How long a Sync asked for is said to be checking with no word of its
   // end.
   var SYNC_MS = 60000;
+  // How long a swiped row takes to go back, shell.css's transition.
+  var BACK_MS = 200;
 
   var CHANGED = 'The list changed: nothing done';
   var ERASED = "This phone's copy was erased: reopen pneu to act on mail.";
@@ -386,19 +388,27 @@ var pneuAct = (function () {
         },
       });
     }
+    // standing is the row li is, while it still stands; null for one being
+    // taken away.
+    function standing(li) {
+      var x = dead ? null : page.rows().filter(function (r) { return r.li === li; })[0];
+      return x && page.stands(x.row) ? x.row : null;
+    }
     function openOn(li) {
-      if (dead) return;
-      var x = page.rows().filter(function (r) { return r.li === li; })[0];
-      if (x && page.stands(x.row)) openSheet(x.row, li);
+      var row = standing(li);
+      if (row) openSheet(row, li);
     }
 
+    // pick does act to row, as the sheet's item and the swipe ask: true
+    // once its write is asked for.
     function pick(act, row, li) {
-      if (dead || refuses(row)) return;
-      if (act === 'attention') { choose(row, li); return; }
+      if (dead || refuses(row)) return false;
+      if (act === 'attention') { choose(row, li); return false; }
       var args = tri.tagArgs(act, { account: row.account, threadIds: encoded(row.ids.concat(row.rest)), msgids: encoded(row.ids) }, 'row', true);
-      if (args.refuse) { flash(args.refuse, 'error'); return; }
+      if (args.refuse) { flash(args.refuse, 'error'); return false; }
       write('/tag', tri.body(act, args), row, function (r) { return { unread: r.unread, flagged: r.flagged }; }, markOf(row, act), tri.verb(act),
         function (resp, subject) { return touch.doneText(tri.label(act), subject); });
+      return true;
     }
 
     function choose(row, li) {
@@ -424,7 +434,54 @@ var pneuAct = (function () {
       });
     }
 
-    touch.hold(page.els.rows, 'li.row', openOn);
+    // swiped is the row a finger is taking left, or one on its way back:
+    // {row, li, link, ground (what it uncovers), timer}. It holds the page
+    // until it is back where it was (home). One that is taken is the
+    // mark's from then on, and the rows drawn next are new ones.
+    var swiped = null;
+    function home() {
+      var s = swiped;
+      if (!s) return;
+      swiped = null;
+      clearTimeout(s.timer);
+      s.ground.remove();
+      s.li.removeAttribute('data-swipe');
+      s.link.style.transform = '';
+      page.ease();
+    }
+    var press = touch.hold(page.els.rows, 'li.row', openOn, {
+      room: function (li) { return { page: window.innerWidth, row: standing(li) ? li.offsetWidth : 0 }; },
+      start: function (li) {
+        home();
+        var ground = document.createElement('span');
+        ground.setAttribute('class', 'ground');
+        ground.appendChild(touch.icon('archive'));
+        swiped = { row: standing(li), li: li, link: li.children[0], ground: ground, timer: 0 };
+        li.appendChild(ground);
+      },
+      move: function (far, past) {
+        swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');
+        swiped.link.style.transform = 'translateX(' + far + 'px)';
+      },
+      end: function (go) {
+        var s = swiped;
+        if (go && pick('archive', s.row, s.li)) {
+          swiped = null;
+          s.li.setAttribute('data-swipe', 'gone');
+          s.link.style.transform = 'translateX(-100%)';
+          return;
+        }
+        s.li.setAttribute('data-swipe', 'back');
+        s.link.style.transform = 'translateX(0)';
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) home();
+        else s.timer = setTimeout(home, BACK_MS);
+      },
+    });
+    // letGo ends a press or a swipe as nothing, the row back at once.
+    function letGo() {
+      press.cancel();
+      home();
+    }
 
     // ---- the floating controls ------------------------------------------------------
 
@@ -603,7 +660,7 @@ var pneuAct = (function () {
     // stream is resume.js's, made once the page has been shown.
     var stream = null;
     return {
-      holding: function () { return !!sheet || touch.active() || attn.active() || views.open || find.open; },
+      holding: function () { return !!sheet || !!swiped || touch.active() || attn.active() || views.open || find.open; },
       // syncing is what a Sync tapped is checking: null for nothing, its
       // accounts, or none named while its answer is out.
       syncing: function () { return still().length > 0 ? left.map(function (x) { return x.name; }) : asking ? [] : null; },
@@ -611,6 +668,7 @@ var pneuAct = (function () {
       // hold's sheet opens from for whoever can only click (VoiceOver, a
       // keyboard), never drawn, as the online rows do.
       drawn: function () {
+        letGo();
         page.rows().forEach(function (x) {
           var b = document.createElement('button');
           b.setAttribute('type', 'button');
@@ -632,7 +690,10 @@ var pneuAct = (function () {
         stream = resume.create({ open: open, close: function (es) { es.close(); }, hello: function () { page.checkIn(); }, back: askSync }, document.visibilityState !== 'visible');
         stream.start();
       },
-      away: function () { if (stream) stream.pagehide(); },
+      away: function () {
+        letGo();
+        if (stream) stream.pagehide();
+      },
       // leaving: the page is going, to a thread with from its handoff, in
       // the place of was, what it had left for one before. stayed: it is
       // still here, so what it left is taken back.
@@ -655,6 +716,7 @@ var pneuAct = (function () {
       // chooser close, and no row acts from here on (cannot).
       erased: function () {
         muted = true;
+        letGo();
         if (sheet) sheet.open.close();
         attn.cancel();
         if (said && !said.bare) quiet();

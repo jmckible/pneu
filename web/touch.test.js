@@ -231,3 +231,117 @@ test('on the shell\'s document it waits to be started: no storage read, no pager
   shell.T.start();
   assert.deepEqual(shell.did, want);
 });
+
+// ---- the swipe (docs/phone-local.md "Swipe (3c)") ------------------------------
+
+// draw runs a press from (x, y) over the points [dx, dy, ms since the one
+// before] and lifts it lift ms after the last, at the same place: what it
+// ended as. room is the page's and the row's widths.
+function draw(points, { x = 300, y = 100, room = { page: 390, row: 390 }, lift = 8, due = false } = {}) {
+  const p = new T.Press();
+  let at = 1000, cx = x;
+  p.down(1, x, y, room);
+  for (const [dx, dy, ms] of points) {
+    at += ms;
+    cx = x + dx;
+    if (p.move(1, cx, y + dy, at)) return 'nothing';
+  }
+  if (due) return p.due() ? 'hold' : 'no hold';
+  return p.up(1, 5000, cx, at + lift);
+}
+const SLOW = 400; // between two points: no flick
+
+test('a finger that leaves the slop swipes when it goes left, half as far again across as down', () => {
+  const way = (dx, dy) => draw([[dx, dy, 16]]);
+  assert.equal(way(-30, 0), 'back');
+  assert.equal(way(-30, 20), 'back', 'at the angle');
+  assert.equal(way(-30, -20), 'back', 'up as down');
+  assert.equal(way(-30, 21), 'nothing', 'past it');
+  assert.equal(way(30, 0), 'nothing', 'right');
+  assert.equal(way(0, 30), 'nothing', 'down');
+  assert.equal(way(-T.SLOP_PX, 0), 'tap', 'inside the slop');
+  assert.equal(way(-T.SLOP_PX - 1, 0), 'back', 'just out of it');
+  // Decided once: a swipe that then goes down or right is still one, and a
+  // finger that went down first is never one.
+  assert.equal(draw([[-30, 0, 16], [-40, 200, 16], [20, 200, SLOW]]), 'back');
+  assert.equal(draw([[0, 30, 16], [-200, 30, 16]]), 'nothing');
+  // Without room, the online lists' press, it ends as it always has.
+  assert.equal(draw([[-30, 0, 16]], { room: null }), 'nothing');
+  assert.equal(draw([[-30, 0, 16]], { room: { page: 390, row: 0 } }), 'nothing', 'a row that takes none');
+});
+
+test('a press that starts within 24px of either edge is never a swipe', () => {
+  for (const [x, how] of [[24, 'nothing'], [25, 'back'], [365, 'back'], [366, 'nothing'], [2, 'nothing'], [389, 'nothing']]) {
+    assert.equal(draw([[-30, 0, 16]], { x }), how, String(x));
+  }
+  // It is still a tap or a hold.
+  assert.equal(draw([], { x: 2 }), 'tap');
+  assert.equal(draw([], { x: 2, due: true }), 'hold');
+});
+
+test('letting go takes the row past 40% of its width, or on a flick past 64px', () => {
+  const to = (dx, row = 390) => draw([[-30, 0, 16], [dx, 0, SLOW]], { room: { page: 390, row }, lift: 200 });
+  assert.equal(to(-155), 'back');
+  assert.equal(to(-156), 'swipe');
+  assert.equal(to(-144, 362), 'back', 'of the row, not the page');
+  assert.equal(to(-145, 362), 'swipe');
+  // It is where the finger lifts that counts, not how far it had been.
+  assert.equal(draw([[-30, 0, 16], [-200, 0, SLOW], [-60, 0, SLOW]], { lift: 200 }), 'back');
+  // A flick: over the last tenth of a second, to the left, past 64px.
+  const flick = (dx, ms, lift = 0) => draw([[-20, 0, 16], [dx, 0, ms]], { lift });
+  assert.equal(flick(-70, 100), 'swipe', '0.5px a ms');
+  assert.equal(flick(-69, 100), 'back', 'slower');
+  assert.equal(flick(-64, 30), 'back', 'not past 64px');
+  assert.equal(flick(-65, 30), 'swipe');
+  assert.equal(flick(-140, 30, 101), 'back', 'a finger that had stopped');
+  assert.equal(draw([[-20, 0, 16], [-140, 0, SLOW], [-80, 0, 30]], { lift: 0 }), 'back', 'on its way right');
+  // Its first point alone says no speed.
+  assert.equal(draw([[-100, 0, 16]], { lift: 0 }), 'back');
+  assert.equal(T.letsGo(-155, 390, 0), false);
+  assert.equal(T.letsGo(-156, 390, 3), true, 'past it, whichever way it was going');
+});
+
+test('past says where letting go takes the row, as the finger goes and comes back', () => {
+  const p = new T.Press();
+  p.down(1, 300, 100, { page: 390, row: 390 });
+  assert.equal(p.past(), false);
+  for (const [x, far, past] of [[270, -30, false], [145, -155, false], [144, -156, true], [150, -150, false], [320, 0, false]]) {
+    p.move(1, x, 100, 1000);
+    assert.deepEqual([p.far, p.past()], [far, past]);
+  }
+});
+
+test('a hold that fired can\'t swipe, and a swipe can\'t hold', () => {
+  assert.equal(draw([[-30, 0, 16]], { due: true }), 'no hold');
+  const p = new T.Press();
+  p.down(1, 300, 100, { page: 390, row: 390 });
+  assert.equal(p.due(), true);
+  assert.equal(p.move(1, 100, 100, 1000), false);
+  assert.equal(p.swiping, false);
+  assert.equal(p.up(1, 1100, 100, 1100), 'hold');
+});
+
+test('a swipe\'s own click is swallowed, however it ended, and never the next tap\'s', () => {
+  const room = { page: 390, row: 390 };
+  const swiping = () => {
+    const p = new T.Press();
+    p.down(1, 300, 100, room);
+    p.move(1, 100, 100, 1000);
+    return p;
+  };
+  for (const end of [(p) => p.up(1, 1000, 100, 1500), (p) => p.up(1, 1000, 290, 1500), (p) => { p.other(2); p.up(1, 1000, 100, 1500); }, (p) => { p.end(); p.up(1, 1000, 100, 1500); }]) {
+    const p = swiping();
+    end(p);
+    assert.equal(p.swallow(1001), true);
+    assert.equal(p.swallow(1002), false);
+    const q = swiping();
+    end(q);
+    q.down(1, 300, 100, room);
+    assert.equal(q.up(1, 1100, 300, 1600), 'tap');
+    assert.equal(q.swallow(1101), false, 'the next tap');
+  }
+  const p = swiping();
+  p.other(2);
+  assert.equal(p.up(2, 1000, 50, 1500), '');
+  assert.equal(p.swallow(1001), false, 'another finger\'s');
+});

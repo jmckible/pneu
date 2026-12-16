@@ -26,7 +26,9 @@
 // awaited), loads (main-frame loads since the last navigate began),
 // fromWorker (the URLs a service worker answered since then or since the
 // last fromWorker, whichever is later),
-// touch {phase: start | end} (one finger, held until end), quit. The
+// touch {phase: start | move | end, x, y} (one finger, held until end; at
+// the shell's title without x and y, which no link covers: a tap there
+// navigates nowhere), quit. The
 // answer is {id, ok, value} or {id, ok: false, error}.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -138,11 +140,9 @@ try {
     },
     async loads() { return loads; },
     async fromWorker() { const out = fromWorker; fromWorker = []; return out; },
-    async touch({ phase }) {
-      // On the shell's title, which no link covers: a tap there
-      // navigates nowhere.
-      const p = { x: 195, y: 24 };
-      await must('Input.dispatchTouchEvent', { type: phase === 'start' ? 'touchStart' : 'touchEnd', touchPoints: phase === 'start' ? [p] : [] });
+    async touch({ phase, x = 195, y = 24 }) {
+      const type = { start: 'touchStart', move: 'touchMove', end: 'touchEnd' }[phase];
+      await must('Input.dispatchTouchEvent', { type, touchPoints: phase === 'end' ? [] : [{ x, y }] });
     },
   };
 

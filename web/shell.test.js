@@ -686,7 +686,7 @@ const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 
 // on an element (shell-list.js's rows and folds, shell.js's own
 // elements) and on the root. A class is made of the list's names alone.
 const CLASSES = ['row', 'unread', 'flagged', 'attach', 'sec', 'nm', 'authors', 'count', 'date', 'subject', 'snip', 'why', 'mine', 'who', 'n', 'sr-only',
-  'acts', 'pressing'];
+  'acts', 'pressing', 'ground'];
 const ATTRS = {
   class: (v) => v.split(' ').every((c) => CLASSES.includes(c)) || ['', 'show', 'show error', 'msg', 'undo'].includes(v),
   'data-sec': (v) => ['now', 'today'].includes(v),
@@ -698,10 +698,13 @@ const ATTRS = {
   'data-sections': (v) => v === '',
   'data-empty': (v) => v === '',
   'data-leaving': (v) => v === '',
+  'data-swipe': (v) => ['on', 'past', 'back', 'gone'].includes(v),
   type: (v) => v === 'button',
   'aria-label': (v) => v === 'Actions',
   'aria-hidden': (v) => v === 'true', // attn.js's, on an icon it cloned
 };
+// The one style property the scripts may set, and the values it may take.
+const STYLES = { transform: (v) => v === '' || /^translateX\((0|-100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) };
 const ROOT_ATTRS = {
   'data-admitted': (v) => v === '',
   'data-checkin': (v) => v === 'current',
@@ -846,6 +849,7 @@ function launch(st, opts = {}) {
   };
   const win = {
     scrollY: 0,
+    innerWidth: 390,
     addEventListener(t, f) { (winOn[t] ||= []).push(f); },
     removeEventListener(t, f) { winOn[t] = (winOn[t] || []).filter((x) => x !== f); },
     // With no rows the page is no longer than the window.
@@ -882,7 +886,16 @@ function launch(st, opts = {}) {
       this.top = false;
       this.animations = [];
       this.offsetHeight = 80;
+      this.offsetWidth = 390;
+      this.styles = {};
     }
+    get style() {
+      return new Proxy(this.styles, {
+        get(o, k) { misuse(Object.hasOwn(STYLES, k), 'style.' + String(k) + ' read'); return o[k] ?? ''; },
+        set(o, k, v) { misuse(Object.hasOwn(STYLES, k) && STYLES[k](v), 'style.' + String(k) + ' set to ' + v); o[k] = v; return true; },
+      });
+    }
+    set style(v) { misuse(false, 'style set'); }
     setAttribute(k, v) {
       misuse(typeof k === 'string' && Object.hasOwn(ATTRS, k), 'setAttribute ' + k);
       misuse(ATTRS[k](String(v)), 'setAttribute ' + k + ' to ' + JSON.stringify(String(v)));
@@ -958,7 +971,8 @@ function launch(st, opts = {}) {
     addEventListener(t, f, capture) { (this.on[t] ||= []).push({ f, capture: capture === true }); }
     // dispatch runs ev's listeners from the top down to this element,
     // then back up, until one stops it; a click's from the window's
-    // (capturing, as the one there is) to the document's.
+    // (capturing, as the one there is) to the document's, a pointerdown's
+    // from the document's (capturing too).
     dispatch(type, over = {}) {
       const ev = {
         type, target: this, detail: 0, stopped: false, defaultPrevented: false,
@@ -968,6 +982,7 @@ function launch(st, opts = {}) {
       const up = [];
       for (let e = this; e; e = e.parent) up.push(e);
       if (type === 'click') fire(winOn.click, ev);
+      if (type === 'pointerdown') fire(docOn.pointerdown, ev);
       for (const [capture, path] of [[true, up.slice().reverse()], [false, up]]) {
         for (const e of path) {
           if (ev.stopped) return ev;
@@ -988,7 +1003,7 @@ function launch(st, opts = {}) {
       return out;
     }
   }
-  for (const p of ['href', 'src', 'action', 'formAction', 'srcdoc', 'ping', 'target', 'title', 'id', 'style', 'dataset', 'className']) {
+  for (const p of ['href', 'src', 'action', 'formAction', 'srcdoc', 'ping', 'target', 'title', 'id', 'dataset', 'className']) {
     Object.defineProperty(El.prototype, p, {
       get() { return misuse(false, p + ' read'); },
       set(v) { misuse(false, p + ' set'); },
@@ -1344,13 +1359,42 @@ function launch(st, opts = {}) {
   L.press = (e) => {
     L.touch('touchstart', 1);
     const at = { pointerId: 1, clientX: 50, clientY: 50, button: 0 };
-    fire(docOn.pointerdown, at);
     e.dispatch('pointerdown', at);
   };
   L.lift = (e) => {
     e.dispatch('pointerup', { pointerId: 1, clientX: 50, clientY: 50 });
     L.touch('touchend', 0);
     return e.isConnected ? e.dispatch('click', { detail: 1 }) : null;
+  };
+  // A finger on the row of that subject (or on an li, or with none on the
+  // page), as the engine gives its events: down at (x, y), to each point,
+  // and up, with the click a browser may still send.
+  L.down = (on, x = 300, y = 100, id = 1) => {
+    const li = L.finger = typeof on === 'string' ? L.row(on) : on;
+    L.fingers = (id === 1 ? 0 : L.fingers) + 1;
+    L.at = { pointerId: id, clientX: x, clientY: y, button: 0 };
+    const ev = { ...L.at, timeStamp: st.clock };
+    if (li) li.children[0].dispatch('pointerdown', ev);
+    else fire(docOn.pointerdown, ev);
+    L.touch('touchstart', L.fingers);
+  };
+  L.to = (x, y = L.at.clientY, ms = 16) => {
+    st.clock += ms;
+    Object.assign(L.at, { clientX: x, clientY: y });
+    if (L.finger) L.finger.children[0].dispatch('pointermove', { ...L.at, timeStamp: st.clock });
+  };
+  L.up = (click = false) => {
+    const a = L.finger && L.finger.children[0];
+    if (a) a.dispatch('pointerup', { ...L.at, timeStamp: st.clock });
+    L.fingers = 0;
+    L.touch('touchend', 0);
+    return click && a ? a.dispatch('click', { detail: 1 }) : null;
+  };
+  // swiped is how the row of an li stands: its state, where its link is,
+  // and whether the ground is under it; null for one at rest.
+  L.swiped = (li) => {
+    const how = li.getAttribute('data-swipe'), t = li.children[0].styles.transform || '', g = li.children.filter((e) => e.getAttribute('class') === 'ground').length;
+    return how === null && t === '' && g === 0 ? null : [how, t, g];
   };
   L.hold = async (subject) => {
     const li = L.row(subject);
@@ -6902,4 +6946,320 @@ test('a record is known older only while what it is older than is drawn or waits
   L.hello();
   await flush();
   assert.deepEqual(L.subjects(), ALL);
+});
+
+// ---- the swipe (docs/phone-local.md "As built: 3c") ------------------------------
+
+// swipe is a finger that takes the row of subject (or an li) left by px in
+// steps, slowly; its lift is the test's.
+const swipe = (L, on, px) => {
+  L.down(on);
+  L.to(300 - px / 2);
+  L.to(300 - px, 100, 400);
+};
+const L_TOO_MANY = require('./static/triage.js').TOO_MANY;
+const tags = (L) => sent(L).filter((s) => !s.startsWith('/sync'));
+const rest = (L, li) => assert.equal(L.swiped(li), null);
+
+test('a row follows a finger that swipes it, fills at the limit, and let go past it is the sheet\'s Archive', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  L.down(DINNER);
+  assert.equal(li.getAttribute('class').includes('pressing'), true);
+  L.to(292);
+  rest(L, li);
+  L.to(250);
+  assert.deepEqual(L.swiped(li), ['on', 'translateX(-50px)', 1]);
+  assert.equal(li.getAttribute('class').includes('pressing'), false);
+  assert.deepEqual(li.children[2].children.map((e) => e.getAttribute('data-ico')), ['archive']);
+  L.to(145, 100, 400);
+  assert.deepEqual(L.swiped(li), ['on', 'translateX(-155px)', 1]);
+  L.to(144);
+  assert.deepEqual(L.swiped(li), ['past', 'translateX(-156px)', 1]);
+  L.to(200);
+  assert.deepEqual(L.swiped(li), ['on', 'translateX(-100px)', 1]);
+  L.to(120, 100, 400);
+  assert.deepEqual(tags(L), [], 'nothing is sent before the lift');
+  const held = holdPost(st);
+  L.up();
+  assert.deepEqual(L.swiped(li), ['gone', 'translateX(-100%)', 1]);
+  assert.equal(li.hasAttribute('data-leaving'), true);
+  await flush();
+  assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER]);
+  await advance(st, 200);
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+  await held.go();
+  assert.equal(L.toast(), 'Archived: Dinner Friday? | Undo');
+  assert.deepEqual(JSON.parse(st.session.get('pneu:undo')), [{ id: 'ab1', action: 'archive', account: 'personal', thread: '0000000000000a1b', prev: { unread: true, flagged: true },
+    at: st.clock, epoch: 'e1', gen: 2 }]);
+  L.undo();
+  await flush();
+  assert.deepEqual([L.toast(), L.subjects()], ['Undid archive', ALL]);
+  rest(L, L.row(DINNER));
+  assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER, '/tag action=undo&id=ab1']);
+});
+
+test('let go short of the limit the row goes back, and holds the page until it is', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  swipe(L, DINNER, 150);
+  st.change((d) => { d.rows[1].subject = 'one'; });
+  L.hello();
+  await flush();
+  L.up();
+  assert.deepEqual(L.swiped(li), ['back', 'translateX(0)', 1]);
+  await advance(st, 199);
+  assert.deepEqual([L.row(DINNER) === li, L.subjects()[1]], [true, BUILD], 'redrawn under a row going back');
+  await advance(st, 1);
+  rest(L, li);
+  assert.equal(L.subjects()[1], 'one');
+  assert.deepEqual([tags(L), L.toast(), L.moves], [[], null, []]);
+  // At once under Reduce Motion, but for the lift's own moment.
+  st.reduce = true;
+  const now = L.row(DINNER);
+  swipe(L, DINNER, 150);
+  L.up();
+  rest(L, now);
+  // And a flick is a swipe, though short.
+  L.down(DINNER);
+  L.to(285);
+  L.to(230);
+  L.up();
+  await flush();
+  assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER]);
+});
+
+test('the limit is of the row\'s own width, and another row swiped has the one before it back at once', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const first = L.row(DINNER), li = L.row(BUILD);
+  li.offsetWidth = 362;
+  swipe(L, DINNER, 100);
+  L.up();
+  assert.equal(L.swiped(first)[0], 'back');
+  await advance(st, 120);
+  swipe(L, BUILD, 144);
+  rest(L, first);
+  assert.equal(L.swiped(li)[0], 'on');
+  L.to(155);
+  assert.equal(L.swiped(li)[0], 'past');
+  await advance(st, 300);
+  assert.deepEqual(L.swiped(li), ['past', 'translateX(-145px)', 1], 'the first one\'s end ended it');
+});
+
+test('a swiped row that can\'t act goes back, and the toast says why in the sheet\'s words', async () => {
+  const swiped = async (st, L, subject) => {
+    const li = L.row(subject);
+    swipe(L, subject, 200);
+    L.up();
+    assert.deepEqual(L.swiped(li), ['back', 'translateX(0)', 1]);
+    const said = L.toast();
+    await advance(st, 200);
+    rest(L, li);
+    assert.deepEqual([tags(L), L.subjects()], [[], ALL]);
+    return said;
+  };
+  let st = acting();
+  let L = await launched(st);
+  assert.equal(await swiped(st, L, MANY), '! ' + L_TOO_MANY);
+  st = acting({ idb: new Map([['reset', M], ['copy', rec(goodText(), NOW - 60000)]]) });
+  const d = deferred(), server = st.server;
+  st.server = (s, url, init) => (url === '/phone/checkin' ? d.promise.then(() => 'throw') : server(s, url, init));
+  L = await launched(st);
+  assert.equal(await swiped(st, L, DINNER), '! Checking with the server…');
+  d.resolve();
+  await flush();
+  assert.equal(await swiped(st, L, DINNER), '! Not checked with the server: it needs a connection.');
+  // While the page is leaving.
+  st = acting();
+  L = await launched(st);
+  L.tapRow(BUILD);
+  await flush();
+  assert.equal(await swiped(st, L, DINNER), '! ' + OPENING);
+});
+
+test('a swipe goes behind the write that is out, and one that a check-in answered under still archives', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const held = holdPost(st);
+  await L.act(BUILD, 'Star');
+  await advance(st, 300);
+  swipe(L, DINNER, 200);
+  L.up();
+  await advance(st, 300);
+  assert.deepEqual(tags(L).length, 1);
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+  await held.go();
+  assert.deepEqual(tags(L)[1], '/tag ' + ARCHIVE_DINNER);
+
+  const st2 = acting();
+  const K = await launched(st2);
+  const li = K.row(DINNER);
+  K.down(DINNER);
+  K.to(250);
+  st2.change((d) => { d.rows[1].subject = 'one'; });
+  K.hello();
+  await flush();
+  assert.deepEqual([K.row(DINNER) === li, K.swiped(li)[1]], [true, 'translateX(-50px)'], 'redrawn under a swipe');
+  K.to(100, 100, 400);
+  K.up();
+  await flush();
+  assert.deepEqual(tags(K), ['/tag ' + ARCHIVE_DINNER]);
+  await advance(st2, 5000);
+  assert.deepEqual(K.subjects(), ['one', MANY, OLD], 'the server\'s rows after it');
+});
+
+test('a write the server refuses brings a swiped row back where it was', async () => {
+  const st = acting();
+  st.hooks.post = (url) => (url === '/tag' ? tagBody({ ok: false, error: 'notmuch failed' }) : undefined);
+  const L = await launched(st);
+  swipe(L, DINNER, 200);
+  L.up();
+  await advance(st, 300);
+  assert.deepEqual([L.toast(), L.subjects()], ['! Archive failed: notmuch failed', ALL]);
+  rest(L, L.row(DINNER));
+});
+
+test('a row archives once: one on its way out takes no gesture', async () => {
+  for (const reduce of [false, true]) {
+    const st = acting({ reduce });
+    const L = await launched(st);
+    const li = L.row(DINNER);
+    swipe(L, DINNER, 200);
+    L.up();
+    assert.equal(L.row(DINNER), li, 'still there, for the moment');
+    const was = L.swiped(li);
+    swipe(L, li, 200);
+    assert.deepEqual(L.swiped(li), was);
+    L.up();
+    await advance(st, 300);
+    assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER]);
+    assert.deepEqual(L.toast(), 'Archived: Dinner Friday? | Undo');
+  }
+});
+
+test('whatever ends a swipe puts the row back with nothing done, and its lift and click do nothing', async () => {
+  const ends = {
+    touchcancel: (L) => L.touch('touchcancel', 0),
+    pointercancel: (L) => L.finger.children[0].dispatch('pointercancel', { ...L.at }),
+    'a scroll': (L) => L.scroll(5),
+    'a second finger on the page': (L) => { const f = L.finger; L.down(null, 50, 600, 2); L.finger = f; L.at.pointerId = 1; },
+    'a second finger on a row': (L) => { const f = L.finger; L.down(MANY, 200, 600, 2); L.finger = f; L.at.pointerId = 1; },
+    'the page hidden': (L) => L.hide(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const st = acting();
+    const L = await launched(st);
+    const li = L.row(DINNER);
+    swipe(L, DINNER, 200);
+    assert.equal(L.swiped(li)[0], 'past', name);
+    end(L);
+    if (name === 'the page hidden') rest(L, li);
+    else assert.deepEqual(L.swiped(li), ['back', 'translateX(0)', 1], name);
+    L.to(90);
+    assert.notEqual((L.swiped(li) || [])[0], 'past', name + ': taken up again');
+    L.up(true);
+    if (name === 'the page hidden') L.show();
+    await advance(st, 300);
+    rest(L, li);
+    assert.deepEqual([tags(L), L.moves, L.dialog(), L.toast(), L.subjects()], [[], [], null, null, ALL], name);
+    // And the next finger is free.
+    swipe(L, DINNER, 200);
+    L.up();
+    await flush();
+    assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER], name);
+  }
+});
+
+test('a retire, an Erase and the rows going away end a swipe with nothing done', async () => {
+  // A retire: its one move waits for the finger.
+  let st = acting();
+  let L = await launched(st);
+  let li = L.row(DINNER);
+  swipe(L, DINNER, 200);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  rest(L, li);
+  assert.deepEqual(L.moves, []);
+  L.up(true);
+  await flush();
+  assert.deepEqual([tags(L), L.moves], [[], ['replace /']]);
+  // An Erase that fails, whose rows stay.
+  st = acting();
+  L = await launched(st);
+  li = L.row(DINNER);
+  st.hooks.tx = (mode) => (mode === 'readwrite' ? 'abort' : undefined);
+  swipe(L, DINNER, 200);
+  L.click('erase');
+  L.click('erase-yes');
+  rest(L, li);
+  L.up();
+  await advance(st, 300);
+  assert.deepEqual([tags(L), L.subjects()], [[], ALL]);
+  swipe(L, DINNER, 200);
+  L.up();
+  assert.equal(L.toast(), "! This phone's copy was erased: reopen pneu to act on mail.");
+  // The rows gone under it: another window's erase.
+  st = acting();
+  L = await launched(st);
+  li = L.row(DINNER);
+  swipe(L, DINNER, 200);
+  await eraseElsewhere(st, st.snap);
+  st.server = () => 'throw';
+  L.hello();
+  await flush();
+  assert.deepEqual(L.subjects(), []);
+  rest(L, li);
+  L.up(true);
+  await advance(st, 300);
+  assert.deepEqual(tags(L), []);
+});
+
+test('a tap after a swipe is a tap: only the swipe\'s own click is swallowed', async () => {
+  const st = acting();
+  const L = await launched(st);
+  swipe(L, DINNER, 100);
+  L.up(true);
+  await advance(st, 300);
+  assert.deepEqual(L.moves, []);
+  L.down(DINNER);
+  L.up(true);
+  await flush();
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+});
+
+test('a hold that opened its sheet doesn\'t swipe, and a swipe held still opens none', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  L.down(DINNER);
+  await advance(st, 500);
+  assert.equal(L.sheet().title, DINNER);
+  L.to(100);
+  rest(L, li);
+  L.up(true);
+  L.tap('Cancel');
+  await flush();
+  L.down(DINNER);
+  L.to(280);
+  await advance(st, 2000);
+  assert.equal(L.dialog(), null);
+  L.up();
+  await advance(st, 300);
+  assert.deepEqual([tags(L), L.moves], [[], []]);
+});
+
+test('a new worker\'s reload waits for a swiped row to be back', async () => {
+  const st = acting();
+  const L = await launched(st);
+  swipe(L, DINNER, 100);
+  L.controllerchange();
+  L.up();
+  await advance(st, 199);
+  assert.deepEqual(L.moves, []);
+  await advance(st, 1);
+  assert.deepEqual(L.moves, ['reload']);
 });

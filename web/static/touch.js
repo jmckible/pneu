@@ -11,6 +11,10 @@
 // opened: the finger still down from the hold lifts over it, and that
 // lift must neither pick an item nor count as a tap outside.
 //
+// The local inbox's rows also take a swipe left (docs/phone-local.md
+// "Swipe (3c)"): the same press, which is a tap, a hold, a swipe or
+// nothing, decided once. A list that gives hold no swipe has none.
+//
 // The pure half (Press, rowActions, threadMore, levelIcon, doneText)
 // runs under node (web/touch.test.js); app.js wires the rest to the
 // page, as it does attn.js's chooser.
@@ -37,58 +41,121 @@
   var SLOP_PX = 10;
   var CLICK_GUARD_MS = 800;
 
+  // A swipe: how many times as far across as down a finger leaves the
+  // slop (ACROSS), and how near the page's edge it may not have come down
+  // (EDGE_PX: iOS's back and forward start there). Letting go takes the
+  // row past LET_PART of its width, or past FLICK_PX at FLICK_SPEED (px a
+  // ms) or more, over the last FLICK_MS.
+  var ACROSS = 1.5, EDGE_PX = 24;
+  var LET_PART = 0.4, FLICK_PX = 64, FLICK_SPEED = 0.5, FLICK_MS = 100;
+
+  function swipes(dx, dy) { return dx < 0 && -dx >= ACROSS * Math.abs(dy); }
+  // letsGo: a row of width, far to the left (px, negative) with the finger
+  // at speed, is taken when it is let go.
+  function letsGo(far, width, speed) {
+    return -far >= LET_PART * width || -far > FLICK_PX && -speed >= FLICK_SPEED;
+  }
+
   // Press is one finger on a row, from down to its end: the hold fires
   // when HOLD_MS have passed (the caller's timer: one clock) with the
   // finger still down within SLOP_PX; a move past it, a cancel (the
   // browser took the touch for a scroll) or a lift before then ends it
   // as nothing. Only the pointer that went down is followed; a second
   // finger ends it. Times are ms, positions px.
+  //
+  // With room given to down, a finger that leaves the slop to the left
+  // swipes instead: far is how far it has taken the row, until the lift or
+  // the press's end. It can't hold from then on, nor swipe once it has.
   function Press() {
     this.on = false;
     this.fired = false;
+    this.swiping = false;
+    this.far = 0;
+    this.width = 0;   // the row's, 0 when this press can't swipe
+    this.trail = [];  // where the swipe was lately: [{x, at}]
+    this.spent = null; // a pointer whose swipe was ended before its lift
     this.id = null;
     this.x = 0;
     this.y = 0;
-    this.guard = -1; // when the last hold lifted: its click is swallowed
+    this.guard = -1; // when the last hold or swipe lifted: its click is swallowed
   }
 
   // down starts a press; a second finger while one is down ends both.
-  Press.prototype.down = function (id, x, y) {
+  // room is {page, row}, the widths of the page and of a row that may be
+  // swiped (0: not this one), where rows are.
+  Press.prototype.down = function (id, x, y, room) {
     if (this.on) { this.end(); return false; }
     this.on = true;
     this.fired = false;
+    this.width = 0;
+    this.spent = null;
+    if (room) {
+      this.guard = -1; // a click from here on is this press's
+      if (x > EDGE_PX && x < room.page - EDGE_PX) this.width = room.row;
+    }
     this.id = id;
     this.x = x;
     this.y = y;
     return true;
   };
 
-  // move reports whether it ended the press: the finger left the slop.
-  Press.prototype.move = function (id, x, y) {
+  // move reports whether it ended the press: the finger left the slop,
+  // and not to swipe. at is the event's own time.
+  Press.prototype.move = function (id, x, y, at) {
     if (!this.on || id !== this.id || this.fired) return false;
     var dx = x - this.x, dy = y - this.y;
-    if (dx * dx + dy * dy <= SLOP_PX * SLOP_PX) return false;
-    this.end();
-    return true;
+    if (!this.swiping) {
+      if (dx * dx + dy * dy <= SLOP_PX * SLOP_PX) return false;
+      if (!(this.width > 0) || !swipes(dx, dy)) {
+        this.end();
+        return true;
+      }
+      this.swiping = true;
+      this.trail = [];
+    }
+    this.track(x, at);
+    return false;
   };
+
+  Press.prototype.track = function (x, at) {
+    this.far = Math.min(0, x - this.x);
+    this.trail = this.trail.filter(function (p) { return at - p.at <= FLICK_MS; });
+    this.trail.push({ x: x, at: at });
+  };
+
+  // past: let go of here, with the finger still, the row is taken.
+  Press.prototype.past = function () { return this.swiping && letsGo(this.far, this.width, 0); };
 
   // due is the hold's timer: it reports, once, that the hold fires,
   // if the press is still on.
   Press.prototype.due = function () {
-    if (!this.on || this.fired) return false;
+    if (!this.on || this.fired || this.swiping) return false;
     this.fired = true;
     return true;
   };
 
-  // up is the finger lifting: 'hold' when the hold fired (its click is
-  // swallowed for CLICK_GUARD_MS), else 'tap' (the row's own click goes
-  // on), or '' for a pointer this press isn't following.
-  Press.prototype.up = function (id, t) {
+  // up is the finger lifting, at x and the event's own time at: 'hold'
+  // when the hold fired, 'swipe' when it takes the row, 'back' when a
+  // swipe doesn't (the click of each is swallowed for CLICK_GUARD_MS),
+  // else 'tap' (the row's own click goes on), or '' for a pointer this
+  // press isn't following.
+  Press.prototype.up = function (id, t, x, at) {
+    if (!this.on && this.spent !== null && id === this.spent) {
+      this.spent = null;
+      this.guard = t;
+      return '';
+    }
     if (!this.on || id !== this.id) return '';
-    var held = this.fired;
+    var how = this.fired ? 'hold' : 'tap';
+    if (this.swiping) {
+      this.track(x, at);
+      var from = this.trail[0];
+      how = letsGo(this.far, this.width, at > from.at ? (x - from.x) / (at - from.at) : 0) ? 'swipe' : 'back';
+    }
     this.end();
-    if (held) this.guard = t;
-    return held ? 'hold' : 'tap';
+    this.spent = null;
+    if (how !== 'tap') this.guard = t;
+    return how;
   };
 
   // other is another pointer going down anywhere on the page: it ends
@@ -101,11 +168,13 @@
 
   // end ends the press as nothing: a cancel, a scroll, a second finger.
   Press.prototype.end = function () {
+    if (this.swiping) this.spent = this.id;
+    this.swiping = false;
     this.on = false;
     this.id = null;
   };
 
-  // swallow reports whether a click at t is the lift of a hold.
+  // swallow reports whether a click at t is the lift of a hold or a swipe.
   Press.prototype.swallow = function (t) {
     if (this.guard < 0 || t - this.guard > CLICK_GUARD_MS) return false;
     this.guard = -1;
@@ -233,7 +302,7 @@
   }
 
   var T = {
-    HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, Press: Press,
+    HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy,
@@ -370,9 +439,15 @@
   // click its lift may produce is swallowed. The browser's own long
   // press (a context menu, selection) is the CSS's to suppress
   // (app.css, -webkit-touch-callout and user-select) and contextmenu's.
-  function hold(box, sel, onHold) {
+  //
+  // swipe, when given, has each also take a swipe left: room(el) is
+  // Press.down's, start(el) as one begins, move(far, past) as it goes,
+  // and end(go) once, go true for a lift that takes the row; anything
+  // else that ends it is end(false). cancel, on what hold returns, ends a
+  // press or a swipe as nothing.
+  function hold(box, sel, onHold, swipe) {
     var p = new Press();
-    var target = null, timer = 0;
+    var target = null, timer = 0, moving = false;
     // While a press is pending the whole page is watched: a second finger
     // anywhere (the bar, the other edge) or a scroll, however it started,
     // ends it. Taken off again at its end, so a list drawn again leaves
@@ -385,6 +460,12 @@
       var f = on ? 'addEventListener' : 'removeEventListener';
       document[f]('pointerdown', second, true);
       window[f]('scroll', end, { capture: true, passive: true });
+      if (swipe) window[f]('touchcancel', end, { capture: true, passive: true });
+    }
+    function swiped(go) {
+      if (!moving) return;
+      moving = false;
+      swipe.end(go);
     }
     function stop() {
       clearTimeout(timer);
@@ -392,6 +473,7 @@
       if (target) target.classList.remove('pressing');
       target = null;
       watch(false);
+      swiped(false);
     }
     function end() { p.end(); stop(); }
     box.addEventListener('pointerdown', function (e) {
@@ -400,7 +482,7 @@
       if (e === ended) return;
       var t = e.target && e.target.closest ? e.target.closest(sel) : null;
       if (!t || !box.contains(t) || e.button > 0) { end(); return; }
-      if (!p.down(e.pointerId, e.clientX, e.clientY)) { stop(); return; }
+      if (!p.down(e.pointerId, e.clientX, e.clientY, swipe && swipe.room(t))) { stop(); return; }
       stop();
       target = t;
       t.classList.add('pressing');
@@ -413,9 +495,21 @@
         onHold(held);
       }, HOLD_MS);
     });
-    box.addEventListener('pointermove', function (e) { if (p.move(e.pointerId, e.clientX, e.clientY)) stop(); });
+    box.addEventListener('pointermove', function (e) {
+      if (p.move(e.pointerId, e.clientX, e.clientY, e.timeStamp)) { stop(); return; }
+      if (!p.swiping || e.pointerId !== p.id) return;
+      if (!moving) {
+        moving = true;
+        target.classList.remove('pressing');
+        swipe.start(target);
+      }
+      swipe.move(p.far, p.past());
+    });
     box.addEventListener('pointerup', function (e) {
-      if (p.up(e.pointerId, Date.now())) stop();
+      var how = p.up(e.pointerId, Date.now(), e.clientX, e.timeStamp);
+      if (!how) return;
+      if (how === 'swipe') swiped(true);
+      stop();
     });
     box.addEventListener('pointercancel', function (e) { if (e.pointerId === p.id) end(); });
     box.addEventListener('pointerleave', function (e) { if (e.pointerId === p.id) end(); });
@@ -428,6 +522,7 @@
       e.preventDefault();
       e.stopImmediatePropagation();
     }, true);
+    return { cancel: end };
   }
 
   // armed wires dialog d's taps: act(e) runs for a click whose press went

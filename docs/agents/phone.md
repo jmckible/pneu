@@ -371,14 +371,20 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   elements, icons cloned from shell.html's `#icons` template, and puts
   them on the page in one step; rows that won't build change nothing
   drawn. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
-  `document.write` in any of its own scripts, no URL or style set as a property,
+  `document.write` in any of its own scripts, no URL set as a property, no style but a
+  `transform` by a pinned statement,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
   list asks for no thread, body or part. Every way off the page (a row,
   a fold, a view, a search, a new worker's reload) is `move()`, which
   waits for a write out, an Erase and an open sheet and asks for the page
   with a HEAD first when the connection is in doubt; a second way out is
-  a bug (docs/phone-local.md "As built: 3b"). From then until the page has
+  a bug (docs/phone-local.md "As built: 3b"). A swipe left on a row is the
+  sheet's Archive, through the same `pick`, never a second way to
+  `/tag`. touch.js's `Press` decides once what a finger on a row is (tap,
+  hold, swipe or nothing); only the shell gives `hold` a swipe, and a
+  swipe holds the page until its row is back (docs/phone-local.md "As
+  built: 3c"). From a way off the page being taken until the page has
   gone or stayed (`going`: ten seconds, or a return to the front) no
   write, Erase or reload starts, but a newer tap may. `/phone/app/` is
   only ever a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
@@ -400,8 +406,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   seconds. An Erase stops no write already asked for, nor the toast's
   Undo, but from its tap no toast says mail's words. An Undo crosses a
   new worker's reload in `pneu:flash`, without the subject. Nothing is
-  redrawn while a finger (or the click its lift may bring), a sheet, the
-  chooser, the erase question or a leaving row holds the page. A page never shown opens no stream, asks for no sync and
+  redrawn while a finger (or the click its lift may bring), a swiped row
+  on its way back, a sheet, the chooser, the erase question or a leaving
+  row holds the page. A page never shown opens no stream, asks for no sync and
   takes no toast. The shell's document stays mail-free and the same
   bytes for every phone.
   The

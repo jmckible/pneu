@@ -21,20 +21,24 @@ A request is {id, op, ...}: standalone {on} (navigator.standalone true in
 every new document, before its scripts, or not), navigate {url} (answers
 at the main frame's next finished load), eval {js} (an expression,
 awaited), loads (finished main-frame loads since the last navigate
-began), quit. touch and fromWorker are Chromium's alone: this engine
-answers them as unsupported, and the test records that part as skipped.
+began), touch {phase: start | move | end, x, y} (one finger, as the .mjs
+has it), quit. fromWorker is Chromium's alone: this engine answers it as
+unsupported, and the test records that part as skipped.
 """
 
+import ctypes
 import json
 import os
 import sys
+import time
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 gi.require_version("Soup", "3.0")
-from gi.repository import GLib, Gtk, Soup, WebKit2  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Soup, WebKit2  # noqa: E402
 
 origin, cookie, data_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 
@@ -120,6 +124,8 @@ def load_failed(v, event, uri, error):
 
 view.connect("load-changed", load_changed)
 view.connect("load-failed", load_failed)
+# A finger held opens the engine's menu, which would take every touch after.
+view.connect("context-menu", lambda *_: True)
 view.connect("web-process-terminated", lambda v, why: (out({"ok": False, "error": "web process ended: %s" % why}), Gtk.main_quit()))
 
 
@@ -145,6 +151,32 @@ def evaluated(v, res, rid):
         answer(rid, error="eval: " + str(e))
 
 
+# touch gives the view a finger as GTK gives it one from a touch screen:
+# the engine makes the touch and pointer events of it, and the scroll. A
+# touch's sequence can't be set from Python, and WebKit takes none for no
+# finger, so it is written where GdkEventTouch keeps it.
+SEQUENCE = 56
+PHASES = {"start": Gdk.EventType.TOUCH_BEGIN, "move": Gdk.EventType.TOUCH_UPDATE, "end": Gdk.EventType.TOUCH_END}
+finger = {"x": 195, "y": 24}
+
+
+def touch(req):
+    finger.update({k: req[k] for k in ("x", "y") if k in req})
+    e = Gdk.Event.new(PHASES[req["phase"]])
+    e.touch.window = view.get_window()
+    e.touch.send_event = 1
+    e.touch.time = int(time.monotonic() * 1000) & 0xFFFFFFFF
+    e.touch.x = e.touch.x_root = finger["x"]
+    e.touch.y = e.touch.y_root = finger["y"]
+    e.set_device(Gdk.Display.get_default().get_default_seat().get_pointer())
+    ctypes.c_void_p.from_address(hash(e) + SEQUENCE).value = 1
+    if hash(e.get_event_sequence()) != 1:
+        raise RuntimeError("GdkEventTouch isn't laid out as expected")
+    Gtk.main_do_event(e)
+    if req["phase"] == "end":
+        finger.update(x=195, y=24)
+
+
 def handle(req):
     rid, op = req.get("id"), req.get("op")
     if op == "standalone":
@@ -165,7 +197,13 @@ def handle(req):
     elif op == "quit":
         answer(rid)
         Gtk.main_quit()
-    elif op in ("touch", "fromWorker"):
+    elif op == "touch":
+        try:
+            touch(req)
+            answer(rid)
+        except Exception as e:  # the test records the part as skipped
+            answer(rid, error="touch: " + str(e))
+    elif op == "fromWorker":
         answer(rid, error="unsupported in WebKitGTK")
     else:
         answer(rid, error="no op %s" % op)

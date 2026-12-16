@@ -199,11 +199,19 @@ func TestShellTextOnly(t *testing.T) {
 			"b.setAttribute('type', 'button')",
 			"b.setAttribute('class', 'undo')",
 			"page.els.status.setAttribute('class', kind === 'error' ? 'show error' : 'show')",
+			"ground.setAttribute('class', 'ground')",
+			"swiped.li.setAttribute('data-swipe', past ? 'past' : 'on')",
+			"s.li.setAttribute('data-swipe', 'gone')",
+			"s.li.setAttribute('data-swipe', 'back')",
 			"b.setAttribute('type', 'button')",
 			"b.setAttribute('class', 'acts')",
 			"b.setAttribute('aria-label', 'Actions')",
 		},
 	}
+	// The one style a script sets: where a swiped row's link is, by a
+	// number of px from the finger or a literal.
+	moves := []string{"s.link.style.transform = '';", "swiped.link.style.transform = 'translateX(' + far + 'px)';",
+		"s.link.style.transform = 'translateX(-100%)';", "s.link.style.transform = 'translateX(0)';"}
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
 	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty"}
@@ -226,6 +234,14 @@ func TestShellTextOnly(t *testing.T) {
 				// An undo entry's action, read; a form's would be written,
 				// which propWrite finds.
 				said = strings.NewReplacer("resp.action,", "", "e.action", "").Replace(src)
+			}
+			if name == "shell-act.js" && sink == "style" {
+				for _, m := range moves {
+					if strings.Count(said, m) != 1 {
+						t.Errorf("shell-act.js says %q %d times", m, strings.Count(said, m))
+					}
+					said = strings.Replace(said, m, "", 1)
+				}
 			}
 			if strings.Contains(said, sink) {
 				t.Errorf("%s says %q", name, sink)
@@ -256,11 +272,11 @@ func TestShellTextOnly(t *testing.T) {
 			t.Errorf("%s sets\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	// shell-act.js makes a span and two buttons of its own, and its words
-	// go in as text.
+	// shell-act.js makes two spans and two buttons of its own, and its
+	// words go in as text.
 	raw, _ := webStatic("shell-act.js")
 	src := string(raw)
-	if strings.Count(src, "createElement(") != 3 || strings.Count(src, "createElement('span')") != 1 || strings.Count(src, "createElement('button')") != 2 ||
+	if strings.Count(src, "createElement(") != 4 || strings.Count(src, "createElement('span')") != 2 || strings.Count(src, "createElement('button')") != 2 ||
 		strings.Count(src, ".textContent = ") != 2 {
 		t.Error("shell-act.js makes other elements")
 	}

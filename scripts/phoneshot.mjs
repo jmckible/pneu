@@ -6,7 +6,8 @@
 //
 // shots.json is a list of {name, path, size: "WxH", scheme: "light" |
 // "dark", steps}; a step is {wait: ms}, {tap: selector}, {hold: selector}
-// (a touch held 700ms), {scroll: px} or {js: expression}. A shot's init
+// (a touch held 700ms), {drag: selector, by: [dx, dy]} (a finger down on
+// it and taken that far, still down as the shot is made), {scroll: px} or {js: expression}. A shot's init
 // is a script run in each new document ahead of the page's own (a
 // stand-in for a browser API headless Chromium lacks). Each shot
 // writes <outdir>/<name>.png. PROFILE is a throwaway profile directory,
@@ -92,6 +93,12 @@ try {
       if (st.wait) await sleep(st.wait);
       else if (st.tap) { const p = await center(st.tap); await touch('touchStart', p); await sleep(60); await touch('touchEnd', p); await sleep(400); }
       else if (st.hold) { const p = await center(st.hold); await touch('touchStart', p); await sleep(700); await touch('touchEnd', p); await sleep(400); }
+      else if (st.drag) {
+        const p = await center(st.drag);
+        await touch('touchStart', p);
+        for (let i = 1; i <= 10; i++) { await sleep(16); await touch('touchMove', { x: p.x + st.by[0] * i / 10, y: p.y + st.by[1] * i / 10 }); }
+        await sleep(300);
+      }
       else if (st.scroll) { await evaluate(`window.scrollBy(0, ${Number(st.scroll)})`); await sleep(300); }
       else if (st.js) { const v = await evaluate(st.js); if (v !== undefined) console.log(s.name + ':', JSON.stringify(v)); }
     }
@@ -99,6 +106,7 @@ try {
     const r = await send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(`${outdir}/${s.name}.png`, Buffer.from(r.result.data, 'base64'));
     console.log(`${outdir}/${s.name}.png`);
+    if ((s.steps || []).some((st) => st.drag)) await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
   }
   sock.close();
 } finally { chrome.kill(); }

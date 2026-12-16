@@ -582,8 +582,10 @@ away closes its gap. A tap on a row slides to its thread, whose Back and
 Archive come back to this list, and the floating controls are as drawn
 above: the views button, the search capsule and Sync, the page fading
 out under them and the toast over them (docs/phone-local.md "As built:
-3b"). Not built, for the rest of step 3: swipe to archive and pull to
-sync (3c).
+3b"). A swipe left on a row archives it: the row goes with the finger
+over the accent, whose archive icon fills where letting go takes the row
+(docs/phone-local.md "As built: 3c"). Not built, for the rest of step 3:
+pull to sync.
 
 ## Where it lands
 
