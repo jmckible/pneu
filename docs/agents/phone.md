@@ -382,8 +382,14 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a bug (docs/phone-local.md "As built: 3b"). A swipe left on a row is the
   sheet's Archive, through the same `pick`, never a second way to
   `/tag`. touch.js's `Press` decides once what a finger on a row is (tap,
-  hold, swipe or nothing); only the shell gives `hold` a swipe, and a
-  swipe holds the page until its row is back. A pull is the Sync
+  hold, swipe or nothing); only the shell gives `hold` a swipe, and only
+  there does it count the page's touches: a gesture has one finger, alone
+  from its down to its lift, always ends once the last finger is off, and
+  swallows the click of its own pointer alone. A swipe holds the page until
+  its row is back; a row let go past the limit is out of sight and takes
+  nothing until rows are drawn again. Neither gesture is taken on an erased
+  shell or a hidden page, nor a pull while the page leaves or under a
+  sheet. A pull is the Sync
   button's own function, read from a negative `scrollY` and never from a
   scroll prevented, and holds the page until it is back
   (docs/phone-local.md "As built: 3c"). From a way off the page being taken until the page has

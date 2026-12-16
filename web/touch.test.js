@@ -345,3 +345,176 @@ test('a swipe\'s own click is swallowed, however it ended, and never the next ta
   assert.equal(p.up(2, 1000, 50, 1500), '');
   assert.equal(p.swallow(1001), false, 'another finger\'s');
 });
+
+test('a click is swallowed by its pointer: not another finger\'s, whichever came when', () => {
+  const room = { page: 390, row: 390 };
+  const swiped = () => {
+    const p = new T.Press();
+    p.down(1, 300, 100, room);
+    p.move(1, 200, 100, 1000);
+    p.up(1, 1000, 290, 1400);
+    return p;
+  };
+  // Another finger's press, down or lifted, doesn't take the guard, and
+  // its click isn't the swipe's.
+  let p = swiped();
+  p.down(2, 300, 200, room);
+  assert.equal(p.swallow(1100, 1), true, 'late, with another finger down');
+  assert.equal(p.swallow(1100, 1), false, 'once');
+  p = swiped();
+  p.down(2, 300, 200, room);
+  assert.equal(p.up(2, 1100, 300, 1500), 'tap');
+  assert.equal(p.swallow(1101, 2), false, 'the tap\'s own');
+  assert.equal(p.swallow(1102, 1), true);
+  // Two swipes, each its own.
+  p = swiped();
+  p.down(2, 300, 200, room);
+  p.move(2, 200, 200, 1500);
+  p.up(2, 1200, 290, 1900);
+  assert.deepEqual([p.swallow(1201, 1), p.swallow(1202, 2), p.swallow(1203, 2)], [true, true, false]);
+  // A tap's that comes late, after another finger has swiped.
+  p = new T.Press();
+  p.down(2, 300, 200, room);
+  p.up(2, 900, 300, 900);
+  p.lifted(900);
+  p.down(1, 300, 100, room);
+  p.move(1, 200, 100, 1000);
+  p.up(1, 1000, 290, 1400);
+  assert.deepEqual([p.swallow(1001, 2), p.swallow(1002, 1)], [false, true]);
+  // A click that names no pointer, or none that lifted here (an engine that
+  // gives them all the mouse's), is the last lifted's.
+  for (const none of [undefined, 77]) {
+    p = swiped();
+    p.down(2, 300, 200, room);
+    assert.equal(p.swallow(1100, none), true);
+    p = swiped();
+    p.down(2, 300, 200, room);
+    p.up(2, 1100, 300, 1500);
+    assert.equal(p.swallow(1101, none), false);
+  }
+  // The same pointer down again starts anew.
+  p = swiped();
+  p.down(1, 300, 100, room);
+  p.end();
+  p.up(1, 1100, 300, 1500);
+  assert.equal(p.swallow(1101, 1), false);
+  // Each for its time, from its own lift: a swipe ended before it, and one
+  // whose lift was never heard of, from when the page had no finger.
+  p = swiped();
+  assert.equal(p.swallow(1001 + T.CLICK_GUARD_MS, 1), false);
+  for (const lift of [(q) => q.up(1, 9000, 200, 9000), (q) => q.lifted(9000)]) {
+    p = new T.Press();
+    p.down(1, 300, 100, room);
+    p.move(1, 200, 100, 1000);
+    p.end();
+    lift(p);
+    p.lifted(9500);
+    assert.equal(p.swallow(9001 + T.CLICK_GUARD_MS, 1), false);
+    p.down(2, 300, 100, room);
+    p.up(2, 8000, 300, 8000);
+    p.down(1, 300, 100, room);
+    p.move(1, 200, 100, 1000);
+    p.end();
+    lift(p);
+    assert.equal(p.swallow(9000 + T.CLICK_GUARD_MS, 77), true);
+  }
+});
+
+test('the online lists\' hold swallows the next click within its guard, whatever came between', () => {
+  const p = new T.Press();
+  p.down(1, 0, 0);
+  p.due();
+  p.up(1, 1000);
+  assert.equal(p.down(2, 0, 0), true);
+  assert.equal(p.up(2, 1100), 'tap');
+  assert.equal(p.swallow(1200, 2), true);
+  assert.equal(p.swallow(1201, 1), false);
+});
+
+test('a flick\'s speed is over the whole last 100ms, the time at rest in it included', () => {
+  // Out 100px, still for 450ms, then 10px back and out again as it lifts.
+  assert.equal(draw([[-100, 0, 16], [-90, 0, 458], [-100, 0, 8]], { lift: 2 }), 'back');
+  assert.equal(draw([[-20, 0, 16], [-100, 0, 16], [-40, 0, 458], [-105, 0, 16]], { lift: 0 }), 'back');
+  // From a rest, a real one.
+  assert.equal(draw([[-20, 0, 16], [-50, 0, 416], [-90, 0, 16], [-130, 0, 16]], { lift: 4 }), 'swipe');
+  assert.equal(draw([[-20, 0, 16], [-45, 0, 416], [-69, 0, 16]], { lift: 4 }), 'back', '49px in the 100ms, however fast');
+  assert.equal(draw([[-20, 0, 16], [-45, 0, 416], [-70, 0, 16]], { lift: 4 }), 'swipe', '50px');
+});
+
+// held is touch.js's hold on a stand-in page of two rows, with a swipe or
+// without: the events it listens for on the window, and what it called.
+function held(swipe) {
+  const on = { window: {}, document: {}, box: {} }, did = [], all = new Set();
+  const target = (name) => ({
+    addEventListener(t, f) { (on[name][t] ||= []).push(f); all.add(name + ' ' + t); },
+    removeEventListener(t, f) { on[name][t] = (on[name][t] || []).filter((x) => x !== f); },
+  });
+  const win = { ...target('window'), Pneu: { triage: require('./static/triage.js') } };
+  const document = { ...target('document'), documentElement: { hasAttribute: (n) => n === 'data-shell' } };
+  let timers = [], n = 0;
+  const later = (f, ms) => { timers.push({ id: ++n, f, ms }); return n; };
+  vm.runInNewContext('(function () {\n' + fs.readFileSync(path.join(__dirname, 'static', 'touch.js'), 'utf8') + '\n}).call(win)',
+    { win, document, window: win, setTimeout: later, clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); }, Date });
+  const row = { classList: { add() {}, remove() {} }, closest() { return row; } };
+  const box = { ...target('box'), contains: (e) => e === row };
+  win.Pneu.touch.hold(box, 'li.row', () => did.push('hold'), swipe && {
+    room: () => ({ page: 390, row: 390 }), start: () => { did.push('start'); return true; }, move() {}, end: (go) => did.push('end ' + go),
+  });
+  const fire = (name, t, e) => (on[name][t] || []).slice().forEach((f) => f(e));
+  return {
+    did, all,
+    pointer(t, x, at, id = 1) {
+      const e = { pointerId: id, clientX: x, clientY: 100, button: 0, timeStamp: at, target: row };
+      if (t === 'pointerdown') fire('document', t, e);
+      fire('box', t, e);
+    },
+    touch: (t, k) => fire('window', t, { touches: { length: k } }),
+    soon() { const due = timers.filter((t) => !(t.ms > 0)); timers = timers.filter((t) => t.ms > 0); due.forEach((t) => t.f()); },
+  };
+}
+
+test('only a list with a swipe counts the page\'s fingers: the online ones listen for no touch', () => {
+  const plain = held(false), swiping = held(true);
+  for (const h of [plain, swiping]) {
+    h.pointer('pointerdown', 300, 1000);
+    h.pointer('pointermove', 250, 1016);
+    h.pointer('pointerup', 250, 1400);
+  }
+  const touches = (h) => [...h.all].filter((t) => t.includes(' touch')).sort();
+  assert.deepEqual(touches(plain), []);
+  assert.deepEqual(touches(swiping), ['window touchcancel', 'window touchend', 'window touchstart']);
+  assert.deepEqual([plain.did, swiping.did], [[], ['start', 'end false']]);
+});
+
+test('the last finger off the page ends a press whose own end hasn\'t come, once that has had its turn', () => {
+  const start = () => {
+    const h = held(true);
+    h.pointer('pointerdown', 300, 1000);
+    h.touch('touchstart', 1);
+    h.pointer('pointermove', 100, 1016);
+    return h;
+  };
+  let h = start();
+  h.touch('touchend', 1);
+  h.soon();
+  assert.deepEqual(h.did, ['start'], 'a finger is still down');
+  h.touch('touchend', 0);
+  assert.deepEqual(h.did, ['start']);
+  h.soon();
+  assert.deepEqual(h.did, ['start', 'end false']);
+  h = start();
+  h.touch('touchend', 0);
+  h.pointer('pointerup', 100, 1500);
+  h.soon();
+  assert.deepEqual(h.did, ['start', 'end true']);
+  // The next press, before that turn has passed, is its own.
+  h = start();
+  h.touch('touchend', 0);
+  h.pointer('pointerdown', 300, 2000, 2);
+  h.touch('touchstart', 1);
+  h.pointer('pointermove', 100, 2016, 2);
+  h.soon();
+  assert.deepEqual(h.did, ['start', 'end false', 'start']);
+  h.pointer('pointerup', 100, 2500, 2);
+  assert.deepEqual(h.did, ['start', 'end false', 'start', 'end true']);
+});

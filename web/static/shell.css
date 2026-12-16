@@ -119,9 +119,10 @@ body[data-phone] li.row .why.mine { color: var(--accent); }
 
 /* A swipe to archive (shell-act.js): the row, opaque, goes left over the
    accent with the archive icon on it, which fills where letting go takes
-   the row; then it goes back, or on. */
+   the row; then it goes back, or on. A touch on what is bared is the
+   row's, never the ground's, which can go from under it. */
 body[data-phone] li.row[data-swipe] { isolation: isolate; overflow: hidden; }
-body[data-phone] li.row > .ground { position: absolute; z-index: -1; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 28px; color: var(--bg); background: var(--accent); }
+body[data-phone] li.row > .ground { position: absolute; z-index: -1; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 28px; color: var(--bg); background: var(--accent); pointer-events: none; }
 body[data-phone] li.row > .ground .ico { width: 24px; height: 24px; }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground .ico { transform: scale(1.2); }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground .ico path { fill: currentColor; }

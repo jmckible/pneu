@@ -202,6 +202,7 @@ func TestShellTextOnly(t *testing.T) {
 			"ground.setAttribute('class', 'ground')",
 			"swiped.li.setAttribute('data-swipe', past ? 'past' : 'on')",
 			"s.li.setAttribute('data-swipe', 'gone')",
+			"s.li.setAttribute('hidden', '')",
 			"s.li.setAttribute('data-swipe', 'back')",
 			"b.setAttribute('type', 'button')",
 			"b.setAttribute('class', 'acts')",
@@ -662,5 +663,36 @@ func TestShellControls(t *testing.T) {
 	}
 	if len(grounds) != 1 || !strings.Contains(grounds[0], glass) || !strings.Contains(grounds[0], "  box-shadow: var(--float-shadow);\n") || strings.Contains(css, "!important") {
 		t.Errorf("the controls' ground: %q", grounds)
+	}
+}
+
+// TestShellGestures: what shell.css has the swipe and the pull stand on.
+// The mark a pull draws, hidden in the document (TestPhoneShell), shows
+// only on an admitted launch; a row leaves the browser the way up and down
+// alone; and what a swipe bares takes no touch.
+func TestShellGestures(t *testing.T) {
+	b, err := webStatic("shell.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
+	var shown, ways []string
+	for _, r := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		sel := strings.TrimSpace(r[1])
+		if regexp.MustCompile(`#pull(?:[^ ]*)$|#pull\)\[hidden\]$`).MatchString(sel) && strings.Contains(r[2], "display") {
+			shown = append(shown, sel+" {"+r[2]+"}")
+		}
+		if strings.Contains(sel, "li.row") && strings.Contains(r[2], "touch-action") {
+			ways = append(ways, sel+" "+regexp.MustCompile(`touch-action: [^;]*;`).FindString(r[2]))
+		}
+	}
+	if !slices.Equal(shown, []string{"html[data-admitted] :is(main, #controls, #pull)[hidden] { display: block; }"}) {
+		t.Errorf("what shows the pull's mark: %q", shown)
+	}
+	if !slices.Equal(ways, []string{"body[data-phone] li.row touch-action: pan-y;"}) {
+		t.Errorf("the rows' touch-action: %q", ways)
+	}
+	if !regexp.MustCompile(`body\[data-phone\] li\.row > \.ground \{[^}]*pointer-events: none; \}`).MatchString(css) {
+		t.Error("the ground takes a touch")
 	}
 }

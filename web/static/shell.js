@@ -324,9 +324,10 @@
     return true;
   }
   // telling: a write's outcome is about to be said, and is the last word: a
-  // tap whose time is up by then is dropped without one.
+  // tap whose time is up by then, its HEAD out or not, is dropped without
+  // one.
   function telling() {
-    if (want && !want.out && Date.now() >= want.until) want = null;
+    if (want && Date.now() >= want.until) want = null;
   }
   function probe(w) {
     w.out = true;
@@ -396,13 +397,13 @@
 
   // tapped is every click on a link of the page: a row's goes to its
   // thread, the others' to an online list, and no other way out is left
-  // to the browser.
+  // to the browser. A tap on a row beside its link, where a swipe has bared
+  // it, is the row's.
   function tapped(e) {
-    if (e.defaultPrevented) return;
-    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a) return;
+    if (e.defaultPrevented || !e.target || !e.target.closest) return;
+    var a = e.target.closest('a[href]'), li = e.target.closest('li.row');
+    if (!a && li !== e.target) return;
     e.preventDefault();
-    var li = a.closest('li.row');
     if (li) {
       var x = items.filter(function (i) { return i.li === li; })[0], to = x && tri.threadPath(x.row.url);
       if (to) go(to, true, 'This thread needs a connection.');
@@ -539,12 +540,15 @@
 
   // ease: a hold may have ended. Looked at once the event that ended it
   // has run whole: a sheet's close comes before its pick, whose write
-  // drops what waited.
+  // drops what waited. The way out is asked for whatever still holds a
+  // redraw: move has its own holds, which are fewer.
   function ease() {
     Promise.resolve().then(function () {
-      if (held() || retiring) return;
-      if (waiting) release(waiting);
-      else if (owed) redraw();
+      if (retiring) return;
+      if (!held()) {
+        if (waiting) release(waiting);
+        else if (owed) redraw();
+      }
       move();
     });
   }
@@ -745,10 +749,14 @@
   // expire takes rows proved more than 7 days ago, or dated ahead, off
   // the screen and out of waiting, by the phone's clock alone: a store
   // that can't be read or erased keeps none of them drawn. The store's
-  // copy is erased at the next read that works.
+  // copy is erased at the next read that works. Rows that wait and are
+  // still fresh outlive those they were to replace.
   function expire(now) {
     if (waiting && !list.fresh(waiting.copy.at, now)) waiting = null;
-    if (shown && !list.fresh(shown.at, now)) clear();
+    if (!shown || list.fresh(shown.at, now)) return;
+    var w = waiting;
+    clear();
+    waiting = w;
   }
 
   // stands: the erase generation g, read now, is the one a copy read or
@@ -918,11 +926,13 @@
   // (another window stored, renewed or erased): what the store now holds
   // is drawn, proved only when its bytes are the ones the server just
   // vouched for (sum, null for none): a snapshot's once one has come,
-  // else the check-in's. Anything else, or nothing, is owed a check-in,
-  // whatever the hash adopted before.
+  // else the check-in's. Anything else drawn or waiting, or nothing, is
+  // owed a check-in, whatever the hash adopted before; rows of that sum
+  // only if one already was.
   function resettle(c, sum) {
     return load(c.ep).then(function (r) {
-      due = true;
+      var t = target();
+      if (!t || t.sum !== sum) due = true;
       if (live(c) && r.copy && r.copy.sum === sum) {
         failed = null;
         adopt(storedOf(r.copy, r.at), c, true);
@@ -1323,9 +1333,10 @@
   }
   // A page on its way out does none of it yet: what is left in hand is
   // for the document that follows. Back from having left the front, it
-  // has stayed.
+  // has stayed. Brought back but not yet in sight, a page that has retired
+  // waits until it is: its one move is asked for once a return.
   function back() {
-    if (!els) return;
+    if (!els || retiring && document.visibilityState !== 'visible') return;
     returns++;
     if (going && going.hid) stay(true);
     else move();
@@ -1461,6 +1472,7 @@
     });
     afterFrame();
     ticking();
+    move(); // what was asked for before there was a page to hold it
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
   else show();

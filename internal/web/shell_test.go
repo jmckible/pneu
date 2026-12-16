@@ -103,6 +103,7 @@ func TestPhoneShell(t *testing.T) {
 			`<script src="/phone/app/shell-act.js?v=` + files["shell-act.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>` + "\n</head>",
 		`<div id="fallback">` + "\n<p>The inbox opens from the server.</p>\n" + `<p><a href="/">Open the inbox</a></p>` + "\n</div>",
+		`<div id="pull" aria-hidden="true" hidden><svg class="mark" `,
 		`<main id="list" hidden>`,
 		`<span id="launch"></span>`,
 		`<ol id="rows"></ol>`,

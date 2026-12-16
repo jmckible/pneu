@@ -1942,7 +1942,8 @@ To a thread and Back, and the floating controls, to the contract above.
   thread outranks a reload, which waits for the page to have stayed; what
   else was held off resumes then too. A reload begins only with the page
   in sight. A retire drops every move before its own, one the browser was
-  already asked for included, and its own may begin hidden.
+  already asked for included, and its own may begin hidden: it is then
+  asked for once more when the page is back in sight.
 - **The way to a thread** leaves `pneu:from` and the toast's entry
   (`depart`) and takes both back once the page has stayed. It was only
   slow if it hides after that, so both are left again as it does, stamped
@@ -1954,12 +1955,15 @@ To a thread and Back, and the floating controls, to the contract above.
   and not only by its timer: a tap's two seconds, a HEAD's, a fetch's
   twenty, each account's sixty after a Sync. A write's answer is the
   exception: late, it still says what was done. It is the last word too: a
-  tap whose time is up by then is dropped before it is said.
+  tap whose time is up by then, its HEAD out or not, is dropped before it
+  is said.
 - **The server's latest word is one thing** (`spoken`): the check-in's
   hash, then the sum of the snapshot fetched after it. Rows that aren't it
   are proved no more, and while it isn't adopted a check-in is due, though
-  the hash had matched. The record known to be older than what was shown
-  (`older`) is so only while bytes newer than it are drawn or wait.
+  the hash had matched; rows it has proved are owed none, though another
+  window changed the store meanwhile. The record known to be older than what was shown
+  (`older`) is so only while bytes newer than it are drawn or wait, and
+  fresh ones that wait outlive the 7 days of those drawn.
 - **Back's scroll** is put back after the line and the Erase button are
   drawn, since they give the page its height; a touch, a wheel or a key
   first wins over it.
@@ -2024,14 +2028,25 @@ was checked by breaking it.
 
 Swipe to archive and pull to sync, to the contract above.
 
+- **One finger, alone on the page** from its down to its lift: a
+  `touchstart` that reports more ends the gesture, whichever finger came
+  first and wherever it landed. And a gesture always ends: with the last
+  finger off the page, what is left of one is a cancel, once the pointer's
+  own event has had its turn. On the shell alone; the online lists count
+  no touches.
 - **One press.** touch.js's `Press` takes the widths of the page and of
   the row as it goes down (`room`), and without them, as on the online
   lists, is what it was. With them a finger that leaves the slop to the
   left swipes; `swipes` and `letsGo` are the two decisions, each pure.
-  The speed at the lift is over the last 100ms, by the events' own times,
-  so a finger that stopped before it lifted doesn't flick. `hold` takes
-  the swipe's four callbacks and ends one for whatever ends a press, and
-  on the shell for a `touchcancel` too.
+  The speed at the lift is over the whole of the last 100ms, by the
+  events' own times, with the time at rest in it: a finger that stopped
+  before it lifted doesn't flick, nor one that rested and then moved back
+  and forth. `hold` takes the swipe's four callbacks and ends one for
+  whatever ends a press.
+- **Where there is none.** A swipe begins only on a row that still stands
+  (an archive by a key under the finger leaves nothing to swipe), and
+  neither it nor a pull on an erased shell or a page not in sight. A row
+  that stands and can't act is swiped, goes back, and the toast says why.
 - **One Archive.** Letting go calls the sheet's `pick('archive')` with the
   row the finger went down on, so what it sends, its refusals and their
   words, its mark and its Undo are the sheet's.
@@ -2041,14 +2056,24 @@ Swipe to archive and pull to sync, to the contract above.
   back takes 200ms (none under Reduce Motion) and holds the page until it
   is there (`swiped`, in `holding`); the rows being drawn anew, the page
   hiding and an Erase have it back at once.
+  A hold ending asks for the way out as well as the redraw, whatever else
+  still holds that one. What the link bares takes no pointer: a tap there
+  is a tap on the row. One let go past the limit is out of sight from then
+  on (its gap closed, or `hidden` under Reduce Motion) and takes nothing
+  until rows are drawn again, though its write is refused.
 - **Clicks.** A swipe's own click is swallowed however the swipe ended, by
-  the pointer that made it; the next press on a row ends that, so the next
-  tap's never is.
+  the id of the pointer that made it: not another finger's, whichever came
+  when, nor a key's. WebKitGTK's clicks all name the mouse's pointer: one
+  that names no finger that lifted on the list is the last lifted's.
 - **The pull** is shell-act.js's `Pull`: the touch that starts it, the
   page's scrolls and the lift, with nothing of the DOM's. At rest is 100ms
   without a scroll. A pull has the page (`holding`) from its first px
   until the page is back at its top, or a second after the lift, so no
-  redraw or reload lands on the bounce. Crossing 72px calls `resync`, the
+  redraw or reload lands on the bounce. It begins and goes on only while a
+  tap on Sync would be taken and nothing covers the list (`pulls`): not as
+  the page leaves, with a Sync's answer still out, nor under a sheet,
+  whatever opened it. The lift looks at the distance once more, since the
+  last scroll can come after it. Crossing 72px calls `resync`, the
   button's listener, so its refusals, its line and its 60 seconds are the
   button's. A sheet opening, a swipe, a second finger, `touchcancel`, the
   page hiding, an Erase and a retire each end it and take the mark back.

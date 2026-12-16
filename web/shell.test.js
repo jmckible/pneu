@@ -4700,8 +4700,10 @@ test('a retire that waits for a finger moves when the page hides, or comes back,
   assertRetired(st, L);
 
   // A browser drops a move made as the page hides; one brought back whole
-  // makes it again.
+  // makes it again, once it is in sight.
   L.pageshow(true);
+  assert.deepEqual(L.moves, ['replace /']);
+  L.show();
   assert.deepEqual(L.moves, ['replace /', 'replace /']);
 
   // The minute's timer, started while the page showed, or by its return.
@@ -5414,7 +5416,7 @@ test('a row still stands only with the ids it had', async () => {
 
 test('the pick looks again at whether the row may act', () => {
   const T = require('./static/triage.js'), R = require('./static/resume.js');
-  const row = goodDoc().rows[0], li = {};
+  const row = goodDoc().rows[0], li = { getAttribute: () => null };
   let state, stands, open, asked, hold, words;
   const status = { setAttribute() {}, replaceChildren(msg) { words = msg.textContent; } };
   const was = { window: globalThis.window, document: globalThis.document };
@@ -7209,9 +7211,6 @@ test('a retire, an Erase and the rows going away end a swipe with nothing done',
   L.up();
   await advance(st, 300);
   assert.deepEqual([tags(L), L.subjects()], [[], ALL]);
-  swipe(L, DINNER, 200);
-  L.up();
-  assert.equal(L.toast(), "! This phone's copy was erased: reopen pneu to act on mail.");
   // The rows gone under it: another window's erase.
   st = acting();
   L = await launched(st);
@@ -7272,6 +7271,230 @@ test('a new worker\'s reload waits for a swiped row to be back', async () => {
   assert.deepEqual(L.moves, []);
   await advance(st, 1);
   assert.deepEqual(L.moves, ['reload']);
+});
+
+// key is a button worked by a keyboard: a click of no pointer's.
+const key = (e) => e.dispatch('click', { detail: 0 });
+const button = (L, label) => L.dialog().all((e) => e.tagName === 'BUTTON' && e.textContent === label)[0];
+
+test('a gesture has one finger, alone on the page: one already down elsewhere, or come since, and no row is swiped or held', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  L.down(null, 50, 600);
+  L.down(DINNER, 300, 100, 2);
+  L.to(200);
+  L.to(50, 100, 400);
+  rest(L, li);
+  await advance(st, 1000);
+  assert.equal(L.dialog(), null, 'nor held');
+  L.up();
+  await advance(st, 300);
+  assert.deepEqual([tags(L), L.moves], [[], []]);
+  // A hold that has opened its sheet is done: its click is still its own.
+  L.down(BUILD);
+  await advance(st, 500);
+  L.touch('touchstart', 2);
+  assert.equal(L.up(true).stopped, true);
+  L.tap('Cancel');
+  await advance(st, 300);
+  // The next finger is free.
+  swipe(L, DINNER, 200);
+  L.up();
+  await flush();
+  assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER]);
+});
+
+test('a row let go past the limit is out of sight and takes nothing until it is drawn again, though the write is refused', async () => {
+  for (const reduce of [true, false]) {
+    const st = acting({ reduce });
+    const L = await launched(st);
+    const li = L.row(DINNER);
+    st.hooks.post = (url) => (url === '/tag' ? tagBody({ ok: false, error: 'notmuch failed' }) : undefined);
+    L.click('erase'); // whose question holds the redraw
+    swipe(L, DINNER, 200);
+    L.up();
+    assert.deepEqual([li.hasAttribute('hidden'), li.hasAttribute('data-leaving')], [reduce, !reduce]);
+    await advance(st, 5000);
+    assert.equal(L.row(DINNER), li);
+    assert.deepEqual([li.hasAttribute('hidden'), li.hasAttribute('data-leaving')], [reduce, !reduce]);
+    const was = L.swiped(li);
+    swipe(L, li, 200);
+    L.up();
+    key(li.children[1]);
+    await flush();
+    assert.deepEqual([L.swiped(li), L.dialog(), tags(L).length], [was, null, 1]);
+    L.click('erase-no');
+    await advance(st, 300);
+    assert.deepEqual(L.subjects(), ALL);
+    assert.deepEqual([L.swiped(L.row(DINNER)), L.row(DINNER).hasAttribute('hidden')], [null, false]);
+  }
+});
+
+test('only the click of the pointer that swiped is swallowed, come when it may: not another finger\'s, nor a keyboard\'s', async () => {
+  // Its own, after another finger has gone down; said of its pointer or not.
+  for (const own of [{ pointerId: 1 }, { pointerId: 77 }, {}]) {
+    const st = acting();
+    const L = await launched(st);
+    const a = L.row(DINNER).children[0];
+    swipe(L, DINNER, 30);
+    L.to(300);
+    L.up();
+    L.down(BUILD, 300, 200, 2);
+    assert.equal(a.dispatch('click', { detail: 1, ...own }).defaultPrevented, true);
+    L.scroll(5);
+    L.up();
+    await advance(st, 3000);
+    assert.deepEqual(L.moves, []);
+  }
+  for (const theirs of [{ pointerId: 2 }, { pointerId: 77 }, {}]) {
+    const st = acting();
+    const L = await launched(st);
+    swipe(L, DINNER, 30);
+    L.up();
+    L.down(BUILD, 300, 200, 2);
+    L.up();
+    L.row(BUILD).children[0].dispatch('click', { detail: 1, ...theirs });
+    await advance(st, 300);
+    assert.deepEqual(L.moves, ['assign /t/work/00000000000000ff']);
+  }
+  const st = acting();
+  const L = await launched(st);
+  swipe(L, DINNER, 30);
+  L.up();
+  key(L.row(BUILD).children[1]);
+  assert.equal(L.sheet().title, BUILD);
+});
+
+test('a swipe whose lift is never heard of ends with the last finger, and holds nothing after', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  swipe(L, DINNER, 200);
+  st.change((d) => { d.rows[1].subject = 'one'; });
+  L.hello();
+  await flush();
+  L.controllerchange();
+  L.touch('touchend', 0);
+  await flush();
+  assert.deepEqual(L.swiped(li), ['back', 'translateX(0)', 1]);
+  await advance(st, 200);
+  assert.deepEqual([L.subjects()[1], L.moves, tags(L)], ['one', ['reload'], []]);
+
+  // Its lift, if it comes just after the touch's, is its lift.
+  const st2 = acting();
+  const K = await launched(st2);
+  swipe(K, DINNER, 200);
+  K.touch('touchend', 0);
+  K.finger.children[0].dispatch('pointerup', { ...K.at, timeStamp: st2.clock });
+  await flush();
+  assert.deepEqual(tags(K), ['/tag ' + ARCHIVE_DINNER]);
+
+  // A hold's as well: the next press is a press.
+  const st3 = acting();
+  const J = await launched(st3);
+  J.down(BUILD);
+  await advance(st3, 500);
+  J.touch('touchend', 0);
+  await flush();
+  J.tap('Cancel');
+  await flush();
+  swipe(J, DINNER, 200);
+  J.up();
+  await flush();
+  assert.deepEqual(tags(J), ['/tag ' + ARCHIVE_DINNER]);
+});
+
+test('a tap on a row on its way back is a tap on that row', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  swipe(L, DINNER, 100);
+  L.up();
+  await advance(st, 80);
+  // The finger is on what the link has left bare, which takes no pointer:
+  // the row itself.
+  L.down(null);
+  li.dispatch('pointerdown', { pointerId: 2, clientX: 350, clientY: 100, button: 0 });
+  li.dispatch('pointerup', { pointerId: 2, clientX: 350, clientY: 100, timeStamp: st.clock });
+  L.touch('touchend', 0);
+  assert.equal(li.dispatch('click', { detail: 1, pointerId: 2 }).defaultPrevented, true);
+  await advance(st, 300);
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+});
+
+test('the end of a swipe or a pull asks for the way out too, though something else holds the redraw', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.click('erase');
+  swipe(L, DINNER, 100);
+  L.up();
+  await advance(st, 80);
+  L.down(BUILD, 300, 200, 2);
+  L.up(true);
+  await advance(st, 119);
+  assert.deepEqual(L.moves, []);
+  await advance(st, 1);
+  assert.deepEqual(L.moves, ['assign /t/work/00000000000000ff']);
+
+  const st2 = acting();
+  const K = await launched(st2);
+  await advance(st2, 1000);
+  K.click('erase');
+  K.down(null);
+  K.page(-60);
+  K.controllerchange();
+  K.up();
+  await advance(st2, 200);
+  assert.deepEqual(K.moves, []);
+  K.page(0);
+  await flush();
+  assert.deepEqual(K.moves, ['reload']);
+});
+
+test('a swipe begins only on a row that still stands: one archived by a key under the finger is left alone', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  L.down(DINNER);
+  key(li.children[1]);
+  key(button(L, 'Archive'));
+  await flush();
+  L.to(250);
+  rest(L, li);
+  L.to(50, 100, 400);
+  L.up(true);
+  await advance(st, 300);
+  assert.deepEqual([tags(L), L.moves, L.subjects()], [['/tag ' + ARCHIVE_DINNER], [], [BUILD, MANY, OLD]]);
+  assert.equal(L.toast(), 'Archived: Dinner Friday? | Undo');
+});
+
+test('no gesture is taken on an erased shell, nor on a page not in sight; Sync is still the button\'s', async () => {
+  for (const name of ['erasing', 'a failed erase', 'hidden']) {
+    const { st, L, n } = await pulling();
+    if (name === 'hidden') L.hide();
+    else {
+      const d = deferred();
+      st.hooks.tx = (mode) => (mode !== 'readwrite' ? undefined : name === 'erasing' ? d.promise : 'abort');
+      L.click('erase');
+      L.click('erase-yes');
+      await flush();
+    }
+    const li = L.row(DINNER), was = L.toast();
+    swipe(L, DINNER, 200);
+    rest(L, li);
+    L.up(true);
+    await advance(st, 1000);
+    assert.deepEqual([tags(L), L.toast()], [[], was], name);
+    L.down(null);
+    L.page(-90);
+    assert.deepEqual([n(), L.pulled()], [0, 0], name);
+    L.up();
+    L.page(0);
+    await flush();
+    L.byId.resync.click();
+    assert.equal(n(), 1, name);
+  }
 });
 
 // ---- the pull (docs/phone-local.md "As built: 3c") -------------------------------
@@ -7567,4 +7790,198 @@ test('a finger laid on a pull\'s bounce takes it, and its time with it', async (
   await advance(st, 500);
   assert.equal(L.pulled(), 83);
   assert.equal(n(), 0);
+});
+
+test('a pull begins only while a Sync tap would be taken: not while the page is leaving, nor with one out', async () => {
+  let { st, L, n } = await pulling();
+  L.tapRow(BUILD);
+  await flush();
+  assert.equal(L.moves.length, 1);
+  await advance(st, 1000);
+  L.down(null);
+  L.page(-80);
+  assert.deepEqual([n(), L.pulled()], [0, 0]);
+  L.up();
+  L.page(0);
+  // It stayed: a pull is one again.
+  await advance(st, 10000);
+  L.down(null);
+  L.page(-80);
+  assert.deepEqual([n(), L.pulled()], [1, 100]);
+
+  ({ st, L, n } = await pulling());
+  const held = deferred();
+  st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => undefined) : undefined);
+  L.control('resync');
+  await advance(st, 1000);
+  L.down(null);
+  L.page(-80);
+  assert.deepEqual([n(), L.pulled()], [1, 0]);
+  // Nor does one go on once the button has been pressed under it.
+  ({ st, L, n } = await pulling());
+  st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => undefined) : undefined);
+  L.down(null);
+  L.page(-40);
+  L.byId.resync.click();
+  L.page(-80);
+  assert.deepEqual([n(), L.pulled()], [1, 0]);
+});
+
+test('whatever covers the list ends a pull at once, and none begins under it', async () => {
+  const covers = {
+    views: (L) => { key(L.byId['to-views']); return () => L.byId.views.close(); },
+    find: (L) => { key(L.byId['to-find']); return () => L.byId.find.close(); },
+    'a row\'s sheet': (L) => { key(L.row(DINNER).children[1]); return () => key(button(L, 'Cancel')); },
+    'the chooser': (L) => { key(L.row(DINNER).children[1]); key(button(L, 'Attention…')); return () => L.dialog().close(); },
+  };
+  for (const [name, cover] of Object.entries(covers)) {
+    const { st, L, n } = await pulling();
+    withPreview(st);
+    L.down(null);
+    L.page(-40);
+    assert.equal(L.pulled(), 56, name);
+    const close = cover(L);
+    assert.ok(L.dialog(), name);
+    assert.equal(L.pulled(), 0, name);
+    L.page(-80);
+    L.up();
+    L.page(0);
+    await advance(st, 1000);
+    L.down(null);
+    L.page(-80);
+    assert.deepEqual([n(), L.pulled()], [0, 0], name);
+    L.up();
+    L.page(0);
+    close();
+    await advance(st, 1000);
+    L.down(null);
+    L.page(-80);
+    assert.deepEqual([n(), L.pulled()], [1, 100], name);
+  }
+});
+
+test('the lift looks at the distance once more: a pull past the limit is a Sync, though its scroll comes after', async () => {
+  const { st, L, n } = await pulling();
+  L.down(null);
+  L.page(-65);
+  L.win.scrollY = -75;
+  L.up();
+  assert.deepEqual([n(), L.pulled()], [1, 100]);
+  L.page(-75);
+  L.page(-90);
+  L.page(0);
+  await flush();
+  assert.deepEqual([n(), L.pulled()], [1, 0]);
+  // Once a gesture still, and a lift is no scroll: the page is at rest.
+  await advance(st, 1000);
+  L.down(null);
+  L.page(-80);
+  L.page(-20);
+  L.win.scrollY = -80;
+  L.up();
+  assert.equal(n(), 2);
+  L.page(0);
+  await advance(st, 1000);
+  L.down(null);
+  L.up();
+  L.down(null);
+  L.page(-80);
+  assert.equal(n(), 3);
+});
+
+// ---- what the third review of 3b found ----------------------------------------------
+
+test('a write\'s outcome is the last word over a tap whose HEAD is out past its time', async () => {
+  for (const reload of [false, true]) {
+    const st = acting();
+    const L = await launched(st);
+    const write = holdPost(st);
+    await L.act(BUILD, 'Archive');
+    await advance(st, 200);
+    if (reload) L.controllerchange();
+    st.onLine = false;
+    const d = deferred(), server = st.server;
+    st.server = (s, url, init) => (init.method === 'HEAD' ? d.promise.then(() => 'throw') : server(s, url, init));
+    L.tapRow(DINNER);
+    await flush();
+    assert.deepEqual(L.heads(), [T_DINNER]);
+    st.clock += 2100;
+    await write.go();
+    d.resolve();
+    await flush();
+    if (reload) {
+      assert.deepEqual(L.moves, ['reload']);
+      assert.equal(JSON.parse(st.session.get('pneu:flash')).undo.id, 'ab1');
+    } else assert.deepEqual([L.moves, L.toast()], [[], 'Archived: ' + BUILD + ' | Undo']);
+  }
+});
+
+test('rows whose 7 days end while fresh ones wait give way to those, not to the older record', async () => {
+  const A0 = rec(elsewhereText('A'), NOW - 60000);
+  const st = acting({ idb: new Map([['reset', M], ['copy', A0]]) });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  const L = await launched(st);
+  assert.deepEqual(L.subjects(), ALL);
+  L.hide();
+  await suspended(st, 7 * DAY - 1000);
+  st.idb.set('copy', { ...A0, proved: st.clock });
+  st.change((d) => { d.rows[1].subject = 'C'; });
+  L.show();
+  L.touch('touchstart', 1);
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  offline(st);
+  await suspended(st, 2000);
+  L.touch('touchend', 0);
+  await suspended(st, 100);
+  assert.equal(L.subjects()[1], 'C');
+});
+
+test('a reload asked for before the page\'s elements exist is made once they do', async () => {
+  const st = acting();
+  const L = launch(st, { readyState: 'loading', hidden: true });
+  await flush();
+  L.controllerchange();
+  L.show();
+  await flush();
+  assert.deepEqual(L.moves, []);
+  L.loaded();
+  await flush();
+  assert.deepEqual(L.moves, ['reload']);
+});
+
+test('rows proved by the server\'s latest word are owed no check-in though another window renews the older record each time', async () => {
+  const A0 = rec(elsewhereText('A'), NOW - 60000);
+  const st = acting({ idb: new Map([['reset', M], ['copy', A0]]) });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  const L = await launched(st);
+  st.hooks.tx = undefined;
+  const server = st.server;
+  st.server = (s, url, init) => {
+    if (url === '/phone/snapshot') st.idb.set('copy', { ...A0, proved: ++st.clock });
+    return server(s, url, init);
+  };
+  const n = [L.checkins(), L.snapshots()];
+  L.hello();
+  await advance(st, 183000);
+  assert.deepEqual([L.checkins(), L.snapshots()], [n[0] + 1, n[1] + 1]);
+  assert.deepEqual([L.copy(), L.subjects()], ['proved', ALL]);
+});
+
+test('a retire\'s move begun as the page hides is asked for once more on its return', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.tapRow(DINNER);
+  L.touch('touchstart', 1);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER]);
+  L.pagehide();
+  L.hide();
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER, 'replace /']);
+  L.pageshow(true);
+  L.show();
+  await flush();
+  assert.deepEqual(L.moves, ['assign ' + T_DINNER, 'replace /', 'replace /']);
 });

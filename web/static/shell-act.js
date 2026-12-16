@@ -110,15 +110,18 @@ var pneuAct = (function () {
     this.moved = -Infinity; // when the page last scrolled
   }
   // down is a touch that starts, n fingers down with it, the page at y;
-  // free, that nothing else has the page.
+  // free, that a pull may begin.
   Pull.prototype.down = function (n, y, at, free) {
     this.end();
     this.on = free && n === 1 && y === 0 && at - this.moved >= REST_MS;
-    this.crossed = false;
   };
-  // scroll is the page at y: true once in a gesture, as it crosses PULL_PX.
+  // scroll is the page come to y, look the page found there: true once in
+  // a gesture, as it crosses PULL_PX.
   Pull.prototype.scroll = function (y, at) {
     this.moved = at;
+    return this.look(y);
+  };
+  Pull.prototype.look = function (y) {
     if (!this.on && !this.back) return false;
     this.far = Math.max(0, -y);
     if (this.far === 0) this.back = false;
@@ -131,7 +134,7 @@ var pneuAct = (function () {
     this.on = false;
   };
   Pull.prototype.end = function () {
-    this.on = this.back = false;
+    this.on = this.back = this.crossed = false;
     this.far = 0;
   };
 
@@ -434,9 +437,10 @@ var pneuAct = (function () {
       });
     }
     // standing is the row li is, while it still stands; null for one being
-    // taken away.
+    // taken away, or let go past the limit: that one is out of sight until
+    // new rows are drawn, whatever became of its write.
     function standing(li) {
-      var x = dead ? null : page.rows().filter(function (r) { return r.li === li; })[0];
+      var x = dead || li.getAttribute('data-swipe') === 'gone' ? null : page.rows().filter(function (r) { return r.li === li; })[0];
       return x && page.stands(x.row) ? x.row : null;
     }
     function openOn(li) {
@@ -482,7 +486,9 @@ var pneuAct = (function () {
     // swiped is the row a finger is taking left, or one on its way back:
     // {row, li, link, ground (what it uncovers), timer}. It holds the page
     // until it is back where it was (home). One that is taken is the
-    // mark's from then on, and the rows drawn next are new ones.
+    // mark's from then on, and the rows drawn next are new ones: until
+    // then it is out of sight, its gap closed by the mark, or at once
+    // under Reduce Motion.
     var swiped = null;
     function home() {
       var s = swiped;
@@ -494,32 +500,39 @@ var pneuAct = (function () {
       s.link.style.transform = '';
       page.ease();
     }
+    // inSight: the list is one a gesture may be made on. An Erase ends that
+    // for the load.
+    function inSight() { return !dead && !page.state().erased && document.visibilityState === 'visible'; }
     var press = touch.hold(page.els.rows, 'li.row', openOn, {
-      room: function (li) { return { page: window.innerWidth, row: standing(li) ? li.offsetWidth : 0 }; },
+      room: function (li) { return { page: window.innerWidth, row: inSight() && standing(li) ? li.offsetWidth : 0 }; },
       start: function (li) {
+        var row = standing(li);
+        if (!row || !inSight()) return false;
         home();
         unpull();
         var ground = document.createElement('span');
         ground.setAttribute('class', 'ground');
         ground.appendChild(touch.icon('archive'));
-        swiped = { row: standing(li), li: li, link: li.children[0], ground: ground, timer: 0 };
+        swiped = { row: row, li: li, link: li.children[0], ground: ground, timer: 0 };
         li.appendChild(ground);
+        return true;
       },
       move: function (far, past) {
         swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');
         swiped.link.style.transform = 'translateX(' + far + 'px)';
       },
       end: function (go) {
-        var s = swiped;
+        var s = swiped, still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (go && pick('archive', s.row, s.li)) {
           swiped = null;
           s.li.setAttribute('data-swipe', 'gone');
           s.link.style.transform = 'translateX(-100%)';
+          if (still) s.li.setAttribute('hidden', '');
           return;
         }
         s.li.setAttribute('data-swipe', 'back');
         s.link.style.transform = 'translateX(0)';
-        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) home();
+        if (still) home();
         else s.timer = setTimeout(home, BACK_MS);
       },
     });
@@ -535,6 +548,8 @@ var pneuAct = (function () {
     // whole where the pull is a Sync: the box that clips it comes up as
     // far as the mark in it goes down. Nothing here stops or makes a
     // scroll. Once the finger is up it holds the page until it is back.
+    // It begins and goes on only while a tap on Sync would be taken (its own
+    // is out once it has crossed) and nothing covers the list (pulls).
     var pull = new Pull(), clip = page.els.pull, ink = clip.children[0], lacks = 100, bounce = 0;
     function drawPull() {
       var now = 100 - Math.round(Math.min(1, pull.far / PULL_PX) * 100);
@@ -548,19 +563,28 @@ var pneuAct = (function () {
       drawPull();
       page.ease();
     }
+    function pulls() { return inSight() && !page.state().going && (!asking || pull.crossed) && !swiped && !covered(); }
+    // pulled looks at the page, by look: whether the pull has crossed.
+    function pulled(look) {
+      var back = pull.back;
+      if ((pull.on || back) && !pulls()) unpull();
+      if (look()) resync();
+      if (back && !pull.back) unpull();
+      else drawPull();
+    }
     var watched = { capture: true, passive: true };
     window.addEventListener('touchstart', function (e) {
       clearTimeout(bounce);
-      pull.down(e.touches.length, window.scrollY, Date.now(), !dead && !holding());
+      pull.end(); // and with it that the one before had crossed
+      pull.down(e.touches.length, window.scrollY, Date.now(), pulls());
       drawPull();
     }, watched);
     window.addEventListener('scroll', function () {
-      var back = pull.back;
-      if (pull.scroll(window.scrollY, Date.now())) resync();
-      if (back && !pull.back) unpull();
-      else drawPull();
+      pulled(function () { return pull.scroll(window.scrollY, Date.now()); });
     }, watched);
+    // The last of the way can come with no scroll before the lift.
     window.addEventListener('touchend', function () {
+      pulled(function () { return pull.look(window.scrollY); });
       pull.up();
       if (pull.back) bounce = setTimeout(unpull, BOUNCE_MS);
     }, watched);
@@ -583,11 +607,13 @@ var pneuAct = (function () {
     });
     page.els.toViews.addEventListener('click', function () {
       if (dead || views.open) return;
+      unpull();
       views.showModal();
       views.querySelector('[aria-current="page"]').focus({ preventScroll: true });
     });
     page.els.toFind.addEventListener('click', function () {
       if (dead || find.open) return;
+      unpull();
       find.showModal();
       words.focus();
       words.select();
@@ -741,7 +767,9 @@ var pneuAct = (function () {
       now: Date.now,
     }, SYNC_GAP);
 
-    function holding() { return !!sheet || !!swiped || pull.far > 0 || touch.active() || attn.active() || views.open || find.open; }
+    // covered: a sheet is over the list, whatever opened it.
+    function covered() { return !!sheet || touch.active() || attn.active() || views.open || find.open; }
+    function holding() { return covered() || !!swiped || pull.far > 0; }
 
     // stream is resume.js's, made once the page has been shown.
     var stream = null;

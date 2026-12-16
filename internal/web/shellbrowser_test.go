@@ -2193,7 +2193,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
   const touches = (type, n) => a.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches: Array(n) }));
   a.dispatchEvent(new PointerEvent('pointerdown', at));
   touches('touchstart', 1);
-  window.__lift = () => { a.dispatchEvent(new PointerEvent('pointerup', at)); touches('touchend', 0); a.click(); };
+  window.__lift = () => { a.dispatchEvent(new PointerEvent('pointerup', at)); touches('touchend', 0);
+    a.dispatchEvent(new PointerEvent('click', { ...at, detail: 1 })); };
   return 'ok';
 })()`, n))
 		p.until("the row's sheet", `!!document.querySelector('dialog#sheet[open]')`, 10*time.Second, func(v string) bool { return v == "true" })
@@ -2390,10 +2391,29 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			p.until(what, swipedJS, 5*time.Second, func(v string) bool { return v == `[null,0,0]` })
 		}
 		p.rig.take()
-		if !drag(p, line(300, y, -20, 0, 6)...) {
+		// The click of a tap names the pointer that made it, or the mouse's
+		// (1), which is no finger's: what tells a swipe's own from another
+		// finger's (touch.js swallow).
+		p.value(`(() => {
+  window.__ids = [];
+  window.addEventListener('pointerup', (e) => window.__ids.push(e.pointerId), { capture: true, once: true });
+  window.addEventListener('click', (e) => { e.preventDefault(); window.__ids.push(e.pointerId, e.detail); }, { capture: true, once: true });
+  return 'ok';
+})()`)
+		if !drag(p, line(300, y, 0, 0, 1)...) {
 			return
 		}
+		lift(p)
+		const named = `window.__ids.length === 3 && window.__ids[2] === 1 && (window.__ids[1] === window.__ids[0] || window.__ids[1] === 1)`
+		p.until("the tap's click", named, 5*time.Second, func(v string) bool { return v == "true" })
+		time.Sleep(200 * time.Millisecond)
+
+		drag(p, line(300, y, -20, 0, 6)...)
 		p.until("the row under the finger", swipedJS, 5*time.Second, func(v string) bool { return v == `["on",-100,1]` })
+		// What is bared takes no touch of its own: it is the row's.
+		if v := p.value(fmt.Sprintf(`document.elementFromPoint(350, %d) === document.querySelectorAll('#rows li.row')[1]`, y)); v != "true" {
+			t.Fatal("the ground is what a finger would land on")
+		}
 		// Still for longer than a flick looks back.
 		time.Sleep(200 * time.Millisecond)
 		lift(p)
