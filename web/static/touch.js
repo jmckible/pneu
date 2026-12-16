@@ -36,10 +36,13 @@
   // HOLD_MS: how long a still finger opens the row's sheet (iOS's own
   // long press is about this). SLOP_PX: how far a finger may drift and
   // still be holding, not scrolling. CLICK_GUARD_MS: how long after a
-  // hold's lift its click is still swallowed.
+  // hold's lift its click is still swallowed. LIFT_MS: how long after the
+  // last finger is off the page the rest of its lift, the pointer's own
+  // event and the click, may still come.
   var HOLD_MS = 500;
   var SLOP_PX = 10;
   var CLICK_GUARD_MS = 800;
+  var LIFT_MS = 100;
 
   // A swipe: how many times as far across as down a finger leaves the
   // slop (ACROSS), and how near the page's edge it may not have come down
@@ -67,10 +70,13 @@
   // swipes instead: far is how far it has taken the row, until the lift or
   // the press's end. It can't hold from then on, nor swipe once it has.
   //
-  // lifts are the pointers a click may be of, by id, each {at (when it
-  // lifted, null while it is down), mine (it held or swiped, however that
-  // ended: its click is swallowed)}. Without room the list tells no
-  // pointers apart, and has one entry, under '': the last hold's.
+  // lifts are those no click has answered yet, in their order, each {id
+  // (the pointer), at, mine (it held or swiped, however that ended: its
+  // click is swallowed), row (what it was on, as the caller names it)}.
+  // swept is the last pointer whose swipe ended before its lift was heard
+  // of, until it goes down again: {id, row, due (that lift is still to
+  // come)}. Without room the list tells no pointers apart, and has one
+  // lift, of '': the last hold's.
   function Press() {
     this.on = false;
     this.fired = false;
@@ -81,25 +87,28 @@
     this.id = null;
     this.x = 0;
     this.y = 0;
+    this.row = undefined;
     this.apart = false; // room was given
-    this.lifts = Object.create(null);
-    this.last = null; // the pointer that lifted last
+    this.lifts = [];
+    this.swept = null;
   }
 
   // down starts a press; a second finger while one is down ends both.
   // room is {page, row}, the widths of the page and of a row that may be
-  // swiped (0: not this one), where rows are.
-  Press.prototype.down = function (id, x, y, room) {
+  // swiped (0: not this one), where rows are, and row what it is on.
+  Press.prototype.down = function (id, x, y, room, row) {
     if (this.on) { this.end(); return false; }
     this.on = true;
     this.fired = false;
     this.width = 0;
     this.apart = !!room;
     if (room) {
-      delete this.lifts[id]; // its click from here on is this press's
+      this.forget(id); // its click from here on is this press's
+      if (this.swept && this.swept.id === id) this.swept = null;
       if (x > EDGE_PX && x < room.page - EDGE_PX) this.width = room.row;
     }
     this.id = id;
+    this.row = row;
     this.x = x;
     this.y = y;
     return true;
@@ -155,11 +164,10 @@
   // when the hold fired, 'swipe' when it takes the row, 'back' when a
   // swipe doesn't (the click of each is swallowed, for CLICK_GUARD_MS),
   // else 'tap' (the row's own click goes on), or '' for a pointer this
-  // press isn't following.
-  Press.prototype.up = function (id, t, x, at) {
-    this.last = id;
+  // press isn't following. row is what it is on.
+  Press.prototype.up = function (id, t, x, at, row) {
     if (!this.on || id !== this.id) {
-      if (this.apart) this.lift(id, t, !!this.lifts[id] && this.lifts[id].mine);
+      if (this.apart) this.lift(id, t, !!this.swept && this.swept.id === id, row);
       return '';
     }
     var how = this.fired ? 'hold' : 'tap';
@@ -168,21 +176,28 @@
       how = letsGo(this.far, this.width, this.speed()) ? 'swipe' : 'back';
     }
     this.end();
-    if (this.apart) this.lift(id, t, how !== 'tap');
+    if (this.apart) this.lift(id, t, how !== 'tap', row);
     else if (how !== 'tap') this.lift('', t, true);
     return how;
   };
 
-  Press.prototype.lift = function (id, t, mine) { this.lifts[id] = { at: t, mine: mine }; };
+  Press.prototype.lift = function (id, t, mine, row) {
+    this.forget(id);
+    this.lifts.push({ id: id, at: t, mine: mine, row: row });
+    if (this.swept && this.swept.id === id) this.swept.due = false;
+  };
 
   // lifted: every finger is off the page at t, whatever was heard of each.
   Press.prototype.lifted = function (t) {
-    for (var id in this.lifts) {
-      if (this.lifts[id].at === null) {
-        this.lifts[id].at = t;
-        this.last = id;
-      } else if (t - this.lifts[id].at > CLICK_GUARD_MS) delete this.lifts[id];
-    }
+    if (this.swept && this.swept.due) this.lift(this.swept.id, t, true, this.swept.row);
+    this.lifts = this.lifts.filter(function (l) { return t - l.at <= CLICK_GUARD_MS; });
+  };
+
+  // forget: the pointer id's lift has no click to come; with none named,
+  // no lift has (a touch cancelled, the page hidden).
+  Press.prototype.forget = function (id) {
+    this.lifts = this.lifts.filter(function (l) { return id !== undefined && l.id !== id; });
+    if (id === undefined && this.swept) this.swept.due = false;
   };
 
   // other is another pointer going down anywhere on the page: it ends
@@ -195,21 +210,22 @@
 
   // end ends the press as nothing: a cancel, a scroll, a second finger.
   Press.prototype.end = function () {
-    if (this.swiping) this.lift(this.id, null, true);
+    if (this.swiping) this.swept = { id: this.id, row: this.row, due: true };
     this.swiping = false;
     this.on = false;
     this.id = null;
   };
 
-  // swallow reports whether a click at t, by the pointer id, is the lift of
-  // a hold or a swipe. A click need not name the finger's (WebKitGTK's
-  // all name the mouse's): one that names none that lifted here is the
-  // last to have lifted's.
-  Press.prototype.swallow = function (t, id) {
-    var key = !this.apart ? '' : this.lifts[id] ? id : this.last, l = this.lifts[key];
-    if (!l || !l.mine || l.at !== null && t - l.at > CLICK_GUARD_MS) return false;
-    delete this.lifts[key];
-    return true;
+  // swallow reports whether a click at t on row, by the pointer id, is the
+  // lift of a hold or a swipe. It answers one lift, a tap's too, which is
+  // then forgotten: one on its own row, the pointer's it names, or the last
+  // there when it names none of them (WebKitGTK's all name the mouse's).
+  Press.prototype.swallow = function (t, id, row) {
+    var on = this.lifts.filter(function (l) { return l.row === row && t - l.at <= CLICK_GUARD_MS; });
+    var l = on.filter(function (x) { return x.id === id; })[0] || on.pop();
+    if (!l) return false;
+    this.forget(l.id);
+    return l.mine;
   };
 
   // VERBS are the sheet's words for each write; LEVEL the attention item.
@@ -333,7 +349,7 @@
   }
 
   var T = {
-    HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo,
+    HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy,
@@ -475,7 +491,8 @@
   // Press.down's, start(el) as one begins, false to have none, move(far,
   // past) as it goes, and end(go) once, go true for a lift that takes the
   // row; anything else that ends it is end(false). cancel, on what hold
-  // returns, ends a press or a swipe as nothing.
+  // returns, ends a press or a swipe as nothing, and away, the page hidden,
+  // forgets the lifts as well.
   function hold(box, sel, onHold, swipe) {
     var p = new Press();
     var target = null, timer = 0, moving = false;
@@ -506,11 +523,17 @@
       swiped(false);
     }
     function end() { p.end(); stop(); }
+    function away() { end(); p.forget(); }
+    function rowOf(e) {
+      var t = e.target && e.target.closest ? e.target.closest(sel) : null;
+      return t && box.contains(t) ? t : null;
+    }
     // With a swipe the page's fingers are counted too. A press has one,
     // alone on the page from its down to its lift, whichever came first and
     // wherever the other is. And it always ends: with the last finger off
-    // the page what is left of it is a cancel, once the pointer's own event
-    // has had its turn, or at the next one's down (turn).
+    // the page it can't hold, and what is left of it is a cancel once the
+    // pointer's own event has had LIFT_MS to come, or at the next one's
+    // down, or its click (turn).
     var off = 0;
     function turn() {
       if (!off) return;
@@ -525,18 +548,21 @@
       window.addEventListener('touchend', function (e) {
         if (e.touches.length > 0) return;
         p.lifted(Date.now());
-        if (p.on && !off) off = setTimeout(turn, 0);
+        if (!p.on) return;
+        clearTimeout(timer);
+        clearTimeout(off);
+        off = setTimeout(turn, LIFT_MS);
       }, counted);
-      window.addEventListener('touchcancel', end, counted);
+      window.addEventListener('touchcancel', away, counted);
     }
     box.addEventListener('pointerdown', function (e) {
       turn();
       // A second finger in the list ended the press at the document
       // (second), and starts nothing.
       if (e === ended) return;
-      var t = e.target && e.target.closest ? e.target.closest(sel) : null;
-      if (!t || !box.contains(t) || e.button > 0) { end(); return; }
-      if (!p.down(e.pointerId, e.clientX, e.clientY, swipe && swipe.room(t))) { stop(); return; }
+      var t = rowOf(e);
+      if (!t || e.button > 0) { end(); return; }
+      if (!p.down(e.pointerId, e.clientX, e.clientY, swipe && swipe.room(t), t)) { stop(); return; }
       stop();
       target = t;
       t.classList.add('pressing');
@@ -560,7 +586,7 @@
       swipe.move(p.far, p.past());
     });
     box.addEventListener('pointerup', function (e) {
-      var how = p.up(e.pointerId, Date.now(), e.clientX, e.timeStamp);
+      var how = p.up(e.pointerId, Date.now(), e.clientX, e.timeStamp, rowOf(e));
       if (!how) return;
       if (how === 'swipe') swiped(true);
       stop();
@@ -571,13 +597,17 @@
       if (e.target && e.target.closest && e.target.closest(sel)) e.preventDefault();
     });
     // Ahead of the row's own click (app.js initList, bubbling on box). With
-    // a swipe a click of no pointer's (a key's, detail 0) is let by.
-    box.addEventListener('click', function (e) {
-      if (swipe && e.detail === 0 || !p.swallow(Date.now(), e.pointerId)) return;
+    // a swipe, ahead of whatever else the page makes of one, a click of no
+    // pointer's (a key's, detail 0) is let by, and so is one on no row.
+    (swipe ? window : box).addEventListener('click', function (e) {
+      var row = swipe ? rowOf(e) : undefined;
+      if (swipe && (e.detail === 0 || !row)) return;
+      if (swipe && row === target) turn();
+      if (!p.swallow(Date.now(), e.pointerId, row)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
     }, true);
-    return { cancel: end };
+    return { cancel: end, away: away };
   }
 
   // armed wires dialog d's taps: act(e) runs for a click whose press went

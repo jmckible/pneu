@@ -805,6 +805,7 @@ var pneuAct = (function () {
         stream.start();
       },
       away: function () {
+        press.away();
         letGo();
         unpull();
         if (stream) stream.pagehide();

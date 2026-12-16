@@ -257,8 +257,10 @@
   // A finger that lifts may be about to say where to go, or what to do:
   // its click comes just after, and until it has run, or LIFT_MS have
   // passed without one, nothing is drawn again and nothing leaves. A touch
-  // the browser took away has none. Any click drops a tap waiting.
-  var LIFT_MS = 100;
+  // the browser took away has none. Any click drops a tap waiting, but one
+  // touch.js swallows, which does nothing: its listener is ahead of this
+  // one (show).
+  var LIFT_MS = shared.touch.LIFT_MS;
   function settle(ms) {
     clearTimeout(lifting);
     lifting = setTimeout(function () {
@@ -284,10 +286,10 @@
       move();
     }, { capture: true, passive: true });
   });
-  window.addEventListener('click', function () {
+  function clicked() {
     want = null;
     settle(0);
-  }, true);
+  }
 
   // Every tap that leaves goes through go. want is {to, thread (or it
   // names a list), line (what it says with no connection), under (the
@@ -398,13 +400,15 @@
   // tapped is every click on a link of the page: a row's goes to its
   // thread, the others' to an online list, and no other way out is left
   // to the browser. A tap on a row beside its link, where a swipe has bared
-  // it, is the row's.
+  // it, is the row's; one let go past the limit, or leaving, is out of
+  // sight, and opens nothing.
   function tapped(e) {
     if (e.defaultPrevented || !e.target || !e.target.closest) return;
     var a = e.target.closest('a[href]'), li = e.target.closest('li.row');
     if (!a && li !== e.target) return;
     e.preventDefault();
     if (li) {
+      if (li.getAttribute('data-swipe') === 'gone' || li.hasAttribute('data-leaving')) return;
       var x = items.filter(function (i) { return i.li === li; })[0], to = x && tri.threadPath(x.row.url);
       if (to) go(to, true, 'This thread needs a connection.');
       else acts.say('This row has no thread to open', 'error');
@@ -982,11 +986,14 @@
 
   // matched takes the hash for the bytes drawn, or waiting, when it is
   // theirs, though the store needs them sent again or can't have them (a
-  // partial, rows held in memory): the server has spoken for them,
-  // whatever the fetch that follows does.
+  // partial, rows held in memory): the server has spoken for them, so they
+  // are as fresh as that, whatever the fetch that follows does.
   function matched(c) {
     var said = [waiting && waiting.copy, shown].filter(function (copy) { return copy && copy.sum === c.hash; })[0];
-    if (said) adopt(said, c, false);
+    if (!said) return;
+    said.at = Date.now();
+    said.saved = false;
+    adopt(said, c, false);
   }
 
   // copyStep is a current answer's hash put to the copy (proof). c.write
@@ -1451,6 +1458,7 @@
       ease();
     });
     els.yes.addEventListener('click', erase);
+    window.addEventListener('click', clicked, true);
     document.addEventListener('click', tapped);
     window.addEventListener('scroll', function () {
       if (steered) resting = null;

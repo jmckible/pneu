@@ -845,7 +845,7 @@ function launch(st, opts = {}) {
     try { return f(...a); } catch (e) { L.errors.push(e); return undefined; }
   };
   const fire = (list, ev) => {
-    for (const f of (list || []).slice()) guarded(f)(ev);
+    for (const f of (list || []).slice()) if (!ev.now) guarded(f)(ev);
   };
   const win = {
     scrollY: 0,
@@ -7376,7 +7376,9 @@ test('a swipe whose lift is never heard of ends with the last finger, and holds 
   await flush();
   L.controllerchange();
   L.touch('touchend', 0);
-  await flush();
+  await advance(st, 99);
+  assert.equal(L.swiped(li)[0], 'past', 'its own end may still come');
+  await advance(st, 1);
   assert.deepEqual(L.swiped(li), ['back', 'translateX(0)', 1]);
   await advance(st, 200);
   assert.deepEqual([L.subjects()[1], L.moves, tags(L)], ['one', ['reload'], []]);
@@ -7386,6 +7388,7 @@ test('a swipe whose lift is never heard of ends with the last finger, and holds 
   const K = await launched(st2);
   swipe(K, DINNER, 200);
   K.touch('touchend', 0);
+  await advance(st2, 99);
   K.finger.children[0].dispatch('pointerup', { ...K.at, timeStamp: st2.clock });
   await flush();
   assert.deepEqual(tags(K), ['/tag ' + ARCHIVE_DINNER]);
@@ -7396,13 +7399,155 @@ test('a swipe whose lift is never heard of ends with the last finger, and holds 
   J.down(BUILD);
   await advance(st3, 500);
   J.touch('touchend', 0);
-  await flush();
+  await advance(st3, 100);
   J.tap('Cancel');
   await flush();
   swipe(J, DINNER, 200);
   J.up();
   await flush();
   assert.deepEqual(tags(J), ['/tag ' + ARCHIVE_DINNER]);
+});
+
+test('no hold fires once the last finger is off, though the pointer\'s own lift is still to come', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.down(DINNER);
+  await advance(st, 450);
+  L.touch('touchend', 0);
+  await advance(st, 60);
+  assert.equal(L.dialog(), null);
+  L.up(true);
+  await flush();
+  assert.deepEqual([L.dialog(), L.moves], [null, ['assign ' + T_DINNER]]);
+});
+
+test('a click that comes with the pointer\'s lift not heard of is still the swipe\'s', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  swipe(L, DINNER, 200);
+  L.touch('touchend', 0);
+  await advance(st, 10);
+  assert.equal(clickOn(L, DINNER).defaultPrevented, true);
+  assert.equal(L.swiped(li)[0], 'back');
+  await advance(st, 1000);
+  assert.deepEqual([L.moves, tags(L)], [[], []]);
+});
+
+// clickOn is the click alone, late or not, on the link of subject's row, or
+// on an li's: no pointer named, as some engines give it, unless over does.
+const clickOn = (L, on, over = {}) => (typeof on === 'string' ? L.row(on) : on).children[0].dispatch('click', { detail: 1, ...over });
+const T_BUILD = '/t/work/00000000000000ff';
+
+test('each lift is answered by the click on its own row, once, whichever comes first', async () => {
+  for (const id of [{}, { pointerId: 77 }]) {
+    for (const first of [BUILD, DINNER]) {
+      const st = acting();
+      const L = await launched(st);
+      swipe(L, DINNER, 30);
+      L.up();
+      L.down(BUILD, 300, 200, 2);
+      L.up();
+      const did = [first, first === BUILD ? DINNER : BUILD].map((s) => [s, clickOn(L, s, id).stopped]);
+      assert.deepEqual(Object.fromEntries(did), { [DINNER]: true, [BUILD]: false });
+      await advance(st, 3000);
+      assert.deepEqual(L.moves, ['assign ' + T_BUILD]);
+    }
+  }
+});
+
+test('a tap that its click has answered is no other click\'s: the swipe after it is swallowed by whatever pointer', async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.down(BUILD, 300, 200, 1);
+  L.up();
+  clickOn(L, BUILD, { pointerId: 1 });
+  await flush();
+  L.down(DINNER, 300, 100, 8);
+  L.to(200);
+  L.to(290, 100, 400);
+  L.up();
+  clickOn(L, DINNER, { pointerId: 1 });
+  await advance(st, 1000);
+  assert.deepEqual(L.moves, ['assign ' + T_BUILD]);
+});
+
+test('a swallowed click doesn\'t drop a tap that waits', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const d = deferred(), server = st.server;
+  st.server = (s, url, init) => (init.method === 'HEAD' ? d.promise.then(() => server(s, url, init)) : server(s, url, init));
+  swipe(L, DINNER, 30);
+  L.up();
+  st.onLine = false;
+  L.down(BUILD, 300, 200, 2);
+  L.up();
+  clickOn(L, BUILD, { pointerId: 2 });
+  assert.equal(clickOn(L, DINNER, { pointerId: 1 }).defaultPrevented, true);
+  await advance(st, 300);
+  assert.deepEqual([L.heads(), L.moves], [[T_BUILD], []]);
+  d.resolve();
+  await flush();
+  assert.deepEqual(L.moves, ['assign ' + T_BUILD]);
+});
+
+test('a touch cancelled, or the page hidden, has no click to come: the next tap on that row is a tap', async () => {
+  const ends = {
+    cancelled: (L) => { L.finger.children[0].dispatch('pointercancel', { ...L.at }); L.touch('touchcancel', 0); },
+    hidden: (L) => { L.hide(); L.show(); },
+    'lifted, then hidden': (L) => { L.up(); L.hide(); L.show(); },
+    'lifted, then another cancelled': (L) => { L.up(); L.touch('touchstart', 1); L.touch('touchcancel', 0); },
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    for (const [subject, to] of [[BUILD, T_BUILD], [DINNER, T_DINNER]]) {
+      const st = acting();
+      const L = await launched(st);
+      swipe(L, DINNER, 30);
+      end(L);
+      await advance(st, name.startsWith('lifted') ? 300 : 1200);
+      // A tap whose own pointer says nothing: all there is is its click.
+      L.touch('touchstart', 1);
+      L.touch('touchend', 0);
+      clickOn(L, subject, { pointerId: 77 });
+      await advance(st, 300);
+      assert.deepEqual(L.moves, ['assign ' + to], name + ': ' + subject);
+    }
+  }
+});
+
+test('a row let go past the limit, or leaving, is opened by no click, on its link or beside it', async () => {
+  for (const reduce of [true, false]) {
+    for (const refused of [true, false]) {
+      for (const beside of [true, false]) {
+        const st = acting({ reduce });
+        const L = await launched(st);
+        const li = L.row(DINNER);
+        if (refused) st.hooks.post = (url) => (url === '/tag' ? tagBody({ ok: false, error: 'notmuch failed' }) : undefined);
+        L.click('erase'); // whose question holds the redraw
+        L.down(DINNER, 300, 100, 2);
+        L.up();
+        swipe(L, DINNER, 200);
+        L.up();
+        await advance(st, 100);
+        const toast = L.toast();
+        const e = beside ? li.dispatch('click', { detail: 1, pointerId: 2 }) : clickOn(L, li, { pointerId: 2 });
+        assert.deepEqual([e.stopped, e.defaultPrevented], [false, true]);
+        await advance(st, 3000);
+        assert.deepEqual([L.moves, L.toast()], [[], toast], JSON.stringify({ reduce, refused, beside }));
+      }
+    }
+  }
+  // Archived from its sheet, it is leaving too.
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  await L.hold(DINNER);
+  L.tap('Archive');
+  await advance(st, 50);
+  assert.equal(li.hasAttribute('data-leaving'), true);
+  clickOn(L, li);
+  await advance(st, 1000);
+  assert.deepEqual(L.moves, []);
 });
 
 test('a tap on a row on its way back is a tap on that row', async () => {
@@ -7966,6 +8111,44 @@ test('rows proved by the server\'s latest word are owed no check-in though anoth
   await advance(st, 183000);
   assert.deepEqual([L.checkins(), L.snapshots()], [n[0] + 1, n[1] + 1]);
   assert.deepEqual([L.copy(), L.subjects()], ['proved', ALL]);
+});
+
+test('rows in memory that the server vouches for are as fresh as its answer, though another window renews the older record', async () => {
+  const A0 = rec(elsewhereText('A'), NOW - 60000);
+  const st = acting({ idb: new Map([['reset', M], ['copy', A0]]) });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  const L = await launched(st);
+  st.hooks.tx = undefined;
+  const server = st.server;
+  st.server = (s, url, init) => {
+    if (url === '/phone/snapshot') st.idb.set('copy', { ...A0, proved: ++st.clock });
+    return server(s, url, init);
+  };
+  await suspended(st, 7 * DAY - 5000);
+  st.idb.set('copy', { ...A0, proved: st.clock });
+  const n = [L.checkins(), L.snapshots()];
+  L.hello();
+  await flush();
+  assert.deepEqual([L.checkins(), L.snapshots()], [n[0] + 1, n[1] + 1]);
+  await advance(st, 183000);
+  assert.deepEqual([L.copy(), L.subjects()], ['proved', ALL]);
+  assert.equal(L.text('launch'), 'Updated 3 minutes ago · not saved on this phone');
+});
+
+test('rows vouched for again aren\'t said to be saved while the store holds others', async () => {
+  const st = acting();
+  const L = await launched(st);
+  assert.equal(L.text('launch'), 'Updated just now');
+  L.touch('touchstart', 1);
+  st.idb.set('copy', rec(elsewhereText('A'), st.clock));
+  const d = deferred(), server = st.server;
+  st.server = (s, url, init) => (url === '/phone/snapshot' ? d.promise.then(() => server(s, url, init)) : server(s, url, init));
+  L.hello();
+  await flush();
+  assert.equal(L.text('launch'), "Updated just now · couldn't save");
+  d.resolve();
+  await flush();
+  assert.equal(L.text('launch'), 'Updated just now');
 });
 
 test('a retire\'s move begun as the page hides is asked for once more on its return', async () => {

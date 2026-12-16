@@ -2031,9 +2031,11 @@ Swipe to archive and pull to sync, to the contract above.
 - **One finger, alone on the page** from its down to its lift: a
   `touchstart` that reports more ends the gesture, whichever finger came
   first and wherever it landed. And a gesture always ends: with the last
-  finger off the page, what is left of one is a cancel, once the pointer's
-  own event has had its turn. On the shell alone; the online lists count
-  no touches.
+  finger off the page it can hold no more, and what is left of it is a
+  cancel 100ms later (`LIFT_MS`, the shell's own wait for a click), unless
+  the pointer's own end came in them; the next finger down, or its click,
+  settles it at once. On the shell alone; the online lists count no
+  touches.
 - **One press.** touch.js's `Press` takes the widths of the page and of
   the row as it goes down (`room`), and without them, as on the online
   lists, is what it was. With them a finger that leaves the slop to the
@@ -2060,11 +2062,17 @@ Swipe to archive and pull to sync, to the contract above.
   still holds that one. What the link bares takes no pointer: a tap there
   is a tap on the row. One let go past the limit is out of sight from then
   on (its gap closed, or `hidden` under Reduce Motion) and takes nothing
-  until rows are drawn again, though its write is refused.
-- **Clicks.** A swipe's own click is swallowed however the swipe ended, by
-  the id of the pointer that made it: not another finger's, whichever came
-  when, nor a key's. WebKitGTK's clicks all name the mouse's pointer: one
-  that names no finger that lifted on the list is the last lifted's.
+  until rows are drawn again, though its write is refused; nor does a late
+  click open it, or any row leaving.
+- **Clicks.** A swipe's own click is swallowed however the swipe ended: not
+  another finger's, whichever came when, nor a key's. A lift, a tap's as
+  well, is answered by one click and then forgotten. The click is of a lift
+  on the row it is on: its own pointer's, or, when it names none of those
+  (WebKitGTK's all name the mouse's), the last there. Not the earliest lift
+  on the page: a swipe mostly has no click, and the tap after it would be
+  taken for one. A swallowed click does nothing else: a tap that waits
+  still goes. A touch cancelled, or the page hidden, has no click to come,
+  and every lift is forgotten.
 - **The pull** is shell-act.js's `Pull`: the touch that starts it, the
   page's scrolls and the lift, with nothing of the DOM's. At rest is 100ms
   without a scroll. A pull has the page (`holding`) from its first px

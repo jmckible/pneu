@@ -420,6 +420,53 @@ test('a click is swallowed by its pointer: not another finger\'s, whichever came
   }
 });
 
+test('a click answers one lift, on its own row: its pointer\'s, or the last there', () => {
+  const room = { page: 390, row: 390 };
+  const p = new T.Press();
+  const swipe = (id, t, row) => { p.down(id, 300, 100, room, row); p.move(id, 200, 100, 1000); p.up(id, t, 290, 1400, row); };
+  const tap = (id, t, row) => { p.down(id, 300, 100, room, row); p.up(id, t, 300, t, row); };
+  // In either order, and each once.
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    swipe(1, 1000, 'a');
+    tap(2, 1100, 'b');
+    assert.deepEqual(order.map((row) => p.swallow(1200, 77, row)), order.map((row) => row === 'a'));
+    assert.deepEqual(p.lifts, []);
+  }
+  // A tap answered is forgotten, and a pointer's name on another row's
+  // lift says nothing.
+  tap(1, 1000, 'b');
+  assert.equal(p.swallow(1001, 1, 'b'), false);
+  swipe(8, 1100, 'a');
+  assert.equal(p.swallow(1101, 1, 'a'), true);
+  tap(1, 1000, 'b');
+  swipe(8, 1100, 'a');
+  assert.equal(p.swallow(1101, 1, 'a'), true);
+  p.forget();
+  // On one row, the pointer's, or the last's.
+  swipe(1, 1000, 'a');
+  tap(2, 1100, 'a');
+  assert.deepEqual([p.swallow(1101, 1, 'a'), p.swallow(1102, 2, 'a')], [true, false]);
+  swipe(1, 1000, 'a');
+  tap(2, 1100, 'a');
+  assert.deepEqual([p.swallow(1101, 77, 'a'), p.swallow(1102, 77, 'a')], [false, true]);
+});
+
+test('a lift forgotten has no click, but a finger that swiped is still that finger until it goes down again', () => {
+  const p = new T.Press();
+  const swiping = () => { p.down(1, 300, 100, { page: 390, row: 390 }, 'a'); p.move(1, 200, 100, 1000); };
+  swiping();
+  p.up(1, 1000, 200, 1400, 'a');
+  p.forget();
+  assert.equal(p.swallow(1001, 1, 'a'), false);
+  swiping();
+  p.end();
+  p.forget();
+  p.lifted(1000);
+  assert.deepEqual(p.lifts, [], 'not timed by a later touch\'s end');
+  p.up(1, 1100, 200, 1400, 'a');
+  assert.equal(p.swallow(1101, 1, 'a'), true);
+});
+
 test('the online lists\' hold swallows the next click within its guard, whatever came between', () => {
   const p = new T.Press();
   p.down(1, 0, 0);
@@ -469,7 +516,8 @@ function held(swipe) {
       fire('box', t, e);
     },
     touch: (t, k) => fire('window', t, { touches: { length: k } }),
-    soon() { const due = timers.filter((t) => !(t.ms > 0)); timers = timers.filter((t) => t.ms > 0); due.forEach((t) => t.f()); },
+    // soon is LIFT_MS gone by since whatever was asked for last.
+    soon() { const ok = (t) => !(t.ms > win.Pneu.touch.LIFT_MS), due = timers.filter(ok); timers = timers.filter((t) => !ok(t)); due.forEach((t) => t.f()); },
   };
 }
 
