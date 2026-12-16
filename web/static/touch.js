@@ -74,8 +74,8 @@
   // (the pointer), at, mine (it held or swiped, however that ended: its
   // click is swallowed), row (what it was on, as the caller names it)}.
   // swept is the last pointer whose swipe ended before its lift was heard
-  // of, until it goes down again: {id, row, due (that lift is still to
-  // come)}. Without room the list tells no pointers apart, and has one
+  // of, until it is or goes down again: {id, row, due (that lift is still
+  // to come)}. Without room the list tells no pointers apart, and has one
   // lift, of '': the last hold's.
   function Press() {
     this.on = false;
@@ -168,6 +168,7 @@
   Press.prototype.up = function (id, t, x, at, row) {
     if (!this.on || id !== this.id) {
       if (this.apart) this.lift(id, t, !!this.swept && this.swept.id === id, row);
+      this.heard(id);
       return '';
     }
     var how = this.fired ? 'hold' : 'tap';
@@ -178,7 +179,15 @@
     this.end();
     if (this.apart) this.lift(id, t, how !== 'tap', row);
     else if (how !== 'tap') this.lift('', t, true);
+    this.heard(id);
     return how;
+  };
+
+  // heard: the pointer id's own lift has come, so its next one is of
+  // nothing swept here: a mouse keeps its id, and a button this press
+  // wouldn't follow has a lift with no down before it.
+  Press.prototype.heard = function (id) {
+    if (this.swept && this.swept.id === id) this.swept = null;
   };
 
   Press.prototype.lift = function (id, t, mine, row) {

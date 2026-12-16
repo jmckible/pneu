@@ -467,6 +467,27 @@ test('a lift forgotten has no click, but a finger that swiped is still that fing
   assert.equal(p.swallow(1101, 1, 'a'), true);
 });
 
+test('a mouse that swiped has lifted: its next lift, of a button no press follows, is not a swipe\'s', () => {
+  const p = new T.Press();
+  const room = { page: 390, row: 390 };
+  p.down(1, 300, 100, room, 'a');
+  p.move(1, 200, 100, 1000);
+  p.up(1, 1000, 290, 1400, 'a');
+  assert.equal(p.swallow(1001, 1, 'a'), true);
+  p.up(1, 2200, 100, 2600, 'b'); // the right button, with no down here
+  p.down(4, 100, 200, room, 'b');
+  p.up(4, 2500, 100, 2900, 'b');
+  assert.equal(p.swallow(2501, 1, 'b'), false, 'the tap opens its row');
+  // One whose lift came late is done with it too.
+  p.down(1, 300, 100, room, 'a');
+  p.move(1, 200, 100, 3000);
+  p.end();
+  p.up(1, 3100, 200, 3500, 'a');
+  assert.equal(p.swallow(3101, 1, 'a'), true);
+  p.up(1, 4200, 100, 4600, 'b');
+  assert.equal(p.swallow(4201, 1, 'b'), false);
+});
+
 test('the online lists\' hold swallows the next click within its guard, whatever came between', () => {
   const p = new T.Press();
   p.down(1, 0, 0);
