@@ -60,15 +60,16 @@ func main() {
 `
 
 // goWrapper runs the real go (logging each run to FAKEGO_LOG), except: FAKEGO_FAIL fails the build;
-// FAKEGO_BLOCK=<path> touches <path>.started, leaves a grandchild holding
-// its inherited fds until <path>.release exists (what a compiler would be
-// when its updater dies), and waits for it.
+// FAKEGO_BLOCK=<path> leaves a grandchild holding its inherited fds until
+// <path>.release exists (what a compiler would be when its updater dies),
+// then touches <path>.started, for the updater is killed at that, and
+// waits for it.
 const goWrapper = `#!/bin/bash
 echo "$*" >>"$FAKEGO_LOG"
 if [ -n "$FAKEGO_FAIL" ]; then echo "fake go: build failed" >&2; exit 1; fi
 if [ -n "$FAKEGO_BLOCK" ]; then
-	touch "$FAKEGO_BLOCK.started"
 	( while [ ! -e "$FAKEGO_BLOCK.release" ]; do sleep 0.05; done ) &
+	touch "$FAKEGO_BLOCK.started"
 	wait
 fi
 exec "$REALGO" "$@"
