@@ -43,6 +43,55 @@ Declined: a `contenteditable` body showing the picture in place. It needs a
 sanitizer on the way out and puts HTML in the draft, the re-render and the
 send hash (PLAN.md, "Reply and compose, plain text").
 
+### Inline images: the contract
+
+Settled 2026-12-15 against piece 1 as built, before the build.
+
+- **One rule for "in the text", written twice and tested on the same cases**
+  (a testdata file both suites read): an inline entry is *placed* when some
+  unquoted line of the body, trimmed, is exactly `[image: <its name>]`. The
+  same marker twice shows the image twice, from one part.
+- **The page's live manifest is the attached files and the placed images.**
+  That is what is stored, posted, totalled, compared (`sameFields`), drawn as
+  chips and asked about by `sendBlock`. An image whose marker is gone stays
+  only in the open page's memory, for undo; a page that loads or takes a
+  stored draft has no undo history and no such image. The server applies the
+  rule again: an inline entry it can't place is neither sent nor hashed.
+- **The name is settled before the marker.** The page makes the name one that
+  `fileName` (outbox.go) leaves alone and that can't break a marker: no
+  brackets, no control or line characters, short, unique in the draft among
+  all its files, placed or not (`image.png`, `image-2.png`). An upload whose
+  answer names it otherwise failed.
+- **The page sniffs, the server decides.** A dropped or pasted image's first
+  bytes say whether it is one of the four types, before any marker. The
+  manifest takes `inline` only with a raster type, and a send checks that the
+  bytes still are that type.
+- **Where the marker goes.** On its own line at the caret, a line break added
+  before and after only as needed. In a quoted line, after that whole line,
+  never splitting it. The caret ends after it.
+- **Undo.** Every script edit of the body while it has undo history goes
+  through `execCommand`: the marker, the marker's removal, and the HTML-only
+  quote when something was typed before it arrived. `.value` only on an
+  untouched body or a restore. The field that had the focus keeps it.
+- **An inline image's chip** is a file's chip that says it is in the text. Its
+  remove button deletes its markers, undoably, and that is all it does.
+- **Drop.** `dragover` and `drop` are taken over the whole page only when the
+  drag carries files, so text still drops as text. While a file is over the
+  page it says which it would be: the body marked for an image, the form for
+  an attachment. A folder is refused with a message. The page's own
+  thumbnails don't drag. During a send a drop does nothing, and still never
+  navigates.
+- **Paste**, in the body only: a clipboard with `text/plain` pastes as text;
+  else its images go inline and its other files are attached.
+- **The message.** A placed image makes the HTML twin, quote or none. The
+  image's line becomes `<img src="cid:…" alt="<name>" width="…"
+  style="max-width:100%;height:auto">`, the width the image's own up to 640,
+  absent when it can't be read (WebP). `multipart/related;
+  type="multipart/alternative"` holds the alternative first, then each placed
+  image once: `Content-Disposition: inline` with the name as an attachment
+  carries it, and a `Content-ID` unique to the message and entry, made from
+  the draft id and its place in the list, since two names may share bytes.
+
 ## Where the bytes live
 
 A file uploads when it is picked, not when the message is sent. localStorage
