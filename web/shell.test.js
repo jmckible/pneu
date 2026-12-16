@@ -5111,6 +5111,8 @@ test('a page brought back on its way out leaves the toast in hand for the docume
   await advance(st, 200);
   L.touch('touchstart', 1);
   L.controllerchange();
+  L.touch('touchcancel', 0);
+  assert.deepEqual(L.moves, ['reload']);
   L.hide();
   L.pageshow(true);
   L.show();
@@ -6303,7 +6305,7 @@ test('a tap\'s two seconds are the clock\'s, whichever timer has run', async () 
   d.resolve();
   await flush();
   assert.deepEqual([L.moves, L.toast()], [[], NO_THREAD]);
-  // A write's end after them.
+  // A write's end after them, whose outcome is what is said.
   st = acting();
   L = await launched(st);
   const write = holdPost(st);
@@ -6313,7 +6315,7 @@ test('a tap\'s two seconds are the clock\'s, whichever timer has run', async () 
   await flush();
   st.clock += 2000;
   await write.go();
-  assert.deepEqual([L.moves, L.toast()], [[], SAVING]);
+  assert.deepEqual([L.moves, L.toast()], [[], 'Archived: ' + BUILD + ' | Undo']);
 });
 
 test('a tap an Erase outlasts says so', async () => {
@@ -6622,4 +6624,282 @@ test('a stored record that waited under a finger is neither vouched for nor prov
   assert.deepEqual([L.subjects()[1], L.copy()], ['Elsewhere', 'stored']);
   await L.hold('Elsewhere');
   assert.equal(L.sheet().note, 'Not checked with the server: it needs a connection.');
+});
+
+// ---- what the second review of 3b found ------------------------------------------------
+
+test('a write\'s outcome is the last word: a tap whose time is up is dropped before it is said', async () => {
+  // waited is a tap whose two seconds ran out on a suspended page, its
+  // timer not yet run, as the write it waited for is answered by a (the
+  // server's own with none): {st, L, go()}.
+  const waited = async (a, before = () => {}) => {
+    const st = acting(), L = await launched(st), d = deferred();
+    st.hooks.post = once((url, form) => d.promise.then(() => a || st.apply(url, form)));
+    await L.act(BUILD, 'Archive');
+    await advance(st, 200);
+    await before(st, L);
+    L.tapRow(DINNER);
+    await flush();
+    st.clock += 2000;
+    return { st, L, go: () => { d.resolve(); return flush(); } };
+  };
+  const UNDO = 'Archived: ' + BUILD + ' | Undo';
+  for (const [a, said] of [[undefined, UNDO], [tagBody({ ok: false, error: 'notmuch failed' }), '! Archive failed: notmuch failed'],
+    ['throw', '! Archive may have partly applied; the list is refreshed.']]) {
+    const { st, L, go } = await waited(a);
+    await go();
+    assert.deepEqual([L.moves, L.toast()], [[], said]);
+    // Nor does its timer say anything after.
+    await advance(st, 1);
+    assert.equal(L.toast(), said);
+  }
+
+  // A reload that waited as well takes the Undo along.
+  const r = await waited(undefined, (st, L) => L.controllerchange());
+  await r.go();
+  assert.deepEqual(r.L.moves, ['reload']);
+  assert.equal(JSON.parse(r.st.session.get('pneu:flash')).undo.id, 'ab1');
+
+  // Another write still out says nothing over the first's Undo.
+  let second;
+  const { st, L, go } = await waited(undefined, async (s, K) => {
+    await K.act(OLD, 'Star');
+    second = holdPost(s);
+  });
+  await go();
+  assert.deepEqual([L.moves, L.toast(), posted(L, '/tag')], [[], UNDO, 2]);
+  await advance(st, 1);
+  assert.equal(L.toast(), UNDO);
+  await second.go();
+  assert.equal(L.toast(), 'Starred: ' + OLD + ' | Undo');
+});
+
+test('a tap whose time ran out says nothing of an Erase that has ended', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const d = deferred();
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete') ? d.promise : undefined);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  L.tapRow(DINNER);
+  await flush();
+  st.clock += 2000;
+  d.resolve();
+  await flush();
+  await advance(st, 1);
+  assert.deepEqual([L.moves, L.toast()], [[], null]);
+});
+
+test('a snapshot fetched after a hash that matched is the server\'s latest word: one not adopted leaves nothing proved, and a check-in due', async () => {
+  const told = (name) => goodText((d) => { d.rows[1].subject = name; });
+  // A partial drawn, whose hash the check-in answers; the server has a
+  // newer list by the time its snapshot is asked for.
+  let st = acting({ snap: PARTIAL });
+  let L = await launched(st);
+  assert.deepEqual([L.copy(), L.sync()], [null, 'ok']);
+  let check = holdFetch(st, '/phone/checkin');
+  L.hello();
+  await flush();
+  st.change((d) => { d.rows[1].subject = 'Newer'; });
+  let body = holdFetch(st, '/phone/snapshot');
+  await check.go();
+  st.idb.set('copy', rec(told('Elsewhere'), st.clock));
+  await body.go();
+  assert.deepEqual([L.subjects()[1], L.copy()], ['Elsewhere', 'stored']);
+  let n = L.checkins();
+  await advance(st, 1000);
+  assert.deepEqual([L.checkins(), L.subjects()[1], L.copy()], [n + 1, 'Newer', 'proved']);
+
+  // The same, but its rows won't build: the partial stays, its proof gone
+  // with the hash's word.
+  st = acting({ snap: PARTIAL });
+  L = await launched(st);
+  check = holdFetch(st, '/phone/checkin');
+  L.hello();
+  await flush();
+  st.change((d) => { d.rows[1].subject = 'Newer'; });
+  body = holdFetch(st, '/phone/snapshot');
+  await check.go();
+  st.hooks.create = () => { throw new Error('no element'); };
+  await body.go();
+  st.hooks.create = undefined;
+  assert.equal(L.sync(), 'failed');
+  n = L.checkins();
+  await advance(st, 1000);
+  assert.deepEqual([L.checkins(), L.subjects()[1], L.copy()], [n + 1, 'Newer', 'proved']);
+
+  // inMemory is B drawn from memory, the store holding A.
+  const inMemory = async () => {
+    const s = acting({ idb: new Map([['reset', M], ['copy', rec(told('A'), NOW - 60000)]]) });
+    s.change((d) => { d.rows[1].subject = 'B'; });
+    s.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+    const K = await launched(s);
+    assert.deepEqual([K.subjects()[1], K.copy()], ['B', 'proved']);
+    s.hooks.tx = undefined;
+    return [s, K];
+  };
+  // Another window stores B as C comes: B is drawn, and isn't the word.
+  [st, L] = await inMemory();
+  const B = st.snap;
+  check = holdFetch(st, '/phone/checkin');
+  L.hello();
+  await flush();
+  st.change((d) => { d.rows[1].subject = 'C'; });
+  body = holdFetch(st, '/phone/snapshot');
+  await check.go();
+  assert.equal(L.copy(), 'proved');
+  st.idb.set('copy', rec(B, st.clock));
+  await body.go();
+  assert.deepEqual([L.subjects()[1], L.copy()], ['B', 'stored']);
+  n = L.checkins();
+  await advance(st, 1000);
+  assert.deepEqual([L.checkins(), L.subjects()[1], L.copy()], [n + 1, 'C', 'proved']);
+
+  // The same bytes as the hash's, and another window's drawn over them, or
+  // its Erase.
+  for (const how of ['stored', 'erased']) {
+    [st, L] = await inMemory();
+    body = holdFetch(st, '/phone/snapshot');
+    L.hello();
+    await flush();
+    if (how === 'stored') st.idb.set('copy', rec(told('Elsewhere'), st.clock));
+    else {
+      st.idb.delete('copy');
+      st.idb.set('erase', 7);
+    }
+    await body.go();
+    assert.deepEqual([L.subjects()[1], L.copy()], how === 'stored' ? ['Elsewhere', 'stored'] : [undefined, null]);
+    n = L.checkins();
+    await advance(st, 1000);
+    assert.deepEqual([L.checkins(), L.subjects()[1], L.copy()], [n + 1, 'B', 'proved'], how);
+    await advance(st, 300000);
+    assert.equal(L.checkins(), n + 1);
+  }
+});
+
+test('the page\'s own reload doesn\'t begin while it is hidden; a retire\'s move may, and is asked for again on the return', async () => {
+  let st = acting();
+  let L = await launched(st);
+  const write = holdPost(st);
+  await L.act(BUILD, 'Archive');
+  await advance(st, 200);
+  L.controllerchange();
+  L.hide();
+  await write.go();
+  await advance(st, 10000);
+  assert.deepEqual(L.moves, []);
+  L.show();
+  assert.deepEqual(L.moves, ['reload']);
+  // One that goes nowhere leaves a page that works.
+  await advance(st, 10000);
+  await L.hold(DINNER);
+  assert.deepEqual([L.sheet().note, L.streams.length], ['', 2]);
+
+  // One asked for while hidden waits as well.
+  st = acting();
+  L = await launched(st);
+  L.hide();
+  L.controllerchange();
+  await advance(st, 20000);
+  assert.deepEqual(L.moves, []);
+  L.show();
+  assert.deepEqual(L.moves, ['reload']);
+
+  // A retire done with the page hidden.
+  st = acting();
+  L = await launched(st);
+  const d = deferred();
+  st.hooks.unregister = (r) => d.promise.then(() => { drop(st, r); return true; });
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  L.hide();
+  d.resolve();
+  await flush();
+  assertRetired(st, L);
+  L.show();
+  assert.deepEqual(L.moves, ['replace /', 'replace /']);
+});
+
+test('a retire drops a move already asked for: it isn\'t made again, and / doesn\'t wait for it', async () => {
+  for (const [f, move] of [[(K) => K.controllerchange(), 'reload'], [(K) => K.tapRow(DINNER), 'assign ' + T_DINNER]]) {
+    const st = acting();
+    const L = await launched(st);
+    const d = deferred();
+    st.hooks.unregister = (r) => d.promise.then(() => { drop(st, r); return true; });
+    f(L);
+    assert.deepEqual(L.moves, [move]);
+    st.mark = OTHER;
+    L.hello();
+    await advance(st, 200);
+    L.hide();
+    L.show();
+    await flush();
+    assert.deepEqual(L.moves, [move]);
+    d.resolve();
+    await flush();
+    assert.deepEqual(L.moves, [move, 'replace /']);
+  }
+});
+
+test('a record is known older only while what it is older than is drawn or waits', async () => {
+  const week = 7 * DAY;
+  // B from memory over A, which another window then proves again.
+  const A0 = rec(elsewhereText('A'), NOW - 60000);
+  let st = acting({ idb: new Map([['reset', M], ['copy', A0]]) });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  let L = await launched(st);
+  assert.deepEqual(L.subjects(), ALL);
+  offline(st);
+  L.hide();
+  st.clock += week - 1000;
+  st.idb.set('copy', { ...A0, proved: st.clock });
+  L.show();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  L.hide();
+  st.clock += 2000;
+  L.show();
+  await flush();
+  assert.equal(L.subjects()[1], 'A');
+  assert.equal(L.copy(), 'stored');
+
+  // T drawn, A stored elsewhere since and waiting, then B, which never is
+  // drawn: A is older than B, and not known to be older than T.
+  st = acting();
+  L = await launched(st);
+  L.touch('touchstart', 1);
+  st.idb.set('copy', A0);
+  st.change((d) => { d.rows[1].subject = 'B'; });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  L.hello();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+  offline(st);
+  st.hooks.create = () => { throw new Error('no element'); };
+  L.touch('touchend', 0);
+  await advance(st, 100);
+  assert.deepEqual(L.subjects(), ALL);
+  st.hooks.create = undefined;
+  L.hello();
+  await flush();
+  assert.equal(L.subjects()[1], 'A');
+
+  // B drawn and C waiting are both newer than A: C gone, B still is.
+  st = acting({ idb: new Map([['reset', M], ['copy', A0]]) });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  L = await launched(st);
+  L.touch('touchstart', 1);
+  st.change((d) => { d.rows[1].subject = 'C'; });
+  L.hello();
+  await flush();
+  offline(st);
+  st.hooks.create = () => { throw new Error('no element'); };
+  L.touch('touchend', 0);
+  await advance(st, 100);
+  st.hooks.create = undefined;
+  L.hello();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
 });

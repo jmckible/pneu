@@ -229,17 +229,19 @@
   // retiring no lift whose click may be to come, write out, Erase under
   // way or sheet open. A tap goes before the page's own move, and takes
   // the place of whatever the page is leaving for; next waits for the page
-  // to have stayed. Retiring drops a tap waiting, and sets its own move
-  // only once everything before it is done.
+  // to have stayed, and for the page to be in sight: a browser drops a move
+  // made by a hidden one. Retiring drops every move there is, one already
+  // asked for included, and sets its own only once everything before it is
+  // done; that one is made hidden or not.
   var SAVING = 'Still saving. Try again in a moment.', ERASING = 'Still erasing. Try again in a moment.';
   var fingers = 0, lifting = 0, next = null, want = null, going = null;
   function move() {
     if (fingers > 0 || !want && (!next || going)) return;
     if (!retiring) {
       var busy = asks !== ends ? SAVING : eraseState === 'erasing' ? ERASING : '';
-      if (want && busy) want.busy = busy;
+      if (want) want.busy = busy;
       if (want && late(want)) return;
-      if (busy || lifting || acts && acts.holding()) return;
+      if (busy || lifting || acts && acts.holding() || document.visibilityState !== 'visible') return;
     }
     if (want) {
       if (want.out) return;
@@ -249,7 +251,7 @@
     }
     var f = next;
     next = null;
-    leave({ line: 'Reloading…', again: f, hid: false }, null, f);
+    leave({ line: 'Reloading…', again: f, hid: document.visibilityState !== 'visible' }, null, f);
   }
 
   // A finger that lifts may be about to say where to go, or what to do:
@@ -289,14 +291,14 @@
 
   // Every tap that leaves goes through go. want is {to, thread (or it
   // names a list), line (what it says with no connection), under (the
-  // threads from it down in the list tapped), until, busy (what it last
-  // waited for), out (a HEAD is), sure (a HEAD said it is there)}. It
-  // waits GO_MS at most, then the page stays. A Home Screen app that fails
-  // to load a page has no way back, so when nothing says there is a
-  // connection, as the tap comes or as the page would leave, the page is
-  // first asked for with a HEAD. A later tap takes its place, and the page
-  // leaving the front drops it. heard: the latest check-in was answered by
-  // pneu, since the page last came to the front.
+  // threads from it down in the list tapped), until, busy (what it waits
+  // for, '' once that has ended), out (a HEAD is), sure (a HEAD said it is
+  // there)}. It waits GO_MS at most, then the page stays. A Home Screen
+  // app that fails to load a page has no way back, so when nothing says
+  // there is a connection, as the tap comes or as the page would leave, the
+  // page is first asked for with a HEAD. A later tap takes its place, and
+  // the page leaving the front drops it. heard: the latest check-in was
+  // answered by pneu, since the page last came to the front.
   var GO_MS = 2000, heard = false;
   function connected() { return heard && navigator.onLine !== false; }
   function go(to, thread, line) {
@@ -312,14 +314,19 @@
     w.until = Date.now() + GO_MS;
     setTimeout(function () { late(w); }, GO_MS);
   }
-  // late drops w once its time is up by the clock, and says what it
-  // waited for; with a HEAD out that answer's own bound does.
+  // late drops w once its time is up by the clock, and says what it still
+  // waits for; with a HEAD out that answer's own bound does.
   function late(w) {
     if (want !== w || w.out || Date.now() < w.until) return false;
     want = null;
     if (w.busy) acts.say(w.busy);
     move();
     return true;
+  }
+  // telling: a write's outcome is about to be said, and is the last word: a
+  // tap whose time is up by then is dropped without one.
+  function telling() {
+    if (want && !want.out && Date.now() >= want.until) want = null;
   }
   function probe(w) {
     w.out = true;
@@ -461,12 +468,13 @@
   // may lack it, marks or none, and isn't drawn (load). older is the sum
   // of the record known to be older than what was shown: what the store
   // held before the server's word for other bytes (adopt). It is never
-  // drawn over them, and is known so until the store holds other bytes.
+  // drawn over them, and is known so until the store holds other bytes, or
+  // none of those (newer, their sums) is drawn or waits any more.
   // kept is the sum of the record the store held when last read or written,
   // null for none, for when it can't be read. due: a check-in was asked
   // for, or what one gave was let go of, and none since has adopted
   // anything (owe).
-  var marks = [], asks = 0, ends = 0, unsettled = false, older = null, kept = null, due = false;
+  var marks = [], asks = 0, ends = 0, unsettled = false, older = null, newer = [], kept = null, due = false;
   // drawn is the doc last put on the page, marks applied; items its rows,
   // [{li, row}]. owed: marks have changed since, and the rows are to be
   // drawn again once nothing holds. leaving are the rows closing their
@@ -495,6 +503,11 @@
   // target is what will be drawn once every finger is up.
   function target() {
     return waiting ? waiting.copy : shown;
+  }
+
+  // on: the bytes of this sum are drawn, or wait to be.
+  function on(sum) {
+    return !!shown && shown.sum === sum || !!waiting && waiting.copy.sum === sum;
   }
 
   function same(a, b) {
@@ -698,7 +711,22 @@
     if (saved) {
       older = null;
       kept = copy.sum;
-    } else if (kept !== null && (!target() || kept !== target().sum)) older = kept;
+    } else if (kept !== null && kept !== copy.sum) {
+      newer = (older === kept ? newer.filter(on) : []).concat(copy.sum);
+      older = kept;
+    }
+  }
+
+  // spoken: sum is the server's latest word in the refresh c, its
+  // check-in's hash and then the snapshot's own sum. Rows drawn or waiting
+  // with other bytes are proved no more; and a snapshot that isn't what
+  // the hash named takes back what the hash adopted (matched), so a
+  // check-in is due until it is adopted itself.
+  function spoken(c, sum) {
+    if (sum !== c.hash) due = true;
+    c.hash = sum;
+    if (shown && shown.sum !== sum) proved = false;
+    if (waiting && waiting.copy.sum !== sum) waiting.ok = false;
   }
 
   // clear takes the rows away at once, a finger or not: what an erase, a
@@ -798,7 +826,7 @@
       }
       if (r.copy) {
         var c = r.copy;
-        if (c.sum !== older) older = null;
+        if (c.sum !== older || !newer.some(on)) older = null;
         if (waiting && same(c, waiting.copy)) {
           refreshed(waiting.copy, c, r.at);
         } else if (shown && same(c, shown)) {
@@ -890,9 +918,11 @@
   // (another window stored, renewed or erased): what the store now holds
   // is drawn, proved only when its bytes are the ones the server just
   // vouched for (sum, null for none): a snapshot's once one has come,
-  // else the check-in's.
+  // else the check-in's. Anything else, or nothing, is owed a check-in,
+  // whatever the hash adopted before.
   function resettle(c, sum) {
     return load(c.ep).then(function (r) {
+      due = true;
       if (live(c) && r.copy && r.copy.sum === sum) {
         failed = null;
         adopt(storedOf(r.copy, r.at), c, true);
@@ -949,13 +979,11 @@
     if (said) adopt(said, c, false);
   }
 
-  // copyStep is a current answer's hash put to the copy (proof). Rows
-  // whose bytes aren't the hash's are proved no more, whatever the fetch
-  // that follows does. c.write is false when the store took no mark: the
-  // snapshot is then fetched for this load alone.
+  // copyStep is a current answer's hash put to the copy (proof). c.write
+  // is false when the store took no mark: the snapshot is then fetched for
+  // this load alone.
   function copyStep(c) {
-    if (shown && shown.sum !== c.hash) proved = false;
-    if (waiting && waiting.copy.sum !== c.hash) waiting.ok = false;
+    spoken(c, c.hash);
     if (!live(c)) return ended();
     var t = target();
     switch (proof(c.hash, c.write ? c.copy : null, t && !t.stored ? t : null)) {
@@ -997,6 +1025,7 @@
         return null;
       }
       return list.digest(text).then(function (sum) {
+        spoken(c, sum);
         return keep({ text: text, doc: doc, sum: sum }, c);
       }, function () {
         if (!live(c)) return ended();
@@ -1064,6 +1093,7 @@
     epoch++;
     next = null;
     want = null;
+    going = null;
     clearTimeout(quiet);
     clearTimeout(tick);
     leaving = [];
@@ -1395,7 +1425,7 @@
         return { erased: eraseState !== null, going: going ? going.line : '', vouched: vouched, checking: checking(),
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
-      mark: mark, unmark: unmark, was: was, asked: wrote, ended: answered, ease: ease, checkIn: checkIn, visit: visit, reached: reached,
+      mark: mark, unmark: unmark, was: was, asked: wrote, telling: telling, ended: answered, ease: ease, checkIn: checkIn, visit: visit, reached: reached,
       said: say,
     });
     els.erase.addEventListener('click', function () {

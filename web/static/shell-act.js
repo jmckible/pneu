@@ -97,7 +97,8 @@ var pneuAct = (function () {
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
-  // ended(), each write once; ease(), a hold may have ended; checkIn();
+  // ended(), each write once, and telling(), its outcome is about to be
+  // said; ease(), a hold may have ended; checkIn();
   // visit(to, line), the way to an online list, line what it says when
   // there is no connection; reached(), pneu answered; said(), what
   // syncing() says has changed.
@@ -266,6 +267,7 @@ var pneuAct = (function () {
         });
       }).then(function (a) {
         by.end();
+        page.telling();
         return a;
       });
     }

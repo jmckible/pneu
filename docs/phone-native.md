@@ -374,8 +374,10 @@ thread of the list it was opened from, and the list after the last.
   3. A page still here 1 second after the replace was asked for removes
   the handoff it wrote (the navigation didn't happen, and a later visit
   to that path mustn't claim it) and ends the advance.
-- No next thread answering 200 within the budget: the way back to the
-  list, after checks 1 and 2.
+- No next thread answering 200 within the budget, a 200 late by the
+  clock included: the way back to the list, after checks 1 to 3. An
+  advance takes a held page nowhere, to the list no more than to a
+  thread.
 - A finger is down from its `pointerdown` to its `pointerup` or
   `pointercancel` (touch pointers only); a tap's click comes after its
   lift, so nothing a tap does is held by its own finger. A first finger

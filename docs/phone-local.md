@@ -1869,7 +1869,7 @@ test in `web/shell.test.js`, "what the reviews of 3a found".
   other bytes (`older`, a sum, set in the one place bytes are adopted,
   from what the store last held, `kept`, so one that can't be read then
   changes nothing). It is known so until the store is read holding other
-  bytes, or another window has erased.
+  bytes, another window has erased, or nothing newer is drawn or waits.
 - A reconciliation owed is its own fact (`due`): anything that asks for a
   check-in sets it, and only one that adopted or matched ends it. While it
   is set, rows or none, another is asked for (`owe`, as every refresh ends
@@ -1934,11 +1934,15 @@ To a thread and Back, and the floating controls, to the contract above.
   and a retire drop it.
 - **Leaving is one state** (`going`), from the moment the browser is
   asked until the page has gone or is known to have stayed: ten seconds
-  with no navigation, or a return to the front. Meanwhile a newer tap
+  with no navigation, or a return to the front. That is the limit, ruled
+  so: a navigation may still be pending then, but the page works again,
+  its writes and a reload that waited included. Meanwhile a newer tap
   takes its place, no write, Erase or reload starts (a row's sheet says
   "Opening the thread…"), and check-ins and the stream go on. A chosen
   thread outranks a reload, which waits for the page to have stayed; what
-  else was held off resumes then too.
+  else was held off resumes then too. A reload begins only with the page
+  in sight. A retire drops every move before its own, one the browser was
+  already asked for included, and its own may begin hidden.
 - **The way to a thread** leaves `pneu:from` and the toast's entry
   (`depart`) and takes both back once the page has stayed. It was only
   slow if it hides after that, so both are left again as it does, stamped
@@ -1949,7 +1953,13 @@ To a thread and Back, and the floating controls, to the contract above.
 - **A deadline is a time on the clock**, looked at when the answer comes
   and not only by its timer: a tap's two seconds, a HEAD's, a fetch's
   twenty, each account's sixty after a Sync. A write's answer is the
-  exception: late, it still says what was done.
+  exception: late, it still says what was done. It is the last word too: a
+  tap whose time is up by then is dropped before it is said.
+- **The server's latest word is one thing** (`spoken`): the check-in's
+  hash, then the sum of the snapshot fetched after it. Rows that aren't it
+  are proved no more, and while it isn't adopted a check-in is due, though
+  the hash had matched. The record known to be older than what was shown
+  (`older`) is so only while bytes newer than it are drawn or wait.
 - **Back's scroll** is put back after the line and the Erase button are
   drawn, since they give the page its height; a touch, a wheel or a key
   first wins over it.
@@ -1987,7 +1997,9 @@ What departs from the contract, and why:
   wide split an entry that takes another's place keeps the list it was
   opened from (`keepFrom`), though not the threads under it when the
   thread is another. An advance whose page was only slow leaves its
-  handoff again as it hides (`leftSlow`).
+  handoff again as it hides (`leftSlow`), unless the page has left for
+  somewhere else since. An advance takes a held page nowhere, to the next
+  thread or to the list, however late the answer.
 
 Tests. `web/shell.test.js` has a test for each rule and interleaving, and
 `web/phoneback.test.js` runs app.js's own functions for the way back.

@@ -395,8 +395,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   an undo overlapped stores and draws nothing (a copy on its way in is
   aborted), bytes that are adopted end every mark, and until some are, no
   other stored record is drawn, nor after that the one the store held
-  before them, until it holds other bytes (`older`). Only an answer's body says whether it was
-  written; nothing but a `locked` is sent twice, within the one 40
+  before them, until it holds other bytes or they are no longer drawn
+  (`older`). Only an answer's body says whether it was written; nothing but a `locked` is sent twice, within the one 40
   seconds. An Erase stops no write already asked for, nor the toast's
   Undo, but from its tap no toast says mail's words. An Undo crosses a
   new worker's reload in `pneu:flash`, without the subject. Nothing is

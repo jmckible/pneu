@@ -14,7 +14,7 @@ const tri = require('./static/triage.js');
 const touchJS = require('./static/touch.js');
 
 const SRC = fs.readFileSync(path.join(__dirname, 'static', 'app.js'), 'utf8');
-const NAMES = ['storage', 'homeURL', 'storedView', 'from', 'backToList', 'leave', 'claimOpened', 'openedFrom', 'withSearchFrom', 'keepFrom', 'setURL', 'phoneLeft', 'leftSlow'];
+const NAMES = ['storage', 'homeURL', 'storedView', 'from', 'backToList', 'leave', 'claimOpened', 'openedFrom', 'withSearchFrom', 'keepFrom', 'setURL', 'phoneLeft', 'toList', 'leftSlow'];
 const cut = NAMES.map((n) => {
   const m = [...SRC.matchAll(new RegExp('^  function ' + n + '\\(.*\\{\\n[^]*?^  \\}$', 'gm'))];
   assert.equal(m.length, 1, n);
@@ -26,10 +26,11 @@ const NOW = 1_000_000;
 
 // page is a thread's page: kept the tab's storage, state its history
 // entry's, phone whether touch.js is on it. Time stands at P.now, and a
-// timer runs when P.later is called.
+// timer runs when P.later is called. P.held is touchHolds, P.hidden the
+// page put away, P.released the advances that ended here.
 function page(kept = {}, { state = null, phone = true, at = THREAD } = {}) {
   const tab = new Map(Object.entries(kept));
-  const P = { went: [], tab, now: NOW, timers: [], later: () => P.timers.splice(0).forEach((f) => f()) };
+  const P = { went: [], tab, now: NOW, timers: [], later: () => P.timers.splice(0).forEach((f) => f()), held: false, hidden: false, released: 0 };
   const history = { state, length: 2, back() { P.went.push('back'); }, replaceState(s, t, url) { this.state = s; if (url) location.pathname = url; }, pushState(s, t, url) { this.replaceState(s, t, url); } };
   const location = { pathname: at, search: '', set href(v) { P.went.push(v); }, replace(v) { P.went.push('replace ' + v); } };
   const h1 = {}, root = { dataset: { account: 'personal', thread: '1f' }, querySelector: () => h1 };
@@ -37,8 +38,8 @@ function page(kept = {}, { state = null, phone = true, at = THREAD } = {}) {
   P.head = () => Promise.resolve(true);
   // What phoneLeft stands on besides: the write's entry is u1.
   const rest = { GONE_MS: 1000, NEXT_MS: 2000, T: { root }, slow: null, advancing: false, leaving: true, searchFrom: null, pageUndos: { u1: {} }, statusUndo: { id: 'u1', until: NOW + 10000 },
-    document: { visibilityState: 'visible' }, setTimeout: (f) => { P.timers.push(f); }, setPrimary() {}, subjectOf: () => '', done() {}, undoAction: () => ({}), touchHolds: () => false, touchReleased() {},
-    keptUndo: () => true, flashLater: () => true, toList: () => P.went.push('list'), headOK: (u, ms) => P.head(u, ms) };
+    document: { get visibilityState() { return P.hidden ? 'hidden' : 'visible'; } }, setTimeout: (f) => { P.timers.push(f); }, setPrimary() {}, subjectOf: () => '', done() {}, undoAction: () => ({}), touchHolds: () => P.held, touchReleased() { P.released++; },
+    keptUndo: () => true, flashLater: () => true, headOK: (u, ms) => P.head(u, ms) };
   const window = { sessionStorage: { getItem: (k) => tab.get(k) ?? null, setItem: (k, v) => tab.set(k, v), removeItem: (k) => tab.delete(k) } };
   const f = vm.runInThisContext('(function (window, history, location, tri, touch, Date, split, L, FROM_KEY, VIEW_KEY, ' + Object.keys(rest).join(', ') + ') {\n' + cut +
     '\nreturn { ' + NAMES.join(', ') + ' }; })')(window, history, location, tri, phone ? touchJS : null, { now: () => P.now }, false, {}, 'pneu:from', 'pneu.view', ...Object.values(rest));
@@ -135,7 +136,48 @@ test('an advance\'s two seconds are the clock\'s', async () => {
   P.head = () => { P.now += 2000; return Promise.resolve(true); };
   P.phoneLeft('archive', P.root, 'u1');
   await new Promise(setImmediate);
-  assert.deepEqual(P.went, ['list']);
+  assert.deepEqual(P.went, ['back']);
+});
+
+test('an advance takes a held page nowhere: a 200 in time, a late one and none alike leave the thread with its Undo', async () => {
+  const answers = { 'in time': () => true, late: (P) => { P.now += 2000; return true; }, 'none': (P) => { P.now += 2000; return false; }, gone: () => false };
+  for (const [name, head] of Object.entries(answers)) {
+    for (const [held, hidden, want] of [[true, false, []], [true, true, []], [false, false, name === 'in time' ? ['replace /t/personal/2f'] : ['back']], [false, true, ['back']]]) {
+      const P = page({ 'pneu:from': handoff() });
+      P.claimOpened();
+      P.head = () => { const ok = head(P); Object.assign(P, { held, hidden }); return Promise.resolve(ok); };
+      P.phoneLeft('archive', P.root, 'u1');
+      await new Promise(setImmediate);
+      const how = name + (held ? ', held' : '') + (hidden ? ', hidden' : '');
+      assert.deepEqual(P.went, want, how);
+      assert.equal(P.released, want.length ? 0 : 1, how);
+      if (held) assert.equal(P.tab.has('pneu:from'), false, how);
+    }
+  }
+});
+
+test('only the newest departure\'s handoff is left: not a slow advance\'s over a later one\'s, nor as the page goes to its list', async () => {
+  const next = ['/t/personal/2f', '/t/personal/3f', '/t/personal/4f'];
+  for (const then of ['advance', 'Back']) {
+    const P = page({ 'pneu:from': handoff({ next }) });
+    P.claimOpened();
+    P.phoneLeft('archive', P.root, 'u1');
+    await new Promise(setImmediate);
+    P.later();
+    if (then === 'Back') {
+      P.leave();
+      P.leftSlow();
+      assert.deepEqual([P.went, P.tab.has('pneu:from')], [['replace ' + next[0], 'back'], false]);
+      continue;
+    }
+    P.head = (u) => Promise.resolve(u !== next[0]);
+    P.now += 5000;
+    P.phoneLeft('archive', P.root, 'u1');
+    await new Promise(setImmediate);
+    assert.deepEqual(P.went, ['replace ' + next[0], 'replace ' + next[1]]);
+    P.leftSlow();
+    assert.deepEqual(JSON.parse(P.tab.get('pneu:from')), { list: '/phone/app/', thread: next[1], at: P.now, next: [next[2]] });
+  }
 });
 
 test('with no list to name, a tab that has shown the local inbox goes back to it; another list, another tab and the desk don\'t change', () => {

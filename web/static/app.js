@@ -2536,6 +2536,7 @@
   // previous entry); a restored list reloads itself if stale (pageshow).
   function leave() {
     if (touch) {
+      slow = null;
       if (openedFrom() && history.length > 1) history.back();
       else location.href = storedView();
       return;
@@ -2555,7 +2556,8 @@
   // asked to be replaced may still be here before the replace is taken
   // not to have happened.
   // slow is the handoff of a replace so taken back: the page was only slow
-  // if it hides after all, and leaves it again then (leftSlow).
+  // if it hides after all, and leaves it again then (leftSlow), unless it
+  // has left for somewhere else since.
   var advancing = false;
   var slow = null;
   function leftSlow() {
@@ -2607,7 +2609,10 @@
       if (T.root === root || shows()) leaving = false;
       touchReleased();
     }
+    // back ends it at the list, but an advance takes a held page nowhere:
+    // not to the next thread (advanceStep), and no more to the list.
     function back() {
+      if (touchHolds()) { settle(); return; }
       advancing = false;
       toList(text, undoable, undo, settle);
     }
@@ -2641,6 +2646,7 @@
         settle();
         return;
       }
+      slow = null;
       setTimeout(function () {
         storage(function (s) { if (s.getItem(FROM_KEY) === json) s.removeItem(FROM_KEY); });
         slow = h;
