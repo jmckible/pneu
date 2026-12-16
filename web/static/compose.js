@@ -173,12 +173,16 @@
   // older draft; alone it makes no draft (sameFields). id is its draft id, the
   // form's message_id: the server's send log (compose.go, SendLog) answers
   // a repeat of it from its record instead of sending again, so it lives
-  // with the draft and a reopened draft is the same send. idAt is when it
-  // was minted or last submitted; sent, that it has been submitted.
+  // with the draft and a reopened draft is the same send. sent is that it
+  // has been submitted; idAt, when it first was, or until then when it was
+  // minted. Never a later submit, which may not have reached the server: its
+  // record would be older than the draft says.
   var ID_RE = /^<[0-9a-f]{32}@pneu\.[A-Za-z0-9.-]{1,253}>$/; // compose.go generatedIDRE
   // The server keeps a send's record 30 days (web.SendKeep); past that an
-  // id guarantees nothing, and the draft gets a new one.
-  var ID_KEEP = 30 * 24 * 60 * 60 * 1000;
+  // id guarantees nothing: a draft never submitted gets a new one (draftID),
+  // and a submitted one doesn't go (sentBlock).
+  var DAY = 24 * 60 * 60 * 1000;
+  var ID_KEEP = 30 * DAY;
 
   // parseDraft reads a stored draft, or null when it isn't one.
   function parseDraft(json) {
@@ -196,8 +200,9 @@
 
   // draftID is the stored draft's id, or null when the page's fresh id
   // should stand. A submitted draft keeps its id whatever the clock says:
-  // an unresolved send is abandoned only by an explicit discard. A draft
-  // never submitted drops an id older than the server's record would be.
+  // an unresolved send is abandoned only by an explicit discard, and past the
+  // server's record it isn't sent at all (sentBlock). A draft never submitted
+  // drops an id older than that record would be.
   function draftID(d, now) {
     if (!d || !d.id) return null;
     if (d.sent) return d.id;
@@ -205,11 +210,22 @@
     return age >= 0 && age < ID_KEEP ? d.id : null;
   }
 
+  // sentBlock is why a draft can't be submitted again, or '': the server's
+  // record of it may be gone, and then it would go out a second time. A day
+  // less than the record is kept, since neither the two clocks nor the prune
+  // is exact; a time in the future says nothing of its age.
+  function sentBlock(sent, idAt, now) {
+    var age = now - idAt;
+    if (!sent || age >= 0 && age < ID_KEEP - DAY) return '';
+    return 'Not sent again: this draft was sent, or may have been, too long ago for pneu to check. Look in Sent in Gmail; to send it anyway, copy the text, discard the draft and start again.';
+  }
+
   // takeDraft is what a page does with the stored draft d (or null), as it
   // loads and again when it comes back from the back-forward cache, where
   // its own fields may be older than what another page stored since. page:
-  // {now, id, idAt: the form's own, marker: settle's id, error: a failed
-  // send's re-render as it loads, had: this page's draft was in storage}.
+  // {now, id, idAt: the form's own, marker: settle's id, markerAt: its idAt,
+  // error: a failed send's re-render as it loads, had: this page's draft was
+  // in storage}.
   // Returns {leave: the draft was sent or discarded elsewhere, draft: what
   // to put on the page or null, id, idAt, sent}.
   function takeDraft(d, page) {
@@ -223,7 +239,7 @@
     }
     var id = draftID(d, page.now);
     if (id) { t.id = id; t.idAt = d.idAt; }
-    else if (page.marker) { t.id = page.marker; t.sent = true; } // the draft lost it; the marker kept it
+    else if (page.marker) { t.id = page.marker; t.idAt = page.markerAt; t.sent = true; } // the draft lost it; the marker kept it
     else if (!d && page.had) t.leave = true;
     return t;
   }
@@ -269,16 +285,16 @@
   }
 
   // persistForSend stores draft (with its id) in local, reads it back, and
-  // only then leaves the marker, with a second copy of the id, in session.
+  // only then leaves the marker, with a second copy of id and idAt, in session.
   // False when local storage didn't keep the id: the send must not go,
   // or a reopened draft would send again under a new id.
-  function persistForSend(local, session, key, draft, now) {
+  function persistForSend(local, session, key, draft) {
     try {
       local.setItem(key, JSON.stringify(draft));
       var back = parseDraft(local.getItem(key));
       if (!back || back.id !== draft.id || !back.sent) return false;
     } catch (e) { return false; }
-    try { session.setItem(SENDING_KEY, JSON.stringify({ key: key, id: draft.id, at: now })); } catch (e) { /* the second copy only */ }
+    try { session.setItem(SENDING_KEY, JSON.stringify({ key: key, id: draft.id, at: draft.idAt })); } catch (e) { /* the second copy only */ }
     return true;
   }
 
@@ -300,9 +316,9 @@
   // submitDraft is the submit handler's storage work: trim first, then
   // persist and read back, so nothing runs after the check that could
   // undo it. False: don't send.
-  function submitDraft(local, session, key, draft, now) {
+  function submitDraft(local, session, key, draft) {
     try { capDrafts(local, key); } catch (e) { /* the persist below decides */ }
-    return persistForSend(local, session, key, draft, now);
+    return persistForSend(local, session, key, draft);
   }
 
   function sameFields(a, b) {
@@ -545,8 +561,8 @@
 
   // ---- pending send ---------------------------------------------------------
   // Submitting keeps the draft (with its id) and leaves a marker in
-  // sessionStorage, {key: the draft's storage key, id: a second copy, at}. Only the send's own
-  // redirect (compose.go appends #sent to it) deletes the draft: leaving a
+  // sessionStorage, {key: the draft's storage key, id: a second copy, at: of
+  // its idAt too}. Only the send's own redirect (compose.go appends #sent to it) deletes the draft: leaving a
   // POST that never answered, by Back or a key, must not.
 
   var SENDING_KEY = 'pneu:sending';
@@ -556,6 +572,7 @@
     try { v = JSON.parse(json); } catch (e) { return null; }
     if (!v || typeof v.key !== 'string' || v.key.indexOf(DRAFT_PREFIX) !== 0) return null;
     if (typeof v.id !== 'string' || !ID_RE.test(v.id)) v.id = '';
+    if (typeof v.at !== 'number') v.at = 0;
     return v;
   }
 
@@ -590,7 +607,7 @@
 
   var C = {
     htmlToText: htmlToText, quote: quote, tokenAt: tokenAt, replaceToken: replaceToken,
-    parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, takeDraft: takeDraft, takeFiles: takeFiles, noteSave: noteSave, pickAccount: pickAccount, saveDraft: saveDraft, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
+    parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, sentBlock: sentBlock, takeDraft: takeDraft, takeFiles: takeFiles, noteSave: noteSave, pickAccount: pickAccount, saveDraft: saveDraft, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
     parseFiles: parseFiles, filesJSON: filesJSON, filesSize: filesSize, sizeText: sizeText, refuseFile: refuseFile, sendBlock: sendBlock, fileNote: fileNote, markGone: markGone, uploadError: uploadError,
     liveFiles: liveFiles, imageName: imageName, imageType: imageType, placeMarkers: placeMarkers, removeMarkers: removeMarkers, trimEdit: trimEdit, landAt: landAt,
     MAX_FILES_BYTES: MAX_FILES_BYTES, MAX_FILES: MAX_FILES,
@@ -705,10 +722,11 @@
     var restored = false;
     function take(back) {
       reading = [];
-      var pending = settle(pendingSend(), { compose: true, key: key, error: hadError && !back });
+      var mark = pendingSend();
+      var pending = settle(mark, { compose: true, key: key, error: hadError && !back });
       apply(pending);
       var d = parseDraft(store(function (s) { return s.getItem(key); }));
-      var t = takeDraft(d, { now: Date.now(), id: idEl ? idEl.value : '', idAt: idAt, marker: pending.id, error: hadError && !back, had: had });
+      var t = takeDraft(d, { now: Date.now(), id: idEl ? idEl.value : '', idAt: idAt, marker: pending.id, markerAt: mark && mark.at, error: hadError && !back, had: had });
       if (t.leave) return false;
       var page = { id: idEl ? idEl.value : '', body: bodyEl.value, files: files };
       if (idEl) idEl.value = t.id;
@@ -763,7 +781,7 @@
       if (sendBtn) sendBtn.textContent = on ? 'Sending' : sendLabel;
     }
     form.addEventListener('submit', function (e) {
-      var block = reading.length ? 'Not sent: an image is still being read.' : sendBlock(live(), sent);
+      var block = sentBlock(sent, idAt, Date.now()) || (reading.length ? 'Not sent: an image is still being read.' : sendBlock(live(), sent));
       if (block) {
         e.preventDefault();
         flash(block, 'error');
@@ -778,10 +796,10 @@
       var v = current();
       v.at = now;
       v.id = idEl ? idEl.value : '';
-      v.idAt = now;
+      v.idAt = sent ? idAt : now;
       v.sent = true;
       var ok = false;
-      try { ok = submitDraft(window.localStorage, window.sessionStorage, key, v, now); } catch (err) { ok = false; }
+      try { ok = submitDraft(window.localStorage, window.sessionStorage, key, v); } catch (err) { ok = false; }
       if (!ok) {
         e.preventDefault();
         flash('Not sent: pneu couldn’t save the draft first, so it couldn’t make sure it sends only once. Free some browser storage and try again.', 'error');
@@ -789,7 +807,7 @@
       }
       sent = true;
       had = true;
-      idAt = now;
+      idAt = v.idAt;
       arm(false);
       sending(true);
     });

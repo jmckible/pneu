@@ -69,7 +69,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   the recorded answer; a different hash is refused. The hash is the
   server's, over what it sends. Records are kept 30 days from the last
   submit (`SendKeep`; a replay refreshes it); a submitted draft keeps its
-  id until discarded. Mailto unsubscribes use the same log, keyed by
+  id until discarded, and from 29 days after its first submit compose.js
+  won't submit it (`sentBlock`): with the record gone it would be a fresh
+  send. Mailto unsubscribes use the same log, keyed by
   account, message and mailto. Known limit: httplib2 (lieer's transport)
   resends a POST whose connection dropped, so one `gmi send` can send
   twice; that is lieer's, not patched here.

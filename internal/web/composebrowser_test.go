@@ -211,6 +211,34 @@ func TestComposeBrowser(t *testing.T) {
 		}
 	})
 
+	check("a draft submitted weeks ago", func(t *testing.T) {
+		// At 28 days the server may still have its record, so it goes; the
+		// time kept is still the first submit's. At 29.5, it doesn't.
+		for _, c := range []struct {
+			hours int
+			goes  bool
+		}{{28 * 24, true}, {29*24 + 12, false}} {
+			at := time.Now().Add(-time.Duration(c.hours) * time.Hour).UnixMilli()
+			p.open("/")
+			p.js(fmt.Sprintf(`localStorage.setItem('pneu:draft:compose:personal', JSON.stringify({ to: 'sam@ortega.example', cc: '', bcc: '', subject: 'Weeks ago', body: '', at: 1, id: '<%032d@pneu.server>', idAt: %d, sent: true }))`, c.hours, at))
+			p.open("/compose?account=personal")
+			before := fx.sync.sends()
+			loseAnswer.Store(c.goes)
+			p.send()
+			if !c.goes {
+				p.wait(`(document.getElementById('status') || {}).textContent.startsWith('Not sent again: ')`, "true")
+				p.want(`field('body').form.inert`, "false")
+			}
+			for i := 0; c.goes && fx.sync.sends() == before && i < 100; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if got := fx.sync.sends() - before; (got == 1) != c.goes {
+				t.Errorf("%d hours: sent %d times", c.hours, got)
+			}
+			p.want(`stored('compose:personal').idAt`, strconv.FormatInt(at, 10))
+		}
+	})
+
 	check("a file the browser's storage won't keep", func(t *testing.T) {
 		p.js(`Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); }`)
 		p.set("subject", "typed")

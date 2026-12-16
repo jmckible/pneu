@@ -124,7 +124,8 @@ repeat.
   say they are gone and block the send the same way, unless the draft was
   already submitted: Gmail may have had it and its answer been lost, so it
   goes to the server, which answers from its record or names the missing
-  file. A draft whose id was replaced at 30 days has lost its files, by
+  file (until 29 days from its first send: SPEC.md, "Sending is never
+  repeated"). A draft whose id was replaced at 30 days has lost its files, by
   design.
 - Discard drops the pending-send marker when it is this draft's, or the next
   draft under the key would take the discarded id back (a fault today, after

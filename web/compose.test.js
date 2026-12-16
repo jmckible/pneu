@@ -167,17 +167,18 @@ test('persistForSend: no send unless the id is in local storage', () => {
   const dropping = { setItem() {}, getItem() { return null; } }; // accepts, keeps nothing
 
   let l = mem(), s = mem();
-  assert.equal(C.persistForSend(l, s, key, draft, 9), true);
+  assert.equal(C.persistForSend(l, s, key, draft), true);
   assert.equal(C.parseDraft(l.getItem(key)).id, id);
   assert.equal(C.parseMarker(s.getItem(C.SENDING_KEY)).id, id);
+  assert.equal(C.parseMarker(s.getItem(C.SENDING_KEY)).at, draft.idAt);
 
   s = mem();
-  assert.equal(C.persistForSend(throwing, s, key, draft, 9), false);
+  assert.equal(C.persistForSend(throwing, s, key, draft), false);
   assert.equal(s.getItem(C.SENDING_KEY), null); // no marker for a send that won't go
-  assert.equal(C.persistForSend(dropping, mem(), key, draft, 9), false);
+  assert.equal(C.persistForSend(dropping, mem(), key, draft), false);
   // Session storage failing only loses the second copy.
   l = mem();
-  assert.equal(C.persistForSend(l, throwing, key, draft, 9), true);
+  assert.equal(C.persistForSend(l, throwing, key, draft), true);
 });
 
 test('submitDraft: pruning never costs the submitted draft', () => {
@@ -199,7 +200,7 @@ test('submitDraft: pruning never costs the submitted draft', () => {
   const sentKey = 'pneu:draft:reply:p:sent';
   l.setItem(sentKey, JSON.stringify({ ...base, at: 1, id, idAt: 1, sent: true }));
   const draft = { ...base, at: now, id, idAt: now, sent: true };
-  assert.equal(C.submitDraft(l, s, key, draft, now), true);
+  assert.equal(C.submitDraft(l, s, key, draft), true);
   assert.equal(C.parseDraft(l.getItem(key)).id, id);
   assert.ok(l.getItem(sentKey), 'a submitted draft was evicted');
   assert.equal([...l.m.keys()].filter((k) => k.startsWith(C.DRAFT_PREFIX) && !C.parseDraft(l.getItem(k)).sent).length, C.DRAFT_CAP - 1);
@@ -241,11 +242,21 @@ test('draft ids: kept with the draft, dropped past the server\'s record', () => 
   assert.equal(C.draftID(null, 1000), null);
 });
 
+test('sentBlock: a submitted draft past the server\'s record doesn\'t go', () => {
+  const day = 24 * 60 * 60 * 1000, at = 1000;
+  for (const [age, goes] of [[0, true], [C.ID_KEEP - day - 1, true], [C.ID_KEEP - day, false], [C.ID_KEEP, false], [10 * C.ID_KEEP, false], [-1, false], [NaN, false]]) {
+    assert.equal(C.sentBlock(true, at, at + age) === '', goes, String(age));
+    assert.equal(C.sentBlock(false, at, at + age), ''); // never submitted: draftID's to decide
+  }
+  assert.match(C.sentBlock(true, at, 0), /may have been, .* Look in Sent .*, copy the text, discard the draft and start again\.$/);
+});
+
 test('parseMarker rejects junk and foreign keys', () => {
   assert.equal(C.parseMarker(null), null);
   assert.equal(C.parseMarker('{'), null);
   assert.equal(C.parseMarker(JSON.stringify({ key: 'pneu:undo' })), null);
   assert.equal(C.parseMarker(JSON.stringify({ key: 'pneu:draft:compose:p' })).id, '');
+  assert.equal(C.parseMarker(JSON.stringify({ key: 'pneu:draft:compose:p', at: 'x' })).at, 0); // too old to send
   assert.equal(C.SENDING_KEY, 'pneu:sending');
 });
 
@@ -326,7 +337,7 @@ test('takeDraft: the stored draft at load, and on a return from the cache', () =
   // Past the server's record: the page's own id.
   assert.deepEqual(C.takeDraft(d, { ...page, now: 5 + C.ID_KEEP }), { ...own, draft: d });
   // The draft lost its id and the marker kept it: submitted.
-  assert.deepEqual(C.takeDraft(null, { ...page, marker: id('c') }), { ...own, id: id('c'), sent: true });
+  assert.deepEqual(C.takeDraft(null, { ...page, marker: id('c'), markerAt: 3 }), { ...own, id: id('c'), idAt: 3, sent: true });
   // A failed send's re-render is the draft, under the id it was sent with.
   assert.deepEqual(C.takeDraft({ ...sent, id: id('b') }, { ...page, error: true }), { ...own, idAt: 5, sent: true });
   assert.deepEqual(C.takeDraft(sent, { ...page, error: true }), { ...own, sent: true });

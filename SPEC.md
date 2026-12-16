@@ -887,6 +887,11 @@ What the page says when a send doesn't simply go out:
   text, discard the draft and start again.
 - A draft already sent (or that may have been) and then edited is refused
   with the same advice.
+- **Not sent again** — the draft was first sent, or may have been, 29 days
+  ago or more (or in the future, by a clock since set back), and the
+  server's record, kept 30, may be gone. The page refuses it before
+  anything is posted, with the same advice: without the record it would be a
+  new send.
 
 On a client, a send the link fails gets the client's own page in place of
 the form's answer, and the draft stays saved in the browser: `Not sent:
@@ -898,9 +903,9 @@ reloads, which would post the form again.
 
 If the browser can't save the draft before sending, the send is blocked
 with a message: without the saved id a reopened draft could send twice.
-A sent-but-unresolved draft keeps its id until discarded; records are kept
-30 days from the last send attempt, and a never-sent draft older than that
-gets a new id. A mailto unsubscribe follows the same rules: once sent (or
+A sent-but-unresolved draft keeps its id until discarded, and past 29 days
+from its first send isn't sent again; records are kept 30 days from the
+last send attempt, and a never-sent draft older than that gets a new id. A mailto unsubscribe follows the same rules: once sent (or
 maybe sent), previewing it again never sends it again.
 
 Known limit: lieer's HTTP library itself resends a send whose connection
