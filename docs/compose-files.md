@@ -49,41 +49,72 @@ can't hold it, a file input is empty again after a failed send's re-render,
 and on a client the slow upload stays out of the one request that must never
 repeat.
 
-- `$XDG_STATE_HOME/pneu/outbox/<draft id>/<sha256>`, directories 0700, files
-  0600, written whole (temp, fsync, rename). The draft id is the form's
-  `message_id`, its hex part alone as the directory's name.
-- The draft in localStorage, and the form, carry `{id: sha256, name, type,
-  size, inline}` for each file. `FIELDS` is strings only: the files are a
-  field of their own, and `sameFields` must see them, or a draft holding only
-  a file is dropped as empty.
-- Removed on discard and on an accepted send, and swept 30 days after its
-  last use, the send log's clock (`SendKeep`). A draft whose id is replaced
-  at that age has lost its files too; its chips say so.
-- Routes, loopback and peer, never `Phone`: upload (raw body, name in the
-  query, since the client strips `Pneu-*` headers), remove, and a preview
-  serving raster types only, to an image fetch only, as `/img` does. Upload
-  needs a `Wait` of minutes: the client's timer covers the body going up.
+- `$XDG_STATE_HOME/pneu/outbox/<draft>/<sha256>`, directories 0700, files
+  0600, written whole (temp, fsync, rename). `<draft>` is the 32 hex digits of
+  the form's `message_id`.
+- **Bytes leave only with their draft.** Removing a chip takes the file out of
+  the draft and nothing else: two names may share one sha256, and undo needs
+  the bytes. The directory goes on discard, on an accepted send (a copy that
+  failed to store included) and in the sweep, 30 days (`SendKeep`) after its
+  last use: an upload, a check or a send. So there is no remove route.
+- One lock per outbox orders an upload's rename, a check's touch, a send's
+  read, a drop and the sweep. An upload streams to its temp file outside the
+  lock. One that lands after its draft was discarded makes the directory
+  again, and the sweep collects it.
+- **The manifest** is the draft's `files`: `[{id, name, type, size, inline}]`,
+  `id` the sha256, in localStorage with the draft and in one hidden field,
+  `files`, as JSON. The server parses it strictly, and hands it back on a
+  failed send's re-render, where it is the draft from then on. Every place
+  that carries `FIELDS` carries it: current, server, sameFields, save,
+  restore, submit. A draft holding only a file is a draft.
+- An upload under way is in the stored manifest with no `id`. Restored, it is
+  a chip that says it didn't finish, and it blocks the send until removed, so
+  a message can't go out without a file its writer thinks is on it.
+- A restore asks the server which of the draft's files it holds, and the rest
+  say they are gone and block the send the same way. A draft whose id was
+  replaced at 30 days has lost its files, by design.
+- Discard drops the pending-send marker when it is this draft's, or the next
+  draft under the key would take the discarded id back (a fault today, after
+  a client's "didn't answer" page).
+- Routes, loopback and peer, never `Phone`: `POST /outbox/{draft}?name=`
+  (raw body; the name in the query, since the client strips `Pneu-*` headers;
+  a `Wait` of minutes, since the client's timer covers the body going up),
+  `GET /outbox/{draft}` (the ids held, as JSON; counts as use),
+  `POST /outbox/{draft}/discard`, and `GET /outbox/{draft}/{id}`, the chip's
+  thumbnail: raster types only, judged from the bytes, to an image fetch only,
+  under `part-sandbox` as `/img` is.
+- `web.Protocol` stays 2, as it did for the `/img` routes: these only add. A
+  client too old to pass them answers 404, and the page says to update it.
 - A file's name is the sender's own, but still a name: base name only, no
-  control characters, RFC 2231 when it isn't ASCII, and never logged.
+  control characters, bounded, and never logged.
+
+Known and left: two windows on one draft overwrite each other's draft, as they
+do today. With files, the worst of it is a send refused for a missing file.
 
 ## Sending
 
 - `multipart/mixed` (the attachments) holding `multipart/related` (the inline
-  images) holding `multipart/alternative`, less any layer with nothing to do.
-- `outgoing.hash` covers each file's hash, name, type and placement, appended
-  only when there are files: a record written by an earlier build must still
-  match its draft.
-- The hash comes from the form's sha256s, so a repeat is answered from the
-  send log after the files are gone. The bytes are opened, and checked
-  against their sha256, only for a fresh reservation; one that is missing or
-  wrong records `rejected` and the page names it.
+  images; its `type` parameter names the alternative) holding
+  `multipart/alternative`, less any layer with nothing to do. Base64 in
+  76-character CRLF lines. Names by RFC 2231 when not ASCII, beside a plain
+  ASCII fallback.
+- `outgoing.hash` covers each sent file's sha256, name, type and placement,
+  length-prefixed as the rest, appended only when there are files: a record
+  written by an earlier build must still match its draft.
+- The hash comes from the manifest, and nothing about the files is checked
+  before the reservation but the manifest's shape. So a repeat is answered
+  from the record whatever has become of the files. Only a fresh reservation
+  opens the bytes, checks them against their sha256, renders, and measures the
+  result; a file missing or wrong, or a message too big, records `rejected`
+  (gmi never started) and the page says which.
 - Submitting while a file uploads is refused with a message, not queued.
 
 ## Size
 
 The whole message is at most 25,000,000 bytes as MIME, about 18 MB of files.
-pneu enforces it, at upload and again before the reservation. Gmail's refusal
-would come after lieer's "sending message" line, which is `unknown`: the page
+The page refuses a file that would take the draft past 18,000,000 bytes of
+files, the upload route refuses a longer body, and the rendered message's own
+length is the rule, before gmi starts. Gmail's refusal would come after lieer's "sending message" line, which is `unknown`: the page
 would say "may have been sent" and the draft would be stuck.
 
 lieer sends the message base64'd inside JSON (`raw`), not through Gmail's
@@ -100,8 +131,10 @@ Nothing larger was tried: 25 MB is Gmail's own limit. So lieer needs no patch.
 
 ## Build order
 
-1. The outbox, its routes, the MIME, the paperclip and chips.
-2. Markers, drop and paste.
+1. The outbox, its routes, the MIME (`mixed` only), the paperclip and chips.
+2. Markers, drop and paste, and `related`. The HTML-only quote arrives by
+   `.value` today, which empties the undo history: it must not once a marker
+   can be in the text.
 
 Forwarding stays out (PLAN.md), though a forward's attachments could be
 copied into the outbox.
