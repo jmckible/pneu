@@ -120,7 +120,7 @@
   pneu's own and never a label (Attention and the phone, below).
 - **Rich-text composition.** Plain text with quoting.
 - **Forward.** Open in Gmail. Revisit after living on it. (Attachments on send
-  were here too: built; inline images are designed: docs/compose-files.md.)
+  were here too: built, inline images with them: docs/compose-files.md.)
 - **Snooze, send-later, undo-send, templates, signatures, contacts.**
 - **Calendar RSVP.** Open in Gmail.
 - **Spam handling.** Gmail's job, server-side. `tag:spam` and `tag:trash` are in

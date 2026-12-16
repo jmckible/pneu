@@ -26,9 +26,10 @@
 // awaited), loads (main-frame loads since the last navigate began),
 // fromWorker (the URLs a service worker answered since then or since the
 // last fromWorker, whichever is later),
-// touch {phase: start | move | end, x, y} (one finger, held until end; at
-// the shell's title without x and y, which no link covers: a tap there
-// navigates nowhere), quit. The
+// touch {phase: start | end} (one finger, held until end), key {key, ctrl,
+// shift} (one character's key, pressed and let go as a keyboard does: typed,
+// or with ctrl the browser's own shortcut), drag {paths, x, y, drop} (files
+// from the disk held over a point and, with drop, let go there), quit. The
 // answer is {id, ok, value} or {id, ok: false, error}.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -143,6 +144,17 @@ try {
     async touch({ phase, x = 195, y = 24 }) {
       const type = { start: 'touchStart', move: 'touchMove', end: 'touchEnd' }[phase];
       await must('Input.dispatchTouchEvent', { type, touchPoints: phase === 'end' ? [] : [{ x, y }] });
+    },
+    async drag({ paths, x, y, drop }) {
+      const data = { items: [], files: paths, dragOperationsMask: 1 };
+      for (const type of ['dragEnter', 'dragOver', ...(drop ? ['drop'] : [])]) await must('Input.dispatchDragEvent', { type, x, y, data });
+    },
+    async key({ key, ctrl, shift }) {
+      // A letter's code is its capital's; "." by the same rule is Delete.
+      const code = /^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0;
+      const p = { key, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) };
+      await must('Input.dispatchKeyEvent', { ...p, type: ctrl ? 'rawKeyDown' : 'keyDown', ...(ctrl ? {} : { text: key }) });
+      await must('Input.dispatchKeyEvent', { ...p, type: 'keyUp' });
     },
   };
 

@@ -7,6 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html"
+	"image"
+	_ "image/gif" // DecodeConfig reads their sizes
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
 	"log"
@@ -163,7 +168,8 @@ func (o *Outbox) open(draft, id string) (*os.File, error) {
 	return os.Open(filepath.Join(o.dir, draft, id))
 }
 
-// errFileGone: a file a send names is missing, or isn't its sha256 any more.
+// errFileGone: a file a send names is missing, or isn't its sha256 any more,
+// or is to show in the text and isn't the image the manifest says.
 var errFileGone = errors.New("outbox: a file is missing or damaged")
 
 // errFilesBig: the files alone are past maxMessageBytes.
@@ -195,7 +201,7 @@ func (o *Outbox) load(draft string, files []outFile) (bad outFile, err error) {
 		if err != nil {
 			return f, err
 		}
-		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != f.id {
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != f.id || f.inline && http.DetectContentType(b) != f.typ {
 			return f, errFileGone
 		}
 		files[i].data = b
@@ -298,14 +304,15 @@ var errManifest = errors.New("Bad attachment list.")
 
 // parseManifest reads the form's files field strictly: a JSON array of at
 // most maxFiles entries, every key there once, the name and type as an
-// upload's answer gives them. "" is no files. An inline file is refused
-// until the body can place one.
+// upload's answer gives them. "" is no files. An inline file is a raster
+// image, and the only one of its name: its marker names it.
 func parseManifest(s string) ([]outFile, error) {
 	if s == "" {
 		return nil, nil
 	}
 	dec := json.NewDecoder(strings.NewReader(s))
 	var out []outFile
+	inline := map[string]bool{}
 	err := strictjson.Array(dec, maxFiles, func(int) error {
 		var f outFile
 		seen := 0
@@ -331,8 +338,14 @@ func parseManifest(s string) ([]outFile, error) {
 		if err != nil {
 			return err
 		}
-		if seen != 5 || !fileIDRE.MatchString(f.id) || f.name != fileName(f.name) || f.typ != fileType(f.typ) || f.inline {
+		if seen != 5 || !fileIDRE.MatchString(f.id) || f.name != fileName(f.name) || f.typ != fileType(f.typ) {
 			return errManifest
+		}
+		if f.inline {
+			if !slices.Contains(rasterTypes, f.typ) || inline[f.name] {
+				return errManifest
+			}
+			inline[f.name] = true
 		}
 		out = append(out, f)
 		return nil
@@ -376,18 +389,69 @@ func fileType(declared string) string {
 	return mt
 }
 
+// ---- images in the text -----------------------------------------------------
+
+// markerName is the inline file l names as its marker, "[image: <name>]"
+// alone on an unquoted line, or "". compose.js has the same rule;
+// testdata/compose/inline.json holds the two to each other.
+func markerName(l textLine) string {
+	if l.depth > 0 {
+		return ""
+	}
+	name, ok := strings.CutPrefix(strings.Trim(l.text, " \t"), "[image: ")
+	if !ok {
+		return ""
+	}
+	if name, ok = strings.CutSuffix(name, "]"); !ok {
+		return ""
+	}
+	return name
+}
+
+// placedFiles is files less the inline ones body has no marker for: those
+// were taken out of the text, and are neither sent nor hashed.
+func placedFiles(body string, files []outFile) []outFile {
+	if !slices.ContainsFunc(files, func(f outFile) bool { return f.inline }) {
+		return files
+	}
+	named := map[string]bool{}
+	for _, l := range plainLines(body) {
+		named[markerName(l)] = true
+	}
+	return slices.DeleteFunc(files, func(f outFile) bool { return f.inline && !named[f.name] })
+}
+
+// maxImgWidth caps the width an inline image asks for: Outlook ignores
+// max-width, and a screenshot from a scaled display would fill its window.
+const maxImgWidth = 640
+
+// imgTag is the HTML that shows f, the part cid names. It has no width when
+// the image's can't be read, as a WebP's can't.
+func (f *outFile) imgTag(cid string) string {
+	width := ""
+	if c, _, err := image.DecodeConfig(bytes.NewReader(f.data)); err == nil && c.Width > 0 {
+		width = ` width="` + strconv.Itoa(min(c.Width, maxImgWidth)) + `"`
+	}
+	return `<img src="cid:` + html.EscapeString(cid) + `" alt="` + html.EscapeString(f.name) + `"` + width + ` style="max-width:100%;height:auto">`
+}
+
 // ---- MIME -------------------------------------------------------------------
 
-// writePart writes f as an attachment, its headers through its last line's
-// CRLF.
-func (f *outFile) writePart(b *bytes.Buffer) {
+// writePart writes f, its headers through its last line's CRLF: as an
+// attachment, or with a cid as the image the HTML names by it.
+func (f *outFile) writePart(b *bytes.Buffer, cid string) {
 	typ := f.typ
 	if strings.HasPrefix(typ, "text/") && utf8.Valid(f.data) {
 		typ += "; charset=utf-8" // without one a reader may take it as ASCII
 	}
 	name, filename := nameParams(f.name)
 	b.WriteString("Content-Type: " + typ + name + "\r\n")
-	b.WriteString("Content-Disposition: attachment" + filename + "\r\n")
+	if cid == "" {
+		b.WriteString("Content-Disposition: attachment" + filename + "\r\n")
+	} else {
+		b.WriteString("Content-Disposition: inline" + filename + "\r\n")
+		b.WriteString("Content-ID: <" + cid + ">\r\n")
+	}
 	b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
 	const raw = 57 // 76 characters
 	line := make([]byte, 0, 78)

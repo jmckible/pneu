@@ -1,7 +1,7 @@
 # Files in the composer
 
-Design, settled 2026-12-15; piece 1 of the build order is built ("As built:
-piece 1", below). A message pneu sends can
+Design, settled 2026-12-15 and built ("As built", below, a piece at a
+time). A message pneu sends can
 carry files: attached from a picker, or, for an image, inline where it was
 dropped or pasted. The body stays a plain-text textarea. Desk only: compose
 isn't on the phone listener (docs/phone.md).
@@ -30,9 +30,9 @@ so a message with an inline image gets the twin even with no quote.
 - The text decides. An inline image whose marker is gone is not sent and its
   chip is gone, so a picture deleted from the text can't go out. Undo brings
   both back, so the stored file stays until the draft goes.
-- Insert with `document.execCommand('insertText')`: `setRangeText` and
-  `.value` empty the textarea's undo history. In a quoted line the marker
-  goes on a new line of its own.
+- Edit with `document.execCommand`: `setRangeText` and `.value` spoil the
+  textarea's undo history. In a quoted line the marker goes after that line,
+  on one of its own.
 - Inline types are PNG, JPEG, GIF and WebP, judged by the server from the
   bytes. Anything else, SVG and HEIC included, is attached.
 - `<img>` gets a `width` (the image's own, capped) where Go can read the
@@ -189,9 +189,8 @@ Nothing larger was tried: 25 MB is Gmail's own limit. So lieer needs no patch.
 ## Build order
 
 1. The outbox, its routes, the MIME (`mixed` only), the paperclip and chips.
-2. Markers, drop and paste, and `related`. The HTML-only quote arrives by
-   `.value` today, which empties the undo history: it must not once a marker
-   can be in the text.
+2. Markers, drop and paste, and `related`, and the HTML-only quote without
+   losing the undo history, now that a marker can be in the text.
 
 Forwarding stays out (PLAN.md), though a forward's attachments could be
 copied into the outbox.
@@ -204,8 +203,8 @@ isn't plain from it:
 
 - **The upload's answer is the manifest entry**, name and type included: the
   server cleans the name (`fileName`) and settles the type, and
-  `parseManifest` refuses any entry that isn't its own answer. An inline file
-  is refused there until piece 2.
+  `parseManifest` refuses any entry that isn't its own answer, but for
+  `inline`, which the page sets.
 - **The type** is the bytes' for the four raster types, else the browser's.
   `multipart/*` and `message/*` go out as `application/octet-stream`: neither
   may be base64, so an `.eml` would break. Text that is valid UTF-8 says so
@@ -271,3 +270,53 @@ Which test holds what:
 `TestShellWorkerBrowser`'s driver, and takes `no-store` off the pages so that
 they are cached. Retry, focus and discard have no test: they were driven once
 in Chromium on the fixture mail.
+
+## As built: piece 2
+
+`markerName` and `placedFiles` in `outbox.go`, the layers in `compose.go`
+(`writeRelated`, `quoteHTML`), and in `compose.js` the pure half's "images in
+the text" and the page's `edit` and `takeIn`. What departs from the contract,
+or isn't plain from it:
+
+- **Trimmed** is of spaces and tabs only: the two languages' own trims differ.
+  Quoted is `>` in the first column, which is `plainLines`' depth.
+- **The caret ends on the line after the marker**, not on the marker's: the
+  next letter typed there would unmake it. Where that line is a quote or its
+  attribution, which typing would spoil the same way, the caret gets an empty
+  one. Another marker's line isn't split either.
+- **A selection isn't replaced**: the marker goes at its end.
+- **The quote goes in by `insertHTML` when it is long** (50 lines), its text
+  escaped so that no tag can be in it. `insertText` types line by line, each
+  slower than the last: 4,000 lines took over 40s in Chromium 159, against
+  0.4s. A marker's removal that spans that much text does the same.
+  `setSelectionRange` before either ends the undo step the last typing is in.
+  An edit the browser refuses falls back to `.value`.
+- **A page that takes a stored draft on its way back from the cache keeps its
+  unplaced images**, where the contract has none: `.value` doesn't empty
+  Chromium's undo stack, and an undo after it can still bring a marker back.
+- **An upload whose marker is gone** goes on, unless another file waits for
+  it: then it gives way, and starts again if an undo brings it back.
+- **Several images dropped together** are one edit, so one undo.
+- **A send while a dropped image's first bytes are still being read** is
+  refused, as it is while one uploads.
+- **Two inline entries of one name** are refused with the manifest: the marker
+  couldn't say which. Bytes that aren't the inline type named read as missing.
+- **The mark while dragging** goes by the type the browser gives, since the
+  bytes can't be read until the drop: a mislabelled file may land as the other.
+
+Which test holds what:
+
+| Rule | Test |
+|---|---|
+| In the text or not, and the names, the same in both languages (`testdata/compose/inline.json`) | `TestInlineCases`, `web/compose.test.js` |
+| Only attached files: the hash and the MIME of the build before (literals) | `TestAttachedAsBefore`, `TestHashWithoutFiles` |
+| An unplaced image is not hashed or sent | `TestHashWithoutUnplaced`, `TestSendInlineAlone` |
+| The layers, each image once, the Content-IDs, widths, names and alt, read by notmuch and Go | `TestSendInline` |
+| The bytes are the type when they go; the manifest's `inline` | `TestSendInlineNoImage`, `TestParseManifest` |
+| Where a marker goes, what its removal takes, the sniff | `web/compose.test.js` |
+| In Chromium: drop on the body and elsewhere, a text drop, a folder, paste, undo and redo, the focus kept, a marker gone mid-upload, Back, a drop during a send, the late quote short and long | `TestComposeBrowser` |
+
+Its undo and redo are the browser's own, by key events. Most of its drags are
+synthetic; "files from the disk" is a DevTools one. That an untaken drop
+would open the file isn't shown there: the checks are that each drag event is
+taken.

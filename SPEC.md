@@ -851,6 +851,17 @@ If the browser doesn't store the draft when a file is attached or finishes
 uploading, the page says so, and to keep the window open.
 Not on the phone, as compose isn't. Design: docs/compose-files.md.
 
+**Images in the text.** A PNG, JPEG, GIF or WebP dropped on the body or
+pasted into it goes at the caret as a line of its own, `[image: shot.png]`,
+and shows there in the message; its chip says it is in the text. The line is
+the image: delete it, or use the chip's remove, and it is neither shown nor
+sent, and Ctrl+Z has it back. Moved, it moves; twice, it shows twice; quoted,
+or with anything else on its line, it is only text. Anything else dropped on
+the body, and anything at all dropped elsewhere on the page, is attached, and
+while a file is held over the page a dashed line and a word beside the
+buttons say which it would be. A folder is refused. A paste that has text
+pastes the text.
+
 **The draft** is the one for the account compose was opened under, or the
 message replied to, and stays that one when From changes. It restores with
 the From that was picked, if that account can still send; a changed From

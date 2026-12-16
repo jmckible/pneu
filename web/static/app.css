@@ -1564,6 +1564,15 @@ main.compose .files li.up::after {
 }
 main.compose .files li.stuck { border-color: color-mix(in srgb, #e06c75 60%, var(--border)); }
 main.compose .files li.stuck .state { color: var(--fg); }
+/* A file held over the page (compose.js, showDrop): where it would go, the
+   text or the message, and the same in words at the end of the buttons' row. */
+main.compose form[data-drop=text] textarea,
+main.compose form[data-drop=attach] { outline: 1px dashed var(--accent); }
+main.compose form[data-drop=text] textarea { outline-offset: -4px; }
+main.compose form[data-drop=attach] { outline-offset: 4px; }
+main.compose form[data-drop] .actions::after { margin-left: auto; align-self: center; color: var(--muted); }
+main.compose form[data-drop=text] .actions::after { content: "drop: image in the text"; }
+main.compose form[data-drop=attach] .actions::after { content: "drop: attach"; }
 /* Sending: the form holds still under a sweep until the redirect lands. */
 main.compose form.sending > :not(.actions),
 main.compose form.sending .discard { opacity: 0.45; transition: opacity 200ms; }

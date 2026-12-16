@@ -818,7 +818,7 @@ func TestQuoteHTML(t *testing.T) {
 		// Spacing and links survive.
 		{"  a  b https://x.example/", "&nbsp;&nbsp;a &nbsp;b " + `<a href="https://x.example/" target="_blank" rel="noopener">https://x.example/</a><br>` + "\n"},
 	} {
-		if got := quoteHTML(c.in); got != c.want {
+		if got := quoteHTML(c.in, nil); got != c.want {
 			t.Errorf("quoteHTML(%q)\n got %q\nwant %q", c.in, got, c.want)
 		}
 	}

@@ -362,6 +362,8 @@ test('markGone: the ids the server doesn\'t hold', () => {
   const files = [file(), file({ id: sha('b') }), file({ id: undefined })];
   C.markGone(files, [sha('a')]);
   assert.deepEqual(files.map((f) => f.state), [undefined, 'gone', undefined]);
+  C.markGone(files, [sha('a'), sha('b')]); // attached again, from another page
+  assert.deepEqual(files.map((f) => f.state), [undefined, '', undefined]);
 });
 
 test('refuseFile: the draft\'s files together, and how many', () => {
@@ -407,4 +409,97 @@ test('discardDraft: the marker goes with its own draft, and only with it', () =>
   C.discardDraft(l, null, key);
   assert.equal(l.getItem(key), null);
   C.discardDraft(null, null, key);
+});
+
+// The server's half reads the same cases: TestInlineCases (internal/web).
+const INLINE = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '../testdata/compose/inline.json'), 'utf8'));
+
+test('liveFiles: the attached, and the images the text has a marker for', () => {
+  assert.ok(INLINE.placed.length > 20);
+  for (const c of INLINE.placed) {
+    const files = c.files.map((f) => file({ ...f, type: 'image/png' }));
+    assert.deepEqual(C.liveFiles(c.body, files).map((f) => files.indexOf(f)), c.live, c.name);
+  }
+});
+
+test('imageName: one the server leaves as it is, unique, with nothing that ends a marker', () => {
+  for (const c of INLINE.names) {
+    const got = C.imageName(c.name, c.type, c.taken);
+    assert.equal(got, c.want, JSON.stringify(c.name));
+    assert.deepEqual(C.liveFiles('[image: ' + got + ']', [file({ name: got, inline: true })]).length, 1);
+  }
+});
+
+test('imageType: the four, from their first bytes', () => {
+  const type = (s) => C.imageType(Uint8Array.from(s, (c) => c.charCodeAt(0)));
+  assert.equal(type('\x89PNG\r\n\x1a\n\0\0\0\rIHDR'), 'image/png');
+  assert.equal(type('\xff\xd8\xff\xe0\0\x10JFIF'), 'image/jpeg');
+  assert.equal(type('GIF87a'), 'image/gif');
+  assert.equal(type('GIF89a....'), 'image/gif');
+  assert.equal(type('RIFF\n\0\r\xffWEBPVP8 '), 'image/webp');
+  for (const no of ['', '\x89PNG', 'GIF88a', 'RIFF1234WAVEfmt ', ' \xff\xd8\xff', '<svg xmlns=', '\0\0\0\x18ftypheic', 'BM']) assert.equal(type(no), '', no);
+});
+
+// put runs an edit placeMarkers gives on a body with its caret at the "|",
+// and shows where the caret ends.
+const put = (s, ...names) => {
+  const at = s.indexOf('|'), v = s.replace('|', '');
+  const m = C.placeMarkers(v, at, names);
+  const to = v.slice(0, m.at) + m.text + v.slice(m.at);
+  return to.slice(0, m.caret) + '|' + to.slice(m.caret);
+};
+
+test('placeMarkers: on a line of its own, breaking only what needs it', () => {
+  const A = '[image: a.png]';
+  for (const [from, want] of [
+    ['|', A + '\n|'],
+    ['hi|', 'hi\n' + A + '\n|'],
+    ['hi\n|', 'hi\n' + A + '\n|'],
+    ['|hi', A + '\n|hi'],
+    ['one tw|o', 'one tw\n' + A + '\n|o'],
+    ['one|\ntwo', 'one\n' + A + '\n|two'],
+    ['\n|\ntwo', '\n' + A + '\n|two'],
+    ['|\n\nOn x wrote:\n> q\n', A + '\n|\nOn x wrote:\n> q\n'], // a reply
+    ['hi  |  \ntwo', 'hi  \n' + A + '  \n|two'],
+    [' |\n', ' ' + A + '\n|'],
+    // Typing at the head of a quote, or of its attribution, would unmake it.
+    ['|\nOn x wrote:\n> q', A + '\n|\nOn x wrote:\n> q'],
+    ['hi|\n> q', 'hi\n' + A + '\n|\n> q'],
+    // A quoted line stays whole, and so does another marker's.
+    ['> one tw|o\n> three', '> one two\n' + A + '\n|\n> three'],
+    ['|> one\ntwo', '> one\n' + A + '\n|two'],
+    ['> one|', '> one\n' + A + '\n|'],
+    ['[image: |b.png]\n', '[image: b.png]\n' + A + '\n|'],
+  ]) {
+    const got = put(from, 'a.png');
+    assert.equal(got, want, JSON.stringify(from));
+    assert.equal(C.liveFiles(got.replace('|', ''), [file({ name: 'a.png', inline: true })]).length, 1, JSON.stringify(from));
+  }
+  assert.equal(put('hi|', 'a.png', 'b.png'), 'hi\n[image: a.png]\n[image: b.png]\n|');
+});
+
+test('removeMarkers: every one, their lines with them, as one edit', () => {
+  const cut = (s, name = 'a.png') => {
+    const m = C.removeMarkers(s, name);
+    return m && s.slice(0, m.start) + m.text + s.slice(m.end);
+  };
+  for (const [from, want] of [
+    ['[image: a.png]', ''],
+    ['hi\n[image: a.png]\n', 'hi\n'],
+    ['hi\n [image: a.png] \nbye', 'hi\nbye'],
+    ['[image: a.png]\none\n[image: b.png]\n\n[image: a.png]\ntwo', 'one\n[image: b.png]\n\ntwo'],
+    ['[image: a.png]\n> [image: a.png]\n[image: a.png] x', '> [image: a.png]\n[image: a.png] x'],
+    ['> [image: a.png]\n', null],
+    ['', null],
+  ]) assert.equal(cut(from), want, JSON.stringify(from));
+  assert.equal(cut('[image: a+b.png]\n[image: aab.png]', 'a+b.png'), '[image: aab.png]');
+});
+
+test('an image in the text: its chip says so, and only a raster type goes', () => {
+  const f = file({ name: 'a.png', type: 'image/png', inline: true });
+  assert.equal(C.fileNote(f, false), 'in the text');
+  assert.equal(C.fileNote({ ...f, state: 'up', part: 0.5 }, false), 'in the text · 50%');
+  assert.deepEqual(C.parseFiles([f]), [f]);
+  assert.equal(C.parseFiles([{ ...f, type: 'image/svg+xml' }])[0].id, undefined);
+  assert.match(C.sendBlock(Array(C.MAX_FILES + 1).fill(f)), /100 files/);
 });

@@ -18,6 +18,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -538,8 +539,8 @@ type outgoing struct {
 	inReplyTo   string
 	refs        string
 	messageID   string
-	body        string // line ends normalized to \n
-	files       []outFile
+	body        string    // line ends normalized to \n
+	files       []outFile // the attached, and the inline the body places
 }
 
 // buildMessage renders the RFC 5322 message gmi sends. Errors are the
@@ -587,14 +588,15 @@ func prepareMessage(d composePage) (outgoing, error) {
 	if err != nil {
 		return outgoing{}, err
 	}
+	body := strings.ReplaceAll(strings.ReplaceAll(d.Body, "\r\n", "\n"), "\r", "\n")
 	return outgoing{
 		to: lists["To"], cc: lists["Cc"], bcc: lists["Bcc"],
 		subject:   encodeSubject(d.Subject),
 		inReplyTo: d.InReplyTo,
 		refs:      strings.Join(refs, " "),
 		messageID: d.MessageID,
-		body:      strings.ReplaceAll(strings.ReplaceAll(d.Body, "\r\n", "\n"), "\r", "\n"),
-		files:     files,
+		body:      body,
+		files:     placedFiles(body, files),
 	}, nil
 }
 
@@ -638,32 +640,73 @@ func (o outgoing) render(from mail.Address, now time.Time) []byte {
 	header("In-Reply-To", o.inReplyTo)
 	header("References", o.refs)
 	header("MIME-Version", "1.0")
-	if len(o.files) == 0 {
-		o.writeBody(&b)
-		return b.Bytes()
-	}
-	size := len(o.body)
+	size, attached := len(o.body), 0
 	for _, f := range o.files {
 		size += len(f.data)
+		if !f.inline {
+			attached++
+		}
 	}
 	b.Grow(size * 3 / 2)
+	if attached == 0 {
+		o.writeRelated(&b)
+		return b.Bytes()
+	}
 	boundary := newBoundary()
 	header("Content-Type", `multipart/mixed; boundary="`+boundary+`"`)
 	b.WriteString("\r\n--" + boundary + "\r\n")
-	o.writeBody(&b)
+	o.writeRelated(&b)
 	for i := range o.files {
+		if o.files[i].inline {
+			continue
+		}
 		b.WriteString("\r\n--" + boundary + "\r\n") // the CRLF before a delimiter belongs to it
-		o.files[i].writePart(&b)
+		o.files[i].writePart(&b, "")
 	}
 	b.WriteString("\r\n--" + boundary + "--\r\n")
 	return b.Bytes()
 }
 
-// writeBody writes the text's headers and content: the whole message's, or
-// its first part's.
-func (o outgoing) writeBody(b *bytes.Buffer) {
+// writeRelated writes the text with the images it shows, headers and
+// content: the whole message's, or its first part's. With none it is
+// writeBody's alone.
+func (o outgoing) writeRelated(b *bytes.Buffer) {
+	imgs := map[string]string{} // an inline file's name: its <img>
+	for i, f := range o.files {
+		if f.inline {
+			imgs[f.name] = f.imgTag(o.contentID(i))
+		}
+	}
+	if len(imgs) == 0 {
+		o.writeBody(b, nil)
+		return
+	}
+	boundary := newBoundary()
+	b.WriteString(foldHeader("Content-Type", `multipart/related; type="multipart/alternative"; boundary="`+boundary+`"`))
+	b.WriteString("\r\n--" + boundary + "\r\n")
+	o.writeBody(b, imgs)
+	for i := range o.files {
+		if o.files[i].inline {
+			b.WriteString("\r\n--" + boundary + "\r\n")
+			o.files[i].writePart(b, o.contentID(i))
+		}
+	}
+	b.WriteString("\r\n--" + boundary + "--\r\n")
+}
+
+// contentID is file i's Content-ID without its brackets: the message id's,
+// with the file's place in the list, since two names may share their bytes.
+func (o outgoing) contentID(i int) string {
+	draft := draftOf(o.messageID)
+	host := strings.TrimSuffix(strings.TrimPrefix(o.messageID, "<"+draft), ">")
+	return draft + "." + strconv.Itoa(i+1) + host
+}
+
+// writeBody writes the text's headers and content. imgs is what the HTML
+// has for each inline image, by name.
+func (o outgoing) writeBody(b *bytes.Buffer, imgs map[string]string) {
 	header := func(name, value string) { b.WriteString(foldHeader(name, value)) }
-	if !hasQuote(o.body) {
+	if !hasQuote(o.body) && len(imgs) == 0 {
 		header("Content-Type", "text/plain; charset=utf-8")
 		body, cte := encodeBody(o.body)
 		header("Content-Transfer-Encoding", cte)
@@ -672,13 +715,14 @@ func (o outgoing) writeBody(b *bytes.Buffer) {
 		return
 	}
 	// A quote goes out with an HTML twin so clients can fold it (see
-	// quoteHTML); text/plain stays first and is the message of record.
+	// quoteHTML), and an image so it has somewhere to show; text/plain stays
+	// first and is the message of record.
 	boundary := newBoundary()
 	header("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
 	b.WriteString("\r\n")
 	for _, p := range []struct{ ct, s string }{
 		{"text/plain; charset=utf-8", o.body},
-		{"text/html; charset=utf-8", quoteHTML(o.body)},
+		{"text/html; charset=utf-8", quoteHTML(o.body, imgs)},
 	} {
 		body, cte := encodeBody(p.s)
 		b.WriteString("--" + boundary + "\r\n")
@@ -711,8 +755,9 @@ const quoteStyle = `margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1e
 // folds behind "...": each top-level quoted run, with the "... wrote:" line
 // right above it, becomes div.gmail_quote > div.gmail_attr +
 // blockquote.gmail_quote, one nested blockquote per '>' level. Gmail only
-// guesses at plain-text quotes, and misses when the original was HTML.
-func quoteHTML(body string) string {
+// guesses at plain-text quotes, and misses when the original was HTML. A
+// marker's line becomes its image's tag, from imgs.
+func quoteHTML(body string, imgs map[string]string) string {
 	lines := plainLines(strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n"))
 	isAttr := func(i int) bool {
 		return i+1 < len(lines) && lines[i].depth == 0 && lines[i+1].depth > 0 &&
@@ -741,6 +786,10 @@ func quoteHTML(body string) string {
 		}
 		for ; depth < l.depth; depth++ {
 			b.WriteString(`<blockquote class="gmail_quote" style="` + quoteStyle + `">`)
+		}
+		if tag := imgs[markerName(l)]; tag != "" {
+			b.WriteString(tag + "<br>\n")
+			continue
 		}
 		b.WriteString(htmlLine(l.text) + "<br>\n")
 	}
