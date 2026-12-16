@@ -2455,6 +2455,60 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.until("the page at "+path, `[location.pathname, document.readyState]`, 15*time.Second, func(v string) bool { return v == `["`+path+`","complete"]` })
 		return p.value(`history.state`)
 	}
+
+	// A pull is read from a negative scrollY, which neither engine here
+	// gives: its rules are web/shell.test.js's, and the real one a phone's.
+	check("a drag down at the top syncs nothing and breaks nothing, where the page can't be pulled past it", func(t *testing.T, p *shellPhone) {
+		b0, doc := p.rig.snapshot()
+		seed(p, string(b0), true)
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) || !slices.Equal(l.Subjects, subjects(doc)) {
+			t.Fatalf("before: %+v", l)
+		}
+		// A launch's own sync is quiet and may go at any time: what is
+		// looked for is the line the button's has at its tap, and its toast.
+		const watchJS = `(() => {
+  const l = document.getElementById('launch'), s = document.getElementById('status');
+  window.__said = [];
+  new MutationObserver(() => window.__said.push(l.textContent)).observe(l, { childList: true, characterData: true, subtree: true });
+  new MutationObserver(() => window.__said.push(s.textContent)).observe(s, { childList: true, characterData: true, subtree: true });
+  return 'ok';
+})()`
+		const syncedJS = `window.__said.join('|').includes('Checking')`
+		p.value(watchJS)
+		const markJS = `(() => {
+  const b = document.getElementById('pull'), m = b.firstElementChild;
+  return [scrollY, b.hidden, getComputedStyle(b).display, b.style.transform, m.style.transform, document.querySelectorAll('[data-swipe]').length];
+})()`
+		const atRest = `[0,true,"block","","",0]`
+		if v := p.value(markJS); v != atRest {
+			t.Fatalf("at rest: %s", v)
+		}
+		p.rig.take()
+		if !drag(p, line(195, 200, 0, 25, 12)...) {
+			return
+		}
+		if v := p.value(markJS); v != atRest {
+			t.Fatalf("pulled: %s", v)
+		}
+		lift(p)
+		time.Sleep(500 * time.Millisecond)
+		if l, got := p.launch(), posted(p); l.Path != PhoneShellPath || !slices.Equal(l.Subjects, subjects(doc)) || len(got) != 0 {
+			t.Fatalf("after the drag: %+v, sent %q", l, got)
+		}
+		if p.value(syncedJS) != "false" {
+			t.Fatal("the drag was a Sync")
+		}
+		// The button's is seen so.
+		press(p, "#resync")
+		p.until("the button's Sync", syncedJS, 5*time.Second, func(v string) bool { return v == "true" })
+		// And the list still scrolls.
+		drag(p, line(300, 600, 0, -20, 10)...)
+		p.until("the list scrolled", `window.scrollY > 40`, 5*time.Second, func(v string) bool { return v == "true" })
+		lift(p)
+		noMail(p)
+	})
+
 	tapRow := func(p *shellPhone, r snapRow) {
 		p.t.Helper()
 		press(p, fmt.Sprintf(`#rows li.row > a[href=%q]`, r.URL))

@@ -1418,7 +1418,7 @@
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no') };
     acts = actions.start({
       els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), resync: byId('resync'),
-        views: byId('views'), find: byId('find') },
+        views: byId('views'), find: byId('find'), pull: byId('pull') },
       rows: function () { return items; },
       stands: stillDrawn,
       state: function () {

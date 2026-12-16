@@ -1,8 +1,8 @@
 // The local inbox's actions (docs/phone-local.md, "Step 3: the
 // contract"): a held row's sheet, a row's swipe and the attention
-// chooser, the writes they send, the toast with its Undo, the floating
-// controls with their two sheets, and the server's event stream. It
-// draws no row and reads no copy: shell.js hands it, at an admitted
+// chooser, the writes they send, the pull that syncs, the toast with its
+// Undo, the floating controls with their two sheets, and the server's
+// event stream. It draws no row and reads no copy: shell.js hands it, at an admitted
 // launch's show, what is drawn and whether it may act (page), and takes
 // back what holds a redraw (start). Nothing here runs before that, and
 // once shell.js retires every answer, timer and event is dropped.
@@ -37,6 +37,10 @@ var pneuAct = (function () {
   var SYNC_MS = 60000;
   // How long a swiped row takes to go back, shell.css's transition.
   var BACK_MS = 200;
+  // A pull: how far past its top the page is for a Sync, how long after
+  // its last scroll it is at rest, and the most it has to come back in
+  // once the finger is up.
+  var PULL_PX = 72, REST_MS = 100, BOUNCE_MS = 1000;
 
   var CHANGED = 'The list changed: nothing done';
   var ERASED = "This phone's copy was erased: reopen pneu to act on mail.";
@@ -92,10 +96,50 @@ var pneuAct = (function () {
     return now - v.at < SAID_MS ? { text: v.text, kind: kind, undo: null, ms: 0 } : null;
   }
 
+  // Pull is the finger that pulls the page down past its top, where the
+  // engine lets it (WebKit: scrollY is then negative; an engine that never
+  // says so has no pull): one that came down alone, with the page at its
+  // top and at rest, so not one laid on a bounce. far is how far past it
+  // has the page, until the page is back; back, that it is on its way
+  // there with the finger up. Times are ms, distances px.
+  function Pull() {
+    this.on = false;
+    this.back = false;
+    this.far = 0;
+    this.crossed = false;
+    this.moved = -Infinity; // when the page last scrolled
+  }
+  // down is a touch that starts, n fingers down with it, the page at y;
+  // free, that nothing else has the page.
+  Pull.prototype.down = function (n, y, at, free) {
+    this.end();
+    this.on = free && n === 1 && y === 0 && at - this.moved >= REST_MS;
+    this.crossed = false;
+  };
+  // scroll is the page at y: true once in a gesture, as it crosses PULL_PX.
+  Pull.prototype.scroll = function (y, at) {
+    this.moved = at;
+    if (!this.on && !this.back) return false;
+    this.far = Math.max(0, -y);
+    if (this.far === 0) this.back = false;
+    if (!this.on || this.crossed || this.far < PULL_PX) return false;
+    this.crossed = true;
+    return true;
+  };
+  Pull.prototype.up = function () {
+    this.back = this.on && this.far > 0;
+    this.on = false;
+  };
+  Pull.prototype.end = function () {
+    this.on = this.back = false;
+    this.far = 0;
+  };
+
   function encoded(ids) { return ids.map(encodeURIComponent).join(' '); }
 
   // start wires it to page (shell.js show): page.els {rows, status, and
-  // the controls and their sheets: toViews, toFind, resync, views, find};
+  // the controls and their sheets: toViews, toFind, resync, views, find;
+  // and pull, what a pull draws};
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
@@ -377,6 +421,7 @@ var pneuAct = (function () {
     // items, its arming is its own, so a press already down picks nothing.
     var sheet = null;
     function openSheet(row, li) {
+      unpull();
       var mine = sheet = { row: row, li: li, why: why(row), open: null };
       mine.open = touch.sheet({
         label: 'Actions', title: row.subject, note: mine.why,
@@ -453,6 +498,7 @@ var pneuAct = (function () {
       room: function (li) { return { page: window.innerWidth, row: standing(li) ? li.offsetWidth : 0 }; },
       start: function (li) {
         home();
+        unpull();
         var ground = document.createElement('span');
         ground.setAttribute('class', 'ground');
         ground.appendChild(touch.icon('archive'));
@@ -482,6 +528,43 @@ var pneuAct = (function () {
       press.cancel();
       home();
     }
+
+    // ---- the pull --------------------------------------------------------------------
+
+    // The mark over the title is drawn from its foot up as the page goes,
+    // whole where the pull is a Sync: the box that clips it comes up as
+    // far as the mark in it goes down. Nothing here stops or makes a
+    // scroll. Once the finger is up it holds the page until it is back.
+    var pull = new Pull(), clip = page.els.pull, ink = clip.children[0], lacks = 100, bounce = 0;
+    function drawPull() {
+      var now = 100 - Math.round(Math.min(1, pull.far / PULL_PX) * 100);
+      if (now === lacks) return;
+      lacks = now;
+      clip.style.transform = 'translateY(' + now + '%)';
+      ink.style.transform = 'translateY(' + -now + '%)';
+    }
+    function unpull() {
+      pull.end();
+      drawPull();
+      page.ease();
+    }
+    var watched = { capture: true, passive: true };
+    window.addEventListener('touchstart', function (e) {
+      clearTimeout(bounce);
+      pull.down(e.touches.length, window.scrollY, Date.now(), !dead && !holding());
+      drawPull();
+    }, watched);
+    window.addEventListener('scroll', function () {
+      var back = pull.back;
+      if (pull.scroll(window.scrollY, Date.now())) resync();
+      if (back && !pull.back) unpull();
+      else drawPull();
+    }, watched);
+    window.addEventListener('touchend', function () {
+      pull.up();
+      if (pull.back) bounce = setTimeout(unpull, BOUNCE_MS);
+    }, watched);
+    window.addEventListener('touchcancel', unpull, watched);
 
     // ---- the floating controls ------------------------------------------------------
 
@@ -548,7 +631,7 @@ var pneuAct = (function () {
       left = still().filter(not(names)).concat(names.map(function (n) { return { name: n, till: till }; }));
       leftNext();
     }
-    page.els.resync.addEventListener('click', function () {
+    function resync() {
       if (dead || asking) return;
       asking = true;
       over = [];
@@ -566,7 +649,8 @@ var pneuAct = (function () {
         else if (queued.length === 0) flash(tri.spacedLine(a.data.wait));
         page.said();
       });
-    });
+    }
+    page.els.resync.addEventListener('click', resync);
 
     // ---- the stream -----------------------------------------------------------------
 
@@ -657,10 +741,12 @@ var pneuAct = (function () {
       now: Date.now,
     }, SYNC_GAP);
 
+    function holding() { return !!sheet || !!swiped || pull.far > 0 || touch.active() || attn.active() || views.open || find.open; }
+
     // stream is resume.js's, made once the page has been shown.
     var stream = null;
     return {
-      holding: function () { return !!sheet || !!swiped || touch.active() || attn.active() || views.open || find.open; },
+      holding: holding,
       // syncing is what a Sync tapped is checking: null for nothing, its
       // accounts, or none named while its answer is out.
       syncing: function () { return still().length > 0 ? left.map(function (x) { return x.name; }) : asking ? [] : null; },
@@ -692,6 +778,7 @@ var pneuAct = (function () {
       },
       away: function () {
         letGo();
+        unpull();
         if (stream) stream.pagehide();
       },
       // leaving: the page is going, to a thread with from its handoff, in
@@ -717,6 +804,7 @@ var pneuAct = (function () {
       erased: function () {
         muted = true;
         letGo();
+        unpull();
         if (sheet) sheet.open.close();
         attn.cancel();
         if (said && !said.bare) quiet();
@@ -729,6 +817,7 @@ var pneuAct = (function () {
       },
       retire: function () {
         dead = true;
+        unpull();
         clearTimeout(viewTimer);
         clearTimeout(leftTimer);
         left = [];
@@ -745,7 +834,7 @@ var pneuAct = (function () {
     };
   }
 
-  return Object.freeze({ outcome: outcome, cannot: cannot, markOf: markOf, handed: handed, start: start,
+  return Object.freeze({ outcome: outcome, cannot: cannot, markOf: markOf, handed: handed, Pull: Pull, start: start,
     WRITE_MS: WRITE_MS, UNDO_MS: UNDO_MS, VIEW_MS: VIEW_MS, VIEW_MOST_MS: VIEW_MOST_MS });
 })();
 if (typeof module === 'object' && module.exports) module.exports = pneuAct;

@@ -677,7 +677,7 @@ test.afterEach(() => {
 // The elements shell.html gives the scripts, by id, and the icons its
 // template holds.
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', fold: 'nav', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
-  'to-views': 'button', 'to-find': 'button', resync: 'button' };
+  'to-views': 'button', 'to-find': 'button', resync: 'button', pull: 'div' };
 // The views sheet's links, the first the one the page is on.
 const STATIONS = ['/', '/starred', '/sent', '/all', '/later', '/noise', '/spam', '/trash'];
 const HIDDEN_IDS = ['list', 'note', 'erase', 'ask'];
@@ -704,7 +704,7 @@ const ATTRS = {
   'aria-hidden': (v) => v === 'true', // attn.js's, on an icon it cloned
 };
 // The one style property the scripts may set, and the values it may take.
-const STYLES = { transform: (v) => v === '' || /^translateX\((0|-100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) };
+const STYLES = { transform: (v) => v === '' || /^translateX\((0|-100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) || /^translateY\(-?(100|[0-9]{1,2})%\)$/.test(v) };
 const ROOT_ATTRS = {
   'data-admitted': (v) => v === '',
   'data-checkin': (v) => v === 'current',
@@ -1054,6 +1054,7 @@ function launch(st, opts = {}) {
     byId[id].top = true;
     if (HIDDEN_IDS.includes(id)) byId[id].attrs.set('hidden', '');
   }
+  byId.pull.appendChild(new El('svg'));
   byId.icons = new El('template');
   byId.icons.content = new El('fragment');
   for (const name of ICONS) {
@@ -1389,6 +1390,15 @@ function launch(st, opts = {}) {
     L.fingers = 0;
     L.touch('touchend', 0);
     return click && a ? a.dispatch('click', { detail: 1 }) : null;
+  };
+  // page is the page scrolled to y with no finger's word on it: what a
+  // finger drags, or a bounce; pulled how much of the mark is drawn, in
+  // hundredths.
+  L.page = (y, ms = 16) => { st.clock += ms; L.scroll(y); };
+  L.pulled = () => {
+    const at = (e) => Number(/^translateY\((-?\d+)%\)$/.exec(e.styles.transform || 'translateY(' + (e === byId.pull ? 100 : -100) + '%)')[1]);
+    assert.equal(at(byId.pull) + at(byId.pull.children[0]), 0, 'the mark moves with its box');
+    return 100 - at(byId.pull);
   };
   // swiped is how the row of an li stands: its state, where its link is,
   // and whether the ground is under it; null for one at rest.
@@ -5409,12 +5419,12 @@ test('the pick looks again at whether the row may act', () => {
   const status = { setAttribute() {}, replaceChildren(msg) { words = msg.textContent; } };
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
-  globalThis.window = { Pneu: { triage: T, resume: R, attn: {}, touch: {
+  globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: {
     hold(_, sel, f) { hold = f; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
-    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), resync: dialog() }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), resync: dialog(), pull: { children: [{}] } }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
       ended() {}, ease() {}, checkIn() {} });
     for (const [s, there, want] of [
       [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],
@@ -7262,4 +7272,299 @@ test('a new worker\'s reload waits for a swiped row to be back', async () => {
   assert.deepEqual(L.moves, []);
   await advance(st, 1);
   assert.deepEqual(L.moves, ['reload']);
+});
+
+// ---- the pull (docs/phone-local.md "As built: 3c") -------------------------------
+
+test('a pull is one finger that came down with the page at its top and at rest, and crosses once', () => {
+  const T0 = 1e6;
+  const down = (n, y, rest, free = true) => {
+    const p = new A.Pull();
+    p.scroll(0, T0 - rest);
+    p.down(n, y, T0, free);
+    return p;
+  };
+  for (const [name, p, crosses] of [
+    ['at the top, at rest', down(1, 0, 100), true],
+    ['never scrolled', (() => { const q = new A.Pull(); q.down(1, 0, T0, true); return q; })(), true],
+    ['a moment after a scroll', down(1, 0, 99), false],
+    ['below the top', down(1, 1, 5000), false],
+    ['on a bounce', down(1, -20, 5000), false],
+    ['two fingers', down(2, 0, 5000), false],
+    ['something else has the page', down(1, 0, 5000, false), false],
+  ]) {
+    assert.deepEqual([p.scroll(-71, T0 + 50), p.scroll(-72, T0 + 60)], [false, crosses], name);
+    assert.equal(p.far, crosses ? 72 : 0, name);
+    // Back above the limit and over it again is the same gesture.
+    assert.deepEqual([p.scroll(-40, T0 + 70), p.scroll(-90, T0 + 80)], [false, false], name);
+  }
+  // Up, it has the page until the page is back; another finger, or an end, hasn't.
+  const p = down(1, 0, 100);
+  p.scroll(-50, T0);
+  p.up();
+  assert.deepEqual([p.back, p.far, p.scroll(-80, T0 + 10), p.far], [true, 50, false, 80]);
+  p.scroll(5, T0 + 20);
+  assert.deepEqual([p.back, p.far], [false, 0]);
+  p.scroll(-80, T0 + 30);
+  assert.equal(p.far, 0);
+  const q = down(1, 0, 100);
+  q.scroll(-50, T0);
+  q.end();
+  assert.deepEqual([q.far, q.scroll(-90, T0 + 10), q.far], [0, false, 0]);
+  const r = down(1, 0, 100);
+  r.up();
+  assert.equal(r.back, false);
+});
+
+const syncs = (L) => sent(L).filter((s) => s.startsWith('/sync')).length;
+// pulling is a list at rest whose launch's own sync has gone; n counts
+// the syncs since.
+const pulling = async (over) => {
+  const st = acting(over);
+  const L = await launched(st);
+  L.hello();
+  await advance(st, 1000);
+  const was = syncs(L);
+  return { st, L, n: () => syncs(L) - was };
+};
+
+test('a pull draws the mark with its distance, and is the Sync button\'s tap where the mark is whole, once a gesture', async () => {
+  const { st, L, n } = await pulling();
+  st.hooks.post = (url) => (url === '/sync' ? tagBody({ ok: true, queued: ['personal', 'work'] }) : undefined);
+  assert.equal(L.pulled(), 0);
+  L.down(DINNER);
+  for (const [y, drawn] of [[-18, 25], [-36, 50], [-71, 99]]) {
+    L.page(y);
+    assert.deepEqual([L.pulled(), n()], [drawn, 0]);
+  }
+  L.page(-72);
+  assert.deepEqual([L.pulled(), n()], [100, 1]);
+  await flush();
+  assert.equal(said(L), CHECKING_MAIL);
+  L.page(-120);
+  assert.equal(L.pulled(), 100);
+  L.page(-30);
+  L.page(-100);
+  L.up();
+  L.page(-80);
+  L.page(-10);
+  assert.equal(L.pulled(), 14);
+  L.page(0);
+  assert.deepEqual([L.pulled(), n()], [0, 1]);
+  // The next one is another, and the line lasts the button's 60 seconds.
+  await advance(st, 1000);
+  L.down(DINNER);
+  L.page(-72);
+  L.page(0);
+  L.up();
+  await flush();
+  assert.equal(n(), 2);
+  await advance(st, 59900);
+  assert.equal(said(L), CHECKING_MAIL);
+  await advance(st, 200);
+  assert.notEqual(said(L), CHECKING_MAIL);
+  assert.deepEqual([tags(L), L.moves, L.dialog()], [[], [], null]);
+});
+
+test('a pull short of 72px, from below the top, on a bounce or with two fingers syncs nothing', async () => {
+  const { st, L, n } = await pulling();
+  const none = (name) => { assert.deepEqual([n(), L.pulled()], [0, 0], name); };
+  L.down(null);
+  L.page(-71);
+  L.up();
+  L.page(0);
+  none('short');
+  await advance(st, 1000);
+  L.page(300);
+  await advance(st, 1000);
+  L.down(null);
+  L.page(0);
+  L.page(-90);
+  none('from below');
+  L.up();
+  L.page(-60);
+  // Laid on that bounce, and on the page just back from it.
+  L.down(null);
+  L.page(-90);
+  none('on a bounce');
+  L.up();
+  L.page(0);
+  L.down(null);
+  L.page(-90);
+  none('as it came to rest');
+  L.up();
+  L.page(0);
+  await advance(st, 1000);
+  L.down(null);
+  L.down(null, 50, 600, 2);
+  L.page(-90);
+  none('two fingers');
+  // No finger at all: the page thrown at its top.
+  L.up();
+  L.page(0);
+  await advance(st, 1000);
+  L.page(-90);
+  none('thrown');
+});
+
+test('a pull during a sync, or with no connection, says what the button does', async () => {
+  const { st, L, n } = await pulling();
+  const pull = async () => {
+    await advance(st, 1000);
+    L.down(null);
+    L.page(-80);
+    L.up();
+    L.page(0);
+    await flush();
+  };
+  const held = deferred();
+  st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => 'throw') : undefined);
+  L.control('resync');
+  await pull();
+  assert.deepEqual([n(), said(L)], [1, 'Checking for mail…']);
+  held.resolve();
+  await flush();
+  assert.equal(L.toast(), '! Sync needs a connection.');
+  st.hooks.post = (url) => (url === '/sync' ? 'throw' : undefined);
+  await pull();
+  assert.deepEqual([n(), L.toast()], [2, '! Sync needs a connection.']);
+});
+
+test('whatever ends a pull takes its mark back and syncs nothing', async () => {
+  const ends = {
+    touchcancel: (L) => L.touch('touchcancel', 0),
+    'a second finger': (L) => L.down(null, 50, 600, 2),
+    'the page hidden': (L) => L.hide(),
+    'a sheet': (L) => L.row(DINNER).children[1].dispatch('click', { detail: 0 }),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const { st, L, n } = await pulling();
+    L.down(null);
+    L.page(-60);
+    assert.equal(L.pulled(), 83, name);
+    end(L);
+    assert.equal(L.pulled(), 0, name);
+    L.page(-90);
+    L.up();
+    L.page(0);
+    if (name === 'the page hidden') L.show();
+    assert.deepEqual([n(), L.pulled()], [0, 0], name);
+    if (name === 'a sheet') L.tap('Cancel');
+    await advance(st, 1000);
+    const before = n();
+    L.down(null);
+    L.page(-90);
+    assert.equal(n(), before + 1, name + ': the next is free');
+  }
+});
+
+test('a sheet open, a row swiped or a hold has the page: no pull begins, and a swipe ends one', async () => {
+  const { st, L, n } = await pulling();
+  await L.hold(DINNER);
+  assert.equal(L.sheet().title, DINNER);
+  await advance(st, 1000);
+  L.down(null);
+  L.page(-90);
+  assert.deepEqual([n(), L.pulled()], [0, 0]);
+  L.up();
+  L.page(0);
+  L.tap('Cancel');
+  await advance(st, 1000);
+  // A row on its way back.
+  swipe(L, DINNER, 100);
+  L.up();
+  L.down(null);
+  L.page(-90);
+  assert.deepEqual([n(), L.pulled()], [0, 0]);
+  L.up();
+  L.page(0);
+  await advance(st, 1000);
+  // A swipe, on an engine that let the page go with it.
+  L.down(DINNER);
+  L.to(250);
+  L.page(-90);
+  assert.deepEqual([n(), L.pulled()], [0, 0]);
+});
+
+test('a retire and an Erase end a pull', async () => {
+  let { st, L, n } = await pulling();
+  L.down(null);
+  L.page(-60);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  assert.equal(L.pulled(), 0);
+  L.page(-90);
+  assert.deepEqual([n(), L.moves], [0, []]);
+  L.up();
+  await flush();
+  assert.deepEqual(L.moves, ['replace /']);
+  await advance(st, 1000);
+  L.page(0);
+  await advance(st, 1000);
+  L.down(null);
+  L.page(-90);
+  assert.deepEqual([n(), L.pulled()], [0, 0]);
+  ({ st, L, n } = await pulling());
+  L.down(null);
+  L.page(-60);
+  L.click('erase');
+  L.click('erase-yes');
+  assert.equal(L.pulled(), 0);
+  L.page(-90);
+  assert.equal(n(), 0);
+});
+
+test('a pull holds the page until it is back, or a second has passed', async () => {
+  for (const back of [true, false]) {
+    const { st, L } = await pulling();
+    L.down(null);
+    L.page(-60);
+    L.controllerchange();
+    st.change((d) => { d.rows[1].subject = 'one'; });
+    L.hello();
+    await flush();
+    L.up();
+    await advance(st, 500);
+    assert.deepEqual([L.moves, L.subjects()[0]], [[], DINNER], 'redrawn or left on the bounce');
+    if (back) L.page(0);
+    else {
+      await advance(st, 499);
+      assert.deepEqual([L.moves, L.pulled()], [[], 83]);
+      await advance(st, 1);
+    }
+    await flush();
+    assert.deepEqual([L.moves, L.pulled()], [['reload'], 0]);
+  }
+  // The lift's own 100ms for its click are kept.
+  const { st, L } = await pulling();
+  L.down(null);
+  L.page(-60);
+  L.controllerchange();
+  L.up();
+  L.page(0, 0);
+  await advance(st, 99);
+  assert.deepEqual(L.moves, []);
+  await advance(st, 1);
+  assert.deepEqual(L.moves, ['reload']);
+});
+
+test('a finger laid on a pull\'s bounce takes it, and its time with it', async () => {
+  const { st, L, n } = await pulling();
+  L.down(null);
+  L.page(-60);
+  L.up();
+  L.page(-50);
+  L.down(null);
+  assert.equal(L.pulled(), 0);
+  L.page(-90);
+  L.up();
+  L.page(0);
+  await advance(st, 900);
+  // The second the first had doesn't end this one.
+  L.down(null);
+  L.page(-60);
+  await advance(st, 500);
+  assert.equal(L.pulled(), 83);
+  assert.equal(n(), 0);
 });

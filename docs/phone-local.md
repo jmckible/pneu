@@ -2022,7 +2022,7 @@ was checked by breaking it.
 
 ## As built: 3c
 
-Swipe to archive, to the contract above.
+Swipe to archive and pull to sync, to the contract above.
 
 - **One press.** touch.js's `Press` takes the widths of the page and of
   the row as it goes down (`room`), and without them, as on the online
@@ -2044,6 +2044,19 @@ Swipe to archive, to the contract above.
 - **Clicks.** A swipe's own click is swallowed however the swipe ended, by
   the pointer that made it; the next press on a row ends that, so the next
   tap's never is.
+- **The pull** is shell-act.js's `Pull`: the touch that starts it, the
+  page's scrolls and the lift, with nothing of the DOM's. At rest is 100ms
+  without a scroll. A pull has the page (`holding`) from its first px
+  until the page is back at its top, or a second after the lift, so no
+  redraw or reload lands on the bounce. Crossing 72px calls `resync`, the
+  button's listener, so its refusals, its line and its 60 seconds are the
+  button's. A sheet opening, a swipe, a second finger, `touchcancel`, the
+  page hiding, an Erase and a retire each end it and take the mark back.
+- **The mark draws itself** from its foot up: its box is moved down by what
+  isn't drawn yet and the mark in it up by as much, two transforms and
+  nothing else. A stroke drawn along its path would need
+  `stroke-dashoffset` to move as well. It is outside `main`, over the band
+  under the status bar.
 - `TestShellTextOnly` pins the statements that set a style by their whole
   text, and the node harness's elements take no other property or value.
 
@@ -2054,3 +2067,10 @@ past it with its Undo, and up the page, which scrolls. WebKitGTK's driver
 gives the view GTK's touch events, so the checks with a finger down that
 only Chromium ran (a new build, a redraw and a retire, each waiting for
 the lift) run there too.
+
+**What only an iPhone can show.** Neither engine of the tests ever gives a
+negative `scrollY`: there a drag down at the top is shown to sync nothing
+and break nothing, and the pull's rules are the node tests' alone. Not
+seen yet: the mark over a page really pulled, and where iOS keeps the
+fixed band under the status bar meanwhile; how far a finger goes for 72px;
+the swipe beside iOS's own back gesture, and what a flick takes.

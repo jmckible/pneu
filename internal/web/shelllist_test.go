@@ -209,9 +209,11 @@ func TestShellTextOnly(t *testing.T) {
 		},
 	}
 	// The one style a script sets: where a swiped row's link is, by a
-	// number of px from the finger or a literal.
+	// number of px from the finger or a literal, and a pull's mark and its
+	// box, by a number of hundredths.
 	moves := []string{"s.link.style.transform = '';", "swiped.link.style.transform = 'translateX(' + far + 'px)';",
-		"s.link.style.transform = 'translateX(-100%)';", "s.link.style.transform = 'translateX(0)';"}
+		"s.link.style.transform = 'translateX(-100%)';", "s.link.style.transform = 'translateX(0)';",
+		"clip.style.transform = 'translateY(' + now + '%)';", "ink.style.transform = 'translateY(' + -now + '%)';"}
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
 	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty"}

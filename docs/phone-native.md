@@ -126,7 +126,7 @@ The owner, 2026-12-14:
 - **The type follows the phone's Text Size setting.**
 - **Built now**: page transitions, archive opening the next thread,
   unwrapping plain text, solid controls under Reduce Transparency.
-- **Waiting** on the shell's list: swipe left to archive, pull to sync.
+- **Built on the shell's list**: swipe left to archive, pull to sync.
 
 ### What is whose
 
@@ -504,7 +504,8 @@ unwrapping; the look; transitions and the next thread) and a fresh
 implementer for each review's fixes. Not built: anything of the list's
 (the large title, the scrolled title, the floating bottom controls, Now's
 cards, the snippet, the fold card, the empty inbox), which is the shell's;
-swipe to archive and pull to sync, which wait on it by the owner's ruling.
+swipe to archive and pull to sync, which waited on it by the owner's
+ruling and are built there (docs/phone-local.md "As built: 3c").
 
 What differs from "The build", and what the reviews changed:
 
@@ -584,8 +585,9 @@ above: the views button, the search capsule and Sync, the page fading
 out under them and the toast over them (docs/phone-local.md "As built:
 3b"). A swipe left on a row archives it: the row goes with the finger
 over the accent, whose archive icon fills where letting go takes the row
-(docs/phone-local.md "As built: 3c"). Not built, for the rest of step 3:
-pull to sync.
+(docs/phone-local.md "As built: 3c"). Pulled down past its top the page
+draws the mark over the title, whole where the pull is the Sync button's
+tap.
 
 ## Where it lands
 

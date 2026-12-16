@@ -10,7 +10,7 @@ body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--fo
 a { color: var(--accent); }
 #fallback { padding: max(24px, env(safe-area-inset-top)) 20px 24px; }
 html[data-admitted] #fallback { display: none; }
-html[data-admitted] :is(main, #controls)[hidden] { display: block; }
+html[data-admitted] :is(main, #controls, #pull)[hidden] { display: block; }
 html[data-loading] body[data-phone] main { visibility: hidden; }
 
 /* The band under the status bar stays opaque (docs/phone.md "The status
@@ -45,6 +45,13 @@ body[data-phone] main > h1 { margin: 0; padding: 4px 16px 0; font-size: var(--t-
 body[data-phone] #sync { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
 body[data-phone] #sync .mark { flex: none; width: 15px; height: 15px; margin-top: calc((var(--t-sub) * var(--lh-sub) - 15px) / 2); color: var(--accent); }
 body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 600; color: var(--fg); }
+
+/* The mark a pull draws (shell-act.js), over the title and over the band
+   under the status bar, which it comes out from: wherever an engine keeps
+   that while the page is past its top, the mark goes with the page. At
+   rest its box and what it clips are apart. */
+body[data-phone] #pull { position: absolute; z-index: 5; top: calc(env(safe-area-inset-top) - 34px); left: 16px; width: 28px; height: 28px; overflow: hidden; color: var(--accent); pointer-events: none; transform: translateY(100%); }
+body[data-phone] #pull .mark { display: block; width: 100%; height: 100%; transform: translateY(-100%); }
 
 /* Rows: senders, count and date; the subject on one line; two lines of
    the message, and none drawn for a row without one. Unread is a

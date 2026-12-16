@@ -383,8 +383,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   sheet's Archive, through the same `pick`, never a second way to
   `/tag`. touch.js's `Press` decides once what a finger on a row is (tap,
   hold, swipe or nothing); only the shell gives `hold` a swipe, and a
-  swipe holds the page until its row is back (docs/phone-local.md "As
-  built: 3c"). From a way off the page being taken until the page has
+  swipe holds the page until its row is back. A pull is the Sync
+  button's own function, read from a negative `scrollY` and never from a
+  scroll prevented, and holds the page until it is back
+  (docs/phone-local.md "As built: 3c"). From a way off the page being taken until the page has
   gone or stayed (`going`: ten seconds, or a return to the front) no
   write, Erase or reload starts, but a newer tap may. `/phone/app/` is
   only ever a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
