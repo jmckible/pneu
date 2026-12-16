@@ -270,8 +270,10 @@ test('files: a manifest round-trips, and an entry that isn\'t whole blocks rathe
   }
   for (const bad of [null, 7, {}, file({ id: undefined }), file({ id: sha('A') }), file({ id: 'a' }), file({ id: sha('a') + 'a' }),
     file({ name: 7 }), file({ type: null }), file({ size: -1 }), file({ size: '9' }),
-    file({ inline: undefined }), file({ inline: 'false' }), file({ inline: 0 })]) {
-    const got = C.parseFiles([bad]);
+    file({ inline: undefined }), file({ inline: 'false' }), file({ inline: 0 }),
+    // An inline one no marker could name shows whatever the text has.
+    file({ inline: true }), file({ inline: true, type: 'image/png', name: 7 }), file({ inline: true, type: 'image/png', size: -1 })]) {
+    const got = C.liveFiles('no marker', C.parseFiles([bad]));
     assert.equal(got.length, 1, JSON.stringify(bad));
     assert.equal(got[0].id, undefined, JSON.stringify(bad));
     assert.notEqual(C.sendBlock(got), '', JSON.stringify(bad));
@@ -333,6 +335,35 @@ test('takeDraft: the stored draft at load, and on a return from the cache', () =
   assert.equal(C.takeDraft(null, { ...page, had: true }).leave, true);
   assert.equal(C.takeDraft(null, { ...page, had: true, marker: id('b') }).leave, false);
   assert.equal(C.takeDraft(d, { ...page, had: true }).leave, false);
+});
+
+test('takeFiles: back from the cache, the page\'s images out of the text only for its own text', () => {
+  const id = (c) => '<' + c.repeat(32) + '@pneu.server>';
+  const img = (name) => file({ name, type: 'image/png', inline: true });
+  const page = { id: id('a'), body: '[image: in.png]\n', files: [file(), img('in.png'), img('out.png')] };
+  const names = (d, p = page) => C.takeFiles(d, p).map((f) => f.name);
+  const d = { id: id('a'), body: page.body, files: [img('in.png')] }; // another page removed the file
+  assert.deepEqual(names(d), ['in.png', 'out.png']);
+  assert.deepEqual(names({ ...d, body: page.body + '[image: out.png]' }), ['in.png']); // typed there, as text
+  assert.deepEqual(names({ ...d, id: id('b') }), ['in.png']);
+  assert.deepEqual(names({ ...d, id: undefined }), ['in.png']);
+  assert.deepEqual(names({ ...d, body: '', files: [] }), []);
+  assert.deepEqual(names({ ...d, files: [img('in.png'), img('stray.png')] }, { ...page, files: [] }), ['in.png']);
+});
+
+test('noteSave: a change to the files the browser didn\'t keep is said once', () => {
+  const note = { stored: 'a', seen: 'a' };
+  for (const [files, kept, warn, why] of [
+    ['a', false, false, 'typing'],
+    ['b', false, true, 'a change'],
+    ['b', false, false, 'typing after it'],
+    ['c', false, true, 'another change'],
+    ['a', false, false, 'back as it was stored'],
+    ['c', false, true, 'changed again'],
+    ['c', true, false, 'kept at last'],
+    ['c', false, false, 'typing'],
+    ['a', false, true, 'no longer what is stored'],
+  ]) assert.equal(C.noteSave(note, files, kept), warn, why);
 });
 
 test('account: kept with the draft, restored only where From offers it, and no draft alone', () => {
@@ -470,6 +501,10 @@ test('placeMarkers: on a line of its own, breaking only what needs it', () => {
     ['|> one\ntwo', '> one\n' + A + '\n|two'],
     ['> one|', '> one\n' + A + '\n|'],
     ['[image: |b.png]\n', '[image: b.png]\n' + A + '\n|'],
+    // Nor is the caret left at the head of one.
+    ['hi|\n[image: b.png]', 'hi\n' + A + '\n|\n[image: b.png]'],
+    ['|\n [image: b.png]\ntwo', A + '\n|\n [image: b.png]\ntwo'],
+    ['[image: b.png]|\n[image: c.png]\n', '[image: b.png]\n' + A + '\n|\n[image: c.png]\n'],
   ]) {
     const got = put(from, 'a.png');
     assert.equal(got, want, JSON.stringify(from));
@@ -495,11 +530,34 @@ test('removeMarkers: every one, their lines with them, as one edit', () => {
   assert.equal(cut('[image: a+b.png]\n[image: aab.png]', 'a+b.png'), '[image: aab.png]');
 });
 
+test('trimEdit: the same edit, less a newline both ends have', () => {
+  for (const [from, start, end, text, want] of [
+    ['a\nb\n', 0, 4, 'b\n', { start: 0, end: 3, text: 'b' }],
+    ['a\n\n', 0, 3, '\n', { start: 0, end: 2, text: '' }],
+    ['a\nb', 0, 3, 'b\n', { start: 0, end: 3, text: 'b\n' }],
+    ['a\nb\n', 0, 2, '', { start: 0, end: 2, text: '' }],
+    ['a\n', 2, 2, 'b\n', { start: 2, end: 2, text: 'b\n' }], // nothing replaced: the newline before isn't its
+  ]) {
+    const got = C.trimEdit(from, start, end, text);
+    assert.deepEqual(got, want, JSON.stringify(from));
+    assert.equal(from.slice(0, got.start) + got.text + from.slice(got.end), from.slice(0, start) + text + from.slice(end));
+  }
+});
+
+test('landAt: where it was dropped, unless the body has changed', () => {
+  assert.equal(C.landAt({ body: 'hi', caret: 1 }, { body: 'hi', caret: 2 }), 1);
+  assert.equal(C.landAt({ body: 'hi', caret: 1 }, { body: 'hi!', caret: 3 }), 3);
+});
+
 test('an image in the text: its chip says so, and only a raster type goes', () => {
   const f = file({ name: 'a.png', type: 'image/png', inline: true });
   assert.equal(C.fileNote(f, false), 'in the text');
   assert.equal(C.fileNote({ ...f, state: 'up', part: 0.5 }, false), 'in the text · 50%');
   assert.deepEqual(C.parseFiles([f]), [f]);
   assert.equal(C.parseFiles([{ ...f, type: 'image/svg+xml' }])[0].id, undefined);
+  // An undo can have back more than a pick would be let add.
   assert.match(C.sendBlock(Array(C.MAX_FILES + 1).fill(f)), /100 files/);
+  const half = { ...f, size: C.MAX_FILES_BYTES / 2 };
+  assert.equal(C.sendBlock([half, half]), '');
+  assert.match(C.sendBlock([half, { ...half, size: half.size + 1 }]), /more than 18\.0 MB/);
 });

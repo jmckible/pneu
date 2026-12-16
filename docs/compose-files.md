@@ -220,7 +220,9 @@ isn't plain from it:
 - **One upload at a time**: the browser allows six connections to the host,
   and the rest of the page needs some.
 - **A stored entry that isn't whole keeps its chip and loses its id**, so it
-  blocks the send rather than vanishing from it. The check on restore also
+  blocks the send rather than vanishing from it. It counts as attached
+  whatever it says: an inline one shows only where the text has its name.
+  The check on restore also
   runs on a failed send's re-render. With no answer the chips stand, and the
   send finds out.
 - **A manifest that isn't one** is a single entry without an id, so it
@@ -238,8 +240,9 @@ isn't plain from it:
   pages are `no-store`, which Chromium 159 doesn't cache; that is the
   browser's choice, not a rule.
 - **A change to the files that the browser's storage didn't keep** says so,
-  or the file would be missing from a restore without a word. Typing
-  doesn't.
+  or a restore would be missing the file, or have back the one removed,
+  without a word. Any save can find it, the typing's included, since an
+  image comes and goes with the text; each change is said once (`noteSave`).
 - **Discard always posts**, whether or not the draft names a file now: one
   removed left its bytes. It is sent `keepalive`, and the sweep has the rest.
 - **The HTML-only quote** is saved when it lands on a draft something else
@@ -282,18 +285,32 @@ or isn't plain from it:
   Quoted is `>` in the first column, which is `plainLines`' depth.
 - **The caret ends on the line after the marker**, not on the marker's: the
   next letter typed there would unmake it. Where that line is a quote or its
-  attribution, which typing would spoil the same way, the caret gets an empty
-  one. Another marker's line isn't split either.
+  attribution, or another marker, which typing would spoil the same way, the
+  caret gets an empty one. Another marker's line isn't split either.
 - **A selection isn't replaced**: the marker goes at its end.
+- **The caret is the one at the drop or paste**, though the file's first bytes
+  are read after it, unless the body has changed by then: then it is the
+  caret as it is. Leaving the page, taking a stored draft and a discard each
+  void a read under way.
 - **The quote goes in by `insertHTML` when it is long** (50 lines), its text
   escaped so that no tag can be in it. `insertText` types line by line, each
   slower than the last: 4,000 lines took over 40s in Chromium 159, against
   0.4s. A marker's removal that spans that much text does the same.
   `setSelectionRange` before either ends the undo step the last typing is in.
   An edit the browser refuses falls back to `.value`.
-- **A page that takes a stored draft on its way back from the cache keeps its
-  unplaced images**, where the contract has none: `.value` doesn't empty
-  Chromium's undo stack, and an undo after it can still bring a marker back.
+- **A newline that ends both the text replaced and its replacement is left out
+  of the edit** (`trimEdit`). Chromium 159 redoes a replacement that reaches
+  the end of the body without the text: with the same marker above and below
+  a paragraph, the chip's remove, undone and redone, took the paragraph too.
+- **Under a modal dialog the body can't take the focus**, so an edit there
+  would be `.value`'s. The late quote, and an image read by then, wait for the
+  dialog to close; a drop does nothing, as during a send.
+- **A page back from the cache keeps its unplaced images only while the stored
+  draft has its id and its text** (`takeFiles`), where the contract has none:
+  `.value` doesn't empty Chromium's undo stack, and an undo after it can still
+  bring a marker back. With any other draft it has exactly the stored
+  manifest, for a marker typed on another page is text, and an undo back past
+  it finds its image gone.
 - **An upload whose marker is gone** goes on, unless another file waits for
   it: then it gives way, and starts again if an undo brings it back.
 - **Several images dropped together** are one edit, so one undo.
@@ -313,8 +330,10 @@ Which test holds what:
 | An unplaced image is not hashed or sent | `TestHashWithoutUnplaced`, `TestSendInlineAlone` |
 | The layers, each image once, the Content-IDs, widths, names and alt, read by notmuch and Go | `TestSendInline` |
 | The bytes are the type when they go; the manifest's `inline` | `TestSendInlineNoImage`, `TestParseManifest` |
-| Where a marker goes, what its removal takes, the sniff | `web/compose.test.js` |
-| In Chromium: drop on the body and elsewhere, a text drop, a folder, paste, undo and redo, the focus kept, a marker gone mid-upload, Back, a drop during a send, the late quote short and long | `TestComposeBrowser` |
+| A repeat with an image in the text, its outbox gone, for each outcome | `TestSendOutcomesAndOutbox` |
+| Where a marker goes, what its removal takes, the sniff, what a page back from the cache keeps, which failed save is said | `web/compose.test.js` |
+| In Chromium: drop on the body and elsewhere, a text drop, a folder, paste, the focus kept, a marker gone mid-upload, Back, a read that lands late, a drop during a send or under a dialog, storage that refuses, an upload answered as another file, a failed send's re-render, the late quote short and long | `TestComposeBrowser` |
+| Each edit, undone and redone twice, gives back the exact text: the marker first, last and between, short and over 50 lines | `TestComposeBrowser` |
 
 Its undo and redo are the browser's own, by key events. Most of its drags are
 synthetic; "files from the disk" is a DevTools one. That an untaken drop

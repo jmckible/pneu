@@ -51,12 +51,19 @@ func TestComposeBrowser(t *testing.T) {
 	// with longBody is 2,000 lines.
 	var loseAnswer, stall, slowBody, longBody atomic.Bool
 	holdBody := make(chan struct{})
+	var answer atomic.Pointer[fileEntry] // what the next uploads are answered with, stored nowhere
 	var aborted atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if stall.Load() && r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/outbox/") && !strings.HasSuffix(r.URL.Path, "/discard") {
 			io.Copy(io.Discard, r.Body) // unread, it would hide the page's going
 			<-r.Context().Done()
 			aborted.Add(1)
+			return
+		}
+		if e := answer.Load(); e != nil && r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/outbox/") {
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(e)
 			return
 		}
 		if slowBody.Load() && strings.HasPrefix(r.URL.Path, "/body/") {
@@ -254,6 +261,73 @@ func TestComposeBrowser(t *testing.T) {
 		p.want(value+` + chips()`, "hi\n")
 	})
 
+	check("each edit, undone and redone", func(t *testing.T) {
+		const a, b = "[image: a.gif]", "[image: b.gif]"
+		long := strings.Repeat("line\n", 30) + b + strings.Repeat("\nline", 30)
+		steps := func(what, before, after string) {
+			t.Helper()
+			for i, step := range []struct {
+				run  func()
+				want string
+			}{{func() {}, after}, {p.undo, before}, {p.redo, after}, {p.undo, before}, {p.redo, after}} {
+				step.run()
+				if got := p.js(value); got != step.want {
+					t.Errorf("%s, step %d:\n%q, want\n%q", what, i, got, step.want)
+					return
+				}
+			}
+		}
+		for _, mid := range []string{"KEEP THIS", "", long} {
+			for _, c := range [][2]string{
+				{a + "\n" + mid + "\n" + a + "\n", mid + "\n"},
+				{a + "\n" + mid + "\n" + a, mid + "\n"},
+				{a + "\n" + mid + "\n" + a + "\nend", mid + "\nend"},
+				{"top\n" + a + "\n" + mid + "\n" + a + "\n\nend\n", "top\n" + mid + "\n\nend\n"},
+				{"top\n" + a + "\n" + mid + "\n" + a, "top\n" + mid + "\n"},
+				{a + "\n" + mid, mid},
+				{mid + "\n" + a, mid + "\n"},
+				{mid + "\n" + a + "\n", mid + "\n"},
+				{mid + "\n" + a + "\n" + mid, mid + "\n" + mid},
+			} {
+				p.draft(c[0], "a.gif", "b.gif")
+				p.js(`[...document.querySelectorAll('ul.files li')].find((li) => li.textContent.includes('a.gif')).querySelector('.remove').click()`)
+				steps(fmt.Sprintf("a.gif out of %q", c[0]), c[0], c[1])
+			}
+		}
+		many := make([]browserFile, 60)
+		for i := range many {
+			many[i] = gifFile(fmt.Sprintf("%d.gif", i))
+		}
+		for _, files := range [][]browserFile{{gifFile("c.gif")}, many} {
+			var in []string
+			for _, f := range files {
+				in = append(in, "[image: "+f[0]+"]")
+			}
+			c := strings.Join(in, "\n")
+			for _, at := range [][2]string{
+				{"|", c + "\n"}, {"hi|", "hi\n" + c + "\n"}, {"hi\n|", "hi\n" + c + "\n"}, {"|hi", c + "\nhi"},
+				{"one tw|o", "one tw\n" + c + "\no"}, {"one|\ntwo", "one\n" + c + "\ntwo"}, {"one\n|\ntwo\n", "one\n" + c + "\ntwo\n"},
+				{"hi|\n> q", "hi\n" + c + "\n\n> q"}, {"> q|\n\n", "> q\n" + c + "\n\n"}, {"> q|", "> q\n" + c + "\n"},
+				{a + "|\nhi", a + "\n" + c + "\nhi"}, {"hi|\n" + a, "hi\n" + c + "\n\n" + a}, {"hi\n|\n" + a + "\n", "hi\n" + c + "\n\n" + a + "\n"},
+			} {
+				before := strings.Replace(at[0], "|", "", 1)
+				p.draft(before, "a.gif")
+				p.js(fmt.Sprintf(`field('body').focus(); field('body').setSelectionRange(%d, %[1]d)`, strings.Index(at[0], "|")))
+				p.drop(body, files...)
+				p.wait(value+` !== `+strconv.Quote(before), "true")
+				steps(fmt.Sprintf("%d images in %q", len(files), at[0]), before, at[1])
+			}
+		}
+
+		// The caret above another marker has a line of its own to type on.
+		p.draft("hi\n"+a, "a.gif")
+		p.js(`field('body').focus(); field('body').setSelectionRange(2, 2)`)
+		p.drop(body, gifFile("c.gif"))
+		p.wait(`chips()`, "a.gif|6 B|in the text · no longer here: attach it again c.gif|6 B|in the text")
+		p.typed("yo")
+		p.want(value, "hi\n[image: c.gif]\nyo\n"+a)
+	})
+
 	check("drops: several, others, elsewhere, text", func(t *testing.T) {
 		// The field with the focus keeps it, and its selection.
 		p.set("to", "sam@ortega.example")
@@ -344,6 +418,191 @@ func TestComposeBrowser(t *testing.T) {
 		p.js(body + `.focus()`)
 		p.undo()
 		p.want(value+` + chips()`, "hi\n[image: shot.gif]\nshot.gif|6 B|in the text")
+	})
+
+	check("back on a page whose text moved on", func(t *testing.T) {
+		p.js(body + `.focus()`)
+		p.typed("hi")
+		p.drop(body, gifFile("shot.gif"))
+		p.wait(`chips()`, "shot.gif|6 B|in the text")
+		p.js(`document.querySelector('ul.files .remove').click(); window.kept = true`)
+		p.follow("/compose?account=personal&again=1")
+		p.set("body", "[image: shot.gif]\nis what I typed") // text: this page has no such image
+		p.want(`chips()`, "")
+		p.back()
+		p.wait(`window.kept === true && field('body').value`, "[image: shot.gif]\nis what I typed")
+		p.want(`chips()`, "")
+		p.set("subject", "Still text")
+		p.wait(`stored('compose:personal').subject + stored('compose:personal').files.length`, "Still text0")
+	})
+
+	check("back on a page with the same text under another id", func(t *testing.T) {
+		p.js(body + `.focus()`)
+		p.typed("hi")
+		p.drop(body, gifFile("shot.gif"))
+		p.wait(`chips()`, "shot.gif|6 B|in the text")
+		p.js(`document.querySelector('ul.files .remove').click(); window.kept = true`)
+		p.follow("/compose?account=personal&again=1")
+		// Discarded there, and typed again: another draft, another outbox.
+		other := "<" + strings.Repeat("a", 32) + "@pneu.server>"
+		p.js(`const d = stored('compose:personal'); d.id = ` + strconv.Quote(other) + `; localStorage.setItem('pneu:draft:compose:personal', JSON.stringify(d))`)
+		p.back()
+		p.wait(`window.kept === true && field('message_id').value`, other)
+		p.js(body + `.focus()`)
+		p.undo()
+		p.want(value+` + chips()`, "hi\n[image: shot.gif]\n")
+	})
+
+	// hold keeps the first bytes of what is dropped from the page until
+	// release.
+	const hold = `window.held = []; const read = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { return new Promise((done) => held.push(() => done(read.call(this)))) }`
+	const release = `held.splice(0).forEach((go) => go())`
+
+	check("a drop read after the page moved on", func(t *testing.T) {
+		p.js(hold)
+		p.js(body + `.focus()`)
+		p.typed("one two")
+		p.js(`field('body').setSelectionRange(3, 3)`)
+		p.drop(body, gifFile("a.gif"))
+		p.js(`field('body').setSelectionRange(0, 0)`)
+		p.js(release)
+		p.wait(value, "one\n[image: a.gif]\n two")
+		// Typed since: the caret as it is.
+		p.js(`field('body').setSelectionRange(0, 0)`)
+		p.drop(body, gifFile("b.gif"))
+		p.js(`field('body').setSelectionRange(99, 99)`)
+		p.typed("!")
+		p.js(release)
+		p.wait(value, "one\n[image: a.gif]\n two!\n[image: b.gif]\n")
+
+		// The page left and back, then given another page's draft.
+		p.set("body", "hi")
+		p.js(`window.kept = true`)
+		p.drop(body, gifFile("left.gif"))
+		p.follow("/")
+		p.back()
+		p.wait(`window.kept === true && field('body').value`, "hi")
+		p.drop(body, gifFile("taken.gif"))
+		p.js(`const d = stored('compose:personal'); d.subject = 'Elsewhere'; localStorage.setItem('pneu:draft:compose:personal', JSON.stringify(d)); dispatchEvent(new StorageEvent('storage', { key: 'pneu:draft:compose:personal' }))`)
+		p.want(`field('subject').value`, "Elsewhere")
+		p.want(`held.length`, "2")
+		p.js(release)
+		time.Sleep(200 * time.Millisecond)
+		p.want(value+` + chips()`, "hi")
+		p.js(`field('body').form.addEventListener('submit', (e) => e.preventDefault())`)
+		p.send() // nothing is being read
+		p.wait(`field('body').form.inert`, "true")
+
+		// Discarded.
+		p.open("/compose?account=personal")
+		p.js(hold)
+		p.drop(body, gifFile("gone.gif"))
+		p.js(`history.back = () => {}; document.querySelector('main.compose button.discard').click()`)
+		p.js(release)
+		time.Sleep(200 * time.Millisecond)
+		p.want(value+` + chips()`, "hi")
+	})
+
+	const openHelp = `document.activeElement.blur(); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true, cancelable: true }))`
+	const modal, closeHelp = `!!document.querySelector('dialog:modal')`, `document.querySelector('dialog:modal').close()`
+
+	check("under a dialog", func(t *testing.T) {
+		p.js(openHelp)
+		p.want(modal, "true")
+		for _, at := range []string{body, `document.body`, `document.querySelector('dialog:modal')`} {
+			p.dragOver(at, gifFile("a.gif"))
+			p.want(`field('body').form.dataset.drop`, "undefined")
+			p.drop(at, gifFile("a.gif"))
+		}
+		time.Sleep(200 * time.Millisecond)
+		p.js(closeHelp)
+		p.want(value+` + chips()`, "")
+
+		// Opened while a drop was being read.
+		p.js(hold)
+		p.js(body + `.focus()`)
+		p.typed("hi")
+		p.drop(body, gifFile("a.gif"))
+		p.js(openHelp)
+		p.js(release)
+		time.Sleep(200 * time.Millisecond)
+		p.want(value, "hi")
+		p.js(closeHelp)
+		p.wait(value, "hi\n[image: a.gif]\n")
+		p.js(body + `.focus()`)
+		p.undo()
+		p.want(value, "hi")
+		p.undo()
+		p.want(value, "")
+	})
+
+	check("an image taken out, and storage that refuses", func(t *testing.T) {
+		p.js(body + `.focus()`)
+		p.typed("hi")
+		p.drop(body, gifFile("shot.gif"))
+		p.wait(`stored('compose:personal').files.map((f) => !!f.id)`, "true")
+		p.js(`window.told = []; const flash = Pneu.flash; Pneu.flash = (text, kind) => (told.push(text), flash(text, kind)); Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError') }`)
+		later := func(what, want string) {
+			t.Helper()
+			time.Sleep(400 * time.Millisecond) // past the save
+			if got := p.js(`told.filter((text) => text.includes('This draft isn’t saved')).length + ' ' + told.length`); got != want {
+				t.Fatalf("%s: told %s, want %s", what, got, want)
+			}
+		}
+		p.typed("x")
+		later("typing", "0 0")
+		p.undo()
+		p.js(`document.querySelector('ul.files .remove').click()`)
+		p.want(`chips()`, "")
+		later("the chip's remove", "1 1")
+		p.typed("y")
+		later("typing on", "1 1")
+		p.undo()
+		p.undo()
+		p.want(`chips()`, "shot.gif|6 B|in the text")
+		later("as it was stored", "1 1")
+		p.redo()
+		p.want(`chips()`, "")
+		later("taken out again", "2 2")
+	})
+
+	check("an upload answered as another file", func(t *testing.T) {
+		p.js(body + `.focus()`)
+		for _, e := range []fileEntry{{Name: "other.gif", Type: "image/gif"}, {Name: "shot.gif", Type: "application/octet-stream"}} {
+			e.ID, e.Size = strings.Repeat("a", 64), 6
+			answer.Store(&e)
+			p.drop(body, gifFile("shot.gif"))
+			p.wait(`chips()`, "shot.gif|6 B|in the text · the server didn’t take it as this image")
+			p.want(value, "[image: shot.gif]\n")
+			p.send()
+			p.wait(`(document.getElementById('status') || {}).textContent`, "Not sent: “shot.gif” didn’t upload. Retry or remove it.")
+			answer.Store(nil)
+			p.js(`document.querySelector('ul.files .retry').click()`)
+			p.wait(`chips()`, "shot.gif|6 B|in the text")
+			p.open("/")
+			p.js(`localStorage.clear()`)
+			p.open("/compose?account=personal")
+		}
+	})
+
+	check("an image in the text, and the send failed", func(t *testing.T) {
+		p.set("to", "sam@ortega.example")
+		p.drop(body, gifFile("shot.gif"), gifFile("gone.gif"))
+		p.wait(`chips()`, "shot.gif|6 B|in the text gone.gif|6 B|in the text")
+		p.js(`document.querySelectorAll('ul.files .remove')[1].click()`)
+		setSend(fx, "Traceback", errors.New("exit 1"))
+		p.send()
+		p.wait(`(document.querySelector('main.compose .error') || {}).textContent`, "Not sent: exit 1")
+		setSend(fx, "", nil)
+		p.wait(value+` + chips()`, "[image: shot.gif]\nshot.gif|6 B|in the text")
+		p.want(`stored('compose:personal').files.map((f) => f.name + f.inline + !!f.id)`, "shot.giftruetrue")
+		before := fx.sync.sends()
+		p.js(`window.leaving = true`)
+		p.send()
+		p.arrived("/")
+		if raw := string(fx.sync.sent[before].raw); strings.Count(raw, "Content-ID: ") != 1 || strings.Count(raw, `<img src="cid:`) != 1 {
+			t.Errorf("sent\n%s", raw)
+		}
 	})
 
 	check("an image in the text, restored and sent", func(t *testing.T) {
@@ -439,6 +698,33 @@ func TestComposeBrowser(t *testing.T) {
 			p.undo()
 			p.want(value+`.startsWith('hi\n\nOn ') + chips()`, "true")
 			p.redo()
+			p.redo()
+			p.redo()
+			p.want(value, with)
+		}
+
+		// Under a dialog it waits, for an edit it can undo.
+		for _, long := range []bool{false, true} {
+			longBody.Store(long)
+			fresh()
+			p.typed("hi")
+			was := p.js(value)
+			p.js(openHelp)
+			select {
+			case holdBody <- struct{}{}:
+			case <-time.After(15 * time.Second):
+				t.Fatal("the page never asked for the original")
+			}
+			time.Sleep(300 * time.Millisecond)
+			p.want(value, was)
+			p.js(closeHelp)
+			p.wait(value+`.includes('\n> ')`, "true")
+			with := p.js(value)
+			p.js(body + `.focus()`)
+			p.undo()
+			p.want(value, was)
+			p.undo()
+			p.want(value+`.startsWith('\n\nOn ')`, "true")
 			p.redo()
 			p.redo()
 			p.want(value, with)
@@ -579,6 +865,26 @@ func (p *composeBrowser) back() {
 func (p *composeBrowser) set(field, value string) {
 	p.t.Helper()
 	p.js(fmt.Sprintf(`field(%q).value = %q; field(%[1]q).dispatchEvent(new Event('input', { bubbles: true }))`, field, value))
+}
+
+// draft opens the page on a stored draft: body, and the images its markers
+// can name, whose bytes the server never had.
+func (p *composeBrowser) draft(body string, images ...string) {
+	p.t.Helper()
+	d := map[string]any{"to": "", "cc": "", "bcc": "", "subject": "", "body": body, "at": 1}
+	var files []fileEntry
+	for _, name := range images {
+		files = append(files, fileEntry{ID: strings.Repeat("a", 64), Name: name, Type: "image/gif", Size: 6, Inline: true})
+	}
+	d["files"] = files
+	b, err := json.Marshal(d)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.open("/") // the page saves its draft as it goes
+	p.js(`localStorage.setItem('pneu:draft:compose:personal', ` + strconv.Quote(string(b)) + `)`)
+	p.open("/compose?account=personal")
+	p.want(`field('body').value`, body)
 }
 
 // attach gives the picker a file, as choosing one does.

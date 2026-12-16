@@ -13,6 +13,7 @@ import (
 	"image/png"
 	"io"
 	"log"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -984,6 +985,8 @@ func TestSendInlineNoImage(t *testing.T) {
 	w := postSend(fx.s, v)
 	if f := parseForm(t, w.Body.String()); w.Code != http.StatusConflict || !strings.Contains(f.err, "“a.png”") || fx.sync.sends() != 0 {
 		t.Errorf("%d %q, %d sends", w.Code, f.err, fx.sync.sends())
+	} else if f.values.Get("files") != v.Get("files") || f.values.Get("body") != v.Get("body") {
+		t.Errorf("re-rendered with %q and files %q", f.values.Get("body"), f.values.Get("files"))
 	}
 	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendRejected {
 		t.Errorf("recorded %q", rec.Result)
@@ -1113,6 +1116,10 @@ func TestSendOutcomesAndOutbox(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			fx := newTagFixture(t)
 			v, draft := filesForm(t, fx, map[string][]byte{"a.txt": []byte("x")})
+			shot := uploaded(t, fx.s, draft, "shot.gif", "", []byte("GIF89a"))
+			shot.Inline = true
+			v.Set("files", manifest(t, uploaded(t, fx.s, draft, "a.txt", "", []byte("x")), shot))
+			v.Set("body", "Look:\n[image: shot.gif]")
 			setSend(fx, c.out, c.err)
 			answer := func(w *httptest.ResponseRecorder) string {
 				if w.Code == http.StatusSeeOther {
@@ -1135,10 +1142,16 @@ func TestSendOutcomesAndOutbox(t *testing.T) {
 			if answer(w) != c.msg || c.msg != "" && w.Code != http.StatusConflict || fx.sync.sends() != 1 {
 				t.Errorf("repeat: %d %q, %d sends", w.Code, answer(w), fx.sync.sends())
 			}
-			// The same draft with its file removed is another message.
+			// The same draft with its image out of the text, or its files
+			// removed, is another message.
+			without := maps.Clone(v)
+			without.Set("body", "Look:")
+			if w := postSend(fx.s, without); answer(w) != msgChanged || fx.sync.sends() != 1 {
+				t.Errorf("without the image: %d, %d sends", w.Code, fx.sync.sends())
+			}
 			v.Set("files", "")
 			if w := postSend(fx.s, v); answer(w) != msgChanged || fx.sync.sends() != 1 {
-				t.Errorf("without the file: %d, %d sends", w.Code, fx.sync.sends())
+				t.Errorf("without the files: %d, %d sends", w.Code, fx.sync.sends())
 			}
 		})
 	}

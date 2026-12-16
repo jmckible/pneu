@@ -847,8 +847,9 @@ it, that is the answer. A
 draft's files are at most 18 MB together and 100 in number; a message over
 Gmail's 25 MB is `Not sent`, and can be sent once a file is removed. Removing
 or adding a file edits the draft, so one already sent is refused as below.
-If the browser doesn't store the draft when a file is attached or finishes
-uploading, the page says so, and to keep the window open.
+If the browser doesn't store a change to the draft's files (one attached,
+uploaded or removed, an image's line deleted or brought back), the page says
+so once, and to keep the window open.
 Not on the phone, as compose isn't. Design: docs/compose-files.md.
 
 **Images in the text.** A PNG, JPEG, GIF or WebP dropped on the body or
@@ -859,8 +860,8 @@ sent, and Ctrl+Z has it back. Moved, it moves; twice, it shows twice; quoted,
 or with anything else on its line, it is only text. Anything else dropped on
 the body, and anything at all dropped elsewhere on the page, is attached, and
 while a file is held over the page a dashed line and a word beside the
-buttons say which it would be. A folder is refused. A paste that has text
-pastes the text.
+buttons say which it would be. A folder is refused, and while a dialog is
+open a drop does nothing. A paste that has text pastes the text.
 
 **The draft** is the one for the account compose was opened under, or the
 message replied to, and stays that one when From changes. It restores with

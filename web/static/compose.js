@@ -228,6 +228,18 @@
     return t;
   }
 
+  // takeFiles is the files a page back from the cache has with the stored
+  // draft d: d's, and the page's own images out of the text while d is still
+  // the page's draft with the page's text, since Chromium's undo can have
+  // their markers back. In a text another page has changed, the same marker
+  // may be only something typed there. page: {id, body, files}.
+  function takeFiles(d, page) {
+    var taken = liveFiles(d.body, d.files);
+    if (d.id !== page.id || d.body !== page.body) return taken;
+    var placed = liveFiles(page.body, page.files);
+    return taken.concat(page.files.filter(function (f) { return placed.indexOf(f) < 0; }));
+  }
+
   // pickAccount is the draft's account when From offers it, or ''. options
   // is the select's, or null when the account is fixed.
   function pickAccount(account, options) {
@@ -243,6 +255,17 @@
       local.setItem(key, json);
       return local.getItem(key) === json;
     } catch (e) { return false; }
+  }
+
+  // noteSave follows how the files (filesJSON) are stored, through each save:
+  // note is {stored: as the browser last kept them, seen: as the last save
+  // had them}. True when the page must say that they aren't: a change to
+  // them wasn't kept, and no save has said so since it was made.
+  function noteSave(note, files, kept) {
+    var warn = !kept && files !== note.stored && files !== note.seen;
+    note.seen = files;
+    if (kept) note.stored = files;
+    return warn;
   }
 
   // persistForSend stores draft (with its id) in local, reads it back, and
@@ -308,8 +331,10 @@
 
   // parseFiles reads a manifest, as JSON or the array itself. An entry that
   // isn't whole stays, without its id: it blocks the send, where dropping it
-  // would let the message go without a file its writer thinks is on it. For
-  // the same reason a manifest that isn't one is a single such entry.
+  // would let the message go without a file its writer thinks is on it. It
+  // stays as an attached one, since an inline one shows only where the text
+  // has its name. For the same reason a manifest that isn't one is a single
+  // such entry.
   function parseFiles(v) {
     if (v == null || v === '') return [];
     if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = null; } }
@@ -317,14 +342,13 @@
     return v.map(function (e) {
       e = e && typeof e === 'object' ? e : {};
       var whole = typeof e.name === 'string' && typeof e.type === 'string' && typeof e.size === 'number' && e.size >= 0 &&
-        typeof e.inline === 'boolean';
+        typeof e.inline === 'boolean' && (!e.inline || RASTER.test(e.type)); // the server takes no other inline
       var f = {
         name: typeof e.name === 'string' ? e.name : 'file',
         type: typeof e.type === 'string' ? e.type : '',
         size: typeof e.size === 'number' && e.size >= 0 ? e.size : 0,
-        inline: e.inline === true,
+        inline: whole && e.inline,
       };
-      if (f.inline && !RASTER.test(f.type)) whole = false; // the server takes no other
       if (whole && typeof e.id === 'string' && FILE_ID_RE.test(e.id)) f.id = e.id;
       return f;
     });
@@ -367,7 +391,9 @@
   // server says it doesn't have it. A draft already submitted (sent) goes
   // with one gone: Gmail may have it, and only the server's record can say.
   function sendBlock(files, sent) {
-    if (files.length > MAX_FILES) return 'Not sent: ' + MAX_FILES + ' files is the most a message can have.'; // an undo can pass it
+    // An undo that has an image back can pass either limit.
+    if (files.length > MAX_FILES) return 'Not sent: ' + MAX_FILES + ' files is the most a message can have.';
+    if (filesSize(files) > MAX_FILES_BYTES) return 'Not sent: this message’s files come to more than ' + sizeText(MAX_FILES_BYTES) + '. Remove one.';
     for (var i = 0; i < files.length; i++) {
       var f = files[i], name = '“' + f.name + '”';
       if (f.state === 'up') return 'Not sent: ' + name + ' is still uploading.';
@@ -472,8 +498,8 @@
   // each on a line of its own: {at, text, caret: where it ends up}. A quoted
   // line, or another marker's, isn't split: they go after it. The caret ends
   // on the line after them, for on theirs the next letter typed would unmake
-  // the marker, and at the head of a quote or its attribution it would unmake
-  // that: there it gets a line of its own.
+  // the marker, and at the head of a quote, its attribution or another marker
+  // it would unmake that: there it gets a line of its own.
   function placeMarkers(value, caret, names) {
     var start = caret ? value.lastIndexOf('\n', caret - 1) + 1 : 0;
     var end = value.indexOf('\n', caret);
@@ -481,7 +507,8 @@
     var line = value.slice(start, end);
     if (quoted(line) || markerName(line)) caret = end;
     var text = (/[^ \t]/.test(value.slice(start, caret)) ? '\n' : '') + names.map(marker).join('\n');
-    if (/[^ \t]/.test(value.slice(caret, end)) || end === value.length || /^(?:.*wrote:[ \t]*\n)?>/.test(value.slice(end + 1))) {
+    var below = value.slice(end + 1);
+    if (/[^ \t]/.test(value.slice(caret, end)) || end === value.length || /^(?:.*wrote:[ \t]*\n)?>/.test(below) || markerName(below.split('\n', 1)[0])) {
       text += '\n';
       return { at: caret, text: text, caret: caret + text.length };
     }
@@ -503,6 +530,18 @@
     });
     return r;
   }
+
+  // trimEdit is the edit that puts text in place of value's [start, end), less
+  // a newline both end in. Chromium 159 redoes a replacement that reaches the
+  // end of the body without all but that newline.
+  function trimEdit(value, start, end, text) {
+    if (end > start && value.charAt(end - 1) === '\n' && text.slice(-1) === '\n') return { start: start, end: end - 1, text: text.slice(0, -1) };
+    return { start: start, end: end, text: text };
+  }
+
+  // landAt is where images read since they were dropped go: the caret as it
+  // was then, unless the body has changed since. was, now: {body, caret}.
+  function landAt(was, now) { return was.body === now.body ? was.caret : now.caret; }
 
   // ---- pending send ---------------------------------------------------------
   // Submitting keeps the draft (with its id) and leaves a marker in
@@ -551,9 +590,9 @@
 
   var C = {
     htmlToText: htmlToText, quote: quote, tokenAt: tokenAt, replaceToken: replaceToken,
-    parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, takeDraft: takeDraft, pickAccount: pickAccount, saveDraft: saveDraft, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
+    parseDraft: parseDraft, sameFields: sameFields, prune: prune, draftID: draftID, takeDraft: takeDraft, takeFiles: takeFiles, noteSave: noteSave, pickAccount: pickAccount, saveDraft: saveDraft, ID_KEEP: ID_KEEP, persistForSend: persistForSend, capDrafts: capDrafts, submitDraft: submitDraft,
     parseFiles: parseFiles, filesJSON: filesJSON, filesSize: filesSize, sizeText: sizeText, refuseFile: refuseFile, sendBlock: sendBlock, fileNote: fileNote, markGone: markGone, uploadError: uploadError,
-    liveFiles: liveFiles, imageName: imageName, imageType: imageType, placeMarkers: placeMarkers, removeMarkers: removeMarkers,
+    liveFiles: liveFiles, imageName: imageName, imageType: imageType, placeMarkers: placeMarkers, removeMarkers: removeMarkers, trimEdit: trimEdit, landAt: landAt,
     MAX_FILES_BYTES: MAX_FILES_BYTES, MAX_FILES: MAX_FILES,
     parseMarker: parseMarker, settle: settle, discardDraft: discardDraft, SENDING_KEY: SENDING_KEY,
     DRAFT_PREFIX: DRAFT_PREFIX, DRAFT_CAP: DRAFT_CAP, FIELDS: FIELDS,
@@ -592,6 +631,14 @@
     var hadError = !!document.querySelector('main.compose .error');
 
     function flash(text, kind) { if (Pneu.flash) Pneu.flash(text, kind); }
+    // Under a modal dialog the form is inert: its body can't take the focus,
+    // which an edit needs.
+    function modal() { return document.querySelector('dialog[open]'); }
+    function afterModal(run) {
+      var d = modal();
+      if (d) d.addEventListener('close', function () { afterModal(run); }, { once: true });
+      else run();
+    }
 
     // ---- drafts ----
 
@@ -616,6 +663,8 @@
     var fromEl = form.querySelector('select[name=account]:not([disabled])');
     var had = false; // this page's draft is in storage, as far as it knows
     var following = false; // back from the cache and not edited since
+    var note; // how the draft's files are stored (noteSave)
+    var reading = []; // the drops and pastes whose first bytes are still being read (takeIn)
 
     function live() { return liveFiles(bodyEl.value, files); }
 
@@ -630,23 +679,23 @@
       return v;
     }
 
-    // save is false when the browser didn't keep the draft.
     function save() {
       clearTimeout(saveTimer);
-      if (submitting) return true;
+      if (submitting) return;
       following = false;
       var v = current();
       if (sameFields(v, server()) && !hadError && !sent) {
         store(function (s) { s.removeItem(key); });
         had = false;
-        return true;
+        noteSave(note, filesJSON(v.files), true);
+        return;
       }
       v.at = Date.now();
       if (idEl && idEl.value) { v.id = idEl.value; v.idAt = idAt; }
       v.sent = sent;
       var kept = store(function (s) { return saveDraft(s, key, v); }) === true;
       if (kept) had = true;
-      return kept;
+      if (noteSave(note, filesJSON(v.files), kept)) flash('This draft isn’t saved: the browser didn’t store it. Keep this window open, and free some browser storage to send.', 'error');
     }
 
     function saveSoon() { following = false; clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); }
@@ -655,11 +704,13 @@
     // back, on a return from the back-forward cache. False: the page is done.
     var restored = false;
     function take(back) {
+      reading = [];
       var pending = settle(pendingSend(), { compose: true, key: key, error: hadError && !back });
       apply(pending);
       var d = parseDraft(store(function (s) { return s.getItem(key); }));
       var t = takeDraft(d, { now: Date.now(), id: idEl ? idEl.value : '', idAt: idAt, marker: pending.id, error: hadError && !back, had: had });
       if (t.leave) return false;
+      var page = { id: idEl ? idEl.value : '', body: bodyEl.value, files: files };
       if (idEl) idEl.value = t.id;
       idAt = t.idAt;
       sent = t.sent;
@@ -671,17 +722,12 @@
           restored = true;
           flash('Draft restored');
         }
-        if (!same || !back) {
-          var taken = liveFiles(d.body, d.files);
-          // Setting .value spoils the body's undo history but doesn't empty
-          // it: an undo can still bring back a marker, so its image stays.
-          files = taken.concat(files.filter(function (f) {
-            return back && f.inline && !taken.some(function (x) { return x.name === f.name; });
-          }));
-        }
+        if (!same || d.id !== page.id) files = takeFiles(d, page);
         var from = pickAccount(d.account, fromEl && fromEl.options);
         if (from) fromEl.value = from;
       }
+      var stored = d ? filesJSON(liveFiles(d.body, d.files)) : '';
+      note = { stored: stored, seen: stored };
       if (listEl) {
         listEl.textContent = '';
         files.forEach(function (f) { if (f.chip) drawChip(f); else makeChip(f); });
@@ -698,6 +744,7 @@
       // The page may be back from the cache, its uploads not: each is an
       // entry that didn't finish, as the stored draft has it.
       dropUploads();
+      reading = [];
       files.forEach(function (f) {
         if (f.state !== 'up') return;
         f.state = '';
@@ -716,7 +763,7 @@
       if (sendBtn) sendBtn.textContent = on ? 'Sending' : sendLabel;
     }
     form.addEventListener('submit', function (e) {
-      var block = reading ? 'Not sent: an image is still being read.' : sendBlock(live(), sent);
+      var block = reading.length ? 'Not sent: an image is still being read.' : sendBlock(live(), sent);
       if (block) {
         e.preventDefault();
         flash(block, 'error');
@@ -792,6 +839,7 @@
       clearTimeout(saveTimer);
       submitting = true; // no pagehide save
       dropUploads();
+      reading = [];
       discardDraft(store(function (s) { return s; }), session(function (s) { return s; }), key);
       // Whether or not the draft names any now: a removed file's bytes are
       // still there. keepalive: this page is leaving. One that doesn't
@@ -807,7 +855,7 @@
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (modal()) return;
       // The target, not activeElement: app.js has already blurred the field.
       var t = e.target;
       if (t && t.nodeType === 1 && t.closest('input, textarea, select')) return;
@@ -874,6 +922,10 @@
     var editing = false;
     function edit(start, end, text) {
       var v = bodyEl.value, want = v.slice(0, start) + text + v.slice(end);
+      var t = trimEdit(v, start, end, text);
+      start = t.start;
+      end = t.end;
+      text = t.text;
       var held = document.activeElement;
       editing = true;
       bodyEl.focus({ preventScroll: true });
@@ -920,20 +972,23 @@
             document.body.dataset.origin || location.origin);
           var doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
           var q = quote(htmlToText(doc.body));
-          if (!q || restored) return; // restored since, from the cache
-          var v = bodyEl.value, was = current();
-          // Untouched, or typed into above the attribution only: append.
-          if (v !== bodyEl.defaultValue && v.slice(-tail.length) !== tail) return;
-          var a = bodyEl.selectionStart, b = bodyEl.selectionEnd, top = bodyEl.scrollTop;
-          if (touched) edit(v.length, v.length, q);
-          else bodyEl.value = v + q;
-          bodyEl.setSelectionRange(a, b);
-          bodyEl.scrollTop = top;
-          // Whatever else made this a draft (a file, a recipient), it was
-          // saved without the quote, and a restored one isn't quoted again.
-          if (!sameFields(was, server())) saveSoon();
+          if (q) afterModal(function () { append(q); });
         })
         .catch(function (err) { flash('Could not quote the original: ' + err.message, 'error'); });
+    }
+    function append(q) {
+      if (restored) return; // since, from the cache
+      var v = bodyEl.value, was = current();
+      // Untouched, or typed into above the attribution only: append.
+      if (v !== bodyEl.defaultValue && v.slice(-tail.length) !== tail) return;
+      var a = bodyEl.selectionStart, b = bodyEl.selectionEnd, top = bodyEl.scrollTop;
+      if (touched) edit(v.length, v.length, q);
+      else bodyEl.value = v + q;
+      bodyEl.setSelectionRange(a, b);
+      bodyEl.scrollTop = top;
+      // Whatever else made this a draft (a file, a recipient), it was
+      // saved without the quote, and a restored one isn't quoted again.
+      if (!sameFields(was, server())) saveSoon();
     }
 
     // ---- files ----
@@ -953,18 +1008,12 @@
       });
     }
 
-    // saveFiles saves a change to the files, which the page shows as
-    // attached: one the browser didn't keep would be gone on a restore.
-    function saveFiles() {
-      if (!save()) flash('This draft isn’t saved: the browser didn’t store it. Keep this window open, and free some browser storage to send.', 'error');
-    }
-
     function attach(file) {
       var no = refuseFile(live(), file);
       if (no) { flash(no, 'error'); return; }
       addFile({ name: file.name, type: file.type, size: file.size, inline: false, state: 'up', file: file });
       showChips();
-      saveFiles();
+      save();
       pump();
     }
 
@@ -974,38 +1023,46 @@
     }
 
     // takeIn puts the images among list in the text at the caret, by what
-    // their first bytes say, and attaches the rest.
-    var reading = 0;
+    // their first bytes say, and attaches the rest. Whatever takes the page
+    // off this draft empties reading, and the answer is for nobody.
     function takeIn(list) {
-      reading++;
+      var was = { body: bodyEl.value, caret: bodyEl.selectionEnd };
+      reading.push(was);
       Promise.all(list.map(function (file) {
         return file.slice(0, 16).arrayBuffer().then(function (b) { return imageType(new Uint8Array(b)); }, function () { return null; });
       })).then(function (types) {
-        reading--;
-        if (submitting) return; // discarded
-        var images = [], rest = [];
-        list.forEach(function (file, i) {
-          if (types[i] === null) { flash('Not attached: “' + file.name + '” couldn’t be read.', 'error'); return; }
-          if (!types[i]) { rest.push(file); return; }
-          var no = refuseFile(live().concat(images), file);
-          if (no) { flash(no, 'error'); return; }
-          var f = { name: imageName(file.name, types[i], files.map(function (x) { return x.name; })), type: types[i], size: file.size, inline: true, state: 'up', file: file };
-          addFile(f);
-          images.push(f);
-        });
-        if (images.length) {
-          var m = placeMarkers(bodyEl.value, bodyEl.selectionEnd, images.map(function (f) { return f.name; }));
-          edit(m.at, m.at, m.text);
-          toBody(m.caret);
-          saveFiles();
-        }
-        rest.forEach(attach);
+        afterModal(function () { land(list, types, was); });
       });
+    }
+    function land(list, types, was) {
+      var r = reading.indexOf(was);
+      if (r < 0) return;
+      reading.splice(r, 1);
+      var images = [], rest = [];
+      list.forEach(function (file, i) {
+        if (types[i] === null) { flash('Not attached: “' + file.name + '” couldn’t be read.', 'error'); return; }
+        if (!types[i]) { rest.push(file); return; }
+        var no = refuseFile(live().concat(images), file);
+        if (no) { flash(no, 'error'); return; }
+        var f = { name: imageName(file.name, types[i], files.map(function (x) { return x.name; })), type: types[i], size: file.size, inline: true, state: 'up', file: file };
+        addFile(f);
+        images.push(f);
+      });
+      if (images.length) {
+        var at = landAt(was, { body: bodyEl.value, caret: bodyEl.selectionEnd });
+        var m = placeMarkers(bodyEl.value, at, images.map(function (f) { return f.name; }));
+        edit(m.at, m.at, m.text);
+        toBody(m.caret);
+        save();
+      }
+      rest.forEach(attach);
     }
 
     // ---- drop and paste ----
     // The page takes every drop of files: one it left to the browser would
-    // open the file in its place. A URL dragged here is never fetched.
+    // open the file in its place. During a send, or under a modal dialog,
+    // one is taken and nothing comes of it. A URL dragged here is never
+    // fetched.
 
     function carriesFiles(e) {
       return !!e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0;
@@ -1019,9 +1076,10 @@
     function dragOver(e) {
       if (!carriesFiles(e)) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = submitting ? 'none' : 'copy';
+      var no = submitting || modal();
+      e.dataTransfer.dropEffect = no ? 'none' : 'copy';
       var image = Array.prototype.some.call(e.dataTransfer.items, function (i) { return i.kind === 'file' && RASTER.test(i.type); });
-      showDrop(submitting ? '' : image && e.target === bodyEl ? 'text' : 'attach');
+      showDrop(no ? '' : image && e.target === bodyEl ? 'text' : 'attach');
     }
     if (listEl) {
       document.addEventListener('dragenter', dragOver);
@@ -1031,7 +1089,7 @@
         showDrop('');
         if (!carriesFiles(e)) return;
         e.preventDefault();
-        if (submitting) return;
+        if (submitting || modal()) return;
         var items = Array.prototype.filter.call(e.dataTransfer.items, function (i) { return i.kind === 'file'; });
         var list = Array.prototype.filter.call(e.dataTransfer.files, function (file, i) {
           var entry = items[i] && items[i].webkitGetAsEntry && items[i].webkitGetAsEntry();
@@ -1100,7 +1158,7 @@
           f.why = other ? 'the server didn’t take it as this image' : uploadError(status, xhr.responseText);
         }
         drawChip(f);
-        saveFiles();
+        save();
         pump();
       }
       xhr.upload.addEventListener('progress', function (e) {
