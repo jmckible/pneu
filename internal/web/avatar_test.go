@@ -95,12 +95,11 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 		person("Cy Example", "cy@signed.example", "/cy"),
 		person("Ada At Work", "ada@signed.example", "/ada-work"))
 	f.book = contacts.NewBook(contacts.BookOptions{
-		API:         f.g.API(),
-		Credentials: func() (google.Credentials, error) { return f.g.Credentials(), nil },
-		CacheRoot:   f.root,
-		Clock:       f.g.Clock,
-		Jitter:      func() time.Duration { return 0 },
-		Logf:        func(string, ...any) {},
+		API:       f.g.API(),
+		CacheRoot: f.root,
+		Clock:     f.g.Clock,
+		Jitter:    func() time.Duration { return 0 },
+		Logf:      func(string, ...any) {},
 	})
 	t.Cleanup(f.book.Stop)
 	f.apply(map[string]state.Contact{"personal": personal, "work": work})
@@ -117,7 +116,7 @@ var avatarGen uint64
 func (f *avatarFixture) apply(accounts map[string]state.Contact) {
 	f.t.Helper()
 	avatarGen++
-	if err := f.book.Apply(state.ContactsSnapshot{Contacts: state.Contacts{Generation: avatarGen, Client: f.g.ClientID, Accounts: accounts}}); err != nil {
+	if err := f.book.Apply(state.ContactsSnapshot{Contacts: state.Contacts{Generation: avatarGen, Client: f.g.ClientID, Accounts: accounts}}, f.g.Credentials()); err != nil {
 		f.t.Fatal(err)
 	}
 }
