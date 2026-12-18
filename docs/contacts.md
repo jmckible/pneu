@@ -191,7 +191,7 @@ otherwise it is deleted and the first pass rebuilds it.
   decoded by the standard library, both sides at most 512 px, then
   re-encoded as JPEG. Re-encoding drops whatever the file carried besides
   pixels, so what pneu serves is pixels it drew.
-- At most 4 downloads at once and 500 a pass; the rest wait for the next
+- At most 4 downloads at once across the daemon, and 500 a pass; the rest wait for the next
   pass. A photo that fails (refused, too large, won't decode, any
   status but 200) leaves its entry with no photo and is tried again
   next pass. The cache is capped at 64 MiB an account; past it, new
@@ -199,7 +199,10 @@ otherwise it is deleted and the first pass rebuilds it.
 - **URLs aren't promised to be permanent**, by Google's docs. The index
   maps each URL to its file and when it was fetched; a changed URL is a
   new fetch, and a photo older than 30 days is fetched again (within the
-  500). A 404 or 410 drops it.
+  500). A 404 or 410 drops the photo and remembers the URL as gone for 30
+  days, so a dead URL isn't asked for every pass; a new URL for the
+  person is fetched at once. Failed downloads are retried least recently
+  tried first, so a few that always fail can't hold the 500.
 - Stored as `photos/<sha256 of the JPEG>.jpg` in
   `$XDG_CACHE_HOME/pneu/contacts/<account>/` (dir 0700, files 0600,
   `Lstat`, no symlink). A pass deletes files no entry names.
