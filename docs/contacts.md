@@ -1,6 +1,9 @@
 # Contacts: photos and the address book, from Google
 
-Design, 2026-12-17, not built; one Codex design pass, folded in. The
+Design, 2026-12-17; built 2026-12-18 (steps 1 to 6 of "Build order",
+each reviewed after building, the rulings on each review written into
+the sections they changed). What waits is the owner's trial ("Where it
+stands", at the end). The
 owner asked for sender photos on the phone, as Gmail and iOS Mail show
 them, and ruled that reading them from Google is worth one more consent:
 "think long term." This reopens two things: PLAN.md's "no contacts", and
@@ -425,3 +428,27 @@ Each step depends on the one before it.
 5. `/addresses`' merge with saved contacts.
 6. The contract changes above, INSTALL.md, and the owner's trial on the
    iPhone.
+
+## Where it stands
+
+Built and on main, running in the service, inert until an account's
+contacts grant exists. The owner's trial, in order:
+
+1. Enable the People API in the push project (console, once).
+2. `pneu account contacts personal`, then the work account; if the work
+   account's consent is refused, its Workspace admin trusts the push
+   client for the contacts scopes (INSTALL.md, "Sender photos").
+3. The sync details show each account's contacts line; after the first
+   pass, `ok`.
+4. The server's log has a line of photo host labels with counts. Any
+   label other than `lh3.googleusercontent.com` is a host the list
+   doesn't fetch yet: widen the list from what it names (C4).
+5. On the iPhone, a thread from a contact with a photo shows it once the
+   message's sender is verified (at arrival or by the backfill, never on
+   open); mail from senders without a verifying DKIM signature keeps
+   initials.
+6. In compose, saved contacts appear after the people written to.
+
+Two grants on one client refreshing side by side (C1) is confirmed by
+step 2 holding through a day.
+
