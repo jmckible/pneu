@@ -96,10 +96,26 @@ update`) from loading push at all.
 - The daemon applies a generation on a new control command,
   `contacts-reload <gen> <hash>` (`ok` | `stale` | `mismatch`, workers
   cancelled and joined before `ok`), and reports with `contacts-state
-  <account>`. An older daemon refuses both commands, which the CLI
-  reports as "the running pneu doesn't know contacts; update it".
+  <account>`. An older daemon refuses both commands. Turning contacts on
+  then fails with "update pneu"; turning it off succeeds, since an older
+  pneu runs no contacts and a newer one reads the file when it starts.
+- **The daemon fails closed.** A `contacts.json` it refuses (another
+  client, damaged, wrong permissions, no `state.json`) means no contacts
+  at all: every worker stops and every account's cache is deleted, as
+  for an account turned off, and `contacts-state` answers `failing`
+  until a file it accepts is applied. A missing file is plain off.
+- **Generation 0 is the missing file.** `contacts-reload 0 <the SHA-256
+  of no bytes>` makes the daemon reread a missing file and apply it
+  whatever generation it held; only this command takes 0.
+- **A load error names the file and one of four fixed reasons**, never
+  the parser's text: a damaged key could otherwise be a refresh token.
+  `state.json` is held to the same rule.
 - **`pneu push init --replace`** is refused while any account has
-  contacts on, as it already is while any has push on. INSTALL.md's
+  contacts on, as it already is while any has push on; once it runs, it
+  rewrites `contacts.json` under `push.lock` with the new client and no
+  accounts and reloads it, so no file names the old client. A contacts
+  consent whose commit finds `client.json` changed since it began is
+  refused. INSTALL.md's
   uninstall, which deletes the push project and its state, first turns
   contacts off on every account.
 
