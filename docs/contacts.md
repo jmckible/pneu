@@ -272,12 +272,29 @@ API's `insert`). As attention accepts, DKIM authenticates a domain, so
 on a shared domain any mailbox can wear a colleague's photo; the user's
 own mail client trusts a From line no more than that.
 
-Verifying costs DNS and a read of the body, so a thread verifies only the
-messages whose sender has a photo. The verdict is remembered by message
-id (in memory, bounded, verdicts only), so a thread opened twice checks
-once. A message whose check hasn't finished when the page renders gets
-initials, and the next render can show its photo; the page never waits
-longer than its existing render for a photo.
+**Verification never happens when a thread is opened.** It costs a DNS
+lookup of `<selector>._domainkey.<From's domain>`, and the selector is
+the message's own: a sender running their own DNS would learn when the
+message was first opened, the open tracking docs/trackers.md closes for
+images. So, as images are prefetched, senders are verified when mail
+arrives, never when it is read:
+
+- **At arrival**: a pass of its own, kicked where the image prefetch is
+  kicked after a sync lands, verifies new messages whose sender has a
+  photo in some account's index. It keeps its own place in each
+  account; it is not part of the prefetch pass.
+- **Backfill**: when an account's index changes (a pass commits) and at
+  start, messages in the inbox and from the last 30 days, newest first,
+  at most 2,000 an account, whose sender has a photo and no verdict yet,
+  are verified in the background.
+- **The verdict** is remembered by account, message id, the message's
+  files and the sender's address (in memory, verdicts only, bounded to
+  cover the backfill; a restart re-runs the backfill). An error isn't a
+  verdict and is retried by the next pass, not by a render.
+- **A render only reads verdicts.** No verdict yet means initials; the
+  render never waits on a check and never starts one.
+
+Lookups at most 4 at once, each bounded at 20 seconds, as before.
 
 ### C8. Names and suggestions
 
