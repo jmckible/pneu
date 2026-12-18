@@ -236,7 +236,8 @@
 
   // ---- writing a draft: only over the version this page last had ----------
   // Two pages can hold one draft (two cards, a card and a list settling
-  // it). Every write and deletion of a draft is compare-and-write: the
+  // it). Every write and deletion of a draft on the phone is
+  // compare-and-write (the desk's are the last writer's, as before): the
   // page re-reads the stored draft and writes only if it is still the
   // version the page last read or wrote, by its stamp (its nonce, id, sent,
   // idAt, pending and rev, which every write moves on by one). On a mismatch
@@ -366,21 +367,20 @@
     return warn;
   }
 
-  // persistForSend stores draft (with its id) in local over base's version
-  // (putDraft), reads it back, and only then leaves the marker, with a
-  // second copy of id and idAt, in session. {ok, moved, draft} as
-  // putDraft's, ok false when local storage didn't keep the id: the send
-  // must not go, or a reopened draft would send again under a new id.
-  function persistForSend(local, session, key, draft, base) {
-    var r = { ok: false, moved: false, draft: null };
+  // persistForSend stores draft (with its id) in local, reads it back, and
+  // only then leaves the marker, with a second copy of id and idAt, in session.
+  // False when local storage didn't keep the id: the send must not go,
+  // or a reopened draft would send again under a new id. The desk's: its
+  // writes are the last writer's, as they always were (the phone's are
+  // putDraft's, below).
+  function persistForSend(local, session, key, draft) {
     try {
-      r = putDraft(local, key, base, draft);
-      if (!r.ok) return r;
+      local.setItem(key, JSON.stringify(draft));
       var back = parseDraft(local.getItem(key));
-      if (!back || back.id !== draft.id || !back.sent) { r.ok = false; return r; }
-    } catch (e) { r.ok = false; return r; }
+      if (!back || back.id !== draft.id || !back.sent) return false;
+    } catch (e) { return false; }
     try { session.setItem(SENDING_KEY, JSON.stringify({ key: key, id: draft.id, at: draft.idAt })); } catch (e) { /* the second copy only */ }
-    return r;
+    return true;
   }
 
   // capDrafts trims the stored drafts to DRAFT_CAP, oldest first, never
@@ -400,10 +400,10 @@
 
   // submitDraft is the submit handler's storage work: trim first, then
   // persist and read back, so nothing runs after the check that could
-  // undo it. persistForSend's answer; not ok: don't send.
-  function submitDraft(local, session, key, draft, base) {
+  // undo it. False: don't send.
+  function submitDraft(local, session, key, draft) {
     try { capDrafts(local, key); } catch (e) { /* the persist below decides */ }
-    return persistForSend(local, session, key, draft, base);
+    return persistForSend(local, session, key, draft);
   }
 
   function sameFields(a, b) {
@@ -694,21 +694,16 @@
     return { drop: null, clear: false, id: marker.id || null };
   }
 
-  // discardDraft drops key's draft while it is still base's version
-  // (removeDraft, defined with the phone's writes below), and then the
-  // pending-send marker when it is this draft's: left, the next draft
-  // under key would take the discarded id back from it (settle). Returns
-  // removeDraft's {ok, moved, draft}; a draft another page has changed
-  // since (moved) is left, with its marker.
-  function discardDraft(local, session, key, base) {
-    var r = { ok: false, moved: false, draft: null };
-    try { r = removeDraft(local, key, base); } catch (e) { /* nothing kept */ }
-    if (r.moved) return r;
+  // discardDraft drops key's draft, and the pending-send marker when it is
+  // this draft's: left, the next draft under key would take the discarded
+  // id back from it (settle). The desk's (the phone's Delete Draft is
+  // removeDraft's, below).
+  function discardDraft(local, session, key) {
+    try { local.removeItem(key); } catch (e) { /* nothing kept */ }
     try {
       var m = parseMarker(session.getItem(SENDING_KEY));
       if (m && m.key === key) session.removeItem(SENDING_KEY);
     } catch (e) { /* nothing kept */ }
-    return r;
   }
 
   // ---- the phone's send (docs/phone-compose.md, sections 2 to 4) ----------
@@ -904,6 +899,11 @@
     return { name: name, addr: m[2] };
   }
 
+  // sameAttempt: the stored draft d is still on attempt ref {id, at}.
+  function sameAttempt(d, ref) {
+    return !!(d && d.pending && ref && d.pending.id === ref.id && d.pending.at === ref.at);
+  }
+
   // Settler settles the stored drafts with pending (section 4), with io:
   //   keys()          the keys of drafts with pending
   //   read(key)       the stored draft, parsed, or null
@@ -925,7 +925,11 @@
   // the id and pending.at it asked about; once its answer is in, or none
   // comes, a draft sent again since (another attempt) is asked about at
   // once, or nothing would until the next hello. sending is asked again
-  // AGAIN_MS later while the page shows, and at most AGAIN_MAX times for
+  // AGAIN_MS later while the page shows, and only while the draft is
+  // still on the attempt it was asked for: a timer is its attempt's, and
+  // one the draft has left is retired, asks nothing, and holds back no
+  // ask about the attempt the draft is on (which a hello, a return or
+  // the card's own send starts). At most AGAIN_MAX asks for
   // one attempt, counted before each post; past that the draft is told
   // maybe once, while the stored draft is still the one asked about, and
   // asked no more until the page comes back from hidden (returned),
@@ -936,7 +940,7 @@
   function Settler(io) {
     this.io = io;
     this.out = Object.create(null);   // key → the attempt a settle is out for, {id, at}
-    this.wait = Object.create(null);  // key → an ask again is scheduled
+    this.wait = Object.create(null);  // key → the attempt an ask again is scheduled for, {id, at}
     this.tries = Object.create(null); // key → {id, at, n: posted, told: the cap's maybe said}
   }
   Settler.prototype.run = function () {
@@ -950,8 +954,11 @@
   };
   Settler.prototype.one = function (key) {
     var io = this.io, self = this;
-    if (this.out[key] || this.wait[key] || io.busy(key)) return;
+    if (this.out[key] || io.busy(key)) return;
     var d = io.read(key);
+    var w = this.wait[key];
+    if (w && sameAttempt(d, w)) return; // its ask again is waiting
+    this.wait[key] = null;               // any other is retired
     if (!d || !d.pending) return;
     var ref = { id: d.pending.id, at: d.pending.at }, base = stamp(d);
     if (sentBlock(d.sent, d.idAt, io.now())) { this.take(key, ref, base, { state: 'maybe' }, d); return; }
@@ -971,10 +978,13 @@
       if (self.next(key, ref) || a.state !== 'sending') return;
       if (self.tries[key] === t && t.n >= AGAIN_MAX) { self.one(key); return; } // the cap: maybe, if still this draft
       if (!io.visible()) return;
-      self.wait[key] = true;
+      var again = self.wait[key] = { id: ref.id, at: ref.at };
       io.later(function () {
-        self.wait[key] = false;
-        if (io.visible()) self.one(key);
+        if (self.wait[key] !== again) return; // retired
+        self.wait[key] = null;
+        // Only for the attempt it was set for: another is not this
+        // timer's to ask about.
+        if (io.visible() && sameAttempt(io.read(key), again)) self.one(key);
       }, AGAIN_MS);
     }, function () {
       self.out[key] = null;
@@ -1258,16 +1268,35 @@
       return v;
     }
 
-    // save stores the draft as the page has it, over the version this page
-    // last read or wrote (putDraft): one another page has changed since is
-    // reconciled with, never written over. On the phone it runs under the
-    // drafts lock, taking the page as it is when the lock is granted.
+    // save stores the draft as the page has it. On the phone it is over
+    // the version this page last read or wrote (putDraft), under the
+    // drafts lock, taking the page as it is when the lock is granted: one
+    // another page has changed since is reconciled with, never written
+    // over. The desk's is the last writer's, as it always was (deskSave).
     function save() {
       clearTimeout(saveTimer);
       saveTimer = 0;
+      if (!card) { deskSave(); return; }
       if (discarded || submitting || pending) return;
       following = false;
       draftLock(saveLocked);
+    }
+    function deskSave() {
+      if (submitting) return;
+      following = false;
+      var v = current();
+      if (sameFields(v, server()) && !hadError && !sent) {
+        store(function (s) { s.removeItem(key); });
+        had = false;
+        noteSave(note, filesJSON(v.files), true);
+        return;
+      }
+      v.at = Date.now();
+      if (idEl && idEl.value) { v.id = idEl.value; v.idAt = idAt; }
+      v.sent = sent;
+      var kept = store(function (s) { return saveDraft(s, key, v); }) === true;
+      if (kept) had = true;
+      if (noteSave(note, filesJSON(v.files), kept)) flash('This draft isn’t saved: the browser didn’t store it. Keep this window open, and free some browser storage to send.', 'error');
     }
     function saveLocked() {
       clearTimeout(saveTimer);
@@ -1277,11 +1306,17 @@
       // have cleared what this page would write back. A discarded draft is
       // never written again.
       if (discarded || submitting || pending) return;
-      var v = current(), r;
+      var v = current(), r, was = { base: base, box: box };
       if (sameFields(v, server()) && !hadError && !sent) {
         r = store(function (s) { return removeDraft(s, key, base); });
         if (r && r.moved) { reconcileLocked(); return; }
-        if (r && r.ok) { adopt(null); dirty = false; }
+        if (r && r.ok) {
+          adopt(null);
+          dirty = false;
+          // A draft made here next is another, its box its own first id's.
+          box = boxOf(idEl ? idEl.value : '');
+          owned(was);
+        }
         had = false;
         noteSave(note, filesJSON(v.files), true);
         return;
@@ -1292,8 +1327,19 @@
       r = store(function (s) { return putDraft(s, key, base, v); });
       if (r && r.moved) { reconcileLocked(); return; }
       var kept = !!(r && r.ok);
-      if (kept) { had = true; adopt(r.draft); dirty = false; }
+      if (kept) { had = true; adopt(r.draft); dirty = false; owned(was); }
       if (noteSave(note, filesJSON(v.files), kept)) flash('This draft isn’t saved: the browser didn’t store it. Keep this window open, and free some browser storage to send.', 'error');
+    }
+
+    // A Send waiting for the lock and an open Delete Draft sheet are bound
+    // to the version (and box) the card showed when they were asked for
+    // (sendAsk, sheetAt). owned: the card's own save moved it from was,
+    // so what they are bound to is what it wrote.
+    var sendAsk = null, sheetAt = null;
+    function owned(was) {
+      [sendAsk, sheetAt].forEach(function (b) {
+        if (b && b.base === was.base && b.box === was.box) { b.base = base; b.box = box; }
+      });
     }
 
     function saveSoon() { following = false; dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); }
@@ -1301,10 +1347,12 @@
     // reconcile takes what another page did to this draft, when the stored
     // draft is no longer the version this page last read or wrote. A page
     // whose fields were edited since keeps them only over the same draft
-    // (its nonce) unsent, writing them over it; anything else, another
-    // draft under the key or one sent or pending, it takes whole, saying
-    // so when its own edits are gone. A send of the card's own whose
-    // draft has moved on is retired. Under the drafts lock: it may write.
+    // (its nonce) unsent, writing them over it (mine, keep); anything
+    // else, another draft under the key or one sent or pending, it takes
+    // whole, saying so when its own edits are gone. A send of the card's
+    // own whose draft has moved on is retired. Under the drafts lock: it
+    // may write. The card's alone: the desk takes another window's write
+    // only back from the cache (following), as it always did.
     function reconcile() {
       if (leaving || discarded) return;
       draftLock(reconcileLocked);
@@ -1313,20 +1361,31 @@
       if (leaving || discarded) return;
       var d = storedDraft();
       if (stamp(d) === base) return;
-      if (d && dirty && !d.sent && !d.pending && !submitting && (d.nonce || '') === nonce) {
+      if (mine(d)) { keep(d); return; }
+      var lost = dirty;
+      if (!retake() || !lost) return;
+      changed(CHANGED);
+    }
+    // mine: the card's unsaved edits are of d, the same draft (its nonce),
+    // neither sent nor pending.
+    function mine(d) {
+      return !!d && dirty && !d.sent && !d.pending && !submitting && (d.nonce || '') === nonce;
+    }
+    // keep writes the card's own edits over d (mine), taking its version.
+    function keep(d) {
+      if (stamp(d) !== base) {
         adopt(d);
         var id = draftID(d, Date.now());
         if (idEl && id) { idEl.value = id; idAt = d.idAt; }
         sent = false;
-        saveLocked();
-        return;
       }
-      var lost = dirty;
-      if (!retake() || !lost) return;
-      // The alert says Checking while the stored draft is pending: then
-      // it is the toast that says why the edits are gone.
-      if (pending) flash(CHANGED, 'error');
-      else say(CHANGED);
+      saveLocked();
+    }
+    // changed says why the card shows what it does now. The alert says
+    // Checking while the stored draft is pending: then it is the toast.
+    function changed(text) {
+      if (pending) flash(text, 'error');
+      else say(text);
     }
 
     // retire drops the card's own send: its answer, whenever it comes, is
@@ -1407,10 +1466,12 @@
     // says so, and while one is out or the draft is being checked
     // (pending) the fields are inert and the alert says which. Send is off
     // then, with no recipient, and while a file uploads or is read. Cancel
-    // stays: a draft may be dropped whatever its send is doing.
+    // stays: a draft may be dropped whatever its send is doing. From Send's
+    // tap until the lock is granted (sendAsk) the fields are inert too, so
+    // nothing but another page's write can change what the tap sends.
     function cardState() {
       if (!card) return;
-      var busy = submitting || !!pending;
+      var busy = submitting || !!pending || !!sendAsk;
       card.classList.toggle('sending', submitting);
       card.classList.toggle('checking', !!pending && !submitting);
       if (fieldsEl) fieldsEl.inert = busy;
@@ -1538,17 +1599,19 @@
       var v = current();
       var empty = !pending && !replying && FIELDS.every(function (f) { return !(v[f] || '').trim(); }) && !v.files.length;
       if (empty || !pending && opened && sameFields(v, opened)) {
-        if (empty && had) { discard(); return; }
+        if (empty && had) { discard(sheetAt = { base: base, box: box }); return; }
         // Unchanged: nothing to store but an edit still waiting for its
         // save. An untouched reply whose quote came by fetch stores none.
         saveAndLeave(!!saveTimer);
         return;
       }
+      // Delete Draft deletes the draft this sheet opened on, or nothing.
+      var at = sheetAt = { base: base, box: box };
       touch.sheet({
         label: 'Draft',
         items: touch.draftItems(),
         pick: function (id) {
-          if (id === 'delete-draft') discard();
+          if (id === 'delete-draft') discard(at);
           else if (id === 'save-draft') saveAndLeave(!submitting);
         },
       });
@@ -1568,19 +1631,36 @@
 
     // phoneSend is Send's tap: the draft, pending and all, stored and read
     // back under the drafts lock before the fetch goes out; the answer as
-    // JSON. Without Web Locks nothing is sent.
+    // JSON. Without Web Locks nothing is sent. What the card showed at the
+    // tap, its version and its whole form, is what may go (sendAsk): a
+    // draft that moved before the lock is granted isn't sent, and the card
+    // shows it and says so, for another tap.
     function phoneSend() {
-      if (submitting || pending || leaving || discarded) return;
+      if (submitting || pending || leaving || discarded || sendAsk) return;
       if (!hasLocks()) { say(NO_LOCKS); return; }
       clearTimeout(saveTimer);
       saveTimer = 0;
+      sendAsk = { base: base, box: box, form: shown() };
+      cardState();
       draftLock(sendLocked);
     }
+    // shown is the card's whole form as it stands, for comparing.
+    function shown() { return JSON.stringify([current(), idEl ? idEl.value : '', idAt, sent]); }
     function sendLocked() {
-      if (submitting || pending || leaving || discarded) return;
+      var ask = sendAsk;
+      sendAsk = null;
+      if (submitting || pending || leaving || discarded || !ask) { cardState(); return; }
+      if (stamp(storedDraft()) !== ask.base || base !== ask.base || box !== ask.box || shown() !== ask.form) {
+        // Another page's write since the tap, taken or not yet: the card
+        // shows the stored draft, and nothing goes.
+        if (retake()) changed(CHANGED);
+        return;
+      }
       var block = sentBlock(sent, idAt, Date.now()) || (reading.length ? 'Not sent: an image is still being read.' : sendBlock(live(), sent)) ||
         (recipients() ? '' : 'Not sent: add someone to send it to.');
-      if (block) { say(block); return; }
+      // Refused here: the edits the tap's save would have stored are
+      // stored now, without pending.
+      if (block) { say(block); refused(); return; }
       quoteDead = true; // from the first try on, no quote changes what is sent
       clearTimeout(saveTimer);
       saveTimer = 0;
@@ -1596,12 +1676,14 @@
       // settle of it could be read either.
       if (formSize(cardFields(key, v)) > MAX_FORM) {
         say('Not sent: this message is too long to send (over ' + sizeText(MAX_FORM) + ' as a form). Shorten it, or send it from the desk.');
+        refused();
         return;
       }
       var put = local(function (s) { return persistPending(s, key, base, v); });
-      if (put && put.moved) { reconcileLocked(); return; } // another page changed it: nothing sent
+      if (put && put.moved) { if (retake()) changed(CHANGED); return; } // another page changed it: nothing sent
       if (!put || !put.ok) {
         say('Not sent: pneu couldn’t save the draft first, so it couldn’t make sure it sends only once. Free some browser storage and try again.');
+        refused();
         return;
       }
       adopt(put.draft);
@@ -1620,6 +1702,13 @@
       }, function () {
         sendDone(ref, { state: '' }, prev);
       });
+    }
+
+    // refused: Send refused on the card itself, nothing made pending. The
+    // tap took the edits waiting for their save off the timer: they are
+    // saved now, as the timer would have.
+    function refused() {
+      if (dirty) saveLocked();
     }
 
     // sendDone takes the send's answer a, under the drafts lock, if the
@@ -1696,21 +1785,13 @@
       v.id = idEl ? idEl.value : '';
       v.idAt = sent ? idAt : now;
       v.sent = true;
-      var put = null;
-      try { put = submitDraft(window.localStorage, window.sessionStorage, key, v, base); } catch (err) { put = null; }
-      if (put && put.moved) {
-        // Another window changed it since: it shows what was saved there.
-        e.preventDefault();
-        reconcile();
-        return;
-      }
-      if (!put || !put.ok) {
+      var ok = false;
+      try { ok = submitDraft(window.localStorage, window.sessionStorage, key, v); } catch (err) { ok = false; }
+      if (!ok) {
         e.preventDefault();
         flash('Not sent: pneu couldn’t save the draft first, so it couldn’t make sure it sends only once. Free some browser storage and try again.', 'error');
         return;
       }
-      base = stamp(put.draft);
-      dirty = false;
       quoteDead = true;
       sent = true;
       had = true;
@@ -1723,17 +1804,28 @@
     // answer, and would prompt.
     // On the card, a send out when the page was put away is retired: the
     // draft as stored says whether it is pending, and settling finds out.
+    // The card takes the stored draft under the drafts lock, behind any
+    // save of its own still waiting there, and keeps edits not yet saved
+    // over the same draft unsent (mine), as a reconcile does.
     window.addEventListener('pageshow', function (e) {
       if (!e.persisted) return;
-      if (card) {
-        leaving = false;
-        retire();
-        // Deleted here: it goes, as Cancel would have it go.
-        if (discarded) { leaveCard(''); return; }
+      if (!card) {
+        sending(false);
+        following = true;
+        retake();
+        return;
       }
+      leaving = false;
+      retire();
+      // Deleted here: it goes, as Cancel would have it go.
+      if (discarded) { leaveCard(''); return; }
       sending(false);
-      following = !card;
-      retake();
+      draftLock(function () {
+        if (leaving || discarded) return;
+        var d = storedDraft();
+        if (mine(d)) { keep(d); cardState(); return; }
+        retake();
+      });
     });
     // The page it came back from saves its last keystrokes as it goes, which
     // can be after this one is back. (The card reconciles on every write.)
@@ -1771,30 +1863,47 @@
     // Discard drops the draft, its files with it, and leaves: back to where compose was opened
     // from, or the inbox when there is no page to go back to (a fresh window,
     // or a failed send's re-render, whose Back is the compose form again).
-    function discard() {
-      if (submitting && !card || leaving || discarded) return;
+    function discard(at) {
+      if (!card) { deskDiscard(); return; }
+      if (leaving || discarded) return;
       clearTimeout(saveTimer);
       saveTimer = 0;
-      draftLock(discardLocked);
+      draftLock(function () { discardLocked(at); });
     }
-    function discardLocked() {
+    function deskDiscard() {
+      if (submitting) return;
+      clearTimeout(saveTimer);
+      submitting = true; // no pagehide save
+      dropUploads();
+      reading = [];
+      discardDraft(store(function (s) { return s; }), session(function (s) { return s; }), key);
+      // Whether or not the draft names any now: a removed file's bytes are
+      // still there. keepalive: this page is leaving. One that doesn't
+      // arrive is the sweep's.
+      if (outbox()) fetch(outbox() + '/discard', { method: 'POST', credentials: 'same-origin', keepalive: true }).catch(function () {});
+      if (history.length > 1 && !hadError) history.back();
+      else location.replace('/');
+    }
+    // The card's Delete Draft deletes only the version and box at (what
+    // the sheet opened on): another page's write since, taken or not yet,
+    // is shown, not deleted, and the card says so.
+    var NOT_DELETED = 'Not deleted: this draft changed in another window. This is what was saved there.';
+    function discardLocked(at) {
       if (leaving || discarded) return;
-      var r = discardDraft(store(function (s) { return s; }), session(function (s) { return s; }), key, base);
-      // Another page changed it since: what it is now is shown, not dropped.
-      if (r.moved) { reconcileLocked(); return; }
+      var r = at && at.base === base && at.box === box ? store(function (s) { return removeDraft(s, key, base); }) : { moved: true };
+      if (r && r.moved) {
+        if (retake()) changed(NOT_DELETED);
+        return;
+      }
       discarded = true;
       retire(); // its answer, whenever it comes, is for nobody
       submitting = true; // no pagehide save
       dropUploads();
       reading = [];
       pending = null; // a settle answering after this changes nothing (matches)
-      // Whether or not the draft names any now: a removed file's bytes are
-      // still there. keepalive: this page is leaving. One that doesn't
-      // arrive is the sweep's.
+      // As the desk's: the box's files go with it.
       if (outbox()) fetch(outbox() + '/discard', { method: 'POST', credentials: 'same-origin', keepalive: true }).catch(function () {});
-      if (card) leaveCard('');
-      else if (history.length > 1 && !hadError) history.back();
-      else location.replace('/');
+      leaveCard('');
     }
     var discardBtn = form.querySelector('button.discard');
     if (discardBtn) discardBtn.addEventListener('click', discard);
@@ -1948,7 +2057,7 @@
     function append(q) {
       // Restored since, from the cache; or a send has been tried, or ever
       // was: the quote never changes what a draft id was sent with.
-      if (restored || submitting || pending || quoteDead || sent) return;
+      if (restored || submitting || pending || quoteDead || sent || sendAsk) return;
       var v = bodyEl.value, was = current();
       var untouched = card && opened && sameFields(was, opened);
       // Untouched, or typed into above the attribution only: append.

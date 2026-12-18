@@ -167,25 +167,18 @@ test('persistForSend: no send unless the id is in local storage', () => {
   const dropping = { setItem() {}, getItem() { return null; } }; // accepts, keeps nothing
 
   let l = mem(), s = mem();
-  assert.equal(C.persistForSend(l, s, key, draft, '').ok, true);
+  assert.equal(C.persistForSend(l, s, key, draft), true);
   assert.equal(C.parseDraft(l.getItem(key)).id, id);
   assert.equal(C.parseMarker(s.getItem(C.SENDING_KEY)).id, id);
   assert.equal(C.parseMarker(s.getItem(C.SENDING_KEY)).at, draft.idAt);
 
   s = mem();
-  assert.equal(C.persistForSend(throwing, s, key, draft, '').ok, false);
+  assert.equal(C.persistForSend(throwing, s, key, draft), false);
   assert.equal(s.getItem(C.SENDING_KEY), null); // no marker for a send that won't go
-  assert.equal(C.persistForSend(dropping, mem(), key, draft, '').ok, false);
+  assert.equal(C.persistForSend(dropping, mem(), key, draft), false);
   // Session storage failing only loses the second copy.
   l = mem();
-  assert.equal(C.persistForSend(l, throwing, key, draft, '').ok, true);
-  // Over a version another window wrote since: nothing written, no marker.
-  l = mem();
-  s = mem();
-  l.setItem(key, JSON.stringify({ ...draft, sent: false, rev: 4 }));
-  const before = l.getItem(key);
-  const r = C.persistForSend(l, s, key, draft, '');
-  assert.deepEqual([r.ok, r.moved, l.getItem(key), s.getItem(C.SENDING_KEY)], [false, true, before, null]);
+  assert.equal(C.persistForSend(l, throwing, key, draft), true);
 });
 
 test('submitDraft: pruning never costs the submitted draft', () => {
@@ -207,7 +200,7 @@ test('submitDraft: pruning never costs the submitted draft', () => {
   const sentKey = 'pneu:draft:reply:p:sent';
   l.setItem(sentKey, JSON.stringify({ ...base, at: 1, id, idAt: 1, sent: true }));
   const draft = { ...base, at: now, id, idAt: now, sent: true };
-  assert.equal(C.submitDraft(l, s, key, draft, '').ok, true);
+  assert.equal(C.submitDraft(l, s, key, draft), true);
   assert.equal(C.parseDraft(l.getItem(key)).id, id);
   assert.ok(l.getItem(sentKey), 'a submitted draft was evicted');
   assert.equal([...l.m.keys()].filter((k) => k.startsWith(C.DRAFT_PREFIX) && !C.parseDraft(l.getItem(k)).sent).length, C.DRAFT_CAP - 1);
@@ -444,26 +437,20 @@ test('discardDraft: the marker goes with its own draft, and only with it', () =>
   const key = 'pneu:draft:compose:personal';
   const id = '<0123456789abcdef0123456789abcdef@pneu.server>';
   let l = mem({ [key]: '{}' }), s = mem({ [C.SENDING_KEY]: JSON.stringify({ key, id, at: 1 }) });
-  assert.equal(C.discardDraft(l, s, key, '').ok, true);
+  C.discardDraft(l, s, key);
   assert.equal(l.getItem(key), null);
   // Left behind, this is how the next draft under key got the old id back.
   assert.deepEqual(C.settle(C.parseMarker(s.getItem(C.SENDING_KEY)), { compose: true, key }), { drop: null, clear: false, id: null });
 
   l = mem({ [key]: '{}' });
   s = mem({ [C.SENDING_KEY]: JSON.stringify({ key: key + '2', id, at: 1 }) });
-  C.discardDraft(l, s, key, '');
+  C.discardDraft(l, s, key);
   assert.ok(s.getItem(C.SENDING_KEY), 'another draft\'s marker');
   // Storage the browser refuses.
   l = mem({ [key]: '{}' });
-  C.discardDraft(l, null, key, '');
+  C.discardDraft(l, null, key);
   assert.equal(l.getItem(key), null);
-  C.discardDraft(null, null, key, '');
-  // A draft another window has changed since is left, and its marker.
-  const stored = JSON.stringify({ to: 'a', cc: '', bcc: '', subject: '', body: '', id, idAt: 1, sent: true, rev: 2 });
-  l = mem({ [key]: stored });
-  s = mem({ [C.SENDING_KEY]: JSON.stringify({ key, id, at: 1 }) });
-  const r = C.discardDraft(l, s, key, '');
-  assert.deepEqual([r.ok, r.moved, l.getItem(key), !!s.getItem(C.SENDING_KEY)], [false, true, stored, true]);
+  C.discardDraft(null, null, key);
 });
 
 // The server's half reads the same cases: TestInlineCases (internal/web).
@@ -1163,4 +1150,32 @@ test('Settler: an answer is written only under the drafts lock', async () => {
     await flush();
     assert.deepEqual([r.unlocked, r.told.length], [0, 1], text);
   }
+});
+
+test('Settler: an ask again is its attempt\'s: one the draft has left asks nothing when it fires, and holds back no ask about the attempt it is on', async () => {
+  const l = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+  const r = rig(l, [SENDING, SENDING, SENDING]);
+  r.S.run();
+  await flush();
+  assert.equal(r.timers.length, 1);
+  // Sent again since: a hello asks about the new attempt at once.
+  l.setItem(KEY, JSON.stringify(pendingDraft({ id: PID2, pending: { id: PID2, at: 3000 } })));
+  r.S.run();
+  await flush();
+  assert.deepEqual(r.posts.map((p) => p.message_id), [PID, PID2]);
+  // The first attempt's timer, firing, asks nothing; the new one's does.
+  r.timers.shift().f();
+  await flush();
+  assert.deepEqual([r.posts.length, r.timers.length], [2, 1]);
+  r.timers.shift().f();
+  await flush();
+  assert.deepEqual(r.posts.map((p) => p.message_id), [PID, PID2, PID2]);
+  // A timer that fires on another attempt with none waiting asks nothing either.
+  const o = rig(mem({ [KEY]: JSON.stringify(pendingDraft()) }), [SENDING]);
+  o.S.run();
+  await flush();
+  o.io.read = () => C.parseDraft(JSON.stringify(pendingDraft({ id: PID2, pending: { id: PID2, at: 3000 } })));
+  o.timers.shift().f();
+  await flush();
+  assert.equal(o.posts.length, 1);
 });

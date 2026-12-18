@@ -172,7 +172,9 @@ sessionStorage marker stays the desk's (review 5, 6).
   drops the draft and that id's outbox, and a settle answering after it
   changes nothing.
 - **Written only over the version read** (piece 2's review, 1): every
-  write and deletion of a draft, by any page, is compare-and-write. The
+  write and deletion of a draft, by any phone page, is compare-and-write
+  (the desk's stay the last writer's, as before piece 2: third review,
+  6). The
   draft carries `rev`, which every write moves on by one, and `nonce`,
   32 random hex minted when a draft is stored where none was and kept by
   every write over it, so a draft deleted and made anew is never the
@@ -183,7 +185,12 @@ sessionStorage marker stays the desk's (review 5, 6).
   over it only when it is the same draft (its nonce) neither sent nor
   pending, and otherwise takes it whole and says the draft changed in
   another window (second review, 2). A card reconciles on every
-  `storage` event for its key and on each return from hidden.
+  `storage` event for its key, on each return from hidden, and back
+  from the back-forward cache, there behind any save of its own still
+  waiting for the lock (third review, 3). Send sends only what the card
+  showed at the tap, and Delete Draft deletes only the version and box
+  its sheet opened on; another page's write since is shown, not sent or
+  deleted, and the card says so (third review, 1 and 2).
 - **One page at a time** (second review, 1): on the phone, each
   read-modify-write, deletion and prune of a draft, by any page (a
   save, the send's pending write, its answer, a settle's answer,
@@ -941,3 +948,60 @@ inside its hold (`afterEach`).
   over every phone rule also found `!important` on the phone's hiding of
   `#tube` and the key bar; it is gone, the rule taking the specificity
   of the one it overrides.
+
+### Third review fixes
+
+Codex's review of da1b128, with the owner's rulings. Each finding, what
+was done, and the test that holds it (web/card.test.js unless named).
+
+1. **Send could post a different draft from the one tapped.** The tap
+   binds the send (`sendAsk`) to the card's version (its stamp: nonce,
+   id, sent, idAt, pending, rev), its box and its whole form, and makes
+   the fields inert until the lock is granted. Inside the lock, a stored
+   stamp, a version or a form that isn't the tap's makes nothing pending
+   and posts nothing: the card takes the stored draft and says it changed,
+   for another tap. The card's own save waiting ahead of the tap moves
+   the binding with it (`owned`), so it isn't a change. "Send sends what
+   the card showed at the tap…" (a reconcile queued ahead of the tap
+   under a held lock, a card the event never reached, and its own save
+   ahead).
+2. **Delete Draft could delete a replacement and its files.** The sheet
+   (and Cancel's direct delete of an emptied draft) binds the version and
+   box it opened on (`sheetAt`); Delete Draft refuses if either changed,
+   or the stored draft did, takes the stored draft and says "Not deleted:
+   this draft changed in another window. This is what was saved there."
+   Its own save landing while the sheet is open moves the binding.
+   "Delete Draft deletes the draft the sheet opened on…".
+3. **Back from the cache could erase unsaved edits.** The card takes the
+   stored draft under the drafts lock, behind any save of its own still
+   queued, and keeps edits not yet saved over the same draft unsent
+   (`mine`, `keep`, shared with the reconcile). "back from the cache with
+   its save still waiting for the lock…" (the save asked for at hide;
+   another card's save landing first; an edit whose save hadn't asked).
+4. **A refusal on the card cancelled the autosave.** A Send refused
+   before anything is pending (a block, a form past `MAX_FORM`, a store
+   that won't keep it) saves the edits the tap took off the timer
+   (`refused`), without pending. "a Send refused on the card keeps the
+   autosave…".
+5. **A retry timer was the key's.** An ask again is its attempt's
+   (`Settler.wait` holds `{id, at}`): a timer the draft has left is
+   retired and asks nothing when it fires, and holds back no ask about
+   the attempt the draft is on, which a hello, a return or the card's
+   own send starts. "an ask again is its attempt's: a list's timer never
+   settles a send tapped since"; "Settler: an ask again is its
+   attempt's…" (compose.test.js).
+6. **The desk's reconciliation had changed.** The desk's save, submit
+   and discard are as they were before piece 2 (4f025e1): the last
+   writer's, with no rev or nonce, taking another window's write only
+   back from the cache (`following`). `persistForSend`, `submitDraft`
+   and `discardDraft` are the desk's again, with their old tests;
+   compare-and-write, the lock and the nonce are the phone's. "the
+   desk's drafts are the last writer's…".
+7. **A recreated draft could inherit the old box.** A card whose save
+   deletes its draft (cleared to the server's fields) takes its current
+   id's box, so the next draft made there boxes its own files. "a draft
+   cleared away and made anew takes a box of its own…".
+
+- The card's back-from-cache retake now waits for the lock, so a test
+  that reads right after a `pageshow` waits a task ("only the latest ask
+  of the files held counts…").

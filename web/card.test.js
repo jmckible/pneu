@@ -1220,6 +1220,7 @@ test('only the latest ask of the files held counts: an older answer never marks 
   W.put(KEY, draft({ files: [{ id: FILE, name: 'a.pdf', type: 'application/pdf', size: 3, inline: false }] }));
   const P = page(W, { card: newCard() });
   P.pageshow(true);
+  await settled(); // the card takes the stored draft under the drafts lock
   const gets = W.reqs.filter((r) => r.url === '/outbox/' + 'a'.repeat(32) && r.method === 'GET');
   assert.equal(gets.length, 2);
   gets[1].answer(200, JSON.stringify({ ids: [FILE] }));
@@ -1339,6 +1340,170 @@ test('nothing but Send\'s tap posts /send: every request pages settling drafts m
   }
   assert.deepEqual([...new Set(W.reqs.map((r) => r.method + ' ' + r.url))], ['POST /send/settle']);
   assert.ok(W.posted('/send/settle').length >= answers.length * 2);
+});
+
+// ---- the third review ---------------------------------------------------------------
+
+const CHANGED_WORDS = 'This draft changed in another window: this is what was saved there.';
+const NOT_DELETED = 'Not deleted: this draft changed in another window. This is what was saved there.';
+const storageEv = (P) => P.window.fire(new Ev('storage', { key: KEY }));
+
+test('Send sends what the card showed at the tap: a draft another page changed before the lock came is shown, not sent', async () => {
+  const W = world();
+  const A = await typed(W);
+  // Another page's write, heard while it holds the lock: the card's
+  // reconcile asks for the lock ahead of the tap.
+  let release = await W.hold();
+  W.put(KEY, Object.assign(W.draft(KEY), { to: 'newperson@x.example', rev: 2 }));
+  storageEv(A);
+  A.tap('button.send');
+  assert.equal(A.inert(), true); // from the tap nothing on the card changes what goes
+  await release();
+  assert.deepEqual([W.posted('/send').length, W.draft(KEY).pending, W.draft(KEY).sent], [0, undefined, false]);
+  assert.deepEqual([A.field('to').value, A.inert(), A.note()], ['newperson@x.example', false, CHANGED_WORDS]);
+  // Not heard at all (a card the event hasn't reached): the same.
+  W.put(KEY, Object.assign(W.draft(KEY), { to: 'third@x.example', rev: 3 }));
+  await A.send();
+  assert.deepEqual([W.posted('/send').length, A.field('to').value, A.note()], [0, 'third@x.example', CHANGED_WORDS]);
+  // The card's own save, waiting ahead of the tap, is no change.
+  release = await W.hold();
+  A.type('subject', 'Saturday at nine');
+  await W.advance(300);
+  A.tap('button.send');
+  await release();
+  assert.equal(W.posted('/send').length, 1);
+  const sent = new URLSearchParams(W.posted('/send')[0].init.body);
+  assert.deepEqual([sent.get('to'), sent.get('subject')], ['third@x.example', 'Saturday at nine']);
+});
+
+test('Delete Draft deletes the draft the sheet opened on: one replaced since is shown, not deleted, nor its files', async () => {
+  const W = world();
+  const A = await typed(W);
+  A.type('subject', 'x');
+  A.tap('button.cancel');
+  assert.equal(A.sheets.length, 1);
+  // Another page replaces the draft while the sheet is open.
+  const replacement = JSON.stringify(draft({ to: 'sam@x.example', body: 'Another message.', id: PID2, nonce: 'cd'.repeat(16), box: 'b'.repeat(32), rev: 1 }));
+  W.store.set(KEY, replacement);
+  storageEv(A);
+  await settled();
+  A.sheets[0].pick('delete-draft');
+  await settled();
+  assert.equal(W.store.get(KEY), replacement);
+  assert.equal(W.reqs.filter((r) => r.url.endsWith('/discard')).length, 0);
+  assert.deepEqual([A.went, A.field('to').value, A.note()], [[], 'sam@x.example', NOT_DELETED]);
+  // A sheet whose card's own save lands while it is open deletes what
+  // that save wrote, and the box's files.
+  A.type('subject', 'y');
+  A.tap('button.cancel');
+  await W.advance(300);
+  assert.equal(W.draft(KEY).subject, 'y');
+  A.sheets[1].pick('delete-draft');
+  await settled();
+  assert.equal(W.store.has(KEY), false);
+  assert.equal(W.posted('/outbox/' + 'b'.repeat(32) + '/discard').length, 1);
+  assert.deepEqual(A.went, ['replace /later']);
+});
+
+test('back from the cache with its save still waiting for the lock: the card keeps the edit, and it is what is stored', async () => {
+  // The save asked for at hide, then back: the save first.
+  let W = world();
+  let A = await typed(W);
+  let release = await W.hold();
+  A.type('to', 'priya.k@x.example');
+  A.hide();
+  A.pagehide(true);
+  A.pageshow(true);
+  await release();
+  assert.deepEqual([A.field('to').value, W.draft(KEY).to], ['priya.k@x.example', 'priya.k@x.example']);
+  // Another card's save of the same draft, unsent, landed meanwhile: the
+  // card's own form over it, as a reconcile keeps it.
+  W = world();
+  A = await typed(W);
+  release = await W.hold();
+  A.type('to', 'priya.k@x.example');
+  A.hide();
+  W.put(KEY, Object.assign(W.draft(KEY), { subject: 'from B', rev: 2 }));
+  A.pagehide(true);
+  A.pageshow(true);
+  await release();
+  assert.deepEqual([A.field('to').value, A.field('subject').value], ['priya.k@x.example', '']);
+  assert.deepEqual([W.draft(KEY).to, W.draft(KEY).subject, W.draft(KEY).rev], ['priya.k@x.example', '', 3]);
+  // An edit whose save hasn't asked yet: kept over the same draft, and stored.
+  W = world();
+  A = await typed(W);
+  release = await W.hold();
+  A.type('to', 'priya.k@x.example');
+  A.pageshow(true);
+  await release();
+  assert.deepEqual([A.field('to').value, W.draft(KEY).to], ['priya.k@x.example', 'priya.k@x.example']);
+});
+
+test('a Send refused on the card keeps the autosave: the edit the tap took off the timer is stored, without pending', async () => {
+  const W = world();
+  const A = await typed(W);
+  const rest = C.formSize(C.cardFields(KEY, Object.assign(W.draft(KEY), { body: '', pending: { id: PID, at: 1 } })));
+  const big = 'x'.repeat(C.MAX_FORM - rest + 1);
+  A.type('body', big);
+  await A.send(); // within the 300 ms
+  assert.match(A.note(), /too long to send/);
+  A.hide();
+  await W.advance(1000);
+  const d = W.draft(KEY);
+  assert.deepEqual([d.body.length, d.pending, d.sent, W.posted('/send').length], [big.length, undefined, false, 0]);
+});
+
+test('an ask again is its attempt\'s: a list\'s timer never settles a send tapped since', async () => {
+  const W = world();
+  W.put(KEY, pendingDraft());
+  const L = page(W, {});
+  L.hello();
+  await W.answer('/send/settle', 200, { state: 'sending' }); // asked again 2 s on
+  // Settled elsewhere meanwhile, and sent again from a card 1 ms before
+  // that timer: the timer isn't the new send's.
+  W.put(KEY, draft({ id: PID2, told: 'not-sent', rev: 5 }));
+  await W.advance(1998);
+  const A = page(W, { card: newCard() });
+  await A.send();
+  assert.deepEqual([W.posted('/send').length, W.draft(KEY).pending.id], [1, PID2]);
+  await W.advance(2);
+  assert.equal(W.posted('/send/settle').length, 1);
+  // The send's own recovery is its own: its answer lost, its card settles it.
+  await W.fail('/send');
+  assert.equal(W.posted('/send/settle').length, 2);
+  assert.equal(new URLSearchParams(W.posted('/send/settle')[1].init.body).get('message_id'), PID2);
+});
+
+test('the desk\'s drafts are the last writer\'s, as before the phone\'s card: two new messages typed at once each keep their own text', async () => {
+  const W = world();
+  const D1 = page(W, { desk: true, card: newCard() });
+  const D2 = page(W, { desk: true, card: newCard() });
+  D1.type('body', 'from one');
+  D2.type('body', 'from two');
+  await W.advance(300);
+  assert.deepEqual([D1.field('body').value, D2.field('body').value, W.draft(KEY).body], ['from one', 'from two', 'from two']);
+  assert.deepEqual([D1.flashes, D2.flashes], [[], []]);
+  assert.deepEqual([W.draft(KEY).rev, W.draft(KEY).nonce], [undefined, undefined]);
+});
+
+test('a draft cleared away and made anew takes a box of its own: its first id\'s, not the cleared draft\'s', async () => {
+  const W = world();
+  // Settled once: its id the second, its box the first's.
+  W.put(KEY, draft({ id: PID2, told: 'not-sent', box: 'a'.repeat(32), nonce: 'ab'.repeat(16) }));
+  const A = page(W, { card: newCard() });
+  assert.equal(A.field('message_id').value, PID2);
+  for (const f of ['to', 'subject', 'body']) A.type(f, '');
+  await W.advance(300);
+  assert.equal(W.store.has(KEY), false);
+  A.type('to', 'sam@x.example');
+  A.type('body', 'Another message.');
+  await W.advance(300);
+  const d = W.draft(KEY);
+  assert.deepEqual([d.id, d.box], [PID2, 'b'.repeat(32)]);
+  assert.notEqual(d.nonce, 'ab'.repeat(16));
+  A.q('input.picker').files = [{ name: 'b.pdf', type: 'application/pdf', size: 10 }];
+  A.q('input.picker').dispatch('change');
+  assert.equal(A.xhrs[0].url, '/outbox/' + 'b'.repeat(32) + '?name=b.pdf');
 });
 
 // ---- app.js's side: the Reply sheet and the hello -------------------------------

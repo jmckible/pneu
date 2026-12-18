@@ -561,17 +561,24 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   The page never mints an id: a new one comes only in a settle's
   not-sent. The draft's files stay in its `box` (its first id's hex,
   kept in the draft, sent as `outbox`; docs/compose-files.md) whatever
-  id it goes under. Every write and deletion of a draft, by any page, is
-  compare-and-write over the version the page last read or wrote
+  id it goes under. Every write and deletion of a draft, by any phone
+  page, is compare-and-write over the version the page last read or wrote
   (`putDraft`, `removeDraft`; `stamp`: nonce, id, sent, idAt, pending
   and `rev`; `nonce` is minted when a draft is stored where none was),
   and on the phone runs inside the `pneu:drafts` Web Lock (`draftLock`),
   reading the draft again inside it; without Web Locks Send refuses
   (`NO_LOCKS`), and a form over `MAX_FORM` (= `maxSendBody`) is refused
-  before pending. A card keeps its unsaved edits only over the same
+  before pending. The desk's drafts are the last writer's, as before
+  the card (no rev, nonce or lock; docs/phone-compose.md, third review,
+  6). A card keeps its unsaved edits only over the same
   nonce unsent, and takes the stored draft whole when another page
   changed it or a settle answered for a version it wasn't showing. A
-  card reconciles on `storage` for its key and on each return; nothing
+  card reconciles on `storage` for its key, on each return, and back
+  from the cache behind its own queued saves; Send sends only the
+  version and form the tap saw (`sendAsk`), Delete Draft deletes only
+  the version and box its sheet opened on (`sheetAt`), and a refusal on
+  the card itself saves what the tap took off the autosave. A draft its
+  card deletes takes its id's box for the next. Nothing
   writes a discarded draft, a deleted card back from the cache leaves,
   and once a send has been tried no quote lands. Only the latest ask of
   the files held, for its own outbox, counts.
@@ -581,7 +588,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   at `SETTLE_MS`, one ask again waiting, both the attempt's: an answer
   for an attempt the draft has left is dropped and the current one
   asked at once; `sending` again after
-  `AGAIN_MS` only while the page shows, `AGAIN_MAX` posts per id and
+  `AGAIN_MS` only while the page shows and only for that attempt (a
+  timer the draft has left asks nothing and holds nothing back), `AGAIN_MAX` posts per id and
   `pending.at`, the cap checked before each, then told maybe once with
   nothing cleared (shown even over Sending…), and every count reset on
   a return; a transport error,
