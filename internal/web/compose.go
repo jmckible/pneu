@@ -911,12 +911,30 @@ func encodeBody(s string) (body, cte string) {
 // ---- addresses -------------------------------------------------------------
 
 // addresses handles GET /addresses?q=prefix: up to maxAddresses name-addr
-// strings, from the recipients of every account's sent mail, the address
-// written to most first (counts summed across accounts).
+// strings (docs/contacts.md C8). Every account's sent recipients and saved
+// contacts merge into one entry per address before the query filters, so
+// a count is summed across accounts and a saved name can match; the
+// address written to most comes first, then saved contacts never written
+// to, by name.
 func (s *Server) addresses(w http.ResponseWriter, r *http.Request) {
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	var found []notmuch.AddressEntry
-	at := map[string]int{} // lowercased address -> index in found
+	type merged struct {
+		notmuch.AddressEntry
+		sent  bool
+		saved string // the first account's saved name
+	}
+	var all []merged
+	at := map[string]int{} // lowercased address -> index in all
+	entry := func(addr string) *merged {
+		key := strings.ToLower(addr)
+		i, ok := at[key]
+		if !ok {
+			i = len(all)
+			at[key] = i
+			all = append(all, merged{AddressEntry: notmuch.AddressEntry{Address: addr}})
+		}
+		return &all[i]
+	}
 	for _, a := range s.Accounts {
 		list, err := s.recipients(r.Context(), a)
 		if err != nil {
@@ -924,29 +942,74 @@ func (s *Server) addresses(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, e := range list {
-			if e.Address == "" || !addrMatch(e, q) {
+			if e.Address == "" {
 				continue
 			}
-			key := strings.ToLower(e.Address)
-			if i, ok := at[key]; ok {
-				found[i].Count += e.Count
-				continue
+			m := entry(e.Address)
+			m.sent = true
+			m.Count += e.Count
+			if m.Name == "" {
+				m.Name = e.Name
 			}
-			at[key] = len(found)
-			found = append(found, e)
 		}
 	}
-	slices.SortFunc(found, func(a, b notmuch.AddressEntry) int {
-		return cmp.Or(b.Count-a.Count, strings.Compare(strings.ToLower(a.Address), strings.ToLower(b.Address)))
+	for _, a := range s.Accounts {
+		for _, c := range s.Contacts.Saved(a.Name) {
+			if m := entry(c.Address); m.saved == "" {
+				m.saved = c.Name
+			}
+		}
+	}
+	found := all[:0]
+	for _, m := range all {
+		if m.Name == "" {
+			m.Name = m.saved
+		}
+		if addrMatch(m.AddressEntry, q) {
+			found = append(found, m)
+		}
+	}
+	slices.SortFunc(found, func(a, b merged) int {
+		if a.sent != b.sent {
+			if a.sent {
+				return -1
+			}
+			return 1
+		}
+		if a.sent {
+			return cmp.Or(b.Count-a.Count, strings.Compare(strings.ToLower(a.Address), strings.ToLower(b.Address)))
+		}
+		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
+			strings.Compare(strings.ToLower(a.Address), strings.ToLower(b.Address)))
 	})
 	out := []string{}
-	for _, e := range found[:min(len(found), maxAddresses)] {
-		out = append(out, displayAddr(e.Name, e.Address))
+	for _, m := range found {
+		if len(out) == maxAddresses {
+			break
+		}
+		if v, ok := suggestion(m.Name, m.Address); ok {
+			out = append(out, v)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(out); err != nil {
 		log.Printf("addresses: %v", err)
 	}
+}
+
+// suggestion is displayAddr(name, addr) when addr is, alone, exactly one
+// bare mailbox net/mail reads back unchanged, and false otherwise: the
+// page puts it in an editable field, which must read it as that mailbox.
+// A name the display form can't carry is left off.
+func suggestion(name, addr string) (string, bool) {
+	if a, err := mail.ParseAddress(addr); err != nil || a.Name != "" || a.Address != addr {
+		return "", false
+	}
+	v := displayAddr(name, addr)
+	if a, err := mail.ParseAddress(v); err != nil || a.Address != addr {
+		return addr, true
+	}
+	return v, true
 }
 
 // addrMatch: q prefixes the address, the name, or any word of the name.

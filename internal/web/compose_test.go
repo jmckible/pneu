@@ -22,8 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmckible/pneu/internal/contacts"
+	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/google/googletest"
 	"github.com/jmckible/pneu/internal/notmuch"
+	"github.com/jmckible/pneu/internal/push/state"
 )
 
 const (
@@ -615,6 +619,118 @@ func TestAddresses(t *testing.T) {
 
 	if w := do(fx.s, "GET", "/addresses?q=ha", nil); w.Code != http.StatusForbidden {
 		t.Errorf("no cookie: %d", w.Code)
+	}
+}
+
+// TestAddressesSaved is C8: saved contacts merge with sent recipients
+// before the query filters, rank after every address written to, and name
+// only what the sent mail left unnamed.
+func TestAddressesSaved(t *testing.T) {
+	fx := newTagFixture(t)
+	first, second := fx.s.Accounts[0], fx.s.Accounts[1]
+	lookup := func(q string) []string {
+		t.Helper()
+		code, body := get(t, fx.s, "/addresses?q="+url.QueryEscape(q))
+		if code != http.StatusOK {
+			t.Fatalf("q=%q: %d", q, code)
+		}
+		var out []string
+		if err := json.Unmarshal([]byte(body), &out); err != nil || out == nil {
+			t.Fatalf("q=%q: %q %v", q, body, err)
+		}
+		return out
+	}
+	eq := func(got []string, want ...string) bool { return strings.Join(got, "|") == strings.Join(want, "|") }
+
+	now := time.Now()
+	fx.s.now = func() time.Time { return now }
+	fx.s.addrBook.mu.Lock()
+	fx.s.addrBook.addrs = map[string]addrCache{}
+	fx.s.addrBook.addrs[first.Name] = addrCache{at: now, list: []notmuch.AddressEntry{
+		{Name: "Lena Oaks", Address: "lena@oaks.example", Count: 1},
+		{Address: "kit@oaks.example", Count: 2},
+		{Address: "wd@oaks.example", Count: 2},
+		{Name: "Wren Cole", Address: "wren@cole.example", Count: 4},
+		{Name: `Al "Ace" Pike`, Address: "al@pike.example", Count: 1},
+		{Name: "Bad Pike", Address: "bad pike@example.com", Count: 9},
+		{Name: "Two Pike", Address: "two@pike.example, three@pike.example", Count: 9},
+	}}
+	fx.s.addrBook.addrs[second.Name] = addrCache{at: now, list: []notmuch.AddressEntry{
+		{Address: "WD@oaks.example", Count: 3},
+	}}
+	fx.s.addrBook.mu.Unlock()
+
+	// Nil Book: sent recipients alone, as before contacts.
+	if got := lookup("wren"); !eq(got, "Wren Cole <wren@cole.example>") {
+		t.Errorf("nil book: %v", got)
+	}
+
+	f := &avatarFixture{t: t, g: googletest.New(t)}
+	grants := map[string]state.Contact{first.Name: f.grant(first.Email), second.Name: f.grant(second.Email)}
+	f.g.SetConnections(first.Email,
+		googletest.Contact("Juno Vale", "juno@vale.example"),
+		googletest.Contact("Abe Vale", "abe@vale.example"),
+		googletest.Contact("Kit Saved", "kit@oaks.example"),
+		googletest.Contact("Other Name", "lena@oaks.example"),
+		googletest.Contact("Wren Doe", "wd@oaks.example"),
+		googletest.Contact("Sol Pike", "sol@pike.example"),
+		googletest.Contact("Pike, Ivy", "ivy@pike.example"))
+	f.g.SetConnections(second.Email,
+		googletest.Contact("Solomon Pike", "sol@pike.example"),
+		googletest.Contact("Abe Vale", "abe@vale.example"))
+	f.g.SetOtherContacts(first.Email, googletest.Contact("Otto Other", "otto@other.example"))
+	f.book = contacts.NewBook(contacts.BookOptions{
+		API:       f.g.API(),
+		CacheRoot: filepath.Join(t.TempDir(), "contacts"),
+		Clock:     f.g.Clock,
+		Jitter:    func() time.Duration { return 0 },
+		Logf:      func(string, ...any) {},
+	})
+	t.Cleanup(f.book.Stop)
+	f.apply(grants)
+	eventually(t, "both accounts' first pass", func() bool {
+		return f.book.Health(first.Name) == control.ContactsOK && f.book.Health(second.Name) == control.ContactsOK
+	})
+	fx.s.Contacts = f.book
+
+	// Every address written to first, then saved contacts never written
+	// to by name, each once though both accounts save it.
+	if got := lookup("vale"); !eq(got, "Abe Vale <abe@vale.example>", "Juno Vale <juno@vale.example>") {
+		t.Errorf("saved only: %v", got)
+	}
+	if got := lookup(""); !eq(got, "Wren Doe <wd@oaks.example>", "Wren Cole <wren@cole.example>", "Kit Saved <kit@oaks.example>",
+		`"Al \"Ace\" Pike" <al@pike.example>`, "Lena Oaks <lena@oaks.example>",
+		"Abe Vale <abe@vale.example>", "Juno Vale <juno@vale.example>", `"Pike, Ivy" <ivy@pike.example>`, "Sol Pike <sol@pike.example>") {
+		t.Errorf("all: %v", got)
+	}
+	// A saved name fills a sent recipient the headers left unnamed, and
+	// never replaces one they named.
+	if got := lookup("kit"); !eq(got, "Kit Saved <kit@oaks.example>") {
+		t.Errorf("unnamed: %v", got)
+	}
+	if got := lookup("lena"); !eq(got, "Lena Oaks <lena@oaks.example>") {
+		t.Errorf("named: %v", got)
+	}
+	if got := lookup("other"); len(got) != 0 {
+		t.Errorf("saved name matched over the sent one, or an other contact suggested: %v", got)
+	}
+	// Merged before filtered: only the saved name matches, and the two
+	// accounts' counts (2 and 3) together outrank Wren Cole's 4.
+	if got := lookup("wren"); !eq(got, "Wren Doe <wd@oaks.example>", "Wren Cole <wren@cole.example>") {
+		t.Errorf("merged: %v", got)
+	}
+	if got := lookup("otto"); len(got) != 0 {
+		t.Errorf("other contact: %v", got)
+	}
+	// The first account's saved name wins; a name with a comma or a quote
+	// is quoted; an address that isn't one bare mailbox is dropped.
+	if got := lookup("pike"); !eq(got, `"Al \"Ace\" Pike" <al@pike.example>`, `"Pike, Ivy" <ivy@pike.example>`, "Sol Pike <sol@pike.example>") {
+		t.Errorf("pike: %v", got)
+	}
+	for _, v := range lookup("") {
+		if a, err := mail.ParseAddress(v); err != nil || a.Address == "" {
+			t.Errorf("%q isn't one mailbox: %v", v, err)
+		}
 	}
 }
 
