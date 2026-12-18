@@ -36,6 +36,7 @@ const accountUsage = `usage:
   pneu account auth <name> [--force]
   pneu account status [<name>]
   pneu account push <name> [--reconsent | --off]
+  pneu account contacts <name> [--reconsent | --off]
   pneu account attention <name> [--rules | --model claude | --exec <path> | --off] [--github owner,...]
 On a client each but attention runs on its server over SSH (docs/client.md).`
 
@@ -60,6 +61,8 @@ func account(args []string) error {
 		return accountStatus(args[1:])
 	case "push":
 		return accountPush(args[1:])
+	case "contacts":
+		return accountContacts(args[1:])
 	case "attention":
 		return accountAttention(args[1:])
 	}

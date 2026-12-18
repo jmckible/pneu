@@ -17,12 +17,14 @@ const googleURL = "https://accounts.google.com/o/oauth2/auth?access_type=offline
 // The remote commands are fixed text, one per verb; nothing else has one.
 func TestCommands(t *testing.T) {
 	for v, want := range map[Verb]string{
-		Add:      `PATH="$HOME/.local/bin:$PATH" exec pneu account add --stdin`,
-		Auth:     `PATH="$HOME/.local/bin:$PATH" exec pneu account auth --stdin`,
-		Status:   `PATH="$HOME/.local/bin:$PATH" exec pneu account status --stdin`,
-		Push:     `PATH="$HOME/.local/bin:$PATH" exec pneu account push --stdin`,
-		PushOff:  `PATH="$HOME/.local/bin:$PATH" exec pneu account push-off --stdin`,
-		PushInit: `PATH="$HOME/.local/bin:$PATH" exec pneu push init --stdin`,
+		Add:         `PATH="$HOME/.local/bin:$PATH" exec pneu account add --stdin`,
+		Auth:        `PATH="$HOME/.local/bin:$PATH" exec pneu account auth --stdin`,
+		Status:      `PATH="$HOME/.local/bin:$PATH" exec pneu account status --stdin`,
+		Push:        `PATH="$HOME/.local/bin:$PATH" exec pneu account push --stdin`,
+		PushOff:     `PATH="$HOME/.local/bin:$PATH" exec pneu account push-off --stdin`,
+		PushInit:    `PATH="$HOME/.local/bin:$PATH" exec pneu push init --stdin`,
+		Contacts:    `PATH="$HOME/.local/bin:$PATH" exec pneu account contacts --stdin`,
+		ContactsOff: `PATH="$HOME/.local/bin:$PATH" exec pneu account contacts-off --stdin`,
 	} {
 		if got, ok := Command(v); !ok || got != want {
 			t.Errorf("%s: %q %v", v, got, ok)
@@ -33,8 +35,9 @@ func TestCommands(t *testing.T) {
 			t.Errorf("%q has a remote command", v)
 		}
 	}
-	if !Auth.Consent() || !Push.Consent() || !PushInit.Consent() || Add.Consent() || Status.Consent() || PushOff.Consent() {
-		t.Error("only auth, push and push-init run consent")
+	if !Auth.Consent() || !Push.Consent() || !PushInit.Consent() || !Contacts.Consent() ||
+		Add.Consent() || Status.Consent() || PushOff.Consent() || ContactsOff.Consent() {
+		t.Error("only auth, push, push-init and contacts run consent")
 	}
 }
 

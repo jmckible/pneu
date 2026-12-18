@@ -226,26 +226,7 @@ var ErrPushOff = errors.New("control: the running pneu runs no push sync")
 // other command.
 func (s *Server) answerPush(cmd Command) (reply string, handled bool) {
 	if args, ok := strings.CutPrefix(string(cmd), string(PushReload)+" "); ok {
-		gen, hash, ok := parseReload(args)
-		switch {
-		case !ok || gen > maxPushGen:
-			return badPushRL, true
-		case s.h.Client || s.h.PushReload == nil:
-			return "error " + pushOff, true
-		}
-		r, err := s.h.PushReload(gen, hash)
-		if err != nil {
-			return "error " + oneLine(err.Error()), true
-		}
-		switch r {
-		case ReloadApplied:
-			return "ok " + strconv.FormatUint(gen, 10), true
-		case ReloadStale:
-			return stale, true
-		case ReloadMismatch:
-			return mismatch, true
-		}
-		return "error push-reload: no outcome", true
+		return s.answerReload(PushReload, args, badPushRL, pushOff, s.h.PushReload), true
 	}
 	if account, ok := strings.CutPrefix(string(cmd), string(PushStateCmd)+" "); ok {
 		switch {
@@ -257,6 +238,32 @@ func (s *Server) answerPush(cmd Command) (reply string, handled bool) {
 		return pushStateReply(s.h.PushState(account)), true
 	}
 	return "", false
+}
+
+// answerReload is a generation reload's answer, push's or contacts': the
+// arguments held to shape before the handler (bad otherwise), refused as
+// off by a client's daemon or one without the handler.
+func (s *Server) answerReload(cmd Command, args, bad, off string, h func(gen uint64, hash string) (Reload, error)) string {
+	gen, hash, ok := parseReload(args)
+	switch {
+	case !ok || gen > maxPushGen:
+		return bad
+	case s.h.Client || h == nil:
+		return "error " + off
+	}
+	r, err := h(gen, hash)
+	if err != nil {
+		return "error " + oneLine(err.Error())
+	}
+	switch r {
+	case ReloadApplied:
+		return "ok " + strconv.FormatUint(gen, 10)
+	case ReloadStale:
+		return stale
+	case ReloadMismatch:
+		return mismatch
+	}
+	return "error " + string(cmd) + ": no outcome"
 }
 
 // ReloadPush asks the daemon at path to apply generation gen (hash hash)
@@ -271,10 +278,18 @@ func ReloadPush(path string, gen uint64, hash string) (Reload, error) {
 }
 
 func reloadPush(path string, gen uint64, hash string, uid int) (Reload, error) {
+	return reloadGen(path, PushReload, gen, hash, uid, pushOff, ErrPushOff, nil)
+}
+
+// reloadGen sends "<cmd> <gen> <hash>" and reads the ack, push-reload's
+// or contacts-reload's: ReloadApplied only on "ok <gen>" naming this
+// generation; offErr for the daemon's "error <off>"; unknown, when not
+// nil, for a daemon that doesn't know cmd (older than it).
+func reloadGen(path string, cmd Command, gen uint64, hash string, uid int, off string, offErr, unknown error) (Reload, error) {
 	if gen == 0 || gen > maxPushGen || !ValidHash(hash) {
 		return 0, errors.New("control: bad generation or hash")
 	}
-	reply, err := exchange(path, fmt.Sprintf("%s %d %s", PushReload, gen, hash), ReloadTimeout, uid)
+	reply, err := exchange(path, fmt.Sprintf("%s %d %s", cmd, gen, hash), ReloadTimeout, uid)
 	if err != nil {
 		return 0, err
 	}
@@ -285,13 +300,16 @@ func reloadPush(path string, gen uint64, hash string, uid int) (Reload, error) {
 		return ReloadStale, nil
 	case mismatch:
 		return ReloadMismatch, nil
-	case "error " + pushOff:
-		return 0, ErrPushOff
+	case "error " + off:
+		return 0, offErr
+	}
+	if reply == unknownCommand && unknown != nil {
+		return 0, unknown
 	}
 	if msg, ok := strings.CutPrefix(reply, "error "); ok {
-		return 0, fmt.Errorf("control: push-reload: %s", msg)
+		return 0, fmt.Errorf("control: %s: %s", cmd, msg)
 	}
-	return 0, fmt.Errorf("control: push-reload: unrecognized acknowledgment %q", oneLine(reply))
+	return 0, fmt.Errorf("control: %s: unrecognized acknowledgment %q", cmd, oneLine(reply))
 }
 
 // AskPushState asks the daemon at path for account's push health, parsed

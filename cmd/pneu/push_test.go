@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmckible/pneu/internal/contacts"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/google"
 	"github.com/jmckible/pneu/internal/google/googletest"
@@ -209,6 +210,9 @@ type stubDaemon struct {
 	srv    *control.Server
 	dl     *state.DaemonLock
 	once   sync.Once
+	// contacts is the daemon's real contacts holder, started under the
+	// stub's daemon.lock.
+	contacts *contacts.Holder
 }
 
 // stop plays the daemon exiting: its socket closed, daemon.lock released.
@@ -230,7 +234,11 @@ func startStubDaemon(t *testing.T, e *pushEnv) *stubDaemon {
 		t.Fatal(err)
 	}
 	d.dl = dl
+	d.contacts = contacts.New(contacts.Options{Store: e.store, Logf: t.Logf})
+	d.contacts.Start()
 	s, err := control.Listen(e.socket, control.Handler{
+		ContactsReload: d.contacts.Reload,
+		ContactsState:  d.contacts.State,
 		PushReload: func(gen uint64, hash string) (control.Reload, error) {
 			d.mu.Lock()
 			defer d.mu.Unlock()
@@ -586,7 +594,7 @@ func TestPushWordsCoverCodes(t *testing.T) {
 	px := pushCtx{project: "p-roject", name: "personal", address: mailAddr, owner: ownerAddr}
 	for _, op := range google.Ops {
 		for _, code := range google.Codes {
-			for _, kind := range []google.Kind{google.Owner, google.Mailbox} {
+			for _, kind := range []google.Kind{google.Owner, google.Mailbox, google.Contacts} {
 				msg := px.explain(&google.Error{Op: op, Code: code}, kind).Error()
 				if !strings.Contains(msg, " failed: ") || strings.HasSuffix(msg, ": ") {
 					t.Errorf("%s %s %s: %q", op, code, kind, msg)
@@ -946,6 +954,7 @@ func TestPushOff(t *testing.T) {
 		"gcloud pubsub topics delete pneu-personal --project=pneu-push-test",
 		"pneu never revokes a grant",
 		"https://myaccount.google.com/permissions",
+		"removing it there ends me@example.com's instant mail and contacts together",
 	} {
 		if !strings.Contains(pt.out.String(), want) {
 			t.Errorf("no %q in\n%s", want, pt.out.String())

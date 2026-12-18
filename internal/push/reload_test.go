@@ -278,3 +278,36 @@ func TestControlSocket(t *testing.T) {
 		t.Fatalf("mismatch: %v %v", r, err)
 	}
 }
+
+// Locked (contacts' first read, docs/contacts.md C2) runs only once the
+// manager holds daemon.lock: never while a CLI holds it to act as "no
+// daemon".
+func TestLockedRunsUnderDaemonLock(t *testing.T) {
+	e := newEnv(t)
+	held, err := e.store.TryDaemonLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan bool, 1)
+	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, Logf: func(string, ...any) {},
+		Locked: func() {
+			running, _ := e.store.DaemonRunning()
+			ran <- running
+		}})
+	m.Start()
+	t.Cleanup(m.Stop)
+	select {
+	case <-ran:
+		t.Fatal("Locked ran while another process held daemon.lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	held.Unlock()
+	select {
+	case running := <-ran:
+		if !running {
+			t.Fatal("Locked ran without daemon.lock held")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Locked never ran")
+	}
+}

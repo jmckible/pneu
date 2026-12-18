@@ -35,6 +35,7 @@ import (
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/attention/model"
 	"github.com/jmckible/pneu/internal/config"
+	"github.com/jmckible/pneu/internal/contacts"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/google"
@@ -300,7 +301,7 @@ func serve(args []string) error {
 	// callbacks read it through the account view; started once the
 	// control socket is up (until then, and if never, every account is
 	// off).
-	pm := newPushManager(syncer, srv)
+	pm, ch := newPushManager(syncer, srv)
 	if pm != nil {
 		srv.Push = pm.State
 	}
@@ -316,7 +317,7 @@ func serve(args []string) error {
 	// lands while we start is answered, and starts after it: without the
 	// socket no removal could be acknowledged, so no peer listener.
 	ps := newPeerServer(cfg, srv)
-	ctl := listenControl(srv, ps, phs, pm)
+	ctl := listenControl(srv, ps, phs, pm, ch)
 	if ctl != nil {
 		defer ctl.Close() // an early return; Close again is harmless
 	}
@@ -618,7 +619,7 @@ func phoneHandlers(h *control.Handler, phs *phone.Server) {
 // listenControl starts the control socket (docs/client.md). Without it the
 // server still runs; `pneu open` then opens the window without its sync
 // and says why.
-func listenControl(srv *web.Server, ps *peer.Server, phs *phone.Server, pm *push.Manager) *control.Server {
+func listenControl(srv *web.Server, ps *peer.Server, phs *phone.Server, pm *push.Manager, ch *contacts.Holder) *control.Server {
 	path, err := control.SocketPath()
 	if err != nil {
 		log.Printf("pneu: no control socket: %v; pneu open won't sync on launch", err)
@@ -634,6 +635,7 @@ func listenControl(srv *web.Server, ps *peer.Server, phs *phone.Server, pm *push
 	phoneHandlers(&h, phs)
 	if pm != nil {
 		h.PushReload, h.PushState = pm.Reload, pm.State
+		h.ContactsReload, h.ContactsState = ch.Reload, ch.State
 	}
 	ctl, err := control.Listen(path, h)
 	if err != nil {
@@ -643,21 +645,26 @@ func listenControl(srv *web.Server, ps *peer.Server, phs *phone.Server, pm *push
 	return ctl
 }
 
-// newPushManager is the push manager for a server's daemon, not started;
-// nil when there's no state directory (logged: everything else runs).
-func newPushManager(syncer *gmi.Engine, srv *web.Server) *push.Manager {
+// newPushManager is the push manager for a server's daemon, not started,
+// and contacts' holder (docs/contacts.md C2), which takes its first read
+// once the manager holds daemon.lock; both nil when there's no state
+// directory (logged: everything else runs).
+func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contacts.Holder) {
 	dir, err := web.StateDir()
 	if err != nil {
 		log.Printf("pneu: no push sync: %v", err)
-		return nil
+		return nil, nil
 	}
+	store := state.Store{Dir: state.Dir(dir)}
+	ch := contacts.New(contacts.Options{Store: store})
 	return push.New(push.Options{
-		Store:    state.Store{Dir: state.Dir(dir)},
+		Store:    store,
 		API:      google.New(google.Options{Now: push.WallNow}),
 		Engine:   syncer,
 		Settle:   wakeSync,
 		OnChange: srv.AccountChanged,
-	})
+		Locked:   ch.Start,
+	}), ch
 }
 
 // newAttention builds the attention engine for the accounts that have it

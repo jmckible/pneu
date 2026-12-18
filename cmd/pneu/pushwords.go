@@ -1,6 +1,7 @@
 package main
 
-// What a failed Google call means, in pneu's own words (docs/push.md D6).
+// What a failed Google call means, in pneu's own words (docs/push.md D6;
+// contacts' calls too, docs/contacts.md C9).
 // A *google.Error carries only the operation and a closed code; this turns
 // the pair into a sentence and its fix. Nothing here reads anything Google
 // wrote, so every word can go to a terminal or a client's event stream.
@@ -39,10 +40,18 @@ var opWords = map[google.Op]string{
 	google.OpSubMake:   "creating the subscription",
 	google.OpPull:      "pulling from the subscription",
 	google.OpAck:       "acknowledging messages",
+
+	google.OpConnections:   "listing the account's contacts",
+	google.OpOtherContacts: "listing the account's other contacts",
+	google.OpPhoto:         "fetching a contact's photo",
 }
 
 func gmailOp(op google.Op) bool {
 	return op == google.OpProfile || op == google.OpWatch || op == google.OpStop
+}
+
+func peopleOp(op google.Op) bool {
+	return op == google.OpConnections || op == google.OpOtherContacts
 }
 
 // explain is err, a failed call made with kind's token, as pneu's words.
@@ -73,8 +82,11 @@ func (p pushCtx) why(op google.Op, code google.Code, kind google.Kind) string {
 	switch code {
 	case google.CodeAPIDisabled:
 		api, host := "Cloud Pub/Sub API", "pubsub.googleapis.com"
-		if gmailOp(op) {
+		switch {
+		case gmailOp(op):
 			api, host = "Gmail API", "gmail.googleapis.com"
+		case peopleOp(op) || kind == google.Contacts:
+			api, host = "People API", "people.googleapis.com"
 		}
 		return fmt.Sprintf("the %s isn't enabled in project %s. Enable it at https://console.cloud.google.com/apis/library/%s?project=%s, then run this again", api, p.project, host, p.project)
 	case google.CodeOrgPolicy:
@@ -83,6 +95,8 @@ func (p pushCtx) why(op google.Op, code google.Code, kind google.Kind) string {
 			return fmt.Sprintf("an organization policy (domain-restricted sharing) refused the grant to %s. Override iam.allowedPolicyMemberDomains to Allow All on project %s only (https://console.cloud.google.com/iam-admin/orgpolicies/iam-allowedPolicyMemberDomains?project=%s), then run this again", google.PublisherMember[len("serviceAccount:"):], p.project, p.project)
 		case kind == google.Mailbox:
 			return fmt.Sprintf("%s's Workspace admin doesn't allow this app: in the Admin console, Security → Access and data control → API controls, trust the push project's OAuth client for Gmail metadata, then run this again", p.address)
+		case kind == google.Contacts:
+			return fmt.Sprintf("%s's Workspace admin doesn't allow this app: in the Admin console, Security → Access and data control → API controls, ask them to trust the push project's OAuth client for Contacts, then run this again", p.address)
 		}
 		return "an organization policy or a Workspace admin refused it"
 	case google.CodePermission:
@@ -91,11 +105,18 @@ func (p pushCtx) why(op google.Op, code google.Code, kind google.Kind) string {
 			return "Google refused the push OAuth client (deleted, or its secret changed): download its client JSON again and run pneu push init --client-secret <file>"
 		case gmailOp(op):
 			return "Gmail refused the mailbox's grant"
+		case peopleOp(op):
+			return "Google refused the contacts grant"
+		case op == google.OpPhoto:
+			return "the photo's host refused it"
 		}
 		return fmt.Sprintf("the push owner%s lacks permission in project %s: the owner must own the project (or hold Pub/Sub Admin there)", p.ownerWords(), p.project)
 	case google.CodeScope:
-		if kind == google.Owner {
+		switch kind {
+		case google.Owner:
 			return "the owner's grant lacks a scope it needs (Google's consent screen has a checkbox per permission, and Pub/Sub's starts unticked): run pneu push init --reconsent and tick every permission it asks for"
+		case google.Contacts:
+			return fmt.Sprintf("the contacts grant lacks a scope it needs (Google's consent screen may show a checkbox for each, unticked): run pneu account contacts %s --reconsent and tick every permission it asks for", p.name)
 		}
 		return fmt.Sprintf("the mailbox's grant lacks a scope it needs (Google's consent screen may show a checkbox for it, unticked): run pneu account push %s --reconsent and tick every permission it asks for", p.name)
 	case google.CodeNotFound:
@@ -111,6 +132,8 @@ func (p pushCtx) why(op google.Op, code google.Code, kind google.Kind) string {
 			return "Google wouldn't trade the consent's code (expired, or used already): run this again"
 		case kind == google.Owner:
 			return fmt.Sprintf("the push owner's grant%s no longer works (revoked, or expired): run pneu push init --reconsent", p.ownerWords())
+		case kind == google.Contacts:
+			return fmt.Sprintf("%s's contacts grant no longer works (revoked, or expired): consent again with pneu account contacts %s --reconsent", p.address, p.name)
 		}
 		return fmt.Sprintf("%s's mailbox grant no longer works (revoked, or expired): run pneu account push %s --reconsent", p.address, p.name)
 	case google.CodeUnauthenticated:
@@ -121,6 +144,17 @@ func (p pushCtx) why(op google.Op, code google.Code, kind google.Kind) string {
 		return "Google's side failed: try again shortly"
 	case google.CodeNetwork:
 		return "couldn't reach Google (no network, or a timeout)"
+	case google.CodeIdentity:
+		if op == google.OpExchange {
+			return fmt.Sprintf("the Google account chosen at the consent isn't %s, or Google hasn't verified that address, so nothing changed: run this again and sign in as %s", p.address, p.address)
+		}
+		return fmt.Sprintf("the stored contacts grant now answers for a different Google account than the one that gave it: consent again with pneu account contacts %s --reconsent", p.name)
+	case google.CodeTooMany:
+		return fmt.Sprintf("the address book holds more than %d people, more than pneu reads", google.MaxPeople)
+	case google.CodeHost:
+		return "the photo's address isn't on a host pneu fetches photos from, so it wasn't fetched"
+	case google.CodeGone:
+		return "the photo is gone at Google (removed, or replaced by another)"
 	}
 	return "Google answered in a way pneu doesn't accept"
 }

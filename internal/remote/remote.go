@@ -39,6 +39,11 @@ const (
 	Push     Verb = "push"
 	PushOff  Verb = "push-off"
 	PushInit Verb = "push-init"
+	// Contacts' (docs/contacts.md C2): `pneu account contacts <name>` and
+	// `pneu account contacts <name> --off`. Their requests are push's and
+	// push-off's shapes (PushRequest, PushOffRequest).
+	Contacts    Verb = "contacts"
+	ContactsOff Verb = "contacts-off"
 )
 
 // commands are the remote commands, one fixed string per verb, never built
@@ -46,12 +51,14 @@ const (
 // remote shell parses. The PATH prefix is pairing's (a non-interactive
 // session reads no login profile).
 var commands = map[Verb]string{
-	Add:      `PATH="$HOME/.local/bin:$PATH" exec pneu account add --stdin`,
-	Auth:     `PATH="$HOME/.local/bin:$PATH" exec pneu account auth --stdin`,
-	Status:   `PATH="$HOME/.local/bin:$PATH" exec pneu account status --stdin`,
-	Push:     `PATH="$HOME/.local/bin:$PATH" exec pneu account push --stdin`,
-	PushOff:  `PATH="$HOME/.local/bin:$PATH" exec pneu account push-off --stdin`,
-	PushInit: `PATH="$HOME/.local/bin:$PATH" exec pneu push init --stdin`,
+	Add:         `PATH="$HOME/.local/bin:$PATH" exec pneu account add --stdin`,
+	Auth:        `PATH="$HOME/.local/bin:$PATH" exec pneu account auth --stdin`,
+	Status:      `PATH="$HOME/.local/bin:$PATH" exec pneu account status --stdin`,
+	Push:        `PATH="$HOME/.local/bin:$PATH" exec pneu account push --stdin`,
+	PushOff:     `PATH="$HOME/.local/bin:$PATH" exec pneu account push-off --stdin`,
+	PushInit:    `PATH="$HOME/.local/bin:$PATH" exec pneu push init --stdin`,
+	Contacts:    `PATH="$HOME/.local/bin:$PATH" exec pneu account contacts --stdin`,
+	ContactsOff: `PATH="$HOME/.local/bin:$PATH" exec pneu account contacts-off --stdin`,
 }
 
 // Command is v's remote command; ok is false for anything but a Verb above.
@@ -62,9 +69,10 @@ func Command(v Verb) (string, bool) {
 
 // Consent reports whether v may run Google's consent, and so needs the
 // client to answer the callback port: auth, whose credential check can
-// turn into a consent only the server knows it needs, and push and
-// push-init, which consent unless a stored credential still works.
-func (v Verb) Consent() bool { return v == Auth || v == Push || v == PushInit }
+// turn into a consent only the server knows it needs, and push,
+// push-init and contacts, which consent unless a stored credential still
+// works.
+func (v Verb) Consent() bool { return v == Auth || v == Push || v == PushInit || v == Contacts }
 
 // MaxRequest bounds the parameters on stdin.
 const MaxRequest = 16 << 10
@@ -96,13 +104,15 @@ type StatusRequest struct {
 	Name string `json:"name"`
 }
 
-// PushRequest is `pneu account push <name> [--reconsent]`'s.
+// PushRequest is `pneu account push <name> [--reconsent]`'s, and `pneu
+// account contacts <name> [--reconsent]`'s.
 type PushRequest struct {
 	Name      string `json:"name"`
 	Reconsent bool   `json:"reconsent"`
 }
 
-// PushOffRequest is `pneu account push <name> --off`'s.
+// PushOffRequest is `pneu account push <name> --off`'s, and `pneu account
+// contacts <name> --off`'s.
 type PushOffRequest struct {
 	Name string `json:"name"`
 }

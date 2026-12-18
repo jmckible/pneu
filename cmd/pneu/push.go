@@ -344,7 +344,11 @@ func (e *pushEnv) init(p initParams) error {
 	case p.project != "" && p.project != c.Project:
 		return fmt.Errorf("the push client is project %s's, not --project %s: the push client must be the push project's own", c.Project, p.project)
 	}
-	if err := checkInit(cur.File, have, c, p.replace); err != nil {
+	contacts, err := e.store.LoadContacts()
+	if err != nil && p.replace {
+		return err
+	}
+	if err := checkInit(cur.File, have, c, p.replace, contacts.Contacts); err != nil {
 		return err
 	}
 	if err := notLieerClient(e.cfgPath, c.ID); err != nil {
@@ -422,7 +426,11 @@ func (e *pushEnv) init(p initParams) error {
 	if err != nil && !errors.Is(err, state.ErrNoState) {
 		return err
 	}
-	if err := checkInit(now.File, haveNow, c, p.replace); err != nil {
+	contactsNow, err := l.CurrentContacts()
+	if err != nil && p.replace {
+		return err
+	}
+	if err := checkInit(now.File, haveNow, c, p.replace, contactsNow.Contacts); err != nil {
 		return err
 	}
 	storedNow, err := e.store.LoadClient()
@@ -469,19 +477,21 @@ func (e *pushEnv) init(p initParams) error {
 }
 
 // checkInit is init's rule against the state as read: a different client
-// or project needs --replace, and --replace needs every account off (each
-// one's credential is the old client's, and its topic in the old
-// project's).
-func checkInit(f state.File, have bool, c state.Client, replace bool) error {
-	if !have {
-		return nil
-	}
-	if (c.ID != f.Client || c.Project != f.Project) && !replace {
+// or project needs --replace, and --replace needs every account's push
+// off (each one's credential is the old client's, and its topic in the
+// old project's) and every account's contacts off (each grant is the old
+// client's; docs/contacts.md C2).
+func checkInit(f state.File, have bool, c state.Client, replace bool, contacts state.Contacts) error {
+	if have && (c.ID != f.Client || c.Project != f.Project) && !replace {
 		return fmt.Errorf("push is set up with client %s in project %s; a different client or project needs --replace", f.Client, f.Project)
 	}
-	if replace && len(f.Accounts) > 0 {
+	if have && replace && len(f.Accounts) > 0 {
 		names := slices.Sorted(maps.Keys(f.Accounts))
 		return fmt.Errorf("--replace needs every account's push off first: pneu account push <name> --off for %s", strings.Join(names, ", "))
+	}
+	if replace && len(contacts.Accounts) > 0 {
+		names := slices.Sorted(maps.Keys(contacts.Accounts))
+		return fmt.Errorf("--replace needs every account's contacts off first: pneu account contacts <name> --off for %s", strings.Join(names, ", "))
 	}
 	return nil
 }
@@ -523,7 +533,7 @@ func notLieerClient(cfgPath, id string) error {
 func (e *pushEnv) loadSetup() (state.Snapshot, state.Client, error) {
 	snap, err := e.store.Load()
 	if errors.Is(err, state.ErrNoState) {
-		return state.Snapshot{}, state.Client{}, errors.New("push isn't set up here: run pneu push init --project <id> --client-secret <file> first")
+		return state.Snapshot{}, state.Client{}, errNoPush
 	}
 	if err != nil {
 		return state.Snapshot{}, state.Client{}, err
@@ -537,6 +547,9 @@ func (e *pushEnv) loadSetup() (state.Snapshot, state.Client, error) {
 	}
 	return snap, c, nil
 }
+
+// errNoPush: there's no state.json.
+var errNoPush = errors.New("push isn't set up here: run pneu push init --project <id> --client-secret <file> first")
 
 // holder is the account other than name that holds address, or "".
 func holder(f state.File, name, address string) string {
@@ -881,11 +894,21 @@ func (e *pushEnv) off(name string) error {
 	o.say("  gcloud pubsub subscriptions delete %s --project=%s", res, snap.Project)
 	o.say("  gcloud pubsub topics delete %s --project=%s", res, snap.Project)
 	o.say("  (or https://console.cloud.google.com/cloudpubsub/topic/list?project=%s)", snap.Project)
-	o.say("pneu never revokes a grant. To revoke the push app's access to %s, sign in as %s at https://myaccount.google.com/permissions.", acct.Address, acct.Address)
-	if google.SameAddress(acct.Address, snap.Owner.Email) {
-		o.say("%s is also the push owner: revoking either grant there ends both, and with it instant mail for every account.", acct.Address)
-	}
+	revokeWords(o, acct.Address, snap.Owner.Email)
 	return nil
+}
+
+// revokeWords points to Google's permissions page, with C1's caveat
+// (docs/contacts.md): Google revokes an account's grants to the push
+// project's client all at once, so removing pneu there ends the account's
+// instant mail and contacts together, and when it's the push owner, every
+// account's instant mail.
+func revokeWords(o pushOut, address, owner string) {
+	o.say("pneu never revokes a grant. To revoke the push app's access to %s, sign in as %s at https://myaccount.google.com/permissions.", address, address)
+	o.say("Google revokes all of %s's grants to the push app at once: removing it there ends %s's instant mail and contacts together.", address, address)
+	if google.SameAddress(address, owner) {
+		o.say("%s is also the push owner: revoking either grant there ends both, and with it instant mail for every account.", address)
+	}
 }
 
 // errGrantGone: the stored grant's refresh answered invalid_grant.
@@ -964,6 +987,9 @@ const (
 	handNoPush
 	// handPending: sent, not confirmed.
 	handPending
+	// handOld: the pneu answering is older than the command (contacts'):
+	// it refused it as unknown, and runs none of it.
+	handOld
 )
 
 // handOver sends snap to the daemon with push-reload, the caller holding
@@ -972,39 +998,65 @@ const (
 // taking daemon.lock. It returns the snapshot it last sent, and for
 // handPending why, in pneu's words.
 func (e *pushEnv) handOver(l *state.Locked, snap state.Snapshot) (handover, *state.DaemonLock, state.Snapshot, string) {
-	for range reloadTries {
-		var r control.Reload
-		err := e.sockErr
-		if err == nil {
-			r, err = control.ReloadPush(e.socket, snap.Generation, snap.Hash)
-		}
-		switch {
-		case err == nil && r == control.ReloadApplied:
-			return handApplied, nil, snap, ""
-		case err == nil && r == control.ReloadMismatch:
+	h, dl, why := e.handOverFile(reloadOf{send: control.ReloadPush, off: control.ErrPushOff, name: state.StateFile,
+		reread: func() (uint64, string, error) {
 			cur, err := l.Current()
 			if err != nil {
-				return handPending, nil, snap, "state.json couldn't be read again: " + err.Error()
+				return 0, "", err
 			}
 			snap = cur
+			return cur.Generation, cur.Hash, nil
+		}}, snap.Generation, snap.Hash)
+	return h, dl, snap, why
+}
+
+// reloadOf is one file's hand-over: push's state.json or contacts.json.
+type reloadOf struct {
+	send func(socket string, gen uint64, hash string) (control.Reload, error)
+	off  error  // the daemon's answer when it runs none of it
+	name string // the file, for words
+	// reread is the generation on disk now, read again under push.lock
+	// after a mismatch.
+	reread func() (gen uint64, hash string, err error)
+}
+
+// handOverFile is handOver for any of push's files: r's reload for
+// generation gen (hash), re-read and sent again on a mismatch, "no
+// daemon" decided only by daemon.lock (returned held).
+func (e *pushEnv) handOverFile(r reloadOf, gen uint64, hash string) (handover, *state.DaemonLock, string) {
+	for range reloadTries {
+		var rl control.Reload
+		err := e.sockErr
+		if err == nil {
+			rl, err = r.send(e.socket, gen, hash)
+		}
+		switch {
+		case err == nil && rl == control.ReloadApplied:
+			return handApplied, nil, ""
+		case err == nil && rl == control.ReloadMismatch:
+			if gen, hash, err = r.reread(); err != nil {
+				return handPending, nil, r.name + " couldn't be read again: " + err.Error()
+			}
 			continue
-		case err == nil && r == control.ReloadStale:
-			return handPending, nil, snap, fmt.Sprintf("it has applied a newer generation than state.json's %d; restart it: systemctl --user restart pneu", snap.Generation)
-		case e.sockErr != nil || errors.Is(err, control.ErrNotRunning) || errors.Is(err, control.ErrPushOff):
+		case err == nil && rl == control.ReloadStale:
+			return handPending, nil, fmt.Sprintf("it has applied a newer generation than %s's %d; restart it: systemctl --user restart pneu", r.name, gen)
+		case errors.Is(err, control.ErrContactsUnknown):
+			return handOld, nil, ""
+		case e.sockErr != nil || errors.Is(err, control.ErrNotRunning) || errors.Is(err, r.off):
 			d, derr := e.store.TryDaemonLock()
 			switch {
-			case derr == nil && errors.Is(err, control.ErrPushOff):
-				return handNoPush, d, snap, ""
+			case derr == nil && errors.Is(err, r.off):
+				return handNoPush, d, ""
 			case derr == nil:
-				return handNoDaemon, d, snap, ""
+				return handNoDaemon, d, ""
 			case errors.Is(derr, state.ErrDaemonRunning):
-				return handPending, nil, snap, "its push sync holds its lock, but its control socket didn't take the reload"
+				return handPending, nil, "its push sync holds its lock, but its control socket didn't take the reload"
 			default:
-				return handPending, nil, snap, derr.Error()
+				return handPending, nil, derr.Error()
 			}
 		default:
-			return handPending, nil, snap, "no acknowledgment from it"
+			return handPending, nil, "no acknowledgment from it"
 		}
 	}
-	return handPending, nil, snap, "it kept finding a different state.json"
+	return handPending, nil, "it kept finding a different " + r.name
 }

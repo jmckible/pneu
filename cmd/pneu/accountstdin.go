@@ -5,8 +5,9 @@ package main
 // stdin and answers with line-delimited events on stdout (internal/remote).
 // For auth, stdin stays open for at most one more line: the consent
 // callback the client took from Google's redirect, replayed here to lieer.
-// push and push-init (push.go, `pneu push init --stdin`) take the same
-// line, checked here against push's own consent and never replayed.
+// push, push-init (push.go, `pneu push init --stdin`) and contacts
+// (contacts.go) take the same line, checked here against their own
+// consent and never replayed.
 
 import (
 	"bufio"
@@ -370,6 +371,30 @@ func runStdin(verb remote.Verb, in *bufio.Reader, o *eventOut) error {
 			return err
 		}
 		return e.off(q.Name)
+	case remote.Contacts:
+		q, err := remote.ParsePush(line)
+		if err != nil {
+			return err
+		}
+		go o.readCallback(in)
+		e, err := newPushEnv(cfgPath, o)
+		if err != nil {
+			return err
+		}
+		return e.contactsOn(q.Name, q.Reconsent)
+	case remote.ContactsOff:
+		q, err := remote.ParsePushOff(line)
+		if err == nil {
+			err = end()
+		}
+		if err != nil {
+			return err
+		}
+		e, err := newPushEnv(cfgPath, o)
+		if err != nil {
+			return err
+		}
+		return e.contactsOff(q.Name)
 	case remote.PushInit:
 		q, err := remote.ParsePushInit(line)
 		if err != nil {

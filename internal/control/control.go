@@ -5,12 +5,13 @@
 // SO_PEERCRED and by the socket directory's owner and mode.
 //
 // One request line per connection, one reply line. Commands are a fixed
-// set; the only arguments are peers-reload's, push-reload's and
-// phones-reload's decimal generation and hex hash, push-state's account
-// name, and the phone commands' phone name and six-digit number (pairing's
-// and a subscription's confirmation),
-// validated to exactly that shape before any handler runs (docs/client.md,
-// "The control socket"; docs/push.md D4; docs/phone.md).
+// set; the only arguments are peers-reload's, push-reload's,
+// contacts-reload's and phones-reload's decimal generation and hex hash,
+// push-state's and contacts-state's account name, and the phone commands'
+// phone name and six-digit number (pairing's and a subscription's
+// confirmation), validated to exactly that shape before any handler runs
+// (docs/client.md, "The control socket"; docs/push.md D4;
+// docs/contacts.md C2; docs/phone.md).
 package control
 
 import (
@@ -205,6 +206,11 @@ type Handler struct {
 	// it runs before the reply. Instance may be left empty: the server
 	// fills in this process's.
 	PushState func(account string) PushState
+	// ContactsReload and ContactsState are push's twins for contacts.json
+	// (docs/contacts.md C2), with the same rules; nil, or a client's
+	// daemon: refused as contacts off.
+	ContactsReload func(gen uint64, hash string) (Reload, error)
+	ContactsState  func(account string) ContactsState
 	// PhonesReload (nil, or a client's daemon: refused as phones off)
 	// returns once generation gen of phones.json is live and a removed or
 	// changed phone's connections are finished, or an error; well inside
@@ -357,7 +363,8 @@ func (s *Server) handle(c *net.UnixConn) {
 	case err != nil:
 		return
 	default:
-		if strings.HasPrefix(line, string(PeersReload)+" ") || strings.HasPrefix(line, string(PushReload)+" ") || strings.HasPrefix(line, string(PhonesReload)+" ") {
+		if strings.HasPrefix(line, string(PeersReload)+" ") || strings.HasPrefix(line, string(PushReload)+" ") ||
+			strings.HasPrefix(line, string(PhonesReload)+" ") || strings.HasPrefix(line, string(ContactsReload)+" ") {
 			c.SetDeadline(time.Now().Add(ReloadTimeout))
 		}
 		if strings.HasPrefix(line, string(PhoneNotifyTest)+" ") {
@@ -373,6 +380,9 @@ func (s *Server) answer(cmd Command) string {
 		return reply
 	}
 	if reply, ok := s.answerPhone(cmd); ok {
+		return reply
+	}
+	if reply, ok := s.answerContacts(cmd); ok {
 		return reply
 	}
 	if args, ok := strings.CutPrefix(string(cmd), string(PeersReload)+" "); ok {
@@ -443,7 +453,7 @@ func (s *Server) answer(cmd Command) string {
 		}
 		return string(b)
 	default:
-		return "error unknown command"
+		return unknownCommand
 	}
 }
 
@@ -706,6 +716,10 @@ func reloadPeers(path string, gen uint64, hash string, uid int) error {
 }
 
 var errTooLong = errors.New("control: line too long")
+
+// unknownCommand is the reply to anything not in the set: what a daemon
+// older than a command answers it.
+const unknownCommand = "error unknown command"
 
 // readLine reads one newline-terminated line of at most MaxLine bytes.
 func readLine(c net.Conn) (string, error) {

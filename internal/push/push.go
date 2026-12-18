@@ -91,6 +91,12 @@ type Options struct {
 	OnChange func(account string)
 	// Logf defaults to log.Printf.
 	Logf func(format string, args ...any)
+	// Locked runs once, on the manager's goroutine, when daemon.lock is
+	// held and state.json's first read is done: contacts' holder takes its
+	// own first read there (docs/contacts.md C2), so a CLI that holds
+	// daemon.lock to act as "no daemon" is never read past. Never, if
+	// Stop comes first.
+	Locked func()
 }
 
 // Manager runs the workers. Its methods are safe for concurrent use.
@@ -252,6 +258,9 @@ func (m *Manager) loop() {
 	m.ready = true
 	m.mu.Unlock()
 	m.reloadMu.Unlock()
+	if m.o.Locked != nil {
+		m.o.Locked()
+	}
 	for {
 		select {
 		case <-m.ctx.Done():

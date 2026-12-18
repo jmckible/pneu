@@ -1,7 +1,9 @@
 // Package state is push sync's one file of state, and its locks
 // (docs/push.md D2, D4): $XDG_STATE_HOME/pneu/push/state.json, the push
 // project's client JSON beside it, push.lock (the CLI's write lock) and
-// daemon.lock (the daemon's lifetime lock).
+// daemon.lock (the daemon's lifetime lock). contacts.json, each
+// account's contacts grant (docs/contacts.md C2), sits beside them under
+// the same rules (contacts.go).
 //
 // state.json is written only by the CLI, under push.lock: read, modify,
 // generation+1, temp + fsync + rename + fsync dir. The daemon only reads
