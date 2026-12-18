@@ -214,7 +214,7 @@ face it is.
 - **The user's own messages** keep their monogram: their photo would need
   `people/me` and a profile scope, for a face the user knows.
 - **The desk** draws no avatars: its list and thread are keyboard-first
-  and have none to replace. The owner's call ("Open").
+  and have none to replace. Ruled: no ("Ruled", 1).
 - **The phone's list** belongs to the local inbox's shell
   (docs/phone-local.md); whether its rows carry photos is decided there.
 
@@ -267,7 +267,7 @@ longer than its existing render for a photo.
   interaction (Drive sharing among them), and the ones from mail are
   already sent recipients; the rest is noise in a To field.
 - **Messages keep the name the sender's header gives.** Gmail shows your
-  saved name instead; the owner's call ("Open").
+  saved name instead; ruled not to, for now ("Ruled", 2).
 
 ### C9. Health and failure
 
@@ -329,17 +329,16 @@ When this is built:
   written to): `directory.readonly` and the directory listing. Possible
   later for the work account; not needed for people you correspond with.
 
-## Open, for the owner
+## Ruled
 
-1. **Photos on the desk?** Recommended: no. The desk has no monogram to
-   replace, and its look is Omarchy's.
-2. **Saved names over header names in messages,** as Gmail does?
-   Recommended: no for now, header names; revisit after living on it.
-3. **Contacts without push.** As designed, contacts needs `pneu push
-   init`, which the owner has done. Anyone else wanting photos without
-   instant mail would have to set up push's Pub/Sub too. Splitting "the
-   Google project" out of `push init` fixes that, and is worth doing only
-   when someone asks.
+The owner, 2026-12-17, taking each recommendation:
+
+1. **No photos on the desk.** It has no monogram to replace, and its
+   look is Omarchy's.
+2. **Messages keep the sender's header name**, not a saved contact's;
+   revisit after living on it.
+3. **Contacts needs `pneu push init`.** Splitting the Google project out
+   of push waits until someone wants photos without instant mail.
 
 ## Build order
 
