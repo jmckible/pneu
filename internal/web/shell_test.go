@@ -59,7 +59,7 @@ func TestPhoneShell(t *testing.T) {
 	// data-phone on the root and the body, for the tokens, data-shell on
 	// the root, which touch.js waits on, and each static icon's name, which
 	// the list and the sheets clone them by; no other data-.
-	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach"}
+	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach", "compose", "reply", "reply-all", "send"}
 	if strings.Count(body, "data-") != 3+len(icons) || !strings.Contains(body, `<html lang="en" data-phone data-shell>`) || !strings.Contains(body, `<body data-phone>`) {
 		t.Errorf("the shell's data attributes:\n%s", body)
 	}
@@ -137,7 +137,7 @@ func TestPhoneShell(t *testing.T) {
 			t.Errorf("the shell's sheets say %s", not)
 		}
 	}
-	if strings.Count(body, "<dialog") != 2 || strings.Count(body, "<form") != 1 || strings.Count(body, "<input") != 1 || strings.Count(body, "<button") != 8 {
+	if strings.Count(body, "<dialog") != 2 || strings.Count(body, "<form") != 1 || strings.Count(body, "<input") != 1 || strings.Count(body, "<button") != 9 {
 		t.Errorf("the shell's sheets:\n%s", body)
 	}
 	if strings.Count(body, "<script") != 8 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
@@ -813,6 +813,8 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"if (to) go(to, true, 'This thread needs a connection.');",
 		"visit(a.getAttribute('href'), 'This list needs a connection.');",
 		"if (tri.listURL(to) === to) go(to, false, line);",
+		"var COMPOSE = '/compose';",
+		"function write() { go(COMPOSE, false, 'A new message needs a connection.'); }",
 		"location.assign(w.to);",
 		".textContent = ",
 		"var SHELL_NUMBER = 1;",
@@ -835,9 +837,10 @@ func TestWorkerPairsAgree(t *testing.T) {
 	// Its one request, for the check-in, the worker script's probe and the
 	// snapshot; the database only through shell-list.js; the shell's
 	// caches only listed and deleted; one way to leave the page each, a
-	// reload, retiring's move to / and what a tap asked for (go); the
+	// reload, retiring's move to / and what a tap asked for (go: a row, a
+	// list, compose's one path); the
 	// history entry's state its scroll alone.
-	for want, n := range map[string]int{"fetch(": 1, "ask(": 4, "indexedDB": 0, "caches.": 2, "location.replace(": 1, "location.reload(": 1, "location.assign(": 1, " go(": 3,
+	for want, n := range map[string]int{"fetch(": 1, "ask(": 4, "indexedDB": 0, "caches.": 2, "location.replace(": 1, "location.reload(": 1, "location.assign(": 1, " go(": 4,
 		"history.": 2, "history.replaceState({ scroll: y }, '')": 1,
 		".unregister()": 2} {
 		if got := strings.Count(code, want); got != n {

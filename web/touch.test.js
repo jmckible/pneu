@@ -114,7 +114,7 @@ test('every icon named is in the page\'s one set, and the set is drawn once', ()
   assert.ok(base.includes('{{define "phone-icons"}}<template id="icons">{{template "phone-icon-set"}}</template>{{end}}'));
   const shell = fs.readFileSync(path.join(__dirname, '..', 'internal', 'web', 'templates', 'shell.html'), 'utf8');
   assert.equal((shell.match(/template "phone-icon-set"/g) || []).length, 1, 'the shell has the whole set too, once');
-  const names = [...set.slice(0, set.indexOf('{{end}}')).matchAll(/\{\{-? ?template "phone-ico" "([a-z]+)"/g)].map((m) => m[1]);
+  const names = [...set.slice(0, set.indexOf('{{end}}')).matchAll(/\{\{-? ?template "phone-ico" "([a-z-]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(names).size, names.length, 'an icon twice in the set');
   const want = new Set([...Object.values(T.ICONS), ...['now', 'today', 'later', 'never'].map(T.levelIcon)]);
   for (const n of want) assert.ok(names.includes(n), n + ' is not in phone-icons');
@@ -187,6 +187,47 @@ test('revealType: push for the thread the handoff names, pop for the list the th
   assert.equal(T.revealType('/', '', null, pop({ list: app }), now, true), '');
   assert.equal(T.revealType(app, '?x=1', null, pop({ list: app + '?x=1' }), now, true), '');
   assert.equal(T.revealType('/t/a/1f', '', from({ list: app + 'x' }), null, now), '');
+});
+
+test('revealType: the card rises from the tap that opened it, and falls onto where it left for, by Cancel or Send', () => {
+  const now = 1_000_000;
+  const card = (o) => JSON.stringify(Object.assign({ card: '/compose', back: '/later', at: now - 100 }, o));
+  const fall = (o) => JSON.stringify(Object.assign({ fall: '/later', at: now - 100 }, o));
+  assert.equal(T.revealType('/compose', '', card(), null, now), 'rise');
+  assert.equal(T.revealType('/reply/personal/m%40x', '?all=1', card({ card: '/reply/personal/m%40x?all=1' }), null, now), 'rise');
+  // Another card, an old handoff, one from the future, a list's or a
+  // thread's handoff, a card path that isn't one: none.
+  for (const [p, s, f] of [['/compose', '?account=work', card()], ['/compose', '', card({ at: now - 30000 })], ['/compose', '', card({ at: now + 1 })],
+    ['/compose', '', JSON.stringify({ list: '/later', thread: '/compose', at: now - 100 })], ['/compose/', '', card({ card: '/compose/' })],
+    ['/reply/personal', '', card({ card: '/reply/personal' })], ['/compose', '', 'x']]) {
+    assert.equal(T.revealType(p, s, f, null, now), '', p + s + ' ' + f);
+  }
+  // The card is never pushed, popped or fallen onto.
+  assert.equal(T.revealType('/compose', '', null, fall({ fall: '/compose' }), now, true), '');
+  // Fall: onto a list, the shell or a thread the card named, gone back to
+  // or replaced alike, within POP_MS.
+  for (const t of [true, false]) {
+    assert.equal(T.revealType('/later', '', null, fall(), now, t), 'fall');
+    assert.equal(T.revealType('/t/a/1f', '', null, fall({ fall: '/t/a/1f' }), now, t), 'fall');
+    assert.equal(T.revealType('/phone/app/', '', null, fall({ fall: '/phone/app/' }), now, t), 'fall');
+  }
+  // It beats a push the handoff names, since the card left for this
+  // thread.
+  assert.equal(T.revealType('/t/a/1f', '', JSON.stringify({ list: '/later', thread: '/t/a/1f', at: now - 100 }), fall({ fall: '/t/a/1f' }), now), 'fall');
+  // Elsewhere, old, from the future, hostile: none.
+  for (const [p, f] of [['/', fall()], ['/later', fall({ at: now - 5000 })], ['/later', fall({ at: now + 1 })], ['/t/a/1f/', fall({ fall: '/t/a/1f/' })],
+    ['//evil.example/', fall({ fall: '//evil.example/' })], ['/later', fall({ fall: ['/later'] })]]) {
+    assert.equal(T.revealType(p, '', null, f, now, true), '', p + ' ' + f);
+  }
+  assert.equal(T.cardPath('/compose'), true);
+  assert.equal(T.cardPath('/reply/a/b'), true);
+  for (const p of ['/compose?account=a', '/reply/a', '/reply/a/b/c', '/composer', '/t/a/1f', null]) assert.equal(T.cardPath(p), false, String(p));
+});
+
+test('the thread\'s Reply sheet and the card\'s Cancel sheet: their words, and only theirs, are picked', () => {
+  assert.deepEqual(T.replyItems().map((x) => [x.id, x.label, x.ico]), [['reply', 'Reply', 'reply'], ['reply-all', 'Reply All', 'reply-all']]);
+  assert.deepEqual(T.draftItems().map((x) => [x.id, x.label, x.ico]), [['delete-draft', 'Delete Draft', ''], ['save-draft', 'Save Draft', '']]);
+  for (const x of [...T.replyItems(), ...T.draftItems()]) assert.equal(T.VERBS[x.id], x.label);
 });
 
 test('traversal: a first reveal by its navigation\'s type, a later one (a restore) always', () => {

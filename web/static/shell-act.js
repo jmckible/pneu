@@ -141,7 +141,8 @@ var pneuAct = (function () {
   function encoded(ids) { return ids.map(encodeURIComponent).join(' '); }
 
   // start wires it to page (shell.js show): page.els {rows, status, and
-  // the controls and their sheets: toViews, toFind, resync, views, find;
+  // the controls and their sheets: toViews, toFind, resync, toCompose,
+  // views, find;
   // and pull, what a pull draws};
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
@@ -149,7 +150,7 @@ var pneuAct = (function () {
   // ended(), each write once, and telling(), its outcome is about to be
   // said; ease(), a hold may have ended; checkIn();
   // visit(to, line), the way to an online list, line what it says when
-  // there is no connection; reached(), pneu answered; said(), what
+  // there is no connection; write(), the way to compose's card online; reached(), pneu answered; said(), what
   // syncing() says has changed.
   function start(page) {
     var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume;
@@ -617,6 +618,13 @@ var pneuAct = (function () {
       find.showModal();
       words.focus();
       words.select();
+    });
+    // Compose goes online (docs/phone-compose.md, section 9): the shell
+    // keeps no draft.
+    page.els.toCompose.addEventListener('click', function () {
+      if (dead) return;
+      unpull();
+      page.write();
     });
     // The document's policy lets no form go anywhere.
     find.querySelector('form').addEventListener('submit', function (e) {

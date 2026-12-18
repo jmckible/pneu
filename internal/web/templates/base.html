@@ -34,7 +34,7 @@
 {{end}}<script src="{{static "app.js"}}" defer></script>
 </head>
 <body data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}"{{if .Phone}} data-worker="/phone/push/worker.js" data-worker-scope="/phone/push/" data-phone{{end}}>
-{{if .Phone}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
+{{if and .Phone (not .Compose)}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
 <nav id="tube" aria-label="Views">
 <button id="mark" type="button" aria-label="pneu"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg></button>
 <div class="line"><span class="main">
@@ -68,8 +68,9 @@
 {{end}}
 {{/* The phone's dialogs: the views (the tube's stations, by touch, and
    below them Notifications), the search field, notifications (notify.js
-   fills in its state and its one button), and on a thread the action
-   strip. app.js opens them. */}}
+   fills in its state and its one button), on a list the compose button
+   and on a thread the action strip (docs/phone-compose.md, section 9);
+   compose's card has neither. app.js opens them. */}}
 {{/* The stations as the views sheet lists them, and the search sheet: the
    phone's pages' (phone-sheets) and the local inbox's shell's
    (shell.html). */}}
@@ -81,7 +82,8 @@
 {{define "phone-sheets"}}<dialog id="views" class="sheet" aria-label="Views"><div class="box">{{template "phone-stations" .}}<hr><button class="item station notify-open" type="button" aria-haspopup="dialog" aria-controls="notify"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 10V6.4a3.6 3.6 0 0 1 7.2 0V10l1.2 1.4H2.2z"/><path d="M5.8 12.9h2.4"/></g></svg><span class="nm">Notifications</span><span class="nstate"></span></button><button class="item cancel" type="button">Close</button></div></dialog>
 <dialog id="notify" class="sheet" aria-label="Notifications"><div class="box"><p class="title">Notifications</p><p class="ntext" role="status"></p><p class="ncmd" hidden><code></code></p><button class="item nact" type="button" hidden></button><button class="item cancel" type="button">Close</button></div></dialog>
 {{template "phone-find" .}}
-{{if not .View}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="star" aria-label="Star"></button><button type="button" data-act="unread" aria-label="Unread"></button><button type="button" data-act="level" aria-label="Attention" aria-haspopup="dialog" hidden></button><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button></nav>
+{{if .View}}<button id="write" type="button" aria-label="New message">{{template "phone-ico" "compose"}}</button>
+{{else if not .Compose}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="star" aria-label="Star"></button><button type="button" data-act="unread" aria-label="Unread"></button><button type="button" data-act="reply" aria-label="Reply" aria-haspopup="dialog"></button><button type="button" data-act="level" aria-label="Attention" aria-haspopup="dialog" hidden></button><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button></nav>
 {{end}}{{template "phone-icons"}}{{end}}
 {{/* The phone's one icon set (docs/inbox.md "As built: 3"): touch.js
    icon clones from it into the thread's strip and the sheets, and
@@ -90,7 +92,8 @@
 {{define "phone-icons"}}<template id="icons">{{template "phone-icon-set"}}</template>{{end}}
 {{define "phone-icon-set"}}
 {{- template "phone-ico" "archive"}}{{template "phone-ico" "trash"}}{{template "phone-ico" "starred"}}{{template "phone-ico" "unread"}}{{template "phone-ico" "read"}}{{template "phone-ico" "spam"}}{{template "phone-ico" "more"}}
-{{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}{{end}}
+{{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}
+{{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "send"}}{{end}}
 {{define "phone-ico"}}<svg class="ico" data-ico="{{.}}" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .}}</svg>{{end}}
 {{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if .Unread}}{{template "station-count" .Unread}}{{end}}</a>{{end}}
 {{define "search-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="6" cy="6" r="4.2"/><path d="M9.1 9.1 12.6 12.6"/></g>{{end}}
@@ -104,7 +107,9 @@
    folded: stroked in currentColor, so it takes the station's colour.
    "now" is no station's: Inbox's Now section, Noise's bell unstruck.
    archive, unread, read and more are no station's either: the phone's
-   actions (phone-icons). */}}
+   actions (phone-icons), as are attach (the paperclip, a row's in the
+   local inbox and the card's), compose, reply, reply-all and send
+   (docs/phone-compose.md). */}}
 {{define "station-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
 {{- if eq . "inbox"}}<path d="M1.5 8.5 3.4 2.5h7.2l1.9 6v3.5h-11z"/><path d="M1.5 8.5h3.2l.9 1.6h2.8l.9-1.6h3.2"/>
 {{- else if eq . "starred"}}<path d="M7 1.4 8.53 5.3l4.18.25-3.24 2.65 1.06 4.05L7 10l-3.53 2.25 1.06-4.05-3.24-2.65 4.18-.25z"/>
@@ -119,6 +124,11 @@
 {{- else if eq . "unread"}}<path d="M9 3H2.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V6.8"/><path d="M1.8 4.4 7 8l2.3-1.6"/><circle cx="11.4" cy="3.4" r=".7"/>
 {{- else if eq . "read"}}<path d="M1.5 6 7 2.2 12.5 6v6h-11z"/><path d="M1.5 6 7 9.6 12.5 6"/>
 {{- else if eq . "more"}}<circle cx="7" cy="2.8" r=".6"/><circle cx="7" cy="7" r=".6"/><circle cx="7" cy="11.2" r=".6"/>
+{{- else if eq . "attach"}}<path transform="scale(.875)" stroke-width="1.4" d="M13.5 7.5 8 13a3.5 3.5 0 0 1-5-5l6-6a2.3 2.3 0 0 1 3.3 3.3l-6 6a1.2 1.2 0 0 1-1.7-1.7L10 4.2"/>
+{{- else if eq . "compose"}}<path d="M12.2 7.6v3.9a1 1 0 0 1-1 1H2.5a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1h3.9"/><path d="M10.4 1.4a1.27 1.27 0 0 1 1.8 1.8L7 8.4l-2.4.6.6-2.4z"/>
+{{- else if eq . "reply"}}<path d="M5.4 3.2 1.8 6.8l3.6 3.6"/><path d="M1.8 6.8h6.4a4 4 0 0 1 4 4v.8"/>
+{{- else if eq . "reply-all"}}<path d="M4.4 3.2.8 6.8l3.6 3.6"/><path d="M7.4 3.2 3.8 6.8l3.6 3.6"/><path d="M3.8 6.8h4.6a4 4 0 0 1 4 4v.8"/>
+{{- else if eq . "send"}}<path d="M7 12.2V2"/><path d="M2.8 6.2 7 2l4.2 4.2"/>
 {{- end}}</g>{{end}}
 {{/* The launch images (launch.go; docs/phone.md "As built: launch"): iOS
    paints the one whose media is the screen's from the tap on the Home

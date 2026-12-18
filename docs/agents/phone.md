@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`, and the phone's compose: `compose.html`'s card, `compose.js`'s phone half, `web/compose.test.js`'s phone tests.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -529,3 +529,48 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   thread)`, `Urgency: high`. Logs name the phone and the account,
   never a sender, subject, message-id, path or endpoint; status.json
   gets nothing; `pneu phone list` shows when one was last accepted.
+- The card (docs/phone-compose.md, section 8; "As built: piece 2") is
+  `compose.html`'s `card` template under `{{if .Phone}}`, its CSS under
+  `body[data-phone] main.card`; the desk's compose page doesn't change
+  by a byte (`TestHarnessThreadPage`, the list goldens). The card has no
+  bar, no strip and no compose button (`Page.Compose`,
+  `TestPhoneComposePages`). Send and the paperclip are `type="button"`:
+  nothing on the card is a submit, its `submit` is always prevented, and
+  Ctrl/Cmd+Enter and Escape do nothing there; only Send's tap sends. The
+  picker has no `accept`; a pasted or dropped image is a file, never an
+  `[image: …]` line. Its icons are the set's (`phone-ico`), as are the
+  list's compose button's and the strip's Reply; its sheets are
+  `touch.sheet`, whose `pick` fires only for a word in `VERBS`.
+- The phone sends by fetch (`postForm`: URL-encoded, `redirect:
+  'error'`, `Accept: application/json`) and reads only the states
+  piece 1's table names (`answer`; `dest` only as a thread path, a
+  not-sent `id` only as a pneu id). Before the fetch the draft takes
+  `pending: {id, at}` in one write with `sent`, read back
+  (`persistPending`), or the send doesn't go; the desk's sessionStorage
+  marker is never the phone's. A draft with `pending` opens inert and
+  is never saved over while it is (a settle elsewhere may have cleared
+  it); only a terminal answer (`terminal`: sent, sent-no-copy, maybe,
+  changed, closed, not-sent) clears it, through `afterAnswer`, and only
+  while the stored draft still has the key, the id and the `pending.at`
+  asked about (`matches`). refused and duplicate to the card's own send
+  restore the draft as it was before it; to a settle they change
+  nothing. A closed id is never used again: the draft takes a fresh one
+  (`mintID`), or, with none, stays sent and says maybe.
+- Settling (section 4) is `Settler`, run by app.js at each hello of the
+  page's stream on every online phone page; the shell settles nothing
+  and reads no localStorage. One settle per draft at a time, each ended
+  at `SETTLE_MS`; `sending` again after `AGAIN_MS` only while the page
+  shows, `AGAIN_MAX` times per `pending.at`, then told maybe with
+  nothing cleared; a transport error, a 503 or a page not pneu's
+  changes nothing. A draft past `sentBlock` is maybe without asking.
+  Nothing in the settle path posts `/send` (a test reads the source for
+  it); a send starts only from Send's tap. Not while the card's own
+  fetch is out and the page has stayed visible (`busy`).
+- The card's motion is touch.js's `rise` (the tap's handoff in
+  `pneu:from`, `{at, card, back}`, naming this card's path and query
+  within `FROM_MS`) and `fall` (the card's record in `pneu:pop`, `{at,
+  fall}`, naming the page it leaves for within `POP_MS`); app.css and
+  shell.css carry the same transition rules (`TestShellTransitions`).
+  The shell's compose button is a way off the page through `go`, to
+  `/compose` alone, and writes no handoff (`TestWorkerPairsAgree` pins
+  shell.js's `go(` count).

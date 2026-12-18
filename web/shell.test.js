@@ -677,11 +677,11 @@ test.afterEach(() => {
 // The elements shell.html gives the scripts, by id, and the icons its
 // template holds.
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', fold: 'nav', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
-  'to-views': 'button', 'to-find': 'button', resync: 'button', pull: 'div' };
+  'to-views': 'button', 'to-find': 'button', resync: 'button', 'to-compose': 'button', pull: 'div' };
 // The views sheet's links, the first the one the page is on.
 const STATIONS = ['/', '/starred', '/sent', '/all', '/later', '/noise', '/spam', '/trash'];
 const HIDDEN_IDS = ['list', 'note', 'erase', 'ask'];
-const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 'now', 'inbox', 'later', 'noise', 'attach'];
+const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 'now', 'inbox', 'later', 'noise', 'attach', 'compose', 'reply', 'reply-all', 'send'];
 // The attributes the scripts may set, each with the values it may take:
 // on an element (shell-list.js's rows and folds, shell.js's own
 // elements) and on the root. A class is made of the list's names alone.
@@ -5426,7 +5426,7 @@ test('the pick looks again at whether the row may act', () => {
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
-    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), resync: dialog(), pull: { children: [{}] } }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), resync: dialog(), toCompose: dialog(), pull: { children: [{}] } }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
       ended() {}, ease() {}, checkIn() {} });
     for (const [s, there, want] of [
       [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],

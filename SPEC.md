@@ -850,7 +850,9 @@ or adding a file edits the draft, so one already sent is refused as below.
 If the browser doesn't store a change to the draft's files (one attached,
 uploaded or removed, an image's line deleted or brought back), the page says
 so once, and to keep the window open.
-Not on the phone, as compose isn't. Design: docs/compose-files.md.
+On the phone, the card's files are chips under the subject; the picker
+takes any file, and a pasted or dropped image is attached, never put in
+the text (below). Design: docs/compose-files.md.
 
 **Images in the text.** A PNG, JPEG, GIF or WebP dropped on the body or
 pasted into it goes at the caret as a line of its own, `[image: shot.png]`,
@@ -922,3 +924,25 @@ maybe sent), previewing it again never sends it again.
 Known limit: lieer's HTTP library itself resends a send whose connection
 dropped mid-request, so on a flaky network one send can, rarely, arrive
 twice. That happens inside lieer, beyond what pneu can see.
+
+**On the phone** (docs/phone-compose.md, sections 4, 8 and 9). Compose is
+a card of its own: no bar and no strip, a top bar of Cancel, the title (New
+Message, or the subject on a reply), a paperclip and Send (the accent
+arrow, off with no recipient, while a file uploads, and while a send or a
+check is out); then To, a folded "Cc/Bcc, From: <address>" row a tap opens
+(opened when Cc or Bcc has something), Subject, and the body, which grows.
+Suggestions are rows, the name over the address. A list's glass button at
+the bottom right (and the local inbox's) opens a new message; the thread's
+strip has Reply, a sheet of Reply and Reply All for the message `r`
+answers. Only Send's tap sends: no Enter, no Ctrl+Enter, no Escape.
+Cancel leaves at once when the draft is empty or unchanged, else asks:
+Delete Draft or Save Draft. The card rises from the page that opened it
+and falls back onto where it leaves for, with no motion under Reduce
+Motion. A send says Sending… with the fields still; sent, the card goes
+to the reply's thread or the last list with "Sent". The send is a fetch
+whose answer is one of the states above; the draft records it as
+pending before it goes, and a draft whose answer was lost (the app
+killed, the network gone) opens still, "Checking whether this was
+sent…", while every online phone page asks the server what became of it
+(`/send/settle`, never a send); a list or thread says the answer in a
+toast that opens the draft.

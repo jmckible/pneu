@@ -69,7 +69,7 @@ func attrs(tag string) map[string]string {
 
 func parseForm(t *testing.T, body string) composeForm {
 	t.Helper()
-	if !strings.Contains(body, `<main class="compose">`) {
+	if !strings.Contains(body, `<main class="compose">`) && !strings.Contains(body, `<main class="compose card">`) {
 		t.Fatalf("not a compose page:\n%s", body)
 	}
 	f := composeForm{values: url.Values{}}

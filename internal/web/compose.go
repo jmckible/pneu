@@ -78,6 +78,7 @@ type addrCache struct {
 type composeAccount struct {
 	Name     string
 	Label    string // "Name <email>"
+	Addr     string // the address alone: the phone's "Cc/Bcc, From" row
 	Selected bool
 	ReadOnly bool // first pull still running: can't send yet
 }
@@ -127,7 +128,7 @@ func (s *Server) composeAccounts(ctx context.Context, selected string) []compose
 	out := make([]composeAccount, len(s.Accounts))
 	for i, a := range s.Accounts {
 		id := s.identity(ctx, a)
-		out[i] = composeAccount{Name: a.Name, Label: displayAddr(id.Name, id.Address), Selected: a.Name == selected, ReadOnly: s.readOnly(a.Name)}
+		out[i] = composeAccount{Name: a.Name, Label: displayAddr(id.Name, id.Address), Addr: id.Address, Selected: a.Name == selected, ReadOnly: s.readOnly(a.Name)}
 	}
 	return out
 }
@@ -138,6 +139,7 @@ func (s *Server) renderCompose(w http.ResponseWriter, r *http.Request, status in
 		title = data.Subject
 	}
 	data.Page = s.page(r, title, "", s.viewLabel()) // no list or thread to reconcile; labeled all the same
+	data.Compose = true
 	data.Accounts = s.composeAccounts(r.Context(), data.Account)
 	// The app's no-referrer policy makes Chromium send "Origin: null" on a
 	// form-navigation POST, which Auth rightly refuses (sandboxed frames send

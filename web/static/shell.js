@@ -360,7 +360,7 @@
   }
   function depart(w) {
     want = null;
-    leave({ line: w.thread ? 'Opening the thread…' : 'Opening the list…', again: null, hid: false }, { w: w, from: handoff(w) }, function () { location.assign(w.to); });
+    leave({ line: w.thread ? 'Opening the thread…' : w.to === COMPOSE ? 'Opening a new message…' : 'Opening the list…', again: null, hid: false }, { w: w, from: handoff(w) }, function () { location.assign(w.to); });
   }
 
   // leave begins going, {line (what a row says meanwhile), again (the
@@ -419,6 +419,10 @@
   function visit(to, line) {
     if (tri.listURL(to) === to) go(to, false, line);
   }
+  // write is the compose button's way out: compose's card, online, at its
+  // one path (docs/phone-compose.md, section 9).
+  var COMPOSE = '/compose';
+  function write() { go(COMPOSE, false, 'A new message needs a connection.'); }
 
   // registering is the register and update chain, which retiring waits
   // for before it unregisters; once retiring has begun nothing in it
@@ -1435,7 +1439,7 @@
     els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), fold: byId('fold'), erase: byId('erase'),
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no') };
     acts = actions.start({
-      els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), resync: byId('resync'),
+      els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), resync: byId('resync'), toCompose: byId('to-compose'),
         views: byId('views'), find: byId('find'), pull: byId('pull') },
       rows: function () { return items; },
       stands: stillDrawn,
@@ -1443,7 +1447,7 @@
         return { erased: eraseState !== null, going: going ? going.line : '', vouched: vouched, checking: checking(),
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
-      mark: mark, unmark: unmark, was: was, asked: wrote, telling: telling, ended: answered, ease: ease, checkIn: checkIn, visit: visit, reached: reached,
+      mark: mark, unmark: unmark, was: was, asked: wrote, telling: telling, ended: answered, ease: ease, checkIn: checkIn, visit: visit, write: write, reached: reached,
       said: say,
     });
     els.erase.addEventListener('click', function () {

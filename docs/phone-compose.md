@@ -571,3 +571,115 @@ checked against the mutation named, made in place and reverted.
   send's, and a later settle answers sent (fails on a settle without
   the id lock). `waitFor` is the barrier: it spins on state, with a
   5-second failure bound.
+
+## As built: piece 2
+
+The card, the pending flag and settling, and the two entries: sections
+4, 8 and 9.
+
+**Taken as written.** `compose.html` draws the `card` template on the
+phone (`Page.Compose`: no bar, no strip, no compose button) and the
+desk's page as it was. compose.js's phone half is pure functions in its
+exported top (`parsePending`, `answer`, `terminal`, `matches`,
+`afterAnswer`, `mintID`, `cardFields`, `persistPending`, `pendingKeys`,
+`draftURL`, `cardBack`, `splitAddress`, `Settler`) and the card's wiring
+in `init`. app.js calls `Pneu.compose.settleAll` from resume.js's
+`hello`, with `flash` for a toast on a list or a thread, opens the card
+through `Pneu.compose.openCard`, draws the list's `#write` and the
+strip's Reply, whose sheet is `touch.sheet` with `replyItems`. The
+shell's `#to-compose` is shell.js's `write()`, a `go` to `/compose`.
+The icons (attach, compose, reply, reply-all, send) joined the one set,
+and the shell's own 16-unit paperclip went with them.
+
+**Readings and departures.**
+
+- `pending` is set by `persistPending`, not `persistForSend`: the same
+  write of `sent` and `idAt` read back, without the desk's
+  sessionStorage marker (section 4 keeps that the desk's). The draft
+  also keeps `told`, the last terminal state, so a draft opened later
+  says it, and `reply`, In-Reply-To and References, so a settle from a
+  list posts what the send did.
+- "Kept through every save": the card doesn't save at all while
+  `pending` is set. Its fields are inert then, and a settle on another
+  page may have cleared what the save would write back; the stored
+  draft is the draft until an answer lands.
+- `refused` and `duplicate` answering the card's own send restore
+  `sent` and `idAt` as they were before the tap and drop `pending`:
+  that send reserved nothing, and keeping `pending` would leave a draft
+  with a bad address inert for good. To a settle they change nothing.
+- `closed` needs a fresh id, and the server mints none on that answer;
+  the card mints one in the server's shape on the old id's host
+  (`mintID`, 128 random bits). With no `crypto` to mint from, the draft
+  stays sent and says maybe.
+- A not-sent answer to `/send` itself (the busy 503 included) is
+  terminal by its body, as the table says, whatever the status.
+- The 150-ask cap is counted per draft and `pending.at` in the page;
+  a new page counts afresh, so the server's five minutes, not the
+  count, is what really ends `sending`.
+- Motion: the tap that opens the card writes `pneu:from` as `{at, card,
+  back}`; the card reads it once into its history entry (`cardFrom`),
+  so Cancel goes back by `history.back()` only to the page that opened
+  it, else `location.replace` to the last list. The card's leaving
+  writes `pneu:pop` as `{at, fall}`, and the page it lands on falls the
+  card off within `POP_MS`, gone back to or replaced. The shell's
+  button writes no handoff (the shell keeps to its own session keys),
+  so the card doesn't rise from the shell: it comes in as any page
+  the shell moves to.
+- The files sit under the subject, above the body, not under it: the
+  body grows from 40% of the screen, and chips under it were off the
+  first screen as soon as anything was attached.
+- The Cc, Bcc and From rows are folded in the server's markup too, and
+  the paperclip and arrow drawn there, so a slow load doesn't flash the
+  open rows or empty buttons before compose.js runs.
+- The Cancel sheet's own Cancel is the house sheet's, closed by the
+  grabber or the backdrop as every bottom sheet's; no new kind.
+
+**Which test holds what.**
+
+- The card's markup: no bar, strip or compose button; the top bar's
+  four controls, nothing a submit, the folded rows, no `accept`, no
+  field styled inline; the desk's page not the card:
+  `TestPhoneComposePages`. The desk's pages unchanged: the harness
+  pages and the list goldens (only asset hashes moved).
+- `pending` parsed only as the draft's own id on a sent draft, `told`
+  and `reply` validated: "parseDraft: pending only…"; set and read back
+  or no send: "persistPending…"; answers read: "answer…"; what clears:
+  "terminal…"; what each answer leaves: "afterAnswer…"; the match:
+  "matches…"; the closed id: "mintID…"; the posted form: "cardFields…"
+  (all web/compose.test.js).
+- Settling: one at a time and none while the card's fetch is out;
+  `sending` asked again 2 s later only while visible, 150 times then
+  maybe with nothing cleared; transport errors, timeouts, 503s,
+  refused and foreign pages change nothing; an answer for a draft
+  discarded, re-sent or settled since is dropped; sentBlock first;
+  nothing posts `/send`: the "Settler: …" tests.
+- The entries and sheets: Reply's place on the strip, in both engines
+  (hostile `page-phone-strip-icons`, `page-phone-strip-unsorted`);
+  `replyItems`, `draftItems` and the words they pick (web/touch.test.js); the shell's control and its one `go`
+  to `/compose` (`TestPhoneShell`, `TestWorkerPairsAgree`,
+  web/shell.test.js's element list); rise and fall:
+  "revealType: the card rises…"; the same transition rules in both
+  sheets: `TestShellTransitions`.
+- Images: `scripts/phoneshot` on the fixture (empty, light and dark, a
+  reply, suggestions, files, sending, checking, the Cancel sheet, the
+  list's button, the strip and its Reply sheet).
+
+**Not held by a test** (browser wiring with no harness): that the card
+inerts while pending and takes an answer only through `took`; that
+Cancel leaves at once for an empty or unchanged draft; the quote never
+landing once a send has started; paste and drop attaching on the card;
+the toast's Open on a list.
+
+**Verify on the device.**
+
+- The keyboard: To's suggestions as rows above it, a tap taking one;
+  no zoom on any field; the body growing under the caret.
+- The picker offering Photo Library, Take Photo and Choose File; a
+  photo's chip and thumbnail; a pasted screenshot attached.
+- Send with the network off, and with the app swiped away mid-send:
+  the card opening "Checking whether this was sent…", then the answer;
+  a list's toast opening the draft.
+- Rise from a list and a thread, fall on Cancel and on Send; none with
+  Reduce Motion on; the shell's button going online.
+- Reply and Reply All from the strip's sheet answering the message `r`
+  would.

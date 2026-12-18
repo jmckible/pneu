@@ -3516,7 +3516,7 @@ body { margin: 0; font: 13px monospace; }
     await run('strip-icons', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }] }), async ({ W, D, tap, posts, fails }) => {
       await hello(W);
       const got = stripOf(D);
-      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,Attention: Today:inbox,More:more') fails.push('the strip is ' + got);
+      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,Reply:reply,Attention: Today:inbox,More:more') fails.push('the strip is ' + got);
       const bs = [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden);
       if (bs.some((b) => b.textContent.trim() !== '')) fails.push('the strip has words drawn');
       for (const b of bs) {
@@ -3591,7 +3591,7 @@ body { margin: 0; font: 13px monospace; }
     await run('strip-unsorted', unsorted, live({}), async ({ W, D, tap, sheet, fails }) => {
       await hello(W);
       const got = stripOf(D);
-      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,More:more') fails.push('the strip is ' + got);
+      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,Reply:reply,More:more') fails.push('the strip is ' + got);
       await tap(D.querySelector('#strip button[data-act="more"]'));
       const acts = sheet() ? [...sheet().querySelectorAll('button[data-act]')].map((b) => b.dataset.act + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join() : null;
       if (acts !== 'spam:spam') fails.push('More offers ' + acts);

@@ -311,6 +311,9 @@ type Page struct {
 	// desk theme), comes back from a suspension through resume.js, and
 	// names the server for what only the server's terminal can do.
 	Phone bool
+	// Compose: the page is compose's, which on the phone is the card
+	// (docs/phone-compose.md, section 8): no bar and no strip.
+	Compose bool
 }
 
 // NavLink is one station on the tube, the left column.

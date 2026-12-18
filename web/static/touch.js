@@ -238,16 +238,22 @@
   };
 
   // VERBS are the sheet's words for each write; LEVEL the attention item.
+  // The last four aren't writes: the thread's Reply sheet and the card's
+  // Cancel (docs/phone-compose.md, sections 8 and 9).
   var VERBS = {
     archive: 'Archive', trash: 'Trash', spam: 'Spam', star: 'Star', unstar: 'Unstar',
     unread: 'Mark unread', read: 'Mark read', attention: 'Attention…',
+    reply: 'Reply', 'reply-all': 'Reply All', 'delete-draft': 'Delete Draft', 'save-draft': 'Save Draft',
   };
 
-  // ICONS: each write's icon in the set; LEVEL_ICONS a level's, its
-  // list's (Inbox's tray for today, Noise's struck bell for never).
+  // ICONS: each write's icon in the set, and the other controls' (the
+  // card's paperclip and Send, the lists' compose button, Reply);
+  // LEVEL_ICONS a level's, its list's (Inbox's tray for today, Noise's
+  // struck bell for never).
   var ICONS = {
     archive: 'archive', trash: 'trash', spam: 'spam', star: 'starred', unstar: 'starred',
-    unread: 'unread', read: 'read', more: 'more',
+    unread: 'unread', read: 'read', more: 'more', reply: 'reply', 'reply-all': 'reply-all',
+    attach: 'attach', compose: 'compose', send: 'send',
   };
   var LEVEL_ICONS = { now: 'now', today: 'inbox', later: 'later', never: 'noise' };
 
@@ -285,6 +291,17 @@
     return tri.skip('spam', inView, true) ? [] : [item('spam')];
   }
 
+  // replyItems is the thread's Reply sheet: Reply, then Reply All, each
+  // for the message the desk's r answers.
+  function replyItems() { return [item('reply'), item('reply-all')]; }
+
+  // draftItems is the card's Cancel sheet, as iOS Mail's: Delete Draft
+  // (the desk's Discard), then Save Draft; the sheet's own Cancel closes
+  // it. Words alone, no icon.
+  function draftItems() {
+    return [{ id: 'delete-draft', label: VERBS['delete-draft'], ico: '' }, { id: 'save-draft', label: VERBS['save-draft'], ico: '' }];
+  }
+
   // doneText is the toast after a write: what was done, and to what.
   function doneText(label, subject) {
     var s = typeof subject === 'string' ? subject.trim() : '';
@@ -319,20 +336,38 @@
 
   function aList(v) { return tri.fromURL(v) !== null; }
 
+  // cardPath is whether path is compose's card's (docs/phone-compose.md,
+  // section 8): a new message or a reply, as app.js and the shell open
+  // them.
+  function cardPath(path) {
+    return typeof path === 'string' && (path === '/compose' || /^\/reply\/[^/?#]+\/[^/?#]+$/.test(path));
+  }
+
+  // fallTo is the place a record says the card left for, when it is a
+  // list, the shell or a thread: what a fall may land on.
+  function fallTo(v) {
+    return typeof v === 'string' && (aList(v) || tri.threadPath(v) === v);
+  }
+
   // revealType is the transition for the page at path (location.pathname)
   // and search (location.search) as it is revealed at now: 'push' for a
   // thread the handoff names, left within tri.FROM_MS; 'pop' for the list
   // a thread that hid within POP_MS was opened from, when the reveal came
   // by a traversal (traversed: Back or the edge, not a list opened anew);
-  // '' for anything else, which has none.
+  // '' for anything else, which has none. The card (docs/phone-compose.md,
+  // section 8) has a type of its own each way: 'rise' for a card the
+  // handoff names ({at, card}, left by the tap that opened it, within
+  // tri.FROM_MS), 'fall' for the page a card left for within POP_MS, by
+  // Cancel or Send, whichever way it went ({at, fall} in the pop record).
   function revealType(path, search, fromJSON, popJSON, now, traversed) {
     if (typeof path !== 'string') return '';
+    var here = path + (typeof search === 'string' ? search : '');
+    var f = record(fromJSON), p = record(popJSON);
+    if (cardPath(path)) return f && f.card === here && fresh(f.at, now, tri.FROM_MS) ? 'rise' : '';
+    if (p && fallTo(p.fall) && p.fall === here && fresh(p.at, now, POP_MS)) return 'fall';
     if (tri.threadPath(path)) {
-      var f = record(fromJSON);
       return f && f.thread === path && aList(f.list) && fresh(f.at, now, tri.FROM_MS) ? 'push' : '';
     }
-    var p = record(popJSON);
-    var here = path + (typeof search === 'string' ? search : '');
     return traversed === true && p && aList(p.list) && p.list === here && fresh(p.at, now, POP_MS) ? 'pop' : '';
   }
 
@@ -359,7 +394,7 @@
 
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo,
-    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon,
+    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy,
   };
@@ -378,8 +413,9 @@
   // parsed: app.js is deferred, and may run, and claimOpened take it,
   // before the first reveal. A later reveal (a restore from the
   // back-forward cache) reads the tab as it is then.
-  // With painted (the shell's), a pop is shown only while it says the
-  // list is on the page: one with no rows yet would slide in empty.
+  // With painted (the shell's), a pop or a fall is shown only while it
+  // says the list is on the page: one with no rows yet would slide in
+  // empty, or show empty under the card.
   var landed = null, first = true, started = false, painted = null;
   function start(listed) {
     if (started) return;
@@ -402,7 +438,7 @@
     var vt = e.viewTransition;
     if (!vt) return;
     var type = tri ? revealType(location.pathname, location.search, from, pop, Date.now(), back) : '';
-    if (type === 'pop' && painted && !painted()) type = '';
+    if ((type === 'pop' || type === 'fall') && painted && !painted()) type = '';
     if (type && vt.types && typeof vt.types.add === 'function' && vt.ready && typeof vt.ready.then === 'function') {
       vt.types.add(type);
       vt.ready.then(function () { level(vt); }, function () { /* skipped */ });

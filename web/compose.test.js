@@ -590,3 +590,316 @@ test('an image in the text: its chip says so, and only a raster type goes', () =
   assert.equal(C.sendBlock([half, half]), '');
   assert.match(C.sendBlock([half, { ...half, size: half.size + 1 }]), /more than 18\.0 MB/);
 });
+
+// ---- the phone's send (docs/phone-compose.md, sections 2 to 4) ----------
+
+const PID = '<' + 'a'.repeat(32) + '@pneu.example>';
+const PID2 = '<' + 'b'.repeat(32) + '@pneu.example>';
+function mem(init) {
+  const m = new Map(Object.entries(init || {}));
+  return {
+    get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null,
+    setItem: (k, v) => m.set(k, String(v)), getItem: (k) => (m.has(k) ? m.get(k) : null), removeItem: (k) => m.delete(k), m,
+  };
+}
+function pendingDraft(o) {
+  return Object.assign({ to: 'a@x', cc: '', bcc: '', subject: 'Hi', body: 'b', account: 'personal', files: [], at: 1, id: PID, idAt: 1000, sent: true, pending: { id: PID, at: 2000 } }, o);
+}
+
+test('parseDraft: pending only as the draft\'s own id and a time, on a draft marked sent; told only a terminal state', () => {
+  const p = (o) => C.parseDraft(JSON.stringify(pendingDraft(o)));
+  assert.deepEqual(p().pending, { id: PID, at: 2000 });
+  assert.equal(p({ pending: { id: PID2, at: 2000 } }).pending, undefined); // another id
+  assert.equal(p({ sent: false }).pending, undefined);
+  for (const bad of [{ id: PID }, { id: PID, at: '2000' }, { id: 'x', at: 1 }, null, 'x', { id: PID, at: Infinity }]) {
+    assert.equal(p({ pending: bad }).pending, undefined, JSON.stringify(bad));
+  }
+  for (const s of ['sent-no-copy', 'maybe', 'changed', 'closed', 'not-sent']) assert.equal(p({ told: s }).told, s);
+  for (const s of ['sent', 'sending', 'refused', '__proto__', 1]) assert.equal(p({ told: s }).told, undefined, String(s));
+  assert.deepEqual(p({ reply: { inReplyTo: '<m@x>', references: '<r@x> <m@x>', extra: 1 } }).reply, { inReplyTo: '<m@x>', references: '<r@x> <m@x>' });
+  assert.equal(p({ reply: { inReplyTo: 1, references: '' } }).reply, undefined);
+});
+
+test('persistPending: the draft with pending stored and read back, or no send; never the desk\'s session marker', () => {
+  const key = 'pneu:draft:compose:personal';
+  const l = mem();
+  assert.equal(C.persistPending(l, key, pendingDraft()), true);
+  assert.deepEqual(C.parseDraft(l.getItem(key)).pending, { id: PID, at: 2000 });
+  const dropping = { length: 0, key: () => null, setItem() {}, getItem() { return null; }, removeItem() {} };
+  const throwing = { length: 0, key: () => null, setItem() { throw new Error('QuotaExceededError'); }, getItem() { return null; }, removeItem() {} };
+  assert.equal(C.persistPending(dropping, key, pendingDraft()), false);
+  assert.equal(C.persistPending(throwing, key, pendingDraft()), false);
+  // A store that keeps something else: not this pending.
+  const stale = { length: 0, key: () => null, setItem() {}, getItem: () => JSON.stringify(pendingDraft({ pending: { id: PID, at: 1 } })), removeItem() {} };
+  assert.equal(C.persistPending(stale, key, pendingDraft()), false);
+  assert.equal(C.persistPending(mem(), key, pendingDraft({ pending: undefined })), false);
+});
+
+test('answer: only a state the routes name, a thread path for dest, a pneu id for not-sent\'s id', () => {
+  assert.deepEqual(C.answer(200, '{"state":"sent","dest":"/t/personal/1f"}'), { state: 'sent', dest: '/t/personal/1f', error: '', at: 0, id: '' });
+  assert.equal(C.answer(200, '{"state":"sent","dest":"https://evil.example/"}').dest, '');
+  assert.equal(C.answer(200, '{"state":"sent","dest":"//evil.example/t/a/1f"}').dest, '');
+  assert.equal(C.answer(200, '{"state":"not-sent","id":"' + PID2.replace(/"/g, '') + '"}').id, PID2);
+  assert.equal(C.answer(200, '{"state":"not-sent","id":"<x@evil>"}').id, '');
+  assert.equal(C.answer(409, '{"state":"changed","error":"words"}').error, 'words');
+  for (const [st, text] of [[200, ''], [200, 'not json'], [200, '{"state":"done"}'], [200, '[]'], [200, 'null'], [undefined, '{"state":"sent"}'], [503, '<html>']]) {
+    assert.equal(C.answer(st, text).state, '', text);
+  }
+});
+
+test('terminal: sent and the five a draft keeps; sending, refused, duplicate and nothing don\'t clear pending', () => {
+  for (const s of ['sent', 'sent-no-copy', 'maybe', 'changed', 'closed', 'not-sent']) assert.equal(C.terminal(s), true, s);
+  for (const s of ['sending', 'refused', 'duplicate', '', '__proto__', 'toString']) assert.equal(C.terminal(s), false, s);
+});
+
+test('matches: the stored draft is the one asked for only with the same id and pending.at', () => {
+  const ref = { id: PID, at: 2000 };
+  assert.equal(C.matches(pendingDraft(), ref), true);
+  assert.equal(C.matches(pendingDraft({ pending: { id: PID, at: 2001 } }), ref), false); // sent again since
+  assert.equal(C.matches(pendingDraft({ id: PID2, pending: { id: PID2, at: 2000 } }), ref), false);
+  assert.equal(C.matches(pendingDraft({ pending: undefined }), ref), false); // settled elsewhere
+  assert.equal(C.matches(null, ref), false); // discarded, or sent
+});
+
+test('afterAnswer: sent deletes; maybe, changed, sent-no-copy keep the id; not-sent and closed free the draft, closed under a fresh id', () => {
+  const c = { now: 9000, mint: () => PID2, prev: null };
+  assert.equal(C.afterAnswer(pendingDraft(), { state: 'sent' }, c).draft, null);
+  for (const s of ['sent-no-copy', 'maybe', 'changed']) {
+    const r = C.afterAnswer(pendingDraft(), { state: s }, c);
+    assert.equal(r.draft.pending, undefined);
+    assert.equal(r.draft.id, PID);
+    assert.equal(r.draft.sent, true);
+    assert.equal(r.draft.told, s);
+    assert.equal(r.words, C.TOLD[s]);
+  }
+  let r = C.afterAnswer(pendingDraft(), { state: 'not-sent', id: '', error: '' }, c);
+  assert.deepEqual([r.draft.id, r.draft.sent, r.draft.idAt, r.draft.told, r.draft.pending], [PID, false, 9000, 'not-sent', undefined]);
+  r = C.afterAnswer(pendingDraft(), { state: 'not-sent', id: PID2, error: 'busy' }, c);
+  assert.deepEqual([r.draft.id, r.words], [PID2, 'busy']);
+  r = C.afterAnswer(pendingDraft(), { state: 'closed' }, c);
+  assert.deepEqual([r.draft.id, r.draft.sent, r.draft.told], [PID2, false, 'closed']);
+  // No fresh id to be had: never resent, said as maybe.
+  r = C.afterAnswer(pendingDraft(), { state: 'closed' }, Object.assign({}, c, { mint: () => null }));
+  assert.equal(r.draft.sent, true);
+  assert.equal(r.words, C.TOLD.maybe);
+  // The card's own send refused: nothing reserved, the draft as it was.
+  r = C.afterAnswer(pendingDraft(), { state: 'refused', error: 'Not sent: no recipient.' }, Object.assign({}, c, { prev: { sent: false, idAt: 500 } }));
+  assert.deepEqual([r.draft.sent, r.draft.idAt, r.draft.pending, r.words], [false, 500, undefined, 'Not sent: no recipient.']);
+  // The stored draft is never changed in place.
+  const d = pendingDraft();
+  C.afterAnswer(d, { state: 'closed' }, c);
+  assert.deepEqual(d.pending, { id: PID, at: 2000 });
+});
+
+test('mintID: the server\'s shape, the old id\'s host', () => {
+  assert.equal(C.mintID(PID, 'c'.repeat(32)), '<' + 'c'.repeat(32) + '@pneu.example>');
+  assert.equal(C.mintID('<x@evil host>', 'c'.repeat(32)), null);
+  assert.equal(C.mintID(PID, 'zz'), null);
+});
+
+test('parseKey and draftURL: a reply\'s card or a new message\'s, its parts escaped', () => {
+  assert.deepEqual(C.parseKey('pneu:draft:compose:personal'), { kind: 'compose', account: 'personal', msgid: '' });
+  assert.deepEqual(C.parseKey('pneu:draft:reply:personal:m@x:y'), { kind: 'reply', account: 'personal', msgid: 'm@x:y' });
+  assert.equal(C.parseKey('pneu:draft:other'), null);
+  assert.equal(C.parseKey('pneu:sending'), null);
+  assert.equal(C.draftURL('pneu:draft:compose:personal'), '/compose?account=personal');
+  assert.equal(C.draftURL('pneu:draft:reply:personal:a/b?c@x'), '/reply/personal/a%2Fb%3Fc%40x');
+  assert.equal(C.draftURL('x'), '');
+});
+
+test('cardFields: what /send and /send/settle both get, pending\'s id, the reply\'s headers, the key without its prefix', () => {
+  const d = pendingDraft({ account: 'work', body: 'see\n[image: a.png]', files: [{ id: 'f'.repeat(64), name: 'a.png', size: 3, type: 'image/png', inline: true }], reply: { inReplyTo: '<m@x>', references: '<m@x>' } });
+  const f = Object.fromEntries(C.cardFields('pneu:draft:reply:personal:m@x', d));
+  assert.equal(f.account, 'personal'); // a reply's account is its key's
+  assert.equal(f.message_id, PID);
+  assert.equal(f.in_reply_to, '<m@x>');
+  assert.equal(f.draft_key, 'reply:personal:m@x');
+  assert.equal(JSON.parse(f.files).length, 1);
+  const g = Object.fromEntries(C.cardFields('pneu:draft:compose:personal', pendingDraft({ account: 'work', pending: undefined })));
+  assert.equal(g.account, 'work');
+  assert.equal(g.in_reply_to, '');
+  assert.equal(g.message_id, PID);
+  assert.deepEqual(C.cardFields('pneu:draft:compose:personal', pendingDraft()).map((x) => x[0]),
+    ['account', 'to', 'cc', 'bcc', 'subject', 'body', 'files', 'in_reply_to', 'references', 'message_id', 'draft_key']);
+});
+
+test('pendingKeys: every stored draft with a send to settle, and nothing else', () => {
+  const l = mem({
+    'pneu:draft:compose:personal': JSON.stringify(pendingDraft()),
+    'pneu:draft:compose:work': JSON.stringify(pendingDraft({ pending: undefined })),
+    'pneu:draft:reply:work:m': 'not json',
+    'pneu:view': '/later',
+  });
+  assert.deepEqual(C.pendingKeys(l), ['pneu:draft:compose:personal']);
+});
+
+test('cardBack: the page whose tap opened this card, within the handoff\'s time', () => {
+  const now = 100000, rec = (o) => JSON.stringify(Object.assign({ at: now - 50, card: '/compose?account=personal', back: '/later' }, o));
+  assert.equal(C.cardBack(rec(), '/compose?account=personal', now), '/later');
+  assert.equal(C.cardBack(rec({ back: '/t/personal/1f' }), '/compose?account=personal', now), '/t/personal/1f');
+  for (const [r, here] of [[rec(), '/compose?account=work'], [rec({ at: now - 30000 }), '/compose?account=personal'], [rec({ at: now + 5 }), '/compose?account=personal'],
+    [rec({ back: 'https://evil.example/' }), '/compose?account=personal'], [rec({ back: '//evil.example/later' }), '/compose?account=personal'], ['x', '/compose']]) {
+    assert.equal(C.cardBack(r, here, now), null, r + ' ' + here);
+  }
+});
+
+test('splitAddress: the name over the address, quotes undone', () => {
+  assert.deepEqual(C.splitAddress('"Hale, Robin" <r@x>'), { name: 'Hale, Robin', addr: 'r@x' });
+  assert.deepEqual(C.splitAddress('Robin Hale <r@x>'), { name: 'Robin Hale', addr: 'r@x' });
+  assert.deepEqual(C.splitAddress('r@x'), { name: 'r@x', addr: '' });
+  assert.deepEqual(C.splitAddress('<r@x>'), { name: 'r@x', addr: '' });
+});
+
+// A Settler on a fake phone: posts answered from a script, a clock, timers
+// run by hand.
+function rig(store, answers, o) {
+  o = o || {};
+  const posts = [], timers = [], told = [];
+  let now = o.now || 5000;
+  const io = {
+    keys: () => C.pendingKeys(store),
+    read: (k) => C.parseDraft(store.getItem(k)),
+    write: (k, d) => { if (o.noWrite) return false; store.setItem(k, JSON.stringify(d)); return true; },
+    remove: (k) => store.removeItem(k),
+    post: (fields) => { posts.push(Object.fromEntries(fields)); const a = answers.shift(); return a instanceof Error ? Promise.reject(a) : Promise.resolve(typeof a === 'function' ? a() : a); },
+    later: (f, ms) => timers.push({ f, ms }),
+    visible: () => !o.hidden,
+    now: () => now,
+    mint: () => PID2,
+    busy: (k) => !!(o.busy && o.busy(k)),
+    told: (k, a, res, d) => told.push({ k, state: a.state, res, d }),
+  };
+  return { S: new C.Settler(io), posts, timers, told, io, tick(ms) { now += ms; } };
+}
+const flush = () => new Promise((r) => setImmediate(r));
+const KEY = 'pneu:draft:compose:personal';
+
+test('Settler: a terminal answer clears pending and is told once; nothing in it posts /send', async () => {
+  const l = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+  const r = rig(l, [{ status: 200, text: '{"state":"closed"}' }]);
+  r.S.run();
+  await flush();
+  assert.equal(r.posts.length, 1);
+  assert.equal(r.posts[0].message_id, PID);
+  const d = C.parseDraft(l.getItem(KEY));
+  assert.deepEqual([d.pending, d.id, d.sent, d.told], [undefined, PID2, false, 'closed']);
+  assert.deepEqual(r.told.map((x) => x.state), ['closed']);
+  r.S.run();
+  await flush();
+  assert.equal(r.posts.length, 1); // nothing pending: nothing asked
+  assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('./static/compose.js'), 'utf8').match(/function Settler[\s\S]*?\n  var C = \{/)[0], /'\/send'/);
+});
+
+test('Settler: sent deletes the draft', async () => {
+  const l = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+  const r = rig(l, [{ status: 200, text: '{"state":"sent","dest":"/t/personal/1f"}' }]);
+  r.S.run();
+  await flush();
+  assert.equal(l.getItem(KEY), null);
+  assert.equal(r.told[0].state, 'sent');
+});
+
+test('Settler: one settle at a time per draft, none while the card\'s own send is out', async () => {
+  const l = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+  let release;
+  const r = rig(l, [() => new Promise((res) => { release = res; })]);
+  r.S.run();
+  r.S.run();
+  r.S.one(KEY);
+  assert.equal(r.posts.length, 1);
+  release({ status: 200, text: '{"state":"sending"}' });
+  await flush();
+  const b = rig(l, [], { busy: () => true });
+  b.S.run();
+  assert.equal(b.posts.length, 0);
+});
+
+test('Settler: sending is asked again 2 s later while the page shows, at most 150 times, then maybe with nothing cleared', async () => {
+  const l = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+  const answers = [];
+  for (let i = 0; i < 200; i++) answers.push({ status: 200, text: '{"state":"sending"}' });
+  const r = rig(l, answers);
+  r.S.run();
+  for (let i = 0; i < 200; i++) {
+    await flush();
+    const t = r.timers.shift();
+    if (!t) break;
+    assert.equal(t.ms, C.AGAIN_MS);
+    t.f();
+  }
+  await flush();
+  assert.equal(r.posts.length, C.AGAIN_MAX);
+  assert.equal(C.AGAIN_MAX * C.AGAIN_MS, 300000);
+  assert.deepEqual(r.told.map((x) => [x.state, x.res]), [['maybe', null]]);
+  assert.deepEqual(C.parseDraft(l.getItem(KEY)).pending, { id: PID, at: 2000 }); // still pending: a later run asks again
+  // A new pending.at counts afresh.
+  l.setItem(KEY, JSON.stringify(pendingDraft({ pending: { id: PID, at: 2500 } })));
+  const more = rig(l, [{ status: 200, text: '{"state":"sending"}' }]);
+  more.S.tries = r.S.tries;
+  more.S.run();
+  await flush();
+  assert.equal(more.timers.length, 1);
+});
+
+test('Settler: a hidden page asks sending again only on its next run', async () => {
+  const l = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+  const r = rig(l, [{ status: 200, text: '{"state":"sending"}' }], { hidden: true });
+  r.S.run();
+  await flush();
+  assert.equal(r.timers.length, 0);
+});
+
+test('Settler: a transport error, a timeout, a 503 with no state, refused, and a page not pneu\'s change nothing', async () => {
+  for (const a of [new Error('network'), new Error('AbortError'), { status: 503, text: '' }, { status: 503, text: '{"state":"refused","error":"log"}' }, { status: 200, text: '<!doctype html>' }, { status: 403, text: 'Forbidden' }]) {
+    const json = JSON.stringify(pendingDraft());
+    const l = mem({ [KEY]: json });
+    const r = rig(l, [a]);
+    r.S.run();
+    await flush();
+    assert.equal(l.getItem(KEY), json, JSON.stringify(a));
+    assert.equal(r.told.length, 0);
+    assert.equal(r.timers.length, 0);
+    assert.equal(r.S.out[KEY], false); // the next run may ask
+  }
+});
+
+test('Settler: an answer is taken only while the stored draft has the key, id and pending.at it asked about', async () => {
+  for (const change of [
+    (l) => l.removeItem(KEY), // discarded meanwhile
+    (l) => l.setItem(KEY, JSON.stringify(pendingDraft({ pending: { id: PID, at: 3000 } }))), // sent again
+    (l) => l.setItem(KEY, JSON.stringify(pendingDraft({ pending: undefined, told: 'maybe' }))), // settled by another page
+  ]) {
+    const l = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+    let release;
+    const r = rig(l, [() => new Promise((res) => { release = res; })]);
+    r.S.run();
+    change(l);
+    const before = l.getItem(KEY);
+    release({ status: 200, text: '{"state":"closed"}' });
+    await flush();
+    assert.equal(l.getItem(KEY), before);
+    assert.equal(r.told.length, 0);
+  }
+});
+
+test('Settler: a draft past sentBlock is maybe without asking; a write the browser doesn\'t keep tells nothing', async () => {
+  const old = pendingDraft({ idAt: 1, pending: { id: PID, at: 2 } });
+  const l = mem({ [KEY]: JSON.stringify(old) });
+  const r = rig(l, [], { now: 1 + 40 * 86400000 });
+  r.S.run();
+  await flush();
+  assert.equal(r.posts.length, 0);
+  assert.equal(C.parseDraft(l.getItem(KEY)).told, 'maybe');
+  assert.equal(C.parseDraft(l.getItem(KEY)).pending, undefined);
+  const k = mem({ [KEY]: JSON.stringify(pendingDraft()) });
+  const n = rig(k, [{ status: 200, text: '{"state":"changed"}' }], { noWrite: true });
+  n.S.run();
+  await flush();
+  assert.equal(n.told.length, 0);
+  assert.deepEqual(C.parseDraft(k.getItem(KEY)).pending, { id: PID, at: 2000 });
+});
+
+test('a list\'s toast word for each answer, and the desk\'s words on the card', () => {
+  for (const s of ['sent', 'sent-no-copy', 'maybe', 'changed', 'closed', 'not-sent']) assert.equal(typeof C.TOAST[s], 'string', s);
+  for (const s of ['sent-no-copy', 'maybe', 'changed', 'closed', 'not-sent']) assert.ok(C.TOLD[s].length > 10, s);
+});

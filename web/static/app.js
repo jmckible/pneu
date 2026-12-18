@@ -282,6 +282,7 @@
     var list = tri ? tri.listURL(v) : '/';
     return list === '/' ? homeURL() : list;
   }
+  Pneu.storedView = storedView; // compose.js: the card's way back with no page to name
 
   function openRow() {
     var row = cur(L);
@@ -3326,9 +3327,16 @@
       var a = cur(T);
       if (!a || !a.dataset.msgid || paneBusy()) return;
       // data-msgid is already url.PathEscape'd by the server.
-      location.href = '/reply/' + encodeURIComponent(a.dataset.account || T.root.dataset.account) +
-        '/' + a.dataset.msgid + (all ? '?all=1' : '');
+      openCompose('/reply/' + encodeURIComponent(a.dataset.account || T.root.dataset.account) +
+        '/' + a.dataset.msgid + (all ? '?all=1' : ''));
     };
+  }
+
+  // openCompose goes to compose; on the phone, to its card, which rises
+  // from this page (compose.js openCard).
+  function openCompose(url) {
+    if (touch && Pneu.compose && Pneu.compose.openCard) Pneu.compose.openCard(url);
+    else location.href = url;
   }
 
   // ---- open in Gmail -----------------------------------------------------
@@ -3360,7 +3368,7 @@
   // split's pane counts); a list mixes accounts, so the server picks its first.
   function compose() {
     var acct = T.root && T.root.dataset.account;
-    location.href = '/compose' + (acct ? '?account=' + encodeURIComponent(acct) : '');
+    openCompose('/compose' + (acct ? '?account=' + encodeURIComponent(acct) : ''));
   }
 
   // ---- keys ---------------------------------------------------------------
@@ -4508,9 +4516,23 @@
       es.close();
       if (events === es) events = null;
     },
-    hello: onHello,
+    hello: function (h) {
+      onHello(h);
+      settleDrafts();
+    },
     back: phoneBack,
   }, document.hidden) : null;
+
+  // settleDrafts settles every draft whose send this phone lost sight of
+  // (compose.js, docs/phone-compose.md section 4), at each hello of the
+  // page's stream: the load's, a return's, a reconnect's. A list or a
+  // thread says each answer in a toast that opens the draft.
+  function settleDrafts() {
+    if (!Pneu.compose || !Pneu.compose.settleAll) return;
+    Pneu.compose.settleAll({
+      toast: L.root || T.root ? function (text, kind, action) { flash(text, kind, action); } : null,
+    });
+  }
 
   function openEvents() {
     if (events || !window.EventSource) return;
@@ -4648,6 +4670,7 @@
       } else if (act === 'archive') b.hidden = inView === 'trash' || inView === 'spam';
       else if (act === 'trash') b.hidden = !!tri && !!tri.skip('trash', inView, true);
       else if (act === 'more') b.hidden = !!tri && !touch.threadMore(inView).length;
+      else if (act === 'reply') b.hidden = !cur(T) || !cur(T).dataset.msgid;
       else if (act === 'level') {
         b.hidden = !level;
         b.setAttribute('aria-label', level ? 'Attention: ' + Pneu.attn.NAMES[level] : 'Attention');
@@ -4668,6 +4691,16 @@
     }
     else if (act === 'unread') whenReady(threadUnread)();
     else if (act === 'level') whenReady(function () { attnChoose(null, 'thread'); })();
+    else if (act === 'reply') {
+      // Reply and Reply All, for the message the desk's r answers.
+      touch.sheet({
+        label: 'Reply',
+        title: subjectOf(T.root.querySelector(':scope > h1')),
+        items: touch.replyItems(),
+        pick: function (pick) { reply(pick === 'reply-all')(); },
+        closed: touchReleased,
+      });
+    }
     else if (act === 'more') whenReady(function () {
       touch.sheet({
         label: 'More actions',
@@ -4677,6 +4710,14 @@
       });
     })();
   });
+
+  // A list's compose button (docs/phone-compose.md, section 9): what c
+  // does, the card rising from the list.
+  var writeEl = touch ? document.getElementById('write') : null;
+  if (writeEl) {
+    touch.setIcon(writeEl, 'compose');
+    writeEl.addEventListener('click', compose);
+  }
 
   // The bar's sheets: the views (stations, by touch) and search. A tap on
   // the backdrop closes either; touch.armed holds off the finger that

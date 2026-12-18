@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -811,7 +812,49 @@ func TestPhoneComposePages(t *testing.T) {
 				t.Errorf("%s (navigation %v): %d %q", target, nav, w.Code, w.Header().Get(PolicyHeader))
 			}
 			parseForm(t, w.Body.String())
+			card(t, target, w.Body.String())
 		}
+	}
+	// The desk's compose page is not the card.
+	w := do(fx.s, "GET", "/compose?account=personal", withCookie)
+	if body := w.Body.String(); w.Code != 200 || strings.Contains(body, `class="compose card"`) || !strings.Contains(body, `<main class="compose">`) || !strings.Contains(body, `accept="`) && !strings.Contains(body, `class="picker"`) {
+		t.Errorf("the desk's compose page: %d", w.Code)
+	}
+}
+
+// card checks the phone's compose page is the card (docs/phone-compose.md,
+// section 8): no bar, no strip, no compose button; its top bar's four
+// controls, Send a button and never a submit, so no native submit sends;
+// the folded "Cc/Bcc, From" row; a picker with no accept; fields of the
+// form's own; nothing of the desk's actions.
+func card(t *testing.T, target, body string) {
+	t.Helper()
+	reply := strings.HasPrefix(target, "/reply/")
+	title := "New Message"
+	if reply {
+		title = "Re: Cabin weekend in October?"
+	}
+	for _, want := range []string{
+		`<main class="compose card">`,
+		"<header class=\"top\">\n<button type=\"button\" class=\"cancel\">Cancel</button>\n<h1 class=\"title\">" + title + "</h1>\n<span class=\"acts\"><button type=\"button\" class=\"attach\" aria-label=\"Attach files\"><svg class=\"ico\" data-ico=\"attach\" aria-hidden=\"true\" viewBox=\"0 0 14 14\">",
+		`<button type="button" class="ccbcc-toggle" aria-expanded="false">Cc/Bcc, From: <span class="from-addr">`,
+		`<div class="field cc" hidden>`, `<div class="field bcc" hidden>`, `<div class="field from" hidden>`,
+		`<button type="button" class="send" aria-label="Send" disabled><svg class="ico" data-ico="send" aria-hidden="true" viewBox="0 0 14 14">`,
+		`<input type="file" class="picker" multiple hidden>`,
+		`<div class="fields">`,
+	} {
+		if strings.Count(body, want) != 1 {
+			t.Errorf("%s: the card lacks %s", target, want)
+		}
+	}
+	for _, not := range []string{`id="strip"`, `id="write"`, `id="mini"`, `type="submit"`, `accept=`, `class="discard"`, `class="actions"`, `data-act=`} {
+		if strings.Contains(body, not) {
+			t.Errorf("%s: the card has %s", target, not)
+		}
+	}
+	// Every field is the phone's 16px or more: no field sets its own size.
+	if regexp.MustCompile(`<(input|textarea|select)[^>]*style=`).MatchString(body) {
+		t.Errorf("%s: a field styled inline", target)
 	}
 }
 

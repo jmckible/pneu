@@ -177,8 +177,9 @@ body[data-phone] #erase:active,
 body[data-phone] #ask button:active { background: var(--selection); }
 body[data-phone] main > footer p { margin: 16px 0 0; }
 
-/* The floating controls: the views, search and Sync over the home
-   indicator, the page fading out under them. The list's foot ends above
+/* The floating controls: the views, search, Sync and compose over the
+   home indicator (compose at the bottom right, docs/phone-compose.md
+   section 9), the page fading out under them. The list's foot ends above
    the fade, and the toast above the controls. A sheet open over the page
    has them gone. */
 :root[data-phone] { --control: 48px; --under: calc(var(--float) + var(--control) + 36px); scroll-padding-bottom: var(--under); }
@@ -207,10 +208,11 @@ body[data-phone] #controls button {
 }
 body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
 body[data-phone] #controls #to-views { left: calc(16px + env(safe-area-inset-left)); }
-body[data-phone] #controls #resync { right: calc(16px + env(safe-area-inset-right)); }
+body[data-phone] #controls #resync { right: calc(26px + var(--control) + env(safe-area-inset-right)); }
+body[data-phone] #controls #to-compose { right: calc(16px + env(safe-area-inset-right)); }
 body[data-phone] #controls #to-find {
   left: calc(26px + var(--control) + env(safe-area-inset-left));
-  right: calc(28px + var(--control) + env(safe-area-inset-right));
+  right: calc(36px + 2 * var(--control) + env(safe-area-inset-right));
   justify-content: flex-start;
   gap: 8px;
   width: auto;
@@ -243,25 +245,29 @@ body[data-phone]:not(:has(main[data-sections])) #views .station:has(+ [href="/la
 :root[data-phone] #to-find { view-transition-name: strip; }
 :root[data-phone] #to-views { view-transition-name: views; }
 :root[data-phone] #resync { view-transition-name: resync; }
+:root[data-phone] #to-compose { view-transition-name: compose; }
 :root[data-phone] #status { view-transition-name: toast; }
 :root[data-phone]::view-transition-group(bar),
 :root[data-phone]::view-transition-group(strip),
 :root[data-phone]::view-transition-group(views),
 :root[data-phone]::view-transition-group(resync),
+:root[data-phone]::view-transition-group(compose),
 :root[data-phone]::view-transition-group(toast) { z-index: 2; animation: none; }
 :root[data-phone]::view-transition-old(bar),
 :root[data-phone]::view-transition-old(strip),
 :root[data-phone]::view-transition-old(views),
 :root[data-phone]::view-transition-old(resync),
+:root[data-phone]::view-transition-old(compose),
 :root[data-phone]::view-transition-old(toast) { animation: none; opacity: 0; }
 :root[data-phone]::view-transition-new(bar),
 :root[data-phone]::view-transition-new(strip),
 :root[data-phone]::view-transition-new(views),
 :root[data-phone]::view-transition-new(resync),
+:root[data-phone]::view-transition-new(compose),
 :root[data-phone]::view-transition-new(toast) { animation: none; }
-:root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
-:root[data-phone]:active-view-transition-type(push, pop)::view-transition-old(page),
-:root[data-phone]:active-view-transition-type(push, pop)::view-transition-new(page) {
+:root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
+:root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-old(page),
+:root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-new(page) {
   mix-blend-mode: normal;
   animation-duration: 350ms;
   animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
@@ -277,3 +283,16 @@ body[data-phone]:not(:has(main[data-sections])) #views .station:has(+ [href="/la
 @keyframes page-in { from { transform: translateX(100%); } }
 @keyframes page-out { to { transform: translateX(100%); } }
 @keyframes page-back { from { transform: translateX(-33%); filter: brightness(0.8); } }
+:root[data-phone]:active-view-transition-type(rise, fall)::view-transition-group(page) { z-index: 3; }
+:root[data-phone]:active-view-transition-type(rise)::view-transition-old(page) { animation-name: none; }
+:root[data-phone]:active-view-transition-type(rise)::view-transition-new(page) { animation-name: page-rise; }
+:root[data-phone]:active-view-transition-type(rise)::view-transition-old(bar),
+:root[data-phone]:active-view-transition-type(rise)::view-transition-old(strip),
+:root[data-phone]:active-view-transition-type(rise)::view-transition-old(views),
+:root[data-phone]:active-view-transition-type(rise)::view-transition-old(resync),
+:root[data-phone]:active-view-transition-type(rise)::view-transition-old(compose),
+:root[data-phone]:active-view-transition-type(rise)::view-transition-old(toast) { opacity: 1; }
+:root[data-phone]:active-view-transition-type(fall)::view-transition-old(page) { z-index: 1; animation-name: page-fall; }
+:root[data-phone]:active-view-transition-type(fall)::view-transition-new(page) { animation-name: none; }
+@keyframes page-rise { from { transform: translateY(100vh); } }
+@keyframes page-fall { to { transform: translateY(100vh); } }
