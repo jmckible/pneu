@@ -637,8 +637,14 @@ Not built:
   [docs/phone-compose.md](docs/phone-compose.md) (new message, Reply,
   Reply All and files as iOS Mail's card; a send settled, never resent,
   after iOS suspends it; an identical message refused for 24 hours on
-  both screens), and being built in that order. Unsubscribe on the phone
-  stays off: a mailto unsubscribe is a send it doesn't cover.
+  both screens). Built and running 2026-12-18 (0914ccc): the server
+  (settle, the phone's JSON answers, the duplicate refusal, the long
+  routes' deadlines) and the card (the pending flag and settling,
+  draft writes under one Web Lock, a draft's files in one box), each
+  with three review rounds; the doc's "As built" sections say what
+  holds and which test holds it. What it owes is the owner's trial on
+  the iPhone: that doc's "Verify on the device". Unsubscribe on the
+  phone stays off: a mailto unsubscribe is a send it doesn't cover.
 - **Later,** as above: waiting on a reply, the line of what a message
   wants. Also named in docs/attention.md "Not built": `codex` as a
   backend (the sweep is the inbox pass's Archive all).
@@ -657,6 +663,13 @@ the device is recorded there):
   sick-account notification.
 
 The owner's to decide:
+
+- An unreadable record in the send log (a file that won't parse or
+  lacks a field) makes the log "unsure": every fresh send, desk and
+  phone, is refused until the file is removed by hand; the log names
+  the file. That errs toward never sending twice. The alternative is
+  setting such a file aside automatically, with a warning
+  (docs/phone-compose.md, "Second review fixes" of piece 1).
 
 - Whether `pneu phone confirm` stays. Its number doesn't hold against
   script running in the phone's own origin (docs/phone.md, "Accepting a
