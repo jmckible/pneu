@@ -756,3 +756,95 @@ func TestHolderHealth(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+// A contacts.json the holder refuses fails closed through the book: the
+// workers are cancelled and joined, every account's cache and index
+// deleted, as for an account turned off, and every account is failing
+// until the file is usable again. A refused file at start deletes what a
+// previous run left.
+func TestRefusedDeletesCache(t *testing.T) {
+	r := newRig(t)
+	store := state.Store{Dir: state.Dir(filepath.Join(t.TempDir(), "pneu"))}
+	setClient := func(id string) {
+		t.Helper()
+		l, err := store.Lock(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Unlock()
+		if _, err := l.Update(func(f *state.File) error {
+			f.Project, f.Install, f.Client = "pneu-push-123", "0123456789abcdef", id
+			f.Owner = state.Owner{Sub: "1", Email: "owner@example.com", Refresh: "1//o", Granted: granted}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setClient(r.f.ClientID)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
+	l, err := store.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := l.UpdateContacts(r.f.ClientID, func(cs *state.Contacts) error { cs.Accounts["personal"] = c; return nil })
+	l.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := func(b *Book) *Holder {
+		return New(Options{Store: store, Apply: b.Apply, Health: b.Health, Logf: func(string, ...any) {}})
+	}
+	cache := filepath.Join(r.root, "personal")
+
+	h := holder(r.b)
+	h.Start()
+	r.waitPass("personal")
+	if st := h.State("personal"); st.State != control.ContactsOK {
+		t.Fatalf("start: %+v", st)
+	}
+
+	setClient("999-other.apps.googleusercontent.com")
+	if got, err := h.Reload(cur.Generation, cur.Hash); err != nil || got != control.ReloadMismatch {
+		t.Fatalf("refused: %v %v", got, err)
+	}
+	if n := r.inPass.Load(); n != 0 {
+		t.Fatalf("%d passes running after the refusal", n)
+	}
+	if _, err := os.Lstat(cache); !os.IsNotExist(err) {
+		t.Fatal("a refused file kept the cache")
+	}
+	if _, ok := r.b.Lookup("personal", "ada@example.com"); ok {
+		t.Fatal("a refused file kept the index")
+	}
+	for _, name := range []string{"personal", "work"} {
+		if st := h.State(name); st.State != control.ContactsFailing {
+			t.Fatalf("%s while refused: %+v", name, st)
+		}
+	}
+
+	setClient(r.f.ClientID)
+	if got, err := h.Reload(cur.Generation, cur.Hash); err != nil || got != control.ReloadApplied {
+		t.Fatalf("usable again: %v %v", got, err)
+	}
+	r.waitPass("personal")
+	if st := h.State("personal"); st.State != control.ContactsOK {
+		t.Fatalf("usable again: %+v", st)
+	}
+	if _, err := os.Lstat(cache); err != nil {
+		t.Fatal("no cache after the pass")
+	}
+
+	// The next run starts on a refused file.
+	r.b.Stop()
+	setClient("999-other.apps.googleusercontent.com")
+	b2 := r.book(0)
+	h2 := holder(b2)
+	h2.Start()
+	if _, err := os.Lstat(cache); !os.IsNotExist(err) {
+		t.Fatal("a refused file at start kept the cache")
+	}
+	if st := h2.State("personal"); st.State != control.ContactsFailing {
+		t.Fatalf("refused at start: %+v", st)
+	}
+}
