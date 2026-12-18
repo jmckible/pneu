@@ -50,32 +50,49 @@ asks the server to *settle* this draft as it stands:
 `no-store`; the same URL-encoded fields as `/send`) parses and prepares
 the message exactly as `/send` does, up to the hash, and then, under the
 send log's per-id lock and its `files` lock, the same step as
-`reserve`:
+`reserve`. A form that doesn't prepare (a bad address, say, whose
+refusal the page never saw) still settles, by its id alone: it needs
+only an account of the server's and a `generatedIDRE` id, and its hash
+matches no record (piece 2's review, 7).
 
 | The log holds for the id | Answer |
 |---|---|
 | in flight (`inFlight`) | `{"state":"sending"}` |
-| a record whose account and hash aren't this form's | `{"state":"changed"}` |
+| a record whose account and hash aren't this form's, or any but `rejected` and `closed` for a form that didn't prepare | `{"state":"changed"}` |
 | accepted, this hash | `{"state":"sent","dest":…}` (the record's own; the page takes it only through `tri.threadPath` or as `/`) |
 | accepted-no-local-copy, this hash | `{"state":"sent-no-copy"}` |
 | unknown, or a reservation with no result | `{"state":"maybe"}` |
-| `closed` | `{"state":"closed"}` |
-| nothing, or `rejected` | writes `closed` for the id, answers `{"state":"not-sent","id":"<a new generated id>"}` |
+| `closed` | the record as it is; answers `{"state":"not-sent","id":"<another new id>"}` |
+| nothing, or `rejected` | writes `closed` for the id (its hash `no-form` when the form didn't prepare), answers `{"state":"not-sent","id":"<a new generated id>"}` |
 
 `closed` is a new result: nothing was sent under this id and nothing
 ever will be. `reserve` treats it as a found record, never as free, and
 `/send` answers it 409 "Not sent: this draft was settled; send it again"
-(JSON on the phone: `{"state":"closed"}`). A late original POST that
-reaches `reserve` after the settle is refused there, so exclusion is
-atomic with the reservation, not ordered by anything the page sees. The
-new id is minted by the server (`newMessageID`) and is what the page
-uses from then on; the old one is dead for the record's 30 days, past
-which no request from that page can still be in flight.
+(JSON on the phone: `{"state":"closed"}`, which the page settles). A
+late original POST that reaches `reserve` after the settle is refused
+there, so exclusion is atomic with the reservation, not ordered by
+anything the page sees. The new id is minted by the server
+(`newMessageID`), never by the page, and is what the page uses from
+then on; the old one is dead for the record's 30 days, past which no
+request from that page can still be in flight. A settle of an id
+already closed answers not-sent again with another new id: the page
+that lost the first answer is given one, and nothing is written.
 
-`settle` never sends, never loads the outbox, and holds `files` only for
-its one read and write, `mu` never while taking `files` (the log's order
-is `files` then `mu`; review 10). A log it can't read answers 503 and
-the page treats that as no answer, never as `not-sent`.
+**The draft's files follow the id.** Before a not-sent answers, the
+draft's outbox directory moves from the old id's name to the new one's
+(`Outbox.move`, under the outbox's lock, one `rename`, its use time
+kept), so the manifest's file ids still resolve and the next send finds
+them. The move runs after `files` is released and while the id is
+still held. A move that fails answers 503 `refused` ("pneu couldn't
+move this draft's files."), not terminal: the record stays closed and
+the files where they were, and the next settle answers not-sent with
+another id and tries the move again.
+
+`settle` never sends, never reads the outbox's files, and holds `files`
+only for its one read and write, `mu` never while taking `files` (the
+log's order is `files` then `mu`; review 10). A log it can't read
+answers 503 and the page treats that as no answer, never as
+`not-sent`.
 
 **Old drafts (review 6).** The page never settles a draft whose first
 submit was 29 days ago or more, or is in the future: `sentBlock`
@@ -113,6 +130,11 @@ errors in `internal/client/hostile_test.go` still hold).
 
 `not-sent` means the id was recorded rejected and is free; `refused`
 means nothing was looked up, and the page keeps the id it had (review
+8). A `refused` with a 4xx status is the form's own refusal: nothing
+was reserved, and the card puts the draft back as it was before the
+tap. A `refused` with a 5xx (the log unwritable after a reservation,
+the server stopping) may have left a reservation, so it is not
+terminal: `pending` stays and the draft is settled (piece 2's review,
 8). On the phone a `message_id` that isn't `generatedIDRE` is
 `refused`, never silently replaced. A body that isn't
 `application/x-www-form-urlencoded` is `refused`.
@@ -135,17 +157,29 @@ sessionStorage marker stays the desk's (review 5, 6).
   editable or sendable.
 - **Cleared** only by a settle or a send answer that is terminal:
   `sent` (the draft and the key are deleted), `sent-no-copy`, `maybe`,
-  `changed`, `closed` (the draft stays, with the desk's words, and its
-  id keeps blocking), and `not-sent` (the draft takes the new id,
-  `sent` and `idAt` reset, `pending` gone; the words "Not sent", and the
-  draft is editable). `sending`, `refused`, a transport error, a 503 and
-  a timeout are not terminal.
+  `changed` (the draft stays, with the desk's words, and its id keeps
+  blocking), and `not-sent` (the draft takes the new id, `sent` and
+  `idAt` reset, `pending` gone; the words "Not sent", and the draft is
+  editable). `sending`, `closed` (settled next), `refused`, a transport
+  error, a 503 and a timeout are not terminal; a 4xx `refused` or a
+  `duplicate` answering the card's own send puts the draft back as it
+  was before the tap (section 3).
 - **Applied only if it still matches:** every async result names the
   draft key, the id and the `pending.at` it settled; if the stored draft
   no longer has all three (discarded, sent elsewhere, re-created), the
   result is dropped. Discard while pending is allowed, as on the desk; it
   drops the draft and that id's outbox, and a settle answering after it
   changes nothing.
+- **Written only over the version read** (piece 2's review, 1): every
+  write and deletion of a draft, by any page, is compare-and-write. The
+  draft carries `rev`, which every write moves on by one, and a page
+  writes only while the stored draft's id, `sent`, `idAt`, `pending`
+  and `rev` are still those it last read or wrote. A page that finds
+  them moved writes nothing; a card takes the stored draft, keeping its
+  own edits over it only when the stored draft is neither sent nor
+  pending, and otherwise says the draft changed in another window. A
+  card reconciles on every `storage` event for its key and on each
+  return from hidden.
 
 **Who settles, and when (review 7, 9).** The local inbox's shell may not
 read localStorage (docs/agents/phone.md) and loads no compose code, so
@@ -154,11 +188,14 @@ page. On every online phone page (lists, threads, the card),
 compose.js's phone half looks for pending drafts after the page's stream
 has said hello (resume.js), on the load and on each return from hidden:
 
-- one settle at a time per draft, each request ended at 20 s;
+- one settle at a time per draft, each request ended at 20 s, and at
+  most one ask again waiting;
 - `sending`: again after 2 s while the page is visible, at most 150
-  times in all for that `pending.at` (five minutes, the route's `Wait`),
-  then the draft is told as `maybe` without clearing anything the server
-  might still answer (the next return settles again);
+  posts in all for that id and `pending.at` (five minutes, the route's
+  `Wait`), the cap checked before each post; then the draft is told as
+  `maybe` once, while it is still the draft asked about, without
+  clearing anything the server might still answer. The next return from
+  hidden counts afresh, from its next hello;
 - a transport error, 503 or timeout: nothing changes, and the next
   return or hello tries again;
 - a terminal answer on a list or thread: one toast that opens the draft
@@ -268,12 +305,17 @@ type tokens, fields at 16px or more so iOS doesn't zoom.
 - **Quotes:** a reply keeps the desk's quote, `data-quote-from`'s
   sanitized extraction included; the quote's own insertion doesn't make
   the draft dirty, and none lands once a send has started.
-- **Only a tap sends** (review 15): on the phone the native form submit
-  is prevented, Ctrl/Cmd+Enter doesn't send, and Escape doesn't discard;
-  Send's tap is the one way in.
+- **No keyboard shortcut sends** (review 15): on the phone the native
+  form submit is prevented, Ctrl/Cmd+Enter doesn't send, and Escape
+  doesn't discard. Send itself is a button, and a press of it (a tap,
+  or Enter or Space on it focused) is a deliberate press.
 - **Cancel:** leaves at once if the draft is empty or unchanged since it
-  opened; otherwise the sheet iOS Mail shows: Delete Draft (destructive:
-  the desk's Discard), Save Draft (keeps it, leaves), and Cancel. Leaving
+  opened, storing nothing but an edit still waiting for its save;
+  otherwise the sheet iOS Mail shows: Delete Draft (destructive: the
+  desk's Discard) and Save Draft (keeps it, leaves). The sheet closes
+  by its grabber or a tap on its backdrop, as every bottom sheet of the
+  house's does (`touch.sheet`, whose own Cancel shows only to the
+  keyboard's focus); there is no Cancel row. Leaving
   goes back the way the card came: `history.back()` when this entry's
   state says it came from a phone page, else the last list.
 - **Sending:** the title says Sending…, the fields are inert. Sent:
@@ -580,9 +622,10 @@ The card, the pending flag and settling, and the two entries: sections
 **Taken as written.** `compose.html` draws the `card` template on the
 phone (`Page.Compose`: no bar, no strip, no compose button) and the
 desk's page as it was. compose.js's phone half is pure functions in its
-exported top (`parsePending`, `answer`, `terminal`, `matches`,
-`afterAnswer`, `mintID`, `cardFields`, `persistPending`, `pendingKeys`,
-`draftURL`, `cardBack`, `splitAddress`, `Settler`) and the card's wiring
+exported top (`parsePending`, `answer`, `terminal`, `refusal`,
+`matches`, `afterAnswer`, `stamp`, `putDraft`, `removeDraft`,
+`cardFields`, `persistPending`, `pendingKeys`, `draftURL`, `cardBack`,
+`splitAddress`, `Settler`) and the card's wiring
 in `init`. app.js calls `Pneu.compose.settleAll` from resume.js's
 `hello`, with `flash` for a toast on a list or a thread, opens the card
 through `Pneu.compose.openCard`, draws the list's `#write` and the
@@ -603,19 +646,20 @@ and the shell's own 16-unit paperclip went with them.
   `pending` is set. Its fields are inert then, and a settle on another
   page may have cleared what the save would write back; the stored
   draft is the draft until an answer lands.
-- `refused` and `duplicate` answering the card's own send restore
-  `sent` and `idAt` as they were before the tap and drop `pending`:
-  that send reserved nothing, and keeping `pending` would leave a draft
-  with a bad address inert for good. To a settle they change nothing.
-- `closed` needs a fresh id, and the server mints none on that answer;
-  the card mints one in the server's shape on the old id's host
-  (`mintID`, 128 random bits). With no `crypto` to mint from, the draft
-  stays sent and says maybe.
+- A 4xx `refused` and a `duplicate` answering the card's own send
+  restore `sent` and `idAt` as they were before the tap and drop
+  `pending`: that send reserved nothing, and keeping `pending` would
+  leave a draft with a bad address inert for good. A 5xx `refused`
+  keeps `pending` and is settled. To a settle none of them changes
+  anything.
+- The page mints no id: a `closed` answer to the card's send is
+  settled, and the settle's not-sent carries the server's new id
+  (section 2).
 - A not-sent answer to `/send` itself (the busy 503 included) is
   terminal by its body, as the table says, whatever the status.
-- The 150-ask cap is counted per draft and `pending.at` in the page;
-  a new page counts afresh, so the server's five minutes, not the
-  count, is what really ends `sending`.
+- The 150-ask cap is counted per draft, id and `pending.at` in the
+  page; a new page, and a return from hidden, counts afresh, so the
+  server's five minutes, not the count, is what really ends `sending`.
 - Motion: the tap that opens the card writes `pneu:from` as `{at, card,
   back}`; the card reads it once into its history entry (`cardFrom`),
   so Cancel goes back by `history.back()` only to the page that opened
@@ -640,13 +684,17 @@ and the shell's own 16-unit paperclip went with them.
   four controls, nothing a submit, the folded rows, no `accept`, no
   field styled inline; the desk's page not the card:
   `TestPhoneComposePages`. The desk's pages unchanged: the harness
-  pages and the list goldens (only asset hashes moved).
-- `pending` parsed only as the draft's own id on a sent draft, `told`
-  and `reply` validated: "parseDraft: pending only…"; set and read back
-  or no send: "persistPending…"; answers read: "answer…"; what clears:
-  "terminal…"; what each answer leaves: "afterAnswer…"; the match:
-  "matches…"; the closed id: "mintID…"; the posted form: "cardFields…"
-  (all web/compose.test.js).
+  pages and the list goldens (only asset hashes moved), and the desk's
+  `/compose` and `/reply` bytes, pinned from the build before the card
+  (`TestDeskComposeGolden`, testdata/compose).
+- `pending` parsed only as the draft's own id on a sent draft, `told`,
+  `reply` and `rev` validated: "parseDraft: pending only…"; set and
+  read back or no send: "persistPending…"; the version and its writes:
+  "stamp…", "putDraft and removeDraft…"; answers read: "answer…"; what
+  clears: "terminal…", "refusal…"; what each answer leaves:
+  "afterAnswer…"; the match: "matches…"; the posted form:
+  "cardFields…"; the timings each its own number; the words; `/send`
+  and `/send/settle` each posted in one place (all web/compose.test.js).
 - Settling: one at a time and none while the card's fetch is out;
   `sending` asked again 2 s later only while visible, 150 times then
   maybe with nothing cleared; transport errors, timeouts, 503s,
@@ -664,11 +712,21 @@ and the shell's own 16-unit paperclip went with them.
   reply, suggestions, files, sending, checking, the Cancel sheet, the
   list's button, the strip and its Reply sheet).
 
-**Not held by a test** (browser wiring with no harness): that the card
-inerts while pending and takes an answer only through `took`; that
-Cancel leaves at once for an empty or unchanged draft; the quote never
-landing once a send has started; paste and drop attaching on the card;
-the toast's Open on a list.
+- The card's wiring, compose.js run whole in a vm against a fake DOM,
+  two pages sharing one localStorage with its storage events, fetches
+  answered by hand, a clock, visibility, pagehide and pageshow
+  (web/card.test.js): each rule in "Review fixes" below names its test
+  there. app.js's Reply sheet and its hello are cut out of app.js and
+  run there too; the shell's compose button is web/shell.test.js's.
+- The card's CSS and the list's button: no `!important`, no literal
+  colour, type tokens only, typing fields at 16px or more, the list's
+  foot clearing the button: `TestCardCSS`.
+
+**Not held by a test:** the card's look and motion (the screenshots
+and the device); the `dead` guard on the shell's compose button, whose
+removal changes nothing a test sees, since `go()` refuses once retiring
+too; and `tri.threadPath` in the card's own `took`, which `answer`
+already applies to every `dest` (a test fails with both gone).
 
 **Verify on the device.**
 
@@ -683,3 +741,111 @@ the toast's Open on a list.
   Reduce Motion on; the shell's button going online.
 - Reply and Reply All from the strip's sheet answering the message `r`
   would.
+- The strip at 320pt (an iPhone SE's width) with Reply on it: its
+  buttons come to about 39pt wide; check each still takes a tap
+  cleanly.
+- A list scrolled to its foot: the last row above the compose button
+  (the phoneshot `list-write-bottom` shows it on Chromium).
+
+### Review fixes
+
+Two reviews of the piece, a Codex pass and an independent reviewer,
+with the owner's rulings. Each finding, what was done, and the test
+that holds it (web/card.test.js unless named).
+
+1. **A second card could write a sent draft back unsent.** Every write
+   and deletion is compare-and-write over the version the page last
+   read or wrote (`putDraft`, `removeDraft`, `rev`; section 4); a card
+   reconciles on `storage` and on return. "putDraft and removeDraft…"
+   (compose.test.js); "a stale card never writes over a draft another
+   card has sent…", "a stale page's edits are kept over a draft never
+   submitted…", "a card open beside another takes each of its
+   writes…", "a card that missed the writes while hidden…".
+2. **A list winning the settle left the card inert.** The same
+   reconcile. "a list that settles first…".
+3. **A hidden send stuck on Sending….** A terminal answer from a settle
+   retires the card's own fetch, whose late answer is nobody's. "a
+   hidden send settled by the card's own hello…", "a list that settles
+   first…".
+4. **A restored From not shown.** `take` redraws the folded address. "a
+   restored From is what the folded row says…".
+5. **A new id stranded the draft's files.** The server moves the
+   draft's outbox to the new id before not-sent answers; a failed move
+   is a 503; a closed id settles to not-sent again; the page mints no
+   id and redraws thumbnails and asks the new outbox what it holds.
+   `TestSendLogSettle`, `TestPhoneSettle`, `TestOutboxMove`; "a
+   not-sent's new id: the chips' thumbnails…", "the card's own send
+   answered closed is settled…".
+6. **Discard could bring the draft back.** Discard retires the send,
+   zeroes the save timer, and nothing writes the draft again. "Delete
+   Draft while the send is out…".
+7. **A lost validation refusal locked the draft.** Settle closes an id
+   without a valid form (section 2). `TestSendLogSettle`'s no-form
+   cases, `TestPhoneSettle`'s unprepared form.
+8. **A 503 refused was taken as a refusal.** Only a 4xx is (section 3).
+   "refusal…" (compose.test.js); "the card's own send refused: a 4xx
+   puts the draft back…; a 503 keeps it pending…".
+9. **Back from the cache after Cancel, a dead card.** A persisted
+   pageshow resets leaving, retires a send that was out and retakes
+   the stored draft. "Cancel, then back from the cache…".
+10. **The retry cap and the stale answer bypassed.** One ask again
+    waiting per draft, the cap before each post, its maybe told once
+    and only for the draft asked about, a return counting afresh.
+    "Settler: sending is asked again…", "Settler: the 150th sending is
+    maybe at once…", "Settler: the cap's maybe is told only while…"
+    (compose.test.js); "sending is asked again every 2 s with hellos
+    between…".
+11. **Removing the last uploading file left Send off.** "removing the
+    file still uploading lets Send go again".
+12. **A late quote after a send.** The first try ends quote work for
+    good. "a slow quote never lands once a send has been tried…".
+13. **Enter or Space on a focused Send.** No change: a deliberate press;
+    section 8 says "no keyboard shortcut sends". "only Send's tap
+    sends…" holds the shortcuts.
+14. to 17. **Tests that passed wrong code.** The real fetch adapters:
+    "the send's fetch…", "the settle's fetch…"; 150, 2 s and 20 s each
+    asserted alone with hellos between and an abort then a return;
+    restoring a submitted draft, twice: "a submitted draft reopens as
+    sent under its id…"; the id-only change: "Settler: an answer is
+    taken only while…"; the toast's words: "a list's toast for each
+    answer, in its words…"; the shell's button: "compose goes online to
+    /compose…", "compose's tap ends a pull" (shell.test.js).
+- **The desk's `#sent` handler ran on the phone.** It is the desk's
+  alone. "a #sent on the phone is nobody's…".
+- **Cancel on an untouched reply stored a draft** (the fetched quote
+  made it differ from the server's). It stores none. "Cancel on an
+  untouched reply whose quote came by fetch…".
+- **The card didn't refuse a bar.** `TestPhoneComposePages`'s card()
+  refuses `id="bar"`.
+- **The toast's Open from a key with dot segments.** `draftURL` refuses
+  them and `openCard` goes only to a card's path on this origin.
+  "parseKey and draftURL…" (compose.test.js); "openCard goes only to a
+  card's path…".
+- **The strip at 320pt; Cancel from the shell's card.** No change: the
+  first is in "Verify on the device", the second lands on the last
+  online list as designed.
+- **The rules no test held.** Native submit, Ctrl/Cmd+Enter, Escape:
+  "only Send's tap sends…"; no send before the pending write: "no send
+  unless the draft with pending is stored first…"; no save while
+  pending: "a card whose draft is pending opens inert…"; the fetch's
+  redirect and Accept: "the send's fetch…"; an answer only for the
+  draft sent: "an answer to the card's send is taken only while…", "a
+  send that doesn't say, over a draft another page has settled…"; the
+  busy wiring and inert fields: "while the send is out the card is
+  Sending…"; the thread a sent card goes to and the way back: "sent:
+  the thread the answer names…", "Cancel goes back by history only…";
+  settling from every hello and only on the phone: "every hello of an
+  online page's stream settles…", "settling is the phone's…"; the quote:
+  12; paste and drop: "a pasted or dropped file on the card is
+  attached…"; Reply against Reply All: "the strip's Reply sheet…"
+  (app.js's sheet is now the named `replySheet`); the shell's button
+  and its handoff: "compose goes online to /compose…"; the desk's
+  compose bytes: `TestDeskComposeGolden`; the CSS: `TestCardCSS`.
+- **The list's button over a row.** Scrolled to its foot the last row
+  clears it: `#panes` keeps the floating controls' room
+  (`TestCardCSS`, and the `list-write-bottom` shot). At rest it floats
+  over the rows, as a floating button does.
+- **The Cancel sheet has no Cancel row.** The house's sheets close by
+  the backdrop or the grabber; section 8 says so.
+- A lost edit while the stored draft is pending is said in a toast, the
+  card's alert saying Checking then; otherwise in the alert.

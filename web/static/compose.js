@@ -207,7 +207,46 @@
     var r = v.reply;
     if (r && typeof r === 'object' && typeof r.inReplyTo === 'string' && typeof r.references === 'string') v.reply = { inReplyTo: r.inReplyTo, references: r.references };
     else delete v.reply;
+    if (!(Number.isSafeInteger(v.rev) && v.rev > 0)) delete v.rev;
     return v;
+  }
+
+  // ---- writing a draft: only over the version this page last had ----------
+  // Two pages can hold one draft (two cards, a card and a list settling
+  // it). Every write and deletion of a draft is compare-and-write: the
+  // page re-reads the stored draft and writes only if it is still the
+  // version the page last read or wrote, by its stamp (its id, sent, idAt,
+  // pending and rev, which every write moves on by one). On a mismatch
+  // nothing is written and the page reconciles with what is stored: a
+  // stale page never turns a sent draft back into an unsent one.
+
+  // stamp names a stored draft's version ('' for none).
+  function stamp(d) {
+    if (!d) return '';
+    return JSON.stringify([d.id || '', d.sent === true, typeof d.idAt === 'number' ? d.idAt : null, d.pending ? [d.pending.id, d.pending.at] : null, d.rev || 0]);
+  }
+
+  // putDraft stores next under key if the stored draft is still base's,
+  // with the next rev, and reads it back: {ok: kept, moved: the stored
+  // draft isn't base's (nothing written), draft: the stored one now, as
+  // parsed}.
+  function putDraft(local, key, base, next) {
+    var cur;
+    try { cur = parseDraft(local.getItem(key)); } catch (e) { return { ok: false, moved: false, draft: null }; }
+    if (stamp(cur) !== base) return { ok: false, moved: true, draft: cur };
+    var n = Object.assign({}, next, { rev: (cur && cur.rev || 0) + 1 });
+    if (!saveDraft(local, key, n)) return { ok: false, moved: false, draft: cur };
+    return { ok: true, moved: false, draft: parseDraft(JSON.stringify(n)) };
+  }
+
+  // removeDraft deletes key's draft if it is still base's: {ok, moved,
+  // draft} as putDraft's.
+  function removeDraft(local, key, base) {
+    var cur;
+    try { cur = parseDraft(local.getItem(key)); } catch (e) { return { ok: false, moved: false, draft: null }; }
+    if (stamp(cur) !== base) return { ok: false, moved: true, draft: cur };
+    try { local.removeItem(key); } catch (e) { return { ok: false, moved: false, draft: cur }; }
+    return { ok: true, moved: false, draft: null };
   }
 
   // draftID is the stored draft's id, or null when the page's fresh id
@@ -296,18 +335,21 @@
     return warn;
   }
 
-  // persistForSend stores draft (with its id) in local, reads it back, and
-  // only then leaves the marker, with a second copy of id and idAt, in session.
-  // False when local storage didn't keep the id: the send must not go,
-  // or a reopened draft would send again under a new id.
-  function persistForSend(local, session, key, draft) {
+  // persistForSend stores draft (with its id) in local over base's version
+  // (putDraft), reads it back, and only then leaves the marker, with a
+  // second copy of id and idAt, in session. {ok, moved, draft} as
+  // putDraft's, ok false when local storage didn't keep the id: the send
+  // must not go, or a reopened draft would send again under a new id.
+  function persistForSend(local, session, key, draft, base) {
+    var r = { ok: false, moved: false, draft: null };
     try {
-      local.setItem(key, JSON.stringify(draft));
+      r = putDraft(local, key, base, draft);
+      if (!r.ok) return r;
       var back = parseDraft(local.getItem(key));
-      if (!back || back.id !== draft.id || !back.sent) return false;
-    } catch (e) { return false; }
+      if (!back || back.id !== draft.id || !back.sent) { r.ok = false; return r; }
+    } catch (e) { r.ok = false; return r; }
     try { session.setItem(SENDING_KEY, JSON.stringify({ key: key, id: draft.id, at: draft.idAt })); } catch (e) { /* the second copy only */ }
-    return true;
+    return r;
   }
 
   // capDrafts trims the stored drafts to DRAFT_CAP, oldest first, never
@@ -327,10 +369,10 @@
 
   // submitDraft is the submit handler's storage work: trim first, then
   // persist and read back, so nothing runs after the check that could
-  // undo it. False: don't send.
-  function submitDraft(local, session, key, draft) {
+  // undo it. persistForSend's answer; not ok: don't send.
+  function submitDraft(local, session, key, draft, base) {
     try { capDrafts(local, key); } catch (e) { /* the persist below decides */ }
-    return persistForSend(local, session, key, draft);
+    return persistForSend(local, session, key, draft, base);
   }
 
   function sameFields(a, b) {
@@ -621,15 +663,21 @@
     return { drop: null, clear: false, id: marker.id || null };
   }
 
-  // discardDraft drops key's draft, and the pending-send marker when it is
-  // this draft's: left, the next draft under key would take the discarded
-  // id back from it (settle).
-  function discardDraft(local, session, key) {
-    try { local.removeItem(key); } catch (e) { /* nothing kept */ }
+  // discardDraft drops key's draft while it is still base's version
+  // (removeDraft, defined with the phone's writes below), and then the
+  // pending-send marker when it is this draft's: left, the next draft
+  // under key would take the discarded id back from it (settle). Returns
+  // removeDraft's {ok, moved, draft}; a draft another page has changed
+  // since (moved) is left, with its marker.
+  function discardDraft(local, session, key, base) {
+    var r = { ok: false, moved: false, draft: null };
+    try { r = removeDraft(local, key, base); } catch (e) { /* nothing kept */ }
+    if (r.moved) return r;
     try {
       var m = parseMarker(session.getItem(SENDING_KEY));
       if (m && m.key === key) session.removeItem(SENDING_KEY);
     } catch (e) { /* nothing kept */ }
+    return r;
   }
 
   // ---- the phone's send (docs/phone-compose.md, sections 2 to 4) ----------
@@ -650,39 +698,52 @@
 
   // TOLD: the terminal states a draft keeps, each with the desk's words
   // (compose.go's msg*; the card's alert), and what a list's toast says.
+  // closed isn't one: /send answers it for an id a settle closed, and the
+  // page settles, which answers not-sent with the id to go on with.
   var TOLD = {
     'sent-no-copy': 'Sent, but the local copy failed; check Sent in Gmail before retrying.',
     maybe: 'May have been sent: check Sent in Gmail. pneu won’t send this draft again; to send it anyway, copy the text, discard the draft and start again.',
     changed: 'This draft was already sent, or may have been, with different content: check Sent in Gmail.',
-    closed: 'Not sent: this draft was settled; send it again.',
     'not-sent': 'Not sent: nothing went out. Send it again when you’re ready.',
   };
   var TOAST = {
-    sent: 'Sent', 'sent-no-copy': 'Sent, but no local copy', maybe: 'May have been sent', changed: 'Not sent again', closed: 'Not sent', 'not-sent': 'Not sent',
+    sent: 'Sent', 'sent-no-copy': 'Sent, but no local copy', maybe: 'May have been sent', changed: 'Not sent again', 'not-sent': 'Not sent',
   };
   var STATES = ['sent', 'sent-no-copy', 'maybe', 'changed', 'closed', 'not-sent', 'sending', 'duplicate', 'refused'];
   var CHECKING = 'Checking whether this was sent…';
+  // CHANGED is what a card says when another page's write of its draft
+  // took the place of edits it hadn't stored.
+  var CHANGED = 'This draft changed in another window: this is what was saved there.';
 
   function parsePending(v) {
     return v && typeof v === 'object' && typeof v.id === 'string' && ID_RE.test(v.id) && typeof v.at === 'number' && isFinite(v.at) ? { id: v.id, at: v.at } : null;
   }
 
-  // terminal: an answer that clears pending. sending, refused, and no
-  // answer at all don't.
+  // terminal: an answer that clears pending. sending, closed, refused, and
+  // no answer at all don't.
   function terminal(state) { return state === 'sent' || Object.prototype.hasOwnProperty.call(TOLD, state); }
 
-  // answer reads a /send or /send/settle answer: {state, dest, error, at,
-  // id}, state '' for anything that isn't one (a transport error's, a
-  // guard's page, a 503 with no body). dest is the server's, taken only as
-  // a thread path; id only as a pneu id.
+  // answer reads a /send or /send/settle answer: {state, status, dest,
+  // error, at, id}, state '' for anything that isn't one (a transport
+  // error's, a guard's page, a 503 with no body). dest is the server's,
+  // taken only as a thread path; id only as a pneu id.
   function answer(status, text) {
     var v = null;
     try { v = JSON.parse(text); } catch (e) { v = null; }
     if (!v || typeof v !== 'object' || STATES.indexOf(v.state) < 0 || typeof status !== 'number') return { state: '' };
-    var a = { state: v.state, dest: '', error: typeof v.error === 'string' ? v.error : '', at: typeof v.at === 'number' ? v.at : 0, id: '' };
+    var a = { state: v.state, status: status, dest: '', error: typeof v.error === 'string' ? v.error : '', at: typeof v.at === 'number' ? v.at : 0, id: '' };
     if (a.state === 'sent' && tri) a.dest = tri.threadPath(v.dest) || '';
     if (a.state === 'not-sent' && typeof v.id === 'string' && ID_RE.test(v.id)) a.id = v.id;
     return a;
+  }
+
+  // refusal: the card's own send was refused before anything was
+  // reserved, by what the form said (a 4xx refused, or a duplicate). A
+  // refused 503 (the log, the server stopping, a rejection it couldn't
+  // record) isn't: the id may still be reserved, so pending stays and the
+  // draft is settled.
+  function refusal(a) {
+    return a.state === 'duplicate' || a.state === 'refused' && a.status >= 400 && a.status < 500;
   }
 
   // matches: the stored draft d is still the one asked for, ref {id, at}.
@@ -690,18 +751,10 @@
     return !!(d && d.pending && ref && d.id === ref.id && d.pending.id === ref.id && d.pending.at === ref.at);
   }
 
-  // mintID is a fresh id for a draft whose id is closed: the server's
-  // shape, its own host.
-  function mintID(old, hex) {
-    var at = String(old).indexOf('@');
-    var id = '<' + hex + (at > 0 ? String(old).slice(at) : '@pneu.localhost>');
-    return ID_RE.test(id) ? id : null;
-  }
-
   // afterAnswer is the stored draft d once answer a is taken (a terminal
-  // one, or on the send's own path refused or duplicate): {draft: what to
-  // store, or null to delete it (sent), words: what the card says}. c is
-  // {now, mint(id) → a fresh id, prev: {sent, idAt} before this send}.
+  // one, or on the send's own path a refusal): {draft: what to store, or
+  // null to delete it (sent), words: what the card says}. c is {now, prev:
+  // {sent, idAt} before this send}.
   function afterAnswer(d, a, c) {
     if (a.state === 'sent') return { draft: null, words: '' };
     var n = JSON.parse(JSON.stringify(d));
@@ -712,18 +765,16 @@
         // Gmail may have it: the id keeps answering from its record.
         n.told = a.state;
         return { draft: n, words: TOLD[a.state] };
-      case 'not-sent': case 'closed':
-        // Nothing went out under the id. not-sent's id is free, or the
-        // settle's answer names the one to go on with; a closed one is
-        // closed for good, so the draft takes a fresh one.
-        var id = a.state === 'not-sent' ? a.id || d.id : c.mint(d.id);
-        if (!id) return { draft: n, words: TOLD.maybe }; // no fresh id: never resent
-        n.id = id;
+      case 'not-sent':
+        // Nothing went out under the id: /send's rejected id is free, and
+        // a settle's answer names the one to go on with (the server has
+        // moved the draft's files there).
+        n.id = a.id || d.id;
         n.idAt = c.now;
         n.sent = false;
         n.told = a.state;
         return { draft: n, words: a.error || TOLD[a.state] };
-      default: // refused, duplicate: this send reserved nothing
+      default: // a refusal: this send reserved nothing
         n.sent = !!(c.prev && c.prev.sent);
         n.idAt = c.prev && typeof c.prev.idAt === 'number' ? c.prev.idAt : n.idAt;
         return { draft: n, words: a.error || 'Not sent.' };
@@ -741,7 +792,8 @@
   // under its account.
   function draftURL(key) {
     var k = parseKey(key);
-    if (!k) return '';
+    // A dot segment would resolve to another path than the card's.
+    if (!k || /^\.\.?$/.test(k.account) || /^\.\.?$/.test(k.msgid)) return '';
     return k.kind === 'reply' ? '/reply/' + encodeURIComponent(k.account) + '/' + encodeURIComponent(k.msgid) : '/compose?account=' + encodeURIComponent(k.account);
   }
 
@@ -762,16 +814,20 @@
     ];
   }
 
-  // persistPending stores draft, pending and all, and reads it back: false
-  // when the browser didn't keep it, and the send must not go. The desk's
-  // sessionStorage marker is the desk's.
-  function persistPending(local, key, draft) {
-    try { capDrafts(local, key); } catch (e) { /* the store below decides */ }
-    try {
-      local.setItem(key, JSON.stringify(draft));
-      var back = parseDraft(local.getItem(key));
-      return !!(back && back.sent && draft.pending && matches(back, draft.pending));
-    } catch (e) { return false; }
+  // persistPending stores draft, pending and all, over base's version
+  // (putDraft), and reads it back: {ok, moved, draft} as putDraft's, ok
+  // false when the browser didn't keep it or it isn't this pending, and
+  // then the send must not go. The desk's sessionStorage marker is the
+  // desk's.
+  function persistPending(local, key, base, draft) {
+    if (!draft.pending) return { ok: false, moved: false, draft: null };
+    var r = putDraft(local, key, base, draft);
+    if (r.ok) {
+      var back = null;
+      try { back = parseDraft(local.getItem(key)); } catch (e) { back = null; }
+      r.ok = !!(back && back.sent && matches(back, draft.pending) && stamp(back) === stamp(r.draft));
+    }
+    return r;
   }
 
   // pendingKeys is every stored draft with a send to settle.
@@ -811,54 +867,83 @@
   // Settler settles the stored drafts with pending (section 4), with io:
   //   keys()          the keys of drafts with pending
   //   read(key)       the stored draft, parsed, or null
-  //   write(key, d)   stores d, false when it wasn't kept; remove(key)
+  //   write(key, d, base)  stores d over base's version (putDraft): the
+  //                   draft stored, or null when it wasn't
+  //   remove(key, base)    deletes it if still base's: true when it did
   //   post(fields)    POST /send/settle: a promise of {status, text},
   //                   rejected on a transport error or past SETTLE_MS
-  //   later(f, ms), visible(), now(), mint(id)
+  //   later(f, ms), visible(), now()
   //   busy(key)       the card's own send for key is out and in sight
   //   told(key, a, res, d)   a terminal answer taken (res as afterAnswer,
-  //                   d the draft it was asked for), or a maybe told
-  //                   without clearing anything (res null)
-  // One settle at a time per draft. sending is asked again AGAIN_MS later
-  // while the page shows, AGAIN_MAX times for one pending.at, then told as
-  // maybe; a transport error or no answer changes nothing until the next
-  // run (a hello, a return). A draft past sentBlock is maybe without
-  // asking. Nothing here posts /send.
+  //                   its draft as stored; d the draft it was asked for),
+  //                   or the cap's maybe told without clearing anything
+  //                   (res null)
+  // One settle at a time per draft, and none while an ask again is
+  // waiting: a hello meanwhile starts nothing. sending is asked again
+  // AGAIN_MS later while the page shows, and at most AGAIN_MAX times for
+  // one id and pending.at, counted before each post; past that the draft
+  // is told maybe once, while the stored draft is still the one asked
+  // about, and asked no more until the page comes back from hidden
+  // (returned), which counts afresh. A transport error or no answer
+  // changes nothing until the next run (a hello, a return). A draft past
+  // sentBlock is maybe without asking. Nothing here posts /send.
   function Settler(io) {
     this.io = io;
     this.out = Object.create(null);   // key → a settle is out
-    this.tries = Object.create(null); // key → {at: pending.at, n}
+    this.wait = Object.create(null);  // key → an ask again is scheduled
+    this.tries = Object.create(null); // key → {id, at, n: posted, told: the cap's maybe said}
   }
   Settler.prototype.run = function () {
     var self = this;
     this.io.keys().forEach(function (k) { self.one(k); });
   };
+  // returned: the page is back from hidden; a draft past the cap is asked
+  // afresh at the next run.
+  Settler.prototype.returned = function () {
+    for (var k in this.tries) if (this.tries[k].n >= AGAIN_MAX) delete this.tries[k];
+  };
   Settler.prototype.one = function (key) {
     var io = this.io, self = this;
-    if (this.out[key] || io.busy(key)) return;
+    if (this.out[key] || this.wait[key] || io.busy(key)) return;
     var d = io.read(key);
     if (!d || !d.pending) return;
-    var ref = { id: d.pending.id, at: d.pending.at };
-    if (sentBlock(d.sent, d.idAt, io.now())) { this.take(key, ref, { state: 'maybe' }, d); return; }
+    var ref = { id: d.pending.id, at: d.pending.at }, base = stamp(d);
+    if (sentBlock(d.sent, d.idAt, io.now())) { this.take(key, ref, base, { state: 'maybe' }, d); return; }
     var t = this.tries[key];
-    if (!t || t.at !== ref.at) t = this.tries[key] = { at: ref.at, n: 0 };
+    if (!t || t.id !== ref.id || t.at !== ref.at) t = this.tries[key] = { id: ref.id, at: ref.at, n: 0, told: false };
+    if (t.n >= AGAIN_MAX) {
+      // d is the stored draft, just read: the one the asks were about.
+      if (!t.told) { t.told = true; io.told(key, { state: 'maybe' }, null, d); }
+      return;
+    }
+    t.n++;
     this.out[key] = true;
     io.post(cardFields(key, d)).then(function (r) {
       self.out[key] = false;
       var a = answer(r && r.status, r && r.text);
-      if (terminal(a.state)) { self.take(key, ref, a, d); return; }
+      if (terminal(a.state)) { self.take(key, ref, base, a, d); return; }
       if (a.state !== 'sending') return;
-      if (++t.n >= AGAIN_MAX) { io.told(key, { state: 'maybe' }, null, d); return; }
-      if (io.visible()) io.later(function () { if (io.visible()) self.one(key); }, AGAIN_MS);
+      if (t.n >= AGAIN_MAX) { self.one(key); return; } // the cap: maybe, if still this draft
+      if (!io.visible()) return;
+      self.wait[key] = true;
+      io.later(function () {
+        self.wait[key] = false;
+        if (io.visible()) self.one(key);
+      }, AGAIN_MS);
     }, function () { self.out[key] = false; });
   };
-  // take applies terminal answer a to key's draft, if it is still the one
-  // asked for.
-  Settler.prototype.take = function (key, ref, a, asked) {
+  // take applies terminal answer a to key's draft, if it is still the
+  // send asked about; the write is over base, the version asked about,
+  // or nothing.
+  Settler.prototype.take = function (key, ref, base, a, asked) {
     var io = this.io, cur = io.read(key);
     if (!matches(cur, ref)) return;
-    var res = afterAnswer(cur, a, { now: io.now(), mint: io.mint, prev: null });
-    if (res.draft) { if (!io.write(key, res.draft)) return; } else io.remove(key);
+    var res = afterAnswer(cur, a, { now: io.now(), prev: null });
+    if (res.draft) {
+      var stored = io.write(key, res.draft, base);
+      if (!stored) return;
+      res.draft = stored;
+    } else if (!io.remove(key, base)) return;
     delete this.tries[key];
     io.told(key, a, res, asked);
   };
@@ -872,7 +957,8 @@
     parseMarker: parseMarker, settle: settle, discardDraft: discardDraft, SENDING_KEY: SENDING_KEY,
     DRAFT_PREFIX: DRAFT_PREFIX, DRAFT_CAP: DRAFT_CAP, FIELDS: FIELDS,
     SETTLE_MS: SETTLE_MS, AGAIN_MS: AGAIN_MS, AGAIN_MAX: AGAIN_MAX, TOLD: TOLD, TOAST: TOAST, CHECKING: CHECKING,
-    parsePending: parsePending, terminal: terminal, answer: answer, matches: matches, mintID: mintID, afterAnswer: afterAnswer,
+    parsePending: parsePending, terminal: terminal, answer: answer, refusal: refusal, matches: matches, afterAnswer: afterAnswer,
+    stamp: stamp, putDraft: putDraft, removeDraft: removeDraft,
     parseKey: parseKey, draftURL: draftURL, cardFields: cardFields, persistPending: persistPending,
     pendingKeys: pendingKeys, cardBack: cardBack, splitAddress: splitAddress, Settler: Settler,
   };
@@ -901,13 +987,6 @@
   var FROM_KEY = 'pneu:from';      // a tap's handoff (touch.js), here the card's
   var POP_KEY = 'pneu:pop';        // a page's record for the next, here the card's fall
 
-  function mint(old) {
-    var b = new Uint8Array(16), hex = '';
-    try { window.crypto.getRandomValues(b); } catch (e) { return null; }
-    for (var i = 0; i < b.length; i++) hex += (b[i] < 16 ? '0' : '') + b[i].toString(16);
-    return mintID(old, hex);
-  }
-
   // postForm posts fields URL-encoded and asks for JSON: {status, text},
   // rejected on a transport error, a redirect, or past ms (0: none).
   function postForm(url, fields, ms) {
@@ -926,13 +1005,18 @@
     settler = new Settler({
       keys: function () { return local(pendingKeys) || []; },
       read: function (k) { return parseDraft(local(function (s) { return s.getItem(k); })); },
-      write: function (k, d) { return local(function (s) { return saveDraft(s, k, d); }) === true; },
-      remove: function (k) { local(function (s) { s.removeItem(k); }); },
+      write: function (k, d, base) {
+        var r = local(function (s) { return putDraft(s, k, base, d); });
+        return r && r.ok ? r.draft : null;
+      },
+      remove: function (k, base) {
+        var r = local(function (s) { return removeDraft(s, k, base); });
+        return !!(r && r.ok);
+      },
       post: function (fields) { return postForm('/send/settle', fields, SETTLE_MS); },
       later: function (f, ms) { return setTimeout(f, ms); },
       visible: function () { return document.visibilityState === 'visible'; },
       now: Date.now,
-      mint: mint,
       busy: function (k) { return !!(cards[k] && cards[k].busy()); },
       told: function (k, a, res, d) {
         if (cards[k]) cards[k].told(a, res);
@@ -949,6 +1033,13 @@
     toastFn = opts && opts.toast || null;
     theSettler().run();
   }
+  // A return from hidden asks a draft past the cap afresh, at the hello
+  // that follows it.
+  if (phone) {
+    document.addEventListener('visibilitychange', function () {
+      if (settler && document.visibilityState === 'visible') settler.returned();
+    });
+  }
 
   function toast(key, a, d) {
     if (!toastFn) return;
@@ -959,17 +1050,24 @@
   }
 
   // openCard goes to the card at url, leaving the handoff it rises by and
-  // goes back by (touch.js revealType, cardBack).
+  // goes back by (touch.js revealType, cardBack): only to a card's path on
+  // this origin, as resolved, whatever a stored key made of it.
   function openCard(url) {
-    session(function (s) { s.setItem(FROM_KEY, JSON.stringify({ at: Date.now(), card: url, back: location.pathname + location.search })); });
-    location.href = url;
+    var t = root.Pneu && root.Pneu.touch, u = null;
+    try { u = new URL(url, location.href); } catch (e) { return; }
+    if (!t || u.origin !== location.origin || !t.cardPath(u.pathname)) return;
+    var to = u.pathname + u.search;
+    session(function (s) { s.setItem(FROM_KEY, JSON.stringify({ at: Date.now(), card: to, back: location.pathname + location.search })); });
+    location.href = to;
   }
 
   C.settleAll = settleAll;
   C.openCard = openCard;
 
   // The send's redirect: runs now, from <head>, before app.js reads the URL.
-  if (location.hash === '#sent') {
+  // The desk's alone: the phone sends by fetch, and a #sent there is
+  // nobody's.
+  if (!phone && location.hash === '#sent') {
     history.replaceState(history.state, '', location.pathname + location.search);
     apply(settle(pendingSend(), { sent: true }));
     // app.js's stored flash (its FLASH_KEY), shown when it loads just after.
@@ -996,7 +1094,10 @@
     var capped = '';    // the settle gave up asking: maybe, said without clearing anything
     var sendOut = null; // the card's own send, out: {ref, hid: the page has been hidden since}
     var leaving = false;
+    var discarded = false; // nothing writes this draft again
+    var quoteDead = false; // a send has been tried: no quote lands
     var opened = null;  // the draft as the card opened, for Cancel's "unchanged"
+    var fromAddr = card ? form.querySelector('.from-addr') : null;
 
     function flash(text, kind) { if (Pneu.flash) Pneu.flash(text, kind); }
     // Under a modal dialog the form is inert: its body can't take the focus,
@@ -1030,6 +1131,8 @@
     var picker = form.querySelector('input.picker');
     var fromEl = form.querySelector('select[name=account]:not([disabled])');
     var had = false; // this page's draft is in storage, as far as it knows
+    var base = '';   // the stored draft's version (stamp) this page last read or wrote
+    var dirty = false; // the fields were edited since the page last read or wrote the draft
     var following = false; // back from the cache and not edited since
     var note; // how the draft's files are stored (noteSave)
     var reading = []; // the drops and pastes whose first bytes are still being read (takeIn)
@@ -1059,16 +1162,23 @@
       return v;
     }
 
+    // save stores the draft as the page has it, over the version this page
+    // last read or wrote (putDraft): one another page has changed since is
+    // reconciled with, never written over.
     function save() {
       clearTimeout(saveTimer);
+      saveTimer = 0;
       // While the card's draft is checked the stored one, pending and all,
       // is the draft: nothing here can change, and a settle elsewhere may
-      // have cleared what this page would write back.
-      if (submitting || pending) return;
+      // have cleared what this page would write back. A discarded draft is
+      // never written again.
+      if (discarded || submitting || pending) return;
       following = false;
-      var v = current();
+      var v = current(), r;
       if (sameFields(v, server()) && !hadError && !sent) {
-        store(function (s) { s.removeItem(key); });
+        r = store(function (s) { return removeDraft(s, key, base); });
+        if (r && r.moved) { reconcile(); return; }
+        if (r && r.ok) { base = ''; dirty = false; }
         had = false;
         noteSave(note, filesJSON(v.files), true);
         return;
@@ -1076,12 +1186,47 @@
       v.at = Date.now();
       if (idEl && idEl.value) { v.id = idEl.value; v.idAt = idAt; }
       v.sent = sent;
-      var kept = store(function (s) { return saveDraft(s, key, v); }) === true;
-      if (kept) had = true;
+      r = store(function (s) { return putDraft(s, key, base, v); });
+      if (r && r.moved) { reconcile(); return; }
+      var kept = !!(r && r.ok);
+      if (kept) { had = true; base = stamp(r.draft); dirty = false; }
       if (noteSave(note, filesJSON(v.files), kept)) flash('This draft isn’t saved: the browser didn’t store it. Keep this window open, and free some browser storage to send.', 'error');
     }
 
-    function saveSoon() { following = false; clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); }
+    function saveSoon() { following = false; dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); }
+
+    // reconcile takes what another page did to this draft, when the stored
+    // draft is no longer the version this page last read or wrote. A page
+    // whose fields were edited since keeps them over a stored draft that
+    // was never submitted, writing them over it; otherwise it takes the
+    // stored draft, saying so when its own edits are gone. A send of the
+    // card's own whose draft has moved on is retired.
+    function reconcile() {
+      if (leaving || discarded) return;
+      var d = parseDraft(store(function (s) { return s.getItem(key); }));
+      if (stamp(d) === base) return;
+      if (d && dirty && !d.sent && !d.pending && !submitting) {
+        base = stamp(d);
+        var id = draftID(d, Date.now());
+        if (idEl && id) { idEl.value = id; idAt = d.idAt; }
+        sent = false;
+        save();
+        return;
+      }
+      var lost = dirty;
+      if (!retake() || !lost) return;
+      // The alert says Checking while the stored draft is pending: then
+      // it is the toast that says why the edits are gone.
+      if (pending) flash(CHANGED, 'error');
+      else say(CHANGED);
+    }
+
+    // retire drops the card's own send: its answer, whenever it comes, is
+    // for nobody (sendDone), and the card is no longer sending.
+    function retire() {
+      sendOut = null;
+      submitting = false;
+    }
 
     // take puts the stored draft on the page (takeDraft), at load and, with
     // back, on a return from the back-forward cache. False: the page is done.
@@ -1099,6 +1244,9 @@
       idAt = t.idAt;
       sent = t.sent;
       if (d) had = true;
+      base = stamp(d);
+      dirty = false;
+      if (sendOut && !matches(d, sendOut.ref)) retire();
       // Read first: a draft whose send may be out is checked before
       // anything is editable or sendable.
       pending = card && d && d.pending && d.id === t.id ? d.pending : null;
@@ -1116,6 +1264,7 @@
         var from = pickAccount(d.account, fromEl && fromEl.options);
         if (from) fromEl.value = from;
       }
+      showFrom();
       var stored = d ? filesJSON(liveFiles(d.body, d.files)) : '';
       note = { stored: stored, seen: stored };
       if (listEl) {
@@ -1131,6 +1280,14 @@
     if (hadError) save();
 
     // ---- the card (section 8) ----
+
+    // showFrom has the folded row say the From the select has: at load,
+    // when a restored draft sets it, and when it is changed.
+    function showFrom() {
+      if (!fromAddr || !fromEl) return;
+      var o = fromEl.options[fromEl.selectedIndex];
+      fromAddr.textContent = o ? o.textContent : '';
+    }
 
     // recipients: someone to send it to, as Send's tap needs.
     function recipients() {
@@ -1181,24 +1338,31 @@
     function leaveCard(to) {
       leaving = true;
       var st = history.state, back = st && typeof st.cardFrom === 'string' ? tri.fromURL(st.cardFrom) || tri.threadPath(st.cardFrom) : null;
-      var go = !to && back && history.length > 1 ? back : to || lastList();
+      var traverse = !to && !!back && history.length > 1;
+      var go = traverse ? back : to || lastList();
       session(function (s) { s.setItem(POP_KEY, JSON.stringify({ at: Date.now(), fall: go })); });
-      if (go === back && !to) history.back();
+      if (traverse) history.back();
       else location.replace(go);
     }
 
     // took shows terminal answer a, res as afterAnswer made it (null: a
-    // maybe told with nothing cleared), the stored draft already its.
+    // maybe told with nothing cleared), the stored draft already its. A
+    // settle that answers takes over from the card's own fetch, which is
+    // retired.
     function took(a, res) {
       if (!res) { capped = TOLD.maybe; cardState(); return; }
+      retire();
       if (!res.draft) {
         // Sent: its thread, or the last list, with the desk's toast.
         submitting = true; // no pagehide save
+        base = '';
         session(function (s) { s.setItem('pneu:flash', JSON.stringify({ text: 'Sent', at: Date.now() })); });
         leaveCard(tri.threadPath(a.dest) || lastList());
         return;
       }
       var d = res.draft;
+      base = stamp(d);
+      dirty = false;
       if (idEl) idEl.value = d.id;
       idAt = d.idAt;
       sent = d.sent;
@@ -1207,6 +1371,8 @@
       capped = '';
       noteText = res.words;
       files.forEach(function (f) { if (f.chip) drawChip(f); });
+      // A not-sent's new id has the files the server moved there.
+      if (a.state === 'not-sent') checkHeld();
       cardState();
     }
 
@@ -1228,7 +1394,12 @@
       sendIco.addEventListener('click', phoneSend);
       form.addEventListener('input', cardState);
       bodyEl.addEventListener('input', grow);
-      document.addEventListener('visibilitychange', function () { if (sendOut && document.visibilityState !== 'visible') sendOut.hid = true; });
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState !== 'visible') { if (sendOut) sendOut.hid = true; return; }
+        reconcile(); // another page may have settled, sent or changed it meanwhile
+      });
+      // Another page's write of this draft: a settle, a send, a save.
+      window.addEventListener('storage', function (e) { if (e.key === key || e.key === null) reconcile(); });
       cards[key] = {
         busy: function () { return !!sendOut && !sendOut.hid; },
         told: took,
@@ -1239,12 +1410,13 @@
     // since the card opened, else iOS Mail's sheet.
     function cancel() {
       if (leaving) return;
-      clearTimeout(saveTimer);
       var v = current();
       var empty = !pending && !replying && FIELDS.every(function (f) { return !(v[f] || '').trim(); }) && !v.files.length;
       if (empty || !pending && opened && sameFields(v, opened)) {
         if (empty && had) { discard(); return; }
-        save();
+        // Unchanged: nothing to store but an edit still waiting for its
+        // save. An untouched reply whose quote came by fetch stores none.
+        if (saveTimer) save();
         leaveCard('');
         return;
       }
@@ -1261,11 +1433,13 @@
     // phoneSend is Send's tap: the draft, pending and all, stored and read
     // back before the fetch goes out; the answer as JSON.
     function phoneSend() {
-      if (submitting || pending || leaving) return;
+      if (submitting || pending || leaving || discarded) return;
       var block = sentBlock(sent, idAt, Date.now()) || (reading.length ? 'Not sent: an image is still being read.' : sendBlock(live(), sent)) ||
         (recipients() ? '' : 'Not sent: add someone to send it to.');
       if (block) { say(block); return; }
+      quoteDead = true; // from the first try on, no quote changes what is sent
       clearTimeout(saveTimer);
+      saveTimer = 0;
       var now = Date.now(), prev = { sent: sent, idAt: idAt };
       var v = current();
       v.at = now;
@@ -1274,10 +1448,14 @@
       v.sent = true;
       v.pending = { id: v.id, at: now };
       delete v.told;
-      if (local(function (s) { return persistPending(s, key, v); }) !== true) {
+      var put = local(function (s) { return persistPending(s, key, base, v); });
+      if (put && put.moved) { reconcile(); return; } // another page changed it: nothing sent
+      if (!put || !put.ok) {
         say('Not sent: pneu couldn’t save the draft first, so it couldn’t make sure it sends only once. Free some browser storage and try again.');
         return;
       }
+      base = stamp(put.draft);
+      dirty = false;
       sent = true;
       had = true;
       idAt = v.idAt;
@@ -1298,16 +1476,22 @@
     // one sent. One that doesn't say (no answer, sending, a page that
     // isn't pneu's) is settled.
     function sendDone(ref, a, prev) {
-      if (!sendOut || sendOut.ref !== ref) return;
+      if (!sendOut || sendOut.ref !== ref) return; // retired: a settle, a discard or a return took over
       sendOut = null;
       submitting = false;
-      if (leaving) return;
+      if (leaving || discarded) return;
       var cur = parseDraft(store(function (s) { return s.getItem(key); }));
-      if (!matches(cur, ref)) { retake(); return; } // settled, sent or dropped elsewhere since
-      if (terminal(a.state) || a.state === 'refused' || a.state === 'duplicate') {
-        var res = afterAnswer(cur, a, { now: Date.now(), mint: mint, prev: prev });
-        var kept = res.draft ? local(function (s) { return saveDraft(s, key, res.draft); }) === true : (store(function (s) { s.removeItem(key); }), true);
-        if (kept) { took(a, res); return; }
+      if (!matches(cur, ref)) { reconcile(); return; } // settled, sent or dropped elsewhere since; a write over it, putDraft refuses
+      if (terminal(a.state) || refusal(a)) {
+        var res = afterAnswer(cur, a, { now: Date.now(), prev: prev });
+        var r = res.draft ? store(function (s) { return putDraft(s, key, base, res.draft); }) : store(function (s) { return removeDraft(s, key, base); });
+        if (r && r.ok) {
+          if (res.draft) res.draft = r.draft;
+          took(a, res);
+          return;
+        }
+        // Not stored, or stored since by another page with this same
+        // send pending: settling finds out, as for no answer.
       }
       cardState();
       if (document.visibilityState === 'visible') theSettler().one(key);
@@ -1358,13 +1542,22 @@
       v.id = idEl ? idEl.value : '';
       v.idAt = sent ? idAt : now;
       v.sent = true;
-      var ok = false;
-      try { ok = submitDraft(window.localStorage, window.sessionStorage, key, v); } catch (err) { ok = false; }
-      if (!ok) {
+      var put = null;
+      try { put = submitDraft(window.localStorage, window.sessionStorage, key, v, base); } catch (err) { put = null; }
+      if (put && put.moved) {
+        // Another window changed it since: it shows what was saved there.
+        e.preventDefault();
+        reconcile();
+        return;
+      }
+      if (!put || !put.ok) {
         e.preventDefault();
         flash('Not sent: pneu couldn’t save the draft first, so it couldn’t make sure it sends only once. Free some browser storage and try again.', 'error');
         return;
       }
+      base = stamp(put.draft);
+      dirty = false;
+      quoteDead = true;
       sent = true;
       had = true;
       idAt = v.idAt;
@@ -1374,22 +1567,32 @@
     // A page back from the back-forward cache is editable again, on the
     // draft as stored. Never reload(): a failed send's page is a POST's
     // answer, and would prompt.
+    // On the card, a send out when the page was put away is retired: the
+    // draft as stored says whether it is pending, and settling finds out.
     window.addEventListener('pageshow', function (e) {
       if (!e.persisted) return;
+      if (card) {
+        leaving = false;
+        retire();
+      }
       sending(false);
       following = !card;
       retake();
     });
     // The page it came back from saves its last keystrokes as it goes, which
-    // can be after this one is back.
+    // can be after this one is back. (The card reconciles on every write.)
     window.addEventListener('storage', function (e) {
-      if (e.key === key && following && !submitting) retake();
+      if (!card && e.key === key && following && !submitting) retake();
     });
+    // retake puts the stored draft on the page again: false when it was
+    // sent or discarded elsewhere, and the page leaves.
     function retake() {
-      if (take(true)) { showCc(); return; }
+      if (take(true)) { showCc(); return true; }
       submitting = true; // no pagehide save
       form.inert = true;
+      if (card) leaving = true;
       location.replace(card ? lastList() : '/');
+      return false;
     }
 
     // ---- keys ----
@@ -1413,12 +1616,17 @@
     // from, or the inbox when there is no page to go back to (a fresh window,
     // or a failed send's re-render, whose Back is the compose form again).
     function discard() {
-      if (submitting && !card || leaving) return;
+      if (submitting && !card || leaving || discarded) return;
       clearTimeout(saveTimer);
+      saveTimer = 0;
+      var r = discardDraft(store(function (s) { return s; }), session(function (s) { return s; }), key, base);
+      // Another page changed it since: what it is now is shown, not dropped.
+      if (r.moved) { reconcile(); return; }
+      discarded = true;
+      retire(); // its answer, whenever it comes, is for nobody
       submitting = true; // no pagehide save
       dropUploads();
       reading = [];
-      discardDraft(store(function (s) { return s; }), session(function (s) { return s; }), key);
       pending = null; // a settle answering after this changes nothing (matches)
       // Whether or not the draft names any now: a removed file's bytes are
       // still there. keepalive: this page is leaving. One that doesn't
@@ -1493,13 +1701,7 @@
         if (el.cc) el.cc.focus();
       });
     }
-    var fromAddr = card ? form.querySelector('.from-addr') : null;
-    if (fromAddr && fromEl) {
-      fromEl.addEventListener('change', function () {
-        var o = fromEl.options[fromEl.selectedIndex];
-        fromAddr.textContent = o ? o.textContent : '';
-      });
-    }
+    if (fromAddr && fromEl) fromEl.addEventListener('change', showFrom);
 
     if (card) {
       opened = current();
@@ -1584,7 +1786,9 @@
         .catch(function (err) { flash('Could not quote the original: ' + err.message, 'error'); });
     }
     function append(q) {
-      if (restored || submitting || pending) return; // since, from the cache; or a send has started
+      // Restored since, from the cache; or a send has been tried, or ever
+      // was: the quote never changes what a draft id was sent with.
+      if (restored || submitting || pending || quoteDead || sent) return;
       var v = bodyEl.value, was = current();
       var untouched = card && opened && sameFields(was, opened);
       // Untouched, or typed into above the attribution only: append.
@@ -1622,6 +1826,7 @@
     function attach(file) {
       var no = refuseFile(live(), file);
       if (no) { flash(no, 'error'); return; }
+      dirty = true;
       addFile({ name: file.name, type: file.type, size: file.size, inline: false, state: 'up', file: file });
       showChips();
       save();
@@ -1664,6 +1869,7 @@
         var m = placeMarkers(bodyEl.value, at, images.map(function (f) { return f.name; }));
         edit(m.at, m.at, m.text);
         toBody(m.caret);
+        dirty = true;
         save();
       }
       rest.forEach(attach);
@@ -1772,6 +1978,7 @@
           f.why = other ? 'the server didn’t take it as this image' : uploadError(status, xhr.responseText);
         }
         drawChip(f);
+        dirty = true;
         save();
         pump();
       }
@@ -1812,8 +2019,10 @@
       if (upload && upload.f === f) dropUploads();
       showChips();
       focusNext();
+      dirty = true;
       save();
       pump();
+      if (card) cardState(); // the last upload gone: Send may go
     }
 
     // showChips has the list show the live files' chips and no others. One
@@ -1878,8 +2087,13 @@
         c.img.alt = '';
         c.img.draggable = false; // dropped here, it would be another file
         c.img.addEventListener('error', function () { c.img.hidden = true; });
-        c.img.src = outbox() + '/' + f.id;
         c.li.insertBefore(c.img, c.li.firstChild);
+      }
+      // By the draft's outbox as it is now: a settle's new id has the files.
+      var src = thumb ? outbox() + '/' + f.id : '';
+      if (thumb && c.img.getAttribute('src') !== src) {
+        c.img.hidden = false;
+        c.img.src = src;
       } else if (!thumb && c.img) c.img.hidden = true;
       if (card) cardState();
     }

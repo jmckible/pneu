@@ -1156,3 +1156,47 @@ func TestSendOutcomesAndOutbox(t *testing.T) {
 		})
 	}
 }
+
+// A settle's move (docs/phone-compose.md, section 2): a draft's files go
+// to the new id whole, under the outbox's lock (its use time as it was:
+// TestPhoneSettle); nothing there is nothing to move; a target already
+// there fails.
+func TestOutboxMove(t *testing.T) {
+	o, err := OpenOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const from, to = draftHex, "fedcba9876543210fedcba9876543210"
+	id, _, _, err := o.put(from, bytes.NewReader(pngFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Under the lock: held elsewhere, the move waits for it.
+	o.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- o.move(from, to) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the move didn't wait for the lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	o.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(o.dir, from)) {
+		t.Error("the files stayed")
+	}
+	if ids, err := o.held(to); err != nil || !slices.Equal(ids, []string{id}) {
+		t.Errorf("held under the new id: %v %v", ids, err)
+	}
+	if err := o.move(from, "00000000000000000000000000000000"); err != nil || exists(filepath.Join(o.dir, "00000000000000000000000000000000")) {
+		t.Errorf("nothing to move: %v", err)
+	}
+	if _, _, _, err := o.put(from, bytes.NewReader(pngFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.move(from, to); err == nil || !exists(filepath.Join(o.dir, from)) {
+		t.Errorf("a move onto a draft that has files: %v", err)
+	}
+}

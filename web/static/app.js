@@ -3332,6 +3332,18 @@
     };
   }
 
+  // replySheet is the strip's Reply: Reply and Reply All, for the message
+  // the desk's r answers.
+  function replySheet() {
+    touch.sheet({
+      label: 'Reply',
+      title: subjectOf(T.root.querySelector(':scope > h1')),
+      items: touch.replyItems(),
+      pick: function (pick) { reply(pick === 'reply-all')(); },
+      closed: touchReleased,
+    });
+  }
+
   // openCompose goes to compose; on the phone, to its card, which rises
   // from this page (compose.js openCard).
   function openCompose(url) {
@@ -4691,16 +4703,7 @@
     }
     else if (act === 'unread') whenReady(threadUnread)();
     else if (act === 'level') whenReady(function () { attnChoose(null, 'thread'); })();
-    else if (act === 'reply') {
-      // Reply and Reply All, for the message the desk's r answers.
-      touch.sheet({
-        label: 'Reply',
-        title: subjectOf(T.root.querySelector(':scope > h1')),
-        items: touch.replyItems(),
-        pick: function (pick) { reply(pick === 'reply-all')(); },
-        closed: touchReleased,
-      });
-    }
+    else if (act === 'reply') replySheet();
     else if (act === 'more') whenReady(function () {
       touch.sheet({
         label: 'More actions',

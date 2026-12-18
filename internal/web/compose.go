@@ -51,6 +51,9 @@ const (
 	// msgClosed: the id was settled (POST /send/settle) with nothing sent
 	// under it, and the send log refuses it for good.
 	msgClosed = "Not sent: this draft was settled; send it again."
+	// msgUnmoved: a settle closed the id but couldn't move its draft's
+	// files to the new one. Not terminal: the page settles again.
+	msgUnmoved = "pneu couldn't move this draft's files."
 	// msgUnsure: the send log couldn't read every record at open, so it
 	// can't tell a duplicate (SendLog.unsure); nothing fresh goes out.
 	msgUnsure = "Not sent: pneu couldn't read its send log."
@@ -770,7 +773,11 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 // hash, and the send log's answer for that draft as it stands. It never
 // sends and never loads the outbox. An id with nothing sent under it is
 // closed, so a late POST /send of it is refused at its reservation, and
-// the answer carries the id the draft goes on with.
+// the answer carries the id the draft goes on with, its files moved
+// there first. A form that doesn't prepare still settles by its id: it
+// can match nothing that went out, so it closes only an id nothing went
+// out under, and a validation refusal whose answer was lost doesn't hold
+// the draft for good.
 func (s *Server) settle(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, msg string) { tagJSON(w, status, sendAnswer{State: "refused", Error: msg}) }
 	if !formBody(r) {
@@ -795,17 +802,35 @@ func (s *Server) settle(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "Bad Message-ID.")
 		return
 	}
-	out, err := prepareMessage(data)
-	if err != nil {
-		refuse(http.StatusBadRequest, err.Error())
-		return
+	hash := "" // the form didn't prepare: settled by its id alone
+	if out, err := prepareMessage(data); err == nil {
+		hash = out.hash(acct.Name)
 	}
 	if s.Sends == nil {
 		refuse(http.StatusServiceUnavailable, "Sending is unavailable: no send log.")
 		return
 	}
-	rec, state, err := s.Sends.settle(data.MessageID, acct.Name, out.hash(acct.Name))
-	if err != nil {
+	next := newMessageID()
+	moved := true
+	moveFiles := func() error {
+		if s.Outbox == nil {
+			return nil
+		}
+		err := s.Outbox.move(draftOf(data.MessageID), draftOf(next))
+		if err != nil {
+			moved = false
+			log.Printf("settle %s %s: outbox: %s", acct.Name, data.MessageID, causeOf(err))
+		}
+		return err
+	}
+	rec, state, err := s.Sends.settle(data.MessageID, acct.Name, hash, moveFiles)
+	switch {
+	case err != nil && !moved:
+		// The id is closed and its files are where they were: no answer,
+		// and the next settle moves them under another new id.
+		refuse(http.StatusServiceUnavailable, msgUnmoved)
+		return
+	case err != nil:
 		// No answer, never not-sent: the page asks again.
 		log.Printf("settle %s %s: send log: %v", acct.Name, data.MessageID, err)
 		refuse(http.StatusServiceUnavailable, "pneu couldn't read the send log.")
@@ -816,7 +841,7 @@ func (s *Server) settle(w http.ResponseWriter, r *http.Request) {
 	case settleSent:
 		a.Dest = rec.Dest
 	case settleNotSent:
-		a.ID = newMessageID()
+		a.ID = next
 	}
 	tagJSON(w, http.StatusOK, a)
 }

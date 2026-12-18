@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`, and the phone's compose: `compose.html`'s card, `compose.js`'s phone half, `web/compose.test.js`'s phone tests.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`, and the phone's compose: `compose.html`'s card, `compose.js`'s phone half, `web/compose.test.js`'s phone tests, `web/card.test.js`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -532,11 +532,14 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 - The card (docs/phone-compose.md, section 8; "As built: piece 2") is
   `compose.html`'s `card` template under `{{if .Phone}}`, its CSS under
   `body[data-phone] main.card`; the desk's compose page doesn't change
-  by a byte (`TestHarnessThreadPage`, the list goldens). The card has no
+  by a byte (`TestHarnessThreadPage`, the list goldens,
+  `TestDeskComposeGolden`'s pinned `/compose` and `/reply`), and its
+  CSS keeps the phone's rules (`TestCardCSS`). The card has no
   bar, no strip and no compose button (`Page.Compose`,
   `TestPhoneComposePages`). Send and the paperclip are `type="button"`:
   nothing on the card is a submit, its `submit` is always prevented, and
-  Ctrl/Cmd+Enter and Escape do nothing there; only Send's tap sends. The
+  Ctrl/Cmd+Enter and Escape do nothing there; no keyboard shortcut
+  sends, only a press of Send. The
   picker has no `accept`; a pasted or dropped image is a file, never an
   `[image: …]` line. Its icons are the set's (`phone-ico`), as are the
   list's compose button's and the strip's Reply; its sheets are
@@ -550,19 +553,29 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   marker is never the phone's. A draft with `pending` opens inert and
   is never saved over while it is (a settle elsewhere may have cleared
   it); only a terminal answer (`terminal`: sent, sent-no-copy, maybe,
-  changed, closed, not-sent) clears it, through `afterAnswer`, and only
+  changed, not-sent) clears it, through `afterAnswer`, and only
   while the stored draft still has the key, the id and the `pending.at`
-  asked about (`matches`). refused and duplicate to the card's own send
-  restore the draft as it was before it; to a settle they change
-  nothing. A closed id is never used again: the draft takes a fresh one
-  (`mintID`), or, with none, stays sent and says maybe.
+  asked about (`matches`). A 4xx refused and a duplicate to the card's
+  own send restore the draft as it was before it (`refusal`); a 5xx
+  refused and a closed are settled; to a settle none changes anything.
+  The page never mints an id: a new one comes only in a settle's
+  not-sent. Every write and deletion of a draft, by any page, is
+  compare-and-write over the version the page last read or wrote
+  (`putDraft`, `removeDraft`; `stamp`: id, sent, idAt, pending and
+  `rev`), and a card reconciles on `storage` for its key and on each
+  return; nothing writes a discarded draft, and once a send has been
+  tried no quote lands.
 - Settling (section 4) is `Settler`, run by app.js at each hello of the
   page's stream on every online phone page; the shell settles nothing
   and reads no localStorage. One settle per draft at a time, each ended
-  at `SETTLE_MS`; `sending` again after `AGAIN_MS` only while the page
-  shows, `AGAIN_MAX` times per `pending.at`, then told maybe with
-  nothing cleared; a transport error, a 503 or a page not pneu's
-  changes nothing. A draft past `sentBlock` is maybe without asking.
+  at `SETTLE_MS`, one ask again waiting; `sending` again after
+  `AGAIN_MS` only while the page shows, `AGAIN_MAX` posts per id and
+  `pending.at`, the cap checked before each, then told maybe once with
+  nothing cleared, and asked afresh after a return; a transport error,
+  a 503 or a page not pneu's changes nothing. A settle's terminal
+  answer retires the card's own fetch. `openCard` goes only to a
+  card's path (`touch.cardPath`) on the page's origin, and the desk's
+  `#sent` handler never runs on the phone. A draft past `sentBlock` is maybe without asking.
   Nothing in the settle path posts `/send` (a test reads the source for
   it); a send starts only from Send's tap. Not while the card's own
   fetch is out and the page has stayed visible (`busy`).

@@ -395,24 +395,34 @@ func (l *SendLog) reserveIf(admit bool, id, account, hash, content string) (rec 
 }
 
 // Settle outcomes: what settle found for the id, as POST /send/settle
-// answers it (docs/phone-compose.md, section 2).
+// answers it (docs/phone-compose.md, section 2). A closed id is answered
+// not-sent, as one settle closing it is: the page goes on with a new id.
 const (
 	settleSending = "sending"
 	settleChanged = "changed"
 	settleSent    = "sent"
 	settleNoCopy  = "sent-no-copy"
 	settleMaybe   = "maybe"
-	settleClosed  = "closed"
 	settleNotSent = "not-sent"
 )
 
+// noForm is the hash of a record closed by a settle whose form didn't
+// prepare (docs/phone-compose.md, section 2): no hash is hex, so it
+// matches nothing, and a closed record's hash is never compared.
+const noForm = "no-form"
+
 // settle decides id for (account, hash) without sending: under the id's
 // lock and files, the step reserve takes. An id with no record, or a
-// rejected one, is written closed and answered not-sent; any other record
-// is answered as it stands, and one that may have gone out with another
-// account or hash is changed. files is held only for the one read and
-// write, and mu is never taken while it is wanted.
-func (l *SendLog) settle(id, account, hash string) (rec sendRecord, state string, err error) {
+// rejected one, is written closed and answered not-sent; a closed one is
+// answered not-sent as it stands; any other record is answered as it
+// stands, and one that may have gone out with another account or hash is
+// changed. hash "" is a form that didn't prepare: no record that may have
+// gone out matches it, and a record it closes says noForm. files is held
+// only for the one read and write, and mu is never taken while it is
+// wanted. On not-sent, then runs after files is let go and before the id
+// is: the draft's files move to the id the page goes on with, and a
+// failure is the error, with the closed record left for the next settle.
+func (l *SendLog) settle(id, account, hash string, then func() error) (rec sendRecord, state string, err error) {
 	l.mu.Lock()
 	if l.inFlight[id] {
 		l.mu.Unlock()
@@ -422,6 +432,17 @@ func (l *SendLog) settle(id, account, hash string) (rec sendRecord, state string
 	l.mu.Unlock()
 	defer l.release(id)
 
+	rec, state, err = l.settleFiles(id, account, hash)
+	if err == nil && state == settleNotSent && then != nil {
+		if err = then(); err != nil {
+			return rec, "", err
+		}
+	}
+	return rec, state, err
+}
+
+// settleFiles is settle's one read and write, under files.
+func (l *SendLog) settleFiles(id, account, hash string) (rec sendRecord, state string, err error) {
 	l.files.Lock()
 	defer l.files.Unlock()
 	old, found, err := l.read(id)
@@ -431,7 +452,7 @@ func (l *SendLog) settle(id, account, hash string) (rec sendRecord, state string
 	if found {
 		switch {
 		case old.Result == sendClosed:
-			return old, settleClosed, nil
+			return old, settleNotSent, nil
 		case old.Result == sendRejected:
 		case old.Account != account || old.Hash != hash:
 			return old, settleChanged, nil
@@ -445,6 +466,9 @@ func (l *SendLog) settle(id, account, hash string) (rec sendRecord, state string
 	}
 	if l.unsure {
 		return rec, "", errUnsure
+	}
+	if hash == "" {
+		hash = noForm
 	}
 	now := l.now().UTC()
 	rec = sendRecord{ID: id, Account: account, Hash: hash, Reserved: now, Submitted: now, Result: sendClosed, Done: now}

@@ -218,6 +218,35 @@ func (o *Outbox) drop(draft string) {
 	}
 }
 
+// move gives from's files to the draft to, when a settle has closed from
+// and the page goes on as to (docs/phone-compose.md, section 2), so the
+// manifest's ids still resolve. Nothing under from is nothing to move. A
+// rename that landed is the move, durable or not: the next settle could
+// find nothing to move again. Neither directory's use time changes:
+// moving reads nothing.
+func (o *Outbox) move(from, to string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	src := filepath.Join(o.dir, from)
+	fi, err := os.Lstat(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return errors.New("outbox: a draft that isn't a directory")
+	}
+	if err := os.Rename(src, filepath.Join(o.dir, to)); err != nil {
+		return err
+	}
+	if err := syncDir(o.dir); err != nil {
+		log.Printf("outbox: move: %s", causeOf(err))
+	}
+	return nil
+}
+
 // sweep removes the drafts last used more than SendKeep ago, and temp
 // files not written to for tempKeep.
 func (o *Outbox) sweep() {

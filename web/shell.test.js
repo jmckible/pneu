@@ -8168,3 +8168,40 @@ test('a retire\'s move begun as the page hides is asked for once more on its ret
   await flush();
   assert.deepEqual(L.moves, ['assign ' + T_DINNER, 'replace /', 'replace /']);
 });
+
+test('compose goes online to /compose, writing no handoff, and says so with no connection; dead once retired', async () => {
+  let st = acting();
+  let L = await launched(st);
+  const before = new Map(st.session);
+  L.control('to-compose');
+  await flush();
+  assert.deepEqual(L.moves, ['assign /compose']);
+  // The card's way back is the shell's own (section 9): no pneu:from from here.
+  assert.equal(st.session.has('pneu:from'), before.has('pneu:from'));
+  assert.equal(st.session.get('pneu:from'), before.get('pneu:from'));
+  const [st2, L2] = await doubtful['the phone says so']();
+  st2.head = () => 'throw';
+  L2.control('to-compose');
+  await flush();
+  assert.deepEqual([L2.moves, L2.toast()], [[], '! A new message needs a connection.']);
+  st = acting();
+  L = await launched(st);
+  st.mark = OTHER;
+  L.hello();
+  await flush();
+  L.byId['to-compose'].dispatch('click', { detail: 1 });
+  await flush();
+  assert.deepEqual(L.moves.filter((m) => m.includes('/compose')), []);
+});
+
+test('compose\'s tap ends a pull', async () => {
+  const { L, n } = await pulling();
+  L.down(null);
+  L.page(-40);
+  assert.equal(L.pulled(), 56);
+  L.byId['to-compose'].dispatch('click', { detail: 1 });
+  assert.equal(L.pulled(), 0);
+  L.page(-90);
+  L.up();
+  assert.equal(n(), 0);
+});

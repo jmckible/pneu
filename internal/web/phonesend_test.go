@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -447,7 +449,14 @@ func TestPhoneSettle(t *testing.T) {
 	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendClosed {
 		t.Fatalf("not closed: %+v", rec)
 	}
-	expect(t, "closed", settle(v), 200, map[string]any{"state": "closed"})
+	// Settled again: not-sent under another new id, the record as it was.
+	closed, _ := os.ReadFile(fx.s.Sends.path(v.Get("message_id")))
+	if again := notSent("closed", v); again == id {
+		t.Error("a closed id settled twice to one new id")
+	}
+	if b, _ := os.ReadFile(fx.s.Sends.path(v.Get("message_id"))); !bytes.Equal(b, closed) {
+		t.Error("a settle wrote over a closed record")
+	}
 	// The original POST, late: refused at its reservation, on the phone
 	// and on the desk.
 	expect(t, "late POST", phoneSend(h, "/send", v), 409, map[string]any{"state": "closed"})
@@ -495,9 +504,9 @@ func TestPhoneSettle(t *testing.T) {
 	fx.sync.onSend = nil
 	sent := fx.sync.sends()
 
-	// A draft's files are never read: the outbox's use time on its
-	// directory (which a load sets) stays as it was, and a file the outbox
-	// never had settles all the same.
+	// A draft's files go with it to the new id, never read: the moved
+	// directory keeps its use time (which a load sets), and the new id
+	// sends them. A file the outbox never had settles all the same.
 	v = next()
 	draft := draftOf(v.Get("message_id"))
 	held := []byte("held")
@@ -509,9 +518,40 @@ func TestPhoneSettle(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Set("files", `[{"id":"`+shaHex(held)+`","name":"held.txt","type":"text/plain","size":4,"inline":false}]`)
-	notSent("a file held", v)
-	if fi, err := os.Stat(draftDir(fx.s, draft)); err != nil || !fi.ModTime().Equal(then) {
-		t.Errorf("the outbox was read: %v %v", fi.ModTime(), err)
+	moved := notSent("a file held", v)
+	if exists(draftDir(fx.s, draft)) {
+		t.Error("the files stayed under the closed id")
+	}
+	if fi, err := os.Stat(draftDir(fx.s, draftOf(moved))); err != nil || !fi.ModTime().Equal(then) {
+		t.Errorf("the outbox was read, or the files didn't move: %v %v", err, fi)
+	}
+	v.Set("message_id", moved)
+	expect(t, "the moved files", phoneSend(h, "/send", v), 200, map[string]any{"state": "sent", "dest": mustRecord(t, fx.s, v).Dest})
+	sent = fx.sync.sends()
+	if exists(draftDir(fx.s, draftOf(moved))) {
+		t.Error("a sent draft's files stayed")
+	}
+	// A move that fails is no answer: 503, the id closed, the files where
+	// they were; the next settle moves them under another new id.
+	v = next()
+	draft = draftOf(v.Get("message_id"))
+	if w := doPhone(h, "POST", "/outbox/"+draft+"?name=held.txt", string(held), withPhoneCookie(phoneToken), header("Content-Type", "text/plain")); w.Code != 200 {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	v.Set("files", `[{"id":"`+shaHex(held)+`","name":"held.txt","type":"text/plain","size":4,"inline":false}]`)
+	if err := os.Chmod(fx.s.Outbox.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "a failed move", settle(v), 503, map[string]any{"state": "refused", "error": msgUnmoved})
+	if err := os.Chmod(fx.s.Outbox.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendClosed || !exists(draftDir(fx.s, draft)) {
+		t.Errorf("after a failed move: %+v, files there %v", rec, exists(draftDir(fx.s, draft)))
+	}
+	moved = notSent("after a failed move", v)
+	if exists(draftDir(fx.s, draft)) || !exists(filepath.Join(draftDir(fx.s, draftOf(moved)), shaHex(held))) {
+		t.Error("the next settle didn't move the files")
 	}
 	v = next()
 	v.Set("files", `[{"id":"`+strings.Repeat("0c", 32)+`","name":"never.txt","type":"text/plain","size":3,"inline":false}]`)
@@ -519,6 +559,36 @@ func TestPhoneSettle(t *testing.T) {
 	if exists(draftDir(fx.s, draftOf(v.Get("message_id")))) {
 		t.Error("a settle made an outbox directory")
 	}
+	// A form that doesn't prepare settles by its id (a validation
+	// refusal whose answer was lost): an id nothing went out under is
+	// closed and not-sent, a closed one not-sent again, and one that went
+	// out with a valid form changed.
+	unprepared := func(v url.Values) url.Values {
+		u := url.Values{}
+		for k, vs := range v {
+			u[k] = slices.Clone(vs)
+		}
+		u.Set("to", "not an address <")
+		u.Del("cc")
+		return u
+	}
+	v = next()
+	notSent("no form, nothing", unprepared(v))
+	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendClosed || rec.Hash != noForm {
+		t.Errorf("no form, nothing: %+v", rec)
+	}
+	notSent("no form, closed", unprepared(v))
+	expect(t, "no form, late POST", phoneSend(h, "/send", v), 409, map[string]any{"state": "closed"})
+	v = next()
+	expect(t, "a valid send", phoneSend(h, "/send", v), 200, map[string]any{"state": "sent", "dest": mustRecord(t, fx.s, v).Dest})
+	sent = fx.sync.sends()
+	expect(t, "no form, sent", settle(unprepared(v)), 200, map[string]any{"state": "changed"})
+	v = next()
+	setSend(fx, "", fmt.Errorf("%w: %w", gmi.ErrBusy, context.DeadlineExceeded))
+	phoneSend(h, "/send", v)
+	setSend(fx, "", nil)
+	sent = fx.sync.sends()
+	notSent("no form, rejected", unprepared(v))
 	// Refused, as /send refuses before its reservation.
 	refused := func(name string, w *httptest.ResponseRecorder, status int, msg string) {
 		t.Helper()
@@ -531,10 +601,6 @@ func TestPhoneSettle(t *testing.T) {
 	v = next()
 	v.Set("account", "nobody")
 	refused("unknown account", settle(v), 400, "Unknown account.")
-	v = next()
-	v.Del("to")
-	v.Del("cc")
-	refused("no recipients", settle(v), 400, "No recipients.")
 	// A log it can't read: 503, never not-sent, and nothing written.
 	v = next()
 	path := fx.s.Sends.path(v.Get("message_id"))
@@ -847,7 +913,7 @@ func card(t *testing.T, target, body string) {
 			t.Errorf("%s: the card lacks %s", target, want)
 		}
 	}
-	for _, not := range []string{`id="strip"`, `id="write"`, `id="mini"`, `type="submit"`, `accept=`, `class="discard"`, `class="actions"`, `data-act=`} {
+	for _, not := range []string{`id="bar"`, `id="strip"`, `id="write"`, `id="mini"`, `type="submit"`, `accept=`, `class="discard"`, `class="actions"`, `data-act=`} {
 		if strings.Contains(body, not) {
 			t.Errorf("%s: the card has %s", target, not)
 		}
