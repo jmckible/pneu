@@ -246,8 +246,16 @@ face it is.
 - **No view-generation bump for photos.** A pass changes no list or
   thread (AGENTS.md: only a write that changes what they show bumps
   it); the next render picks the photo up.
-- **The user's own messages** keep their monogram: their photo would need
-  `people/me` and a profile scope, for a face the user knows.
+- **The user's own messages** show the user's photo when they are the
+  user's own sent mail: From exactly the account's own address and the
+  `sent` tag (Gmail's SENT label, which only mail sent from the account
+  carries). The stored sent copy has no DKIM signature, so C7 can't
+  apply; the photo is the one the contacts indexes hold for the address
+  (that account's first, then any other), with no check and no lookup,
+  and the passes skip such mail. From one of the user's addresses
+  without the label may be forged, and mail from the user's other
+  account isn't this account's sent mail: both are checked as any
+  sender is. Ruled ("Ruled", 5).
 - **The desk** draws no avatars: its list and thread are keyboard-first
   and have none to replace. Ruled: no ("Ruled", 1).
 - **The phone's list** belongs to the local inbox's shell
@@ -257,9 +265,10 @@ face it is.
 
 A forged `From:` with a colleague's address would otherwise carry the
 colleague's real face, which makes a phish more convincing than its
-initials would. A message gets a photo only when its sender is
-**verified** exactly as attention verifies one (docs/attention.md, "Who
-sent it"):
+initials would. A message (the user's own sent mail aside, C6) gets a
+photo only when its sender is **verified** as attention verifies one
+(docs/attention.md, "Who sent it"), or by Workspace's default signature
+(below):
 
 - headers and DKIM signatures read from the message's files through
   `unsub.Open`, `unsub.ReadHeader` and `internal/unsub`'s verifier, the
@@ -267,6 +276,21 @@ sent it"):
 - From is exactly one mailbox, the address the card shows;
 - a signature verifies, covers From, and its `d=` is exactly From's
   domain.
+
+**Google Workspace's default signature counts too, for photos only.**
+A Workspace domain with no DKIM key of its own has its mail signed by
+Google as `d=<From's domain, each '.' a '-'>.<8 digits>.gappssmtp.com`
+(`hollisfield.org` as `hollisfield-org.20260707.gappssmtp.com`), which Gmail
+accepts for the sender's photo and attention's rule above doesn't. A
+signature that verifies and covers From qualifies for a photo when its
+`d=` is exactly that form for From's domain (compared lowercased), and
+only when From's domain is plain letters, digits and dots, no `-` in any
+label: then the mapping is one-to-one and no other domain names the same
+signer, where `a-b.c` and `a.b-c` would share `a-b-c`. Its key is looked
+up under that `d=` at Google's `gappssmtp.com`, the one name this adds.
+Attention's meaning of verified doesn't change
+(`attention.VerifiedPhotoSender` is the photos' entry; `VerifiedSender`
+stays attention's). Ruled ("Ruled", 4).
 
 Gmail's `Authentication-Results` is not consulted, for the reason
 docs/actions.md gives: nothing in the message proves Gmail wrote it, and
@@ -276,7 +300,8 @@ on a shared domain any mailbox can wear a colleague's photo; the user's
 own mail client trusts a From line no more than that.
 
 **Verification never happens when a thread is opened.** It costs a DNS
-lookup of `<selector>._domainkey.<From's domain>`, and the selector is
+lookup of `<selector>._domainkey.<From's domain>` (or its Workspace
+signer's), and the selector is
 the message's own: a sender running their own DNS would learn when the
 message was first opened, the open tracking docs/trackers.md closes for
 images. So, as images are prefetched, senders are verified when mail
@@ -412,6 +437,16 @@ The owner, 2026-12-17, taking each recommendation:
    revisit after living on it.
 3. **Contacts needs `pneu push init`.** Splitting the Google project out
    of push waits until someone wants photos without instant mail.
+
+The owner, 2026-12-18, after a contact's mail showed initials in pneu
+where Gmail showed the photo:
+
+4. **Google Workspace's default signature verifies a sender for a
+   photo** (C7), only for a From domain with no `-`; attention's rule is
+   unchanged.
+5. **The user's own sent mail shows the user's photo** (C6), from the
+   contacts indexes with no check; the rule that kept the user's own
+   messages to their monogram is gone.
 
 ## Build order
 

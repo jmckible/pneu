@@ -38,7 +38,8 @@ import (
 // avatarFixture is the two-account fixture with contacts on for both on
 // the fake Google, every sender below given a photo, and the server's
 // sender checks answered by a fake resolver that publishes one key for
-// signed.example and hale.example and counts its lookups.
+// signed.example, hale.example, northwind.example and every gappssmtp.com
+// signer, and counts its lookups.
 type avatarFixture struct {
 	t       *testing.T
 	s       *Server
@@ -92,6 +93,9 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 		}
 		switch name {
 		case "k1._domainkey.signed.example.", "k1._domainkey.hale.example.", "k1._domainkey.northwind.example.":
+			return []string{record}, nil
+		}
+		if strings.HasPrefix(name, "k1._domainkey.") && strings.HasSuffix(name, ".gappssmtp.com.") {
 			return []string{record}, nil
 		}
 		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
@@ -408,6 +412,9 @@ func TestAvatarVerified(t *testing.T) {
 		{"forged, no signature", "forged@x", []string{f.msg("forged@x", "From: Ada Example <ada@signed.example>")}, ""},
 		{"signed by a parent domain", "parent@x", []string{f.sign(f.msg("parent@x", "From: Bo Example <bo@mail.signed.example>"), "signed.example")}, ""},
 		{"signed by another domain", "other@x", []string{f.sign(f.msg("other@x", "From: Ada Example <ada@signed.example>"), "hale.example")}, ""},
+		{"Workspace's default signature", "ws@x", []string{f.sign(f.msg("ws@x", "From: Ada Example <ada@signed.example>"), "signed-example.20260707.gappssmtp.com")}, ada},
+		{"Workspace's signature for another domain", "ws-other@x", []string{f.sign(f.msg("ws-other@x", "From: Ada Example <ada@signed.example>"), "hale-example.20260707.gappssmtp.com")}, ""},
+		{"Workspace's signature, no date", "ws-nodate@x", []string{f.sign(f.msg("ws-nodate@x", "From: Ada Example <ada@signed.example>"), "signed-example.gappssmtp.com")}, ""},
 		{"copies disagree on signatures", "dup-sig@x", []string{f.sign(unsigned, "signed.example"), unsigned}, ""},
 		{"copies disagree on headers", "dup-hdr@x", []string{listed, "List-Id: <news.signed.example>\n" + listed}, ""},
 		{"two From mailboxes", "two@x", []string{f.sign(f.msg("two@x", "From: Ada Example <ada@signed.example>, Eve <eve@signed.example>"), "signed.example")}, ""},
@@ -612,32 +619,61 @@ func TestAvatarRetry(t *testing.T) {
 	}
 }
 
-// The user's own mail keeps its monogram, from this account's address or
-// another account's, signed and with a photo: no pass checks it, and a
-// render draws none even with a verdict.
+// The user's own sent mail, From the account's own address with Gmail's
+// SENT label, shows the user's photo with no check: no pass looks it up
+// and no verdict is kept. From the user's address without the label may
+// be forged, and mail from the user's other account isn't this account's
+// sent mail: both are checked as any sender is (docs/contacts.md C6).
 func TestAvatarOwnMail(t *testing.T) {
 	f := newAvatarFixture(t)
-	f.photo("personal", "robin@hale.example")
-	f.photo("personal", "robin@northwind.example")
-	me := f.deliver("me@x", f.sign(f.msg("me@x", "From: Robin Hale <robin@hale.example>"), "hale.example"))
-	other := f.deliver("work@x", f.sign(f.msg("work@x", "From: Robin At Work <robin@northwind.example>"), "northwind.example"))
+	robin := "/avatar/personal/" + f.photo("personal", "robin@hale.example")
+	work := "/avatar/personal/" + f.photo("personal", "robin@northwind.example")
+	acct := f.env.Account(t, "personal")
+	deliver := func(id, msg string, tags ...string) string {
+		path := f.deliver(id, msg)
+		if len(tags) > 0 {
+			acct.Notmuch(t, append(append([]string{"tag"}, tags...), "--", testmail.QuoteID(id))...)
+		}
+		return path
+	}
+	// Sent copies are unsigned, as Gmail stores them.
+	sent := deliver("sent@x", f.msg("sent@x", "From: Robin Hale <robin@hale.example>"), "+sent")
+	forged := deliver("forged-me@x", f.msg("forged-me@x", "From: Robin Hale <robin@hale.example>"))
+	otherSent := deliver("other-sent@x", f.msg("other-sent@x", "From: Robin At Work <robin@northwind.example>"), "+sent")
 	f.arrive()
 	f.backfill("personal")
-	if n := f.lookups.Load(); n != 0 {
-		t.Errorf("own mail checked: %d lookups", n)
-	}
-	for _, c := range []struct{ id, addr, path string }{{"me@x", "robin@hale.example", me}, {"work@x", "robin@northwind.example", other}} {
+	f.lookupsAre("own sent mail and unsigned mail", 0)
+	for _, c := range []struct{ name, id, addr, path, want string }{
+		{"sent", "sent@x", "robin@hale.example", sent, robin},
+		{"the user's address, not sent", "forged-me@x", "robin@hale.example", forged, ""},
+		{"sent, From the other account", "other-sent@x", "robin@northwind.example", otherSent, ""},
+	} {
+		if got := f.cardPhoto(f.phonePage(c.path)); got != c.want {
+			t.Errorf("%s: photo %q, want %q", c.name, got, c.want)
+		}
 		msgs, err := f.s.byName["personal"].Headers(context.Background(), "id:"+c.id)
 		if err != nil || len(msgs) != 1 {
 			t.Fatal(c.id, err)
 		}
-		if _, known := f.s.senders.get(senderKey("personal", c.id, msgs[0].Filename, c.addr)); known {
-			t.Errorf("%s: a verdict", c.id)
+		_, known := f.s.senders.get(senderKey("personal", c.id, msgs[0].Filename, c.addr))
+		if want := c.id != "sent@x"; known != want {
+			t.Errorf("%s: a verdict %v, want %v", c.name, known, want)
 		}
-		f.s.senders.put(senderKey("personal", c.id, msgs[0].Filename, c.addr), true)
-		if got := f.cardPhoto(f.phonePage(c.path)); got != "" {
-			t.Errorf("%s: photo %q", c.id, got)
-		}
+	}
+
+	// Mail between the user's accounts is checked like anyone's: From the
+	// work address, signed by its domain, in personal without the label,
+	// verifies and shows that address's photo; the user's address signed
+	// by its own domain, without the label, likewise.
+	between := deliver("between@x", f.sign(f.msg("between@x", "From: Robin At Work <robin@northwind.example>"), "northwind.example"))
+	self := deliver("self@x", f.sign(f.msg("self@x", "From: Robin Hale <robin@hale.example>"), "hale.example"))
+	f.arrive()
+	f.lookupsAre("mail between the accounts", 2)
+	if got := f.cardPhoto(f.phonePage(between)); got != work {
+		t.Errorf("between the accounts: photo %q, want %q", got, work)
+	}
+	if got := f.cardPhoto(f.phonePage(self)); got != robin {
+		t.Errorf("the user's address, signed: photo %q, want %q", got, robin)
 	}
 }
 

@@ -342,6 +342,14 @@ func readMessage(maildir string, files []string) (*message, error) {
 // verified. It costs DNS and a read of each body, so deciding calls it
 // only where the answer can raise attention.
 func (m *message) verify(ctx context.Context, v *unsub.Verifier) (sigs, error) {
+	return m.verifyAs(ctx, v, false)
+}
+
+// verifyAs is verify, and with workspace, Google Workspace's default
+// signature for From's domain (workspaceSigner) is eligible for From
+// too. Only contacts' photos pass it (VerifiedPhotoSender); List and
+// GitHub stay the own domain's alone.
+func (m *message) verifyAs(ctx context.Context, v *unsub.Verifier, workspace bool) (sigs, error) {
 	if m.checked {
 		return m.sig, m.sigErr
 	}
@@ -350,12 +358,16 @@ func (m *message) verify(ctx context.Context, v *unsub.Verifier) (sigs, error) {
 		return sigs{}, nil
 	}
 	dom := m.h.domain()
+	eligible := func(s unsub.Signature) bool { return s.Domain == dom }
+	if workspace {
+		eligible = func(s unsub.Signature) bool { return s.Domain == dom || workspaceSigner(dom, s.Domain) }
+	}
 	temporary := false
 	var first sigs
 	for i, c := range m.copies {
 		var got sigs
 		if c.hdr != nil {
-			found, err := v.VerifyEach(ctx, c.hdr, c.br, func(s unsub.Signature) bool { return s.Domain == dom })
+			found, err := v.VerifyEach(ctx, c.hdr, c.br, eligible)
 			if err := ctx.Err(); err != nil {
 				m.sigErr = err
 				return sigs{}, err
@@ -363,6 +375,9 @@ func (m *message) verify(ctx context.Context, v *unsub.Verifier) (sigs, error) {
 			temporary = temporary || errors.Is(err, unsub.ErrTemporary)
 			for _, s := range found {
 				got.From = true
+				if s.Domain != dom {
+					continue
+				}
 				got.List = got.List || (m.h.List != "" && s.Covers(c.hdr, "List-Id"))
 				got.GitHub = got.GitHub || (m.h.List != "" && s.Covers(c.hdr, "List-Id", "Cc"))
 			}
@@ -390,11 +405,21 @@ func FileKey(files []string) string { return fileKey(files) }
 // deciding verifies one (docs/attention.md "Who sent it"): its files read
 // here, every copy agreeing on its headers and on its signatures, From
 // exactly one mailbox equal to from (compared lowercased), and a
-// signature by From's own domain that covers From verifying. Contacts'
-// photos (docs/contacts.md C7) call it, so a sender has one meaning.
+// signature by From's own domain that covers From verifying.
 // false with a nil error is a verdict; an error (a file gone, ctx's,
 // unsub.ErrTemporary) is none yet.
 func VerifiedSender(ctx context.Context, v *unsub.Verifier, maildir string, files []string, from string) (bool, error) {
+	return verifiedSender(ctx, v, maildir, files, from, false)
+}
+
+// VerifiedPhotoSender is VerifiedSender for contacts' photos
+// (docs/contacts.md C7), which also take Google Workspace's default
+// signature for From's domain (workspaceSigner). Attention never does.
+func VerifiedPhotoSender(ctx context.Context, v *unsub.Verifier, maildir string, files []string, from string) (bool, error) {
+	return verifiedSender(ctx, v, maildir, files, from, true)
+}
+
+func verifiedSender(ctx context.Context, v *unsub.Verifier, maildir string, files []string, from string, workspace bool) (bool, error) {
 	m, err := readMessage(maildir, files)
 	if err != nil {
 		return false, err
@@ -403,9 +428,46 @@ func VerifiedSender(ctx context.Context, v *unsub.Verifier, maildir string, file
 	if !m.agree || m.h.From == "" || m.h.From != strings.ToLower(from) {
 		return false, nil
 	}
-	s, err := m.verify(ctx, v)
+	s, err := m.verifyAs(ctx, v, workspace)
 	if err != nil {
 		return false, err
 	}
 	return s.From, nil
+}
+
+// workspaceSigner reports whether d is the d= Google Workspace signs a
+// domain's mail with when the domain has no key of its own:
+// <dom, each '.' a '-'>.<8 digits>.gappssmtp.com, so its key is looked up
+// under Google's gappssmtp.com and nowhere else. Only for a dom of
+// letters, digits and dots with no empty label: with no '-' in dom the
+// mapping is one-to-one, and no other domain names the same signer
+// (docs/contacts.md C7). Both are lowercase, as From and d= are read.
+func workspaceSigner(dom, d string) bool {
+	if !strings.Contains(dom, ".") {
+		return false
+	}
+	for l := range strings.SplitSeq(dom, ".") {
+		if l == "" {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			if c := l[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+				return false
+			}
+		}
+	}
+	rest, ok := strings.CutPrefix(d, strings.ReplaceAll(dom, ".", "-")+".")
+	if !ok {
+		return false
+	}
+	date, ok := strings.CutSuffix(rest, ".gappssmtp.com")
+	if !ok || len(date) != 8 {
+		return false
+	}
+	for i := 0; i < len(date); i++ {
+		if date[i] < '0' || date[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

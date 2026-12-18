@@ -3,7 +3,9 @@ package web
 // Senders' photos on the phone (docs/contacts.md C5–C7): GET /avatar
 // serves a photo the named account's contacts index names, and the
 // phone's thread card shows one only for a message whose sender verified
-// as attention's does (attention.VerifiedSender). Verifying is the
+// as attention's does, or by Google Workspace's default signature
+// (attention.VerifiedPhotoSender), or for the user's own sent mail
+// (ownSent), which needs no check. Verifying is the
 // passes' (RunSenders): at arrival, kicked after a sync as the image
 // prefetch is, and a backfill at start, after each account's first sync
 // and whenever a contacts index changes. A render only reads their
@@ -115,19 +117,18 @@ func (s *Server) photoOf(account, addr string) string {
 	return ""
 }
 
-// own reports whether addr is one of the configured accounts' addresses:
-// the user's own mail keeps its monogram (C6).
-func (s *Server) own(addr string) bool {
-	for _, a := range s.Accounts {
-		if a.Email != "" && strings.EqualFold(a.Email, addr) {
-			return true
-		}
-	}
-	return false
+// ownSent reports whether a message is the user's own sent mail: From is
+// the account's own address and it carries Gmail's SENT label, which only
+// mail sent from the account has (C6). Its stored copy is unsigned, so it
+// shows the user's photo with no check; From the user's address without
+// the label may be forged, and is checked as any sender is.
+func ownSent(acct notmuch.Account, addr string, tags []string) bool {
+	return acct.Email != "" && strings.EqualFold(addr, acct.Email) && slices.Contains(tags, "sent")
 }
 
 // avatars gives each card on the phone whose sender has a photo and a
-// verdict that it verifies its Avatar. msgs[i] is views[i]'s message. It
+// verdict that it verifies its Avatar, and the user's own sent mail its
+// photo without one. msgs[i] is views[i]'s message. It
 // only reads verdicts: no verdict yet is initials, and a render never
 // waits on a check nor starts one (docs/contacts.md C7: a check is a DNS
 // lookup the sender may see, so it happens when mail arrives).
@@ -137,7 +138,7 @@ func (s *Server) avatars(acct notmuch.Account, msgs []*notmuch.Message, views []
 	}
 	for i := range views {
 		v := &views[i]
-		if v.FromMe || v.FromAddr == "" || s.own(v.FromAddr) {
+		if v.FromAddr == "" {
 			continue
 		}
 		src := s.photoOf(acct.Name, v.FromAddr)
@@ -145,6 +146,10 @@ func (s *Server) avatars(acct notmuch.Account, msgs []*notmuch.Message, views []
 			continue
 		}
 		m := msgs[i]
+		if ownSent(acct, v.FromAddr, m.Tags) {
+			v.Avatar = src
+			continue
+		}
 		if verified, known := s.senders.get(senderKey(acct.Name, m.ID, m.Filename, v.FromAddr)); known && verified {
 			v.Avatar = src
 		}
@@ -572,8 +577,8 @@ type senderCheck struct {
 }
 
 // senderChecks reads ids's headers, in ids's order, and keeps each
-// message whose sender isn't the user, has a photo in some account's
-// index and has no verdict.
+// message that isn't the user's own sent mail (ownSent: no check), whose
+// sender has a photo in some account's index and has no verdict.
 func (s *Server) senderChecks(ctx context.Context, acct notmuch.Account, ids []string) ([]senderCheck, error) {
 	var ask []string
 	for _, id := range ids {
@@ -599,7 +604,7 @@ func (s *Server) senderChecks(ctx context.Context, acct notmuch.Account, ids []s
 		}
 		delete(byID, id)
 		_, addr := splitAddress(m.Headers["From"])
-		if addr == "" || s.own(addr) || s.photoOf(acct.Name, addr) == "" {
+		if addr == "" || ownSent(acct, addr, m.Tags) || s.photoOf(acct.Name, addr) == "" {
 			continue
 		}
 		key := senderKey(acct.Name, m.ID, m.Filename, addr)
@@ -708,7 +713,7 @@ func (s *Server) runChecks(ctx context.Context, acct notmuch.Account, checks []s
 						err = errCheckPanic
 					}
 				}()
-				return attention.VerifiedSender(cctx, dkim, acct.Maildir, c.files, c.addr)
+				return attention.VerifiedPhotoSender(cctx, dkim, acct.Maildir, c.files, c.addr)
 			}()
 			if err == nil {
 				s.senders.put(c.key, v)
