@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"go/ast"
+	"go/parser"
+	gotoken "go/token"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -218,5 +221,79 @@ func TestOnSyncedDropsSnippets(t *testing.T) {
 	onSynced(srv, nil, &att, &pf)("personal", gmi.Result{Op: gmi.OpSync})
 	if n := snapshot(); n[personal] != 1 || len(n) != 1 {
 		t.Errorf("after a sync of personal: %v", n)
+	}
+}
+
+// serve installs what the account view reads of push and contacts
+// (srv.Push, and newPushManager's Server.WireContacts) before it builds
+// attention, whose constructor can already report a health change (a
+// goroutine calling AccountChanged): installed after, the two race. The
+// order is serve's own, so this reads its source.
+func TestServeWiresViewBeforeAttention(t *testing.T) {
+	fset := gotoken.NewFileSet()
+	file, err := parser.ParseFile(fset, "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serveFn, pushFn *ast.FuncDecl
+	for _, d := range file.Decls {
+		if f, ok := d.(*ast.FuncDecl); ok && f.Recv == nil {
+			switch f.Name.Name {
+			case "serve":
+				serveFn = f
+			case "newPushManager":
+				pushFn = f
+			}
+		}
+	}
+	if serveFn == nil || pushFn == nil {
+		t.Fatal("no func serve or newPushManager in main.go")
+	}
+	// first is where fn first calls name (a function or a method), or
+	// assigns srv.<name>.
+	first := func(fn *ast.FuncDecl, name string) gotoken.Pos {
+		var at gotoken.Pos
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if at != 0 {
+				return false
+			}
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				switch f := n.Fun.(type) {
+				case *ast.Ident:
+					if f.Name == name {
+						at = n.Pos()
+					}
+				case *ast.SelectorExpr:
+					if f.Sel.Name == name {
+						at = n.Pos()
+					}
+				}
+			case *ast.AssignStmt:
+				for _, l := range n.Lhs {
+					if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == name {
+						if x, ok := sel.X.(*ast.Ident); ok && x.Name == "srv" {
+							at = n.Pos()
+						}
+					}
+				}
+			}
+			return true
+		})
+		return at
+	}
+	attention := first(serveFn, "newAttention")
+	if attention == 0 {
+		t.Fatal("serve doesn't call newAttention")
+	}
+	for _, name := range []string{"Push", "newPushManager"} {
+		if p := first(serveFn, name); p == 0 {
+			t.Errorf("serve never reaches %s", name)
+		} else if p > attention {
+			t.Errorf("serve reaches %s at %s, after newAttention at %s", name, fset.Position(p), fset.Position(attention))
+		}
+	}
+	if first(pushFn, "WireContacts") == 0 {
+		t.Error("newPushManager doesn't wire contacts to the server")
 	}
 }

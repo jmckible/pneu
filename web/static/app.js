@@ -4432,13 +4432,25 @@
       }
       // Instant mail (docs/push.md D7): never red, never on the line.
       if (pu) {
-        var inst = pu.line(a.push, { word: word(n), server: lk ? lk.remoteName(linkInfo) : null, now: Date.now(), ago: ago });
+        var o = { word: word(n), server: lk ? lk.remoteName(linkInfo) : null, now: Date.now(), ago: ago };
+        var inst = pu.line(a.push, o);
         dd.appendChild(el('br'));
         dd.appendChild(document.createTextNode(inst.text));
         if (inst.fix) {
           dd.appendChild(document.createTextNode('. ' + inst.fix.lead));
           dd.appendChild(el('code', null, inst.fix.command));
           dd.appendChild(document.createTextNode(inst.fix.tail));
+        }
+        // Contacts (docs/contacts.md C9): no line while it's off.
+        var c = pu.contacts(a.contacts, o);
+        if (c) {
+          dd.appendChild(el('br'));
+          dd.appendChild(document.createTextNode(c.text));
+          if (c.fix) {
+            dd.appendChild(document.createTextNode('. ' + c.fix.lead));
+            dd.appendChild(el('code', null, c.fix.command));
+            dd.appendChild(document.createTextNode(c.fix.tail));
+          }
         }
         dd.appendChild(el('br'));
         dd.appendChild(document.createTextNode(pu.attention(a.attention)));

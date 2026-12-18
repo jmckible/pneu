@@ -88,7 +88,7 @@ func (h *Holder) Start() {
 	if err != nil {
 		err = h.refuse(err)
 	} else {
-		err = h.apply(snap, creds)
+		err = h.apply(snap, creds, false)
 	}
 	if err != nil {
 		h.logf("%v", err)
@@ -138,14 +138,16 @@ func (h *Holder) load() (state.ContactsSnapshot, google.Credentials, error) {
 }
 
 // apply hands snap to Apply and records it: whole, or partial for
-// Apply's error (retried by the next reload of it). reloadMu held.
-func (h *Holder) apply(snap state.ContactsSnapshot, creds google.Credentials) error {
+// Apply's error (retried by the next reload of it), and refused or not
+// in the same step, so State never shows a refusal's empty generation
+// as off. reloadMu held.
+func (h *Holder) apply(snap state.ContactsSnapshot, creds google.Credentials, refused bool) error {
 	var err error
 	if h.o.Apply != nil {
 		err = h.o.Apply(snap, creds)
 	}
 	h.mu.Lock()
-	h.applied, h.refused, h.partial = snap, false, err != nil
+	h.applied, h.refused, h.partial = snap, refused, err != nil
 	h.mu.Unlock()
 	h.changed()
 	return err
@@ -166,12 +168,7 @@ func (h *Holder) changed() {
 // DamagedError for a parse). reloadMu held.
 func (h *Holder) refuse(why error) error {
 	h.logf("contacts: refused %s, running no contacts: %v", state.ContactsFile, why)
-	err := h.apply(state.ContactsSnapshot{Contacts: state.Contacts{Accounts: map[string]state.Contact{}}}, google.Credentials{})
-	h.mu.Lock()
-	h.refused = true
-	h.mu.Unlock()
-	h.changed()
-	return err
+	return h.apply(state.ContactsSnapshot{Contacts: state.Contacts{Accounts: map[string]state.Contact{}}}, google.Credentials{}, true)
 }
 
 // Reload is contacts-reload: read contacts.json; if it is generation gen
@@ -209,7 +206,7 @@ func (h *Holder) Reload(gen uint64, hash string) (control.Reload, error) {
 	case !refused && !partial && gen == applied.Generation && hash == applied.Hash:
 		return control.ReloadApplied, nil // a retry after a lost ack
 	}
-	if err := h.apply(snap, creds); err != nil {
+	if err := h.apply(snap, creds, false); err != nil {
 		h.logf("%v", err)
 		return 0, err
 	}

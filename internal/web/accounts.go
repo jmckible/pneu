@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jmckible/pneu/internal/contacts"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
 )
@@ -258,6 +259,25 @@ func (s *Server) ContactsChanged() {
 	for _, a := range s.Accounts {
 		s.AccountChanged(a.Name)
 	}
+}
+
+// WireContacts makes contacts' book and holder (docs/contacts.md) from bo
+// and ho, wired to s as the daemon runs them: the book tells
+// AccountChanged when a pass moves an account's health and
+// ContactsIndexed when its index changes; the holder applies each
+// generation to the book, reads the book's health and tells
+// ContactsChanged; the account view and status file read the holder's
+// State (ContactsHealth) and /avatar and /addresses the book (Contacts).
+// Call it before anything can call AccountChanged, which reads both
+// fields unlocked.
+func (s *Server) WireContacts(bo contacts.BookOptions, ho contacts.Options) (*contacts.Book, *contacts.Holder) {
+	bo.OnChange, bo.OnIndex = s.AccountChanged, s.ContactsIndexed
+	book := contacts.NewBook(bo)
+	ho.Apply, ho.Health, ho.OnChange = book.Apply, book.Health, s.ContactsChanged
+	ch := contacts.New(ho)
+	s.ContactsHealth = func(account string) string { return ch.State(account).State }
+	s.Contacts = book
+	return book, ch
 }
 
 // Reauther is the part of the engine behind the re-auth endpoints;

@@ -87,4 +87,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `--off` deletes nothing itself, and no ack is pending, never done. A
   photo shows only for a sender verified by DKIM (C7) **when mail
   arrives**, never when a thread opens: a render reads verdicts and never
-  starts a lookup.
+  starts a lookup. A message has arrived when its oldest file's mtime is
+  after the last arrival pass began, less 15 minutes' slack, and a pass
+  takes it once (the taken set); a backfill runs at start, after each
+  account's first sync and on each index commit, and no user action (a
+  read, a star, a move, a label) ever selects one.

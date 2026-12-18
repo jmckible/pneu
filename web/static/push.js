@@ -62,17 +62,19 @@
     return { lead: 'Run ', command: command, tail: where + '.' };
   }
 
-  // Contacts' health (control.ContactsStates; absent is off). fix: the
-  // account's `pneu account contacts --reconsent`, or none.
+  // Contacts' health (control.ContactsStates; absent is off). fix:
+  // reconsent (the account's `pneu account contacts --reconsent`), again
+  // (`pneu account contacts` again, or a restart: nothing retries a
+  // refused file or a cache that never opened), or none.
   var CONTACTS = {
-    starting: { words: 'starting · photos come after the first pass', fix: false },
-    ok: { words: 'photos up to date', fix: false },
-    consent: { words: 'consent needed: the contacts grant expired or was revoked', fix: true },
-    identity: { words: 'consent needed: the grant answers for another Google account', fix: true },
-    'api-disabled': { words: "the People API isn't enabled in the push project (INSTALL.md, Sender photos)", fix: false },
-    'too-many': { words: 'over 20,000 people; the last list that fit is kept', fix: false },
-    full: { words: 'the photo cache is full (64 MiB); new photos wait', fix: false },
-    failing: { words: "something went wrong; it tries again, and the server's log names the step", fix: false },
+    starting: { words: 'starting · photos come after the first pass', fix: 'none' },
+    ok: { words: 'on · the address book is up to date', fix: 'none' },
+    consent: { words: 'consent needed: the contacts grant expired or was revoked', fix: 'reconsent' },
+    identity: { words: "consent needed: the grant doesn't prove it's this account's address", fix: 'reconsent' },
+    'api-disabled': { words: "the People API isn't enabled in the push project (INSTALL.md, Sender photos)", fix: 'none' },
+    'too-many': { words: 'over 20,000 people; the last list that fit is kept', fix: 'none' },
+    full: { words: 'the photo cache is full (64 MiB); new photos wait', fix: 'none' },
+    failing: { words: "something went wrong; the server's log names the step", fix: 'again' },
   };
 
   // contacts is an account's contacts line, { text, fix } as line's, or
@@ -81,9 +83,17 @@
   function contacts(c, o) {
     if (typeof c !== 'string' || !own(CONTACTS, c)) return null;
     var r = CONTACTS[c];
-    if (!r.fix) return { text: 'Contacts: ' + r.words, fix: null };
-    var where = o.server ? ' in a terminal on this machine (it runs on ' + o.server + ' over SSH and opens Google here)' : '';
-    return { text: 'Contacts: ' + r.words, fix: { lead: 'Run ', command: 'pneu account contacts ' + o.word + ' --reconsent', tail: where + '.' } };
+    var text = 'Contacts: ' + r.words;
+    var command = 'pneu account contacts ' + o.word;
+    if (r.fix === 'reconsent') {
+      var where = o.server ? ' in a terminal on this machine (it runs on ' + o.server + ' over SSH and opens Google here)' : '';
+      return { text: text, fix: { lead: 'Run ', command: command + ' --reconsent', tail: where + '.' } };
+    }
+    if (r.fix === 'again') {
+      var there = o.server ? ' in a terminal on this machine (it runs on ' + o.server + ' over SSH and opens Google here if it needs to)' : '';
+      return { text: text, fix: { lead: 'Run ', command: command, tail: ' again' + there + ', or restart pneu' + (o.server ? ' on ' + o.server : '') + '.' } };
+    }
+    return { text: text, fix: null };
   }
 
   // seconds is an account view's pollEvery, or 0 when it has none.

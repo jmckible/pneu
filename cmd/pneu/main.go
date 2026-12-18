@@ -257,6 +257,16 @@ func serve(args []string) error {
 	}
 	srv.Syncer = syncer
 	srv.SyncInterval = syncer.Interval()
+	// Push sync (docs/push.md D5): a nudge per message on each pushed
+	// account's subscription; and contacts (docs/contacts.md). Both
+	// wired before the engine runs and before attention is built, whose
+	// callbacks (its constructor's health reports among them) read them
+	// through the account view; started once the control socket is up
+	// (until then, and if never, every account is off).
+	pm, ch := newPushManager(syncer, srv)
+	if pm != nil {
+		srv.Push = pm.State
+	}
 	attDone := make(chan struct{})
 	var onBuzz func(string, []string)
 	if phs != nil {
@@ -296,17 +306,6 @@ func serve(args []string) error {
 	}
 	// Theme switches restyle open pages (SSE `theme`).
 	go srv.WatchTheme(ctx, web.ThemePoll)
-	// Push sync (docs/push.md D5): a nudge per message on each pushed
-	// account's subscription. Wired before the engine runs, whose
-	// callbacks read it through the account view; started once the
-	// control socket is up (until then, and if never, every account is
-	// off).
-	pm, ch, book := newPushManager(syncer, srv)
-	if pm != nil {
-		srv.Push = pm.State
-		srv.ContactsHealth = func(account string) string { return ch.State(account).State }
-		srv.Contacts = book
-	}
 	// Senders' checks for contacts' photos (docs/contacts.md C7): a
 	// backfill now and at each contacts index change, arrivals after each
 	// sync (onSynced). Joined at shutdown, after ctx ends.
@@ -659,15 +658,17 @@ func listenControl(srv *web.Server, ps *peer.Server, phs *phone.Server, pm *push
 }
 
 // newPushManager is the push manager for a server's daemon, not started,
-// contacts' holder (docs/contacts.md C2), which takes its first read once
-// the manager holds daemon.lock, and the contacts book the holder applies
-// each generation to (C3, C4); all nil when there's no state directory
-// (logged: everything else runs). The two share one google.API.
-func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contacts.Holder, *contacts.Book) {
+// and contacts' holder (docs/contacts.md C2), which takes its first read
+// once the manager holds daemon.lock, with the contacts book the holder
+// applies each generation to (C3, C4), both wired to srv
+// (Server.WireContacts); both nil when there's no state directory
+// (logged: everything else runs, without contacts). The two share one
+// google.API.
+func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contacts.Holder) {
 	dir, err := web.StateDir()
 	if err != nil {
 		log.Printf("pneu: no push sync: %v", err)
-		return nil, nil, nil
+		return nil, nil
 	}
 	store := state.Store{Dir: state.Dir(dir)}
 	api := google.New(google.Options{Now: push.WallNow})
@@ -676,8 +677,7 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contac
 		log.Printf("pneu: no contacts: no cache directory: %v", err)
 		root = "" // the book refuses any generation with an account on
 	}
-	book := contacts.NewBook(contacts.BookOptions{API: api, CacheRoot: root, OnChange: srv.AccountChanged, OnIndex: srv.ContactsIndexed})
-	ch := contacts.New(contacts.Options{Store: store, Apply: book.Apply, Health: book.Health, OnChange: srv.ContactsChanged})
+	book, ch := srv.WireContacts(contacts.BookOptions{API: api, CacheRoot: root}, contacts.Options{Store: store})
 	return push.New(push.Options{
 		Store:    store,
 		API:      api,
@@ -688,7 +688,7 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contac
 		// Contacts' workers stop and are joined before daemon.lock goes:
 		// none runs while another process holds it.
 		Unlocking: book.Stop,
-	}), ch, book
+	}), ch
 }
 
 // newAttention builds the attention engine for the accounts that have it

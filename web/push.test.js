@@ -137,21 +137,26 @@ test('attention: the mode in words, a health that isn\'t ok, anything else off',
   }
 });
 
-test('contacts: each state in words, consent with its command; off, absent or unknown shows nothing', () => {
-  assert.deepEqual(P.contacts('ok', server), { text: 'Contacts: photos up to date', fix: null });
-  assert.equal(P.contacts('starting', server).text, 'Contacts: starting · photos come after the first pass');
-  assert.match(P.contacts('api-disabled', server).text, /^Contacts: the People API isn't enabled in the push project/);
-  assert.match(P.contacts('too-many', server).text, /^Contacts: over 20,000 people/);
-  assert.match(P.contacts('full', server).text, /^Contacts: the photo cache is full/);
-  assert.match(P.contacts('failing', server).text, /^Contacts: something went wrong/);
-  for (const st of ['starting', 'ok', 'api-disabled', 'too-many', 'full', 'failing']) assert.equal(P.contacts(st, server).fix, null, st);
-  for (const st of ['consent', 'identity']) {
-    const l = P.contacts(st, server);
-    assert.match(l.text, /^Contacts: consent needed: /, st);
-    assert.deepEqual(l.fix, { lead: 'Run ', command: 'pneu account contacts personal --reconsent', tail: '.' }, st);
-  }
+test('contacts: each state in its own words, consent and identity with --reconsent, failing with a rerun; off, absent or unknown shows nothing', () => {
+  const reconsent = { lead: 'Run ', command: 'pneu account contacts personal --reconsent', tail: '.' };
+  const again = { lead: 'Run ', command: 'pneu account contacts personal', tail: ' again, or restart pneu.' };
+  const want = {
+    starting: { text: 'Contacts: starting · photos come after the first pass', fix: null },
+    ok: { text: 'Contacts: on · the address book is up to date', fix: null },
+    consent: { text: 'Contacts: consent needed: the contacts grant expired or was revoked', fix: reconsent },
+    identity: { text: "Contacts: consent needed: the grant doesn't prove it's this account's address", fix: reconsent },
+    'api-disabled': { text: "Contacts: the People API isn't enabled in the push project (INSTALL.md, Sender photos)", fix: null },
+    'too-many': { text: 'Contacts: over 20,000 people; the last list that fit is kept', fix: null },
+    full: { text: 'Contacts: the photo cache is full (64 MiB); new photos wait', fix: null },
+    failing: { text: "Contacts: something went wrong; the server's log names the step", fix: again },
+  };
+  for (const [st, w] of Object.entries(want)) assert.deepEqual(P.contacts(st, server), w, st);
+  // Every state's words are its own.
+  assert.equal(new Set(Object.values(want).map((w) => w.text)).size, Object.keys(want).length);
   assert.deepEqual(P.contacts('consent', client).fix, { lead: 'Run ', command: 'pneu account contacts personal --reconsent',
     tail: ' in a terminal on this machine (it runs on dell over SSH and opens Google here).' });
+  assert.deepEqual(P.contacts('failing', client).fix, { lead: 'Run ', command: 'pneu account contacts personal',
+    tail: ' again in a terminal on this machine (it runs on dell over SSH and opens Google here if it needs to), or restart pneu on dell.' });
   for (const c of [undefined, null, 'off', '', 'OK', '__proto__', 'constructor', 'hasOwnProperty', '<b>x</b>', 7, {}, ['ok']]) {
     assert.equal(P.contacts(c, server), null, String(c));
   }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -314,8 +315,9 @@ func TestMissingWhileRunning(t *testing.T) {
 	}
 }
 
-// Every generation taken, a refused one included, tells OnChange: State
-// may have moved for any account.
+// Every generation taken, a refused one included, tells OnChange once:
+// State may have moved for any account. A refusal is told as failing,
+// never first as its empty generation's off.
 func TestHolderTells(t *testing.T) {
 	x := newFixture(t)
 	var states []string
@@ -326,7 +328,7 @@ func TestHolderTells(t *testing.T) {
 	if got, err := x.h.Reload(snap.Generation, snap.Hash); err != nil || got != control.ReloadApplied {
 		t.Fatal(got, err)
 	}
-	if len(states) != 1 || states[0] != control.ContactsStarting {
+	if !slices.Equal(states, []string{control.ContactsStarting}) {
 		t.Fatalf("start: %q", states) // an ok reload of what's applied takes nothing
 	}
 	l := x.lock()
@@ -335,7 +337,7 @@ func TestHolderTells(t *testing.T) {
 	if got, err := x.h.Reload(snap.Generation, snap.Hash); err != nil || got != control.ReloadMismatch {
 		t.Fatal(got, err)
 	}
-	if states[len(states)-1] != control.ContactsFailing {
+	if !slices.Equal(states, []string{control.ContactsStarting, control.ContactsFailing}) {
 		t.Fatalf("refused: %q", states)
 	}
 }
