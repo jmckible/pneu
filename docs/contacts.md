@@ -282,7 +282,12 @@ arrives, never when it is read:
 - **At arrival**: a pass of its own, kicked where the image prefetch is
   kicked after a sync lands, verifies new messages whose sender has a
   photo in some account's index. It keeps its own place in each
-  account; it is not part of the prefetch pass.
+  account; it is not part of the prefetch pass. It lists spam and trash
+  too, so taking mail out of them selects nothing, and it takes a
+  message only the first time any pass lists it: a later tag change
+  (read, star, archive, a label change pulled from Gmail) never selects
+  it again, or that change would time a lookup. A failed check gets at
+  most three retries, from its own list, then waits for the backfill.
 - **Backfill**: when an account's index changes (a pass commits) and at
   start, messages in the inbox and from the last 30 days, newest first,
   at most 2,000 an account, whose sender has a photo and no verdict yet,
