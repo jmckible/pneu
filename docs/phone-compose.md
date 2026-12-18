@@ -1,0 +1,321 @@
+# Writing from the phone
+
+Compose, reply and `/send` have been off the phone listener since step 3
+(docs/phone.md, "Compose, reply, `/send`, `/addresses`"), waiting on two
+questions that design left open: a draft id lost with the phone's storage
+makes a resend a fresh send, and iOS suspends a Home Screen app with a
+`POST /send` in flight. This is the design that answers them and puts
+writing on the phone. Codex reviewed the first draft (2026-12-17); its
+findings reshaped sections 2 to 6, and the review's numbers are cited
+where a rule came from one.
+
+## What the owner chose (2026-12-17)
+
+- **Scope:** a new message, Reply and Reply All, with address suggestions
+  and attachments (iOS's picker: Photo Library, Take Photo, Choose File).
+  Not unsubscribe: a mailto unsubscribe is a send, and it stays off the
+  phone. Not inline images: those stay the desk's.
+- **Look:** iOS Mail's compose card (docs/phone-native.md's cues): its
+  own page that rises from the bottom, Cancel at top left and an accent
+  Send arrow at top right, To, then one "Cc/Bcc, From" row that opens
+  into Cc, Bcc and From, then Subject, then the body. A glass compose
+  button at the bottom right of the list, and Reply on the thread's
+  strip, which opens a sheet: Reply, Reply All.
+- **Duplicates:** the server refuses a message identical to one the same
+  account sent, or may have sent, in the last 24 hours, on the desk and
+  the phone alike.
+
+## Settled
+
+### 1. A send outlives its request
+
+Already true (compose.go, gmi.go `Send` → `Exec` → `run` under
+`context.WithoutCancel` and `PushTimeout`): once gmi has started, a send
+runs to its end whatever becomes of the request, and its outcome is
+written over the reservation. A request that dies while waiting for the
+account lock is `ErrBusy`, recorded rejected: nothing went out. A failed
+result write leaves the reservation, which reads as unknown; a process
+that exits mid-send leaves the same. A test holds the two cancellations:
+after gmi started, `accepted`; while waiting, `rejected`.
+
+### 2. Settling: the phone learns an outcome without sending
+
+A missing record doesn't prove nothing went out: the original POST may
+still be on its way in (parsing, the identity lookup, the reservation),
+and a lookup by id alone can't tell an edited draft from the one that
+went (review 1, 2). So the phone never asks "what happened to id X". It
+asks the server to *settle* this draft as it stands:
+
+`POST /send/settle` (desk table, `Phone`; `data`, `application/json`,
+`no-store`; the same URL-encoded fields as `/send`) parses and prepares
+the message exactly as `/send` does, up to the hash, and then, under the
+send log's per-id lock and its `files` lock, the same step as
+`reserve`:
+
+| The log holds for the id | Answer |
+|---|---|
+| in flight (`inFlight`) | `{"state":"sending"}` |
+| a record whose account and hash aren't this form's | `{"state":"changed"}` |
+| accepted, this hash | `{"state":"sent","dest":…}` (the record's own; the page takes it only through `tri.threadPath` or as `/`) |
+| accepted-no-local-copy, this hash | `{"state":"sent-no-copy"}` |
+| unknown, or a reservation with no result | `{"state":"maybe"}` |
+| `closed` | `{"state":"closed"}` |
+| nothing, or `rejected` | writes `closed` for the id, answers `{"state":"not-sent","id":"<a new generated id>"}` |
+
+`closed` is a new result: nothing was sent under this id and nothing
+ever will be. `reserve` treats it as a found record, never as free, and
+`/send` answers it 409 "Not sent: this draft was settled; send it again"
+(JSON on the phone: `{"state":"closed"}`). A late original POST that
+reaches `reserve` after the settle is refused there, so exclusion is
+atomic with the reservation, not ordered by anything the page sees. The
+new id is minted by the server (`newMessageID`) and is what the page
+uses from then on; the old one is dead for the record's 30 days, past
+which no request from that page can still be in flight.
+
+`settle` never sends, never loads the outbox, and holds `files` only for
+its one read and write, `mu` never while taking `files` (the log's order
+is `files` then `mu`; review 10). A log it can't read answers 503 and
+the page treats that as no answer, never as `not-sent`.
+
+**Old drafts (review 6).** The page never settles a draft whose first
+submit was 29 days ago or more, or is in the future: `sentBlock`
+decides first, and such a draft is `maybe` without asking, since its
+record may be pruned and `not-sent` would then be a lie. `sent` and the
+first submit's `idAt` are kept apart from the pending flag (below) and
+are reset only by a `not-sent`, which also gives the new id.
+
+### 3. The phone posts by fetch, and the answer is JSON
+
+A form navigation iOS suspends can come back as a bare error page in a
+Home Screen app, with no way back to the draft. On the phone the card
+posts the form URL-encoded with `fetch` (same-origin, `redirect:
+'error'`, `Accept: application/json`). The handler answers JSON only on
+the phone listener and only with that Accept; the desk's and a client
+daemon's answers stay byte for byte as now (review 12: `/send` gets
+types of its own, `composeTypes` plus `application/json` under `data`,
+so `/compose` and `/reply` don't widen, and the daemon's pinned text
+errors in `internal/client/hostile_test.go` still hold).
+
+| Outcome | Status | Body |
+|---|---|---|
+| accepted (fresh or replayed) | 200 | `{"state":"sent","dest":…}` |
+| accepted-no-local-copy, fresh | 502 | `{"state":"sent-no-copy"}` |
+| accepted-no-local-copy, replayed | 409 | `{"state":"sent-no-copy"}` |
+| unknown, fresh | 502 | `{"state":"maybe"}` |
+| unknown or no result, replayed | 409 | `{"state":"maybe"}` |
+| in flight | 409 | `{"state":"sending"}` |
+| hash differs from the record | 409 | `{"state":"changed","error":…}` |
+| closed | 409 | `{"state":"closed"}` |
+| duplicate (section 4) | 409 | `{"state":"duplicate","error":…,"at":<unix>}` |
+| busy (`ErrBusy`) | 503, `Retry-After: 10` | `{"state":"not-sent","error":…}` |
+| rejected after reservation | 4xx/5xx as now | `{"state":"not-sent","error":…}` |
+| refused before reservation (bad form, unknown account, read-only, prepare's error, no engine or log, the log unwritable) | as now | `{"state":"refused","error":…}` |
+
+`not-sent` means the id was recorded rejected and is free; `refused`
+means nothing was looked up, and the page keeps the id it had (review
+8). On the phone a `message_id` that isn't `generatedIDRE` is
+`refused`, never silently replaced. A body that isn't
+`application/x-www-form-urlencoded` is `refused`.
+
+### 4. The pending flag
+
+The draft (localStorage, compose.js) gains `pending`: `{id, at}`, the
+id the submit carried and when. iOS keeps localStorage when it kills an
+app and drops sessionStorage, so the phone's state is here; the desk's
+sessionStorage marker stays the desk's (review 5, 6).
+
+- **Set** before the fetch goes out, in the same write that records
+  `sent` and the first submit (`persistForSend`); a write that doesn't
+  take blocks the send, as on the desk.
+- **Kept** through every save: `current()`, `save()` and every
+  re-creation of the draft carry `pending`, `sent` and `idAt` over;
+  a test edits, saves and reads them back.
+- **Read first:** a card whose draft has `pending` opens inert, says
+  "Checking whether this was sent…", and settles before anything is
+  editable or sendable.
+- **Cleared** only by a settle or a send answer that is terminal:
+  `sent` (the draft and the key are deleted), `sent-no-copy`, `maybe`,
+  `changed`, `closed` (the draft stays, with the desk's words, and its
+  id keeps blocking), and `not-sent` (the draft takes the new id,
+  `sent` and `idAt` reset, `pending` gone; the words "Not sent", and the
+  draft is editable). `sending`, `refused`, a transport error, a 503 and
+  a timeout are not terminal.
+- **Applied only if it still matches:** every async result names the
+  draft key, the id and the `pending.at` it settled; if the stored draft
+  no longer has all three (discarded, sent elsewhere, re-created), the
+  result is dropped. Discard while pending is allowed, as on the desk; it
+  drops the draft and that id's outbox, and a settle answering after it
+  changes nothing.
+
+**Who settles, and when (review 7, 9).** The local inbox's shell may not
+read localStorage (docs/agents/phone.md) and loads no compose code, so
+it settles nothing: a pending draft waits for the first online phone
+page. On every online phone page (lists, threads, the card),
+compose.js's phone half looks for pending drafts after the page's stream
+has said hello (resume.js), on the load and on each return from hidden:
+
+- one settle at a time per draft, each request ended at 20 s;
+- `sending`: again after 2 s while the page is visible, at most 150
+  times in all for that `pending.at` (five minutes, the route's `Wait`),
+  then the draft is told as `maybe` without clearing anything the server
+  might still answer (the next return settles again);
+- a transport error, 503 or timeout: nothing changes, and the next
+  return or hello tries again;
+- a terminal answer on a list or thread: one toast that opens the draft
+  ("Sent" deletes it and opens nothing).
+
+Nothing in this path POSTs `/send`. A send only ever starts from a tap on
+Send.
+
+### 5. An identical message is refused for 24 hours
+
+**What counts as identical** (review 4, 11): the account, To, Cc, Bcc,
+Subject, In-Reply-To, References, the body as submitted, and each file's
+id (its SHA-256, which is the outbox's name for it), name, type and
+place, in order. Not the Message-ID, and not the From's display name:
+the same words to the same people from the same account are the same
+message. A body that differs by a trailing newline is a different
+message; the case this exists for is the same draft sent again, which is
+byte for byte. That is `outgoing.content(account)`, beside `hash`, which
+doesn't change.
+
+**The index:** `content` (hex) is a new field of the record. The log
+keeps, in memory, content → the set of (id, reserved) whose record isn't
+`rejected` or `closed` and was reserved in the last 24 hours. It is
+built at open from every record on disk with a `content`, entries older
+than 24 hours by `Reserved` skipped, and kept by the log's own writes: a
+fresh reservation adds its entry; a record written `rejected` removes
+only its own id's entry; a 24-hour expiry is judged by `Reserved` at
+check time, apart from the 30-day pruning; Prune removes only the ids it
+deletes. Records from before this build have no `content` and match
+nothing.
+
+**The check** runs inside `reserve`, under `files`, for a fresh
+reservation only (a repeat is answered from its record as now): another
+id with the same content and account reserved within 24 hours, its
+record not `rejected` or `closed`, refuses the reservation. Nothing is
+written for the refused id, which stays free: unchanged it is refused
+again until the blocker is 24 hours old; edited it may go. The check and
+the reservation are one step, so two fresh ids with the same content
+can't both pass. On the desk the answer is the form's error banner,
+409:
+
+> Not sent: you sent this message at 14:02, or it may have gone. Change
+> something to send it again.
+
+(The server's zone; "yesterday at 14:02" past midnight.) Mailto
+unsubscribes have no `content` and are never matched. Tests: A sent, B
+the same content refused, C the same content refused (B never became a
+blocker), across a reopen of the log too; a rejected A blocks nothing; an
+A past 24 hours blocks nothing.
+
+### 6. The phone listener's deadlines, for two routes
+
+The phone listener reads a request for at most 30 s and writes one for
+at most 30 s (`internal/phone`'s `ReadTimeout` and `WriteTimeout`). A
+photo over cellular and a `gmi send` both outlast that. `PhoneHandler`,
+for exactly `POST /send` and `POST /outbox/{draft}` (named, not "any
+route with a long Wait": `/part/…/zip` stays at 30 s), sets the read
+and write deadlines to now plus the route's `Wait` through
+`http.ResponseController` before the handler reads the body; a
+controller error is logged as a fixed category and the request goes on
+under the listener's own deadlines. The SSE renewal stays as it is. A
+test drives both routes over HTTP/1.1 and HTTP/2 with the listener's
+limits shortened and a body that takes longer than them (review 13). The
+page uploads one file at a time, as now, so a draft holds one long
+stream.
+
+### 7. Routes and pages
+
+Gaining `Phone`, each named in docs/phone.md's list with this doc as its
+reason: `GET /compose`, `GET /reply/{account}/{msgid}`, `POST /send`,
+the four `/outbox` routes, `GET /addresses`, and the new `POST
+/send/settle`. `TestListenerRoutes` pins them, and the exclusions in
+`internal/web/phone_test.go` and `routes_test.go` lose them. Unsubscribe's
+routes stay off.
+
+- `compose` maps to `phone-compose` as now; its `referrer` stays
+  `same-origin`, so the POST carries the Origin the guard requires.
+- `phonePageRoute` takes the two compose GETs as pages, so a `none`
+  launch, a HEAD probe and the shell's `move()` reach them (review 14).
+- The outbox thumbnail stays an image load only (`DestImage`,
+  `part-sandbox`): a test asks it as an image on the phone, and a HEAD and
+  a non-image destination are refused.
+
+### 8. The card
+
+`compose.html` under `{{if .Phone}}` and `body[data-phone]` only; the
+desk's page doesn't change (the harness pins it). The base template's
+thread controls (Back bar, the strip) aren't drawn on the card (review
+14). Built from the phone tokens and `phone-sheets.css`, text from the
+type tokens, fields at 16px or more so iOS doesn't zoom.
+
+- **Top bar:** Cancel (text, accent), the title (New Message, or the
+  subject on a reply, one line), a paperclip, and Send (the accent arrow,
+  disabled with no recipient, while files upload, and while a send or a
+  settle is out).
+- **Rows** with hairlines between: To; "Cc/Bcc, From: <account>",
+  which a tap opens into Cc, Bcc and From (opened at load when any has a
+  value); Subject; then the body, growing with its text. On a reply From
+  is fixed, as on the desk.
+- **Suggestions:** the desk's `/addresses` list, drawn as rows under the
+  field (name over address), tapped to take.
+- **Files:** chips under the body as the desk's, a thumbnail for images,
+  each with its remove; the desk's states and refusals as they are. The
+  picker has no `accept`, so iOS offers all three sources. A pasted or
+  dropped image is attached, never inline: the phone makes no
+  `[image: …]` line.
+- **Quotes:** a reply keeps the desk's quote, `data-quote-from`'s
+  sanitized extraction included; the quote's own insertion doesn't make
+  the draft dirty, and none lands once a send has started.
+- **Only a tap sends** (review 15): on the phone the native form submit
+  is prevented, Ctrl/Cmd+Enter doesn't send, and Escape doesn't discard;
+  Send's tap is the one way in.
+- **Cancel:** leaves at once if the draft is empty or unchanged since it
+  opened; otherwise the sheet iOS Mail shows: Delete Draft (destructive:
+  the desk's Discard), Save Draft (keeps it, leaves), and Cancel. Leaving
+  goes back the way the card came: `history.back()` when this entry's
+  state says it came from a phone page, else the last list.
+- **Sending:** the title says Sending…, the fields are inert. Sent:
+  `location.replace` to a reply's thread, or the last list for a new
+  message, with "Sent" as the toast (`pneu:flash`). Anything terminal
+  and not sent: the card stays, with the words in an alert at its top.
+  A fetch that fails or a page hidden while it was out: settle (section
+  4).
+- **Draft keys** (review 15): a reply's draft is under its message's key
+  whatever From says, as now; the phone takes the account from the key
+  for a reply and from From for a new message, and Reply and Reply All
+  share one draft as on the desk.
+- **Motion:** the card rises over the page it came from and falls back
+  on Cancel and Send (touch.js's transitions, a type of their own),
+  nothing under Reduce Motion.
+
+### 9. Entries
+
+- **The list** (online, and the shell's floating controls): a glass
+  button at the bottom right, square-and-pencil from `phone-icons`, to
+  `/compose?account=<…>` by the desk's default rule. In the shell it is a
+  way off the page, so it is `move()`; the shell's document stays
+  mail-free and the same for every phone.
+- **The thread's strip:** Reply (the arrow icon) opens a sheet, Reply and
+  Reply All, each to `/reply/<account>/<msgid>` for the message the
+  desk's `r` would answer, `?all=1` for Reply All.
+- Nothing on a held row's sheet.
+
+## Not in this build
+
+Unsubscribe; forward; inline images; composing in the shell without a
+connection (its button goes online; only an online page keeps a draft or
+settles one); a list of drafts (a saved draft reopens from Compose, or
+from Reply on its message, as on the desk).
+
+## Build order
+
+1. **The server** (sections 1 to 3, 5 to 7): `closed` and
+   `/send/settle`, the JSON answers, `content` and the index with the
+   desk's SPEC.md words, the two routes' deadlines, the routes and page
+   recognition, and their tests. Nothing on the phone shows an entry yet.
+2. **The card** (sections 4, 8, 9): the template, the CSS, compose.js's
+   phone half (pending, settling, the fetch send, tap-only), the entries,
+   and phoneshot images of the card empty, with suggestions, with files,
+   sending and checking.

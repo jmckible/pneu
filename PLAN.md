@@ -633,9 +633,12 @@ Not built:
   at a fixed hour, its own ledger beside `buzzed.json` and `sick.json`.
   Designed, not started, and no longer next: decide once Later can be
   emptied whether it is needed at all.
-- **Sending from the phone.** Compose and `/send` stay off the phone
-  listener until a phone send is designed; unsubscribe on the phone waits
-  on the same design.
+- **Sending from the phone.** Designed 2026-12-17 in
+  [docs/phone-compose.md](docs/phone-compose.md) (new message, Reply,
+  Reply All and files as iOS Mail's card; a send settled, never resent,
+  after iOS suspends it; an identical message refused for 24 hours on
+  both screens), and being built in that order. Unsubscribe on the phone
+  stays off: a mailto unsubscribe is a send it doesn't cover.
 - **Later,** as above: waiting on a reply, the line of what a message
   wants. Also named in docs/attention.md "Not built": `codex` as a
   backend (the sweep is the inbox pass's Archive all).
