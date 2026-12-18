@@ -1,7 +1,7 @@
-# Push sync and the Google boundary: working notes for agents
+# Push sync, contacts and the Google boundary: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/google`, `internal/push`, `cmd/pneu/push*.go`.
+everywhere, and this file is its detail for `internal/google`, `internal/push`, `internal/contacts`, `cmd/pneu/push*.go`, `cmd/pneu/contacts.go`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - Push sync (`internal/google`, `internal/push`, `cmd/pneu/push.go`;
@@ -34,16 +34,23 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a concurrent `account push` could start a watch the stop then ends
   (`users.stop` ends every watch on the mailbox). Topic, subscription
   and grants stay.
-- The Google boundary is `internal/google` alone: one `http.Client`,
-  three constant hosts (`oauth2`, `gmail`, `pubsub.googleapis.com`; tests
-  swap a base through an unexported hook, never config or env), no
-  redirects, no environment proxy, bodies capped at 64 KiB into fixed
-  structs, every token answer's scope set checked exactly. Failures are
-  `*google.Error{Op, Code}` in a closed vocabulary; nothing Google wrote
-  reaches a log, a terminal, a remote event, a page or status.json.
+- The Google boundary is `internal/google` alone, for push and contacts
+  both: one `http.Client`, constant hosts only (`oauth2`, `gmail`,
+  `pubsub`, `people.googleapis.com`, and the fixed photo hosts, today
+  `lh3.googleusercontent.com`, asked with no token; tests swap a base
+  through an unexported hook, never config or env), no redirects, no
+  environment proxy, bodies capped into fixed structs (64 KiB; a People
+  list page 4 MiB, a photo 256 KiB), every token answer's scope set
+  checked exactly. Failures are `*google.Error{Op, Code}` in a closed
+  vocabulary; nothing Google wrote reaches a log, a terminal, a remote
+  event, a page or status.json, with one exception: a contact's name and
+  address reach pages through `html/template` and `/addresses`' JSON,
+  and a photo reaches them only re-encoded, through `/avatar`. Nothing
+  from contacts reaches a log, a terminal or status.json.
   `cmd/pneu/pushwords.go` is the only place a failure becomes words, and
-  the daemon logs only op and code. Push's health (`push:` in the account
-  view and status.json, closed enums) never feeds `sick`.
+  the daemon logs only op and code. Push's health and contacts' (`push`
+  and `contacts` in the account view and status.json, pneu's closed
+  enums) never feed `sick`.
 - Push consent: pneu builds the URL (PKCE, state, the owner's nonce),
   which must pass `gmi.ValidConsentURL`. On the server it binds
   127.0.0.1:8080 and [::1]:8080 (Go's default bind: a TIME_WAIT passes,
@@ -59,3 +66,25 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   is also a pushed mailbox loses both grants to one revocation).
   Tests use `internal/google/googletest` (a fake of every call, failure
   injection, a fake clock), never real Google.
+- Contacts (`internal/contacts`, `cmd/pneu/contacts.go`;
+  docs/contacts.md): server only, optional per account, read-only, on
+  the push project's client with a grant of its own per account (C1;
+  exactly `openid email contacts.readonly contacts.other.readonly`, the
+  ID token's email the account's and its `sub` pinned on refresh).
+  `push/contacts.json` holds the grants, under `state.json`'s rules
+  exactly (0600, `O_NOFOLLOW`, size-capped, by token, written only by
+  the CLI under `push.lock`, generation+1, read only by the daemon), and
+  never in `state.json`, whose parser would refuse the key. Its `client`
+  must be `state.json`'s. The daemon takes a generation on
+  `contacts-reload <gen> <hash>` and reports `contacts-state`; a load
+  error is the file and a fixed reason, never the parser's words.
+  **It fails closed**: a file it refuses (another client, damaged, wrong
+  permissions, no `state.json`, a bad `client.json`) is no contacts at
+  all, every cache deleted, every account `failing`. **Generation 0 is
+  the missing file**, and only `contacts-reload 0 <SHA-256 of nothing>`
+  takes it. **The daemon owns the cache** (`$XDG_CACHE_HOME/pneu/contacts`):
+  it deletes every account's not `on`, at start and at each generation;
+  `--off` deletes nothing itself, and no ack is pending, never done. A
+  photo shows only for a sender verified by DKIM (C7) **when mail
+  arrives**, never when a thread opens: a render reads verdicts and never
+  starts a lookup.

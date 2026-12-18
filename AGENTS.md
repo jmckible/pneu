@@ -17,7 +17,7 @@ here does, and a new area rule goes there, not here.
 | `internal/webpush`, anything that sends through it | `docs/agents/webpush.md` | Nothing else POSTs to a push service; an endpoint, a subscription's keys and the VAPID key are never logged or printed. |
 | `internal/peer`, `internal/client`, `internal/link`, `internal/remote`, `internal/tailscale`, `pneu client`, `pneu peer`, `pneu account` from a client | `docs/agents/client.md` | No pneu ssh ever forwards anything; the proxy passes only table routes, and only what `Admit` rebuilds. |
 | `internal/imgproxy`, `internal/imgstore`, `internal/prefetch`, `web/static/trackers.js`, the `/img` routes, mailframe.js's image map (`mapImages`, `cspFor`) | `docs/agents/trackers.md` | Nothing but `internal/imgproxy` fetches a URL a message names, every hop meets its contract before DNS, and a URL or host never reaches a log. |
-| `internal/google`, `internal/push`, `pneu push`, `pneu account push` | `docs/agents/push.md` | Three constant Google hosts; nothing Google wrote reaches a log, a page or status.json. |
+| `internal/google`, `internal/push`, `internal/contacts`, `pneu push`, `pneu account push`, `pneu account contacts` | `docs/agents/push.md` | Constant Google hosts only; nothing Google wrote reaches a log or status.json, nor a page but a contact's name, address and redrawn photo. |
 | `internal/attention` and its `model`, `internal/web/correct.go`, `attn.js` | `docs/agents/attention.md` | Only `internal/attention/model` starts a classifier; inventing an arrival is the failure to avoid. |
 | `internal/update`, `internal/callout`, `pneu update`, `pneu agent` | `docs/agents/update.md` | Which build is older is only `git merge-base` in the recorded checkout; a prompt carries only local values. |
 | `internal/gmi`, the sync engine, the first pull, Reconnect, `/send` and its outbox, `pneu gmi` | `docs/agents/lieer.md` | Never `gmi -f`; a send that may have gone out is never resent. |
@@ -29,11 +29,11 @@ here does, and a new area rule goes there, not here.
   notmuch database per account indexes it, a Go server on 127.0.0.1 renders it at
   `pneu.localhost`, and `pneu open` shows it as an `--app` window of the default
   browser. Mail moves only through `gmi`, and only the server runs `gmi`
-  unattended. pneu itself talks to Google only for the optional push sync
-  (`internal/google`, docs/push.md): on a server where it's set up, the
-  daemon and the push commands, three fixed API hosts, to learn *when* to
-  sync, never mail. The server's other reach outward is a message's own
-  remote images, fetched only by `internal/imgproxy`, when its page asks
+  unattended. pneu itself talks to Google only through `internal/google`,
+  on a server, for two optional features: push sync (docs/push.md) learns
+  *when* to sync, and contacts (docs/contacts.md) reads the address book
+  for sender photos and suggestions. Fixed hosts, never mail. The
+  server's other reach outward is a message's own remote images, fetched only by `internal/imgproxy`, when its page asks
   or when it arrives (the prefetch pass, docs/trackers.md, step 4).
 - One binary: `pneu` (or `pneu serve`) is the server; `pneu open` waits for it,
   sends `launch` over the control socket (a sync on every account), and
@@ -44,6 +44,8 @@ here does, and a new area rule goes there, not here.
   and on a client runs on the server over SSH (below);
   `pneu push init` and `pneu account push <name> [--reconsent|--off]` set
   up push sync (INSTALL.md "Instant mail"; below), the same way;
+  `pneu account contacts <name> [--reconsent|--off]` turns contacts on
+  or off (INSTALL.md "Sender photos"), the same way;
   `pneu peer add --stdin|list|remove` pairs other machines' clients (below);
   `pneu phone init|add|list|remove|reset|confirm|test` sets up and pairs
   a phone and confirms and tests its notifications, at the server's
@@ -228,7 +230,9 @@ here does, and a new area rule goes there, not here.
   daemon refuses them all,
   a server without one answers `phones off`), `push-reload <gen> <hash>` and
   `push-state <account>` (push sync, below; a client's daemon answers
-  push off), whose only arguments are a decimal generation and 64 hex
+  push off), `contacts-reload <gen> <hash>` and `contacts-state
+  <account>` (contacts, push's twins; a client's daemon answers contacts
+  off), whose only arguments are a decimal generation and 64 hex
   digits, or an account name, validated before any handler runs), both ends checking `SO_PEERCRED`
   for our uid, the directory 0700 and ours (`Lstat`, no symlink) or the
   server runs without it. `/open` starts no sync. A throwaway server

@@ -121,8 +121,8 @@
 - **Rich-text composition.** Plain text with quoting.
 - **Forward.** Open in Gmail. Revisit after living on it. (Attachments on send
   were here too: built, inline images with them: docs/compose-files.md.)
-- **Snooze, send-later, undo-send, templates, signatures, contacts.**
-  (Contacts, read-only from Google, is designed in docs/contacts.md.)
+- **Snooze, send-later, undo-send, templates, signatures.** (Contacts left
+  this list: read-only from Google, docs/contacts.md.)
 - **Calendar RSVP.** Open in Gmail.
 - **Spam handling.** Gmail's job, server-side. `tag:spam` and `tag:trash` are in
   `search.exclude_tags` of both databases. Phishing that reaches the inbox gets
@@ -239,8 +239,9 @@
   (mailframe.js), and `img-src` narrows back to the app origin.
 - **Contacts.** Sender photos on the phone and saved contacts in the
   address suggestions, read from Google Contacts: designed 2026-12-17 in
-  docs/contacts.md, not built. It reopens "contacts" below and the
-  Google boundary; the doc says how.
+  docs/contacts.md and built, pending the owner's trial on the iPhone
+  (its step 6). Google Contacts is pneu's address book, read-only;
+  `pneu account contacts <name>` turns it on (INSTALL.md, Sender photos).
 - **Mailbox switcher.** Investigate. The merged stream (SPEC.md, Index views)
   suits the author, but other users may want their accounts kept apart —
   work and personal especially, where one list mixes contexts and a

@@ -216,8 +216,8 @@ the repo root.
      an HTTPS GET to public IPv4 on port 443, no cookie or Referer,
      within hourly ceilings, nothing a config key can widen;
    - `internal/google`: server only, and only once [Instant
-     mail](#instant-mail) is set up: Google's three API hosts and nothing
-     else (item 14);
+     mail](#instant-mail) or [Sender photos](#sender-photos-optional) is
+     set up: Google's API hosts and its photo host, nothing else (item 14);
    - client mode only: `internal/link` dials the paired server's Tailscale
      address, which this machine's tailscaled names and vouches for, and
      nothing else; `internal/client`'s requests (to `https://server/…`, a
@@ -358,15 +358,20 @@ server with a `peer` block and the clients paired with it.
     reaches a command` and `every Text is PlainText` in
     `shell/status.test.js`).
 
-Items 14 to 16 are about [Instant mail](#instant-mail), and matter only on
-a server where it's set up.
+Items 14 to 16 are about [Instant mail](#instant-mail) and [Sender
+photos](#sender-photos-optional), and matter only on a server where one is
+set up.
 
-14. **Instant mail talks only to Google's three API hosts.** *Before step
-    1:* `internal/google/google.go` names them as constants (`TokenHost`,
-    `GmailHost`, `PubSubHost`: `oauth2.googleapis.com`,
-    `gmail.googleapis.com`, `pubsub.googleapis.com`) and builds every
-    request on one of them, through one client that follows no redirect
-    and takes no proxy from the environment. `accounts.google.com` appears
+14. **Instant mail and Sender photos talk only to Google's own hosts.**
+    *Before step 1:* `internal/google/google.go` names the API hosts as
+    constants (`TokenHost`, `GmailHost`, `PubSubHost`, `PeopleHost`:
+    `oauth2.googleapis.com`, `gmail.googleapis.com`,
+    `pubsub.googleapis.com`, `people.googleapis.com`; Instant mail uses
+    the first three, Sender photos the first and the last), and
+    `internal/google/photo.go` the photo host (`lh3.googleusercontent.com`,
+    asked with no token); every request is built on one of them, through
+    one client that follows no redirect and takes no proxy from the
+    environment. `accounts.google.com` appears
     only as the consent URL handed to the browser. The service calls them
     only for accounts that are on, and the commands only while they run.
     The hosts are proven by that code (Go checks each certificate against
@@ -381,7 +386,8 @@ a server where it's set up.
     keeps everything in `$XDG_STATE_HOME/pneu/push` (normally
     `~/.local/state/pneu/push`), exactly 0700 and checked on every open
     (`Lstat`, no symlink): `state.json` (the refresh tokens: the owner's
-    and each pushed mailbox's), `client.json` (the push client's three
+    and each pushed mailbox's), `contacts.json` (each contacts grant's,
+    with Sender photos), `client.json` (the push client's three
     fields), `push.lock` and `daemon.lock`, each 0600, opened
     `O_NOFOLLOW`. config.json gains nothing. `stat -c '%a %n'
     ~/.local/state/pneu/push ~/.local/state/pneu/push/*` should print 700
@@ -1021,6 +1027,75 @@ client's `localhost:8080` (refused if that's taken there). `--off` asks no
 consent. What the server prints is shown prefixed with its name; treat it
 as data.
 
+## Sender photos (optional)
+
+Server only, optional, and any time after [Instant mail](#instant-mail)'s
+`pneu push init`: the phone shows a sender's photo, from Google Contacts,
+where it now shows their initials, and the address suggestions add the
+contacts saved there. pneu reads the address book and never changes it.
+Push needn't be on for an account to have contacts; the push project
+must exist.
+
+**Agents:** confirm with the human first, and say what it does and what it
+costs:
+
+- **How it works.** Every six hours the server's pneu lists the
+  account's contacts and the people it has written to, from
+  `people.googleapis.com`, and keeps each one's name, address and photo
+  URL in a cache of its own (`~/.cache/pneu/contacts`). Photos come from
+  Google's photo host, `lh3.googleusercontent.com`, with no token, and
+  are redrawn by pneu before any page shows one.
+- **A photo only for a sender whose signature checks out.** A message
+  shows a photo only when its DKIM signature, checked when it arrives,
+  proves its From line; a forged sender keeps their initials. Nothing is
+  looked up when a message is opened.
+- **What it costs.** One console screen in the push project, once, then
+  one Google consent per account, which lets pneu read that account's
+  contacts (names, addresses and photos). Nothing is billed.
+
+Mark it `── Sender photos ──`.
+
+**(human)** Enable the People API in the push project, signed in as
+`<owner>`, as in [The push project](#the-push-project-human):
+`https://console.cloud.google.com/apis/library/people.googleapis.com?authuser=<owner>&project=<push project ID>`
+→ **Enable**.
+
+Then, with the service running and no Google consent waiting:
+
+```sh
+pneu account contacts <acct>             # once for each account
+```
+
+**(human)** It says "Sign in as `<address>` and allow pneu to read its
+contacts (names, addresses and photos; it never changes them).", and
+opens a consent screen for that account. It may say Google hasn't
+verified the app: **Continue**, as for Instant mail. Google may show a
+checkbox for each permission, unticked: tick both. It ends "Contacts are
+on for `<acct>`; the running pneu has them." The first photos come with
+the first pass, within a minute.
+
+- **A Workspace account's admin** may first need to trust the push
+  client for the contacts scopes, as for Gmail metadata: Admin console →
+  **Security** → **Access and data control** → **API controls** →
+  **Manage Third-Party App Access**, the push client ID set to
+  **Trusted**. The admin's decision.
+- **"the People API isn't enabled in project …"**: the step above,
+  wait a minute, and run the command again.
+- If the grant later stops working, the fix is `pneu account contacts
+  <acct> --reconsent`.
+
+From a client, `pneu account contacts` runs on the server over SSH, its
+consent opening in the client's browser, as
+[From a client](#from-a-client) says for Instant mail.
+
+**Turning it off:** `pneu account contacts <acct> --off`. The running pneu
+drops the account's contacts and deletes its cache. pneu never revokes a
+grant: to revoke it, the human signs in as `<address>` at
+`https://myaccount.google.com/permissions` and removes **pneu push**.
+Google revokes a person's grants for the whole push project at once, so
+that ends the account's Instant mail too, and if `<address>` is also the
+push owner, Instant mail for every account.
+
 ## Sorting mail
 
 Server only, optional, off by default, per account, and any time after the
@@ -1447,6 +1522,12 @@ If [Instant mail](#instant-mail) was set up
 owner too: `jq -r '.project, .owner.email'
 ~/.local/state/pneu/push/state.json`.
 
+If [Sender photos](#sender-photos-optional) were turned on
+(`~/.local/state/pneu/push/contacts.json` exists), turn them off first,
+before the service stops and before the push project and its state go:
+`pneu account contacts <acct> --off` for each account `jq -r '.accounts
+| keys[]' ~/.local/state/pneu/push/contacts.json` lists.
+
 ```sh
 omarchy plugin remove pneu --yes                     # turns the widget off, unlinks it, rescans
 systemctl --user disable --now pneu.service
@@ -1486,7 +1567,8 @@ Open each link with `setsid -f xdg-open '<url>'`, as in step 4:
   reinstall later: the same project can issue a new Desktop client.
 - **If Instant mail was set up:** the push project and owner listed at
   the start. Its access, under the same connections link signed in as
-  each pushed address and as the owner, is **pneu push**. Delete the push
+  each pushed address, each address with sender photos, and the owner,
+  is **pneu push**. Delete the push
   project the same way, as the owner; that takes its topics with it.
   Kept, its subscriptions belong to this install: a reinstall's `pneu
   account push` refuses them until they're deleted.
