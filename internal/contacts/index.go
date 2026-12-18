@@ -8,7 +8,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/mail"
 	"slices"
@@ -324,10 +323,13 @@ func (idx *Index) encodeMax(max int) ([]byte, error) {
 	}
 	b = append(b, '\n')
 	if len(b) > max {
-		return nil, fmt.Errorf("contacts: index over %d bytes", max)
+		return nil, errIndexBig
 	}
 	return b, nil
 }
+
+// errIndexBig: the index would be over MaxIndex.
+var errIndexBig = errors.New("contacts: index: over its cap")
 
 // The bounds index.json's fields are held to, the People lists' own.
 const (
@@ -428,8 +430,9 @@ func readEntry(dec *json.Decoder, idx *Index) error {
 
 func readPhoto(dec *json.Decoder, idx *Index) error {
 	var (
-		w    photoWire
-		seen int
+		w     photoWire
+		seen  int
+		tried bool
 	)
 	err := strictjson.Object(dec, func(k string) error {
 		seen++
@@ -442,6 +445,7 @@ func readPhoto(dec *json.Decoder, idx *Index) error {
 		case "fetched":
 			w.Fetched, err = strictjson.String(dec, 64)
 		case "tried":
+			tried = true
 			w.Tried, err = strictjson.String(dec, 64)
 		default:
 			return strictjson.ErrUnknown
@@ -456,7 +460,7 @@ func readPhoto(dec *json.Decoder, idx *Index) error {
 	r.Fetched, fetchedOK = parseTime(w.Fetched)
 	r.Tried, triedOK = parseTime(w.Tried)
 	switch {
-	case seen != 4:
+	case seen != 4 && (tried || seen != 3): // an index before tried has none: never tried
 		return errors.New("a key missing")
 	case !printable(w.URL, maxPhotoURL):
 		return errors.New("bad photo URL")

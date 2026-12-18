@@ -104,19 +104,25 @@ type Book struct {
 	stopped  bool
 	accounts map[string]*account
 	draining []*worker // cancelled, not yet joined
+	// named: a generation given to a book with no CacheRoot named an
+	// account, so a cache it can't see may be on disk.
+	named bool
 
-	// Tests only: the cache cap, the photo fetch, and hooks around a pass.
+	// Tests only: the cache cap, the photo fetch, hooks around a pass,
+	// and one between index.json's rename and its publication.
 	maxCache   int64
 	fetch      func(ctx context.Context, url string) ([]byte, error)
 	beforePass func(account string)
 	afterPass  func(account string)
+	renamed    func(w *worker)
 }
 
 // account is one on account's state.
 type account struct {
-	index  *Index // nil until loaded or a pass commits one
-	worker *worker
-	health string // one of control.ContactsStates
+	index        *Index // nil until loaded or a pass commits one
+	worker       *worker
+	health       string // one of control.ContactsStates
+	address, sub string // the grant it's on for: only an index of it is taken
 }
 
 // NewBook makes a book; the holder's Apply starts its workers.
@@ -151,15 +157,27 @@ func workerKey(c state.Contact, creds google.Credentials) string {
 // its index from disk if that records its address and sub (else its
 // cache is deleted), and a worker, once any worker it had is joined. No
 // network. Anything of that not done within JoinWait, or a deletion that
-// fails, is ErrPending: the next Apply tries it again.
+// fails or can't be confirmed, is ErrPending: the next Apply tries it
+// again. With no CacheRoot, a generation with an account on is refused,
+// and one with none is pending once any generation has named one: a
+// cache this book can't see may be there.
 func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) error {
-	if len(snap.Accounts) > 0 && b.o.CacheRoot == "" {
-		return errors.New("contacts: no cache directory")
-	}
 	b.mu.Lock()
 	if b.stopped {
 		b.mu.Unlock()
 		return errStopping
+	}
+	if b.o.CacheRoot == "" {
+		b.named = b.named || len(snap.Accounts) > 0
+		named := b.named
+		b.mu.Unlock()
+		switch {
+		case len(snap.Accounts) > 0:
+			return errors.New("contacts: no cache directory")
+		case named:
+			return fmt.Errorf("%w (no cache directory to delete an account's cache from)", ErrPending)
+		}
+		return nil
 	}
 	for name, a := range b.accounts {
 		c, on := snap.Accounts[name]
@@ -172,9 +190,11 @@ func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) erro
 		switch {
 		case !on:
 			delete(b.accounts, name)
+			continue
 		case a.index != nil && (a.index.Address != c.Address || a.index.Sub != c.Sub):
 			a.index = nil // another grant's: never served
 		}
+		a.address, a.sub = c.Address, c.Sub
 	}
 	b.mu.Unlock()
 
@@ -183,16 +203,14 @@ func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) erro
 	if len(busy) > 0 {
 		pending = append(pending, fmt.Sprintf("%d stopped worker(s) still finishing", len(busy)))
 	}
-	if b.o.CacheRoot != "" {
-		// A worker still finishing may yet write its account's cache:
-		// that one is deleted once it's joined.
-		keep := maps.Clone(busy)
-		for name := range snap.Accounts {
-			keep[name] = true
-		}
-		if err := sweepRoot(b.o.CacheRoot, keep); err != nil {
-			pending = append(pending, "deleting the cache of an account that's off: "+err.Error())
-		}
+	// A worker still finishing may yet write its account's cache: that
+	// one is deleted once it's joined.
+	keep := maps.Clone(busy)
+	for name := range snap.Accounts {
+		keep[name] = true
+	}
+	if err := sweepRoot(b.o.CacheRoot, keep); err != nil {
+		pending = append(pending, err.Error())
 	}
 
 	b.mu.Lock()
@@ -204,7 +222,7 @@ func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) erro
 		c := snap.Accounts[name]
 		a := b.accounts[name]
 		if a == nil {
-			a = &account{health: control.ContactsStarting}
+			a = &account{health: control.ContactsStarting, address: c.Address, sub: c.Sub}
 			b.accounts[name] = a
 		}
 		if a.worker != nil || busy[name] {
@@ -214,7 +232,7 @@ func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) erro
 			idx, err := b.loadIndex(name, c)
 			if err != nil {
 				a.health = control.ContactsFailing
-				pending = append(pending, "deleting "+name+"'s cache of another grant: "+err.Error())
+				pending = append(pending, name+": "+err.Error())
 				continue
 			}
 			a.index = idx
@@ -246,7 +264,9 @@ func (b *Book) loadIndex(name string, c state.Contact) (*Index, error) {
 	if err == nil {
 		idx, err := parseIndex(raw)
 		if err == nil && idx.Address == c.Address && idx.Sub == c.Sub {
-			sweepTemps(dir) // else the first pass's
+			if err := sweepTemps(b.o.CacheRoot, name); err != nil {
+				b.logf("contacts %s: %v", name, err) // the first pass tries again
+			}
 			return idx, nil
 		}
 	}
@@ -316,16 +336,16 @@ func (b *Book) current(w *worker) *account {
 	return a
 }
 
-// publish makes idx w's account's index, if w is still its worker.
-func (b *Book) publish(w *worker, idx *Index) bool {
+// publish makes idx, just renamed into place as index.json, w's
+// account's index in memory, whether or not w is still its worker: what
+// is on disk is what's served. Only not for an account that's off, or on
+// for another grant, whose cache Apply deletes.
+func (b *Book) publish(w *worker, idx *Index) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	a := b.current(w)
-	if a == nil {
-		return false
+	if a := b.accounts[w.name]; a != nil && a.address == idx.Address && a.sub == idx.Sub {
+		a.index = idx
 	}
-	a.index = idx
-	return true
 }
 
 // setHealth records w's account's health, if w is still its worker.

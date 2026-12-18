@@ -738,18 +738,25 @@ func TestCacheRoot(t *testing.T) {
 }
 
 // Apply refuses a generation with accounts on when there's no cache
-// directory, and anything after Stop.
+// directory, and anything after Stop. With no cache directory, turning
+// every account off is ok only for a book no generation has named an
+// account to: else a cache it can't see may be there, and it's pending.
 func TestApplyRefuses(t *testing.T) {
 	r := newRig(t)
 	c := r.grant("me@example.com")
 	snap := state.ContactsSnapshot{Contacts: state.Contacts{Generation: 1, Client: r.f.ClientID,
 		Accounts: map[string]state.Contact{"personal": c}}}
-	b := NewBook(BookOptions{API: r.f.API()})
-	if err := b.Apply(snap, r.f.Credentials()); err == nil {
-		t.Fatal("applied with no cache directory")
+	if err := NewBook(BookOptions{API: r.f.API()}).Apply(state.ContactsSnapshot{}, google.Credentials{}); err != nil {
+		t.Fatalf("nothing to delete: %v", err)
 	}
-	if err := b.Apply(state.ContactsSnapshot{}, google.Credentials{}); err != nil {
-		t.Fatal(err)
+	b := NewBook(BookOptions{API: r.f.API()})
+	if err := b.Apply(snap, r.f.Credentials()); err == nil || errors.Is(err, ErrPending) {
+		t.Fatalf("applied with no cache directory: %v", err)
+	}
+	for range 2 {
+		if err := b.Apply(state.ContactsSnapshot{}, google.Credentials{}); !errors.Is(err, ErrPending) {
+			t.Fatalf("off with no cache directory to delete from: %v", err)
+		}
 	}
 	r.b.Stop()
 	if err := r.b.Apply(snap, r.f.Credentials()); err == nil {
@@ -1081,6 +1088,10 @@ func TestApplyPendingUntilJoined(t *testing.T) {
 	r.apply(r.b, map[string]state.Contact{"personal": c})
 	r.waitPass("personal")
 	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	// Released before Stop's cleanup runs: a failed assertion can't hang it.
+	t.Cleanup(free)
 	r.b.beforePass = func(string) { r.inPass.Add(1); <-release } // deaf to its context
 	r.waitWaiting()
 	r.f.Clock.Advance(Every)
@@ -1114,7 +1125,7 @@ func TestApplyPendingUntilJoined(t *testing.T) {
 	if n := runtime.NumGoroutine(); n > g+2 {
 		t.Fatalf("%d goroutines, %d before five applies", n, g)
 	}
-	close(release)
+	free()
 	<-stuck.done
 	if err := r.tryApply(r.b, nil); err != nil {
 		t.Fatalf("once finished: %v", err)
@@ -1151,6 +1162,9 @@ func TestApplyJoinsChanged(t *testing.T) {
 	case <-old.done:
 	default:
 		t.Fatal("the old worker runs on after Apply")
+	}
+	if w := r.worker("personal"); w == nil || w == old || w.c.Refresh != again.Refresh {
+		t.Fatal("no new worker on the new refresh token")
 	}
 	if _, ok := r.b.Lookup("personal", "ada@example.com"); !ok {
 		t.Fatal("the same address and sub lost its index")
@@ -1390,7 +1404,8 @@ func TestPhotoFileMode(t *testing.T) {
 }
 
 // Once index.json is renamed into place it is the index, though the
-// directory's fsync then fails; the log says so in an errno, no path.
+// directory's fsync then fails; the log says so in fixed words, no path
+// and no OS text.
 func TestIndexDirSyncFails(t *testing.T) {
 	r := newRig(t)
 	c := r.grant("me@example.com")
@@ -1405,7 +1420,7 @@ func TestIndexDirSyncFails(t *testing.T) {
 	if _, ok := r.b.Lookup("personal", "ben@example.com"); !ok {
 		t.Fatal("memory kept the old index")
 	}
-	if logs := r.logged(); !strings.Contains(logs, syscall.EIO.Error()) || strings.Contains(logs, r.root) {
+	if logs := r.logged(); !strings.Contains(logs, "fsync of a directory: "+kindIO) || strings.Contains(logs, syscall.EIO.Error()) || strings.Contains(logs, r.root) {
 		t.Fatalf("logs %q", logs)
 	}
 }
@@ -1433,5 +1448,263 @@ func TestIndexTemps(t *testing.T) {
 	}
 	if _, err := os.Lstat(temp); !os.IsNotExist(err) {
 		t.Fatal("start left a temp file")
+	}
+}
+
+// --- the second review's rulings ---------------------------------------------
+
+// unremovable makes root/name a cache that can't be deleted (a file in a
+// directory without write permission) and returns what makes it
+// removable again, also run at cleanup.
+func unremovable(t *testing.T, root, name string) func() {
+	t.Helper()
+	locked := filepath.Join(root, name, photosDir)
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(root, 0o700)
+	if err := os.WriteFile(filepath.Join(locked, "x.jpg"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	fix := func() { os.Chmod(locked, 0o700) }
+	t.Cleanup(fix)
+	return fix
+}
+
+// noPathIn fails if s names anything of the filesystem: root, the
+// entry's name, or the OS's words for the failure.
+func noPathIn(t *testing.T, s, root, name string) {
+	t.Helper()
+	for _, bad := range []string{root, name, syscall.EACCES.Error(), "x.jpg"} {
+		if strings.Contains(s, bad) {
+			t.Fatalf("%q names %q", s, bad)
+		}
+	}
+}
+
+// The cache of an account that's off which can't be deleted leaves the
+// apply pending, in fixed words, and the next apply deletes it: through
+// the book, and through the holder, whose reload of the same generation
+// tries again until it's done.
+func TestOffDeletionPending(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root deletes anything")
+	}
+	r := newRig(t)
+	fix := unremovable(t, r.root, "stale-account")
+	err := r.tryApply(r.b, nil)
+	if !errors.Is(err, ErrPending) || !strings.Contains(err.Error(), kindPermission) {
+		t.Fatalf("an undeletable cache: %v", err)
+	}
+	noPathIn(t, err.Error(), r.root, "stale-account")
+	if err := r.tryApply(r.b, nil); !errors.Is(err, ErrPending) {
+		t.Fatalf("again: %v", err)
+	}
+	fix()
+	if err := r.tryApply(r.b, nil); err != nil {
+		t.Fatalf("once deletable: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.root, "stale-account")); !os.IsNotExist(err) {
+		t.Fatal("cache kept")
+	}
+
+	// Through the holder: Start is partial, a reload of the same
+	// generation is still pending, then done.
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", googletest.Contact("Ada", "ada@example.com"))
+	store, _, cur := contactsStore(r, c)
+	var mu sync.Mutex
+	var logs []string
+	h := New(Options{Store: store, Apply: r.b.Apply, Health: r.b.Health, Logf: func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(f, a...))
+	}})
+	fix = unremovable(t, r.root, "stale-account")
+	h.Start()
+	if _, err := h.Reload(cur.Generation, cur.Hash); !errors.Is(err, ErrPending) {
+		t.Fatalf("reload while undeletable: %v", err)
+	}
+	fix()
+	if got, err := h.Reload(cur.Generation, cur.Hash); err != nil || got != control.ReloadApplied {
+		t.Fatalf("reload once deletable: %v %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.root, "stale-account")); !os.IsNotExist(err) {
+		t.Fatal("cache kept")
+	}
+	mu.Lock()
+	all := strings.Join(logs, "\n")
+	mu.Unlock()
+	if !strings.Contains(all, kindPermission) {
+		t.Fatalf("logs %q", all)
+	}
+	noPathIn(t, all, r.root, "stale-account")
+}
+
+// The account directory swapped for a symlink while a photo downloads:
+// immediately before the photo is written, every directory from the root
+// down is checked again, and nothing is written through the link.
+func TestPhotoWriteRechecksDirs(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
+	asked := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	fetch := r.b.fetch
+	r.b.fetch = func(ctx context.Context, u string) ([]byte, error) {
+		asked <- struct{}{}
+		<-release
+		return fetch(ctx, u)
+	}
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no photo asked for")
+	}
+	account := filepath.Join(r.root, "personal")
+	if err := os.Rename(account, filepath.Join(t.TempDir(), "moved")); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(t.TempDir(), "planted")
+	if err := os.MkdirAll(filepath.Join(planted, photosDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(planted, 0o700)
+	os.Chmod(filepath.Join(planted, photosDir), 0o700)
+	if err := os.Symlink(planted, account); err != nil {
+		t.Fatal(err)
+	}
+	free()
+	r.waitPass("personal")
+	if des, _ := os.ReadDir(filepath.Join(planted, photosDir)); len(des) != 0 {
+		t.Fatalf("written through a symlink: %v", des)
+	}
+	if des, _ := os.ReadDir(planted); len(des) != 1 {
+		t.Fatalf("written through a symlink: %v", des)
+	}
+	if h := r.b.Health("personal"); h != control.ContactsFailing {
+		t.Fatal(h)
+	}
+	logs := r.logged()
+	if !strings.Contains(logs, kindSymlink) || strings.Contains(logs, r.root) || strings.Contains(logs, planted) {
+		t.Fatalf("logs %q", logs)
+	}
+}
+
+// An index renamed into place is the index in memory too, though the
+// worker that wrote it is cancelled (a new refresh token) before it
+// publishes: disk and memory never disagree.
+func TestRenamedIndexServed(t *testing.T) {
+	r := newRig(t)
+	r.b = r.book(time.Hour)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", googletest.Contact("Ada", "ada@example.com"))
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.next("personal", time.Hour)
+	held := make(chan struct{})
+	var once atomic.Bool
+	r.b.renamed = func(w *worker) {
+		if once.CompareAndSwap(false, true) {
+			close(held)
+			<-w.ctx.Done()
+		}
+	}
+	r.f.SetConnections("me@example.com", googletest.Contact("Ben", "ben@example.com"))
+	r.waitWaiting()
+	r.f.Clock.Advance(Every)
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no index renamed")
+	}
+	r.apply(r.b, map[string]state.Contact{"personal": r.grant2(c)})
+	raw, err := os.ReadFile(filepath.Join(r.root, "personal", indexFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx, err := parseIndex(raw); err != nil || idx.Entries["ben@example.com"].Name != "Ben" {
+		t.Fatalf("on disk: %v", err)
+	}
+	if _, ok := r.b.Lookup("personal", "ben@example.com"); !ok {
+		t.Fatal("memory kept the index the disk replaced")
+	}
+}
+
+// A pass deletes stale temp files when it starts, so one whose list
+// fails deletes them too; one it can't delete is logged in fixed words.
+func TestTempsSweptAtPassStart(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root deletes anything")
+	}
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", googletest.Contact("Ada", "ada@example.com"))
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	dir := filepath.Join(r.root, "personal")
+	temp := filepath.Join(dir, "."+indexFile+"-123")
+	os.WriteFile(temp, []byte("old contacts"), 0o600)
+	stuck := filepath.Join(dir, "."+indexFile+"-456", "locked")
+	if err := os.MkdirAll(stuck, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(stuck, "x.jpg"), []byte("x"), 0o600)
+	os.Chmod(stuck, 0o500)
+	t.Cleanup(func() { os.Chmod(stuck, 0o700) })
+	r.f.Fail(google.OpConnections, googletest.Failure{Status: 500, Times: -1})
+	r.next("personal", Every)
+	if h := r.b.Health("personal"); h != control.ContactsFailing {
+		t.Fatal(h)
+	}
+	if _, err := os.Lstat(temp); !os.IsNotExist(err) {
+		t.Fatal("a failed pass left a temp file")
+	}
+	logs := r.logged()
+	if !strings.Contains(logs, "delete temp files") || !strings.Contains(logs, kindPermission) {
+		t.Fatalf("logs %q", logs)
+	}
+	noPathIn(t, logs, r.root, "-456")
+}
+
+// A photo fetched 30 days ago less a minute isn't due; at 30 days it is.
+func TestPhotoAgeBoundary(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
+	on := map[string]state.Contact{"personal": c}
+	r.apply(r.b, on)
+	r.waitPass("personal")
+	r.b.Stop()
+	raw, err := os.ReadFile(filepath.Join(r.root, "personal", indexFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := parseIndex(raw)
+	if err != nil || len(idx.Photos) != 1 {
+		t.Fatal(err)
+	}
+	var fetched time.Time
+	for _, rec := range idx.Photos {
+		fetched = rec.Fetched
+	}
+	for _, tc := range []struct {
+		age   time.Duration
+		calls int
+	}{{PhotoAge - time.Minute, 1}, {PhotoAge, 2}} {
+		r.f.Clock.Set(fetched.Add(tc.age))
+		b := r.book(0)
+		r.apply(b, on)
+		r.waitPass("personal")
+		b.Stop()
+		if n := r.f.Calls(google.OpPhoto); n != tc.calls {
+			t.Fatalf("at %v: %d fetched", tc.age, n)
+		}
 	}
 }

@@ -240,3 +240,36 @@ func TestIndexStrict(t *testing.T) {
 		}
 	}
 }
+
+// A photo record from before tried was written loads, never tried; any
+// other key missing is still refused.
+func TestIndexWithoutTried(t *testing.T) {
+	at := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	h := strings.Repeat("ab", 32)
+	idx := newIndex("me@example.com", "1000000000000000000001", map[string]Entry{
+		"a@example.com": {Name: "A", Saved: true, Photo: "https://lh3.googleusercontent.com/a"},
+	}, map[string]photoRec{"https://lh3.googleusercontent.com/a": {File: h, Fetched: at, Tried: at}})
+	b, err := idx.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tried := `,"tried":"` + formatTime(at) + `"`
+	if !strings.Contains(string(b), tried) {
+		t.Fatalf("%s", b)
+	}
+	old := strings.Replace(string(b), tried, "", 1)
+	back, err := parseIndex([]byte(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := back.Photos["https://lh3.googleusercontent.com/a"]; r.File != h || !r.Fetched.Equal(at) || !r.Tried.IsZero() {
+		t.Fatalf("%+v", r)
+	}
+	noFile := strings.Replace(string(b), `"file":"`+h+`",`, "", 1)
+	if noFile == string(b) {
+		t.Fatal("no file to remove")
+	}
+	if _, err := parseIndex([]byte(noFile)); err == nil {
+		t.Fatal("a record with no file key accepted")
+	}
+}

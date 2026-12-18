@@ -96,10 +96,14 @@ func (w *worker) waitUntil(t time.Time) bool {
 	}
 }
 
-// pass is one sync (C3): both lists with one budget, the index committed,
-// then photos (C4). It returns the account's health and whether the
-// failure, if any, may pass by itself (retried sooner).
+// pass is one sync (C3): the temp files a crashed write left deleted,
+// both lists with one budget, the index committed, then photos (C4). It
+// returns the account's health and whether the failure, if any, may pass
+// by itself (retried sooner).
 func (w *worker) pass() (health string, transient bool) {
+	if err := sweepTemps(w.b.o.CacheRoot, w.name); err != nil {
+		w.b.logf("contacts %s: %v", w.name, err)
+	}
 	access, err := w.token()
 	if err != nil {
 		return w.failed(google.OpRefresh, err)
@@ -166,12 +170,16 @@ func (w *worker) failed(op google.Op, err error) (string, bool) {
 	return control.ContactsFailing, true
 }
 
-// broken is a local failure (the cache): logged once a change, failing.
+// broken is a local failure (the cache): logged in fixed words once a
+// change, failing.
 func (w *worker) broken(what string, err error) (string, bool) {
 	if w.ctx.Err() != nil {
 		return control.ContactsFailing, false
 	}
-	if line := what + ": " + err.Error(); line != w.logged {
+	if !errors.Is(err, errIndexBig) {
+		err = fsErr(what, err)
+	}
+	if line := err.Error(); line != w.logged {
 		w.logged = line
 		w.b.logf("contacts %s: %s", w.name, line)
 	}
@@ -195,34 +203,35 @@ func (w *worker) token() (string, error) {
 	return w.access, nil
 }
 
-// errCancelled: the worker was cancelled before its index was published.
+// errCancelled: the worker was cancelled.
 var errCancelled = errors.New("contacts: cancelled")
 
 // commit writes idx as index.json, then makes it the account's index in
 // memory: nothing is half-replaced, and a failed write keeps the old one.
 // It needs only the account's directory, never photos/ (C3: photos never
 // hold a list back). Once the file is renamed into place it is the
-// index, whether or not the directory's fsync then worked.
+// index, in memory too, whether or not the directory's fsync then worked
+// or the worker was cancelled meanwhile: disk and memory never disagree.
 func (w *worker) commit(idx *Index) error {
-	dir, err := accountDir(w.b.o.CacheRoot, w.name)
-	if err != nil {
-		return err
-	}
-	if err := sweepTemps(dir); err != nil {
+	if _, err := accountDir(w.b.o.CacheRoot, w.name); err != nil {
 		return err
 	}
 	raw, err := idx.encode()
 	if err != nil {
 		return err
 	}
-	err = writeAtomic(dir, indexFile, raw)
+	err = writeAtomic(w.b.o.CacheRoot, []string{w.name}, indexFile, raw)
 	if !renamed(err) {
 		return err
 	}
 	if err != nil {
 		w.b.logf("contacts %s: index: %v", w.name, err)
 	}
-	if !w.b.publish(w, idx) {
+	if w.b.renamed != nil {
+		w.b.renamed(w)
+	}
+	w.b.publish(w, idx)
+	if w.ctx.Err() != nil {
 		return errCancelled
 	}
 	return nil
@@ -341,7 +350,7 @@ func (w *worker) photos(idx *Index) (full bool, err error) {
 					photos[d.url] = r
 					return
 				}
-				err := writeAtomic(dir, h+".jpg", jpeg)
+				err := writeAtomic(w.b.o.CacheRoot, []string{w.name, photosDir}, h+".jpg", jpeg)
 				if !renamed(err) {
 					writeErr = err
 					record(d.url, photoRec{Tried: at})
@@ -431,7 +440,7 @@ func (w *worker) sweep(dir string, idx *Index) (map[string]int64, error) {
 	}
 	for _, name := range other {
 		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
-			return nil, err
+			return nil, fsErr("delete a photo", err)
 		}
 	}
 	return files, nil
