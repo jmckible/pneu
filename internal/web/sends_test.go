@@ -542,7 +542,7 @@ func TestSendLogDuplicateBlockers(t *testing.T) {
 				l.release(rec.ID)
 			case sendClosed:
 				l.record(rec, sendRejected, "")
-				if _, state, err := l.settle(rec.ID, "personal", "h", nil); state != settleNotSent || err != nil {
+				if _, state, err := l.settle(rec.ID, "personal", "h"); state != settleNotSent || err != nil {
 					t.Fatalf("settle: %q %v", state, err)
 				}
 			default:
@@ -723,15 +723,9 @@ func TestSendLogSettle(t *testing.T) {
 		{"no form, rejected", reserved(sendRejected), "personal", "", settleNotSent, ""},
 	}
 	for _, c := range cases {
-		ran := 0
-		then := func() error { ran++; return nil }
-		rec, state, err := l.settle(c.id, c.account, c.hash, then)
+		rec, state, err := l.settle(c.id, c.account, c.hash)
 		if err != nil || state != c.want || (c.want == settleSent && rec.Dest != c.dest) {
 			t.Errorf("%s: %q %+v %v", c.name, state, rec, err)
-		}
-		// The move runs for not-sent alone, once.
-		if want := map[bool]int{true: 1}[c.want == settleNotSent]; ran != want {
-			t.Errorf("%s: the move ran %d times", c.name, ran)
 		}
 		if c.want != settleNotSent {
 			continue
@@ -743,13 +737,11 @@ func TestSendLogSettle(t *testing.T) {
 		if want := map[bool]string{true: noForm, false: c.hash}[c.hash == ""]; disk.Hash != want {
 			t.Errorf("%s: closed with hash %q", c.name, disk.Hash)
 		}
-		// Settled again: not-sent, whatever the hash, nothing written, and
-		// the move runs again.
+		// Settled again: not-sent, whatever the hash, nothing written.
 		before, _ := os.ReadFile(l.path(c.id))
 		for _, h := range []string{"h3", ""} {
-			ran = 0
-			if _, state, err := l.settle(c.id, c.account, h, then); state != settleNotSent || err != nil || ran != 1 {
-				t.Errorf("%s: settled again with %q: %q %v, moved %d", c.name, h, state, err, ran)
+			if _, state, err := l.settle(c.id, c.account, h); state != settleNotSent || err != nil {
+				t.Errorf("%s: settled again with %q: %q %v", c.name, h, state, err)
 			}
 		}
 		if after, _ := os.ReadFile(l.path(c.id)); !bytes.Equal(before, after) {
@@ -765,44 +757,12 @@ func TestSendLogSettle(t *testing.T) {
 	if l.inFlight[cases[0].id] != true || len(l.inFlight) != 1 {
 		t.Errorf("settle left locks: %v", l.inFlight)
 	}
-	// The move runs holding the id, not files; one that fails is no
-	// answer, the record stays closed and the id is let go, and the next
-	// settle answers not-sent and moves again.
-	moving := testID(97)
-	var heldThen, filesThen bool
-	failMove := func() error {
-		l.mu.Lock()
-		heldThen = l.inFlight[moving]
-		l.mu.Unlock()
-		if l.files.TryLock() {
-			l.files.Unlock()
-		} else {
-			filesThen = true
-		}
-		return errors.New("no space left on device")
-	}
-	if _, state, err := l.settle(moving, "personal", "h", failMove); err == nil || state != "" {
-		t.Errorf("a failed move answered %q %v", state, err)
-	}
-	if !heldThen || filesThen {
-		t.Errorf("the move ran with the id held %v, files held %v", heldThen, filesThen)
-	}
-	if disk, found, _ := l.read(moving); !found || disk.Result != sendClosed {
-		t.Errorf("after a failed move: %+v", disk)
-	}
-	ran := 0
-	if _, state, err := l.settle(moving, "personal", "h", func() error { ran++; return nil }); state != settleNotSent || err != nil || ran != 1 {
-		t.Errorf("after a failed move, settled again: %q %v, moved %d", state, err, ran)
-	}
-	if l.inFlight[moving] {
-		t.Error("a failed move kept the id")
-	}
 	// A record nobody can read is no answer, and is left as it was.
 	bad := testID(200)
 	if err := os.WriteFile(l.path(bad), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := l.settle(bad, "personal", "h", nil); err == nil {
+	if _, _, err := l.settle(bad, "personal", "h"); err == nil {
 		t.Error("settled over an unreadable record")
 	}
 	if b, _ := os.ReadFile(l.path(bad)); string(b) != "{" {
@@ -810,7 +770,7 @@ func TestSendLogSettle(t *testing.T) {
 	}
 	// A closed record can't be written: no answer, and the id stays free.
 	l.writeErr = func(sendRecord) error { return errors.New("no space left on device") }
-	if _, _, err := l.settle(testID(201), "personal", "h", nil); err == nil {
+	if _, _, err := l.settle(testID(201), "personal", "h"); err == nil {
 		t.Error("not-sent without a closed record")
 	}
 	l.writeErr = nil
@@ -821,7 +781,7 @@ func TestSendLogSettle(t *testing.T) {
 	// Written but not durable (the directory's sync failed): no answer,
 	// and the id is closed as a read now finds it.
 	l.syncErr = func() error { return errors.New("input/output error") }
-	if _, _, err := l.settle(testID(202), "personal", "h", nil); err == nil {
+	if _, _, err := l.settle(testID(202), "personal", "h"); err == nil {
 		t.Error("not-sent on a record that may not survive")
 	}
 	l.syncErr = nil
@@ -857,7 +817,7 @@ func TestSendLogSettle(t *testing.T) {
 		_, sendFresh, sendErr = l.reserve(settleFirst, "personal", "h", "")
 		return nil
 	}
-	if _, state, err := l.settle(settleFirst, "personal", "h", nil); state != settleNotSent || err != nil {
+	if _, state, err := l.settle(settleFirst, "personal", "h"); state != settleNotSent || err != nil {
 		t.Errorf("settle first: %q %v", state, err)
 	}
 	if sendFresh || !errors.Is(sendErr, errInFlight) {
@@ -878,7 +838,7 @@ func TestSendLogSettle(t *testing.T) {
 			t.Errorf("the reservation's write: %+v, id and files held %v", rec, held(sendFirst))
 		}
 		// Apart, so a settle that waited on the write fails, not hangs.
-		go func() { _, state, settleErr = l.settle(sendFirst, "personal", "h", nil); close(settled) }()
+		go func() { _, state, settleErr = l.settle(sendFirst, "personal", "h"); close(settled) }()
 		select {
 		case <-settled:
 		case <-time.After(5 * time.Second):
@@ -900,7 +860,7 @@ func TestSendLogSettle(t *testing.T) {
 	if disk, found, _ := l.read(sendFirst); !found || disk.Result != sendAccepted {
 		t.Errorf("send first: %+v", disk)
 	}
-	if _, state, err := l.settle(sendFirst, "personal", "h", nil); state != settleSent || err != nil {
+	if _, state, err := l.settle(sendFirst, "personal", "h"); state != settleSent || err != nil {
 		t.Errorf("send first, settled after: %q %v", state, err)
 	}
 }
@@ -1037,7 +997,7 @@ func TestSendLogUnsure(t *testing.T) {
 					t.Error("a refused reservation wrote or kept its id")
 				}
 			}
-			if _, _, err := l.settle(testID(4), "personal", "h4", nil); !errors.Is(err, errUnsure) {
+			if _, _, err := l.settle(testID(4), "personal", "h4"); !errors.Is(err, errUnsure) {
 				t.Errorf("settle of nothing: %v", err)
 			}
 			if _, found, _ := l.read(testID(4)); found {
@@ -1048,7 +1008,7 @@ func TestSendLogUnsure(t *testing.T) {
 			if _, fresh, err := l.reserve(testID(5), "personal", "h5", ""); fresh || !errors.Is(err, errUnsure) {
 				t.Errorf("retry of a rejected id: %v %v", fresh, err)
 			}
-			if _, _, err := l.settle(testID(5), "personal", "h5", nil); !errors.Is(err, errUnsure) {
+			if _, _, err := l.settle(testID(5), "personal", "h5"); !errors.Is(err, errUnsure) {
 				t.Errorf("settle of a rejected id: %v", err)
 			}
 			if got, _, _ := l.read(testID(5)); got.Result != sendRejected || l.inFlight[testID(5)] {
@@ -1062,7 +1022,7 @@ func TestSendLogUnsure(t *testing.T) {
 				t.Errorf("replay: %+v %v %v", got, fresh, err)
 			}
 			l.release(testID(1))
-			if _, state, err := l.settle(testID(2), "personal", "hl", nil); state != settleMaybe || err != nil {
+			if _, state, err := l.settle(testID(2), "personal", "hl"); state != settleMaybe || err != nil {
 				t.Errorf("settle of the legacy record: %q %v", state, err)
 			}
 		})
@@ -1256,7 +1216,7 @@ func TestSendLogPruneRecheck(t *testing.T) {
 					if taker == "reserve" {
 						a.rec, a.fresh, a.err = l.reserve(id, "personal", "h", "")
 					} else {
-						a.rec, a.state, a.err = l.settle(id, "personal", "h", nil)
+						a.rec, a.state, a.err = l.settle(id, "personal", "h")
 					}
 					done <- a
 				}()

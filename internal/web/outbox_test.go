@@ -1157,46 +1157,91 @@ func TestSendOutcomesAndOutbox(t *testing.T) {
 	}
 }
 
-// A settle's move (docs/phone-compose.md, section 2): a draft's files go
-// to the new id whole, under the outbox's lock (its use time as it was:
-// TestPhoneSettle); nothing there is nothing to move; a target already
-// there fails.
-func TestOutboxMove(t *testing.T) {
-	o, err := OpenOutbox(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+// A draft's box (docs/compose-files.md, "Where the bytes live"): the form's
+// outbox names where its files are, whatever id it is sent under (a
+// settle's new one), on the desk and the phone alike; the files load from
+// it and it goes once Gmail has them, and only then; a repeat is answered
+// from the record whatever box it names, for the hash doesn't carry it;
+// and an outbox that isn't exactly 32 lowercase hex is refused before
+// anything is reserved. Without the field the box is the id's own: the
+// desk's form, TestSendOutcomesAndOutbox.
+func TestSendBox(t *testing.T) {
+	for _, c := range []struct {
+		name, out string
+		err       error
+		kept      bool
+	}{
+		{"accepted", "", nil, false},
+		{"accepted, no local copy", "sending message, from: x..\nreceiving content (1) ...\nXapianError", errors.New("exit 1"), false},
+		{"unknown", "sending message, from: x..\nTimeoutError", errors.New("exit 1"), true},
+		{"busy", "", gmi.ErrBusy, true},
+	} {
+		for _, phone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, phone %v", c.name, phone), func(t *testing.T) {
+				fx := newTagFixture(t)
+				v, box := filesForm(t, fx, map[string][]byte{"a.txt": []byte("the box's own\n")})
+				// The id the draft goes on with is another; its own
+				// directory, were it read, has nothing.
+				v.Set("message_id", newMessageID())
+				v.Set("outbox", box)
+				setSend(fx, c.out, c.err)
+				var w *httptest.ResponseRecorder
+				if phone {
+					w = phoneSend(fx.s.PhoneHandler(pairedPhone()), "/send", v)
+				} else {
+					w = postSend(fx.s, v)
+				}
+				if fx.sync.sends() != 1 {
+					t.Fatalf("%d sends: %d %s", fx.sync.sends(), w.Code, w.Body)
+				}
+				if c.err == nil {
+					raw, _ := io.ReadAll(lastSent(t, fx.sync, "personal").Body)
+					if !bytes.Contains(raw, []byte(base64.StdEncoding.EncodeToString([]byte("the box's own\n")))) {
+						t.Error("the box's file wasn't sent")
+					}
+				}
+				if got := exists(draftDir(fx.s, box)); got != c.kept {
+					t.Errorf("box there %v, want %v", got, c.kept)
+				}
+				rec, _ := sendRecordOf(t, fx.s, v)
+				if rec.Result == sendRejected {
+					return
+				}
+				// A repeat names another box: answered from the record.
+				v.Set("outbox", strings.Repeat("0", 32))
+				before := w.Code
+				if phone {
+					w = phoneSend(fx.s.PhoneHandler(pairedPhone()), "/send", v)
+				} else {
+					w = postSend(fx.s, v)
+				}
+				if fx.sync.sends() != 1 || c.err == nil && w.Code != before || c.err != nil && w.Code != http.StatusConflict {
+					t.Errorf("repeat with another box: %d, %d sends", w.Code, fx.sync.sends())
+				}
+				if phone && c.err == nil && answerOf(t, w)["state"] != "sent" {
+					t.Errorf("repeat with another box: %s", w.Body)
+				}
+			})
+		}
 	}
-	const from, to = draftHex, "fedcba9876543210fedcba9876543210"
-	id, _, _, err := o.put(from, bytes.NewReader(pngFile))
-	if err != nil {
-		t.Fatal(err)
+
+	fx := newTagFixture(t)
+	h := fx.s.PhoneHandler(pairedPhone())
+	v, box := filesForm(t, fx, map[string][]byte{"a.txt": []byte("x")})
+	v.Set("files", "")
+	for _, bad := range [][]string{{""}, {strings.ToUpper(box)}, {box[:31]}, {box + "0"}, {"../" + box[3:]}, {box, box}} {
+		u := maps.Clone(v)
+		u["outbox"] = bad
+		u.Set("message_id", newMessageID())
+		expect(t, fmt.Sprint(bad), phoneSend(h, "/send", u), 400, map[string]any{"state": "refused", "error": "Bad outbox."})
+		if w := postSend(fx.s, u); w.Code != http.StatusBadRequest || parseForm(t, w.Body.String()).err != "Bad outbox." {
+			t.Errorf("%q on the desk: %d", bad, w.Code)
+		}
+		if _, found := sendRecordOf(t, fx.s, u); found {
+			t.Errorf("%q: reserved", bad)
+		}
 	}
-	// Under the lock: held elsewhere, the move waits for it.
-	o.mu.Lock()
-	done := make(chan error, 1)
-	go func() { done <- o.move(from, to) }()
-	select {
-	case err := <-done:
-		t.Fatalf("the move didn't wait for the lock: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	o.mu.Unlock()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if exists(filepath.Join(o.dir, from)) {
-		t.Error("the files stayed")
-	}
-	if ids, err := o.held(to); err != nil || !slices.Equal(ids, []string{id}) {
-		t.Errorf("held under the new id: %v %v", ids, err)
-	}
-	if err := o.move(from, "00000000000000000000000000000000"); err != nil || exists(filepath.Join(o.dir, "00000000000000000000000000000000")) {
-		t.Errorf("nothing to move: %v", err)
-	}
-	if _, _, _, err := o.put(from, bytes.NewReader(pngFile)); err != nil {
-		t.Fatal(err)
-	}
-	if err := o.move(from, to); err == nil || !exists(filepath.Join(o.dir, from)) {
-		t.Errorf("a move onto a draft that has files: %v", err)
+	if fx.sync.sends() != 0 {
+		t.Errorf("%d sends", fx.sync.sends())
 	}
 }

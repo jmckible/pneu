@@ -84,14 +84,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   not-sent with another new id. A form that doesn't prepare settles by
   id alone, its hash `noForm`, which matches no record: nothing or
   rejected closes, closed answers not-sent, anything else is `changed`.
-  Settle never sends, never reads the outbox's files, holds `files`
+  Settle never sends, never reads or touches the outbox, holds `files`
   only for its one read and write, and answers an unreadable log 503,
   never `not-sent`; the id it answers `not-sent` with is
-  `newMessageID`'s, and before it answers, with `files` released and
-  the id still held, the draft's outbox moves to that id
-  (`Outbox.move`, under the outbox's lock, one rename); a move that
-  fails answers 503 refused and leaves the closed record, for the next
-  settle to move again. Every record but a mailto unsubscribe's carries
+  `newMessageID`'s, and nothing on disk follows it: the draft's files
+  stay in its box (below). Every record but a mailto unsubscribe's carries
   `content` (`outgoing.content`, beside an unchanged `hash`: the
   account, recipients, subject, references, body and files, not the
   Message-ID). The log keeps in memory content → (id, reserved) for each
@@ -147,7 +144,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   reservation reads unknown. The phone listener's removal never waits on
   it.
 - A draft's files wait in the outbox (`$XDG_STATE_HOME/pneu/outbox/`,
-  docs/compose-files.md). Nothing about them but the manifest's shape is
+  docs/compose-files.md), in its box: the 32 hex of the draft's first id,
+  fixed for its life, named by the form's `outbox` (exactly 32 lowercase
+  hex, else 400 "Bad outbox." before anything is reserved; absent, the
+  `message_id`'s own). `/send` loads from that box and drops that box;
+  nothing moves or renames a box, and the hash doesn't carry it. Nothing about them but the manifest's shape is
   checked before the reservation, so a repeat is answered from the record
   whatever has become of them; a fresh send that fails on one is rejected,
   gmi never started. The outbox goes only once Gmail has the message

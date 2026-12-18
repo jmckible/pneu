@@ -78,17 +78,18 @@ request from that page can still be in flight. A settle of an id
 already closed answers not-sent again with another new id: the page
 that lost the first answer is given one, and nothing is written.
 
-**The draft's files follow the id.** Before a not-sent answers, the
-draft's outbox directory moves from the old id's name to the new one's
-(`Outbox.move`, under the outbox's lock, one `rename`, its use time
-kept), so the manifest's file ids still resolve and the next send finds
-them. The move runs after `files` is released and while the id is
-still held. A move that fails answers 503 `refused` ("pneu couldn't
-move this draft's files."), not terminal: the record stays closed and
-the files where they were, and the next settle answers not-sent with
-another id and tries the move again.
+**The draft's files stay in its box** (second review, 3 and 6). A
+draft's outbox directory is its box, the 32 hex digits of its first id,
+fixed for its whole life and kept in the draft (`box`). The phone sends
+it as the form's `outbox` (exactly 32 lowercase hex; absent, the
+`message_id`'s own, so the desk is unchanged), and `/send` loads from
+that box and drops it once Gmail has the message; uploads, the held
+list, thumbnails and discard name it too. A not-sent's new id changes
+nothing on disk: nothing moves, so no answer lost between a move and
+its retry, and no upload or discard racing one, can strand a file.
+The hash doesn't carry the box.
 
-`settle` never sends, never reads the outbox's files, and holds `files`
+`settle` never sends, never reads or touches the outbox, and holds `files`
 only for its one read and write, `mu` never while taking `files` (the
 log's order is `files` then `mu`; review 10). A log it can't read
 answers 503 and the page treats that as no answer, never as
@@ -172,14 +173,32 @@ sessionStorage marker stays the desk's (review 5, 6).
   changes nothing.
 - **Written only over the version read** (piece 2's review, 1): every
   write and deletion of a draft, by any page, is compare-and-write. The
-  draft carries `rev`, which every write moves on by one, and a page
-  writes only while the stored draft's id, `sent`, `idAt`, `pending`
-  and `rev` are still those it last read or wrote. A page that finds
-  them moved writes nothing; a card takes the stored draft, keeping its
-  own edits over it only when the stored draft is neither sent nor
-  pending, and otherwise says the draft changed in another window. A
-  card reconciles on every `storage` event for its key and on each
-  return from hidden.
+  draft carries `rev`, which every write moves on by one, and `nonce`,
+  32 random hex minted when a draft is stored where none was and kept by
+  every write over it, so a draft deleted and made anew is never the
+  same version (second review, 5). A page writes only while the stored
+  draft's nonce, id, `sent`, `idAt`, `pending` and `rev` are still
+  those it last read or wrote. A page that finds them moved writes
+  nothing; a card takes the stored draft, keeping its own unsaved edits
+  over it only when it is the same draft (its nonce) neither sent nor
+  pending, and otherwise takes it whole and says the draft changed in
+  another window (second review, 2). A card reconciles on every
+  `storage` event for its key and on each return from hidden.
+- **One page at a time** (second review, 1): on the phone, each
+  read-modify-write, deletion and prune of a draft, by any page (a
+  save, the send's pending write, its answer, a settle's answer,
+  Delete Draft, a reconcile's write), runs inside
+  `navigator.locks.request('pneu:drafts', {mode: 'exclusive'})` and
+  reads the draft again inside it, so two pages' checks and writes
+  never interleave. A page's own saves keep their order (the lock's
+  queue is first come, first served). A browser without Web Locks (iOS
+  Safari before 15.4) saves as before but refuses Send: "Not sent: this
+  browser can’t send safely from here (it has no Web Locks). Update it,
+  or send from the desk." The desk keeps its synchronous path.
+- **A form the server can read** (second review, 11): Send refuses,
+  before anything is made pending, a form whose URL-encoded size is over
+  the server's 4 MiB (`MAX_FORM`, `maxSendBody`, a test pins the two
+  equal), and says so on the card, so a settle can always parse it.
 
 **Who settles, and when (review 7, 9).** The local inbox's shell may not
 read localStorage (docs/agents/phone.md) and loads no compose code, so
@@ -189,17 +208,24 @@ compose.js's phone half looks for pending drafts after the page's stream
 has said hello (resume.js), on the load and on each return from hidden:
 
 - one settle at a time per draft, each request ended at 20 s, and at
-  most one ask again waiting;
+  most one ask again waiting. Both are an attempt's (its id and
+  `pending.at`): an answer for an attempt the draft has since left is
+  dropped, and the attempt it is on is asked about at once (second
+  review, 8);
 - `sending`: again after 2 s while the page is visible, at most 150
   posts in all for that id and `pending.at` (five minutes, the route's
   `Wait`), the cap checked before each post; then the draft is told as
   `maybe` once, while it is still the draft asked about, without
-  clearing anything the server might still answer. The next return from
-  hidden counts afresh, from its next hello;
+  clearing anything the server might still answer, and the card shows
+  it even while its own send is out. Every return from hidden counts
+  every draft afresh, from its next hello (second review, 9);
 - a transport error, 503 or timeout: nothing changes, and the next
   return or hello tries again;
 - a terminal answer on a list or thread: one toast that opens the draft
-  ("Sent" deletes it and opens nothing).
+  ("Sent" deletes it and opens nothing). On a card, an answer for a
+  version of the draft the card wasn't showing is taken with the stored
+  draft whole, fields and all, never only its id and state (second
+  review, 4).
 
 Nothing in this path POSTs `/send`. A send only ever starts from a tap on
 Send.
@@ -323,7 +349,11 @@ type tokens, fields at 16px or more so iOS doesn't zoom.
   message, with "Sent" as the toast (`pneu:flash`). Anything terminal
   and not sent: the card stays, with the words in an alert at its top.
   A fetch that fails or a page hidden while it was out: settle (section
-  4).
+  4). Send refuses, in the card's alert, on a browser without Web Locks
+  and for a form over the server's 4 MiB (section 4).
+- **Deleted, then back:** a card whose draft was deleted (Delete Draft)
+  and that comes back from the back-forward cache leaves at once, as
+  Cancel would (second review, 10).
 - **Draft keys** (review 15): a reply's draft is under its message's key
   whatever From says, as now; the phone takes the account from the key
   for a reply and from From for a new message, and Reply and Reply All
@@ -769,8 +799,8 @@ that holds it (web/card.test.js unless named).
    first…".
 4. **A restored From not shown.** `take` redraws the folded address. "a
    restored From is what the folded row says…".
-5. **A new id stranded the draft's files.** The server moves the
-   draft's outbox to the new id before not-sent answers; a failed move
+5. **A new id stranded the draft's files.** (Superseded by the second
+   review, 3 and 6: nothing moves.) The server moved the draft's outbox to the new id before not-sent answers; a failed move
    is a 503; a closed id settles to not-sent again; the page mints no
    id and redraws thumbnails and asks the new outbox what it holds.
    `TestSendLogSettle`, `TestPhoneSettle`, `TestOutboxMove`; "a
@@ -849,3 +879,65 @@ that holds it (web/card.test.js unless named).
   the backdrop or the grabber; section 8 says so.
 - A lost edit while the stored draft is pending is said in a toast, the
   card's alert saying Checking then; otherwise in the alert.
+
+### Second review fixes
+
+Codex's review of b797161, with the owner's rulings. Each finding, what
+was done, and the test that holds it (web/card.test.js unless named).
+The harness's `navigator.locks` is one FIFO queue per world, granted a
+task later, and every draft write a phone page makes is checked to be
+inside its hold (`afterEach`).
+
+1. **Compare-and-write wasn't atomic across pages.** Every phone draft
+   mutation runs under the `pneu:drafts` Web Lock and rereads inside it;
+   no locks, no Send (section 4). "every draft write on the phone is
+   under the drafts lock…", "a send and another card's autosave…", "a
+   card with an edit not yet saved keeps it…", "without Web Locks the
+   card saves but never sends…"; "Settler: an answer is written only
+   under the drafts lock" (compose.test.js).
+2. **A replaced draft took a stale card's fields.** Own edits are kept
+   only over the same nonce, unsent; else retaken whole. "a card keeps
+   its unsaved edits only over the same draft unsent…".
+3. and 6. **The outbox move could strand files.** Removed: the box is
+   fixed (section 2), `Outbox.move` and its 503 are gone. `TestSendBox`
+   (each outcome, desk and phone, a repeat under another box, malformed
+   boxes), `TestPhoneSettle` (nothing moves); "a not-sent's new id: the
+   files stay in the draft's box…", "a new card's box is its first
+   id's…"; "putDraft: a draft stored where none was gets a new nonce…",
+   "cardFields…" (compose.test.js).
+4. **A settle could adopt another card's id without its fields.** "a
+   settle that answers for a version the card wasn't showing…".
+5. **A deleted and recreated draft repeated a stamp.** `nonce` in the
+   stamp. "a draft deleted and made anew is another version…"; "stamp:
+   a draft's version, moved by its nonce, id, sent, idAt, pending or
+   rev, each alone…" (compose.test.js).
+7. **An old held-files answer undid a new one.** Only the latest ask,
+   for the outbox it asked, counts. "only the latest ask of the files
+   held counts…" (its load-time ask included: the generation is declared
+   before `take`'s first call).
+8. **An old settle suppressed a new attempt's recovery.** By attempt.
+   "a settle out for an attempt the draft has left…"; "Settler: an
+   answer for an attempt the draft has left asks about the one it is
+   on…" (compose.test.js).
+9. **The retry cap could be invisible.** The capped note shows over
+   Sending…; a return resets every count. "the retry cap's maybe shows
+   on a card whose own send never answered"; "Settler: a count is one
+   attempt's…" (compose.test.js).
+10. **A discarded card back from the cache was dead.** It leaves. "a
+    card whose draft was deleted, back from the cache, leaves at once".
+11. **An oversized form locked its draft.** Refused before pending. "a
+    form past what the server reads is never sent nor made pending…";
+    "formSize: the form as the server reads it…" (compose.test.js, which reads
+    `maxSendBody` out of compose.go).
+- **Tests that passed wrong code.** The stamp, each field alone, and
+  the retry id: "stamp…", "Settler: a count is one attempt's…"; a
+  second send live past the retired fetch's answer: "a retired send's
+  late answer is nobody's, with a second send out…"; `/send` in any
+  quoting and the inventory: "the source…" (compose.test.js), "nothing
+  but Send's tap posts /send…"; every phone rule and each typing field
+  (parsed from the card template, six): `TestCardCSS`.
+- **Not fixed: the two `::backdrop` scrims** in phone-sheets.css keep
+  their literal colours; `TestCardCSS` exempts them by name. The check
+  over every phone rule also found `!important` on the phone's hiding of
+  `#tube` and the key bar; it is gone, the rule taking the specificity
+  of the one it overrides.

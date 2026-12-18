@@ -51,9 +51,6 @@ const (
 	// msgClosed: the id was settled (POST /send/settle) with nothing sent
 	// under it, and the send log refuses it for good.
 	msgClosed = "Not sent: this draft was settled; send it again."
-	// msgUnmoved: a settle closed the id but couldn't move its draft's
-	// files to the new one. Not terminal: the page settles again.
-	msgUnmoved = "pneu couldn't move this draft's files."
 	// msgUnsure: the send log couldn't read every record at open, so it
 	// can't tell a duplicate (SendLog.unsure); nothing fresh goes out.
 	msgUnsure = "Not sent: pneu couldn't read its send log."
@@ -465,6 +462,11 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		}
 		data.MessageID = newMessageID()
 	}
+	box, ok := boxOf(r.PostForm, data.MessageID)
+	if !ok {
+		refuse(http.StatusBadRequest, "Bad outbox.")
+		return
+	}
 	out, err := prepareMessage(data)
 	if err != nil {
 		refuse(http.StatusBadRequest, err.Error())
@@ -483,7 +485,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	// What the goroutine below needs of r, read here: r is the handler's.
 	window, id, inReplyTo := windowFrom(r), data.MessageID, data.InReplyTo
 	logged := func(ctx context.Context) sendResult {
-		return s.sendLogged(ctx, window, id, inReplyTo, acct, out, from)
+		return s.sendLogged(ctx, window, id, box, inReplyTo, acct, out, from)
 	}
 	var res sendResult
 	if !phone {
@@ -622,13 +624,14 @@ type sendResult struct {
 }
 
 // sendLogged is POST /send from the reservation on: answered from the
-// record, or sent and recorded. ctx bounds only the wait for the account
+// record, or sent and recorded, the draft's files loaded from box and
+// dropped from it once Gmail has them. ctx bounds only the wait for the account
 // lock; once gmi starts the send runs to its end whatever becomes of ctx.
 // The whole of it is inside the server's send gate (StopSends,
 // CloseSends): once shutdown has begun no fresh reservation is made, and
 // one made before is joined, result, files and view bump included, before
 // the log closes.
-func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, acct notmuch.Account, out outgoing, from mail.Address) sendResult {
+func (s *Server) sendLogged(ctx context.Context, window, id, box, inReplyTo string, acct notmuch.Account, out outgoing, from mail.Address) sendResult {
 	answer := func(status int, a sendAnswer, msg string) sendResult {
 		return sendResult{status: status, answer: a, msg: msg}
 	}
@@ -701,7 +704,7 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 		if s.Outbox == nil {
 			return reject(http.StatusServiceUnavailable, "Sending files is unavailable: no outbox.")
 		}
-		switch bad, err := s.Outbox.load(draftOf(id), out.files); {
+		switch bad, err := s.Outbox.load(box, out.files); {
 		case errors.Is(err, errFilesBig):
 			return reject(http.StatusRequestEntityTooLarge, msgTooBig)
 		case errors.Is(err, errFileGone):
@@ -735,7 +738,7 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 		case res.Accepted():
 			// Gmail has it: never resent. Pull so the sent copy shows up.
 			record(sendNoCopy, "")
-			s.dropFiles(id)
+			s.dropFiles(box)
 			s.Syncer.SyncNow(acct.Name)
 			return answer(http.StatusBadGateway, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
 		case res.NotSent():
@@ -762,7 +765,7 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 		}
 	}
 	record(sendAccepted, dest)
-	s.dropFiles(id)
+	s.dropFiles(box)
 	// The sent copy is in the database now: Sent and the thread show it.
 	s.viewChanged(window, threads)
 	return sendResult{sent: true, answer: sendAnswer{State: "sent", Dest: dest}}
@@ -771,10 +774,13 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 // settle handles POST /send/settle (docs/phone-compose.md, section 2):
 // the form as /send takes it, prepared as /send prepares it up to the
 // hash, and the send log's answer for that draft as it stands. It never
-// sends and never loads the outbox. An id with nothing sent under it is
-// closed, so a late POST /send of it is refused at its reservation, and
-// the answer carries the id the draft goes on with, its files moved
-// there first. A form that doesn't prepare still settles by its id: it
+// sends and never touches the outbox: the draft's files stay under its
+// box (the form's outbox), whatever id it goes on with. An id with
+// nothing sent under it is closed, so a late POST /send of it is refused
+// at its reservation, and the answer carries the id the draft goes on
+// with. The form's outbox isn't read: the hash doesn't carry it, so the
+// answer is the same with or without it. A form that doesn't prepare
+// still settles by its id: it
 // can match nothing that went out, so it closes only an id nothing went
 // out under, and a validation refusal whose answer was lost doesn't hold
 // the draft for good.
@@ -810,27 +816,8 @@ func (s *Server) settle(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusServiceUnavailable, "Sending is unavailable: no send log.")
 		return
 	}
-	next := newMessageID()
-	moved := true
-	moveFiles := func() error {
-		if s.Outbox == nil {
-			return nil
-		}
-		err := s.Outbox.move(draftOf(data.MessageID), draftOf(next))
-		if err != nil {
-			moved = false
-			log.Printf("settle %s %s: outbox: %s", acct.Name, data.MessageID, causeOf(err))
-		}
-		return err
-	}
-	rec, state, err := s.Sends.settle(data.MessageID, acct.Name, hash, moveFiles)
-	switch {
-	case err != nil && !moved:
-		// The id is closed and its files are where they were: no answer,
-		// and the next settle moves them under another new id.
-		refuse(http.StatusServiceUnavailable, msgUnmoved)
-		return
-	case err != nil:
+	rec, state, err := s.Sends.settle(data.MessageID, acct.Name, hash)
+	if err != nil {
 		// No answer, never not-sent: the page asks again.
 		log.Printf("settle %s %s: send log: %v", acct.Name, data.MessageID, err)
 		refuse(http.StatusServiceUnavailable, "pneu couldn't read the send log.")
@@ -841,16 +828,31 @@ func (s *Server) settle(w http.ResponseWriter, r *http.Request) {
 	case settleSent:
 		a.Dest = rec.Dest
 	case settleNotSent:
-		a.ID = next
+		a.ID = newMessageID()
 	}
 	tagJSON(w, http.StatusOK, a)
 }
 
-// dropFiles clears a sent message's outbox: Gmail has the files.
-func (s *Server) dropFiles(messageID string) {
+// dropFiles clears a sent message's box: Gmail has the files.
+func (s *Server) dropFiles(box string) {
 	if s.Outbox != nil {
-		s.Outbox.drop(draftOf(messageID))
+		s.Outbox.drop(box)
 	}
+}
+
+// boxOf is the outbox a send loads the draft's files from: the form's
+// outbox, exactly 32 lowercase hex digits, the draft's first id's
+// (docs/compose-files.md, "Where the bytes live"), else, absent as on the
+// desk, the id's own. A field present any other way is refused.
+func boxOf(f url.Values, messageID string) (string, bool) {
+	v, ok := f["outbox"]
+	if !ok {
+		return draftOf(messageID), true
+	}
+	if len(v) != 1 || !draftDirRE.MatchString(v[0]) {
+		return "", false
+	}
+	return v[0], true
 }
 
 // sentFragment marks the send's own redirect: compose.js deletes the draft

@@ -419,10 +419,9 @@ const noForm = "no-form"
 // changed. hash "" is a form that didn't prepare: no record that may have
 // gone out matches it, and a record it closes says noForm. files is held
 // only for the one read and write, and mu is never taken while it is
-// wanted. On not-sent, then runs after files is let go and before the id
-// is: the draft's files move to the id the page goes on with, and a
-// failure is the error, with the closed record left for the next settle.
-func (l *SendLog) settle(id, account, hash string, then func() error) (rec sendRecord, state string, err error) {
+// wanted. Nothing here touches the outbox: a draft's files are under its
+// box for its whole life, whatever id it goes on with.
+func (l *SendLog) settle(id, account, hash string) (rec sendRecord, state string, err error) {
 	l.mu.Lock()
 	if l.inFlight[id] {
 		l.mu.Unlock()
@@ -431,14 +430,7 @@ func (l *SendLog) settle(id, account, hash string, then func() error) (rec sendR
 	l.inFlight[id] = true
 	l.mu.Unlock()
 	defer l.release(id)
-
-	rec, state, err = l.settleFiles(id, account, hash)
-	if err == nil && state == settleNotSent && then != nil {
-		if err = then(); err != nil {
-			return rec, "", err
-		}
-	}
-	return rec, state, err
+	return l.settleFiles(id, account, hash)
 }
 
 // settleFiles is settle's one read and write, under files.

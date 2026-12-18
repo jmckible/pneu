@@ -100,8 +100,15 @@ and on a client the slow upload stays out of the one request that must never
 repeat.
 
 - `$XDG_STATE_HOME/pneu/outbox/<draft>/<sha256>`, directories 0700, files
-  0600, written whole (temp, fsync, rename). `<draft>` is the 32 hex digits of
-  the form's `message_id`.
+  0600, written whole (temp, fsync, rename). `<draft>` is the draft's box:
+  the 32 hex digits of its first `message_id`, fixed for the draft's whole
+  life. The form names it in `outbox`, exactly 32 lowercase hex (any other
+  value, or two, is "Bad outbox."); a form without it, the desk's, is the
+  `message_id`'s own. The desk's id changes only at a fresh draft, so its
+  box is its id's; the phone's id changes at a settle's not-sent
+  (docs/phone-compose.md section 2) and its box doesn't, so nothing moves.
+  The send's hash doesn't carry the box: a repeat is answered from its
+  record whatever box it names.
 - **Bytes leave only with their draft.** Removing a chip takes the file out of
   the draft and nothing else: two names may share one sha256, and undo needs
   the bytes. The directory goes on discard, on an accepted send (a copy that

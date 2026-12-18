@@ -1750,7 +1750,7 @@ body[data-phone] {
 html:has(body[data-phone]) { scroll-padding-top: calc(var(--bar-h) + env(safe-area-inset-top)); }
 body[data-phone] :is(a, button, summary, input, .row) { touch-action: manipulation; }
 body[data-phone] #tube,
-body[data-phone] #keybar .keys { display: none !important; }
+body[data-phone] #keybar .keys[data-for] { display: none; }
 body[data-phone] #panes { --tube-at: 0px; }
 
 body[data-phone] #bar {

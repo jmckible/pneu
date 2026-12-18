@@ -559,19 +559,32 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   own send restore the draft as it was before it (`refusal`); a 5xx
   refused and a closed are settled; to a settle none changes anything.
   The page never mints an id: a new one comes only in a settle's
-  not-sent. Every write and deletion of a draft, by any page, is
+  not-sent. The draft's files stay in its `box` (its first id's hex,
+  kept in the draft, sent as `outbox`; docs/compose-files.md) whatever
+  id it goes under. Every write and deletion of a draft, by any page, is
   compare-and-write over the version the page last read or wrote
-  (`putDraft`, `removeDraft`; `stamp`: id, sent, idAt, pending and
-  `rev`), and a card reconciles on `storage` for its key and on each
-  return; nothing writes a discarded draft, and once a send has been
-  tried no quote lands.
+  (`putDraft`, `removeDraft`; `stamp`: nonce, id, sent, idAt, pending
+  and `rev`; `nonce` is minted when a draft is stored where none was),
+  and on the phone runs inside the `pneu:drafts` Web Lock (`draftLock`),
+  reading the draft again inside it; without Web Locks Send refuses
+  (`NO_LOCKS`), and a form over `MAX_FORM` (= `maxSendBody`) is refused
+  before pending. A card keeps its unsaved edits only over the same
+  nonce unsent, and takes the stored draft whole when another page
+  changed it or a settle answered for a version it wasn't showing. A
+  card reconciles on `storage` for its key and on each return; nothing
+  writes a discarded draft, a deleted card back from the cache leaves,
+  and once a send has been tried no quote lands. Only the latest ask of
+  the files held, for its own outbox, counts.
 - Settling (section 4) is `Settler`, run by app.js at each hello of the
   page's stream on every online phone page; the shell settles nothing
   and reads no localStorage. One settle per draft at a time, each ended
-  at `SETTLE_MS`, one ask again waiting; `sending` again after
+  at `SETTLE_MS`, one ask again waiting, both the attempt's: an answer
+  for an attempt the draft has left is dropped and the current one
+  asked at once; `sending` again after
   `AGAIN_MS` only while the page shows, `AGAIN_MAX` posts per id and
   `pending.at`, the cap checked before each, then told maybe once with
-  nothing cleared, and asked afresh after a return; a transport error,
+  nothing cleared (shown even over Sending…), and every count reset on
+  a return; a transport error,
   a 503 or a page not pneu's changes nothing. A settle's terminal
   answer retires the card's own fetch. `openCard` goes only to a
   card's path (`touch.cardPath`) on the page's origin, and the desk's

@@ -504,54 +504,34 @@ func TestPhoneSettle(t *testing.T) {
 	fx.sync.onSend = nil
 	sent := fx.sync.sends()
 
-	// A draft's files go with it to the new id, never read: the moved
-	// directory keeps its use time (which a load sets), and the new id
-	// sends them. A file the outbox never had settles all the same.
+	// A draft's files stay under its box through a settle, never read or
+	// moved (the box keeps its use time, which a load sets, and nothing is
+	// made under the new id), and the new id sends them from the box the
+	// form names, which goes once Gmail has them.
 	v = next()
-	draft := draftOf(v.Get("message_id"))
+	box := draftOf(v.Get("message_id"))
 	held := []byte("held")
-	if w := doPhone(h, "POST", "/outbox/"+draft+"?name=held.txt", string(held), withPhoneCookie(phoneToken), header("Content-Type", "text/plain")); w.Code != 200 {
+	if w := doPhone(h, "POST", "/outbox/"+box+"?name=held.txt", string(held), withPhoneCookie(phoneToken), header("Content-Type", "text/plain")); w.Code != 200 {
 		t.Fatalf("upload: %d %s", w.Code, w.Body)
 	}
 	then := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
-	if err := os.Chtimes(draftDir(fx.s, draft), then, then); err != nil {
+	if err := os.Chtimes(draftDir(fx.s, box), then, then); err != nil {
 		t.Fatal(err)
 	}
 	v.Set("files", `[{"id":"`+shaHex(held)+`","name":"held.txt","type":"text/plain","size":4,"inline":false}]`)
-	moved := notSent("a file held", v)
-	if exists(draftDir(fx.s, draft)) {
-		t.Error("the files stayed under the closed id")
+	v.Set("outbox", box)
+	renamed := notSent("a file held", v)
+	if fi, err := os.Stat(draftDir(fx.s, box)); err != nil || !fi.ModTime().Equal(then) {
+		t.Errorf("the box was read or moved: %v %v", err, fi)
 	}
-	if fi, err := os.Stat(draftDir(fx.s, draftOf(moved))); err != nil || !fi.ModTime().Equal(then) {
-		t.Errorf("the outbox was read, or the files didn't move: %v %v", err, fi)
+	if exists(draftDir(fx.s, draftOf(renamed))) {
+		t.Error("a settle made a directory under the new id")
 	}
-	v.Set("message_id", moved)
-	expect(t, "the moved files", phoneSend(h, "/send", v), 200, map[string]any{"state": "sent", "dest": mustRecord(t, fx.s, v).Dest})
+	v.Set("message_id", renamed)
+	expect(t, "the box's files", phoneSend(h, "/send", v), 200, map[string]any{"state": "sent", "dest": mustRecord(t, fx.s, v).Dest})
 	sent = fx.sync.sends()
-	if exists(draftDir(fx.s, draftOf(moved))) {
-		t.Error("a sent draft's files stayed")
-	}
-	// A move that fails is no answer: 503, the id closed, the files where
-	// they were; the next settle moves them under another new id.
-	v = next()
-	draft = draftOf(v.Get("message_id"))
-	if w := doPhone(h, "POST", "/outbox/"+draft+"?name=held.txt", string(held), withPhoneCookie(phoneToken), header("Content-Type", "text/plain")); w.Code != 200 {
-		t.Fatalf("upload: %d %s", w.Code, w.Body)
-	}
-	v.Set("files", `[{"id":"`+shaHex(held)+`","name":"held.txt","type":"text/plain","size":4,"inline":false}]`)
-	if err := os.Chmod(fx.s.Outbox.dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	expect(t, "a failed move", settle(v), 503, map[string]any{"state": "refused", "error": msgUnmoved})
-	if err := os.Chmod(fx.s.Outbox.dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendClosed || !exists(draftDir(fx.s, draft)) {
-		t.Errorf("after a failed move: %+v, files there %v", rec, exists(draftDir(fx.s, draft)))
-	}
-	moved = notSent("after a failed move", v)
-	if exists(draftDir(fx.s, draft)) || !exists(filepath.Join(draftDir(fx.s, draftOf(moved)), shaHex(held))) {
-		t.Error("the next settle didn't move the files")
+	if exists(draftDir(fx.s, box)) {
+		t.Error("a sent draft's box stayed")
 	}
 	v = next()
 	v.Set("files", `[{"id":"`+strings.Repeat("0c", 32)+`","name":"never.txt","type":"text/plain","size":3,"inline":false}]`)
