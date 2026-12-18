@@ -122,6 +122,7 @@
 - **Forward.** Open in Gmail. Revisit after living on it. (Attachments on send
   were here too: built, inline images with them: docs/compose-files.md.)
 - **Snooze, send-later, undo-send, templates, signatures, contacts.**
+  (Contacts, read-only from Google, is designed in docs/contacts.md.)
 - **Calendar RSVP.** Open in Gmail.
 - **Spam handling.** Gmail's job, server-side. `tag:spam` and `tag:trash` are in
   `search.exclude_tags` of both databases. Phishing that reaches the inbox gets
@@ -236,6 +237,10 @@
   resolves each host itself and refuses loopback and LAN addresses, which
   closes the DNS-rebinding gap the browser-side URL filter can't
   (mailframe.js), and `img-src` narrows back to the app origin.
+- **Contacts.** Sender photos on the phone and saved contacts in the
+  address suggestions, read from Google Contacts: designed 2026-12-17 in
+  docs/contacts.md, not built. It reopens "contacts" below and the
+  Google boundary; the doc says how.
 - **Mailbox switcher.** Investigate. The merged stream (SPEC.md, Index views)
   suits the author, but other users may want their accounts kept apart —
   work and personal especially, where one list mixes contexts and a
