@@ -27,7 +27,8 @@ type Credentials struct {
 func (c Credentials) String() string   { return "google.Credentials{" + c.ID + "}" }
 func (c Credentials) GoString() string { return c.String() }
 
-// Kind is which of push's two tokens a consent or refresh is for (D2).
+// Kind is which token a consent or refresh is for: push's two (D2), or an
+// account's contacts grant (docs/contacts.md C1).
 type Kind int
 
 const (
@@ -36,6 +37,10 @@ const (
 	Owner Kind = iota + 1
 	// Mailbox: one pushed account's mailbox. Gmail metadata only.
 	Mailbox
+	// Contacts: one account's contacts, read-only, and its identity from
+	// the ID token: at consent the expected address, verified; after, the
+	// sub stored then.
+	Contacts
 )
 
 func (k Kind) String() string {
@@ -44,6 +49,8 @@ func (k Kind) String() string {
 		return "owner"
 	case Mailbox:
 		return "mailbox"
+	case Contacts:
+		return "contacts"
 	}
 	return "unknown"
 }
@@ -54,6 +61,10 @@ const (
 	ScopeEmail    = "email"
 	ScopePubSub   = "https://www.googleapis.com/auth/pubsub"
 	ScopeMetadata = "https://www.googleapis.com/auth/gmail.metadata"
+	// ScopeContacts and ScopeOtherContacts read the People lists:
+	// connections, and the other contacts Google makes from interactions.
+	ScopeContacts      = "https://www.googleapis.com/auth/contacts.readonly"
+	ScopeOtherContacts = "https://www.googleapis.com/auth/contacts.other.readonly"
 	// scopeUserinfoEmail is how a token answer names the email scope.
 	scopeUserinfoEmail = "https://www.googleapis.com/auth/userinfo.email"
 )
@@ -65,6 +76,8 @@ func (k Kind) Scopes() []string {
 		return []string{ScopeOpenID, ScopeEmail, ScopePubSub}
 	case Mailbox:
 		return []string{ScopeMetadata}
+	case Contacts:
+		return []string{ScopeOpenID, ScopeEmail, ScopeContacts, ScopeOtherContacts}
 	}
 	return nil
 }
@@ -97,7 +110,7 @@ type Consent struct {
 	hint     string
 	state    string
 	verifier string
-	nonce    string // owner only
+	nonce    string // owner and contacts
 }
 
 func (c Consent) String() string   { return "google.Consent{" + c.kind.String() + "}" }
@@ -105,21 +118,30 @@ func (c Consent) GoString() string { return c.String() }
 
 // NewConsent opens a consent for kind with creds. loginHint is the address
 // expected ("" for none); it preselects the account on Google's screen.
+// A contacts consent needs one: its exchange holds the ID token's email
+// to it.
 func NewConsent(creds Credentials, kind Kind, loginHint string) (*Consent, error) {
 	switch {
 	case !ValidClientID(creds.ID) || !ValidSecret(creds.Secret):
 		return nil, errors.New("google: bad client credentials")
-	case kind != Owner && kind != Mailbox:
+	case !kind.valid():
 		return nil, errors.New("google: bad consent kind")
 	case loginHint != "" && !ValidAddress(loginHint):
 		return nil, errors.New("google: bad login hint")
+	case kind == Contacts && loginHint == "":
+		return nil, errors.New("google: a contacts consent needs the account's address")
 	}
 	c := &Consent{creds: creds, kind: kind, hint: loginHint, state: random(16), verifier: random(32)}
-	if kind == Owner {
+	if kind.identified() {
 		c.nonce = random(16)
 	}
 	return c, nil
 }
+
+func (k Kind) valid() bool { return k == Owner || k == Mailbox || k == Contacts }
+
+// identified: kind's grant carries an identity, from an ID token.
+func (k Kind) identified() bool { return k == Owner || k == Contacts }
 
 // random is n bytes from crypto/rand, base64url without padding.
 func random(n int) string {
@@ -192,8 +214,9 @@ func (c *Consent) Callback(q url.Values) (code string, err error) {
 	return codes[0], nil
 }
 
-// Identity is the owner as the ID token names them: sub is the identity
-// pinned at init (K6); email is for showing.
+// Identity is who an ID token names. For the owner, sub is the identity
+// pinned at init (K6) and email is for showing; for a contacts grant, sub
+// is what its refreshes are held to and email was the expected address.
 type Identity struct {
 	Sub   string
 	Email string
@@ -204,8 +227,8 @@ type Token struct {
 	Access  string
 	Expiry  time.Time // by the API's clock: now + expires_in
 	Refresh string    // an exchange's; "" from a refresh
-	// Identity is the owner's, from an exchange's ID token (or a refresh's,
-	// when Google sends one); nil for a mailbox.
+	// Identity is the owner's or the contacts grant's, from an exchange's
+	// ID token (or a refresh's, when Google sends one); nil for a mailbox.
 	Identity *Identity
 }
 
@@ -218,7 +241,9 @@ const MaxExpiresIn = 24 * 60 * 60
 // Exchange trades a callback's code for tokens, with this consent's
 // verifier and redirect. The answer must carry exactly the consent's
 // scopes, a Bearer token_type, expires_in in (0, 24h], a refresh token,
-// and for the owner an ID token whose iss, aud, exp and nonce check out.
+// and for the owner and contacts an ID token whose iss, aud, exp and
+// nonce check out. A contacts ID token must also name the consent's
+// address, verified, or the exchange fails with CodeIdentity.
 func (a *API) Exchange(ctx context.Context, c *Consent, code string) (Token, error) {
 	if !printable(code, MaxCode) {
 		return Token{}, fail(OpExchange, CodeUnknown)
@@ -235,16 +260,18 @@ func (a *API) Exchange(ctx context.Context, c *Consent, code string) (Token, err
 	if err != nil {
 		return Token{}, err
 	}
-	return a.token(OpExchange, b, c.creds, c.kind, c.nonce, "")
+	return a.token(OpExchange, b, c.creds, c.kind, c.nonce, "", c.hint)
 }
 
 // Refresh trades a stored refresh token for a fresh access token. The
 // answer is held to the same rules as an exchange's (K7), except that it
 // carries no refresh token to keep: Google doesn't rotate them, and one it
 // sends anyway is dropped. For the owner, an ID token Google includes must
-// name sub, the identity pinned at init.
+// name sub, the identity pinned at init; for contacts, the sub stored at
+// its consent, or the refresh fails with CodeIdentity. An answer with no
+// ID token is accepted for both: Google needn't send one.
 func (a *API) Refresh(ctx context.Context, creds Credentials, kind Kind, refresh, sub string) (Token, error) {
-	if !ValidRefresh(refresh) || (kind != Owner && kind != Mailbox) || (kind == Owner && !ValidSub(sub)) {
+	if !ValidRefresh(refresh) || !kind.valid() || (kind.identified() && !ValidSub(sub)) {
 		return Token{}, fail(OpRefresh, CodeUnknown)
 	}
 	b, err := a.call(ctx, request{op: OpRefresh, host: TokenHost, method: http.MethodPost, path: "/token",
@@ -257,7 +284,7 @@ func (a *API) Refresh(ctx context.Context, creds Credentials, kind Kind, refresh
 	if err != nil {
 		return Token{}, err
 	}
-	t, err := a.token(OpRefresh, b, creds, kind, "", sub)
+	t, err := a.token(OpRefresh, b, creds, kind, "", sub, "")
 	t.Refresh = ""
 	return t, err
 }
@@ -297,8 +324,9 @@ func parseTokenAnswer(b []byte) (tokenAnswer, error) {
 
 // token holds a token answer to D2's rules. nonce is the consent's (an
 // exchange's ID token must carry it); sub is the pinned identity (a
-// refresh's ID token must name it).
-func (a *API) token(op Op, b []byte, creds Credentials, kind Kind, nonce, sub string) (Token, error) {
+// refresh's ID token must name it); email is the address a contacts
+// exchange's ID token must name.
+func (a *API) token(op Op, b []byte, creds Credentials, kind Kind, nonce, sub, email string) (Token, error) {
 	t, err := parseTokenAnswer(b)
 	if err != nil {
 		return Token{}, fail(op, CodeUnknown)
@@ -315,20 +343,32 @@ func (a *API) token(op Op, b []byte, creds Credentials, kind Kind, nonce, sub st
 	}
 	now := a.now()
 	tok := Token{Access: t.access, Refresh: t.refresh, Expiry: now.Add(time.Duration(t.expiresIn) * time.Second)}
-	if kind == Owner {
+	if kind.identified() {
 		switch {
 		case op == OpExchange && t.idToken == "":
 			return Token{}, fail(op, CodeUnknown)
 		case t.idToken != "":
 			id, err := checkIDToken(t.idToken, creds.ID, nonce, sub, now)
-			if err != nil {
+			switch {
+			case kind == Contacts && (errors.Is(err, errIDSub) || errors.Is(err, errIDEmail)):
+				return Token{}, fail(op, CodeIdentity)
+			case err != nil:
 				return Token{}, fail(op, CodeUnknown)
+			case kind == Contacts && op == OpExchange && !SameAddress(id.Email, email):
+				return Token{}, fail(op, CodeIdentity)
 			}
 			tok.Identity = &id
 		}
 	}
 	return tok, nil
 }
+
+// The ID-token failures a contacts grant reports as CodeIdentity: the
+// token is well formed and Google's, but not the account expected.
+var (
+	errIDSub   = errors.New("sub isn't the pinned one")
+	errIDEmail = errors.New("email isn't a verified address")
+)
 
 // sameScopes reports whether a token answer's space-separated scope is
 // exactly kind's set: every one there, nothing else, none twice.
@@ -411,9 +451,9 @@ func checkIDToken(raw, clientID, nonce, sub string, now time.Time) (Identity, er
 	case !ValidSub(id.Sub):
 		return Identity{}, errors.New("sub")
 	case sub != "" && id.Sub != sub:
-		return Identity{}, errors.New("sub isn't the pinned owner")
+		return Identity{}, errIDSub
 	case !ValidAddress(id.Email) || !verified:
-		return Identity{}, errors.New("email")
+		return Identity{}, errIDEmail
 	}
 	return id, nil
 }

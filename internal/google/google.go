@@ -1,16 +1,20 @@
-// Package google is pneu's one boundary with Google for push sync
-// (docs/push.md D6): OAuth for the push project's own client, the three
-// Gmail calls a mailbox token makes (getProfile, watch, stop), and the
-// Pub/Sub calls the owner's token makes (topic, IAM policy, subscription,
-// pull, acknowledge).
+// Package google is pneu's one boundary with Google, for push sync
+// (docs/push.md D6) and contacts (docs/contacts.md): OAuth for the push
+// project's own client, the three Gmail calls a mailbox token makes
+// (getProfile, watch, stop), the Pub/Sub calls the owner's token makes
+// (topic, IAM policy, subscription, pull, acknowledge), the two People
+// lists a contacts token makes, and the token-less photo fetch.
 //
-// Everything goes through one http.Client that reaches three fixed hosts
-// and nothing else: no redirects, no proxy from the environment, normal
-// certificate checks. Answers are capped at MaxBody, read into fixed
-// shapes, and every failure becomes an *Error naming only the operation
-// and a local Code. Nothing Google wrote is ever returned as text, so
-// nothing it wrote can reach a log, a page, a command or status.json.
-// The package never logs. Every call takes a context.
+// Everything goes through one http.Client that reaches fixed hosts and
+// nothing else: no redirects, no proxy from the environment, normal
+// certificate checks. Answers are capped (MaxBody; MaxPage for a People
+// list page, MaxPhoto for a photo), read into fixed shapes, and every
+// failure becomes an *Error naming only the operation and a local Code.
+// Nothing Google wrote is ever returned as an error's text, so nothing it
+// wrote can reach a log, a command or status.json by that path; the one
+// thing that leaves as data is a contact's name, address and photo URL,
+// and a photo only as pixels this package re-encoded. The package never
+// logs. Every call takes a context.
 package google
 
 import (
@@ -27,16 +31,21 @@ import (
 	"github.com/jmckible/pneu/internal/google/internal/testhook"
 )
 
-// The three hosts pneu calls, and the consent screen's URL, which is only
-// ever handed to a browser.
+// The API hosts pneu calls, and the consent screen's URL, which is only
+// ever handed to a browser. The photo hosts are PhotoHosts.
 const (
 	TokenHost  = "oauth2.googleapis.com"
 	GmailHost  = "gmail.googleapis.com"
 	PubSubHost = "pubsub.googleapis.com"
+	PeopleHost = "people.googleapis.com"
 	AuthURL    = "https://accounts.google.com/o/oauth2/v2/auth"
 )
 
-// MaxBody caps every answer Google sends, error bodies included.
+// apiHosts are the hosts a token goes to.
+var apiHosts = [...]string{TokenHost, GmailHost, PubSubHost, PeopleHost}
+
+// MaxBody caps every answer Google sends, error bodies included, but a
+// People list page's (MaxPage) and a photo's (MaxPhoto).
 const MaxBody = 64 << 10
 
 // Default per-call bounds: Timeout for every call but a pull, PullTimeout
@@ -93,7 +102,10 @@ func New(opts Options) *API {
 		now:   opts.Now,
 		opts:  opts,
 	}
-	for _, h := range []string{TokenHost, GmailHost, PubSubHost} {
+	for _, h := range apiHosts {
+		a.bases[h] = "https://" + h
+	}
+	for _, h := range photoHosts {
 		a.bases[h] = "https://" + h
 	}
 	return a
@@ -125,14 +137,38 @@ type request struct {
 	form    url.Values // a form body (the token endpoint)
 	json    []byte     // a JSON body
 	timeout time.Duration
+	max     int    // the answer's cap; 0: MaxBody
+	accept  string // "": application/json
 }
 
 // call runs r and returns a 2xx answer's body. A context that ended is
 // returned as its own error; everything else as an *Error.
 func (a *API) call(ctx context.Context, r request) ([]byte, error) {
+	status, _, b, err := a.do(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status > 299 {
+		return nil, fail(r.op, classify(status, b, r.host == TokenHost))
+	}
+	return b, nil
+}
+
+// do runs r and returns the answer's status, header and body, whatever
+// the status. A context that ended is returned as its own error; no
+// answer, or one over r's cap, as an *Error.
+func (a *API) do(ctx context.Context, r request) (int, http.Header, []byte, error) {
 	base, ok := a.bases[r.host]
 	if !ok {
-		panic("google: host " + r.host + " isn't one of the three")
+		panic("google: host " + r.host + " isn't one pneu calls")
+	}
+	max := r.max
+	if max <= 0 {
+		max = MaxBody
+	}
+	accept := r.accept
+	if accept == "" {
+		accept = "application/json"
 	}
 	if r.timeout <= 0 {
 		r.timeout = a.opts.Timeout
@@ -153,7 +189,7 @@ func (a *API) call(ctx context.Context, r request) ([]byte, error) {
 	}
 	req, err := http.NewRequestWithContext(cctx, r.method, u, body)
 	if err != nil {
-		return nil, fail(r.op, CodeUnknown)
+		return 0, nil, nil, fail(r.op, CodeUnknown)
 	}
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
@@ -161,30 +197,27 @@ func (a *API) call(ctx context.Context, r request) ([]byte, error) {
 	if r.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+r.bearer)
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "pneu")
 	resp, err := a.hc.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return 0, nil, nil, ctx.Err()
 		}
-		return nil, fail(r.op, CodeNetwork)
+		return 0, nil, nil, fail(r.op, CodeNetwork)
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(max)+1))
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return 0, nil, nil, ctx.Err()
 		}
-		return nil, fail(r.op, CodeNetwork)
+		return 0, nil, nil, fail(r.op, CodeNetwork)
 	}
-	if len(b) > MaxBody {
-		return nil, fail(r.op, CodeUnknown)
+	if len(b) > max {
+		return 0, nil, nil, fail(r.op, CodeUnknown)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fail(r.op, classify(resp.StatusCode, b, r.host == TokenHost))
-	}
-	return b, nil
+	return resp.StatusCode, resp.Header, b, nil
 }
 
 // errShape marks an answer pneu wouldn't accept; callers turn it into

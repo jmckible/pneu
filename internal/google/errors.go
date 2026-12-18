@@ -30,11 +30,19 @@ const (
 	CodeUnavailable     Code = "unavailable" // Google's side failed (5xx)
 	CodeNetwork         Code = "network"     // no answer: dial, TLS, timeout, a cut connection
 	CodeUnknown         Code = "unknown"     // anything else, including an answer pneu couldn't read or wouldn't accept
+	// CodeIdentity: a contacts grant isn't the account it's for: at
+	// consent, the ID token's email isn't the expected address or isn't
+	// verified; on a refresh, its sub isn't the stored one.
+	CodeIdentity Code = "identity"
+	CodeTooMany  Code = "too-many" // a People list is longer than MaxPeople
+	CodeHost     Code = "host"     // a photo URL isn't https on a PhotoHosts host; never fetched
+	CodeGone     Code = "gone"     // a photo answered 404 or 410
 )
 
 // Codes are every Code, for tests and checks on the other side of a wire.
 var Codes = []Code{CodeScope, CodePermission, CodeAPIDisabled, CodeOrgPolicy, CodeNotFound,
-	CodeConflict, CodeInvalidGrant, CodeUnauthenticated, CodeQuota, CodeUnavailable, CodeNetwork, CodeUnknown}
+	CodeConflict, CodeInvalidGrant, CodeUnauthenticated, CodeQuota, CodeUnavailable, CodeNetwork, CodeUnknown,
+	CodeIdentity, CodeTooMany, CodeHost, CodeGone}
 
 // Op names the call that failed, a constant per Google method.
 type Op string
@@ -54,11 +62,17 @@ const (
 	OpSubMake   Op = "pubsub.subscriptions.create"
 	OpPull      Op = "pubsub.subscriptions.pull"
 	OpAck       Op = "pubsub.subscriptions.acknowledge"
+	// OpConnections and OpOtherContacts are the People lists, every page
+	// of one; OpPhoto is a photo's fetch from a photo host.
+	OpConnections   Op = "people.connections.list"
+	OpOtherContacts Op = "people.otherContacts.list"
+	OpPhoto         Op = "photo.get"
 )
 
 // Ops are every Op.
 var Ops = []Op{OpExchange, OpRefresh, OpProfile, OpWatch, OpStop, OpTopicGet, OpTopicMake,
-	OpTopicList, OpGetPolicy, OpSetPolicy, OpSubGet, OpSubMake, OpPull, OpAck}
+	OpTopicList, OpGetPolicy, OpSetPolicy, OpSubGet, OpSubMake, OpPull, OpAck,
+	OpConnections, OpOtherContacts, OpPhoto}
 
 // Error is a failed Google call. It carries only the operation and the
 // local code: nothing Google wrote (a message, a status line, a header)

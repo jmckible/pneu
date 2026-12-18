@@ -1,11 +1,12 @@
-// Package googletest is an in-process Google for push's tests: the token
-// endpoint, Gmail's getProfile, watch and stop, and Pub/Sub's topics, IAM
-// policies, subscriptions, pull and acknowledge, all on one
-// httptest.Server, with a fake clock, failures injectable per call, and a
-// scripted message feed. It behaves as the real services do where pneu
-// depends on it (PKCE, one-shot codes, scopes per token, etags, a watch
-// publishing at once, unacked messages outstanding until redelivered),
-// and no further.
+// Package googletest is an in-process Google for push's and contacts'
+// tests: the token endpoint, Gmail's getProfile, watch and stop, Pub/Sub's
+// topics, IAM policies, subscriptions, pull and acknowledge, the People
+// API's two lists, and the photo hosts, all on one httptest.Server, with a
+// fake clock, failures injectable per call, and a scripted message feed.
+// It behaves as the real services do where pneu depends on it (PKCE,
+// one-shot codes, scopes per token, etags, a watch publishing at once,
+// unacked messages outstanding until redelivered, list paging and
+// sources), and no further.
 package googletest
 
 import (
@@ -100,6 +101,12 @@ type Fake struct {
 	policyRace map[string]int // topic full name -> concurrent changes to make
 	requests   []Request
 	nextID     int
+
+	// PeoplePage, when positive, caps a People list page below the
+	// pageSize asked for, so a test sees several pages.
+	PeoplePage int
+	people     map[string]*book       // email -> their lists
+	photos     map[string]PhotoAnswer // host + path -> its answer
 }
 
 type grant struct {
@@ -152,6 +159,7 @@ func New(t testing.TB) *Fake {
 		access: map[string]*accessTok{}, watches: map[string]watch{},
 		stops: map[string]int{}, topics: map[string]*topic{}, subs: map[string]*sub{},
 		failures: map[google.Op][]Failure{}, policyRace: map[string]int{},
+		people: map[string]*book{}, photos: map[string]PhotoAnswer{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
@@ -263,6 +271,11 @@ func (f *Fake) checkConsent(consentURL string) (url.Values, google.Kind, error) 
 		}
 	case strings.Join(google.Mailbox.Scopes(), " "):
 		kind = google.Mailbox
+	case strings.Join(google.Contacts.Scopes(), " "):
+		kind = google.Contacts
+		if len(q.Get("nonce")) < 22 || q.Get("login_hint") == "" {
+			return nil, 0, fmt.Errorf("googletest: contacts consent without a nonce or the account's address")
+		}
 	default:
 		return nil, 0, fmt.Errorf("googletest: unexpected scope %q", q.Get("scope"))
 	}
@@ -271,8 +284,12 @@ func (f *Fake) checkConsent(consentURL string) (url.Values, google.Kind, error) 
 
 // grantedScopes is how the token endpoint names kind's scopes.
 func grantedScopes(kind google.Kind) []string {
-	if kind == google.Owner {
+	switch kind {
+	case google.Owner:
 		return []string{google.ScopeOpenID, "https://www.googleapis.com/auth/userinfo.email", google.ScopePubSub}
+	case google.Contacts:
+		return []string{google.ScopeOpenID, "https://www.googleapis.com/auth/userinfo.email",
+			google.ScopeContacts, google.ScopeOtherContacts}
 	}
 	return []string{google.ScopeMetadata}
 }
@@ -307,7 +324,9 @@ func (f *Fake) MutateNextToken(fn func(answer map[string]any)) {
 }
 
 // MutateNextClaims changes the next ID token's claims (iss, aud, exp,
-// nonce, sub, email, email_verified) before it's encoded.
+// nonce, sub, email, email_verified) before it's encoded: a test's way to
+// send an unverified email or another account's sub. (No ID token at all
+// is MutateNextToken deleting "id_token".)
 func (f *Fake) MutateNextClaims(fn func(claims map[string]any)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -653,6 +672,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	case google.OpExchange, google.OpRefresh:
 		f.serveToken(w, r, body)
 		return
+	case google.OpPhoto:
+		f.servePhoto(w, r, host, path)
+		return
 	}
 	if r.Method == http.MethodPost && r.Header.Get("Content-Type") != "application/json" {
 		jsonAnswer(w, 400, apiError(400, "INVALID_ARGUMENT", ""))
@@ -667,6 +689,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	switch op {
 	case google.OpProfile, google.OpWatch, google.OpStop:
 		f.serveGmail(w, op, at, body)
+	case google.OpConnections, google.OpOtherContacts:
+		f.servePeople(w, op, at, r.URL.Query())
 	case google.OpPull:
 		f.servePull(w, r, path, body)
 	default:
@@ -734,6 +758,16 @@ func route(host, method, path string) google.Op {
 		case parts[2] == "subscriptions" && verb == "acknowledge" && method == http.MethodPost:
 			return google.OpAck
 		}
+	case google.PeopleHost:
+		switch {
+		case method == http.MethodGet && path == "/v1/people/me/connections":
+			return google.OpConnections
+		case method == http.MethodGet && path == "/v1/otherContacts":
+			return google.OpOtherContacts
+		}
+	}
+	if method == http.MethodGet && slices.Contains(google.PhotoHosts(), host) {
+		return google.OpPhoto
 	}
 	return ""
 }
@@ -762,8 +796,7 @@ func (f *Fake) bearer(r *http.Request, op google.Op) (*accessTok, int) {
 	if !ok || at == nil || !f.Clock.Now().Before(at.expiry) || at.g.revoked {
 		return nil, 401
 	}
-	gmail := op == google.OpProfile || op == google.OpWatch || op == google.OpStop
-	if gmail != (at.g.kind == google.Mailbox) {
+	if opKind(op) != at.g.kind {
 		return nil, 403
 	}
 	return at, 0
@@ -824,7 +857,7 @@ func (f *Fake) serveToken(w http.ResponseWriter, r *http.Request, body []byte) {
 		f.refresh[rt] = g
 		answer["refresh_token"] = rt
 	}
-	if g.kind == google.Owner {
+	if g.kind == google.Owner || g.kind == google.Contacts {
 		claims := map[string]any{
 			"iss": "https://accounts.google.com", "azp": f.ClientID, "aud": f.ClientID,
 			"sub": g.user.Sub, "email": g.user.Email, "email_verified": true,

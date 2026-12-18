@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -352,10 +353,14 @@ func TestCheckIDToken(t *testing.T) {
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
 // The transport takes no proxy from the environment and follows no
-// redirect (C10).
+// redirect (C10), and its hosts are the constants whatever the
+// environment says: only the unexported hook (testhook) moves them.
 func TestTransportFixed(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("GOOGLE_API_BASE", "http://127.0.0.1:1")
+	t.Setenv("PNEU_GOOGLE_BASE", "http://127.0.0.1:1")
+	t.Setenv("PNEU_PHOTO_HOSTS", "evil.example.com")
 	a := New(Options{})
 	if a.tr.Proxy != nil {
 		t.Fatal("proxy set")
@@ -363,12 +368,70 @@ func TestTransportFixed(t *testing.T) {
 	if a.hc.CheckRedirect == nil || a.hc.Jar != nil {
 		t.Fatal("redirects or cookies")
 	}
-	for h, b := range a.bases {
-		if b != "https://"+h {
-			t.Fatalf("%s -> %s", h, b)
+	want := []string{GmailHost, PubSubHost, TokenHost, PeopleHost,
+		"lh3.googleusercontent.com", "lh4.googleusercontent.com", "lh5.googleusercontent.com", "lh6.googleusercontent.com"}
+	if len(a.bases) != len(want) {
+		t.Fatal(a.bases)
+	}
+	for _, h := range want {
+		if a.bases[h] != "https://"+h {
+			t.Fatalf("%s -> %q", h, a.bases[h])
 		}
 	}
-	if len(a.bases) != 3 {
-		t.Fatal(a.bases)
+	if !slices.Equal(PhotoHosts(), want[4:]) {
+		t.Fatal(PhotoHosts())
+	}
+	// The list handed out is a copy: changing it changes nothing.
+	PhotoHosts()[0] = "evil.example.com"
+	if _, ok := PhotoHost("https://evil.example.com/a"); ok || PhotoHosts()[0] != want[4] {
+		t.Fatal("the photo host list changed through its copy")
+	}
+}
+
+// A contacts grant's ID token failures are told apart: another sub, or an
+// email that isn't a verified address, are its identity; the rest are
+// out of shape.
+func TestIDTokenIdentityErrors(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	tok := func(m map[string]any) string {
+		b, _ := json.Marshal(m)
+		return "e30." + b64(b) + ".sig"
+	}
+	base := func() map[string]any {
+		return map[string]any{"iss": "https://accounts.google.com", "aud": "cid", "sub": "123",
+			"email": "c@example.com", "email_verified": true, "exp": now.Unix() + 60, "nonce": "n0"}
+	}
+	m := base()
+	if _, err := checkIDToken(tok(m), "cid", "", "456", now); !errors.Is(err, errIDSub) {
+		t.Fatal("another sub:", err)
+	}
+	m["email_verified"] = false
+	if _, err := checkIDToken(tok(m), "cid", "n0", "", now); !errors.Is(err, errIDEmail) {
+		t.Fatal("unverified:", err)
+	}
+	m = base()
+	m["aud"] = "other"
+	if _, err := checkIDToken(tok(m), "cid", "n0", "", now); err == nil || errors.Is(err, errIDSub) || errors.Is(err, errIDEmail) {
+		t.Fatal("aud:", err)
+	}
+}
+
+func TestKeep(t *testing.T) {
+	for s, ok := range map[string]bool{"Ada Example": true, "Zoë Ñame": true, "": false, "a\nb": false,
+		"a\x7fb": false, "a\u0085b": false, "a\u2028b": false, strings.Repeat("x", 16): true, strings.Repeat("x", 17): false} {
+		if keep(s, 16) != ok {
+			t.Errorf("keep(%q) = %v", s, !ok)
+		}
+	}
+}
+
+// A page past the room left fails as too many, at the first person over.
+func TestParsePageRoom(t *testing.T) {
+	page := `{"connections":[{"resourceName":"people/c1"},{"resourceName":"people/c2"}]}`
+	if _, _, n, err := parsePage([]byte(page), connectionsList, 2); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if _, _, _, err := parsePage([]byte(page), connectionsList, 1); !errors.Is(err, errTooMany) {
+		t.Fatal(err)
 	}
 }
