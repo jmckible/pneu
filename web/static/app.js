@@ -333,6 +333,22 @@
     }, true);
   }
 
+  // A sender's photo that fails to load (gone from contacts since the
+  // page was drawn) goes, and the monogram's initials under it show:
+  // with alt="" and a size, both engines would still draw a broken-image
+  // mark over them (docs/contacts.md C6). This script is deferred, so a
+  // photo that failed before it ran is found by its state.
+  if (phone) {
+    var dropPhoto = function (img) {
+      if (img && img.tagName === 'IMG' && img.parentNode && img.parentNode.classList &&
+          img.parentNode.classList.contains('mono')) img.remove();
+    };
+    document.addEventListener('error', function (e) { dropPhoto(e.target); }, true);
+    Array.prototype.forEach.call(document.querySelectorAll('.mono > img'), function (img) {
+      if (img.complete && !img.naturalWidth) dropPhoto(img);
+    });
+  }
+
   // initList drives root: the page's own list, or one fetched into the left
   // pane (which replaced the previous element, and its listeners with it).
   // want ({thread, account, index}) places the cursor; without it the cursor

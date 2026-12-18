@@ -155,6 +155,8 @@ var (
 	// the remote's, and never SVG.
 	imgTypes    = map[Policy][]string{PolicyPart: rasterTypes, PolicyData: {"text/plain"}}
 	rasterTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
+	// A contact's photo (avatar.go): the JPEG the contacts sync drew.
+	avatarTypes = map[Policy][]string{PolicyPart: {"image/jpeg"}, PolicyData: {"text/plain"}}
 )
 
 // listRoute is an index view, on the phone too: reading is what it is for.
@@ -215,6 +217,10 @@ var Routes = []Route{
 	// image policy (docs/phone.md "As built: step 3b").
 	{Method: "GET", Pattern: "/img/{account}/{gen}/{n}", Phone: true, Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).img)},
 	{Method: "POST", Pattern: "/img/{account}/{msgid}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).imgLoad)},
+	// A sender's photo on the phone's thread card (avatar.go;
+	// docs/contacts.md C5): /img's rules, and no-store, so a photo the
+	// index stops naming is gone from every cache at once.
+	{Method: "GET", Pattern: "/avatar/{account}/{hash}", Phone: true, Types: avatarTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).avatar)},
 	// Waits on the Xapian lock up to notmuch.TagTimeout.
 	{Method: "POST", Pattern: "/tag", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).tag)},
 	{Method: "POST", Pattern: "/sync", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).syncNow)},

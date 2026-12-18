@@ -381,3 +381,31 @@ func (m *message) verify(ctx context.Context, v *unsub.Verifier) (sigs, error) {
 	}
 	return m.sig, m.sigErr
 }
+
+// FileKey identifies a message's set of files as a verdict's Files does:
+// another set of files is another message to judge.
+func FileKey(files []string) string { return fileKey(files) }
+
+// VerifiedSender reports whether a message's sender is from, verified as
+// deciding verifies one (docs/attention.md "Who sent it"): its files read
+// here, every copy agreeing on its headers and on its signatures, From
+// exactly one mailbox equal to from (compared lowercased), and a
+// signature by From's own domain that covers From verifying. Contacts'
+// photos (docs/contacts.md C7) call it, so a sender has one meaning.
+// false with a nil error is a verdict; an error (a file gone, ctx's,
+// unsub.ErrTemporary) is none yet.
+func VerifiedSender(ctx context.Context, v *unsub.Verifier, maildir string, files []string, from string) (bool, error) {
+	m, err := readMessage(maildir, files)
+	if err != nil {
+		return false, err
+	}
+	defer m.close()
+	if !m.agree || m.h.From == "" || m.h.From != strings.ToLower(from) {
+		return false, nil
+	}
+	s, err := m.verify(ctx, v)
+	if err != nil {
+		return false, err
+	}
+	return s.From, nil
+}

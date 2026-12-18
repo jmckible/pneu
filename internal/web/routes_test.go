@@ -325,16 +325,24 @@ func TestRouteTable(t *testing.T) {
 			t.Errorf("%s: static-svg off /static/", key)
 		}
 		partRoute, imgRoute, thumbRoute := rt.Pattern == "/part/{account}/{msgid}/{n}", key == "GET /img/{account}/{gen}/{n}", key == "GET /outbox/{draft}/{id}"
+		avatarRoute := key == "GET /avatar/{account}/{hash}"
 		if (pdf || rt.Disposition == DispPart || rt.Dest == DestSVGImage) != partRoute {
 			t.Errorf("%s: part rules off the part route", key)
 		}
-		if part != (partRoute || imgRoute || thumbRoute) || (rt.Dest == DestImage) != (imgRoute || thumbRoute) {
+		if part != (partRoute || imgRoute || thumbRoute || avatarRoute) || (rt.Dest == DestImage) != (imgRoute || thumbRoute || avatarRoute) {
 			t.Errorf("%s: part-sandbox off the part and image routes, or DestImage off the image routes", key)
 		}
 		// On the phone since 4d, as on the desk, and never a page there:
 		// no HomeScreen, no PhoneOnly.
 		if imgRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], rasterTypes) || !rt.Phone || rt.PhoneOnly || rt.HomeScreen || rt.Location != LocNone) {
 			t.Errorf("%s: the four raster types under part-sandbox, errors as data, on the phone as on the desk, no redirect", key)
+		}
+		// A contact's photo (docs/contacts.md C5): only the JPEG the sync
+		// drew, under /img's rules, never stored by a browser, on the
+		// phone and through a client's link alike.
+		if avatarRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], []string{"image/jpeg"}) || !rt.Phone || rt.PhoneOnly ||
+			rt.HomeScreen || rt.Local || rt.Location != LocNone || rt.Cache != CacheNoStore || !onClient(&rt) || !onPeer(&rt)) {
+			t.Errorf("%s: image/jpeg under part-sandbox, errors as data, no-store, on the phone and the link, no redirect", key)
 		}
 		// The composer's files are the desk's, as compose is.
 		if strings.HasPrefix(rt.Pattern, "/outbox/") && (onPhone(&rt) || !onClient(&rt) || !onPeer(&rt)) {
@@ -567,12 +575,41 @@ func TestCheck(t *testing.T) {
 		{"image route 304", img, 304, hdr(PolicyPart), req(imgPath, "image"), false},
 		{"image route 204", img, 204, hdr(PolicyData), req(imgPath, "image"), false},
 	}...)
+	// /avatar: DestImage as /img, and only a JPEG.
+	avatar := route("/avatar/{account}/{hash}")
+	avatarPath := "/avatar/personal/" + strings.Repeat("cd", 32)
+	jpeg := func(kv ...string) http.Header {
+		return hdr(PolicyPart, append([]string{"Content-Type", "image/jpeg", "Content-Length", "4"}, kv...)...)
+	}
+	cases = append(cases, []struct {
+		name   string
+		rt     *Route
+		status int
+		h      http.Header
+		r      *http.Request
+		ok     bool
+	}{
+		{"avatar to an image", avatar, 200, jpeg(), req(avatarPath, "image"), true},
+		{"avatar to a document", avatar, 200, jpeg(), req(avatarPath, "document"), false},
+		{"avatar to a fetch", avatar, 200, jpeg(), req(avatarPath, "empty"), false},
+		{"avatar with no destination", avatar, 200, jpeg(), req(avatarPath, ""), false},
+		{"avatar as a png", avatar, 200, hdr(PolicyPart, "Content-Type", "image/png"), req(avatarPath, "image"), false},
+		{"avatar as svg", avatar, 200, hdr(PolicyPart, "Content-Type", "image/svg+xml"), req(avatarPath, "image"), false},
+		{"avatar as data", avatar, 200, hdr(PolicyData, "Content-Type", "image/jpeg"), req(avatarPath, "image"), false},
+		{"avatar as a page", avatar, 200, hdr(PolicyApp, "Content-Type", "text/html"), req(avatarPath, "document"), false},
+		{"avatar as a 206", avatar, 206, jpeg("Content-Range", "bytes 0-1/4"), req(avatarPath, "image"), false},
+		{"avatar with a disposition", avatar, 200, jpeg("Content-Disposition", "inline; filename=a.jpg"), req(avatarPath, "image"), false},
+		{"avatar redirect", avatar, 302, hdr(PolicyData, "Location", "/"), req(avatarPath, "image"), false},
+		{"avatar's 404", avatar, 404, hdr(PolicyData, "Content-Type", "text/plain; charset=utf-8"), req(avatarPath, "image"), true},
+		{"avatar's 403", avatar, 403, hdr(PolicyData, "Content-Type", "text/plain; charset=utf-8"), req(avatarPath, "document"), true},
+		{"avatar's 404 as an image", avatar, 404, jpeg(), req(avatarPath, "image"), false},
+	}...)
 	for _, tc := range cases {
 		err := c.Check(tc.rt, tc.status, tc.h, tc.r)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
 		}
-		if tc.rt == img {
+		if tc.rt == img || tc.rt == avatar {
 			if _, err := c.Admit(tc.rt, tc.status, tc.h, tc.r); (err == nil) != tc.ok {
 				t.Errorf("%s: Admit: %v", tc.name, err)
 			}

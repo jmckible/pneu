@@ -2089,6 +2089,17 @@ body[data-phone] article.message > header .mono {
   border-radius: 50%;
   -webkit-user-select: none;
   user-select: none;
+  position: relative;
+}
+/* A sender's photo (docs/contacts.md C6) covers the initials; one that
+   fails to load app.js removes, and they show. */
+body[data-phone] article.message > header .mono > img {
+  position: absolute;
+  inset: 0;
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 50%;
 }
 body[data-phone] article.message > header .from { grid-column: 2; grid-row: 1; }
 body[data-phone] article.message > header > .from > .name { font-weight: 600; color: var(--fg); }

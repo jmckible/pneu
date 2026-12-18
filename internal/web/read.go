@@ -630,11 +630,14 @@ type messageView struct {
 	// Monogram is the phone's card's initials (monogram), from the name
 	// the page shows.
 	Monogram string
-	To       string
-	Cc       string
-	Date     string // long, for the tooltip
-	ISO      string
-	Clock    string
+	// Avatar is the /avatar path of the sender's photo, drawn over the
+	// monogram on the phone; "" for none (avatar.go).
+	Avatar string
+	To     string
+	Cc     string
+	Date   string // long, for the tooltip
+	ISO    string
+	Clock  string
 	// Day is the divider above the first message of each day: Rel, and Gap
 	// when the thread went quiet before it (snippet.go).
 	Day     bool
@@ -728,6 +731,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 	}
 	var shown, unread []string
 	var drive []driveView
+	var cards []*notmuch.Message // data.Messages[i]'s message
 	for i := range msgs {
 		m := &msgs[i]
 		if m.Excluded {
@@ -750,6 +754,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 		}
 		drive = mergeDrive(drive, driveViews(driveRefs(m), acct.Email))
 		data.Messages = append(data.Messages, v)
+		cards = append(cards, m)
 	}
 	if len(data.Messages) == 0 {
 		http.NotFound(w, r)
@@ -760,6 +765,9 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 	data.Messages[len(data.Messages)-1].Drive = drive
 	if strings.TrimSpace(data.Subject) == "" {
 		data.Subject = "(no subject)"
+	}
+	if phone {
+		s.avatars(acct, cards, data.Messages)
 	}
 	data.Total = len(data.Messages)
 	if !s.readOnly(acct.Name) { // no mark-read while the first pull runs

@@ -1329,6 +1329,12 @@ phone's handler, and `TestPhoneAffirmative` shows a route added without
   mutation with the listener's Origin and the session cookie, like
   `POST /tag`. `/body` sends a message's image fields (`gen`, `state`,
   `images`, `failed`) on the phone as on the desk.
+- **`GET /avatar/{account}/{hash}`** (since docs/contacts.md, step 4):
+  a sender's photo on the thread's card, which only the phone draws. It
+  keeps `GET /img`'s rules (an image load only, `part-sandbox`, never
+  partial, never a redirect, `no-store`), answers only `image/jpeg`, and
+  answers a hash the account's current contacts index doesn't name with
+  the same 404 as any other path.
 - **`/static/`:** the page's scripts, stylesheet and favicon.
 - **`/events`:** the server's hub itself, as designed. Each of its writes
   gets the listener's write timeout of its own (`web.PhoneWriteWait`,
