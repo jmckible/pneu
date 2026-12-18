@@ -319,6 +319,17 @@ func TestCheckIDToken(t *testing.T) {
 	if _, err := checkIDToken(tok(with("nonce", nil)), "cid", "", "123", now); err != nil {
 		t.Fatal("refresh-style token with the pinned sub:", err)
 	}
+	// A refresh's token is held to its sub, not to an email: one that
+	// isn't a verified address is left out, and the token stands.
+	for name, m := range map[string]map[string]any{
+		"no email": with("email", nil), "unverified": with("email_verified", false),
+		"no email_verified": with("email_verified", nil), "email bad": with("email", "nope"),
+	} {
+		id, err := checkIDToken(tok(m), "cid", "", "123", now)
+		if err != nil || id.Sub != "123" || id.Email != "" {
+			t.Errorf("refresh, %s: %+v %v", name, id, err)
+		}
+	}
 	for name, c := range map[string]struct {
 		m          map[string]any
 		nonce, sub string
@@ -368,8 +379,7 @@ func TestTransportFixed(t *testing.T) {
 	if a.hc.CheckRedirect == nil || a.hc.Jar != nil {
 		t.Fatal("redirects or cookies")
 	}
-	want := []string{GmailHost, PubSubHost, TokenHost, PeopleHost,
-		"lh3.googleusercontent.com", "lh4.googleusercontent.com", "lh5.googleusercontent.com", "lh6.googleusercontent.com"}
+	want := []string{GmailHost, PubSubHost, TokenHost, PeopleHost, "lh3.googleusercontent.com"}
 	if len(a.bases) != len(want) {
 		t.Fatal(a.bases)
 	}
@@ -383,7 +393,7 @@ func TestTransportFixed(t *testing.T) {
 	}
 	// The list handed out is a copy: changing it changes nothing.
 	PhotoHosts()[0] = "evil.example.com"
-	if _, ok := PhotoHost("https://evil.example.com/a"); ok || PhotoHosts()[0] != want[4] {
+	if _, _, ok := photoURL("https://evil.example.com/a"); ok || PhotoHosts()[0] != want[4] {
 		t.Fatal("the photo host list changed through its copy")
 	}
 }
@@ -404,6 +414,26 @@ func TestIDTokenIdentityErrors(t *testing.T) {
 	m := base()
 	if _, err := checkIDToken(tok(m), "cid", "", "456", now); !errors.Is(err, errIDSub) {
 		t.Fatal("another sub:", err)
+	}
+	// On a refresh, a missing or malformed sub isn't the stored one either.
+	for _, sub := range []any{nil, "", "12 3"} {
+		m := base()
+		if sub == nil {
+			delete(m, "sub")
+		} else {
+			m["sub"] = sub
+		}
+		if _, err := checkIDToken(tok(m), "cid", "", "123", now); !errors.Is(err, errIDSub) {
+			t.Errorf("refresh, sub %v: %v", sub, err)
+		}
+	}
+	// Its iss, aud and exp are checked as at consent, and aren't identity.
+	for k, v := range map[string]any{"iss": "https://evil.example.com", "aud": "other", "exp": now.Unix()} {
+		m := base()
+		m[k] = v
+		if _, err := checkIDToken(tok(m), "cid", "", "123", now); err == nil || errors.Is(err, errIDSub) || errors.Is(err, errIDEmail) {
+			t.Errorf("refresh, %s: %v", k, err)
+		}
 	}
 	m["email_verified"] = false
 	if _, err := checkIDToken(tok(m), "cid", "n0", "", now); !errors.Is(err, errIDEmail) {

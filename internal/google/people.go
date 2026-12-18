@@ -14,8 +14,8 @@ import (
 
 // The People lists' bounds (docs/contacts.md C3).
 const (
-	// MaxPeople bounds one list, every page of it: past it the list
-	// fails with CodeTooMany.
+	// MaxPeople bounds a pass: both lists, every page of each, people
+	// with no address included. Past it a list fails with CodeTooMany.
 	MaxPeople = 20000
 	// MaxAddresses is how many of a person's addresses are kept, in
 	// Google's order; the rest are dropped.
@@ -24,6 +24,10 @@ const (
 	MaxPage = 4 << 20
 	// PageSize is the people asked for a page (both lists' maximum).
 	PageSize = 1000
+	// MaxPages bounds one list's pages: MaxPeople in full pages, and a
+	// little slack for short ones. A list that runs past it is out of
+	// shape.
+	MaxPages = MaxPeople/PageSize + 5
 )
 
 // Bounds on what a list keeps of a person: names and photos past
@@ -33,7 +37,6 @@ const (
 	maxName     = 512
 	maxAddress  = 320
 	maxPhotoURL = 2048
-	maxPages    = 1000 // a list that never ends is out of shape
 	maxToken    = 4096 // a page token
 )
 
@@ -127,29 +130,42 @@ var (
 	otherContactsList = list{OpOtherContacts, "/v1/otherContacts", "readMask", "otherContacts", otherContactRE}
 )
 
+// Budget is what's left of a pass's MaxPeople, shared by its two lists:
+// every person either list reads spends one, with an address or not, and
+// a list that would spend past it fails with CodeTooMany. A pass lists in
+// turn, so a Budget isn't for concurrent use.
+type Budget struct{ left int }
+
+// NewBudget is a pass's whole budget, MaxPeople.
+func NewBudget() *Budget { return &Budget{left: MaxPeople} }
+
+// Left is how many more people the pass may read.
+func (b *Budget) Left() int { return b.left }
+
 // Connections lists the account's contacts (people.connections.list),
-// every page, with a contacts token. People with no address are counted
-// toward MaxPeople but not returned.
-func (a *API) Connections(ctx context.Context, access string) ([]Person, error) {
-	return a.people(ctx, access, connectionsList)
+// every page, with a contacts token, spending b. People with no address
+// spend it but aren't returned.
+func (a *API) Connections(ctx context.Context, access string, b *Budget) ([]Person, error) {
+	return a.people(ctx, access, connectionsList, b)
 }
 
 // OtherContacts lists the account's other contacts (otherContacts.list),
 // the ones Google makes from interactions, as Connections does.
-func (a *API) OtherContacts(ctx context.Context, access string) ([]Person, error) {
-	return a.people(ctx, access, otherContactsList)
+func (a *API) OtherContacts(ctx context.Context, access string, b *Budget) ([]Person, error) {
+	return a.people(ctx, access, otherContactsList, b)
 }
 
-// errTooMany: the list ran past MaxPeople.
+// errTooMany: the list ran past its budget.
 var errTooMany = errors.New("google: too many people")
 
-func (a *API) people(ctx context.Context, access string, l list) ([]Person, error) {
-	if !printable(access, MaxAccess) {
+func (a *API) people(ctx context.Context, access string, l list, budget *Budget) ([]Person, error) {
+	if !printable(access, MaxAccess) || budget == nil {
 		return nil, fail(l.op, CodeUnknown)
 	}
 	var out []Person
-	seen, token := 0, ""
-	for range maxPages {
+	token := ""
+	tokens := map[string]bool{} // every token this list has followed
+	for range MaxPages {
 		q := url.Values{
 			l.mask:     {personFields},
 			"sources":  readSources,
@@ -163,21 +179,23 @@ func (a *API) people(ctx context.Context, access string, l list) ([]Person, erro
 		if err != nil {
 			return nil, err
 		}
-		page, next, n, err := parsePage(b, l, MaxPeople-seen)
+		page, next, n, err := parsePage(b, l, budget.left)
 		switch {
 		case errors.Is(err, errTooMany):
+			budget.left = 0
 			return nil, fail(l.op, CodeTooMany)
 		case err != nil:
 			return nil, fail(l.op, CodeUnknown)
 		}
-		seen += n
+		budget.left -= n
 		out = append(out, page...)
 		if next == "" {
 			return out, nil
 		}
-		if next == token {
-			return nil, fail(l.op, CodeUnknown) // the same page again: it would never end
+		if tokens[next] {
+			return nil, fail(l.op, CodeUnknown) // a page already read: it would never end
 		}
+		tokens[next] = true
 		token = next
 	}
 	return nil, fail(l.op, CodeUnknown)

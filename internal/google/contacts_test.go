@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"image/jpeg"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -93,6 +95,9 @@ func TestContactsConsent(t *testing.T) {
 	f.MutateNextClaims(func(c map[string]any) { delete(c, "email") })
 	_, err = contactsExchange(t, f, api, u.Email, u.Email)
 	code(t, err, google.CodeIdentity)
+	f.FailCode(google.OpExchange, google.CodeIdentity, 1)
+	_, err = contactsExchange(t, f, api, u.Email, u.Email)
+	code(t, err, google.CodeIdentity)
 
 	// The owner's checks hold too, as out of shape, not identity.
 	for name, mut := range map[string]func(map[string]any){
@@ -111,9 +116,14 @@ func TestContactsConsent(t *testing.T) {
 	_, err = contactsExchange(t, f, api, u.Email, u.Email)
 	code(t, err, google.CodeUnknown)
 
-	// The scope set is exact, on exchange and refresh.
+	// The scope set is exact, on exchange and refresh: none missing, none
+	// added, and none swapped for another of the same count.
 	for _, scope := range []string{
 		"openid email https://www.googleapis.com/auth/contacts.readonly",
+		"openid email https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts",
+		"openid email https://www.googleapis.com/auth/contacts.readonly " + google.ScopeMetadata,
+		"openid " + google.ScopePubSub + " https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly",
+		"email https://www.googleapis.com/auth/contacts https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly",
 		"openid email https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly https://www.googleapis.com/auth/contacts",
 		"openid email https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly " + google.ScopeMetadata,
 	} {
@@ -133,14 +143,34 @@ func TestContactsRefresh(t *testing.T) {
 	if err != nil || r.Refresh != "" || r.Identity == nil || r.Identity.Sub != u.Sub {
 		t.Fatal(r, err)
 	}
-	// Another sub: identity.
-	f.MutateNextClaims(func(c map[string]any) { c["sub"] = "999" })
-	_, err = api.Refresh(ctx, f.Credentials(), google.Contacts, tok.Refresh, u.Sub)
-	code(t, err, google.CodeIdentity)
+	// Another sub, none, or an id_token that's there but empty: identity.
+	for name, mut := range map[string]func(){
+		"another sub": func() { f.MutateNextClaims(func(c map[string]any) { c["sub"] = "999" }) },
+		"no sub":      func() { f.MutateNextClaims(func(c map[string]any) { delete(c, "sub") }) },
+		"empty token": func() { f.MutateNextToken(func(a map[string]any) { a["id_token"] = "" }) },
+		"canned":      func() { f.FailCode(google.OpRefresh, google.CodeIdentity, 1) },
+	} {
+		mut()
+		_, err = api.Refresh(ctx, f.Credentials(), google.Contacts, tok.Refresh, u.Sub)
+		if google.CodeOf(err) != google.CodeIdentity {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	// No ID token: accepted, with no identity to report.
 	f.MutateNextToken(func(a map[string]any) { delete(a, "id_token") })
 	r, err = api.Refresh(ctx, f.Credentials(), google.Contacts, tok.Refresh, u.Sub)
 	if err != nil || r.Identity != nil || r.Access == "" {
+		t.Fatal(r, err)
+	}
+	// The stored sub with no email, or an unverified one: the sub decides,
+	// and no email is reported.
+	f.MutateNextClaims(func(c map[string]any) { delete(c, "email"); delete(c, "email_verified") })
+	r, err = api.Refresh(ctx, f.Credentials(), google.Contacts, tok.Refresh, u.Sub)
+	if err != nil || r.Identity == nil || r.Identity.Sub != u.Sub || r.Identity.Email != "" {
+		t.Fatal(r, err)
+	}
+	f.MutateNextClaims(func(c map[string]any) { c["email_verified"] = false })
+	if r, err = api.Refresh(ctx, f.Credentials(), google.Contacts, tok.Refresh, u.Sub); err != nil || r.Identity.Email != "" {
 		t.Fatal(r, err)
 	}
 	// A refresh needs the stored sub to hold the answer to; nothing is sent
@@ -166,11 +196,11 @@ func TestContactsTokenReachesOnlyPeople(t *testing.T) {
 	_, mbox := consent(t, f, api, google.Mailbox, "j@example.com")
 	_, err := api.Profile(ctx, tok.Access)
 	code(t, err, google.CodeScope)
-	_, err = api.Connections(ctx, mbox.Access)
+	_, err = api.Connections(ctx, mbox.Access, google.NewBudget())
 	code(t, err, google.CodeScope)
-	_, err = api.OtherContacts(ctx, mbox.Access)
+	_, err = api.OtherContacts(ctx, mbox.Access, google.NewBudget())
 	code(t, err, google.CodeScope)
-	if _, err := api.Connections(ctx, tok.Access); err != nil {
+	if _, err := api.Connections(ctx, tok.Access, google.NewBudget()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -193,12 +223,17 @@ func TestConnections(t *testing.T) {
 	f.SetConnections(u.Email, saved, noAddress, many, odd, googletest.Contact("Bea Example", "bea@example.com"))
 	f.PeoplePage = 2
 
-	got, err := api.Connections(ctx, tok.Access)
+	budget := google.NewBudget()
+	got, err := api.Connections(ctx, tok.Access, budget)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 4 {
 		t.Fatalf("%d people: %+v", len(got), got)
+	}
+	// Every person spends the budget, the one with no address too.
+	if budget.Left() != google.MaxPeople-5 {
+		t.Fatalf("budget left %d", budget.Left())
 	}
 	a := got[0]
 	if !strings.HasPrefix(a.Resource, "people/c") || len(a.Names) != 2 || a.Names[0].Display != "Ada Example" ||
@@ -237,52 +272,130 @@ func TestConnections(t *testing.T) {
 
 	// A failure on any page fails the whole list, with its code.
 	f.FailCode(google.OpConnections, google.CodeAPIDisabled, 1)
-	_, err = api.Connections(ctx, tok.Access)
+	_, err = api.Connections(ctx, tok.Access, google.NewBudget())
 	code(t, err, google.CodeAPIDisabled)
 	f.Fail(google.OpConnections, googletest.Failure{Status: 200, Body: `{"connections":[],"nextPageToken":"page-2"}`})
 	f.FailCode(google.OpConnections, google.CodeUnavailable, 1)
-	_, err = api.Connections(ctx, tok.Access)
+	_, err = api.Connections(ctx, tok.Access, google.NewBudget())
 	code(t, err, google.CodeUnavailable)
+	f.FailCode(google.OpConnections, google.CodeTooMany, 1)
+	_, err = api.Connections(ctx, tok.Access, google.NewBudget())
+	code(t, err, google.CodeTooMany)
+	// A page token is the fake's own, as Google's are: one it never
+	// issued is refused.
+	f.Fail(google.OpConnections, googletest.Failure{Status: 200, Body: `{"connections":[],"nextPageToken":"page-2"}`})
+	_, err = api.Connections(ctx, tok.Access, google.NewBudget())
+	code(t, err, google.CodeUnknown)
 }
 
 func TestOtherContacts(t *testing.T) {
 	f, api, u, tok := contactsSetup(t)
 	ctx := context.Background()
-	other := googletest.Contact("Cy Example", "cy@example.com")
-	other.Names[0].Source, other.Emails[0].Source = google.SourceOtherContact, google.SourceOtherContact
-	f.SetOtherContacts(u.Email, other)
+	var others []google.Person
+	for _, n := range []string{"cy", "di", "ed"} {
+		p := googletest.Contact(n, n+"@example.com")
+		p.Names[0].Source, p.Emails[0].Source = google.SourceOtherContact, google.SourceOtherContact
+		others = append(others, p)
+	}
+	f.SetOtherContacts(u.Email, others...)
 	f.SetConnections(u.Email, googletest.Contact("Ada Example", "ada@example.com"))
-	got, err := api.OtherContacts(ctx, tok.Access)
-	if err != nil || len(got) != 1 || !strings.HasPrefix(got[0].Resource, "otherContacts/") ||
-		got[0].Emails[0].Source != google.SourceOtherContact {
+	f.PeoplePage = 1
+	got, err := api.OtherContacts(ctx, tok.Access, google.NewBudget())
+	if err != nil || len(got) != 3 || !strings.HasPrefix(got[0].Resource, "otherContacts/") ||
+		got[0].Emails[0].Source != google.SourceOtherContact || got[2].Emails[0].Value != "ed@example.com" {
 		t.Fatal(got, err)
 	}
-	r := f.Requests()[len(f.Requests())-1]
-	q, _ := url.ParseQuery(r.Query)
-	if r.Op != google.OpOtherContacts || q.Get("readMask") != "names,emailAddresses,photos,metadata" || q.Get("personFields") != "" ||
-		strings.Join(q["sources"], " ") != "READ_SOURCE_TYPE_CONTACT READ_SOURCE_TYPE_PROFILE" {
-		t.Fatalf("%s %s", r.Op, r.Query)
+	// Three pages, each the same request but its token.
+	pages := 0
+	for _, r := range f.Requests() {
+		if r.Op != google.OpOtherContacts {
+			continue
+		}
+		pages++
+		q, _ := url.ParseQuery(r.Query)
+		if q.Get("readMask") != "names,emailAddresses,photos,metadata" || q.Get("personFields") != "" ||
+			strings.Join(q["sources"], " ") != "READ_SOURCE_TYPE_CONTACT READ_SOURCE_TYPE_PROFILE" ||
+			q.Get("pageSize") != "1000" || (pages > 1) != (q.Get("pageToken") != "") {
+			t.Errorf("page %d: %s", pages, r.Query)
+		}
+	}
+	if pages != 3 {
+		t.Fatalf("%d pages", pages)
 	}
 	// A connection's resource name isn't an other contact's.
 	f.Fail(google.OpOtherContacts, googletest.Failure{Status: 200, Body: `{"otherContacts":[{"resourceName":"people/c1"}]}`})
-	_, err = api.OtherContacts(ctx, tok.Access)
+	_, err = api.OtherContacts(ctx, tok.Access, google.NewBudget())
 	code(t, err, google.CodeUnknown)
+	f.FailCode(google.OpOtherContacts, google.CodeTooMany, 1)
+	_, err = api.OtherContacts(ctx, tok.Access, google.NewBudget())
+	code(t, err, google.CodeTooMany)
 }
 
-// Past MaxPeople the list fails, as too-many, whatever page it's on.
+// MaxPeople bounds a pass, both lists together, people with no address
+// included: past it the list that crosses it fails, as too-many, whatever
+// page it's on.
 func TestPeopleTooMany(t *testing.T) {
 	f, api, u, tok := contactsSetup(t)
+	ctx := context.Background()
 	people := make([]google.Person, google.MaxPeople+1)
 	for i := range people {
 		people[i] = googletest.Contact("P", fmt.Sprintf("p%d@example.com", i))
 	}
+	people[7].Emails = nil
 	f.SetConnections(u.Email, people...)
-	_, err := api.Connections(context.Background(), tok.Access)
+	_, err := api.Connections(ctx, tok.Access, google.NewBudget())
 	code(t, err, google.CodeTooMany)
 	f.SetConnections(u.Email, people[:google.MaxPeople]...)
-	got, err := api.Connections(context.Background(), tok.Access)
-	if err != nil || len(got) != google.MaxPeople {
+	got, err := api.Connections(ctx, tok.Access, google.NewBudget())
+	if err != nil || len(got) != google.MaxPeople-1 {
 		t.Fatal(len(got), err)
+	}
+
+	// Split across the two lists: one past the pass's bound fails the
+	// second list; exactly the bound passes.
+	f.SetConnections(u.Email, people[:google.MaxPeople-1]...)
+	f.SetOtherContacts(u.Email, googletest.Contact("O", "o1@example.com"), googletest.Contact("O", "o2@example.com"))
+	b := google.NewBudget()
+	if _, err := api.Connections(ctx, tok.Access, b); err != nil || b.Left() != 1 {
+		t.Fatal(b.Left(), err)
+	}
+	_, err = api.OtherContacts(ctx, tok.Access, b)
+	code(t, err, google.CodeTooMany)
+	f.SetOtherContacts(u.Email, googletest.Contact("O", "o1@example.com"))
+	b = google.NewBudget()
+	if _, err := api.Connections(ctx, tok.Access, b); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := api.OtherContacts(ctx, tok.Access, b); err != nil || len(got) != 1 || b.Left() != 0 {
+		t.Fatal(got, b.Left(), err)
+	}
+	// No budget: nothing is sent.
+	n := len(f.Requests())
+	_, err = api.Connections(ctx, tok.Access, nil)
+	code(t, err, google.CodeUnknown)
+	if len(f.Requests()) != n {
+		t.Fatal("a list without a budget was sent")
+	}
+}
+
+// A list's pages are bounded by what MaxPeople takes in full pages, with
+// a little slack: one that runs longer is out of shape.
+func TestPeopleMaxPages(t *testing.T) {
+	f, api, u, tok := contactsSetup(t)
+	people := make([]google.Person, google.MaxPages+1)
+	for i := range people {
+		people[i] = googletest.Contact("P", fmt.Sprintf("p%d@example.com", i))
+	}
+	f.PeoplePage = 1
+	f.SetConnections(u.Email, people[:google.MaxPages]...)
+	if got, err := api.Connections(context.Background(), tok.Access, google.NewBudget()); err != nil || len(got) != google.MaxPages {
+		t.Fatal(len(got), err)
+	}
+	f.SetConnections(u.Email, people...)
+	_, err := api.Connections(context.Background(), tok.Access, google.NewBudget())
+	code(t, err, google.CodeUnknown)
+	if google.MaxPages >= 100 {
+		t.Fatalf("MaxPages %d isn't MaxPeople's pages and a little slack", google.MaxPages)
 	}
 }
 
@@ -295,7 +408,7 @@ func TestPeoplePageShape(t *testing.T) {
 	big := `{"connections":[{"resourceName":"people/c1","emailAddresses":[{"value":"a@example.com","metadata":{"source":{"type":"SOMETHING_NEW"}}}],` +
 		`"pad":"` + strings.Repeat("x", google.MaxBody) + `"}]}`
 	f.Fail(google.OpConnections, googletest.Failure{Status: 200, Body: big})
-	got, err := api.Connections(ctx, tok.Access)
+	got, err := api.Connections(ctx, tok.Access, google.NewBudget())
 	if err != nil || len(got) != 1 || got[0].Emails[0].Source != google.SourceUnknown {
 		t.Fatal(got, err)
 	}
@@ -310,18 +423,34 @@ func TestPeoplePageShape(t *testing.T) {
 		"trailing data":    `{"connections":[]}{}`,
 		"token not text":   `{"connections":[],"nextPageToken":5}`,
 		"token with space": `{"connections":[],"nextPageToken":"a b"}`,
-		"same token again": `{"connections":[],"nextPageToken":"page-0"}`,
 	} {
 		f.ClearFailures()
 		f.Fail(google.OpConnections, googletest.Failure{Status: 200, Body: body})
-		if name == "same token again" {
-			f.Fail(google.OpConnections, googletest.Failure{Status: 200, Body: body})
-		}
-		_, err := api.Connections(ctx, tok.Access)
+		n := len(f.Requests())
+		_, err := api.Connections(ctx, tok.Access, google.NewBudget())
 		if google.CodeOf(err) != google.CodeUnknown {
 			t.Errorf("%s: %v", name, err)
 		}
+		// Refused as read, before any next page is asked for.
+		if got := len(f.Requests()) - n; got != 1 {
+			t.Errorf("%s: %d requests", name, got)
+		}
 	}
+	// A token already followed, straight away or after another, would
+	// never end: the list stops at it.
+	for name, tokens := range map[string][]string{"same token": {"t-a", "t-a"}, "a cycle": {"t-a", "t-b", "t-a"}} {
+		f.ClearFailures()
+		for _, tk := range tokens {
+			f.Fail(google.OpConnections, googletest.Failure{Status: 200, Body: `{"connections":[],"nextPageToken":"` + tk + `"}`})
+		}
+		f.Fail(google.OpConnections, googletest.Failure{Status: 200, Body: `{"connections":[]}`})
+		n := len(f.Requests())
+		_, err := api.Connections(ctx, tok.Access, google.NewBudget())
+		if google.CodeOf(err) != google.CodeUnknown || len(f.Requests())-n != len(tokens) {
+			t.Errorf("%s: %v after %d requests", name, err, len(f.Requests())-n)
+		}
+	}
+	f.ClearFailures()
 }
 
 func TestPhoto(t *testing.T) {
@@ -346,7 +475,7 @@ func TestPhoto(t *testing.T) {
 		}
 	}
 	check(f.SetPhoto(host, "/a/jpeg", googletest.JPEGPhoto(128, 96)), 128, 96, false)
-	check(f.SetPhoto(google.PhotoHosts()[3], "/a/png", googletest.PNGPhoto(64, 64)), 64, 64, true)
+	check(f.SetPhoto(host, "/a/png", googletest.PNGPhoto(64, 64)), 64, 64, true)
 	check(f.SetPhoto(host, "/a/edge", googletest.JPEGPhoto(google.MaxPhotoSide, google.MaxPhotoSide)), google.MaxPhotoSide, google.MaxPhotoSide, false)
 	// sz is set, replacing any the URL had; the path is kept; no token rides.
 	check(f.SetPhoto(host, "/a/sized=s96-c", googletest.PNGPhoto(32, 32))+"?sz=50", 32, 32, true)
@@ -361,27 +490,57 @@ func TestPhoto(t *testing.T) {
 		t.Fatalf("path %s on %s", r.Path, r.Host)
 	}
 
+	// What the file carried besides pixels doesn't survive the re-encode.
+	const secret = "pneu-test-metadata-not-pixels"
+	tagged := googletest.JPEGPhoto(32, 32)
+	seg := func(marker byte, data string) []byte {
+		n := len(data) + 2
+		return append([]byte{0xff, marker, byte(n >> 8), byte(n)}, data...)
+	}
+	body := append([]byte{0xff, 0xd8}, seg(0xe1, "Exif\x00\x00"+secret)...)
+	body = append(body, seg(0xfe, secret)...)
+	tagged.Body = append(body, tagged.Body[2:]...)
+	b, err := api.Photo(ctx, f.SetPhoto(host, "/a/tagged", tagged))
+	if err != nil || bytes.Contains(b, []byte(secret)) || bytes.Contains(b, []byte("Exif")) {
+		t.Fatalf("metadata kept: %v", err)
+	}
+	if !bytes.Contains(tagged.Body, []byte(secret)) {
+		t.Fatal("the fixture carries no metadata")
+	}
+
+	// A photo is read up to MaxPhoto, past the 64 KiB other answers get.
+	noisy := noise(320, 320)
+	if len(noisy.Body) <= google.MaxBody || len(noisy.Body) > google.MaxPhoto {
+		t.Fatalf("fixture is %d bytes", len(noisy.Body))
+	}
+	check(f.SetPhoto(host, "/a/noisy", noisy), 320, 320, false)
+
 	jpg := googletest.JPEGPhoto(16, 16)
 	pngA := googletest.PNGPhoto(16, 16)
 	for name, c := range map[string]struct {
 		a    googletest.PhotoAnswer
 		want google.Code
 	}{
-		"oversize":       {googletest.PhotoAnswer{Type: "image/jpeg", Body: append(jpg.Body, make([]byte, google.MaxPhoto)...)}, google.CodeUnknown},
-		"wide":           {googletest.JPEGPhoto(google.MaxPhotoSide+1, 8), google.CodeUnknown},
-		"tall":           {googletest.PNGPhoto(8, google.MaxPhotoSide+1), google.CodeUnknown},
-		"gif":            {googletest.PhotoAnswer{Type: "image/gif", Body: []byte("GIF89a")}, google.CodeUnknown},
-		"html":           {googletest.PhotoAnswer{Type: "text/html", Body: jpg.Body}, google.CodeUnknown},
-		"no type":        {googletest.PhotoAnswer{Body: jpg.Body}, google.CodeUnknown},
-		"svg":            {googletest.PhotoAnswer{Type: "image/svg+xml", Body: []byte("<svg/>")}, google.CodeUnknown},
-		"png as jpeg":    {googletest.PhotoAnswer{Type: "image/jpeg", Body: pngA.Body}, google.CodeUnknown},
-		"undecodable":    {googletest.PhotoAnswer{Type: "image/png", Body: []byte("\x89PNG\r\n\x1a\nnot really")}, google.CodeUnknown},
-		"truncated":      {googletest.PhotoAnswer{Type: "image/jpeg", Body: jpg.Body[:len(jpg.Body)/2]}, google.CodeUnknown},
-		"redirect":       {googletest.PhotoAnswer{Status: http.StatusFound, Location: "https://" + host + "/a/jpeg"}, google.CodeUnknown},
-		"not found":      {googletest.PhotoAnswer{Status: http.StatusNotFound}, google.CodeGone},
-		"gone":           {googletest.PhotoAnswer{Status: http.StatusGone}, google.CodeGone},
-		"server failure": {googletest.PhotoAnswer{Status: http.StatusServiceUnavailable, Body: []byte("Google's words")}, google.CodeUnavailable},
-		"forbidden":      {googletest.PhotoAnswer{Status: http.StatusForbidden, Body: []byte("Google's words")}, google.CodePermission},
+		"oversize":    {googletest.PhotoAnswer{Type: "image/jpeg", Body: append(jpg.Body, make([]byte, google.MaxPhoto)...)}, google.CodeUnknown},
+		"wide":        {googletest.JPEGPhoto(google.MaxPhotoSide+1, 8), google.CodeUnknown},
+		"tall":        {googletest.PNGPhoto(8, google.MaxPhotoSide+1), google.CodeUnknown},
+		"gif":         {googletest.PhotoAnswer{Type: "image/gif", Body: []byte("GIF89a")}, google.CodeUnknown},
+		"html":        {googletest.PhotoAnswer{Type: "text/html", Body: jpg.Body}, google.CodeUnknown},
+		"no type":     {googletest.PhotoAnswer{Body: jpg.Body}, google.CodeUnknown},
+		"svg":         {googletest.PhotoAnswer{Type: "image/svg+xml", Body: []byte("<svg/>")}, google.CodeUnknown},
+		"png as jpeg": {googletest.PhotoAnswer{Type: "image/jpeg", Body: pngA.Body}, google.CodeUnknown},
+		"undecodable": {googletest.PhotoAnswer{Type: "image/png", Body: []byte("\x89PNG\r\n\x1a\nnot really")}, google.CodeUnknown},
+		"truncated":   {googletest.PhotoAnswer{Type: "image/jpeg", Body: jpg.Body[:len(jpg.Body)/2]}, google.CodeUnknown},
+		// To a photo the fake serves, so following it would show.
+		"redirect":  {googletest.PhotoAnswer{Status: http.StatusFound, Location: "/" + host + "/a/jpeg"}, google.CodeUnknown},
+		"not found": {googletest.PhotoAnswer{Status: http.StatusNotFound}, google.CodeGone},
+		"gone":      {googletest.PhotoAnswer{Status: http.StatusGone}, google.CodeGone},
+		// Gone whatever the body does: no failed answer's body is read.
+		"not found, oversize": {googletest.PhotoAnswer{Status: http.StatusNotFound, Body: make([]byte, google.MaxPhoto+1)}, google.CodeGone},
+		"gone, cut":           {googletest.PhotoAnswer{Status: http.StatusGone, Body: []byte("Google's words"), Cut: true}, google.CodeGone},
+		"forbidden, cut":      {googletest.PhotoAnswer{Status: http.StatusForbidden, Body: []byte("Google's words"), Cut: true}, google.CodePermission},
+		"server failure":      {googletest.PhotoAnswer{Status: http.StatusServiceUnavailable, Body: []byte("Google's words")}, google.CodeUnavailable},
+		"forbidden":           {googletest.PhotoAnswer{Status: http.StatusForbidden, Body: []byte("Google's words")}, google.CodePermission},
 	} {
 		raw := f.SetPhoto(host, "/case/"+strings.ReplaceAll(name, " ", "-"), c.a)
 		n := len(f.Requests())
@@ -396,17 +555,48 @@ func TestPhoto(t *testing.T) {
 	// Transport failures, as any call's. (Every try is dropped: Go's
 	// transport retries a GET once on a reused connection.)
 	f.Fail(google.OpPhoto, googletest.Failure{Drop: true, Times: -1})
-	_, err := api.Photo(ctx, "https://"+host+"/a/jpeg")
+	_, err = api.Photo(ctx, "https://"+host+"/a/jpeg")
 	code(t, err, google.CodeNetwork)
 	f.ClearFailures()
+	// The canned answer for gone is one.
+	f.FailCode(google.OpPhoto, google.CodeGone, 1)
+	_, err = api.Photo(ctx, "https://"+host+"/a/jpeg")
+	code(t, err, google.CodeGone)
+	// A 200 whose body is cut short is no photo.
+	cut := googletest.JPEGPhoto(16, 16)
+	cut.Cut = true
+	_, err = api.Photo(ctx, f.SetPhoto(host, "/a/cut", cut))
+	code(t, err, google.CodeNetwork)
 }
 
-// A URL off the list is never fetched, and PhotoHost names only the list's
-// own entries.
+// noise is a w×h JPEG of random pixels: as large as a JPEG of that size
+// gets.
+func noise(w, h int) googletest.PhotoAnswer {
+	r := rand.New(rand.NewPCG(1, 2))
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = uint8(r.Uint32())
+	}
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 0xff
+	}
+	var b bytes.Buffer
+	jpeg.Encode(&b, img, &jpeg.Options{Quality: 90})
+	return googletest.PhotoAnswer{Type: "image/jpeg", Body: b.Bytes()}
+}
+
+// A URL off the list is never fetched, and PhotoLabel names a host only
+// from a closed set.
 func TestPhotoHosts(t *testing.T) {
 	f := googletest.New(t)
 	api := f.API()
+	if hosts := google.PhotoHosts(); len(hosts) != 1 || hosts[0] != "lh3.googleusercontent.com" {
+		t.Fatal(hosts)
+	}
 	for _, raw := range []string{
+		"https://lh4.googleusercontent.com/a/x",
+		"https://lh5.googleusercontent.com/a/x",
+		"https://lh6.googleusercontent.com/a/x",
 		"https://lh7.googleusercontent.com/a/x",
 		"https://evil.example.com/a/x",
 		"https://lh3.googleusercontent.com.evil.example.com/a/x",
@@ -420,16 +610,28 @@ func TestPhotoHosts(t *testing.T) {
 	} {
 		_, err := api.Photo(context.Background(), raw)
 		code(t, err, google.CodeHost)
-		if h, ok := google.PhotoHost(raw); ok || h != "" {
-			t.Errorf("PhotoHost(%q) = %q", raw, h)
-		}
 	}
 	if len(f.Requests()) != 0 {
 		t.Fatal("a URL off the list was fetched")
 	}
-	for _, h := range google.PhotoHosts() {
-		if got, ok := google.PhotoHost("https://" + strings.ToUpper(h) + "/a/x?sz=1"); !ok || got != h {
-			t.Errorf("PhotoHost on %s: %q %v", h, got, ok)
+	for raw, want := range map[string]string{
+		"https://lh3.googleusercontent.com/a/x?sz=1":             "lh3.googleusercontent.com",
+		"https://LH3.GoogleUserContent.com/a/x":                  "lh3.googleusercontent.com",
+		"https://lh5.googleusercontent.com/a/x":                  "lh5.googleusercontent.com",
+		"https://LH42.googleusercontent.com/a/x":                 "lh42.googleusercontent.com",
+		"https://lh07.googleusercontent.com/a/x":                 "lh07.googleusercontent.com",
+		"https://lh123.googleusercontent.com/a/x":                google.PhotoOther,
+		"https://lh.googleusercontent.com/a/x":                   google.PhotoOther,
+		"https://lh5.googleusercontent.com.evil.example.com/a/x": google.PhotoOther,
+		"https://xlh5.googleusercontent.com/a/x":                 google.PhotoOther,
+		"https://lh5.googleusercontent.com:8443/a/x":             google.PhotoOther,
+		"http://lh3.googleusercontent.com/a/x":                   google.PhotoOther,
+		"https://evil.example.com/lh3.googleusercontent.com":     google.PhotoOther,
+		"https://lh٣.googleusercontent.com/a/x":                  google.PhotoOther,
+		"":                                                       google.PhotoOther,
+	} {
+		if got := google.PhotoLabel(raw); got != want {
+			t.Errorf("PhotoLabel(%q) = %q, want %q", raw, got, want)
 		}
 	}
 }

@@ -268,8 +268,10 @@ func (a *API) Exchange(ctx context.Context, c *Consent, code string) (Token, err
 // carries no refresh token to keep: Google doesn't rotate them, and one it
 // sends anyway is dropped. For the owner, an ID token Google includes must
 // name sub, the identity pinned at init; for contacts, the sub stored at
-// its consent, or the refresh fails with CodeIdentity. An answer with no
-// ID token is accepted for both: Google needn't send one.
+// its consent, or the refresh fails with CodeIdentity (as does an empty
+// id_token). Its iss, aud and exp are checked as at consent; its email
+// isn't, and Identity.Email is set only when it's a verified address. An
+// answer with no id_token is accepted for both: Google needn't send one.
 func (a *API) Refresh(ctx context.Context, creds Credentials, kind Kind, refresh, sub string) (Token, error) {
 	if !ValidRefresh(refresh) || !kind.valid() || (kind.identified() && !ValidSub(sub)) {
 		return Token{}, fail(OpRefresh, CodeUnknown)
@@ -293,7 +295,7 @@ func (a *API) Refresh(ctx context.Context, creds Credentials, kind Kind, refresh
 type tokenAnswer struct {
 	access, refresh, scope, tokenType, idToken string
 	expiresIn                                  uint64
-	hasExpires                                 bool
+	hasExpires, hasIDToken                     bool
 }
 
 func parseTokenAnswer(b []byte) (tokenAnswer, error) {
@@ -311,6 +313,7 @@ func parseTokenAnswer(b []byte) (tokenAnswer, error) {
 			t.tokenType, err = strictjson.String(dec, 32)
 		case "id_token":
 			t.idToken, err = strictjson.String(dec, 16<<10)
+			t.hasIDToken = true
 		case "expires_in":
 			t.expiresIn, err = strictjson.Uint(dec, 1<<32)
 			t.hasExpires = true
@@ -347,6 +350,10 @@ func (a *API) token(op Op, b []byte, creds Credentials, kind Kind, nonce, sub, e
 		switch {
 		case op == OpExchange && t.idToken == "":
 			return Token{}, fail(op, CodeUnknown)
+		case t.hasIDToken && t.idToken == "" && kind == Contacts:
+			return Token{}, fail(op, CodeIdentity) // there, and naming no one
+		case t.hasIDToken && t.idToken == "":
+			return Token{}, fail(op, CodeUnknown)
 		case t.idToken != "":
 			id, err := checkIDToken(t.idToken, creds.ID, nonce, sub, now)
 			switch {
@@ -364,7 +371,7 @@ func (a *API) token(op Op, b []byte, creds Credentials, kind Kind, nonce, sub, e
 }
 
 // The ID-token failures a contacts grant reports as CodeIdentity: the
-// token is well formed and Google's, but not the account expected.
+// token is Google's, but not the account expected.
 var (
 	errIDSub   = errors.New("sub isn't the pinned one")
 	errIDEmail = errors.New("email isn't a verified address")
@@ -388,9 +395,10 @@ func sameScopes(scope string, kind Kind) bool {
 // OpenID Connect Core 3.1.3.7 lets a client skip it for a token it got
 // straight from the token endpoint over TLS, as here, since TLS already
 // authenticates the issuer. The claims are: iss Google's, aud exactly our
-// client (azp too, if present), exp in the future, nonce the consent's
-// (an exchange) or sub the pinned one (a refresh), a valid sub, and a
-// verified email.
+// client (azp too, if present), exp in the future, and then for an
+// exchange the consent's nonce, a valid sub and a verified email; for a
+// refresh, the pinned sub (errIDSub when it's missing or another), with
+// no email needed: one that isn't a verified address is left out.
 func checkIDToken(raw, clientID, nonce, sub string, now time.Time) (Identity, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -448,11 +456,15 @@ func checkIDToken(raw, clientID, nonce, sub string, now time.Time) (Identity, er
 		return Identity{}, errors.New("nonce")
 	case nonce == "" && sub == "":
 		return Identity{}, errors.New("nothing to bind the token to")
-	case !ValidSub(id.Sub):
-		return Identity{}, errors.New("sub")
 	case sub != "" && id.Sub != sub:
 		return Identity{}, errIDSub
+	case !ValidSub(id.Sub):
+		return Identity{}, errors.New("sub")
 	case !ValidAddress(id.Email) || !verified:
+		if nonce == "" {
+			id.Email = "" // a refresh: the sub decides, and the email is only shown
+			return id, nil
+		}
 		return Identity{}, errIDEmail
 	}
 	return id, nil

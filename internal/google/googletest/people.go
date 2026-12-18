@@ -79,37 +79,85 @@ func Placeholder() google.Photo {
 		Meta: google.Meta{Primary: true, Source: google.SourceProfile}}
 }
 
+// pageState is what a page token the fake issued stands for: whose list
+// it pages, the request every later page must repeat, and where it
+// starts.
+type pageState struct {
+	op    google.Op
+	email string
+	query string // the request's query but pageToken, encoded
+	start int
+}
+
+// listParams are the query parameters each list takes; anything else is
+// refused, as Google refuses an unknown name.
+var listParams = map[google.Op][]string{
+	google.OpConnections:   {"personFields", "sources", "pageSize", "pageToken", "requestSyncToken", "sortOrder"},
+	google.OpOtherContacts: {"readMask", "sources", "pageSize", "pageToken", "requestSyncToken"},
+}
+
+// listSources are the read source types each list accepts; another, or
+// a value that isn't one at all, is refused.
+var listSources = map[google.Op][]string{
+	google.OpConnections:   {"READ_SOURCE_TYPE_CONTACT", "READ_SOURCE_TYPE_PROFILE", "READ_SOURCE_TYPE_DOMAIN_CONTACT"},
+	google.OpOtherContacts: {"READ_SOURCE_TYPE_CONTACT", "READ_SOURCE_TYPE_PROFILE"},
+}
+
+// servePeople answers a People list page as Google does: a page token
+// is one the fake issued for this list and user, and every parameter but
+// pageToken must be the first page's; a sync token only when asked for,
+// on the last page.
 func (f *Fake) servePeople(w http.ResponseWriter, op google.Op, at *accessTok, q url.Values) {
+	refuse := func() { jsonAnswer(w, 400, apiError(400, "INVALID_ARGUMENT", "")) }
 	mask, items := "personFields", "connections"
 	if op == google.OpOtherContacts {
 		mask, items = "readMask", "otherContacts"
+	}
+	for k := range q {
+		if !slices.Contains(listParams[op], k) || (k != "sources" && len(q[k]) != 1) {
+			refuse()
+			return
+		}
 	}
 	fields := strings.Split(q.Get(mask), ",")
 	slices.Sort(fields)
 	sources := q["sources"]
 	size, err := strconv.Atoi(q.Get("pageSize"))
+	sync := q.Get("requestSyncToken")
 	switch {
-	case len(q[mask]) != 1 || !slices.Equal(fields, []string{"emailAddresses", "metadata", "names", "photos"}),
+	case !slices.Equal(fields, []string{"emailAddresses", "metadata", "names", "photos"}),
+		slices.ContainsFunc(sources, func(s string) bool { return !slices.Contains(listSources[op], s) }),
+		len(slices.Compact(slices.Sorted(slices.Values(sources)))) != len(sources),
 		!slices.Contains(sources, "READ_SOURCE_TYPE_CONTACT"), // Google needs it whenever sources are given
-		err != nil || size < 1 || size > 1000:
-		jsonAnswer(w, 400, apiError(400, "INVALID_ARGUMENT", ""))
+		err != nil || size < 1 || size > 1000,
+		sync != "" && sync != "true" && sync != "false":
+		refuse()
 		return
 	}
 	profile := slices.Contains(sources, "READ_SOURCE_TYPE_PROFILE")
 	if f.PeoplePage > 0 {
 		size = min(size, f.PeoplePage)
 	}
-	start := 0
-	if t := q.Get("pageToken"); t != "" {
-		n, ok := strings.CutPrefix(t, "page-")
-		if start, err = strconv.Atoi(n); !ok || err != nil || start < 0 {
-			jsonAnswer(w, 400, apiError(400, "INVALID_ARGUMENT", ""))
-			return
+	rest := url.Values{}
+	for k, v := range q {
+		if k != "pageToken" {
+			rest[k] = v
 		}
 	}
+	email := strings.ToLower(at.g.user.Email)
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	start := 0
+	if _, ok := q["pageToken"]; ok {
+		st, ok := f.pages[q.Get("pageToken")]
+		if !ok || st.op != op || st.email != email || st.query != rest.Encode() {
+			refuse()
+			return
+		}
+		start = st.start
+	}
 	var list []google.Person
-	if b := f.people[strings.ToLower(at.g.user.Email)]; b != nil {
+	if b := f.people[email]; b != nil {
 		list = b.connections
 		if op == google.OpOtherContacts {
 			list = b.other
@@ -121,15 +169,19 @@ func (f *Fake) servePeople(w http.ResponseWriter, op google.Op, at *accessTok, q
 	for _, p := range list[start:end] {
 		page = append(page, encodePerson(p, profile))
 	}
-	f.mu.Unlock()
-	answer := map[string]any{items: page, "nextSyncToken": "sync-ignored"}
+	answer := map[string]any{items: page}
 	if op == google.OpConnections {
 		answer["totalPeople"], answer["totalItems"] = len(list), len(list)
 	} else {
 		answer["totalSize"] = len(list)
 	}
-	if end < len(list) {
-		answer["nextPageToken"] = "page-" + strconv.Itoa(end)
+	switch {
+	case end < len(list):
+		token := "pt" + randomID()
+		f.pages[token] = pageState{op: op, email: email, query: rest.Encode(), start: end}
+		answer["nextPageToken"] = token
+	case sync == "true":
+		answer["nextSyncToken"] = "sync" + randomID()
 	}
 	jsonAnswer(w, 200, answer)
 }
@@ -145,7 +197,10 @@ func encodePerson(p google.Person, profile bool) map[string]any {
 		}
 		return out
 	}
-	shown := func(m google.Meta) bool { return profile || m.Source != google.SourceProfile }
+	// READ_SOURCE_TYPE_PROFILE reads all three profile sources.
+	shown := func(m google.Meta) bool {
+		return profile || !slices.Contains([]google.Source{google.SourceProfile, google.SourceAccount, google.SourceDomainProfile}, m.Source)
+	}
 	var names, emails, photos []any
 	for _, n := range p.Names {
 		if shown(n.Meta) {
@@ -190,6 +245,7 @@ type PhotoAnswer struct {
 	Type     string // Content-Type
 	Body     []byte
 	Location string // a redirect's
+	Cut      bool   // the connection closes before the body's end
 }
 
 // SetPhoto makes host answer path (which starts with /) with a, and
@@ -258,6 +314,9 @@ func (f *Fake) servePhoto(w http.ResponseWriter, r *http.Request, host, path str
 	st := a.Status
 	if st == 0 {
 		st = http.StatusOK
+	}
+	if a.Cut {
+		w.Header().Set("Content-Length", strconv.Itoa(len(a.Body)+1024)) // net/http closes a short body's connection
 	}
 	w.WriteHeader(st)
 	w.Write(a.Body)

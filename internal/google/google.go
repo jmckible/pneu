@@ -139,6 +139,7 @@ type request struct {
 	timeout time.Duration
 	max     int    // the answer's cap; 0: MaxBody
 	accept  string // "": application/json
+	okBody  bool   // read only a 2xx answer's body; another's status is all there is
 }
 
 // call runs r and returns a 2xx answer's body. A context that ended is
@@ -155,8 +156,9 @@ func (a *API) call(ctx context.Context, r request) ([]byte, error) {
 }
 
 // do runs r and returns the answer's status, header and body, whatever
-// the status. A context that ended is returned as its own error; no
-// answer, or one over r's cap, as an *Error.
+// the status (with r.okBody, a non-2xx answer's body is nil, never read).
+// A context that ended is returned as its own error; no answer, or a body
+// read over r's cap, as an *Error.
 func (a *API) do(ctx context.Context, r request) (int, http.Header, []byte, error) {
 	base, ok := a.bases[r.host]
 	if !ok {
@@ -207,6 +209,9 @@ func (a *API) do(ctx context.Context, r request) (int, http.Header, []byte, erro
 		return 0, nil, nil, fail(r.op, CodeNetwork)
 	}
 	defer resp.Body.Close()
+	if r.okBody && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+		return resp.StatusCode, resp.Header, nil, nil
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(max)+1))
 	if err != nil {
 		if ctx.Err() != nil {

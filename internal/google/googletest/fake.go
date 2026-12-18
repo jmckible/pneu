@@ -72,6 +72,10 @@ type Failure struct {
 	Drop   bool   // close the connection with no answer instead
 	Stall  bool   // hold the request until the client gives up instead
 	Times  int
+
+	// claims, for a token answer: the fake's own answer, its ID token's
+	// claims changed by it.
+	claims func(map[string]any)
 }
 
 // Fake is the fake Google. Its zero value isn't usable; call New.
@@ -106,6 +110,7 @@ type Fake struct {
 	// pageSize asked for, so a test sees several pages.
 	PeoplePage int
 	people     map[string]*book       // email -> their lists
+	pages      map[string]pageState   // page token -> what it pages
 	photos     map[string]PhotoAnswer // host + path -> its answer
 }
 
@@ -159,7 +164,7 @@ func New(t testing.TB) *Fake {
 		access: map[string]*accessTok{}, watches: map[string]watch{},
 		stops: map[string]int{}, topics: map[string]*topic{}, subs: map[string]*sub{},
 		failures: map[google.Op][]Failure{}, policyRace: map[string]int{},
-		people: map[string]*book{}, photos: map[string]PhotoAnswer{},
+		people: map[string]*book{}, pages: map[string]pageState{}, photos: map[string]PhotoAnswer{},
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
@@ -343,7 +348,7 @@ func (f *Fake) Fail(op google.Op, fl Failure) {
 }
 
 // FailCode queues, for op's next times requests (0: 1; negative: until
-// cleared), an answer google classifies as code.
+// cleared), Answer(op, code).
 func (f *Fake) FailCode(op google.Op, code google.Code, times int) {
 	fl := Answer(op, code)
 	fl.Times = times
@@ -357,8 +362,23 @@ func (f *Fake) ClearFailures() {
 	f.failures = map[google.Op][]Failure{}
 }
 
-// Answer is a canned Google answer for op that classifies as code.
+// Answer is a canned Google answer for op that classifies as code, where
+// one can: identity for a token answer, too-many for a People list, gone
+// for a photo, and push's codes for any op. No answer is host, which pneu
+// decides before sending; a test gives the photo a URL off the list.
 func Answer(op google.Op, code google.Code) Failure {
+	switch {
+	case code == google.CodeIdentity && (op == google.OpExchange || op == google.OpRefresh):
+		// A contacts grant's token, Google's in every way but whose: its
+		// ID token names another account, verified.
+		return Failure{claims: func(c map[string]any) {
+			c["sub"], c["email"] = "100000000000000099999", "someone-else@example.com"
+		}}
+	case code == google.CodeTooMany && (op == google.OpConnections || op == google.OpOtherContacts):
+		return Failure{Status: 200, Body: tooMany(op)}
+	case code == google.CodeGone && op == google.OpPhoto:
+		return Failure{Status: http.StatusGone, Body: "Google's words"}
+	}
 	if op == google.OpExchange || op == google.OpRefresh {
 		oauth := map[google.Code]string{
 			google.CodeInvalidGrant: "invalid_grant", google.CodeScope: "invalid_scope",
@@ -402,6 +422,24 @@ func Answer(op google.Op, code google.Code) Failure {
 		return Failure{Drop: true}
 	}
 	return Failure{Status: 400, Body: `{"error":{"code":400,"message":"?","status":"INVALID_ARGUMENT"}}`}
+}
+
+// tooMany is one page of op's list holding a person past MaxPeople.
+func tooMany(op google.Op) string {
+	items, prefix := "connections", "people/c"
+	if op == google.OpOtherContacts {
+		items, prefix = "otherContacts", "otherContacts/c"
+	}
+	var b strings.Builder
+	b.WriteString(`{"` + items + `":[`)
+	for i := range google.MaxPeople + 1 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"resourceName":"` + prefix + strconv.Itoa(i) + `"}`)
+	}
+	b.WriteString(`]}`)
+	return b.String()
 }
 
 // Calls counts op's requests so far, failed ones included.
@@ -642,7 +680,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		Query: r.URL.RawQuery, Header: r.Header.Clone(), Body: body})
 	fl, failed := f.takeFailure(op)
 	f.mu.Unlock()
-	if failed {
+	if failed && fl.claims == nil {
 		switch {
 		case fl.Drop:
 			if hj, ok := w.(http.Hijacker); ok {
@@ -670,7 +708,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch op {
 	case google.OpExchange, google.OpRefresh:
-		f.serveToken(w, r, body)
+		f.serveToken(w, r, body, fl.claims)
 		return
 	case google.OpPhoto:
 		f.servePhoto(w, r, host, path)
@@ -802,7 +840,9 @@ func (f *Fake) bearer(r *http.Request, op google.Op) (*accessTok, int) {
 	return at, 0
 }
 
-func (f *Fake) serveToken(w http.ResponseWriter, r *http.Request, body []byte) {
+// serveToken answers the token endpoint. claims, when not nil, changes
+// the ID token's claims after any MutateNextClaims has.
+func (f *Fake) serveToken(w http.ResponseWriter, r *http.Request, body []byte, claims func(map[string]any)) {
 	oauthErr := func(status int, e string) {
 		jsonAnswer(w, status, map[string]any{"error": e, "error_description": "Google's words"})
 	}
@@ -858,19 +898,22 @@ func (f *Fake) serveToken(w http.ResponseWriter, r *http.Request, body []byte) {
 		answer["refresh_token"] = rt
 	}
 	if g.kind == google.Owner || g.kind == google.Contacts {
-		claims := map[string]any{
+		idClaims := map[string]any{
 			"iss": "https://accounts.google.com", "azp": f.ClientID, "aud": f.ClientID,
 			"sub": g.user.Sub, "email": g.user.Email, "email_verified": true,
 			"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
 		}
 		if issueRefresh && g.nonce != "" {
-			claims["nonce"] = g.nonce
+			idClaims["nonce"] = g.nonce
 		}
 		if len(f.claimMut) > 0 {
-			f.claimMut[0](claims)
+			f.claimMut[0](idClaims)
 			f.claimMut = f.claimMut[1:]
 		}
-		answer["id_token"] = idToken(claims)
+		if claims != nil {
+			claims(idClaims)
+		}
+		answer["id_token"] = idToken(idClaims)
 	}
 	if len(f.tokenMut) > 0 {
 		f.tokenMut[0](answer)
