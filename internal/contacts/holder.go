@@ -44,6 +44,10 @@ type Options struct {
 	// Health is an account's health (Book.Health), asked for an account
 	// the applied generation has on. nil: starting.
 	Health func(account string) string
+	// OnChange is called once each generation is taken (applied, partly
+	// applied or refused), with no lock but the reload's held: what State
+	// says may have changed for any account. nil: nobody.
+	OnChange func()
 	// Logf defaults to log.Printf.
 	Logf func(format string, args ...any)
 }
@@ -143,7 +147,15 @@ func (h *Holder) apply(snap state.ContactsSnapshot, creds google.Credentials) er
 	h.mu.Lock()
 	h.applied, h.refused, h.partial = snap, false, err != nil
 	h.mu.Unlock()
+	h.changed()
 	return err
+}
+
+// changed tells OnChange; no lock of h's held.
+func (h *Holder) changed() {
+	if h.o.OnChange != nil {
+		h.o.OnChange()
+	}
 }
 
 // refuse fails closed on a contacts.json the holder can't use (another
@@ -158,6 +170,7 @@ func (h *Holder) refuse(why error) error {
 	h.mu.Lock()
 	h.refused = true
 	h.mu.Unlock()
+	h.changed()
 	return err
 }
 

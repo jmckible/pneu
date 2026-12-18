@@ -391,6 +391,7 @@ type upstreamHello struct {
 type upAccount struct {
 	web.AccountView
 	Push      json.RawMessage `json:"push"`
+	Contacts  json.RawMessage `json:"contacts"`
 	PollEvery json.RawMessage `json:"pollEvery"`
 	Attention json.RawMessage `json:"attention"`
 }
@@ -405,6 +406,7 @@ type upStatusDoc struct {
 type upStatusAccount struct {
 	web.StatusAccount
 	Push      json.RawMessage `json:"push"`
+	Contacts  json.RawMessage `json:"contacts"`
 	Attention json.RawMessage `json:"attention"`
 }
 
@@ -612,7 +614,7 @@ var (
 
 // cleanAccount holds an account view to shape: a name in the set, enum
 // states, counts not below zero, times re-formatted, its error plain, its
-// push health and poll delay each held to shape or dropped.
+// push and contacts health and poll delay each held to shape or dropped.
 func cleanAccount(u upAccount, set map[string]bool) (web.AccountView, bool) {
 	a := u.AccountView
 	if !set[a.Name] || !validState(a.State) {
@@ -620,7 +622,8 @@ func cleanAccount(u upAccount, set map[string]bool) (web.AccountView, bool) {
 	}
 	v := web.AccountView{Name: a.Name, State: a.State, Pulled: a.Pulled, Failures: max(a.Failures, 0),
 		Authing: a.Authing, Queued: a.Queued, Running: a.Running, LastSync: cleanTime(a.LastSync),
-		Push: cleanPush(u.Push, time.Now()), PollEvery: cleanPoll(u.PollEvery), Attention: cleanAttentionView(u.Attention)}
+		Push: cleanPush(u.Push, time.Now()), PollEvery: cleanPoll(u.PollEvery), Attention: cleanAttentionView(u.Attention),
+		Contacts: cleanContacts(u.Contacts)}
 	if a.Error != nil {
 		e := plain(*a.Error, maxEventText)
 		v.Error = &e
@@ -667,7 +670,7 @@ func cleanStatus(s upStatusDoc, set map[string]bool) (web.StatusDoc, bool) {
 			return web.StatusDoc{}, false
 		}
 		sa := web.StatusAccount{Name: a.Name, Unread: max(a.Unread, 0), Pulled: a.Pulled, LastSync: cleanTime(a.LastSync),
-			Failures: max(a.Failures, 0), State: a.State, Push: cleanPush(u.Push, now)}
+			Failures: max(a.Failures, 0), State: a.State, Push: cleanPush(u.Push, now), Contacts: cleanContacts(u.Contacts)}
 		if out.Attention != nil {
 			sa.Attention = cleanCounts(u.Attention)
 		}
@@ -784,6 +787,18 @@ func cleanPush(raw json.RawMessage, now time.Time) *web.PushView {
 		v.LastDelivery = &at
 	}
 	return v
+}
+
+// cleanContacts holds an account's contacts health (docs/contacts.md C9)
+// to its enum: a JSON string from control.ContactsStates but off (absent
+// is off). Anything else, of any type, is "": the field dropped, the
+// rest of the view kept, as push is.
+func cleanContacts(raw json.RawMessage) string {
+	h, ok := rawString(raw)
+	if !ok || h == control.ContactsOff || !slices.Contains(control.ContactsStates, h) {
+		return ""
+	}
+	return h
 }
 
 // MaxAttention bounds each attention count: unread threads, far past any

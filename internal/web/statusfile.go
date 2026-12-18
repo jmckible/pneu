@@ -81,6 +81,10 @@ type StatusAccount struct {
 	// Push is the account's push sync health; absent when off. Never
 	// part of Sick.
 	Push *PushView `json:"push,omitempty"`
+	// Contacts is the account's contacts health (docs/contacts.md C9),
+	// a closed enum; absent when off. Never part of Sick, and the bar
+	// widget doesn't read it.
+	Contacts string `json:"contacts,omitempty"`
 	// Attention is the account's unread by attention, only while its inbox
 	// is sorted by it and the document has Attention; the four add up to
 	// Unread.
@@ -293,7 +297,7 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 				}
 			}
 		}
-		sa.Push = s.pushView(a.Name)
+		sa.Push, sa.Contacts = s.pushView(a.Name), s.contactsView(a.Name)
 		doc.Unread += sa.Unread
 		doc.Accounts = append(doc.Accounts, sa)
 	}

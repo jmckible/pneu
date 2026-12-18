@@ -1,7 +1,8 @@
 // push.js — the pure half of the sync details' instant mail lines,
-// attention lines and polling note (docs/push.md D7, docs/attention.md):
-// an account's push health in words, the command that fixes it, its
-// attention, and the poll delay as the engine has it. No DOM;
+// contacts lines, attention lines and polling note (docs/push.md D7,
+// docs/contacts.md C9, docs/attention.md): an account's push and
+// contacts health in words, the command that fixes each, its attention,
+// and the poll delay as the engine has it. No DOM;
 // app.js builds the nodes with textContent and web/push.test.js runs
 // these under node --test. Nothing here touches the status line: push
 // never turns anything red, and only R shows Checking….
@@ -59,6 +60,30 @@
       return { lead: '', command: command, tail: ' prints the fix' + (o.server ? '; run it' + where : '') + '.' };
     }
     return { lead: 'Run ', command: command, tail: where + '.' };
+  }
+
+  // Contacts' health (control.ContactsStates; absent is off). fix: the
+  // account's `pneu account contacts --reconsent`, or none.
+  var CONTACTS = {
+    starting: { words: 'starting · photos come after the first pass', fix: false },
+    ok: { words: 'photos up to date', fix: false },
+    consent: { words: 'consent needed: the contacts grant expired or was revoked', fix: true },
+    identity: { words: 'consent needed: the grant answers for another Google account', fix: true },
+    'api-disabled': { words: "the People API isn't enabled in the push project (INSTALL.md, Sender photos)", fix: false },
+    'too-many': { words: 'over 20,000 people; the last list that fit is kept', fix: false },
+    full: { words: 'the photo cache is full (64 MiB); new photos wait', fix: false },
+    failing: { words: "something went wrong; it tries again, and the server's log names the step", fix: false },
+  };
+
+  // contacts is an account's contacts line, { text, fix } as line's, or
+  // null when contacts is off: an off account shows no line. c is the
+  // account view's contacts (absent: off); o as line's.
+  function contacts(c, o) {
+    if (typeof c !== 'string' || !own(CONTACTS, c)) return null;
+    var r = CONTACTS[c];
+    if (!r.fix) return { text: 'Contacts: ' + r.words, fix: null };
+    var where = o.server ? ' in a terminal on this machine (it runs on ' + o.server + ' over SSH and opens Google here)' : '';
+    return { text: 'Contacts: ' + r.words, fix: { lead: 'Run ', command: 'pneu account contacts ' + o.word + ' --reconsent', tail: where + '.' } };
   }
 
   // seconds is an account view's pollEvery, or 0 when it has none.
@@ -179,7 +204,7 @@
     return m ? text + ' · ' + m : text;
   }
 
-  var api = { line: line, poll: poll, every: every, attention: attention };
+  var api = { line: line, contacts: contacts, poll: poll, every: every, attention: attention };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else (root.Pneu = root.Pneu || {}).push = api;
 })(this);

@@ -105,6 +105,11 @@ type Server struct {
 	// never calls back into the server: the account view and status file
 	// read it under their locks.
 	Push func(account string) control.PushState
+	// ContactsHealth is an account's contacts health (the contacts
+	// holder's, docs/contacts.md C9: one of control.ContactsStates); nil:
+	// no contacts, every account off. Quick and never calls back into the
+	// server, as Push.
+	ContactsHealth func(account string) string
 	// Attention is the attention engine (docs/attention.md); nil when it
 	// is off on every account.
 	Attention Attention

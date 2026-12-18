@@ -237,6 +237,28 @@ test('menu: the update items by server.update', () => {
   assert.ok(!S.tooltip(up('different'), fmt).includes('a'.repeat(40)));
 });
 
+// Contacts health (docs/contacts.md C9) rides each account too, a bare
+// string; the widget ignores it as it does push.
+test('contacts: carried in the file, ignored by the widget', () => {
+  const accts = [
+    { name: 'work', state: 'ready', pulled: true, lastSync: ago(1), failures: 0, error: null, unread: 2 },
+    { name: 'home', state: 'ready', pulled: true, lastSync: ago(1), failures: 2, error: 'x', unread: 0 },
+  ];
+  const values = ['starting', 'ok', 'consent', 'identity', 'api-disabled', 'too-many', 'full', 'failing',
+    '<b>evil</b>\u202e', '$(id)', '__proto__', 7, null, {}, []];
+  for (const make of [(o) => v1(o), (o) => v2({}, o)]) {
+    const plain = m(make({ unread: 2, senders: ['Ann'], accounts: accts }));
+    for (const contacts of values) {
+      const withC = m(make({ unread: 2, senders: ['Ann'], accounts: accts.map((a) => Object.assign({}, a, { contacts })) }));
+      const what = JSON.stringify(contacts);
+      assert.equal(withC.warning, plain.warning, what);
+      assert.equal(S.tooltip(withC, fmt), S.tooltip(plain, fmt), what);
+      assert.deepEqual(ids(withC), ids(plain), what);
+      assert.deepEqual(withC.sick.map((a) => a.name), plain.sick.map((a) => a.name), what);
+    }
+  }
+});
+
 // Push health (docs/push.md D7) rides each account in both versions; the
 // widget ignores it: push never turns the bar red, adds a line, or
 // changes the menu, whatever its value.

@@ -313,6 +313,23 @@ func TestHealthAndFailedList(t *testing.T) {
 	}
 }
 
+// A pass that changes an account's health tells OnChange, once, with no
+// lock held (the callback reads Health); one that doesn't, doesn't.
+func TestHealthTold(t *testing.T) {
+	r := newRig(t)
+	var told []string
+	r.b.o.OnChange = func(a string) { told = append(told, a+" "+r.b.Health(a)) }
+	c := r.grant("me@example.com")
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	r.next("personal", Every)
+	r.f.FailCode(google.OpConnections, google.CodeTooMany, 1)
+	r.next("personal", Every)
+	if got := strings.Join(told, ","); got != "personal ok,personal too-many" {
+		t.Fatalf("told %q", got)
+	}
+}
+
 // A transient failure is retried sooner than Every.
 func TestRetrySooner(t *testing.T) {
 	r := newRig(t)

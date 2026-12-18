@@ -304,6 +304,7 @@ func serve(args []string) error {
 	pm, ch, book := newPushManager(syncer, srv)
 	if pm != nil {
 		srv.Push = pm.State
+		srv.ContactsHealth = func(account string) string { return ch.State(account).State }
 		srv.Contacts = book
 	}
 	// Senders' checks for contacts' photos (docs/contacts.md C7): a
@@ -675,8 +676,8 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contac
 		log.Printf("pneu: no contacts: no cache directory: %v", err)
 		root = "" // the book refuses any generation with an account on
 	}
-	book := contacts.NewBook(contacts.BookOptions{API: api, CacheRoot: root, OnIndex: srv.ContactsIndexed})
-	ch := contacts.New(contacts.Options{Store: store, Apply: book.Apply, Health: book.Health})
+	book := contacts.NewBook(contacts.BookOptions{API: api, CacheRoot: root, OnChange: srv.AccountChanged, OnIndex: srv.ContactsIndexed})
+	ch := contacts.New(contacts.Options{Store: store, Apply: book.Apply, Health: book.Health, OnChange: srv.ContactsChanged})
 	return push.New(push.Options{
 		Store:    store,
 		API:      api,

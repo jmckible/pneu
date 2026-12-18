@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -36,6 +37,9 @@ type AccountView struct {
 	Queued   bool          `json:"queued"`         // a sync was asked for and hasn't started
 	Running  bool          `json:"running"`        // a sync or first pull runs (never a push)
 	Push     *PushView     `json:"push,omitempty"` // absent: push sync off for the account
+	// Contacts is the account's contacts health (contactsView); absent
+	// while contacts is off for it. The sync details' contacts line.
+	Contacts string `json:"contacts,omitempty"`
 	// PollEvery is the engine's poll delay for the account as of now, in
 	// whole seconds (gmi.Engine.PollDelay: the period, longer while
 	// failing); absent when unknown. The sync details' polling note.
@@ -73,6 +77,21 @@ func (s *Server) pushView(account string) *PushView {
 		v.LastDelivery = &at
 	}
 	return v
+}
+
+// contactsView is the account's contacts health (docs/contacts.md C9),
+// one of control.ContactsStates but off; "" without a contacts holder,
+// with contacts off for the account, or for anything outside the enum.
+// Like push's, it never feeds Sick: mail works without photos.
+func (s *Server) contactsView(account string) string {
+	if s.ContactsHealth == nil {
+		return ""
+	}
+	h := s.ContactsHealth(account)
+	if h == control.ContactsOff || !slices.Contains(control.ContactsStates, h) {
+		return ""
+	}
+	return h
 }
 
 type ProgressView struct {
@@ -134,6 +153,7 @@ func (s *Server) accountViews() []AccountView {
 		}
 		v := viewOf(a.Name, st)
 		v.Push, v.PollEvery, v.Attention = s.pushView(a.Name), s.pollEvery(a.Name), s.attentionView(a.Name)
+		v.Contacts = s.contactsView(a.Name)
 		out = append(out, v)
 	}
 	return out
@@ -169,14 +189,15 @@ func readOnlyMsg(account string) string {
 }
 
 // progressMark is what the status file last showed of an account's pull,
-// and of its push health (state and reason: a delivery alone doesn't
-// rewrite the file, the sync it brings does).
+// of its push health (state and reason: a delivery alone doesn't
+// rewrite the file, the sync it brings does) and of its contacts health.
 type progressMark struct {
 	state      gmi.State
 	phase      gmi.Phase
 	percent    int
 	push       string
 	pushReason string
+	contacts   string
 }
 
 // accountMarks remembers progressMark per account for AccountChanged. mu
@@ -191,9 +212,11 @@ type accountMarks struct {
 
 // AccountChanged broadcasts the account's view (SSE `account`) and rewrites
 // the status file when what the bar shows moved: the state, the phase, a
-// whole percent, or the push state or reason. Called on every progress
-// report, so the file isn't rewritten once a second for an hour, and by
-// the push manager whenever an account's push health changes.
+// whole percent, the push state or reason, or the contacts health.
+// Called on every progress report, so the file isn't rewritten once a
+// second for an hour, by the push manager whenever an account's push
+// health changes, and by contacts' book and holder whenever its contacts
+// health may have.
 func (s *Server) AccountChanged(account string) {
 	if s.Syncer == nil {
 		return
@@ -206,8 +229,9 @@ func (s *Server) AccountChanged(account string) {
 	}
 	v := viewOf(account, st)
 	v.Push, v.PollEvery, v.Attention = s.pushView(account), s.pollEvery(account), s.attentionView(account)
+	v.Contacts = s.contactsView(account)
 	s.Hub.Broadcast("account", v)
-	mark := progressMark{state: v.State}
+	mark := progressMark{state: v.State, contacts: v.Contacts}
 	if v.Push != nil {
 		mark.push, mark.pushReason = v.Push.State, v.Push.Reason
 	}
@@ -225,6 +249,14 @@ func (s *Server) AccountChanged(account string) {
 	s.marks.mu.Unlock()
 	if moved {
 		s.StatusChanged()
+	}
+}
+
+// ContactsChanged is AccountChanged for every account: contacts' holder
+// took a generation, which may move any account's health.
+func (s *Server) ContactsChanged() {
+	for _, a := range s.Accounts {
+		s.AccountChanged(a.Name)
 	}
 }
 

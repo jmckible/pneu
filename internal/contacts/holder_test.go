@@ -313,3 +313,29 @@ func TestMissingWhileRunning(t *testing.T) {
 		t.Fatalf("made again: %v %v %d", r, err, again.Generation)
 	}
 }
+
+// Every generation taken, a refused one included, tells OnChange: State
+// may have moved for any account.
+func TestHolderTells(t *testing.T) {
+	x := newFixture(t)
+	var states []string
+	x.h.o.OnChange = func() { states = append(states, x.h.State("personal").State) }
+	x.initPush(client)
+	snap := x.set(client, "personal")
+	x.h.Start()
+	if got, err := x.h.Reload(snap.Generation, snap.Hash); err != nil || got != control.ReloadApplied {
+		t.Fatal(got, err)
+	}
+	if len(states) != 1 || states[0] != control.ContactsStarting {
+		t.Fatalf("start: %q", states) // an ok reload of what's applied takes nothing
+	}
+	l := x.lock()
+	l.Update(func(f *state.File) error { f.Client = "999-other.apps.googleusercontent.com"; return nil })
+	l.Unlock()
+	if got, err := x.h.Reload(snap.Generation, snap.Hash); err != nil || got != control.ReloadMismatch {
+		t.Fatal(got, err)
+	}
+	if states[len(states)-1] != control.ContactsFailing {
+		t.Fatalf("refused: %q", states)
+	}
+}

@@ -1,5 +1,6 @@
-// node --test web/push.test.js — the sync details' instant mail lines
-// and polling note (web/static/push.js; docs/push.md D7).
+// node --test web/push.test.js — the sync details' instant mail lines,
+// contacts lines and polling note (web/static/push.js; docs/push.md D7,
+// docs/contacts.md C9).
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -133,5 +134,25 @@ test('attention: the mode in words, a health that isn\'t ok, anything else off',
   for (const v of [undefined, null, {}, 'rules', { mode: 'off' }, { mode: '__proto__' }, { mode: 'toString' },
     { mode: '<b>x</b>' }, { mode: ['rules'] }]) {
     assert.equal(P.attention(v), 'Attention: off', JSON.stringify(v));
+  }
+});
+
+test('contacts: each state in words, consent with its command; off, absent or unknown shows nothing', () => {
+  assert.deepEqual(P.contacts('ok', server), { text: 'Contacts: photos up to date', fix: null });
+  assert.equal(P.contacts('starting', server).text, 'Contacts: starting · photos come after the first pass');
+  assert.match(P.contacts('api-disabled', server).text, /^Contacts: the People API isn't enabled in the push project/);
+  assert.match(P.contacts('too-many', server).text, /^Contacts: over 20,000 people/);
+  assert.match(P.contacts('full', server).text, /^Contacts: the photo cache is full/);
+  assert.match(P.contacts('failing', server).text, /^Contacts: something went wrong/);
+  for (const st of ['starting', 'ok', 'api-disabled', 'too-many', 'full', 'failing']) assert.equal(P.contacts(st, server).fix, null, st);
+  for (const st of ['consent', 'identity']) {
+    const l = P.contacts(st, server);
+    assert.match(l.text, /^Contacts: consent needed: /, st);
+    assert.deepEqual(l.fix, { lead: 'Run ', command: 'pneu account contacts personal --reconsent', tail: '.' }, st);
+  }
+  assert.deepEqual(P.contacts('consent', client).fix, { lead: 'Run ', command: 'pneu account contacts personal --reconsent',
+    tail: ' in a terminal on this machine (it runs on dell over SSH and opens Google here).' });
+  for (const c of [undefined, null, 'off', '', 'OK', '__proto__', 'constructor', 'hasOwnProperty', '<b>x</b>', 7, {}, ['ok']]) {
+    assert.equal(P.contacts(c, server), null, String(c));
   }
 });

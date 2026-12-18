@@ -90,6 +90,10 @@ type BookOptions struct {
 	// (the web server's senders' backfill, docs/contacts.md C7, only
 	// queues).
 	OnIndex func(account string)
+	// OnChange is told the account whose health a pass changed, with no
+	// lock held (the server's account view reads Health). A change Apply
+	// makes is the holder's to tell (Options.OnChange). nil: nobody.
+	OnChange func(account string)
 }
 
 // Book runs contacts. Its methods are safe for concurrent use, and its
@@ -375,12 +379,18 @@ func (b *Book) indexed(accounts []string) {
 	}
 }
 
-// setHealth records w's account's health, if w is still its worker.
+// setHealth records w's account's health, if w is still its worker, and
+// tells OnChange when that changed it.
 func (b *Book) setHealth(w *worker, h string) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if a := b.current(w); a != nil {
+	a := b.current(w)
+	changed := a != nil && a.health != h
+	if changed {
 		a.health = h
+	}
+	b.mu.Unlock()
+	if changed && b.o.OnChange != nil {
+		b.o.OnChange(w.name)
 	}
 }
 
