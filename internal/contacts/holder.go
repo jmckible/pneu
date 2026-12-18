@@ -1,8 +1,8 @@
 // Package contacts is the daemon's side of contacts (docs/contacts.md):
-// for now the holder of contacts.json's applied generation, which the
-// CLI hands over with contacts-reload. The per-account worker, the index
-// and the photo cache (C3, C4) consume what it applies, through
-// Options.Apply.
+// the holder of contacts.json's applied generation, which the CLI hands
+// over with contacts-reload, and the Book it applies each generation to
+// (Options.Apply): a worker per account that's on, its index and photo
+// cache (C3, C4), and its health (C9).
 //
 // The CLI writes contacts.json; the holder only reads it, at start (once
 // push's manager holds daemon.lock) and on contacts-reload. Logs name
@@ -35,6 +35,9 @@ type Options struct {
 	// holder refuses is given as no accounts at all (generation 0): it
 	// fails closed.
 	Apply func(state.ContactsSnapshot) error
+	// Health is an account's health (Book.Health), asked for an account
+	// the applied generation has on. nil: starting.
+	Health func(account string) string
 	// Logf defaults to log.Printf.
 	Logf func(format string, args ...any)
 }
@@ -63,9 +66,10 @@ func New(o Options) *Holder {
 	return h
 }
 
-// Start reads contacts.json and applies it. The caller holds daemon.lock
-// (push.Options.Locked). A file that can't be used is refused (refuse);
-// contacts-reload answers from here on either way.
+// Start reads contacts.json and applies it, no file as generation 0 with
+// no accounts (so Apply deletes every account's cache). The caller holds
+// daemon.lock (push.Options.Locked). A file that can't be used is refused
+// (refuse); contacts-reload answers from here on either way.
 func (h *Holder) Start() {
 	h.reloadMu.Lock()
 	defer h.reloadMu.Unlock()
@@ -174,20 +178,28 @@ func (h *Holder) Reload(gen uint64, hash string) (control.Reload, error) {
 }
 
 // State is contacts-state: the applied generation and the account's
-// health. Every account is failing while the file is refused. Until the
-// worker exists, an account the applied generation has on is starting,
-// any other off.
+// health: failing for every account while the file is refused; off for
+// an account the applied generation doesn't have on; else
+// Options.Health's (starting while it says off: a reload between Apply
+// and its record).
 func (h *Holder) State(account string) control.ContactsState {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	gen, refused := h.applied.Generation, h.refused
+	_, on := h.applied.Accounts[account]
+	h.mu.Unlock()
+	if refused {
+		return control.ContactsState{Generation: gen, State: control.ContactsFailing}
+	}
 	st := control.ContactsOff
-	if _, ok := h.applied.Accounts[account]; ok {
+	if on {
 		st = control.ContactsStarting
+		if h.o.Health != nil {
+			if got := h.o.Health(account); got != control.ContactsOff {
+				st = got
+			}
+		}
 	}
-	if h.refused {
-		st = control.ContactsFailing
-	}
-	return control.ContactsState{Generation: h.applied.Generation, State: st}
+	return control.ContactsState{Generation: gen, State: st}
 }
 
 // Accounts is the applied generation's accounts, a copy.

@@ -1,0 +1,758 @@
+package contacts
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jmckible/pneu/internal/control"
+	"github.com/jmckible/pneu/internal/google"
+	"github.com/jmckible/pneu/internal/google/googletest"
+	"github.com/jmckible/pneu/internal/push/state"
+	"github.com/jmckible/pneu/internal/remote"
+)
+
+// rig is a book on the fake Google, its clock and a temp cache, with a
+// pass's end announced on passes.
+type rig struct {
+	t      *testing.T
+	f      *googletest.Fake
+	root   string
+	b      *Book
+	gen    uint64
+	passes chan string
+	ended  map[string]int // passes ended and not yet waited for
+	inPass atomic.Int32
+
+	mu   sync.Mutex
+	logs []string
+}
+
+func newRig(t *testing.T) *rig {
+	r := &rig{t: t, f: googletest.New(t), root: filepath.Join(t.TempDir(), "cache", "pneu", "contacts"),
+		passes: make(chan string, 100), ended: map[string]int{}}
+	r.b = r.book(0)
+	return r
+}
+
+// book is a new book on r's fake and cache, its first pass after jitter.
+func (r *rig) book(jitter time.Duration) *Book {
+	b := NewBook(BookOptions{
+		API:         r.f.API(),
+		Credentials: func() (google.Credentials, error) { return r.f.Credentials(), nil },
+		CacheRoot:   r.root,
+		Clock:       r.f.Clock,
+		Jitter:      func() time.Duration { return jitter },
+		Logf: func(f string, a ...any) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.logs = append(r.logs, fmt.Sprintf(f, a...))
+		},
+	})
+	b.beforePass = func(string) { r.inPass.Add(1) }
+	b.afterPass = func(a string) { r.inPass.Add(-1); r.passes <- a }
+	r.t.Cleanup(b.Stop)
+	return b
+}
+
+// grant is a contacts grant for a new user at email, through the fake's
+// consent.
+func (r *rig) grant(email string) state.Contact {
+	r.t.Helper()
+	r.f.AddUser(email)
+	c, err := google.NewConsent(r.f.Credentials(), google.Contacts, email)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	raw, err := r.f.Approve(c.URL(), email)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	q, _ := remote.ParseCallback(raw)
+	code, err := c.Callback(q)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	tok, err := r.f.API().Exchange(context.Background(), c, code)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return state.Contact{State: state.On, Address: email, Sub: tok.Identity.Sub, Refresh: tok.Refresh, Granted: r.f.Clock.Now()}
+}
+
+func (r *rig) apply(b *Book, accounts map[string]state.Contact) {
+	r.t.Helper()
+	r.gen++
+	if err := b.Apply(state.ContactsSnapshot{Contacts: state.Contacts{Generation: r.gen, Client: r.f.ClientID, Accounts: accounts}}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// waitPass waits for a pass of account to end, one not yet waited for.
+func (r *rig) waitPass(account string) {
+	r.t.Helper()
+	for {
+		if r.ended[account] > 0 {
+			r.ended[account]--
+			return
+		}
+		select {
+		case a := <-r.passes:
+			r.ended[a]++
+		case <-time.After(20 * time.Second):
+			r.t.Fatalf("no pass of %s", account)
+		}
+	}
+}
+
+// next advances the clock by d once a worker waits on it, and waits for
+// account's pass.
+func (r *rig) next(account string, d time.Duration) {
+	r.t.Helper()
+	r.waitWaiting()
+	r.f.Clock.Advance(d)
+	r.waitPass(account)
+}
+
+func (r *rig) waitWaiting() {
+	r.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for r.f.Clock.Waiters() == 0 {
+		if time.Now().After(deadline) {
+			r.t.Fatal("no worker waiting")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (r *rig) logged() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.logs, "\n")
+}
+
+func mode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode()
+}
+
+// person is a saved contact with a photo at path on the photo host, whose
+// answer is a.
+func (r *rig) person(name, email, path string, a googletest.PhotoAnswer) google.Person {
+	p := googletest.Contact(name, email)
+	if path != "" {
+		p.Photos = []google.Photo{{URL: r.f.SetPhoto(google.PhotoHosts()[0], path, a), Meta: google.Meta{Primary: true, Source: google.SourceProfile}}}
+	}
+	return p
+}
+
+// A pass lists both lists, commits the index to disk and memory, and
+// fetches its photos into the cache, all private; the read API answers
+// from it.
+func TestPass(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com",
+		r.person("Ada Example", "ada@example.com", "/ada", googletest.JPEGPhoto(40, 40)),
+		googletest.Contact("Ben Example", "ben@example.com"))
+	r.f.SetOtherContacts("me@example.com", googletest.Contact("Cy Other", "cy@example.com"))
+	if h := r.b.Health("personal"); h != control.ContactsOff {
+		t.Fatal(h)
+	}
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	if h := r.b.Health("personal"); h != control.ContactsOK {
+		t.Fatalf("health %s: %s", h, r.logged())
+	}
+	ada, ok := r.b.Lookup("personal", "ADA@example.com")
+	if !ok || ada.Name != "Ada Example" || !ada.Saved || !ValidHash(ada.Photo) {
+		t.Fatalf("%+v %v", ada, ok)
+	}
+	if cy, ok := r.b.Lookup("personal", "cy@example.com"); !ok || cy.Saved || cy.Photo != "" || cy.Name != "Cy Other" {
+		t.Fatalf("%+v", cy)
+	}
+	if _, ok := r.b.Lookup("work", "ada@example.com"); ok {
+		t.Fatal("another account's index")
+	}
+	saved := r.b.Saved("personal")
+	if len(saved) != 2 || saved[0] != (SavedContact{"Ada Example", "ada@example.com"}) || saved[1].Address != "ben@example.com" {
+		t.Fatalf("%v", saved)
+	}
+	if !r.b.Named("personal", ada.Photo) || r.b.Named("personal", strings.Repeat("0", 64)) || r.b.Named("work", ada.Photo) {
+		t.Fatal("Named")
+	}
+	f, err := r.b.OpenPhoto("personal", ada.Photo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, err := r.b.OpenPhoto("personal", "../index"); err != ErrNoPhoto {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(r.root, "personal")
+	for _, d := range []string{r.root, dir, filepath.Join(dir, photosDir)} {
+		if m := mode(t, d); !m.IsDir() || m.Perm() != 0o700 {
+			t.Fatalf("%s: %v", d, m)
+		}
+	}
+	for _, p := range []string{filepath.Join(dir, indexFile), filepath.Join(dir, photosDir, ada.Photo+".jpg")} {
+		if m := mode(t, p); !m.IsRegular() || m.Perm() != 0o600 {
+			t.Fatalf("%s: %v", p, m)
+		}
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, indexFile))
+	idx, err := parseIndex(raw)
+	if err != nil || idx.Address != "me@example.com" || idx.Sub != c.Sub || len(idx.Photos) != 1 {
+		t.Fatalf("%v %+v", err, idx)
+	}
+	// One budget for both lists, the refresh once.
+	if r.f.Calls(google.OpConnections) != 1 || r.f.Calls(google.OpOtherContacts) != 1 || r.f.Calls(google.OpRefresh) != 1 {
+		t.Fatal("calls")
+	}
+	// A photo file removed by hand: Lookup has no photo until a pass.
+	os.Remove(filepath.Join(dir, photosDir, ada.Photo+".jpg"))
+	if p, _ := r.b.Lookup("personal", "ada@example.com"); p.Photo != "" {
+		t.Fatal("a photo with no file")
+	}
+	if _, err := r.b.OpenPhoto("personal", ada.Photo); err != ErrNoPhoto {
+		t.Fatal(err)
+	}
+	r.next("personal", Every)
+	if p, _ := r.b.Lookup("personal", "ada@example.com"); p.Photo != ada.Photo {
+		t.Fatal("not fetched again")
+	}
+	if logs := r.logged(); strings.Contains(logs, "example.com") || strings.Contains(logs, "Ada") || strings.Contains(logs, "1//") {
+		t.Fatalf("logged %q", logs)
+	}
+	var nilBook *Book
+	if _, ok := nilBook.Lookup("personal", "a@example.com"); ok || nilBook.Saved("x") != nil || nilBook.Named("x", ada.Photo) ||
+		nilBook.Health("x") != control.ContactsOff {
+		t.Fatal("nil book")
+	}
+	if _, err := nilBook.OpenPhoto("x", ada.Photo); err != ErrNoPhoto {
+		t.Fatal(err)
+	}
+}
+
+// Health: starting until a pass ends, then what the pass found; a failed
+// list keeps the old index whole, in memory and on disk.
+func TestHealthAndFailedList(t *testing.T) {
+	r := newRig(t)
+	r.b = r.book(30 * time.Second)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", googletest.Contact("Ada Example", "ada@example.com"))
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	if h := r.b.Health("personal"); h != control.ContactsStarting {
+		t.Fatal(h)
+	}
+	r.next("personal", 30*time.Second)
+	if h := r.b.Health("personal"); h != control.ContactsOK {
+		t.Fatal(h)
+	}
+	path := filepath.Join(r.root, "personal", indexFile)
+	before, _ := os.ReadFile(path)
+	r.f.SetConnections("me@example.com", googletest.Contact("Ben Example", "ben@example.com"))
+
+	for _, tc := range []struct {
+		op   google.Op
+		code google.Code
+		want string
+	}{
+		{google.OpOtherContacts, google.CodeUnavailable, control.ContactsFailing},
+		// (Not a dropped connection: net/http retries a GET on a reused
+		// one that closed before answering.)
+		{google.OpConnections, google.CodeQuota, control.ContactsFailing},
+		{google.OpConnections, google.CodeTooMany, control.ContactsTooMany},
+		{google.OpOtherContacts, google.CodeAPIDisabled, control.ContactsAPIDisabled},
+		{google.OpRefresh, google.CodeInvalidGrant, control.ContactsConsent},
+		{google.OpRefresh, google.CodeIdentity, control.ContactsIdentity},
+	} {
+		r.f.FailCode(tc.op, tc.code, 1)
+		r.next("personal", Every+time.Hour) // past any token's life: each pass refreshes
+		if h := r.b.Health("personal"); h != tc.want {
+			t.Fatalf("%s %s: health %s", tc.op, tc.code, h)
+		}
+		if _, ok := r.b.Lookup("personal", "ada@example.com"); !ok {
+			t.Fatalf("%s %s: the old index went", tc.op, tc.code)
+		}
+		if _, ok := r.b.Lookup("personal", "ben@example.com"); ok {
+			t.Fatalf("%s %s: half a pass", tc.op, tc.code)
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Fatalf("%s %s: index.json rewritten", tc.op, tc.code)
+		}
+		if !strings.Contains(r.logged(), string(tc.code)) {
+			t.Fatalf("%s %s not logged: %s", tc.op, tc.code, r.logged())
+		}
+	}
+	r.next("personal", Every)
+	if h := r.b.Health("personal"); h != control.ContactsOK {
+		t.Fatal(h)
+	}
+	if _, ok := r.b.Lookup("personal", "ben@example.com"); !ok {
+		t.Fatal("the new list wasn't committed")
+	}
+	if logs := r.logged(); strings.Contains(logs, "example.com") || strings.Contains(logs, "Google's words") {
+		t.Fatalf("logged %q", logs)
+	}
+}
+
+// A transient failure is retried sooner than Every.
+func TestRetrySooner(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	r.f.FailCode(google.OpConnections, google.CodeUnavailable, 1)
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	if h := r.b.Health("personal"); h != control.ContactsFailing {
+		t.Fatal(h)
+	}
+	r.next("personal", retryLo)
+	if h := r.b.Health("personal"); h != control.ContactsOK {
+		t.Fatal(h)
+	}
+}
+
+// Photos: at most PhotoFetches at once.
+func TestPhotoConcurrency(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	var people []google.Person
+	for i := range 20 {
+		people = append(people, r.person("P", fmt.Sprintf("p%d@example.com", i), fmt.Sprintf("/p%d", i), googletest.JPEGPhoto(8, 8)))
+	}
+	r.f.SetConnections("me@example.com", people...)
+	var now, most atomic.Int32
+	fetch := r.b.fetch
+	r.b.fetch = func(ctx context.Context, u string) ([]byte, error) {
+		n := now.Add(1)
+		for {
+			m := most.Load()
+			if n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		defer now.Add(-1)
+		return fetch(ctx, u)
+	}
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	if m := most.Load(); m > PhotoFetches || m < 2 {
+		t.Fatalf("%d at once", m)
+	}
+	if r.f.Calls(google.OpPhoto) != 20 {
+		t.Fatal(r.f.Calls(google.OpPhoto))
+	}
+}
+
+// Photos: MaxPhotos a pass, the rest the next; one older than PhotoAge
+// is fetched again; a 404 or 410 drops it; any other failure leaves it
+// photo-less, tried next pass; a URL off the host list is counted by its
+// label and never fetched.
+func TestPhotoBounds(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	var people []google.Person
+	for i := range MaxPhotos + 10 {
+		people = append(people, r.person("P", fmt.Sprintf("p%d@example.com", i), fmt.Sprintf("/p%d", i), googletest.JPEGPhoto(8, 8)))
+	}
+	gone := r.person("Gone", "gone@example.com", "/gone", googletest.PhotoAnswer{Status: 410})
+	broken := r.person("Broken", "broken@example.com", "/broken", googletest.PhotoAnswer{Status: 500})
+	elsewhere := googletest.Contact("Elsewhere", "elsewhere@example.com")
+	elsewhere.Photos = []google.Photo{{URL: "https://lh5.googleusercontent.com/secret-path", Meta: google.Meta{Primary: true, Source: google.SourceProfile}}}
+	other := googletest.Contact("Other", "other@example.com")
+	other.Photos = []google.Photo{{URL: "https://photos.example.com/secret-path", Meta: google.Meta{Primary: true, Source: google.SourceProfile}}}
+	r.f.SetConnections("me@example.com", append([]google.Person{gone, broken, elsewhere, other}, people...)...)
+
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	if n := r.f.Calls(google.OpPhoto); n != MaxPhotos {
+		t.Fatalf("%d fetched in a pass", n)
+	}
+	logs := r.logged()
+	if !strings.Contains(logs, "lh5.googleusercontent.com=1") || !strings.Contains(logs, google.PhotoOther+"=1") || strings.Contains(logs, "secret-path") {
+		t.Fatalf("logs %q", logs)
+	}
+	for _, req := range r.f.Requests() {
+		if strings.Contains(req.Path, "secret-path") {
+			t.Fatal("fetched a URL off the list")
+		}
+	}
+	r.next("personal", Every)
+	// Twelve left, and broken again; gone isn't asked again within
+	// PhotoAge.
+	if n := r.f.Calls(google.OpPhoto); n != MaxPhotos+13 {
+		t.Fatalf("%d fetched after two passes", n)
+	}
+	for _, a := range []string{"gone@example.com", "broken@example.com", "elsewhere@example.com"} {
+		if p, ok := r.b.Lookup("personal", a); !ok || p.Photo != "" {
+			t.Fatalf("%s: %+v", a, p)
+		}
+	}
+	p0, _ := r.b.Lookup("personal", "p0@example.com")
+	if p0.Photo == "" {
+		t.Fatal("no photo")
+	}
+	if p, _ := r.b.Lookup("personal", fmt.Sprintf("p%d@example.com", MaxPhotos+9)); p.Photo != p0.Photo {
+		t.Fatal("the rest weren't fetched on the next pass")
+	}
+	// Within PhotoAge, only the broken one again.
+	r.next("personal", Every)
+	if n := r.f.Calls(google.OpPhoto); n != MaxPhotos+14 {
+		t.Fatalf("%d", n)
+	}
+	// Past it, every one again (gone too), MaxPhotos at a time; p0 now
+	// answers 410 and loses its photo, its file deleted.
+	r.f.SetPhoto(google.PhotoHosts()[0], "/p0", googletest.PhotoAnswer{Status: 404})
+	r.next("personal", PhotoAge)
+	if n := r.f.Calls(google.OpPhoto); n != 2*MaxPhotos+14 {
+		t.Fatalf("%d", n)
+	}
+	r.next("personal", Every)
+	if p, _ := r.b.Lookup("personal", "p0@example.com"); p.Photo != "" {
+		t.Fatal("a gone photo kept")
+	}
+	// Every other entry shares p0's bytes, so its file stays.
+	if !isPhoto(filepath.Join(r.root, "personal", photosDir), p0.Photo) {
+		t.Fatal("a file still named was deleted")
+	}
+}
+
+// The cache stops at its cap: new photos wait, the health is full, and
+// it's ok again once there's room.
+func TestCacheFull(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	var people []google.Person
+	var sizes []int64
+	for i := range 6 {
+		p := r.person("P", fmt.Sprintf("p%d@example.com", i), fmt.Sprintf("/p%d", i), googletest.JPEGPhoto(20+i*10, 20+i*10))
+		people = append(people, p)
+		b, err := r.f.API().Photo(context.Background(), p.Photos[0].URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes = append(sizes, int64(len(b)))
+	}
+	r.f.SetConnections("me@example.com", people...)
+	// Room for the three smallest (and so for any one), never all six.
+	r.b.maxCache = sizes[0] + sizes[1] + sizes[2]
+	if sizes[5] > r.b.maxCache {
+		t.Fatal(sizes)
+	}
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	if h := r.b.Health("personal"); h != control.ContactsFull {
+		t.Fatal(h)
+	}
+	files, _, err := photoFiles(filepath.Join(r.root, "personal", photosDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var size int64
+	for _, n := range files {
+		size += n
+	}
+	if size > r.b.maxCache || len(files) == 0 || len(files) == 6 {
+		t.Fatalf("%d files, %d bytes", len(files), size)
+	}
+	if !strings.Contains(r.logged(), "full") {
+		t.Fatal(r.logged())
+	}
+	r.b.mu.Lock()
+	r.b.maxCache = MaxCache
+	r.b.mu.Unlock()
+	r.next("personal", Every)
+	if h := r.b.Health("personal"); h != control.ContactsOK {
+		t.Fatal(h)
+	}
+	for i := range 6 {
+		if p, _ := r.b.Lookup("personal", fmt.Sprintf("p%d@example.com", i)); p.Photo == "" {
+			t.Fatalf("p%d waited past the cap's end", i)
+		}
+	}
+}
+
+// A pass deletes photo files no entry names: a removed contact's, a
+// planted one, a temp file a crash left.
+func TestOrphans(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	ada := r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30))
+	ben := r.person("Ben", "ben@example.com", "/ben", googletest.JPEGPhoto(40, 40))
+	r.f.SetConnections("me@example.com", ada, ben)
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	a, _ := r.b.Lookup("personal", "ada@example.com")
+	b, _ := r.b.Lookup("personal", "ben@example.com")
+	if a.Photo == "" || b.Photo == "" || a.Photo == b.Photo {
+		t.Fatal(a, b)
+	}
+	photos := filepath.Join(r.root, "personal", photosDir)
+	planted := strings.Repeat("c", 64) + ".jpg"
+	for _, n := range []string{planted, ".x.jpg-123"} {
+		if err := os.WriteFile(filepath.Join(photos, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.f.SetConnections("me@example.com", ada)
+	r.next("personal", Every)
+	des, _ := os.ReadDir(photos)
+	if len(des) != 1 || des[0].Name() != a.Photo+".jpg" {
+		t.Fatalf("%v", des)
+	}
+	if r.b.Named("personal", b.Photo) {
+		t.Fatal("a removed contact's photo still named")
+	}
+}
+
+// The daemon owns the cache: an account turned off loses its cache and
+// its index, at once; anything else in the root goes at the first apply.
+func TestOffDeletesCache(t *testing.T) {
+	r := newRig(t)
+	if err := os.MkdirAll(filepath.Join(r.root, "stale", photosDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(r.root, 0o700)
+	me, work := r.grant("me@example.com"), r.grant("work@example.com")
+	r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
+	r.f.SetConnections("work@example.com", googletest.Contact("Ben", "ben@example.com"))
+	r.apply(r.b, map[string]state.Contact{"personal": me, "work": work})
+	if _, err := os.Lstat(filepath.Join(r.root, "stale")); !os.IsNotExist(err) {
+		t.Fatal("an account that isn't on kept its cache")
+	}
+	r.waitPass("personal")
+	r.waitPass("work")
+	a, _ := r.b.Lookup("personal", "ada@example.com")
+	r.apply(r.b, map[string]state.Contact{"work": work})
+	if _, err := os.Lstat(filepath.Join(r.root, "personal")); !os.IsNotExist(err) {
+		t.Fatal("cache kept")
+	}
+	if _, ok := r.b.Lookup("personal", "ada@example.com"); ok || r.b.Named("personal", a.Photo) || r.b.Health("personal") != control.ContactsOff {
+		t.Fatal("index kept")
+	}
+	if _, ok := r.b.Lookup("work", "ben@example.com"); !ok || r.b.Health("work") != control.ContactsOK {
+		t.Fatal("the other account lost its index")
+	}
+	r.apply(r.b, nil)
+	if des, _ := os.ReadDir(r.root); len(des) != 0 {
+		t.Fatalf("%v", des)
+	}
+}
+
+// At start, an index on disk is loaded only if it records the grant's
+// address and sub; otherwise the account's cache is deleted.
+func TestStartChecksIdentity(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	r.b.Stop()
+
+	// The same grant: loaded before any pass.
+	b2 := r.book(time.Hour)
+	r.apply(b2, map[string]state.Contact{"personal": c})
+	if p, ok := b2.Lookup("personal", "ada@example.com"); !ok || p.Photo == "" || b2.Health("personal") != control.ContactsStarting {
+		t.Fatalf("%+v %v", p, ok)
+	}
+	b2.Stop()
+
+	// Another sub (and a refresh): deleted, nothing loaded.
+	other := c
+	other.Sub, other.Refresh = "1000000000000000099999", "1//other"
+	b3 := r.book(time.Hour)
+	r.apply(b3, map[string]state.Contact{"personal": other})
+	if _, ok := b3.Lookup("personal", "ada@example.com"); ok {
+		t.Fatal("another grant's index loaded")
+	}
+	if _, err := os.Lstat(filepath.Join(r.root, "personal")); !os.IsNotExist(err) {
+		t.Fatal("another grant's cache kept")
+	}
+}
+
+// A reload that changes only the refresh token keeps the index in memory
+// for the new worker; one that changes the address doesn't.
+func TestReloadKeepsIndexForSameIdentity(t *testing.T) {
+	r := newRig(t)
+	r.b = r.book(time.Hour)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", googletest.Contact("Ada", "ada@example.com"))
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.next("personal", time.Hour)
+	again := r.grant2(c)
+	r.apply(r.b, map[string]state.Contact{"personal": again})
+	if _, ok := r.b.Lookup("personal", "ada@example.com"); !ok || r.b.Health("personal") != control.ContactsStarting {
+		t.Fatal("index dropped for a new refresh token")
+	}
+	moved := again
+	moved.Address = "me2@example.com"
+	r.apply(r.b, map[string]state.Contact{"personal": moved})
+	if _, ok := r.b.Lookup("personal", "ada@example.com"); ok {
+		t.Fatal("index kept for another address")
+	}
+}
+
+// grant2 is a second contacts grant for c's user.
+func (r *rig) grant2(c state.Contact) state.Contact {
+	r.t.Helper()
+	cs, _ := google.NewConsent(r.f.Credentials(), google.Contacts, c.Address)
+	raw, _ := r.f.Approve(cs.URL(), c.Address)
+	q, _ := remote.ParseCallback(raw)
+	code, _ := cs.Callback(q)
+	tok, err := r.f.API().Exchange(context.Background(), cs, code)
+	if err != nil || tok.Identity.Sub != c.Sub {
+		r.t.Fatal(err)
+	}
+	c.Refresh = tok.Refresh
+	return c
+}
+
+// Apply cancels and joins a removed account's worker before it returns:
+// no pass is running after it, whether the worker was listing or
+// fetching photos, and nothing is written after.
+func TestApplyJoins(t *testing.T) {
+	for _, op := range []google.Op{google.OpConnections, google.OpPhoto} {
+		t.Run(string(op), func(t *testing.T) {
+			r := newRig(t)
+			c := r.grant("me@example.com")
+			r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
+			r.f.Fail(op, googletest.Failure{Stall: true, Times: -1})
+			r.apply(r.b, map[string]state.Contact{"personal": c})
+			deadline := time.Now().Add(10 * time.Second)
+			for r.f.Calls(op) == 0 {
+				if time.Now().After(deadline) {
+					t.Fatal("never called")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			r.apply(r.b, nil)
+			if n := r.inPass.Load(); n != 0 {
+				t.Fatalf("%d passes running after Apply", n)
+			}
+			if _, err := os.Lstat(filepath.Join(r.root, "personal")); !os.IsNotExist(err) {
+				t.Fatal("cache kept")
+			}
+			if r.b.Health("personal") != control.ContactsOff {
+				t.Fatal("health")
+			}
+			time.Sleep(20 * time.Millisecond)
+			if _, err := os.Lstat(filepath.Join(r.root, "personal")); !os.IsNotExist(err) {
+				t.Fatal("written after Apply")
+			}
+		})
+	}
+}
+
+// A symlink in the cache is never followed: an account directory that is
+// one is deleted as a link, its target untouched, and a root that is one
+// is refused whole.
+func TestSymlinks(t *testing.T) {
+	r := newRig(t)
+	target := t.TempDir()
+	os.WriteFile(filepath.Join(target, "keep"), []byte("x"), 0o600)
+	if err := os.MkdirAll(r.root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(r.root, "personal")); err != nil {
+		t.Fatal(err)
+	}
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", googletest.Contact("Ada", "ada@example.com"))
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	if _, err := os.Stat(filepath.Join(target, "keep")); err != nil {
+		t.Fatal("the link's target was touched")
+	}
+	if m := mode(t, filepath.Join(r.root, "personal")); !m.IsDir() {
+		t.Fatal("still a link")
+	}
+	r.b.Stop()
+
+	// The root a link: nothing is written through it, nothing deleted.
+	r2 := newRig(t)
+	os.MkdirAll(filepath.Dir(r2.root), 0o700)
+	if err := os.Symlink(target, r2.root); err != nil {
+		t.Fatal(err)
+	}
+	c2 := r2.grant("me@example.com")
+	r2.f.SetConnections("me@example.com", googletest.Contact("Ada", "ada@example.com"))
+	r2.apply(r2.b, map[string]state.Contact{"personal": c2})
+	r2.waitPass("personal")
+	if h := r2.b.Health("personal"); h != control.ContactsFailing {
+		t.Fatal(h)
+	}
+	des, _ := os.ReadDir(target)
+	if len(des) != 1 || des[0].Name() != "keep" {
+		t.Fatalf("%v", des)
+	}
+}
+
+// CacheRoot is under $XDG_CACHE_HOME, else ~/.cache.
+func TestCacheRoot(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", d)
+	if got, err := CacheRoot(); err != nil || got != filepath.Join(d, "pneu", "contacts") {
+		t.Fatal(got, err)
+	}
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", d)
+	if got, err := CacheRoot(); err != nil || got != filepath.Join(d, ".cache", "pneu", "contacts") {
+		t.Fatal(got, err)
+	}
+}
+
+// Apply refuses a generation with accounts on when the client isn't
+// contacts.json's or there's no cache directory, and after Stop.
+func TestApplyRefuses(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	snap := state.ContactsSnapshot{Contacts: state.Contacts{Generation: 1, Client: "999-other.apps.googleusercontent.com",
+		Accounts: map[string]state.Contact{"personal": c}}}
+	if err := r.b.Apply(snap); err == nil {
+		t.Fatal("another client applied")
+	}
+	b := NewBook(BookOptions{API: r.f.API(), Credentials: func() (google.Credentials, error) { return r.f.Credentials(), nil }})
+	snap.Client = r.f.ClientID
+	if err := b.Apply(snap); err == nil {
+		t.Fatal("applied with no cache directory")
+	}
+	if err := b.Apply(state.ContactsSnapshot{}); err != nil {
+		t.Fatal(err)
+	}
+	r.b.Stop()
+	if err := r.b.Apply(snap); err == nil {
+		t.Fatal("applied after Stop")
+	}
+}
+
+// The holder answers contacts-state from the book.
+func TestHolderHealth(t *testing.T) {
+	x := newFixture(t)
+	health := control.ContactsOK
+	x.h.o.Health = func(string) string { return health }
+	x.initPush(client)
+	x.set(client, "personal")
+	x.h.Start()
+	if st := x.h.State("personal"); st.State != control.ContactsOK {
+		t.Fatal(st)
+	}
+	if st := x.h.State("work"); st.State != control.ContactsOff {
+		t.Fatal(st)
+	}
+	health = control.ContactsOff // the book hasn't caught up
+	if st := x.h.State("personal"); st.State != control.ContactsStarting {
+		t.Fatal(st)
+	}
+}

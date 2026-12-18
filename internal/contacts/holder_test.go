@@ -180,7 +180,7 @@ func (x *fixture) lastSize() int {
 func TestRefusedWhole(t *testing.T) {
 	x := newFixture(t)
 	x.h.Start()
-	if len(x.logs) != 0 || len(x.applied()) != 1 || x.lastSize() != 0 || x.h.State("personal").State != control.ContactsOff {
+	if got := x.applied(); len(x.logs) != 0 || len(got) != 1 || got[0] != 0 || x.lastSize() != 0 || x.h.State("personal").State != control.ContactsOff {
 		t.Fatalf("no files: %v %v", x.logs, x.applied())
 	}
 

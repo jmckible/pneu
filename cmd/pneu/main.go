@@ -301,9 +301,10 @@ func serve(args []string) error {
 	// callbacks read it through the account view; started once the
 	// control socket is up (until then, and if never, every account is
 	// off).
-	pm, ch := newPushManager(syncer, srv)
+	pm, ch, book := newPushManager(syncer, srv)
 	if pm != nil {
 		srv.Push = pm.State
+		srv.Contacts = book
 	}
 	// The engine has its own context: at shutdown it stops only after the
 	// push manager, which nudges it, has stopped (docs/push.md D5).
@@ -336,6 +337,7 @@ func serve(args []string) error {
 			defer func() {
 				ctl.Close()
 				pm.Stop()
+				book.Stop() // after the holder's last Apply: pm.Stop joined its Start
 			}()
 		}
 	}
@@ -646,25 +648,43 @@ func listenControl(srv *web.Server, ps *peer.Server, phs *phone.Server, pm *push
 }
 
 // newPushManager is the push manager for a server's daemon, not started,
-// and contacts' holder (docs/contacts.md C2), which takes its first read
-// once the manager holds daemon.lock; both nil when there's no state
-// directory (logged: everything else runs).
-func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contacts.Holder) {
+// contacts' holder (docs/contacts.md C2), which takes its first read once
+// the manager holds daemon.lock, and the contacts book the holder applies
+// each generation to (C3, C4); all nil when there's no state directory
+// (logged: everything else runs). The two share one google.API.
+func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contacts.Holder, *contacts.Book) {
 	dir, err := web.StateDir()
 	if err != nil {
 		log.Printf("pneu: no push sync: %v", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	store := state.Store{Dir: state.Dir(dir)}
-	ch := contacts.New(contacts.Options{Store: store})
+	api := google.New(google.Options{Now: push.WallNow})
+	root, err := contacts.CacheRoot()
+	if err != nil {
+		log.Printf("pneu: no contacts: no cache directory: %v", err)
+		root = "" // the book refuses any generation with an account on
+	}
+	book := contacts.NewBook(contacts.BookOptions{
+		API:       api,
+		CacheRoot: root,
+		Credentials: func() (google.Credentials, error) {
+			c, err := store.LoadClient()
+			if err != nil {
+				return google.Credentials{}, err
+			}
+			return c.Credentials(), nil
+		},
+	})
+	ch := contacts.New(contacts.Options{Store: store, Apply: book.Apply, Health: book.Health})
 	return push.New(push.Options{
 		Store:    store,
-		API:      google.New(google.Options{Now: push.WallNow}),
+		API:      api,
 		Engine:   syncer,
 		Settle:   wakeSync,
 		OnChange: srv.AccountChanged,
 		Locked:   ch.Start,
-	}), ch
+	}), ch, book
 }
 
 // newAttention builds the attention engine for the accounts that have it

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/attention"
+	"github.com/jmckible/pneu/internal/contacts"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/imgstore"
@@ -111,6 +112,10 @@ type Server struct {
 	// 4b); nil: both /img routes answer 404 and /body sends no image
 	// fields. A client daemon has none.
 	Images *imgstore.Store
+	// Contacts is the daemon's contacts book (docs/contacts.md):
+	// /avatar's photos and /addresses' saved contacts read it. Nil-safe:
+	// nil, or an account off, has none. A client daemon has none.
+	Contacts *contacts.Book
 
 	byName map[string]notmuch.Account
 	order  map[string]int
