@@ -151,6 +151,37 @@ func (f *avatarFixture) backfill(account string) {
 	f.s.senderJob(context.Background(), senderJob{account: account, backfill: true})
 }
 
+// restart leaves the passes as a new process finds them: no place, no
+// retries and no verdicts.
+func (f *avatarFixture) restart() {
+	f.s.passes.mu.Lock()
+	f.s.passes.place, f.s.passes.retry = nil, nil
+	f.s.passes.mu.Unlock()
+	f.s.senders.mu.Lock()
+	f.s.senders.verdicts, f.s.senders.order = nil, nil
+	f.s.senders.mu.Unlock()
+}
+
+// refuseNotmuch has every notmuch call whose subcommand is sub fail while
+// the returned file exists.
+func refuseNotmuch(t *testing.T, sub string) string {
+	t.Helper()
+	real, err := exec.LookPath(notmuch.Binary)
+	if err != nil {
+		t.Skip("no notmuch")
+	}
+	dir := t.TempDir()
+	refuse := filepath.Join(dir, "refuse")
+	script := filepath.Join(dir, "notmuch")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$1\" = "+sub+" ] && [ -e "+refuse+" ]; then echo refused >&2; exit 1; fi\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := notmuch.Binary
+	notmuch.Binary = script
+	t.Cleanup(func() { notmuch.Binary = saved })
+	return refuse
+}
+
 var avatarGen uint64
 
 func (f *avatarFixture) apply(accounts map[string]state.Contact) {
@@ -461,11 +492,11 @@ func TestAvatarRenderNeverChecks(t *testing.T) {
 	}
 }
 
-// The arrival pass takes what changed since its place only if it arrived
-// within the day: a tag write on older mail (the reader's read or
-// archive) never makes a check, which would tell its sender when. The
-// backfill takes the inbox and the last 30 days, and is what a contacts
-// index change runs.
+// The arrival pass takes what changed since its place only if its file
+// was written after the last pass began: a tag write on older mail (the
+// reader's read or archive) never makes a check, which would tell its
+// sender when. The backfill takes the inbox and the last 30 days, and is
+// what a contacts index change runs.
 func TestAvatarPasses(t *testing.T) {
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
@@ -608,10 +639,10 @@ func TestAvatarOwnMail(t *testing.T) {
 	}
 }
 
-// A message is the arrival pass's only the first time a pass lists it:
-// once its check has failed and its retries are spent, the reader's
-// star, read or archive on it, or a label pulled, makes no check, which
-// would tell its sender when (docs/contacts.md C7).
+// A message is the arrival pass's only when its file is new: once its
+// check has failed and its retries are spent, the reader's star, read or
+// archive on it, or a label pulled, makes no check, which would tell its
+// sender when (docs/contacts.md C7).
 func TestAvatarTagWriteNoCheck(t *testing.T) {
 	f := newAvatarFixture(t)
 	acct := f.env.Account(t, "personal")
@@ -659,6 +690,137 @@ func TestAvatarSpamArrival(t *testing.T) {
 	}
 }
 
+// A backfill at start that fixes the arrival passes' place but can't read
+// the mail it lists checks nothing. What came before it, since pneu
+// started too, stays the backfill's: the reader's tag writes on it later
+// make no check.
+func TestAvatarStartBackfillFails(t *testing.T) {
+	refuse := refuseNotmuch(t, "show")
+	f := newAvatarFixture(t)
+	acct := f.env.Account(t, "personal")
+	f.restart()
+	f.deliverAt(time.Now(), true, "early@x", f.sign(f.msg("early@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	if err := os.WriteFile(refuse, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.backfill("personal")
+	if err := os.Remove(refuse); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range [][]string{{"+flagged"}, {"-unread"}, {"-inbox"}} {
+		acct.Notmuch(t, append(append([]string{"tag"}, change...), "--", testmail.QuoteID("early@x"))...)
+		f.arrive()
+		f.arrive()
+		if n := f.lookups.Load(); n != 0 {
+			t.Fatalf("%s: %d lookups", change[0], n)
+		}
+	}
+}
+
+// However much mail arrives after a message whose check failed and whose
+// retries are spent, the reader's star on it makes no check: nothing a
+// pass forgets can make it new again.
+func TestAvatarManyLaterNoCheck(t *testing.T) {
+	f := newAvatarFixture(t)
+	acct := f.env.Account(t, "personal")
+	f.deliver("before@x", f.sign(f.msg("before@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.fail.Store(true)
+	for range 1 + avatarRetries {
+		f.arrive()
+	}
+	n := f.lookups.Load()
+	if n != 1+avatarRetries {
+		t.Fatalf("%d lookups, want the check and its %d retries", n, avatarRetries)
+	}
+	f.fail.Store(false)
+	for i := range 3 {
+		id := fmt.Sprintf("later%d@x", i)
+		f.deliver(id, f.sign(f.msg(id, "From: Nell Example <nell@signed.example>"), "signed.example"))
+		f.arrive()
+	}
+	acct.Notmuch(t, "tag", "+flagged", "--", testmail.QuoteID("before@x"))
+	f.arrive()
+	f.arrive()
+	if got := f.lookups.Load(); got != n {
+		t.Errorf("starred after later mail: %d lookups after %d", got, n)
+	}
+}
+
+// After a restart, a recent message past the backfill's cap (2,000 newer
+// by Date) is checked by no pass, and archiving it makes no check.
+func TestAvatarRestartPastCap(t *testing.T) {
+	f := newAvatarFixture(t)
+	acct := f.env.Account(t, "personal")
+	cur := filepath.Join(acct.Root, "gmail", "mail", "cur")
+	for i := range avatarBackfill {
+		id := fmt.Sprintf("filler%d@x", i)
+		if err := os.WriteFile(filepath.Join(cur, "avatar-"+id+":2,S"), []byte(f.msgAt(time.Now(), id, "From: Nell Example <nell@signed.example>")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	two := time.Now().Add(-2 * time.Hour)
+	f.deliver("capped@x", f.sign(f.msgAt(two, "capped@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.restart()
+	f.backfill("personal")
+	if n := f.lookups.Load(); n != 0 {
+		t.Fatalf("the backfill looked up %d", n)
+	}
+	acct.Notmuch(t, "tag", "-inbox", "--", testmail.QuoteID("capped@x"))
+	f.arrive()
+	f.arrive()
+	if n := f.lookups.Load(); n != 0 {
+		t.Errorf("archived past the cap: %d lookups", n)
+	}
+}
+
+// A check whose file moved between its headers' read and its
+// verification (a flag change renames it) looked nothing up, and spends
+// no retry: once the file holds still, the retry verifies it. A star
+// after makes no check.
+func TestAvatarMovedKeepsRetries(t *testing.T) {
+	f := newAvatarFixture(t)
+	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
+	acct := f.env.Account(t, "personal")
+	path := f.deliver("moved@x", f.sign(f.msg("moved@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.fail.Store(true)
+	f.arrive()
+	if n := f.lookups.Load(); n != 1 {
+		t.Fatalf("%d lookups", n)
+	}
+	f.fail.Store(false)
+	names := []string{"avatar-moved@x-0:2,S", "avatar-moved@x-0:2,RS"}
+	cur := filepath.Join(acct.Root, "gmail", "mail", "cur")
+	var at int
+	f.s.senders.onGet = func() {
+		// The pass has read the headers and is choosing what to check.
+		if err := os.Rename(filepath.Join(cur, names[at]), filepath.Join(cur, names[1-at])); err != nil {
+			t.Error(err)
+		}
+		at = 1 - at
+	}
+	for range avatarRetries + 1 {
+		f.arrive()
+		acct.Notmuch(t, "new", "--quiet")
+	}
+	f.s.senders.onGet = nil
+	if n := f.lookups.Load(); n != 1 {
+		t.Fatalf("a moved file looked up: %d", n)
+	}
+	f.arrive()
+	if n := f.lookups.Load(); n != 2 {
+		t.Errorf("the retry: %d lookups, want 2", n)
+	}
+	if got := f.cardPhoto(f.phonePage(path)); got != ada {
+		t.Errorf("retried: %q", got)
+	}
+	acct.Notmuch(t, "tag", "+flagged", "--", testmail.QuoteID("moved@x"))
+	f.arrive()
+	f.arrive()
+	if n := f.lookups.Load(); n != 2 {
+		t.Errorf("starred: %d lookups", n)
+	}
+}
+
 // The arrival pass's place is the revision its newest message has, so
 // that message is listed by every pass after; quiet passes check it
 // once and retry it avatarRetries times, no more.
@@ -677,20 +839,7 @@ func TestAvatarQuietPasses(t *testing.T) {
 // A pass whose listing fails looks nothing up, and a retry it was given
 // keeps its tries.
 func TestAvatarListingFailure(t *testing.T) {
-	real, err := exec.LookPath(notmuch.Binary)
-	if err != nil {
-		t.Skip("no notmuch")
-	}
-	dir := t.TempDir()
-	refuse := filepath.Join(dir, "refuse")
-	script := filepath.Join(dir, "notmuch")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$1\" = show ] && [ -e "+refuse+" ]; then echo refused >&2; exit 1; fi\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	saved := notmuch.Binary
-	notmuch.Binary = script
-	t.Cleanup(func() { notmuch.Binary = saved })
-
+	refuse := refuseNotmuch(t, "show")
 	f := newAvatarFixture(t)
 	f.deliver("listing@x", f.sign(f.msg("listing@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
 	f.fail.Store(true)
@@ -715,36 +864,6 @@ func TestAvatarListingFailure(t *testing.T) {
 	}
 	if n := f.lookups.Load(); n != 1+avatarRetries {
 		t.Errorf("after failed listings: %d lookups, want %d", n, 1+avatarRetries)
-	}
-}
-
-// The seen set keeps at most its bound, the oldest going first; the
-// server's is avatarSeen an account.
-func TestSenderSeen(t *testing.T) {
-	p := senderPasses{seenMax: 100}
-	ids := make([]string, p.seenMax+1)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("m%d@x", len(ids)-1-i) // newest first, as listed
-	}
-	p.markSeen("personal", ids)
-	set := p.seen["personal"]
-	if set.has("m0@x") {
-		t.Error("the oldest kept past the bound")
-	}
-	if !set.has("m1@x") || !set.has(fmt.Sprintf("m%d@x", p.seenMax)) {
-		t.Error("an id lost")
-	}
-	if len(set.ids) != p.seenMax || len(set.ring) != p.seenMax {
-		t.Errorf("%d ids, %d in the ring", len(set.ids), len(set.ring))
-	}
-	p.markSeen("work", []string{"m0@x"})
-	if !p.seen["work"].has("m0@x") || p.seen["personal"].has("m0@x") {
-		t.Error("an account's set is another's")
-	}
-	s := serverFor(t, testmail.Setup(t).Accounts)
-	s.passes.markSeen("personal", nil)
-	if m := s.passes.seen["personal"].max; m != avatarSeen {
-		t.Errorf("the server's bound: %d", m)
 	}
 }
 

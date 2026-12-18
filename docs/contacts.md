@@ -284,9 +284,10 @@ arrives, never when it is read:
   photo in some account's index. It is not part of the prefetch pass.
   **What makes a message new is when its file was written, never a tag
   change**: a pass takes a message only if its oldest file's mtime is
-  after the moment the previous pass began (in memory; at start, the
-  moment pneu started, so mail that came while it was down is the
-  backfill's). Changes since the last pass (spam and trash included)
+  after the moment the previous pass began, when it read the revision
+  it listed to (in memory; at start, the moment the start's backfill
+  read its own, so mail that came before it, while pneu was down or
+  since it started, is the backfill's). Changes since the last pass (spam and trash included)
   are only where it looks for candidates. A read, a star, an archive, a
   move out of spam, a label change pulled from Gmail: none rewrites the
   file, so none can select a message, across restarts too. A failed

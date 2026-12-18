@@ -427,6 +427,54 @@ func TestMessageIDsPrefixed(t *testing.T) {
 	}
 }
 
+// AllFiles counts spam and trash; with first it gives one file a
+// message, lined up with AllMessageIDs, and without it every copy.
+func TestAllFiles(t *testing.T) {
+	a := setup(t)
+	ctx := context.Background()
+	cfg, err := os.ReadFile(a.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail := strings.TrimPrefix(strings.Split(string(cfg), "\n")[1], "path=")
+	if err := os.WriteFile(filepath.Join(mail, "cur", "1-copy:2,"), []byte(fixture["1:2,"]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.run(ctx, nil, "new", "--quiet"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Tag(ctx, []string{"+spam"}, []string{"a1@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := a.AllMessageIDs(ctx, "*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := a.AllFiles(ctx, "*", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != len(ids) || !slices.Contains(ids, "a1@example.com") {
+		t.Fatalf("%d first files for %d messages", len(first), len(ids))
+	}
+	for i, id := range ids {
+		files, err := a.AllFiles(ctx, IDsQuery([]string{id}), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(files, first[i]) {
+			t.Errorf("%s: first file %q not among %q", id, first[i], files)
+		}
+		want := 1
+		if id == "a1@example.com" {
+			want = 2
+		}
+		if len(files) != want {
+			t.Errorf("%s: %d files, want %d", id, len(files), want)
+		}
+	}
+}
+
 func TestIsLockErr(t *testing.T) {
 	for _, s := range []string{
 		"A Xapian exception occurred opening database: Unable to get write lock on /x/.notmuch/xapian: already locked",

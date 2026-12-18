@@ -374,6 +374,22 @@ func (a Account) Files(ctx context.Context, query string) ([]string, error) {
 	return out, nil
 }
 
+// AllFiles is Files counting every message (no search.exclude_tags), in
+// AllMessageIDs's order. With first, only each message's first file, one
+// a message, so it lines up with AllMessageIDs of a query whose matches
+// haven't changed between the two.
+func (a Account) AllFiles(ctx context.Context, query string, first bool) ([]string, error) {
+	args := []string{"search", "--format=json", "--output=files", "--sort=newest-first", "--exclude=false"}
+	if first {
+		args = append(args, "--duplicate=1")
+	}
+	var out []string
+	if err := a.runJSON(ctx, &out, append(args, "--", query)...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ThreadOf returns the thread id holding messageID, or "" if no message has
 // it. The id is explicit, so search.exclude_tags does not hide it.
 func (a Account) ThreadOf(ctx context.Context, messageID string) (string, error) {
