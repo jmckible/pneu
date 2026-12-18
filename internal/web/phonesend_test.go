@@ -210,7 +210,9 @@ func TestPhoneSendJSON(t *testing.T) {
 	expect(t, "unknown", phoneSend(h, "/send", v), 502, map[string]any{"state": "maybe"})
 	expect(t, "unknown, replayed", phoneSend(h, "/send", v), 409, map[string]any{"state": "maybe"})
 	setSend(fx, "", nil)
-	// No result: the server stopped mid-send.
+	// No result: the send panicked inside gmi. The id is released, the
+	// reservation stands: the same server settles it maybe, and so does a
+	// new process on the same log.
 	v = next()
 	fx.sync.onSend = func() { panic(http.ErrAbortHandler) }
 	func() {
@@ -218,8 +220,33 @@ func TestPhoneSendJSON(t *testing.T) {
 		phoneSend(h, "/send", v)
 	}()
 	fx.sync.onSend = nil
-	fx.s.Sends = reopen(t, fx.s.Sends) // a new process on the same log
+	expect(t, "no result, settled", phoneSend(h, "/send/settle", v), 200, map[string]any{"state": "maybe"})
 	expect(t, "no result, replayed", phoneSend(h, "/send", v), 409, map[string]any{"state": "maybe"})
+	fx.s.Sends = reopen(t, fx.s.Sends)
+	expect(t, "no result, reopened", phoneSend(h, "/send", v), 409, map[string]any{"state": "maybe"})
+	// A panic after the result is recorded releases nothing more: the id
+	// may be another request's by then.
+	v = next()
+	setSend(fx, "sending message, from: x..\nreceiving content (1) ...\nXapianError", errors.New("gmi send [personal]: exit 1: XapianError"))
+	fx.sync.onSyncNow = func() {
+		fx.s.Sends.mu.Lock()
+		fx.s.Sends.inFlight[v.Get("message_id")] = true // another request has it
+		fx.s.Sends.mu.Unlock()
+		panic(http.ErrAbortHandler)
+	}
+	func() {
+		defer func() { recover() }()
+		phoneSend(h, "/send", v)
+	}()
+	fx.sync.onSyncNow = nil
+	setSend(fx, "", nil)
+	fx.s.Sends.mu.Lock()
+	taken := fx.s.Sends.inFlight[v.Get("message_id")]
+	delete(fx.s.Sends.inFlight, v.Get("message_id"))
+	fx.s.Sends.mu.Unlock()
+	if !taken {
+		t.Error("a panic after the record released the id again")
+	}
 	// In flight.
 	v = next()
 	started, release := make(chan struct{}), make(chan struct{})
@@ -320,9 +347,13 @@ func TestPhoneSendJSON(t *testing.T) {
 	if w.Code != 400 || w.Header().Get(PolicyHeader) != string(PolicyCompose) || parseForm(t, w.Body.String()).err != "Unknown account." {
 		t.Errorf("desk, Accept JSON: %d %q", w.Code, w.Header().Get(PolicyHeader))
 	}
-	// JSON only to exactly that Accept: anything else is the form.
-	for _, a := range []string{"text/html, application/json", "application/json; q=0.9", "application/jsonx", "text/json"} {
-		w := doPhone(h, "POST", "/send", v.Encode(), withPhoneCookie(phoneToken), header("Accept", a))
+	// JSON only to exactly one Accept field, exactly that: anything else,
+	// two fields in either order included, is the form.
+	for _, a := range [][]string{
+		{"text/html, application/json"}, {"application/json; q=0.9"}, {"application/jsonx"}, {"text/json"},
+		{"text/html", "application/json"}, {"application/json", "text/html"}, {"application/json", "application/json"},
+	} {
+		w := doPhone(h, "POST", "/send", v.Encode(), withPhoneCookie(phoneToken), func(r *http.Request) { r.Header["Accept"] = a })
 		if w.Code != 400 || w.Header().Get(PolicyHeader) != string(PolicyPhoneCompose) || parseForm(t, w.Body.String()).err != "Unknown account." {
 			t.Errorf("phone, Accept %q: %d %q", a, w.Code, w.Header().Get(PolicyHeader))
 		}
@@ -518,43 +549,167 @@ func TestPhoneSettle(t *testing.T) {
 	}
 }
 
-// On the phone the send runs apart from its request: a connection that
-// closes while gmi runs ends the handler at once, and the send goes on to
-// its end and records accepted. The desk waits, as it always has.
+// On the phone the send runs apart from its request: a real connection
+// that closes while gmi runs ends the handler at once, and the send goes
+// on to its end: recorded accepted, its files dropped, the view bumped.
+// The desk waits, as it always has.
 func TestPhoneSendApart(t *testing.T) {
+	fx := newTagFixture(t)
+	handled := make(chan struct{})
+	h := fx.s.PhoneHandler(pairedPhone())
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r)
+		if r.URL.Path == "/send" {
+			close(handled)
+		}
+	}))
+	ts.StartTLS()
+	defer ts.Close()
+
+	v := draftForm(t, fx.s, 1)
+	draft := draftOf(v.Get("message_id"))
+	e := uploaded(t, fx.s, draft, "notes.txt", "text/plain", []byte("the notes\n"))
+	v.Set("files", manifest(t, e))
+	gen := func() uint64 { fx.s.view.mu.Lock(); defer fx.s.view.mu.Unlock(); return fx.s.view.gen }
+	before := gen()
+	started, release := make(chan struct{}), make(chan struct{})
+	fx.sync.onSend = func() { close(started); <-release }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "POST", ts.URL+"/send", strings.NewReader(v.Encode()))
+	req.Host = phoneHost
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Origin", phoneOrigin)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.AddCookie(&http.Cookie{Name: PhoneCookie, Value: phoneToken})
+	client := ts.Client()
+	client.Transport.(*http.Transport).DisableKeepAlives = true
+	answered := make(chan error, 1)
+	go func() {
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		answered <- err
+	}()
+	<-started
+	cancel() // the client closes its connection
+	if err := <-answered; err == nil {
+		t.Fatal("the request outlived its connection")
+	}
+	select {
+	case <-handled:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("the handler waited for gmi after its connection closed")
+	}
+	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != "" || !exists(draftDir(fx.s, draft)) || gen() != before {
+		t.Errorf("finished before gmi ended: %+v", rec)
+	}
+	close(release)
+	// The send's own end: the gate's join, as a server's shutdown has it.
+	if err := fx.s.CloseSends(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendAccepted {
+		t.Errorf("recorded %q", rec.Result)
+	}
+	if exists(draftDir(fx.s, draft)) {
+		t.Error("the files outlived their send")
+	}
+	if gen() == before {
+		t.Error("the view wasn't bumped")
+	}
+	if fx.sync.sends() != 1 {
+		t.Errorf("%d sends", fx.sync.sends())
+	}
+}
+
+// Shutdown and sends (StopSends, CloseSends): once stopped, no fresh
+// reservation is made (the phone's answer refused, not terminal; the
+// desk's the busy words) and a repeat is answered from its record; a send
+// running is joined, its result and files and view bump included, before
+// the log closes and sends.lock goes. One past the wait finds the log
+// closed: its reservation stands, unknown.
+func TestSendsStop(t *testing.T) {
+	fx := newTagFixture(t)
+	h := fx.s.PhoneHandler(pairedPhone())
+	sent := draftForm(t, fx.s, 1)
+	if w := phoneSend(h, "/send", sent); w.Code != 200 {
+		t.Fatalf("send: %d", w.Code)
+	}
+	running := draftForm(t, fx.s, 2)
+	draft := draftOf(running.Get("message_id"))
+	running.Set("files", manifest(t, uploaded(t, fx.s, draft, "notes.txt", "text/plain", []byte("the notes\n"))))
+	gen := func() uint64 { fx.s.view.mu.Lock(); defer fx.s.view.mu.Unlock(); return fx.s.view.gen }
+	started, release := make(chan struct{}), make(chan struct{})
+	fx.sync.onSend = func() { close(started); <-release }
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- phoneSend(h, "/send", running) }()
+	<-started
+	fx.sync.onSend = nil
+	before := gen()
+
+	fx.s.StopSends()
+	fresh := draftForm(t, fx.s, 3)
+	w := phoneSend(h, "/send", fresh)
+	expect(t, "phone, stopping", w, 503, map[string]any{"state": "refused", "error": msgBusy})
+	if w := postSend(fx.s, draftForm(t, fx.s, 4)); w.Code != http.StatusServiceUnavailable || parseForm(t, w.Body.String()).err != msgBusy || w.Header().Get("Retry-After") != "10" {
+		t.Errorf("desk, stopping: %d %q", w.Code, w.Header().Get("Retry-After"))
+	}
+	if _, found := sendRecordOf(t, fx.s, fresh); found || fx.sync.sends() != 1 {
+		t.Errorf("a refused send wrote a record (%v) or sent (%d)", found, fx.sync.sends())
+	}
+	expect(t, "a repeat, stopping", phoneSend(h, "/send", sent), 200, map[string]any{"state": "sent", "dest": mustRecord(t, fx.s, sent).Dest})
+
+	closed := make(chan error, 1)
+	go func() { closed <- fx.s.CloseSends(time.Hour) }()
+	waitFor(t, "the gate stopped", func() bool {
+		fx.s.sendGate.mu.Lock()
+		defer fx.s.sendGate.mu.Unlock()
+		return !fx.s.sendGate.stopped.IsZero()
+	})
+	close(release)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if w := <-first; w.Code != 200 {
+		t.Errorf("the running send: %d", w.Code)
+	}
+	if rec := mustRecord(t, fx.s, running); rec.Result != sendAccepted || exists(draftDir(fx.s, draft)) || gen() == before {
+		t.Errorf("joined before its end: %+v, files kept %v, view %d", rec, exists(draftDir(fx.s, draft)), gen())
+	}
+	l, err := OpenSendLog(fx.s.Sends.dir)
+	if err != nil {
+		t.Fatalf("sends.lock after CloseSends: %v", err)
+	}
+	l.Close()
+}
+
+// A send that outlasts CloseSends' wait finds the log closed: its result
+// isn't written, and its reservation reads unknown.
+func TestSendsStopPastWait(t *testing.T) {
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	v := draftForm(t, fx.s, 1)
 	started, release := make(chan struct{}), make(chan struct{})
 	fx.sync.onSend = func() { close(started); <-release }
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- phoneSend(h, "/send", v, func(r *http.Request) { *r = *r.WithContext(ctx) }) }()
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- phoneSend(h, "/send", v) }()
 	<-started
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		close(release)
-		<-done
-		t.Fatal("the handler waited for gmi after its request went away")
-	}
-	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != "" {
-		t.Errorf("recorded before gmi ended: %+v", rec)
+	if err := fx.s.CloseSends(0); err != nil {
+		t.Fatal(err)
 	}
 	close(release)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if rec, _ := sendRecordOf(t, fx.s, v); rec.Result == sendAccepted {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the send never recorded accepted")
-		}
-		time.Sleep(10 * time.Millisecond)
+	<-first
+	l, err := OpenSendLog(fx.s.Sends.dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if fx.sync.sends() != 1 {
-		t.Errorf("%d sends", fx.sync.sends())
+	defer l.Close()
+	if rec, found, err := l.read(v.Get("message_id")); !found || err != nil || rec.Result != "" {
+		t.Errorf("past the wait: %+v %v %v", rec, found, err)
 	}
 }
 

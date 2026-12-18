@@ -44,6 +44,7 @@ type fakeSyncer struct {
 	sendOut     string                // Send's Result.Output
 	sendCtx     context.Context       // the last Send's context
 	onSend      func()                // runs as Send starts, before it records anything
+	onSyncNow   func()                // runs as SyncNow returns
 	states      map[string]gmi.Status // Status overrides per account
 	reauths     []string              // accounts Reauth was called for
 	reURL       string                // Reauth's answer
@@ -130,12 +131,16 @@ func (f *fakeSyncer) RequestPush(account string) error {
 
 func (f *fakeSyncer) SyncNow(account string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.syncs++
 	if f.queued == nil {
 		f.queued = map[string]bool{}
 	}
 	f.queued[account] = true
+	hook := f.onSyncNow
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
 }
 

@@ -565,6 +565,9 @@ func (a *account) runEnded() {
 // Interval is the sync period, for the page's staleness threshold.
 func (e *Engine) Interval() time.Duration { return e.opts.Interval }
 
+// PushTimeout bounds one push or send once gmi has started.
+func (e *Engine) PushTimeout() time.Duration { return e.opts.PushTimeout }
+
 // PollDelay is the account's poll delay as of now, what the loop waits
 // after a sync ends (delay): Interval, doubled per consecutive failure up
 // to MaxBackoff, or the setup poll. For the sync details' polling note.

@@ -93,7 +93,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `/open`, the reauth routes or `/theme.css`; compose, reply, `/send`,
   `/send/settle`, the outbox and `/addresses` are on it by
   docs/phone-compose.md, the two compose GETs as pages, `/send` answering
-  JSON only there and only to `Accept: application/json`). Both `/img` routes are on it since
+  JSON only there and only to exactly one Accept field, exactly
+  `application/json`). Both `/img` routes are on it since
   docs/trackers.md 4d: its mail frames have the desk's one image policy
   on the listener's origin and its pages ask as the desk's do, `GET
   /img` an image load only (no `HEAD`, no `none` navigation; a path not

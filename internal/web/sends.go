@@ -69,11 +69,16 @@ type SendLog struct {
 	// on a directory at a time, since the per-id locks and the duplicate
 	// index are this one's alone.
 	lock *os.File
-	// unsure: a record couldn't be read or parsed at open (or the
-	// directory listed), so the index may miss a blocker. Set before the
-	// log is shared, never cleared: every fresh reservation and every
-	// settle that would close an id is refused (errUnsure).
+	// unsure: a record couldn't be read or validated at open (or the
+	// directory listed), or Prune met one since, so the index may miss a
+	// blocker. Never cleared; set under files once the log is shared:
+	// every fresh reservation and every settle that would close an id is
+	// refused (errUnsure).
 	unsure bool
+	// closed: Close has run, under files. Every later write fails
+	// (errLogClosed), and Prune removes nothing: the directory may be
+	// another log's by then.
+	closed bool
 
 	mu        sync.Mutex
 	inFlight  map[string]bool // draft ids between reserve and record: the per-draft lock
@@ -107,9 +112,9 @@ func SendsPath() (string, error) {
 // replaced.
 const sendLockFile = "sends.lock"
 
-// OpenSendLog opens (creating) the log at dir, takes its lock, prunes it
-// and builds the duplicate index. A directory another SendLog holds is
-// refused.
+// OpenSendLog opens (creating) the log at dir, takes its lock, reads and
+// validates every record into the duplicate index, and only then prunes
+// it. A directory another SendLog holds is refused.
 func OpenSendLog(dir string) (*SendLog, error) {
 	if err := privateDir(dir); err != nil {
 		return nil, err
@@ -127,15 +132,18 @@ func OpenSendLog(dir string) (*SendLog, error) {
 		return nil, fmt.Errorf("send log: lock: %w", err)
 	}
 	l := &SendLog{dir: dir, now: time.Now, lock: f, inFlight: map[string]bool{}, pinned: map[string]time.Time{}, dups: map[string]map[string]time.Time{}}
-	l.Prune()
 	l.buildIndex()
+	l.Prune()
 	return l, nil
 }
 
-// Close lets the directory's lock go, once the server is done with the log.
+// Close lets the directory's lock go, once the server is done with the
+// log (Server.CloseSends, after joining every send). A write through the
+// log after it fails.
 func (l *SendLog) Close() error {
 	l.files.Lock()
 	defer l.files.Unlock()
+	l.closed = true
 	if l.lock == nil {
 		return nil
 	}
@@ -145,9 +153,10 @@ func (l *SendLog) Close() error {
 }
 
 // buildIndex fills the duplicate index from the records on disk. A record
-// it can't read or parse, or a listing that fails, leaves the log unsure:
-// skipping it could let a duplicate through. Logged by the file's name (a
-// hash) and a fixed category, never the error's words.
+// it can't read, parse or validate (parseRecord), or a listing that fails,
+// leaves the log unsure: skipping it could let a duplicate through. Logged
+// by the file's name (a hash) and a fixed category, never the error's
+// words.
 func (l *SendLog) buildIndex() {
 	entries, err := os.ReadDir(l.dir)
 	if err != nil {
@@ -171,13 +180,13 @@ func (l *SendLog) buildIndex() {
 			bad(name, "not a regular file")
 			continue
 		}
-		var rec sendRecord
 		b, err := os.ReadFile(filepath.Join(l.dir, name))
 		if err != nil {
 			bad(name, "unreadable")
 			continue
 		}
-		if json.Unmarshal(b, &rec) != nil || filepath.Base(l.path(rec.ID)) != name {
+		rec, ok := l.parseRecord(name, b)
+		if !ok {
 			bad(name, "malformed")
 			continue
 		}
@@ -185,6 +194,24 @@ func (l *SendLog) buildIndex() {
 			l.index(rec)
 		}
 	}
+}
+
+// parseRecord reads b as the record in the file name: it must parse, name
+// the id whose file it is, and hold every field every write sets (account,
+// hash, reserved, submitted) and a result that is none or one of the five.
+// A record without content (from before it) is valid.
+func (l *SendLog) parseRecord(name string, b []byte) (sendRecord, bool) {
+	var rec sendRecord
+	if json.Unmarshal(b, &rec) != nil || rec.ID == "" || filepath.Base(l.path(rec.ID)) != name {
+		return rec, false
+	}
+	switch rec.Result {
+	case "", sendAccepted, sendNoCopy, sendRejected, sendUnknown, sendClosed:
+	default:
+		return rec, false
+	}
+	ok := rec.Account != "" && rec.Hash != "" && !rec.Reserved.IsZero() && !rec.Submitted.IsZero()
+	return rec, ok
 }
 
 // index adds rec to the duplicate index, or takes its id out when it is
@@ -264,6 +291,13 @@ func syncDir(dir string) error {
 
 var errInFlight = errors.New("send in flight")
 
+// errStopping refuses a fresh reservation once the server has begun to
+// stop (Server.StopSends): nothing was written, and the id stays free.
+var errStopping = errors.New("pneu is stopping")
+
+// errLogClosed fails a write through a log that has been closed.
+var errLogClosed = errors.New("the send log is closed")
+
 // errUnsure refuses a fresh reservation, and a settle that would close an
 // id, on a log that couldn't read every record at open (SendLog.unsure).
 var errUnsure = errors.New("the send log couldn't read every record")
@@ -285,6 +319,13 @@ func (e *errDuplicate) Error() string { return "an identical message was sent, o
 // are one step under files, so two fresh ids with the same content can't
 // both pass.
 func (l *SendLog) reserve(id, account, hash, content string) (rec sendRecord, fresh bool, err error) {
+	return l.reserveIf(true, id, account, hash, content)
+}
+
+// reserveIf is reserve, but with admit false a fresh reservation is
+// refused (errStopping) and nothing written; a found record is answered as
+// ever.
+func (l *SendLog) reserveIf(admit bool, id, account, hash, content string) (rec sendRecord, fresh bool, err error) {
 	l.mu.Lock()
 	if l.inFlight[id] {
 		l.mu.Unlock()
@@ -322,6 +363,10 @@ func (l *SendLog) reserve(id, account, hash, content string) (rec sendRecord, fr
 			log.Printf("send log %s: refresh: %v", id, err)
 		}
 		return old, false, nil
+	}
+	if !admit {
+		l.release(id)
+		return rec, false, errStopping
 	}
 	if l.unsure {
 		l.release(id)
@@ -443,19 +488,20 @@ func (l *SendLog) path(id string) string {
 	return filepath.Join(l.dir, hex.EncodeToString(sum[:])+".json")
 }
 
-// read loads id's record. A file that doesn't parse, or names another id,
-// is an error: the draft isn't sent on a record nobody can read.
+// read loads id's record. A file that isn't a valid record (parseRecord)
+// of id is an error: the draft isn't sent on a record nobody can read.
 func (l *SendLog) read(id string) (sendRecord, bool, error) {
-	var rec sendRecord
-	b, err := os.ReadFile(l.path(id))
+	p := l.path(id)
+	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return rec, false, nil
+		return sendRecord{}, false, nil
 	}
 	if err != nil {
-		return rec, false, err
+		return sendRecord{}, false, err
 	}
-	if err := json.Unmarshal(b, &rec); err != nil || rec.ID != id {
-		return rec, false, fmt.Errorf("send log %s: unreadable record", l.path(id))
+	rec, ok := l.parseRecord(filepath.Base(p), b)
+	if !ok || rec.ID != id {
+		return sendRecord{}, false, fmt.Errorf("send log %s: unreadable record", p)
 	}
 	return rec, true, nil
 }
@@ -465,6 +511,9 @@ func (l *SendLog) read(id string) (sendRecord, bool, error) {
 // says the rename happened, so the new record is what a read sees now,
 // even when err says it may not survive a crash.
 func (l *SendLog) write(rec sendRecord) (landed bool, err error) {
+	if l.closed {
+		return false, errLogClosed
+	}
 	if l.writeErr != nil {
 		if err := l.writeErr(rec); err != nil {
 			return false, err
@@ -506,10 +555,14 @@ func (l *SendLog) write(rec sendRecord) (landed bool, err error) {
 	return true, syncDir(l.dir)
 }
 
-// Prune drops records last submitted more than SendKeep ago (one that
-// doesn't parse, by its file's time), never one in flight, and temp files
-// an interrupted write left an hour or more ago. Each check and removal
-// holds the files lock, so a record replaced meanwhile is never removed.
+// Prune drops records last submitted more than SendKeep ago, never one in
+// flight or pinned, and temp files an interrupted write left an hour or
+// more ago. A record it can't read or validate is never removed: it is the
+// evidence that makes the log unsure, which Prune sets (at open too, where
+// the index has already read it). Each check and removal holds the files
+// lock, so a record replaced meanwhile is never removed, and the removal
+// holds mu from its last protection check, so an id taken meanwhile keeps
+// its record.
 func (l *SendLog) Prune() {
 	now := l.now()
 	l.mu.Lock()
@@ -563,6 +616,9 @@ func (l *SendLog) retryPinned() {
 func (l *SendLog) pruneOne(name string, now time.Time) {
 	l.files.Lock()
 	defer l.files.Unlock()
+	if l.closed {
+		return
+	}
 	p := filepath.Join(l.dir, name)
 	fi, err := os.Lstat(p)
 	if err != nil || !fi.Mode().IsRegular() {
@@ -578,16 +634,19 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 		if l.protected(name) {
 			return
 		}
-		at := fi.ModTime()
-		if b, err := os.ReadFile(p); err == nil && json.Unmarshal(b, &rec) == nil {
-			switch {
-			case !rec.Submitted.IsZero():
-				at = rec.Submitted
-			case !rec.Reserved.IsZero():
-				at = rec.Reserved
-			}
+		b, err := os.ReadFile(p)
+		var ok bool
+		if err == nil {
+			rec, ok = l.parseRecord(name, b)
 		}
-		if now.Sub(at) <= SendKeep {
+		if !ok {
+			if !l.unsure {
+				l.unsure = true
+				log.Printf("send log prune: %s: kept, unreadable; fresh sends refused", name)
+			}
+			return
+		}
+		if now.Sub(rec.Submitted) <= SendKeep {
 			return
 		}
 	default:
@@ -596,7 +655,14 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 	if l.beforeRemove != nil {
 		l.beforeRemove(p)
 	}
-	if os.Remove(p) == nil && rec.Content != "" && filepath.Base(l.path(rec.ID)) == name {
+	// mu from the last check through the removal: an id reserve or settle
+	// takes now waits for files with its record still there.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if strings.HasSuffix(name, ".json") && l.protectedLocked(name) {
+		return
+	}
+	if os.Remove(p) == nil && rec.Content != "" {
 		l.unindex(rec)
 	}
 }
@@ -607,6 +673,11 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 func (l *SendLog) protected(name string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.protectedLocked(name)
+}
+
+// protectedLocked is protected with mu held.
+func (l *SendLog) protectedLocked(name string) bool {
 	for id := range l.inFlight {
 		if filepath.Base(l.path(id)) == name {
 			return true

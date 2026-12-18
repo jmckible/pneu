@@ -180,7 +180,11 @@ func serve(args []string) error {
 	if srv.Sends, err = web.OpenSendLog(sendsPath); err != nil {
 		return err
 	}
-	defer srv.Sends.Close()
+	// Every exit path joins the sends running (a phone's runs apart from
+	// its request) before the log closes and sends.lock is released, for
+	// up to a send's whole life (sendJoin, from the engine's own timeout).
+	var sendJoin time.Duration
+	defer func() { srv.CloseSends(sendJoin) }()
 	outboxPath, err := web.OutboxPath()
 	if err != nil {
 		return err
@@ -259,6 +263,7 @@ func serve(args []string) error {
 	}
 	srv.Syncer = syncer
 	srv.SyncInterval = syncer.Interval()
+	sendJoin = web.SendWait + syncer.PushTimeout() + sendRecordWait
 	// Push sync (docs/push.md D5): a nudge per message on each pushed
 	// account's subscription; and contacts (docs/contacts.md). Both
 	// wired before the engine runs and before attention is built, whose
@@ -403,6 +408,9 @@ func serve(args []string) error {
 		stop() // the status file still gets its running:false
 	case <-ctx.Done():
 	}
+	// No fresh send from here; those running are joined, beside the rest,
+	// by the deferred CloseSends.
+	srv.StopSends()
 	// The phone listener shuts down beside everything else, within its own
 	// bound (phone.JoinWait) from here: first, so its guarded control
 	// calls return before the control socket waits on them, and on its
@@ -438,6 +446,10 @@ func serve(args []string) error {
 	<-syncDone
 	return nil
 }
+
+// sendRecordWait bounds a send's work after gmi: its thread's lookup and
+// its record.
+const sendRecordWait = 30 * time.Second
 
 // listenLoopbacks binds listen, or both loopbacks on port: pneu.localhost
 // resolves to both and clients try ::1 first, so an unbound one would let

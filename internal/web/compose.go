@@ -344,11 +344,13 @@ type sendAnswer struct {
 }
 
 // sendJSON reports whether r is the phone's fetch of POST /send, which is
-// answered JSON: only on the phone listener and only with Accept
-// application/json. The desk's and a client daemon's answers are the form's.
+// answered JSON: only on the phone listener and only with exactly one
+// Accept field, exactly application/json. The desk's and a client
+// daemon's answers are the form's.
 func sendJSON(r *http.Request) bool {
 	_, phone := phoneOf(r)
-	return phone && slices.Contains(r.Header.Values("Accept"), "application/json")
+	accept := r.Header.Values("Accept")
+	return phone && len(accept) == 1 && accept[0] == "application/json"
 }
 
 // formBody reports whether r's body is declared URL-encoded.
@@ -525,6 +527,80 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// sendGate admits sends (sendLogged, from before the reservation to the
+// end) until the server stops them, and counts those it admitted.
+type sendGate struct {
+	mu      sync.Mutex
+	stopped time.Time // zero: admitting
+	running int
+	// idle is made by the stop and closed once none is running: after
+	// the stop running only falls, so it reaches 0 once.
+	idle chan struct{}
+}
+
+// enter admits a send, or reports false once the gate is stopped.
+func (g *sendGate) enter() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.stopped.IsZero() {
+		return false
+	}
+	g.running++
+	return true
+}
+
+func (g *sendGate) leave() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running--; g.running == 0 && g.idle != nil {
+		close(g.idle)
+	}
+}
+
+// StopSends begins shutdown for sends: from now no fresh reservation is
+// made (the phone's answer is refused, not terminal; the desk's the busy
+// words), and a found record is answered as ever. Again is harmless.
+func (s *Server) StopSends() {
+	g := &s.sendGate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped.IsZero() {
+		g.stopped, g.idle = time.Now(), make(chan struct{})
+		if g.running == 0 {
+			close(g.idle)
+		}
+	}
+}
+
+// CloseSends stops sends, waits for every one admitted to end (its result
+// recorded, its files dropped, the view bumped) until wait after
+// StopSends, and then closes the send log, releasing sends.lock. wait is
+// no shorter than a send's whole life: the account lock's wait, gmi's own
+// timeout, and the recording. A send still running past it finds the log
+// closed, and its reservation reads unknown.
+func (s *Server) CloseSends(wait time.Duration) error {
+	s.StopSends()
+	g := &s.sendGate
+	g.mu.Lock()
+	idle, until := g.idle, g.stopped.Add(wait)
+	g.mu.Unlock()
+	select {
+	case <-idle:
+	default:
+		t := time.NewTimer(time.Until(until))
+		defer t.Stop()
+		select {
+		case <-idle:
+		case <-t.C:
+			log.Printf("pneu: a send outlasted the shutdown's wait; the send log closes under it")
+		}
+	}
+	if s.Sends == nil {
+		return nil
+	}
+	return s.Sends.Close()
+}
+
 // sendResult is what sendLogged decided, for the handler to write: the
 // phone's JSON answer and the form's banner under one status, or a sent
 // message (the desk's 303, the phone's 200).
@@ -543,16 +619,30 @@ type sendResult struct {
 // sendLogged is POST /send from the reservation on: answered from the
 // record, or sent and recorded. ctx bounds only the wait for the account
 // lock; once gmi starts the send runs to its end whatever becomes of ctx.
+// The whole of it is inside the server's send gate (StopSends,
+// CloseSends): once shutdown has begun no fresh reservation is made, and
+// one made before is joined, result, files and view bump included, before
+// the log closes.
 func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, acct notmuch.Account, out outgoing, from mail.Address) sendResult {
 	answer := func(status int, a sendAnswer, msg string) sendResult {
 		return sendResult{status: status, answer: a, msg: msg}
 	}
+	admitted := s.sendGate.enter()
+	if admitted {
+		defer s.sendGate.leave()
+	}
 	hash := out.hash(acct.Name)
-	rec, fresh, err := s.Sends.reserve(id, acct.Name, hash, out.content(acct.Name))
+	rec, fresh, err := s.Sends.reserveIf(admitted, id, acct.Name, hash, out.content(acct.Name))
 	var dup *errDuplicate
 	switch {
 	case errors.Is(err, errInFlight):
 		return answer(http.StatusConflict, sendAnswer{State: "sending"}, msgSending)
+	case errors.Is(err, errStopping):
+		// Not terminal on the phone: nothing was written, and the page
+		// keeps its id and settles.
+		res := answer(http.StatusServiceUnavailable, sendAnswer{State: "refused", Error: msgBusy}, msgBusy)
+		res.retry = true
+		return res
 	case errors.As(err, &dup):
 		msg := s.duplicateMsg(dup.At)
 		return answer(http.StatusConflict, sendAnswer{State: "duplicate", Error: msg, At: dup.At.Unix()}, msg)
@@ -579,12 +669,27 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 		}
 	}
 
+	// Fresh: this request holds the id until its result is recorded, which
+	// releases it. A panic before then (gmi's Send, the outbox) releases it
+	// here instead, once, and leaves the reservation: unknown, never
+	// resent, and a settle answers maybe.
+	held := true
+	defer func() {
+		if held {
+			s.Sends.release(id)
+		}
+	}()
+	record := func(result, dest string) error {
+		held = false
+		return s.Sends.record(rec, result, dest)
+	}
+
 	// Only now are the files looked at: a repeat was answered above whatever
 	// has become of them. gmi hasn't started, so the id is free again, once
 	// its rejection is on disk.
 	reject := func(status int, msg string) sendResult {
 		res := answer(status, sendAnswer{State: "not-sent", Error: msg}, msg)
-		res.unrecorded = s.Sends.record(rec, sendRejected, "") != nil
+		res.unrecorded = record(sendRejected, "") != nil
 		return res
 	}
 	if len(out.files) > 0 {
@@ -624,7 +729,7 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 			return r
 		case res.Accepted():
 			// Gmail has it: never resent. Pull so the sent copy shows up.
-			s.Sends.record(rec, sendNoCopy, "")
+			record(sendNoCopy, "")
 			s.dropFiles(id)
 			s.Syncer.SyncNow(acct.Name)
 			return answer(http.StatusBadGateway, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
@@ -633,7 +738,7 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 		default:
 			// gmi got as far as the API call and failed without saying
 			// whether Gmail took it. Pull: a sent copy may turn up in Sent.
-			s.Sends.record(rec, sendUnknown, "")
+			record(sendUnknown, "")
 			s.Syncer.SyncNow(acct.Name)
 			return answer(http.StatusBadGateway, sendAnswer{State: "maybe"}, msgMaybeSent)
 		}
@@ -651,7 +756,7 @@ func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, a
 			threads = []ThreadRef{{acct.Name, t}}
 		}
 	}
-	s.Sends.record(rec, sendAccepted, dest)
+	record(sendAccepted, dest)
 	s.dropFiles(id)
 	// The sent copy is in the database now: Sent and the thread show it.
 	s.viewChanged(window, threads)

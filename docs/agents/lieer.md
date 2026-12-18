@@ -97,25 +97,47 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   and nothing is written for the refused id, which stays free. Lock
   order is `files` then `mu`; nothing takes `files` holding `mu`.
 - One `SendLog` on a directory at a time: `OpenSendLog` flocks
-  `sends.lock` inside it (never replaced, no symlink) before Prune and the
-  index, a second open is refused, and the lock is held until `Close`
-  (the server's end). A record the index can't read or parse at open, or
-  a listing that fails, never is skipped: the log is `unsure` for its
-  life, and refuses every fresh reservation (desk, phone, unsubscribe)
-  and every settle that would close an id (`errUnsure`: `/send` 503
+  `sends.lock` inside it (never replaced, no symlink) before the index
+  and Prune, a second open is refused, and the lock is held until `Close`
+  (`Server.CloseSends`, below); a write through a closed log fails
+  (`errLogClosed`) and its Prune removes nothing. Open reads and
+  validates every record before Prune runs. A record that can't be
+  read, parsed or validated (`parseRecord`: the id its file names,
+  account, hash, reserved and submitted all set, a result none or one of
+  the five), or a listing that fails, never is skipped: the log is
+  `unsure` for its life, and refuses every fresh reservation (desk,
+  phone, unsubscribe), a rejected id's included, and every settle that
+  would close an id, a rejected id's included (`errUnsure`: `/send` 503
   `msgUnsure`, the settle its 503); a repeat with a readable record is
   answered from it. Logged by the file's name and a fixed category,
-  never the error's words. A record without `content` is not unreadable.
+  never the error's words. A record without `content` is valid. Prune
+  never removes a record it can't read, at open or after: it keeps it
+  and sets `unsure` (logged once), so a reopen finds it too.
   `write` says whether its rename landed, and the index follows the disk
   whenever it did, a failed directory sync included (reserve, record,
   settle); the error is still the caller's. `record` returns it: a
   rejection not durably on disk is not terminal on the phone (503
   `refused`, `msgUnrecorded`), the desk's answer unchanged. Prune never
   deletes the file of an id in flight or pinned, by its name, readable
-  or not. On the phone listener `/send` runs from the reservation on in
-  a goroutine of its own, and the handler returns as soon as the
-  request's context ends; the send goes on and records its result
-  (`TestPhoneSendApart`). The desk waits as before.
+  or not, and rechecks that holding `mu` through the removal (`files`
+  then `mu`), so an id taken during its check keeps its record. On the
+  phone listener `/send` runs from the reservation on in a goroutine of
+  its own, and the handler returns as soon as the request's context
+  ends; the send goes on and records its result (`TestPhoneSendApart`).
+  The desk waits as before. A panic before a fresh send's result is
+  recorded releases its id once (none after: the id may be another
+  request's), and the reservation stands: unknown, settled `maybe`.
+- Every `/send`, desk and phone, runs inside the server's send gate from
+  before its reservation to its end, result, files and view bump
+  included (`sendLogged`). `serve` calls `StopSends` as shutdown begins:
+  no fresh reservation from then (`errStopping`, nothing written: 503,
+  `Retry-After`, the busy words; `refused` on the phone, not terminal),
+  a repeat answered from its record. `CloseSends`, deferred on every exit
+  path, joins every send admitted for up to `SendWait` + gmi's
+  `PushTimeout` + 30 s from the stop, and only then closes the log and
+  releases `sends.lock`; a send past that finds the log closed and its
+  reservation reads unknown. The phone listener's removal never waits on
+  it.
 - A draft's files wait in the outbox (`$XDG_STATE_HOME/pneu/outbox/`,
   docs/compose-files.md). Nothing about them but the manifest's shape is
   checked before the reservation, so a repeat is answered from the record

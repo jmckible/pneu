@@ -159,6 +159,8 @@ type Server struct {
 	attnQueue  chan struct{}
 	// view is the view generation (view.go).
 	view viewGen
+	// sendGate admits sends until shutdown and joins them (compose.go).
+	sendGate sendGate
 	// scans caches each sorted account's inbox and unread inbox by
 	// attention (attention.go).
 	scans scans

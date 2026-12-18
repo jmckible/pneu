@@ -109,7 +109,7 @@ errors in `internal/client/hostile_test.go` still hold).
 | duplicate (section 4) | 409 | `{"state":"duplicate","error":…,"at":<unix>}` |
 | busy (`ErrBusy`) | 503, `Retry-After: 10` | `{"state":"not-sent","error":…}` |
 | rejected after reservation | 4xx/5xx as now | `{"state":"not-sent","error":…}` |
-| refused before reservation (bad form, unknown account, read-only, prepare's error, no engine or log, the log unwritable) | as now | `{"state":"refused","error":…}` |
+| refused before reservation (bad form, unknown account, read-only, prepare's error, no engine or log, the log unwritable, the server stopping) | as now | `{"state":"refused","error":…}` |
 
 `not-sent` means the id was recorded rejected and is free; `refused`
 means nothing was looked up, and the page keeps the id it had (review
@@ -496,3 +496,78 @@ the mutation named, made in place and reverted:
 - Origin and session over the whole table: `TestPhonePostOrigin` (fails
   on an exemption for `/send` and `/outbox`), `TestPhoneSessionRoutes`
   (fails on `/send/settle` or `/addresses` taken as `Pairing`).
+
+### Second review fixes
+
+Codex's review of 8ef22a5, with the owner's rulings. Each test below was
+checked against the mutation named, made in place and reverted.
+
+- **A record missing a field let a duplicate through (1).**
+  `parseRecord` is the one reading of a record, at open, in `read` and
+  in Prune: it must name the id its file is, and hold account, hash,
+  reserved and submitted, with a result none or one of the five; one
+  that fails is unreadable, so the log is unsure. A record without
+  `content` is valid. `TestSendLogUnsure` (no reservation, a null one,
+  no submit, no account, no hash, another result; fails without the
+  reserved check).
+- **Shutdown abandoned a detached send (2).** The server's send gate
+  (`sendGate`) admits each `/send`, desk and phone, from before its
+  reservation to its end. `serve` calls `StopSends` as shutdown begins:
+  a fresh reservation is refused with nothing written (`errStopping`:
+  503, `Retry-After`, the busy words; the phone's `refused`, not
+  terminal), a repeat is answered from its record. `CloseSends`,
+  deferred on every exit path in place of the log's own Close, joins
+  the sends admitted for up to `SendWait` + gmi's `PushTimeout`
+  (`Engine.PushTimeout`, new) + 30 s from the stop, then closes the log
+  and releases `sends.lock`. The phone listener's removal runs on its
+  own goroutine as before and never waits on it. `SendLog.Close` makes
+  every later write fail (`errLogClosed`) and its Prune remove nothing.
+  `TestSendsStop` (the refusals, the repeat, the join with result, files
+  and view bump, the lock free after; fails on an ignored `admit` and
+  on a join that doesn't wait), `TestSendsStopPastWait` and
+  `TestSendLogLock` (a closed log writes and prunes nothing; fail
+  without the closed check).
+- **A panic left the draft in flight (3).** `sendLogged` holds a fresh
+  id until its result is recorded (`record`, which releases it); a
+  panic before then releases it in a deferred call, once, and the
+  reservation stands. `TestPhoneSendJSON` settles it `maybe` on the same
+  server, then replays and reopens (fails without the release), and a
+  panic after the record leaves another holder's id in flight (fails on
+  releasing again).
+- **Startup Prune erased the evidence (4).** Open builds the index, which
+  reads every record, before Prune; and Prune never removes a record it
+  can't read, at open or later: it keeps it and sets `unsure`, logged
+  once. The ruling named startup; a later Prune deleting it would only
+  move the loss to the next restart, so the rule is Prune's. An
+  unreadable record now stays until someone removes it.
+  `TestSendLogUnsure` ("malformed and old": kept, one log line; fails
+  on Prune first and on a Prune that removes it), `TestSendLogPruneProtected`
+  (a later Prune keeps it and the reopen is unsure).
+- **Prune raced a new in-flight id (5).** The removal rechecks the
+  name against the ids in flight and pinned holding `mu` through the
+  removal (`files` then `mu`). `TestSendLogPruneRecheck`: a reserve and
+  a settle taking the id in `beforeRemove` find the old record (fails
+  without the recheck).
+- **Two Accept fields selected JSON (6).** JSON only to exactly one
+  Accept field, exactly `application/json`. `TestPhoneSendJSON` (both
+  orders of two fields, and the same field twice; fails on
+  `slices.Contains`).
+- **`TestPhoneSendApart` never closed a connection (7).** It now sends
+  over a real HTTP/1.1 connection that the client closes while gmi
+  runs: the handler ends, and once the send is joined it has recorded
+  accepted, dropped its file and bumped the view (fails on a send that
+  stops after recording).
+- **`TestSendLogUnsure` never retried a rejected id (8).** It retries
+  and settles a rejected id on an unsure log (both refused, the record
+  as it was; fails when either skips the unsure check for a found
+  rejected record), and the legacy record is from an hour ago and
+  survives the reopen.
+- **Contention tests on sleeps (9).** `TestSendLogDuplicateRace`: the
+  first write waits until all 16 ids are in flight and finds `files`
+  held; exactly one write (fails on a write outside `files`). The settle
+  race in `TestSendLogSettle` is two fixed orders: the settle's closed
+  write makes the send `errInFlight` and the record is closed; the
+  reservation's write makes the settle `sending`, the record is the
+  send's, and a later settle answers sent (fails on a settle without
+  the id lock). `waitFor` is the barrier: it spins on state, with a
+  5-second failure bound.
