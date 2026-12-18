@@ -319,3 +319,84 @@ from Reply on its message, as on the desk).
    phone half (pending, settling, the fetch send, tap-only), the entries,
    and phoneshot images of the card empty, with suggestions, with files,
    sending and checking.
+
+## As built: piece 1
+
+The server, as sections 1 to 3 and 5 to 7 say; nothing on the phone
+shows an entry yet.
+
+**Taken as written.** `closed` (sends.go) is a result `reserve` reads as
+a found record; `/send` answers it 409 `msgClosed`, before its hash
+check. `content` is a record field and `outgoing.content` sits beside an
+unchanged `hash` (the same fields less the Message-ID, under a
+`pneu-content` tag). The duplicate index is the log's, guarded by
+`files`: built at open, added to by a fresh reservation's write, an id
+taken out by its own rejected or closed record or Prune's delete, and
+judged by `Reserved` at check time; `reserve` checks and reserves in one
+step under `files` and writes nothing for a refused id. `POST
+/send/settle` (`Server.settle`, `SendLog.settle`) parses with `/send`'s
+`sendForm`, prepares, takes the id's lock and then `files` for one read
+and one write, and answers the table; a not-sent answer carries
+`newMessageID`'s id. `/send` on the phone with `Accept:
+application/json` answers section 3's table (`sendAnswer`, `sendJSON`);
+its route has `sendTypes`, `/compose` and `/reply` keep `composeTypes`.
+`phoneDeadlines` sets both deadlines to the route's `Wait` for exactly
+`POST /send` and `POST /outbox/{draft}` (`phoneLongRoute`, by name), and
+logs a fixed line if the controller refuses. The routes carry `Phone`,
+and `phonePageRoute` takes a `compose`-class HTML GET as a page.
+
+**Readings and departures.**
+
+- `changed` is said only of a record that may have gone out (accepted,
+  no local copy, unknown, a reservation with no result). A rejected
+  record settles not-sent whatever its hash, since nothing went out
+  under the id; a closed one answers closed whatever its hash.
+- Settle needs the send log, not the sync engine: it never sends. It
+  refuses a read-only account as `/send` does.
+- A body that isn't URL-encoded is 415 `refused`, on `/send` on the
+  phone (JSON or not) and on the settle anywhere. On the phone a
+  `message_id` that isn't `generatedIDRE` is refused with or without
+  JSON; the desk still mints one.
+- The JSON bodies are exactly the table's: `sent-no-copy`, `maybe`,
+  `sending` and `closed` carry no `error` (the card has the desk's
+  words); `dest` has no `#sent`.
+- Adding JSON to `/send`'s route would have made the client daemon's own
+  link errors there JSON (`writeLinkError` chose by the route's types).
+  It now answers text on any route with the compose class, so the
+  daemon's answers are as before; that is the one change outside
+  `internal/web` (`internal/client/proxy.go`).
+- Expired index entries are also dropped from memory, at check time and
+  in Prune; they block nothing either way.
+- A fresh reservation whose write fails adds no entry, even when the
+  failure came after the rename (the record is then on disk with no
+  result, reads as may-have-been-sent, and enters the index at the next
+  open).
+- The deadlines are set in the route's own handler inside the phone's
+  mux, so a request the mux only redirects gets none.
+
+**Which test holds what.**
+
+- Section 1, both cancellations, through a real engine on fakegmi:
+  `TestSendOutlivesItsRequest`.
+- The settle table at the log (every row, closed refusing a later
+  `reserve`, an unreadable record, a failed write):
+  `TestSendLogSettle`; over the phone listener, with the late POST
+  refused on the phone and the desk, the 503, no send and no outbox
+  read: `TestPhoneSettle`.
+- The JSON table, every row, and the desk's and a phone's non-JSON
+  answers unchanged: `TestPhoneSendJSON`; the client daemon's text
+  errors on `/send`: `internal/client`'s hostile case "//evil Location".
+- Duplicates: A, B, C across a reopen, and an edited B going:
+  `TestSendLogDuplicates`; rejected, closed, unknown, no result, 23 and
+  24 hours, and Prune: `TestSendLogDuplicateBlockers`; one of many at
+  once: `TestSendLogDuplicateRace`; the desk's words, "at" and
+  "yesterday at": `TestSendDuplicateWords`.
+- Section 6, over HTTP/1.1 and HTTP/2 with 300 ms limits (a trickled
+  upload, a trickled send, a send whose gmi outlasts the write limit,
+  and a trickled settle cut off): `TestPhoneLongRouteDeadlines`.
+- Section 7: `TestListenerRoutes` (the three sets, the exclusions),
+  `TestPhoneNavigationAndHead` (the compose GETs are pages, the
+  thumbnail takes no HEAD), `TestRouteTable` (JSON on a form's route is
+  `/send`'s alone; the outbox on loopback, the link and the phone),
+  `TestPhoneComposePages`, `TestPhoneOutboxThumbnail` (an image load
+  only: document, no destination and a launch refused, HEAD 405).

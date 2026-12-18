@@ -32,13 +32,22 @@ const (
 	sendNoCopy   = "accepted-no-local-copy"
 	sendRejected = "rejected" // provably never reached Gmail: the id is free again
 	sendUnknown  = "unknown"  // gmi ran and failed without proving either way
+	// sendClosed: settled (POST /send/settle) with nothing sent under the
+	// id, and nothing ever will be. reserve treats it as a found record,
+	// never as free.
+	sendClosed = "closed"
 )
+
+// dupWindow is how long a message identical to one sent, or that may have
+// been, is refused (docs/phone-compose.md, section 5).
+const dupWindow = 24 * time.Hour
 
 // sendRecord is one draft id's file in the send log.
 type sendRecord struct {
 	ID       string    `json:"id"` // the Message-ID, which is the draft id
 	Account  string    `json:"account"`
-	Hash     string    `json:"hash"` // outgoing.hash
+	Hash     string    `json:"hash"`              // outgoing.hash
+	Content  string    `json:"content,omitempty"` // outgoing.content, the duplicate index's key; "" matches nothing
 	Reserved time.Time `json:"reserved"`
 	// Submitted is the last submit of this id, first or replayed: the one
 	// clock retention runs on, as compose.js's idAt does.
@@ -65,6 +74,11 @@ type SendLog struct {
 	// pinned are replays whose refresh write failed, by id, with the
 	// submit time to write: Prune keeps them and retries the write.
 	pinned map[string]time.Time
+	// dups is the duplicate index under files: content -> id -> Reserved,
+	// for each record with a content that isn't rejected or closed and
+	// was reserved within dupWindow (expiry is judged at check time). Built
+	// at open and kept by the log's own writes.
+	dups map[string]map[string]time.Time
 	// beforeRemove runs between Prune's check and its removal; writeErr
 	// fails write before it touches the disk, syncErr after the rename.
 	// Tests only.
@@ -84,9 +98,83 @@ func OpenSendLog(dir string) (*SendLog, error) {
 	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
-	l := &SendLog{dir: dir, now: time.Now, inFlight: map[string]bool{}, pinned: map[string]time.Time{}}
+	l := &SendLog{dir: dir, now: time.Now, inFlight: map[string]bool{}, pinned: map[string]time.Time{}, dups: map[string]map[string]time.Time{}}
 	l.Prune()
+	l.buildIndex()
 	return l, nil
+}
+
+// buildIndex fills the duplicate index from the records on disk.
+func (l *SendLog) buildIndex() {
+	entries, err := os.ReadDir(l.dir)
+	if err != nil {
+		log.Printf("send log index: %v", err)
+		return
+	}
+	l.files.Lock()
+	defer l.files.Unlock()
+	now := l.now()
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		var rec sendRecord
+		b, err := os.ReadFile(filepath.Join(l.dir, name))
+		if err != nil || json.Unmarshal(b, &rec) != nil || filepath.Base(l.path(rec.ID)) != name {
+			continue
+		}
+		if now.Sub(rec.Reserved) < dupWindow {
+			l.index(rec)
+		}
+	}
+}
+
+// index adds rec to the duplicate index, or takes its id out when it is
+// rejected or closed. files is held.
+func (l *SendLog) index(rec sendRecord) {
+	if rec.Content == "" {
+		return
+	}
+	if rec.Result == sendRejected || rec.Result == sendClosed {
+		l.unindex(rec)
+		return
+	}
+	ids := l.dups[rec.Content]
+	if ids == nil {
+		ids = map[string]time.Time{}
+		l.dups[rec.Content] = ids
+	}
+	ids[rec.ID] = rec.Reserved
+}
+
+// unindex takes rec's id, and only its, out of the index. files is held.
+func (l *SendLog) unindex(rec sendRecord) {
+	if ids := l.dups[rec.Content]; ids != nil {
+		delete(ids, rec.ID)
+		if len(ids) == 0 {
+			delete(l.dups, rec.Content)
+		}
+	}
+}
+
+// duplicate is the earliest reservation of another id with content within
+// dupWindow of now, dropping the entries it finds expired. files is held.
+func (l *SendLog) duplicate(content, id string, now time.Time) (time.Time, bool) {
+	var at time.Time
+	found := false
+	for other, reserved := range l.dups[content] {
+		switch {
+		case now.Sub(reserved) >= dupWindow:
+			delete(l.dups[content], other)
+		case other != id && (!found || reserved.Before(at)):
+			at, found = reserved, true
+		}
+	}
+	if len(l.dups[content]) == 0 {
+		delete(l.dups, content)
+	}
+	return at, found
 }
 
 // privateDir makes dir, or makes the one there, 0700.
@@ -119,13 +207,23 @@ func syncDir(dir string) error {
 
 var errInFlight = errors.New("send in flight")
 
+// errDuplicate refuses a fresh reservation: another id with the same
+// content and account was reserved at At, within dupWindow, and isn't
+// rejected or closed. Nothing was written for the refused id.
+type errDuplicate struct{ At time.Time }
+
+func (e *errDuplicate) Error() string { return "an identical message was sent, or may have been" }
+
 // reserve takes the draft id's lock and returns its record, if any. With
-// no record, or a rejected one, it writes a reservation for (account, hash)
-// first and fresh is true: the caller may send, and must end with record.
-// Otherwise it refreshes the record's Submitted, and the caller answers
-// from the record and must release. The error is errInFlight when another
-// request holds the id.
-func (l *SendLog) reserve(id, account, hash string) (rec sendRecord, fresh bool, err error) {
+// no record, or a rejected one, it writes a reservation for (account, hash,
+// content) first and fresh is true: the caller may send, and must end with
+// record. Otherwise it refreshes the record's Submitted, and the caller
+// answers from the record and must release. The error is errInFlight when
+// another request holds the id, and *errDuplicate when the content (not
+// "") matches another id's in the index: the check and the reservation
+// are one step under files, so two fresh ids with the same content can't
+// both pass.
+func (l *SendLog) reserve(id, account, hash, content string) (rec sendRecord, fresh bool, err error) {
 	l.mu.Lock()
 	if l.inFlight[id] {
 		l.mu.Unlock()
@@ -164,12 +262,79 @@ func (l *SendLog) reserve(id, account, hash string) (rec sendRecord, fresh bool,
 		}
 		return old, false, nil
 	}
-	rec = sendRecord{ID: id, Account: account, Hash: hash, Reserved: now, Submitted: now}
+	if content != "" {
+		if at, dup := l.duplicate(content, id, now); dup {
+			l.release(id)
+			return rec, false, &errDuplicate{At: at}
+		}
+	}
+	rec = sendRecord{ID: id, Account: account, Hash: hash, Content: content, Reserved: now, Submitted: now}
 	if err := l.write(rec); err != nil {
 		l.release(id)
 		return rec, false, err
 	}
+	l.index(rec)
 	return rec, true, nil
+}
+
+// Settle outcomes: what settle found for the id, as POST /send/settle
+// answers it (docs/phone-compose.md, section 2).
+const (
+	settleSending = "sending"
+	settleChanged = "changed"
+	settleSent    = "sent"
+	settleNoCopy  = "sent-no-copy"
+	settleMaybe   = "maybe"
+	settleClosed  = "closed"
+	settleNotSent = "not-sent"
+)
+
+// settle decides id for (account, hash) without sending: under the id's
+// lock and files, the step reserve takes. An id with no record, or a
+// rejected one, is written closed and answered not-sent; any other record
+// is answered as it stands, and one that may have gone out with another
+// account or hash is changed. files is held only for the one read and
+// write, and mu is never taken while it is wanted.
+func (l *SendLog) settle(id, account, hash string) (rec sendRecord, state string, err error) {
+	l.mu.Lock()
+	if l.inFlight[id] {
+		l.mu.Unlock()
+		return rec, settleSending, nil
+	}
+	l.inFlight[id] = true
+	l.mu.Unlock()
+	defer l.release(id)
+
+	l.files.Lock()
+	defer l.files.Unlock()
+	old, found, err := l.read(id)
+	if err != nil {
+		return rec, "", err
+	}
+	if found {
+		switch {
+		case old.Result == sendClosed:
+			return old, settleClosed, nil
+		case old.Result == sendRejected:
+		case old.Account != account || old.Hash != hash:
+			return old, settleChanged, nil
+		case old.Result == sendAccepted:
+			return old, settleSent, nil
+		case old.Result == sendNoCopy:
+			return old, settleNoCopy, nil
+		default: // unknown, or a reservation with no result
+			return old, settleMaybe, nil
+		}
+	}
+	now := l.now().UTC()
+	rec = sendRecord{ID: id, Account: account, Hash: hash, Reserved: now, Submitted: now, Result: sendClosed, Done: now}
+	if err := l.write(rec); err != nil {
+		return rec, "", err
+	}
+	if found {
+		l.unindex(old)
+	}
+	return rec, settleNotSent, nil
 }
 
 // record writes rec's result over its reservation and releases the id.
@@ -180,9 +345,11 @@ func (l *SendLog) record(rec sendRecord, result, dest string) {
 	rec.Result, rec.Dest, rec.Done = result, dest, l.now().UTC()
 	if err := l.write(rec); err != nil {
 		// The reservation stands: the id now reads as unknown, which errs
-		// toward never sending twice.
+		// toward never sending twice, and keeps its place in the index.
 		log.Printf("send log %s: %v", rec.ID, err)
+		return
 	}
+	l.index(rec)
 }
 
 func (l *SendLog) release(id string) {
@@ -275,6 +442,12 @@ func (l *SendLog) Prune() {
 	for _, e := range entries {
 		l.pruneOne(e.Name(), now)
 	}
+	// Expired entries block nothing; dropping them only bounds the memory.
+	l.files.Lock()
+	for content := range l.dups {
+		l.duplicate(content, "", now)
+	}
+	l.files.Unlock()
 }
 
 // retryPinned writes the refreshes that failed, unpinning each that lands.
@@ -313,6 +486,7 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return
 	}
+	var rec sendRecord
 	switch {
 	case strings.HasPrefix(name, ".tmp-"):
 		if now.Sub(fi.ModTime()) < time.Hour {
@@ -320,7 +494,6 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 		}
 	case strings.HasSuffix(name, ".json"):
 		at := fi.ModTime()
-		var rec sendRecord
 		if b, err := os.ReadFile(p); err == nil && json.Unmarshal(b, &rec) == nil {
 			l.mu.Lock()
 			_, pinned := l.pinned[rec.ID]
@@ -345,5 +518,7 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 	if l.beforeRemove != nil {
 		l.beforeRemove(p)
 	}
-	os.Remove(p)
+	if os.Remove(p) == nil && rec.Content != "" && filepath.Base(l.path(rec.ID)) == name {
+		l.unindex(rec)
+	}
 }

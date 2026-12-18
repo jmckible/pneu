@@ -116,7 +116,8 @@ func doPhone(h http.Handler, method, target, body string, mods ...func(*http.Req
 
 // The listeners' route sets, each pinned by name (docs/phone.md, "As
 // built: step 3b"). Loopback's and the peer's are what they were before
-// mail came to the phone; the phone's is each route chosen for it.
+// mail came to the phone, and the send's settle; the phone's is each route
+// chosen for it, compose's by docs/phone-compose.md.
 var (
 	loopbackServes = []string{
 		"GET /open", "GET /static/", "GET /events", "GET /theme.css",
@@ -125,7 +126,7 @@ var (
 		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
 		"GET /img/{account}/{gen}/{n}", "POST /img/{account}/{msgid}", "GET /avatar/{account}/{hash}",
 		"POST /tag", "POST /sync", "GET /status",
-		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send",
+		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send", "POST /send/settle",
 		"POST /outbox/{draft}", "GET /outbox/{draft}", "POST /outbox/{draft}/discard", "GET /outbox/{draft}/{id}", "GET /addresses",
 		"GET /unsubscribe/{account}/{msgid}", "GET /unsubscribe-result/{token}", "POST /unsubscribe",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
@@ -138,7 +139,7 @@ var (
 		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
 		"GET /img/{account}/{gen}/{n}", "POST /img/{account}/{msgid}", "GET /avatar/{account}/{hash}",
 		"POST /tag", "POST /sync", "GET /status",
-		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send",
+		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send", "POST /send/settle",
 		"POST /outbox/{draft}", "GET /outbox/{draft}", "POST /outbox/{draft}/discard", "GET /outbox/{draft}/{id}", "GET /addresses",
 		"GET /unsubscribe/{account}/{msgid}", "GET /unsubscribe-result/{token}", "POST /unsubscribe",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
@@ -152,6 +153,8 @@ var (
 		"GET /part/{account}/{msgid}/{n}", "GET /part/{account}/{msgid}/{n}/zip",
 		"GET /img/{account}/{gen}/{n}", "POST /img/{account}/{msgid}", "GET /avatar/{account}/{hash}",
 		"POST /tag", "POST /sync",
+		"GET /reply/{account}/{msgid}", "GET /compose", "POST /send", "POST /send/settle",
+		"POST /outbox/{draft}", "GET /outbox/{draft}", "POST /outbox/{draft}/discard", "GET /outbox/{draft}/{id}", "GET /addresses",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull",
 		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png", "GET /phone/launch.png",
@@ -255,12 +258,12 @@ func TestListenerRoutes(t *testing.T) {
 			t.Errorf("%s %s on the phone: class %q", rt.Method, rt.Pattern, p)
 		}
 	}
-	for _, p := range []string{"/theme.css", "/open?nonce=x", "/status", "/compose", "/outbox/0123456789abcdef0123456789abcdef", "/gmail/personal/0001", "/peer/hello", "/client/link", "/sw.js"} {
+	for _, p := range []string{"/theme.css", "/open?nonce=x", "/status", "/gmail/personal/0001", "/unsubscribe/personal/x", "/unsubscribe-result/x", "/peer/hello", "/client/link", "/sw.js"} {
 		if w := doPhone(h, "GET", p, "", withPhoneCookie(phoneToken)); w.Code != http.StatusNotFound {
 			t.Errorf("phone GET %s: %d", p, w.Code)
 		}
 	}
-	for _, p := range []string{"/send", "/outbox/0123456789abcdef0123456789abcdef", "/outbox/0123456789abcdef0123456789abcdef/discard", "/unsubscribe", "/accounts/personal/reauth", "/accounts/personal/reauth/cancel"} {
+	for _, p := range []string{"/unsubscribe", "/accounts/personal/reauth", "/accounts/personal/reauth/cancel"} {
 		if w := doPhone(h, "POST", p, "", withPhoneCookie(phoneToken)); w.Code != http.StatusNotFound {
 			t.Errorf("phone POST %s: %d", p, w.Code)
 		}

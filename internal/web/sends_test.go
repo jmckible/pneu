@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -192,7 +193,7 @@ func TestSendLogFiles(t *testing.T) {
 		t.Errorf("dir mode %v", fi.Mode().Perm())
 	}
 	id := "<0123456789abcdef0123456789abcdef@pneu.test>"
-	rec, fresh, err := l.reserve(id, "personal", "h1")
+	rec, fresh, err := l.reserve(id, "personal", "h1", "")
 	if err != nil || !fresh {
 		t.Fatalf("reserve: %v %v", fresh, err)
 	}
@@ -209,7 +210,7 @@ func TestSendLogFiles(t *testing.T) {
 	if err := os.WriteFile(l.path(id), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := l.reserve(id, "personal", "h1"); err == nil {
+	if _, _, err := l.reserve(id, "personal", "h1", ""); err == nil {
 		t.Error("reserved over an unreadable record")
 	}
 	// A symlink where the directory should be is refused.
@@ -234,7 +235,7 @@ func TestSendLogPrune(t *testing.T) {
 	}
 	for id, age := range ids {
 		l.now = func() time.Time { return now.Add(-age) }
-		if _, _, err := l.reserve(id, "personal", "h"); err != nil {
+		if _, _, err := l.reserve(id, "personal", "h", ""); err != nil {
 			t.Fatal(err)
 		}
 		l.release(id)
@@ -261,7 +262,7 @@ func TestSendLogPrune(t *testing.T) {
 	}
 	// reserve prunes on its way past once a day.
 	l.now = func() time.Time { return now.Add(SendKeep + 2*time.Hour) }
-	if _, _, err := l.reserve("<00000000000000000000000000000004@pneu.test>", "personal", "h"); err != nil {
+	if _, _, err := l.reserve("<00000000000000000000000000000004@pneu.test>", "personal", "h", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, _ := l.read("<00000000000000000000000000000002@pneu.test>"); found {
@@ -279,7 +280,7 @@ func TestSendLogPruneRace(t *testing.T) {
 	id := "<00000000000000000000000000000009@pneu.test>"
 	now := time.Now()
 	l.now = func() time.Time { return now.Add(-SendKeep - time.Hour) }
-	rec, _, err := l.reserve(id, "personal", "h")
+	rec, _, err := l.reserve(id, "personal", "h", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestSendLogPruneRace(t *testing.T) {
 	done := make(chan bool)
 	l.beforeRemove = func(string) {
 		go func() {
-			_, fresh, err := l.reserve(id, "personal", "h2")
+			_, fresh, err := l.reserve(id, "personal", "h2", "")
 			done <- fresh && err == nil
 		}()
 		select {
@@ -318,10 +319,10 @@ func TestSendLogReplayRefreshes(t *testing.T) {
 	id := "<0000000000000000000000000000000a@pneu.test>"
 	now := time.Now()
 	l.now = func() time.Time { return now.Add(-SendKeep + time.Hour) }
-	rec, _, _ := l.reserve(id, "personal", "h")
+	rec, _, _ := l.reserve(id, "personal", "h", "")
 	l.record(rec, sendUnknown, "")
 	l.now = func() time.Time { return now }
-	if _, fresh, err := l.reserve(id, "personal", "h"); fresh || err != nil {
+	if _, fresh, err := l.reserve(id, "personal", "h", ""); fresh || err != nil {
 		t.Fatalf("replay: fresh %v %v", fresh, err)
 	}
 	l.release(id)
@@ -343,12 +344,12 @@ func TestSendLogRefreshFailure(t *testing.T) {
 	id := "<0000000000000000000000000000000b@pneu.test>"
 	now := time.Now()
 	l.now = func() time.Time { return now.Add(-SendKeep + time.Hour) }
-	rec, _, _ := l.reserve(id, "personal", "h")
+	rec, _, _ := l.reserve(id, "personal", "h", "")
 	l.record(rec, sendUnknown, "")
 
 	l.now = func() time.Time { return now }
 	l.writeErr = func(sendRecord) error { return errors.New("no space left on device") }
-	got, fresh, err := l.reserve(id, "personal", "h")
+	got, fresh, err := l.reserve(id, "personal", "h", "")
 	if fresh || err != nil || got.Result != sendUnknown {
 		t.Fatalf("replay: %+v fresh %v %v", got, fresh, err)
 	}
@@ -382,12 +383,12 @@ func TestSendLogRefreshSyncFailure(t *testing.T) {
 	id := "<0000000000000000000000000000000c@pneu.test>"
 	now := time.Now()
 	l.now = func() time.Time { return now.Add(-SendKeep + time.Hour) }
-	rec, _, _ := l.reserve(id, "personal", "h")
+	rec, _, _ := l.reserve(id, "personal", "h", "")
 	l.record(rec, sendUnknown, "")
 
 	l.now = func() time.Time { return now }
 	l.syncErr = func() error { return errors.New("input/output error") }
-	if _, fresh, err := l.reserve(id, "personal", "h"); fresh || err != nil {
+	if _, fresh, err := l.reserve(id, "personal", "h", ""); fresh || err != nil {
 		t.Fatalf("replay: fresh %v %v", fresh, err)
 	}
 	l.release(id)
@@ -409,5 +410,288 @@ func TestSendLogRefreshSyncFailure(t *testing.T) {
 	l.Prune()
 	if writes == 0 || len(l.pinned) != 0 {
 		t.Errorf("writes %d pinned %v", writes, l.pinned)
+	}
+}
+
+// testID is the nth draft id of a log test.
+func testID(n int) string { return fmt.Sprintf("<%032x@pneu.test>", n) }
+
+// A message identical to one sent, or that may have been, is refused for
+// 24 hours (docs/phone-compose.md, section 5): A sent, B the same content
+// refused, C refused too with A as its blocker (B, refused, wrote nothing
+// and blocks nothing), across a reopen of the log; past A's 24 hours both
+// go. A refused id stays free: edited, it may go.
+func TestSendLogDuplicates(t *testing.T) {
+	dir := t.TempDir()
+	l, err := OpenSendLog(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	now := start
+	l.now = func() time.Time { return now }
+	a, b, c := testID(1), testID(2), testID(3)
+	rec, fresh, err := l.reserve(a, "personal", "ha", "same")
+	if err != nil || !fresh {
+		t.Fatalf("A: %v %v", fresh, err)
+	}
+	l.record(rec, sendAccepted, "/")
+	refused := func(l *SendLog, id, hash string) {
+		t.Helper()
+		_, fresh, err := l.reserve(id, "personal", hash, "same")
+		var dup *errDuplicate
+		if fresh || !errors.As(err, &dup) || !dup.At.Equal(start.UTC()) {
+			t.Fatalf("%s: fresh %v, %v", id, fresh, err)
+		}
+		if _, found, _ := l.read(id); found {
+			t.Fatalf("%s: a refused id wrote a record", id)
+		}
+		if l.inFlight[id] {
+			t.Fatalf("%s: a refused id kept its lock", id)
+		}
+	}
+	now = start.Add(time.Hour)
+	refused(l, b, "hb")
+	now = start.Add(2 * time.Hour)
+	refused(l, c, "hc")
+	refused(l, b, "hb") // unchanged, refused again
+
+	// A new process on the same log builds the same index from disk.
+	l2, err := OpenSendLog(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2.now = func() time.Time { return now }
+	refused(l2, b, "hb")
+	refused(l2, c, "hc")
+
+	// Edited, B is another message and goes.
+	if _, fresh, err := l2.reserve(b, "personal", "hb2", "edited"); err != nil || !fresh {
+		t.Fatalf("edited B: %v %v", fresh, err)
+	}
+	l2.release(b)
+	// Past A's 24 hours, C goes: B never became a blocker.
+	now = start.Add(dupWindow)
+	if _, fresh, err := l2.reserve(c, "personal", "hc", "same"); err != nil || !fresh {
+		t.Fatalf("C past A's 24 hours: %v %v", fresh, err)
+	}
+	l2.release(c)
+	// And C, reserved now, blocks the next one in its turn, after a reopen.
+	l3, err := OpenSendLog(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l3.now = func() time.Time { return now.Add(time.Minute) }
+	_, _, err = l3.reserve(testID(4), "personal", "hd", "same")
+	var dup *errDuplicate
+	if !errors.As(err, &dup) || !dup.At.Equal(now.UTC()) {
+		t.Fatalf("D behind C: %v", err)
+	}
+	// No content (a mailto unsubscribe, a record from before) is never matched.
+	for _, id := range []string{testID(5), testID(6)} {
+		if _, fresh, err := l3.reserve(id, "personal", id, ""); err != nil || !fresh {
+			t.Fatalf("no content %s: %v %v", id, fresh, err)
+		}
+	}
+}
+
+// What blocks and what doesn't: a rejected A, or one closed by a settle,
+// blocks nothing (now or after a reopen); an unknown A, or a reservation
+// with no result, does; an A past 24 hours doesn't; Prune takes out only
+// the ids it deletes.
+func TestSendLogDuplicateBlockers(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		result string // "" leaves the reservation; "closed" settles a rejected one
+		age    time.Duration
+		blocks bool
+	}{
+		{"rejected", sendRejected, 0, false},
+		{"closed", sendClosed, 0, false},
+		{"unknown", sendUnknown, 0, true},
+		{"no result", "", 0, true},
+		{"no local copy", sendNoCopy, 0, true},
+		{"accepted, 23h", sendAccepted, 23 * time.Hour, true},
+		{"accepted, 24h", sendAccepted, dupWindow, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			l, err := OpenSendLog(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			l.now = func() time.Time { return start }
+			rec, _, err := l.reserve(testID(1), "personal", "h", "same")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch c.result {
+			case "":
+				l.release(rec.ID)
+			case sendClosed:
+				l.record(rec, sendRejected, "")
+				if _, state, err := l.settle(rec.ID, "personal", "h"); state != settleNotSent || err != nil {
+					t.Fatalf("settle: %q %v", state, err)
+				}
+			default:
+				l.record(rec, c.result, "/")
+			}
+			l.now = func() time.Time { return start.Add(c.age) }
+			for _, log := range []string{"open", "reopened"} {
+				if log == "reopened" {
+					if l, err = OpenSendLog(dir); err != nil {
+						t.Fatal(err)
+					}
+					l.now = func() time.Time { return start.Add(c.age) }
+				}
+				_, fresh, err := l.reserve(testID(2), "personal", "h2", "same")
+				if blocked := errors.As(err, new(*errDuplicate)); blocked != c.blocks || fresh == c.blocks {
+					t.Errorf("%s: blocked %v (want %v), fresh %v, %v", log, blocked, c.blocks, fresh, err)
+				}
+				if fresh {
+					l.record(sendRecord{ID: testID(2), Account: "personal", Hash: "h2", Content: "same"}, sendRejected, "")
+				}
+			}
+		})
+	}
+
+	// Prune deletes a record past SendKeep and its entry with it, never
+	// another id's.
+	l, err := OpenSendLog(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	l.now = func() time.Time { return now.Add(-SendKeep - time.Hour) }
+	old, _, _ := l.reserve(testID(1), "personal", "h", "x")
+	l.record(old, sendAccepted, "/")
+	l.now = func() time.Time { return now }
+	young, _, _ := l.reserve(testID(2), "personal", "h", "y")
+	l.record(young, sendAccepted, "/")
+	l.dups["x"][testID(1)] = now // as if it were young: only the delete takes it out
+	l.Prune()
+	if _, ok := l.dups["x"]; ok {
+		t.Error("a pruned record kept its entry")
+	}
+	if _, ok := l.dups["y"][testID(2)]; !ok {
+		t.Error("Prune took another id's entry")
+	}
+}
+
+// The check and the reservation are one step: of many fresh ids with the
+// same content at once, one is reserved.
+func TestSendLogDuplicateRace(t *testing.T) {
+	l, err := OpenSendLog(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 16
+	var wg sync.WaitGroup
+	results := make(chan bool, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, fresh, err := l.reserve(testID(100+i), "personal", "h", "same")
+			if err != nil && !errors.As(err, new(*errDuplicate)) {
+				t.Error(err)
+			}
+			results <- fresh
+		}()
+	}
+	wg.Wait()
+	close(results)
+	fresh := 0
+	for f := range results {
+		if f {
+			fresh++
+		}
+	}
+	if fresh != 1 {
+		t.Errorf("%d reserved", fresh)
+	}
+}
+
+// Settling answers every row of docs/phone-compose.md's table from the
+// record as it stands, never by sending; an id with nothing sent under it
+// (no record, or a rejected one) is written closed, which reserve then
+// treats as a found record, never free.
+func TestSendLogSettle(t *testing.T) {
+	l, err := OpenSendLog(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := 0
+	reserved := func(result string) string {
+		id++
+		rec, fresh, err := l.reserve(testID(id), "personal", "h", "")
+		if err != nil || !fresh {
+			t.Fatal(fresh, err)
+		}
+		switch result {
+		case "in flight":
+		case "":
+			l.release(rec.ID)
+		default:
+			l.record(rec, result, "/t/personal/0001")
+		}
+		return rec.ID
+	}
+	cases := []struct {
+		name, id, account, hash, want, dest string
+	}{
+		{"in flight", reserved("in flight"), "personal", "h", settleSending, ""},
+		{"another hash", reserved(sendAccepted), "personal", "h2", settleChanged, ""},
+		{"another account", reserved(sendUnknown), "work", "h", settleChanged, ""},
+		{"accepted", reserved(sendAccepted), "personal", "h", settleSent, "/t/personal/0001"},
+		{"no local copy", reserved(sendNoCopy), "personal", "h", settleNoCopy, ""},
+		{"unknown", reserved(sendUnknown), "personal", "h", settleMaybe, ""},
+		{"no result", reserved(""), "personal", "h", settleMaybe, ""},
+		{"nothing", testID(99), "personal", "h", settleNotSent, ""},
+		{"rejected", reserved(sendRejected), "personal", "h", settleNotSent, ""},
+		{"rejected, another hash", reserved(sendRejected), "personal", "h2", settleNotSent, ""},
+	}
+	for _, c := range cases {
+		rec, state, err := l.settle(c.id, c.account, c.hash)
+		if err != nil || state != c.want || (c.want == settleSent && rec.Dest != c.dest) {
+			t.Errorf("%s: %q %+v %v", c.name, state, rec, err)
+		}
+		if c.want != settleNotSent {
+			continue
+		}
+		disk, found, _ := l.read(c.id)
+		if !found || disk.Result != sendClosed || disk.Submitted.IsZero() {
+			t.Errorf("%s: not closed: %+v", c.name, disk)
+		}
+		// Settled again, closed, whatever the hash.
+		if _, state, _ := l.settle(c.id, c.account, "h3"); state != settleClosed {
+			t.Errorf("%s: settled twice: %q", c.name, state)
+		}
+		// A late send of the id finds it closed, never free.
+		got, fresh, err := l.reserve(c.id, c.account, c.hash, "")
+		if fresh || err != nil || got.Result != sendClosed {
+			t.Errorf("%s: reserve after the settle: %+v %v %v", c.name, got, fresh, err)
+		}
+		l.release(c.id)
+	}
+	if l.inFlight[cases[0].id] != true || len(l.inFlight) != 1 {
+		t.Errorf("settle left locks: %v", l.inFlight)
+	}
+	// A record nobody can read is no answer, and is left as it was.
+	bad := testID(200)
+	if err := os.WriteFile(l.path(bad), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.settle(bad, "personal", "h"); err == nil {
+		t.Error("settled over an unreadable record")
+	}
+	if b, _ := os.ReadFile(l.path(bad)); string(b) != "{" {
+		t.Error("an unreadable record was written over")
+	}
+	// A closed record can't be written: no answer, and the id stays free.
+	l.writeErr = func(sendRecord) error { return errors.New("no space left on device") }
+	if _, _, err := l.settle(testID(201), "personal", "h"); err == nil {
+		t.Error("not-sent without a closed record")
 	}
 }

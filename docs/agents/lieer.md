@@ -75,6 +75,27 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   account, message and mailto. Known limit: httplib2 (lieer's transport)
   resends a POST whose connection dropped, so one `gmi send` can send
   twice; that is lieer's, not patched here.
+- `closed` is a fifth result (docs/phone-compose.md, section 2): nothing
+  was sent under the id and nothing ever will be. Only `POST
+  /send/settle` writes it, for an id with no record or a rejected one,
+  under the id's lock and `files`, the step `reserve` takes; `reserve`
+  treats it as a found record, never free, and `/send` answers it 409
+  (`msgClosed`). Settle never sends, never loads the outbox, holds
+  `files` only for its one read and write, and answers an unreadable log
+  503, never `not-sent`; the id it answers `not-sent` with is
+  `newMessageID`'s. Every record but a mailto unsubscribe's carries
+  `content` (`outgoing.content`, beside an unchanged `hash`: the
+  account, recipients, subject, references, body and files, not the
+  Message-ID). The log keeps in memory content → (id, reserved) for each
+  record with a content that isn't rejected or closed, built at open
+  (entries reserved 24 hours ago or more skipped), kept by the log's own
+  writes (a fresh reservation adds its id, a rejected or closed one takes
+  out only its own, Prune only the ids it deletes) and expired by
+  `Reserved` at check time. `reserve` checks it for a fresh reservation
+  only, under `files`, as one step with the reservation: another id with
+  the same content reserved within 24 hours refuses it (`errDuplicate`)
+  and nothing is written for the refused id, which stays free. Lock
+  order is `files` then `mu`; nothing takes `files` holding `mu`.
 - A draft's files wait in the outbox (`$XDG_STATE_HOME/pneu/outbox/`,
   docs/compose-files.md). Nothing about them but the manifest's shape is
   checked before the reservation, so a repeat is answered from the record

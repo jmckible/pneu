@@ -244,7 +244,7 @@ func (s *Server) sendUnsub(ctx context.Context, a unsubAction) unsubResult {
 		return fail("bad-message")
 	}
 	id := unsubSendID(a)
-	rec, fresh, err := s.Sends.reserve(id, acct.Name, id)
+	rec, fresh, err := s.Sends.reserve(id, acct.Name, id, "") // no content: never a duplicate
 	switch {
 	case errors.Is(err, errInFlight):
 		return fail("duplicate")

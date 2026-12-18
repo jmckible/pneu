@@ -219,10 +219,13 @@ func (d *Daemon) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 // writeLinkError is a local answer through the middleware's writer (data
 // class, the route's cache rule): JSON on a mutation whose route answers
-// JSON, text/plain otherwise (POST /send's errors are text).
+// JSON, text/plain otherwise. A form's route (POST /send) answers text
+// though its table entry allows JSON: that is the phone's fetch alone
+// (docs/phone-compose.md, section 3), and no phone reaches a client.
 func writeLinkError(w http.ResponseWriter, rt *web.Route, r *http.Request, status int, outcome, msg string) {
 	w.Header().Set(LinkHeader, outcome)
-	if r.Method == http.MethodGet || r.Method == http.MethodHead || !slices.Contains(rt.Types[web.PolicyData], "application/json") {
+	_, form := rt.Types[web.PolicyCompose]
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || form || !slices.Contains(rt.Types[web.PolicyData], "application/json") {
 		http.Error(w, msg, status)
 		return
 	}

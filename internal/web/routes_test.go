@@ -319,6 +319,11 @@ func TestRouteTable(t *testing.T) {
 		if _, ok := rt.Types[PolicyCompose]; ok && !slices.Contains([]string{"/compose", "/reply/{account}/{msgid}", "/send"}, rt.Pattern) {
 			t.Errorf("%s: compose class off the form's routes", key)
 		}
+		// JSON on the form's routes is /send's alone, for the phone's fetch
+		// (docs/phone-compose.md, section 3): /compose and /reply don't widen.
+		if _, ok := rt.Types[PolicyCompose]; ok && slices.Contains(rt.Types[PolicyData], "application/json") != (key == "POST /send") {
+			t.Errorf("%s: JSON on a form's route but POST /send's", key)
+		}
 		_, part := rt.Types[PolicyPart]
 		_, pdf := rt.Types[PolicyPDF]
 		if _, ok := rt.Types[PolicyStaticSVG]; ok != (rt.Pattern == "/static/") {
@@ -344,9 +349,10 @@ func TestRouteTable(t *testing.T) {
 			rt.HomeScreen || rt.Local || rt.Location != LocNone || rt.Cache != CacheNoStore || !onClient(&rt) || !onPeer(&rt)) {
 			t.Errorf("%s: image/jpeg under part-sandbox, errors as data, no-store, on the phone and the link, no redirect", key)
 		}
-		// The composer's files are the desk's, as compose is.
-		if strings.HasPrefix(rt.Pattern, "/outbox/") && (onPhone(&rt) || !onClient(&rt) || !onPeer(&rt)) {
-			t.Errorf("%s: the outbox is on loopback and the link, never the phone", key)
+		// The composer's files are where compose is: loopback, the link and
+		// the phone (docs/phone-compose.md, section 7).
+		if strings.HasPrefix(rt.Pattern, "/outbox/") && (!rt.Phone || !onClient(&rt) || !onPeer(&rt) || !onLoopback(&rt)) {
+			t.Errorf("%s: the outbox is on loopback, the link and the phone", key)
 		}
 		if thumbRoute && (len(rt.Types) != 2 || !slices.Equal(rt.Types[PolicyPart], rasterTypes) || rt.Location != LocNone) {
 			t.Errorf("%s: the four raster types under part-sandbox, errors as data, no redirect", key)

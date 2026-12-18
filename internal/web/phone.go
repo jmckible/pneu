@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"time"
 )
 
 // PhoneCookie carries a paired phone's session (docs/phone.md, "Identity"):
@@ -165,7 +167,7 @@ func (s *Server) PhoneHandler(g PhoneGuard) http.Handler { return s.phoneHandler
 // phoneHandler is PhoneHandler over a route table: Routes, or a test's
 // copy of it with a route added (TestPhoneAffirmative).
 func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
-	mux := routeMux(routes, onPhone, func(rt *Route) http.Handler { return routed(rt, rt.Handler(s)) })
+	mux := routeMux(routes, onPhone, func(rt *Route) http.Handler { return routed(rt, phoneDeadlines(rt, rt.Handler(s))) })
 	table := map[string]*Route{}
 	for i := range routes {
 		if rt := &routes[i]; onPhone(rt) {
@@ -249,6 +251,33 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 	})
 }
 
+// phoneLongRoute reports whether rt outlasts the phone listener's own read
+// and write deadlines (30 seconds each): a photo going up over cellular,
+// and a send that waits for the account lock and then gmi. Named, not
+// "any route with a long Wait": /part's zip listing stays at 30 seconds
+// (docs/phone-compose.md, section 6).
+func phoneLongRoute(rt *Route) bool {
+	return rt.Method == http.MethodPost && (rt.Pattern == "/send" || rt.Pattern == "/outbox/{draft}")
+}
+
+// phoneDeadlines gives a phoneLongRoute's request read and write deadlines
+// of its route's Wait from now, before its handler reads the body. A
+// connection that can't take them keeps the listener's, and says so in a
+// fixed category.
+func phoneDeadlines(rt *Route, next http.Handler) http.Handler {
+	if !phoneLongRoute(rt) {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		at := time.Now().Add(rt.Wait)
+		if err := errors.Join(rc.SetReadDeadline(at), rc.SetWriteDeadline(at)); err != nil {
+			log.Printf("phone: %s %s keeps the listener's deadlines: not extended", rt.Method, rt.Pattern)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // phoneSite reports whether r says it came from the phone's own pages:
 // Sec-Fetch-Site same-origin, or none on a GET or HEAD top-level
 // navigation, which is what the user starts (the Home Screen launch, a
@@ -295,13 +324,15 @@ func phoneWorkerCheck(r *http.Request) bool {
 	return !said && workerScript(r)
 }
 
-// phonePageRoute reports whether rt answers an app page or the shell: the
+// phonePageRoute reports whether rt answers an app page, a compose form
+// (GET /compose and /reply, docs/phone-compose.md section 7) or the shell: the
 // only routes a navigation the user started (Sec-Fetch-Site none) may
 // reach. Anything else, a preview that takes a slot and issues a token or
 // a stream, is the page's own fetch, same-origin.
 func phonePageRoute(rt *Route) bool {
 	return rt != nil && rt.Method == http.MethodGet && rt.Location == LocNone &&
-		(slices.Contains(rt.Types[PolicyApp], "text/html") || slices.Contains(rt.Types[PolicyPhoneShell], "text/html"))
+		(slices.Contains(rt.Types[PolicyApp], "text/html") || slices.Contains(rt.Types[PolicyCompose], "text/html") ||
+			slices.Contains(rt.Types[PolicyPhoneShell], "text/html"))
 }
 
 // phoneHead reports whether HEAD may reach rt on the phone. net/http hands

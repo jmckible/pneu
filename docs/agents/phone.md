@@ -90,8 +90,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   phone only by its own `Phone` or `PhoneOnly` flag, each one a choice
   docs/phone.md "As built: step 3b" names with its reason
   (`TestListenerRoutes` pins the three listeners' sets by name; never
-  `/open`, the reauth routes or `/theme.css`; compose and `/send` wait on
-  the phone's send being designed). Both `/img` routes are on it since
+  `/open`, the reauth routes or `/theme.css`; compose, reply, `/send`,
+  `/send/settle`, the outbox and `/addresses` are on it by
+  docs/phone-compose.md, the two compose GETs as pages, `/send` answering
+  JSON only there and only to `Accept: application/json`). Both `/img` routes are on it since
   docs/trackers.md 4d: its mail frames have the desk's one image policy
   on the listener's origin and its pages ask as the desk's do, `GET
   /img` an image load only (no `HEAD`, no `none` navigation; a path not
@@ -155,7 +157,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   record); tube.js's handlers return at once on the phone.
   `/events` there renews the listener's
   write timeout (`Hub.WriteWait`, `web.PhoneWriteWait`) before each
-  write, so only a stalled write ends it. On the phone `/tag` refuses
+  write, so only a stalled write ends it. Exactly `POST /send` and `POST
+  /outbox/{draft}` get read and write deadlines of their route's `Wait`
+  before the body is read (`phoneDeadlines`, `phoneLongRoute`, named,
+  never "any route with a long Wait"; docs/phone-compose.md section 6);
+  every other route keeps the listener's 30 seconds. On the phone `/tag` refuses
   `thread=` and an undo without its id (the page sends the ids it
   rendered, one action one request, and past 500 sends nothing and says
   so: no batching), a `none` navigation reaches only a page or one of

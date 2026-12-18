@@ -48,6 +48,9 @@ const (
 	msgChanged   = "This draft was already sent, or may have been, with different content: check Sent in Gmail."
 	msgSending   = "This message is already being sent."
 	msgTooBig    = "Not sent: the message is over Gmail's 25 MB. Remove a file and send again."
+	// msgClosed: the id was settled (POST /send/settle) with nothing sent
+	// under it, and the send log refuses it for good.
+	msgClosed = "Not sent: this draft was settled; send it again."
 )
 
 // ---- state -----------------------------------------------------------------
@@ -324,17 +327,32 @@ func dropPhoneNotes(line string) string {
 
 // ---- send ------------------------------------------------------------------
 
-// send handles POST /send. The draft id is the form's message_id: minted
-// at render, kept with the draft by compose.js, so a resubmit, or the same
-// draft reopened, is the same send. The send log (SendLog) holds each id's
-// reservation and result, keyed to the hash of what was sent.
-func (s *Server) send(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxSendBody)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
-		return
-	}
-	f := r.PostForm
+// sendAnswer is POST /send's answer on the phone when it asks for JSON,
+// and POST /send/settle's (docs/phone-compose.md, sections 2 and 3).
+type sendAnswer struct {
+	State string `json:"state"`
+	Dest  string `json:"dest,omitempty"`
+	Error string `json:"error,omitempty"`
+	At    int64  `json:"at,omitempty"` // duplicate: the blocker's reservation, Unix seconds
+	ID    string `json:"id,omitempty"` // not-sent from a settle: the draft's id from now on
+}
+
+// sendJSON reports whether r is the phone's fetch of POST /send, which is
+// answered JSON: only on the phone listener and only with Accept
+// application/json. The desk's and a client daemon's answers are the form's.
+func sendJSON(r *http.Request) bool {
+	_, phone := phoneOf(r)
+	return phone && slices.Contains(r.Header.Values("Accept"), "application/json")
+}
+
+// formBody reports whether r's body is declared URL-encoded.
+func formBody(r *http.Request) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mt == "application/x-www-form-urlencoded"
+}
+
+// sendForm is the compose form as posted to /send or /send/settle.
+func (s *Server) sendForm(f url.Values) composePage {
 	data := composePage{
 		Account:    f.Get("account"),
 		To:         f.Get("to"),
@@ -355,65 +373,132 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	if !generatedIDRE.MatchString(data.MessageID) {
 		data.MessageID = ""
 	}
+	return data
+}
+
+// duplicateMsg is the refusal of a message identical to one reserved at
+// at, in the server's zone.
+func (s *Server) duplicateMsg(at time.Time) string {
+	at, now := at.In(time.Local), s.now().In(time.Local)
+	when := "at " + at.Format("15:04")
+	ay, am, ad := at.Date()
+	ny, nm, nd := now.Date()
+	if time.Date(ay, am, ad, 0, 0, 0, 0, time.Local).Before(time.Date(ny, nm, nd, 0, 0, 0, 0, time.Local)) {
+		when = "yesterday " + when
+	}
+	return "Not sent: you sent this message " + when + ", or it may have gone. Change something to send it again."
+}
+
+// send handles POST /send. The draft id is the form's message_id: minted
+// at render, kept with the draft by compose.js, so a resubmit, or the same
+// draft reopened, is the same send. The send log (SendLog) holds each id's
+// reservation and result, keyed to the hash of what was sent, and refuses
+// a fresh id whose content another id sent within dupWindow.
+func (s *Server) send(w http.ResponseWriter, r *http.Request) {
+	_, phone := phoneOf(r)
+	asJSON := sendJSON(r)
+	if phone && !formBody(r) {
+		if asJSON {
+			tagJSON(w, http.StatusUnsupportedMediaType, sendAnswer{State: "refused", Error: "bad form"})
+		} else {
+			http.Error(w, "bad form", http.StatusUnsupportedMediaType)
+		}
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSendBody)
+	if err := r.ParseForm(); err != nil {
+		if asJSON {
+			tagJSON(w, http.StatusBadRequest, sendAnswer{State: "refused", Error: "bad form"})
+		} else {
+			http.Error(w, "bad form", http.StatusBadRequest)
+		}
+		return
+	}
+	data := s.sendForm(r.PostForm)
 	fail := func(status int, msg string) {
 		data.Err = msg
 		s.renderCompose(w, r, status, data)
 	}
+	// reply answers JSON a, or the form with msg.
+	reply := func(status int, a sendAnswer, msg string) {
+		if asJSON {
+			tagJSON(w, status, a)
+			return
+		}
+		fail(status, msg)
+	}
+	// refuse: nothing was looked up, and the page keeps the id it had.
+	refuse := func(status int, msg string) { reply(status, sendAnswer{State: "refused", Error: msg}, msg) }
 	acct, ok := s.byName[data.Account]
 	if !ok {
 		data.Account = ""
 		if len(s.Accounts) > 0 {
 			data.Account = s.Accounts[0].Name
 		}
-		fail(http.StatusBadRequest, "Unknown account.")
+		refuse(http.StatusBadRequest, "Unknown account.")
 		return
 	}
 	if s.readOnly(acct.Name) {
 		// gmi send needs the account's lock, which its first pull holds.
-		fail(http.StatusConflict, readOnlyMsg(acct.Name)+".")
+		refuse(http.StatusConflict, readOnlyMsg(acct.Name)+".")
 		return
 	}
 	if data.MessageID == "" {
+		if phone {
+			// Never silently replaced on the phone: the page's pending id
+			// would name a send that isn't this one.
+			refuse(http.StatusBadRequest, "Bad Message-ID.")
+			return
+		}
 		data.MessageID = newMessageID()
 	}
 	out, err := prepareMessage(data)
 	if err != nil {
-		fail(http.StatusBadRequest, err.Error())
+		refuse(http.StatusBadRequest, err.Error())
 		return
 	}
 	if s.Syncer == nil {
-		fail(http.StatusServiceUnavailable, "Sending is unavailable: no sync engine.")
+		refuse(http.StatusServiceUnavailable, "Sending is unavailable: no sync engine.")
 		return
 	}
 	if s.Sends == nil {
 		// Never a send nothing could deduplicate.
-		fail(http.StatusServiceUnavailable, "Sending is unavailable: no send log.")
+		refuse(http.StatusServiceUnavailable, "Sending is unavailable: no send log.")
 		return
 	}
 	from := s.identity(r.Context(), acct)
 
 	hash := out.hash(acct.Name)
-	rec, fresh, err := s.Sends.reserve(data.MessageID, acct.Name, hash)
+	rec, fresh, err := s.Sends.reserve(data.MessageID, acct.Name, hash, out.content(acct.Name))
+	var dup *errDuplicate
 	switch {
 	case errors.Is(err, errInFlight):
-		fail(http.StatusConflict, msgSending)
+		reply(http.StatusConflict, sendAnswer{State: "sending"}, msgSending)
+		return
+	case errors.As(err, &dup):
+		msg := s.duplicateMsg(dup.At)
+		reply(http.StatusConflict, sendAnswer{State: "duplicate", Error: msg, At: dup.At.Unix()}, msg)
 		return
 	case err != nil:
 		log.Printf("send %s %s: send log: %v", acct.Name, data.MessageID, err)
-		fail(http.StatusInternalServerError, "Not sent: pneu couldn't record the send.")
+		refuse(http.StatusInternalServerError, "Not sent: pneu couldn't record the send.")
 		return
 	case !fresh:
 		// Answered from the record, never by sending.
 		defer s.Sends.release(data.MessageID)
 		switch {
+		case rec.Result == sendClosed:
+			reply(http.StatusConflict, sendAnswer{State: "closed"}, msgClosed)
 		case rec.Hash != hash:
-			fail(http.StatusConflict, msgChanged)
+			reply(http.StatusConflict, sendAnswer{State: "changed", Error: msgChanged}, msgChanged)
+		case rec.Result == sendAccepted && asJSON:
+			tagJSON(w, http.StatusOK, sendAnswer{State: "sent", Dest: rec.Dest})
 		case rec.Result == sendAccepted:
 			http.Redirect(w, r, rec.Dest+sentFragment, http.StatusSeeOther) // resubmit of a sent message
 		case rec.Result == sendNoCopy:
-			fail(http.StatusConflict, msgSentNoCopy)
+			reply(http.StatusConflict, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
 		default: // sendUnknown, or a reservation with no result: the server stopped mid-send
-			fail(http.StatusConflict, msgMaybeSent)
+			reply(http.StatusConflict, sendAnswer{State: "maybe"}, msgMaybeSent)
 		}
 		return
 	}
@@ -422,7 +507,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	// has become of them. gmi hasn't started, so the id is free again.
 	reject := func(status int, msg string) {
 		s.Sends.record(rec, sendRejected, "")
-		fail(status, msg)
+		reply(status, sendAnswer{State: "not-sent", Error: msg}, msg)
 	}
 	if len(out.files) > 0 {
 		if s.Outbox == nil {
@@ -463,22 +548,23 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 			// gmi never started.
 			s.Sends.record(rec, sendRejected, "")
 			w.Header().Set("Retry-After", "10")
-			fail(http.StatusServiceUnavailable, msgBusy)
+			reply(http.StatusServiceUnavailable, sendAnswer{State: "not-sent", Error: msgBusy}, msgBusy)
 		case res.Accepted():
 			// Gmail has it: never resent. Pull so the sent copy shows up.
 			s.Sends.record(rec, sendNoCopy, "")
 			s.dropFiles(data.MessageID)
 			s.Syncer.SyncNow(acct.Name)
-			fail(http.StatusBadGateway, msgSentNoCopy)
+			reply(http.StatusBadGateway, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
 		case res.NotSent():
 			s.Sends.record(rec, sendRejected, "")
-			fail(http.StatusBadGateway, "Not sent: "+err.Error())
+			msg := "Not sent: " + err.Error()
+			reply(http.StatusBadGateway, sendAnswer{State: "not-sent", Error: msg}, msg)
 		default:
 			// gmi got as far as the API call and failed without saying
 			// whether Gmail took it. Pull: a sent copy may turn up in Sent.
 			s.Sends.record(rec, sendUnknown, "")
 			s.Syncer.SyncNow(acct.Name)
-			fail(http.StatusBadGateway, msgMaybeSent)
+			reply(http.StatusBadGateway, sendAnswer{State: "maybe"}, msgMaybeSent)
 		}
 		return
 	}
@@ -499,7 +585,67 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	s.dropFiles(data.MessageID)
 	// The sent copy is in the database now: Sent and the thread show it.
 	s.viewChanged(windowFrom(r), threads)
+	if asJSON {
+		tagJSON(w, http.StatusOK, sendAnswer{State: "sent", Dest: dest})
+		return
+	}
 	http.Redirect(w, r, dest+sentFragment, http.StatusSeeOther)
+}
+
+// settle handles POST /send/settle (docs/phone-compose.md, section 2):
+// the form as /send takes it, prepared as /send prepares it up to the
+// hash, and the send log's answer for that draft as it stands. It never
+// sends and never loads the outbox. An id with nothing sent under it is
+// closed, so a late POST /send of it is refused at its reservation, and
+// the answer carries the id the draft goes on with.
+func (s *Server) settle(w http.ResponseWriter, r *http.Request) {
+	refuse := func(status int, msg string) { tagJSON(w, status, sendAnswer{State: "refused", Error: msg}) }
+	if !formBody(r) {
+		refuse(http.StatusUnsupportedMediaType, "bad form")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSendBody)
+	if err := r.ParseForm(); err != nil {
+		refuse(http.StatusBadRequest, "bad form")
+		return
+	}
+	data := s.sendForm(r.PostForm)
+	acct, ok := s.byName[data.Account]
+	switch {
+	case !ok:
+		refuse(http.StatusBadRequest, "Unknown account.")
+		return
+	case s.readOnly(acct.Name):
+		refuse(http.StatusConflict, readOnlyMsg(acct.Name)+".")
+		return
+	case data.MessageID == "":
+		refuse(http.StatusBadRequest, "Bad Message-ID.")
+		return
+	}
+	out, err := prepareMessage(data)
+	if err != nil {
+		refuse(http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.Sends == nil {
+		refuse(http.StatusServiceUnavailable, "Sending is unavailable: no send log.")
+		return
+	}
+	rec, state, err := s.Sends.settle(data.MessageID, acct.Name, out.hash(acct.Name))
+	if err != nil {
+		// No answer, never not-sent: the page asks again.
+		log.Printf("settle %s %s: send log: %v", acct.Name, data.MessageID, err)
+		refuse(http.StatusServiceUnavailable, "pneu couldn't read the send log.")
+		return
+	}
+	a := sendAnswer{State: state}
+	switch state {
+	case settleSent:
+		a.Dest = rec.Dest
+	case settleNotSent:
+		a.ID = newMessageID()
+	}
+	tagJSON(w, http.StatusOK, a)
 }
 
 // dropFiles clears a sent message's outbox: Gmail has the files.
@@ -608,6 +754,26 @@ func prepareMessage(d composePage) (outgoing, error) {
 func (o outgoing) hash(account string) string {
 	h := sha256.New()
 	fields := []string{account, o.to, o.cc, o.bcc, o.subject, o.inReplyTo, o.refs, o.messageID, o.body}
+	for _, f := range o.files {
+		place := "attachment"
+		if f.inline {
+			place = "inline"
+		}
+		fields = append(fields, f.id, f.name, f.typ, place)
+	}
+	for _, f := range fields {
+		fmt.Fprintf(h, "%d:%s\n", len(f), f)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// content is the duplicate index's key for what goes out from account
+// (docs/phone-compose.md, section 5): hash's fields without the
+// Message-ID, so the same words to the same people from the same account
+// are the same message whatever draft they came from.
+func (o outgoing) content(account string) string {
+	h := sha256.New()
+	fields := []string{"pneu-content", account, o.to, o.cc, o.bcc, o.subject, o.inReplyTo, o.refs, o.body}
 	for _, f := range o.files {
 		place := "attachment"
 		if f.inline {

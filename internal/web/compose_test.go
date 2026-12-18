@@ -110,8 +110,8 @@ func get(t *testing.T, s http.Handler, target string) (int, string) {
 	return w.Code, w.Body.String()
 }
 
-func postSend(s http.Handler, v url.Values) *httptest.ResponseRecorder {
-	return post(s, v, func(r *http.Request) { r.URL.Path = "/send"; r.RequestURI = "/send" })
+func postSend(s http.Handler, v url.Values, mods ...func(*http.Request)) *httptest.ResponseRecorder {
+	return post(s, v, append([]func(*http.Request){func(r *http.Request) { r.URL.Path = "/send"; r.RequestURI = "/send" }}, mods...)...)
 }
 
 func replyForm(t *testing.T, s http.Handler, account, id string, all bool) composeForm {
@@ -912,6 +912,7 @@ func TestSendAcceptedButNoLocalCopy(t *testing.T) {
 	}
 	// A failure before lieer's send line proves nothing went out: "Not sent".
 	v2 := replyForm(t, fx.s, "personal", cabin3, false).values
+	v2.Set("body", "Another reply.\n"+v2.Get("body")) // the same words would be a duplicate of v
 	fx.sync.sendOut = "Traceback (most recent call last):\nValueError: Recipients passed via sendmail(1) arguments"
 	fx.sync.sendErr = errors.New("gmi send [personal]: exit 1: ValueError")
 	if w := postSend(fx.s, v2); w.Code != http.StatusBadGateway || !strings.HasPrefix(parseForm(t, w.Body.String()).err, "Not sent:") {

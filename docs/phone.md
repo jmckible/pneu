@@ -1368,14 +1368,13 @@ phone's handler, and `TestPhoneAffirmative` shows a route added without
   link the sheet and ignores SSE `theme`, so app.css's own
   `prefers-color-scheme` palette applies, and nothing of the desk's
   config reaches the phone.
-- **Compose, reply, `/send`, `/addresses`:** the design doesn't answer two
-  things a send on the phone raises. A send is idempotent on the draft id
-  compose.js keeps in localStorage; whether an installed app's storage
-  survives eviction is device check 2, and a lost id resends. And iOS
-  suspends a backgrounded app with a `POST /send` in flight (up to five
-  minutes): what the phone shows for a send whose page was suspended or
-  killed under it, and how it finds the recorded outcome, is undesigned.
-  There is no entry to compose on the phone either (3c).
+- **Compose, reply, `/send`, `/addresses`:** not here at step 3b, since
+  the design didn't answer two things a send on the phone raises: a lost
+  draft id resends, and iOS suspends an app with a `POST /send` in
+  flight. docs/phone-compose.md answers both and puts them on the phone
+  (its "As built: piece 1": `GET /compose`, `GET /reply/…`, `POST
+  /send`, the new `POST /send/settle`, the four `/outbox` routes and `GET
+  /addresses`).
 - **The unsubscribe preview, result and action:** no control on the phone
   reaches them (the design's list of controls has none), and a mailto
   unsubscribe is a send, with the question above.

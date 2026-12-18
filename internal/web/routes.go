@@ -145,6 +145,9 @@ var (
 	composeTypes = map[Policy][]string{PolicyCompose: {"text/html"}, PolicyData: {"text/plain"}}
 	jsonTypes    = map[Policy][]string{PolicyData: {"application/json", "text/plain"}}
 	partTypes    = map[Policy][]string{PolicyPart: {anyInert}, PolicyPDF: {"application/pdf"}, PolicyData: {"text/plain"}}
+	// POST /send's own: the form's, and JSON to the phone's fetch
+	// (sendJSON), so /compose and /reply don't widen.
+	sendTypes = map[Policy][]string{PolicyCompose: {"text/html"}, PolicyData: {"application/json", "text/plain"}}
 	// An HTML redirect body: http.Redirect writes one for GET.
 	redirectTypes = map[Policy][]string{PolicyApp: {"text/html"}, PolicyData: {"text/plain"}}
 	// The phone's pages, and its gate's (phoneGate).
@@ -176,10 +179,11 @@ func handler(f func(*Server, http.ResponseWriter, *http.Request)) func(*Server) 
 //
 // Not on the phone (docs/phone.md, "As built: step 3b"): /open, whose
 // nonce launch is the desk's; the reauth routes, whose consent ends at the
-// server's own port 8080; compose, reply, /send, /outbox and /addresses, until
-// the phone's send is designed; unsubscribe, /gmail and /status, which no
-// control on the phone reaches; /theme.css, the desk's theme where the
-// phone keeps its own light and dark.
+// server's own port 8080; unsubscribe (a mailto one is a send), /gmail and
+// /status, which no control on the phone reaches; /theme.css, the desk's
+// theme where the phone keeps its own light and dark. Compose, reply,
+// /send, its settle, /outbox and /addresses are on it since
+// docs/phone-compose.md.
 var Routes = []Route{
 	{Method: "GET", Pattern: "/open", Local: true, Types: redirectTypes, Location: LocLocal, Cache: CacheNoStore,
 		Handler: func(s *Server) http.Handler { return http.HandlerFunc(s.Auth.Open) }},
@@ -225,19 +229,28 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/tag", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).tag)},
 	{Method: "POST", Pattern: "/sync", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).syncNow)},
 	{Method: "GET", Pattern: "/status", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).status)},
-	{Method: "GET", Pattern: "/reply/{account}/{msgid}", Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).reply)},
-	{Method: "GET", Pattern: "/compose", Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).compose)},
-	// Answers with the re-rendered form, or a bodiless redirect to the sent message.
-	// SendWait for the account lock, then gmi's own PushTimeout.
-	{Method: "POST", Pattern: "/send", Types: composeTypes, Location: LocLocal, Cache: CacheNoStore, Wait: 5 * time.Minute, Handler: handler((*Server).send)},
+	// Compose, reply, /send and its settle, the outbox and /addresses are
+	// on the phone by docs/phone-compose.md: the phone writes as the desk
+	// does, through the same send log.
+	{Method: "GET", Pattern: "/reply/{account}/{msgid}", Phone: true, Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).reply)},
+	{Method: "GET", Pattern: "/compose", Phone: true, Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).compose)},
+	// Answers with the re-rendered form, or a bodiless redirect to the sent
+	// message; the phone's fetch, JSON (sendJSON). SendWait for the account
+	// lock, then gmi's own PushTimeout. On the phone listener its deadlines
+	// are this Wait (phoneLongRoute).
+	{Method: "POST", Pattern: "/send", Phone: true, Types: sendTypes, Location: LocLocal, Cache: CacheNoStore, Wait: 5 * time.Minute, Handler: handler((*Server).send)},
+	// What the send log holds for a draft as it stands, never a send
+	// (docs/phone-compose.md, section 2).
+	{Method: "POST", Pattern: "/send/settle", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).settle)},
 	// The composer's files (outbox.go; docs/compose-files.md): a file's
-	// upload, its raw body timed by Wait as it goes up; the ids a draft
-	// holds; its discard; and a chip's thumbnail, under /img's rules.
-	{Method: "POST", Pattern: "/outbox/{draft}", Types: jsonTypes, Cache: CacheNoStore, Wait: 10 * time.Minute, Handler: handler((*Server).outboxPut)},
-	{Method: "GET", Pattern: "/outbox/{draft}", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxHeld)},
-	{Method: "POST", Pattern: "/outbox/{draft}/discard", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxDiscard)},
-	{Method: "GET", Pattern: "/outbox/{draft}/{id}", Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).outboxFile)},
-	{Method: "GET", Pattern: "/addresses", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).addresses)},
+	// upload, its raw body timed by Wait as it goes up (on the phone
+	// listener, its deadlines too); the ids a draft holds; its discard;
+	// and a chip's thumbnail, under /img's rules.
+	{Method: "POST", Pattern: "/outbox/{draft}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 10 * time.Minute, Handler: handler((*Server).outboxPut)},
+	{Method: "GET", Pattern: "/outbox/{draft}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxHeld)},
+	{Method: "POST", Pattern: "/outbox/{draft}/discard", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxDiscard)},
+	{Method: "GET", Pattern: "/outbox/{draft}/{id}", Phone: true, Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).outboxFile)},
+	{Method: "GET", Pattern: "/addresses", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).addresses)},
 	// {msgid} as for /body. The literal "result" segment wins over {account}.
 	{Method: "GET", Pattern: "/unsubscribe/{account}/{msgid}", Types: jsonTypes, Cache: CacheNoStore, Wait: 30 * time.Second, Handler: handler((*Server).unsubPreview)},
 	{Method: "GET", Pattern: "/unsubscribe-result/{token}", Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).unsubResultGet)},

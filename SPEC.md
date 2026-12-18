@@ -892,6 +892,17 @@ What the page says when a send doesn't simply go out:
   server's record, kept 30, may be gone. The page refuses it before
   anything is posted, with the same advice: without the record it would be a
   new send.
+- **Not sent: you sent this message at 14:02, or it may have gone. Change
+  something to send it again.** — the account sent the same message (the
+  same recipients, subject, references, body as typed and files) from
+  another draft, or may have, in the last 24 hours; "yesterday at 14:02"
+  past midnight, in the server's zone. Edited, it goes. On the desk and
+  the phone alike (docs/phone-compose.md, section 5).
+- **Not sent: this draft was settled; send it again** — a phone that lost
+  sight of a send asked the server to settle the draft (`POST
+  /send/settle`, which answers from the record and never sends), and with
+  nothing sent under its id the server closed that id for good; the
+  draft goes on under a new one.
 
 On a client, a send the link fails gets the client's own page in place of
 the form's answer, and the draft stays saved in the browser: `Not sent:
