@@ -306,6 +306,11 @@ func serve(args []string) error {
 		srv.Push = pm.State
 		srv.Contacts = book
 	}
+	// Senders' checks for contacts' photos (docs/contacts.md C7): a
+	// backfill now and at each contacts index change, arrivals after each
+	// sync (onSynced). Joined at shutdown, after ctx ends.
+	sendersDone := make(chan struct{})
+	go func() { srv.RunSenders(ctx); close(sendersDone) }()
 	// The engine has its own context: at shutdown it stops only after the
 	// push manager, which nudges it, has stopped (docs/push.md D5).
 	engineCtx, stopEngine := context.WithCancel(context.Background())
@@ -416,6 +421,7 @@ func serve(args []string) error {
 	<-statusDone
 	<-attDone
 	<-pfDone
+	<-sendersDone
 	if serveErr != nil {
 		return serveErr
 	}
@@ -554,8 +560,13 @@ func onSynced(srv *web.Server, phs *phone.Server, att **attention.Engine, pf **p
 		}
 		// Never for a push that only carried our own tag writes: a
 		// keystroke starts no pass.
-		if *pf != nil && (r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed)) {
-			(*pf).Kick(account)
+		if r.Op == gmi.OpSync || r.Op == gmi.OpPull || (r.Op == gmi.OpPush && r.Changed) {
+			if *pf != nil {
+				(*pf).Kick(account)
+			}
+			// Senders are verified as mail arrives, where the image
+			// prefetch is kicked and apart from it (docs/contacts.md C7).
+			srv.ArriveSenders(account)
 		}
 		srv.StatusChanged()
 		srv.AccountChanged(account)
@@ -664,7 +675,7 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contac
 		log.Printf("pneu: no contacts: no cache directory: %v", err)
 		root = "" // the book refuses any generation with an account on
 	}
-	book := contacts.NewBook(contacts.BookOptions{API: api, CacheRoot: root})
+	book := contacts.NewBook(contacts.BookOptions{API: api, CacheRoot: root, OnIndex: srv.ContactsIndexed})
 	ch := contacts.New(contacts.Options{Store: store, Apply: book.Apply, Health: book.Health})
 	return push.New(push.Options{
 		Store:    store,

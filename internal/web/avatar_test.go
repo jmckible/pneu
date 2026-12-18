@@ -2,14 +2,19 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -41,8 +46,14 @@ type avatarFixture struct {
 	key     ed25519.PrivateKey
 	root    string // the book's cache
 	lookups atomic.Int32
-	// gate, when set, holds every lookup until it is closed.
+	// inFlight is the lookups running now, most the most there were at once.
+	inFlight, most atomic.Int32
+	// deadline is the last lookup's context's, less when it began.
+	deadline atomic.Int64
+	// gate, when set, holds every lookup until it is closed; fail, when
+	// set, answers every lookup with a timeout.
 	gate atomic.Pointer[chan struct{}]
+	fail atomic.Bool
 	n    int
 }
 
@@ -58,6 +69,15 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 	record := unsubtest.KeyRecord(key.Public().(ed25519.PublicKey))
 	f.s.unsubDKIM = &unsub.Verifier{LookupTXT: func(ctx context.Context, name string) ([]string, error) {
 		f.lookups.Add(1)
+		if dl, ok := ctx.Deadline(); ok {
+			f.deadline.Store(int64(time.Until(dl)))
+		} else {
+			f.deadline.Store(0)
+		}
+		n := f.inFlight.Add(1)
+		defer f.inFlight.Add(-1)
+		for m := f.most.Load(); n > m && !f.most.CompareAndSwap(m, n); m = f.most.Load() {
+		}
 		if g := f.gate.Load(); g != nil {
 			select {
 			case <-*g:
@@ -65,7 +85,11 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 				return nil, ctx.Err()
 			}
 		}
-		if name == "k1._domainkey.signed.example." || name == "k1._domainkey.hale.example." {
+		if f.fail.Load() {
+			return nil, &net.DNSError{Err: "timeout", Name: name, IsTimeout: true}
+		}
+		switch name {
+		case "k1._domainkey.signed.example.", "k1._domainkey.hale.example.", "k1._domainkey.northwind.example.":
 			return []string{record}, nil
 		}
 		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
@@ -90,6 +114,7 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 		person("Ada Example", "ada@signed.example", "/ada"),
 		person("Bo Example", "bo@mail.signed.example", "/bo"),
 		person("Robin Hale", "robin@hale.example", "/robin"),
+		person("Robin At Work", "robin@northwind.example", "/robin-work"),
 		googletest.Contact("Nell Example", "nell@signed.example"))
 	f.g.SetConnections("robin@northwind.example",
 		person("Cy Example", "cy@signed.example", "/cy"),
@@ -100,6 +125,7 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 		Clock:     f.g.Clock,
 		Jitter:    func() time.Duration { return 0 },
 		Logf:      func(string, ...any) {},
+		OnIndex:   f.s.ContactsIndexed,
 	})
 	t.Cleanup(f.book.Stop)
 	f.apply(map[string]state.Contact{"personal": personal, "work": work})
@@ -107,8 +133,21 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 		return f.book.Health("personal") == control.ContactsOK && f.book.Health("work") == control.ContactsOK
 	})
 	f.s.Contacts = f.book
-	f.s.avatarWait = 5 * time.Second
+	// The arrival passes' place: what is delivered from here on arrives.
+	f.backfill("personal")
 	return f
+}
+
+// arrive runs personal's arrival pass, as a sync's end would have it.
+func (f *avatarFixture) arrive() {
+	f.t.Helper()
+	f.s.senderJob(context.Background(), senderJob{account: "personal"})
+}
+
+// backfill runs account's backfill, as a contacts index change would.
+func (f *avatarFixture) backfill(account string) {
+	f.t.Helper()
+	f.s.senderJob(context.Background(), senderJob{account: account, backfill: true})
 }
 
 var avatarGen uint64
@@ -155,11 +194,15 @@ func (f *avatarFixture) photo(account, addr string) string {
 	return p.Photo
 }
 
-// msg is a message from the header lines given, with id.
+// msg is a message from the header lines given, with id, dated now.
 func (f *avatarFixture) msg(id string, lines ...string) string {
 	f.n++
-	date := time.Date(2026, 12, 1, 0, f.n, 0, 0, time.UTC).Format(time.RFC1123Z)
-	return strings.Join(lines, "\n") + "\nTo: robin@hale.example\nSubject: photo " + id + "\nDate: " + date +
+	return f.msgAt(time.Now().Add(time.Duration(f.n-1000)*time.Minute), id, lines...)
+}
+
+// msgAt is msg dated at.
+func (f *avatarFixture) msgAt(at time.Time, id string, lines ...string) string {
+	return strings.Join(lines, "\n") + "\nTo: robin@hale.example\nSubject: photo " + id + "\nDate: " + at.Format(time.RFC1123Z) +
 		"\nMessage-ID: <" + id + ">\n\nHello.\n"
 }
 
@@ -167,9 +210,16 @@ func (f *avatarFixture) sign(msg, domain string) string {
 	return unsubtest.Sign(msg, f.key, domain, "k1", "from:to:subject:date:message-id")
 }
 
-// deliver files each copy into personal's maildir, indexes them, and
-// returns the thread's path.
+// deliver files each copy into personal's maildir, indexes them in the
+// inbox, and returns the thread's path.
 func (f *avatarFixture) deliver(id string, copies ...string) string {
+	f.t.Helper()
+	return f.deliverAt(time.Time{}, true, id, copies...)
+}
+
+// deliverAt is deliver with the files' time at (now when zero), in the
+// inbox or not.
+func (f *avatarFixture) deliverAt(at time.Time, inbox bool, id string, copies ...string) string {
 	f.t.Helper()
 	acct := f.env.Account(f.t, "personal")
 	for i, c := range copies {
@@ -177,8 +227,16 @@ func (f *avatarFixture) deliver(id string, copies ...string) string {
 		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
 			f.t.Fatal(err)
 		}
+		if !at.IsZero() {
+			if err := os.Chtimes(p, at, at); err != nil {
+				f.t.Fatal(err)
+			}
+		}
 	}
 	acct.Notmuch(f.t, "new", "--quiet")
+	if inbox {
+		acct.Notmuch(f.t, "tag", "+inbox", "--", testmail.QuoteID(id))
+	}
 	out := strings.TrimSpace(string(acct.Notmuch(f.t, "search", "--output=threads", testmail.QuoteID(id))))
 	th, ok := strings.CutPrefix(out, "thread:")
 	if !ok {
@@ -293,9 +351,10 @@ func TestAvatarRoute(t *testing.T) {
 	}
 }
 
-// A card shows its sender's photo only when the sender verifies as
-// attention's does: From one mailbox, a signature by exactly its domain
-// covering it, every copy agreeing. Nothing Gmail wrote counts.
+// A card shows its sender's photo only once a pass has verified the
+// sender as attention's does: From one mailbox, a signature by exactly
+// its domain covering it, every copy agreeing. Nothing Gmail wrote
+// counts.
 func TestAvatarVerified(t *testing.T) {
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
@@ -304,7 +363,7 @@ func TestAvatarVerified(t *testing.T) {
 	signed := f.sign(f.msg("ok@x", "From: Ada Example <ada@signed.example>"), "signed.example")
 	unsigned := f.msg("dup-sig@x", "From: Ada Example <ada@signed.example>")
 	listed := f.sign(f.msg("dup-hdr@x", "From: Ada Example <ada@signed.example>"), "signed.example")
-	for _, c := range []struct {
+	cases := []struct {
 		name   string
 		id     string
 		copies []string
@@ -320,123 +379,262 @@ func TestAvatarVerified(t *testing.T) {
 		{"two From mailboxes", "two@x", []string{f.sign(f.msg("two@x", "From: Ada Example <ada@signed.example>, Eve <eve@signed.example>"), "signed.example")}, ""},
 		{"two From fields", "twofields@x", []string{f.sign(f.msg("twofields@x", "From: Ada Example <ada@signed.example>\nFrom: Ada Example <ada@signed.example>"), "signed.example")}, ""},
 		{"Gmail's word alone", "ar@x", []string{f.msg("ar@x", "Authentication-Results: mx.google.com; dkim=pass header.i=@signed.example header.s=k1; spf=pass; dmarc=pass\nFrom: Ada Example <ada@signed.example>")}, ""},
-	} {
-		got := f.cardPhoto(f.phonePage(f.deliver(c.id, c.copies...)))
-		if got != c.want {
+	}
+	paths := map[string]string{}
+	for _, c := range cases {
+		paths[c.id] = f.deliver(c.id, c.copies...)
+	}
+	f.arrive()
+	for _, c := range cases {
+		if got := f.cardPhoto(f.phonePage(paths[c.id])); got != c.want {
 			t.Errorf("%s: photo %q, want %q", c.name, got, c.want)
 		}
 	}
 
 	// A sender with no photo is never checked: no lookup.
 	before := f.lookups.Load()
-	if got := f.cardPhoto(f.phonePage(f.deliver("nell@x", f.sign(f.msg("nell@x", "From: Nell Example <nell@signed.example>"), "signed.example")))); got != "" {
+	nell := f.deliver("nell@x", f.sign(f.msg("nell@x", "From: Nell Example <nell@signed.example>"), "signed.example"))
+	f.arrive()
+	f.backfill("personal")
+	if got := f.cardPhoto(f.phonePage(nell)); got != "" {
 		t.Errorf("no photo: %q", got)
 	}
 	if f.lookups.Load() != before {
 		t.Error("a sender with no photo was checked")
 	}
+}
 
-	// The user's own mail keeps its monogram, signed and with a photo.
-	before = f.lookups.Load()
-	own := f.deliver("own@x", f.sign(f.msg("own@x", "From: Robin Hale <robin@hale.example>"), "hale.example"))
-	if got := f.cardPhoto(f.phonePage(own)); got != "" {
-		t.Errorf("own: %q", got)
-	}
-	if f.lookups.Load() != before {
-		t.Error("the user's own mail was checked")
-	}
+// docs/contacts.md C7: a render never checks a sender, never waits on a
+// check and draws no photo without a verdict; the desk reads no verdict
+// at all. Only a pass checks.
+func TestAvatarRenderNeverChecks(t *testing.T) {
+	f := newAvatarFixture(t)
+	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
+	var reads atomic.Int32
+	f.s.senders.onGet = func() { reads.Add(1) }
+	gate := make(chan struct{}) // DNS that never answers, until closed
+	f.gate.Store(&gate)
 
-	// The desk draws none.
-	desk := getOK(t, f.s, f.deliver("desk@x", f.sign(f.msg("desk@x", "From: Ada Example <ada@signed.example>"), "signed.example")))
+	path := f.deliver("render@x", f.sign(f.msg("render@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	start := time.Now()
+	for range 3 {
+		if got := f.cardPhoto(f.phonePage(path)); got != "" {
+			t.Errorf("unchecked: %q", got)
+		}
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("the renders took %v", d)
+	}
+	if n := f.lookups.Load(); n != 0 {
+		t.Errorf("a render looked up %d keys", n)
+	}
+	if reads.Load() == 0 {
+		t.Error("the phone's render read no verdict")
+	}
+	reads.Store(0)
+	desk := getOK(t, f.s, path)
+	if reads.Load() != 0 || f.lookups.Load() != 0 {
+		t.Errorf("the desk read %d verdicts, looked up %d keys", reads.Load(), f.lookups.Load())
+	}
 	if strings.Contains(desk, "/avatar/") || strings.Contains(desk, `class="mono"`) {
 		t.Error("the desk draws a photo")
 	}
-}
 
-// A verdict is remembered: a thread opened twice is checked once. A
-// render waits for a check at most its bound; one that hasn't finished
-// renders initials and completes in the background, and the next render
-// shows the photo.
-func TestAvatarMemo(t *testing.T) {
-	f := newAvatarFixture(t)
-	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
-	path := f.deliver("memo@x", f.sign(f.msg("memo@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
-	if got := f.cardPhoto(f.phonePage(path)); got != ada {
-		t.Fatalf("first: %q", got)
+	close(gate)
+	f.gate.Store(nil)
+	f.arrive()
+	if f.lookups.Load() == 0 {
+		t.Fatal("the arrival pass looked nothing up")
 	}
 	n := f.lookups.Load()
-	if n == 0 {
-		t.Fatal("no lookup")
+	if got := f.cardPhoto(f.phonePage(path)); got != ada {
+		t.Errorf("after the pass: %q", got)
 	}
-	if got := f.cardPhoto(f.phonePage(path)); got != ada || f.lookups.Load() != n {
-		t.Errorf("second: %q, %d lookups after %d", got, f.lookups.Load(), n)
+	reads.Store(0)
+	desk = getOK(t, f.s, path)
+	if reads.Load() != 0 || strings.Contains(desk, "/avatar/") || strings.Contains(desk, `class="mono"`) {
+		t.Error("the desk read a verdict or drew a photo")
+	}
+	if f.lookups.Load() != n {
+		t.Error("a render after the verdict looked up a key")
+	}
+}
+
+// The arrival pass takes what changed since its place only if it arrived
+// within the day: a tag write on older mail (the reader's read or
+// archive) never makes a check, which would tell its sender when. The
+// backfill takes the inbox and the last 30 days, and is what a contacts
+// index change runs.
+func TestAvatarPasses(t *testing.T) {
+	f := newAvatarFixture(t)
+	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
+	acct := f.env.Account(t, "personal")
+
+	// Old mail, out of the inbox, read now: no pass checks it.
+	long := time.Now().Add(-400 * 24 * time.Hour)
+	old := f.deliverAt(long, false, "old@x", f.sign(f.msgAt(long, "old@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.backfill("personal")
+	f.arrive()
+	acct.Notmuch(t, "tag", "+unread", "--", testmail.QuoteID("old@x"))
+	acct.Notmuch(t, "tag", "-unread", "--", testmail.QuoteID("old@x"))
+	f.arrive()
+	f.backfill("personal")
+	if n := f.lookups.Load(); n != 0 {
+		t.Errorf("old mail read: %d lookups", n)
+	}
+	if got := f.cardPhoto(f.phonePage(old)); got != "" {
+		t.Errorf("old mail: %q", got)
 	}
 
-	// DNS that doesn't answer: the page comes within the bound, initials.
-	gate := make(chan struct{})
-	f.gate.Store(&gate)
-	f.s.avatarWait = 100 * time.Millisecond
-	slow := f.deliver("slow@x", f.sign(f.msg("slow@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
-	start := time.Now()
-	if got := f.cardPhoto(f.phonePage(slow)); got != "" {
-		t.Errorf("unfinished: %q", got)
+	// Two days old by its file, in the inbox: not an arrival, the
+	// backfill's.
+	twoDays := time.Now().Add(-48 * time.Hour)
+	late := f.deliverAt(twoDays, true, "late@x", f.sign(f.msgAt(twoDays, "late@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.arrive()
+	if n := f.lookups.Load(); n != 0 {
+		t.Errorf("a two-day-old file was an arrival: %d lookups", n)
 	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Errorf("the render waited %v", d)
+	f.backfill("personal")
+	if got := f.cardPhoto(f.phonePage(late)); got != ada {
+		t.Errorf("backfilled: %q", got)
 	}
-	// A render while it runs joins it, starting no second check.
-	n = f.lookups.Load()
-	if got := f.cardPhoto(f.phonePage(slow)); got != "" || f.lookups.Load() != n {
-		t.Errorf("while running: %q, %d lookups after %d", got, f.lookups.Load(), n)
+
+	// The passes as the daemon runs them: a backfill at start, an arrival
+	// pass on a sync's end, a backfill of every account when an index
+	// changes.
+	ran := make(chan senderJob, 16)
+	f.s.passes.passed = func(j senderJob) { ran <- j }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.s.RunSenders(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	want := func(what string, jobs ...senderJob) {
+		t.Helper()
+		got := map[senderJob]bool{}
+		for range jobs {
+			select {
+			case j := <-ran:
+				got[j] = true
+			case <-time.After(20 * time.Second):
+				t.Fatalf("%s: ran %v, want %v", what, got, jobs)
+			}
+		}
+		for _, j := range jobs {
+			if !got[j] {
+				t.Errorf("%s: ran %v, want %v", what, got, jobs)
+			}
+		}
 	}
-	close(gate)
-	eventually(t, "the check finishing", func() bool {
-		f.s.senders.mu.Lock()
-		defer f.s.senders.mu.Unlock()
-		return len(f.s.senders.running) == 0
-	})
-	f.gate.Store(nil)
-	n = f.lookups.Load()
-	if got := f.cardPhoto(f.phonePage(slow)); got != ada || f.lookups.Load() != n {
-		t.Errorf("after: %q", got)
+	both := []senderJob{{account: "personal", backfill: true}, {account: "work", backfill: true}}
+	want("start", both...)
+	now := f.deliver("now@x", f.sign(f.msg("now@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.s.ArriveSenders("personal")
+	f.s.ArriveSenders("nobody")
+	want("a sync", senderJob{account: "personal"})
+	if got := f.cardPhoto(f.phonePage(now)); got != ada {
+		t.Errorf("arrived: %q", got)
+	}
+	f.s.ContactsIndexed("work")
+	want("an index change", both...)
+}
+
+// A check that fails is no verdict, and the next pass tries it again; a
+// verdict is remembered, and a pass checks no message twice.
+func TestAvatarRetry(t *testing.T) {
+	f := newAvatarFixture(t)
+	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
+	path := f.deliver("retry@x", f.sign(f.msg("retry@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.fail.Store(true)
+	f.arrive()
+	if f.lookups.Load() == 0 {
+		t.Fatal("no lookup")
+	}
+	if got := f.cardPhoto(f.phonePage(path)); got != "" {
+		t.Errorf("failed: %q", got)
+	}
+	f.fail.Store(false)
+	f.arrive() // nothing new since its place: the retry alone
+	if got := f.cardPhoto(f.phonePage(path)); got != ada {
+		t.Errorf("retried: %q", got)
+	}
+	n := f.lookups.Load()
+	f.arrive()
+	f.backfill("personal")
+	if f.lookups.Load() != n {
+		t.Errorf("a verdict checked again: %d lookups after %d", f.lookups.Load(), n)
 	}
 
 	// Another copy arriving is another message to check.
 	acct := f.env.Account(t, "personal")
-	if err := os.WriteFile(filepath.Join(acct.Root, "gmail", "mail", "cur", "avatar-memo-extra:2,S"),
-		[]byte(f.msg("memo@x", "From: Ada Example <ada@signed.example>")), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(acct.Root, "gmail", "mail", "cur", "avatar-retry-extra:2,S"),
+		[]byte(f.msg("retry@x", "From: Ada Example <ada@signed.example>")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	acct.Notmuch(t, "new", "--quiet")
+	f.arrive()
 	if got := f.cardPhoto(f.phonePage(path)); got != "" {
 		t.Errorf("an unsigned copy joined: %q", got)
 	}
 }
 
-// The memo keeps verdicts only, at most avatarMemo, the oldest going
-// first; a check that failed for now records nothing.
+// The user's own mail keeps its monogram, from this account's address or
+// another account's, signed and with a photo: no pass checks it, and a
+// render draws none even with a verdict.
+func TestAvatarOwnMail(t *testing.T) {
+	f := newAvatarFixture(t)
+	f.photo("personal", "robin@hale.example")
+	f.photo("personal", "robin@northwind.example")
+	me := f.deliver("me@x", f.sign(f.msg("me@x", "From: Robin Hale <robin@hale.example>"), "hale.example"))
+	other := f.deliver("work@x", f.sign(f.msg("work@x", "From: Robin At Work <robin@northwind.example>"), "northwind.example"))
+	f.arrive()
+	f.backfill("personal")
+	if n := f.lookups.Load(); n != 0 {
+		t.Errorf("own mail checked: %d lookups", n)
+	}
+	for _, c := range []struct{ id, addr, path string }{{"me@x", "robin@hale.example", me}, {"work@x", "robin@northwind.example", other}} {
+		msgs, err := f.s.byName["personal"].Headers(context.Background(), "id:"+c.id)
+		if err != nil || len(msgs) != 1 {
+			t.Fatal(c.id, err)
+		}
+		if _, known := f.s.senders.get(senderKey("personal", c.id, msgs[0].Filename, c.addr)); known {
+			t.Errorf("%s: a verdict", c.id)
+		}
+		f.s.senders.put(senderKey("personal", c.id, msgs[0].Filename, c.addr), true)
+		if got := f.cardPhoto(f.phonePage(c.path)); got != "" {
+			t.Errorf("%s: photo %q", c.id, got)
+		}
+	}
+}
+
+// A verdict is its account's, its message's and its address's: one that
+// differs in any of them is another.
+func TestSenderKey(t *testing.T) {
+	var m senderMemo
+	m.max = 10
+	files := []string{"cur/a:2,S"}
+	m.put(senderKey("personal", "a@x", files, "ada@signed.example"), true)
+	if v, known := m.get(senderKey("personal", "a@x", []string{"new/a"}, "ADA@signed.example")); !known || !v {
+		t.Error("the same message, its flags and the address's case aside, isn't known")
+	}
+	for name, key := range map[string]string{
+		"account": senderKey("work", "a@x", files, "ada@signed.example"),
+		"id":      senderKey("personal", "b@x", files, "ada@signed.example"),
+		"address": senderKey("personal", "a@x", files, "eve@signed.example"),
+		"files":   senderKey("personal", "a@x", []string{"cur/a:2,S", "cur/b:2,S"}, "ada@signed.example"),
+	} {
+		if _, known := m.get(key); known {
+			t.Errorf("only the %s differs: the same verdict", name)
+		}
+	}
+}
+
+// The memo keeps verdicts only, at most its bound, the oldest going
+// first; the server's bound covers every account's backfill.
 func TestSenderMemo(t *testing.T) {
 	var m senderMemo
-	run := func(key string, v bool, err error) {
-		t.Helper()
-		_, known, done := m.check(key, func(context.Context) (bool, error) { return v, err })
-		if known || done == nil {
-			t.Fatalf("%s: known %v, done %v", key, known, done)
-		}
-		<-done
-	}
-	run("temp", false, unsub.ErrTemporary)
-	if _, known := m.get("temp"); known {
-		t.Error("a temporary failure remembered")
-	}
-	run("gone", false, errors.New("gone"))
-	if _, known := m.get("gone"); known {
-		t.Error("an error remembered")
-	}
-	for i := range avatarMemo + 1 {
-		m.mu.Lock()
-		m.putLocked(fmt.Sprint(i), i%2 == 0)
-		m.mu.Unlock()
+	m.max = 100
+	for i := range m.max + 1 {
+		m.put(fmt.Sprint(i), i%2 == 0)
 	}
 	if _, known := m.get("0"); known {
 		t.Error("the oldest kept past the bound")
@@ -444,24 +642,94 @@ func TestSenderMemo(t *testing.T) {
 	if v, known := m.get("2"); !known || !v {
 		t.Error("a verdict lost")
 	}
-	if len(m.verdicts) != avatarMemo || len(m.order) != avatarMemo {
+	if len(m.verdicts) != m.max || len(m.order) != m.max {
 		t.Errorf("%d verdicts, %d in order", len(m.verdicts), len(m.order))
 	}
-	if v, known, done := m.check("2", nil); !known || !v || done != nil {
-		t.Error("a remembered verdict checked again")
+	s := serverFor(t, testmail.Setup(t).Accounts)
+	if s.senders.max < avatarBackfill*len(s.Accounts) {
+		t.Errorf("the memo holds %d, less than %d accounts' backfill", s.senders.max, len(s.Accounts))
+	}
+}
+
+// Checks run at most avatarChecks at once, each within avatarCheckTime.
+func TestAvatarCheckBounds(t *testing.T) {
+	f := newAvatarFixture(t)
+	gate := make(chan struct{})
+	f.gate.Store(&gate)
+	for i := range 2*avatarChecks + 1 {
+		id := fmt.Sprintf("many%d@x", i)
+		f.deliver(id, f.sign(f.msg(id, "From: Ada Example <ada@signed.example>"), "signed.example"))
+	}
+	done := make(chan struct{})
+	go func() { f.arrive(); close(done) }()
+	eventually(t, "the first checks", func() bool { return f.inFlight.Load() == avatarChecks })
+	time.Sleep(200 * time.Millisecond) // room for one too many to start
+	if n := f.most.Load(); n != avatarChecks {
+		t.Errorf("%d at once", n)
+	}
+	close(gate)
+	<-done
+	if n := f.most.Load(); n != avatarChecks {
+		t.Errorf("%d at once", n)
+	}
+	if n := f.lookups.Load(); n != 2*avatarChecks+1 {
+		t.Errorf("%d lookups", n)
 	}
 
-	// Past avatarPending checks waiting, none starts.
-	hold := make(chan struct{})
-	for i := range avatarPending {
-		if _, _, done := m.check(fmt.Sprint("p", i), func(context.Context) (bool, error) { <-hold; return true, nil }); done == nil {
-			t.Fatalf("check %d refused", i)
+	// A check that never ends ends at the bound (the verifier's own, 5s a
+	// lookup, is shorter than a check's): no verdict.
+	if avatarCheckTime != 20*time.Second || serverFor(t, f.env.Accounts).checkTime != avatarCheckTime {
+		t.Errorf("a check's bound: %v", avatarCheckTime)
+	}
+	f.s.checkTime = 50 * time.Millisecond
+	hang := make(chan struct{})
+	defer close(hang)
+	f.gate.Store(&hang)
+	path := f.deliver("hang@x", f.sign(f.msg("hang@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	start := time.Now()
+	f.arrive()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("the pass waited %v", d)
+	}
+	if d := time.Duration(f.deadline.Load()); d > f.s.checkTime {
+		t.Errorf("a lookup's deadline %v away, past the check's %v", d, f.s.checkTime)
+	}
+	if got := f.cardPhoto(f.phonePage(path)); got != "" {
+		t.Errorf("timed out: %q", got)
+	}
+}
+
+// /avatar serves only a JPEG, and only a file the index names: a file in
+// photos/ it doesn't name, or one that isn't a JPEG, is the one 404.
+func TestAvatarFiles(t *testing.T) {
+	f := newAvatarFixture(t)
+	ada := f.photo("personal", "ada@signed.example")
+	photos := filepath.Join(f.root, "personal", "photos")
+	jpeg, err := os.ReadFile(filepath.Join(photos, ada+".jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stray := strings.Repeat("5a", 32)
+	if err := os.WriteFile(filepath.Join(photos, stray+".jpg"), jpeg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if file, err := f.book.OpenPhoto("personal", stray); !errors.Is(err, contacts.ErrNoPhoto) {
+		if file != nil {
+			file.Close()
 		}
+		t.Errorf("a file the index doesn't name opened: %v", err)
 	}
-	if _, _, done := m.check("one more", func(context.Context) (bool, error) { return true, nil }); done != nil {
-		t.Error("a check past the bound")
+	if w := do(f.s, "GET", "/avatar/personal/"+stray, avatarReq); w.Code != http.StatusNotFound {
+		t.Errorf("a file the index doesn't name: %d", w.Code)
 	}
-	close(hold)
+
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", 64))
+	if err := os.WriteFile(filepath.Join(photos, ada+".jpg"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(f.s, "GET", "/avatar/personal/"+ada, avatarReq); w.Code != http.StatusNotFound {
+		t.Errorf("a PNG: %d", w.Code)
+	}
 }
 
 // The card's markup: the photo over the initials, on the phone only.
@@ -500,4 +768,72 @@ func TestAvatarCard(t *testing.T) {
 	if strings.Contains(desk, "/avatar/") || strings.Contains(desk, "<img") {
 		t.Error("desk: a photo")
 	}
+}
+
+// app.js removes a photo that fails to load, whether it failed before
+// the script ran or after, and the initials show; one that loads stays.
+// In headless Chromium, on the phone's handler over TLS on a loopback
+// port of its own (as TestShellWorkerBrowser's rig).
+func TestAvatarBrowser(t *testing.T) {
+	bin, err := exec.LookPath(cmp.Or(os.Getenv("CHROMIUM"), "chromium"))
+	if err != nil {
+		t.Skip("chromium not installed")
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	f := newAvatarFixture(t)
+	path := f.deliver("browser@x", f.sign(f.msg("browser@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.arrive()
+	if f.cardPhoto(f.phonePage(path)) == "" {
+		t.Fatal("no photo to fail")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	h := f.s.PhoneHandler(previewPhone{pairedPhone(), addr, &previewNotify{}})
+	var gone atomic.Bool // every photo answers 404, as one removed since the render
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/events" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if gone.Load() && strings.HasPrefix(r.URL.Path, "/avatar/") {
+			http.NotFound(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.StartTLS()
+	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
+	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
+	d, err := startChromium(t, bin, "https://"+addr, base64.StdEncoding.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.close)
+	p := &composeBrowser{t, d, "https://" + addr}
+	state := `[...document.querySelectorAll('article.message .mono')].map((m) => m.textContent + ':' + [...m.querySelectorAll('img')].map((i) => i.complete && i.naturalWidth > 0).join()).join(' ')`
+
+	if _, err := d.do("navigate", map[string]any{"url": p.origin + path}); err != nil {
+		t.Fatal(err)
+	}
+	p.wait(state, "AE:true")
+
+	// One that fails after the script ran: the error event.
+	p.js(`const i = document.createElement('img'); i.alt = ''; i.src = '/avatar/personal/` + strings.Repeat("0", 64) + `'; document.querySelector('article.message .mono').append(i)`)
+	p.wait(state, "AE:true")
+
+	// One that failed before it: the state the script finds.
+	gone.Store(true)
+	if _, err := d.do("navigate", map[string]any{"url": p.origin + path + "?again"}); err != nil {
+		t.Fatal(err)
+	}
+	p.wait(`document.readyState`, "complete")
+	p.wait(state, "AE:")
+	p.want(`getComputedStyle(document.querySelector('article.message .mono')).color !== 'rgba(0, 0, 0, 0)'`, "true")
 }

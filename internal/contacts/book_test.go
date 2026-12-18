@@ -1708,3 +1708,46 @@ func TestPhotoAgeBoundary(t *testing.T) {
 		}
 	}
 }
+
+// OnIndex is told of each account whose index in memory changed, outside
+// the book's lock: a pass's commit, and an index Apply loads from disk.
+func TestOnIndex(t *testing.T) {
+	r := newRig(t)
+	c := r.grant("me@example.com")
+	r.f.SetConnections("me@example.com", r.person("Ada Example", "ada@example.com", "/ada", googletest.JPEGPhoto(40, 40)))
+	hook := func(b *Book) chan string {
+		ch := make(chan string, 16)
+		b.o.OnIndex = func(account string) {
+			b.Lookup(account, "ada@example.com") // under the lock, this never returns
+			ch <- account
+		}
+		return ch
+	}
+	seen := hook(r.b)
+	r.apply(r.b, map[string]state.Contact{"personal": c})
+	r.waitPass("personal")
+	select {
+	case a := <-seen:
+		if a != "personal" {
+			t.Errorf("told of %q", a)
+		}
+	default:
+		t.Fatal("a pass's commit told nothing")
+	}
+	r.b.Stop()
+
+	b := r.book(time.Hour)
+	seen = hook(b)
+	r.apply(b, map[string]state.Contact{"personal": c})
+	select {
+	case a := <-seen:
+		if a != "personal" {
+			t.Errorf("told of %q", a)
+		}
+	default:
+		t.Fatal("an index loaded from disk told nothing")
+	}
+	if _, ok := b.Lookup("personal", "ada@example.com"); !ok {
+		t.Fatal("no index loaded")
+	}
+}

@@ -2100,6 +2100,7 @@ body[data-phone] article.message > header .mono > img {
   height: 40px;
   object-fit: cover;
   border-radius: 50%;
+  -webkit-touch-callout: none;
 }
 body[data-phone] article.message > header .from { grid-column: 2; grid-row: 1; }
 body[data-phone] article.message > header > .from > .name { font-weight: 600; color: var(--fg); }

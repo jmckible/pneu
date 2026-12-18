@@ -1089,3 +1089,30 @@ func TestSnapshotAndHealth(t *testing.T) {
 		t.Fatal("MakeSnapshot")
 	}
 }
+
+// VerifiedSender is true only for the address From names, compared
+// lowercased: a verified message from one sender is no verdict for
+// another, and that is decided before any lookup.
+func TestVerifiedSender(t *testing.T) {
+	f := newFixture(t)
+	f.deliver("vs", "vs@x", f.sign(f.msg("vs@x", "From: Friend <friend@friend.example>"), "friend.example"))
+	files := f.files("vs@x")
+	for _, c := range []struct {
+		from string
+		want bool
+	}{
+		{"friend@friend.example", true},
+		{"Friend@Friend.Example", true},
+		{"pal@mail.friend.example", false},
+		{"friend@example.org", false},
+	} {
+		f.lookups()
+		got, err := VerifiedSender(context.Background(), f.v, f.nm.Maildir, files, c.from)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %v %v, want %v", c.from, got, err, c.want)
+		}
+		if l := f.lookups(); !c.want && len(l) != 0 {
+			t.Errorf("%s: looked up %v", c.from, l)
+		}
+	}
+}

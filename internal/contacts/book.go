@@ -84,6 +84,12 @@ type BookOptions struct {
 	// Logf defaults to log.Printf. Lines name an account, an op and a
 	// code, never a name, address, URL or token.
 	Logf func(format string, args ...any)
+	// OnIndex, if set, is called with an account's name after the index
+	// in memory for it changes: loaded from disk by Apply, or a pass's
+	// commit published. Never under the book's lock; it must not block
+	// (the web server's senders' backfill, docs/contacts.md C7, only
+	// queues).
+	OnIndex func(account string)
 }
 
 // Book runs contacts. Its methods are safe for concurrent use, and its
@@ -213,6 +219,8 @@ func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) erro
 		pending = append(pending, err.Error())
 	}
 
+	var loaded []string
+	defer func() { b.indexed(loaded) }() // after the unlock below
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
@@ -236,6 +244,9 @@ func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) erro
 				continue
 			}
 			a.index = idx
+			if idx != nil {
+				loaded = append(loaded, name)
+			}
 		}
 		a.health = control.ContactsStarting
 		a.worker = b.newWorker(name, c, creds)
@@ -342,9 +353,25 @@ func (b *Book) current(w *worker) *account {
 // for another grant, whose cache Apply deletes.
 func (b *Book) publish(w *worker, idx *Index) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if a := b.accounts[w.name]; a != nil && a.address == idx.Address && a.sub == idx.Sub {
+	a := b.accounts[w.name]
+	ok := a != nil && a.address == idx.Address && a.sub == idx.Sub
+	if ok {
 		a.index = idx
+	}
+	b.mu.Unlock()
+	if ok {
+		b.indexed([]string{w.name})
+	}
+}
+
+// indexed tells OnIndex of each account whose index changed; never under
+// b.mu.
+func (b *Book) indexed(accounts []string) {
+	if b.o.OnIndex == nil {
+		return
+	}
+	for _, a := range accounts {
+		b.o.OnIndex(a)
 	}
 }
 

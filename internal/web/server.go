@@ -159,10 +159,11 @@ type Server struct {
 	scans scans
 	// snippets keeps the phone's snapshot's snippets (snapshot.go).
 	snippets snippetCache
-	// senders remembers whose photo a message may show (avatar.go);
-	// avatarWait bounds a thread render's wait for its checks.
-	senders    senderMemo
-	avatarWait time.Duration
+	// senders remembers whose photo a message may show, and passes
+	// verifies them (avatar.go); checkTime bounds one check.
+	senders   senderMemo
+	passes    senderPasses
+	checkTime time.Duration
 	// onLabel runs right after a page reads its label; tests only.
 	onLabel func()
 	// shell is the local inbox's shell the phone listener serves
@@ -204,13 +205,17 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 		attnSlots:  make(chan struct{}, attnPreviews),
 		attnQueue:  make(chan struct{}, attnQueued),
 		view:       viewGen{epoch: newEpoch()},
-		avatarWait: avatarRenderWait,
+		passes:     senderPasses{wake: make(chan struct{}, 1)},
+		checkTime:  avatarCheckTime,
 	}
 	s.shell.Store(shell)
 	for i, a := range accounts {
 		s.byName[a.Name] = a
 		s.order[a.Name] = i
 	}
+	// Every account's backfill twice over: arrivals don't push out what a
+	// backfill checked (docs/contacts.md C7).
+	s.senders.max = 2 * avatarBackfill * max(1, len(accounts))
 
 	s.static = staticHandler(static)
 	s.handler = s.Auth.Middleware(s.serveRoutes())
