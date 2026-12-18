@@ -285,16 +285,27 @@ arrives, never when it is read:
   **What makes a message new is when its file was written, never a tag
   change**: a pass takes a message only if its oldest file's mtime is
   after the moment the previous pass began, when it read the revision
-  it listed to (in memory; at start, the moment the start's backfill
-  read its own, so mail that came before it, while pneu was down or
-  since it started, is the backfill's). Changes since the last pass (spam and trash included)
-  are only where it looks for candidates. A read, a star, an archive, a
-  move out of spam, a label change pulled from Gmail: none rewrites the
-  file, so none can select a message, across restarts too. A failed
-  check gets at most three retries, from its own list, spent only by a
-  lookup that ran; then it waits for the backfill.
-- **Backfill**: when an account's index changes (a pass commits) and at
-  start, messages in the inbox and from the last 30 days, newest first,
+  it listed to, less 15 minutes (in memory). The slack is because lieer
+  dates a file by Gmail's internalDate, earlier than the pull, so mail
+  Gmail received while the previous sync ran is still taken; a message
+  an arrival pass has taken is never taken by one again (a set of the
+  ids taken, dropped once their mtime falls out of the window, so a tag
+  write inside it selects nothing). The slack never reaches before the
+  start, the moment the start's backfill read its revision, so the
+  first pass after start has none and a tag write on mail just older
+  than the start selects nothing. Each account's first sync after start
+  queues one backfill of that account after its arrival pass, so mail
+  received while pneu was down, which that sync pulls with mtimes before
+  the start, is checked within a sync; the trigger is a sync landing,
+  never a user action. Changes since the last pass (spam and trash
+  included) are only where it looks for candidates. A read, a star, an
+  archive, a move out of spam, a label change pulled from Gmail: none
+  rewrites the file, so none can select a message, across restarts too.
+  A failed check gets at most three retries, from its own list, spent
+  only by a lookup that ran; then it waits for the backfill.
+- **Backfill**: when an account's index changes (a pass commits), at
+  start and after each account's first sync since start, messages in
+  the inbox and from the last 30 days, newest first,
   at most 2,000 an account, whose sender has a photo and no verdict yet,
   are verified in the background.
 - **The verdict** is remembered by account, message id, the message's

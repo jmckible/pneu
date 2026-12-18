@@ -5,8 +5,9 @@ package web
 // phone's thread card shows one only for a message whose sender verified
 // as attention's does (attention.VerifiedSender). Verifying is the
 // passes' (RunSenders): at arrival, kicked after a sync as the image
-// prefetch is, and a backfill at start and whenever a contacts index
-// changes. A render only reads their verdicts.
+// prefetch is, and a backfill at start, after each account's first sync
+// and whenever a contacts index changes. A render only reads their
+// verdicts.
 
 import (
 	"context"
@@ -47,6 +48,11 @@ const (
 	// avatarRetries is how many arrival passes try a failed check again;
 	// a backfill tries every message with no verdict anyway.
 	avatarRetries = 3
+	// avatarSlack is how far before the last pass's start an arrival pass
+	// still takes a file: lieer dates a file by Gmail's internalDate, so
+	// mail Gmail received while an earlier sync ran is older than that
+	// sync's pass. Never before the process's start (senderPlace.start).
+	avatarSlack = 15 * time.Minute
 )
 
 // avatar handles GET /avatar/{account}/{hash}: the photo, if the
@@ -213,28 +219,66 @@ type senderPasses struct {
 	// retry is each account's messages whose check failed, and the
 	// arrival passes left to try them.
 	retry map[string]map[string]int
+	// taken is each account's messages an arrival pass has taken, by the
+	// oldest file's time, so a tag write inside avatarSlack never takes
+	// one again; a pass drops those its own window no longer reaches.
+	taken map[string]map[string]time.Time
+	// landed is the accounts whose first sync since start has asked for
+	// their arrival pass, and so for their one backfill after it.
+	landed map[string]bool
 	// passed runs after each job; tests only.
 	passed func(senderJob)
 }
 
 // senderPlace is where an account's next arrival pass starts: rev, the
-// "uuid lastmod" the last one listed to, and began, the moment it read
-// it. A file written before began was there for that pass or the
-// backfill to take; only one written after is the next pass's
-// (docs/contacts.md C7). The backfill that gives the arrival passes
-// their first place gives began too, so what came before it, while pneu
-// was down or since it started, is the backfill's.
+// "uuid lastmod" the last one listed to, began, the moment it read it,
+// and start, the moment the backfill that gave the arrival passes their
+// first place read its own. The next pass takes a file written after
+// began less avatarSlack, never one written before start: what came
+// before start, while pneu was down or since it started, is the
+// backfills' (docs/contacts.md C7), so the first pass has no slack.
 type senderPlace struct {
-	rev   string
-	began time.Time
+	rev          string
+	began, start time.Time
+}
+
+// since is the time a file must be written after to be the next arrival
+// pass's.
+func (p senderPlace) since() time.Time {
+	if t := p.began.Add(-avatarSlack); t.After(p.start) {
+		return t
+	}
+	return p.start
+}
+
+// valid reports whether p is a place in rev's database, and the lastmod
+// it names.
+func (p senderPlace) valid(rev string) (int64, bool) {
+	from, ok := placeIn(p.rev, rev)
+	return from, ok && !p.began.IsZero() && !p.start.IsZero()
 }
 
 // ArriveSenders asks for an arrival pass of account: gmi's OnSynced, as
-// the image prefetch is kicked. It never blocks; a job already waiting
-// is that one.
+// the image prefetch is kicked. The account's first since start asks for
+// a backfill after it too: what that sync pulled came while pneu was
+// down, and its files are older than start. It never blocks; a job
+// already waiting is that one.
 func (s *Server) ArriveSenders(account string) {
-	if _, ok := s.byName[account]; ok {
-		s.passes.ask(senderJob{account: account})
+	if _, ok := s.byName[account]; !ok {
+		return
+	}
+	s.passes.ask(senderJob{account: account})
+	s.passes.mu.Lock()
+	first := !s.passes.landed[account]
+	if first {
+		if s.passes.landed == nil {
+			s.passes.landed = map[string]bool{}
+		}
+		s.passes.landed[account] = true
+	}
+	s.passes.mu.Unlock()
+	if first {
+		s.passes.ask(senderJob{account: account, backfill: true})
 	}
 }
 
@@ -332,10 +376,11 @@ func (s *Server) senderJob(ctx context.Context, j senderJob) {
 // and the checks that failed before. What changed since the place (spam
 // and trash included, so taking mail out of them is listed as any
 // change is) is only where it looks; it takes a message only if its
-// oldest file was written after the last pass began (arrivals). A read, a
-// star, an archive or a label pulled changes tags, never a file, so none
-// makes a check, which would tell the sender when. With no place of this
-// database's, it is a backfill, which takes one.
+// oldest file was written after the place's since (arrivals), and no
+// arrival pass has taken it before. A read, a star, an archive or a
+// label pulled changes tags, never a file, so none makes a check, which
+// would tell the sender when. With no place of this database's, it is a
+// backfill, which takes one.
 func (s *Server) arriveSenders(ctx context.Context, acct notmuch.Account) (checked, failed int, err error) {
 	rev, err := acct.Revision(ctx)
 	if err != nil {
@@ -345,16 +390,31 @@ func (s *Server) arriveSenders(ctx context.Context, acct notmuch.Account) (check
 	s.passes.mu.Lock()
 	place, ok := s.passes.place[acct.Name]
 	s.passes.mu.Unlock()
-	from, ok2 := placeIn(place.rev, rev)
-	if !ok || !ok2 || place.began.IsZero() {
+	from, ok2 := place.valid(rev)
+	if !ok || !ok2 {
 		return s.backfillSenders(ctx, acct)
 	}
+	since := place.since()
 	_, at, _ := strings.Cut(rev, " ")
-	fresh, err := arrivals(ctx, acct, "lastmod:"+strconv.FormatInt(from, 10)+".."+at, place.began)
+	found, err := arrivals(ctx, acct, "lastmod:"+strconv.FormatInt(from, 10)+".."+at, since)
 	if err != nil {
 		return 0, 0, err
 	}
 	s.passes.mu.Lock()
+	taken := s.passes.taken[acct.Name]
+	for id, t := range taken {
+		if !t.After(since) {
+			delete(taken, id)
+		}
+	}
+	var fresh []string
+	var took []arrival
+	for _, a := range found {
+		if _, ok := taken[a.id]; !ok {
+			fresh = append(fresh, a.id)
+			took = append(took, a)
+		}
+	}
 	retry := s.passes.retry[acct.Name]
 	delete(s.passes.retry, acct.Name)
 	s.passes.mu.Unlock()
@@ -378,7 +438,18 @@ func (s *Server) arriveSenders(ctx context.Context, acct notmuch.Account) (check
 	}
 	failed = s.runChecks(ctx, acct, checks, retry)
 	s.passes.mu.Lock()
-	s.passes.place[acct.Name] = senderPlace{rev: rev, began: began}
+	s.passes.place[acct.Name] = senderPlace{rev: rev, began: began, start: place.start}
+	if len(took) > 0 {
+		if s.passes.taken == nil {
+			s.passes.taken = map[string]map[string]time.Time{}
+		}
+		if s.passes.taken[acct.Name] == nil {
+			s.passes.taken[acct.Name] = map[string]time.Time{}
+		}
+		for _, a := range took {
+			s.passes.taken[acct.Name][a.id] = a.at
+		}
+	}
 	s.passes.mu.Unlock()
 	return len(checks), failed, nil
 }
@@ -387,6 +458,13 @@ func (s *Server) arriveSenders(ctx context.Context, acct notmuch.Account) (check
 // pass stops and the next looks again from the same place.
 var errShifted = errors.New("web: the arrivals' listing changed under it")
 
+// arrival is a message an arrival pass found, and its oldest file's
+// time.
+type arrival struct {
+	id string
+	at time.Time
+}
+
 // arrivals is the messages query matches whose every file was written
 // after since, newest first, from the files' times alone: no header is
 // read to decide. Each message's first file is stated first, and only
@@ -394,7 +472,7 @@ var errShifted = errors.New("web: the arrivals' listing changed under it")
 // match only messages changed by now (a lastmod range ending at a
 // revision already read), so the two listings of it can only lose
 // messages, and an equal count is the same messages in the same order.
-func arrivals(ctx context.Context, acct notmuch.Account, query string, since time.Time) ([]string, error) {
+func arrivals(ctx context.Context, acct notmuch.Account, query string, since time.Time) ([]arrival, error) {
 	firsts, err := acct.AllFiles(ctx, query, true)
 	if err != nil {
 		return nil, err
@@ -420,7 +498,7 @@ func arrivals(ctx context.Context, acct notmuch.Account, query string, since tim
 	if len(ids) != len(firsts) {
 		return nil, errShifted
 	}
-	var out []string
+	var out []arrival
 	for _, i := range maybe {
 		if !pageID(ids[i]) {
 			continue
@@ -433,7 +511,7 @@ func arrivals(ctx context.Context, acct notmuch.Account, query string, since tim
 			return nil, errShifted
 		}
 		if t, ok := files.oldest(all); ok && t.After(since) {
-			out = append(out, ids[i])
+			out = append(out, arrival{id: ids[i], at: t})
 		}
 	}
 	return out, nil
@@ -452,11 +530,11 @@ func (s *Server) backfillSenders(ctx context.Context, acct notmuch.Account) (che
 	began := s.now()
 	s.passes.mu.Lock()
 	place, ok := s.passes.place[acct.Name]
-	if _, ok2 := placeIn(place.rev, rev); !ok || !ok2 || place.began.IsZero() {
+	if _, ok2 := place.valid(rev); !ok || !ok2 {
 		if s.passes.place == nil {
 			s.passes.place = map[string]senderPlace{}
 		}
-		s.passes.place[acct.Name] = senderPlace{rev: rev, began: began}
+		s.passes.place[acct.Name] = senderPlace{rev: rev, began: began, start: began}
 	}
 	s.passes.mu.Unlock()
 	since := s.now().Add(-avatarBackfillDays * 24 * time.Hour).Unix()

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -152,10 +153,11 @@ func (f *avatarFixture) backfill(account string) {
 }
 
 // restart leaves the passes as a new process finds them: no place, no
-// retries and no verdicts.
+// retries, nothing taken, no sync landed and no verdicts.
 func (f *avatarFixture) restart() {
 	f.s.passes.mu.Lock()
 	f.s.passes.place, f.s.passes.retry = nil, nil
+	f.s.passes.taken, f.s.passes.landed = nil, nil
 	f.s.passes.mu.Unlock()
 	f.s.senders.mu.Lock()
 	f.s.senders.verdicts, f.s.senders.order = nil, nil
@@ -562,7 +564,7 @@ func TestAvatarPasses(t *testing.T) {
 	now := f.deliver("now@x", f.sign(f.msg("now@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
 	f.s.ArriveSenders("personal")
 	f.s.ArriveSenders("nobody")
-	want("a sync", senderJob{account: "personal"})
+	want("the first sync", senderJob{account: "personal"}, senderJob{account: "personal", backfill: true})
 	if got := f.cardPhoto(f.phonePage(now)); got != ada {
 		t.Errorf("arrived: %q", got)
 	}
@@ -1097,4 +1099,132 @@ func TestAvatarBrowser(t *testing.T) {
 	p.wait(`document.readyState`, "complete")
 	p.wait(state, "AE:")
 	p.want(`getComputedStyle(document.querySelector('article.message .mono')).color !== 'rgba(0, 0, 0, 0)'`, "true")
+}
+
+// place is personal's arrival passes' place.
+func (f *avatarFixture) place() senderPlace {
+	f.s.passes.mu.Lock()
+	defer f.s.passes.mu.Unlock()
+	return f.s.passes.place["personal"]
+}
+
+// lookupsAre fails the test unless there have been want lookups.
+func (f *avatarFixture) lookupsAre(what string, want int32) {
+	f.t.Helper()
+	if n := f.lookups.Load(); n != want {
+		f.t.Fatalf("%s: %d lookups, want %d", what, n, want)
+	}
+}
+
+// A file lieer dates a little before the last pass began (Gmail received
+// it while that sync ran) is still an arrival, within avatarSlack of it;
+// a tag write on it later never takes it again, and one dated further
+// back is not an arrival.
+func TestAvatarArrivalSlack(t *testing.T) {
+	f := newAvatarFixture(t)
+	acct := f.env.Account(t, "personal")
+	// Started an hour ago, so the slack, not the start, bounds the passes.
+	f.restart()
+	f.s.now = func() time.Time { return time.Now().Add(-time.Hour) }
+	f.backfill("personal")
+	f.s.now = time.Now
+	f.arrive()
+	f.lookupsAre("no mail", 0)
+
+	burst := f.place().began.Add(-time.Minute)
+	f.deliverAt(burst, true, "burst@x", f.sign(f.msg("burst@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.fail.Store(true)
+	f.arrive()
+	f.lookupsAre("a minute before the last pass", 1)
+	for range avatarRetries {
+		f.arrive()
+	}
+	f.lookupsAre("its retries", 1+avatarRetries)
+	f.fail.Store(false)
+	for _, change := range [][]string{{"+flagged"}, {"-unread"}, {"-inbox"}} {
+		acct.Notmuch(t, append(append([]string{"tag"}, change...), "--", testmail.QuoteID("burst@x"))...)
+		f.arrive()
+		f.lookupsAre(change[0]+" on a message taken", 1+avatarRetries)
+	}
+
+	stale := f.place().began.Add(-avatarSlack - time.Minute)
+	path := f.deliverAt(stale, true, "stale@x", f.sign(f.msg("stale@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.arrive()
+	f.lookupsAre("16 minutes before the last pass", 1+avatarRetries)
+	if got := f.cardPhoto(f.phonePage(path)); got != "" {
+		t.Errorf("stale: %q", got)
+	}
+
+	// Once the passes' window has moved past it, the taken set lets it go.
+	f.s.now = func() time.Time { return time.Now().Add(avatarSlack + time.Minute) }
+	f.arrive()
+	f.arrive()
+	f.s.now = time.Now
+	f.s.passes.mu.Lock()
+	_, kept := f.s.passes.taken["personal"]["burst@x"]
+	f.s.passes.mu.Unlock()
+	if kept {
+		t.Error("taken past the window")
+	}
+}
+
+// After a restart no pass has slack before the start: a tag write on mail
+// dated five minutes before it makes no check, on the first pass or any
+// after.
+func TestAvatarRestartNoSlack(t *testing.T) {
+	f := newAvatarFixture(t)
+	acct := f.env.Account(t, "personal")
+	// Dated long ago and out of the inbox, so no backfill lists it.
+	long := time.Now().Add(-400 * 24 * time.Hour)
+	f.deliverAt(time.Now().Add(-5*time.Minute), false, "before@x", f.sign(f.msgAt(long, "before@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.restart()
+	f.backfill("personal")
+	for _, change := range [][]string{{"+flagged"}, {"+unread"}, {"-unread"}, {"+inbox"}} {
+		acct.Notmuch(t, append(append([]string{"tag"}, change...), "--", testmail.QuoteID("before@x"))...)
+		f.arrive()
+		f.arrive()
+		f.lookupsAre(change[0], 0)
+	}
+}
+
+// Each account's first sync after start asks for one backfill after its
+// arrival pass, so mail it pulled, received while pneu was down and so
+// dated before start, is checked then. Later syncs ask for none.
+func TestAvatarFirstSyncBackfill(t *testing.T) {
+	f := newAvatarFixture(t)
+	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
+	drain := func() []senderJob {
+		var ran []senderJob
+		for {
+			j, ok := f.s.passes.next()
+			if !ok {
+				return ran
+			}
+			ran = append(ran, j)
+			f.s.senderJob(context.Background(), j)
+		}
+	}
+	// The start: a backfill of each account, the indexes' included.
+	f.restart()
+	drain()
+	f.backfill("personal")
+	f.backfill("work")
+	down := time.Now().Add(-2 * time.Hour)
+	path := f.deliverAt(down, true, "down@x", f.sign(f.msgAt(down, "down@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.arrive()
+	f.lookupsAre("an arrival pass", 0)
+
+	f.s.ArriveSenders("personal")
+	if got, want := drain(), []senderJob{{account: "personal"}, {account: "personal", backfill: true}}; !slices.Equal(got, want) {
+		t.Fatalf("the first sync: %v, want %v", got, want)
+	}
+	f.lookupsAre("the first sync's backfill", 1)
+	if got := f.cardPhoto(f.phonePage(path)); got != ada {
+		t.Errorf("pulled while down: %q", got)
+	}
+	f.s.ArriveSenders("personal")
+	f.s.ArriveSenders("work")
+	if got, want := drain(), []senderJob{{account: "personal"}, {account: "work"}, {account: "work", backfill: true}}; !slices.Equal(got, want) {
+		t.Errorf("later syncs: %v, want %v", got, want)
+	}
 }
