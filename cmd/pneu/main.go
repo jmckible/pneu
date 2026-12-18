@@ -336,8 +336,7 @@ func serve(args []string) error {
 			// harmless again.
 			defer func() {
 				ctl.Close()
-				pm.Stop()
-				book.Stop() // after the holder's last Apply: pm.Stop joined its Start
+				pm.Stop() // contacts' book stopped within, before daemon.lock goes
 			}()
 		}
 	}
@@ -665,17 +664,7 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contac
 		log.Printf("pneu: no contacts: no cache directory: %v", err)
 		root = "" // the book refuses any generation with an account on
 	}
-	book := contacts.NewBook(contacts.BookOptions{
-		API:       api,
-		CacheRoot: root,
-		Credentials: func() (google.Credentials, error) {
-			c, err := store.LoadClient()
-			if err != nil {
-				return google.Credentials{}, err
-			}
-			return c.Credentials(), nil
-		},
-	})
+	book := contacts.NewBook(contacts.BookOptions{API: api, CacheRoot: root})
 	ch := contacts.New(contacts.Options{Store: store, Apply: book.Apply, Health: book.Health})
 	return push.New(push.Options{
 		Store:    store,
@@ -684,6 +673,9 @@ func newPushManager(syncer *gmi.Engine, srv *web.Server) (*push.Manager, *contac
 		Settle:   wakeSync,
 		OnChange: srv.AccountChanged,
 		Locked:   ch.Start,
+		// Contacts' workers stop and are joined before daemon.lock goes:
+		// none runs while another process holds it.
+		Unlocking: book.Stop,
 	}), ch, book
 }
 

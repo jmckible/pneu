@@ -97,6 +97,10 @@ type Options struct {
 	// daemon.lock to act as "no daemon" is never read past. Never, if
 	// Stop comes first.
 	Locked func()
+	// Unlocking runs once, in Stop, after Locked has returned and before
+	// daemon.lock is released: contacts' workers stop and are joined
+	// there, so none runs while another process holds the lock.
+	Unlocking func()
 }
 
 // Manager runs the workers. Its methods are safe for concurrent use.
@@ -176,8 +180,8 @@ func (m *Manager) Start() {
 	m.run.Go(m.loop)
 }
 
-// Stop cancels every worker and waits for them, then releases
-// daemon.lock. Every exit path calls it; a second call waits for the
+// Stop cancels every worker and waits for them, runs Unlocking, then
+// releases daemon.lock. Every exit path calls it; a second call waits for the
 // first.
 func (m *Manager) Stop() {
 	m.mu.Lock()
@@ -200,6 +204,9 @@ func (m *Manager) Stop() {
 	}
 	m.run.Wait()
 	m.flights.Wait()
+	if m.o.Unlocking != nil {
+		m.o.Unlocking()
+	}
 	m.mu.Lock()
 	if m.lock != nil {
 		m.lock.Unlock()

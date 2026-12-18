@@ -200,17 +200,27 @@ var errCancelled = errors.New("contacts: cancelled")
 
 // commit writes idx as index.json, then makes it the account's index in
 // memory: nothing is half-replaced, and a failed write keeps the old one.
+// It needs only the account's directory, never photos/ (C3: photos never
+// hold a list back). Once the file is renamed into place it is the
+// index, whether or not the directory's fsync then worked.
 func (w *worker) commit(idx *Index) error {
-	dir, _, err := accountDirs(w.b.o.CacheRoot, w.name)
+	dir, err := accountDir(w.b.o.CacheRoot, w.name)
 	if err != nil {
+		return err
+	}
+	if err := sweepTemps(dir); err != nil {
 		return err
 	}
 	raw, err := idx.encode()
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(dir, indexFile, raw); err != nil {
+	err = writeAtomic(dir, indexFile, raw)
+	if !renamed(err) {
 		return err
+	}
+	if err != nil {
+		w.b.logf("contacts %s: index: %v", w.name, err)
 	}
 	if !w.b.publish(w, idx) {
 		return errCancelled
@@ -222,15 +232,27 @@ func (w *worker) commit(idx *Index) error {
 type due struct {
 	url string
 	rec photoRec
-	had bool
+}
+
+// fetchPhoto fetches u once one of the book's PhotoFetches places is
+// free, every account's downloads counted together.
+func (w *worker) fetchPhoto(u string) ([]byte, error) {
+	select {
+	case w.b.slots <- struct{}{}:
+	case <-w.ctx.Done():
+		return nil, w.ctx.Err()
+	}
+	defer func() { <-w.b.slots }()
+	return w.b.fetch(w.ctx, u)
 }
 
 // photos fetches the photos idx names that are missing or older than
-// PhotoAge, MaxPhotos at most, PhotoFetches at once, then commits the
-// index with their records and deletes the files it no longer names.
-// full: the cache reached its cap and photos are waiting.
+// PhotoAge, MaxPhotos at most, least recently tried first, PhotoFetches
+// at once across the book, then commits the index with their records
+// and deletes the files it no longer names. full: the cache had no room
+// for a photo, which waits (each one is still considered).
 func (w *worker) photos(idx *Index) (full bool, err error) {
-	_, dir, err := accountDirs(w.b.o.CacheRoot, w.name)
+	dir, err := photosDirOf(w.b.o.CacheRoot, w.name)
 	if err != nil {
 		return false, err
 	}
@@ -241,6 +263,12 @@ func (w *worker) photos(idx *Index) (full bool, err error) {
 	var size int64
 	for _, n := range files {
 		size += n
+	}
+	refs := map[string]int{} // how many URLs' records name each file
+	for _, r := range idx.Photos {
+		if r.File != "" {
+			refs[r.File]++
+		}
 	}
 
 	hosts := google.PhotoHosts()
@@ -254,23 +282,18 @@ func (w *worker) photos(idx *Index) (full bool, err error) {
 		}
 		r, ok := idx.Photos[u]
 		_, there := files[r.File]
-		if ok && now.Sub(r.Fetched) < PhotoAge && (r.File == "" || there) {
+		if ok && !r.Fetched.IsZero() && now.Sub(r.Fetched) < PhotoAge && (r.File == "" || there) {
 			continue
 		}
-		dues = append(dues, due{url: u, rec: r, had: ok})
+		dues = append(dues, due{url: u, rec: r})
 	}
 	if len(skipped) > 0 {
 		w.b.logf("contacts %s: photo URLs on hosts not fetched: %s", w.name, counts(skipped))
 	}
-	// Never fetched first, then the oldest.
+	// Least recently tried first (never tried: first of all), so photos
+	// that keep failing can't hold the rest back.
 	slices.SortFunc(dues, func(a, b due) int {
-		if a.had != b.had {
-			if !a.had {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(a.rec.Fetched.Compare(b.rec.Fetched), strings.Compare(a.url, b.url))
+		return cmp.Or(a.rec.Tried.Compare(b.rec.Tried), strings.Compare(a.url, b.url))
 	})
 	if len(dues) > MaxPhotos {
 		dues = dues[:MaxPhotos]
@@ -281,9 +304,20 @@ func (w *worker) photos(idx *Index) (full bool, err error) {
 	var (
 		mu       sync.Mutex
 		writeErr error
+		syncErr  error
 	)
+	// record makes r u's record, counting which file it names.
+	record := func(u string, r photoRec) {
+		if old := photos[u].File; old != "" {
+			refs[old]--
+		}
+		if r.File != "" {
+			refs[r.File]++
+		}
+		photos[u] = r
+	}
 	fetch := func(d due) {
-		jpeg, err := w.b.fetch(w.ctx, d.url)
+		jpeg, err := w.fetchPhoto(d.url)
 		if w.ctx.Err() != nil {
 			return
 		}
@@ -295,24 +329,39 @@ func (w *worker) photos(idx *Index) (full bool, err error) {
 			sum := sha256.Sum256(jpeg)
 			h := hex.EncodeToString(sum[:])
 			if _, ok := files[h]; !ok {
-				if size+int64(len(jpeg)) > w.b.maxCache {
-					full = true // it waits, and its old record with it
+				// The file this replaces is freed, if nothing else names it.
+				var freed int64
+				if old := photos[d.url].File; old != "" && old != h && refs[old] == 1 {
+					freed = files[old]
+				}
+				if size-freed+int64(len(jpeg)) > w.b.maxCache {
+					full = true // it waits, its old record (and photo) kept
+					r := photos[d.url]
+					r.Tried = at
+					photos[d.url] = r
 					return
 				}
-				if err := writeAtomic(dir, h+".jpg", jpeg); err != nil {
+				err := writeAtomic(dir, h+".jpg", jpeg)
+				if !renamed(err) {
 					writeErr = err
-					delete(photos, d.url)
+					record(d.url, photoRec{Tried: at})
 					return
+				}
+				if err != nil {
+					syncErr = err
 				}
 				files[h] = int64(len(jpeg))
-				size += int64(len(jpeg))
+				size += int64(len(jpeg)) - freed
+				if freed > 0 {
+					delete(files, photos[d.url].File) // the pass's sweep deletes it
+				}
 			}
-			photos[d.url] = photoRec{File: h, Fetched: at}
+			record(d.url, photoRec{File: h, Fetched: at, Tried: at})
 		case google.CodeOf(err) == google.CodeGone:
-			photos[d.url] = photoRec{Fetched: at}
+			record(d.url, photoRec{Fetched: at, Tried: at})
 		default:
 			failures[string(google.CodeOf(err))]++
-			delete(photos, d.url)
+			record(d.url, photoRec{Tried: at})
 		}
 	}
 	work := make(chan due)
@@ -327,7 +376,7 @@ func (w *worker) photos(idx *Index) (full bool, err error) {
 feed:
 	for _, d := range dues {
 		mu.Lock()
-		stop := full || writeErr != nil
+		stop := writeErr != nil
 		mu.Unlock()
 		if stop {
 			break
@@ -345,6 +394,9 @@ feed:
 	}
 	if len(failures) > 0 {
 		w.b.logf("contacts %s: %s: %s", w.name, google.OpPhoto, counts(failures))
+	}
+	if syncErr != nil {
+		w.b.logf("contacts %s: photos: %v", w.name, syncErr)
 	}
 	switch {
 	case full && !w.fullLog:

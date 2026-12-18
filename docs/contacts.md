@@ -95,12 +95,16 @@ update`) from loading push at all.
   refused whole.
 - The daemon applies a generation on a new control command,
   `contacts-reload <gen> <hash>` (`ok` | `stale` | `mismatch`, workers
-  cancelled and joined before `ok`), and reports with `contacts-state
-  <account>`. An older daemon refuses both commands. Turning contacts on
+  cancelled and joined and caches deleted before `ok`; an apply that
+  couldn't finish both within the reload's deadline answers an error,
+  which the CLI reports as pending, and the next reload of that
+  generation or the next start finishes it), and reports with
+  `contacts-state <account>`. An older daemon refuses both commands. Turning contacts on
   then fails with "update pneu"; turning it off succeeds, since an older
   pneu runs no contacts and a newer one reads the file when it starts.
 - **The daemon fails closed.** A `contacts.json` it refuses (another
-  client, damaged, wrong permissions, no `state.json`) means no contacts
+  client, damaged, wrong permissions, no `state.json`, or with accounts
+  on a `client.json` missing, damaged or another client's) means no contacts
   at all: every worker stops and every account's cache is deleted, as
   for an account turned off, and `contacts-state` answers `failing`
   until a file it accepts is applied. A missing file is plain off.
@@ -143,16 +147,19 @@ hours:
    `sources=READ_SOURCE_TYPE_CONTACT` **and** `READ_SOURCE_TYPE_PROFILE`
    (a profile is where most people's photo is), fields
    `names,emailAddresses,photos,metadata`, every page followed.
-2. Build the new index. Every email address (lowercased, and parsed as
-   exactly one mailbox by `net/mail`, else dropped) maps to a name,
+2. Build the new index. Every email address (parsed as exactly one
+   mailbox by `net/mail`, a display name or quoting allowed, else
+   dropped; keyed by the parsed address lowercased) maps to a name,
    whether it is **saved**, and a photo URL. Saved means a connection
    whose address comes from a `CONTACT` source; an address that only a
    profile or an other-contact names isn't saved. A photo is taken only
    with `default: false` (Google's lettered placeholder is never taken).
-   Among several candidates, the order is fixed: a saved contact over an
-   other contact, a field Google marks `metadata.primary` over one it
-   doesn't, a `CONTACT` source's photo over a `PROFILE`'s (the owner
-   chose it), then the smaller resource name.
+   Among several candidates, the order is fixed: a saved contact over
+   anything else (an other contact, or a connection naming the address
+   only from a profile), a field Google marks `metadata.primary` over one
+   it doesn't, a `CONTACT` source's photo over a `PROFILE`'s (the owner
+   chose it), then the smaller resource name. Among one person's photos,
+   the same: primary first, then a `CONTACT` source's.
 3. **Commit the list.** Write the index (temp + rename), swap it into
    memory. A failed list keeps the previous index whole; nothing is
    half-replaced. Photos come after, and never hold a list back.
@@ -191,18 +198,19 @@ otherwise it is deleted and the first pass rebuilds it.
   decoded by the standard library, both sides at most 512 px, then
   re-encoded as JPEG. Re-encoding drops whatever the file carried besides
   pixels, so what pneu serves is pixels it drew.
-- At most 4 downloads at once across the daemon, and 500 a pass; the rest wait for the next
-  pass. A photo that fails (refused, too large, won't decode, any
-  status but 200) leaves its entry with no photo and is tried again
-  next pass. The cache is capped at 64 MiB an account; past it, new
-  photos wait and health says `full`.
+- At most 4 downloads at once, every account's together, and 500 a
+  pass, least recently tried first; the rest wait for the next pass. A
+  photo that fails (refused, too large, won't decode, any status but
+  200 and 404 or 410) leaves its entry with no photo and is tried again
+  next pass, behind the ones not tried since. The cache is capped at
+  64 MiB an account, a photo fetched again counting the file it
+  replaces as freed; past it, that photo waits, the rest are still
+  fetched, and health says `full`.
 - **URLs aren't promised to be permanent**, by Google's docs. The index
   maps each URL to its file and when it was fetched; a changed URL is a
   new fetch, and a photo older than 30 days is fetched again (within the
-  500). A 404 or 410 drops the photo and remembers the URL as gone for 30
-  days, so a dead URL isn't asked for every pass; a new URL for the
-  person is fetched at once. Failed downloads are retried least recently
-  tried first, so a few that always fail can't hold the 500.
+  500). A 404 or 410 drops it, and that URL isn't asked again for 30
+  days; a new URL for the same person is fetched at the next pass.
 - Stored as `photos/<sha256 of the JPEG>.jpg` in
   `$XDG_CACHE_HOME/pneu/contacts/<account>/` (dir 0700, files 0600,
   `Lstat`, no symlink). A pass deletes files no entry names.

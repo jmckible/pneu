@@ -311,3 +311,31 @@ func TestLockedRunsUnderDaemonLock(t *testing.T) {
 		t.Fatal("Locked never ran")
 	}
 }
+
+// Unlocking (contacts' book stopping, docs/contacts.md C2) runs in Stop
+// once Locked has returned and while daemon.lock is still held, once.
+func TestUnlockingRunsBeforeDaemonLockGoes(t *testing.T) {
+	e := newEnv(t)
+	locked := make(chan struct{})
+	var runs []bool
+	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, Logf: func(string, ...any) {},
+		Locked: func() { close(locked) },
+		Unlocking: func() {
+			running, _ := e.store.DaemonRunning()
+			runs = append(runs, running)
+		}})
+	m.Start()
+	select {
+	case <-locked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Locked never ran")
+	}
+	m.Stop()
+	m.Stop()
+	if len(runs) != 1 || !runs[0] {
+		t.Fatalf("Unlocking ran %d times, daemon.lock held: %v", len(runs), runs)
+	}
+	if running, _ := e.store.DaemonRunning(); running {
+		t.Fatal("daemon.lock still held after Stop")
+	}
+}

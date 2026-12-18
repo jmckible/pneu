@@ -378,6 +378,19 @@ func TestClient(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// A damaged client.json is a DamagedError in fixed words: neither
+	// ParseClient nor LoadClient quotes the file.
+	secretKey := strings.Replace(clientJSON, `"client_id"`, `"GOCSPX-SECRET":1,"GOCSPX-SECRET":2,"client_id"`, 1)
+	if _, err := ParseClient([]byte(secretKey)); err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Fatalf("ParseClient: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, ClientFile), []byte(secretKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var d *DamagedError
+	if _, err := s.LoadClient(); !errors.As(err, &d) || strings.Contains(err.Error(), "SECRET") || filepath.Base(d.Path) != ClientFile {
+		t.Fatalf("LoadClient: %v", err)
+	}
 	os.Chmod(filepath.Join(s.Dir, ClientFile), 0o640)
 	if _, err := s.LoadClient(); err == nil {
 		t.Fatal("0640 client.json loaded")

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 )
 
@@ -71,20 +72,50 @@ func makeDir(dir string) error {
 	return checkDir(dir)
 }
 
-// accountDirs makes and checks root, root/account and its photos
-// directory, and returns the last two. root's parents are made 0700 if
-// missing but not held to it: $XDG_CACHE_HOME/pneu is shared.
-func accountDirs(root, account string) (dir, photos string, err error) {
+// accountDir makes and checks root and root/account, and returns the
+// latter: all the index needs. root's parents are made 0700 if missing
+// but not held to it: $XDG_CACHE_HOME/pneu is shared.
+func accountDir(root, account string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
-		return "", "", err
+		return "", err
 	}
-	dir, photos = filepath.Join(root, account), filepath.Join(root, account, photosDir)
-	for _, d := range []string{root, dir, photos} {
+	dir := filepath.Join(root, account)
+	for _, d := range []string{root, dir} {
 		if err := makeDir(d); err != nil {
-			return "", "", err
+			return "", err
 		}
 	}
-	return dir, photos, nil
+	return dir, nil
+}
+
+// photosDirOf makes and checks root, root/account and its photos
+// directory, each before anything beneath it, and returns the last.
+func photosDirOf(root, account string) (string, error) {
+	dir, err := accountDir(root, account)
+	if err != nil {
+		return "", err
+	}
+	photos := filepath.Join(dir, photosDir)
+	if err := makeDir(photos); err != nil {
+		return "", err
+	}
+	return photos, nil
+}
+
+// checkDirs checks each directory from root down to root/<sub...>, via
+// Lstat, before anything beneath it is opened: none may be a symlink.
+func checkDirs(root string, sub ...string) error {
+	d := root
+	if err := checkDir(d); err != nil {
+		return err
+	}
+	for _, s := range sub {
+		d = filepath.Join(d, s)
+		if err := checkDir(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ownerOf(fi fs.FileInfo) (int, bool) {
@@ -95,9 +126,22 @@ func ownerOf(fi fs.FileInfo) (int, bool) {
 	return int(st.Uid), true
 }
 
+// checkPrivate insists on a regular file of ours, mode exactly 0600.
+func checkPrivate(fi fs.FileInfo) error {
+	switch {
+	case !fi.Mode().IsRegular():
+		return errors.New("contacts: not a regular file")
+	case fi.Mode()&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0o600:
+		return fmt.Errorf("contacts: mode %v, want 0600", fi.Mode().Perm())
+	}
+	if uid, ok := ownerOf(fi); !ok || uid != os.Getuid() {
+		return fmt.Errorf("contacts: owned by uid %d, not us", uid)
+	}
+	return nil
+}
+
 // openPrivate opens path read-only (O_NOFOLLOW, and O_NONBLOCK so a FIFO
-// can't hang the open) and insists on a regular file of ours, mode
-// exactly 0600.
+// can't hang the open) and holds it to checkPrivate.
 func openPrivate(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -107,20 +151,12 @@ func openPrivate(path string) (*os.File, error) {
 		return nil, err
 	}
 	fi, err := f.Stat()
-	switch {
-	case err != nil:
-	case !fi.Mode().IsRegular():
-		err = fmt.Errorf("contacts: %s isn't a regular file", path)
-	case fi.Mode()&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0o600:
-		err = fmt.Errorf("contacts: %s has mode %v, want 0600", path, fi.Mode().Perm())
-	default:
-		if uid, ok := ownerOf(fi); !ok || uid != os.Getuid() {
-			err = fmt.Errorf("contacts: %s is owned by uid %d, not us", path, uid)
-		}
+	if err == nil {
+		err = checkPrivate(fi)
 	}
 	if err != nil {
 		f.Close()
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return f, nil
 }
@@ -142,8 +178,29 @@ func readPrivate(path string, max int64) ([]byte, error) {
 	return b, nil
 }
 
+// dirSyncError: the file was renamed into place, but the directory's
+// fsync failed. The file is there: the disk is the truth, and the caller
+// takes it as written.
+type dirSyncError struct{ err error }
+
+func (e *dirSyncError) Error() string { return "fsync of its directory: " + errCode(e.err) }
+func (e *dirSyncError) Unwrap() error { return e.err }
+
+// errCode is err's errno when it has one, for a log line: never a path.
+func errCode(err error) string {
+	var no syscall.Errno
+	if errors.As(err, &no) {
+		return no.Error()
+	}
+	return "failed"
+}
+
+// syncDir fsyncs a directory; a var so tests can fail it.
+var syncDir = func(d *os.File) error { return d.Sync() }
+
 // writeAtomic replaces dir/name with b, 0600: temp file, fsync, rename,
-// fsync the directory. dir is checked first.
+// fsync the directory. dir is checked first. Once the rename is done, a
+// failure is a *dirSyncError: the new file is in place.
 func writeAtomic(dir, name string, b []byte) error {
 	if err := checkDir(dir); err != nil {
 		return err
@@ -173,15 +230,41 @@ func writeAtomic(dir, name string, b []byte) error {
 	}
 	d, err := os.Open(dir)
 	if err != nil {
-		return err
+		return &dirSyncError{err}
 	}
 	defer d.Close()
-	return d.Sync()
+	if err := syncDir(d); err != nil {
+		return &dirSyncError{err}
+	}
+	return nil
+}
+
+// renamed reports whether writeAtomic's err still left the file in place.
+func renamed(err error) bool {
+	var e *dirSyncError
+	return err == nil || errors.As(err, &e)
+}
+
+// sweepTemps deletes the temp files a crashed index write left in dir.
+func sweepTemps(dir string) error {
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, de := range des {
+		if strings.HasPrefix(de.Name(), "."+indexFile+"-") {
+			if err := os.RemoveAll(filepath.Join(dir, de.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // photoFiles is the photos directory's photo files and their sizes, by
-// hash; other is everything else in it (a temp file a crash left, or
-// anything not ours to keep).
+// hash: each one OpenPhoto would open; other is everything else in it (a
+// temp file a crash left, a file of the wrong mode or owner, anything not
+// ours to keep).
 func photoFiles(dir string) (files map[string]int64, other []string, err error) {
 	if err := checkDir(dir); err != nil {
 		return nil, nil, err
@@ -201,16 +284,34 @@ func photoFiles(dir string) (files map[string]int64, other []string, err error) 
 		if err != nil {
 			continue // gone meanwhile
 		}
+		if checkPrivate(fi) != nil {
+			other = append(other, name) // OpenPhoto would refuse it: deleted, fetched again
+			continue
+		}
 		files[name[:64]] = fi.Size()
 	}
 	return files, other, nil
 }
 
-// isPhoto reports whether dir/<hash>.jpg is there as a regular file
-// (Lstat: a symlink isn't).
-func isPhoto(dir, hash string) bool {
-	fi, err := os.Lstat(filepath.Join(dir, hash+".jpg"))
-	return err == nil && fi.Mode().IsRegular()
+// photoPath is account's photo hash's path under root, once every
+// directory down to photos/ has passed checkDir; else "".
+func photoPath(root, account, hash string) string {
+	if root == "" || checkDirs(root, account, photosDir) != nil {
+		return ""
+	}
+	return filepath.Join(root, account, photosDir, hash+".jpg")
+}
+
+// isPhoto reports whether account's photo hash is one OpenPhoto would
+// open: every directory down to it checked, and the file (Lstat: a
+// symlink isn't one) a regular file of ours, 0600.
+func isPhoto(root, account, hash string) bool {
+	p := photoPath(root, account, hash)
+	if p == "" {
+		return false
+	}
+	fi, err := os.Lstat(p)
+	return err == nil && checkPrivate(fi) == nil
 }
 
 // sweepRoot deletes every entry of root but keep's: the cache of each

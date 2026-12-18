@@ -47,10 +47,16 @@ const (
 	MaxCache = 64 << 20
 )
 
-// JoinWait bounds how long Apply waits for cancelled workers: their
-// requests end on cancellation, so this is slack inside
+// JoinWait bounds how long Apply waits for cancelled workers: everything
+// a worker blocks on ends on cancellation, so this is slack inside
 // control.ReloadTimeout. A var so tests can shorten it.
 var JoinWait = 2 * time.Second
+
+// ErrPending: Apply couldn't finish what the generation asks: a cancelled
+// worker was still finishing when JoinWait ran out, or a cache couldn't
+// be deleted. The generation runs as far as it could; the next Apply (a
+// reload, or the next start) finishes the rest.
+var ErrPending = errors.New("contacts: not done stopping an account's worker or deleting its cache; the next reload or start finishes it")
 
 // Clock is the book's time, a wall clock: push.Clock's shape, and
 // googletest.Clock's.
@@ -67,9 +73,6 @@ func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) 
 // BookOptions configure a Book.
 type BookOptions struct {
 	API *google.API
-	// Credentials are the push client's, read when a generation has
-	// accounts on (main: client.json).
-	Credentials func() (google.Credentials, error)
 	// CacheRoot is CacheRoot(); "" refuses any generation with an
 	// account on.
 	CacheRoot string
@@ -93,6 +96,9 @@ type Book struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	// slots holds a place per photo download running, PhotoFetches across
+	// every account.
+	slots chan struct{}
 
 	mu       sync.RWMutex
 	stopped  bool
@@ -115,7 +121,8 @@ type account struct {
 
 // NewBook makes a book; the holder's Apply starts its workers.
 func NewBook(o BookOptions) *Book {
-	b := &Book{o: o, clock: o.Clock, logf: o.Logf, accounts: map[string]*account{}, maxCache: MaxCache}
+	b := &Book{o: o, clock: o.Clock, logf: o.Logf, accounts: map[string]*account{}, maxCache: MaxCache,
+		slots: make(chan struct{}, PhotoFetches)}
 	if b.clock == nil {
 		b.clock = wallClock{}
 	}
@@ -136,31 +143,23 @@ func workerKey(c state.Contact, creds google.Credentials) string {
 	return strings.Join([]string{c.Address, c.Sub, c.Refresh, creds.ID, creds.Secret}, "\x00")
 }
 
-// Apply makes snap the running generation (the holder's Options.Apply):
+// Apply makes snap the running generation (the holder's Options.Apply),
+// with creds the push client's (client.json, held to snap by the holder):
 // workers for accounts no longer on, or whose address, sub, refresh token
-// or client changed, are cancelled and joined before it returns; the
-// cache of every account not on is deleted and its index dropped; an
-// account newly running gets its index from disk if that records its
-// address and sub (else its cache is deleted), and a worker. No network.
-func (b *Book) Apply(snap state.ContactsSnapshot) error {
-	var creds google.Credentials
-	if len(snap.Accounts) > 0 {
-		if b.o.CacheRoot == "" {
-			return errors.New("contacts: no cache directory")
-		}
-		var err error
-		if creds, err = b.o.Credentials(); err != nil {
-			return err
-		}
-		if creds.ID != snap.Client {
-			return errors.New("contacts: contacts.json names another client than client.json's")
-		}
+// or client changed, are cancelled and joined; the cache of every account
+// not on is deleted and its index dropped; an account newly running gets
+// its index from disk if that records its address and sub (else its
+// cache is deleted), and a worker, once any worker it had is joined. No
+// network. Anything of that not done within JoinWait, or a deletion that
+// fails, is ErrPending: the next Apply tries it again.
+func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) error {
+	if len(snap.Accounts) > 0 && b.o.CacheRoot == "" {
+		return errors.New("contacts: no cache directory")
 	}
-
 	b.mu.Lock()
 	if b.stopped {
 		b.mu.Unlock()
-		return errors.New("contacts: stopping")
+		return errStopping
 	}
 	for name, a := range b.accounts {
 		c, on := snap.Accounts[name]
@@ -168,60 +167,78 @@ func (b *Book) Apply(snap state.ContactsSnapshot) error {
 			a.worker.cancel()
 			b.draining = append(b.draining, a.worker)
 			a.worker = nil
+			a.health = control.ContactsStarting
 		}
-		if !on {
+		switch {
+		case !on:
 			delete(b.accounts, name)
+		case a.index != nil && (a.index.Address != c.Address || a.index.Sub != c.Sub):
+			a.index = nil // another grant's: never served
 		}
 	}
 	b.mu.Unlock()
-	if err := b.join(); err != nil {
-		return err
-	}
 
+	busy := b.join(JoinWait)
+	var pending []string
+	if len(busy) > 0 {
+		pending = append(pending, fmt.Sprintf("%d stopped worker(s) still finishing", len(busy)))
+	}
 	if b.o.CacheRoot != "" {
-		keep := map[string]bool{}
+		// A worker still finishing may yet write its account's cache:
+		// that one is deleted once it's joined.
+		keep := maps.Clone(busy)
 		for name := range snap.Accounts {
 			keep[name] = true
 		}
 		if err := sweepRoot(b.o.CacheRoot, keep); err != nil {
-			b.logf("contacts: the cache of an account that's off couldn't be deleted: %v", err)
+			pending = append(pending, "deleting the cache of an account that's off: "+err.Error())
 		}
 	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
-		return errors.New("contacts: stopping")
+		return errStopping
 	}
 	for _, name := range slices.Sorted(maps.Keys(snap.Accounts)) {
 		c := snap.Accounts[name]
 		a := b.accounts[name]
 		if a == nil {
-			a = &account{}
+			a = &account{health: control.ContactsStarting}
 			b.accounts[name] = a
 		}
-		if a.worker != nil {
+		if a.worker != nil || busy[name] {
 			continue
 		}
-		if a.index == nil || a.index.Address != c.Address || a.index.Sub != c.Sub {
-			a.index = b.loadIndex(name, c)
+		if a.index == nil {
+			idx, err := b.loadIndex(name, c)
+			if err != nil {
+				a.health = control.ContactsFailing
+				pending = append(pending, "deleting "+name+"'s cache of another grant: "+err.Error())
+				continue
+			}
+			a.index = idx
 		}
 		a.health = control.ContactsStarting
 		a.worker = b.newWorker(name, c, creds)
 		a.worker.start()
 	}
+	if len(pending) > 0 {
+		return fmt.Errorf("%w (%s)", ErrPending, strings.Join(pending, "; "))
+	}
 	return nil
 }
 
-// loadIndex is account's index on disk if it records c's address and sub.
-// Anything else (none, unreadable, another grant's) deletes the account's
-// cache, and the first pass rebuilds it.
-func (b *Book) loadIndex(name string, c state.Contact) *Index {
+var errStopping = errors.New("contacts: stopping")
+
+// loadIndex is account's index on disk if it records c's address and sub,
+// every directory down to photos/ checked first. Anything else (none,
+// unreadable, another grant's, a directory that isn't ours) deletes the
+// account's cache, and the first pass rebuilds it: nil, or the deletion's
+// error.
+func (b *Book) loadIndex(name string, c state.Contact) (*Index, error) {
 	dir := filepath.Join(b.o.CacheRoot, name)
-	err := checkDir(b.o.CacheRoot)
-	if err == nil {
-		err = checkDir(dir)
-	}
+	err := checkDirs(b.o.CacheRoot, name, photosDir)
 	var raw []byte
 	if err == nil {
 		raw, err = readPrivate(filepath.Join(dir, indexFile), MaxIndex)
@@ -229,39 +246,45 @@ func (b *Book) loadIndex(name string, c state.Contact) *Index {
 	if err == nil {
 		idx, err := parseIndex(raw)
 		if err == nil && idx.Address == c.Address && idx.Sub == c.Sub {
-			return idx
+			sweepTemps(dir) // else the first pass's
+			return idx, nil
 		}
 	}
-	if err := removeAccount(b.o.CacheRoot, name); err != nil {
-		b.logf("contacts %s: the cache couldn't be deleted: %v", name, err)
-	}
-	return nil
+	return nil, removeAccount(b.o.CacheRoot, name)
 }
 
-// join waits up to JoinWait for every cancelled worker to finish.
-func (b *Book) join() error {
+// join waits, up to wait in all, for every cancelled worker to finish,
+// on this goroutine alone; it returns the accounts of those still
+// finishing, which stay draining for the next join.
+func (b *Book) join(wait time.Duration) map[string]bool {
 	b.mu.Lock()
 	ws := slices.Clone(b.draining)
 	b.mu.Unlock()
-	if len(ws) == 0 {
-		return nil
-	}
-	all := make(chan struct{})
-	go func() {
+	if len(ws) > 0 {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+	wait:
 		for _, w := range ws {
-			<-w.done
+			select {
+			case <-w.done:
+			case <-t.C:
+				break wait
+			}
 		}
-		close(all)
-	}()
-	select {
-	case <-all:
-	case <-time.After(JoinWait):
-		return fmt.Errorf("contacts: a stopped worker is still finishing after %v", JoinWait)
 	}
+	busy := map[string]bool{}
 	b.mu.Lock()
-	b.draining = slices.DeleteFunc(b.draining, func(w *worker) bool { return slices.Contains(ws, w) })
+	b.draining = slices.DeleteFunc(b.draining, func(w *worker) bool {
+		select {
+		case <-w.done:
+			return true
+		default:
+			busy[w.name] = true
+			return false
+		}
+	})
 	b.mu.Unlock()
-	return nil
+	return busy
 }
 
 // Stop cancels every worker and waits for them. Apply refuses after it.
@@ -350,7 +373,8 @@ type Person struct {
 }
 
 // Lookup is what account's index says of address (compared lowercased);
-// false when it names no such address.
+// false when it names no such address. A photo is named only when
+// OpenPhoto would open it.
 func (b *Book) Lookup(account, address string) (Person, bool) {
 	idx := b.index(account)
 	if idx == nil {
@@ -361,8 +385,7 @@ func (b *Book) Lookup(account, address string) (Person, bool) {
 		return Person{}, false
 	}
 	p := Person{Name: e.Name, Saved: e.Saved}
-	if r, ok := idx.Photos[e.Photo]; ok && e.Photo != "" && r.File != "" &&
-		isPhoto(filepath.Join(b.o.CacheRoot, account, photosDir), r.File) {
+	if r, ok := idx.Photos[e.Photo]; ok && e.Photo != "" && r.File != "" && isPhoto(b.o.CacheRoot, account, r.File) {
 		p.Photo = r.File
 	}
 	return p, true
@@ -401,12 +424,17 @@ func (b *Book) Named(account, hash string) bool {
 var ErrNoPhoto = errors.New("contacts: no such photo")
 
 // OpenPhoto opens the photo hash if account's current index names it:
-// a regular file of ours, never through a symlink. The caller closes it.
+// every directory down to it checked, and a regular file of ours, 0600,
+// never through a symlink. The caller closes it.
 func (b *Book) OpenPhoto(account, hash string) (*os.File, error) {
 	if !b.Named(account, hash) {
 		return nil, ErrNoPhoto
 	}
-	f, err := openPrivate(filepath.Join(b.o.CacheRoot, account, photosDir, hash+".jpg"))
+	p := photoPath(b.o.CacheRoot, account, hash)
+	if p == "" {
+		return nil, ErrNoPhoto
+	}
+	f, err := openPrivate(p)
 	if err != nil {
 		return nil, ErrNoPhoto
 	}

@@ -501,13 +501,34 @@ func (c Client) Credentials() google.Credentials {
 // ErrNotDesktop: the client JSON isn't a Desktop client's.
 var ErrNotDesktop = errors.New("push: the client JSON isn't a Desktop app client's (its top level must be \"installed\")")
 
+// clientError is a client JSON ParseClient refuses, in fixed words: a
+// parser's own error quotes keys, and a damaged client.json can put its
+// secret where a key was. reason is one of damaged's set.
+type clientError struct {
+	msg    string
+	reason error
+}
+
+func (e *clientError) Error() string { return e.msg }
+func (e *clientError) Unwrap() error { return e.reason }
+
+// ParseClient's refusals.
+var (
+	errClientSize    = &clientError{fmt.Sprintf("push: client JSON over %d bytes", MaxClient), errMalformed}
+	errClientJSON    = &clientError{"push: client JSON: not a JSON object, a key twice, or data after it", errMalformed}
+	errClientID      = &clientError{"push: client JSON: bad or missing client_id", errInvalid}
+	errClientSecret  = &clientError{"push: client JSON: bad or missing client_secret", errInvalid}
+	errClientProject = &clientError{"push: client JSON: bad or missing project_id", errInvalid}
+)
+
 // ParseClient reads a client JSON by token: one key, "installed", whose
 // client_id, client_secret and project_id are required and valid; its
 // other keys (auth_uri, token_uri, redirect_uris, …) are skipped, never
-// used: pneu's hosts are its own constants. Each key at most once.
+// used: pneu's hosts are its own constants. Each key at most once. Its
+// errors are fixed words, never the parser's.
 func ParseClient(b []byte) (Client, error) {
 	if len(b) > MaxClient {
-		return Client{}, fmt.Errorf("push: client JSON over %d bytes", MaxClient)
+		return Client{}, errClientSize
 	}
 	var c Client
 	installed := false
@@ -535,18 +556,19 @@ func ParseClient(b []byte) (Client, error) {
 	case errors.Is(err, ErrNotDesktop) || (err == nil && !installed):
 		return Client{}, ErrNotDesktop
 	case err != nil:
-		return Client{}, fmt.Errorf("push: client JSON: %w", err)
+		return Client{}, errClientJSON
 	case !google.ValidClientID(c.ID):
-		return Client{}, errors.New("push: client JSON: bad or missing client_id")
+		return Client{}, errClientID
 	case !google.ValidSecret(c.Secret):
-		return Client{}, errors.New("push: client JSON: bad or missing client_secret")
+		return Client{}, errClientSecret
 	case !google.ValidProject(c.Project):
-		return Client{}, errors.New("push: client JSON: bad or missing project_id")
+		return Client{}, errClientProject
 	}
 	return c, nil
 }
 
-// LoadClient reads and checks client.json.
+// LoadClient reads and checks client.json. One that can't be parsed is a
+// DamagedError.
 func (s Store) LoadClient() (Client, error) {
 	if err := checkDir(s.Dir); err != nil {
 		return Client{}, err
@@ -555,7 +577,11 @@ func (s Store) LoadClient() (Client, error) {
 	if err != nil {
 		return Client{}, err
 	}
-	return ParseClient(b)
+	c, err := ParseClient(b)
+	if err != nil {
+		return Client{}, damaged(s.path(ClientFile), err)
+	}
+	return c, nil
 }
 
 // WriteClient checks b as a client JSON and stores it as client.json

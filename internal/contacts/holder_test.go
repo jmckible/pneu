@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
+	"github.com/jmckible/pneu/internal/google"
 	"github.com/jmckible/pneu/internal/push/state"
 )
 
@@ -33,7 +34,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	x := &fixture{t: t, store: state.Store{Dir: state.Dir(filepath.Join(t.TempDir(), "pneu"))}}
 	x.h = New(Options{Store: x.store,
-		Apply: func(s state.ContactsSnapshot) error {
+		Apply: func(s state.ContactsSnapshot, _ google.Credentials) error {
 			x.mu.Lock()
 			defer x.mu.Unlock()
 			if x.fail != nil {
@@ -60,10 +61,18 @@ func (x *fixture) lock() *state.Locked {
 	return l
 }
 
+// clientJSON is a Desktop client JSON for id in the fixtures' project.
+func clientJSON(id, secret string) []byte {
+	return []byte(`{"installed":{"client_id":"` + id + `","client_secret":"` + secret + `","project_id":"pneu-push-123"}}`)
+}
+
 func (x *fixture) initPush(clientID string) {
 	x.t.Helper()
 	l := x.lock()
 	defer l.Unlock()
+	if _, err := l.WriteClient(clientJSON(clientID, "GOCSPX-abc")); err != nil {
+		x.t.Fatal(err)
+	}
 	if _, err := l.Update(func(f *state.File) error {
 		f.Project, f.Install, f.Client = "pneu-push-123", "0123456789abcdef", clientID
 		f.Owner = state.Owner{Sub: "1", Email: "owner@example.com", Refresh: "1//o", Granted: granted}
@@ -150,15 +159,27 @@ func TestReload(t *testing.T) {
 	if st := x.h.State("personal"); st.State != control.ContactsOff || st.Generation != 3 {
 		t.Fatalf("%+v", st)
 	}
-	// Apply refusing leaves the generation unapplied.
+	// Apply not finishing is never acked, and the same generation again
+	// is applied again, not acked as done, until Apply finishes it.
 	fourth := x.set(client)
 	x.mu.Lock()
-	x.fail = errors.New("a worker won't stop")
+	x.fail = ErrPending
 	x.mu.Unlock()
-	if _, err := x.h.Reload(fourth.Generation, fourth.Hash); err == nil {
-		t.Fatal("a refused apply acked")
+	for range 2 {
+		if _, err := x.h.Reload(fourth.Generation, fourth.Hash); !errors.Is(err, ErrPending) {
+			t.Fatalf("an unfinished apply: %v", err)
+		}
 	}
-	if st := x.h.State("work"); st.State != control.ContactsStarting || st.Generation != 3 {
+	x.mu.Lock()
+	x.fail = nil
+	x.mu.Unlock()
+	if r, err := x.h.Reload(fourth.Generation, fourth.Hash); err != nil || r != control.ReloadApplied {
+		t.Fatal("finished:", r, err)
+	}
+	if got := x.applied(); got[len(got)-1] != 4 || x.lastSize() != 0 {
+		t.Fatalf("not applied again: %v", got)
+	}
+	if st := x.h.State("work"); st.State != control.ContactsOff || st.Generation != 4 {
 		t.Fatalf("%+v", st)
 	}
 }

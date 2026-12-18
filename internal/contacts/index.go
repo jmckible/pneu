@@ -5,7 +5,6 @@ package contacts
 // URL, the file its photo is in and when it was fetched.
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/google"
+	"github.com/jmckible/pneu/internal/strictjson"
 )
 
 // Entry is what the index knows of one address.
@@ -26,12 +26,16 @@ type Entry struct {
 	Photo string // the photo's URL; "" for none
 }
 
-// photoRec is a URL's photo: its file's hash and when it was fetched. A
-// File of "" is a URL that answered 404 or 410 at Fetched: no photo, and
-// not asked again until it's due.
+// photoRec is what a URL's last fetch left: the file its photo is in and
+// when it was fetched; or no file, with Fetched set, for a URL that
+// answered 404 or 410 then (not asked again until it's due); or no file
+// and no Fetched for one whose last fetch failed otherwise (due at the
+// next pass). Tried is when it was last asked for, whatever came of it:
+// due photos go least recently tried first.
 type photoRec struct {
 	File    string
 	Fetched time.Time
+	Tried   time.Time
 }
 
 // Index is one account's index. Once published it is never changed, so
@@ -84,23 +88,39 @@ func (idx *Index) urls() []string {
 
 // --- building ----------------------------------------------------------
 
-// normalAddress is v lowercased, if that parses with net/mail as exactly
-// one mailbox that is the whole of it (no display name, no quoting that
-// parsing would undo).
+// maxAddress bounds an index's address, as the People lists bound theirs.
+const maxAddress = 320
+
+// normalAddress is the address v names, lowercased, if net/mail parses v
+// as exactly one mailbox (a display name and quoting allowed: the
+// address is the parsed one).
 func normalAddress(v string) (string, bool) {
-	s := strings.ToLower(v)
-	a, err := mail.ParseAddress(s)
-	if err != nil || a.Name != "" || a.Address != s {
+	a, err := mail.ParseAddress(v)
+	if err != nil || a.Address == "" {
+		return "", false
+	}
+	s := strings.ToLower(a.Address)
+	if len(s) > maxAddress {
 		return "", false
 	}
 	return s, true
 }
 
-// The ranks of a candidate's kind, best first: a saved contact, a
-// connection naming the address only from a profile, an other contact.
+// validKey reports whether k is an address normalAddress gives: the one
+// it names when written as a bare mailbox.
+func validKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	a, ok := normalAddress((&mail.Address{Address: k}).String())
+	return ok && a == k
+}
+
+// The kinds of candidate, best first: a saved contact (a connection
+// naming the address from a CONTACT source), and anything else (an other
+// contact, or a connection naming it only from a profile).
 const (
 	rankSaved = iota
-	rankConnection
 	rankOther
 )
 
@@ -169,20 +189,29 @@ func personName(p google.Person) string {
 	return best.Display
 }
 
-// personPhoto is a person's best photo that isn't Google's placeholder:
-// a CONTACT source's over a profile's, then a primary one, then the
-// first. URL "" for none.
+// personPhoto is a person's best photo that isn't Google's placeholder,
+// by C3's order within one person: a primary one over not, then a
+// CONTACT source's over a profile's, then the first. URL "" for none.
 func personPhoto(ps []google.Photo) google.Photo {
 	var p google.Photo
 	for _, ph := range ps {
 		if ph.Default || ph.URL == "" {
 			continue
 		}
-		if p.URL == "" || photoRank(ph) < photoRank(p) || (photoRank(ph) == photoRank(p) && ph.Primary && !p.Primary) {
+		if p.URL == "" || betterPhoto(ph, p) {
 			p = ph
 		}
 	}
 	return p
+}
+
+// betterPhoto: a is a better photo than b, both real: primary first, then
+// a CONTACT source's.
+func betterPhoto(a, b google.Photo) bool {
+	if a.Primary != b.Primary {
+		return a.Primary
+	}
+	return photoRank(a) < photoRank(b)
 }
 
 // buildEntries is C3's step 2: every address either list names, mapped
@@ -202,11 +231,7 @@ func buildEntries(connections, others []google.Person) map[string]Entry {
 			}
 			i, ok := seen[addr]
 			if !ok {
-				rank := rankConnection
-				if other {
-					rank = rankOther
-				}
-				cands[addr] = append(cands[addr], candidate{rank: rank, name: name, photo: photo, resource: p.Resource})
+				cands[addr] = append(cands[addr], candidate{rank: rankOther, name: name, photo: photo, resource: p.Resource})
 				i = len(cands[addr]) - 1
 				seen[addr] = i
 			}
@@ -266,12 +291,24 @@ type entryWire struct {
 type photoWire struct {
 	URL     string `json:"url"`
 	File    string `json:"file"`
-	Fetched string `json:"fetched"`
+	Fetched string `json:"fetched"` // "" for none
+	Tried   string `json:"tried"`
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // encode is index.json's bytes: entries and photos sorted, so a pass
 // that changed nothing writes the same file.
-func (idx *Index) encode() ([]byte, error) {
+func (idx *Index) encode() ([]byte, error) { return idx.encodeMax(MaxIndex) }
+
+// encodeMax is encode with its cap, max bytes, newline included: what
+// the reader at start takes.
+func (idx *Index) encodeMax(max int) ([]byte, error) {
 	w := indexWire{Version: indexVersion, Address: idx.Address, Sub: idx.Sub, Entries: []entryWire{}, Photos: []photoWire{}}
 	for _, a := range slices.Sorted(maps.Keys(idx.Entries)) {
 		e := idx.Entries[a]
@@ -279,71 +316,173 @@ func (idx *Index) encode() ([]byte, error) {
 	}
 	for _, u := range slices.Sorted(maps.Keys(idx.Photos)) {
 		r := idx.Photos[u]
-		w.Photos = append(w.Photos, photoWire{u, r.File, r.Fetched.UTC().Format(time.RFC3339)})
+		w.Photos = append(w.Photos, photoWire{u, r.File, formatTime(r.Fetched), formatTime(r.Tried)})
 	}
 	b, err := json.Marshal(w)
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > MaxIndex {
-		return nil, fmt.Errorf("contacts: index over %d bytes", MaxIndex)
+	b = append(b, '\n')
+	if len(b) > max {
+		return nil, fmt.Errorf("contacts: index over %d bytes", max)
 	}
-	return append(b, '\n'), nil
+	return b, nil
 }
 
 // The bounds index.json's fields are held to, the People lists' own.
 const (
 	maxName     = 512
 	maxPhotoURL = 2048
+	maxSub      = 255
 )
 
-// parseIndex reads index.json: exactly its keys, nothing after, and
-// every field held to what a pass would have written.
+// errIndex is every refusal of parseIndex: its reader's own errors may
+// quote the file, and nothing of the file reaches an error.
+var errIndex = errors.New("contacts: index.json isn't one this pneu writes")
+
+// parseIndex reads index.json by token: exactly its keys, each once at
+// every depth, nothing after, and every field held to what a pass would
+// have written.
 func parseIndex(b []byte) (*Index, error) {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	var w indexWire
-	if err := dec.Decode(&w); err != nil {
+	idx, err := readIndex(b)
+	if err != nil {
+		return nil, errIndex
+	}
+	return idx, nil
+}
+
+func readIndex(b []byte) (*Index, error) {
+	idx := &Index{Entries: map[string]Entry{}, Photos: map[string]photoRec{}}
+	var version uint64
+	seen := map[string]bool{}
+	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
+		seen[key] = true
+		var err error
+		switch key {
+		case "version":
+			version, err = strictjson.Uint(dec, 1000)
+		case "address":
+			idx.Address, err = strictjson.String(dec, maxAddress)
+		case "sub":
+			idx.Sub, err = strictjson.String(dec, maxSub)
+		case "entries":
+			err = strictjson.Array(dec, -1, func(int) error { return readEntry(dec, idx) })
+		case "photos":
+			err = strictjson.Array(dec, -1, func(int) error { return readPhoto(dec, idx) })
+		default:
+			return strictjson.ErrUnknown
+		}
+		return err
+	})
+	switch {
+	case err != nil:
 		return nil, err
-	}
-	if dec.More() {
-		return nil, errors.New("contacts: index: data after the object")
-	}
-	if w.Version != indexVersion || !google.ValidAddress(w.Address) || !google.ValidSub(w.Sub) {
-		return nil, errors.New("contacts: index: bad header")
-	}
-	idx := &Index{Address: w.Address, Sub: w.Sub, Entries: map[string]Entry{}, Photos: map[string]photoRec{}}
-	for _, e := range w.Entries {
-		a, ok := normalAddress(e.Address)
-		switch {
-		case !ok || a != e.Address:
-			return nil, errors.New("contacts: index: bad address")
-		case e.Name != "" && !plainText(e.Name, maxName):
-			return nil, errors.New("contacts: index: bad name")
-		case e.Photo != "" && !printable(e.Photo, maxPhotoURL):
-			return nil, errors.New("contacts: index: bad photo URL")
-		}
-		if _, dup := idx.Entries[a]; dup {
-			return nil, errors.New("contacts: index: an address twice")
-		}
-		idx.Entries[a] = Entry{Name: e.Name, Saved: e.Saved, Photo: e.Photo}
-	}
-	for _, p := range w.Photos {
-		t, err := time.Parse(time.RFC3339, p.Fetched)
-		switch {
-		case !printable(p.URL, maxPhotoURL):
-			return nil, errors.New("contacts: index: bad photo URL")
-		case p.File != "" && !ValidHash(p.File):
-			return nil, errors.New("contacts: index: bad photo file")
-		case err != nil:
-			return nil, errors.New("contacts: index: bad fetch time")
-		}
-		if _, dup := idx.Photos[p.URL]; dup {
-			return nil, errors.New("contacts: index: a URL twice")
-		}
-		idx.Photos[p.URL] = photoRec{File: p.File, Fetched: t}
+	case len(seen) != 5:
+		return nil, errors.New("a key missing")
+	case version != indexVersion || !google.ValidAddress(idx.Address) || !google.ValidSub(idx.Sub):
+		return nil, errors.New("bad header")
 	}
 	return idx.withPhotos(idx.Photos), nil
+}
+
+func readEntry(dec *json.Decoder, idx *Index) error {
+	var (
+		w    entryWire
+		seen int
+	)
+	err := strictjson.Object(dec, func(k string) error {
+		seen++
+		var err error
+		switch k {
+		case "address":
+			w.Address, err = strictjson.String(dec, maxAddress)
+		case "name":
+			w.Name, err = strictjson.String(dec, maxName)
+		case "saved":
+			w.Saved, err = strictjson.Bool(dec)
+		case "photo":
+			w.Photo, err = strictjson.String(dec, maxPhotoURL)
+		default:
+			return strictjson.ErrUnknown
+		}
+		return err
+	})
+	switch {
+	case err != nil:
+		return err
+	case seen != 4:
+		return errors.New("a key missing")
+	case !validKey(w.Address):
+		return errors.New("bad address")
+	case w.Name != "" && !plainText(w.Name, maxName):
+		return errors.New("bad name")
+	case w.Photo != "" && !printable(w.Photo, maxPhotoURL):
+		return errors.New("bad photo URL")
+	}
+	if _, dup := idx.Entries[w.Address]; dup {
+		return errors.New("an address twice")
+	}
+	idx.Entries[w.Address] = Entry{Name: w.Name, Saved: w.Saved, Photo: w.Photo}
+	return nil
+}
+
+func readPhoto(dec *json.Decoder, idx *Index) error {
+	var (
+		w    photoWire
+		seen int
+	)
+	err := strictjson.Object(dec, func(k string) error {
+		seen++
+		var err error
+		switch k {
+		case "url":
+			w.URL, err = strictjson.String(dec, maxPhotoURL)
+		case "file":
+			w.File, err = strictjson.String(dec, 68)
+		case "fetched":
+			w.Fetched, err = strictjson.String(dec, 64)
+		case "tried":
+			w.Tried, err = strictjson.String(dec, 64)
+		default:
+			return strictjson.ErrUnknown
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var r photoRec
+	var fetchedOK, triedOK bool
+	r.Fetched, fetchedOK = parseTime(w.Fetched)
+	r.Tried, triedOK = parseTime(w.Tried)
+	switch {
+	case seen != 4:
+		return errors.New("a key missing")
+	case !printable(w.URL, maxPhotoURL):
+		return errors.New("bad photo URL")
+	case w.File != "" && (!ValidHash(w.File) || r.Fetched.IsZero()):
+		return errors.New("bad photo file")
+	case !fetchedOK || !triedOK:
+		return errors.New("bad time")
+	}
+	r.File = w.File
+	if _, dup := idx.Photos[w.URL]; dup {
+		return errors.New("a URL twice")
+	}
+	idx.Photos[w.URL] = r
+	return nil
+}
+
+// parseTime reads formatTime's form: "" is the zero time.
+func parseTime(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, true
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil || formatTime(t) != s {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // printable: 1..max bytes of visible ASCII, as a URL the People lists

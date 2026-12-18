@@ -122,3 +122,121 @@ func TestIndexFile(t *testing.T) {
 		}
 	}
 }
+
+// An address is any value net/mail parses as exactly one mailbox, keyed
+// by its parsed address lowercased: a display name and quoting are
+// fine, a list isn't; and such a key round-trips through index.json.
+func TestAddresses(t *testing.T) {
+	contact := google.SourceContact
+	conns := []google.Person{
+		{Resource: "people/c1", Names: []google.Name{{Display: "Hal", Meta: meta(contact, true)}},
+			Emails: []google.Email{{Value: "Hal Example <HAL@Example.com>", Meta: meta(contact, true)}}},
+		{Resource: "people/c2", Names: []google.Name{{Display: "Ivy", Meta: meta(contact, true)}},
+			Emails: []google.Email{{Value: `"ivy two"@example.com`, Meta: meta(contact, true)}}},
+		{Resource: "people/c3", Names: []google.Name{{Display: "Jo", Meta: meta(contact, true)}},
+			Emails: []google.Email{{Value: "jo@example.com, kim@example.com", Meta: meta(contact, true)}, {Value: "not an address"}}},
+	}
+	got := buildEntries(conns, nil)
+	want := map[string]Entry{
+		"hal@example.com":     {Name: "Hal", Saved: true},
+		"ivy two@example.com": {Name: "Ivy", Saved: true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%v", got)
+	}
+	for a, w := range want {
+		if got[a] != w {
+			t.Errorf("%s: got %+v, want %+v", a, got[a], w)
+		}
+	}
+	b, err := newIndex("me@example.com", "1000000000000000000001", got, nil).encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := parseIndex(b)
+	if err != nil || back.Entries["ivy two@example.com"] != want["ivy two@example.com"] {
+		t.Fatalf("%v %+v", err, back)
+	}
+	for _, bad := range []string{"Hal <hal@example.com>", "", "HAL@example.com"} {
+		if validKey(bad) {
+			t.Errorf("key %q accepted", bad)
+		}
+	}
+}
+
+// C3's order, literally: a saved contact over everything else (a
+// connection naming the address only from a profile is no better than an
+// other contact), then a primary field, then a CONTACT source's photo,
+// then the smaller resource name. Within one person, a primary photo over
+// a CONTACT source's.
+func TestPrecedence(t *testing.T) {
+	contact, profile, other := google.SourceContact, google.SourceProfile, google.SourceOtherContact
+	conns := []google.Person{
+		// Profile-only on a connection, not primary: loses to a primary
+		// other contact.
+		{Resource: "people/c1", Names: []google.Name{{Display: "Kay Profile", Meta: meta(profile, true)}},
+			Emails: []google.Email{{Value: "kay@example.com", Meta: meta(profile, false)}},
+			Photos: []google.Photo{photo("https://lh3.googleusercontent.com/kay-profile", profile)}},
+		// One person, a secondary CONTACT photo and a primary PROFILE one.
+		{Resource: "people/c2", Names: []google.Name{{Display: "Lu", Meta: meta(contact, true)}},
+			Emails: []google.Email{{Value: "lu@example.com", Meta: meta(contact, true)}},
+			Photos: []google.Photo{
+				{URL: "https://lh3.googleusercontent.com/lu-contact", Meta: meta(contact, false)},
+				{URL: "https://lh3.googleusercontent.com/lu-profile", Meta: meta(profile, true)}}},
+		// Two saved: the primary field's PROFILE photo over a secondary
+		// field's CONTACT photo.
+		{Resource: "people/c3", Names: []google.Name{{Display: "Mo Secondary", Meta: meta(contact, true)}},
+			Emails: []google.Email{{Value: "mo@example.com", Meta: meta(contact, false)}},
+			Photos: []google.Photo{photo("https://lh3.googleusercontent.com/mo-contact", contact)}},
+		{Resource: "people/c4", Names: []google.Name{{Display: "Mo Primary", Meta: meta(contact, true)}},
+			Emails: []google.Email{{Value: "mo@example.com", Meta: meta(contact, true)}},
+			Photos: []google.Photo{photo("https://lh3.googleusercontent.com/mo-profile", profile)}},
+	}
+	others := []google.Person{
+		{Resource: "otherContacts/c9", Names: []google.Name{{Display: "Kay Other", Meta: meta(other, true)}},
+			Emails: []google.Email{{Value: "kay@example.com", Meta: meta(other, true)}},
+			Photos: []google.Photo{photo("https://lh3.googleusercontent.com/kay-other", profile)}},
+	}
+	got := buildEntries(conns, others)
+	want := map[string]Entry{
+		"kay@example.com": {Name: "Kay Other", Photo: "https://lh3.googleusercontent.com/kay-other"},
+		"lu@example.com":  {Name: "Lu", Saved: true, Photo: "https://lh3.googleusercontent.com/lu-profile"},
+		"mo@example.com":  {Name: "Mo Primary", Saved: true, Photo: "https://lh3.googleusercontent.com/mo-profile"},
+	}
+	for a, w := range want {
+		if got[a] != w {
+			t.Errorf("%s: got %+v, want %+v", a, got[a], w)
+		}
+	}
+}
+
+// The encoder's cap counts the newline the reader counts; the reader
+// refuses a key twice at any depth, and anything after the object.
+func TestIndexStrict(t *testing.T) {
+	at := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	idx := newIndex("me@example.com", "1000000000000000000001", map[string]Entry{
+		"a@example.com": {Name: "A", Saved: true, Photo: "https://lh3.googleusercontent.com/a"},
+	}, map[string]photoRec{"https://lh3.googleusercontent.com/a": {File: strings.Repeat("ab", 32), Fetched: at, Tried: at}})
+	b, err := idx.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.encodeMax(len(b)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.encodeMax(len(b) - 1); err == nil {
+		t.Fatal("an index one byte over the cap, its newline the byte, encoded")
+	}
+	for _, bad := range []string{
+		strings.Replace(string(b), `"sub":`, `"sub":"1000000000000000000002","sub":`, 1),
+		strings.Replace(string(b), `"name":"A"`, `"name":"B","name":"A"`, 1),
+		strings.Replace(string(b), `"url":`, `"url":"https://lh3.googleusercontent.com/z","url":`, 1),
+		strings.TrimSpace(string(b)) + "}",
+		strings.TrimSpace(string(b)) + "]",
+		strings.TrimSpace(string(b)) + " 1",
+	} {
+		if _, err := parseIndex([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
