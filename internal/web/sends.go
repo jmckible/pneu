@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -64,6 +65,15 @@ type sendRecord struct {
 type SendLog struct {
 	dir string
 	now func() time.Time
+	// lock is sends.lock in dir, flocked for the log's life: one SendLog
+	// on a directory at a time, since the per-id locks and the duplicate
+	// index are this one's alone.
+	lock *os.File
+	// unsure: a record couldn't be read or parsed at open (or the
+	// directory listed), so the index may miss a blocker. Set before the
+	// log is shared, never cleared: every fresh reservation and every
+	// settle that would close an id is refused (errUnsure).
+	unsure bool
 
 	mu        sync.Mutex
 	inFlight  map[string]bool // draft ids between reserve and record: the per-draft lock
@@ -93,35 +103,82 @@ func SendsPath() (string, error) {
 	return filepath.Join(dir, "sends"), err
 }
 
-// OpenSendLog opens (creating) the log at dir and prunes it.
+// sendLockFile is the log's lifetime lock, inside its directory and never
+// replaced.
+const sendLockFile = "sends.lock"
+
+// OpenSendLog opens (creating) the log at dir, takes its lock, prunes it
+// and builds the duplicate index. A directory another SendLog holds is
+// refused.
 func OpenSendLog(dir string) (*SendLog, error) {
 	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
-	l := &SendLog{dir: dir, now: time.Now, inFlight: map[string]bool{}, pinned: map[string]time.Time{}, dups: map[string]map[string]time.Time{}}
+	path := filepath.Join(dir, sendLockFile)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("send log: lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("send log: %s is held by another pneu", path)
+		}
+		return nil, fmt.Errorf("send log: lock: %w", err)
+	}
+	l := &SendLog{dir: dir, now: time.Now, lock: f, inFlight: map[string]bool{}, pinned: map[string]time.Time{}, dups: map[string]map[string]time.Time{}}
 	l.Prune()
 	l.buildIndex()
 	return l, nil
 }
 
-// buildIndex fills the duplicate index from the records on disk.
+// Close lets the directory's lock go, once the server is done with the log.
+func (l *SendLog) Close() error {
+	l.files.Lock()
+	defer l.files.Unlock()
+	if l.lock == nil {
+		return nil
+	}
+	err := l.lock.Close() // closing the only descriptor releases the flock
+	l.lock = nil
+	return err
+}
+
+// buildIndex fills the duplicate index from the records on disk. A record
+// it can't read or parse, or a listing that fails, leaves the log unsure:
+// skipping it could let a duplicate through. Logged by the file's name (a
+// hash) and a fixed category, never the error's words.
 func (l *SendLog) buildIndex() {
 	entries, err := os.ReadDir(l.dir)
 	if err != nil {
-		log.Printf("send log index: %v", err)
+		l.unsure = true
+		log.Print("send log index: the directory can't be listed; fresh sends refused")
 		return
 	}
 	l.files.Lock()
 	defer l.files.Unlock()
 	now := l.now()
+	bad := func(name, why string) {
+		l.unsure = true
+		log.Printf("send log index: %s: %s; fresh sends refused", name, why)
+	}
 	for _, e := range entries {
 		name := e.Name()
-		if !e.Type().IsRegular() || !strings.HasSuffix(name, ".json") {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if !e.Type().IsRegular() {
+			bad(name, "not a regular file")
 			continue
 		}
 		var rec sendRecord
 		b, err := os.ReadFile(filepath.Join(l.dir, name))
-		if err != nil || json.Unmarshal(b, &rec) != nil || filepath.Base(l.path(rec.ID)) != name {
+		if err != nil {
+			bad(name, "unreadable")
+			continue
+		}
+		if json.Unmarshal(b, &rec) != nil || filepath.Base(l.path(rec.ID)) != name {
+			bad(name, "malformed")
 			continue
 		}
 		if now.Sub(rec.Reserved) < dupWindow {
@@ -207,6 +264,10 @@ func syncDir(dir string) error {
 
 var errInFlight = errors.New("send in flight")
 
+// errUnsure refuses a fresh reservation, and a settle that would close an
+// id, on a log that couldn't read every record at open (SendLog.unsure).
+var errUnsure = errors.New("the send log couldn't read every record")
+
 // errDuplicate refuses a fresh reservation: another id with the same
 // content and account was reserved at At, within dupWindow, and isn't
 // rejected or closed. Nothing was written for the refused id.
@@ -246,7 +307,7 @@ func (l *SendLog) reserve(id, account, hash, content string) (rec sendRecord, fr
 	}
 	if found && old.Result != sendRejected {
 		old.Submitted = now
-		err := l.write(old)
+		_, err := l.write(old)
 		l.mu.Lock()
 		_, was := l.pinned[id]
 		if err != nil {
@@ -262,6 +323,10 @@ func (l *SendLog) reserve(id, account, hash, content string) (rec sendRecord, fr
 		}
 		return old, false, nil
 	}
+	if l.unsure {
+		l.release(id)
+		return rec, false, errUnsure
+	}
 	if content != "" {
 		if at, dup := l.duplicate(content, id, now); dup {
 			l.release(id)
@@ -269,11 +334,18 @@ func (l *SendLog) reserve(id, account, hash, content string) (rec sendRecord, fr
 		}
 	}
 	rec = sendRecord{ID: id, Account: account, Hash: hash, Content: content, Reserved: now, Submitted: now}
-	if err := l.write(rec); err != nil {
+	landed, err := l.write(rec)
+	if landed {
+		// On disk, durable or not: the index follows what a reopen reads.
+		if found {
+			l.unindex(old)
+		}
+		l.index(rec)
+	}
+	if err != nil {
 		l.release(id)
 		return rec, false, err
 	}
-	l.index(rec)
 	return rec, true, nil
 }
 
@@ -326,30 +398,38 @@ func (l *SendLog) settle(id, account, hash string) (rec sendRecord, state string
 			return old, settleMaybe, nil
 		}
 	}
+	if l.unsure {
+		return rec, "", errUnsure
+	}
 	now := l.now().UTC()
 	rec = sendRecord{ID: id, Account: account, Hash: hash, Reserved: now, Submitted: now, Result: sendClosed, Done: now}
-	if err := l.write(rec); err != nil {
-		return rec, "", err
-	}
-	if found {
+	landed, err := l.write(rec)
+	if landed && found {
 		l.unindex(old)
+	}
+	if err != nil {
+		return rec, "", err
 	}
 	return rec, settleNotSent, nil
 }
 
-// record writes rec's result over its reservation and releases the id.
-func (l *SendLog) record(rec sendRecord, result, dest string) {
+// record writes rec's result over its reservation and releases the id. An
+// error says the result isn't durably on disk: had the rename not landed,
+// the reservation stands and the id reads as unknown, which errs toward
+// never sending twice. The index follows the disk either way.
+func (l *SendLog) record(rec sendRecord, result, dest string) error {
 	defer l.release(rec.ID)
 	l.files.Lock()
 	defer l.files.Unlock()
 	rec.Result, rec.Dest, rec.Done = result, dest, l.now().UTC()
-	if err := l.write(rec); err != nil {
-		// The reservation stands: the id now reads as unknown, which errs
-		// toward never sending twice, and keeps its place in the index.
-		log.Printf("send log %s: %v", rec.ID, err)
-		return
+	landed, err := l.write(rec)
+	if landed {
+		l.index(rec)
 	}
-	l.index(rec)
+	if err != nil {
+		log.Printf("send log %s: %v", rec.ID, err)
+	}
+	return err
 }
 
 func (l *SendLog) release(id string) {
@@ -380,48 +460,50 @@ func (l *SendLog) read(id string) (sendRecord, bool, error) {
 	return rec, true, nil
 }
 
-// write replaces rec's file durably: once it returns, a crash leaves the
-// new record or (had it failed) the old one, never a torn one.
-func (l *SendLog) write(rec sendRecord) error {
+// write replaces rec's file durably: once it returns nil, a crash leaves
+// the new record or (had it failed) the old one, never a torn one. landed
+// says the rename happened, so the new record is what a read sees now,
+// even when err says it may not survive a crash.
+func (l *SendLog) write(rec sendRecord) (landed bool, err error) {
 	if l.writeErr != nil {
 		if err := l.writeErr(rec); err != nil {
-			return err
+			return false, err
 		}
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return false, err
 	}
 	final := l.path(rec.ID)
 	f, err := os.CreateTemp(l.dir, ".tmp-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.Remove(f.Name()) // no-op once renamed
 	if err := f.Chmod(0o600); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if _, err := f.Write(b); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(f.Name(), final); err != nil {
-		return err
+		return false, err
 	}
 	if l.syncErr != nil {
 		if err := l.syncErr(); err != nil {
-			return err
+			return true, err
 		}
 	}
-	return syncDir(l.dir)
+	return true, syncDir(l.dir)
 }
 
 // Prune drops records last submitted more than SendKeep ago (one that
@@ -465,7 +547,7 @@ func (l *SendLog) retryPinned() {
 			if rec.Submitted.Before(at) {
 				rec.Submitted = at.UTC()
 			}
-			err = l.write(rec)
+			_, err = l.write(rec)
 		}
 		l.files.Unlock()
 		if err == nil {
@@ -493,15 +575,11 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 			return
 		}
 	case strings.HasSuffix(name, ".json"):
+		if l.protected(name) {
+			return
+		}
 		at := fi.ModTime()
 		if b, err := os.ReadFile(p); err == nil && json.Unmarshal(b, &rec) == nil {
-			l.mu.Lock()
-			_, pinned := l.pinned[rec.ID]
-			busy := l.inFlight[rec.ID] || pinned
-			l.mu.Unlock()
-			if busy {
-				return
-			}
 			switch {
 			case !rec.Submitted.IsZero():
 				at = rec.Submitted
@@ -521,4 +599,23 @@ func (l *SendLog) pruneOne(name string, now time.Time) {
 	if os.Remove(p) == nil && rec.Content != "" && filepath.Base(l.path(rec.ID)) == name {
 		l.unindex(rec)
 	}
+}
+
+// protected reports whether name is the file of an id in flight or pinned:
+// Prune keeps it whether or not it can be read, since its age is then the
+// file's, and a deleted record would answer as no record.
+func (l *SendLog) protected(name string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id := range l.inFlight {
+		if filepath.Base(l.path(id)) == name {
+			return true
+		}
+	}
+	for id := range l.pinned {
+		if filepath.Base(l.path(id)) == name {
+			return true
+		}
+	}
+	return false
 }

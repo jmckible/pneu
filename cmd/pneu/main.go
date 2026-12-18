@@ -170,8 +170,9 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Every send is reserved here before gmi gets it; opening prunes
-	// records past web.SendKeep.
+	// Every send is reserved here before gmi gets it; opening takes the
+	// directory's lock for the server's life (a second server on the same
+	// state is refused here) and prunes records past web.SendKeep.
 	sendsPath, err := web.SendsPath()
 	if err != nil {
 		return err
@@ -179,6 +180,7 @@ func serve(args []string) error {
 	if srv.Sends, err = web.OpenSendLog(sendsPath); err != nil {
 		return err
 	}
+	defer srv.Sends.Close()
 	outboxPath, err := web.OutboxPath()
 	if err != nil {
 		return err

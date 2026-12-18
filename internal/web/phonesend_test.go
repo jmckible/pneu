@@ -2,10 +2,12 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -139,9 +141,14 @@ func TestSendOutlivesItsRequest(t *testing.T) {
 	v = draftForm(t, fx.s, 2)
 	ctx, cancel = context.WithCancel(context.Background())
 	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
 	if w := postSend(fx.s, v, func(r *http.Request) { *r = *r.WithContext(ctx) }); w.Code != http.StatusServiceUnavailable ||
 		parseForm(t, w.Body.String()).err != msgBusy {
 		t.Errorf("cancelled while waiting: %d", w.Code)
+	}
+	// At once, not at the end of SendWait's wait for the lock.
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("cancelled while waiting: answered after %v", took)
 	}
 	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendRejected {
 		t.Errorf("cancelled while waiting: recorded %q", rec.Result)
@@ -211,11 +218,7 @@ func TestPhoneSendJSON(t *testing.T) {
 		phoneSend(h, "/send", v)
 	}()
 	fx.sync.onSend = nil
-	restarted, err := OpenSendLog(fx.s.Sends.dir) // a new process on the same log
-	if err != nil {
-		t.Fatal(err)
-	}
-	fx.s.Sends = restarted
+	fx.s.Sends = reopen(t, fx.s.Sends) // a new process on the same log
 	expect(t, "no result, replayed", phoneSend(h, "/send", v), 409, map[string]any{"state": "maybe"})
 	// In flight.
 	v = next()
@@ -271,10 +274,19 @@ func TestPhoneSendJSON(t *testing.T) {
 	v = next()
 	v.Set("account", "nobody")
 	refused("unknown account", phoneSend(h, "/send", v), 400, "Unknown account.")
+	sent = fx.sync.sends()
 	for _, id := range []string{"", "x", "<0123@pneu.example>"} {
 		v = next()
 		v.Set("message_id", id)
 		refused("message id "+id, phoneSend(h, "/send", v), 400, "Bad Message-ID.")
+		// The phone's form, without JSON, refuses it too: never minted.
+		w := doPhone(h, "POST", "/send", v.Encode(), withPhoneCookie(phoneToken))
+		if w.Code != 400 || w.Header().Get(PolicyHeader) != string(PolicyPhoneCompose) || parseForm(t, w.Body.String()).err != "Bad Message-ID." {
+			t.Errorf("message id %q, no Accept: %d %q", id, w.Code, w.Header().Get(PolicyHeader))
+		}
+	}
+	if fx.sync.sends() != sent {
+		t.Error("a bad message id was sent")
 	}
 	v = next()
 	v.Del("to")
@@ -307,6 +319,21 @@ func TestPhoneSendJSON(t *testing.T) {
 	w = postSend(fx.s, v, accept)
 	if w.Code != 400 || w.Header().Get(PolicyHeader) != string(PolicyCompose) || parseForm(t, w.Body.String()).err != "Unknown account." {
 		t.Errorf("desk, Accept JSON: %d %q", w.Code, w.Header().Get(PolicyHeader))
+	}
+	// JSON only to exactly that Accept: anything else is the form.
+	for _, a := range []string{"text/html, application/json", "application/json; q=0.9", "application/jsonx", "text/json"} {
+		w := doPhone(h, "POST", "/send", v.Encode(), withPhoneCookie(phoneToken), header("Accept", a))
+		if w.Code != 400 || w.Header().Get(PolicyHeader) != string(PolicyPhoneCompose) || parseForm(t, w.Body.String()).err != "Unknown account." {
+			t.Errorf("phone, Accept %q: %d %q", a, w.Code, w.Header().Get(PolicyHeader))
+		}
+	}
+	// The desk takes any body type as before: a form not declared as one
+	// parses to nothing, never a 415.
+	good := next()
+	sent = fx.sync.sends()
+	w = postSend(fx.s, good, header("Content-Type", "text/plain"))
+	if w.Code != 400 || w.Header().Get(PolicyHeader) != string(PolicyCompose) || parseForm(t, w.Body.String()).err != "Unknown account." || fx.sync.sends() != sent {
+		t.Errorf("desk, text/plain: %d %q", w.Code, w.Header().Get(PolicyHeader))
 	}
 	v = next()
 	if w := postSend(fx.s, v, accept); w.Code != http.StatusSeeOther || !strings.HasSuffix(w.Header().Get("Location"), sentFragment) {
@@ -359,17 +386,32 @@ func TestPhoneSettle(t *testing.T) {
 	h := fx.s.PhoneHandler(pairedPhone())
 	n := 0
 	next := func() url.Values { n++; return draftForm(t, fx.s, n) }
+	// Every settle is held to sending nothing, whatever it answers.
 	settle := func(v url.Values, mods ...func(*http.Request)) *httptest.ResponseRecorder {
-		return phoneSend(h, "/send/settle", v, mods...)
+		t.Helper()
+		before := fx.sync.sends()
+		w := phoneSend(h, "/send/settle", v, mods...)
+		if fx.sync.sends() != before {
+			t.Errorf("a settle sent: %d", w.Code)
+		}
+		return w
+	}
+	// notSent holds a not-sent answer whole: 200, the state and a new
+	// generated id, nothing else.
+	notSent := func(name string, v url.Values) string {
+		t.Helper()
+		w := settle(v)
+		a := answerOf(t, w)
+		id, _ := a["id"].(string)
+		if w.Code != 200 || len(a) != 2 || a["state"] != "not-sent" || !generatedIDRE.MatchString(id) || id == v.Get("message_id") {
+			t.Fatalf("%s: %d %v", name, w.Code, a)
+		}
+		return id
 	}
 
 	// Nothing recorded: closed, with a new id for the draft.
 	v := next()
-	a := answerOf(t, settle(v))
-	id, _ := a["id"].(string)
-	if len(a) != 2 || a["state"] != "not-sent" || !generatedIDRE.MatchString(id) || id == v.Get("message_id") {
-		t.Fatalf("nothing: %v", a)
-	}
+	id := notSent("nothing", v)
 	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendClosed {
 		t.Fatalf("not closed: %+v", rec)
 	}
@@ -396,6 +438,7 @@ func TestPhoneSettle(t *testing.T) {
 		v = next()
 		setSend(fx, c.out, errors.New("gmi send [personal]: exit 1"))
 		phoneSend(h, "/send", v)
+		setSend(fx, "", nil)
 		expect(t, c.state, settle(v), 200, map[string]any{"state": c.state})
 	}
 	// Rejected: nothing went out, so closed with a new id.
@@ -403,9 +446,10 @@ func TestPhoneSettle(t *testing.T) {
 	setSend(fx, "", fmt.Errorf("%w: %w", gmi.ErrBusy, context.DeadlineExceeded))
 	phoneSend(h, "/send", v)
 	setSend(fx, "", nil)
-	if a := answerOf(t, settle(v)); a["state"] != "not-sent" {
-		t.Errorf("rejected: %v", a)
+	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendRejected {
+		t.Fatalf("not rejected: %+v", rec)
 	}
+	notSent("rejected", v)
 	// In flight.
 	v = next()
 	started, release := make(chan struct{}), make(chan struct{})
@@ -419,12 +463,29 @@ func TestPhoneSettle(t *testing.T) {
 	fx.sync.onSend = nil
 	sent := fx.sync.sends()
 
-	// A draft naming a file the outbox never had is settled all the same:
-	// the outbox isn't read.
+	// A draft's files are never read: the outbox's use time on its
+	// directory (which a load sets) stays as it was, and a file the outbox
+	// never had settles all the same.
+	v = next()
+	draft := draftOf(v.Get("message_id"))
+	held := []byte("held")
+	if w := doPhone(h, "POST", "/outbox/"+draft+"?name=held.txt", string(held), withPhoneCookie(phoneToken), header("Content-Type", "text/plain")); w.Code != 200 {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	then := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(draftDir(fx.s, draft), then, then); err != nil {
+		t.Fatal(err)
+	}
+	v.Set("files", `[{"id":"`+shaHex(held)+`","name":"held.txt","type":"text/plain","size":4,"inline":false}]`)
+	notSent("a file held", v)
+	if fi, err := os.Stat(draftDir(fx.s, draft)); err != nil || !fi.ModTime().Equal(then) {
+		t.Errorf("the outbox was read: %v %v", fi.ModTime(), err)
+	}
 	v = next()
 	v.Set("files", `[{"id":"`+strings.Repeat("0c", 32)+`","name":"never.txt","type":"text/plain","size":3,"inline":false}]`)
-	if a := answerOf(t, settle(v)); a["state"] != "not-sent" || exists(draftDir(fx.s, draftOf(v.Get("message_id")))) {
-		t.Errorf("files: %v", a)
+	notSent("a file never held", v)
+	if exists(draftDir(fx.s, draftOf(v.Get("message_id")))) {
+		t.Error("a settle made an outbox directory")
 	}
 	// Refused, as /send refuses before its reservation.
 	refused := func(name string, w *httptest.ResponseRecorder, status int, msg string) {
@@ -454,6 +515,119 @@ func TestPhoneSettle(t *testing.T) {
 	}
 	if fx.sync.sends() != sent {
 		t.Errorf("settling sent: %d, then %d", sent, fx.sync.sends())
+	}
+}
+
+// On the phone the send runs apart from its request: a connection that
+// closes while gmi runs ends the handler at once, and the send goes on to
+// its end and records accepted. The desk waits, as it always has.
+func TestPhoneSendApart(t *testing.T) {
+	fx := newTagFixture(t)
+	h := fx.s.PhoneHandler(pairedPhone())
+	v := draftForm(t, fx.s, 1)
+	started, release := make(chan struct{}), make(chan struct{})
+	fx.sync.onSend = func() { close(started); <-release }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- phoneSend(h, "/send", v, func(r *http.Request) { *r = *r.WithContext(ctx) }) }()
+	<-started
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(release)
+		<-done
+		t.Fatal("the handler waited for gmi after its request went away")
+	}
+	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != "" {
+		t.Errorf("recorded before gmi ended: %+v", rec)
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if rec, _ := sendRecordOf(t, fx.s, v); rec.Result == sendAccepted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the send never recorded accepted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fx.sync.sends() != 1 {
+		t.Errorf("%d sends", fx.sync.sends())
+	}
+}
+
+// A rejection the log can't durably record isn't terminal on the phone:
+// the reservation may stand, so the id isn't known to be free, and the
+// page settles. Before the rename and after it (the directory's sync). The
+// desk's answer is as before.
+func TestPhoneSendUnrecorded(t *testing.T) {
+	fx := newTagFixture(t)
+	h := fx.s.PhoneHandler(pairedPhone())
+	gone := `[{"id":"` + strings.Repeat("0b", 32) + `","name":"gone.txt","type":"text/plain","size":3,"inline":false}]`
+	msg := "Not sent: pneu no longer has “gone.txt”. Remove it, attach it again and send."
+	for i, fault := range []func(){
+		func() {
+			fx.s.Sends.writeErr = func(rec sendRecord) error {
+				if rec.Result == sendRejected {
+					return errors.New("no space left on device")
+				}
+				return nil
+			}
+		},
+		func() {
+			n := 0
+			fx.s.Sends.syncErr = func() error { // the reservation's lands, the rejection's doesn't
+				if n++; n == 2 {
+					return errors.New("input/output error")
+				}
+				return nil
+			}
+		},
+	} {
+		v := draftForm(t, fx.s, 10*i+1)
+		v.Set("files", gone)
+		fault()
+		expect(t, "phone", phoneSend(h, "/send", v), 503, map[string]any{"state": "refused", "error": msgUnrecorded})
+		fx.s.Sends.writeErr, fx.s.Sends.syncErr = nil, nil
+
+		v = draftForm(t, fx.s, 10*i+2)
+		v.Set("files", gone)
+		fault()
+		if w := postSend(fx.s, v); w.Code != http.StatusConflict || parseForm(t, w.Body.String()).err != msg {
+			t.Errorf("desk: %d %q", w.Code, parseForm(t, w.Body.String()).err)
+		}
+		fx.s.Sends.writeErr, fx.s.Sends.syncErr = nil, nil
+	}
+	if fx.sync.sends() != 0 {
+		t.Errorf("%d sends", fx.sync.sends())
+	}
+}
+
+// A send log that couldn't read every record at open refuses every fresh
+// send and every settle that would close an id, with words that say so,
+// and answers a repeat from its record.
+func TestPhoneSendUnsure(t *testing.T) {
+	fx := newTagFixture(t)
+	h := fx.s.PhoneHandler(pairedPhone())
+	sent := draftForm(t, fx.s, 1)
+	if w := phoneSend(h, "/send", sent); w.Code != 200 {
+		t.Fatalf("send: %d", w.Code)
+	}
+	if err := os.WriteFile(fx.s.Sends.path(testID(9)), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx.s.Sends = reopen(t, fx.s.Sends)
+	v := draftForm(t, fx.s, 2)
+	expect(t, "phone", phoneSend(h, "/send", v), 503, map[string]any{"state": "refused", "error": msgUnsure})
+	if w := postSend(fx.s, v); w.Code != http.StatusServiceUnavailable || parseForm(t, w.Body.String()).err != msgUnsure {
+		t.Errorf("desk: %d", w.Code)
+	}
+	expect(t, "settle", phoneSend(h, "/send/settle", v), 503, map[string]any{"state": "refused", "error": "pneu couldn't read the send log."})
+	expect(t, "a repeat", phoneSend(h, "/send", sent), 200, map[string]any{"state": "sent", "dest": mustRecord(t, fx.s, sent).Dest})
+	if fx.sync.sends() != 1 {
+		t.Errorf("%d sends", fx.sync.sends())
 	}
 }
 
@@ -602,5 +776,237 @@ func TestPhoneLongRouteDeadlines(t *testing.T) {
 			t.Errorf("h2 %v: a settle outlived the listener's read limit: %q", h2, body)
 		}
 		ts.Close()
+	}
+}
+
+// deadlineRecorder records the deadlines http.ResponseController sets, or
+// refuses them.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	read, write       time.Time
+	readErr, writeErr error
+}
+
+func (d *deadlineRecorder) SetReadDeadline(t time.Time) error {
+	if d.readErr == nil {
+		d.read = t
+	}
+	return d.readErr
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
+	if d.writeErr == nil {
+		d.write = t
+	}
+	return d.writeErr
+}
+
+// Exactly POST /send and POST /outbox/{draft} outlast the listener's own
+// limits, each by its route's Wait, set from now; every other route of the
+// table, on the phone or not, gets none; a Wait no longer than the
+// listener's changes nothing; an upload's deadlines wait for a valid draft
+// id. A controller that refuses says which, in a fixed category.
+func TestPhoneDeadlines(t *testing.T) {
+	var long []string
+	for i := range Routes {
+		rt := &Routes[i]
+		if phoneLongRoute(rt) {
+			long = append(long, rt.Method+" "+rt.Pattern)
+			if rt.Wait <= PhoneWriteWait || !rt.Phone {
+				t.Errorf("%s %s: Wait %v", rt.Method, rt.Pattern, rt.Wait)
+			}
+		}
+		r := httptest.NewRequest(rt.Method, samplePath(rt.Pattern), nil)
+		r.SetPathValue("draft", draftHex)
+		d := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		before := time.Now()
+		phoneDeadlines(rt, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(d, r)
+		after := time.Now()
+		switch {
+		case !phoneLongRoute(rt):
+			if !d.read.IsZero() || !d.write.IsZero() {
+				t.Errorf("%s %s: deadlines set", rt.Method, rt.Pattern)
+			}
+		default:
+			for _, at := range []time.Time{d.read, d.write} {
+				if at.Before(before.Add(rt.Wait)) || at.After(after.Add(rt.Wait)) {
+					t.Errorf("%s %s: deadline %v from now, want %v", rt.Method, rt.Pattern, at.Sub(before), rt.Wait)
+				}
+			}
+		}
+	}
+	if want := []string{"POST /send", "POST /outbox/{draft}"}; !reflect.DeepEqual(long, want) {
+		t.Errorf("long routes %v, want %v", long, want)
+	}
+
+	serve := func(rt *Route, target, draft string, d *deadlineRecorder) {
+		r := httptest.NewRequest(rt.Method, target, nil)
+		r.SetPathValue("draft", draft)
+		phoneDeadlines(rt, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(d, r)
+	}
+	for _, wait := range []time.Duration{0, time.Second, PhoneWriteWait} {
+		d := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		serve(&Route{Method: "POST", Pattern: "/send", Wait: wait}, "/send", "", d)
+		if !d.read.IsZero() || !d.write.IsZero() {
+			t.Errorf("a Wait of %v set deadlines", wait)
+		}
+	}
+	upload := &Route{Method: "POST", Pattern: "/outbox/{draft}", Wait: 10 * time.Minute}
+	for _, draft := range []string{"nothex", strings.ToUpper(draftHex), draftHex + "0"} {
+		d := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		serve(upload, "/outbox/"+draft, draft, d)
+		if !d.read.IsZero() || !d.write.IsZero() {
+			t.Errorf("draft %q: deadlines set", draft)
+		}
+	}
+
+	refused := errors.New("not supported")
+	for _, c := range []struct {
+		read, write error
+		kept        string
+	}{
+		{refused, nil, "read deadline"},
+		{nil, refused, "write deadline"},
+		{refused, refused, "read and write deadlines"},
+	} {
+		var logs strings.Builder
+		log.SetOutput(&logs)
+		d := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), readErr: c.read, writeErr: c.write}
+		serve(upload, "/outbox/"+draftHex+"?name=secret.txt", draftHex, d)
+		log.SetOutput(os.Stderr)
+		if want := "phone: POST /outbox/{draft} keeps the listener's " + c.kept + ": not extended\n"; !strings.HasSuffix(logs.String(), want) ||
+			strings.Count(logs.String(), "\n") != 1 || strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), draftHex) {
+			t.Errorf("log %q, want %q", logs.String(), want)
+		}
+	}
+}
+
+// The deadlines are set only past the guard: a sessionless POST /send, and
+// a session's upload to a draft id that isn't one (refused unread), are
+// drained under the listener's own read limit, not the route's Wait. The
+// body takes ten times that limit; the connection closes long before.
+func TestPhoneDeadlinesAfterAdmission(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	fx := newTagFixture(t)
+	ts := httptest.NewUnstartedServer(fx.s.PhoneHandler(pairedPhone()))
+	ts.Config.ReadTimeout = limit
+	ts.Config.WriteTimeout = limit
+	ts.StartTLS()
+	defer ts.Close()
+	for _, c := range []struct {
+		name, target, cookie string
+		status               int
+	}{
+		{"sessionless send", "/send", "", 403},
+		{"an upload to a bad draft", "/outbox/nothex?name=a.txt", PhoneCookie + "=" + phoneToken, 404},
+	} {
+		conn, err := tls.Dial("tcp", ts.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pieces, size = 20, 64
+		head := "POST " + c.target + " HTTP/1.1\r\nHost: " + phoneHost + "\r\nSec-Fetch-Site: same-origin\r\nOrigin: " + phoneOrigin +
+			"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + fmt.Sprint(pieces*size) + "\r\n"
+		if c.cookie != "" {
+			head += "Cookie: " + c.cookie + "\r\n"
+		}
+		start := time.Now()
+		if _, err := io.WriteString(conn, head+"\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for range pieces {
+				time.Sleep(limit / 2)
+				if _, err := conn.Write([]byte(strings.Repeat("a", size))); err != nil {
+					return
+				}
+			}
+		}()
+		conn.SetReadDeadline(start.Add(10 * time.Second))
+		b, _ := io.ReadAll(conn)
+		took := time.Since(start)
+		conn.Close()
+		// net/http drains the body before it writes the refusal, so the
+		// connection may close with no answer at all.
+		if len(b) > 0 && !strings.HasPrefix(string(b), fmt.Sprintf("HTTP/1.1 %d ", c.status)) || took > 4*limit {
+			t.Errorf("%s: closed after %v (the body takes %v): %.40q", c.name, took, pieces*limit/2, b)
+		}
+	}
+}
+
+// Origin, exactly the listener's, on every phone POST: missing, foreign
+// and null are refused before the phone is looked up.
+func TestPhonePostOrigin(t *testing.T) {
+	fx := newTagFixture(t)
+	f := pairedPhone()
+	h := fx.s.PhoneHandler(f)
+	n := 0
+	for i := range Routes {
+		rt := &Routes[i]
+		if !onPhone(rt) || rt.Method != "POST" {
+			continue
+		}
+		n++
+		for _, origin := range []string{"", "https://evil.example", "null", "http://" + phoneHost} {
+			before := f.identifies.Load()
+			w := doPhone(h, "POST", samplePath(rt.Pattern), "", withPhoneCookie(phoneToken), func(r *http.Request) {
+				if origin == "" {
+					r.Header.Del("Origin")
+				} else {
+					r.Header.Set("Origin", origin)
+				}
+			})
+			if w.Code != 403 || !strings.Contains(w.Body.String(), "cross-origin request refused") || f.identifies.Load() != before {
+				t.Errorf("POST %s, Origin %q: %d %q", rt.Pattern, origin, w.Code, w.Body.String())
+			}
+		}
+	}
+	if n < 10 {
+		t.Errorf("%d POST routes on the phone", n)
+	}
+}
+
+// The session on every phone route but the Pairing ones: a same-origin
+// request without it, not a navigation, is refused.
+func TestPhoneSessionRoutes(t *testing.T) {
+	fx := newTagFixture(t)
+	h := fx.s.PhoneHandler(pairedPhone())
+	n := 0
+	for i := range Routes {
+		rt := &Routes[i]
+		if !onPhone(rt) || rt.Pairing {
+			continue
+		}
+		n++
+		w := doPhone(h, rt.Method, samplePath(rt.Pattern), "")
+		if w.Code != 403 || !strings.Contains(w.Body.String(), "no session") {
+			t.Errorf("%s %s: %d %q", rt.Method, rt.Pattern, w.Code, w.Body.String())
+		}
+	}
+	if n < 20 {
+		t.Errorf("%d session routes on the phone", n)
+	}
+}
+
+// JSON on a form's route is the phone's alone: the desk's checker, which
+// a client daemon's Admit runs on every upstream answer, refuses a phone's
+// JSON answer to POST /send; the phone's takes it.
+func TestFormRouteJSON(t *testing.T) {
+	fx := newTagFixture(t)
+	w := phoneSend(fx.s.PhoneHandler(pairedPhone()), "/send", draftForm(t, fx.s, 1))
+	if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("send: %d %v", w.Code, w.Header())
+	}
+	var rt *Route
+	for i := range Routes {
+		if Routes[i].Method == "POST" && Routes[i].Pattern == "/send" {
+			rt = &Routes[i]
+		}
+	}
+	if err := (Checker{Origin: phoneOrigin, Phone: true}).Check(rt, w.Code, w.Header(), nil); err != nil {
+		t.Errorf("phone: %v", err)
+	}
+	if err := (Checker{Origin: "http://" + host}).Check(rt, w.Code, w.Header(), nil); err == nil || !strings.Contains(err.Error(), "JSON on /send off the phone") {
+		t.Errorf("desk: %v", err)
 	}
 }

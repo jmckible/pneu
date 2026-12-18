@@ -244,11 +244,7 @@ func TestUnsubscribeMaybeSent(t *testing.T) {
 	f.sync.mu.Lock()
 	f.sync.sendOut, f.sync.sendErr = "", nil
 	f.sync.mu.Unlock()
-	log, err := OpenSendLog(f.s.Sends.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.s.Sends = log // as after a restart
+	f.s.Sends = reopen(t, f.s.Sends) // as after a restart
 	_, p2 := preview(t, f.s, "personal", "m3@news.example", "")
 	if _, res := execute(t, f.s, p2.Token); res.State != "maybe-sent" || f.sync.sends() != 1 {
 		t.Errorf("repeat: %+v, %d sends", res, f.sync.sends())

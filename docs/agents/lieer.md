@@ -96,6 +96,26 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   the same content reserved within 24 hours refuses it (`errDuplicate`)
   and nothing is written for the refused id, which stays free. Lock
   order is `files` then `mu`; nothing takes `files` holding `mu`.
+- One `SendLog` on a directory at a time: `OpenSendLog` flocks
+  `sends.lock` inside it (never replaced, no symlink) before Prune and the
+  index, a second open is refused, and the lock is held until `Close`
+  (the server's end). A record the index can't read or parse at open, or
+  a listing that fails, never is skipped: the log is `unsure` for its
+  life, and refuses every fresh reservation (desk, phone, unsubscribe)
+  and every settle that would close an id (`errUnsure`: `/send` 503
+  `msgUnsure`, the settle its 503); a repeat with a readable record is
+  answered from it. Logged by the file's name and a fixed category,
+  never the error's words. A record without `content` is not unreadable.
+  `write` says whether its rename landed, and the index follows the disk
+  whenever it did, a failed directory sync included (reserve, record,
+  settle); the error is still the caller's. `record` returns it: a
+  rejection not durably on disk is not terminal on the phone (503
+  `refused`, `msgUnrecorded`), the desk's answer unchanged. Prune never
+  deletes the file of an id in flight or pinned, by its name, readable
+  or not. On the phone listener `/send` runs from the reservation on in
+  a goroutine of its own, and the handler returns as soon as the
+  request's context ends; the send goes on and records its result
+  (`TestPhoneSendApart`). The desk waits as before.
 - A draft's files wait in the outbox (`$XDG_STATE_HOME/pneu/outbox/`,
   docs/compose-files.md). Nothing about them but the manifest's shape is
   checked before the reservation, so a repeat is answered from the record

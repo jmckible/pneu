@@ -260,6 +260,14 @@ func TestHostileUpstream(t *testing.T) {
 				t.Fatalf("%d %v %q", resp.StatusCode, resp.Header, body)
 			}
 		}},
+		// JSON on /send is the phone listener's answer to its own fetch
+		// (docs/phone-compose.md, section 3), never a desk form's.
+		"JSON on /send": {"POST", "/send", nil, func(w http.ResponseWriter, r *http.Request) {
+			answer(w, "data", "application/json", 200, `{"state":"sent","dest":"/"}`)
+		}, refused},
+		"JSON on /send, refused": {"POST", "/send", nil, func(w http.ResponseWriter, r *http.Request) {
+			answer(w, "data", "application/json", 409, `{"state":"duplicate"}`)
+		}, refused},
 		`\evil Location`: {"POST", "/send", nil, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Location", `/\evil.example/x`)
 			answer(w, "compose", "", http.StatusSeeOther, "")

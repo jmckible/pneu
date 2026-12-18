@@ -47,6 +47,8 @@ func serverAt(t *testing.T, fixture []testmail.Account, host string) *Server {
 	if s.Sends, err = OpenSendLog(filepath.Join(t.TempDir(), "sends")); err != nil {
 		t.Fatal(err)
 	}
+	sends := s.Sends
+	t.Cleanup(func() { sends.Close() })
 	if s.Outbox, err = OpenOutbox(filepath.Join(t.TempDir(), "outbox")); err != nil {
 		t.Fatal(err)
 	}

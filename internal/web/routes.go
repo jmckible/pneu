@@ -597,6 +597,12 @@ func (c Checker) Check(rt *Route, status int, h http.Header, r *http.Request) er
 	if mt == "image/svg+xml" && p == PolicyData {
 		return errors.New("SVG without a sandbox")
 	}
+	if _, form := rt.Types[PolicyCompose]; form && mt == "application/json" && !c.Phone {
+		// A form's route answers JSON only to the phone's fetch (POST
+		// /send, docs/phone-compose.md section 3): the desk's form and a
+		// client daemon's never see it.
+		return fmt.Errorf("JSON on %s off the phone", rt.Pattern)
+	}
 	if r != nil && status < 400 && (hasWorkerHeader(r) != rt.Worker || rt.Worker && !WorkerGate(r, c.Phone)) {
 		return errors.New("a Service-Worker request answered off the worker route, or the worker route answered another")
 	}

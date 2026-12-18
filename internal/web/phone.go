@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"errors"
 	"log"
 	"net/http"
 	"net/url"
@@ -261,18 +260,36 @@ func phoneLongRoute(rt *Route) bool {
 }
 
 // phoneDeadlines gives a phoneLongRoute's request read and write deadlines
-// of its route's Wait from now, before its handler reads the body. A
-// connection that can't take them keeps the listener's, and says so in a
-// fixed category.
+// of its route's Wait from now, before its handler reads the body. It runs
+// inside the mux, so only past the guard's site, Origin and session
+// checks; an upload's only once its draft id is valid, so a body the
+// handler refuses unread is drained, if at all, under the listener's own
+// limit. A Wait no longer than the listener's own changes nothing. A
+// connection that can't take them keeps the listener's, and says which in
+// a fixed category.
 func phoneDeadlines(rt *Route, next http.Handler) http.Handler {
-	if !phoneLongRoute(rt) {
+	if !phoneLongRoute(rt) || rt.Wait <= PhoneWriteWait {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rt.Pattern == "/outbox/{draft}" && !draftDirRE.MatchString(r.PathValue("draft")) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		rc := http.NewResponseController(w)
 		at := time.Now().Add(rt.Wait)
-		if err := errors.Join(rc.SetReadDeadline(at), rc.SetWriteDeadline(at)); err != nil {
-			log.Printf("phone: %s %s keeps the listener's deadlines: not extended", rt.Method, rt.Pattern)
+		readErr, writeErr := rc.SetReadDeadline(at), rc.SetWriteDeadline(at)
+		kept := ""
+		switch {
+		case readErr != nil && writeErr != nil:
+			kept = "read and write deadlines"
+		case readErr != nil:
+			kept = "read deadline"
+		case writeErr != nil:
+			kept = "write deadline"
+		}
+		if kept != "" {
+			log.Printf("phone: %s %s keeps the listener's %s: not extended", rt.Method, rt.Pattern, kept)
 		}
 		next.ServeHTTP(w, r)
 	})

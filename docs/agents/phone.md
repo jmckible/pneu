@@ -160,8 +160,17 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   write, so only a stalled write ends it. Exactly `POST /send` and `POST
   /outbox/{draft}` get read and write deadlines of their route's `Wait`
   before the body is read (`phoneDeadlines`, `phoneLongRoute`, named,
-  never "any route with a long Wait"; docs/phone-compose.md section 6);
-  every other route keeps the listener's 30 seconds. On the phone `/tag` refuses
+  never "any route with a long Wait"; docs/phone-compose.md section 6),
+  only inside the mux (past the site, Origin and session checks), an
+  upload's only once its draft id is valid, and a `Wait` no longer than
+  `PhoneWriteWait` sets nothing; a controller that refuses is logged as
+  which deadline was kept, a fixed line (`TestPhoneDeadlines`,
+  `TestPhoneDeadlinesAfterAdmission`). Every other route keeps the
+  listener's 30 seconds. Every phone POST needs the listener's Origin and
+  every route but the `Pairing` ones the session (`TestPhonePostOrigin`,
+  `TestPhoneSessionRoutes` sweep the table). `Checker` refuses
+  `application/json` on a route with the `compose` class unless `Phone`:
+  the desk's form and a client daemon's `Admit` never pass it. On the phone `/tag` refuses
   `thread=` and an undo without its id (the page sends the ids it
   rendered, one action one request, and past 500 sends nothing and says
   so: no batching), a `none` navigation reaches only a page or one of

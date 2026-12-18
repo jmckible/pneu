@@ -51,6 +51,12 @@ const (
 	// msgClosed: the id was settled (POST /send/settle) with nothing sent
 	// under it, and the send log refuses it for good.
 	msgClosed = "Not sent: this draft was settled; send it again."
+	// msgUnsure: the send log couldn't read every record at open, so it
+	// can't tell a duplicate (SendLog.unsure); nothing fresh goes out.
+	msgUnsure = "Not sent: pneu couldn't read its send log."
+	// msgUnrecorded: the phone's answer when a rejection couldn't be
+	// recorded durably: not terminal, the page settles.
+	msgUnrecorded = "pneu couldn't record this send's outcome."
 )
 
 // ---- state -----------------------------------------------------------------
@@ -467,70 +473,137 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from := s.identity(r.Context(), acct)
+	// What the goroutine below needs of r, read here: r is the handler's.
+	window, id, inReplyTo := windowFrom(r), data.MessageID, data.InReplyTo
+	logged := func(ctx context.Context) sendResult {
+		return s.sendLogged(ctx, window, id, inReplyTo, acct, out, from)
+	}
+	var res sendResult
+	if !phone {
+		res = logged(r.Context())
+	} else {
+		// On the phone the send runs apart from the request, which a
+		// closed connection (iOS suspending the app, the listener's Close)
+		// ends at once: the send goes on to its end and records its
+		// result, and the page settles (docs/phone-compose.md, section 2).
+		// The desk waits as it always has.
+		done := make(chan sendResult, 1)
+		ctx := r.Context()
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					log.Printf("send %s %s: the send panicked", acct.Name, id)
+					done <- sendResult{panicked: p}
+				}
+			}()
+			done <- logged(ctx)
+		}()
+		select {
+		case res = <-done:
+		case <-ctx.Done():
+			http.Error(w, "the request went away", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	if res.panicked != nil {
+		panic(res.panicked)
+	}
+	if res.retry {
+		w.Header().Set("Retry-After", "10")
+	}
+	switch {
+	case res.sent && asJSON:
+		tagJSON(w, http.StatusOK, res.answer)
+	case res.sent:
+		http.Redirect(w, r, res.answer.Dest+sentFragment, http.StatusSeeOther)
+	case res.unrecorded && asJSON:
+		// Not terminal: the reservation may still stand, so the id isn't
+		// known to be free. The page keeps it and settles.
+		tagJSON(w, http.StatusServiceUnavailable, sendAnswer{State: "refused", Error: msgUnrecorded})
+	default:
+		reply(res.status, res.answer, res.msg)
+	}
+}
 
+// sendResult is what sendLogged decided, for the handler to write: the
+// phone's JSON answer and the form's banner under one status, or a sent
+// message (the desk's 303, the phone's 200).
+type sendResult struct {
+	status int
+	answer sendAnswer
+	msg    string
+	sent   bool // accepted, fresh or replayed: answer.Dest is where it went
+	retry  bool // Retry-After: 10
+	// unrecorded: a rejection whose record didn't durably land; the form
+	// still shows msg, but the phone's answer can't be not-sent.
+	unrecorded bool
+	panicked   any
+}
+
+// sendLogged is POST /send from the reservation on: answered from the
+// record, or sent and recorded. ctx bounds only the wait for the account
+// lock; once gmi starts the send runs to its end whatever becomes of ctx.
+func (s *Server) sendLogged(ctx context.Context, window, id, inReplyTo string, acct notmuch.Account, out outgoing, from mail.Address) sendResult {
+	answer := func(status int, a sendAnswer, msg string) sendResult {
+		return sendResult{status: status, answer: a, msg: msg}
+	}
 	hash := out.hash(acct.Name)
-	rec, fresh, err := s.Sends.reserve(data.MessageID, acct.Name, hash, out.content(acct.Name))
+	rec, fresh, err := s.Sends.reserve(id, acct.Name, hash, out.content(acct.Name))
 	var dup *errDuplicate
 	switch {
 	case errors.Is(err, errInFlight):
-		reply(http.StatusConflict, sendAnswer{State: "sending"}, msgSending)
-		return
+		return answer(http.StatusConflict, sendAnswer{State: "sending"}, msgSending)
 	case errors.As(err, &dup):
 		msg := s.duplicateMsg(dup.At)
-		reply(http.StatusConflict, sendAnswer{State: "duplicate", Error: msg, At: dup.At.Unix()}, msg)
-		return
+		return answer(http.StatusConflict, sendAnswer{State: "duplicate", Error: msg, At: dup.At.Unix()}, msg)
+	case errors.Is(err, errUnsure):
+		return answer(http.StatusServiceUnavailable, sendAnswer{State: "refused", Error: msgUnsure}, msgUnsure)
 	case err != nil:
-		log.Printf("send %s %s: send log: %v", acct.Name, data.MessageID, err)
-		refuse(http.StatusInternalServerError, "Not sent: pneu couldn't record the send.")
-		return
+		log.Printf("send %s %s: send log: %v", acct.Name, id, err)
+		msg := "Not sent: pneu couldn't record the send."
+		return answer(http.StatusInternalServerError, sendAnswer{State: "refused", Error: msg}, msg)
 	case !fresh:
 		// Answered from the record, never by sending.
-		defer s.Sends.release(data.MessageID)
+		defer s.Sends.release(id)
 		switch {
 		case rec.Result == sendClosed:
-			reply(http.StatusConflict, sendAnswer{State: "closed"}, msgClosed)
+			return answer(http.StatusConflict, sendAnswer{State: "closed"}, msgClosed)
 		case rec.Hash != hash:
-			reply(http.StatusConflict, sendAnswer{State: "changed", Error: msgChanged}, msgChanged)
-		case rec.Result == sendAccepted && asJSON:
-			tagJSON(w, http.StatusOK, sendAnswer{State: "sent", Dest: rec.Dest})
+			return answer(http.StatusConflict, sendAnswer{State: "changed", Error: msgChanged}, msgChanged)
 		case rec.Result == sendAccepted:
-			http.Redirect(w, r, rec.Dest+sentFragment, http.StatusSeeOther) // resubmit of a sent message
+			return sendResult{sent: true, answer: sendAnswer{State: "sent", Dest: rec.Dest}} // resubmit of a sent message
 		case rec.Result == sendNoCopy:
-			reply(http.StatusConflict, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
+			return answer(http.StatusConflict, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
 		default: // sendUnknown, or a reservation with no result: the server stopped mid-send
-			reply(http.StatusConflict, sendAnswer{State: "maybe"}, msgMaybeSent)
+			return answer(http.StatusConflict, sendAnswer{State: "maybe"}, msgMaybeSent)
 		}
-		return
 	}
 
 	// Only now are the files looked at: a repeat was answered above whatever
-	// has become of them. gmi hasn't started, so the id is free again.
-	reject := func(status int, msg string) {
-		s.Sends.record(rec, sendRejected, "")
-		reply(status, sendAnswer{State: "not-sent", Error: msg}, msg)
+	// has become of them. gmi hasn't started, so the id is free again, once
+	// its rejection is on disk.
+	reject := func(status int, msg string) sendResult {
+		res := answer(status, sendAnswer{State: "not-sent", Error: msg}, msg)
+		res.unrecorded = s.Sends.record(rec, sendRejected, "") != nil
+		return res
 	}
 	if len(out.files) > 0 {
 		if s.Outbox == nil {
-			reject(http.StatusServiceUnavailable, "Sending files is unavailable: no outbox.")
-			return
+			return reject(http.StatusServiceUnavailable, "Sending files is unavailable: no outbox.")
 		}
-		switch bad, err := s.Outbox.load(draftOf(data.MessageID), out.files); {
+		switch bad, err := s.Outbox.load(draftOf(id), out.files); {
 		case errors.Is(err, errFilesBig):
-			reject(http.StatusRequestEntityTooLarge, msgTooBig)
-			return
+			return reject(http.StatusRequestEntityTooLarge, msgTooBig)
 		case errors.Is(err, errFileGone):
-			reject(http.StatusConflict, "Not sent: pneu no longer has “"+bad.name+"”. Remove it, attach it again and send.")
-			return
+			return reject(http.StatusConflict, "Not sent: pneu no longer has “"+bad.name+"”. Remove it, attach it again and send.")
 		case err != nil:
-			log.Printf("send %s %s: a file: %s", acct.Name, data.MessageID, causeOf(err))
-			reject(http.StatusInternalServerError, "Not sent: pneu couldn't read “"+bad.name+"”.")
-			return
+			log.Printf("send %s %s: a file: %s", acct.Name, id, causeOf(err))
+			return reject(http.StatusInternalServerError, "Not sent: pneu couldn't read “"+bad.name+"”.")
 		}
 	}
 	msg := out.render(from, s.now())
 	if len(msg) > maxMessageBytes {
-		reject(http.StatusRequestEntityTooLarge, msgTooBig)
-		return
+		return reject(http.StatusRequestEntityTooLarge, msgTooBig)
 	}
 
 	// ctx bounds only the wait for the account lock (a sync may hold it);
@@ -539,42 +612,39 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	if wait <= 0 {
 		wait = SendWait
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	lockCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if res, err := s.Syncer.Send(ctx, acct.Name, bytes.NewReader(msg)); err != nil {
-		log.Printf("send %s %s: %v", acct.Name, data.MessageID, err)
+	if res, err := s.Syncer.Send(lockCtx, acct.Name, bytes.NewReader(msg)); err != nil {
+		log.Printf("send %s %s: %v", acct.Name, id, err)
 		switch {
 		case errors.Is(err, gmi.ErrBusy):
 			// gmi never started.
-			s.Sends.record(rec, sendRejected, "")
-			w.Header().Set("Retry-After", "10")
-			reply(http.StatusServiceUnavailable, sendAnswer{State: "not-sent", Error: msgBusy}, msgBusy)
+			r := reject(http.StatusServiceUnavailable, msgBusy)
+			r.retry = true
+			return r
 		case res.Accepted():
 			// Gmail has it: never resent. Pull so the sent copy shows up.
 			s.Sends.record(rec, sendNoCopy, "")
-			s.dropFiles(data.MessageID)
+			s.dropFiles(id)
 			s.Syncer.SyncNow(acct.Name)
-			reply(http.StatusBadGateway, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
+			return answer(http.StatusBadGateway, sendAnswer{State: "sent-no-copy"}, msgSentNoCopy)
 		case res.NotSent():
-			s.Sends.record(rec, sendRejected, "")
-			msg := "Not sent: " + err.Error()
-			reply(http.StatusBadGateway, sendAnswer{State: "not-sent", Error: msg}, msg)
+			return reject(http.StatusBadGateway, "Not sent: "+err.Error())
 		default:
 			// gmi got as far as the API call and failed without saying
 			// whether Gmail took it. Pull: a sent copy may turn up in Sent.
 			s.Sends.record(rec, sendUnknown, "")
 			s.Syncer.SyncNow(acct.Name)
-			reply(http.StatusBadGateway, sendAnswer{State: "maybe"}, msgMaybeSent)
+			return answer(http.StatusBadGateway, sendAnswer{State: "maybe"}, msgMaybeSent)
 		}
-		return
 	}
 	dest := "/"
 	var threads []ThreadRef // a new message's thread is new: unknown, so every page refreshes
-	if data.InReplyTo != "" {
+	if inReplyTo != "" {
 		// lieer stores the sent copy itself, so it is usually in the thread
 		// already; the original's thread is the one to show either way.
-		orig := strings.TrimSuffix(strings.TrimPrefix(data.InReplyTo, "<"), ">")
-		if t, err := acct.ThreadOf(context.WithoutCancel(r.Context()), orig); err != nil {
+		orig := strings.TrimSuffix(strings.TrimPrefix(inReplyTo, "<"), ">")
+		if t, err := acct.ThreadOf(context.WithoutCancel(ctx), orig); err != nil {
 			log.Printf("send %s: thread of %s: %v", acct.Name, orig, err)
 		} else if t != "" {
 			dest = "/t/" + url.PathEscape(acct.Name) + "/" + url.PathEscape(t)
@@ -582,14 +652,10 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.Sends.record(rec, sendAccepted, dest)
-	s.dropFiles(data.MessageID)
+	s.dropFiles(id)
 	// The sent copy is in the database now: Sent and the thread show it.
-	s.viewChanged(windowFrom(r), threads)
-	if asJSON {
-		tagJSON(w, http.StatusOK, sendAnswer{State: "sent", Dest: dest})
-		return
-	}
-	http.Redirect(w, r, dest+sentFragment, http.StatusSeeOther)
+	s.viewChanged(window, threads)
+	return sendResult{sent: true, answer: sendAnswer{State: "sent", Dest: dest}}
 }
 
 // settle handles POST /send/settle (docs/phone-compose.md, section 2):

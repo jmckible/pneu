@@ -367,10 +367,9 @@ and `phonePageRoute` takes a `compose`-class HTML GET as a page.
   `internal/web` (`internal/client/proxy.go`).
 - Expired index entries are also dropped from memory, at check time and
   in Prune; they block nothing either way.
-- A fresh reservation whose write fails adds no entry, even when the
-  failure came after the rename (the record is then on disk with no
-  result, reads as may-have-been-sent, and enters the index at the next
-  open).
+- A fresh reservation whose write fails after its rename is in the
+  index, as a reopen would find it (changed by the review fixes below,
+  Codex 4; it first added none).
 - The deadlines are set in the route's own handler inside the phone's
   mux, so a request the mux only redirects gets none.
 
@@ -400,3 +399,100 @@ and `phonePageRoute` takes a `compose`-class HTML GET as a page.
   `/send`'s alone; the outbox on loopback, the link and the phone),
   `TestPhoneComposePages`, `TestPhoneOutboxThumbnail` (an image load
   only: document, no destination and a launch refused, HEAD 405).
+
+### Review fixes
+
+Two reviews of 2518d16 (Codex on the send log, settle and JSON; a second
+reviewer on admission, deadlines and routes), with the owner's rulings.
+Pieces 1 and 2 land together, so the compose routes being on the phone
+before the card exists (the second review's item 3) ships as one change
+and needs no code.
+
+- **An unreadable record at open (Codex 1).** `buildIndex` no longer
+  skips one: a record it can't read or parse, a `.json` that isn't a
+  regular file, or a listing that fails makes the log `unsure` for its
+  life. The server still starts; every fresh reservation (desk, phone,
+  unsubscribe) and every settle that would close an id is refused
+  (`errUnsure`: `/send` 503 "Not sent: pneu couldn't read its send log.",
+  `refused` on the phone; the settle's 503), and a repeat with a readable
+  record is answered from it. The log line names the file (a hash) and a
+  fixed category. Records without `content` are read as before.
+  `TestSendLogUnsure` (malformed, another id, unreadable, not a file;
+  legacy), `TestPhoneSendUnsure`.
+- **Two logs on one directory (Codex 2).** No process-wide lock already
+  covers the server's life (the attention store's is optional, and two
+  servers on one state with different ports are possible), so
+  `OpenSendLog` flocks `sends.lock` in the directory before Prune and the
+  index, a second open is refused, and `serve` closes the log at its end.
+  `TestSendLogLock` (a refused open prunes nothing; Close lets the next
+  in; a symlinked lock refused).
+- **A failed rejection write answered not-sent (Codex 3).** `record`
+  returns its error; a rejection that isn't durably on disk answers the
+  phone 503 `{"state":"refused"}` with "pneu couldn't record this send's
+  outcome.", not terminal, so the page keeps its id and settles. The
+  desk's answer is unchanged. `TestPhoneSendUnrecorded` (before the
+  rename and after it).
+- **The index and the disk after a failed sync (Codex 4).** `write`
+  reports whether its rename landed, and reserve, record and settle
+  update the index whenever it did, while still returning the error. A
+  reused rejected id takes its old content's entry out.
+  `TestSendLogWriteLanding` (reservation and rejection, before and after
+  the rename, before and after a reopen; a reused id).
+- **Prune and an unreadable pinned record (Codex 5).** Prune checks the
+  file's name against the ids in flight and pinned before reading it,
+  and keeps it whatever it holds. `TestSendLogPruneProtected`.
+- **Upstream JSON on `/send` through a client (Codex 6, second review
+  2).** `Checker.Check` refuses `application/json` on a route with the
+  `compose` class unless `Phone`. `TestFormRouteJSON`; `internal/client`
+  hostile cases "JSON on /send" and "JSON on /send, refused".
+- **An unguarded `Wait` (second review 1).** `phoneDeadlines` sets
+  nothing when the route's `Wait` is no longer than `PhoneWriteWait`.
+  `TestPhoneDeadlines` holds `phoneLongRoute` to exactly the two routes
+  over the whole table, each `Wait` past the listener's, every route's
+  recorded deadlines to its own `Wait` from now (none on any other), and
+  the guard.
+- **A refused upload drained under ten minutes (second review 4).** The
+  deadlines were already set only past admission (inside the mux); an
+  upload's now also wait for a valid draft id.
+  `TestPhoneDeadlinesAfterAdmission`: a trickled sessionless `/send` and
+  a session's upload to a bad draft id are cut at the listener's limit.
+- **The controller-failure line (second review 5).** It says which
+  deadline was kept: read, write, or read and write. `TestPhoneDeadlines`
+  reads it and holds it to the route's pattern, no path or query.
+- **A send in gmi held up Close (second review 6).** On the phone
+  listener `/send` runs from the reservation on in a goroutine of its
+  own (`sendLogged`), and the handler returns at once when the
+  request's context ends (a 503 to a connection that is gone); the send
+  goes on and records its result. A panic there is logged and re-raised
+  in the handler if it is still waiting. The desk is unchanged.
+  `TestPhoneSendApart`.
+
+**Tests that could pass against wrong code**, each now checked against
+the mutation named, made in place and reverted:
+
+- `TestPhoneSettle`: every settle call is held to sending nothing
+  (fails on a settle that sends); a real uploaded file's directory keeps
+  its mtime (fails on a settle that loads the outbox); both `not-sent`
+  answers are held whole, 200 and a new id (fails on a 201).
+- `TestSendLogDuplicateBlockers`: A replayed at 23 hours still expires
+  at 24 from its reservation, before and after a reopen (fails on an
+  index keyed by `Submitted`); two ids under one content, Prune deleting
+  one, with a removal that fails (fails on dropping the whole bucket, and
+  on unindexing a record still there).
+- `TestSendLogDuplicateRace`: exactly 15 duplicates of 16, with the
+  winner's write held until every other has reached the check (fails on
+  a write outside `files`).
+- `TestSendLogSettle`: the id is free again after a failed settle write
+  (fails on a settle that keeps its id lock); a settle that landed but
+  didn't sync reads closed; a settle and a send of one id at once never
+  both go (fails on a settle with no id lock and its read outside
+  `files`).
+- `TestPhoneSendJSON`: a bad id without JSON is refused too and nothing
+  sent (fails on minting one); JSON only to exactly `application/json`
+  (fails on `strings.Contains(Accept, "json")`); the desk takes any body
+  type as before (fails on a desk 415).
+- `TestSendOutlivesItsRequest`: a cancel while waiting for the lock
+  answers within 2 seconds (fails on a wait that ignores it).
+- Origin and session over the whole table: `TestPhonePostOrigin` (fails
+  on an exemption for `/send` and `/outbox`), `TestPhoneSessionRoutes`
+  (fails on `/send/settle` or `/addresses` taken as `Pairing`).
