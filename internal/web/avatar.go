@@ -9,6 +9,7 @@ package web
 // changes. A render only reads their verdicts.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,9 +47,16 @@ const (
 	// so a tag write on older mail (a read, an archive) never makes it
 	// one: what moved it is the reader, and its check would say when.
 	avatarArrival = 24 * time.Hour
+	// avatarArrivalDated narrows the arrival pass's listing by the Date
+	// header before any header is read: wider than avatarArrival for a
+	// sender's skewed clock and a late delivery, and only a pre-filter,
+	// avatarArrival being the rule.
+	avatarArrivalDated = 3 * avatarArrival
 	// avatarRetries is how many arrival passes try a failed check again;
 	// a backfill tries every message with no verdict anyway.
 	avatarRetries = 3
+	// avatarSeen bounds each account's seen set (senderPasses.seen).
+	avatarSeen = 50000
 )
 
 // avatar handles GET /avatar/{account}/{hash}: the photo, if the
@@ -215,8 +223,71 @@ type senderPasses struct {
 	// retry is each account's messages whose check failed, and the
 	// arrival passes left to try them.
 	retry map[string]map[string]int
+	// seen is each account's messages a pass has listed. The arrival pass
+	// takes a message only the first time any pass lists it: a later
+	// change to it (a read, a star, an archive, a label pulled) is the
+	// reader's, and a check it caused would tell the sender when. Once
+	// seen, only the retries and the backfill check it. In memory, so a
+	// restart forgets it; the backfill at start covers that.
+	seen map[string]*seenSet
+	// seenMax is each account's seen set's bound, avatarSeen when 0;
+	// tests set it.
+	seenMax int
 	// passed runs after each job; tests only.
 	passed func(senderJob)
+}
+
+// seenSet is message ids, hashed so its size is its bound whatever an
+// id's length, at most max of them, the oldest going first.
+type seenSet struct {
+	max  int
+	ids  map[[32]byte]struct{}
+	ring [][32]byte // ids's keys, oldest at next once full
+	next int
+}
+
+func (s *seenSet) has(id string) bool {
+	_, ok := s.ids[sha256.Sum256([]byte(id))]
+	return ok
+}
+
+func (s *seenSet) add(id string) {
+	k := sha256.Sum256([]byte(id))
+	if _, ok := s.ids[k]; ok {
+		return
+	}
+	if len(s.ring) < s.max {
+		s.ring = append(s.ring, k)
+	} else {
+		delete(s.ids, s.ring[s.next])
+		s.ring[s.next] = k
+		s.next = (s.next + 1) % s.max
+	}
+	s.ids[k] = struct{}{}
+}
+
+// seenLocked is account's seen set, under p.mu.
+func (p *senderPasses) seenLocked(account string) *seenSet {
+	if p.seen == nil {
+		p.seen = map[string]*seenSet{}
+	}
+	set := p.seen[account]
+	if set == nil {
+		set = &seenSet{max: cmp.Or(p.seenMax, avatarSeen), ids: map[[32]byte]struct{}{}}
+		p.seen[account] = set
+	}
+	return set
+}
+
+// markSeen adds ids, listed newest first, to account's seen set, oldest
+// first so the newest are kept longest.
+func (p *senderPasses) markSeen(account string, ids []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	set := p.seenLocked(account)
+	for _, id := range slices.Backward(ids) {
+		set.add(id)
+	}
 }
 
 // ArriveSenders asks for an arrival pass of account: gmi's OnSynced, as
@@ -319,8 +390,10 @@ func (s *Server) senderJob(ctx context.Context, j senderJob) {
 }
 
 // arriveSenders checks the account's mail changed since its place that
-// arrived within avatarArrival, and the checks that failed before. With
-// no place of this database's, it is a backfill, which takes one.
+// no pass has listed before and that arrived within avatarArrival, and
+// the checks that failed before. Spam and trash are listed as any mail
+// is, so taking mail out of them is no arrival. With no place of this
+// database's, it is a backfill, which takes one.
 func (s *Server) arriveSenders(ctx context.Context, acct notmuch.Account) (checked, failed int, err error) {
 	rev, err := acct.Revision(ctx)
 	if err != nil {
@@ -333,36 +406,50 @@ func (s *Server) arriveSenders(ctx context.Context, acct notmuch.Account) (check
 	if !ok {
 		return s.backfillSenders(ctx, acct)
 	}
-	ids, err := acct.MessageIDs(ctx, "lastmod:"+strconv.FormatInt(from, 10)+"..")
+	dated := s.now().Add(-avatarArrivalDated).Unix()
+	listed, err := acct.AllMessageIDs(ctx, "lastmod:"+strconv.FormatInt(from, 10)+".. and date:@"+strconv.FormatInt(dated, 10)+"..")
 	if err != nil {
 		return 0, 0, err
 	}
 	s.passes.mu.Lock()
+	seen := s.passes.seenLocked(acct.Name)
+	var fresh []string
+	for _, id := range listed {
+		if !seen.has(id) {
+			fresh = append(fresh, id)
+		}
+	}
 	retry := s.passes.retry[acct.Name]
 	delete(s.passes.retry, acct.Name)
 	s.passes.mu.Unlock()
 	// What the listing gave is held to avatarArrival; a retry isn't,
 	// since a pass, not the reader, put it there.
+	ids := slices.Clone(fresh)
+	listedNow := map[string]bool{}
 	windowed := map[string]bool{}
-	for _, id := range ids {
+	for _, id := range fresh {
+		listedNow[id] = true
 		if _, again := retry[id]; !again {
 			windowed[id] = true
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(retry)) {
-		if !slices.Contains(ids, id) {
+		if !listedNow[id] {
 			ids = append(ids, id)
 		}
 	}
 	checks, err := s.senderChecks(ctx, acct, ids, windowed)
 	if err != nil {
+		// No lookup ran: the retries keep their tries, and nothing is
+		// seen, so the next pass lists it all again.
 		s.passes.mu.Lock()
 		for id, n := range retry {
-			s.passes.failedLocked(acct.Name, id, n)
+			s.passes.retryLocked(acct.Name, id, n)
 		}
 		s.passes.mu.Unlock()
 		return 0, 0, err
 	}
+	s.passes.markSeen(acct.Name, fresh)
 	failed = s.runChecks(ctx, acct, checks, retry)
 	s.passes.mu.Lock()
 	if s.passes.place == nil {
@@ -374,10 +461,11 @@ func (s *Server) arriveSenders(ctx context.Context, acct notmuch.Account) (check
 }
 
 // backfillSenders checks the account's inbox and its last
-// avatarBackfillDays, newest first, avatarBackfill messages at most,
-// whose sender has a photo and no verdict. It gives the arrival pass its
-// place first if it has none of this database's: from there on, what
-// arrives is the arrival pass's.
+// avatarBackfillDays, spam and trash included, newest first,
+// avatarBackfill messages at most, whose sender has a photo and no
+// verdict; what it lists is seen. It gives the arrival pass its place
+// first if it has none of this database's: from there on, what arrives
+// is the arrival pass's.
 func (s *Server) backfillSenders(ctx context.Context, acct notmuch.Account) (checked, failed int, err error) {
 	rev, err := acct.Revision(ctx)
 	if err != nil {
@@ -392,7 +480,7 @@ func (s *Server) backfillSenders(ctx context.Context, acct notmuch.Account) (che
 	}
 	s.passes.mu.Unlock()
 	since := s.now().Add(-avatarBackfillDays * 24 * time.Hour).Unix()
-	ids, err := acct.MessageIDsPage(ctx, "tag:inbox or date:@"+strconv.FormatInt(since, 10)+"..", notmuch.SearchOpts{Limit: avatarBackfill})
+	ids, err := acct.AllMessageIDsPage(ctx, "tag:inbox or date:@"+strconv.FormatInt(since, 10)+"..", notmuch.SearchOpts{Limit: avatarBackfill})
 	if err != nil {
 		return 0, 0, err
 	}
@@ -400,6 +488,7 @@ func (s *Server) backfillSenders(ctx context.Context, acct notmuch.Account) (che
 	if err != nil {
 		return 0, 0, err
 	}
+	s.passes.markSeen(acct.Name, ids)
 	return len(checks), s.runChecks(ctx, acct, checks, nil), nil
 }
 
@@ -495,18 +584,27 @@ func oldestFile(maildir string, files []string) (time.Time, bool) {
 
 // runChecks verifies checks, avatarChecks at once and each within
 // s.checkTime, in order, and records each verdict. A check that fails is
-// no verdict: it is queued for the next arrival passes (retry is what
-// this pass was given, tries left by id), and failed counts them.
+// no verdict: it is queued for the next arrival passes with a try fewer
+// (retry is what this pass was given, tries left by id), and failed
+// counts them. A retry spends a try only on a check that ran: one ctx
+// ended before it started keeps its tries.
 func (s *Server) runChecks(ctx context.Context, acct notmuch.Account, checks []senderCheck, retry map[string]int) (failed int) {
 	slots := make(chan struct{}, avatarChecks)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	for _, c := range checks {
+	for i, c := range checks {
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
 		}
 		if ctx.Err() != nil {
+			s.passes.mu.Lock()
+			for _, c := range checks[i:] {
+				if n, ok := retry[c.id]; ok {
+					s.passes.retryLocked(acct.Name, c.id, n)
+				}
+			}
+			s.passes.mu.Unlock()
 			break
 		}
 		wg.Add(1)
@@ -530,12 +628,12 @@ func (s *Server) runChecks(ctx context.Context, acct notmuch.Account, checks []s
 			mu.Lock()
 			failed++
 			mu.Unlock()
-			tries, ok := retry[c.id]
-			if !ok {
-				tries = avatarRetries + 1
+			left := avatarRetries
+			if n, ok := retry[c.id]; ok {
+				left = n - 1
 			}
 			s.passes.mu.Lock()
-			s.passes.failedLocked(acct.Name, c.id, tries)
+			s.passes.retryLocked(acct.Name, c.id, left)
 			s.passes.mu.Unlock()
 		}()
 	}
@@ -545,10 +643,12 @@ func (s *Server) runChecks(ctx context.Context, acct notmuch.Account, checks []s
 
 var errCheckPanic = errors.New("web: a sender check panicked")
 
-// failedLocked queues id's check for the next arrival passes, with one
-// try fewer than it had, under p.mu; at most avatarBackfill an account.
-func (p *senderPasses) failedLocked(account, id string, tries int) {
-	if tries--; tries <= 0 {
+// retryLocked queues id's check for the next arrival passes with tries
+// left, under p.mu; none left is none queued. One queued already keeps
+// the fewer, so a backfill's failure never gives a check more tries. At
+// most avatarBackfill an account.
+func (p *senderPasses) retryLocked(account, id string, tries int) {
+	if tries <= 0 {
 		return
 	}
 	if p.retry == nil {
@@ -559,7 +659,9 @@ func (p *senderPasses) failedLocked(account, id string, tries int) {
 		r = map[string]int{}
 		p.retry[account] = r
 	}
-	if _, ok := r[id]; ok || len(r) < avatarBackfill {
+	if n, ok := r[id]; ok {
+		r[id] = min(n, tries)
+	} else if len(r) < avatarBackfill {
 		r[id] = tries
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/google"
 	"github.com/jmckible/pneu/internal/google/googletest"
+	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/remote"
 	"github.com/jmckible/pneu/internal/testmail"
@@ -564,7 +565,8 @@ func TestAvatarRetry(t *testing.T) {
 		t.Errorf("a verdict checked again: %d lookups after %d", f.lookups.Load(), n)
 	}
 
-	// Another copy arriving is another message to check.
+	// Another copy arriving changes the files a verdict is for: the old
+	// verdict doesn't stand for it.
 	acct := f.env.Account(t, "personal")
 	if err := os.WriteFile(filepath.Join(acct.Root, "gmail", "mail", "cur", "avatar-retry-extra:2,S"),
 		[]byte(f.msg("retry@x", "From: Ada Example <ada@signed.example>")), 0o644); err != nil {
@@ -603,6 +605,146 @@ func TestAvatarOwnMail(t *testing.T) {
 		if got := f.cardPhoto(f.phonePage(c.path)); got != "" {
 			t.Errorf("%s: photo %q", c.id, got)
 		}
+	}
+}
+
+// A message is the arrival pass's only the first time a pass lists it:
+// once its check has failed and its retries are spent, the reader's
+// star, read or archive on it, or a label pulled, makes no check, which
+// would tell its sender when (docs/contacts.md C7).
+func TestAvatarTagWriteNoCheck(t *testing.T) {
+	f := newAvatarFixture(t)
+	acct := f.env.Account(t, "personal")
+	f.deliver("tagged@x", f.sign(f.msg("tagged@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.fail.Store(true)
+	for range 1 + avatarRetries {
+		f.arrive()
+	}
+	n := f.lookups.Load()
+	if n != 1+avatarRetries {
+		t.Fatalf("%d lookups, want the check and its %d retries", n, avatarRetries)
+	}
+	f.fail.Store(false)
+	for _, change := range [][]string{{"+flagged"}, {"+unread"}, {"-unread"}, {"-inbox"}, {"+Label Pulled"}} {
+		acct.Notmuch(t, append(append([]string{"tag"}, change...), "--", testmail.QuoteID("tagged@x"))...)
+		f.arrive()
+		f.arrive()
+		if got := f.lookups.Load(); got != n {
+			t.Fatalf("%s: %d lookups after %d", change[0], got, n)
+		}
+	}
+}
+
+// Spam and trash are listed as any mail is: mail in spam at arrival is
+// checked then, and taking it out of spam later makes no check.
+func TestAvatarSpamArrival(t *testing.T) {
+	f := newAvatarFixture(t)
+	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
+	acct := f.env.Account(t, "personal")
+	path := f.deliverAt(time.Time{}, false, "spam@x", f.sign(f.msg("spam@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	acct.Notmuch(t, "tag", "+spam", "--", testmail.QuoteID("spam@x"))
+	f.arrive()
+	n := f.lookups.Load()
+	if n != 1 {
+		t.Fatalf("spam at arrival: %d lookups", n)
+	}
+	acct.Notmuch(t, "tag", "-spam", "+inbox", "--", testmail.QuoteID("spam@x"))
+	f.arrive()
+	f.arrive()
+	if got := f.lookups.Load(); got != n {
+		t.Errorf("out of spam: %d lookups after %d", got, n)
+	}
+	if got := f.cardPhoto(f.phonePage(path)); got != ada {
+		t.Errorf("out of spam: photo %q", got)
+	}
+}
+
+// The arrival pass's place is the revision its newest message has, so
+// that message is listed by every pass after; quiet passes check it
+// once and retry it avatarRetries times, no more.
+func TestAvatarQuietPasses(t *testing.T) {
+	f := newAvatarFixture(t)
+	f.deliver("newest@x", f.sign(f.msg("newest@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.fail.Store(true)
+	for range 12 {
+		f.arrive()
+	}
+	if n := f.lookups.Load(); n != 1+avatarRetries {
+		t.Errorf("12 quiet passes: %d lookups, want %d", n, 1+avatarRetries)
+	}
+}
+
+// A pass whose listing fails looks nothing up, and a retry it was given
+// keeps its tries.
+func TestAvatarListingFailure(t *testing.T) {
+	real, err := exec.LookPath(notmuch.Binary)
+	if err != nil {
+		t.Skip("no notmuch")
+	}
+	dir := t.TempDir()
+	refuse := filepath.Join(dir, "refuse")
+	script := filepath.Join(dir, "notmuch")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$1\" = show ] && [ -e "+refuse+" ]; then echo refused >&2; exit 1; fi\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := notmuch.Binary
+	notmuch.Binary = script
+	t.Cleanup(func() { notmuch.Binary = saved })
+
+	f := newAvatarFixture(t)
+	f.deliver("listing@x", f.sign(f.msg("listing@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
+	f.fail.Store(true)
+	f.arrive()
+	if n := f.lookups.Load(); n != 1 {
+		t.Fatalf("%d lookups", n)
+	}
+	if err := os.WriteFile(refuse, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * avatarRetries {
+		f.arrive()
+	}
+	if n := f.lookups.Load(); n != 1 {
+		t.Fatalf("a failed listing looked up: %d", n)
+	}
+	if err := os.Remove(refuse); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * avatarRetries {
+		f.arrive()
+	}
+	if n := f.lookups.Load(); n != 1+avatarRetries {
+		t.Errorf("after failed listings: %d lookups, want %d", n, 1+avatarRetries)
+	}
+}
+
+// The seen set keeps at most its bound, the oldest going first; the
+// server's is avatarSeen an account.
+func TestSenderSeen(t *testing.T) {
+	p := senderPasses{seenMax: 100}
+	ids := make([]string, p.seenMax+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("m%d@x", len(ids)-1-i) // newest first, as listed
+	}
+	p.markSeen("personal", ids)
+	set := p.seen["personal"]
+	if set.has("m0@x") {
+		t.Error("the oldest kept past the bound")
+	}
+	if !set.has("m1@x") || !set.has(fmt.Sprintf("m%d@x", p.seenMax)) {
+		t.Error("an id lost")
+	}
+	if len(set.ids) != p.seenMax || len(set.ring) != p.seenMax {
+		t.Errorf("%d ids, %d in the ring", len(set.ids), len(set.ring))
+	}
+	p.markSeen("work", []string{"m0@x"})
+	if !p.seen["work"].has("m0@x") || p.seen["personal"].has("m0@x") {
+		t.Error("an account's set is another's")
+	}
+	s := serverFor(t, testmail.Setup(t).Accounts)
+	s.passes.markSeen("personal", nil)
+	if m := s.passes.seen["personal"].max; m != avatarSeen {
+		t.Errorf("the server's bound: %d", m)
 	}
 }
 

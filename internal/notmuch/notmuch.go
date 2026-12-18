@@ -280,8 +280,20 @@ func (a Account) MessageIDsPage(ctx context.Context, query string, opts SearchOp
 // search.exclude_tags (spam and trash), as a query naming its own ids
 // needs.
 func (a Account) AllMessageIDs(ctx context.Context, query string) ([]string, error) {
+	return a.AllMessageIDsPage(ctx, query, SearchOpts{})
+}
+
+// AllMessageIDsPage is AllMessageIDs, a page at a time.
+func (a Account) AllMessageIDsPage(ctx context.Context, query string, opts SearchOpts) ([]string, error) {
+	args := []string{"search", "--format=json", "--output=messages", "--sort=newest-first", "--exclude=false"}
+	if opts.Limit > 0 {
+		args = append(args, "--limit="+strconv.Itoa(opts.Limit))
+	}
+	if opts.Offset > 0 {
+		args = append(args, "--offset="+strconv.Itoa(opts.Offset))
+	}
 	var out []string
-	if err := a.runJSON(ctx, &out, "search", "--format=json", "--output=messages", "--sort=newest-first", "--exclude=false", "--", query); err != nil {
+	if err := a.runJSON(ctx, &out, append(args, "--", query)...); err != nil {
 		return nil, err
 	}
 	return out, nil
