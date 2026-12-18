@@ -147,8 +147,10 @@ A full pass every time, no sync tokens: a pass is a handful of requests
 full sync anyway, and a full pass makes deletion free (an entry missing
 from the pass is gone).
 
-Bounds: 20,000 people and 10 addresses each; past them the pass stops,
-keeps the old index, and the account's health is `too-many`. A list page
+Bounds: 20,000 people a pass, both lists together and people with no
+address counted; past that the pass stops, keeps the old index, and the
+account's health is `too-many`. A person keeps their first 10 addresses
+in Google's order: one contact with more shouldn't cost every photo. A list page
 body is capped at 4 MiB (`internal/google` caps its other ops at 64 KiB;
 this op gets its own cap, with `pageSize` lowered if measured pages need
 it).
@@ -163,9 +165,12 @@ otherwise it is deleted and the first pass rebuilds it.
 - Fetched through `internal/google`'s client, the boundary: https, no
   redirects, no environment proxy, no token (photo URLs are public), and
   only from a fixed list of photo hosts. The People API documents
-  `lh3.googleusercontent.com` as its example; the build records which
-  hosts real URLs name, as counts by host and never as URLs, and the list
-  is fixed from that. A URL on any other host is skipped and counted.
+  `lh3.googleusercontent.com` as its example, and the list starts as
+  exactly that host. A URL on any other host is never fetched; it is
+  counted under a closed label (`lhN.googleusercontent.com` rebuilt from
+  its digits when the host has that shape, else `other`), so the owner's
+  trial shows which hosts real URLs name without a URL reaching anything,
+  and the list grows from that.
 - Body capped at 256 KiB, `Content-Type` `image/jpeg` or `image/png`,
   decoded by the standard library, both sides at most 512 px, then
   re-encoded as JPEG. Re-encoding drops whatever the file carried besides
