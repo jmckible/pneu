@@ -569,7 +569,7 @@ func TestAddresses(t *testing.T) {
 	if got := lookup("LUND"); !eq(got, "Tessa Lund <tessa@northwind.example>") {
 		t.Errorf("surname: %v", got)
 	}
-	if got := lookup("rob"); !eq(got, "Robin Hale <robin@northwind.example>", "Robin Hale <robin@hale.example>") {
+	if got := lookup("rob"); !eq(got, "Robin Hale <robin@hale.example>", "Robin Hale <robin@northwind.example>") { // a tie: by address
 		t.Errorf("rob: %v", got)
 	}
 	if got := lookup("priya.n@"); !eq(got, "Priya Natarajan <priya.n@fastmail.example>") {
@@ -582,6 +582,21 @@ func TestAddresses(t *testing.T) {
 	// The cache answers inside its TTL and caps the answer.
 	now := time.Now()
 	fx.s.now = func() time.Time { return now }
+
+	// Most written to first, counts summed across accounts by address.
+	fx.s.addrBook.mu.Lock()
+	fx.s.addrBook.addrs["personal"] = addrCache{at: now, list: []notmuch.AddressEntry{
+		{Name: "Mae Ober", Address: "mae@ober.example", Count: 2},
+		{Name: "Max Ober", Address: "max@ober.example", Count: 5},
+		{Name: "Mia Ober", Address: "mia@ober.example", Count: 1},
+	}}
+	fx.s.addrBook.addrs["work"] = addrCache{at: now, list: []notmuch.AddressEntry{
+		{Name: "Mae Ober", Address: "MAE@ober.example", Count: 4},
+	}}
+	fx.s.addrBook.mu.Unlock()
+	if got := lookup("ober"); !eq(got, "Mae Ober <mae@ober.example>", "Max Ober <max@ober.example>", "Mia Ober <mia@ober.example>") {
+		t.Errorf("ranked: %v", got)
+	}
 	var many []notmuch.AddressEntry
 	for i := range 30 {
 		many = append(many, notmuch.AddressEntry{Name: fmt.Sprintf("Zed %02d", i), Address: fmt.Sprintf("zed%02d@example.com", i)})

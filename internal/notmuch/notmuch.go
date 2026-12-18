@@ -315,7 +315,7 @@ func IDsQuery(ids []string) string {
 // Address lists distinct addresses from messages matching query, as
 // "Name <addr>" when a name is known (the JSON output carries it for free).
 func (a Account) Address(ctx context.Context, query string) ([]string, error) {
-	rows, err := a.address(ctx, "--output=address", query)
+	rows, err := a.address(ctx, query, "--output=address")
 	if err != nil {
 		return nil, err
 	}
@@ -335,17 +335,20 @@ type AddressEntry struct {
 	Name     string `json:"name"`
 	Address  string `json:"address"`
 	NameAddr string `json:"name-addr"`
+	Count    int    `json:"count"` // only with --output=count
 }
 
 // Recipients lists the distinct To/Cc/Bcc addresses of messages matching
-// query, deduplicated by address.
+// query, deduplicated by address, each with how many messages name it. The
+// order is unspecified: --deduplicate=address makes notmuch ignore --sort.
 func (a Account) Recipients(ctx context.Context, query string) ([]AddressEntry, error) {
-	return a.address(ctx, "--output=recipients", query)
+	return a.address(ctx, query, "--output=recipients", "--output=count")
 }
 
-func (a Account) address(ctx context.Context, output, query string) ([]AddressEntry, error) {
+func (a Account) address(ctx context.Context, query string, outputs ...string) ([]AddressEntry, error) {
 	var rows []AddressEntry
-	err := a.runJSON(ctx, &rows, "address", "--format=json", output, "--deduplicate=address", "--", query)
+	args := append([]string{"address", "--format=json"}, outputs...)
+	err := a.runJSON(ctx, &rows, append(args, "--deduplicate=address", "--", query)...)
 	return rows, err
 }
 

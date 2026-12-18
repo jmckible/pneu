@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -910,11 +911,12 @@ func encodeBody(s string) (body, cte string) {
 // ---- addresses -------------------------------------------------------------
 
 // addresses handles GET /addresses?q=prefix: up to maxAddresses name-addr
-// strings, from the recipients of every account's sent mail.
+// strings, from the recipients of every account's sent mail, the address
+// written to most first (counts summed across accounts).
 func (s *Server) addresses(w http.ResponseWriter, r *http.Request) {
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	out := []string{}
-	seen := map[string]bool{}
+	var found []notmuch.AddressEntry
+	at := map[string]int{} // lowercased address -> index in found
 	for _, a := range s.Accounts {
 		list, err := s.recipients(r.Context(), a)
 		if err != nil {
@@ -922,19 +924,24 @@ func (s *Server) addresses(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, e := range list {
-			key := strings.ToLower(e.Address)
-			if e.Address == "" || seen[key] || !addrMatch(e, q) {
+			if e.Address == "" || !addrMatch(e, q) {
 				continue
 			}
-			seen[key] = true
-			out = append(out, displayAddr(e.Name, e.Address))
-			if len(out) == maxAddresses {
-				break
+			key := strings.ToLower(e.Address)
+			if i, ok := at[key]; ok {
+				found[i].Count += e.Count
+				continue
 			}
+			at[key] = len(found)
+			found = append(found, e)
 		}
-		if len(out) == maxAddresses {
-			break
-		}
+	}
+	slices.SortFunc(found, func(a, b notmuch.AddressEntry) int {
+		return cmp.Or(b.Count-a.Count, strings.Compare(strings.ToLower(a.Address), strings.ToLower(b.Address)))
+	})
+	out := []string{}
+	for _, e := range found[:min(len(found), maxAddresses)] {
+		out = append(out, displayAddr(e.Name, e.Address))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(out); err != nil {
