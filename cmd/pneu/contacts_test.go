@@ -1,19 +1,68 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/google"
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/remote"
 )
+
+// exchangeSecrets is every authorization code and PKCE verifier the
+// fake was sent: what must never reach a terminal or an event.
+func (pt *pushTest) exchangeSecrets() []string {
+	pt.t.Helper()
+	var out []string
+	for _, r := range pt.f.Requests() {
+		if r.Op != google.OpExchange {
+			continue
+		}
+		form, err := url.ParseQuery(string(r.Body))
+		if err != nil || form.Get("code") == "" || form.Get("code_verifier") == "" {
+			pt.t.Fatalf("exchange body: %v", err)
+		}
+		out = append(out, form.Get("code"), form.Get("code_verifier"))
+	}
+	if len(out) == 0 {
+		pt.t.Fatal("no exchange")
+	}
+	return out
+}
+
+// noSecrets fails if text carries a token prefix, a code or a verifier.
+func (pt *pushTest) noSecrets(text string) {
+	pt.t.Helper()
+	for _, s := range append([]string{"ya29.", "1//", "GOCSPX"}, pt.exchangeSecrets()...) {
+		if strings.Contains(text, s) {
+			pt.t.Errorf("carries %q:\n%s", s, text)
+		}
+	}
+}
+
+// pushLockHeld is whether push.lock is held elsewhere now.
+func (pt *pushTest) pushLockHeld() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	l, err := pt.e.store.Lock(ctx)
+	if err != nil {
+		return true
+	}
+	l.Unlock()
+	return false
+}
 
 func (pt *pushTest) contacts() state.ContactsSnapshot {
 	pt.t.Helper()
@@ -64,6 +113,7 @@ func TestContactsOnAndOff(t *testing.T) {
 		t.Fatalf("state.json touched: %+v", st.File)
 	}
 	pt.noGoogleText()
+	pt.noSecrets(pt.out.String())
 
 	// Again: the stored grant works.
 	pt.out.Reset()
@@ -165,18 +215,18 @@ func TestContactsNoDaemon(t *testing.T) {
 	if err := pt.e.contactsOn("personal", false); err != nil || !strings.Contains(pt.out.String(), "pneu isn't running; it reads personal's contacts when it starts.") {
 		t.Fatalf("on: %v\n%s", err, pt.out.String())
 	}
-	held := make(chan bool, 1)
+	held := make(chan [2]bool, 1)
 	pt.e.out = sayHook{termPush: pt.e.out.(termPush), hook: func(line string) {
 		if strings.Contains(line, "pneu isn't running") {
 			running, _ := pt.e.store.DaemonRunning()
-			held <- running
+			held <- [2]bool{running, pt.pushLockHeld()}
 		}
 	}}
 	if err := pt.e.contactsOff("personal"); err != nil || !strings.Contains(pt.out.String(), "pneu isn't running; it applies this when it starts.") {
 		t.Fatalf("off: %v\n%s", err, pt.out.String())
 	}
-	if !<-held {
-		t.Error("daemon.lock wasn't held while acting as no daemon")
+	if h := <-held; !h[0] || !h[1] {
+		t.Errorf("daemon.lock held %v, push.lock held %v, while acting as no daemon", h[0], h[1])
 	}
 	if running, _ := pt.e.store.DaemonRunning(); running {
 		t.Error("daemon.lock still held")
@@ -189,11 +239,13 @@ func TestContactsNoDaemon(t *testing.T) {
 	if st := d.contacts.State("personal"); st.State != control.ContactsOff || st.Generation != 2 {
 		t.Fatalf("%+v", st)
 	}
-	// Never on anywhere: already off, nothing written.
+	// Never on anywhere: already off, nothing written, the next start
+	// reads it all the same.
 	empty := newPushTest(t)
 	empty.firstInit()
-	if err := empty.e.contactsOff("personal"); err != nil || !strings.Contains(empty.out.String(), "Contacts are already off for personal.") {
-		t.Fatalf("never on: %v", err)
+	if err := empty.e.contactsOff("personal"); err != nil || !strings.Contains(empty.out.String(), "Contacts are already off for personal: there's no contacts.json.") ||
+		!strings.Contains(empty.out.String(), "pneu isn't running; it applies this when it starts.") {
+		t.Fatalf("never on: %v\n%s", err, empty.out.String())
 	}
 	if empty.contacts().Generation != 0 {
 		t.Fatal("wrote a file for nothing")
@@ -294,8 +346,11 @@ func TestContactsOlderDaemon(t *testing.T) {
 	if pt.contacts().Accounts["personal"].State != state.On {
 		t.Fatal("not committed")
 	}
+	// Off: no ack, and none needed: nothing runs contacts in a pneu that
+	// old, and a newer one reads the file when it starts.
 	pt.out.Reset()
-	if err := pt.e.contactsOff("personal"); err != nil || !strings.Contains(pt.out.String(), "the running pneu doesn't know contacts; update it") ||
+	if err := pt.e.contactsOff("personal"); err != nil ||
+		!strings.Contains(pt.out.String(), "The running pneu is older than contacts, so nothing is running contacts now; a newer pneu applies contacts.json when it starts (pneu update).") ||
 		strings.Contains(pt.out.String(), "has dropped them") {
 		t.Fatalf("off: %v\n%s", err, pt.out.String())
 	}
@@ -376,11 +431,7 @@ func TestContactsRemote(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
 	}
-	for _, s := range []string{"ya29.", "1//", "GOCSPX"} {
-		if strings.Contains(text, s) {
-			t.Errorf("events carry %q", s)
-		}
-	}
+	pt.noSecrets(text)
 	if pt.contacts().Accounts["personal"].State != state.On {
 		t.Fatal("not committed")
 	}
@@ -447,5 +498,255 @@ func TestContactsRemoteClient(t *testing.T) {
 			t.Errorf("%q: %v, ssh ran %v", args, err, ran)
 		}
 		newRemoteEnv = orig
+	}
+}
+
+// A daemon still holding the previous generation: an --off whose reload
+// isn't acknowledged leaves it holding the grant, pending; the retry
+// reloads that same daemon, which drops it. push.lock is held until each
+// answer.
+func TestContactsOffRetryReloadsRunningDaemon(t *testing.T) {
+	pt := newPushTest(t)
+	d := startStubDaemon(t, pt.e)
+	pt.firstInit()
+	if err := pt.e.contactsOn("personal", false); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var held []bool
+	drop := true
+	d.mu.Lock()
+	d.contactsBefore = func(uint64) error {
+		h := pt.pushLockHeld()
+		mu.Lock()
+		defer mu.Unlock()
+		held = append(held, h)
+		if drop {
+			drop = false
+			return errors.New("not now")
+		}
+		return nil
+	}
+	d.mu.Unlock()
+	err := pt.e.contactsOff("personal")
+	if err == nil || !strings.Contains(err.Error(), "pending: the daemon applies it when it next answers or starts") {
+		t.Fatalf("no ack: %v", err)
+	}
+	if st := d.contacts.State("personal"); st.State != control.ContactsStarting || st.Generation != 1 {
+		t.Fatalf("the daemon should still hold generation 1: %+v", st)
+	}
+	pt.out.Reset()
+	if err := pt.e.contactsOff("personal"); err != nil || !strings.Contains(pt.out.String(), "Contacts are off for personal; the running pneu has dropped them.") {
+		t.Fatalf("retry: %v\n%s", err, pt.out.String())
+	}
+	if st := d.contacts.State("personal"); st.State != control.ContactsOff || st.Generation != 2 || pt.contacts().Generation != 2 {
+		t.Fatalf("after the retry: %+v", st)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(held) != 2 || !held[0] || !held[1] {
+		t.Fatalf("push.lock held at each reload: %v", held)
+	}
+}
+
+// contacts.json gone while the daemon holds a grant: --off still has it
+// read the file again, and is done only on its ack.
+func TestContactsOffMissingFile(t *testing.T) {
+	pt := newPushTest(t)
+	d := startStubDaemon(t, pt.e)
+	pt.firstInit()
+	if err := pt.e.contactsOn("personal", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(pt.e.store.Dir, state.ContactsFile)); err != nil {
+		t.Fatal(err)
+	}
+	pt.out.Reset()
+	if err := pt.e.contactsOff("personal"); err != nil ||
+		!strings.Contains(pt.out.String(), "there's no contacts.json. Telling the running pneu again.") ||
+		!strings.Contains(pt.out.String(), "the running pneu has dropped them") {
+		t.Fatalf("off: %v\n%s", err, pt.out.String())
+	}
+	if st := d.contacts.State("personal"); st.State != control.ContactsOff || st.Generation != 0 || len(d.contacts.Accounts()) != 0 {
+		t.Fatalf("the daemon still holds it: %+v", st)
+	}
+	if _, err := os.Stat(filepath.Join(pt.e.store.Dir, state.ContactsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("--off wrote a file")
+	}
+}
+
+// The commit reads client.json again: one changed since the consent
+// began (an interrupted push init --replace, which writes it before
+// state.json) commits nothing.
+func TestContactsCommitRefusesChangedClient(t *testing.T) {
+	pt := newPushTest(t)
+	pt.firstInit()
+	other := []byte(strings.Replace(string(pushClientJSON(pt.f)), pt.f.ClientID, "999-other.apps.googleusercontent.com", 1))
+	pt.e.out = sayHook{termPush: pt.e.out.(termPush), hook: func(line string) {
+		if strings.Contains(line, "allow pneu to read its contacts") {
+			l, err := pt.e.store.Lock(context.Background())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			l.WriteClient(other)
+			l.Unlock()
+		}
+	}}
+	err := pt.e.contactsOn("personal", false)
+	if err == nil || !strings.Contains(err.Error(), "push's setup changed while this ran") {
+		t.Fatalf("%v\n%s", err, pt.out.String())
+	}
+	if pt.contacts().Generation != 0 {
+		t.Fatal("committed a grant of a client push no longer has")
+	}
+}
+
+// --replace with a new client: contacts.json, with no accounts, is
+// rewritten to name it, and the running pneu reads it again; contacts
+// then turn on with the new client.
+func TestPushInitReplaceRewritesContacts(t *testing.T) {
+	pt := newPushTest(t)
+	d := startStubDaemon(t, pt.e)
+	pt.firstInit()
+	if err := pt.e.contactsOn("personal", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pt.e.contactsOff("personal"); err != nil {
+		t.Fatal(err)
+	}
+	old := pt.f.ClientID
+	pt.f.ClientID, pt.f.Secret = "999-other.apps.googleusercontent.com", "GOCSPX-other-secret"
+	pt.out.Reset()
+	if err := pt.init(initParams{client: pushClientJSON(pt.f), replace: true}); err != nil {
+		t.Fatalf("%v\n%s", err, pt.out.String())
+	}
+	c := pt.contacts()
+	if c.Generation != 3 || c.Client != pt.f.ClientID || c.Client == old || len(c.Accounts) != 0 {
+		t.Fatalf("contacts.json after --replace: %+v", c.Contacts)
+	}
+	if st := d.contacts.State("personal"); st.Generation != 3 || st.State != control.ContactsOff {
+		t.Fatalf("the daemon didn't read it again: %+v", st)
+	}
+	if err := pt.e.contactsOn("personal", false); err != nil {
+		t.Fatalf("on with the new client: %v\n%s", err, pt.out.String())
+	}
+	if c := pt.contacts(); c.Client != pt.f.ClientID || c.Accounts["personal"].State != state.On || d.contacts.State("personal").State != control.ContactsStarting {
+		t.Fatalf("%+v", c.Contacts)
+	}
+}
+
+// --replace checks contacts again at its commit: an account turned on
+// while the owner consented refuses it, and nothing is written.
+func TestPushInitReplaceContactsOnMeanwhile(t *testing.T) {
+	pt := newPushTest(t)
+	pt.firstInit()
+	pt.e.out = sayHook{termPush: pt.e.out.(termPush), hook: func(line string) {
+		if strings.Contains(line, "reaches project") {
+			l, err := pt.e.store.Lock(context.Background())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer l.Unlock()
+			if _, err := l.UpdateContacts(pt.f.ClientID, func(c *state.Contacts) error {
+				c.Accounts["personal"] = state.Contact{State: state.On, Address: mailAddr, Sub: "42", Refresh: "1//meanwhile", Granted: pt.f.Clock.Now()}
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	err := pt.init(initParams{client: pushClientJSON(pt.f), replace: true})
+	if err == nil || !strings.Contains(err.Error(), "--replace needs every account's contacts off first") {
+		t.Fatalf("%v", err)
+	}
+	if pt.load().Generation != 1 || pt.contacts().Generation != 1 {
+		t.Fatal("committed past the contacts check")
+	}
+}
+
+// The owner caveat goes by sub where both have one: an owner whose
+// address was renamed is still the owner.
+func TestContactsOwnerCaveatBySub(t *testing.T) {
+	pt := newPushTest(t, "boss", ownerAddr)
+	pt.firstInit()
+	l, err := pt.e.store.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Update(func(f *state.File) error { f.Owner.Email = "renamed@example.com"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	l.Unlock()
+	pt.signInAs(ownerAddr)
+	pt.out.Reset()
+	if err := pt.e.contactsOn("boss", false); err != nil {
+		t.Fatalf("%v\n%s", err, pt.out.String())
+	}
+	if !strings.Contains(pt.out.String(), ownerAddr+" is also the push owner") {
+		t.Fatalf("no owner caveat:\n%s", pt.out.String())
+	}
+	o := state.Owner{Sub: "111", Email: "o@example.com"}
+	for _, tc := range []struct {
+		address, sub string
+		owner        state.Owner
+		want         bool
+	}{
+		{"x@example.com", "111", o, true},
+		{"o@example.com", "222", o, false},
+		{"o@example.com", "", o, true},
+		{"O@Example.com", "", o, true},
+		{"x@example.com", "", o, false},
+		{"o@example.com", "111", state.Owner{Email: "o@example.com"}, true},
+		{"o@example.com", "", state.Owner{}, false},
+	} {
+		if got := isOwner(tc.address, tc.sub, tc.owner); got != tc.want {
+			t.Errorf("%s %s %+v: %v", tc.address, tc.sub, tc.owner, got)
+		}
+	}
+}
+
+// From a client, contacts' consent goes through the relay: the consent
+// URL opened here, Google's redirect taken by the relay, and the
+// callback sent to the server as one more stdin line.
+func TestContactsRemoteClientRelay(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(cfg, []byte(`{"port":7317,"server":{"ssh":"server","node":"nSERVER1CNTRL","port":7320}}`), 0o600)
+	query := "state=abc&code=c0dev4lue&scope=openid&authuser=0"
+	f := newFakeAuthSSH(t, "contacts", "server", lines(
+		remote.Event{Kind: remote.Progress, Text: "Sign in as me@example.com."},
+		remote.Event{Kind: remote.Consent, URL: consentURL}),
+		lines(remote.Event{Kind: remote.Progress, Text: "Contacts are on for personal."}, remote.Event{Kind: remote.Result}), "", 0)
+	var r *testRemote
+	var code int
+	orig := newRemoteEnv
+	newRemoteEnv = func(target string) *remoteEnv {
+		r = newTestRemote(t, f, target)
+		r.browse = func() {
+			req, _ := http.NewRequest("GET", "http://127.0.0.1:"+strconv.Itoa(r.port)+"/?"+query, nil)
+			req.Host = "localhost:" + strconv.Itoa(r.port)
+			req.Header.Set("Sec-Fetch-Mode", "navigate")
+			req.Header.Set("Sec-Fetch-Dest", "document")
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				code = resp.StatusCode
+				resp.Body.Close()
+			}
+		}
+		return r.remoteEnv
+	}
+	t.Cleanup(func() { newRemoteEnv = orig })
+	if err := account([]string{"contacts", "personal", "--config", cfg}); err != nil {
+		t.Fatalf("%v\n%s", err, r.errb.String())
+	}
+	<-r.browsed
+	if want := strings.TrimSuffix(string(remote.CallbackLine(query)), "\n"); f.callback() != want || code != http.StatusOK {
+		t.Fatalf("callback %q (want %q), redirect answered %d", f.callback(), want, code)
+	}
+	if r.listened != 1 || r.openedN() != 1 || r.opened[0] != consentURL {
+		t.Fatalf("relays %d, opened %q", r.listened, r.opened)
+	}
+	if !strings.Contains(r.out.String(), "Contacts are on for personal.") {
+		t.Fatalf("out:\n%s", r.out.String())
 	}
 }

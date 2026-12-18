@@ -28,6 +28,12 @@ type Options struct {
 	// return well inside control.ReloadTimeout, its cancelled workers
 	// joined; an error leaves the generation unapplied (and the reload
 	// answered with it). nil applies nothing beyond the holder's record.
+	//
+	// Every account not in the snapshot is off: its workers cancelled
+	// and joined, its cache deleted, whether or not this process ran it.
+	// Start always calls it, a missing file included, and a file the
+	// holder refuses is given as no accounts at all (generation 0): it
+	// fails closed.
 	Apply func(state.ContactsSnapshot) error
 	// Logf defaults to log.Printf.
 	Logf func(format string, args ...any)
@@ -44,6 +50,7 @@ type Holder struct {
 	mu      sync.Mutex
 	ready   bool                   // the first read is done
 	applied state.ContactsSnapshot // Generation 0: none
+	refused bool                   // the last read was refused: no contacts, every account failing
 }
 
 // New makes a holder; Start takes its first read.
@@ -57,13 +64,15 @@ func New(o Options) *Holder {
 }
 
 // Start reads contacts.json and applies it. The caller holds daemon.lock
-// (push.Options.Locked). A file that can't be used is logged and nothing
-// runs; contacts-reload answers from here on either way.
+// (push.Options.Locked). A file that can't be used is refused (refuse);
+// contacts-reload answers from here on either way.
 func (h *Holder) Start() {
 	h.reloadMu.Lock()
 	defer h.reloadMu.Unlock()
 	snap, err := h.load()
-	if err == nil && snap.Generation != 0 {
+	if err != nil {
+		err = h.refuse(err)
+	} else {
 		err = h.apply(snap)
 	}
 	if err != nil {
@@ -106,35 +115,56 @@ func (h *Holder) apply(snap state.ContactsSnapshot) error {
 		}
 	}
 	h.mu.Lock()
-	h.applied = snap
+	h.applied, h.refused = snap, false
 	h.mu.Unlock()
 	return nil
 }
 
+// refuse fails closed on a contacts.json the holder can't use (another
+// client's, no push setup, damaged, unreadable): no contacts at all, as
+// if every account were turned off, and every account failing until a
+// usable generation is applied. why is in fixed words (state's
+// DamagedError for a parse). reloadMu held.
+func (h *Holder) refuse(why error) error {
+	h.logf("contacts: refused %s, running no contacts: %v", state.ContactsFile, why)
+	err := h.apply(state.ContactsSnapshot{Contacts: state.Contacts{Accounts: map[string]state.Contact{}}})
+	h.mu.Lock()
+	h.refused = true
+	h.mu.Unlock()
+	return err
+}
+
 // Reload is contacts-reload: read contacts.json; if it is generation gen
-// with hash hash, apply it. A generation older than the one applied is
-// stale; a file that isn't that generation with that hash is a mismatch.
-// No network call.
+// with hash hash, apply it. A file the holder refuses is a mismatch, and
+// no contacts (refuse). A generation older than the one applied is
+// stale, but for generation 0, a missing file, which is always applied;
+// a file that isn't that generation with that hash is a mismatch. No
+// network call.
 func (h *Holder) Reload(gen uint64, hash string) (control.Reload, error) {
 	h.reloadMu.Lock()
 	defer h.reloadMu.Unlock()
 	h.mu.Lock()
-	ready, applied := h.ready, h.applied
+	ready := h.ready
 	h.mu.Unlock()
-	switch {
-	case !ready:
+	if !ready {
 		return 0, errors.New("contacts: starting (waiting for " + state.DaemonLockFile + ")")
-	case gen < applied.Generation:
-		return control.ReloadStale, nil
 	}
 	snap, err := h.load()
 	if err != nil {
-		return 0, err
-	}
-	if snap.Generation != gen || snap.Hash != hash {
+		if err := h.refuse(err); err != nil {
+			return 0, err
+		}
 		return control.ReloadMismatch, nil
 	}
-	if gen == applied.Generation && hash == applied.Hash {
+	h.mu.Lock()
+	applied, refused := h.applied, h.refused
+	h.mu.Unlock()
+	switch {
+	case gen != 0 && gen < applied.Generation:
+		return control.ReloadStale, nil
+	case snap.Generation != gen || snap.Hash != hash:
+		return control.ReloadMismatch, nil
+	case !refused && gen == applied.Generation && hash == applied.Hash:
 		return control.ReloadApplied, nil // a retry after a lost ack
 	}
 	if err := h.apply(snap); err != nil {
@@ -144,14 +174,18 @@ func (h *Holder) Reload(gen uint64, hash string) (control.Reload, error) {
 }
 
 // State is contacts-state: the applied generation and the account's
-// health. Until the worker exists, an account the applied generation has
-// on is starting, any other off.
+// health. Every account is failing while the file is refused. Until the
+// worker exists, an account the applied generation has on is starting,
+// any other off.
 func (h *Holder) State(account string) control.ContactsState {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := control.ContactsOff
 	if _, ok := h.applied.Accounts[account]; ok {
 		st = control.ContactsStarting
+	}
+	if h.refused {
+		st = control.ContactsFailing
 	}
 	return control.ContactsState{Generation: h.applied.Generation, State: st}
 }

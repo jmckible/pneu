@@ -213,6 +213,9 @@ type stubDaemon struct {
 	// contacts is the daemon's real contacts holder, started under the
 	// stub's daemon.lock.
 	contacts *contacts.Holder
+	// contactsBefore, when set, runs on each contacts-reload before the
+	// holder; an error is the daemon's answer instead (no ack).
+	contactsBefore func(gen uint64) error
 }
 
 // stop plays the daemon exiting: its socket closed, daemon.lock released.
@@ -237,8 +240,18 @@ func startStubDaemon(t *testing.T, e *pushEnv) *stubDaemon {
 	d.contacts = contacts.New(contacts.Options{Store: e.store, Logf: t.Logf})
 	d.contacts.Start()
 	s, err := control.Listen(e.socket, control.Handler{
-		ContactsReload: d.contacts.Reload,
-		ContactsState:  d.contacts.State,
+		ContactsReload: func(gen uint64, hash string) (control.Reload, error) {
+			d.mu.Lock()
+			before := d.contactsBefore
+			d.mu.Unlock()
+			if before != nil {
+				if err := before(gen); err != nil {
+					return 0, err
+				}
+			}
+			return d.contacts.Reload(gen, hash)
+		},
+		ContactsState: d.contacts.State,
 		PushReload: func(gen uint64, hash string) (control.Reload, error) {
 			d.mu.Lock()
 			defer d.mu.Unlock()

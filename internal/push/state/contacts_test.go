@@ -238,3 +238,52 @@ func TestContactsFileChecks(t *testing.T) {
 		t.Fatal("restore:", err)
 	}
 }
+
+// A file that doesn't parse is told in fixed words, a reason from a
+// closed set, never the parser's own: a refresh token damaged into a key
+// would otherwise be named. state.json alike.
+func TestDamagedFixedWords(t *testing.T) {
+	s := store(t)
+	commit(t, s, initFile)
+	commitContacts(t, s, testClient, func(c *Contacts) error {
+		c.Accounts["personal"] = Contact{State: On, Address: "j@example.com", Sub: "1", Refresh: "1//contacts-refresh", Granted: granted}
+		return nil
+	})
+	for _, tc := range []struct {
+		file, from, to, reason string
+		load                   func() error
+	}{
+		{ContactsFile, `"refresh": "1//contacts-refresh"`, `"1//contacts-refresh"`, "not JSON as pneu writes it",
+			func() error { _, err := s.LoadContacts(); return err }},
+		{ContactsFile, `"version": 1`, `"version": 7`, "another version",
+			func() error { _, err := s.LoadContacts(); return err }},
+		{ContactsFile, `"sub": "1"`, `"sub": "1 2"`, "a field is outside its rule",
+			func() error { _, err := s.LoadContacts(); return err }},
+		{StateFile, `"refresh": "1//owner-refresh"`, `"1//owner-refresh"`, "not JSON as pneu writes it",
+			func() error { _, err := s.Load(); return err }},
+	} {
+		path := filepath.Join(s.Dir, tc.file)
+		good, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := strings.Replace(string(good), tc.from, tc.to, 1)
+		if bad == string(good) {
+			t.Fatalf("%s: fixture lacks %s", tc.file, tc.from)
+		}
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err = tc.load()
+		var d *DamagedError
+		if !errors.As(err, &d) || d.Reason != tc.reason || err.Error() != "push: "+path+" is damaged: "+tc.reason {
+			t.Errorf("%s %s: %v", tc.file, tc.to, err)
+		}
+		for _, secret := range []string{"1//", "refresh", "1 2"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("%s: the error quotes the file (%q): %v", tc.file, secret, err)
+			}
+		}
+		os.WriteFile(path, good, 0o600)
+	}
+}

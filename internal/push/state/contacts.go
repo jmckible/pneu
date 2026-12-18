@@ -93,6 +93,7 @@ func CheckContacts(c Contacts, f File) error {
 
 // ParseContacts reads contacts.json's bytes by token: exactly the known
 // keys, each once, no null, nothing after, every field bounded and valid.
+// Its error may quote the file, so it is never shown (Parse's rule).
 func ParseContacts(b []byte) (Contacts, error) {
 	c := Contacts{Accounts: map[string]Contact{}}
 	var version uint64
@@ -129,17 +130,17 @@ func ParseContacts(b []byte) (Contacts, error) {
 	}
 	for _, k := range []string{"version", "generation", "client", "accounts"} {
 		if !seen[k] {
-			return Contacts{}, fmt.Errorf("field %q missing", k)
+			return Contacts{}, fmt.Errorf("%w: %q", errMissing, k)
 		}
 	}
 	if version != Version {
-		return Contacts{}, fmt.Errorf("version %d, want %d", version, Version)
+		return Contacts{}, fmt.Errorf("%w: %d, want %d", errVersion, version, Version)
 	}
 	if c.Generation == 0 {
-		return Contacts{}, errors.New("generation 0")
+		return Contacts{}, fmt.Errorf("%w: generation 0", errInvalid)
 	}
 	if err := c.Validate(); err != nil {
-		return Contacts{}, err
+		return Contacts{}, fmt.Errorf("%w: %w", errInvalid, err)
 	}
 	return c, nil
 }
@@ -193,12 +194,17 @@ func (c Contacts) clone() Contacts {
 	return c
 }
 
+// NoContactsHash is a missing contacts.json's hash, the hash of no
+// bytes: generation 0 with it is what contacts-reload names to have the
+// daemon read a missing file again (C2's --off).
+var NoContactsHash = Hash(nil)
+
 // LoadContacts reads contacts.json's current generation without a lock
 // (the daemon's read). No file, or no push directory, is generation 0
-// with no accounts: contacts is off everywhere. It doesn't check the
-// client against state.json's; CheckContacts does.
+// with no accounts and NoContactsHash: contacts is off everywhere. It
+// doesn't check the client against state.json's; CheckContacts does.
 func (s Store) LoadContacts() (ContactsSnapshot, error) {
-	none := ContactsSnapshot{Contacts: Contacts{Accounts: map[string]Contact{}}}
+	none := ContactsSnapshot{Contacts: Contacts{Accounts: map[string]Contact{}}, Hash: NoContactsHash}
 	if err := checkDir(s.Dir); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return none, nil
@@ -214,7 +220,7 @@ func (s Store) LoadContacts() (ContactsSnapshot, error) {
 	}
 	c, err := ParseContacts(b)
 	if err != nil {
-		return ContactsSnapshot{}, fmt.Errorf("push: %s: %w", s.path(ContactsFile), err)
+		return ContactsSnapshot{}, damaged(s.path(ContactsFile), err)
 	}
 	return ContactsSnapshot{Contacts: c, Hash: Hash(b)}, nil
 }
@@ -237,7 +243,7 @@ func (l *Locked) UpdateContacts(client string, modify func(c *Contacts) error) (
 		return ContactsSnapshot{}, err
 	}
 	if cur.Generation != 0 && cur.Client != client && len(cur.Accounts) > 0 {
-		return ContactsSnapshot{}, fmt.Errorf("push: %s holds grants made with another push client than state.json's; remove it, then turn contacts on again", l.s.path(ContactsFile))
+		return ContactsSnapshot{}, fmt.Errorf("push: %s holds grants made with another push client than state.json's; remove it, run pneu account contacts <name> --off, and turn contacts on again", l.s.path(ContactsFile))
 	}
 	next := cur.Contacts.clone()
 	next.Client = client

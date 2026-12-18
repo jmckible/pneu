@@ -456,7 +456,29 @@ func (e *pushEnv) init(p initParams) error {
 		return err
 	}
 	o.say("  committed: owner %s, project %s (generation %d)", id.Email, c.Project, snap.Generation)
+	// --replace: contacts.json names the new client, with no grants
+	// (checkInit), so no file naming the old one is left for a later
+	// commit to accept or for the daemon to hold (docs/contacts.md C2).
+	contactsNext := contactsNow
+	if p.replace && contactsNow.Generation != 0 {
+		if contactsNext, err = l.UpdateContacts(c.ID, func(f *state.Contacts) error {
+			clear(f.Accounts)
+			return nil
+		}); err != nil {
+			return err
+		}
+		o.say("  committed: %s names the new client, with no accounts (generation %d)", state.ContactsFile, contactsNext.Generation)
+	}
 	h, dl, _, why := e.handOver(l, snap)
+	ch, cwhy := handApplied, ""
+	if p.replace && dl == nil {
+		// A daemon answered for push: it reads contacts.json again too.
+		// (With daemon.lock taken here, the next start reads both.)
+		var cdl *state.DaemonLock
+		if ch, cdl, cwhy = e.handOverContacts(l, contactsNext.Generation, contactsNext.Hash); cdl != nil {
+			cdl.Unlock()
+		}
+	}
 	l.Unlock()
 	l = nil
 	if dl != nil {
@@ -471,6 +493,9 @@ func (e *pushEnv) init(p initParams) error {
 		return fmt.Errorf("push is set up, but the running pneu hasn't confirmed it (%s): pending. Running pneu push init again is safe", why)
 	default:
 		o.say("The running pneu has it.")
+	}
+	if ch == handPending {
+		return fmt.Errorf("push is set up, but the running pneu hasn't confirmed %s's new client (%s): pending. pneu account contacts <name> --off, for any account, hands it over again", state.ContactsFile, cwhy)
 	}
 	o.say("Push is set up. Next, for each account: pneu account push <name>")
 	return nil
@@ -894,7 +919,7 @@ func (e *pushEnv) off(name string) error {
 	o.say("  gcloud pubsub subscriptions delete %s --project=%s", res, snap.Project)
 	o.say("  gcloud pubsub topics delete %s --project=%s", res, snap.Project)
 	o.say("  (or https://console.cloud.google.com/cloudpubsub/topic/list?project=%s)", snap.Project)
-	revokeWords(o, acct.Address, snap.Owner.Email)
+	revokeWords(o, acct.Address, "", snap.Owner)
 	return nil
 }
 
@@ -902,13 +927,24 @@ func (e *pushEnv) off(name string) error {
 // (docs/contacts.md): Google revokes an account's grants to the push
 // project's client all at once, so removing pneu there ends the account's
 // instant mail and contacts together, and when it's the push owner, every
-// account's instant mail.
-func revokeWords(o pushOut, address, owner string) {
+// account's instant mail. sub is the grant's Google account, "" where
+// pneu keeps none (a mailbox grant).
+func revokeWords(o pushOut, address, sub string, owner state.Owner) {
 	o.say("pneu never revokes a grant. To revoke the push app's access to %s, sign in as %s at https://myaccount.google.com/permissions.", address, address)
 	o.say("Google revokes all of %s's grants to the push app at once: removing it there ends %s's instant mail and contacts together.", address, address)
-	if google.SameAddress(address, owner) {
+	if isOwner(address, sub, owner) {
 		o.say("%s is also the push owner: revoking either grant there ends both, and with it instant mail for every account.", address)
 	}
+}
+
+// isOwner is whether a grant's Google account is push's owner: by sub
+// where both have one (an address can be renamed, a sub never changes),
+// by address only where the grant has none.
+func isOwner(address, sub string, owner state.Owner) bool {
+	if sub != "" && owner.Sub != "" {
+		return sub == owner.Sub
+	}
+	return owner.Email != "" && google.SameAddress(address, owner.Email)
 }
 
 // errGrantGone: the stored grant's refresh answered invalid_grant.

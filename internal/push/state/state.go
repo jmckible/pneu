@@ -135,9 +135,39 @@ func (s Store) Load() (Snapshot, error) {
 	}
 	f, err := Parse(b)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("push: %s: %w", s.path(StateFile), err)
+		return Snapshot{}, damaged(s.path(StateFile), err)
 	}
 	return Snapshot{File: f, Hash: Hash(b)}, nil
+}
+
+// The reasons a push file can't be parsed, a closed set. A parser's own
+// error names keys, and a damaged entry can turn a refresh token into
+// one, so a file's text never reaches an error, a log or a terminal:
+// Load and LoadContacts give a DamagedError with one of these.
+var (
+	errMalformed = errors.New("not JSON as pneu writes it")
+	errMissing   = errors.New("a field is missing")
+	errVersion   = errors.New("another version")
+	errInvalid   = errors.New("a field is outside its rule")
+)
+
+// DamagedError is a push file that can't be parsed, in fixed words: its
+// path and a reason from the closed set above.
+type DamagedError struct {
+	Path   string
+	Reason string
+}
+
+func (e *DamagedError) Error() string { return "push: " + e.Path + " is damaged: " + e.Reason }
+
+func damaged(path string, err error) error {
+	reason := errMalformed
+	for _, r := range []error{errMissing, errVersion, errInvalid} {
+		if errors.Is(err, r) {
+			reason = r
+		}
+	}
+	return &DamagedError{Path: path, Reason: reason.Error()}
 }
 
 // Hash is the hex SHA-256 of a file's bytes: what push-reload names.
@@ -219,7 +249,9 @@ func validTime(t time.Time) bool {
 }
 
 // Parse reads state.json's bytes by token: exactly the known keys, each
-// once, no null, nothing after, every field bounded and valid.
+// once, no null, nothing after, every field bounded and valid. Its error
+// may quote the file (a key), so it is never shown: Load gives a
+// DamagedError instead.
 func Parse(b []byte) (File, error) {
 	f := File{Accounts: map[string]Account{}}
 	var version uint64
@@ -262,17 +294,17 @@ func Parse(b []byte) (File, error) {
 	}
 	for _, k := range []string{"version", "generation", "project", "install", "client", "owner", "accounts"} {
 		if !seen[k] {
-			return File{}, fmt.Errorf("field %q missing", k)
+			return File{}, fmt.Errorf("%w: %q", errMissing, k)
 		}
 	}
 	if version != Version {
-		return File{}, fmt.Errorf("version %d, want %d", version, Version)
+		return File{}, fmt.Errorf("%w: %d, want %d", errVersion, version, Version)
 	}
 	if f.Generation == 0 {
-		return File{}, errors.New("generation 0")
+		return File{}, fmt.Errorf("%w: generation 0", errInvalid)
 	}
 	if err := f.Validate(); err != nil {
-		return File{}, err
+		return File{}, fmt.Errorf("%w: %w", errInvalid, err)
 	}
 	return f, nil
 }

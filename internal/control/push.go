@@ -226,7 +226,8 @@ var ErrPushOff = errors.New("control: the running pneu runs no push sync")
 // other command.
 func (s *Server) answerPush(cmd Command) (reply string, handled bool) {
 	if args, ok := strings.CutPrefix(string(cmd), string(PushReload)+" "); ok {
-		return s.answerReload(PushReload, args, badPushRL, pushOff, s.h.PushReload), true
+		gen, hash, ok := parseReload(args)
+		return s.answerReload(PushReload, gen, hash, ok, badPushRL, pushOff, s.h.PushReload), true
 	}
 	if account, ok := strings.CutPrefix(string(cmd), string(PushStateCmd)+" "); ok {
 		switch {
@@ -241,10 +242,10 @@ func (s *Server) answerPush(cmd Command) (reply string, handled bool) {
 }
 
 // answerReload is a generation reload's answer, push's or contacts': the
-// arguments held to shape before the handler (bad otherwise), refused as
-// off by a client's daemon or one without the handler.
-func (s *Server) answerReload(cmd Command, args, bad, off string, h func(gen uint64, hash string) (Reload, error)) string {
-	gen, hash, ok := parseReload(args)
+// arguments, as parsed, held to shape before the handler (bad
+// otherwise), refused as off by a client's daemon or one without the
+// handler.
+func (s *Server) answerReload(cmd Command, gen uint64, hash string, ok bool, bad, off string, h func(gen uint64, hash string) (Reload, error)) string {
 	switch {
 	case !ok || gen > maxPushGen:
 		return bad
@@ -284,9 +285,10 @@ func reloadPush(path string, gen uint64, hash string, uid int) (Reload, error) {
 // reloadGen sends "<cmd> <gen> <hash>" and reads the ack, push-reload's
 // or contacts-reload's: ReloadApplied only on "ok <gen>" naming this
 // generation; offErr for the daemon's "error <off>"; unknown, when not
-// nil, for a daemon that doesn't know cmd (older than it).
+// nil, for a daemon that doesn't know cmd (older than it). Generation 0
+// is contacts-reload's alone (a missing contacts.json).
 func reloadGen(path string, cmd Command, gen uint64, hash string, uid int, off string, offErr, unknown error) (Reload, error) {
-	if gen == 0 || gen > maxPushGen || !ValidHash(hash) {
+	if (gen == 0 && cmd != ContactsReload) || gen > maxPushGen || !ValidHash(hash) {
 		return 0, errors.New("control: bad generation or hash")
 	}
 	reply, err := exchange(path, fmt.Sprintf("%s %d %s", cmd, gen, hash), ReloadTimeout, uid)

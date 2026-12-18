@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/jmckible/pneu/internal/config"
@@ -84,7 +85,7 @@ func (e *pushEnv) contactsSetup() (state.Snapshot, state.Client, state.ContactsS
 	}
 	cur, err := e.store.LoadContacts()
 	if err != nil {
-		return state.Snapshot{}, state.Client{}, state.ContactsSnapshot{}, err
+		return state.Snapshot{}, state.Client{}, state.ContactsSnapshot{}, contactsDamaged(err)
 	}
 	if err := state.CheckContacts(cur.Contacts, snap.File); err != nil && len(cur.Accounts) > 0 {
 		return state.Snapshot{}, state.Client{}, state.ContactsSnapshot{}, err
@@ -140,8 +141,10 @@ func (e *pushEnv) contactsOn(name string, reconsent bool) error {
 		g.refresh, g.sub, granted = tok.Refresh, tok.Identity.Sub, e.now()
 	}
 
-	// The commit, re-read under the lock: push's setup and this account's
-	// entry must be as read.
+	// The commit, re-read under the lock: push's setup, its client and
+	// this account's entry must be as read. client.json is read again
+	// because an interrupted push init --replace leaves a new one beside
+	// an unchanged state.json, and this grant is the old client's.
 	l, err := e.lock()
 	if err != nil {
 		return err
@@ -157,6 +160,9 @@ func (e *pushEnv) contactsOn(name string, reconsent bool) error {
 	if err := sameSetup(now.File, snap.File); err != nil {
 		return err
 	}
+	if cNow, err := e.store.LoadClient(); err != nil || cNow != c || state.CheckClient(now.File, cNow) != nil {
+		return errSetupChanged
+	}
 	next, err := l.UpdateContacts(now.Client, func(f *state.Contacts) error {
 		if f.Accounts[name] != cur.Accounts[name] {
 			return fmt.Errorf("%s's contacts changed while this ran; nothing was committed: run this again", name)
@@ -168,7 +174,7 @@ func (e *pushEnv) contactsOn(name string, reconsent bool) error {
 		return err
 	}
 	o.say("  committed: %s's contacts are on (generation %d)", name, next.Generation)
-	revokeWords(o, address, now.Owner.Email)
+	revokeWords(o, address, g.sub, now.Owner)
 	h, dl, why := e.handOverContacts(l, next.Generation, next.Hash)
 	if dl != nil {
 		dl.Unlock()
@@ -192,7 +198,9 @@ func (e *pushEnv) contactsOn(name string, reconsent bool) error {
 // throughout, the entry removed, the next generation written, then the
 // hand-over. The daemon owns the cache and deletes it (C4), so nothing
 // here deletes anything, and nothing is left to retry but the hand-over,
-// which running --off again repeats.
+// which running --off again repeats. An account already off, or a
+// missing file (generation 0), is handed over all the same: the daemon
+// may still hold a grant the file no longer has.
 func (e *pushEnv) contactsOff(name string) error {
 	o := e.out
 	l, err := e.lock()
@@ -202,17 +210,13 @@ func (e *pushEnv) contactsOff(name string) error {
 	defer l.Unlock()
 	cur, err := l.CurrentContacts()
 	if err != nil {
-		return err
+		return contactsDamaged(err)
 	}
 	acct, on := cur.Accounts[name]
-	if !on && cur.Generation == 0 {
-		o.say("Contacts are already off for %s.", name)
-		return nil
-	}
 	gen, hash := cur.Generation, cur.Hash
 	if on {
 		snap, err := l.Current()
-		client, owner := snap.Client, snap.Owner.Email
+		client, owner := snap.Client, snap.Owner
 		switch {
 		case errors.Is(err, state.ErrNoState):
 			client = cur.Client // push's setup gone: the file's own client
@@ -227,8 +231,10 @@ func (e *pushEnv) contactsOff(name string) error {
 			return err
 		}
 		o.say("  committed: %s's contacts are off (generation %d)", name, next.Generation)
-		revokeWords(o, acct.Address, owner)
+		revokeWords(o, acct.Address, acct.Sub, owner)
 		gen, hash = next.Generation, next.Hash
+	} else if cur.Generation == 0 {
+		o.say("Contacts are already off for %s: there's no %s. Telling the running pneu again.", name, state.ContactsFile)
 	} else {
 		o.say("Contacts are already off for %s in %s; telling the running pneu again.", name, state.ContactsFile)
 	}
@@ -242,11 +248,21 @@ func (e *pushEnv) contactsOff(name string) error {
 	case handNoPush:
 		o.say("The running pneu runs no contacts.")
 	case handOld:
-		o.say("%v (pneu update). It runs no contacts meanwhile.", control.ErrContactsUnknown)
+		o.say("The running pneu is older than contacts, so nothing is running contacts now; a newer pneu applies %s when it starts (pneu update).", state.ContactsFile)
 	case handPending:
 		return fmt.Errorf("%s's contacts are off in %s, but the running pneu hasn't confirmed it (%s): pending: the daemon applies it when it next answers or starts. Running pneu account contacts %s --off again is safe", name, state.ContactsFile, why, name)
 	default:
 		o.say("Contacts are off for %s; the running pneu has dropped them.", name)
 	}
 	return nil
+}
+
+// contactsDamaged adds the way out to a contacts.json that can't be
+// parsed: its grants can't be read, so they are made again.
+func contactsDamaged(err error) error {
+	var d *state.DamagedError
+	if errors.As(err, &d) && filepath.Base(d.Path) == state.ContactsFile {
+		return fmt.Errorf("%w. Remove it, run pneu account contacts <name> --off for any account (the running pneu then drops every grant), and turn contacts on again for each account that had them", err)
+	}
+	return err
 }

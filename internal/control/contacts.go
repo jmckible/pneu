@@ -140,7 +140,8 @@ var (
 // false for any other command.
 func (s *Server) answerContacts(cmd Command) (reply string, handled bool) {
 	if args, ok := strings.CutPrefix(string(cmd), string(ContactsReload)+" "); ok {
-		return s.answerReload(ContactsReload, args, badContactsRL, contactsOff, s.h.ContactsReload), true
+		gen, hash, ok := parseContactsReload(args)
+		return s.answerReload(ContactsReload, gen, hash, ok, badContactsRL, contactsOff, s.h.ContactsReload), true
 	}
 	if account, ok := strings.CutPrefix(string(cmd), string(ContactsStateCmd)+" "); ok {
 		switch {
@@ -154,9 +155,20 @@ func (s *Server) answerContacts(cmd Command) (reply string, handled bool) {
 	return "", false
 }
 
+// parseContactsReload is parseReload and generation 0, exactly "0": a
+// missing contacts.json, which --off still hands over so the daemon reads
+// the file again (C2).
+func parseContactsReload(args string) (uint64, string, bool) {
+	if hash, ok := strings.CutPrefix(args, "0 "); ok {
+		return 0, hash, ValidHash(hash)
+	}
+	return parseReload(args)
+}
+
 // ReloadContacts asks the daemon at path to apply generation gen (hash
 // hash) of contacts.json, and waits up to ReloadTimeout for its answer,
-// as ReloadPush does for state.json. ErrContactsOff when the daemon runs
+// as ReloadPush does for state.json. Generation 0 names a missing file
+// (its hash the hash of no bytes). ErrContactsOff when the daemon runs
 // no contacts; ErrContactsUnknown when it's older than contacts.
 func ReloadContacts(path string, gen uint64, hash string) (Reload, error) {
 	return reloadGen(path, ContactsReload, gen, hash, uidSelf(), contactsOff, ErrContactsOff, ErrContactsUnknown)

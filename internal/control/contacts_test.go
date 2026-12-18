@@ -48,7 +48,9 @@ func TestContactsReload(t *testing.T) {
 	for _, line := range []string{
 		"contacts-reload 7",
 		"contacts-reload 07 " + hashP,
-		"contacts-reload 0 " + hashP,
+		"contacts-reload 00 " + hashP,
+		"contacts-reload 0 " + hashP[1:],
+		"contacts-reload 0",
 		"contacts-reload 7 " + strings.ToUpper(hashP),
 		"contacts-reload 7 " + hashP + " x",
 		"contacts-reload 9007199254740993 " + hashP,
@@ -60,8 +62,14 @@ func TestContactsReload(t *testing.T) {
 	if len(calls) != 0 {
 		t.Fatal("handler ran for a malformed line")
 	}
-	if _, err := ReloadContacts(path, 0, hashP); err == nil {
-		t.Fatal("gen 0 sent")
+	// Generation 0 is a missing contacts.json, which --off still hands
+	// over; push-reload never takes it.
+	outcome.Store(int32(ReloadApplied))
+	if r, err := ReloadContacts(path, 0, hashP); err != nil || r != ReloadApplied || <-calls != 0 {
+		t.Fatalf("gen 0: %v %v", r, err)
+	}
+	if _, err := ReloadPush(path, 0, hashP); err == nil {
+		t.Fatal("push-reload sent gen 0")
 	}
 
 	// Off: no handler, or a client's daemon (even with one).
