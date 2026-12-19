@@ -2745,8 +2745,8 @@
   // threadStar stars or unstars the open thread: which is decided when the
   // request runs (s s stars then unstars), on the messages the pane showed
   // at the keypress, whatever a refetch draws there since. The phone's
-  // strip passes what its button said and the pane it was pressed on
-  // (snap: {verb, root, arts, msgids}), so a press does what it said.
+  // More sheet passes what its item said and the pane it opened on
+  // (snap: {verb, root, arts, msgids}), so a pick does what it said.
   function threadStar(snap) {
     snap = snap && snap.root ? snap : null;
     var root = snap ? snap.root : T.root, arts = snap ? snap.arts : T.items;
@@ -2946,7 +2946,8 @@
   }
 
   // attnMark shows the thread's attention at its title's end, quietly:
-  // "later · by you"; on the phone, the strip's level button too.
+  // "later · by you"; on the phone it draws the strip again too, whose
+  // mark and More sheet read the page.
   function attnMark(root) {
     if (root && root === T.root) stripSync();
     var h1 = root && root.querySelector(':scope > h1');
@@ -4666,28 +4667,24 @@
   var barEl = touch ? document.getElementById('bar') : null;
   var stripEl = touch ? document.getElementById('strip') : null;
 
-  // stripSync draws the strip for the thread as it is: its icons, Star or
-  // Unstar (filled), the thread's level while its account sorts it, and
-  // only what the phone may send from the list it was opened from.
+  // stripSync draws the strip for the thread as it is (docs/phone-native.md
+  // "The strip, for the thumb"): its four in their one order, only what
+  // the phone may send from the list it was opened from, and the mark on
+  // whichever of Archive and Trash this mail usually gets (touch.usual of
+  // the server's data-usual; a starred thread's is Archive).
   function stripSync() {
     if (!stripEl || !T.root) return;
     var root = T.root, inView = root.dataset.in || '';
     var flagged = threadState(T.items).flagged;
-    var level = Pneu.attn ? Pneu.attn.level(root.dataset.attn) : null;
+    var u = touch.usual(root.dataset.usual, flagged);
     Array.prototype.forEach.call(stripEl.querySelectorAll('button[data-act]'), function (b) {
       var act = b.dataset.act;
-      if (act === 'star') {
-        b.dataset.verb = flagged ? 'unstar' : 'star';
-        b.setAttribute('aria-label', flagged ? 'Unstar' : 'Star');
-      } else if (act === 'archive') b.hidden = inView === 'trash' || inView === 'spam';
+      if (act === 'archive') b.hidden = inView === 'trash' || inView === 'spam';
       else if (act === 'trash') b.hidden = !!tri && !!tri.skip('trash', inView, true);
-      else if (act === 'more') b.hidden = !!tri && !touch.threadMore(inView).length;
+      else if (act === 'more') b.hidden = !!tri && !touch.threadMore(inView, { flagged: flagged }).length;
       else if (act === 'reply') b.hidden = !cur(T) || !cur(T).dataset.msgid;
-      else if (act === 'level') {
-        b.hidden = !level;
-        b.setAttribute('aria-label', level ? 'Attention: ' + Pneu.attn.NAMES[level] : 'Attention');
-      }
-      touch.setIcon(b, act === 'level' ? touch.levelIcon(level) : touch.ICONS[act]);
+      b.toggleAttribute('data-usual', (act === 'archive' || act === 'trash') && act === u && !b.hidden);
+      touch.setIcon(b, touch.ICONS[act]);
     });
   }
 
@@ -4696,23 +4693,33 @@
     if (!b || !T.root) return;
     var act = b.dataset.act;
     if (act === 'archive' || act === 'trash') whenReady(function () { threadRemove(act); })();
-    else if (act === 'star') {
-      // What the button says, on what the page shows, now.
-      var snap = { verb: b.dataset.verb === 'unstar' ? 'unstar' : 'star', root: T.root, arts: T.items, msgids: T.root.dataset.msgids };
-      whenReady(function () { threadStar(snap); })();
-    }
-    else if (act === 'unread') whenReady(threadUnread)();
-    else if (act === 'level') whenReady(function () { attnChoose(null, 'thread'); })();
     else if (act === 'reply') replySheet();
-    else if (act === 'more') whenReady(function () {
-      touch.sheet({
-        label: 'More actions',
-        title: subjectOf(T.root.querySelector(':scope > h1')),
-        items: touch.threadMore(T.root.dataset.in || ''),
-        pick: function (pick) { if (pick === 'spam') threadRemove('spam'); },
-      });
-    })();
+    else if (act === 'more') whenReady(moreSheet)();
   });
+
+  // moreSheet is the thread's More sheet: Star or Unstar, Mark unread,
+  // Spam and Attention…, read off the page as it is when it opens. A
+  // star does what its item said, on the messages the page showed then
+  // (threadStar's snap), whatever a refetch draws before the pick.
+  function moreSheet() {
+    var root = T.root;
+    if (!root) return;
+    var flagged = threadState(T.items).flagged;
+    var level = Pneu.attn ? Pneu.attn.level(root.dataset.attn) : null;
+    var snap = { verb: flagged ? 'unstar' : 'star', root: root, arts: T.items, msgids: root.dataset.msgids };
+    touch.sheet({
+      label: 'More actions',
+      title: subjectOf(root.querySelector(':scope > h1')),
+      items: touch.threadMore(root.dataset.in || '', { flagged: flagged, attn: level || '' }),
+      closed: touchReleased,
+      pick: function (pick) {
+        if (pick === 'star' || pick === 'unstar') whenReady(function () { threadStar(snap); })();
+        else if (pick === 'unread') whenReady(threadUnread)();
+        else if (pick === 'spam') threadRemove('spam');
+        else if (pick === 'attention') whenReady(function () { attnChoose(null, 'thread'); })();
+      },
+    });
+  }
 
   // A list's compose button (docs/phone-compose.md, section 9): what c
   // does, the card rising from the list.

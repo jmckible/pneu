@@ -224,10 +224,12 @@ What the stylesheets leave open:
 - **A sender with no name** shows its address as the name on the phone,
   where the address isn't otherwise drawn.
 - **The level chip** under the subject is ink on `--fill` for now and
-  `--l2` on `--fill` otherwise. The strip's level button and the sheet's
-  Attention item are in the accent.
-- **A star** is `--orange` where it marks a starred thread (the strip's
-  filled star). Trash and Spam are `--red` in a sheet, ink on the strip.
+  `--l2` on `--fill` otherwise. The sheet's Attention item is in the
+  accent.
+- **A star** is `--orange` where it marks a starred thread or message
+  (the list's row, a message's header); a sheet's Unstar draws its star
+  filled, in ink. Trash and Spam are `--red` in a sheet, ink on the
+  strip.
 - **The band and the fades.** The status bar's band is opaque in the
   page's ground (`--group` on a thread). Under Back, and above the
   strip, the page fades into that ground.
@@ -406,6 +408,44 @@ thread of the list it was opened from, and the list after the last.
   now. The thread returns to its list; the page stays where it is.
 - A thread opened from a notification or a link has no next: the list,
   as today. The desk and the split don't change.
+
+### The strip, for the thumb
+
+The owner's ruling, 2026-12-19. He holds a 13 mini in his left hand:
+the bottom-left corner is cramped for that thumb and right of the middle
+is easy, and seven controls across the strip were 47pt each. Trash,
+second from the left, was the one he reached for and missed.
+
+- **Four, in one order on every thread**: More, Archive, Trash, Reply,
+  left to right, about 83pt each. More, the one least used, takes the
+  cramped corner. They never trade places, whatever the mail: a thumb
+  learns places, and a strip that reordered itself by a guess would
+  make every misjudged mail a wrong tap. With the order fixed, a
+  misjudgement costs only a mark in the wrong place.
+- **The mark** is a filled circle (`--fill`, 44px) behind the icon of
+  whichever of Archive and Trash this mail usually gets. Only the mark
+  moves. The server says which, as fixed words from attention's enums
+  (read.go `usualOf`, `data-usual` on the phone's `main.thread` alone):
+  nothing for a thread with no inbox message, since there is nothing to
+  file; Archive on an account attention doesn't sort; Trash only when
+  every inbox message has a verdict whose kind is transactional,
+  notification, bulk or noise; Archive for anything else (a person's, an
+  unjudged one, one with no kind), because Archive loses nothing. The
+  page has the last word on one thing: a starred thread is one he keeps,
+  so its mark is Archive (touch.js `usual`), drawn again as the star
+  changes. Where Archive or Trash is hidden (a thread opened from Trash
+  or Spam), it carries no mark. Decoration only: nothing a screen
+  reader hears changes.
+- **More** holds what left the strip: Star or Unstar, Mark unread, Spam
+  where the list it came from allows it, and Attention… with the
+  thread's level as its icon while the account is sorted. The sheet
+  reads the page as it opens, and its Star does what its item said on
+  the messages the page showed then. The level chip under the subject
+  stays.
+
+Not built: a held press on Archive to star and archive at once; the
+list's swipe following the same rule; one sheet joining attention,
+unsubscribe and spam.
 
 ### Unwrapping plain text
 

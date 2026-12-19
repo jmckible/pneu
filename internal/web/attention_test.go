@@ -313,6 +313,80 @@ func TestLaterNoiseWhy(t *testing.T) {
 	}
 }
 
+// The phone's thread page names what its mail usually gets, the strip's
+// mark (docs/phone-native.md "The strip, for the thumb"): Trash only when
+// every inbox message is machine mail by its verdict; Archive for a
+// person's, an unjudged or a kindless one among them, and on an account
+// attention doesn't sort; nothing on a thread with no inbox message. The
+// desk's page never carries it.
+func TestThreadUsual(t *testing.T) {
+	s, f := attnFixture(t)
+	verdicts := map[string]attention.Verdict{}
+	s.Attention = verdictAttention{f, verdicts}
+	h := s.PhoneHandler(pairedPhone())
+	kitchen := threadURL(t, s, "/", "Kitchen quote")
+	deploy := threadURL(t, s, "/", "Deploy summary")
+	survey := threadURL(t, s, "/all", "Survey files for lot 14")
+	usualRE := regexp.MustCompile(`<main class="thread"[^>]*>`)
+	usual := func(target string) string {
+		t.Helper()
+		w := phoneGet(h, target)
+		m := usualRE.FindString(w.Body.String())
+		if w.Code != 200 || m == "" {
+			t.Fatalf("the phone's %s: %d, %.300s", target, w.Code, w.Body)
+		}
+		if desk := usualRE.FindString(getOK(t, s, target)); strings.Contains(desk, "data-usual") {
+			t.Errorf("the desk's %s carries the mark: %s", target, desk)
+		}
+		if strings.Count(m, "data-usual") > 1 {
+			t.Fatalf("data-usual twice: %s", m)
+		}
+		if i := strings.Index(m, ` data-usual="`); i >= 0 {
+			v := m[i+len(` data-usual="`):]
+			return v[:strings.IndexByte(v, '"')]
+		}
+		return ""
+	}
+	const k1, k2 = "0100019a7c3e-kitchen-1@delgadobuild.example", "0100019a9d11-kitchen-2@delgadobuild.example"
+	for _, c := range []struct {
+		name   string
+		k1, k2 *attention.Verdict
+		want   string
+	}{
+		{"unjudged", nil, nil, "archive"},
+		{"all machine mail", &attention.Verdict{Attention: attention.Now, Kind: attention.KindTransactional}, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "trash"},
+		{"notification and noise", &attention.Verdict{Attention: attention.Now, Kind: attention.KindNotification}, &attention.Verdict{Attention: attention.Later, Kind: attention.KindNoise}, "trash"},
+		{"a person's among them", &attention.Verdict{Attention: attention.Now, Kind: attention.KindPerson}, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "archive"},
+		{"an unjudged one among them", nil, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "archive"},
+		{"one of no kind", &attention.Verdict{Attention: attention.Now, Kind: attention.KindNone, By: attention.ByUser}, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "archive"},
+	} {
+		clear(verdicts)
+		if c.k1 != nil {
+			verdicts[k1] = *c.k1
+		}
+		if c.k2 != nil {
+			verdicts[k2] = *c.k2
+		}
+		if got := usual(kitchen); got != c.want {
+			t.Errorf("%s: kitchen's mark %q, want %q", c.name, got, c.want)
+		}
+	}
+	// Work isn't sorted: Archive, whatever a verdict would say.
+	verdicts["deploy-summary-20260918@ci.northwind.example"] = attention.Verdict{Attention: attention.Never, Kind: attention.KindBulk}
+	if got := usual(deploy); got != "archive" {
+		t.Errorf("the unsorted account's mark %q", got)
+	}
+	// Nothing in the inbox: nothing to file, no mark.
+	if got := usual(survey); got != "" {
+		t.Errorf("a thread with no inbox message is marked %q", got)
+	}
+	// Attention off everywhere: Archive.
+	s.Attention = nil
+	if got := usual(kitchen); got != "archive" {
+		t.Errorf("attention off: kitchen's mark %q", got)
+	}
+}
+
 func reflectEqual(a, b listRow) bool {
 	return a.Class == b.Class && a.Account == b.Account && a.Thread == b.Thread && a.URL == b.URL && a.Subject == b.Subject &&
 		slices.Equal(a.MsgIDs, b.MsgIDs) && slices.Equal(a.ThreadIDs, b.ThreadIDs) && a.Gmail == b.Gmail && a.Count == b.Count && a.Attn == b.Attn

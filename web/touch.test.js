@@ -99,7 +99,7 @@ test('each item has its icon beside its word, attention its row\'s level', () =>
   assert.equal(T.rowActions({ attn: 'later' }, 'inbox').pop().ico, 'later');
   assert.equal(T.rowActions({ attn: 'never' }, 'inbox').pop().ico, 'noise');
   assert.equal(T.rowActions({ attn: 'bogus' }, 'inbox').pop().ico, '', 'no level it knows: the word alone');
-  assert.equal(T.threadMore('')[0].ico, 'spam');
+  assert.equal(T.threadMore('', {}).find((x) => x.id === 'spam').ico, 'spam');
 });
 
 test('a level\'s icon is its list\'s', () => {
@@ -133,11 +133,30 @@ test('every icon named is in the page\'s one set, and the set is drawn once', ()
   }
 });
 
-test('the thread\'s More: spam where it may go; attention is the strip\'s', () => {
-  const ids = (v) => T.threadMore(v).map((x) => x.id).join();
-  assert.equal(ids(''), 'spam');
-  assert.equal(ids('trash'), '');
-  assert.equal(ids('spam'), '');
+test('the thread\'s More: star or unstar, unread, spam where it may go, attention while sorted', () => {
+  const ids = (v, st) => T.threadMore(v, st).map((x) => x.id).join();
+  assert.equal(ids('', {}), 'star,unread,spam', 'unsorted: no attention');
+  assert.equal(ids('', undefined), 'star,unread,spam');
+  assert.equal(ids('', { flagged: true }), 'unstar,unread,spam');
+  assert.equal(ids('', { attn: 'today' }), 'star,unread,spam,attention');
+  assert.equal(ids('', { flagged: true, attn: 'never' }), 'unstar,unread,spam,attention');
+  assert.equal(ids('trash', { attn: 'later' }), 'star,unread,attention', 'spam from Trash refused');
+  assert.equal(ids('spam', {}), 'star,unread', 'spam in Spam is nothing');
+  const icos = (st) => T.threadMore('', st).map((x) => x.id + ':' + x.ico).join();
+  assert.equal(icos({ attn: 'later' }), 'star:starred,unread:unread,spam:spam,attention:later');
+  assert.equal(icos({ flagged: true, attn: 'now' }), 'unstar:starred,unread:unread,spam:spam,attention:now');
+  for (const it of T.threadMore('', { attn: 'today' })) assert.equal(it.label, T.VERBS[it.id]);
+});
+
+test('usual: the server\'s word, Archive on a starred thread, nothing else', () => {
+  assert.equal(T.usual('archive', false), 'archive');
+  assert.equal(T.usual('trash', false), 'trash');
+  assert.equal(T.usual('trash', true), 'archive', 'a starred thread is one he keeps');
+  assert.equal(T.usual('archive', true), 'archive');
+  for (const w of [undefined, null, '', 'spam', 'Trash', 'trash ', 'toString', '__proto__', 1]) {
+    assert.equal(T.usual(w, false), '', String(w));
+    assert.equal(T.usual(w, true), '', String(w) + ', starred: still no word to mark');
+  }
 });
 
 test('the toast says what was done, and to what', () => {

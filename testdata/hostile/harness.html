@@ -3469,54 +3469,102 @@ body { margin: 0; font: 13px monospace; }
       if (!status().startsWith('Archived 2 threads')) fails.push('the toast says ' + status());
     });
 
-    // A thread refetched from elsewhere redraws the strip, and the strip
-    // sends what its button said when it was pressed, on the messages the
-    // page showed then: Unstar pressed twice is two unstars, never an
-    // unstar and then a star.
-    const flaggedThread = threadHTML.replace('class="message collapsed" data-account="personal" data-msgid="h1@hostile.test"',
+    // The strip is four in one order on every thread (docs/phone-native.md
+    // "The strip, for the thumb"): More, Archive, Trash, Reply. The mark
+    // sits on the one of Archive and Trash the page's data-usual names,
+    // and on Archive while the thread is starred. Star, Unread and
+    // Attention… are the More sheet's, read off the page as it opens.
+    const ORDER = 'more,archive,trash,reply';
+    const stripActs = (D) => [...D.querySelectorAll('#strip button[data-act]')].map((b) => b.dataset.act).join();
+    const marked = (D) => [...D.querySelectorAll('#strip [data-usual]')].map((b) => b.dataset.act).join();
+    const moreBtn = (D) => D.querySelector('#strip button[data-act="more"]');
+    // moreOf: the More sheet as it opens now, each item's act and icon,
+    // closed again with nothing picked.
+    const moreOf = async (D, tap, sheet) => {
+      await tap(moreBtn(D));
+      const d = sheet();
+      if (!d) return 'no sheet';
+      const got = [...d.querySelectorAll('.items button[data-act]')].map((b) => b.dataset.act + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
+      await tap(d.querySelector('button.cancel'));
+      if (sheet()) throw new Error('Cancel left the More sheet open');
+      return got;
+    };
+    // openLevel: the chooser, from the More sheet's Attention….
+    const openLevel = async (D, tap, item) => {
+      await tap(moreBtn(D));
+      const it = item('attention');
+      if (!it) throw new Error('the More sheet has no Attention…');
+      await tap(it);
+    };
+
+    // A thread refetched from elsewhere redraws the strip's mark and what
+    // the More sheet offers, and the sheet's Unstar sends what its item
+    // said when the sheet opened, on the messages the page showed then:
+    // Unstar picked twice is two unstars, never an unstar and then a star.
+    // Here the mail usually gets Trash: the mark is there until the thread
+    // is starred, on Archive while it is, and back once it isn't.
+    const trashThread = threadHTML.replace(' data-usual="archive"', ' data-usual="trash"');
+    if (trashThread === threadHTML) throw new Error('could not make the phone thread usually Trash');
+    const flaggedThread = trashThread.replace('class="message collapsed" data-account="personal" data-msgid="h1@hostile.test"',
       'class="message collapsed flagged" data-account="personal" data-msgid="h1@hostile.test"');
-    if (flaggedThread === threadHTML) throw new Error('could not flag h1 in the phone thread');
+    if (flaggedThread === trashThread) throw new Error('could not flag h1 in the phone thread');
     const unstar = (id) => ({ ok: true, action: 'unstar', id, account: 'personal', ids: ['h1%40hostile.test'], changes: ['-flagged'], epoch, gen: 3 });
-    await run('strip-star', threadHTML, live({ '/tag': [{ body: unstar('ab01'), gate: 's1' }, { body: unstar('ab02') }] }),
-      async ({ W, D, tap, posts, fails }) => {
+    await run('strip-star', trashThread, live({ '/tag': [{ body: unstar('ab01'), gate: 's1' }, { body: unstar('ab02') }] }),
+      async ({ W, D, tap, sheet, item, posts, fails }) => {
         await hello(W);
-        const star = D.querySelector('#strip button[data-act="star"]');
-        const says = (b) => b.getAttribute('aria-label');
         // Filled is the star's fill drawn, not none.
         const filled = (b) => { const g = b.querySelector('svg.ico g'); return !!g && W.getComputedStyle(g).fill !== 'none'; };
-        if (says(star) !== 'Star' || filled(star)) throw new Error('the strip starts ' + says(star) + (filled(star) ? ', filled' : ''));
+        if (stripActs(D) !== ORDER) fails.push('the strip is ' + stripActs(D));
+        if (marked(D) !== 'trash') fails.push('usually Trash, unstarred: the mark is on ' + (marked(D) || 'nothing'));
+        await tap(moreBtn(D));
+        const star = item('star');
+        if (!star || item('unstar') || star.textContent !== 'Star' || filled(star)) throw new Error('More starts ' + (star ? star.textContent + (filled(star) ? ', filled' : '') : 'without Star'));
+        await tap(sheet().querySelector('button.cancel'));
         W.__pages = { srcdoc: flaggedThread };
         W.__serverGen = 2;
         W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
         await sleep(1200);
         delete W.__pages;
-        const now = D.querySelector('#strip button[data-act="star"]');
-        if (says(now) !== 'Unstar' || !filled(now)) fails.push('after a refetch the strip says ' + says(now) + (filled(now) ? ', filled' : ', unfilled'));
-        const b = D.querySelector('#strip button[data-act="star"]');
-        await tap(b);
-        await tap(b);
+        if (marked(D) !== 'archive') fails.push('starred: the mark is on ' + (marked(D) || 'nothing'));
+        if (stripActs(D) !== ORDER) fails.push('after a refetch the strip is ' + stripActs(D));
+        await tap(moreBtn(D));
+        const un = item('unstar');
+        if (!un || item('star') || un.textContent !== 'Unstar' || !filled(un)) fails.push('after a refetch More says ' + (un ? un.textContent + (filled(un) ? ', filled' : ', unfilled') : [...sheet().querySelectorAll('.items button')].map((b) => b.textContent).join()));
+        if (!un) return;
+        await tap(un);
+        if (sheet()) fails.push('Unstar left the sheet open');
+        // Asked again while the first is out: the page still shows it
+        // starred, and the sheet's item says so.
+        await tap(moreBtn(D));
+        const again = item('unstar');
+        if (!again) throw new Error('the second sheet offers ' + [...sheet().querySelectorAll('.items button')].map((b) => b.dataset.act).join());
+        await tap(again);
         // The page's ids move on before either runs (a patch, say): each
-        // press sends the ids it was pressed on.
+        // pick sends the ids its sheet opened on.
         D.querySelector('main.thread').dataset.msgids = 'h1%40hostile.test h2%40hostile.test h9%40hostile.test';
         W.__gates.s1();
         await sleep(1500);
         const t = posts('/tag');
-        if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar taps posted ' + t.map(String).join(' | '));
-        // Both answered: the thread is unstarred, and the strip says so.
-        const end = D.querySelector('#strip button[data-act="star"]');
-        if (says(end) !== 'Star' || filled(end)) fails.push('once both answered the strip says ' + says(end) + (filled(end) ? ', filled' : ', unfilled'));
+        if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar picks posted ' + t.map(String).join(' | '));
+        // Both answered: the thread is unstarred, the sheet says Star, and
+        // the mark is back on Trash.
+        if (marked(D) !== 'trash') fails.push('once both answered the mark is on ' + (marked(D) || 'nothing'));
+        const end = await moreOf(D, tap, sheet);
+        if (!end.startsWith('star:starred,unread:unread,')) fails.push('once both answered More offers ' + end);
       });
 
-    // The strip is icons, each named by its word, cloned from the one set;
-    // the thread's level is its list's icon, in the accent, and a tap on
-    // it opens the chooser. An unsorted thread has no level button, and
-    // More holds Spam alone.
-    const stripOf = (D) => [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden)
-      .map((b) => b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
-    await run('strip-icons', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }] }), async ({ W, D, tap, posts, fails }) => {
+    // The strip is icons, each named by its word, cloned from the one set,
+    // a 44px target at least, in its one order; the mark is a circle
+    // behind one icon, Archive's here (unjudged mail loses nothing to
+    // Archive), and no other control has it. The More sheet is Star,
+    // Mark unread, Spam, then Attention… with the thread's level as its
+    // list's icon, in the accent; its tap opens the chooser, and a level
+    // chosen there is the sheet's once the write answers.
+    await run('strip-icons', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }] }), async ({ W, D, tap, sheet, item, posts, fails }) => {
       await hello(W);
-      const got = stripOf(D);
-      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,Reply:reply,Attention: Today:inbox,More:more') fails.push('the strip is ' + got);
+      const stripOf = [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden)
+        .map((b) => b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
+      if (stripOf !== 'More:more,Archive:archive,Trash:trash,Reply:reply') fails.push('the strip is ' + stripOf);
       const bs = [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden);
       if (bs.some((b) => b.textContent.trim() !== '')) fails.push('the strip has words drawn');
       for (const b of bs) {
@@ -3531,38 +3579,48 @@ body { margin: 0; font: 13px monospace; }
           fails.push(b.dataset.act + '\'s icon draws nothing: ' + (svg ? svg.outerHTML.slice(0, 120) : 'none'));
         }
       }
-      const lvl = D.querySelector('#strip button[data-act="level"]');
-      const arch = D.querySelector('#strip button[data-act="archive"]');
-      if (W.getComputedStyle(lvl).color === W.getComputedStyle(arch).color) fails.push('the level is not set apart: ' + W.getComputedStyle(lvl).color);
+      // Left to right in the order the markup gives.
+      const xs = bs.map((b) => b.getBoundingClientRect().left);
+      if (xs.some((x, i) => i && !(x > xs[i - 1]))) fails.push('the strip is not drawn left to right in its order: ' + xs.map(Math.round).join());
+      if (marked(D) !== 'archive') fails.push('unjudged: the mark is on ' + (marked(D) || 'nothing'));
+      const arch = D.querySelector('#strip button[data-act="archive"]'), trash = D.querySelector('#strip button[data-act="trash"]');
+      const mark = arch.querySelector('svg.ico'), plain = trash.querySelector('svg.ico');
+      const mr = mark.getBoundingClientRect(), ar = arch.getBoundingClientRect();
+      if (W.getComputedStyle(mark).backgroundColor === W.getComputedStyle(plain).backgroundColor) fails.push('the mark draws nothing: ' + W.getComputedStyle(mark).backgroundColor);
+      if (Math.round(mr.width) !== 44 || Math.round(mr.height) !== 44 || mr.top < ar.top - 0.5 || mr.bottom > ar.bottom + 0.5) fails.push('the mark is ' + Math.round(mr.width) + '×' + Math.round(mr.height) + ' in a ' + Math.round(ar.height) + 'px button');
+      if (arch.hasAttribute('aria-pressed') || arch.getAttribute('aria-label') !== 'Archive') fails.push('the mark changed what Archive says: ' + arch.outerHTML.slice(0, 120));
       if (D.querySelectorAll('svg.ico[data-ico]').length !== bs.length) fails.push('set icons drawn outside the strip');
+      await tap(moreBtn(D));
+      if (!sheet()) throw new Error('More opened no sheet');
+      const items = [...sheet().querySelectorAll('.items button[data-act]')].map((b) => b.textContent + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
+      if (items !== 'Star:starred,Mark unread:unread,Spam:spam,Attention…:inbox') fails.push('More offers ' + items);
+      const lvl = item('attention'), unread = item('unread');
+      if (!lvl || W.getComputedStyle(lvl.querySelector('svg.ico')).color === W.getComputedStyle(unread.querySelector('svg.ico')).color) fails.push('the level is not set apart');
       await tap(lvl);
       await sleep(2500);
       const dlg = D.getElementById('attn');
-      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
-      // A level chosen there is the button's once the write answers.
-      const seen = [];
-      const lvlNow = () => { const b = D.querySelector('#strip button[data-act="level"]'); return (b.hidden ? '-' : '') + b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || { dataset: {} }).dataset.ico); };
-      const mo = new W.MutationObserver(() => { const v = lvlNow(); if (seen[seen.length - 1] !== v) seen.push(v); });
-      mo.observe(D.getElementById('strip'), { subtree: true, childList: true, attributes: true });
+      if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
+      if (sheet()) fails.push('the More sheet stayed under the chooser');
       await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
       await sleep(1500);
-      mo.disconnect();
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('level') !== 'later' || p[0].get('ids') !== a1 || p[0].has('thread')) fails.push('attention posted ' + p.map(String).join(' | '));
-      // Where it settled, not a moment on the way.
-      if (lvlNow() !== 'Attention: Later:later') fails.push('after Later the level button is ' + lvlNow() + ' (was ' + seen.join(' then ') + '); fetched ' + W.__fetches.map((f) => f.method + ' ' + f.url).join(', '));
+      const after = await moreOf(D, tap, sheet);
+      if (!after.endsWith(',attention:later')) fails.push('after Later More offers ' + after + '; fetched ' + W.__fetches.map((f) => f.method + ' ' + f.url).join(', '));
+      if (stripActs(D) !== ORDER || marked(D) !== 'archive') fails.push('after Later the strip is ' + stripActs(D) + ', marked ' + marked(D));
     });
 
     // A refetch sent before a correction and answered after it is older
     // than the correction: refused, and fetched again. Another window's
     // event (gen 2) starts a refetch, held; Later is chosen and answers
-    // at 3; the held answer, still Today, comes. The strip ends on Later,
-    // and the server's page at 3 is what fetched it.
+    // at 3; the held answer, still Today, comes. The thread ends on
+    // Later, its More sheet saying so, and the server's page at 3 is what
+    // fetched it.
     const laterThread = threadHTML.replace(' data-attn="today" data-attn-by="none"', ' data-attn="later" data-attn-by="user"');
     if (laterThread === threadHTML) throw new Error('could not move the phone thread to Later');
-    await run('strip-stale', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'], gen: 3 }) }] }), async ({ W, D, tap, posts, fails }) => {
+    await run('strip-stale', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'], gen: 3 }) }] }), async ({ W, D, tap, sheet, item, posts, fails }) => {
       await hello(W);
-      const lvlNow = () => { const b = D.querySelector('#strip button[data-act="level"]'); return (b.hidden ? '-' : '') + b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || { dataset: {} }).dataset.ico); };
+      const lvlNow = () => D.querySelector('main.thread').dataset.attn || '-';
       const pages = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === 'srcdoc').length;
       W.__pages = { srcdoc: threadHTML };
       W.__serverGen = 2;
@@ -3570,32 +3628,54 @@ body { margin: 0; font: 13px monospace; }
       W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
       await sleep(300);
       if (pages() !== 1 || !W.__gates || !W.__gates.page) throw new Error('the event fetched the thread ' + pages() + ' times');
-      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await openLevel(D, tap, item);
       await sleep(2500);
       const dlg = D.getElementById('attn');
-      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
       await sleep(1500);
       if (posts('/attention').length !== 1) throw new Error('attention posted ' + posts('/attention').length + ' times');
-      if (lvlNow() !== 'Attention: Later:later') throw new Error('the correction drew ' + lvlNow());
+      if (lvlNow() !== 'later') throw new Error('the correction drew ' + lvlNow());
       W.__pages = { srcdoc: laterThread };
       W.__serverGen = 3;
       W.__gates.page();
       await sleep(1500);
       delete W.__pages;
-      if (lvlNow() !== 'Attention: Later:later') fails.push('after the older answer the level button is ' + lvlNow());
+      if (lvlNow() !== 'later') fails.push('after the older answer the thread is at ' + lvlNow());
       if (pages() !== 2) fails.push('the thread was fetched ' + pages() + ' times, not again once');
+      const more = await moreOf(D, tap, sheet);
+      if (!more.endsWith(',attention:later')) fails.push('after the older answer More offers ' + more);
+      if (stripActs(D) !== ORDER) fails.push('after the older answer the strip is ' + stripActs(D));
     });
+
+    // An unsorted thread: the same four, the mark on Archive, and a More
+    // sheet with no Attention….
     const unsorted = threadHTML.replace(' data-attn="today" data-attn-by="none" data-attn-ids="h1%40hostile.test h2%40hostile.test"', '');
     if (unsorted === threadHTML) throw new Error('could not unsort the phone thread');
     await run('strip-unsorted', unsorted, live({}), async ({ W, D, tap, sheet, fails }) => {
       await hello(W);
-      const got = stripOf(D);
-      if (got !== 'Archive:archive,Trash:trash,Star:starred,Unread:unread,Reply:reply,More:more') fails.push('the strip is ' + got);
-      await tap(D.querySelector('#strip button[data-act="more"]'));
-      const acts = sheet() ? [...sheet().querySelectorAll('button[data-act]')].map((b) => b.dataset.act + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join() : null;
-      if (acts !== 'spam:spam') fails.push('More offers ' + acts);
+      if (stripActs(D) !== ORDER || [...D.querySelectorAll('#strip button[data-act]')].some((b) => b.hidden)) fails.push('the strip is ' + stripActs(D));
+      if (marked(D) !== 'archive') fails.push('unsorted: the mark is on ' + (marked(D) || 'nothing'));
+      const acts = await moreOf(D, tap, sheet);
+      if (acts !== 'star:starred,unread:unread,spam:spam') fails.push('More offers ' + acts);
     });
+
+    // No word from the server, or one that isn't Archive's or Trash's: no
+    // mark at all, starred or not. From Trash, where Archive and Trash
+    // are both hidden, nothing is marked though the word names one.
+    for (const [name, html, want] of [
+      ['strip-unmarked', threadHTML.replace(' data-usual="archive"', ''), ''],
+      ['strip-unknown', threadHTML.replace(' data-usual="archive"', ' data-usual="spam"'), ''],
+      ['strip-in-trash', threadHTML.replace(' data-usual="archive"', ' data-usual="trash" data-in="trash"'), ''],
+    ]) {
+      if (html === threadHTML) throw new Error('could not make ' + name);
+      await run(name, html, live({}), async ({ W, D, fails }) => {
+        await hello(W);
+        if (stripActs(D) !== ORDER) fails.push('the strip is ' + stripActs(D));
+        if (marked(D) !== want) fails.push('the mark is on ' + marked(D));
+        if (D.querySelectorAll('[data-usual]').length !== (html.includes('data-usual') ? 1 : 0)) fails.push('data-usual on ' + [...D.querySelectorAll('[data-usual]')].map((e) => e.tagName + '.' + (e.dataset.act || e.className)).join());
+      });
+    }
 
     // The chooser on the phone leads with the sender: the binding above the
     // levels, the levels the set's icons (cloned, hidden from the reader),
@@ -3608,12 +3688,12 @@ body { margin: 0; font: 13px monospace; }
     await run('chooser', threadHTML, live({
       '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }],
       '/attention/personal/h1%40hostile.test': [{ body: signedPv }], '/attention/personal/h2%40hostile.test': [{ body: signedPv }],
-    }), async ({ W, D, tap, posts, fails }) => {
+    }), async ({ W, D, tap, item, posts, fails }) => {
       await hello(W);
-      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await openLevel(D, tap, item);
       await sleep(2500);
       const dlg = D.getElementById('attn');
-      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const icons = [...dlg.querySelectorAll('ol.levels button')].map((b) => {
         const i = b.querySelector('svg.ico');
         return i && i.getAttribute('aria-hidden') === 'true' && i.querySelector('path, circle, rect, line, polyline, polygon, ellipse') ? i.dataset.ico : '-';
@@ -3647,15 +3727,15 @@ body { margin: 0; font: 13px monospace; }
     const gatedPv = [{ body: signedPv, gate: 'pv' }];
     await run('chooser-arming', threadHTML, Object.assign(live({ '/attention/rule': [{ body: rule }],
       '/attention/personal/h1%40hostile.test': gatedPv, '/attention/personal/h2%40hostile.test': gatedPv }), { frames: false, heldFrames: true }),
-    async ({ W, D, at, ptr, tap, posts, fails }) => {
+    async ({ W, D, at, ptr, tap, item, posts, fails }) => {
       const twoFrames = async () => { W.__frame(); await sleep(50); W.__frame(); await sleep(50); };
       const writes = () => posts('/attention').length + posts('/attention/rule').length;
       await hello(W);
       await twoFrames();
-      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await openLevel(D, tap, item);
       await sleep(1200);
       const dlg = D.getElementById('attn');
-      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const later = () => dlg.querySelector('ol.levels button[data-k="level-later"]');
       await tap(later());
       await twoFrames();
@@ -3691,14 +3771,14 @@ body { margin: 0; font: 13px monospace; }
     };
     await run('chooser-short', threadHTML, live({ '/attention/rule': [{ body: rule }],
       '/attention/personal/h1%40hostile.test': [{ body: longPhone }], '/attention/personal/h2%40hostile.test': [{ body: longPhone }] }),
-    async ({ W, D, P, tap, posts, fails, skips }) => {
+    async ({ W, D, P, tap, item, posts, fails, skips }) => {
       P.frame.style.height = '480px';
       await sleep(600);
       await hello(W);
-      await tap(D.querySelector('#strip button[data-act="level"]'));
+      await openLevel(D, tap, item);
       await sleep(2500);
       const dlg = D.getElementById('attn');
-      if (!dlg || !dlg.open) throw new Error('the level button opened no chooser');
+      if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const box = dlg.getBoundingClientRect();
       if (!(box.height > 0)) { skips.push('layout: this engine measured no dialog'); return; }
       const about = dlg.querySelector('.about');
@@ -3718,7 +3798,7 @@ body { margin: 0; font: 13px monospace; }
     // Back from a thread the list opened: history.back, so the list comes
     // back as it was left, scroll and all. The tap's note is claimed into
     // this history entry as the page loads and is gone from the tab.
-    await run('back', threadHTML, { at: A1, opened: '/later' }, async ({ W, D, tap, posts, fails }) => {
+    await run('back', threadHTML, { at: A1, opened: '/later' }, async ({ W, D, tap, item, posts, fails }) => {
       const back = D.querySelector('#bar a.back');
       if (!back || new W.URL(back.href).pathname !== '/later') throw new Error('back: ' + (back && back.href));
       if (!W.history.state || W.history.state.fromList !== '/later') fails.push('history.state ' + JSON.stringify(W.history.state));
@@ -3729,7 +3809,8 @@ body { margin: 0; font: 13px monospace; }
       W.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a.back')) { prevented = e.defaultPrevented; e.preventDefault(); } });
       await tap(back);
       if (backs !== 1 || prevented !== true) fails.push('back to the list it came from: history.back ×' + backs + ', prevented ' + prevented);
-      await tap(D.querySelector('#strip button[data-act="star"]'));
+      await tap(moreBtn(D));
+      await tap(item('star'));
       await sleep(1500);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'star' || t[0].get('ids') !== a1 || t[0].has('thread')) fails.push('star posted ' + t.map(String).join(' | '));
@@ -4023,7 +4104,9 @@ body { margin: 0; font: 13px monospace; }
       await sleep(1500);
       base.remove();
       stayed(c, n);
-      await tap(D.querySelector('#strip button[data-act="star"]'));
+      await tap(moreBtn(D));
+      if (!c.item('star')) throw new Error('More has no Star: ' + (c.sheet() ? c.sheet().textContent : 'no sheet'));
+      await tap(c.item('star'));
       await sleep(800);
       if (!posts('/tag').some((b) => b.get('action') === 'star')) fails.push('the strip still refuses: ' + posts('/tag').map(String).join(' | '));
     });

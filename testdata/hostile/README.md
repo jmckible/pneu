@@ -411,7 +411,8 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   many. Anywhere else, and in Chromium, it is a page error.
 - `page-phone-hold`, `-scroll`, `-toast-undo`, `-hold-501`, `-attention`,
   `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-strip-icons`,
-  `-strip-unsorted`, `-strip-stale`, `-back`, `-back-direct`,
+  `-strip-unsorted`, `-strip-stale`, `-strip-unmarked`, `-strip-unknown`,
+  `-strip-in-trash`, `-back`, `-back-direct`,
   `-back-hostile`, `-handoff`, `-refresh-search`, `-refresh-sheet`, `-hello-stations`,
   `-tab`, `-no-storage-list`, `-no-storage-thread`, `-conflict-late`,
   `-conflict-left`, `-back-tapped`, `-acts`, `-sweep`:
@@ -429,8 +430,11 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   field is 16px; Back follows history only when the list opened the thread.
   A move and a cancel each end a press on their own, and so does a second
   finger on the bar. A toast's Undo takes back the action it names though a
-  later one finished first; two presses on the strip's Unstar are two
-  unstars, and a refetch redraws it; a stale note or a backslash list gives
+  later one finished first; the strip is More, Archive, Trash, Reply in
+  that order, the mark on exactly the one `data-usual` names and on
+  Archive while the thread is starred, none without a word it knows;
+  Star, Mark unread and Attention… are the More sheet's, two picks of
+  its Unstar are two unstars, and a refetch redraws both; a stale note or a backslash list gives
   a plain link to the inbox and no history step; a thread's action handed to
   the list keeps its Undo past four seconds and none past its time; a
   change from elsewhere, or a hello saying the stations moved, waits while

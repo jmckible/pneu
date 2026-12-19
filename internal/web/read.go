@@ -94,6 +94,34 @@ func whyOf(by string, kind attention.Kind) *rowWhy {
 	return &rowWhy{Kind: kindWords[kind], By: w, Mine: by == byRule}
 }
 
+// usualOf is which of Archive and Trash the phone's strip marks for a
+// thread whose inbox messages are in (docs/phone-native.md "The strip,
+// for the thumb"): nothing with none, since there is nothing to file;
+// Archive on an account attention doesn't sort, and wherever any message
+// is a person's, unjudged or of no kind, because it loses nothing; Trash
+// only when every one is machine mail. Fixed words from the engine's
+// enums, never anything the mail wrote.
+func (s *Server) usualOf(account string, in []string) string {
+	if len(in) == 0 {
+		return ""
+	}
+	if !s.attnActive(account) {
+		return "archive"
+	}
+	for _, id := range in {
+		v, ok := s.Attention.Verdict(account, id)
+		if !ok {
+			return "archive"
+		}
+		switch v.Kind {
+		case attention.KindTransactional, attention.KindNotification, attention.KindBulk, attention.KindNoise:
+		default:
+			return "archive"
+		}
+	}
+	return "trash"
+}
+
 // listSection is a sectioned Inbox's header (docs/inbox.md, 2): an <li>
 // that isn't a row, its icon (Icon, a station-ico name) and its name.
 type listSection struct {
@@ -694,6 +722,9 @@ type threadPage struct {
 	Attn    attention.Level
 	AttnBy  string
 	AttnIDs string
+	// Usual is what this mail usually gets, the phone strip's mark
+	// (usualOf): "archive", "trash" or "".
+	Usual string
 }
 
 func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
@@ -779,6 +810,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 		data.AttnBy, _, _ = s.attnBy(acct.Name, in, data.Attn)
 		data.AttnIDs = joinEscaped(in)
 	}
+	data.Usual = s.usualOf(acct.Name, attnIDs(msgs))
 	data.Page = s.page(r, data.Subject, "", at)
 	s.render(w, http.StatusOK, "thread", data)
 }

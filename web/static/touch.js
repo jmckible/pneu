@@ -15,7 +15,8 @@
 // "Swipe (3c)"): the same press, which is a tap, a hold, a swipe or
 // nothing, decided once. A list that gives hold no swipe has none.
 //
-// The pure half (Press, rowActions, threadMore, levelIcon, doneText)
+// The pure half (Press, rowActions, threadMore, usual, levelIcon,
+// doneText)
 // runs under node (web/touch.test.js); app.js wires the rest to the
 // page, as it does attn.js's chooser.
 //
@@ -376,11 +377,27 @@
     return out;
   }
 
-  // threadMore is the thread's More sheet: what its strip has no room
-  // for. inView is the thread's data-in (the list it was opened from).
-  // Attention is the strip's own level button.
-  function threadMore(inView) {
-    return tri.skip('spam', inView, true) ? [] : [item('spam')];
+  // threadMore is the thread's More sheet (docs/phone-native.md "The
+  // strip, for the thumb"): everything the thread's four don't hold, in
+  // order. inView is the thread's data-in (the list it was opened from);
+  // st the thread as drawn when the sheet opens ({flagged, attn: its
+  // level while its account sorts it, whose icon Attention… shows}).
+  // Spam only where the phone's page would send it, as rowActions.
+  function threadMore(inView, st) {
+    st = st || {};
+    var out = [item(st.flagged ? 'unstar' : 'star'), item('unread')];
+    if (!tri.skip('spam', inView, true)) out.push(item('spam'));
+    if (st.attn) out.push(item('attention', levelIcon(st.attn)));
+    return out;
+  }
+
+  // usual is which of the strip's Archive and Trash carries the mark:
+  // word is the server's (data-usual: what this mail usually gets),
+  // anything but its two words none; a starred thread is one he keeps,
+  // so Archive whatever the server said.
+  function usual(word, flagged) {
+    if (word !== 'archive' && word !== 'trash') return '';
+    return flagged ? 'archive' : word;
   }
 
   // replyItems is the thread's Reply sheet: Reply, then Reply All, each
@@ -486,7 +503,7 @@
 
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
-    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
+    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy,
   };

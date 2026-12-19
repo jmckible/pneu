@@ -113,7 +113,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   the bar, the views and search sheets, a held row's sheet, the thread's
   strip; docs/phone.md "As built: step 3c"): every phone-only rule is
   under `{{if .Phone}}` and `body[data-phone]`, and each control calls
-  the function its key calls, so it sends what the key sends. Their
+  the function its key calls, so it sends what the key sends. The
+  strip's four (More, Archive, Trash, Reply) keep their order on every
+  thread; only the mark moves (`data-usual`, the server's word, through
+  touch.js `usual`), and what left the strip (Star, Mark unread,
+  Attention…) is the More sheet's (docs/phone-native.md "The strip, for
+  the thumb"). Their
   icons are one set (base.html `phone-icons`, each a `station-ico`),
   cloned by touch.js `icon`: never one built in JS or drawn a second
   time in the markup (docs/inbox.md "As built: 3"). The desk's

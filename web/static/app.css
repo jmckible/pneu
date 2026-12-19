@@ -2187,9 +2187,9 @@ body[data-phone] #strip button {
 }
 body[data-phone] #strip button[hidden] { display: none; }
 body[data-phone] #strip .ico { flex: none; width: 24px; height: 24px; }
-body[data-phone] #strip button[data-act=level] { color: var(--accent); }
-body[data-phone] #strip button[data-verb=unstar] { color: var(--orange); }
-body[data-phone] #strip [data-verb=unstar] .ico g { fill: currentColor; }
+/* The mark (docs/phone-native.md "The strip, for the thumb"): a 44px
+   circle behind what this mail usually gets, Archive or Trash. */
+body[data-phone] #strip button[data-usual] .ico { box-sizing: content-box; padding: 10px; background: var(--fill); border-radius: 50%; }
 body[data-phone] #strip button:active { opacity: 0.4; }
 
 /* A list's compose button (docs/phone-compose.md, section 9): glass, at

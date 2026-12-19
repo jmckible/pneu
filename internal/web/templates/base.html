@@ -83,7 +83,7 @@
 <dialog id="notify" class="sheet" aria-label="Notifications"><div class="box"><p class="title">Notifications</p><p class="ntext" role="status"></p><p class="ncmd" hidden><code></code></p><button class="item nact" type="button" hidden></button><button class="item cancel" type="button">Close</button></div></dialog>
 {{template "phone-find" .}}
 {{if .View}}<button id="write" type="button" aria-label="New message">{{template "phone-ico" "compose"}}</button>
-{{else if not .Compose}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="star" aria-label="Star"></button><button type="button" data-act="unread" aria-label="Unread"></button><button type="button" data-act="reply" aria-label="Reply" aria-haspopup="dialog"></button><button type="button" data-act="level" aria-label="Attention" aria-haspopup="dialog" hidden></button><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button></nav>
+{{else if not .Compose}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="reply" aria-label="Reply" aria-haspopup="dialog"></button></nav>
 {{end}}{{template "phone-icons"}}{{end}}
 {{/* The phone's one icon set (docs/inbox.md "As built: 3"): touch.js
    icon clones from it into the thread's strip and the sheets, and

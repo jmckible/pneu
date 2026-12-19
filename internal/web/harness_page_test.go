@@ -87,6 +87,8 @@ func TestHarnessThreadPage(t *testing.T) {
 		Attn:    "today",
 		AttnBy:  byNone,
 		AttnIDs: "h1%40hostile.test h2%40hostile.test",
+		// Unjudged, so Archive (usualOf); the desk's page never says it.
+		Usual: "archive",
 	}
 	var b bytes.Buffer
 	if err := pages["thread"].ExecuteTemplate(&b, "base", data); err != nil {

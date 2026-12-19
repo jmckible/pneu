@@ -1652,6 +1652,9 @@ Go addition is `Page.Here`, the view the bar names.
   thread was opened from by `history.back()`, so the list comes back
   where it was scrolled (and initList's restored cursor scrolls it into
   view if the page was reloaded instead), else to the last list viewed.
+  Since 2026-12-19 the strip is four, More, Archive, Trash, Reply, and
+  Star, Unread and Attention… are More's (docs/phone-native.md "The
+  strip, for the thumb").
 - **Not here:** compose, reply, send and unsubscribe show no entry;
   selection, notifications, the service worker and the manifest wait for
   their steps.

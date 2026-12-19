@@ -150,7 +150,10 @@ accessible name. Star still says which way it will go (filled when the
 thread is starred). The level button shows the thread's level by its
 list's icon (bell for `now`, tray for `today`, clock, struck bell), in the
 accent, only on a thread whose account is sorted; a tap opens the
-correction sheet (4), which leaves More with Spam alone.
+correction sheet (4), which leaves More with Spam alone. Since
+2026-12-19 the strip is four, More, Archive, Trash, Reply, with a mark
+on the one this mail usually gets, and Star, Unread and the level are
+More's (docs/phone-native.md "The strip, for the thumb").
 
 The row sheet keeps its words and gains the same icons beside them: a
 menu reads better with both. One icon set, defined once in the phone's
