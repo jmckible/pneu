@@ -628,3 +628,65 @@ test('the last finger off the page ends a press whose own end hasn\'t come, once
   h.pointer('pointerup', 100, 2500, 2);
   assert.deepEqual(h.did, ['start', 'end false', 'start', 'end true']);
 });
+
+// drag runs a finger down a sheet 300px tall: moves are [dx, dy, ms since
+// the last], then the lift, ms after the last move. It says what the lift
+// was, and each move's word.
+function drag(moves, { lift = 16, scrolls = false, top = 0, height = 300 } = {}) {
+  const g = new T.Drag();
+  assert.equal(g.down(1, 100, 100, height, scrolls, top), true);
+  let at = 0, x = 100, y = 100;
+  const said = moves.map(([dx, dy, ms]) => { at += ms; x = 100 + dx; y = 100 + dy; return g.move(1, x, y, at); });
+  return { said, up: g.up(1, y, at + lift), far: g.far };
+}
+
+test('a finger down a sheet takes it along; past 40% of it, letting go closes it', () => {
+  const slow = (dy) => drag([[0, 5, 16], [0, dy / 2, 300], [0, dy, 300]], { lift: 200 });
+  let r = slow(119);
+  assert.deepEqual(r.said, ['hold', 'drag', 'drag'], 'inside the slop the page keeps it, nothing moves');
+  assert.equal(r.up, 'back');
+  assert.equal(slow(121).up, 'close');
+  // Down, then back up above where it began: the sheet stops at rest.
+  r = drag([[0, 40, 16], [0, -30, 16]], { lift: 200 });
+  assert.equal(r.far, 0);
+  assert.equal(r.up, 'back');
+});
+
+test('a flick down closes it however far it went', () => {
+  assert.equal(drag([[0, 20, 16], [0, 90, 100]], { lift: 0 }).up, 'close', '0.7px a ms, past 64px');
+  assert.equal(drag([[0, 20, 16], [0, 60, 50]], { lift: 0 }).up, 'back', 'not past 64px');
+  assert.equal(drag([[0, 20, 16], [0, 90, 100]], { lift: 150 }).up, 'back', 'a finger that had stopped');
+});
+
+test('a sheet\'s drag is only down: sideways or up is nothing, and its click is swallowed', () => {
+  let r = drag([[30, 5, 16], [60, 40, 16]]);
+  assert.deepEqual(r.said, ['hold', 'hold'], 'across first: never a drag');
+  assert.equal(r.up, 'still');
+  r = drag([[0, -30, 16], [0, 90, 100]], { lift: 0 });
+  assert.deepEqual(r.said, ['hold', 'hold'], 'a sheet that doesn\'t scroll keeps an upward finger too');
+  assert.equal(r.up, 'still');
+  assert.equal(drag([[2, 3, 16]]).up, 'tap', 'inside the slop: the click goes on');
+});
+
+test('a sheet that scrolls gives the browser its scroll: off its top, or a finger that goes up first', () => {
+  let r = drag([[0, 30, 16]], { scrolls: true, top: 40 });
+  assert.deepEqual(r.said, ['']);
+  assert.equal(r.up, '');
+  r = drag([[0, -2, 16], [0, 60, 16]], { scrolls: true });
+  assert.deepEqual(r.said, ['', '']);
+  assert.equal(r.up, '');
+  r = drag([[0, 2, 16], [0, 20, 16], [0, 90, 100]], { scrolls: true, lift: 0 });
+  assert.deepEqual(r.said, ['hold', 'drag', 'drag'], 'at its top, down first: the sheet\'s');
+  assert.equal(r.up, 'close');
+});
+
+test('a second finger ends a sheet\'s drag; only the first is followed', () => {
+  const g = new T.Drag();
+  g.down(1, 100, 100, 300, false, 0);
+  assert.equal(g.move(2, 100, 200, 16), '', 'another touch');
+  assert.equal(g.move(1, 100, 150, 16), 'drag');
+  assert.equal(g.down(2, 50, 50, 300, false, 0), false);
+  assert.equal(g.dragging, false);
+  assert.equal(g.up(1, 150, 32), '');
+  assert.equal(g.move(1, 100, 200, 48), '');
+});

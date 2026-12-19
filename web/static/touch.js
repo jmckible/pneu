@@ -142,12 +142,15 @@
   // FLICK_MS. The trail begins with where it was last seen before them: it
   // rested there, since a finger at rest sends nothing. And a finger on its
   // way back is no faster than it has gone since that rest.
-  Press.prototype.speed = function () {
-    var t = this.trail, to = t[t.length - 1];
+  Press.prototype.speed = function () { return speedOf(this.trail); };
+
+  // speedOf is a trail's ([{x, at}], oldest first) speed at its end.
+  function speedOf(t) {
+    var to = t[t.length - 1];
     var since = function (p) { return to.at > p.at ? (to.x - p.x) / Math.min(to.at - p.at, FLICK_MS) : 0; };
     var all = since(t[0]);
     return t.length > 1 && to.at - t[0].at > FLICK_MS ? Math.max(all, since(t[1])) : all;
-  };
+  }
 
   // past: let go of here, with the finger still, the row is taken.
   Press.prototype.past = function () { return this.swiping && letsGo(this.far, this.width, 0); };
@@ -235,6 +238,95 @@
     if (!l) return false;
     this.forget(l.id);
     return l.mine;
+  };
+
+  // Drag is one finger on a bottom sheet (docs/phone-native.md "A sheet
+  // drags down"), from its down to its lift: as iOS's, a finger that goes
+  // down takes the sheet with it, and letting go closes it or has it spring
+  // back, by letsGo turned on its side (the sheet's height for the row's
+  // width). The page keeps the touch (move says 'hold' or 'drag': the
+  // caller prevents the scroll) unless the sheet's own content scrolls and
+  // isn't at its top, or the finger's first move is up it: then it is the
+  // browser's scroll, whole. A kept touch that leaves the slop any way but
+  // down is nothing, to its end. Only the touch that went down is followed;
+  // a second finger ends it. Times are ms, positions px.
+  function Drag() {
+    this.on = false;
+    this.own = false;      // the page has the touch
+    this.moved = false;    // it left the slop
+    this.dragging = false; // ... downward: the sheet follows
+    this.far = 0;          // how far down the sheet is
+    this.height = 0;
+    this.trail = [];
+    this.id = null;
+    this.x = 0;
+    this.y = 0;
+  }
+
+  // down starts a drag of a sheet height px tall, whose content scrolls
+  // or not, and is top px from its own top; a second finger while one is
+  // down ends both.
+  Drag.prototype.down = function (id, x, y, height, scrolls, top) {
+    if (this.on) { this.end(); return false; }
+    this.on = true;
+    this.id = id;
+    this.x = x;
+    this.y = y;
+    this.height = height;
+    this.scrolls = !!scrolls;
+    this.own = !(scrolls && top > 0);
+    this.moved = false;
+    this.dragging = false;
+    this.far = 0;
+    this.trail = [];
+    return true;
+  };
+
+  // move says what the finger's move is: 'drag', the sheet at far; 'hold',
+  // the page's and nothing moves; '' the browser's.
+  Drag.prototype.move = function (id, x, y, at) {
+    if (!this.on || id !== this.id || !this.own) return '';
+    var dx = x - this.x, dy = y - this.y;
+    if (!this.moved) {
+      if (this.scrolls && dy < 0) { this.own = false; return ''; }
+      if (dx * dx + dy * dy <= SLOP_PX * SLOP_PX) return 'hold';
+      this.moved = true;
+      this.dragging = dy > 0 && dy >= Math.abs(dx);
+    }
+    if (!this.dragging) return 'hold';
+    this.track(y, at);
+    return 'drag';
+  };
+
+  Drag.prototype.track = function (y, at) {
+    this.far = Math.max(0, y - this.y);
+    this.trail.push({ x: this.far, at: at });
+    while (this.trail.length > 1 && at - this.trail[1].at >= FLICK_MS) this.trail.shift();
+  };
+
+  // up is the finger lifting at y and the event's time at: 'close' when
+  // letting go takes the sheet, 'back' when it springs back, 'still' for a
+  // kept touch that left the slop and dragged nothing (its click is
+  // swallowed as theirs are), 'tap' for one that stayed in it (its click
+  // goes on), '' for a touch this drag isn't keeping.
+  Drag.prototype.up = function (id, y, at) {
+    if (!this.on || id !== this.id) return '';
+    var how = !this.own ? '' : this.dragging ? 'back' : this.moved ? 'still' : 'tap';
+    if (this.dragging) {
+      this.track(y, at);
+      if (letsGo(-this.far, this.height, -speedOf(this.trail))) how = 'close';
+    }
+    this.end();
+    return how;
+  };
+
+  // end ends the drag as nothing: a cancel, a second finger, the sheet
+  // closed under it.
+  Drag.prototype.end = function () {
+    this.on = false;
+    this.own = false;
+    this.dragging = false;
+    this.id = null;
   };
 
   // VERBS are the sheet's words for each write; LEVEL the attention item.
@@ -393,7 +485,7 @@
   }
 
   var T = {
-    HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo,
+    HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy,
@@ -661,17 +753,117 @@
   // everything the dialog's box doesn't cover, the inset beside and under
   // a floating sheet included, and a tap there targets the dialog itself:
   // its box fills it edge to edge, so nothing inside it does. The press
-  // still down from what opened it neither acts nor closes.
+  // still down from what opened it neither acts nor closes. A bottom
+  // sheet also drags down (dragged), and leaves by sliding down whether
+  // dragged off or closed by the backdrop; a pick, Esc or a key's Cancel
+  // closes it at once.
   function armed(d, act) {
     var down = false;
+    var drag = d.classList.contains('sheet') && !d.classList.contains('top') ? dragged(d) : null;
     d.addEventListener('pointerdown', function () { down = true; }, true);
     d.addEventListener('click', function (e) {
+      if (drag && drag.eats(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
       var ok = down || e.detail === 0;
       down = false;
       if (!ok) { e.preventDefault(); return; }
-      if (e.target === d) { e.preventDefault(); d.close(); return; }
+      if (e.target === d) { e.preventDefault(); if (drag) drag.leave(); else d.close(); return; }
       act(e);
     });
+  }
+
+  // SETTLE_MS is how long a sheet takes to spring back or to leave:
+  // phone-sheets.css's transition, whose end is waited for no longer.
+  var SETTLE_MS = 250;
+
+  // dragged makes bottom sheet d follow a finger down it (Drag), by touch
+  // events: WebKit gives a pointer the page didn't prevent to the scroll
+  // with a pointercancel, and only a touchmove's preventDefault keeps it.
+  // Where the sheet is is data-drag ('on' at the finger, 'back' springing
+  // back, 'out' leaving, when the backdrop fades) and its transform, the
+  // one style set (the shell's own scripts set no other). A drag's lift prevents its own click, and
+  // a click while the sheet leaves is eaten (eats). The close event, whichever way it came, puts it all back: the
+  // views and notifications sheets are opened again.
+  function dragged(d) {
+    var g = new Drag(), far = 0, leaving = false, settling = 0;
+    var still = root.matchMedia ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    // place begins a motion, so any motion's then waiting is nothing.
+    function place(px, how) {
+      settling++;
+      far = px;
+      d.setAttribute('data-drag', how);
+      d.style.transform = px > 0 ? 'translateY(' + Math.round(px) + 'px)' : '';
+    }
+    function rest() {
+      settling++;
+      far = 0;
+      leaving = false;
+      d.removeAttribute('data-drag');
+      d.style.transform = '';
+    }
+    // then runs f once the motion just begun has ended: its transitionend,
+    // or SETTLE_MS and a frame, or at once with no motion. A newer place
+    // or rest makes it nothing.
+    function then(f) {
+      var n = ++settling;
+      function run() {
+        d.removeEventListener('transitionend', ended);
+        clearTimeout(t);
+        if (n === settling) f();
+      }
+      function ended(e) { if (e.target === d && e.propertyName === 'transform') run(); }
+      if (still && still.matches) { run(); return; }
+      d.addEventListener('transitionend', ended);
+      var t = setTimeout(run, SETTLE_MS + 50);
+    }
+    function back() {
+      if (!far) { rest(); return; }
+      place(0, 'back');
+      then(rest);
+    }
+    function leave() {
+      if (leaving || !d.open) return;
+      leaving = true;
+      var r = d.getBoundingClientRect();
+      place(far + Math.max(0, (root.innerHeight || 0) - r.top) + 16, 'out');
+      then(function () { if (d.open) d.close(); else rest(); });
+    }
+    function touchOf(e) {
+      for (var i = 0; i < e.changedTouches.length; i++) if (e.changedTouches[i].identifier === g.id) return e.changedTouches[i];
+      return null;
+    }
+    d.addEventListener('touchstart', function (e) {
+      if (leaving) return;
+      var t = e.changedTouches[0], was = g.dragging;
+      if (!t || e.target === d && !g.on) return; // the backdrop's
+      if (!g.down(t.identifier, t.clientX, t.clientY, d.getBoundingClientRect().height, d.scrollHeight > d.clientHeight + 1, d.scrollTop) && was) back();
+    }, { passive: true });
+    d.addEventListener('touchmove', function (e) {
+      var t = touchOf(e);
+      if (!t) return;
+      var how = g.move(t.identifier, t.clientX, t.clientY, e.timeStamp);
+      if (!how) return;
+      if (e.cancelable) e.preventDefault();
+      if (how === 'drag') place(g.far, 'on');
+    }, { passive: false });
+    d.addEventListener('touchend', function (e) {
+      var t = touchOf(e);
+      if (!t) return;
+      var how = g.up(t.identifier, t.clientY, e.timeStamp);
+      if (!how || how === 'tap') return;
+      if (e.cancelable) e.preventDefault();
+      if (how === 'close') leave();
+      else if (how === 'back') back();
+    });
+    d.addEventListener('touchcancel', function () {
+      var was = g.dragging;
+      g.end();
+      if (was) back();
+    });
+    d.addEventListener('close', function () { g.end(); rest(); });
+    return {
+      leave: leave,
+      eats: function () { return leaving; },
+    };
   }
 
   // sheet opens the actions sheet: o.label names it to a screen reader,

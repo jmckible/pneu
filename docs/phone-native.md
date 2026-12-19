@@ -232,8 +232,24 @@ What the stylesheets leave open:
   page's ground (`--group` on a thread). Under Back, and above the
   strip, the page fades into that ground.
 - **A bottom sheet's Cancel** isn't drawn; it stays in the markup for
-  VoiceOver and a keyboard, hidden as `.sr-only` is, and the grabber is
-  decoration: it doesn't drag. Search's Cancel is drawn.
+  VoiceOver and a keyboard, hidden as `.sr-only` is. Search's Cancel is
+  drawn.
+- **A sheet drags down** (the owner's ruling, 2026-12-19: the grabber
+  promised it). A finger down a bottom sheet takes it along; let go past
+  40% of its height, or flicked down (past 64px at 0.5px a ms, the row
+  swipe's numbers), it slides off and closes, else it springs back. A
+  tap on the backdrop slides it off the same way; a pick, Esc and a
+  key's Cancel still close at once. It is touch.js `armed` (`Drag`, the
+  pure half), by touch events: WebKit hands a pointer to the scroll with
+  a pointercancel, and only a touchmove's `preventDefault` keeps it. A
+  sheet whose content scrolls gives the finger to its scroll when it
+  isn't at its top or the finger goes up first, as iOS's. Only down
+  drags: a finger that leaves the slop sideways or up is nothing, and
+  no lift that moved past it picks an item. The backdrop dims as it was
+  while the finger drags and fades as the sheet leaves; the transform
+  is the one style set, so the shell's harness pins no second one.
+  Under Reduce Motion the sheet still follows the finger and closes or
+  rests at once.
 - **The sheet, the toast and the chooser** each keep their rules in one
   contiguous block that selects on the component's own names
   (`dialog.sheet`, `#status`, `dialog#attn`), not on what `base.html`
@@ -557,8 +573,9 @@ focus ring on the search field; a second Codex pass on transitions and
 the next thread (its first found no path around `tri.threadPath`).
 
 Left open for the owner: whether HTML mail follows Text Size (the
-frame's default is 14px and isn't touched); the grabber, which doesn't
-drag; and everything under "Verify on the device".
+frame's default is 14px and isn't touched), and everything under
+"Verify on the device". The grabber drags since (above, "A sheet drags
+down").
 
 ### The list, in the shell
 
@@ -636,5 +653,7 @@ The behaviour: a push and a pop (a slide, or a cut if WebKit doesn't
 report keyframes); the edge swipe back, which should be iOS's animation
 alone; whether the bar, the strip and the toast hold still above a
 sliding page; Archive opening the next thread, its Undo there, and Back
-from it; a wrapped plain-text mail reading as paragraphs. The launch
+from it; a wrapped plain-text mail reading as paragraphs; a sheet
+dragged down and let go, flicked, and dragged from an item, the views
+sheet scrolled when Text Size makes it taller than the screen. The launch
 image's ground, after the icon is deleted and added again.

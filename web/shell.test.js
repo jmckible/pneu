@@ -704,7 +704,7 @@ const ATTRS = {
   'aria-hidden': (v) => v === 'true', // attn.js's, on an icon it cloned
 };
 // The one style property the scripts may set, and the values it may take.
-const STYLES = { transform: (v) => v === '' || /^translateX\((0|-100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) || /^translateY\(-?(100|[0-9]{1,2})%\)$/.test(v) };
+const STYLES = { transform: (v) => v === '' || /^translateX\((0|-100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) || /^translateY\(-?(100|[0-9]{1,2})%\)$/.test(v) || /^translateY\([0-9]+px\)$/.test(v) };
 const ROOT_ATTRS = {
   'data-admitted': (v) => v === '',
   'data-checkin': (v) => v === 'current',
@@ -969,6 +969,7 @@ function launch(st, opts = {}) {
       return c;
     }
     addEventListener(t, f, capture) { (this.on[t] ||= []).push({ f, capture: capture === true }); }
+    removeEventListener(t, f) { this.on[t] = (this.on[t] || []).filter((x) => x.f !== f); }
     // dispatch runs ev's listeners from the top down to this element,
     // then back up, until one stops it; a click's from the window's
     // (capturing, as the one there is) to the document's, a pointerdown's
@@ -1027,6 +1028,8 @@ function launch(st, opts = {}) {
     }
     get firstChild() { return this.children[0] || null; }
     get firstElementChild() { return this.children[0] || null; }
+    // touch.js's sheet measures itself to slide off.
+    getBoundingClientRect() { return { top: 500, height: this.offsetHeight }; }
     insertBefore(c, at) {
       this.appendChild(c);
       if (at) {
@@ -1066,6 +1069,7 @@ function launch(st, opts = {}) {
   // The document's own two sheets, as shell.html has them.
   for (const [id, parts] of [['views', STATIONS.map((h) => ['a', { href: h, ...(h === '/' ? { 'aria-current': 'page' } : {}) }])], ['find', [['form', {}]]]]) {
     const d = byId[id] = new LooseEl('dialog');
+    d.attrs.set('class', id === 'find' ? 'sheet top' : 'sheet');
     for (const [tag, set] of parts) {
       const e = d.appendChild(new LooseEl(tag));
       for (const [k, v] of Object.entries(set)) e.attrs.set(k, v);
@@ -5947,7 +5951,9 @@ test('the Inbox, where the page is, Close and the backdrop only close the views'
     L.control('to-views');
     f();
     await flush();
+    await advance(st, 400); // the backdrop's: the sheet slides off first
     assert.deepEqual([open(L), L.moves, L.heads()], [[], [], []]);
+    assert.deepEqual([d.getAttribute('data-drag'), d.styles.transform || ''], [null, ''], 'put back for the next opening');
   }
   // The press that opened the sheet is not a tap on it.
   L.control('to-views');
