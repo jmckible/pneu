@@ -228,7 +228,10 @@ func TestLaunchImages(t *testing.T) {
 // scheme, as the cascade takes them (the last of each in its block, and
 // no other block of the file setting either). The mark's size and colour
 // are the empty list's watermark in app.css, which no rule on the phone
-// overrides: no rule whose selector names both, however it is wrapped.
+// overrides: no rule whose selector names both, however it is wrapped,
+// sets a size or a colour (one may place it, as the launch image does).
+// The shell's empty mark, in shell.css, is drawn at the same size and
+// colour.
 func TestLaunchColours(t *testing.T) {
 	read := func(name string) []cssRule {
 		b, err := assets.Static.ReadFile("static/" + name)
@@ -275,19 +278,30 @@ func TestLaunchColours(t *testing.T) {
 		}
 	}
 	css := read("app.css")
+	sized := []string{"width", "height", "max-width", "max-height", "min-width", "min-height", "color", "inline-size", "block-size", "scale", "zoom", "transform", "opacity"}
 	for _, r := range css {
 		if strings.Contains(r.sel, "empty-mark") && strings.Contains(r.sel, "data-phone") {
-			t.Errorf("app.css styles the mark on the phone: %q", r.sel)
+			for _, prop := range sized {
+				if r.last(prop) != "" {
+					t.Errorf("app.css sets the mark's %s on the phone: %q", prop, r.sel)
+				}
+			}
 		}
 	}
-	mark := rule(css, "", ".empty-mark")
-	for prop, want := range map[string]string{
+	want := map[string]string{
 		"width":  strconv.Itoa(launchMarkSide) + "px",
 		"height": strconv.Itoa(launchMarkSide) + "px",
 		"color":  "color-mix(in srgb, var(--fg) " + strconv.Itoa(launchMarkMix) + "%, var(--bg))",
-	} {
-		if got := mark.last(prop); got != want {
-			t.Errorf(".empty-mark's %s is %q, want %q", prop, got, want)
+	}
+	marks := map[string]cssRule{
+		"app.css":   rule(css, "", ".empty-mark"),
+		"shell.css": rule(read("shell.css"), "", "body[data-phone] main[data-empty] .empty-mark"),
+	}
+	for file, mark := range marks {
+		for prop, w := range want {
+			if got := mark.last(prop); got != w {
+				t.Errorf("%s: .empty-mark's %s is %q, want %q", file, prop, got, w)
+			}
 		}
 	}
 }

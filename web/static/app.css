@@ -1638,8 +1638,8 @@ ul.suggest li.active { background: var(--selection); }
    so it is fixed over the window less the strip, the tube and the key bar. */
 main.list:not(:has(.row:not(.removing, .leaving))) { display: flex; flex-direction: column; }
 main.list:not(:has(.row:not(.removing, .leaving))) .empty-mark { display: block; }
-body:not(.split) .empty-mark { position: fixed; inset: var(--acc-h) 0 var(--keybar-h) var(--tube-w); }
-:root.tube-fold body:not(.split) .empty-mark { left: var(--tube-fold-w); }
+body:not(.split, [data-phone]) .empty-mark { position: fixed; inset: var(--acc-h) 0 var(--keybar-h) var(--tube-w); }
+:root.tube-fold body:not(.split, [data-phone]) .empty-mark { left: var(--tube-fold-w); }
 
 /* ---- motion (motion.js) ------------------------------------------------ */
 /* The list's small motions, SPEC.md "Index views". motion.js runs them with
@@ -1752,6 +1752,11 @@ body[data-phone] :is(a, button, summary, input, .row) { touch-action: manipulati
 body[data-phone] #tube,
 body[data-phone] #keybar .keys[data-for] { display: none; }
 body[data-phone] #panes { --tube-at: 0px; }
+/* The empty list's mark sits where the launch image drew it, centred on
+   the whole screen (launch.go), so the page takes over from the image
+   without the mark moving; it lies under whatever else the page shows
+   there (the fold's rows), and takes no tap. Its size and colour are the desk's (TestLaunchColours). */
+body[data-phone]:not(.split) .empty-mark { position: fixed; z-index: -1; inset: 0; pointer-events: none; }
 
 body[data-phone] #bar {
   position: sticky;
