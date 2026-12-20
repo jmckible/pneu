@@ -1,7 +1,8 @@
 # The inbox pass
 
 Decided 2026-12-13, after a day of living on the phone. All five
-pieces are built (As built, at the end). The
+pieces are built (As built, further down). Piece 2's fold is taken out
+again by section 6, decided 2026-12-20, at the end. The
 levels (docs/attention.md) are right in direction and close to invisible
 in use: the inbox is one list by date, Later and Noise sit behind a
 sheet, nothing empties them, and a correction fixes one thread and
@@ -969,3 +970,153 @@ left a choice:
   plan, its caps, the button, the lines and a part's action on the
   stack; corpus cases `page-phone-sweep-clear` and
   `page-phone-sweep-noise`.
+
+## 6. Later and Noise leave the page
+
+Decided 2026-12-20, after a week on sections and the fold. Piece 2's
+fold is taken out again, on both screens, and what it carried moves to
+the controls around the list. Not built yet; this section is the design.
+
+Mock-ups, drawn over the real pages on the fixture mail:
+`docs/mockups/inbox/piles-desk.webp`, `piles-phone.webp` and
+`piles-control.webp` (the phone's control on Inbox, on Later, and the
+three-icon version that was turned down). Intent, not pixels; the text
+wins. The pitch with the four directions considered and the research
+behind them is the owner's review page, not kept here.
+
+### What the week showed
+
+- On the desk the fold's rows take the list's rules, height and columns,
+  so they read as two more rows and `j` stops short of them. Their total
+  sits beside their key digit (`34 7`), in the place where a thread row's
+  small number is a message count.
+- On the phone the hierarchy is upside down: Now is cards, Today a plain
+  list, and the least important mail a solid grouped card. On a
+  kept-empty inbox it is the only thing on the screen, where the mark was
+  ruled to stand alone (docs/phone-native.md).
+- Later was on the desk twice with two numbers: unread in the tube, all
+  threads in the fold.
+
+Turned down: the fold made a real cursor row, and tabs over the list
+(the owner: the same idea at either end of the list); a Later delivered
+once a day (not something he reaches for); a mark for mail new since the
+last look (Later is still mail to look at, so its total is the number).
+
+### Ruled
+
+- **The fold goes**, from the desk, the phone's online Inbox and the
+  shell. Inbox is its rows.
+- **Later's number is every thread it holds**, read or not, the number
+  the fold showed, and the only number Later has: in the tube, in the
+  phone's control and in the phone's sheet. **Noise has no number
+  anywhere.**
+- **The tube is renumbered**: `1` Inbox, `2` Later, `3` Noise, `4`
+  Starred, `5` Sent, `6` All, the drop, `7` Spam, `8` Trash, top to
+  bottom in that order.
+- **On the phone, Later is one tap from Inbox** and shows its count in
+  the accent while it holds anything. No icon for Noise: it is the pile
+  that never wants looking at, and on a 375 pt screen a third icon takes
+  Search off the row.
+
+### The desk
+
+- **Keys.** `navViews` is the one table (server.go); its mirrors
+  (`VIEWS` in app.js, `STATIONS` and `PATHS` in tube.js, the help
+  overlay's rows) follow it, held by `TestTubeMirrors`. The keys are
+  fixed: with attention off the tube reads 1, 4, 5, 6, 7, 8 and `2` and
+  `3` do nothing, as `7` and `8` did nothing before. Keys that moved with
+  the mail would be worse than a gap.
+- **Whether attention is on** was read off the page as "is there a
+  station 7" (`hasStation('7')`, in the help overlay's rows, the `m` and
+  `A` gates, `stationsMoved` on hello, and `goView`'s `>= '7'`). 7 is now
+  Spam, which is always there, so each of those asks for Later's station
+  by its view, not by a digit that can move again. Left as it is, the
+  hello check would see stations on every page and reload it.
+- **The count** after Later's name is small and muted as now, gone at
+  zero and in the folded tube, `N+` when an inbox was past the snapshot's
+  bound. Nothing else about the station changes, and Noise draws none.
+- **Where the number comes from.** Two new fields at the top of the
+  status document, `laterThreads` (a count) and `laterMore` (true when a
+  sorted inbox was past the bound; left out otherwise), tallied in
+  `statusSnapshot` from the inbox snapshots `fold` already counts, so the
+  page and the status agree. `attention` keeps exactly its four unread
+  counts: the bar plugin checks their sum, and a client's `cleanCounts`
+  refuses a fifth key. The render takes the last published status, as
+  `laterUnread` does, never a scan of its own. SSE `status` keeps the
+  tube current, about half a second after a write. `cleanStatus` passes
+  the two fields, held to shape; a client older than this drops them and
+  its tube then keeps the number it was rendered with, so a status with
+  no `laterThreads` changes nothing on the page.
+- **Nothing reads `attention.later` for the tube** after this. It stays
+  in the status document for the bar.
+- **The chooser's digits** (`m`, then `1` to `4` for Now, Today, Later,
+  Never) now disagree with the views' (`2` Later, `3` Noise). They are
+  ordinals in a different list and stay; noted so nobody "fixes" one to
+  match the other without asking.
+
+### The phone
+
+- **The snapshot keeps `fold`**, same keys, same version. The shell's
+  validator takes exactly the keys it knows and refuses the whole
+  document otherwise, in both directions (an old cached shell against a
+  new server, a new shell against an old server), so the field stays and
+  only its drawing goes. The shell reads Later's count from it.
+- **The control.** Where the views button floats, a capsule of two
+  halves at one fixed width. The left half is a menu glyph and opens the
+  views. The right half goes to Later: its clock and its count in the
+  accent while Later holds anything, the clock alone in `--l3` when it is
+  empty, and still a way in. Past 999 it says `999+`. The width is sized
+  for that and never changes, so nothing moves when mail arrives. Each
+  half is a target of its own at the row's height. With no sections (no
+  account sorted) there is no right half and the control is the views
+  button as before.
+- **It leaves by `move()`**, as every way off the shell does
+  (docs/agents/phone.md); the right half is not a second way out. Each
+  half that has glass has a view-transition name of its own.
+- **Search gives up its word** where the capsule is too narrow to hold
+  it whole (a 375 pt screen); the magnifier stays. Never clipped.
+- **The count is the snapshot's**, drawn as text. It does not follow a
+  mark made on the shell until the next snapshot lands; the shell checks
+  in after a run of view events, which is soon enough for a number that
+  says roughly how much.
+- **The shell's document stays mail-free.** The count is written at run
+  time from the snapshot; shell.html carries none, and stays the same
+  bytes for every phone.
+- **On Later and on Noise** (the online pages, whose chrome is still the
+  top bar) the same capsule floats in the same place: the menu glyph,
+  which opens that page's sheet, and the Inbox tray, which goes home
+  (`homeURL`: the shell once the tab has seen it). So the thumb's trip to
+  Later and back is one spot. No other list gets it.
+- **The sheet** lists the views in the tube's order, so Later and Noise
+  come directly under Inbox, in a group of their own with it. Later's row
+  ends in its count, in `--l2`; in the shell that is the snapshot's, on
+  an online page the status's at render. Noise's row is bare. No sender
+  names there: Later's own rows and their why-lines are one tap on.
+- Phone markup and CSS stay under `{{if .Phone}}` and
+  `body[data-phone]`.
+
+### What goes
+
+`<nav class="fold">` and its rules in app.css, desk and phone; `#fold`
+in shell.html, `foldItem` and the fold's drawing in the shell's scripts
+and its rules in shell.css; the fold's `<kbd>`. `fold()` and `foldRow`
+stay as the snapshot's and the status's tally. `listPage.Fold` goes if
+nothing else renders from it. Piece 2's "After a change on the page"
+still holds for headers and rows.
+
+### Order
+
+Two pieces. **A**, the server and the desk: the keys, the fold out of
+list.html, the status fields, the tube's count, `cleanStatus`, the
+goldens and harness pages, SPEC.md, docs/attention.md and
+docs/agents/shell.md. **B**, the phone, on A: the shell's control and
+sheet, the capsule on Later and Noise, docs/agents/phone.md and
+docs/phone-local.md. A changes `navViews`, so the order of
+`phone-stations` and the shell's bytes move with it; A keeps the phone's
+tests passing and B does the rest. Each piece: a fresh implementer, the
+checks its change can affect, one review after.
+
+### Not here
+
+Noise archiving itself after a while; the chooser's keys; the other
+online lists' chrome; the mailbox switcher.
