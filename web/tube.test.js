@@ -9,13 +9,13 @@ const X = require('./static/tube.js');
 test('stationOf: views by path (server.go navViews), a search only with a query', () => {
   assert.equal(X.stationOf('/'), '1');
   assert.equal(X.stationOf('/?page=2'), '1');
-  assert.equal(X.stationOf('http://pneu.localhost:7317/starred'), '2');
-  assert.equal(X.stationOf('/sent'), '3');
-  assert.equal(X.stationOf('/all'), '4');
-  assert.equal(X.stationOf('/spam'), '5');
-  assert.equal(X.stationOf('/trash'), '6');
-  assert.equal(X.stationOf('/later'), '7');
-  assert.equal(X.stationOf('/noise?page=3'), '8');
+  assert.equal(X.stationOf('/later'), '2');
+  assert.equal(X.stationOf('/noise?page=3'), '3');
+  assert.equal(X.stationOf('http://pneu.localhost:7317/starred'), '4');
+  assert.equal(X.stationOf('/sent'), '5');
+  assert.equal(X.stationOf('/all'), '6');
+  assert.equal(X.stationOf('/spam'), '7');
+  assert.equal(X.stationOf('/trash'), '8');
   assert.equal(X.stationOf('/search?q=cabin'), 'q');
   assert.equal(X.stationOf('/search?q=%20'), null);
   assert.equal(X.stationOf('/search'), null);
@@ -24,21 +24,21 @@ test('stationOf: views by path (server.go navViews), a search only with a query'
 });
 
 test('STATIONS: search at the top, then the main line, the bins below the drop', () => {
-  // Later and Noise after All, keeping their own keys (docs/attention.md).
-  assert.deepEqual(X.STATIONS, ['q', '1', '2', '3', '4', '7', '8', '5', '6']);
+  // Later and Noise directly under Inbox (docs/inbox.md, 6).
+  assert.deepEqual(X.STATIONS, ['q', '1', '2', '3', '4', '5', '6', '7', '8']);
 });
 
 test('animates: only a trip between two different stations', () => {
   assert.equal(X.animates('1', '2'), true);
   assert.equal(X.animates('2', 'q'), true);
-  assert.equal(X.animates('4', '5'), true, 'across the drop, no hop');
+  assert.equal(X.animates('6', '7'), true, 'across the drop, no hop');
   assert.equal(X.animates('1', '1'), false, 'paging, or the same view again');
   assert.equal(X.animates(null, '2'), false, 'from compose');
   assert.equal(X.animates('2', null), false, 'to a thread or compose');
   assert.equal(X.animates('2', 'x'), false);
-  assert.equal(X.animates('4', '7'), true, 'to Later');
-  assert.equal(X.animates('8', '1'), true, 'from Noise');
-  assert.equal(X.animates('7', '8'), true);
+  assert.equal(X.animates('1', '2'), true, 'to Later');
+  assert.equal(X.animates('3', '1'), true, 'from Noise');
+  assert.equal(X.animates('2', '3'), true);
 });
 
 test('cameFrom: Later and Noise are lists a thread keeps lit', () => {
@@ -174,14 +174,20 @@ test('eggPlan: about 1.8s for a full drop, the bounces scaled under 40px', () =>
   assert.equal(X.eggPlan(-4).drop, 0);
 });
 
-test('laterCount: the status doc\'s attention.later, 0 without it, -1 without a doc', () => {
-  assert.equal(X.laterCount({ attention: { now: 1, today: 2, later: 7, never: 0 } }), 7);
-  assert.equal(X.laterCount({ attention: { now: 1, today: 2, later: 0, never: 0 } }), 0);
-  assert.equal(X.laterCount({ unread: 4 }), 0); // nothing sorted, or the tally missing
-  for (const bad of [-1, 1.5, '7', null, 1e9, NaN]) {
-    assert.equal(X.laterCount({ attention: { later: bad } }), 0, String(bad));
+test('laterCount: the status doc\'s laterThreads and laterMore; no field, no count; no doc, leave it', () => {
+  assert.deepEqual(X.laterCount({ laterThreads: 34 }), { n: 34, more: false });
+  assert.deepEqual(X.laterCount({ laterThreads: 34, laterMore: true }), { n: 34, more: true });
+  assert.deepEqual(X.laterCount({ laterThreads: 0, laterMore: true }), { n: 0, more: true }, '0+ is a count');
+  assert.deepEqual(X.laterCount({ laterThreads: 0 }), { n: 0, more: false });
+  // Without the field there is no count, whatever else the doc says.
+  assert.deepEqual(X.laterCount({ unread: 4, attention: { now: 1, today: 2, later: 7, never: 0 } }), { n: 0, more: false });
+  assert.deepEqual(X.laterCount({ laterMore: true }), { n: 0, more: false }, 'more alone is nothing');
+  for (const bad of [-1, 1.5, '7', null, 1e9, NaN, true, [], {}]) {
+    assert.deepEqual(X.laterCount({ laterThreads: bad, laterMore: true }), { n: 0, more: false }, String(bad));
   }
-  assert.equal(X.laterCount({ attention: [] }), 0);
-  assert.equal(X.laterCount({ attention: Object.create({ later: 3 }) }), 0);
-  for (const none of [null, undefined, 'x', 3, []]) assert.equal(X.laterCount(none), -1);
+  for (const odd of ['true', 1, null, {}]) {
+    assert.deepEqual(X.laterCount({ laterThreads: 3, laterMore: odd }), { n: 3, more: false }, String(odd));
+  }
+  assert.deepEqual(X.laterCount(Object.create({ laterThreads: 3 })), { n: 0, more: false });
+  for (const none of [null, undefined, 'x', 3, []]) assert.equal(X.laterCount(none), null);
 });

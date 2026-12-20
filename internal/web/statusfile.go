@@ -64,6 +64,14 @@ type StatusDoc struct {
 	// none.
 	Attention  *AttentionCounts `json:"attention,omitempty"`
 	NowSenders []string         `json:"nowSenders,omitempty"`
+	// LaterThreads is every thread in Later, read or not, across the
+	// sorted accounts: the Later station's count (docs/inbox.md, 6),
+	// present whenever some account is sorted and every sorted account's
+	// inbox snapshot was read; LaterMore, only beside it and only true,
+	// says a sorted inbox was past snapBound. Independent of Attention:
+	// neither holds the other back. The bar ignores both.
+	LaterThreads *int `json:"laterThreads,omitempty"`
+	LaterMore    bool `json:"laterMore,omitempty"`
 }
 
 // StatusAccount is one account in StatusDoc.
@@ -234,8 +242,12 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 	// attn is the document's attention, nil once any sorted account's
 	// tally is missing: the bar then reads unread alone.
 	var attn *AttentionCounts
+	// later is Later's count, nil once any sorted account's inbox
+	// snapshot is missing.
+	var later *int
+	laterMore := false
 	if slices.ContainsFunc(s.Accounts, func(a notmuch.Account) bool { return s.attnActive(a.Name) }) {
-		attn = &AttentionCounts{}
+		attn, later = &AttentionCounts{}, new(int)
 	}
 	for _, a := range s.Accounts {
 		sa := StatusAccount{Name: a.Name}
@@ -259,6 +271,13 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 			}
 			if !counted {
 				attn = nil
+			}
+			n, more, ok := s.laterTally(a)
+			if !ok {
+				later = nil
+			} else if later != nil {
+				*later += n
+				laterMore = laterMore || more
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), statusReadTimeout)
@@ -311,6 +330,9 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 			doc.Accounts[i].Attention = nil
 		}
 	}
+	if later != nil {
+		doc.LaterThreads, doc.LaterMore = later, laterMore
+	}
 	slices.SortStableFunc(threads, func(a, b notmuch.ThreadSummary) int { return cmp.Compare(b.Timestamp, a.Timestamp) })
 	for _, t := range threads {
 		name := firstName(t.Authors)
@@ -322,6 +344,25 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 		}
 	}
 	return doc
+}
+
+// laterTally is the account's threads at later and whether its inbox was
+// past snapBound: the inbox snapshot's own count, so a status write scans
+// only when the Inbox page's next read would. Its own deadline, as the
+// unread tally's; ok only for one moment's snapshot.
+func (s *Server) laterTally(a notmuch.Account) (n int, more, ok bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), statusReadTimeout)
+	defer cancel()
+	v, stable, err := s.scan(ctx, a, scanInbox)
+	switch {
+	case err != nil:
+		log.Printf("status file: %v", err)
+		return 0, false, false
+	case !stable:
+		return 0, false, false
+	}
+	in := v.(*inboxSnap)
+	return in.later, in.cut > 0, true
 }
 
 // firstName is the bar's name for a thread: the first matched author's

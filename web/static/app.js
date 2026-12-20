@@ -3085,13 +3085,13 @@
   var HELP = [
     ['Views', [
       ['1', 'Inbox'],
-      ['2', 'Starred'],
-      ['3', 'Sent'],
-      ['4', 'Archive (all mail but spam and trash)'],
-      ['5', 'Spam'],
-      ['6', 'Trash'],
-      ['7', 'Later'],
-      ['8', 'Noise'],
+      ['2', 'Later'],
+      ['3', 'Noise'],
+      ['4', 'Starred'],
+      ['5', 'Sent'],
+      ['6', 'All (all mail but spam and trash)'],
+      ['7', 'Spam'],
+      ['8', 'Trash'],
     ]],
     ['Move', [
       ['j / k, ↓ / ↑', 'Next / previous row (list) · scroll 3 lines (thread)'],
@@ -3142,8 +3142,8 @@
         h.textContent = g[0];
         var dl = document.createElement('dl');
         g[1].forEach(function (r) {
-          if (VIEWS[r[0]] && r[0] >= '7' && !hasStation(r[0])) return; // no attention, no station
-          if ((r[0] === 'm' || r[0] === 'A') && !hasStation('7')) return; // nothing sorted, nothing to correct or sweep
+          if (VIEWS[r[0]] && ATTN_VIEWS[VIEWS[r[0]]] && !hasStation(r[0])) return; // no attention, no station
+          if ((r[0] === 'm' || r[0] === 'A') && !hasView('/later')) return; // nothing sorted, nothing to correct or sweep
           var dt = document.createElement('dt');
           var kbd = document.createElement('kbd');
           kbd.textContent = r[0];
@@ -3411,14 +3411,22 @@
   // compose page, whose fields otherwise own the keyboard: Escape blurs,
   // below; Ctrl+Enter sends, compose.js).
 
-  // VIEWS: each key's view (server.go navViews). 7 Later and 8 Noise go
-  // only where the tube has their station: some account has attention on.
-  var VIEWS = { 1: '/', 2: '/starred', 3: '/sent', 4: '/all', 5: '/spam', 6: '/trash', 7: '/later', 8: '/noise' };
+  // VIEWS: each key's view (server.go navViews). Later and Noise
+  // (ATTN_VIEWS) go only where the tube has their station: some account
+  // has attention on. Nothing finds a view by its digit but the key that
+  // names it: ask by the view (hasView, keyOf).
+  var VIEWS = { 1: '/', 2: '/later', 3: '/noise', 4: '/starred', 5: '/sent', 6: '/all', 7: '/spam', 8: '/trash' };
+  var ATTN_VIEWS = { '/later': true, '/noise': true };
 
   function hasStation(key) { return !!document.querySelector('#tube a[data-station="' + key + '"]'); }
+  function keyOf(view) {
+    for (var k in VIEWS) if (Object.prototype.hasOwnProperty.call(VIEWS, k) && VIEWS[k] === view) return k;
+    return null;
+  }
+  function hasView(view) { var k = keyOf(view); return !!k && hasStation(k); }
 
   function goView(e) {
-    if (e.key >= '7' && !hasStation(e.key)) return;
+    if (ATTN_VIEWS[VIEWS[e.key]] && !hasStation(e.key)) return;
     location.assign(VIEWS[e.key]);
   }
 
@@ -3792,14 +3800,14 @@
 
   function onHello(h) {
     var tubeEl = document.getElementById('tube');
-    if (tubeEl && tri.stationsMoved(h, hasStation('7'), storage(function (s) { return s.getItem(STATIONS_KEY); }))) {
+    if (tubeEl && tri.stationsMoved(h, hasView('/later'), storage(function (s) { return s.getItem(STATIONS_KEY); }))) {
       storage(function (s) { s.setItem(STATIONS_KEY, h.epoch); });
       if (touch) phoneReload();
       else location.reload();
       return;
     }
     if (h.link) setLink(h.link);
-    if (tube) tube.setCount('7', tube.laterCount(h.status));
+    if (tube) tube.setCount(keyOf('/later'), tube.laterCount(h.status));
     heldViews = []; // hello counts them
     var first = !helloSeen;
     helloSeen = true;
@@ -4601,11 +4609,11 @@
       try { d = JSON.parse(e.data); } catch (err) { return; }
       if (d && d.op !== 'push') syncEvent(d.account, false);
     });
-    // The bar's counts: the Later station shows its unread.
+    // The status: the Later station shows every thread it holds.
     es.addEventListener('status', function (e) {
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
-      if (tube) tube.setCount('7', tube.laterCount(d));
+      if (tube) tube.setCount(keyOf('/later'), tube.laterCount(d));
     });
     // The desk's theme; the phone keeps its own light and dark.
     if (!phone) es.addEventListener('theme', reloadTheme);

@@ -95,14 +95,15 @@
 {{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}
 {{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "send"}}{{end}}
 {{define "phone-ico"}}<svg class="ico" data-ico="{{.}}" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .}}</svg>{{end}}
-{{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if .Unread}}{{template "station-count" .Unread}}{{end}}</a>{{end}}
+{{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if or .Count .More}}{{template "station-count" .}}{{end}}</a>{{end}}
 {{define "search-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="6" cy="6" r="4.2"/><path d="M9.1 9.1 12.6 12.6"/></g>{{end}}
 {{/* A station on the tube; the active one carries the capsule (app.css
    .cap, which the view transition moves between pages). The title names
    it when the column is folded to its digits. */}}
-{{define "station"}}<a href="{{.Href}}" data-station="{{.Key}}" title="{{.Name}} ({{.Key}})"{{if .Active}} class="active" aria-current="page"{{end}}><kbd>{{.Key}}</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if .Unread}}{{template "station-count" .Unread}}{{end}}{{if .Active}}<span class="cap" aria-hidden="true"></span>{{end}}</a>{{end}}
-{{/* A station's unread count (Later's): tube.js setCount builds the same. */}}
-{{define "station-count"}}<span class="ct"><span class="sr-only">, unread </span>{{.}}</span>{{end}}
+{{define "station"}}<a href="{{.Href}}" data-station="{{.Key}}" title="{{.Name}} ({{.Key}})"{{if .Active}} class="active" aria-current="page"{{end}}><kbd>{{.Key}}</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if or .Count .More}}{{template "station-count" .}}{{end}}{{if .Active}}<span class="cap" aria-hidden="true"></span>{{end}}</a>{{end}}
+{{/* A station's count (Later's, every thread it holds): tube.js setCount
+   builds the same. */}}
+{{define "station-count"}}<span class="ct"><span class="sr-only">, threads </span>{{.Count}}{{if .More}}+{{end}}</span>{{end}}
 {{/* A station's icon, shown in place of its name when the tube is
    folded: stroked in currentColor, so it takes the station's colour.
    "now" is no station's: Inbox's Now section, Noise's bell unstruck.

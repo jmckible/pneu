@@ -209,11 +209,13 @@ func (s *Server) fly(a notmuch.Account, kind scanKind, f *flight) {
 // level: the highest among its inbox messages (the search's matched ids),
 // an unjudged one counting as today. cut, when the inbox is over
 // snapBound, is the date of the oldest thread kept: older mail isn't
-// sorted, and none of the three lists shows it.
+// sorted, and none of the three lists shows it. later is how many of
+// threads are at later: the status's laterThreads.
 type inboxSnap struct {
 	threads []notmuch.ThreadSummary
 	levels  []attention.Level
 	cut     int64
+	later   int
 }
 
 func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attention.Snapshot) (*inboxSnap, error) {
@@ -224,6 +226,7 @@ func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attentio
 	// The scan ends there all the same (fly's revision check reads it
 	// again), and never asks for a limit of zero, which notmuch reads as
 	// none.
+scan:
 	for offset := 0; offset <= snapBound; {
 		// One past the bound says whether there is more.
 		n := min(snapChunk, snapBound+1-offset)
@@ -243,10 +246,15 @@ func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attentio
 			out.threads, out.levels = out.threads[:snapBound], out.levels[:snapBound]
 			out.cut = out.threads[snapBound-1].Timestamp
 			log.Printf("attention %s: the inbox is over %d threads; older ones aren't sorted", a.Name, snapBound)
-			return out, nil
+			break scan
 		}
 		if len(ts) < n {
-			return out, nil
+			break
+		}
+	}
+	for _, l := range out.levels {
+		if l == attention.Later {
+			out.later++
 		}
 	}
 	return out, nil
@@ -297,31 +305,32 @@ func section(l attention.Level) int {
 	return 1
 }
 
-// foldRow is Later's or Noise's row under Inbox (docs/inbox.md, 2): a
-// link to the list with its icon, the first authors of its newest threads,
-// and how many threads it holds (Count, "1,234"; More, some inbox was over
-// snapBound, so the list holds what was sorted and there may be more).
+// foldRow is Later's or Noise's entry in the phone's snapshot
+// (snapshot.go; no page draws it since docs/inbox.md, 6): the list, the
+// first authors of its newest threads, and how many threads it holds
+// (Count, "1,234"; More, some inbox was over snapBound, so the list holds
+// what was sorted and there may be more).
 type foldRow struct {
-	View, Name, Href, Key string
-	Authors               string
-	Count                 string
-	More                  bool
+	View, Name, Href string
+	Authors          string
+	Count            string
+	More             bool
 }
 
 // foldAuthors is how many of a folded list's newest threads name their
 // first author.
 const foldAuthors = 3
 
-// fold is the rows under Inbox for Later and Noise: each from the
-// snapshots Inbox's rows came from (snaps, by account), so the two agree,
+// fold is the snapshot's Later and Noise: each from the snapshots
+// Inbox's rows came from (snaps, by account), so the two agree,
 // counting every thread in the list, read or not. A list with nothing has
-// no row.
+// no entry.
 func (s *Server) fold(snaps map[string]*inboxSnap, selves map[string]self) []foldRow {
 	var out []foldRow
 	for _, f := range []struct {
-		level           attention.Level
-		view, name, key string
-	}{{attention.Later, "later", "Later", "7"}, {attention.Never, "noise", "Noise", "8"}} {
+		level      attention.Level
+		view, name string
+	}{{attention.Later, "later", "Later"}, {attention.Never, "noise", "Noise"}} {
 		n, more := 0, false
 		var newest []notmuch.ThreadSummary
 		for _, a := range s.Accounts {
@@ -350,7 +359,7 @@ func (s *Server) fold(snaps map[string]*inboxSnap, selves map[string]self) []fol
 				names = append(names, all[0])
 			}
 		}
-		out = append(out, foldRow{View: f.view, Name: f.name, Href: "/" + f.view, Key: f.key, Authors: strings.Join(names, ", "), Count: commas(n), More: more})
+		out = append(out, foldRow{View: f.view, Name: f.name, Href: "/" + f.view, Authors: strings.Join(names, ", "), Count: commas(n), More: more})
 	}
 	return out
 }

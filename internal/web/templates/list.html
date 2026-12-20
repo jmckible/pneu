@@ -21,13 +21,6 @@
 {{- with .Unsorted}}
 <p class="note unsorted">Mail before {{.}} isn't sorted here · <a href="/all">All</a> has it</p>
 {{- end}}
-{{- with .Fold}}
-<nav class="fold" aria-label="Later and Noise">
-{{- range .}}
-<a href="{{.Href}}" data-fold="{{.View}}"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span><span class="who">{{.Authors}}</span><span class="n"><span class="sr-only">, threads </span>{{.Count}}{{if .More}}+{{end}}</span>{{if not $.Phone}}<kbd>{{.Key}}</kbd>{{end}}</a>
-{{- end}}
-</nav>
-{{- end}}
 {{- if .Empty}}
 <svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg>
 {{- end}}

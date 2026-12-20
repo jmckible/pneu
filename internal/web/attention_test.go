@@ -441,7 +441,7 @@ func TestAttentionOffEverywhere(t *testing.T) {
 	if after := getOK(t, s, "/"); after != before {
 		t.Errorf("inbox changed with attention off:\n%s\nvs\n%s", before, after)
 	}
-	if strings.Contains(before, "/later") || strings.Contains(before, `data-station="7"`) || strings.Contains(before, "data-attn") {
+	if strings.Contains(before, "/later") || strings.Contains(before, "/noise") || strings.Contains(before, `data-station="2"`) || strings.Contains(before, `data-station="3"`) || strings.Contains(before, "data-attn") {
 		t.Error("attention off, but the page has Later or data-attn")
 	}
 	for _, p := range []string{"/later", "/noise"} {
@@ -633,51 +633,88 @@ func TestListPageBound(t *testing.T) {
 	}
 }
 
-// The Later station carries the bar's count of unread threads at later,
-// from the last status doc; Noise none; and none before any doc or with
-// nothing at later. The SSE status event keeps it after (tube.js).
+// The Later station carries every thread Later holds, read or not, from
+// the last status doc's laterThreads; Noise none; and none before any doc,
+// with nothing in Later, or with a doc that has no laterThreads. The SSE
+// status event keeps it after (tube.js).
 func TestAttentionLaterCount(t *testing.T) {
 	s, f := attnFixture(t)
 	if body := getOK(t, s, "/"); strings.Contains(body, `class="ct"`) {
 		t.Error("a count before any status doc")
 	}
-	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	path := filepath.Join(t.TempDir(), "status.json")
+	s.writeStatus(path, true)
 	doc := s.pubStatus.last
-	if doc.Attention == nil || doc.Attention.Later == 0 {
-		t.Fatalf("the fixture has nothing unread at later: %+v", doc.Attention)
+	// Every thread Later lists, read or not.
+	if doc.LaterThreads == nil || doc.LaterMore || *doc.LaterThreads == 0 || *doc.LaterThreads != len(rows(t, s, "/later")) {
+		t.Fatalf("laterThreads %v, more %v, the list %d", doc.LaterThreads, doc.LaterMore, len(rows(t, s, "/later")))
 	}
-	// The bar takes the four only when they add up to the unread count.
-	if at := doc.Attention; at.Now+at.Today+at.Later+at.Never != doc.Unread {
-		t.Errorf("attention %+v doesn't add up to unread %d", at, doc.Unread)
-	}
+	n := *doc.LaterThreads
 	body := getOK(t, s, "/")
-	want := fmt.Sprintf(`<span class="nm">Later</span><span class="ct"><span class="sr-only">, unread </span>%d</span></a>`, doc.Attention.Later)
+	want := fmt.Sprintf(`<span class="nm">Later</span><span class="ct"><span class="sr-only">, threads </span>%d</span></a>`, n)
 	if !strings.Contains(body, want) {
-		t.Errorf("Later without its count %d", doc.Attention.Later)
+		t.Errorf("Later without its count %d", n)
 	}
 	if strings.Count(body, `class="ct"`) != 1 {
 		t.Error("another station has a count")
 	}
 	// Active, the cap follows the count.
-	if !strings.Contains(getOK(t, s, "/later"), fmt.Sprintf(`%d</span><span class="cap" aria-hidden="true"></span></a>`, doc.Attention.Later)) {
+	if !strings.Contains(getOK(t, s, "/later"), fmt.Sprintf(`%d</span><span class="cap" aria-hidden="true"></span></a>`, n)) {
 		t.Error("active Later without its count before the cap")
 	}
-	// Nothing at later: no count.
+	// The file, the stream and hello carry the same pair.
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file map[string]any
+	if json.Unmarshal(b, &file) != nil || file["laterThreads"] != float64(n) || file["laterMore"] != nil {
+		t.Errorf("status.json: laterThreads %v, laterMore %v", file["laterThreads"], file["laterMore"])
+	}
+	if _, h := s.subscribe(); h.Status == nil || h.Status.LaterThreads == nil || *h.Status.LaterThreads != n {
+		t.Errorf("hello's status %+v", h.Status)
+	}
+	// Read, a thread stays in the pile.
+	if err := s.Accounts[0].Tag(context.Background(), []string{"-unread"}, []string{"appt-88421-invite@brightsmile.example"}); err != nil {
+		t.Fatal(err)
+	}
+	s.writeStatus(path, true)
+	if d := s.pubStatus.last; d.LaterThreads == nil || *d.LaterThreads != n {
+		t.Errorf("a read thread left the count: %v", d.LaterThreads)
+	}
+	// Nothing at later: no count, and the field says 0.
 	for id, l := range f.levels {
 		if l == attention.Later {
 			f.set("personal", id, attention.Today)
 		}
 	}
-	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	s.writeStatus(path, true)
+	if d := s.pubStatus.last; d.LaterThreads == nil || *d.LaterThreads != 0 {
+		t.Errorf("nothing at later: %v", d.LaterThreads)
+	}
 	if body := getOK(t, s, "/"); strings.Contains(body, `class="ct"`) {
-		t.Errorf("a count with none at later: %+v", s.pubStatus.last.Attention)
+		t.Error("a count with none at later")
+	}
+	// A status without the field takes it off: no account sorted.
+	f.set("personal", "appt-88421-invite@brightsmile.example", attention.Later)
+	s.writeStatus(path, true)
+	if body := getOK(t, s, "/"); !strings.Contains(body, `, threads </span>1</span>`) {
+		t.Error("no count of 1")
+	}
+	f.setHealth("personal", attention.HealthMail)
+	s.writeStatus(path, true)
+	if d := s.pubStatus.last; d.LaterThreads != nil || d.LaterMore {
+		t.Errorf("unsorted, laterThreads %v", d.LaterThreads)
+	}
+	if body := getOK(t, s, "/"); strings.Contains(body, `class="ct"`) {
+		t.Error("a count from a status without laterThreads")
 	}
 }
 
 var stationRE = regexp.MustCompile(`data-station="([0-9q])"`)
 
-// The tube: 7 Later and 8 Noise after All, before the drop, only while
-// some account has attention on (even unhealthy: the stations stay).
+// The tube: 2 Later and 3 Noise under Inbox, only while some account has
+// attention on (even unhealthy: the stations stay).
 func TestAttentionTube(t *testing.T) {
 	s, f := attnFixture(t)
 	f.health = map[string]attention.Health{"personal": attention.HealthStore}
@@ -686,14 +723,15 @@ func TestAttentionTube(t *testing.T) {
 	for _, m := range stationRE.FindAllStringSubmatch(body, -1) {
 		got = append(got, m[1])
 	}
-	if want := []string{"q", "1", "2", "3", "4", "7", "8", "5", "6"}; !slices.Equal(got, want) {
+	if want := []string{"q", "1", "2", "3", "4", "5", "6", "7", "8"}; !slices.Equal(got, want) {
 		t.Errorf("stations %q, want %q", got, want)
 	}
 	for _, want := range []string{
-		`<a href="/later" data-station="7" title="Later (7)" class="active" aria-current="page"><kbd>7</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
+		`<span class="nm">Inbox</span></a><a href="/later" data-station="2" title="Later (2)" class="active" aria-current="page"><kbd>2</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
 		`<span class="nm">Later</span><span class="cap" aria-hidden="true"></span></a>`,
-		`<a href="/noise" data-station="8" title="Noise (8)"><kbd>8</kbd>`,
-		`<span class="nm">Noise</span></a></span><span class="drop" aria-hidden="true"></span>`,
+		`<a href="/noise" data-station="3" title="Noise (3)"><kbd>3</kbd>`,
+		`<span class="nm">Noise</span></a><a href="/starred" data-station="4" title="Starred (4)">`,
+		`<span class="nm">All</span></a></span><span class="drop" aria-hidden="true"></span>`,
 		`<main class="list" data-view="later">`,
 	} {
 		if !strings.Contains(body, want) {
@@ -710,7 +748,7 @@ func TestAttentionTube(t *testing.T) {
 	}
 	f.on = map[string]bool{"personal": true}
 	// A thread page carries the stations too.
-	if th := getOK(t, s, "/t/personal/000000000000000f"); !strings.Contains(th, `data-station="8"`) {
+	if th := getOK(t, s, "/t/personal/000000000000000f"); !strings.Contains(th, `href="/noise" data-station="3"`) {
 		t.Error("thread page without the attention stations")
 	}
 }
@@ -729,6 +767,11 @@ func TestAttentionStatus(t *testing.T) {
 	}
 	if doc.Unread != want.Now+want.Today+want.Later+want.Never {
 		t.Errorf("unread %d doesn't add up", doc.Unread)
+	}
+	// Later's count is every thread at later, read or not, beside the
+	// unread ones; nothing past the bound.
+	if doc.LaterThreads == nil || *doc.LaterThreads != 2 || doc.LaterMore {
+		t.Errorf("laterThreads %v, more %v", doc.LaterThreads, doc.LaterMore)
 	}
 	for _, a := range doc.Accounts {
 		if (a.Attention != nil) != (a.Name == "personal") {
@@ -763,7 +806,7 @@ func TestAttentionStatus(t *testing.T) {
 	// Off or unhealthy everywhere: no attention, as before.
 	f.setHealth("personal", attention.HealthMail)
 	b, _ := json.Marshal(s.statusSnapshot(true))
-	if strings.Contains(string(b), "attention") || strings.Contains(string(b), "nowSenders") {
+	if strings.Contains(string(b), "attention") || strings.Contains(string(b), "nowSenders") || strings.Contains(string(b), "later") {
 		t.Errorf("unsorted, but %s", b)
 	}
 }
@@ -851,7 +894,10 @@ printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
 
 // A scan the mail or the verdicts move under is done again, so what's
 // published is one moment's: the four add up to the unread beside them. A
-// scan that never holds still publishes no attention at all.
+// scan that never holds still publishes no attention at all, and an inbox
+// snapshot that never holds still no laterThreads. Each status write
+// reads the unread tally and the inbox snapshot (Later's count), one
+// scan each when nothing moves.
 func TestAttentionScanMoves(t *testing.T) {
 	s, f := attnFixture(t)
 	acct := s.byName["personal"]
@@ -874,8 +920,11 @@ func TestAttentionScanMoves(t *testing.T) {
 	}
 	runs := s.scans.runs.Load()
 	doc := s.statusSnapshot(true)
-	if n := s.scans.runs.Load() - runs; n != 3 {
-		t.Errorf("%d scans, want 3", n)
+	if n := s.scans.runs.Load() - runs; n != 4 {
+		t.Errorf("%d scans, want 3 of the tally and 1 of the inbox", n)
+	}
+	if doc.LaterThreads == nil {
+		t.Error("no laterThreads after the moves")
 	}
 	p := doc.Accounts[0]
 	if doc.Attention == nil || p.Attention == nil || p.Attention.Now != 0 || p.Attention.Never != 2 {
@@ -884,8 +933,8 @@ func TestAttentionScanMoves(t *testing.T) {
 	if c := *p.Attention; c.Now+c.Today+c.Later+c.Never != p.Unread || p.Unread != 8 {
 		t.Errorf("personal %+v doesn't add up to %d", c, p.Unread)
 	}
-	// Moving every time: snapTries scans, then no attention; unread is
-	// counted all the same.
+	// Moving every time: snapTries scans each, then no attention and no
+	// laterThreads; unread is counted all the same.
 	f.set("personal", "maya40-invite-8d2f@example.net", attention.Later)
 	i := 0
 	s.scans.afterRead = func(scanKey) {
@@ -895,24 +944,25 @@ func TestAttentionScanMoves(t *testing.T) {
 		f.set("personal", "maya40-invite-8d2f@example.net", []attention.Level{attention.Now, attention.Later}[i%2])
 	}
 	doc = s.statusSnapshot(true)
-	if i != snapTries || doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Accounts[0].Unread != 8 {
+	if i != 2*snapTries || doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Accounts[0].Unread != 8 || doc.LaterThreads != nil {
 		t.Errorf("unsettled (%d scans): %+v %q %+v", i, doc.Attention, doc.NowSenders, doc.Accounts[0])
 	}
 }
 
 // A tally that misses the rewrite's deadline leaves attention out, so the
-// bar reads unread alone rather than every thread at today; the scan goes
-// on, and the next rewrite has it.
+// bar reads unread alone rather than every thread at today; an inbox
+// snapshot that misses it leaves laterThreads out, and holds nothing else
+// back. The scans go on, and the next rewrite has them.
 func TestAttentionTallyLate(t *testing.T) {
-	s, _ := attnFixture(t)
+	s, f := attnFixture(t)
 	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
 	statusReadTimeout = 100 * time.Millisecond
 	release := make(chan struct{})
 	s.scans.afterRead = func(scanKey) { <-release }
 	doc := s.statusSnapshot(true)
 	close(release)
-	if doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Unread != 14 || doc.Accounts[0].Unread != 9 {
-		t.Fatalf("late: %+v %q %+v", doc.Attention, doc.NowSenders, doc.Accounts[0])
+	if doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Unread != 14 || doc.Accounts[0].Unread != 9 || doc.LaterThreads != nil || doc.LaterMore {
+		t.Fatalf("late: %+v %q %+v %v", doc.Attention, doc.NowSenders, doc.Accounts[0], doc.LaterThreads)
 	}
 	for range 50 { // the flight, released, finishes on its own
 		s.scans.mu.Lock()
@@ -923,8 +973,21 @@ func TestAttentionTallyLate(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 1 {
-		t.Errorf("after: %+v", doc.Attention)
+	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 1 || doc.LaterThreads == nil || *doc.LaterThreads != 2 {
+		t.Errorf("after: %+v %v", doc.Attention, doc.LaterThreads)
+	}
+
+	// The inbox alone late: the unread counts are published as ever.
+	release = make(chan struct{})
+	defer close(release)
+	s.scans.afterRead = func(k scanKey) {
+		if k.kind == scanInbox {
+			<-release
+		}
+	}
+	f.set("personal", "CAH7x2Lq-nosubject@mail.ortega.example", attention.Now)
+	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 2 || doc.NowSenders == nil || doc.LaterThreads != nil {
+		t.Errorf("the inbox late: %+v %q %v", doc.Attention, doc.NowSenders, doc.LaterThreads)
 	}
 }
 
@@ -1166,5 +1229,44 @@ func TestTubeMirrors(t *testing.T) {
 	}
 	if n := strings.Count(paths, ": '"); n != len(navViews) {
 		t.Errorf("tube.js PATHS has %d entries", n)
+	}
+	// Every key goes to its view from anywhere (a list, a thread, compose):
+	// the global map and ANYWHERE bind each, and only Later and Noise wait
+	// for their station.
+	global, anywhere, attn := line(app, "      1: goView, "), line(app, "var ANYWHERE = "), line(app, "var ATTN_VIEWS = ")
+	for _, l := range navViews {
+		if !strings.Contains(global, l.Key+": goView,") || !strings.Contains(anywhere, l.Key+": true,") {
+			t.Errorf("key %s isn't bound everywhere", l.Key)
+		}
+		if strings.Contains(attn, "'"+l.Href+"': true") != l.Attn {
+			t.Errorf("ATTN_VIEWS and navViews disagree on %s", l.Href)
+		}
+	}
+	if n := strings.Count(global, ": goView"); n != len(navViews) {
+		t.Errorf("%d keys go to a view", n)
+	}
+}
+
+// The help overlay's Views are the tube's, in its order: each row a key
+// and its station's name first.
+func TestHelpViews(t *testing.T) {
+	b, err := fs.ReadFile(assets.Static, "static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	i := strings.Index(src, "    ['Views', [\n")
+	if i < 0 {
+		t.Fatal("no Views in HELP")
+	}
+	block := src[i : i+strings.Index(src[i:], "    ]],")]
+	rows := regexp.MustCompile(`\['([^']*)', '([^']*)'\],`).FindAllStringSubmatch(block, -1)
+	if len(rows) != len(navViews) {
+		t.Fatalf("%d views in HELP, %d in navViews", len(rows), len(navViews))
+	}
+	for i, l := range navViews {
+		if rows[i][1] != l.Key || !strings.HasPrefix(rows[i][2], l.Name) {
+			t.Errorf("HELP row %d is %s %q, the tube's %s %s", i, rows[i][1], rows[i][2], l.Key, l.Name)
+		}
 	}
 }

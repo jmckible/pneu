@@ -158,10 +158,9 @@ type listPage struct {
 	// Inbox, Later or Noise (All has it).
 	Unsorted string
 	// Sections: the page is Inbox with some account sorted by attention,
-	// in sections (rows' Section) with Later and Noise folded under it
-	// (Fold) and taken again from the server after a change on it.
+	// in sections (rows' Section), taken again from the server after a
+	// change on it.
 	Sections bool
-	Fold     []foldRow
 	// Sweep: Later or Noise with rows, where the phone draws the sweep's
 	// button (docs/inbox.md, 5); the desk's is the key A.
 	Sweep bool
@@ -225,7 +224,6 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 				}
 				data.Rows = append(data.Rows, rw)
 			}
-			data.Fold = d.fold
 			data.Sweep = (view == "later" || view == "noise") && len(data.Rows) > 0
 			if len(d.failed) > 0 {
 				errs := make([]error, len(d.failed))
@@ -284,7 +282,7 @@ type listData struct {
 	rows []listItem
 	fold []foldRow
 	// sections: Inbox with some account sorted by attention, in Now and
-	// Today, Later and Noise folded under it.
+	// Today; fold is Later and Noise for the snapshot.
 	sections bool
 	more     bool
 	// cut: attention cut the list, so it isn't the query's every thread.

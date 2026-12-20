@@ -22,11 +22,11 @@
   'use strict';
 
   // The stations top to bottom (server.go navViews): the search station,
-  // the main line (7 Later and 8 Noise only while some account has
+  // the main line (2 Later and 3 Noise only while some account has
   // attention on), then the bins below the drop. A station missing from
   // the page has no capsule to move: the trip is skipped (capsule()).
-  var STATIONS = ['q', '1', '2', '3', '4', '7', '8', '5', '6'];
-  var PATHS = { '/': '1', '/starred': '2', '/sent': '3', '/all': '4', '/later': '7', '/noise': '8', '/spam': '5', '/trash': '6' };
+  var STATIONS = ['q', '1', '2', '3', '4', '5', '6', '7', '8'];
+  var PATHS = { '/': '1', '/later': '2', '/noise': '3', '/starred': '4', '/sent': '5', '/all': '6', '/spam': '7', '/trash': '8' };
 
   // stationOf is the station a URL shows: a view's, the search station's
   // for a search with a query, else null (a thread, compose, an empty
@@ -132,17 +132,19 @@
   }
 
   // laterCount is the Later station's count from a status doc (hello's
-  // status, or SSE `status`; web.StatusDoc): attention.later, unread
-  // threads whose unread inbox mail is at later. 0 when the doc has no
-  // attention (nothing sorted, or the tally missing); -1 when there is no
-  // doc to say (a client before its first status): leave it as it is.
+  // status, or SSE `status`; web.StatusDoc): laterThreads, every thread
+  // Later holds, read or not, and laterMore, an inbox past the
+  // snapshot's bound, as {n, more}. A doc without a well-formed
+  // laterThreads says there is no count: {n: 0, more: false}, which takes
+  // it off. null when there is no doc to say (a client before its first
+  // status): leave it as it is.
   var MAX_COUNT = 1000000;
   function laterCount(doc) {
-    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return -1;
-    var a = doc.attention;
-    if (!a || typeof a !== 'object' || Array.isArray(a) || !Object.prototype.hasOwnProperty.call(a, 'later')) return 0;
-    var n = a.later;
-    return typeof n === 'number' && n % 1 === 0 && n >= 0 && n <= MAX_COUNT ? n : 0;
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+    var own = function (k) { return Object.prototype.hasOwnProperty.call(doc, k); };
+    var n = own('laterThreads') ? doc.laterThreads : null;
+    if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n > MAX_COUNT) return { n: 0, more: false };
+    return { n: n, more: own('laterMore') && doc.laterMore === true };
   }
 
   // LEARNED: a hint leaves the key bar once its key has been used this
@@ -375,19 +377,20 @@
       session(function (s) { return s.getItem('pneu.view'); }), location.pathname));
   }
 
-  // setCount draws a station's unread count (base.html station-count), n
-  // above zero, or takes it away; n below zero leaves it.
-  function setCount(key, n) {
+  // setCount draws a station's count (base.html station-count), c from
+  // laterCount: drawn while n is above zero or more is set, else taken
+  // away; null leaves it.
+  function setCount(key, c) {
     var t = tube();
-    var a = t && t.querySelector('a[data-station="' + key + '"]');
-    if (!a || n < 0) return;
+    var a = key && t && t.querySelector('a[data-station="' + key + '"]');
+    if (!a || !c) return;
     var ct = a.querySelector('.ct');
-    if (!n) { if (ct) ct.remove(); return; }
+    if (!c.n && !c.more) { if (ct) ct.remove(); return; }
     if (!ct) {
       ct = el('span', 'ct');
       a.insertBefore(ct, a.querySelector('.cap'));
     }
-    ct.replaceChildren(el('span', 'sr-only', ', unread '), document.createTextNode(String(n)));
+    ct.replaceChildren(el('span', 'sr-only', ', threads '), document.createTextNode(String(c.n) + (c.more ? '+' : '')));
   }
 
   X.place = place;

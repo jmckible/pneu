@@ -218,3 +218,83 @@ func TestStatusAttentionAddsUp(t *testing.T) {
 		t.Errorf("page hello stations %v", h.Stations)
 	}
 }
+
+// Later's count (docs/inbox.md, 6) is held to shape as a pair: a count
+// within MaxAttention, laterMore only true and only beside it. Anything
+// else drops both, and never the doc nor its unread counts.
+func TestCleanLater(t *testing.T) {
+	const head = `{"version":1,"updated":"x","running":true,"unread":7,"senders":[],` +
+		`"attention":{"now":2,"today":3,"later":1,"never":1},` +
+		`"accounts":[{"name":"personal","unread":7,"state":"ready","attention":{"now":2,"today":3,"later":1,"never":1}}]`
+	for _, tc := range []struct {
+		name, pair string
+		n          int // -1: no count
+		more       bool
+	}{
+		{"none", ``, -1, false},
+		{"a count", `,"laterThreads":34`, 34, false},
+		{"zero", `,"laterThreads":0`, 0, false},
+		{"past the bound", `,"laterThreads":34,"laterMore":true`, 34, true},
+		{"0+", `,"laterThreads":0,"laterMore":true`, 0, true},
+		{"the most", `,"laterThreads":1000000`, MaxAttention, false},
+		{"out of range", `,"laterThreads":1000001`, -1, false},
+		{"huge", `,"laterThreads":99999999999999999999999`, -1, false},
+		{"negative", `,"laterThreads":-1`, -1, false},
+		{"fraction", `,"laterThreads":1.5`, -1, false},
+		{"exponent", `,"laterThreads":1e3`, -1, false},
+		{"string", `,"laterThreads":"34"`, -1, false},
+		{"null", `,"laterThreads":null`, -1, false},
+		{"object", `,"laterThreads":{"n":3}`, -1, false},
+		{"more false", `,"laterThreads":3,"laterMore":false`, -1, false},
+		{"more a string", `,"laterThreads":3,"laterMore":"true"`, -1, false},
+		{"more null", `,"laterThreads":3,"laterMore":null`, -1, false},
+		{"more alone", `,"laterMore":true`, -1, false},
+	} {
+		var u upStatusDoc
+		if err := json.Unmarshal([]byte(head+tc.pair+`}`), &u); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		doc, ok := cleanStatus(u, map[string]bool{"personal": true})
+		if !ok || doc.Unread != 7 || doc.Attention == nil || doc.Attention.Now != 2 || len(doc.Accounts) != 1 || doc.Accounts[0].Attention == nil {
+			t.Errorf("%s: the doc or its unread counts went: %v %+v", tc.name, ok, doc)
+			continue
+		}
+		switch {
+		case tc.n < 0 && (doc.LaterThreads != nil || doc.LaterMore):
+			t.Errorf("%s: kept %v %v", tc.name, *doc.LaterThreads, doc.LaterMore)
+		case tc.n >= 0 && (doc.LaterThreads == nil || *doc.LaterThreads != tc.n || doc.LaterMore != tc.more):
+			t.Errorf("%s: %v %v", tc.name, doc.LaterThreads, doc.LaterMore)
+		}
+		if b, _ := json.Marshal(doc); tc.n < 0 && (strings.Contains(string(b), "laterThreads") || strings.Contains(string(b), "laterMore")) {
+			t.Errorf("%s: re-encoded %s", tc.name, b)
+		}
+	}
+}
+
+// Over the wire: the pair reaches the page's hello and SSE status as the
+// server sent it; the client's own status.json (StatusV2, its bar's)
+// doesn't carry it.
+func TestStatusLater(t *testing.T) {
+	doc := `{"version":1,"updated":"x","running":true,"unread":7,"senders":[],` +
+		`"accounts":[{"name":"personal","unread":7,"state":"ready"}],"laterThreads":34,"laterMore":true}`
+	hello := strings.Replace(helloBlock(doc), `"status":`, `"stations":true,"status":`, 1)
+	r, _, _ := scriptRig(t, newScript(nil, hello, block("status", strings.Replace(doc, `"laterThreads":34`, `"laterThreads":35`, 1))))
+	waitV2(t, r.status, "the status", func(d StatusV2) bool { return d.Unread == 7 })
+	_, raw := readV2(t, r.status)
+	for _, k := range []string{"laterThreads", "laterMore"} {
+		if _, ok := raw[k]; ok {
+			t.Errorf("status.json has %s", k)
+		}
+	}
+	p := r.page()
+	h := p.handshaken()
+	if h.Status == nil || h.Status.LaterThreads == nil || (*h.Status.LaterThreads != 34 && *h.Status.LaterThreads != 35) || !h.Status.LaterMore || h.Status.Unread != 7 {
+		t.Fatalf("page hello's status %+v", h.Status)
+	}
+	if *h.Status.LaterThreads == 34 {
+		var st web.StatusDoc
+		if err := json.Unmarshal(p.until("status", func(sseEvent) bool { return true }).data, &st); err != nil || st.LaterThreads == nil || *st.LaterThreads != 35 || !st.LaterMore {
+			t.Errorf("SSE status %+v (%v)", st, err)
+		}
+	}
+}

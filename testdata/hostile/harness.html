@@ -1568,6 +1568,7 @@ body { margin: 0; font: 13px monospace; }
     const plain = { '/body/personal/h2@hostile.test': { html, cids: {} } };
     for (const layout of ['narrow', 'split']) results.push(await viewChecks(pageHTML, plain, layout));
     results.push(await pushChecks(pageHTML, plain));
+    results.push(await laterChecks(pageHTML, plain));
     results.push(...await attnChecks(pageHTML));
     results.push(...await triageChecks(pageHTML));
     return results;
@@ -2493,6 +2494,99 @@ body { margin: 0; font: 13px monospace; }
       if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
     } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
     P.frame.remove();
+    return { id, pass: fails.length === 0, fails };
+  }
+
+  // laterChecks: the Later station's count (docs/inbox.md, 6) on the
+  // shipping app.js and tube.js. The page is given Later and Noise as a
+  // server with attention on renders them; hello and `status` set the
+  // count by Later's view, never by a digit, as text: every thread with
+  // `+` past the bound, none at zero or without the field. Then the
+  // harness's own page, attention off: 2 and 3 do nothing, and ? lists
+  // no Later or Noise.
+  async function laterChecks(pageHTML, bodies) {
+    const fails = [];
+    const id = 'page-later-count';
+    out.textContent = 'pending: ' + id;
+    const inbox = '<span class="nm">Inbox</span></a>';
+    const stations = '<a href="/later" data-station="2" title="Later (2)"><kbd>2</kbd><span class="nm">Later</span></a>' +
+      '<a href="/noise" data-station="3" title="Noise (3)"><kbd>3</kbd><span class="nm">Noise</span></a>';
+    const attnHTML = pageHTML.replace(inbox, inbox + stations);
+    let P = null;
+    try {
+      if (attnHTML === pageHTML || pageHTML.includes('href="/later"')) throw new Error('could not give the page Later and Noise');
+      P = await threadPage(attnHTML, 'narrow', bodies, { noChip: true });
+      if (P.error) throw new Error(P.error);
+      let { W, D } = P;
+      const send = (name, data) => W.__es.listeners[name]({ data: JSON.stringify(data) });
+      const ct = (key) => { const a = D.querySelector('#tube a[data-station="' + key + '"]'); return a && a.querySelector('.ct'); };
+      const later = () => { const c = ct('2'); return c ? c.textContent : null; };
+      const epoch = '00000000000000e1';
+      const step = async (what, doc, want) => {
+        send('status', doc);
+        await sleep(50);
+        if (later() !== want) fails.push(what + ': Later reads ' + JSON.stringify(later()) + ', want ' + JSON.stringify(want));
+      };
+      if (later() !== null) fails.push('a count before any status');
+      send('hello', { epoch, gen: 1, accounts: [], stations: true, status: { unread: 4, laterThreads: 34 } });
+      await sleep(100);
+      if (later() !== ', threads 34') fails.push('hello: Later reads ' + JSON.stringify(later()));
+      const c = ct('2');
+      if (c && (c.children.length !== 1 || c.children[0].className !== 'sr-only' || c.children[0].textContent !== ', threads ')) fails.push('the count is not base.html station-count: ' + c.innerHTML);
+      await step('more', { laterThreads: 34, laterMore: true }, ', threads 34+');
+      await step('more lost', { laterThreads: 35 }, ', threads 35');
+      await step('zero', { laterThreads: 0 }, null);
+      await step('zero past the bound', { laterThreads: 0, laterMore: true }, ', threads 0+');
+      await step('no field', { unread: 9, attention: { now: 1, today: 2, later: 6, never: 0 } }, null);
+      await step('back', { laterThreads: 2 }, ', threads 2');
+      await step('not a count', { laterThreads: '<img src=x onerror="top.__pwned=\'later\'">' }, null);
+      await step('more alone', { laterMore: true }, null);
+      // A hello with no status (a client before its first) leaves it.
+      await step('again', { laterThreads: 7 }, ', threads 7');
+      send('hello', { epoch, gen: 1, accounts: [], stations: true });
+      await sleep(100);
+      if (later() !== ', threads 7') fails.push('a hello without a status changed it: ' + JSON.stringify(later()));
+      if (window.__pwned) fails.push('pwned: ' + window.__pwned);
+      for (const key of ['1', '3', '4', '5', '6', '7', '8']) if (ct(key)) fails.push('station ' + key + ' has a count');
+      if (D.querySelector('#tube a[data-station="2"]').getAttribute('href') !== '/later') fails.push('Later moved');
+      // ? lists the eight views in the tube's order, Later and Noise in it.
+      const press = (target, k) => {
+        const o = { key: k, code: /^\d$/.test(k) ? 'Digit' + k : 'Key' + k.toUpperCase(), bubbles: true, cancelable: true };
+        target.dispatchEvent(new W.KeyboardEvent('keydown', o));
+        target.dispatchEvent(new W.KeyboardEvent('keyup', o));
+      };
+      const helpKeys = () => {
+        const h = [...D.querySelectorAll('#keys h2')].find((x) => x.textContent === 'Views');
+        const dl = h && h.nextElementSibling;
+        return dl ? [...dl.querySelectorAll('dt kbd')].map((k) => k.textContent + ' ' + k.parentNode.nextElementSibling.textContent).join('|') : null;
+      };
+      press(D.querySelector('main.thread'), '?');
+      const views = '1 Inbox|2 Later|3 Noise|4 Starred|5 Sent|6 All (all mail but spam and trash)|7 Spam|8 Trash';
+      if (helpKeys() !== views) fails.push('? with attention on lists ' + helpKeys());
+      const attnRows = [...D.querySelectorAll('#keys dt kbd')].map((k) => k.textContent).filter((k) => k === 'm' || k === 'A');
+      if (attnRows.join() !== 'A,m') fails.push('? with attention on: m and A rows ' + attnRows.join());
+      D.getElementById('keys').close();
+      P.frame.remove();
+
+      // Attention off: the page has no Later; 2 and 3 do nothing (the
+      // frame stays on this document) and ? leaves them out.
+      P = await threadPage(pageHTML, 'narrow', bodies, { noChip: true });
+      if (P.error) throw new Error(P.error);
+      ({ W, D } = P);
+      const doc = D;
+      press(D.querySelector('main.thread'), '2');
+      press(D.querySelector('main.thread'), '3');
+      await sleep(500);
+      if (P.frame.contentDocument !== doc || W.__errors.length) fails.push('2 or 3 did something with attention off');
+      press(D.querySelector('main.thread'), '?');
+      if (helpKeys() !== '1 Inbox|4 Starred|5 Sent|6 All (all mail but spam and trash)|7 Spam|8 Trash') fails.push('? with attention off lists ' + helpKeys());
+      if ([...D.querySelectorAll('#keys dt kbd')].some((k) => k.textContent === 'm' || k.textContent === 'A')) fails.push('? with attention off lists m or A');
+      send('status', { laterThreads: 5 });
+      await sleep(50);
+      if (D.querySelector('#tube .ct')) fails.push('a count with no Later station');
+      if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
+    } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+    if (P) P.frame.remove();
     return { id, pass: fails.length === 0, fails };
   }
 
@@ -4222,7 +4316,7 @@ body { margin: 0; font: 13px monospace; }
       const find = D.getElementById('find');
       const input = find.querySelector('input[name=q]');
       input.value = 'quarterly';
-      W.__es.listeners.hello({ data: JSON.stringify({ epoch, gen: 1, accounts: [], stations: !D.querySelector('#tube a[data-station="7"]') }) });
+      W.__es.listeners.hello({ data: JSON.stringify({ epoch, gen: 1, accounts: [], stations: !D.querySelector('#tube a[href="/later"]') }) });
       await sleep(3000);
       if (W.__mark !== 1) throw new Error('the page reloaded under the search being typed');
       if (!find.open || input.value !== 'quarterly') fails.push('the search lost what was typed: ' + input.value);

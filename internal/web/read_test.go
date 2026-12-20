@@ -135,12 +135,12 @@ func TestInbox(t *testing.T) {
 		`<div class="line"><span class="main"><span class="q ghost" data-station="q"><a href="/search" title="Search (/)"><kbd>/</kbd><span class="nm">search</span></a></span>` +
 			`<a href="/" data-station="1" title="Inbox (1)" class="active" aria-current="page"><kbd>1</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
 		`<span class="nm">Inbox</span><span class="cap" aria-hidden="true"></span></a>`,
-		`<a href="/starred" data-station="2" title="Starred (2)"><kbd>2</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
-		`<a href="/sent" data-station="3" title="Sent (3)"><kbd>3</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
-		`<a href="/all" data-station="4" title="All (4)"><kbd>4</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
+		`<span class="nm">Inbox</span><span class="cap" aria-hidden="true"></span></a><a href="/starred" data-station="4" title="Starred (4)"><kbd>4</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
+		`<a href="/sent" data-station="5" title="Sent (5)"><kbd>5</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
+		`<a href="/all" data-station="6" title="All (6)"><kbd>6</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
 		`<span class="nm">All</span></a></span><span class="drop" aria-hidden="true"></span>`,
-		`<span class="bins"><a href="/spam" data-station="5" title="Spam (5)"><kbd>5</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
-		`<a href="/trash" data-station="6" title="Trash (6)"><kbd>6</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
+		`<span class="bins"><a href="/spam" data-station="7" title="Spam (7)"><kbd>7</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
+		`<a href="/trash" data-station="8" title="Trash (8)"><kbd>8</kbd><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">`,
 		`<span class="nm">Trash</span></a></span></div>`,
 		`<button id="mark" type="button"`, `<div class="foot"><button id="sync" type="button" title="Sync details" aria-haspopup="dialog" hidden>`,
 		`<div class="wright"><div id="status"`,
@@ -342,7 +342,7 @@ func TestStarredAndSearch(t *testing.T) {
 // says where it is, for app.js's trash no-op.
 func TestSpamTrashAll(t *testing.T) {
 	s := newServer(t)
-	for _, c := range []struct{ path, view, key string }{{"/sent", "sent", "3"}, {"/spam", "spam", "5"}, {"/trash", "trash", "6"}, {"/all", "all", "4"}} {
+	for _, c := range []struct{ path, view, key string }{{"/sent", "sent", "5"}, {"/spam", "spam", "7"}, {"/trash", "trash", "8"}, {"/all", "all", "6"}} {
 		body := getOK(t, s, c.path)
 		if !strings.Contains(body, `data-view="`+c.view+`"`) || !strings.Contains(body, `<a href="`+c.path+`" data-station="`+c.key+`" title="`) ||
 			!strings.Contains(body, `)" class="active" aria-current="page"`) {

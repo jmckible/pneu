@@ -186,11 +186,11 @@ func queryIDs(t *testing.T, v string) []string {
 // attention, section and folds. Both come from the real handlers.
 func comparePage(t *testing.T, s *Server, page string, doc snapshotDoc) {
 	t.Helper()
-	rows, folds := pageRows(page)
-	if len(rows) != len(doc.Rows) || len(rows) == 0 {
-		t.Fatalf("%d rows on the page, %d in the snapshot", len(rows), len(doc.Rows))
+	items, folds := pageRows(page)
+	if len(items) != len(doc.Rows) || len(items) == 0 {
+		t.Fatalf("%d rows on the page, %d in the snapshot", len(items), len(doc.Rows))
 	}
-	for i, p := range rows {
+	for i, p := range items {
 		r := doc.Rows[i]
 		ids := queryIDs(t, p.attrs["data-msgids"])
 		all := queryIDs(t, p.attrs["data-thread-ids"])
@@ -237,18 +237,33 @@ func comparePage(t *testing.T, s *Server, page string, doc snapshotDoc) {
 			t.Errorf("row %d: heavy %v, msg %q", i, r.Heavy, r.Msg)
 		}
 	}
-	if len(folds) != len(doc.Fold) {
-		t.Fatalf("folds: the page %v, the snapshot %v", folds, doc.Fold)
+	// The page draws no fold (docs/inbox.md, 6): the snapshot's is held
+	// to the lists it counts, and Later's to the status's count.
+	if len(folds) != 0 || strings.Contains(page, `class="fold"`) {
+		t.Errorf("the page draws a fold: %v", folds)
 	}
-	for i, f := range folds {
-		d := doc.Fold[i]
-		n := d.Count
-		if d.More {
-			n += "+"
+	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	st := s.pubStatus.last
+	later := false
+	for _, d := range doc.Fold {
+		if d.Href != "/"+d.View || d.More {
+			t.Errorf("fold %+v", d)
 		}
-		if f.attrs["href"] != d.Href || f.attrs["view"] != d.View || f.foldName != d.Name || f.foldWho != d.Authors || f.foldN != n {
-			t.Errorf("fold %d: the page %+v, the snapshot %+v", i, f, d)
+		if n := len(rows(t, s, d.Href)); d.Count != commas(n) {
+			t.Errorf("fold %s counts %s, the list holds %d", d.View, d.Count, n)
 		}
+		if d.View == "later" {
+			later = true
+			if st.LaterThreads == nil || commas(*st.LaterThreads) != d.Count {
+				t.Errorf("fold later %s, the status %v", d.Count, st.LaterThreads)
+			}
+		}
+	}
+	if !later && doc.Sections && (st.LaterThreads == nil || *st.LaterThreads != 0) {
+		t.Errorf("no later in the fold, the status %v", st.LaterThreads)
+	}
+	if !doc.Sections && st.LaterThreads != nil {
+		t.Errorf("no sections, but the status counts later: %v", *st.LaterThreads)
 	}
 	if doc.Sections != strings.Contains(page, " data-sections>") {
 		t.Errorf("sections %v", doc.Sections)

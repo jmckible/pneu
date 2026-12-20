@@ -297,6 +297,29 @@ test('push: carried in the file, ignored by the widget', () => {
   assert.deepEqual(ids(failing), ['open', 'reset']);
 });
 
+// Later's count (docs/inbox.md, 6) rides the server's file beside
+// attention; the widget reads exactly as without it, whatever its value.
+test('laterThreads and laterMore: carried in the file, ignored by the widget', () => {
+  const att = { attention: { now: 2, today: 5, later: 3, never: 1 }, nowSenders: ['Ann'], unread: 11, senders: ['Cy'] };
+  const pairs = [{ laterThreads: 34 }, { laterThreads: 34, laterMore: true }, { laterThreads: 0, laterMore: true }, { laterThreads: 0 },
+    { laterThreads: '<b>9</b>', laterMore: '$(id)' }, { laterThreads: -1 }, { laterThreads: 1e12 }, { laterMore: true }, { laterThreads: null }];
+  for (const make of [(o) => v1(o), (o) => v2({}, o)]) {
+    for (const base of [att, { unread: 2, senders: ['Ann'] }]) {
+      const plain = m(make(base));
+      for (const pair of pairs) {
+        const withLater = m(make(Object.assign({}, base, pair)));
+        const what = JSON.stringify(pair);
+        assert.equal(withLater.count, plain.count, what);
+        assert.equal(withLater.hot, plain.hot, what);
+        assert.equal(withLater.attention, plain.attention, what);
+        assert.equal(withLater.warning, plain.warning, what);
+        assert.equal(S.tooltip(withLater, fmt), S.tooltip(plain, fmt), what);
+        assert.deepEqual(ids(withLater), ids(plain), what);
+      }
+    }
+  }
+});
+
 test('attention: the number is now plus today, hot only with now; the tooltip says both and the unread total', () => {
   const att = { attention: { now: 2, today: 5, later: 3, never: 1 }, nowSenders: ['Ann', '<b>Bo</b>\u202e'], unread: 11, senders: ['Cy'] };
   for (const make of [(o) => v1(o), (o) => v2({}, o)]) {

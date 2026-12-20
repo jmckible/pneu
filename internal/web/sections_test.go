@@ -2,8 +2,9 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"html"
-	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,7 +20,6 @@ import (
 var (
 	secRE  = regexp.MustCompile(`<li class="sec" data-sec="(now|today)"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g [^>]*>.*?</g></svg>(Now|Today)</li>`)
 	mainRE = regexp.MustCompile(`(?s)<main class="list".*</main>`)
-	foldRE = regexp.MustCompile(`(?s)<nav class="fold" aria-label="Later and Noise">.*?</nav>`)
 )
 
 // items is a list page's <li>s in order: "now" and "today" for a section's
@@ -166,29 +166,28 @@ func TestInboxPagingMixed(t *testing.T) {
 	}
 }
 
-// The fold: under every Inbox page, outside the rows, a link each to
-// Later and Noise with their icon, name, the first authors of their
-// newest three threads, every thread they hold, and on the desk the key.
+// The fold is the snapshot's alone since docs/inbox.md 6: Later and Noise,
+// each with its name, the first authors of its newest three threads and
+// every thread it holds, read or not. No page draws it, desk or phone.
 func TestInboxFold(t *testing.T) {
 	s, f := attnFixture(t)
+	fold := func() []foldRow { return s.listData(context.Background(), "inbox", inboxQuery, 0).fold }
+	want := []foldRow{
+		{View: "later", Name: "Later", Href: "/later", Authors: "Bright Smile Dental, Maya Chen", Count: "2"},
+		{View: "noise", Name: "Noise", Href: "/noise", Authors: "The Weekend Reader, Dana Whitfield", Count: "2"},
+	}
+	if got := fold(); !slices.Equal(got, want) {
+		t.Errorf("fold %+v, want %+v", got, want)
+	}
 	body := getOK(t, s, "/")
-	want := `<nav class="fold" aria-label="Later and Noise">` + "\n" +
-		`<a href="/later" data-fold="later"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="5.5"/><path d="M7 3.9V7l2.1 1.4"/></g></svg><span class="nm">Later</span><span class="who">Bright Smile Dental, Maya Chen</span><span class="n"><span class="sr-only">, threads </span>2</span><kbd>7</kbd></a>` + "\n" +
-		`<a href="/noise" data-fold="noise"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 9.9V6.6a3.4 3.4 0 0 1 6.8 0v3.3l1.1 1.3h-9z"/><path d="M6 12.7h2"/><path d="M1.8 1.8l10.4 10.4"/></g></svg><span class="nm">Noise</span><span class="who">The Weekend Reader, Dana Whitfield</span><span class="n"><span class="sr-only">, threads </span>2</span><kbd>8</kbd></a>` + "\n" +
-		`</nav>`
-	if got := foldRE.FindString(body); got != want {
-		t.Errorf("fold:\n%s\nwant\n%s", got, want)
-	}
-	if strings.Index(body, `<nav class="fold"`) < strings.Index(body, "</ol>") {
-		t.Error("the fold is inside the list of rows")
-	}
-	// The phone's is the same but for the key.
 	h := s.PhoneHandler(pairedPhone())
-	phone := foldRE.FindString(phoneGet(h, "/").Body.String())
-	if deskless := strings.NewReplacer("<kbd>7</kbd>", "", "<kbd>8</kbd>", "").Replace(want); phone != deskless {
-		t.Errorf("phone's fold:\n%s", phone)
+	phone := phoneGet(h, "/").Body.String()
+	for name, b := range map[string]string{"desk": body, "phone": phone} {
+		if strings.Contains(b, `class="fold"`) || strings.Contains(b, "data-fold") || !strings.Contains(b, "data-sections") {
+			t.Errorf("%s: the page draws a fold, or has no sections", name)
+		}
 	}
-	if ph := phoneGet(h, "/").Body.String(); !slices.Equal(secRE.FindAllString(ph, -1), secRE.FindAllString(body, -1)) {
+	if !slices.Equal(secRE.FindAllString(phone, -1), secRE.FindAllString(body, -1)) {
 		t.Error("the phone's headers differ from the desk's")
 	}
 
@@ -197,39 +196,32 @@ func TestInboxFold(t *testing.T) {
 	if err := acct.Tag(context.Background(), []string{"-unread"}, []string{"appt-88421-invite@brightsmile.example", "maya40-invite-8d2f@example.net"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := foldRE.FindString(getOK(t, s, "/")); got != want {
-		t.Errorf("read threads left the fold:\n%s", got)
+	if got := fold(); !slices.Equal(got, want) {
+		t.Errorf("read threads left the fold: %+v", got)
 	}
 
-	// Every page has it.
-	s.PerPage = 3
-	listPages(t, s, "/", func(target, b string) {
-		if foldRE.FindString(b) != want {
-			t.Errorf("%s: no fold", target)
-		}
-	})
-	s.PerPage = PerPage
-
-	// A list with nothing has no row; with neither, no fold.
+	// A list with nothing has no entry; with neither, the fold is empty.
 	for id, l := range f.levels {
 		if l == attention.Never {
 			f.set("personal", id, attention.Later)
 		}
 	}
-	got := foldRE.FindString(getOK(t, s, "/"))
-	if strings.Contains(got, `data-fold="noise"`) || !strings.Contains(got, `<span class="who">The Weekend Reader, Bright Smile Dental, Dana Whitfield</span><span class="n"><span class="sr-only">, threads </span>4</span>`) {
-		t.Errorf("noise empty:\n%s", got)
+	if got := fold(); len(got) != 1 || got[0].View != "later" || got[0].Authors != "The Weekend Reader, Bright Smile Dental, Dana Whitfield" || got[0].Count != "4" {
+		t.Errorf("noise empty: %+v", got)
 	}
 	for id := range f.levels {
 		f.set("personal", id, attention.Today)
 	}
-	if b := getOK(t, s, "/"); strings.Contains(b, `class="fold"`) || !strings.Contains(b, "data-sections") {
-		t.Error("an empty Later and Noise drew a fold")
+	if got := fold(); len(got) != 0 {
+		t.Errorf("an empty Later and Noise: %+v", got)
+	}
+	if b := getOK(t, s, "/"); !strings.Contains(b, "data-sections") {
+		t.Error("no sections")
 	}
 }
 
-// An empty Inbox over full Later is the case the fold is for: drawn with
-// no rows, over the empty mark.
+// An empty Inbox over full Later: the page is the empty mark alone, and
+// Later's count is in the tube once a status says it, every thread.
 func TestInboxFoldEmpty(t *testing.T) {
 	env := testmail.Setup(t)
 	s := serverFor(t, env.Accounts[:1])
@@ -248,38 +240,40 @@ func TestInboxFoldEmpty(t *testing.T) {
 	if rs := rows(t, s, "/"); len(rs) != 0 || strings.Contains(body, `class="sec"`) {
 		t.Errorf("rows on an empty inbox: %q", keys(rs))
 	}
-	fold := foldRE.FindString(body)
-	if !strings.Contains(fold, `data-fold="later"`) || !strings.Contains(fold, `, threads </span>`+commas(len(ts))+`</span>`) || strings.Contains(fold, `data-fold="noise"`) {
-		t.Errorf("fold on an empty inbox:\n%s", fold)
+	if fold := s.listData(context.Background(), "inbox", inboxQuery, 0).fold; len(fold) != 1 || fold[0].View != "later" || fold[0].Count != commas(len(ts)) {
+		t.Errorf("fold on an empty inbox: %+v", fold)
 	}
-	if !strings.Contains(body, `class="empty-mark"`) {
-		t.Error("no empty mark")
+	if !strings.Contains(body, `class="empty-mark"`) || strings.Contains(body, `class="fold"`) || strings.Contains(body, `class="ct"`) {
+		t.Error("no empty mark, or a fold, or a count before any status")
+	}
+	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	want := fmt.Sprintf(`<span class="nm">Later</span><span class="ct"><span class="sr-only">, threads </span>%d</span></a>`, len(ts))
+	if b := getOK(t, s, "/"); !strings.Contains(b, want) {
+		t.Errorf("the tube has no Later count of %d", len(ts))
 	}
 }
 
 // Past the snapshot's bound a list holds what was sorted, and its count
-// says it is at least that.
+// says it is at least that: the snapshot's fold and the tube alike, `0+`
+// included.
 func TestInboxFoldBound(t *testing.T) {
 	s, _ := attnFixture(t)
 	defer func(b, c int) { snapBound, snapChunk = b, c }(snapBound, snapChunk)
 	snapBound, snapChunk = 4, 3
 	// personal's newest four end at the Weekend Reader: nothing at later,
 	// one at never.
-	fold := foldRE.FindString(getOK(t, s, "/"))
-	if strings.Contains(fold, `data-fold="later"`) || !strings.Contains(fold, `<span class="who">The Weekend Reader</span><span class="n"><span class="sr-only">, threads </span>1+</span>`) {
-		t.Errorf("fold past the bound:\n%s", fold)
+	want := []foldRow{{View: "noise", Name: "Noise", Href: "/noise", Authors: "The Weekend Reader", Count: "1", More: true}}
+	if fold := s.listData(context.Background(), "inbox", inboxQuery, 0).fold; !slices.Equal(fold, want) {
+		t.Errorf("fold past the bound: %+v", fold)
 	}
 	if n := len(rows(t, s, "/noise")); n != 1 {
 		t.Errorf("noise holds %d", n)
 	}
-}
-
-// Authors are the sender's text, escaped as a row's are.
-func TestInboxFoldEscaped(t *testing.T) {
-	s := newServer(t)
-	w := httptest.NewRecorder()
-	s.render(w, 200, "list", listPage{Sections: true, Fold: []foldRow{{View: "later", Name: "Later", Href: "/later", Key: "7", Authors: `<img src=x onerror=alert(1)>, "Q" & co`, Count: "1"}}})
-	if b := w.Body.String(); !strings.Contains(b, `<span class="who">&lt;img src=x onerror=alert(1)&gt;, &#34;Q&#34; &amp; co</span>`) {
-		t.Errorf("authors not escaped:\n%s", foldRE.FindString(b))
+	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	if d := s.pubStatus.last; d.LaterThreads == nil || *d.LaterThreads != 0 || !d.LaterMore {
+		t.Fatalf("status past the bound: %v %v", d.LaterThreads, d.LaterMore)
+	}
+	if b := getOK(t, s, "/"); !strings.Contains(b, `<span class="nm">Later</span><span class="ct"><span class="sr-only">, threads </span>0+</span></a>`) {
+		t.Error("the tube has no 0+ on Later")
 	}
 }

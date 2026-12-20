@@ -398,9 +398,11 @@ type upAccount struct {
 
 type upStatusDoc struct {
 	web.StatusDoc
-	Accounts   []upStatusAccount `json:"accounts"`
-	Attention  json.RawMessage   `json:"attention"`
-	NowSenders json.RawMessage   `json:"nowSenders"`
+	Accounts     []upStatusAccount `json:"accounts"`
+	Attention    json.RawMessage   `json:"attention"`
+	NowSenders   json.RawMessage   `json:"nowSenders"`
+	LaterThreads json.RawMessage   `json:"laterThreads"`
+	LaterMore    json.RawMessage   `json:"laterMore"`
 }
 
 type upStatusAccount struct {
@@ -663,6 +665,7 @@ func cleanStatus(s upStatusDoc, set map[string]bool) (web.StatusDoc, bool) {
 	if out.Attention = cleanCounts(s.Attention); out.Attention != nil {
 		out.NowSenders = cleanNames(s.NowSenders)
 	}
+	out.LaterThreads, out.LaterMore = cleanLater(s.LaterThreads, s.LaterMore)
 	now := time.Now()
 	for _, u := range s.Accounts {
 		a := u.StatusAccount
@@ -719,6 +722,26 @@ func attentionAdds(d web.StatusDoc) bool {
 		want.Never += a.Attention.Never
 	}
 	return want == *d.Attention
+}
+
+// cleanLater holds Later's count (laterThreads, laterMore) to shape
+// together: a plain integer from 0 to MaxAttention, and beside it
+// laterMore absent or exactly true. Anything else drops both, and nothing
+// else in the doc: the page then shows no count.
+func cleanLater(threads, more json.RawMessage) (*int, bool) {
+	if len(threads) == 0 {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(threads))
+	n, err := strictjson.Uint(dec, MaxAttention)
+	if err != nil || dec.More() {
+		return nil, false
+	}
+	if more != nil && string(more) != "true" {
+		return nil, false
+	}
+	c := int(n)
+	return &c, more != nil
 }
 
 // MaxPollEvery bounds an account's poll delay in seconds: the engine's

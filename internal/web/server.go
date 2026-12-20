@@ -302,10 +302,11 @@ type Page struct {
 	// Attention: some account has attention on, so the tube shows Later
 	// and Noise.
 	Attention bool
-	// LaterUnread is the Later station's count: the last status doc's
-	// attention.later, unread threads whose unread inbox mail is at later
-	// (0 without one). tube.js keeps it from hello and SSE `status`.
-	LaterUnread int
+	// LaterThreads and LaterMore are the Later station's count: the last
+	// status doc's laterThreads and laterMore (0 and false without them).
+	// tube.js keeps it from hello and SSE `status`.
+	LaterThreads int
+	LaterMore    bool
 	// Phone: the page is the phone listener's (docs/phone.md, "As built:
 	// step 3b"). It keeps the phone's own light and dark (app.css's, no
 	// desk theme), comes back from a suspension through resume.js, and
@@ -323,23 +324,27 @@ type NavLink struct {
 	// Attn: only while some account has attention on (Later, Noise).
 	Attn   bool
 	Active bool
-	// Unread is the station's count, drawn when above zero: Later's alone.
-	Unread int
+	// Count is the station's count, every thread it holds, drawn when
+	// above zero or with More (an inbox was past the snapshot's bound):
+	// Later's alone.
+	Count int
+	More  bool
 }
 
 // navViews is the tube top to bottom: the main line, then the bins below
-// the drop. Later and Noise came after the six and keep their own keys.
-// app.js VIEWS binds 1..8 to the same hrefs; tube.js STATIONS names their
-// order.
+// the drop. The keys are fixed: with attention off Later and Noise aren't
+// there and 2 and 3 do nothing (docs/inbox.md, 6). app.js VIEWS binds
+// 1..8 to the same hrefs and HELP lists them; tube.js STATIONS names
+// their order.
 var navViews = []NavLink{
 	{Key: "1", View: "inbox", Name: "Inbox", Href: "/"},
-	{Key: "2", View: "starred", Name: "Starred", Href: "/starred"},
-	{Key: "3", View: "sent", Name: "Sent", Href: "/sent"},
-	{Key: "4", View: "all", Name: "All", Href: "/all"},
-	{Key: "7", View: "later", Name: "Later", Href: "/later", Attn: true},
-	{Key: "8", View: "noise", Name: "Noise", Href: "/noise", Attn: true},
-	{Key: "5", View: "spam", Name: "Spam", Href: "/spam", Bin: true},
-	{Key: "6", View: "trash", Name: "Trash", Href: "/trash", Bin: true},
+	{Key: "2", View: "later", Name: "Later", Href: "/later", Attn: true},
+	{Key: "3", View: "noise", Name: "Noise", Href: "/noise", Attn: true},
+	{Key: "4", View: "starred", Name: "Starred", Href: "/starred"},
+	{Key: "5", View: "sent", Name: "Sent", Href: "/sent"},
+	{Key: "6", View: "all", Name: "All", Href: "/all"},
+	{Key: "7", View: "spam", Name: "Spam", Href: "/spam", Bin: true},
+	{Key: "8", View: "trash", Name: "Trash", Href: "/trash", Bin: true},
 }
 
 // Nav is the tube with the current view marked.
@@ -351,7 +356,7 @@ func (p Page) Nav() []NavLink {
 		}
 		l.Active = l.View == p.View
 		if l.View == "later" {
-			l.Unread = p.LaterUnread
+			l.Count, l.More = p.LaterThreads, p.LaterMore
 		}
 		out = append(out, l)
 	}
@@ -389,18 +394,21 @@ func (p Page) Here() NavLink {
 // client's origin, a phone's in the phone listener's.
 func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
 	_, phone := phoneOf(r)
-	return Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
-		Attention: s.attnAny(), LaterUnread: s.laterUnread(), Phone: phone}
+	p := Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
+		Attention: s.attnAny(), Phone: phone}
+	p.LaterThreads, p.LaterMore = s.laterCount()
+	return p
 }
 
-// laterUnread is the last status doc's attention.later, 0 without one.
-func (s *Server) laterUnread() int {
+// laterCount is the last status doc's laterThreads and laterMore: 0 and
+// false without a doc or without the field.
+func (s *Server) laterCount() (int, bool) {
 	s.pubStatus.mu.Lock()
 	defer s.pubStatus.mu.Unlock()
-	if d := s.pubStatus.last; d != nil && d.Attention != nil {
-		return d.Attention.Later
+	if d := s.pubStatus.last; d != nil && d.LaterThreads != nil {
+		return *d.LaterThreads, d.LaterMore
 	}
-	return 0
+	return 0, false
 }
 
 func (s *Server) render(w http.ResponseWriter, status int, page string, data any) {

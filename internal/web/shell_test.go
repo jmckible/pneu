@@ -129,7 +129,7 @@ func TestPhoneShell(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<a [^>]*href="([^"]*)"([^>]*)>`).FindAllStringSubmatch(body, -1) {
 		links = append(links, m[1]+m[2])
 	}
-	if !slices.Equal(links, []string{"/", "/", `/ aria-current="page"`, "/starred", "/sent", "/all", "/later", "/noise", "/spam", "/trash"}) {
+	if !slices.Equal(links, []string{"/", "/", `/ aria-current="page"`, "/later", "/noise", "/starred", "/sent", "/all", "/spam", "/trash"}) {
 		t.Errorf("the shell links %q", links)
 	}
 	for _, not := range []string{`class="ct"`, "unread,", "otification", "nstate"} {
