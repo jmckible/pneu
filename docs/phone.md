@@ -3115,7 +3115,12 @@ there already when it opens.
   `#ffffff`: `#e8e8e8` light, `#171717` dark. `TestLaunchColours`
   checks the four colours against phone-tokens.css, and the 160px and
   the 9% against app.css's `.empty-mark`, which nothing on the phone
-  overrides. (Until the phone took its own tokens the grounds were
+  overrides but its place. The page's top may be under the status bar
+  or below it (`default` status bar style, "The status bar and the safe
+  areas"), but its bottom is the screen's, so the phone's empty mark,
+  the online list's and the shell's, stands half the screen's height up
+  from the page's bottom: `--screen-h`, in phone-tokens.css by the same
+  device sizes the images are chosen by (`TestLaunchScreens`). (Until the phone took its own tokens the grounds were
   app.css's fallbacks, `#fbfbfa` and `#16181c`; `v` covers the colours,
   so the change is a new URL.) The mark comes from base.html's `mark`
   template itself, read from the file: its two paths are absolute

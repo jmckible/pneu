@@ -1752,11 +1752,13 @@ body[data-phone] :is(a, button, summary, input, .row) { touch-action: manipulati
 body[data-phone] #tube,
 body[data-phone] #keybar .keys[data-for] { display: none; }
 body[data-phone] #panes { --tube-at: 0px; }
-/* The empty list's mark sits where the launch image drew it, centred on
-   the whole screen (launch.go), so the page takes over from the image
-   without the mark moving; it lies under whatever else the page shows
-   there (the fold's rows), and takes no tap. Its size and colour are the desk's (TestLaunchColours). */
-body[data-phone]:not(.split) .empty-mark { position: fixed; z-index: -1; inset: 0; pointer-events: none; }
+/* The empty list's mark sits where the launch image drew it, at the
+   screen's middle (launch.go; --screen-h, phone-tokens.css), so the page
+   takes over from the image without the mark moving; on a screen with no
+   launch image, at the page's. It lies under whatever else the page
+   shows there (the fold's rows), and takes no tap. Its size and colour
+   are the desk's (TestLaunchColours): 80px is half its side. */
+body[data-phone]:not(.split) .empty-mark { position: fixed; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; pointer-events: none; }
 
 body[data-phone] #bar {
   position: sticky;

@@ -412,3 +412,41 @@ func TestMarkPaths(t *testing.T) {
 		}
 	}
 }
+
+// The screen heights the empty mark stands by are the launch images':
+// phone-tokens.css sets --screen-h for each size launchSizes draws (by
+// width and height, at any scale), and nowhere else.
+func TestLaunchScreens(t *testing.T) {
+	b, err := assets.Static.ReadFile("static/phone-tokens.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := cssRules(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, z := range launchSizes {
+		want[fmt.Sprintf("@media (device-width: %dpx) and (device-height: %dpx) and (orientation: portrait)", z.W, z.H)] = strconv.Itoa(z.H) + "px"
+	}
+	got := map[string]string{}
+	for _, r := range rules {
+		h := r.last("--screen-h")
+		if h == "" {
+			continue
+		}
+		if r.sel != ":root[data-phone]" || want[r.at] == "" {
+			t.Errorf("--screen-h set in %q under %q", r.sel, r.at)
+			continue
+		}
+		if _, dup := got[r.at]; dup {
+			t.Errorf("--screen-h set twice under %q", r.at)
+		}
+		got[r.at] = h
+	}
+	for at, h := range want {
+		if got[at] != h {
+			t.Errorf("under %q --screen-h is %q, want %q", at, got[at], h)
+		}
+	}
+}

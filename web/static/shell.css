@@ -162,11 +162,12 @@ body[data-phone] #fold > a::after { content: ""; flex: none; width: 8px; height:
 body[data-phone] .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* With no rows: the fold, and the mark where the launch image drew it,
-   centred on the screen at the online list's size and colour
-   (app.css .empty-mark, TestLaunchColours), so a cold open into an empty
-   inbox doesn't move it. It lies under the fold and the foot. */
+   at the screen's middle (--screen-h, phone-tokens.css) at the online
+   list's size and colour (app.css .empty-mark, TestLaunchColours), so a
+   cold open into an empty inbox doesn't move it. It lies under the fold
+   and the foot. 80px is half its side. */
 body[data-phone] .empty-mark { display: none; }
-body[data-phone] main[data-empty] .empty-mark { display: block; position: fixed; z-index: -1; inset: 0; margin: auto; width: 160px; height: 160px; color: color-mix(in srgb, var(--fg) 9%, var(--bg)); pointer-events: none; }
+body[data-phone] main[data-empty] .empty-mark { display: block; position: fixed; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; width: 160px; height: 160px; color: color-mix(in srgb, var(--fg) 9%, var(--bg)); pointer-events: none; }
 
 /* The foot: erasing the copy, asked inline, and the online inbox. */
 body[data-phone] main > footer { margin: 40px 16px 0; text-align: center; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }

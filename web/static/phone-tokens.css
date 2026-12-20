@@ -111,6 +111,42 @@
   }
 }
 
+/* The screen's height, by the sizes the launch images are chosen by
+   (launch.go launchSizes, TestLaunchScreens). The page's bottom is the
+   screen's (viewport-fit=cover), but its top may be under the status bar
+   or below it, so the empty list's mark stands half this up from the
+   bottom, where the launch image drew it, either way. */
+@media (device-width: 375px) and (device-height: 667px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 667px; }
+}
+@media (device-width: 375px) and (device-height: 812px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 812px; }
+}
+@media (device-width: 414px) and (device-height: 896px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 896px; }
+}
+@media (device-width: 390px) and (device-height: 844px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 844px; }
+}
+@media (device-width: 428px) and (device-height: 926px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 926px; }
+}
+@media (device-width: 393px) and (device-height: 852px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 852px; }
+}
+@media (device-width: 430px) and (device-height: 932px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 932px; }
+}
+@media (device-width: 402px) and (device-height: 874px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 874px; }
+}
+@media (device-width: 440px) and (device-height: 956px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 956px; }
+}
+@media (device-width: 420px) and (device-height: 912px) and (orientation: portrait) {
+  :root[data-phone] { --screen-h: 912px; }
+}
+
 /* WebKit sizes -apple-system-body by the Text Size setting (17px at the
    default); other engines don't know it and keep the 17px above. */
 @supports (font: -apple-system-body) {
