@@ -1214,3 +1214,60 @@ plugin with two more fields, no saved state keyed by a digit.
 
 Noise archiving itself after a while; the chooser's keys; the other
 online lists' chrome; the mailbox switcher.
+
+## As built: 6A, the server and the desk
+
+`navViews` and its mirrors (server.go, app.js `VIEWS` and `HELP`,
+tube.js `STATIONS` and `PATHS`), base.html's `station-count`,
+statusfile.go (`laterTally`), attention.go (`inboxSnap.later`),
+client/events.go (`cleanLater`), list.html and app.css (the fold out).
+No route, policy class or CSP changed; `web.Protocol` is still 2. Where
+the design left a choice open, or didn't meet the code, this is what was
+taken and why.
+
+- **Asking by view.** app.js keeps a second table, `ATTN_VIEWS` (`/later`
+  and `/noise`), and finds a key by its view with `keyOf`; `goView`, the
+  help overlay's rows, its `m` and `A` lines, `stationsMoved` on hello
+  and both `setCount` calls ask through them. `TestTubeMirrors` now also
+  holds `ATTN_VIEWS` to `navViews`' `Attn` and every key to the global
+  map and `ANYWHERE` (a list, a thread and compose alike), and
+  `TestHelpViews` holds the help overlay's Views rows to the table, in
+  order, each starting with its station's name. That is why row `6`
+  reads "All (all mail but spam and trash)" where it said "Archive": the
+  overlay named the station something the tube doesn't.
+- **The tally is a stable snapshot's.** `laterTally` reads the inbox
+  snapshot through the same `scan` the lists use, on its own deadline
+  after the unread tally's, and takes its count only when the flight
+  held still, as the unread tally does: an unsettled scan leaves
+  `laterThreads` out rather than publish a moment that wasn't one. The
+  lists still take an unsettled snapshot, as before. A status write now
+  reads two scans per sorted account the first time after a change (the
+  scan-count tests say 4 where they said 3 when the mail moves twice),
+  and none when the Inbox page has already read the same snapshot.
+- **The number.** Plain digits, as the tube's count always was, not the
+  snapshot fold's `1,234`; `laterThreads` and the client's bound for it
+  are `MaxAttention`, the attention counts' and tube.js's `MAX_COUNT`.
+  `laterMore: false` is malformed: the server leaves the field out when
+  false, so the client drops the pair on it, as on anything else.
+  `tube.laterCount` returns `{n, more}`, or null with no doc (a client
+  before its first status), which leaves the count as it is.
+- **The phone's online sheet** draws its Later row with the same
+  `station-count` template the tube does, so it reads `, threads N` and
+  `N+` until piece B gives it its own look. The online Inbox has no fold
+  and nothing in its place yet. The shell is untouched: `#fold`, its
+  drawing and its CSS stay for B, and only the order of its views sheet
+  moved with `navViews`.
+- **What goes.** `listPage.Fold` (nothing else rendered from it) and
+  `foldRow.Key` (only the fold's `<kbd>` read it). The fold tests now
+  read `listData`'s fold, which is the snapshot's, and assert no page
+  draws one; `comparePage` holds the snapshot's fold to the lists it
+  counts and Later's to the status's `laterThreads`.
+- **Keys in a browser.** The hostile harness can't follow a navigation
+  out of its srcdoc frames, so that each digit goes where the tube says
+  is held by the Go tests above. The new `page-later-count` case drives
+  the rest on the shipping scripts in both engines: hello and `status`
+  setting, keeping, adding and losing the `+`, clearing at zero and on a
+  status without the field, a hostile value drawn as nothing, a hello
+  without a status leaving it, no other station counted, the help
+  overlay with attention on and off, and `2` and `3` doing nothing with
+  attention off. The `hello-stations` case looks for Later by its href.

@@ -194,10 +194,11 @@ A message that isn't final goes to the model when the account has one
 - A sorted account's `tag:inbox` is read whole, each thread with its
   level, into a snapshot kept until the database or the account's
   verdicts change; the three lists page through it (As built, L1).
-- Stations: `7` Later and `8` Noise, on the main line after All. The six
-  existing keys keep their numbers. Later carries its unread count (the
-  bar's `attention.later`), kept current by the `status` event; Noise
-  none.
+- Stations: `2` Later and `3` Noise, on the main line under Inbox
+  (docs/inbox.md, 6; until then `7` and `8` after All, the six existing
+  keys keeping their numbers). Later carries every thread it holds (the
+  status's `laterThreads`, until 6 the bar's unread `attention.later`),
+  kept current by the `status` event; Noise none.
 - Archive, trash, spam, star and unread act in Later and Noise as in Inbox.
 
 ## Correction (A6)
@@ -551,8 +552,9 @@ code, this is what was taken and why.
   "rules, then your own program", never the program's path: the line is
   built from enums alone, as Push's is. A health change sends the
   `account` event itself (L3).
-- **Keys** `7` and `8` and their `?` rows exist only where the tube has
-  the stations; a page without them ignores the keys.
+- **Keys** `7` and `8` (since docs/inbox.md 6, `2` and `3`) and their
+  `?` rows exist only where the tube has the stations; a page without
+  them ignores the keys.
 
 ### Review fixes (L1…)
 
@@ -1045,7 +1047,8 @@ and why.
   widget's existing accent; `today` alone draws the count in the bar's
   foreground, as before attention the idle mark was. Minimal shows the
   mark whenever the count is above zero, in the same colours.
-- **The Later count** is the status doc's `attention.later`: unread
+- **The Later count** (until docs/inbox.md 6, which made it every thread
+  Later holds, `laterThreads`) was the status doc's `attention.later`: unread
   threads whose highest unread inbox message is at `later`, the bar's own
   tally, not a count of Later's rows. The two differ only for a thread
   whose read message is `today` and whose unread reply is `later`: it

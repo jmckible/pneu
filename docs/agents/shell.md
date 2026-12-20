@@ -37,12 +37,18 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   first names of threads at `now`), which make the widget's number
   `attention.now` plus `attention.today`, in the accent colour only while
   `now` is above zero (status.js `hot`; the widget takes `attention` only
-  whole, four bounded counts adding up to `unread`), and the Later
-  station's count `attention.later`. A sorted account's `unread` is its tally's, so the
-  four always add up to it; a tally that is late or never holds still
-  leaves `attention` and `nowSenders` out, every account's too. The
-  tally, like a sorted inbox, is one scan cached per account by notmuch
-  `Revision` and that account's verdict generation (`Snapshot.Gen`). The server rewrites it at startup, after every
+  whole, four bounded counts adding up to `unread`). A sorted account's
+  `unread` is its tally's, so the four always add up to it; a tally that
+  is late or never holds still leaves `attention` and `nowSenders` out,
+  every account's too. Beside them, `laterThreads` (every thread in
+  Later, read or not: the Later station's count, docs/inbox.md 6) and
+  `laterMore` (only `true`, only beside it: an inbox past the snapshot's
+  bound), counted from each sorted account's inbox snapshot; left out
+  with no account sorted or a snapshot late or never still, and never
+  holding back or failing the unread counts. The widget ignores both,
+  and a client's own status.json doesn't carry them. The tally, like a
+  sorted inbox, is one scan cached per account by notmuch `Revision` and
+  that account's verdict generation (`Snapshot.Gen`). The server rewrites it at startup, after every
   sync or push, 500ms after a burst of tag writes, every 5 minutes, and with
   `running:false` on a clean stop; the widget calls it stale at 20 minutes.
   Each rewrite is also SSE `status` (the same doc), and `/events`' hello

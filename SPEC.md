@@ -21,17 +21,22 @@ them here if they're wrong.
   its right; narrow, the page scrolls and the strip and the tube stay put.
   - *The tube, top to bottom.* pneu's mark (18px; the sync status, below),
     then the stations down a 1px vertical line: the search station `/`,
-    then `1` Inbox, `2` Starred, `3` Sent, `4` All (Gmail's All Mail:
-    everything but spam and trash; `/all`), then, only while some account
-    has attention on (docs/attention.md), `7` Later and `8` Noise, then a
-    dashed stretch of the line (the drop, 22px of extra room), then `5`
-    Spam and `6` Trash in a slightly dimmer label colour. Each station has a 5px dot on the line;
+    then `1` Inbox, then, only while some account has attention on
+    (docs/attention.md), `2` Later and `3` Noise, then `4` Starred, `5`
+    Sent, `6` All (Gmail's All Mail: everything but spam and trash;
+    `/all`), then a dashed stretch of the line (the drop, 22px of extra
+    room), then `7` Spam and `8` Trash in a slightly dimmer label colour.
+    The keys are fixed (docs/inbox.md, 6): with attention off the tube
+    reads 1, 4, 5, 6, 7, 8. Each station has a 5px dot on the line;
     its key number is a superscript fused to the name (btop-style), muted,
     the accent on the active station, and all of them accent while the
     tube is hovered. Every station's name is also its `title`. No counts,
-    but Later's: its unread threads (the bar's `attention.later`), small
-    and muted after the name, gone at zero and in the folded tube, kept
-    current by SSE `status`.
+    but Later's: every thread it holds, read or not (the status's
+    `laterThreads`), small and muted after the name, `N+` when an inbox
+    was past the snapshot's bound (`laterMore`; `0+` included), gone at
+    zero, in the folded tube and when the status has no `laterThreads`,
+    spoken as `, threads N`, kept current by SSE `status`. Noise has no
+    number anywhere.
     Pushed to the bottom, under a rule, the foot: the sync status's words
     (below). A window too short for the stations (or a high zoom) scrolls
     them, scrollbar hidden, the mark and the foot staying put; the lit
@@ -152,9 +157,11 @@ them here if they're wrong.
 - **Keyboard-first.** A cursor row is always present in index views and is
   the primary visual state. Mouse works everywhere but nothing is mouse-only.
 - **Keys (HEY navigation, Gmail actions).**
-  Views: `1` Inbox · `2` Starred · `3` Sent · `4` All · `5` Spam · `6` Trash
-  · `7` Later · `8` Noise (these two only while their stations are on the
-  tube; otherwise the keys do nothing and `?` leaves them out).
+  Views: `1` Inbox · `2` Later · `3` Noise · `4` Starred · `5` Sent · `6`
+  All · `7` Spam · `8` Trash (Later and Noise only while their stations
+  are on the tube; otherwise `2` and `3` do nothing and `?` leaves them
+  out). The attention chooser's `1` to `4` (Now, Today, Later, Never)
+  are ordinals in its own list and don't match these.
   Move: `j/k` (or `↓/↑`) rows (list) or scroll three lines (thread) · `g/G` first
   and last row · `>`/`<` older and newer page (`<` lands on the last row) ·
   `n/p` messages · `Space`/`Shift+Space` page the thread · `Enter`/`o` open
@@ -475,11 +482,9 @@ attention Later and Noise. Same template, different query. Paginated
   is cut, so a `now` thread is on the first page however old. Each
   section on a page has a header, an `<li>` that isn't a row (its icon
   and name, no count), which keys, the cursor and the pager never see.
-  Under every Inbox page, outside the rows and drawn on an empty one too,
-  Later and Noise are folded: a link each, while it holds anything, with
-  its icon, the first authors of its newest three threads, every thread
-  it holds, read or not (`N+` when an inbox was over the bound), and on
-  the desk its key. After an archive, an undo or a correction, done or
+  Nothing is drawn under the rows (docs/inbox.md, 6: the fold went):
+  Later is reached by its station and its key, and its count is the
+  station's. After an archive, an undo or a correction, done or
   put back, a sectioned Inbox fetches its list again in place, in every
   layout and on the phone, never reloading (the URL, the toast and its
   Undo, an open or maximized pane stay), once writes, keys and a finger
@@ -487,7 +492,7 @@ attention Later and Noise. Same template, different query. Paginated
   its slot. The plain list patches itself as before. On any list, a row
   whose write failed goes back only into the list and render it left; a
   list paged or fetched since is fetched again instead. The Later station
-  keeps its unread count.
+  keeps its count.
   What puts mail at a level is docs/attention.md "Deciding"; for
   GitHub's notices (docs/inbox.md, 1): an event with no words of its own
   (merged, closed, reopened, assigned, unassigned) is Noise, a bot's
