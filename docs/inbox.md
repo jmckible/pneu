@@ -1021,32 +1021,54 @@ last look (Later is still mail to look at, so its total is the number).
 ### The desk
 
 - **Keys.** `navViews` is the one table (server.go); its mirrors
-  (`VIEWS` in app.js, `STATIONS` and `PATHS` in tube.js, the help
-  overlay's rows) follow it, held by `TestTubeMirrors`. The keys are
-  fixed: with attention off the tube reads 1, 4, 5, 6, 7, 8 and `2` and
-  `3` do nothing, as `7` and `8` did nothing before. Keys that moved with
-  the mail would be worse than a gap.
-- **Whether attention is on** was read off the page as "is there a
-  station 7" (`hasStation('7')`, in the help overlay's rows, the `m` and
-  `A` gates, `stationsMoved` on hello, and `goView`'s `>= '7'`). 7 is now
-  Spam, which is always there, so each of those asks for Later's station
-  by its view, not by a digit that can move again. Left as it is, the
-  hello check would see stations on every page and reload it.
+  (`VIEWS` in app.js, `STATIONS` and `PATHS` in tube.js) follow it, held
+  by `TestTubeMirrors`, and the help overlay's rows are held to it by a
+  test of their own, which they weren't. The keys are fixed: with
+  attention off the tube reads 1, 4, 5, 6, 7, 8 and `2` and `3` do
+  nothing, as `7` and `8` did nothing before. Keys that moved with the
+  mail would be worse than a gap.
+- **Nothing finds Later by its digit.** Whether attention is on was read
+  off the page as "is there a station 7" (the help overlay's rows and its
+  `m` and `A` lines, `stationsMoved` on hello, `goView`'s `>= '7'`), and
+  the count was set on station 7 (`tube.setCount('7', …)`, on hello and
+  on `status`). 7 is now Spam, which is always there: left alone, hello
+  would see stations on every page and reload it, and Later's count
+  would land on Spam. Each asks for Later's station by its view. The
+  hostile harness's hello case assumes station 7 as well.
 - **The count** after Later's name is small and muted as now, gone at
   zero and in the folded tube, `N+` when an inbox was past the snapshot's
-  bound. Nothing else about the station changes, and Noise draws none.
+  bound (`0+` included). Its spoken label is `, threads N`, as the
+  fold's was, not `unread`. Nothing else about the station changes, and
+  Noise draws none.
 - **Where the number comes from.** Two new fields at the top of the
-  status document, `laterThreads` (a count) and `laterMore` (true when a
-  sorted inbox was past the bound; left out otherwise), tallied in
-  `statusSnapshot` from the inbox snapshots `fold` already counts, so the
-  page and the status agree. `attention` keeps exactly its four unread
-  counts: the bar plugin checks their sum, and a client's `cleanCounts`
-  refuses a fifth key. The render takes the last published status, as
-  `laterUnread` does, never a scan of its own. SSE `status` keeps the
-  tube current, about half a second after a write. `cleanStatus` passes
-  the two fields, held to shape; a client older than this drops them and
-  its tube then keeps the number it was rendered with, so a status with
-  no `laterThreads` changes nothing on the page.
+  status document: `laterThreads`, a count, there (0 included) whenever
+  some account is sorted and the tally was made, and `laterMore`, true
+  when a sorted inbox was past the bound, only beside `laterThreads` and
+  left out when false. With no account sorted, or a tally that couldn't
+  be made, both are left out and the unread counts are published as
+  ever: the tally never holds them back or fails them. The tally is a
+  number kept beside each account's inbox snapshot, counted when the
+  snapshot is read and good for as long as it is, so a status write
+  costs a scan only when the Inbox page's next read would have cost the
+  same one. `fold()` is not what counts it: that sorts threads and
+  builds author names. `attention` keeps exactly its four unread counts:
+  the bar plugin checks their sum, and a client's `cleanCounts` refuses a
+  fifth key.
+- **A status says all there is.** A document with no `laterThreads`
+  means no count, and the page takes it off: one rule for the render
+  (which reads the last published status, as `laterUnread` did, never a
+  scan of its own), for hello and for `status`. SSE `status` keeps the
+  tube current after a write, once the status's debounce has run.
+- **The link.** `web.Protocol` stays 2: the fields only add, as
+  `/img` and the outbox routes did. A client's `upStatusDoc` reads the
+  pair as optional raw fields and `cleanStatus` passes them, held to
+  shape together (a count within the bound, `laterMore` only `true` and
+  only beside a count); a malformed pair is dropped by itself and never
+  costs the hello its unread counts. A client older than this drops
+  both, so its Later station shows no count until it is updated: the
+  rendered number goes at its first hello. The client's own status.json
+  (`StatusV2`, its bar's) doesn't carry them; the server's file does,
+  being the same document as its stream's, and the bar ignores them.
 - **Nothing reads `attention.later` for the tube** after this. It stays
   in the status document for the bar.
 - **The chooser's digits** (`m`, then `1` to `4` for Now, Today, Later,
@@ -1056,44 +1078,102 @@ last look (Later is still mail to look at, so its total is the number).
 
 ### The phone
 
-- **The snapshot keeps `fold`**, same keys, same version. The shell's
-  validator takes exactly the keys it knows and refuses the whole
-  document otherwise, in both directions (an old cached shell against a
-  new server, a new shell against an old server), so the field stays and
-  only its drawing goes. The shell reads Later's count from it.
+- **The snapshot keeps `fold`**, same keys, same version, same
+  validation. The shell's validator takes exactly the keys it knows and
+  refuses the whole document otherwise, in both directions (an old
+  cached shell against a new server, a new shell against an old server),
+  so the field stays whole on the wire and only its drawing goes. The
+  shell reads Later's entry from it, found by its view (a fold of Noise
+  alone is valid). A shell cached from before this still draws the card
+  until its worker updates.
 - **The control.** Where the views button floats, a capsule of two
   halves at one fixed width. The left half is a menu glyph and opens the
   views. The right half goes to Later: its clock and its count in the
-  accent while Later holds anything, the clock alone in `--l3` when it is
-  empty, and still a way in. Past 999 it says `999+`. The width is sized
-  for that and never changes, so nothing moves when mail arrives. Each
-  half is a target of its own at the row's height. With no sections (no
-  account sorted) there is no right half and the control is the views
-  button as before.
-- **It leaves by `move()`**, as every way off the shell does
-  (docs/agents/phone.md); the right half is not a second way out. Each
-  half that has glass has a view-transition name of its own.
+  accent while Later holds anything (`more` counts as holding), the
+  clock alone in `--l3` when it is empty, and still a way in. The count
+  is the fold's, as a number: past 999 it says `999+`, and with `more`
+  it says `N+`. The width is sized for `999+` and never changes, so
+  nothing moves when mail arrives or the snapshot lands late. Each half
+  is a target of its own at the row's height, with its own accessible
+  name (`Views`; `Later, N threads`). With no sections (no account
+  sorted), with no snapshot, and after Erase or a retire, there is no
+  right half and the control is the views button alone.
+- **The count is set where rows are adopted** (`swap`), with them, and
+  cleared with them. Not in `render`: that also runs to try a snapshot
+  that isn't adopted yet, and would show a newer count over rows a
+  finger or a sheet still holds. `swap` no longer needs a fold element
+  to exist.
+- **It leaves by `move()`**: the right half calls the same
+  `visit('/later', …)` a sheet's link does, through `go`, with the
+  gesture and offline handling that path has (docs/agents/phone.md
+  "Every way off the page"). Each surface that has glass has a
+  view-transition name of its own, the same in shell.css and app.css.
 - **Search gives up its word** where the capsule is too narrow to hold
-  it whole (a 375 pt screen); the magnifier stays. Never clipped.
-- **The count is the snapshot's**, drawn as text. It does not follow a
-  mark made on the shell until the next snapshot lands; the shell checks
-  in after a run of view events, which is soon enough for a number that
-  says roughly how much.
-- **The shell's document stays mail-free.** The count is written at run
-  time from the snapshot; shell.html carries none, and stays the same
-  bytes for every phone.
-- **On Later and on Noise** (the online pages, whose chrome is still the
-  top bar) the same capsule floats in the same place: the menu glyph,
-  which opens that page's sheet, and the Inbox tray, which goes home
-  (`homeURL`: the shell once the tab has seen it). So the thumb's trip to
-  Later and back is one spot. No other list gets it.
+  it whole (a 375 pt screen); the magnifier stays and the button keeps
+  its accessible name. Never clipped. Its left edge follows the
+  capsule's fixed width.
+- **The count does not follow a mark made on the shell** until the next
+  snapshot is adopted; the shell checks in after a run of view events,
+  which is soon enough for a number that says roughly how much.
+- **The shell's document stays mail-free** and the same bytes for every
+  phone: shell.html carries the empty targets and no count, and the
+  scripts fill them as text. docs/agents/phone.md's "no counts" in the
+  shell's sheet becomes "none in the document; Later's, from the
+  snapshot, as text at run time". `buildShell`'s page has `Phone` false,
+  so the shell's markup can't sit under a shared `{{if .Phone}}`.
+- **The online pages** (their chrome is still the top bar) get the same
+  capsule in the same place on three views, chosen by the page's view
+  and drawn on an empty list too. On Inbox: the menu glyph and Later
+  with its count, so the online Inbox is one tap from Later as the
+  shell's is. On Later and on Noise: the menu glyph and the Inbox tray,
+  which goes home (`homeURL`: the shell once the tab has seen it). So
+  the thumb's trip to Later and back is one spot. The menu half opens
+  that page's sheet by the opener the bar's views button uses, with its
+  focus behaviour. No other list gets the capsule. It sits clear of
+  `#write`, the toast and the safe areas, and hides under a sheet as the
+  shell's controls do.
 - **The sheet** lists the views in the tube's order, so Later and Noise
-  come directly under Inbox, in a group of their own with it. Later's row
-  ends in its count, in `--l2`; in the shell that is the snapshot's, on
-  an online page the status's at render. Noise's row is bare. No sender
-  names there: Later's own rows and their why-lines are one tap on.
+  come directly under Inbox and those three are a group, with a break
+  before Starred that the template writes (reordering `navViews` alone
+  gives none). With attention off, or in the shell with no sections,
+  Later and Noise aren't there and Inbox heads the one group it always
+  did. Later's row ends in its count, in `--l2`, uncapped; Noise's row
+  is bare. No sender names there: Later's own rows and their why-lines
+  are one tap on.
+- **Online counts follow the status**, the capsule's and the sheet's:
+  rendered from the last published status and set again on hello and on
+  `status` by the one function that sets the tube's, so an Archive all
+  or an undo that refreshes the list in place doesn't leave them stale.
 - Phone markup and CSS stay under `{{if .Phone}}` and
   `body[data-phone]`.
+
+### Tests the pieces owe
+
+A: all eight keys go where the tube says, attention on and off, from a
+list, a thread and compose; `2` and `3` do nothing with attention off;
+hello with attention on and off reloads nothing it shouldn't, through
+the client daemon too; the count lands on Later, clears at zero and on
+a status without the field, keeps its `+`, and loses it; the file, SSE
+and hello carry the same pair; `cleanStatus` on a good pair, a malformed
+one, an out-of-range one and none, the unread counts surviving each; the
+bar plugin's tests with the two fields present; the scan-count tests
+(`attention_test.go`) with the tally in; the snapshot still carries
+`fold` whole with nothing rendering it; the goldens
+(`-update-lists`, `-update-compose`) and harness pages
+(`-update-harness`) regenerated and read, and the hostile corpus run in
+both engines because they moved.
+
+B: the control with a count, empty, `more`, past 999, with no sections,
+before any snapshot, after Erase, a retire and a failed refresh, on
+rows held in memory only, and under a held finger while a newer
+snapshot waits; the right half leaving by `move()` and nothing else;
+the glass and transition-name pins for each surface; the shell's exact
+markup, button and link counts and its text-only writes; an old
+snapshot shape still refused; no author drawn from `fold` (the hostile
+case that asserted the names were text now asserts they aren't drawn);
+375 pt, a larger Text Size and both inset directions for the row; the
+online capsule on Inbox, Later and Noise, empty lists included, and on
+no other view.
 
 ### What goes
 
@@ -1110,11 +1190,25 @@ Two pieces. **A**, the server and the desk: the keys, the fold out of
 list.html, the status fields, the tube's count, `cleanStatus`, the
 goldens and harness pages, SPEC.md, docs/attention.md and
 docs/agents/shell.md. **B**, the phone, on A: the shell's control and
-sheet, the capsule on Later and Noise, docs/agents/phone.md and
-docs/phone-local.md. A changes `navViews`, so the order of
+sheet, the capsule on the online Inbox, Later and Noise,
+docs/agents/phone.md and docs/phone-local.md. A changes `navViews`, so the order of
 `phone-stations` and the shell's bytes move with it; A keeps the phone's
 tests passing and B does the rest. Each piece: a fresh implementer, the
 checks its change can affect, one review after.
+
+### The design review
+
+Codex, 2026-12-20, one pass, fifteen findings, all taken. The ones that
+changed the text: the count was set on station 7 by digit, in two
+places the first draft missed; the tally is a number kept beside the
+inbox snapshot, not a call to `fold()`; a status with no `laterThreads`
+means no count, where the draft kept the old one and could have shown a
+stale number; `web.Protocol` stays 2 and the draft hadn't said so;
+`swap` dereferenced the fold element, and a count set in `render` would
+have run ahead of held rows; the online Inbox had lost its one tap to
+Later; the sheet's grouping needed a break the template writes. Found
+sound: the snapshot's version and keys in both directions, the bar
+plugin with two more fields, no saved state keyed by a digit.
 
 ### Not here
 
