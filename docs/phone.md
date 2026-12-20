@@ -1683,7 +1683,10 @@ but its text is white, which on the light theme's band would vanish.
 appearance), and the page is safe either way it is laid out: if iOS
 keeps the page below the bar, `env(safe-area-inset-top)` is 0 and
 nothing moves; if it draws the page under the bar, as the owner saw, the
-inset is the bar's height and the band fills it.
+inset is the bar's height and the band fills it. On a cold launch of the
+Home Screen app (iOS 26, 2026-12-20) the page starts below the bar: the
+empty mark centred on the page sat lower than the launch image's, and
+measured from the page's bottom it lines up ("As built: launch").
 
 None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
 bar or its glass. Chromium's inset emulation
