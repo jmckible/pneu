@@ -102,12 +102,14 @@ type scanned struct {
 }
 
 // flight is one scan in progress; done closes when val, stable and err
-// are set.
+// are set, and with stable, rev and gen, the moment val is of.
 type flight struct {
 	done   chan struct{}
 	val    any
 	stable bool
 	err    error
+	rev    string
+	gen    uint64
 }
 
 type scans struct {
@@ -115,8 +117,10 @@ type scans struct {
 	done   map[scanKey]scanned
 	flying map[scanKey]*flight
 	runs   atomic.Int64 // scans run, for tests
-	// afterRead runs after each scan's read, before its check; tests only.
+	// afterRead runs after each scan's read, before its check; joined,
+	// when a request joins a flight it didn't start. Tests only.
 	afterRead func(scanKey)
+	joined    func(scanKey)
 }
 
 // scan is the account's kind of scan: the cached one if the revision and
@@ -124,35 +128,50 @@ type scans struct {
 // asking meanwhile. A waiter leaving (ctx) doesn't cancel the flight.
 // stable: the database and the verdicts were the same after the scan as
 // before it, so the result is one moment's (and cached); a flight that
-// kept seeing them move returns its last result unstable.
+// kept seeing them move returns its last result unstable. A flight joined
+// may have held still at a moment before this request's own revision or
+// generation (a verdict written as it ended): that result isn't this
+// request's, and it asks again, at most snapTries times, then has it
+// unstable.
 func (s *Server) scan(ctx context.Context, a notmuch.Account, kind scanKind) (any, bool, error) {
 	key := scanKey{a.Name, kind}
-	gen := s.Attention.Snapshot(a.Name).Gen
-	if rev, err := a.Revision(ctx); err == nil {
+	var f *flight
+	for range snapTries {
+		gen := s.Attention.Snapshot(a.Name).Gen
+		rev, revErr := a.Revision(ctx)
+		if revErr == nil {
+			s.scans.mu.Lock()
+			c, ok := s.scans.done[key]
+			s.scans.mu.Unlock()
+			if ok && c.rev == rev && c.gen == gen {
+				return c.val, true, nil
+			}
+		}
 		s.scans.mu.Lock()
-		c, ok := s.scans.done[key]
+		f = s.scans.flying[key]
+		joined := f != nil
+		if f == nil {
+			f = &flight{done: make(chan struct{})}
+			if s.scans.flying == nil {
+				s.scans.flying = map[scanKey]*flight{}
+			}
+			s.scans.flying[key] = f
+			go s.fly(a, kind, f)
+		}
 		s.scans.mu.Unlock()
-		if ok && c.rev == rev && c.gen == gen {
-			return c.val, true, nil
+		if joined && s.scans.joined != nil {
+			s.scans.joined(key)
+		}
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+		if f.err != nil || !f.stable || f.gen == gen && (revErr != nil || f.rev == rev) {
+			return f.val, f.stable, f.err
 		}
 	}
-	s.scans.mu.Lock()
-	f := s.scans.flying[key]
-	if f == nil {
-		f = &flight{done: make(chan struct{})}
-		if s.scans.flying == nil {
-			s.scans.flying = map[scanKey]*flight{}
-		}
-		s.scans.flying[key] = f
-		go s.fly(a, kind, f)
-	}
-	s.scans.mu.Unlock()
-	select {
-	case <-f.done:
-		return f.val, f.stable, f.err
-	case <-ctx.Done():
-		return nil, false, ctx.Err()
-	}
+	return f.val, false, nil
 }
 
 func (s *Server) fly(a notmuch.Account, kind scanKind, f *flight) {
@@ -184,7 +203,7 @@ func (s *Server) fly(a notmuch.Account, kind scanKind, f *flight) {
 		after := s.Attention.Snapshot(a.Name)
 		if rev2, err := a.Revision(ctx); err == nil && rev2 == rev && after.Gen == snap.Gen && after.Sorted == snap.Sorted {
 			// An unsorted snapshot has no verdicts to read: never kept.
-			f.stable = snap.Sorted
+			f.stable, f.rev, f.gen = snap.Sorted, rev, snap.Gen
 			if f.stable {
 				s.scans.mu.Lock()
 				if s.scans.done == nil {
@@ -207,13 +226,15 @@ func (s *Server) fly(a notmuch.Account, kind scanKind, f *flight) {
 
 // inboxSnap is an account's inbox, newest first, each thread with its
 // level: the highest among its inbox messages (the search's matched ids),
-// an unjudged one counting as today. cut, when the inbox is over
-// snapBound, is the date of the oldest thread kept: older mail isn't
-// sorted, and none of the three lists shows it. later is how many of
-// threads are at later: the status's laterThreads.
+// an unjudged one counting as today. over: the inbox is over snapBound,
+// and cut is then the date of the oldest thread kept (0 for an undated
+// one, so only over says the inbox was cut): older mail isn't sorted, and
+// none of the three lists shows it. later is how many of threads are at
+// later: the status's laterThreads.
 type inboxSnap struct {
 	threads []notmuch.ThreadSummary
 	levels  []attention.Level
+	over    bool
 	cut     int64
 	later   int
 }
@@ -244,7 +265,7 @@ scan:
 		offset += len(ts)
 		if len(out.threads) > snapBound {
 			out.threads, out.levels = out.threads[:snapBound], out.levels[:snapBound]
-			out.cut = out.threads[snapBound-1].Timestamp
+			out.over, out.cut = true, out.threads[snapBound-1].Timestamp
 			log.Printf("attention %s: the inbox is over %d threads; older ones aren't sorted", a.Name, snapBound)
 			break scan
 		}
@@ -338,7 +359,7 @@ func (s *Server) fold(snaps map[string]*inboxSnap, selves map[string]self) []fol
 			if in == nil {
 				continue
 			}
-			more = more || in.cut > 0
+			more = more || in.over
 			for _, l := range in.levels {
 				if l == f.level {
 					n++

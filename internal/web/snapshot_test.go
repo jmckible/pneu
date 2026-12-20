@@ -125,6 +125,7 @@ func checkinSum(t *testing.T, s *Server) string {
 type pageItem struct {
 	attrs                    map[string]string
 	class, authors, subject  string
+	allAuthors               string // the tooltip's whole list, or authors
 	count                    int
 	sec                      string // the section it is under
 	foldName, foldWho, foldN string
@@ -134,6 +135,7 @@ var (
 	listItemRE    = regexp.MustCompile(`<li class="([^"]*)"([^>]*)>(.*?)</li>`)
 	liAttrRE      = regexp.MustCompile(`([a-z-]+)="([^"]*)"`)
 	authorsSpanRE = regexp.MustCompile(`<span class="authors"[^>]*>(.*?)</span>`)
+	authorsAllRE  = regexp.MustCompile(`<span class="authors" title="([^"]*)">`)
 	countSpanRE   = regexp.MustCompile(`<span class="count">([0-9]+)</span>`)
 	foldLinkRE    = regexp.MustCompile(`<a href="([^"]*)" data-fold="([^"]*)">.*?<span class="nm">(.*?)</span><span class="who">(.*?)</span><span class="n"><span class="sr-only">, threads </span>(.*?)</span>`)
 )
@@ -153,6 +155,10 @@ func pageRows(body string) (rows []pageItem, folds []pageItem) {
 		it := pageItem{attrs: attrs, class: m[1], sec: sec}
 		if a := authorsSpanRE.FindStringSubmatch(m[3]); a != nil {
 			it.authors = html.UnescapeString(a[1])
+		}
+		it.allAuthors = it.authors
+		if a := authorsAllRE.FindStringSubmatch(m[3]); a != nil {
+			it.allAuthors = html.UnescapeString(a[1])
 		}
 		if sm := subjectRE.FindStringSubmatch(m[3]); sm != nil {
 			it.subject = html.UnescapeString(sm[1])
@@ -238,32 +244,50 @@ func comparePage(t *testing.T, s *Server, page string, doc snapshotDoc) {
 		}
 	}
 	// The page draws no fold (docs/inbox.md, 6): the snapshot's is held
-	// to the lists it counts, and Later's to the status's count.
+	// whole to what the desk's Later and Noise pages show, in that order:
+	// each list with anything, its name, the first author of its newest
+	// three rows, every row it holds and whether it says some mail isn't
+	// sorted; and Later's count to the status's.
 	if len(folds) != 0 || strings.Contains(page, `class="fold"`) {
 		t.Errorf("the page draws a fold: %v", folds)
 	}
-	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
-	st := s.pubStatus.last
-	later := false
-	for _, d := range doc.Fold {
-		if d.Href != "/"+d.View || d.More {
-			t.Errorf("fold %+v", d)
+	var want []snapFold
+	for _, l := range []struct{ view, name string }{{"later", "Later"}, {"noise", "Noise"}} {
+		if !doc.Sections {
+			break
 		}
-		if n := len(rows(t, s, d.Href)); d.Count != commas(n) {
-			t.Errorf("fold %s counts %s, the list holds %d", d.View, d.Count, n)
+		var items []pageItem
+		more := false
+		listPages(t, s, "/"+l.view, func(_, body string) {
+			rs, _ := pageRows(body)
+			items = append(items, rs...)
+			more = more || strings.Contains(body, `class="note unsorted"`)
+		})
+		if len(items) == 0 {
+			continue
 		}
-		if d.View == "later" {
-			later = true
-			if st.LaterThreads == nil || commas(*st.LaterThreads) != d.Count {
-				t.Errorf("fold later %s, the status %v", d.Count, st.LaterThreads)
+		var names []string
+		for _, it := range items[:min(3, len(items))] {
+			if n, _, _ := strings.Cut(it.allAuthors, ", "); n != "" && !slices.Contains(names, n) {
+				names = append(names, n)
 			}
 		}
+		want = append(want, snapFold{View: l.view, Name: l.name, Href: "/" + l.view, Authors: strings.Join(names, ", "), Count: commas(len(items)), More: more})
 	}
-	if !later && doc.Sections && (st.LaterThreads == nil || *st.LaterThreads != 0) {
-		t.Errorf("no later in the fold, the status %v", st.LaterThreads)
+	if !slices.Equal(doc.Fold, want) {
+		t.Errorf("the snapshot's fold %+v, the lists %+v", doc.Fold, want)
 	}
-	if !doc.Sections && st.LaterThreads != nil {
+	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
+	st := s.pubStatus.last
+	switch {
+	case !doc.Sections && st.LaterThreads != nil:
 		t.Errorf("no sections, but the status counts later: %v", *st.LaterThreads)
+	case doc.Sections && len(want) > 0 && want[0].View == "later":
+		if st.LaterThreads == nil || commas(*st.LaterThreads) != want[0].Count || st.LaterMore != want[0].More {
+			t.Errorf("Later holds %s, the status %v", want[0].Count, st.LaterThreads)
+		}
+	case doc.Sections && (st.LaterThreads == nil || *st.LaterThreads != 0):
+		t.Errorf("Later holds nothing, the status %v", st.LaterThreads)
 	}
 	if doc.Sections != strings.Contains(page, " data-sections>") {
 		t.Errorf("sections %v", doc.Sections)

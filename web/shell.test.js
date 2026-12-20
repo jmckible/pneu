@@ -678,8 +678,9 @@ test.afterEach(() => {
 // template holds.
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', fold: 'nav', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
   'to-views': 'button', 'to-find': 'button', resync: 'button', 'to-compose': 'button', pull: 'div' };
-// The views sheet's links, the first the one the page is on.
-const STATIONS = ['/', '/starred', '/sent', '/all', '/later', '/noise', '/spam', '/trash'];
+// The views sheet's links in the tube's order, the first the one the page
+// is on.
+const STATIONS = ['/', '/later', '/noise', '/starred', '/sent', '/all', '/spam', '/trash'];
 const HIDDEN_IDS = ['list', 'note', 'erase', 'ask'];
 const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 'now', 'inbox', 'later', 'noise', 'attach', 'compose', 'reply', 'reply-all', 'send'];
 // The attributes the scripts may set, each with the values it may take:

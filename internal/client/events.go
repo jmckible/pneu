@@ -405,6 +405,57 @@ type upStatusDoc struct {
 	LaterMore    json.RawMessage   `json:"laterMore"`
 }
 
+// UnmarshalJSON reads the doc as encoding/json does, but takes Later's
+// pair only by exact key, each once (laterPair): what a page's own
+// property check would see in the same bytes.
+func (u *upStatusDoc) UnmarshalJSON(b []byte) error {
+	type doc upStatusDoc
+	var d doc
+	if err := json.Unmarshal(b, &d); err != nil {
+		return err
+	}
+	*u = upStatusDoc(d)
+	u.LaterThreads, u.LaterMore = laterPair(b)
+	return nil
+}
+
+// laterPair is the raw laterThreads and laterMore at the top of a status
+// doc, by token: each exactly that key and at most once, and no other key
+// that matches either but for case. Otherwise neither.
+func laterPair(b []byte) (threads, more json.RawMessage) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, nil
+	}
+	for dec.More() {
+		t, err := dec.Token()
+		key, ok := t.(string)
+		if err != nil || !ok {
+			return nil, nil
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, nil
+		}
+		var dst *json.RawMessage
+		switch {
+		case key == "laterThreads":
+			dst = &threads
+		case key == "laterMore":
+			dst = &more
+		case strings.EqualFold(key, "laterThreads") || strings.EqualFold(key, "laterMore"):
+			return nil, nil
+		default:
+			continue
+		}
+		if *dst != nil {
+			return nil, nil
+		}
+		*dst = raw
+	}
+	return threads, more
+}
+
 type upStatusAccount struct {
 	web.StatusAccount
 	Push      json.RawMessage `json:"push"`

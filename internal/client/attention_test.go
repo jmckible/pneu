@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -249,6 +250,15 @@ func TestCleanLater(t *testing.T) {
 		{"more a string", `,"laterThreads":3,"laterMore":"true"`, -1, false},
 		{"more null", `,"laterThreads":3,"laterMore":null`, -1, false},
 		{"more alone", `,"laterMore":true`, -1, false},
+		// The pair is exactly these keys, each once: what a page's own
+		// property check reads in the same bytes.
+		{"upper case", `,"LATERTHREADS":34,"laterMore":true`, -1, false},
+		{"lower case", `,"laterthreads":34`, -1, false},
+		{"more in another case", `,"laterThreads":34,"LaterMore":true`, -1, false},
+		{"a second count", `,"laterThreads":34,"laterThreads":35`, -1, false},
+		{"a second more", `,"laterThreads":34,"laterMore":true,"laterMore":true`, -1, false},
+		{"a cased twin", `,"laterThreads":34,"laterTHREADS":35`, -1, false},
+		{"elsewhere", `,"other":{"laterThreads":34}`, -1, false},
 	} {
 		var u upStatusDoc
 		if err := json.Unmarshal([]byte(head+tc.pair+`}`), &u); err != nil {
@@ -273,28 +283,32 @@ func TestCleanLater(t *testing.T) {
 
 // Over the wire: the pair reaches the page's hello and SSE status as the
 // server sent it; the client's own status.json (StatusV2, its bar's)
-// doesn't carry it.
+// doesn't carry it. The page subscribes before the server says anything,
+// so the status after the hello is a broadcast to a page already there.
 func TestStatusLater(t *testing.T) {
 	doc := `{"version":1,"updated":"x","running":true,"unread":7,"senders":[],` +
 		`"accounts":[{"name":"personal","unread":7,"state":"ready"}],"laterThreads":34,"laterMore":true}`
 	hello := strings.Replace(helloBlock(doc), `"status":`, `"stations":true,"status":`, 1)
-	r, _, _ := scriptRig(t, newScript(nil, hello, block("status", strings.Replace(doc, `"laterThreads":34`, `"laterThreads":35`, 1))))
+	release := make(chan struct{})
+	r, _, _ := scriptRig(t, newScript(release, hello, block("status", strings.Replace(doc, `"laterThreads":34,"laterMore":true`, `"laterThreads":35`, 1))))
+	p := r.page()
+	if h := p.until("hello", ownLinkUp); !bytes.Contains(h.data, []byte(`"epoch":""`)) {
+		t.Fatalf("a page's hello before the handshake: %s", h.data)
+	}
+	close(release)
+	h := p.handshaken()
+	if h.Status == nil || h.Status.LaterThreads == nil || *h.Status.LaterThreads != 34 || !h.Status.LaterMore || h.Status.Unread != 7 {
+		t.Fatalf("page hello's status %+v", h.Status)
+	}
+	var st web.StatusDoc
+	if err := json.Unmarshal(p.until("status", nil).data, &st); err != nil || st.LaterThreads == nil || *st.LaterThreads != 35 || st.LaterMore {
+		t.Errorf("SSE status %+v (%v)", st, err)
+	}
 	waitV2(t, r.status, "the status", func(d StatusV2) bool { return d.Unread == 7 })
 	_, raw := readV2(t, r.status)
 	for _, k := range []string{"laterThreads", "laterMore"} {
 		if _, ok := raw[k]; ok {
 			t.Errorf("status.json has %s", k)
-		}
-	}
-	p := r.page()
-	h := p.handshaken()
-	if h.Status == nil || h.Status.LaterThreads == nil || (*h.Status.LaterThreads != 34 && *h.Status.LaterThreads != 35) || !h.Status.LaterMore || h.Status.Unread != 7 {
-		t.Fatalf("page hello's status %+v", h.Status)
-	}
-	if *h.Status.LaterThreads == 34 {
-		var st web.StatusDoc
-		if err := json.Unmarshal(p.until("status", func(sseEvent) bool { return true }).data, &st); err != nil || st.LaterThreads == nil || *st.LaterThreads != 35 || !st.LaterMore {
-			t.Errorf("SSE status %+v (%v)", st, err)
 		}
 	}
 }

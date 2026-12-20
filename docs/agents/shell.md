@@ -43,12 +43,18 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   every account's too. Beside them, `laterThreads` (every thread in
   Later, read or not: the Later station's count, docs/inbox.md 6) and
   `laterMore` (only `true`, only beside it: an inbox past the snapshot's
-  bound), counted from each sorted account's inbox snapshot; left out
-  with no account sorted or a snapshot late or never still, and never
-  holding back or failing the unread counts. The widget ignores both,
-  and a client's own status.json doesn't carry them. The tally, like a
-  sorted inbox, is one scan cached per account by notmuch `Revision` and
-  that account's verdict generation (`Snapshot.Gen`). The server rewrites it at startup, after every
+  bound), counted from each sorted account's inbox snapshot, read beside
+  the rest of the write; left out with no account sorted or a snapshot
+  never still, and never holding back or failing the unread counts:
+  once the rest is in hand the write waits for the snapshots at most
+  `laterGrace` (a second), and one that misses it leaves the pair out
+  and, when it lands, asks for another write. The widget ignores both,
+  and a client's own status.json doesn't carry them. The unread tally
+  and the inbox snapshot are each one scan cached per account by
+  notmuch `Revision` and that account's verdict generation
+  (`Snapshot.Gen`), and a request joining a scan in flight takes its
+  result only at its own revision and generation; the inbox snapshot is
+  the lists' own, so a write reads it only when they haven't. The server rewrites it at startup, after every
   sync or push, 500ms after a burst of tag writes, every 5 minutes, and with
   `running:false` on a clean stop; the widget calls it stale at 20 minutes.
   Each rewrite is also SSE `status` (the same doc), and `/events`' hello

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -896,8 +897,8 @@ printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
 // published is one moment's: the four add up to the unread beside them. A
 // scan that never holds still publishes no attention at all, and an inbox
 // snapshot that never holds still no laterThreads. Each status write
-// reads the unread tally and the inbox snapshot (Later's count), one
-// scan each when nothing moves.
+// reads the unread tally and, beside it, the inbox snapshot (Later's
+// count), one scan each when nothing moves.
 func TestAttentionScanMoves(t *testing.T) {
 	s, f := attnFixture(t)
 	acct := s.byName["personal"]
@@ -910,19 +911,25 @@ func TestAttentionScanMoves(t *testing.T) {
 		},
 	}
 	var mu sync.Mutex
-	s.scans.afterRead = func(scanKey) {
+	scanned := map[scanKind]int{}
+	// The tally's reads move the mail; the inbox's, beside them, may see
+	// a move or not, and ends still all the same.
+	s.scans.afterRead = func(k scanKey) {
 		mu.Lock()
 		defer mu.Unlock()
-		if len(moves) > 0 {
+		scanned[k.kind]++
+		if k.kind == scanUnread && len(moves) > 0 {
 			moves[0]()
 			moves = moves[1:]
 		}
 	}
-	runs := s.scans.runs.Load()
 	doc := s.statusSnapshot(true)
-	if n := s.scans.runs.Load() - runs; n != 4 {
-		t.Errorf("%d scans, want 3 of the tally and 1 of the inbox", n)
+	settle(t, s)
+	mu.Lock()
+	if scanned[scanUnread] != 3 || scanned[scanInbox] < 1 || scanned[scanInbox] > 3 {
+		t.Errorf("scans %v, want 3 of the tally and 1 to 3 of the inbox", scanned)
 	}
+	mu.Unlock()
 	if doc.LaterThreads == nil {
 		t.Error("no laterThreads after the moves")
 	}
@@ -933,6 +940,15 @@ func TestAttentionScanMoves(t *testing.T) {
 	if c := *p.Attention; c.Now+c.Today+c.Later+c.Never != p.Unread || p.Unread != 8 {
 		t.Errorf("personal %+v doesn't add up to %d", c, p.Unread)
 	}
+	// Nothing moving: one of each, then none.
+	f.set("personal", "maya40-invite-8d2f@example.net", attention.Later)
+	clear(scanned)
+	s.statusSnapshot(true)
+	s.statusSnapshot(true)
+	if mu.Lock(); scanned[scanUnread] != 1 || scanned[scanInbox] != 1 {
+		t.Errorf("still: scans %v", scanned)
+	}
+	mu.Unlock()
 	// Moving every time: snapTries scans each, then no attention and no
 	// laterThreads; unread is counted all the same.
 	f.set("personal", "maya40-invite-8d2f@example.net", attention.Later)
@@ -944,9 +960,26 @@ func TestAttentionScanMoves(t *testing.T) {
 		f.set("personal", "maya40-invite-8d2f@example.net", []attention.Level{attention.Now, attention.Later}[i%2])
 	}
 	doc = s.statusSnapshot(true)
-	if i != 2*snapTries || doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Accounts[0].Unread != 8 || doc.LaterThreads != nil {
+	settle(t, s)
+	if mu.Lock(); i != 2*snapTries || doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Accounts[0].Unread != 8 || doc.LaterThreads != nil {
 		t.Errorf("unsettled (%d scans): %+v %q %+v", i, doc.Attention, doc.NowSenders, doc.Accounts[0])
 	}
+	mu.Unlock()
+}
+
+// settle waits for every scan in flight to end.
+func settle(t *testing.T, s *Server) {
+	t.Helper()
+	for range 250 {
+		s.scans.mu.Lock()
+		n := len(s.scans.flying)
+		s.scans.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("a scan never ended")
 }
 
 // A tally that misses the rewrite's deadline leaves attention out, so the
@@ -964,15 +997,7 @@ func TestAttentionTallyLate(t *testing.T) {
 	if doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Unread != 14 || doc.Accounts[0].Unread != 9 || doc.LaterThreads != nil || doc.LaterMore {
 		t.Fatalf("late: %+v %q %+v %v", doc.Attention, doc.NowSenders, doc.Accounts[0], doc.LaterThreads)
 	}
-	for range 50 { // the flight, released, finishes on its own
-		s.scans.mu.Lock()
-		n := len(s.scans.flying)
-		s.scans.mu.Unlock()
-		if n == 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	settle(t, s) // the flight, released, finishes on its own
 	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 1 || doc.LaterThreads == nil || *doc.LaterThreads != 2 {
 		t.Errorf("after: %+v %v", doc.Attention, doc.LaterThreads)
 	}
@@ -988,6 +1013,167 @@ func TestAttentionTallyLate(t *testing.T) {
 	f.set("personal", "CAH7x2Lq-nosubject@mail.ortega.example", attention.Now)
 	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 2 || doc.NowSenders == nil || doc.LaterThreads != nil {
 		t.Errorf("the inbox late: %+v %q %v", doc.Attention, doc.NowSenders, doc.LaterThreads)
+	}
+}
+
+// Later's count never holds the unread counts back: each sorted
+// account's inbox is read beside the rest of the rewrite, which waits for
+// it laterGrace once it has everything else, never a scan's deadline per
+// account. A count that lands after asks for another rewrite, which has
+// it.
+func TestAttentionLaterGrace(t *testing.T) {
+	s, f := attnFixture(t)
+	f.on["work"] = true
+	release := make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	s.scans.afterRead = func(k scanKey) {
+		if k.kind == scanInbox {
+			<-release
+		}
+	}
+	start := time.Now()
+	doc := s.statusSnapshot(true)
+	took := time.Since(start)
+	if took < laterGrace || took > laterGrace+2*time.Second {
+		t.Errorf("the rewrite took %v with both inboxes stalled; the grace is %v and a scan's deadline %v", took, laterGrace, statusReadTimeout)
+	}
+	if doc.Attention == nil || doc.Attention.Now != 1 || doc.Accounts[0].Attention == nil || doc.Accounts[1].Attention == nil || doc.LaterThreads != nil || doc.LaterMore {
+		t.Fatalf("stalled: %+v %+v %v", doc.Attention, doc.Accounts, doc.LaterThreads)
+	}
+	select {
+	case <-s.statusTags:
+		t.Fatal("a rewrite asked for before any count landed")
+	default:
+	}
+	once.Do(func() { close(release) })
+	select {
+	case <-s.statusTags:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the counts landed and asked for no rewrite")
+	}
+	if doc = s.statusSnapshot(true); doc.LaterThreads == nil || *doc.LaterThreads != 2 || doc.LaterMore {
+		t.Errorf("the next rewrite: %v %v", doc.LaterThreads, doc.LaterMore)
+	}
+	// Landed in time, nothing more is asked for. (The other account's
+	// late count may have asked once more: drained first.)
+	f.set("personal", "maya40-invite-8d2f@example.net", attention.Later)
+	settle(t, s)
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-s.statusTags:
+	default:
+	}
+	if doc = s.statusSnapshot(true); doc.LaterThreads == nil || *doc.LaterThreads != 2 {
+		t.Errorf("in time: %v", doc.LaterThreads)
+	}
+	select {
+	case <-s.statusTags:
+		t.Error("a count in time asked for another rewrite")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// A request that joins a flight gets a result of its own moment or none:
+// a flight that held still at the generation before the request's (a
+// correction written as the flight checked) is asked again, never handed
+// back as current.
+func TestAttentionScanJoinedLate(t *testing.T) {
+	s, f := attnFixture(t)
+	a := s.byName["personal"]
+	hook := &snapHook{levelAttention: f}
+	s.Attention = hook
+	joined := make(chan struct{})
+	s.scans.joined = func(scanKey) { close(joined) }
+	type res struct {
+		in     *inboxSnap
+		stable bool
+		err    error
+	}
+	late := make(chan res, 1)
+	// The flight's check reads the verdicts' generation; right after,
+	// a correction moves Dental out of Later, and a request asks.
+	correct := func() {
+		f.set("personal", "appt-88421-invite@brightsmile.example", attention.Today)
+		go func() {
+			v, stable, err := s.scan(context.Background(), a, scanInbox)
+			in, _ := v.(*inboxSnap)
+			late <- res{in, stable, err}
+		}()
+		<-joined
+	}
+	var arm sync.Once
+	s.scans.afterRead = func(scanKey) { arm.Do(func() { hook.once.Store(&correct) }) }
+	v, stable, err := s.scan(context.Background(), a, scanInbox)
+	if first := v.(*inboxSnap); err != nil || !stable || first.later != 2 {
+		t.Fatalf("the first: %v %v %d", err, stable, first.later)
+	}
+	r := <-late
+	if r.err != nil || !r.stable || r.in.later != 1 {
+		t.Errorf("the request after the correction: %v, stable %v, later %d, want 1", r.err, r.stable, r.in.later)
+	}
+	if n := s.scans.runs.Load(); n != 2 {
+		t.Errorf("%d scans", n)
+	}
+}
+
+// snapHook is levelAttention whose next Snapshot, once armed, runs a func
+// after reading the verdicts and before handing them back.
+type snapHook struct {
+	*levelAttention
+	once atomic.Pointer[func()]
+}
+
+func (h *snapHook) Snapshot(a string) attention.Snapshot {
+	snap := h.levelAttention.Snapshot(a)
+	if f := h.once.Swap(nil); f != nil {
+		(*f)()
+	}
+	return snap
+}
+
+// An inbox cut at the bound is cut whatever the date of its oldest thread
+// kept: one with none (a timestamp of 0) still says more, in Later's
+// count and the snapshot's fold.
+func TestAttentionBoundUndated(t *testing.T) {
+	s, f := attnFixture(t)
+	defer func(b, c int) { snapBound, snapChunk = b, c }(snapBound, snapChunk)
+	snapBound, snapChunk = 4, 3
+	dir := t.TempDir()
+	var lines []string
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		lines = append(lines, fmt.Sprintf(`{"thread":"00000000000000%s%s","timestamp":0,"date_relative":"","matched":1,"total":1,"authors":"%s","subject":"%s","query":["id:\"%s@x\"",null],"tags":["inbox"]}`,
+			name, name, name, name, name))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "list"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notmuchScript(t, `case "$1" in
+count) printf '0\tu\t1\n'; exit 0;;
+search) ;;
+*) exit 1;;
+esac
+off=0; lim=0
+for a; do case "$a" in --offset=*) off=${a#--offset=};; --limit=*) lim=${a#--limit=};; esac; done
+rows=$(tail -n +$((off+1)) '`+filepath.Join(dir, "list")+`' | head -n "$lim")
+printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
+`)
+	f.set("personal", "b@x", attention.Later)
+	a := s.byName["personal"]
+	v, stable, err := s.scan(context.Background(), a, scanInbox)
+	if err != nil || !stable {
+		t.Fatalf("%v, stable %v", err, stable)
+	}
+	if in := v.(*inboxSnap); !in.over || in.cut != 0 || len(in.threads) != 4 || in.later != 1 {
+		t.Fatalf("over %v, cut %d, %d threads, later %d", in.over, in.cut, len(in.threads), in.later)
+	}
+	tally := s.tallyLater(a)
+	if !tally.wait(nil) || tally.n != 1 || !tally.more {
+		t.Errorf("Later's count %d, more %v", tally.n, tally.more)
+	}
+	fold := s.fold(map[string]*inboxSnap{"personal": v.(*inboxSnap)}, nil)
+	if len(fold) != 1 || fold[0].View != "later" || fold[0].Count != "1" || !fold[0].More {
+		t.Errorf("fold %+v", fold)
 	}
 }
 

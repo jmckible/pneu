@@ -2656,8 +2656,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("the controls with a toast: %s", v)
 		}
 
-		// The views: Later and Noise among them while the list is sorted.
-		want := []string{"/", "/starred", "/sent", "/all", "/later", "/noise", "/spam", "/trash"}
+		// The views in the tube's order: Later and Noise under Inbox while
+		// the list is sorted.
+		want := []string{"/", "/later", "/noise", "/starred", "/sent", "/all", "/spam", "/trash"}
 		if !doc.Sections {
 			want = []string{"/", "/starred", "/sent", "/all", "/spam", "/trash"}
 		}

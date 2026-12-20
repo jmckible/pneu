@@ -1235,15 +1235,40 @@ taken and why.
   order, each starting with its station's name. That is why row `6`
   reads "All (all mail but spam and trash)" where it said "Archive": the
   overlay named the station something the tube doesn't.
-- **The tally is a stable snapshot's.** `laterTally` reads the inbox
-  snapshot through the same `scan` the lists use, on its own deadline
-  after the unread tally's, and takes its count only when the flight
-  held still, as the unread tally does: an unsettled scan leaves
-  `laterThreads` out rather than publish a moment that wasn't one. The
-  lists still take an unsettled snapshot, as before. A status write now
-  reads two scans per sorted account the first time after a change (the
-  scan-count tests say 4 where they said 3 when the mail moves twice),
-  and none when the Inbox page has already read the same snapshot.
+- **The tally is a stable snapshot's, read beside the rest.** Each
+  sorted account's inbox snapshot is read through the same `scan` the
+  lists use (`tallyLater`), started with the status write and run beside
+  it, on the unread tally's deadline (`statusReadTimeout`). Once the
+  write has everything else it waits for them at most `laterGrace`, a
+  second, never a deadline per account: three stalled inboxes cost the
+  unread counts a second, not thirty. A snapshot that misses the grace
+  leaves `laterThreads` out of that document, and when it lands asks for
+  another write (`statusSoon`), which has it; one that misses its own
+  deadline waits for the next write as before. The count is taken only
+  when the flight held still, as the unread tally's is: an unsettled
+  scan leaves `laterThreads` out rather than publish a moment that
+  wasn't one. The lists still take an unsettled snapshot, as before.
+- **A joined scan is of its own moment.** A request that joined a
+  flight already in the air took its result whatever moment the flight
+  had held still at, so a correction written as a flight checked could
+  publish the count from before it. `scan` now takes a joined flight's
+  result only when it is of the request's own revision and generation
+  (`flight.rev`, `flight.gen`), and asks again otherwise, at most
+  `snapTries` times, then has it unstable. The lists and the unread
+  tally get the same rule; when the asker started the flight and the
+  mail moved during it, the second ask is the cache's.
+- **What a write costs.** The unread tally and the inbox snapshot are
+  separate scans, each cached by revision and generation. A status write
+  after a change reads the unread tally, as it always did, and the inbox
+  snapshot unless the lists have already read the same one (the Inbox
+  page after a verdict change, say: then the write reads the unread
+  tally alone). The scan-count tests count the two kinds apart, since
+  they now run at once.
+- **Cut is not dated.** `inboxSnap.over` says the inbox was past the
+  bound; `cut`, the oldest kept thread's date, may be 0 for an undated
+  one, and `cut > 0` lost the `+`. Later's count and the snapshot's fold
+  read `over`. The desk's "Mail before … isn't sorted" line and the
+  snapshot's `unsorted` are still a date, unchanged here.
 - **The number.** Plain digits, as the tube's count always was, not the
   snapshot fold's `1,234`; `laterThreads` and the client's bound for it
   are `MaxAttention`, the attention counts' and tube.js's `MAX_COUNT`.
@@ -1260,14 +1285,25 @@ taken and why.
 - **What goes.** `listPage.Fold` (nothing else rendered from it) and
   `foldRow.Key` (only the fold's `<kbd>` read it). The fold tests now
   read `listData`'s fold, which is the snapshot's, and assert no page
-  draws one; `comparePage` holds the snapshot's fold to the lists it
-  counts and Later's to the status's `laterThreads`.
-- **Keys in a browser.** The hostile harness can't follow a navigation
-  out of its srcdoc frames, so that each digit goes where the tube says
-  is held by the Go tests above. The new `page-later-count` case drives
-  the rest on the shipping scripts in both engines: hello and `status`
-  setting, keeping, adding and losing the `+`, clearing at zero and on a
-  status without the field, a hostile value drawn as nothing, a hello
-  without a status leaving it, no other station counted, the help
-  overlay with attention on and off, and `2` and `3` doing nothing with
-  attention off. The `hello-stations` case looks for Later by its href.
+  draws one; `comparePage` holds the snapshot's fold whole (both entries,
+  in order, name, authors, count, more) to what the desk's Later and
+  Noise pages show, and Later's to the status's `laterThreads`.
+- **The client's pair is by exact key.** encoding/json matches keys
+  without case and keeps the last of two, so `"LATERTHREADS":34` came
+  through as a count the page itself would never have read. `upStatusDoc`
+  takes the pair by token (`laterPair`): exactly `laterThreads` and
+  `laterMore`, each at most once, and no key matching either but for
+  case; otherwise no pair, and the rest of the doc as before.
+- **Keys in a browser.** `TestTubeKeysBrowser` presses `1` to `8` in
+  headless Chromium on a real server's pages, through the compose
+  test's driver: from a list, a thread and compose each goes where the
+  tube says, and with attention off `2` and `3` stay put while the rest
+  go. It skips without Chromium. The hostile harness can't follow a
+  navigation out of its srcdoc frames; its `page-later-count` case
+  drives the rest on the shipping scripts in both engines: hello and
+  `status` setting, keeping, adding and losing the `+`, clearing at zero
+  and on a status without the field, a hostile value drawn as nothing, a
+  hello without a status leaving it, no other station counted, the help
+  overlay with attention on and off, and `2` and `3` doing nothing on a
+  page without their stations. The `hello-stations` case looks for
+  Later by its href.
