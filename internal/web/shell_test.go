@@ -201,13 +201,12 @@ func TestPhoneShellGate(t *testing.T) {
 			}
 		}
 	}
-	// The tap page links back to the shell: its path alone, whatever
-	// query came with it, one the gate's own link builder would refuse
-	// included.
+	// A paired phone without a session gets the signin page at the
+	// shell's path, whatever query came with it: no link back to loop.
 	for _, q := range []string{"", "?x=1", "?q=a%2Fb"} {
 		w := doPhone(s.PhoneHandler(pairedPhone()), "GET", PhoneShellPath+q, "", navigate)
-		if !strings.Contains(w.Body.String(), `href="/phone/app/"`) || !strings.Contains(w.Body.String(), "Continue to pneu") {
-			t.Errorf("tap page for %q:\n%s", q, w.Body)
+		if b := w.Body.String(); !isSignin(b) || strings.Contains(b, "<a ") {
+			t.Errorf("signin page for %q:\n%s", q, b)
 		}
 	}
 }

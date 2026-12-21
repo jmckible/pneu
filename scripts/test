@@ -6,7 +6,8 @@
 #   scripts/test [--full] [--go | --js] [go test flags or packages...]
 #
 # The quick run (the default) is go test -short: no browser starts.
-# --full adds the browser tests and the hostile corpus in both engines.
+# --full adds the browser tests (the shell's in both engines:
+# PNEU_SHELL_BROWSER) and the hostile corpus in both engines.
 # Packages or flags given are go test's, in place of ./... (and the corpus).
 # Every run is -count=1: tests hand files to node and browsers, which
 # go test's cache can't see, so a cached pass could be stale.
@@ -42,6 +43,13 @@ status=0
 if [[ -n $go ]]; then
 	flags=(-count=1) mode=full
 	[[ -z $full ]] && flags+=(-short) mode=-short
+	# The shell's browser test (TestShellWorkerBrowser) runs only when
+	# named engines are set: the full run sets both, so the shell's worker,
+	# the old icon's forward and the pairing pages' blocks are held there.
+	[[ -n $full ]] && export PNEU_SHELL_BROWSER=${PNEU_SHELL_BROWSER:-chromium,webkit}
+	# With it, internal/web's full run is near go test's default ten
+	# minutes on its own (589s under load): give the full run room.
+	[[ -n $full ]] && flags+=(-timeout=30m)
 	pkgs=("${args[@]}")
 	if ((${#pkgs[@]} == 0)); then
 		# ./... skips testdata/, so the corpus is named.

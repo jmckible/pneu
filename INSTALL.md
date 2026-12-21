@@ -1318,7 +1318,9 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   step from Continue to the new icon; five wrong codes or three wrong
   numbers end the pairing (`pneu phone remove <name>`, then `add`
   again). So does a pneu restart before the new icon opens: the pairing
-  lives in the running pneu's memory, and `add` says so. An icon added
+  lives in the running pneu's memory, and `add` says so. If the new
+  icon shows a pairing form instead of pneu, run `pneu phone remove
+  <name>`, then `add` again, and type the code into the icon. An icon added
   before this (one that opens the online list) goes on to the local
   inbox by itself when the phone is paired; it can't start offline.
 - **On the phone,** what only the server can do stays there: an account

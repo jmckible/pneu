@@ -49,7 +49,9 @@ type tries struct {
 // session token, which only the handoff's exchange hands over, once the
 // terminal has confirmed the number (docs/phone.md, "As built: pairing by
 // QR"). A restart loses it, and with it the pairing. It is forgotten once
-// a request carries its session (SessionSeen): the pairing is done.
+// a request carries its session (SessionSeen): the pairing is done; and
+// once nothing can use it any more (end), whether or not the icon ever
+// came, so the raw session token is held no longer than its handoffs.
 type attempt struct {
 	code     string // the record's code hash
 	number   string
@@ -70,6 +72,55 @@ type handoff struct {
 
 // HandoffTTL is a handoff's life: its cookie's Max-Age (web.PhoneHandoffAge).
 const HandoffTTL = 10 * time.Minute
+
+// end is when nothing can use a any more: Continue stops at AttemptTTL
+// from the code's entry, and each handoff at HandoffTTL from its
+// Continue, so the later of those.
+func (a *attempt) end() time.Time {
+	t := a.made.Add(AttemptTTL)
+	for _, h := range a.handoffs {
+		if e := h.made.Add(HandoffTTL); e.After(t) {
+			t = e
+		}
+	}
+	return t
+}
+
+// lostPairing is a confirmed pairing a wake ended (V2): the session hash
+// its record may yet be written paired with, and until when a reload that
+// writes it is told so. That reload is pneu phone add's, which follows
+// the confirmation at once (and slept through the wake with it), so
+// AttemptTTL from the wake bounds it.
+type lostPairing struct {
+	session string
+	until   time.Time
+}
+
+// forgetLocked drops, under pmu, every attempt past its end and every
+// lost pairing past its time: the attempt's session token leaves memory,
+// and the reload's interrupted stops naming the phone.
+func (s *Server) forgetLocked() {
+	now := s.now()
+	for name, a := range s.attempts {
+		if !now.Before(a.end()) {
+			delete(s.attempts, name)
+			log.Printf("phone %s: its pairing's time is up; the pairing is forgotten", name)
+		}
+	}
+	for name, l := range s.lost {
+		if !now.Before(l.until) {
+			delete(s.lost, name)
+		}
+	}
+}
+
+// forgetPairings is forgetLocked from the sweep, so an attempt nobody
+// asks about again still leaves memory at its end.
+func (s *Server) forgetPairings() {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	s.forgetLocked()
+}
 
 // maxHandoffs bounds a pairing's handoffs: a double tap on Continue makes
 // two, and whichever answer lands last is the cookie the browser keeps, so
@@ -284,6 +335,7 @@ func (s *Server) EnterCode(id web.PhoneID, typed string) web.PairEntry {
 	}
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
+	s.forgetLocked()
 	rec, ok := s.pairingRecord(id)
 	t := s.tries[rec.Code]
 	switch {
@@ -337,6 +389,7 @@ func (s *Server) confirm(name, number string) (control.Confirmed, error) {
 	}
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
+	s.forgetLocked()
 	a := s.attempts[name]
 	if a == nil || !s.now().Before(a.made.Add(AttemptTTL)) {
 		return control.Confirmed{}, errors.New("no code entered on the phone yet (or that was over ten minutes ago, or pneu restarted since)")
@@ -379,6 +432,7 @@ func (s *Server) confirm(name, number string) (control.Confirmed, error) {
 func (s *Server) Continue(id web.PhoneID, secret string) web.PairContinue {
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
+	s.forgetLocked()
 	a := s.attempts[id.Name]
 	if a == nil || !equalHex(SHA(secret), a.secret) || !s.now().Before(a.made.Add(AttemptTTL)) {
 		return web.PairContinue{Outcome: web.ContinueGone}
@@ -411,6 +465,7 @@ func (s *Server) Continue(id web.PhoneID, secret string) web.PairContinue {
 func (s *Server) Handoff(id web.PhoneID, token string, exchange bool) web.PairHandoff {
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
+	s.forgetLocked()
 	a := s.attempts[id.Name]
 	if a == nil || !a.confirm || !ValidHash(token) || !id.Paired {
 		return web.PairHandoff{Outcome: web.HandoffGone}
@@ -464,11 +519,12 @@ func (s *Server) endPairings() int {
 			n++
 		}
 	}
+	until := s.now().Add(AttemptTTL)
 	for name, a := range s.attempts {
 		if a.confirm {
 			// Its record may still be written paired with this session:
 			// that reload says the pairing was interrupted (V2).
-			s.lost[name] = SHA(a.token)
+			s.lost[name] = lostPairing{session: SHA(a.token), until: until}
 		}
 	}
 	clear(s.attempts)
@@ -496,13 +552,15 @@ func (s *Server) retryLedger() {
 }
 
 // interruptedLocked names the paired records whose confirmed token a wake
-// dropped (V2), sorted; under pmu and mu. Their Continue can't finish.
+// dropped (V2), within AttemptTTL of the wake, sorted; under pmu and mu.
+// Their Continue can't finish.
 func (s *Server) interruptedLocked() []string {
+	s.forgetLocked()
 	var out []string
-	for name, h := range s.lost {
+	for name, l := range s.lost {
 		r := s.file.Lookup(name)
 		switch {
-		case r != nil && r.State == Paired && equalHex(r.Session, h):
+		case r != nil && r.State == Paired && equalHex(r.Session, l.session):
 			out = append(out, name)
 		case r == nil || r.State == Paired:
 			delete(s.lost, name) // removed, or paired anew

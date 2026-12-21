@@ -927,8 +927,9 @@ daemon answer each 404 (`TestPhoneShellOnlyOnPhone`, `TestRefusedLocally`).
   hash it (`TestPhoneShell` holds two servers and two phones to the same
   bytes). It is a page as far as admission goes (`phonePageRoute`): a
   Home Screen launch's `none` navigation and HEAD reach it. Without a
-  session a navigation gets the gate as at `/`, and the tap page links
-  back to `/phone/app/`, that path alone whatever query came with it.
+  session a navigation gets the gate as at `/` (since pairing by QR,
+  docs/phone.md: the handoff page or the signin page, which links
+  nowhere; the one-tap page that linked back here is gone).
   To a session the shell is one URL: a query, or another spelling of the
   path, is a 404 (`TestPhoneShellOneURL`), because 1b's worker answers
   that URL and no other.

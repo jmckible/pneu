@@ -82,6 +82,12 @@ func TestShellWorkerBrowser(t *testing.T) {
 	}
 }
 
+// signinShown is the gate's signin page as the Home Screen app draws it:
+// the tab's words hidden, the in-app block shown, its code field drawn.
+const signinShown = `[!!document.querySelector('.in-browser') && document.querySelector('.in-browser').hidden,
+  !!document.querySelector('.in-app') && !document.querySelector('.in-app').hidden,
+  !!document.querySelector('.in-app form[action="/phone/pair"] #code') && document.querySelector('#code').getClientRects().length > 0]`
+
 // shellNSEnv marks this test's run inside WebKit's namespaces.
 const shellNSEnv = "PNEU_SHELL_BROWSER_NS"
 
@@ -3341,9 +3347,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		defer p.rig.guard.change(func(id *PhoneID) { id.Session = hashHex(phoneToken) })
 		p.open(PhoneShellPath)
 		p.retired("no session", pushReg)
-		if v := p.value(`document.body.textContent.includes('Continue to pneu')`); v != "true" {
-			t.Fatalf("not the gate's tap page: %s", v)
-		}
+		// The gate's signin page, in the app: the pairing form shown, the
+		// tab's words hidden.
+		p.until("the signin page in the app", signinShown, 10*time.Second, func(v string) bool { return v == `[true,true,true]` })
 		p.rig.guard.change(func(id *PhoneID) { id.Session = hashHex(phoneToken) })
 		p.open(PhoneShellPath)
 		p.settled()
@@ -3441,6 +3447,57 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(`[location.pathname, document.documentElement.hasAttribute('data-launch')]`); v != `["/",false]` {
 			t.Fatalf("from the shell: %s", v)
 		}
+	})
+
+	check("the pairing pages in a tab are words alone, their stylesheet removed too, and send nothing; in the app the signin page is the pairing form", func(t *testing.T, p *shellPhone) {
+		// Paired with a session this browser doesn't carry; then the
+		// record as it was (its reset mark the one the shell recorded).
+		was, _ := p.rig.guard.Identify(nil)
+		p.rig.guard.set(rigRepaired())
+		defer p.rig.guard.set(was)
+		defer p.rig.guard.handing.Store(false)
+		handed := p.rig.guard.handed.Load()
+		p.do("standalone", map[string]any{"on": false})
+		defer p.do("standalone", map[string]any{"on": true})
+		// shown counts what a finger could press: a control or a link
+		// that is drawn.
+		const shown = `[...document.querySelectorAll('button, input, a, select, textarea')].filter(e => e.getClientRects().length > 0).length`
+		tab := func(what, words string) {
+			t.Helper()
+			p.until(what, `[!!document.querySelector('.in-browser') && !document.querySelector('.in-browser').hidden && document.querySelector('.in-app').hidden,
+  !document.documentElement.hasAttribute('data-app'), document.body.textContent.includes(`+strconv.Quote(words)+`)]`,
+				10*time.Second, func(v string) bool { return v == `[true,true,true]` })
+			if v := p.value(shown); v != "0" {
+				t.Fatalf("%s: %s pressable", what, v)
+			}
+			if v := p.value(`(() => { const ls = document.querySelectorAll('link[rel=stylesheet]'); ls.forEach(l => l.remove()); return ls.length; })()`); v != "1" {
+				t.Fatalf("%s: %s stylesheets removed", what, v)
+			}
+			if v := p.value(shown); v != "0" {
+				t.Fatalf("%s, its stylesheet removed: %s pressable", what, v)
+			}
+		}
+		p.open("/")
+		tab("the signin page in a tab", "This phone pairs through its Home Screen icon. Open pneu from the icon.")
+		// Continue in the tab: its handoff cookie, and the handoff page.
+		p.rig.guard.armed.Store(true)
+		p.value(`(() => { const f = document.createElement('form'); f.method = 'POST'; f.action = '/phone/pair/continue';
+  const i = document.createElement('input'); i.name = 'attempt'; i.value = 'a'; f.appendChild(i); document.body.appendChild(f); f.submit(); return 'ok'; })()`)
+		p.until("Continue's answer", `location.pathname`, 10*time.Second, func(v string) bool { return v == `"/phone/app/"` })
+		if !p.rig.guard.handing.Load() {
+			t.Fatal("Continue made no handoff")
+		}
+		p.open("/")
+		tab("the handoff page in a tab", "Tap Share, then Add to Home Screen, and open pneu from the new icon.")
+		time.Sleep(500 * time.Millisecond)
+		if n := p.rig.guard.handed.Load(); n != handed {
+			t.Fatalf("a tab exchanged the handoff (%d)", n-handed)
+		}
+		// In the app, with no handoff left: the signin page's pairing form.
+		p.rig.guard.handing.Store(false)
+		p.do("standalone", map[string]any{"on": true})
+		p.open("/")
+		p.until("the signin page in the app", signinShown, 10*time.Second, func(v string) bool { return v == `[true,true,true]` })
 	})
 
 	check("pairing again in the app over its old shell hands the session over, and the first GET of the shell with it takes Clear-Site-Data", func(t *testing.T, p *shellPhone) {

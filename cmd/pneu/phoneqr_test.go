@@ -11,9 +11,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jmckible/pneu/internal/config"
 	"rsc.io/qr/coding"
+)
+
+// The code's colours and quiet zone, as the test reads them, written out
+// here rather than taken from the code under test: dark modules the
+// foreground, black as the 256-colour cube's 16 (#000000), on a white
+// background, its 231 (#ffffff), the same in a dark terminal and a light
+// one, no theme's palette; and four light modules round the code, as
+// ISO 18004 asks (zbarimg reads one; a camera wants the four).
+const (
+	wantInk   = "\x1b[38;5;16;48;5;231m"
+	wantReset = "\x1b[0m"
+	wantQuiet = 4
 )
 
 // readQRText is qrText read back: the module grid its half blocks draw,
@@ -22,11 +35,11 @@ func readQRText(t *testing.T, s, indent string) [][]bool {
 	t.Helper()
 	var grid [][]bool
 	for _, l := range strings.Split(strings.TrimSuffix(s, "\n"), "\n") {
-		body, ok := strings.CutPrefix(l, indent+qrInk)
+		body, ok := strings.CutPrefix(l, indent+wantInk)
 		if !ok {
 			t.Fatalf("a line without its indent and colours: %q", l)
 		}
-		body, ok = strings.CutSuffix(body, qrReset)
+		body, ok = strings.CutSuffix(body, wantReset)
 		if !ok {
 			t.Fatalf("a line without its reset: %q", l)
 		}
@@ -70,14 +83,14 @@ func readQRText(t *testing.T, s, indent string) [][]bool {
 func decodeQR(grid [][]bool) (string, error) {
 	side := len(grid)
 	for i := range side {
-		for q := range qrQuiet {
+		for q := range wantQuiet {
 			if grid[q][i] || grid[side-1-q][i] || grid[i][q] || grid[i][side-1-q] {
 				return "", errors.New("a dark module in the quiet zone")
 			}
 		}
 	}
-	size := side - 2*qrQuiet
-	m := func(x, y int) bool { return grid[y+qrQuiet][x+qrQuiet] }
+	size := side - 2*wantQuiet
+	m := func(x, y int) bool { return grid[y+wantQuiet][x+wantQuiet] }
 	if size < 21 || (size-17)%4 != 0 {
 		return "", errors.New("not a QR size")
 	}
@@ -208,7 +221,7 @@ func TestPairingWords(t *testing.T) {
 		"Scan this with the phone's camera and open the link:",
 		"\n    " + link + "\n",
 		"Then type the number the phone shows here.",
-		"Open https://dell.tail0123a.ts.net:7321/ in the phone's browser and type the code ABCD-EFGH there.",
+		"No camera? Open this in the phone's browser and type the code ABCD-EFGH there:\n\n    https://dell.tail0123a.ts.net:7321/\n",
 		"pneu phone remove, then pneu phone add",
 	} {
 		if !strings.Contains(s, w) {
@@ -218,6 +231,7 @@ func TestPairingWords(t *testing.T) {
 	if strings.Contains(s, "Safari") {
 		t.Error("add names a browser")
 	}
+	narrow(t, s)
 	// The QR code printed is the link's.
 	var q []string
 	for _, l := range strings.Split(s, "\n") {
@@ -230,5 +244,38 @@ func TestPairingWords(t *testing.T) {
 	}
 	if got, err := decodeQR(readQRText(t, strings.Join(q, "\n")+"\n", "    ")); err != nil || got != link {
 		t.Fatalf("the printed code reads %q, %v", got, err)
+	}
+}
+
+// narrow fails a line of out wider than 100 columns, a QR code's colours
+// not counted.
+func narrow(t *testing.T, out string) {
+	t.Helper()
+	for _, l := range strings.Split(out, "\n") {
+		l = strings.ReplaceAll(strings.ReplaceAll(l, wantInk, ""), wantReset, "")
+		if n := utf8.RuneCountInString(l); n > 100 {
+			t.Errorf("a line of %d columns: %q", n, l)
+		}
+	}
+}
+
+// A QR code that can't be drawn (a link past what a code holds) prints
+// neither the code nor its heading: the link and the code as text stand.
+func TestPairingWordsNoQR(t *testing.T) {
+	var out bytes.Buffer
+	e := &phoneEnv{cfg: config.Config{Phone: &config.Phone{Port: 7321}}, stdout: &out}
+	domain := strings.Repeat("a", 3000) + ".ts.net"
+	if _, err := qrText("https://"+domain+":7321/#ABCD-EFGH", ""); err == nil {
+		t.Fatal("a QR code after all")
+	}
+	e.pairingWords(domain, "ABCD-EFGH")
+	s := out.String()
+	if strings.Contains(s, "Scan this") || strings.Contains(s, wantInk) || strings.ContainsAny(s, "█▀▄") {
+		t.Fatalf("a QR code's heading or drawing:\n%.400s", s)
+	}
+	for _, w := range []string{"Open this link on the phone:\n\n    https://" + domain + ":7321/#ABCD-EFGH\n", "Then type the number the phone shows here.", "the code ABCD-EFGH there"} {
+		if !strings.Contains(s, w) {
+			t.Errorf("no %.80q", w)
+		}
 	}
 }

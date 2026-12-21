@@ -236,3 +236,29 @@ test('an old icon\'s launch goes on to the shell only when marked and the Home S
     assert.equal(R.oldIcon(marked, standalone), false, JSON.stringify([marked, standalone]));
   }
 });
+
+// The wiring, as the page loads it: resume.js in a vm against a fake
+// window. Only a marked load in the Home Screen app goes on, and it
+// replaces itself (Back from the shell never lands on / again); a tab or
+// an unmarked load goes nowhere.
+const vm = require('node:vm');
+const fs = require('node:fs');
+const SRC = fs.readFileSync(require.resolve('./static/resume.js'), 'utf8');
+function load(marked, standalone) {
+  const went = [];
+  const win = {
+    document: { documentElement: { hasAttribute: (n) => n === 'data-launch' && marked } },
+    navigator: standalone === undefined ? {} : { standalone },
+    location: { replace: (u) => went.push('replace ' + u), assign: (u) => went.push('assign ' + u), set href(u) { went.push('href ' + u); } },
+    Pneu: { triage: { SHELL_PATH: '/phone/app/' } },
+  };
+  vm.runInNewContext(SRC, win);
+  return went;
+}
+
+test('a marked launch in the Home Screen app replaces itself with the shell; nothing else moves', () => {
+  assert.deepEqual(load(true, true), ['replace /phone/app/']);
+  for (const [marked, standalone] of [[true, false], [true, undefined], [true, 'true'], [false, true], [false, false]]) {
+    assert.deepEqual(load(marked, standalone), [], JSON.stringify([marked, standalone]));
+  }
+});

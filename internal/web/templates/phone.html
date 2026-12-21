@@ -42,16 +42,28 @@
 <p>This phone is paired.</p>
 <p>Tap Share, then Add to Home Screen, and open pneu from the new icon.</p>
 </div>
-<div class="in-app">
+<div class="in-app" hidden>
 <p>Opening pneu…</p>
 <form id="handoff" method="post" action="/phone/pair/handoff">
 <button type="submit">Open pneu</button>
 </form>
 </div>
-{{- else if eq .Kind "tap"}}
-<p>Opened from outside pneu.</p>
-<p><a class="button" href="{{.Href}}">Continue to pneu</a></p>
-<p class="aside">If this page keeps coming back, this browser isn't paired: pair it again at the server with <code>pneu phone add</code>.</p>
+{{- else if eq .Kind "signin"}}
+<div class="in-browser">
+<p>This phone pairs through its Home Screen icon. Open pneu from the icon.</p>
+</div>
+<div class="in-app" hidden>
+<p>pneu isn't signed in here.</p>
+{{- with .Message}}
+<p class="note">{{.}}</p>
+{{- end}}
+<p>Run <code>pneu phone remove</code>, then <code>pneu phone add</code>, at the server, and type the code it prints here.</p>
+<form method="post" action="/phone/pair">
+<label for="code">The code <code>pneu phone add</code> printed</label>
+<input id="code" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="16" required>
+<button type="submit">Pair</button>
+</form>
+</div>
 {{- else}}
 <p>{{.Message}}</p>
 {{- end}}

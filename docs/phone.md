@@ -3200,6 +3200,11 @@ stays at the terminal; a dependency where one is apt.
    bare origin with the code as text for a phone that can't scan; then
    that pneu holds the pairing in memory until the phone opens pneu from
    its new icon, so a restart before then means remove and add again.
+   Its last line, once paired, says to open pneu from the new icon
+   within ten minutes. No line is wider than 100 columns (the URLs stand
+   on lines of their own); a QR code that can't be drawn prints neither
+   the code nor its heading, and the link stands alone under "Open this
+   link on the phone".
    The QR code is `rsc.io/qr` (level L, byte mode, mask 0), drawn by
    `cmd/pneu/phoneqr.go` in half blocks, two module rows a line, the
    four-module quiet zone included, black on white as 256-colour cube
@@ -3234,17 +3239,21 @@ stays at the terminal; a dependency where one is apt.
 4. **The handoff page.** A navigation with no session but a live handoff
    cookie (`Handoff(id, token, false)`: one of the pairing's, within its
    ten minutes, the record paired with the session the attempt holds,
-   the connection admitted as that record) gets the handoff page: "This
-   phone is paired. Tap Share, then Add to Home Screen, and open pneu
-   from the new icon." Its form posts to `/phone/pair/handoff`, and
-   `pair.js` sends it, once, only when `navigator.standalone === true`
-   (the Home Screen app), first marking the root `data-app`, which
-   swaps the words for "Opening pneu…" and an Open pneu button (for an
-   answer that never came, or a page restored from the back-forward
-   cache). In a browser tab it does nothing. That check is against
-   accident, a session left in the daily browser, not an attacker:
-   anything that can run script in the origin can send the form. A dead
-   handoff cookie gets the gate's one-tap page as before.
+   the connection admitted as that record) gets the handoff page, two
+   static blocks: `.in-browser`, shown: "This phone is paired. Tap
+   Share, then Add to Home Screen, and open pneu from the new icon.";
+   and `.in-app`, `hidden` in the markup: "Opening pneu…", the form to
+   `/phone/pair/handoff` and an Open pneu button (for an answer that
+   never came, or a page restored from the back-forward cache). Only
+   `pair.js`, only when `navigator.standalone === true` (the Home Screen
+   app), marks the root `data-app`, hides the first block, shows the
+   second and sends the form, once. In a browser tab it does nothing,
+   and with no script or no stylesheet the markup's default holds:
+   nothing that could finish the handoff is pressable in a tab (no rule
+   in `pair.css` sets a block's display; `TestPhonePairBlocks`). That
+   check is against accident, a session left in the daily browser, not
+   an attacker: anything that can run script in the origin can send the
+   form. A dead handoff cookie gets the gate's signin page (step 10).
 5. **The exchange,** `POST /phone/pair/handoff` (`PhoneOnly`, `Pairing`,
    `phone-pair`, `LocLocal`, `no-store`; same-origin and the listener's
    Origin like every phone POST; no session needed, an empty form):
@@ -3252,8 +3261,10 @@ stays at the terminal; a dependency where one is apt.
    cookie, expires the handoff cookie and answers 303 to `/phone/app/`.
    With the session already: the handoff expired and the 303 alone.
    Anything else (spent, expired, unknown, another record's, a malformed
-   cookie, none) is one fixed 410 that says to pair again, with the
-   handoff cookie expired. **A lost answer:** a handoff stays good, and
+   cookie, none, a form with any field) is one fixed 410, the signin
+   page (step 10) with "pneu couldn't finish pairing here: the pairing
+   was used already, its ten minutes are up, or pneu restarted.", with
+   the handoff cookie expired. **A lost answer:** a handoff stays good, and
    gives the same session, until a request carrying that session is
    first seen (`SessionSeen`, called by the guard for every request
    with the session, Pairing routes included), which ends the pairing:
@@ -3262,9 +3273,16 @@ stays at the terminal; a dependency where one is apt.
    and once the app is in, a browser still holding a copy of the handoff
    cookie can't exchange it. Ten minutes bound it either way.
    A removal or re-pairing of the record drops the attempt (as before);
-   a wake ends it (as every pairing in progress); a restart loses it.
-   Each answers the refusal, and the record is paired with a session no
-   one holds: `pneu phone remove`, then `add`.
+   a wake ends it (as every pairing in progress); a restart loses it;
+   and once nothing can use it (its last handoff's ten minutes, or
+   `AttemptTTL` from the code with no Continue) it is forgotten, at the
+   latest by the listener's sweep, with the raw session token it held.
+   What the user then sees is the gate, not the refusal: nothing sends
+   the exchange once the handoff is dead. In a browser tab, the signin
+   page's words; in the Home Screen app (a new icon whose handoff died
+   before it was opened), the signin page's pairing form. The record is
+   paired with a session no one holds: `pneu phone remove`, then `add`,
+   and the code typed in the app (step 10).
 6. **The clean start moves with the session** (docs/phone-local.md "As
    built: 1c"): the exchange, the first time it hands the session to a
    browser not carrying it, arms `Clear-Site-Data` through
@@ -3313,18 +3331,54 @@ stays at the terminal; a dependency where one is apt.
 9. **Words.** Every page names no browser ("this browser", "Tap Share,
    then Add to Home Screen": Safari and Chrome on iOS both have it); the
    owner's default browser is Chrome. The pairing pages are drawn in the
-   phone's look (iOS's grounds, labels, type and pneu's accent, mirrored
-   in `pair.css` from `phone-tokens.css`, which a page without a session
-   can't link). The owner rewords later.
+   phone's look (iOS's grounds, labels, type and pneu's accent). A page
+   without a session can't link `phone-tokens.css`, so `pair.css` copies
+   the six colours it uses, each beside the token it is (`--group` for
+   the ground, `--card` for a field, `--fg`, `--l2`, `--sep`,
+   `--accent`), and `TestPairColours` holds the copy to the tokens in
+   both schemes. The owner rewords later.
+10. **The signin page** (the gate's `signin` kind) is what a paired
+   phone's navigation without a session and without a live handoff
+   gets, at any path, and what a dead Continue or exchange answers on a
+   paired record. It replaced the one-tap page ("Continue to pneu", a
+   link that made a navigation another app started a same-origin one so
+   the strict cookie rode along): since this flow a browser tab never
+   holds a session, so in a tab that link could only loop, and its "pair
+   again" signed out a working app. Two static blocks, as the handoff
+   page's: in a tab (the shown block, and what a page with no script or
+   no stylesheet shows) "This phone pairs through its Home Screen icon.
+   Open pneu from the icon.", no link and no button; in the Home Screen
+   app (the hidden block, shown by `pair.js` only when standalone) the
+   pairing form itself, under "Run `pneu phone remove`, then `pneu phone
+   add`, at the server, and type the code it prints here." The app gets
+   it when its icon was added before Continue, its handoff expired, a
+   wake or a restart ended the pairing, or it started without the
+   browser's cookies (H1, below). A code typed there pairs the app in
+   place: its Continue sets the handoff cookie in the app and goes to
+   `/phone/app/`, whose handoff page, in the app, sends the exchange at
+   once. Continue still never sets the session itself: the server can't
+   tell the app from a tab (a tab's form post looks the same), so the
+   one answer that sets a session stays the exchange the script sends
+   only as the app, and the app pays one more round trip. Typed before
+   `remove` and `add` (the record still paired), the form answers 409
+   with the signin page again and "This phone is still paired at the
+   server, so there is no new code yet."
 
 **Unmeasured.** That iOS seeds an icon added from Chrome (or any browser
 but Safari) with that browser's cookies: measured from Safari only
 (docs/phone-local.md, "The design"). If an icon starts without the
-handoff cookie, it shows the one-tap page. The way round is pairing in
-the app, which still works: `pneu phone remove`, `add` again, scan, and
-on the pairing page tap Share, Add to Home Screen before Pair; open the
-new icon (a pairing page too, the fragment left behind), type the code
-there, and the handoff page then finishes in place.
+handoff cookie, it shows the signin page's pairing form (step 10): run
+`pneu phone remove`, then `add`, and type the code in the icon; the
+handoff page then finishes in place. The QR code saves nothing then, but
+nothing loops.
+
+**What `pneu phone list` shows** of a pairing whose icon never came:
+`paired`, as for one whose icon did. phones.json records the record
+paired with the session's hash as soon as the terminal confirms the
+number; whether that session was ever used is known only to the daemon,
+in memory, until the attempt is forgotten, and is not asked for. The
+sign is on the phone: the icon shows the signin page's form. The cure
+is the same, `remove` then `add`.
 
 **Checked, and how.** `TestHandoff` (internal/phone) runs the daemon's
 states: fresh, a lost answer (two exchanges, one session), spent once
@@ -3345,3 +3399,48 @@ runs `oldIcon`; `web/shell.test.js` holds the one mark a tab gets.
 launch going on to the shell while a tab and the shell's way back stay on
 `/`, the fallback's block for a tab and for the app, and the re-pairing
 over an old shell above.
+
+### Review fixes (2026-12-21)
+
+The review of the first build (M1, M2, L1 to L7) and their fixes:
+
+- **M1, dead ends.** The one-tap page is gone; the signin page (step 10)
+  takes its place in the gate, in Continue's 410 on a paired record and
+  in the exchange's refusal. A tab gets words alone; the app gets the
+  pairing form. `TestPhoneGuard`, `TestPhoneHandoff`, `TestPhoneShellGate`
+  and `TestPairingEndToEnd` hold it through the handler and the
+  listener; `TestShellWorkerBrowser` sees both blocks drawn.
+- **M2, the stylesheet as the only wall.** The in-app blocks are
+  `hidden` in the markup and shown only by `pair.js` in the app; no rule
+  in `pair.css` sets a block's display. `TestPhonePairBlocks` reads the
+  served markup (no script run, no stylesheet applied): every form,
+  button, field and link is inside a hidden in-app block, and `pair.css`
+  sets display only on `form` and `button`. `TestShellWorkerBrowser`, in
+  a tab, finds nothing pressable on the signin and handoff pages with
+  their stylesheet and with it removed, and no exchange sent.
+- **L1, the attempt outliving its handoffs.** Forgotten at its end
+  (step 5), by any pairing call and by the sweep; a wake's lost pairing
+  is named by a reload for `AttemptTTL` from the wake only (`pneu phone
+  add`'s reload follows the confirmation at once and slept through the
+  wake with it). `TestAttemptForgotten`. `list`: above.
+- **L2, tests that held less than they named.** The handoff token is
+  never the session token (`TestHandoff`, `TestPairingEndToEnd`); no
+  secret reaches the log (`TestHandoffLogsNoSecret`); a handoff's ten
+  minutes run from its Continue, not the code; Continue makes a handoff
+  only for a connection admitted as the paired record; the old-icon mark
+  needs a shell (`TestPhoneOldIconMark`); the guard reads four handoff
+  cookies at most; Continue with the session is the 303 alone; resume.js
+  replaces itself, run in a `vm` (`web/resume.test.js`); the pairing
+  form is never sent by the script, its fake carrying a form; the QR
+  tests read the colours (16 on 231) and the four-module quiet zone as
+  literals of their own. `scripts/test --full` sets
+  `PNEU_SHELL_BROWSER=chromium,webkit`, so the full run holds the
+  forward's wiring and the shell's fallback CSS in both engines.
+- **L3.** A form with a field is the one 410 too, with the handoff
+  cookie expired.
+- **L4.** internal/phone's comments name the exchange, not Continue, as
+  what arms Clear-Site-Data, and the shell's GET as what takes it.
+- **L5.** `pair.css` held to the tokens (step 9).
+- **L7.** `add`'s words (step 1).
+- **Not done: L6.** `SessionSeen` still takes `pmu` on every request
+  with a session.

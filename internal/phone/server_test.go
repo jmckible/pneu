@@ -244,7 +244,7 @@ func TestPairingEndToEnd(t *testing.T) {
 						tok = ck.Value
 					}
 				}
-				if SHA(tok) != conf.Session {
+				if SHA(tok) != conf.Session || tok == hand || SHA(hand) == conf.Session {
 					t.Fatalf("cookie %v", resp.Header.Values("Set-Cookie"))
 				}
 			}
@@ -254,9 +254,11 @@ func TestPairingEndToEnd(t *testing.T) {
 				!strings.Contains(body, `data-origin="https://`+hostPort+`"`) {
 				t.Fatalf("home: %d %v\n%s", resp.StatusCode, resp.Header, body)
 			}
-			// The session seen, the handoff is spent: one refusal, and no
-			// handoff page.
-			if resp, body := do(t, c, req("POST", web.PhoneHandoffPath, "", handoff)); resp.StatusCode != 410 || !strings.Contains(body, "pair again") {
+			// The session seen, the handoff is spent: one refusal (the
+			// signin page, which in a tab says only to open the icon), and
+			// no handoff page.
+			if resp, body := do(t, c, req("POST", web.PhoneHandoffPath, "", handoff)); resp.StatusCode != 410 ||
+				!strings.Contains(body, "couldn&#39;t finish pairing here") || !strings.Contains(body, "Open pneu from the icon.") {
 				t.Fatalf("a spent handoff: %d\n%s", resp.StatusCode, body)
 			}
 			if _, body := do(t, c, req("GET", "/", "", nav, handoff)); strings.Contains(body, `id="handoff"`) {

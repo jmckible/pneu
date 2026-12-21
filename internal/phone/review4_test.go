@@ -75,7 +75,8 @@ func writePaired(h *harness, session string) Snapshot {
 
 // V2: a wake between the confirmed number and the reload that takes the
 // paired record: the reload says that pairing was interrupted (the
-// generation is live), and every later reload of it says so too.
+// generation is live), and every later reload of it within AttemptTTL of
+// the wake says so too (TestAttemptForgotten: not after).
 func TestWakeInterruptsPairing(t *testing.T) {
 	h := newHarness(t, nil)
 	h.start()

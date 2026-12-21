@@ -12,12 +12,16 @@
 // (history.replaceState), so the code isn't kept in history. The fragment
 // never reaches the server. Nothing is submitted: the user taps Pair.
 //
-// The handoff page (#handoff) finishes pairing only in the Home Screen
-// app (navigator.standalone): there it shows its in-app words and sends
-// the handoff's form, once; its button is there for an answer that never
-// came. In a browser tab it does nothing, so a session never lands in the
-// daily browser by accident. That is against accident, not an attacker:
-// anything that can run script here could send the form itself.
+// The handoff page and the no-session page each come as two static
+// blocks: .in-browser, shown, and .in-app, `hidden` in the markup. Only in
+// the Home Screen app (navigator.standalone === true) does this script
+// swap them; in a browser tab, or with no script or no stylesheet, the
+// in-app block stays hidden, so nothing that could finish a handoff or a
+// pairing is pressable in a tab. In the app the handoff page then sends
+// its form (#handoff), once; its button is there for an answer that
+// never came. A session never lands in the daily browser by accident.
+// That is against accident, not an attacker: anything that can run
+// script here could send the form itself.
 //
 // format and fromHash are the pure half and run under node
 // (web/pair.test.js).
@@ -81,9 +85,12 @@
     });
   }
 
-  var handoff = doc.getElementById('handoff');
-  if (handoff && root.navigator.standalone === true) {
-    doc.documentElement.setAttribute('data-app', '');
-    handoff.submit();
+  if (root.navigator.standalone !== true) return;
+  doc.documentElement.setAttribute('data-app', '');
+  var blocks = doc.querySelectorAll('.in-browser, .in-app');
+  for (var j = 0; j < blocks.length; j++) {
+    blocks[j].hidden = blocks[j].classList.contains('in-browser');
   }
+  var handoff = doc.getElementById('handoff');
+  if (handoff) handoff.submit();
 })(this);

@@ -1,15 +1,17 @@
 /* The phone's pairing pages (phone.html): iOS's grounds and labels with
-   pneu's accent, as phone-tokens.css has them (these pages are served
-   without a session, so they can't link that file), the system font
-   sized by the phone's Text Size, and nothing else loaded. */
+   pneu's accent, the system font sized by the phone's Text Size, and
+   nothing else loaded. These pages are served without a session, so they
+   can't link phone-tokens.css; each colour here is a copy of the token
+   named beside it, in both schemes, and TestPairColours holds the two
+   files together. --on-accent is this page's own. */
 :root {
   color-scheme: light dark;
-  --bg: #f2f2f7;
-  --fg: #000000;
-  --muted: rgb(60 60 67 / 0.6);
-  --cell: #ffffff;
-  --sep: rgb(60 60 67 / 0.29);
-  --accent: #2a6a96;
+  --bg: #f2f2f7; /* --group */
+  --fg: #000000; /* --fg */
+  --muted: rgb(60 60 67 / 0.6); /* --l2 */
+  --cell: #ffffff; /* --card */
+  --sep: rgb(60 60 67 / 0.29); /* --sep */
+  --accent: #2a6a96; /* --accent */
   --on-accent: #ffffff;
   font: -apple-system-body;
   font-family: -apple-system, system-ui, sans-serif;
@@ -57,7 +59,7 @@ input {
   color: inherit;
   text-transform: uppercase;
 }
-button, .button {
+button {
   display: block;
   font: inherit;
   font-weight: 600;
@@ -67,9 +69,8 @@ button, .button {
   background: var(--accent);
   color: var(--on-accent);
   text-align: center;
-  text-decoration: none;
 }
-/* The handoff page: its browser words unless pair.js, in the Home Screen
-   app, marks the root. */
-.in-app, :root[data-app] .in-browser { display: none; }
-:root[data-app] .in-app { display: block; }
+/* The in-app blocks are `hidden` in the markup and shown only by pair.js
+   in the Home Screen app: no rule here sets the display of a block, so
+   a tab without this file, or without the script, shows none of them
+   (TestPhonePairBlocks). */

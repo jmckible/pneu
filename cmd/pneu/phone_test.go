@@ -267,6 +267,12 @@ func TestPhoneAdd(t *testing.T) {
 			!strings.Contains(s, "Six digits") || !strings.Contains(s, "2 more tries") || !strings.Contains(s, "Paired iphone") {
 			t.Fatalf("output:\n%s", s)
 		}
+		// Every line in 100 columns; the last says the icon has ten minutes.
+		narrow(t, s)
+		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+		if last := lines[len(lines)-1]; !strings.Contains(last, "open pneu from the new icon within ten minutes.") {
+			t.Errorf("the last line: %q", last)
+		}
 		f, _ := e.store.Load()
 		r := f.Lookup("iphone")
 		if r == nil || r.State != phone.Paired || r.Session != session || r.Node != phNode || r.Code != "" || len(gens) != 2 || gens[1] != f.Generation {

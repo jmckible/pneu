@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"image/png"
 	"maps"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	assets "github.com/jmckible/pneu/web"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -375,8 +379,8 @@ func TestPhoneGuard(t *testing.T) {
 		"short":       {withPhoneCookie(phoneToken[:63])},
 	} {
 		w := doPhone(h, "GET", "/t/personal/0001?q=a", "", append(mods, navigate)...)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `href="/t/personal/0001?q=a"`) || !strings.Contains(w.Body.String(), "Continue to pneu") {
-			t.Errorf("%s: no tap page: %d\n%s", name, w.Code, w.Body)
+		if w.Code != 200 || !isSignin(w.Body.String()) {
+			t.Errorf("%s: no signin page: %d\n%s", name, w.Code, w.Body)
 		}
 		// Not a navigation: refused.
 		if w := doPhone(h, "GET", "/", "", mods...); w.Code != http.StatusForbidden {
@@ -386,11 +390,11 @@ func TestPhoneGuard(t *testing.T) {
 	if w := doPhone(h, "GET", "/", "", withPhoneCookie(strings.Repeat("0", 64)), session, navigate); w.Code != 200 || !strings.Contains(w.Body.String(), `data-view="inbox"`) {
 		t.Fatalf("a planted cookie beside the session: %d", w.Code)
 	}
-	// The tap page's link is a local page, or "/".
-	for _, p := range []string{"/%2f%2fevil.example", "//evil.example/x", "/attention/personal/x", "/events", "/part/personal/x/2"} {
+	// The signin page, at any path, links nowhere: no way round to loop.
+	for _, p := range []string{"/", PhoneShellPath, "/%2f%2fevil.example", "//evil.example/x", "/attention/personal/x", "/events", "/part/personal/x/2"} {
 		w := doPhone(h, "GET", p, "", navigate)
-		if !strings.Contains(w.Body.String(), `href="/"`) {
-			t.Errorf("tap link for %q:\n%s", p, w.Body)
+		if b := w.Body.String(); !isSignin(b) || strings.Contains(b, "<a ") {
+			t.Errorf("signin page for %q:\n%s", p, b)
 		}
 	}
 
@@ -456,11 +460,23 @@ func TestPhonePairing(t *testing.T) {
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "3 more tries") || strings.Contains(w.Body.String(), "zzzz") {
 		t.Fatalf("wrong code: %d\n%s", w.Code, w.Body)
 	}
-	for o, want := range map[PairOutcome]string{PairEnded: "too many", PairExpired: "expired", PairUsed: "already entered", PairNotPairing: "paired already", PairFailed: "record this try"} {
+	for o, want := range map[PairOutcome]string{PairEnded: "too many", PairExpired: "expired", PairUsed: "already entered", PairFailed: "record this try"} {
 		f.entry = PairEntry{Outcome: o}
 		if w := doPhone(h, "POST", "/phone/pair", "code=x"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), want) {
 			t.Errorf("outcome %d: %d\n%s", o, w.Code, w.Body)
 		}
+	}
+	// The record is paired: the signin page's form before a new code was
+	// made gets the signin page again and says why; a session in hand,
+	// that the phone is paired.
+	paired := pairedPhone()
+	paired.entry = PairEntry{Outcome: PairNotPairing}
+	ph := s.PhoneHandler(paired)
+	if w := doPhone(ph, "POST", "/phone/pair", "code=x"); w.Code != http.StatusConflict || !isSignin(w.Body.String()) || !strings.Contains(w.Body.String(), html.EscapeString(phoneStillPaired)) {
+		t.Errorf("paired, no session: %d\n%s", w.Code, w.Body)
+	}
+	if w := doPhone(ph, "POST", "/phone/pair", "code=x", withSession); w.Code != http.StatusConflict || isSignin(w.Body.String()) || !strings.Contains(w.Body.String(), "paired already") {
+		t.Errorf("paired, with the session: %d\n%s", w.Code, w.Body)
 	}
 	// Two codes, or none: the guard never sees it.
 	n := len(f.codes)
@@ -530,20 +546,32 @@ func TestPhoneHandoff(t *testing.T) {
 			t.Fatalf("%s: %d %v\n%s", p, w.Code, w.Header(), body)
 		}
 	}
-	// Not live, malformed or none: the one-tap page. A malformed cookie
+	// Not live, malformed or none: the signin page. A malformed cookie
 	// never reaches the guard.
 	f.handoffs = nil
 	for name, mods := range map[string][]func(*http.Request){
 		"none":      {navigate},
 		"malformed": {navigate, withHandoff("ABC"), withHandoff(strings.ToUpper(phoneHandoffToken))},
 	} {
-		if w := doPhone(h, "GET", "/", "", mods...); w.Code != 200 || strings.Contains(w.Body.String(), `id="handoff"`) || !strings.Contains(w.Body.String(), "Continue to pneu") {
+		if w := doPhone(h, "GET", "/", "", mods...); w.Code != 200 || strings.Contains(w.Body.String(), `id="handoff"`) || !isSignin(w.Body.String()) {
 			t.Errorf("%s: %d\n%s", name, w.Code, w.Body)
 		}
 	}
 	if len(f.handoffs) != 0 {
 		t.Fatalf("asked about %q", f.handoffs)
 	}
+	// At most four handoff cookies are asked about: a fifth, live or not,
+	// is never read.
+	f.hand = PairHandoff{Outcome: HandoffGone}
+	var five []func(*http.Request)
+	for i := range 5 {
+		five = append(five, withHandoff(strings.Repeat(strconv.Itoa(i+1), 64)))
+	}
+	doPhone(h, "GET", "/", "", append(five, navigate)...)
+	if len(f.handoffs) != 4 || f.handoffs[3] != "check "+strings.Repeat("4", 64) {
+		t.Fatalf("asked about %q", f.handoffs)
+	}
+	f.handoffs = nil
 	f.hand = PairHandoff{Outcome: HandoffGone}
 	if w := doPhone(h, "GET", "/", "", navigate, withHandoff(phoneHandoffToken)); strings.Contains(w.Body.String(), `id="handoff"`) {
 		t.Fatal("a gone handoff's page")
@@ -569,30 +597,170 @@ func TestPhoneHandoff(t *testing.T) {
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath || len(cs) != 1 || !strings.HasPrefix(cs[0], PhoneHandoffCookie+"=;") || f.arms.Load() != 1 {
 		t.Fatalf("with a session: %d %v", w.Code, w.Header())
 	}
-	// Spent, expired, unknown or another record's: one refusal, the
-	// handoff expired, no session.
+	// Spent, expired, unknown or another record's, or a form with any
+	// field (a live handoff's included): one refusal, the signin page,
+	// the handoff expired, no session.
+	refused := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		cs := w.Header().Values("Set-Cookie")
+		if w.Code != http.StatusGone || !isSignin(w.Body.String()) || !strings.Contains(w.Body.String(), html.EscapeString(phoneHandoffGone)) ||
+			len(cs) != 1 || !strings.HasPrefix(cs[0], PhoneHandoffCookie+"=;") {
+			t.Errorf("%s: %d %v\n%s", name, w.Code, w.Header(), w.Body)
+		}
+	}
 	f.hand = PairHandoff{Outcome: HandoffGone}
 	for name, mods := range map[string][]func(*http.Request){
 		"gone":      {withHandoff(phoneHandoffToken)},
 		"none":      nil,
 		"malformed": {withHandoff("x")},
 	} {
-		w := doPhone(h, "POST", PhoneHandoffPath, "", mods...)
-		cs := w.Header().Values("Set-Cookie")
-		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "pair again") || len(cs) != 1 || !strings.HasPrefix(cs[0], PhoneHandoffCookie+"=;") {
-			t.Errorf("%s: %d %v\n%s", name, w.Code, w.Header(), w.Body)
-		}
+		refused(name, doPhone(h, "POST", PhoneHandoffPath, "", mods...))
 	}
-	// A form with fields is no handoff's.
 	f.hand = PairHandoff{Outcome: HandoffSet, Token: phoneToken}
-	if w := doPhone(h, "POST", PhoneHandoffPath, "x=1", withHandoff(phoneHandoffToken)); w.Code != http.StatusBadRequest || len(w.Header().Values("Set-Cookie")) != 0 {
-		t.Fatalf("a form with a field: %d %v", w.Code, w.Header())
+	f.handoffs = nil
+	refused("a form with a field", doPhone(h, "POST", PhoneHandoffPath, "x=1", withHandoff(phoneHandoffToken)))
+	if len(f.handoffs) != 0 {
+		t.Fatalf("a form with a field asked about %q", f.handoffs)
 	}
-	// A pairing phone's Continue and handoff never set the session.
+	// A pairing phone's handoff never sets the session: the pairing form.
 	g := pairingPhone()
 	g.hand = PairHandoff{Outcome: HandoffGone}
-	if w := doPhone(s.PhoneHandler(g), "POST", PhoneHandoffPath, "", withHandoff(phoneHandoffToken)); w.Code != http.StatusGone {
-		t.Fatalf("pairing: %d", w.Code)
+	if w := doPhone(s.PhoneHandler(g), "POST", PhoneHandoffPath, "", withHandoff(phoneHandoffToken)); w.Code != http.StatusGone ||
+		!strings.Contains(w.Body.String(), `<form method="post" action="/phone/pair">`) || isSignin(w.Body.String()) {
+		t.Fatalf("pairing: %d\n%s", w.Code, w.Body)
+	}
+
+	// Continue with the session in hand (Back to the number page in the
+	// app, after the handoff): the 303 to the shell alone, nothing asked.
+	f.attempts = nil
+	w = doPhone(h, "POST", "/phone/pair/continue", "attempt=att-secret", withSession)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath || len(w.Header().Values("Set-Cookie")) != 0 || len(f.attempts) != 0 {
+		t.Fatalf("continue with the session: %d %v, asked %q", w.Code, w.Header(), f.attempts)
+	}
+	// A paired phone's Continue with no attempt left (in a tab once the
+	// app is in): the signin page, never advice to pair again.
+	f.cont = PairContinue{Outcome: ContinueGone}
+	w = doPhone(h, "POST", "/phone/pair/continue", "attempt=att-secret")
+	if w.Code != http.StatusGone || !isSignin(w.Body.String()) || len(w.Header().Values("Set-Cookie")) != 0 {
+		t.Fatalf("continue gone, paired: %d %v\n%s", w.Code, w.Header(), w.Body)
+	}
+}
+
+// isSignin reports whether body is the gate's signin page: its two
+// blocks, the in-app one hidden in the markup.
+func isSignin(body string) bool {
+	return strings.Contains(body, "<p>This phone pairs through its Home Screen icon. Open pneu from the icon.</p>") &&
+		strings.Contains(body, `<div class="in-app" hidden>`) && strings.Contains(body, `<form method="post" action="/phone/pair">`)
+}
+
+// The handoff page and the signin page each hold what could finish a
+// handoff or a pairing (a form, a button, a field) only in their in-app
+// block, which the markup hides: a tab whose stylesheet didn't load, or
+// whose script never ran, can press nothing there. The browser's block
+// holds words alone, and pair.css sets no display that could show a
+// hidden block (docs/agents/phone.md, the handoff page).
+func TestPhonePairBlocks(t *testing.T) {
+	s := phoneServer(t)
+	for _, k := range []phonePage{{Kind: "handoff"}, {Kind: "signin", Message: "m"}} {
+		w := httptest.NewRecorder()
+		s.renderPhone(w, 200, k)
+		doc, err := html.Parse(strings.NewReader(w.Body.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var blocks map[string]int
+		var walk func(n *html.Node, in string)
+		blocks = map[string]int{}
+		walk = func(n *html.Node, in string) {
+			if n.Type == html.ElementNode {
+				class, hidden := "", false
+				for _, a := range n.Attr {
+					switch a.Key {
+					case "class":
+						class = a.Val
+					case "hidden":
+						hidden = true
+					}
+				}
+				switch class {
+				case "in-browser", "in-app":
+					if in != "" || hidden != (class == "in-app") || n.Data != "div" {
+						t.Errorf("%s: a %s block (%s, hidden %v) in %q", k.Kind, class, n.Data, hidden, in)
+					}
+					blocks[class]++
+					in = class
+				}
+				switch n.Data {
+				case "form", "button", "input", "a", "select", "textarea":
+					if in != "in-app" {
+						t.Errorf("%s: a <%s> outside the hidden in-app block (in %q)", k.Kind, n.Data, in)
+					}
+				}
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				walk(c, in)
+			}
+		}
+		walk(doc, "")
+		if blocks["in-browser"] != 1 || blocks["in-app"] != 1 {
+			t.Errorf("%s: blocks %v", k.Kind, blocks)
+		}
+	}
+	css, err := templateFS.ReadFile("templates/phone.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := cssRules(string(css))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		if strings.Contains(r.sel, "in-app") || strings.Contains(r.sel, "in-browser") || strings.Contains(r.sel, "hidden") || strings.Contains(r.sel, "div") || strings.Contains(r.sel, "*") {
+			t.Errorf("pair.css selects a block: %q", r.sel)
+		}
+		if r.last("display") != "" && r.sel != "form" && r.sel != "button" {
+			t.Errorf("pair.css sets display on %q", r.sel)
+		}
+	}
+}
+
+// The pairing pages' colours are phone-tokens.css's, each the token its
+// comment names, in both schemes (pair.css can't link the tokens: its
+// pages are served without a session).
+func TestPairColours(t *testing.T) {
+	read := func(b []byte, err error) []cssRule {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, err := cssRules(string(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rules
+	}
+	pair := read(templateFS.ReadFile("templates/phone.css"))
+	tokens := read(assets.Static.ReadFile("static/phone-tokens.css"))
+	one := func(rules []cssRule, at, sel string) cssRule {
+		t.Helper()
+		var found []cssRule
+		for _, r := range rules {
+			if r.at == at && r.sel == sel {
+				found = append(found, r)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("%d rules %q under %q", len(found), sel, at)
+		}
+		return found[0]
+	}
+	for _, at := range []string{"", "@media (prefers-color-scheme: dark)"} {
+		p, tk := one(pair, at, ":root"), one(tokens, at, ":root[data-phone]")
+		for mine, theirs := range map[string]string{"--bg": "--group", "--fg": "--fg", "--muted": "--l2", "--cell": "--card", "--sep": "--sep", "--accent": "--accent"} {
+			if got, want := p.last(mine), tk.last(theirs); got == "" || got != want {
+				t.Errorf("%q: pair.css %s is %q, the tokens' %s %q", at, mine, got, theirs, want)
+			}
+		}
 	}
 }
 
@@ -619,7 +787,7 @@ func TestPhoneSessionSeen(t *testing.T) {
 // them opens the shell.
 func TestPhonePagesLinkManifest(t *testing.T) {
 	s := phoneServer(t)
-	for _, k := range []phonePage{{Kind: "pair"}, {Kind: "number", Number: "123456", Attempt: "a"}, {Kind: "handoff"}, {Kind: "tap", Href: "/"}, {Kind: "message", Message: "m"}} {
+	for _, k := range []phonePage{{Kind: "pair"}, {Kind: "number", Number: "123456", Attempt: "a"}, {Kind: "handoff"}, {Kind: "signin"}, {Kind: "message", Message: "m"}} {
 		w := httptest.NewRecorder()
 		s.renderPhone(w, 200, k)
 		if !strings.Contains(w.Body.String(), `<link rel="manifest" href="/phone/app/app.webmanifest">`) || strings.Contains(w.Body.String(), "Safari") {
@@ -652,6 +820,17 @@ func TestPhoneOldIconMark(t *testing.T) {
 	}
 	if _, body := get(t, s, "/"); strings.Contains(body, "data-launch") {
 		t.Error("the desk's / is marked")
+	}
+	// With no shell to go on to, never marked: an old icon stays on /.
+	built := embeddedShell
+	embeddedShell = func() (*shellSet, error) { return nil, errors.New("no shell") }
+	cur := s.shell.Swap(nil)
+	defer func() { embeddedShell = built; s.shell.Store(cur) }()
+	if s.currentShell() != nil {
+		t.Fatal("a shell after all")
+	}
+	if w := doPhone(h, "GET", "/", "", withSession, navigate); w.Code != 200 || strings.Contains(w.Body.String(), "data-launch") {
+		t.Errorf("no shell: %d, marked", w.Code)
 	}
 }
 

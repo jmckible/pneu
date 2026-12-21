@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"log"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -196,8 +195,7 @@ func phoneSession(r *http.Request, id PhoneID) bool {
 // file or a part; then the session cookie, which every route but the
 // pairing ones needs, and with it a none navigation reaches only a page
 // (phonePageRoute). A navigation without a session
-// gets the gate's page in place: the pairing form for a phone being
-// paired, the one-tap page for a paired one. Only Phone and PhoneOnly
+// gets the gate's page in place (phoneGate). Only Phone and PhoneOnly
 // routes exist here, and only phoneClass answers.
 func (s *Server) PhoneHandler(g PhoneGuard) http.Handler { return s.phoneHandler(g, Routes) }
 
@@ -277,8 +275,7 @@ func (s *Server) phoneHandler(g PhoneGuard, routes []Route) http.Handler {
 				w.clearSite = true
 			}
 		case (r.Method == http.MethodGet || r.Method == http.MethodHead) && Navigation(r) && !hasWorkerHeader(r):
-			shell := rt != nil && rt.Pattern == phoneShellPattern && r.URL.EscapedPath() == PhoneShellPath
-			s.phoneGate(w, r, id, origin, phonePageRoute(rt), shell)
+			s.phoneGate(w, r, id)
 			w.finish()
 			return
 		default:
@@ -410,13 +407,16 @@ func (s *Server) PhoneError(rw http.ResponseWriter, r *http.Request, msg string,
 }
 
 // phonePage is phone.html's data. Every one of its pages links the web
-// app manifest, so an icon added from any of them opens the shell.
+// app manifest, so an icon added from any of them opens the shell. The
+// handoff and signin kinds are two static blocks each: the browser's,
+// shown, and the Home Screen app's, `hidden` in the markup, which only
+// pair.js shows, and only in the app (docs/phone.md, "As built: pairing
+// by QR", review fixes).
 type phonePage struct {
-	Kind    string // pair | number | handoff | tap | message
+	Kind    string // pair | number | handoff | signin | message
 	Message string
 	Number  string
 	Attempt string
-	Href    string
 }
 
 func (s *Server) renderPhone(w http.ResponseWriter, status int, p phonePage) {
@@ -428,15 +428,13 @@ func (s *Server) renderPhone(w http.ResponseWriter, status int, p phonePage) {
 	}
 }
 
-// phoneGate answers a navigation without a session: a phone being paired
-// gets the pairing form; a paired one with a live handoff the handoff
-// page; any other paired one the one-tap page, a link to the
-// path it asked for when that is a page ("/" otherwise). A strict cookie isn't sent on a navigation another
-// app started; the tap makes it a same-site one. Never an automatic
-// redirect: the tap is what keeps Strict meaning something. For the
-// shell's path the link is that path alone, whatever query
-// came with it: the shell is one URL, the one its worker will answer.
-func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin string, page, shell bool) {
+// phoneGate answers a navigation without a session, at whatever path it
+// asked for: a phone being paired gets the pairing form; a paired one
+// with a live handoff the handoff page; any other paired one the signin
+// page (phoneSignin). Never a redirect, and no link that goes round:
+// since pairing by QR a browser tab never holds a session, so a tab gets
+// only words, and the Home Screen app gets the pairing form.
+func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID) {
 	w.route = &phoneGate
 	if !id.Paired {
 		s.renderPhone(w, http.StatusOK, phonePage{Kind: "pair"})
@@ -450,17 +448,26 @@ func (s *Server) phoneGate(w *policyWriter, r *http.Request, id PhoneID, origin 
 			}
 		}
 	}
-	href := "/"
-	if shell {
-		href = PhoneShellPath
-	} else if base, err := url.Parse(origin + "/"); page && err == nil {
-		if u, err := localLocation(r.URL.RequestURI(), base); err == nil {
-			if lu, err := url.Parse(u); err == nil {
-				href = lu.RequestURI()
-			}
-		}
+	s.phoneSignin(w, http.StatusOK, id, "")
+}
+
+// phoneSignin is the page for a request without a session that has no
+// pairing to finish: the pairing form for a phone being paired (with msg),
+// and for a paired one the signin page. In a browser tab that page says
+// only that the phone pairs through its Home Screen icon (a tab is never
+// signed in, so there is nothing to go round to). In the Home Screen app
+// (an icon whose handoff expired, a wake, a restart, an icon added before
+// Continue, an icon that started without the browser's cookies) it is the
+// pairing form, with the way to a new code: pneu phone remove, then add,
+// at the server, and the code typed here. That code pairs the app in
+// place: its Continue's handoff goes to the app, whose handoff page sends
+// it at once.
+func (s *Server) phoneSignin(w http.ResponseWriter, status int, id PhoneID, msg string) {
+	if !id.Paired {
+		s.renderPhone(w, status, phonePage{Kind: "pair", Message: msg})
+		return
 	}
-	s.renderPhone(w, http.StatusOK, phonePage{Kind: "tap", Href: href})
+	s.renderPhone(w, status, phonePage{Kind: "signin", Message: msg})
 }
 
 // handoffTokens are the well-formed handoff cookies r carries (another
@@ -543,6 +550,14 @@ func (s *Server) phonePair(w http.ResponseWriter, r *http.Request) {
 			msg = "That isn't the code. " + strconv.Itoa(e.Left) + " more tries before this pairing ends."
 		}
 		s.renderPhone(w, http.StatusBadRequest, phonePage{Kind: "pair", Message: msg})
+	case PairNotPairing:
+		if !phoneSession(r, p.id) {
+			// The signin page's form, before a new code was made: the
+			// record is still paired.
+			s.phoneSignin(w, http.StatusConflict, p.id, phoneStillPaired)
+			return
+		}
+		s.renderPhone(w, http.StatusConflict, phonePage{Kind: "message", Message: pairWords[PairNotPairing]})
 	default:
 		msg, ok := pairWords[e.Outcome]
 		if !ok {
@@ -552,13 +567,19 @@ func (s *Server) phonePair(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// phoneStillPaired is the signin page's word for a code typed while the
+// record is still paired: no new code exists yet.
+const phoneStillPaired = "This phone is still paired at the server, so there is no new code yet."
+
 // phoneContinue is POST /phone/pair/continue: once the terminal has
 // confirmed the number, for the browser that holds the attempt, a
 // handoff cookie and a 303 to the shell's path, where the gate shows the
 // handoff page. Never the session: that comes only from the handoff's
 // exchange (phoneHandoff), in the Home Screen app. A browser that already
 // carries the session (Back to the number page after the handoff) goes on
-// to the shell.
+// to the shell. A paired phone's Continue that finds no attempt (the app
+// is in and the pairing done, its ten minutes up, a wake or a restart)
+// gets the signin page, as the gate would: in a tab, words alone.
 func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 	p, _ := phoneOf(r)
 	attempt, ok := pairForm(w, r, "attempt")
@@ -579,13 +600,17 @@ func (s *Server) phoneContinue(w http.ResponseWriter, r *http.Request) {
 		s.renderPhone(w, http.StatusConflict, phonePage{Kind: "number", Number: c.Number, Attempt: attempt,
 			Message: "Type the number at the terminal first, then tap Continue."})
 	default:
+		if p.id.Paired {
+			s.phoneSignin(w, http.StatusGone, p.id, phoneHandoffGone)
+			return
+		}
 		s.renderPhone(w, http.StatusGone, phonePage{Kind: "message", Message: "This pairing isn't this browser's, or has ended. Run pneu phone remove, then pneu phone add, at the server."})
 	}
 }
 
-// phoneHandoffGone is the handoff's one refusal: spent, expired, unknown
-// or another record's, said alike.
-const phoneHandoffGone = "pneu couldn't finish pairing here: the pairing was used already, its ten minutes are up, or pneu restarted. Run pneu phone remove, then pneu phone add, at the server, and pair again."
+// phoneHandoffGone is the handoff's one refusal, on the signin page:
+// spent, expired, unknown or another record's, said alike.
+const phoneHandoffGone = "pneu couldn't finish pairing here: the pairing was used already, its ten minutes are up, or pneu restarted."
 
 // phoneHandoff is POST /phone/pair/handoff, the handoff page's form,
 // which its script sends only in the Home Screen app: the session cookie
@@ -594,13 +619,14 @@ const phoneHandoffGone = "pneu couldn't finish pairing here: the pairing was use
 // carry it, it arms Clear-Site-Data, which the 303's GET of the shell
 // takes, so a new pairing starts with no shell, copy or worker left from
 // before it. A browser that carries the session already gets the 303
-// alone. Anything else is one fixed refusal, and the handoff cookie
-// expired.
+// alone. Anything else (a form with any field included) is one fixed 410,
+// the signin page with phoneHandoffGone, and the handoff cookie expired.
 func (s *Server) phoneHandoff(w http.ResponseWriter, r *http.Request) {
 	p, _ := phoneOf(r)
 	r.Body = http.MaxBytesReader(w, r.Body, maxPairForm)
 	if err := r.ParseForm(); err != nil || len(r.PostForm) != 0 {
-		s.renderPhone(w, http.StatusBadRequest, phonePage{Kind: "message", Message: phoneHandoffGone})
+		setHandoffCookie(w, "")
+		s.phoneSignin(w, http.StatusGone, p.id, phoneHandoffGone)
 		return
 	}
 	if phoneSession(r, p.id) {
@@ -623,7 +649,7 @@ func (s *Server) phoneHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setHandoffCookie(w, "")
-	s.renderPhone(w, http.StatusGone, phonePage{Kind: "message", Message: phoneHandoffGone})
+	s.phoneSignin(w, http.StatusGone, p.id, phoneHandoffGone)
 }
 
 // PhoneIconPath is the Home Screen icon's route. The pages link it with a

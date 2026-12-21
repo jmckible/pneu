@@ -133,12 +133,14 @@ type Server struct {
 	// ledgerOff: Close has fenced it, and nothing in this process writes it
 	// again.
 	// unwritten: counts that ended in memory (a wake) whose write failed,
-	// retried on the sweep (review V3). lost: the session hash of each
-	// confirmed pairing whose token a wake dropped, by phone name (V2).
+	// retried on the sweep (review V3). lost: each confirmed pairing whose
+	// token a wake dropped, by phone name (V2), for AttemptTTL from the
+	// wake. Attempts and lost pairings past their time are forgotten
+	// (forgetLocked), at the latest by the sweep.
 	pmu       sync.Mutex
 	tries     map[string]*tries
 	attempts  map[string]*attempt
-	lost      map[string]string
+	lost      map[string]lostPairing
 	ledger    bool
 	ledgerOff bool
 	unwritten bool
@@ -170,13 +172,13 @@ type Server struct {
 	conns    map[*conn]struct{} // registered, until finished
 	bySource map[netip.Addr]int // pending and registered, by source address
 	// clear is each phone's armed Clear-Site-Data (phone-reset or
-	// pairing's Continue), by name, holding the session hash it was armed
-	// for, until the phone's next navigation with that session.
+	// pairing's handoff exchange), by name, holding the session hash it
+	// was armed for, until the phone's next navigation with that session.
 	clear map[string]string
 	// continued is each pairing ArmClearSite has armed, by name, holding
 	// its session hash, until a generation drops or replaces its record:
-	// a second Continue that arrives after the first's GET / took the arm
-	// must not clear what the new pairing has made since.
+	// a second exchange that arrives after the first's GET of the shell
+	// took the arm must not clear what the new pairing has made since.
 	continued map[string]string
 	// resets is resets.json (resets.go), read at Start; rbroken: it
 	// didn't read, and is never written. Both change under rmu and mu.
@@ -279,7 +281,7 @@ func New(cfg Config) *Server {
 		state:       control.PhoneStarting,
 		tries:       map[string]*tries{},
 		attempts:    map[string]*attempt{},
-		lost:        map[string]string{},
+		lost:        map[string]lostPairing{},
 		lns:         map[netip.Addr]*boundListener{},
 		pending:     map[*conn]struct{}{},
 		conns:       map[*conn]struct{}{},
@@ -1062,11 +1064,11 @@ func (s *Server) nextReset(name string) (resetsMap, resetEntry, error) {
 }
 
 // ArmClearSite arms Clear-Site-Data for id's next navigation with its
-// session, as Reset does: pairing's Continue, the first time it hands
-// this pairing's session to a browser that doesn't carry it yet. It arms
-// a pairing at most once while its record is live; an arm not yet taken
-// stays armed, so a press whose 303 was lost is still cleared by the
-// next.
+// session, as Reset does: pairing's handoff exchange, the first time it
+// hands this pairing's session to a browser that doesn't carry it yet. It
+// arms a pairing at most once while its record is live; an arm not yet
+// taken stays armed, so an exchange whose 303 was lost is still cleared
+// by the next.
 func (s *Server) ArmClearSite(id web.PhoneID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1114,8 +1116,8 @@ func (s *Server) revokeAll() []*conn {
 	return s.revokeLocked(func(*conn) bool { return true })
 }
 
-// TakeClearSite reports, once, that a reset or pairing's Continue armed
-// id's phone for id's session.
+// TakeClearSite reports, once, that a reset or pairing's handoff exchange
+// armed id's phone for id's session.
 func (s *Server) TakeClearSite(id web.PhoneID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1810,6 +1812,7 @@ func (s *Server) sweepLoop() {
 // connections.
 func (s *Server) sweepOnce() {
 	s.retryLedger()
+	s.forgetPairings()
 	stale, lapsed, due, self := s.sweepCollect()
 	for _, c := range stale {
 		log.Printf("phone %s: its pairing's time is up; closing its connection from %s", c.name, c.remote.Addr())

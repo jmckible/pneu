@@ -75,7 +75,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   HttpOnly, SameSite=Strict, its SHA-256 the record's, constant time) on
   every route but the `Pairing` ones; a navigation without it gets the
   pairing form, the handoff page (a paired record and a live
-  `__Host-pneu-handoff` cookie) or the one-tap page, never a redirect.
+  `__Host-pneu-handoff` cookie) or the signin page (a paired record:
+  in a tab words alone, in the Home Screen app the pairing form), never
+  a redirect, and never a link round that could loop.
   Every `phone.html` page links the manifest, so an icon added from any
   of them opens the shell. What the phone's
   system reads itself when the page is added, the Home Screen icon
@@ -214,11 +216,25 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   holds and the connection admitted as it. A handoff exchanges for the
   same session until a request carrying that session is first seen
   (`SessionSeen`, from the guard on every request with the session),
-  which forgets the attempt; anything else is one fixed 410. Only the
-  handoff page's script sends that form, and only when
-  `navigator.standalone === true`: against a session landing in the
-  daily browser by accident, not against script in the origin. `phones.json` has push state's file discipline (dir 0700,
-  files 0600, `O_NOFOLLOW`, read strictly, generation and hash,
+  which forgets the attempt; anything else (a form with any field
+  included) is one fixed 410, the signin page, the handoff cookie
+  expired. An attempt is forgotten, its session token with it, once
+  nothing can use it (`attempt.end`: its last handoff's ten minutes, or
+  `AttemptTTL` with no Continue), at the latest by the sweep, and a
+  wake's lost pairing is named by a reload for `AttemptTTL` from the
+  wake only. Only the handoff page's script sends that form, and only
+  when `navigator.standalone === true`: against a session landing in
+  the daily browser by accident, not against script in the origin.
+  Nothing that can finish a handoff or a pairing is pressable in a tab
+  without the script's say: on the handoff and signin pages every form,
+  button, field and link is in the `.in-app` block, `hidden` in the
+  markup, which only `pair.js` shows, only as the app; the `.in-browser`
+  block is words; no `pair.css` rule sets a block's display
+  (`TestPhonePairBlocks`). Continue never sets the session, in the app
+  either: the server can't tell the app from a tab. `pair.css` copies
+  the tokens it uses, each named beside it (`TestPairColours`).
+  `phones.json` has push state's file discipline (dir 0700, files
+  0600, `O_NOFOLLOW`, read strictly, generation and hash,
   `phones.lock` never replaced). Tests use `tailscaletest` (a fake
   LocalAPI and a CA), never the real tailscaled. phones.json carries
   nothing of resets: a pairing's reset count is the daemon's own
