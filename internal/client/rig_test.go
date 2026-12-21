@@ -80,12 +80,30 @@ func newRig(t *testing.T, keys linktest.Keys, port int, api *linktest.API, opts 
 	return r
 }
 
+// waitUp waits for the link to come up and for the daemon to have
+// published what the link says by then: the link wakes its waiters, the
+// upstream stream among them, before its OnChange runs, so until then
+// /client/link and a new page's hello still say starting, and the up
+// reaches a page that subscribed meanwhile late.
 func (r *rig) waitUp() {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if !r.link.WaitUp(ctx) {
 		r.t.Fatalf("link never came up: %+v", r.link.State())
+	}
+	for {
+		st := r.link.State()
+		r.d.mu.Lock()
+		pub := r.d.live.link
+		r.d.mu.Unlock()
+		if pub.Reason == st.Reason && pub.Since.Equal(st.Since) {
+			return
+		}
+		if ctx.Err() != nil {
+			r.t.Fatalf("the daemon never published the link's %+v (it says %+v)", st, pub)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
