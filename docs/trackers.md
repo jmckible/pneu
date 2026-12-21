@@ -861,16 +861,24 @@ server at open. The sender still learns the open's time, nothing else.
   spam or trash whose file time is after the proxy start and whose
   generation isn't in the ledger. Not only the inbox: mail a filter
   archives would otherwise be `pending` for ever.
-- **Finding URLs without parsing HTML** (R3). There is no parser in the
-  stdlib and no sanitizer on the server, by rule. A tag tokenizer, not a
-  regex: it skips comments, `script`, `textarea`, `title`, `template`,
-  `noscript` and `xmp`, reads attributes with their quoting, and takes
-  `https` URLs only from `img[src|srcset]`, `source[srcset]`,
-  `video[poster]`, `[background]`, `style` attributes and `<style>` text
-  (`url(…)`), entity-decoded. Never an `href`. Input it can't read
-  unambiguously (an unterminated quote or comment) ends the scan there.
-  It will still disagree with the browser; a miss waits for a click, an
-  extra is one GET inside the budgets.
+- **Finding URLs without building a tree** (R3). No sanitizer on the
+  server, by rule, and no DOM: a tag tokenizer, not a regex, and the
+  standard's own. Markup is read by `golang.org/x/net/html`'s
+  `Tokenizer` (the HTML standard's tokenizer states, its whole
+  character-reference table and its attribute rule) and CSS by
+  `github.com/tdewolff/parse/v2/css`'s lexer (CSS Syntax 3's tokens);
+  what is ours is only which tokens the page would load. It skips
+  comments, `script`, `textarea`, `title`, `template` (nesting counted,
+  since the tokenizer doesn't treat it as raw text), `noscript` and
+  `xmp`, and takes `https` URLs only from `img[src|srcset]`,
+  `video[poster]`, `[background]`, `style` attributes and `<style>`
+  text (`url(…)`), entity-decoded (not `source[srcset]`: see "Settled
+  for 4d"). Never an `href`. A tag the input ends inside (an
+  unterminated quote included) gives nothing, as in a browser. It will
+  still disagree with the browser where only a tree builder could tell
+  (foreign content); a miss waits for a click, an extra is one GET
+  inside the budgets. (Until 2026-12 this was a hand-written scanner,
+  when the rule was stdlib only.)
 - It skips trackers.js's `drop` hosts and redirectors (the
   fetcher's contract does), so a read-receipt tool sees no open at all.
   An unlisted pixel is fetched once at arrival and never again: the
@@ -935,8 +943,9 @@ the bullets above where they differ, and each difference says why.
   never appended, a file it then can't read is `bad`: `pending`), for
   `start`, `seen` and generation lines alike. Memory is what the file
   says before the next answer.
-- **Code.** `internal/prefetch` (new, stdlib only): the queue, the
-  worker, the pass and the tokenizer (`scan.go`). It fetches nothing and
+- **Code.** `internal/prefetch` (new): the queue, the worker, the pass
+  and the tokenizer (`scan.go`, over x/net/html's and tdewolff's
+  tokenizers since 2026-12; stdlib only before). It fetches nothing and
   runs no notmuch itself: mail comes through an interface `*web.Server`
   implements (the body it hands over is `analyze`'s, the bytes `/body`
   sends, so the generation is the page's; it reads through
@@ -1054,50 +1063,46 @@ the bullets above where they differ, and each difference says why.
   the desk and the phone; the handler is unchanged.
 - **The tokenizer** (`prefetch.URLs(html) []string`): one forward pass
   over the bytes, no regular expression; at most 100 distinct URLs, in
-  document order, the scan ending at the hundredth. Every cursor only
-  advances (D14): a candidate that fails consumes the run it examined,
-  or ends the scan; nothing searches again from inside a run already
-  searched (an `&` to its `;`, a `url(` to its `)`, a raw-text element
-  or a comment to its end, a block to its brace), and a tag's attributes
-  are parsed once, before the pixel and srcset decisions. It aims at
-  what the page's control would ask for (`unmapped`, 4c), so a message
-  a pass handled opens with no control; where it can't tell, it says
-  nothing.
-  - Markup: a comment to `-->`; `<!…>` and `<?…>` to `>`; a start tag's
-    name, ASCII-lowercased, and its attributes: a name, then `=` and a
-    value in double quotes, single quotes or neither (to whitespace or
-    `>`); the first of a repeated name wins. An end tag is read the same
-    way, quotes and all, and gives nothing (D11). After `script`,
-    `textarea`, `title`, `template`, `noscript`, `xmp`, `iframe`,
-    `noembed` and `noframes` everything to that element's end tag is
-    skipped; `<style>`'s text to its end tag is read as CSS; an end tag
-    here is `</` and the name, any case, followed by whitespace, `/` or
-    `>`. `plaintext` ends the scan. An unterminated quote, comment or
-    one of those elements ends the scan there, keeping what was found
-    before.
-  - **A value is decoded as an attribute is, or the candidate is
-    declined** (D10). Go's `html.UnescapeString` decodes as text does:
-    over a whole value it turns `&timestamp=` into `×tamp=`, which no
-    browser does in an attribute, and the image would be kept under a
-    spelling the page never asks for. So, at each `&`: `&amp;`,
-    `&quot;`, `&apos;`, `&lt;` and `&gt;`, exactly so and with their
-    semicolon, are `&`, `"`, `'`, `<` and `>`: a browser decodes each of
-    these in an attribute whatever follows, so there is no table to
-    disagree with, and it is what lets
-    `style="background:url(&quot;https://…&quot;)"`, common in mail, be
-    read. `&#` and at most seven decimal digits, or `&#x` and at most
-    seven hex digits, then `;`, is that character when it is printable
-    ASCII (0x20 to 0x7E), read here and never handed to
-    `html.UnescapeString` for its range (its accumulator wraps past 32
-    bits). `&` and then letters and digits, none or more, and then `=`
-    stays as written, as does an `&` no letter or digit follows (or `&#`
-    and no digit). Anything else (another named reference, a numeric one
-    longer or outside that range, a name that runs to the value's end or
-    to any other character) declines the candidate: a browser decodes
-    some named references and not others, by a table the standard
-    library doesn't export. Then ASCII whitespace is trimmed. A
-    `<style>`'s text is not decoded. (The five names and the numeric
-    bounds came after the build's review.)
+  document order, the scan ending at the hundredth. It aims at what the
+  page's control would ask for (`unmapped`, 4c), so a message a pass
+  handled opens with no control. Since 2026-12 the reading is the
+  libraries' (R3): `golang.org/x/net/html`'s `Tokenizer` for markup and
+  `github.com/tdewolff/parse/v2/css`'s lexer for CSS, both single
+  forward passes (D14's "every cursor only advances" is now theirs;
+  `TestURLsLinear` times sixteen times the input against the input on
+  the shapes that would make a rescanning tokenizer quadratic). As
+  built first it was a hand-written scanner under the stdlib-only rule,
+  which declined any value it couldn't decode for certain; the
+  differences are noted below.
+  - Markup is the HTML standard's tokenizer: comments (ended by `-->`,
+    `--!>`, or the abrupt `<!-->` and `<!--->`), `<!…>` and `<?…>`
+    bogus comments, tag and attribute names ASCII-lowercased, the first
+    of a repeated attribute kept, an end tag's attributes read and
+    given nothing (D11). `script` (with its escaped `<!--<script>`
+    states), `style`, `textarea`, `title`, `noscript`, `xmp`, `iframe`,
+    `noembed`, `noframes` and `plaintext` are text to their end tag or
+    the input's end, and only `<style>`'s is read, as CSS. `template` is
+    not raw text to a tokenizer: everything from a `<template>` to its
+    matching `</template>` is skipped, nested ones counted. A tag the
+    input ends inside (an unterminated quote included) gives nothing,
+    as in a browser; an unterminated comment or raw-text element runs
+    to the end. (Before: an unterminated `<style>` gave nothing, `--!>`
+    didn't end a comment, and a template or an escaped script ended at
+    its first end tag.)
+  - **A value is decoded as the standard decodes an attribute** (D10):
+    the tokenizer's `TagAttr`, the whole named-reference table with the
+    attribute rule (a legacy name without its `;` and followed by `=`
+    or a letter or digit stays as written, so `&timestamp=` is not
+    `×tamp=`), numeric references with or without `;`, `0` and
+    surrogates and past U+10FFFF as U+FFFD, 0x80 to 0x9F by
+    windows-1252. Then ASCII whitespace is trimmed, and the URL rules
+    below hold whatever a reference made (a control or whitespace
+    inside is not taken). A `<style>`'s text is not decoded. (Before:
+    only `&amp;`, `&quot;`, `&apos;`, `&lt;`, `&gt;` and printable-ASCII
+    numeric references with their `;` were decoded and any other
+    reference declined the candidate, because the stdlib exports no
+    table; such a URL is now taken as the page sees it, and still
+    passes `start`'s occurrence test or isn't fetched.)
   - Taken, when the value starts with `https://` (ASCII, any case), is
     at most 2,048 bytes of valid UTF-8 and holds no ASCII whitespace or
     control: `img[src]`; an `img`'s first `srcset` candidate, only when
@@ -1109,15 +1114,19 @@ the bullets above where they differ, and each difference says why.
     a `<source>` (the bullet above listed it; the page as built never
     asks for one, and its picture shows the image's own `src`), never
     an `image-set()` string.
-  - CSS (D11): comments set aside (an unterminated one ends that text),
-    strings outside `url(` skipped with their escapes. An at-rule's
-    prelude, from its `@` to its `{` or `;`, gives nothing (`@import`,
-    `@namespace`), and an `@font-face` block is skipped to its closing
-    brace. A declaration whose property starts with `--` gives nothing:
-    the page asks for a custom property's URL only where it is used.
-    `url(`, any case, not part of a longer name; its argument quoted or
-    bare; one holding a backslash, or bare with whitespace, a quote or
-    a parenthesis inside, is not taken.
+  - CSS (D11), over the lexer's tokens: comments and strings are
+    tokens, so a `url(` in either gives nothing. An at-rule's prelude,
+    from its `@` to its `{` or `;` (or a `}` it didn't open) outside
+    every bracket it opens, gives nothing (`@import`, `@namespace`), and
+    an `@font-face` block is skipped to its closing brace. A declaration
+    whose property starts with `--` gives nothing: the page asks for a
+    custom property's URL only where it is used. A url token is `url(`,
+    any case, not part of a longer name; its argument quoted or bare; a
+    bare one with whitespace, a quote or a parenthesis inside is a bad
+    URL, which gives nothing and, as the standard says, runs to the next
+    `)`; one holding a backslash is not taken. (Before: a `url(` the
+    text ended inside gave nothing, where a browser loads it, and a bad
+    URL's remnants were read on.)
   - **A declared pixel isn't fetched.** An `img` whose `width` and
     `height` attributes, those present and at least one, are each a
     plain number of 3 or less, and whose `style` attribute names neither
@@ -1127,8 +1136,8 @@ the bullets above where they differ, and each difference says why.
     pixel that hides only by CSS is still fetched once at arrival. The
     guess can be wrong one way, an image the page would have shown,
     which costs a click.
-  - It will disagree with the browser (foreign content, a nested
-    `template`). A miss waits for the control; an extra is one GET
+  - It will disagree with the browser where only a tree builder can
+    tell (foreign content: a `<style>` inside `<svg>`). A miss waits for the control; an extra is one GET
     inside the budgets, to a URL the message wrote, and still passes
     `start`'s occurrence test or isn't fetched.
 - **Logs:** a fixed line naming the account and counts, never a
@@ -1238,25 +1247,21 @@ stops at the caller's context (`ErrStopped`), and a storage failure is
 `ErrStorage`. `MailHeads` skips an id no page could
 name (CR, LF or NUL) and chunks its queries as the tag path does. The
 pass logs only when it claimed, failed or was cut short. In the
-tokenizer: a comment's `-->` is looked for from just past `<!`, so
-`<!-->` and `<!--->` end where a browser ends them; `</` and anything
-but a letter is a bogus comment to `>`; a `<style>`'s end tag is found
-first and its text then scanned, two forward passes over that one run
-(the work test measures at most five bytes examined per byte of input);
-a style attribute is decoded whole, so a named reference other than
-the five anywhere in it declines every URL in it, a miss; an `img` whose `src` declines says nothing of its
-`srcset`; a srcset's first candidate is read as the standard reads one
-(leading whitespace and commas skipped, trailing commas cut); a plain
-number for a pixel is the page's `attrLength` language (digits, a
-fraction, `px`), a `width` or `height` present and not plain makes it no
-pixel, and a style names `width` or `height` when it holds either word,
-any case (`max-width` counts); a CSS string ends at its quote, a newline
-or the end, and a quoted `url()` holding an escape is stepped over whole;
-an at-rule's prelude ends at a `{`, `;` or `}` outside every bracket it
-opens, its strings and comments stepped over as a custom property's
-are (one left open runs to the text's end, giving nothing); a custom
-property's declaration ends at `;` or the `}` it didn't open, its
-brackets counted; `<image>` is read as the `img` the parser makes it.
+tokenizer (as rebuilt on x/net/html and tdewolff's CSS lexer, 2026-12;
+the hand-written scanner's own choices for comments, end tags,
+references and CSS strings are the standard's now, above): a srcset's
+first candidate is read as the standard reads one (leading whitespace
+and commas skipped, trailing commas cut); an `img` whose decoded `src`
+is remote says nothing of its `srcset`; a plain number for a pixel is
+the page's `attrLength` language (digits, a fraction, `px`), a `width`
+or `height` present and not plain makes it no pixel, and a style names
+`width` or `height` when it holds either word, any case (`max-width`
+counts); a `url()` holding an escape is not taken; an at-rule's prelude
+ends at a `{`, `;` or `}` outside every bracket it opens (one left open
+runs to the text's end, giving nothing); a custom property's
+declaration ends at `;` or the `}` it didn't open, its brackets
+counted; `<image>` is read as the `img` the parser makes it; a
+`<template>`'s contents, nested ones counted, give nothing.
 
 **As built (piece 2: the phone).** Both `/img` routes carry `Phone:
 true` (routes.go), and `/body` sends the image fields wherever the
@@ -1443,10 +1448,11 @@ the fetcher with 4b, when the daemon first calls it.
      own page taking it out of spam) is taken as it is found. And a
      claim that couldn't be written when a write of ours un-held a
      message leaves it for a pass to take as newly arrived.
-  4. The tokenizer misses what it can't read for certain: a named
-     reference beyond `&amp;`, `&quot;`, `&apos;`, `&lt;`, `&gt;`, an
-     `image-set()`, a `<source>`, a nested `template`, foreign content.
-     Each is a control at open, never a wrong fetch.
+  4. The tokenizer misses what it can't read for certain: an
+     `image-set()` string, a `<source>`, foreign content. Each is a
+     control at open, never a wrong fetch. (A named reference beyond
+     the five and a nested `template` were misses too until the
+     tokenizer became x/net/html's, 2026-12.)
   5. `occur.go` decodes the whole content as text, so a URL that mixes
      `&amp;` with a bare `&times…` (or another legacy name) loads neither
      at arrival nor on a click. Changing what a POST may ask for wants
