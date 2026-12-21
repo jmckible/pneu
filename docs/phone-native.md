@@ -429,7 +429,9 @@ second from the left, was the one he reached for and missed.
   nothing for a thread with no inbox message, since there is nothing to
   file; Archive on an account attention doesn't sort; Trash only when
   every inbox message has a verdict whose kind is transactional,
-  notification, bulk or noise; Archive for anything else (a person's, an
+  notification, bulk or noise, or that is at never whatever its kind (a
+  rule or a correction to Noise says nobody needs it, and a rule's
+  verdict often has no kind); Archive for anything else (a person's, an
   unjudged one, one with no kind), because Archive loses nothing. The
   page has the last word on one thing: a starred thread is one he keeps,
   so its mark is Archive (touch.js `usual`), drawn again as the star

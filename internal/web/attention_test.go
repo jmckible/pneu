@@ -315,7 +315,8 @@ func TestLaterNoiseWhy(t *testing.T) {
 
 // The phone's thread page names what its mail usually gets, the strip's
 // mark (docs/phone-native.md "The strip, for the thumb"): Trash only when
-// every inbox message is machine mail by its verdict; Archive for a
+// every inbox message is machine mail by its verdict, its kind or its
+// being at never; Archive for a
 // person's, an unjudged or a kindless one among them, and on an account
 // attention doesn't sort; nothing on a thread with no inbox message. The
 // desk's page never carries it.
@@ -359,6 +360,11 @@ func TestThreadUsual(t *testing.T) {
 		{"a person's among them", &attention.Verdict{Attention: attention.Now, Kind: attention.KindPerson}, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "archive"},
 		{"an unjudged one among them", nil, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "archive"},
 		{"one of no kind", &attention.Verdict{Attention: attention.Now, Kind: attention.KindNone, By: attention.ByUser}, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "archive"},
+		// At never, mail is machine mail whatever its kind: the user's
+		// rule or correction said nobody needs it.
+		{"no kind, but at never", &attention.Verdict{Attention: attention.Never, By: attention.ByRule, Ruled: true}, &attention.Verdict{Attention: attention.Later, Kind: attention.KindBulk}, "trash"},
+		{"a person's, at never", &attention.Verdict{Attention: attention.Never, Kind: attention.KindPerson, By: attention.ByUser}, &attention.Verdict{Attention: attention.Never, By: attention.ByUser}, "trash"},
+		{"at never beside one of no kind", &attention.Verdict{Attention: attention.Never, By: attention.ByUser}, &attention.Verdict{Attention: attention.Later, By: attention.ByUser}, "archive"},
 	} {
 		clear(verdicts)
 		if c.k1 != nil {

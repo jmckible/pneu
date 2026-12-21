@@ -94,13 +94,15 @@ func whyOf(by string, kind attention.Kind) *rowWhy {
 	return &rowWhy{Kind: kindWords[kind], By: w, Mine: by == byRule}
 }
 
-// usualOf is which of Archive and Trash the phone's strip marks for a
-// thread whose inbox messages are in (docs/phone-native.md "The strip,
-// for the thumb"): nothing with none, since there is nothing to file;
+// usualOf is which of Archive and Trash a thread whose inbox messages
+// are in usually gets: the phone strip's mark (docs/phone-native.md "The
+// strip, for the thumb") and a Later row's part in its sweep
+// (docs/inbox.md, 5). Nothing with none, since there is nothing to file;
 // Archive on an account attention doesn't sort, and wherever any message
 // is a person's, unjudged or of no kind, because it loses nothing; Trash
-// only when every one is machine mail. Fixed words from the engine's
-// enums, never anything the mail wrote.
+// only when every one is machine mail, by its kind or by being at never,
+// which is the user's word or a judge's that nobody needs it. Fixed words
+// from the engine's enums, never anything the mail wrote.
 func (s *Server) usualOf(account string, in []string) string {
 	if len(in) == 0 {
 		return ""
@@ -112,6 +114,9 @@ func (s *Server) usualOf(account string, in []string) string {
 		v, ok := s.Attention.Verdict(account, id)
 		if !ok {
 			return "archive"
+		}
+		if v.Attention == attention.Never {
+			continue
 		}
 		switch v.Kind {
 		case attention.KindTransactional, attention.KindNotification, attention.KindBulk, attention.KindNoise:
