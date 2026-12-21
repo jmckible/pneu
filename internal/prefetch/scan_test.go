@@ -2,10 +2,13 @@ package prefetch
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 const (
@@ -229,11 +232,13 @@ func TestURLsCap(t *testing.T) {
 // rescanning tokenizer quadratic, sixteen times the input takes about
 // sixteen times as long, never the 256 a quadratic scan would. The
 // tokenizers are x/net/html's and tdewolff's, so their steps can't be
-// counted: the test times them. Each case closes its tag, quote or
-// element where the code it names runs only on a closed one. On a loaded
-// machine a run can stall, so each size takes the best of five runs,
-// interleaved, and a case fails only if three such comparisons all
-// exceed the bound.
+// counted, and allocations don't count a rescan: the test times them, in
+// CPU time on the scan's own thread, which a loaded machine's wait for a
+// core doesn't move as it moves the wall clock. Each case closes its tag,
+// quote or element where the code it names runs only on a closed one. A
+// busy sibling core or a cold cache still slows a run, so each size takes
+// the best of five runs, interleaved, and a case fails only if three such
+// comparisons all exceed the bound.
 func TestURLsLinear(t *testing.T) {
 	const small, large = 1 << 16, 1 << 20
 	for _, tc := range []struct {
@@ -299,14 +304,16 @@ func TestURLsLinear(t *testing.T) {
 				return tc.before + body[:n] + tc.after
 			}
 			in := [2]string{build(small), build(large)}
+			runtime.LockOSThread() // a subtest is a goroutine of its own
+			defer runtime.UnlockOSThread()
 			var s, l time.Duration
 			for range 3 {
 				best := [2]time.Duration{1 << 62, 1 << 62}
 				for range 5 {
 					for i, html := range in {
-						start := time.Now()
+						start := threadCPU(t)
 						URLs(html)
-						best[i] = min(best[i], time.Since(start))
+						best[i] = min(best[i], threadCPU(t)-start)
 					}
 				}
 				s, l = best[0], best[1]
@@ -317,6 +324,21 @@ func TestURLsLinear(t *testing.T) {
 			t.Errorf("%v for %d bytes, %v for %d", s, small, l, large)
 		})
 	}
+}
+
+// threadCPU is the CPU time the calling thread has had, user and system;
+// the caller holds its thread (runtime.LockOSThread), or the goroutine
+// could move between the readings. It is clock_gettime's thread clock,
+// which brings the count up to date as it reads: getrusage's moves only
+// at the scheduler's tick.
+func threadCPU(t *testing.T) time.Duration {
+	t.Helper()
+	const clockThreadCPUTime = 3 // Linux's CLOCK_THREAD_CPUTIME_ID, which syscall doesn't name
+	var ts syscall.Timespec
+	if _, _, errno := syscall.Syscall(syscall.SYS_CLOCK_GETTIME, clockThreadCPUTime, uintptr(unsafe.Pointer(&ts)), 0); errno != 0 {
+		t.Fatal(errno)
+	}
+	return time.Duration(ts.Nano())
 }
 
 // No input panics the scan or makes it answer what it never takes.
