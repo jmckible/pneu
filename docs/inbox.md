@@ -241,8 +241,8 @@ the marks in 5 are for that case. A sender who really is mixed gets
   On Noise it is **Trash all**. On Later it is **Clear**: each row goes
   to its usual Trash or Archive (the server's `usualOf` on the row's
   inbox messages, as the thread strip's mark; a starred row Archive). It
-  was first Archive all, everywhere; the owner's Later held eighteen of
-  an app's notices he wanted in Trash, and Archive was the only sweep.
+  was first Archive all, everywhere, which left a Later full of an
+  app's notices one sweep away from Archive when they belonged in Trash.
   - It sends what the page rendered, per account and action, the message
     ids of each row (AGENTS.md: never `thread:X`), and nothing from other
     pages.
@@ -931,8 +931,8 @@ Archive all became Noise's Trash all and Later's Clear (section 5), with
 three changes under it in attention (docs/attention.md "Deciding"):
 `Auto-Submitted` mail is a notification at Later, a rule keeps the kind
 of the verdict it replaced, and `usualOf` counts mail at never as
-machine mail whatever its kind. Without those the owner's app notices,
-under his own rule at never with no kind, would have been Archive. The
+machine mail whatever its kind. Without those an app's notices under
+the user's own rule at never, with no kind, would have been Archive. The
 level `never` reads as Noise wherever the user sees it (the chooser,
 the thread's mark, the status line: `Mail from this sender goes to the
 Noise list`, `This thread goes to the Later list`). Where the brief
