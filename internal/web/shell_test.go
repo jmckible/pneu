@@ -105,9 +105,10 @@ func TestPhoneShell(t *testing.T) {
 		`<div id="fallback">` + "\n" + `<div id="in-app">` + "\n<p>pneu couldn't start. Close it and open it again, or open the inbox online.</p>\n" +
 			`<p><a href="/">Open the inbox online</a></p>` + "\n</div>\n" + `<div id="in-browser">` + "\n" +
 			"<p>This phone is paired. Tap Share, then Add to Home Screen, and open pneu from the new icon. You can close this tab.</p>\n</div>\n</div>",
-		`<div id="pull" aria-hidden="true" hidden><svg class="mark" `,
-		`<main id="list" hidden>`,
-		`<span id="launch"></span>`,
+		// The navigation row over the page: the small title and the one
+		// mark at its right end, all of it for the eye alone.
+		`<div id="nav" aria-hidden="true" hidden><p id="mini">Inbox</p><div id="nav-mark"><svg class="mark" `,
+		"</svg></div></div>\n" + `<main id="list" hidden>` + "\n<h1>Inbox</h1>\n" + `<p id="sync"><span id="launch"></span></p>`,
 		// Under the rows, More in the inbox, to the online Inbox's second
 		// page; the rows' last thing, with nothing after them in main.
 		`<ol id="rows"></ol>` + "\n" + `<a href="/?page=1" id="more" hidden>More in the inbox</a>` + "\n" + `<svg class="empty-mark" `,
@@ -503,9 +504,9 @@ func workerManifest(t *testing.T, script string) shellManifest {
 // every request, and a new version when any shell byte changes.
 // The marks the shell draws along their stroke (shell.css, shell-act.js
 // drawPull) are base.html's "mark" with each path's length 1, so that an
-// offset of 1 is none of a wall and 0 all of it: the one over the title,
-// the line's, and the empty list's ink over its faint copy, which is the
-// mark as the launch image draws it.
+// offset of 1 is none of a wall and 0 all of it: the navigation row's, and
+// the empty list's ink over its faint copy, which is the mark as the
+// launch image draws it. The line under the title has none.
 func TestShellMarkTraced(t *testing.T) {
 	mark, err := markSource()
 	if err != nil {
@@ -526,15 +527,15 @@ func TestShellMarkTraced(t *testing.T) {
 	}
 	body := string(sh.page)
 	for _, want := range []string{
-		`<div id="pull" aria-hidden="true" hidden><svg class="mark" viewBox="0 0 15 15">` + traced + `</svg></div>`,
-		`<p id="sync"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">` + traced + `</svg><span id="launch"></span></p>`,
+		`<div id="nav-mark"><svg class="mark" viewBox="0 0 15 15">` + traced + `</svg></div>`,
+		`<p id="sync"><span id="launch"></span></p>`,
 		`<svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">` + mark + `<g id="ink">` + traced + `</g></svg>`,
 	} {
 		if strings.Count(body, want) != 1 {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	if strings.Count(body, `pathLength="1"`) != 6 {
+	if strings.Count(body, `pathLength="1"`) != 4 {
 		t.Errorf("the shell has %d paths of length 1", strings.Count(body, `pathLength="1"`))
 	}
 }

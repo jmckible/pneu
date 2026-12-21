@@ -2551,10 +2551,10 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 })()`
 		const syncedJS = `window.__said.join('|').includes('Checking')`
 		p.value(watchJS)
-		// The mark over the title at rest: none of it drawn, by the style
+		// The navigation row's mark at rest: none of it drawn, by the style
 		// sheet alone, and not popped.
 		const markJS = `(() => {
-  const b = document.getElementById('pull'), m = b.firstElementChild;
+  const b = document.getElementById('nav'), m = document.querySelector('#nav-mark .mark');
   return [scrollY, b.hidden, getComputedStyle(b).display, m.style.strokeDashoffset, parseFloat(getComputedStyle(m).strokeDashoffset),
     document.documentElement.hasAttribute('data-pull'), document.querySelectorAll('[data-swipe]').length];
 })()`
@@ -2581,6 +2581,53 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		drag(p, line(300, 600, 0, -20, 10)...)
 		p.until("the list scrolled", `window.scrollY > 40`, 5*time.Second, func(v string) bool { return v == "true" })
 		lift(p)
+		noMail(p)
+	})
+
+	// The navigation row (docs/phone-native.md "Ruled", 2026-12-21): 44px
+	// under the status bar's inset, fixed, so the large title starts below
+	// it, out of the band iOS 26 blurs; its one mark at its right end, 22px,
+	// inset by 16, centred in the row, in the accent, undrawn at rest and
+	// never under a finger; the small title only once the large one has
+	// scrolled away, the mark where it was. Neither engine draws iOS's
+	// glass: this measures where things are, and the phone judges the rest.
+	check("the navigation row: the large title below it and the inset, its mark at its right end, the small title once scrolled", func(t *testing.T, p *shellPhone) {
+		defer p.do("screen", map[string]any{"width": 390, "height": 844})
+		const rowJS = `(() => {
+  const probe = document.body.appendChild(document.createElement('div'));
+  probe.style.position = 'fixed';
+  probe.style.top = '0';
+  probe.style.height = 'env(safe-area-inset-top)';
+  probe.style.color = 'var(--accent)';
+  const inset = probe.getBoundingClientRect().height, accent = getComputedStyle(probe).color;
+  probe.remove();
+  const r = (x) => Math.round(x * 100) / 100, box = (s) => document.querySelector(s).getBoundingClientRect();
+  const h1 = box('main > h1'), nav = box('#nav'), m = box('#nav-mark'), svg = document.querySelector('#nav-mark .mark');
+  const under = document.elementFromPoint(m.left + m.width / 2, m.top + m.height / 2);
+  return { inset, title: h1.top - inset >= 44, row: [r(nav.top), r(nav.bottom - inset)],
+    mark: [r(m.width), r(m.height), r(innerWidth - m.right), r(m.top + m.height / 2 - inset - 22)],
+    accent: getComputedStyle(document.getElementById('nav-mark')).color === accent, drawn: parseFloat(getComputedStyle(svg).strokeDashoffset) !== 1,
+    pressed: !!under && document.getElementById('nav').contains(under), mini: getComputedStyle(document.getElementById('mini')).opacity, y: Math.round(scrollY) };
+})()`
+		for _, top := range []int{0, 59} {
+			if _, err := p.d.do("screen", map[string]any{"width": 390, "height": 844, "top": top}); err != nil {
+				p.skip("the navigation row under a status bar's inset (the engine can't set the screen's insets)", err)
+				continue
+			}
+			p.open(PhoneShellPath)
+			if l := p.settled(); !online(l) || len(l.Subjects) == 0 {
+				t.Fatalf("inset %d: %+v", top, l)
+			}
+			p.until(fmt.Sprintf("inset %d: the screen", top), `innerWidth`, 10*time.Second, func(v string) bool { return v == "390" })
+			want := fmt.Sprintf(`{"accent":true,"drawn":false,"inset":%d,"mark":[22,22,16,0],"mini":"0","pressed":false,"row":[0,44],"title":true,"y":0}`, top)
+			if v := p.value(rowJS); v != want {
+				t.Fatalf("inset %d, at rest: %s, want %s", top, v, want)
+			}
+			p.value(`(window.scrollTo(0, 400), 'ok')`)
+			scrolled := strings.NewReplacer(`"mini":"0"`, `"mini":"1"`, `"title":true`, `"title":false`, `"y":0`, `"y":400`).Replace(want)
+			p.until(fmt.Sprintf("inset %d: the small title", top), rowJS, 5*time.Second, func(v string) bool { return v == scrolled })
+			p.value(`(window.scrollTo(0, 0), 'ok')`)
+		}
 		noMail(p)
 	})
 

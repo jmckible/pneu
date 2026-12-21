@@ -667,7 +667,7 @@ func TestShellTransitions(t *testing.T) {
 		}
 		return got
 	}
-	wantShell := map[string]string{":root": "none", ":root[data-phone] main": "page", ":root[data-phone] #mini": "bar", ":root[data-phone] #to-find": "strip",
+	wantShell := map[string]string{":root": "none", ":root[data-phone] main": "page", ":root[data-phone] #nav": "bar", ":root[data-phone] #to-find": "strip",
 		":root[data-phone] #piles": "views", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast"}
 	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root[data-phone] #panes > main:only-of-type": "page", ":root[data-phone] #bar": "bar",
 		":root[data-phone] #strip": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #write": "compose", ":root[data-phone] #piles": "views"}
@@ -738,8 +738,8 @@ func TestShellControls(t *testing.T) {
 }
 
 // TestShellGestures: what shell.css has the swipe and the pull stand on.
-// The mark a pull draws, hidden in the document (TestPhoneShell), shows
-// only on an admitted launch; a row leaves the browser the way up and down
+// The navigation row, with the mark a pull draws, hidden in the document
+// (TestPhoneShell), shows only on an admitted launch; a row leaves the browser the way up and down
 // alone; and what a swipe bares takes no touch.
 func TestShellGestures(t *testing.T) {
 	b, err := webStatic("shell.css")
@@ -750,15 +750,15 @@ func TestShellGestures(t *testing.T) {
 	var shown, ways []string
 	for _, r := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
 		sel := strings.TrimSpace(r[1])
-		if regexp.MustCompile(`#pull(?:[^ ]*)$|#pull\)\[hidden\]$`).MatchString(sel) && strings.Contains(r[2], "display") {
+		if regexp.MustCompile(`#nav(?:-mark)?(?:[^ ]*)$|#nav\)\[hidden\]$`).MatchString(sel) && strings.Contains(r[2], "display") {
 			shown = append(shown, sel+" {"+r[2]+"}")
 		}
 		if strings.Contains(sel, "li.row") && strings.Contains(r[2], "touch-action") {
 			ways = append(ways, sel+" "+regexp.MustCompile(`touch-action: [^;]*;`).FindString(r[2]))
 		}
 	}
-	if !slices.Equal(shown, []string{"html[data-admitted] :is(main, #controls, #pull)[hidden] { display: block; }"}) {
-		t.Errorf("what shows the pull's mark: %q", shown)
+	if !slices.Equal(shown, []string{"html[data-admitted] :is(main, #controls, #nav)[hidden] { display: block; }"}) {
+		t.Errorf("what shows the navigation row: %q", shown)
 	}
 	if !slices.Equal(ways, []string{"body[data-phone] li.row touch-action: pan-y;"}) {
 		t.Errorf("the rows' touch-action: %q", ways)

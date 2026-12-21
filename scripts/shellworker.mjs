@@ -28,8 +28,8 @@
 // last fromWorker, whichever is later), notCached (likewise, why each
 // history navigation wasn't restored from the back-forward cache, as
 // Chromium's reasons joined by commas),
-// screen {width, height, left, right} (the screen's size, and its left
-// and right safe-area insets),
+// screen {width, height, top, left, right} (the screen's size, and its
+// top, left and right safe-area insets),
 // touch {phase: start | end} (one finger, held until end), key {key, ctrl,
 // shift} (one character's key, pressed and let go as a keyboard does: typed,
 // or with ctrl the browser's own shortcut), drag {paths, x, y, drop} (files
@@ -146,10 +146,10 @@ try {
       if (r.exceptionDetails) throw new Error('eval: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
       return r.result.value === undefined ? null : r.result.value;
     },
-    async screen({ width, height, left = 0, right = 0 }) {
+    async screen({ width, height, top = 0, left = 0, right = 0 }) {
       await must('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
-      const m = await send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, topMax: 0, bottom: 0, bottomMax: 0, left, leftMax: left, right, rightMax: right } });
-      if (m.error && (left || right)) throw new Error('insets: ' + m.error.message);
+      const m = await send('Emulation.setSafeAreaInsetsOverride', { insets: { top, topMax: top, bottom: 0, bottomMax: 0, left, leftMax: left, right, rightMax: right } });
+      if (m.error && (top || left || right)) throw new Error('insets: ' + m.error.message);
     },
     async loads() { return loads; },
     async notCached() { const out = notCached; notCached = []; return out; },

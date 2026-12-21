@@ -147,8 +147,8 @@ var pneuAct = (function () {
   // start wires it to page (shell.js show): page.els {rows, status, and
   // the controls and their sheets: toViews, toFind, toCompose,
   // views, find;
-  // and pull and ink, the marks a pull draws: over the title, and the
-  // empty list's};
+  // and navMark and ink, the marks a pull draws: the navigation row's,
+  // and the empty list's};
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
@@ -552,7 +552,7 @@ var pneuAct = (function () {
 
     // ---- the pull --------------------------------------------------------------------
 
-    // A pull draws pneu's mark as the page goes: the one over the title,
+    // A pull draws pneu's mark as the page goes: the navigation row's,
     // or with no rows the empty list's own, whose ink traces over its
     // faint copy. Its walls are drawn along the stroke from the stem's
     // foot by the distance (their pathLength is 1, so an offset of 1 is
@@ -566,7 +566,7 @@ var pneuAct = (function () {
       el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);
     }
     function drawPull() {
-      var at = page.rows().length > 0 ? page.els.pull.children[0] : page.els.ink;
+      var at = page.rows().length > 0 ? page.els.navMark.children[0] : page.els.ink;
       var now = 100 - Math.round(Math.min(1, pull.far / PULL_PX) * 100);
       if (at !== drew) {
         if (drew && lacks !== 100) dash(drew, 100);
@@ -577,7 +577,14 @@ var pneuAct = (function () {
         lacks = now;
         dash(at, now);
       }
-      if (pull.crossed !== popped) {
+      // A pull on the row's mark as it fades draws at once, not under the
+      // fade.
+      var fading = pull.far > 0 && ending === 'fade';
+      if (fading) {
+        clearTimeout(endTimer);
+        ending = null;
+      }
+      if (fading || pull.crossed !== popped) {
         popped = pull.crossed;
         page.said();
       }
@@ -728,8 +735,9 @@ var pneuAct = (function () {
     // (0 while some is), and begun, the check-ins begun by then; checked,
     // one begun after that has ended with the list as the server has it;
     // end, the retrace's end once the answer is known (0 before).
-    // ending is the empty mark's answer showing ('new' or 'done'), and
-    // noneUntil until when the line says there is no new mail.
+    // ending is the answer showing: the empty mark's ('new' or 'done'),
+    // or the row's mark fading whole ('fade'); and noneUntil until when
+    // the line says there is no new mail.
     var tide = null, tideTimer = 0, ending = null, endTimer = 0, noneUntil = 0, noneTimer = 0;
     function threadKeys() { return page.rows().map(function (x) { return x.row.account + '/' + x.row.thread; }); }
     function begin() {
@@ -787,19 +795,18 @@ var pneuAct = (function () {
       }, ms);
     }
     // finish ends the tide with its answer: new mail pops the empty mark
-    // once, and it fades as the rows arrive; anything else fades its ink.
+    // once, and it fades as the rows arrive; anything else fades its ink;
+    // the row's mark, with rows, fades whole either way.
     // A check-in that found nothing new has the line say so, once; a sync
     // that failed or couldn't be checked says nothing more.
     function finish(now) {
       var t = tide;
       tide = null;
-      if (t.big) {
-        ending = t.fresh ? 'new' : 'done';
-        endTimer = setTimeout(function () {
-          ending = null;
-          if (!dead) page.said();
-        }, ENDING_MS);
-      }
+      ending = !t.big ? 'fade' : t.fresh ? 'new' : 'done';
+      endTimer = setTimeout(function () {
+        ending = null;
+        if (!dead) page.said();
+      }, ENDING_MS);
       if (!t.fresh && t.checked && !t.failed) {
         noneUntil = now + NONE_MS;
         noneTimer = setTimeout(function () { if (!dead) page.said(); }, NONE_MS);
@@ -916,8 +923,9 @@ var pneuAct = (function () {
       // its accounts, or none named while its answer is out.
       syncing: function () { return still().length > 0 ? left.map(function (x) { return x.name; }) : asking ? [] : null; },
       // look is how the marks stand, for shell.js say: mark, what moves
-      // (loop, the line's mark retracing; big, the empty mark's too; new
-      // or done, the empty mark's answer; null), pull, a pull has crossed
+      // (loop, the row's mark retracing; big, the empty mark's ink; fade,
+      // the row's mark at its end; new or done, the empty mark's answer;
+      // null), pull, a pull has crossed
       // into a Sync, and none, the line is to say there is no new mail.
       look: function () {
         tend();

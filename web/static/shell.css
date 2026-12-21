@@ -12,26 +12,28 @@ a { color: var(--accent); }
 html[data-admitted] #fallback { display: none; }
 #in-browser, html[data-browser] #in-app { display: none; }
 html[data-browser] #in-browser { display: block; }
-html[data-admitted] :is(main, #controls, #pull)[hidden] { display: block; }
+html[data-admitted] :is(main, #controls, #nav)[hidden] { display: block; }
 html[data-loading] body[data-phone] main { visibility: hidden; }
 
 /* The band under the status bar stays opaque (docs/phone.md "The status
-   bar and the safe areas"), and the small title shows on it once the
-   large one has scrolled away. */
+   bar and the safe areas"). Under it is the navigation row, iOS's
+   large-title navigation bar (docs/phone-native.md "Ruled", 2026-12-21):
+   clear at rest, so the large title starts below it, out of the band iOS
+   26 blurs; once that has scrolled away, the small title on an opaque
+   ground with its hairline. The row is fixed, so a pull doesn't move it
+   or its mark. */
+:root[data-phone] { --nav: 44px; }
 body[data-phone]::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); pointer-events: none; }
-body[data-phone] main { padding: env(safe-area-inset-top) 0 var(--under); }
+body[data-phone] main { padding: calc(env(safe-area-inset-top) + var(--nav)) 0 var(--under); }
+body[data-phone] #nav { position: fixed; z-index: 5; top: 0; left: 0; right: 0; box-sizing: content-box; height: var(--nav); padding-top: env(safe-area-inset-top); pointer-events: none; }
 body[data-phone] #mini {
-  position: fixed;
-  z-index: 5;
-  top: 0;
-  left: 0;
-  right: 0;
+  position: absolute;
+  inset: 0;
   margin: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-sizing: content-box;
-  height: 44px;
+  box-sizing: border-box;
   padding: env(safe-area-inset-top) 16px 0;
   font-size: var(--t-body);
   line-height: var(--lh-body);
@@ -39,26 +41,24 @@ body[data-phone] #mini {
   background: var(--bg);
   border-bottom: 0.5px solid var(--sep);
   opacity: 0;
-  pointer-events: none;
   transition: opacity 160ms;
 }
 html[data-scrolled] body[data-phone] #mini { opacity: 1; }
 body[data-phone] main > h1 { margin: 0; padding: 4px 16px 0; font-size: var(--t-large); line-height: var(--lh-large); font-weight: 700; }
-body[data-phone] #sync { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
-/* A line with nothing to say keeps its place, so the rows never move,
-   and shows its mark alone while that is retracing (motion below). */
+body[data-phone] #sync { display: flex; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
+/* A line with nothing to say keeps its place, so the rows never move. */
 body[data-phone] #sync:has(#launch:empty) { visibility: hidden; }
 body[data-phone] #launch { min-height: calc(var(--t-sub) * var(--lh-sub)); }
-body[data-phone] #sync .mark { flex: none; width: 15px; height: 15px; margin-top: calc((var(--t-sub) * var(--lh-sub) - 15px) / 2); color: var(--accent); }
 body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 600; color: var(--fg); }
 
-/* The mark a pull draws (shell-act.js drawPull) while there are rows,
-   over the title and over the band under the status bar: wherever an
-   engine keeps that while the page is past its top, the mark goes with
-   the page. Its walls are drawn along the stroke from the stem's foot
-   ("mark-traced": each path's length is 1), none of them at rest. */
-body[data-phone] #pull { position: absolute; z-index: 5; top: calc(env(safe-area-inset-top) - 34px); left: 16px; width: 28px; height: 28px; color: var(--accent); pointer-events: none; }
-body[data-phone] #pull .mark { display: block; width: 100%; height: 100%; overflow: visible; stroke-dasharray: 1; stroke-dashoffset: 1; }
+/* The row's one mark, where iOS puts a bar button: at its right end,
+   inset by the margin, a bar glyph's size, centred in the row, in the
+   accent. While there are rows it is what a pull draws (shell-act.js
+   drawPull) and what a Sync retraces (motion below); its walls are drawn
+   along the stroke from the stem's foot ("mark-traced": each path's
+   length is 1), none of them at rest, so at rest it is nothing to press. */
+body[data-phone] #nav-mark { position: absolute; right: calc(16px + env(safe-area-inset-right)); bottom: calc((var(--nav) - 22px) / 2); width: 22px; height: 22px; color: var(--accent); }
+body[data-phone] #nav-mark .mark { display: block; width: 100%; height: 100%; overflow: visible; stroke-dasharray: 1; stroke-dashoffset: 1; }
 
 /* Rows: senders, count and date; the subject on one line; two lines of
    the message, and none drawn for a row without one. Unread is a
@@ -172,24 +172,26 @@ body[data-phone] #ink { color: color-mix(in srgb, var(--accent) 60%, var(--bg));
 
 /* The marks' motion (docs/phone-local.md "As built: 3c"), none of it
    under Reduce Motion, where a pull still draws by its distance and the
-   line's words say the rest. A pull crossing into a Sync pops the mark
-   it drew (data-pull). While the Sync is out (data-mark loop, or big
-   with no rows) the line's mark, and the empty mark's ink, retrace:
-   erasing from the foot, then drawing again, each cycle ending whole
-   where shell-act.js ends it. New mail pops the empty mark once and it
-   fades as the rows arrive (new); anything else fades its ink (done).
+   line's words say the rest. One mark moves at a time: the row's while
+   there are rows, the empty mark with none. A pull crossing into a Sync
+   pops the mark it drew (data-pull). While the Sync is out the row's
+   mark (data-mark loop), or with no rows the empty mark's ink (big),
+   retraces: erasing from the foot, then drawing again, each cycle ending
+   whole where shell-act.js ends it. Then the row's fades, whole (fade).
+   New mail pops the empty mark once and it fades as the rows arrive
+   (new); anything else fades its ink (done).
    The last row cleared by a write here has the mark draw itself, as the
    desk's (app.css .empty-mark.draw). */
 @media (prefers-reduced-motion: no-preference) {
-  html[data-pull] body[data-phone] #pull .mark,
+  html[data-pull] body[data-phone] #nav-mark,
   html[data-pull] body[data-phone] main[data-empty] .empty-mark { animation: mark-pop 320ms cubic-bezier(.2, .8, .2, 1); }
-  html:is([data-mark=loop], [data-mark=big]) body[data-phone] #sync:has(#launch:empty) { visibility: visible; }
-  html:is([data-mark=loop], [data-mark=big]) body[data-phone] #sync .mark,
+  html[data-mark=loop] body[data-phone] #nav-mark .mark,
   html[data-mark=big] body[data-phone] #ink { stroke-dasharray: 1 1; animation: mark-retrace 1500ms cubic-bezier(.45, 0, .55, 1) infinite; }
   html:is([data-mark=big], [data-mark=new], [data-mark=draw]) body[data-phone] .empty-mark { display: block; }
   html[data-mark=new] body[data-phone] .empty-mark { animation: mark-pop 420ms cubic-bezier(.2, .8, .2, 1), mark-fade 500ms 250ms ease-out forwards; }
   html:is([data-mark=new], [data-mark=done]) body[data-phone] #ink { stroke-dashoffset: 0; }
   html[data-mark=done] body[data-phone] #ink { animation: mark-fade 600ms ease-out forwards; }
+  html[data-mark=fade] body[data-phone] #nav-mark .mark { stroke-dashoffset: 0; animation: mark-fade 600ms ease-out forwards; }
   html[data-mark=draw] body[data-phone] .empty-mark > g:first-child { visibility: hidden; }
   html[data-mark=draw] body[data-phone] #ink { color: color-mix(in srgb, var(--fg) 22%, var(--bg)); animation: mark-draw 1300ms cubic-bezier(.45, 0, .2, 1) both; }
 }
@@ -338,8 +340,8 @@ body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before
 
 /* Page transitions (docs/phone-native.md "Page transitions"), as app.css
    has them, whose rules and names these are (TestShellTransitions): the
-   shell is a thread's list, pushed from and popped back to. The small
-   title is the bar's part and the search capsule the strip's, which cut
+   shell is a thread's list, pushed from and popped back to. The
+   navigation row is the bar's part and the search capsule the strip's, which cut
    as the round buttons and the views' capsule do. Each control has a name of its own: named as
    one, their glass would blur nothing but themselves. The page's own
    ground isn't captured. */
@@ -348,7 +350,7 @@ body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before
 :root { view-transition-name: none; }
 ::view-transition { pointer-events: none; }
 :root[data-phone] main { view-transition-name: page; }
-:root[data-phone] #mini { view-transition-name: bar; }
+:root[data-phone] #nav { view-transition-name: bar; }
 :root[data-phone] #to-find { view-transition-name: strip; }
 :root[data-phone] #piles { view-transition-name: views; }
 :root[data-phone] #to-compose { view-transition-name: compose; }

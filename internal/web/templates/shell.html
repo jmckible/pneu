@@ -15,7 +15,11 @@
    copy with the question it asks in its place, is the shell's alone,
    after the template (docs/phone-native.md "Ruled", 2026-12-21). Under
    the rows, More in the inbox goes to the online Inbox's second page,
-   shown by shell.js only while the snapshot says Inbox holds more. The
+   shown by shell.js only while the snapshot says Inbox holds more. Over
+   the page, under the status bar, the navigation row: the small title,
+   shown once the large one has scrolled away, and at its right end the
+   one mark a pull draws and a Sync retraces (docs/phone-native.md
+   "Ruled", 2026-12-21), never pressable. The
    compose button goes online (docs/phone-compose.md, section 9): nothing
    is written here. shell-list.js draws the
    rows into it from the snapshot, as text, and clones its icons from the
@@ -54,11 +58,10 @@
 <p>This phone is paired. Tap Share, then Add to Home Screen, and open pneu from the new icon. You can close this tab.</p>
 </div>
 </div>
-<div id="pull" aria-hidden="true" hidden><svg class="mark" viewBox="0 0 15 15">{{template "mark-traced"}}</svg></div>
+<div id="nav" aria-hidden="true" hidden><p id="mini">Inbox</p><div id="nav-mark"><svg class="mark" viewBox="0 0 15 15">{{template "mark-traced"}}</svg></div></div>
 <main id="list" hidden>
-<p id="mini" aria-hidden="true">Inbox</p>
 <h1>Inbox</h1>
-<p id="sync"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark-traced"}}</svg><span id="launch"></span></p>
+<p id="sync"><span id="launch"></span></p>
 <p id="note" hidden></p>
 <ol id="rows"></ol>
 <a href="/?page=1" id="more" hidden>More in the inbox</a>

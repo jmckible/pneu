@@ -692,7 +692,7 @@ test.afterEach(() => {
 // template holds. More in the inbox is the link under the rows; Erase and
 // its question are the views sheet's last row (ERASE_IDS), made with it.
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', more: 'a', status: 'div',
-  'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', pull: 'div', ink: 'g' };
+  'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', 'nav-mark': 'div', ink: 'g' };
 const ERASE_IDS = { erase: 'button', ask: 'div', 'erase-no': 'button', 'erase-yes': 'button' };
 const MORE = '/?page=1';
 // The views sheet's links in the tube's order, the first the one the page
@@ -735,7 +735,7 @@ const ROOT_ATTRS = {
   'data-sync': (v) => ['checking', 'ok', 'offline', 'failed'].includes(v),
   'data-loading': (v) => v === '',
   'data-scrolled': (v) => v === '',
-  'data-mark': (v) => ['loop', 'big', 'new', 'done', 'draw'].includes(v),
+  'data-mark': (v) => ['loop', 'big', 'fade', 'new', 'done', 'draw'].includes(v),
   'data-pull': (v) => v === '',
   'data-browser': (v) => v === '',
 };
@@ -1086,7 +1086,7 @@ function launch(st, opts = {}) {
     if (HIDDEN_IDS.includes(id)) byId[id].attrs.set('hidden', '');
   }
   byId.more.attrs.set('href', MORE);
-  byId.pull.appendChild(new El('svg'));
+  byId['nav-mark'].appendChild(new El('svg'));
   byId.icons = new El('template');
   byId.icons.content = new El('fragment');
   for (const name of ICONS) {
@@ -1463,7 +1463,7 @@ function launch(st, opts = {}) {
   };
   // page is the page scrolled to y with no finger's word on it: what a
   // finger drags, or a bounce; pulled how much of the mark is drawn, in
-  // hundredths: the one over the title while there are rows, the empty
+  // hundredths: the navigation row's while there are rows, the empty
   // mark's ink without, the other at rest.
   L.page = (y, ms = 16) => { st.clock += ms; L.scroll(y); };
   L.drew = (e) => {
@@ -1471,8 +1471,8 @@ function launch(st, opts = {}) {
     return v === '' ? 0 : Math.round((1 - Number(v)) * 100);
   };
   L.pulled = () => {
-    const empty = byId.list.hasAttribute('data-empty'), at = empty ? byId.ink : byId.pull.children[0];
-    assert.equal(L.drew(empty ? byId.pull.children[0] : byId.ink), 0, 'the other mark is at rest');
+    const empty = byId.list.hasAttribute('data-empty'), at = empty ? byId.ink : byId['nav-mark'].children[0];
+    assert.equal(L.drew(empty ? byId['nav-mark'].children[0] : byId.ink), 0, 'the other mark is at rest');
     return L.drew(at);
   };
   // swiped is how the row of an li stands: its state, where its link is,
@@ -5534,7 +5534,7 @@ test('the pick looks again at whether the row may act', () => {
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
-    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), toCompose: dialog(), pull: { children: [{}] }, ink: {} }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), toCompose: dialog(), navMark: { children: [{}] }, ink: {} }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
       ended() {}, ease() {}, checkIn() {} });
     for (const [s, there, want] of [
       [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],
@@ -8093,7 +8093,7 @@ test('a pull draws the mark with its distance, and is a Sync where the mark is w
     assert.deepEqual([L.pulled(), n(), L.popped()], [drawn, 0, false]);
   }
   // Drawn along its stroke: the offset is what isn't drawn yet.
-  assert.equal(L.byId.pull.children[0].styles.strokeDashoffset, '0.01');
+  assert.equal(L.byId['nav-mark'].children[0].styles.strokeDashoffset, '0.01');
   L.page(-72);
   assert.deepEqual([L.pulled(), n(), L.popped()], [100, 1, true]);
   await flush();
@@ -8108,7 +8108,7 @@ test('a pull draws the mark with its distance, and is a Sync where the mark is w
   assert.deepEqual([L.pulled(), L.popped()], [14, true]);
   L.page(0);
   assert.deepEqual([L.pulled(), n(), L.popped()], [0, 1, false]);
-  assert.equal(L.byId.pull.children[0].styles.strokeDashoffset, '');
+  assert.equal(L.byId['nav-mark'].children[0].styles.strokeDashoffset, '');
   // The next one is another, and the line lasts the button's 60 seconds.
   await advance(st, 1000);
   L.down(DINNER);
@@ -8445,7 +8445,7 @@ test('with no rows a pull draws the empty mark\'s ink, not the one over the titl
   const { st, L } = await emptied();
   L.down(null);
   L.page(-36);
-  assert.deepEqual([L.pulled(), L.drew(L.byId.ink), L.drew(L.byId.pull.children[0]), L.popped()], [50, 50, 0, false]);
+  assert.deepEqual([L.pulled(), L.drew(L.byId.ink), L.drew(L.byId['nav-mark'].children[0]), L.popped()], [50, 50, 0, false]);
   L.page(-72);
   assert.deepEqual([L.pulled(), L.popped(), L.motion()], [100, true, 'big']);
   L.up();
@@ -8456,7 +8456,7 @@ test('with no rows a pull draws the empty mark\'s ink, not the one over the titl
   await advance(st, 0);
 });
 
-test('while a Sync is out the line\'s mark retraces; once the list is checked it ends whole, and the line says nothing new once', async () => {
+test('while a Sync is out the row\'s mark retraces; once the list is checked it ends whole and fades, and the line says nothing new once', async () => {
   const { st, L } = await pulling();
   const t0 = pullAt(st, L);
   const got = lines(L);
@@ -8465,7 +8465,7 @@ test('while a Sync is out the line\'s mark retraces; once the list is checked it
   assert.deepEqual([L.motion(), said(L)], ['loop', CHECKING_MAIL]);
   L.stream().say('sync', { account: 'personal', op: 'pull' });
   L.stream().say('sync', { account: 'work', op: 'pull' });
-  // The words go with the sync; the mark goes on retracing beside none.
+  // The words go with the sync; the mark goes on retracing.
   assert.deepEqual([L.motion(), said(L)], ['loop', '']);
   const n = L.checkins();
   await advance(st, 500);
@@ -8475,13 +8475,39 @@ test('while a Sync is out the line\'s mark retraces; once the list is checked it
   await advance(st, t0 + 2999 - st.clock);
   assert.equal(L.motion(), 'loop');
   await advance(st, 1);
+  assert.deepEqual([L.motion(), said(L)], ['fade', 'No new mail']);
+  // Whole, it fades, and then nothing of it is drawn.
+  await advance(st, 799);
+  assert.equal(L.motion(), 'fade');
+  await advance(st, 1);
   assert.deepEqual([L.motion(), said(L)], [null, 'No new mail']);
-  await advance(st, 1999);
+  await advance(st, 1199);
   assert.equal(said(L), 'No new mail');
   await advance(st, 1);
   assert.equal(said(L), '');
   assert.equal(got.filter((w) => w === 'No new mail').length > 0 && got.lastIndexOf('No new mail') < got.length - 1, true);
   assert.deepEqual([L.motion(), L.toast()], [null, null]);
+});
+
+test('a pull as the row\'s mark fades ends the fade and draws it; a touch that pulls nothing leaves the fade', async () => {
+  const { st, L } = await pulling();
+  const t0 = pullAt(st, L);
+  await flush();
+  L.stream().say('sync', { account: 'personal', op: 'pull' });
+  L.stream().say('sync', { account: 'work', op: 'pull' });
+  await advance(st, t0 + 1500 - st.clock);
+  assert.equal(L.motion(), 'fade');
+  L.down(DINNER);
+  assert.equal(L.motion(), 'fade');
+  L.page(-36);
+  assert.deepEqual([L.motion(), L.pulled(), L.popped()], [null, 50, false]);
+  // And its timer is gone with it: nothing ends what a new Sync begins.
+  L.page(-72);
+  assert.deepEqual([L.motion(), L.popped()], ['loop', true]);
+  L.up();
+  L.page(0);
+  await advance(st, 800);
+  assert.equal(L.motion(), 'loop');
 });
 
 test('new mail on an empty inbox: the empty mark ends its cycle, pops and fades as the rows arrive, and the line says nothing of it', async () => {
@@ -8504,7 +8530,7 @@ test('new mail on an empty inbox: the empty mark ends its cycle, pops and fades 
   assert.equal(got.includes('No new mail'), false);
 });
 
-test('a row new among others ends the line\'s mark with no word; a list that only changed is nothing new', async () => {
+test('a row new among others ends the row\'s mark with no word; a list that only changed is nothing new', async () => {
   for (const [name, change, none] of [
     ['a new thread', (d) => { d.rows.unshift({ ...goodDoc().rows[0], thread: '0000000000000fff', url: '/t/personal/0000000000000fff', subject: 'New', ids: ['n@x.example'], rest: [] }); }, false],
     ['a thread read', (d) => { d.rows[0].unread = false; }, true],
@@ -8516,7 +8542,11 @@ test('a row new among others ends the line\'s mark with no word; a list that onl
     L.stream().say('sync', { account: 'personal', op: 'pull' });
     L.stream().say('sync', { account: 'work', op: 'pull' });
     await advance(st, 1500);
-    assert.deepEqual([L.motion(), got.includes('No new mail')], [null, none], name);
+    // The row's mark fades, new mail or not: the empty mark is nobody's
+    // answer while there are rows.
+    assert.deepEqual([L.motion(), got.includes('No new mail')], ['fade', none], name);
+    await advance(st, 800);
+    assert.equal(L.motion(), null, name);
   }
 });
 
@@ -8578,7 +8608,7 @@ test('with no check-in after the sync, the mark waits four seconds for one, then
   await advance(st, end - 1 - st.clock);
   assert.equal(L.motion(), 'loop');
   await advance(st, 1);
-  assert.deepEqual([L.motion(), got.includes('No new mail')], [null, false]);
+  assert.deepEqual([L.motion(), got.includes('No new mail')], ['fade', false]);
 });
 
 test('under Reduce Motion the mark ends as soon as the answer is known, with no cycle to finish', async () => {
@@ -8589,7 +8619,7 @@ test('under Reduce Motion the mark ends as soon as the answer is known, with no 
   L.stream().say('sync', { account: 'work', op: 'pull' });
   await advance(st, 500);
   assert.ok(st.clock < t0 + 1500);
-  assert.deepEqual([L.motion(), said(L)], [null, 'No new mail']);
+  assert.deepEqual([L.motion(), said(L)], ['fade', 'No new mail']);
 });
 
 test('the page leaving the front ends the mark\'s motion with no word, and a pull begins another', async () => {

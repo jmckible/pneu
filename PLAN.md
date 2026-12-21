@@ -538,8 +538,9 @@ drags a page past its top. For the owner to know:
   still out after ten seconds gives the list back, and a new version
   waiting to reload then takes its place. With the connection in doubt
   and a write still saving, a tap can wait four seconds.
-- To judge on the phone: where the pull's mark sits under the status bar
-  (`#pull` in shell.css), whether 72px is the right pull (`PULL_PX` in
+- To judge on the phone: the pull's mark at the navigation row's right
+  end, and the large title below the row clear of iOS 26's glass
+  (`#nav` and `#nav-mark` in shell.css), whether 72px is the right pull (`PULL_PX` in
   shell-act.js), the swipe beside the scroll and the back gesture, and
   that the tap right after a swipe opens its row (which finger iOS says
   a click is of is unknown).

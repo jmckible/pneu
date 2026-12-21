@@ -2120,10 +2120,11 @@ Swipe to archive and pull to sync, to the contract above.
   `pathLength` 1 (`TestShellMarkTraced` holds it to `mark`), dashed 1, so
   a `stroke-dashoffset` of 1 is none of a wall and 0 all of it. `drawPull`
   sets the offset on one element per scroll by one pinned statement, in
-  hundredths, and leaves it unset at rest: the mark over the title (`#pull`,
-  outside `main`, over the band under the status bar) while there are
-  rows, and with none the empty list's own mark, whose accent ink (`#ink`)
-  traces over its faint copy. Whole at 72px, where `data-pull` on the root
+  hundredths, and leaves it unset at rest: the navigation row's mark
+  (`#nav-mark`, at the row's right end; over the title, `#pull`, until
+  2026-12-21, "As built: the navigation row") while there are rows, and
+  with none the empty list's own mark, whose accent ink (`#ink`) traces
+  over its faint copy. Whole at 72px, where `data-pull` on the root
   pops it (scale 1.08 at the middle of 320ms) until the pull ends.
 - **The empty mark rides the page.** It was `position: fixed`, so a pull
   on an empty inbox dragged the heading and left the mark. It is
@@ -2134,13 +2135,14 @@ Swipe to archive and pull to sync, to the contract above.
   down with everything else.
 - **While the Sync is out** (from `resync` until `syncing()` is null), the
   root's `data-mark` is `loop`, or `big` when the list was empty at the
-  pull: the line's own mark, beside "Checking … for mail…", and with
-  `big` the empty mark's ink too, retrace in CSS with no script per frame
+  pull: the row's mark with `loop`, the empty mark's ink with `big`, one
+  mark at a time, retraces in CSS with no script per frame
   (`stroke-dasharray: 1 1`, the offset 0 to -2 over 1.5s, `cubic-bezier(.45,
   0, .55, 1)`, infinite: it erases from the foot, then draws again). The
-  line's words go when the sync's do; its mark stays, alone, until the
-  retrace ends. The pull's own mark can't stay over the title, since iOS
-  won't hold the page open.
+  line's words, "Checking … for mail…", go when the sync's do; the mark
+  goes on until the retrace ends. (Until 2026-12-21 the line had a mark
+  of its own that retraced, since the one over the title couldn't stay
+  there with iOS not holding the page open; the row's is fixed.)
 - **The answer.** shell-act.js's tide waits for the list after the sync:
   the answer is known once the sync failed (refused, no connection, held
   off with nothing queued, or its 60 seconds with no word of an end), a
@@ -2149,8 +2151,9 @@ Swipe to archive and pull to sync, to the contract above.
   server has it, held under a finger, or unknown), or 4 seconds have
   passed (`ANSWER_MS`: a check-in follows a sync's end in half a second,
   and its snapshot is small). Then the retrace ends where the mark is whole,
-  at the end of the cycle it is in, after one cycle at least. New mail,
-  and the empty mark was the indicator: it pops once and fades as the rows
+  at the end of the cycle it is in, after one cycle at least. The row's
+  mark then fades, whole (`fade`, 800ms, new mail or not). New mail, and
+  the empty mark was the indicator: it pops once and fades as the rows
   arrive (`new`, 800ms). Otherwise the empty mark's ink fades (`done`),
   and only when a check-in found the list as it was does the line say "No
   new mail", for 2 seconds (`syncLine`'s `none`, passed in). A sync that
@@ -2181,8 +2184,9 @@ the lift) run there too.
 **What only an iPhone can show.** Neither engine of the tests ever gives a
 negative `scrollY`: there a drag down at the top is shown to sync nothing
 and break nothing, and the pull's rules are the node tests' alone. Not
-seen yet: the mark over a page really pulled, and the empty mark going
-with it; where iOS keeps the fixed band under the status bar meanwhile;
+seen yet: the mark over a page really pulled (the row's since
+2026-12-21), and the empty mark going with it; where iOS keeps the fixed
+band under the status bar meanwhile;
 how far a finger goes for 72px; whether the retrace's end lands whole on
 the phone's own clock; the swipe beside iOS's own back gesture, and what
 a flick takes.
@@ -2235,3 +2239,73 @@ the press-through, Erase closing the sheet, a failed one), each checked by
 breaking it. `TestPhoneShell` pins the markup; `TestShellWorkerBrowser`
 opens the sheet to erase in both engines and follows More in the inbox
 to `/?page=1`.
+
+## As built: the navigation row
+
+Jordan's iPhone (iOS 26, 2026-12-21) showed the top of the large title
+blurred by the glass at the top of the screen, and with rows a pull drew
+two marks: one over the title, which seemed pinned to the drag and gone
+at the pull point, and a small one beside the sync line, awkward under
+the title. Ruled in docs/phone-native.md ("Ruled", 2026-12-21): iOS's own
+geometry.
+
+- **The navigation row** (shell.html `#nav`, `aria-hidden`) is iOS's
+  large-title navigation bar: fixed under the status bar's inset, 44px
+  (`--nav`), clear at rest. `#mini`, the small title, is its ground: on
+  `data-scrolled` (shell.js, unchanged) it shows, opaque, with its
+  hairline, as before. `main`'s top padding is the inset and the row, so
+  the large title starts below the row and out of the band iOS blurs
+  under the status bar. The opaque band behind the status bar stays
+  (`body::before`). The row takes no pointer. It is the `bar` of the
+  page transitions, as the online page's `#bar` is.
+- **One mark, at the row's right end** (`#nav-mark`): where iOS puts a
+  bar button, 16px in from the edge (and the right inset), 22px, a bar
+  glyph's size, centred in the row, in the accent. It is `mark-traced`,
+  `aria-hidden`, never pressable, and at rest none of it is drawn, so it
+  never reads as a button. While there are rows it is the pull's mark
+  (`drawPull`, the pinned `stroke-dashoffset` statement, now on it), popped
+  at 72px (`data-pull`, on its wrapper, so the pop's transform and the
+  retrace's offset are two elements' animations), and the Sync's
+  (`data-mark=loop`, the retrace as before, ending whole at a cycle's
+  end). Then it fades whole (`fade`, 800ms, new mail or not; the empty
+  mark's `new` and `done` are an empty inbox's alone). A pull that draws
+  it as it fades ends the fade at once, so the pull draws on a mark in
+  sight; a touch that pulls nothing leaves the fade. A pull while the
+  retrace runs draws under it, and the retrace shows: the Sync still out
+  takes the pull.
+- **The line** under the title keeps its words and loses its mark (its
+  svg, its CSS and its retrace rule); a line with nothing to say still
+  keeps its place, so the rows never move.
+- **The empty inbox** keeps the big mark as its indicator (`big`): the
+  row's mark stays undrawn there, one mark at a time. Its rest position
+  (the launch image, `--screen-h`) doesn't move: it is placed from the
+  page's foot, which the row doesn't touch.
+- **The row is fixed**, so the mark isn't meant to move with the drag:
+  a pull takes the page down from under a still mark at the top right,
+  as iOS's own bar buttons stay while a list is pulled. Whether iOS
+  WebKit keeps a fixed box still over its bounce is "3c"'s open question
+  for the band under the status bar, unseen yet; if the row rides the
+  bounce, the mark goes down with the page, which reads no worse. If a
+  still mark reads as left behind, the alternative is a row that rides
+  the page (absolute at the top, as the empty mark), which gives up the
+  opaque small title once scrolled; not built.
+- Reduce Motion, the holds, and the pinned style statements carry over
+  from "As built: 3c": every rule keyed by `data-mark` or `data-pull` is
+  under `prefers-reduced-motion: no-preference` (`fade` included). The
+  online pages share none of this markup or CSS: the shell's
+  `shell.html` and `shell.css` only.
+
+Tests. `web/shell.test.js` has the row's mark drawn by a pull (the empty
+mark at rest), the retrace ending whole and fading, new mail among rows
+fading with no pop of the empty mark, a pull during the fade ending it,
+and Reduce Motion's at-once end, each checked by breaking it.
+`TestPhoneShell` and `TestShellMarkTraced` pin the markup (four traced
+paths now: the row's mark and the ink), `TestShellGestures` what shows
+the row, `TestShellTransitions` the row as `bar`. `TestShellWorkerBrowser`
+measures the row at rest and scrolled in both engines: the large title's
+top at least 44px below the inset, the row 44px under it, the mark 22px,
+16px in from the right, centred in the row, in the accent, undrawn and
+under no finger, the small title shown only once scrolled with the mark
+where it was. Chromium does it at a 59px top inset as well (the driver's
+`screen` takes `top` now); WebKitGTK sets no insets. Neither engine draws
+iOS's glass: whether the title now clears it is the phone's to judge.

@@ -212,7 +212,7 @@ def handle(req):
         window.set_default_size(req["width"], req["height"])
         view.set_size_request(req["width"], req["height"])
         window.queue_resize()
-        if req.get("left") or req.get("right"):
+        if req.get("top") or req.get("left") or req.get("right"):
             answer(rid, error="safe-area insets unsupported in WebKitGTK")
         else:
             answer(rid)

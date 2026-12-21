@@ -65,7 +65,10 @@ owner judged the type on his iPhone from still copies of the pages.
 - **A list** opens with the view's name as a large title, the sync line
   under it with the mark, and gives way to a small centred title once
   scrolled. The band under the status bar stays opaque (docs/phone.md "The
-  status bar and the safe areas").
+  status bar and the safe areas"). In the shell since 2026-12-21 the
+  small title is a 44px navigation row's, the large title starts below
+  that row, and the mark is at its right end, not beside the line
+  ("Ruled").
 - **Rows** are three lines: senders, count and date; the subject on one
   line; two lines of the message. The cursor isn't drawn.
 - **Now is notices.** Each thread that wants you now is a card of its
@@ -161,6 +164,23 @@ The owner, 2026-12-21, his iPhone on the shell for the first time:
   asked in the sheet, which a tap on the row doesn't close: Cancel goes
   back to the sheet, Erase closes it and erases. Built in
   docs/phone-local.md "As built: the foot smoothed".
+- **The large title goes below a 44px navigation row.** The top of
+  "Inbox" sat in the band iOS 26's glass blurs under the status bar
+  ("the glass effect at the top of the page we keep fighting"). The
+  shell takes iOS's own geometry: a navigation row under the status bar,
+  as the large-title navigation bar, clear at rest and opaque with the
+  small title and its hairline once scrolled, and the large title below
+  it.
+- **One mark, at the row's right end.** With rows, a pull showed two
+  marks: one over the title, which seemed pinned to the drag and gone at
+  the pull point, and a small one beside the sync line, awkward under
+  the title. He asked whether it should live top right. It does, where
+  iOS puts a bar button: a pull draws it, a Sync retraces it, and it
+  ends whole and fades; at rest nothing of it is drawn, so it never
+  reads as a button. The line keeps its words and loses its mark. An
+  empty inbox's big mark stays its indicator, and the row's stays
+  undrawn there. Built in docs/phone-local.md "As built: the navigation
+  row".
 
 ### What is whose
 
@@ -657,13 +677,14 @@ down").
 
 The local inbox's shell now draws Inbox's first page from the copy it
 keeps (docs/phone-local.md "As built: 2b"): the large title, the sync
-line under it with the mark (nothing, its place kept, while the latest
+line under it (nothing, its place kept, while the latest
 check-in proved the rows within five minutes and they are saved; then
 how long ago, said again each minute, while that check-in proved them; not
 saved on this phone, for rows held in memory; saved copy from when,
 with no connection or couldn't check, once the server's word is
-another; checking; nothing saved), the small centred title under an
-opaque band once scrolled, rows of three parts with the unread dot in
+another; checking; nothing saved), the small centred title in the navigation
+row over the page, opaque once scrolled (since 2026-12-21 the large
+title starts below that row: "Ruled"), rows of three parts with the unread dot in
 the accent, the sender bold only when unread, and read mail not dimmed,
 the star in `--orange` and the attachment mark by the date, Now as
 cards, with a why-line when the row has one, Today a plain list under
@@ -684,8 +705,9 @@ fading out under them and the toast over them (docs/phone-local.md "As
 built: 3b"). A swipe left on a row archives it: the row goes with the
 finger over the accent, whose archive icon fills where letting go takes
 the row (docs/phone-local.md "As built: 3c"). Pulled down past its top
-the page draws the mark over the title, whole where the pull is a Sync,
-the shell's only one.
+the page draws the mark at the navigation row's right end (over the
+title until 2026-12-21, "Ruled"), whole where the pull is a Sync, the
+shell's only one.
 
 ## Where it lands
 

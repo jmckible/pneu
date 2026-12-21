@@ -1697,6 +1697,14 @@ Home Screen app (iOS 26, 2026-12-20) the page starts below the bar: the
 empty mark centred on the page sat lower than the launch image's, and
 measured from the page's bottom it lines up ("As built: launch").
 
+The band is not all iOS 26 blurs: its glass reaches a little below the
+status bar, and the shell's large title, starting at the inset, had its
+top blurred on the owner's iPhone (2026-12-21). The shell now has iOS's
+large-title navigation bar: a 44px row under the inset, clear at rest
+and opaque with the small title once scrolled, and the large title
+below it, so the title clears that edge by the row
+(docs/phone-local.md "As built: the navigation row").
+
 None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
 bar or its glass. Chromium's inset emulation
 (`Emulation.setSafeAreaInsetsOverride`, 59px top, 34px bottom, what

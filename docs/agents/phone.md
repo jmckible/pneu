@@ -481,8 +481,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   drawn by the distance, then CSS keyed by the root's `data-mark` and
   `data-pull` (shell.js `moved`, from shell-act.js `look`), all of it
   under `prefers-reduced-motion: no-preference` (`TestShellMarkMotion`);
+  one mark at a time: with rows the navigation row's (`#nav-mark`, at its
+  right end, `aria-hidden`, never pressable, nothing of it drawn at rest),
+  with none the empty mark's ink; the line under the title has no mark;
   a retrace ends only where the mark is whole, and the line says "No new
-  mail" only for a check-in that found the list as it was. From a way off the page being taken until the page has
+  mail" only for a check-in that found the list as it was
+  (docs/phone-local.md "As built: the navigation row"). From a way off the page being taken until the page has
   gone or stayed (`going`: ten seconds, or a return to the front) no
   write, Erase or reload starts, but a newer tap may. `/phone/app/` is
   only ever a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
