@@ -503,15 +503,22 @@ func TestThemeEvents(t *testing.T) {
 
 // Nothing from the server for the silence limit, not even a ping: the
 // link is called down at once (a laptop that slept), then comes back.
+// The link's first up may reach the page after a hello, even the
+// stream's (the link wakes the stream before its OnChange broadcasts),
+// so the wait for the down passes over it.
 func TestSilence(t *testing.T) {
 	r, _, _ := scriptRig(t, newScript(nil, helloBlock("")), func(d *Daemon) { d.silence = 300 * time.Millisecond })
 	p := r.page()
-	p.until("hello", ownLinkUp)
-	down := p.until("link", func(ev sseEvent) bool { return ev.name == "hello" })
+	var down sseEvent
+	for down.name == "" {
+		if ev := p.until("link", func(ev sseEvent) bool { return ev.name == "hello" }); !ownLinkUp(ev) {
+			down = ev
+		}
+	}
 	if !bytes.Contains(down.data, []byte(`"state":"down"`)) {
 		t.Fatalf("after silence: %s", down.data)
 	}
-	if up := p.until("link", nil); !bytes.Contains(up.data, []byte(`"state":"up"`)) {
+	if up := p.until("link", func(ev sseEvent) bool { return ev.name == "hello" }); !bytes.Contains(up.data, []byte(`"state":"up"`)) {
 		t.Fatalf("after: %s", up.data)
 	}
 }
