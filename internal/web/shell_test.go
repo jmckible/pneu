@@ -491,6 +491,84 @@ func workerManifest(t *testing.T, script string) shellManifest {
 // that URL serves to a session, the document's headers are what the
 // server sends with it (less the process's instance), the same bytes on
 // every request, and a new version when any shell byte changes.
+// The marks the shell draws along their stroke (shell.css, shell-act.js
+// drawPull) are base.html's "mark" with each path's length 1, so that an
+// offset of 1 is none of a wall and 0 all of it: the one over the title,
+// the line's, and the empty list's ink over its faint copy, which is the
+// mark as the launch image draws it.
+func TestShellMarkTraced(t *testing.T) {
+	mark, err := markSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := templateFS.ReadFile("templates/base.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, traced, ok := strings.Cut(string(b), `{{define "mark-traced"}}`)
+	traced, _, ok2 := strings.Cut(traced, "{{end}}")
+	if !ok || !ok2 || strings.Count(mark, `<path d="`) != 2 || traced != strings.ReplaceAll(mark, `<path d="`, `<path pathLength="1" d="`) {
+		t.Fatalf("mark-traced isn't mark with each path's length 1:\n%s", traced)
+	}
+	sh, err := embeddedShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(sh.page)
+	for _, want := range []string{
+		`<div id="pull" aria-hidden="true" hidden><svg class="mark" viewBox="0 0 15 15">` + traced + `</svg></div>`,
+		`<p id="sync"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">` + traced + `</svg><span id="launch"></span></p>`,
+		`<svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">` + mark + `<g id="ink">` + traced + `</g></svg>`,
+	} {
+		if strings.Count(body, want) != 1 {
+			t.Errorf("the shell lacks %s", want)
+		}
+	}
+	if strings.Count(body, `pathLength="1"`) != 6 {
+		t.Errorf("the shell has %d paths of length 1", strings.Count(body, `pathLength="1"`))
+	}
+}
+
+// The marks' motion is none under Reduce Motion (docs/phone-local.md "As
+// built: 3c"): every rule keyed by what moves (data-mark, data-pull, set
+// by shell.js say) and every rule that runs one of the marks' animations
+// is under prefers-reduced-motion: no-preference, so with Reduce Motion a
+// pull draws its mark by its distance alone, and nothing retraces, pops,
+// fades or draws itself.
+func TestShellMarkMotion(t *testing.T) {
+	b, err := webStatic("shell.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := cssRules(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const moving = "@media (prefers-reduced-motion: no-preference)"
+	keyed, animated := 0, 0
+	for _, r := range rules {
+		if strings.HasPrefix(r.at, "@keyframes") {
+			continue
+		}
+		anim := strings.Contains(r.last("animation"), "mark-")
+		if strings.Contains(r.sel, "[data-mark") || strings.Contains(r.sel, "[data-pull]") {
+			keyed++
+			if r.at != moving {
+				t.Errorf("%q is under %q", r.sel, r.at)
+			}
+		}
+		if anim {
+			animated++
+			if r.at != moving {
+				t.Errorf("%q animates the mark under %q", r.sel, r.at)
+			}
+		}
+	}
+	if keyed == 0 || animated < 5 {
+		t.Errorf("%d rules keyed by the marks' motion, %d animating them", keyed, animated)
+	}
+}
+
 func TestShellWorkerManifest(t *testing.T) {
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())

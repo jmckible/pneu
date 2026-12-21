@@ -295,7 +295,7 @@ func TestLaunchColours(t *testing.T) {
 	}
 	marks := map[string]cssRule{
 		"app.css":   rule(css, "", ".empty-mark"),
-		"shell.css": rule(read("shell.css"), "", "body[data-phone] main[data-empty] .empty-mark"),
+		"shell.css": rule(read("shell.css"), "", "body[data-phone] .empty-mark"),
 	}
 	for file, mark := range marks {
 		for prop, w := range want {

@@ -136,6 +136,17 @@ The owner, 2026-12-20:
   had it out. VoiceOver can't pull, and that is accepted: no hidden
   button stands in for it. The online list at `/` keeps its Sync in the
   bar, since it has no pull.
+- **The pull's motion is pneu's mark alone.** Asked for something in
+  the spirit of the desk's last-message-cleared draw, he saw two motion
+  prototypes and chose "the mark alone": only the lettermark moves. The
+  other, a capsule the mark sat in, was prototyped and not chosen. The
+  mark traces its walls from the stem's foot as the page is pulled and
+  pops where the pull is a Sync; while the sync is out it retraces
+  (erasing from the foot, then drawing again), ending only where it is
+  whole; new mail pops it once, nothing new has the line say so once.
+  On an empty inbox the big mark is the indicator and moves with the
+  page, which he had found weird when only the heading dragged. Built in
+  docs/phone-local.md "As built: 3c".
 
 ### What is whose
 

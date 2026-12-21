@@ -884,7 +884,8 @@ Left only, whole swipe only: no button waits behind a half-open row.
 
 WebKit lets the page be dragged past its top, and `scrollY` goes
 negative: pull reads that, and never prevents a scroll. The mark above
-the title draws itself with the distance and is whole at 72px. A pull is
+the title, or with no rows the empty list's, draws itself along its
+stroke with the distance and is whole at 72px. A pull is
 one finger that came down with the page at its top and at rest, and then
 moved it there (`touchstart` to `touchend`; the browser ends pointer
 events when it takes a scroll). Crossing 72px is a Sync, once a
@@ -2096,11 +2097,60 @@ Swipe to archive and pull to sync, to the contract above.
   button's listener until the button went (2026-12-20), so its refusals,
   its line and its 60 seconds are as they were. A sheet opening, a swipe, a second finger, `touchcancel`, the
   page hiding, an Erase and a retire each end it and take the mark back.
-- **The mark draws itself** from its foot up: its box is moved down by what
-  isn't drawn yet and the mark in it up by as much, two transforms and
-  nothing else. A stroke drawn along its path would need
-  `stroke-dashoffset` to move as well. It is outside `main`, over the band
-  under the status bar.
+- **The mark draws itself** along its stroke from the stem's foot, the
+  desk's clearing animation scrubbed by the finger (Jordan's choice of
+  2026-12-20, "the mark alone", docs/phone-native.md "Ruled"). The marks
+  the shell draws are base.html's `mark-traced`, the mark with each path's
+  `pathLength` 1 (`TestShellMarkTraced` holds it to `mark`), dashed 1, so
+  a `stroke-dashoffset` of 1 is none of a wall and 0 all of it. `drawPull`
+  sets the offset on one element per scroll by one pinned statement, in
+  hundredths, and leaves it unset at rest: the mark over the title (`#pull`,
+  outside `main`, over the band under the status bar) while there are
+  rows, and with none the empty list's own mark, whose accent ink (`#ink`)
+  traces over its faint copy. Whole at 72px, where `data-pull` on the root
+  pops it (scale 1.08 at the middle of 320ms) until the pull ends.
+- **The empty mark rides the page.** It was `position: fixed`, so a pull
+  on an empty inbox dragged the heading and left the mark. It is
+  `absolute` against the initial containing block now: the empty page
+  doesn't scroll, so at rest it is where it was and where the launch
+  image draws it (`TestLaunchColours`, `--screen-h`), which
+  `TestShellWorkerBrowser` measures in both engines, and a pull takes it
+  down with everything else.
+- **While the Sync is out** (from `resync` until `syncing()` is null), the
+  root's `data-mark` is `loop`, or `big` when the list was empty at the
+  pull: the line's own mark, beside "Checking … for mail…", and with
+  `big` the empty mark's ink too, retrace in CSS with no script per frame
+  (`stroke-dasharray: 1 1`, the offset 0 to -2 over 1.5s, `cubic-bezier(.45,
+  0, .55, 1)`, infinite: it erases from the foot, then draws again). The
+  line's words go when the sync's do; its mark stays, alone, until the
+  retrace ends. The pull's own mark can't stay over the title, since iOS
+  won't hold the page open.
+- **The answer.** shell-act.js's tide waits for the list after the sync:
+  the answer is known once the sync failed (refused, no connection, held
+  off with nothing queued, or its 60 seconds with no word of an end), a
+  thread not drawn when the pull began has been drawn, a check-in begun
+  after the sync ended has ended (shell.js tells it how: the list as the
+  server has it, held under a finger, or unknown), or 4 seconds have
+  passed (`ANSWER_MS`: a check-in follows a sync's end in half a second,
+  and its snapshot is small). Then the retrace ends where the mark is whole,
+  at the end of the cycle it is in, after one cycle at least. New mail,
+  and the empty mark was the indicator: it pops once and fades as the rows
+  arrive (`new`, 800ms). Otherwise the empty mark's ink fades (`done`),
+  and only when a check-in found the list as it was does the line say "No
+  new mail", for 2 seconds (`syncLine`'s `none`, passed in). A sync that
+  failed, or an answer not known in time, says nothing more. A page
+  leaving the front ends the tide with no answer, since a suspended page's
+  animation and the clock part ways.
+- **The last row cleared** by a write here (`mark` in shell.js, the marks
+  leaving no row) has the empty mark draw itself as the desk's does
+  (`data-mark="draw"`: the ink at the desk's 22%, 1300ms, kept drawn), as
+  the row leaves. Not on a load or a refresh into an empty list. It ends
+  with rows, or a Sync's motion.
+- **Reduce Motion**: no retrace, pop, fade or draw (every rule keyed by
+  `data-mark` or `data-pull`, and every one that runs a mark's animation,
+  is under `prefers-reduced-motion: no-preference`, `TestShellMarkMotion`),
+  and the tide ends as soon as its answer is known. The pull still draws
+  its mark by the distance, and the line's words say the rest.
 - `TestShellTextOnly` pins the statements that set a style by their whole
   text, and the node harness's elements take no other property or value.
 
@@ -2115,6 +2165,8 @@ the lift) run there too.
 **What only an iPhone can show.** Neither engine of the tests ever gives a
 negative `scrollY`: there a drag down at the top is shown to sync nothing
 and break nothing, and the pull's rules are the node tests' alone. Not
-seen yet: the mark over a page really pulled, and where iOS keeps the
-fixed band under the status bar meanwhile; how far a finger goes for 72px;
-the swipe beside iOS's own back gesture, and what a flick takes.
+seen yet: the mark over a page really pulled, and the empty mark going
+with it; where iOS keeps the fixed band under the status bar meanwhile;
+how far a finger goes for 72px; whether the retrace's end lands whole on
+the phone's own clock; the swipe beside iOS's own back gesture, and what
+a flick takes.

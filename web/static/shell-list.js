@@ -257,13 +257,15 @@ var pneuList = (function () {
   // at (when the rows were last proved, ms), stored (the store holds the
   // rows), saved (it holds that proof too), status (checking, offline,
   // failed or ok), erase (null, erasing, erased or failed), mail (the
-  // accounts a Sync asked for is still checking, none named yet, or null).
+  // accounts a Sync asked for is still checking, none named yet, or null),
+  // none (a Sync's answer was the list as it was: shell-act.js look).
   // Rows proved within QUIET, saved, with no connection or check missing,
   // say nothing ('').
   function syncLine(s, now) {
     var why = WHY_NOT[s.status] || '';
     if (s.erase === 'erasing') return "Erasing this phone's copy…";
     if (s.mail && s.status !== 'offline') return 'Checking ' + (s.mail.length ? s.mail.join(', ') + ' ' : '') + 'for mail…';
+    if (s.none && !why && !s.erase) return 'No new mail';
     if (s.copy === 'none') {
       if (s.erase === 'erased') return 'Nothing is saved on this phone.';
       if (s.status === 'checking') return 'Nothing is saved on this phone yet. It needs a connection.';

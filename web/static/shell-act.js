@@ -41,6 +41,10 @@ var pneuAct = (function () {
   // its last scroll it is at rest, and the most it has to come back in
   // once the finger is up.
   var PULL_PX = 72, REST_MS = 100, BOUNCE_MS = 1000;
+  // The mark's answer to a Sync: one retrace (shell.css mark-retrace),
+  // the most it waits for the list after the sync has ended, how long its
+  // end shows, and how long the line says there is no new mail.
+  var LOOP_MS = 1500, ANSWER_MS = 4000, ENDING_MS = 800, NONE_MS = 2000;
 
   var CHANGED = 'The list changed: nothing done';
   var ERASED = "This phone's copy was erased: reopen pneu to act on mail.";
@@ -143,15 +147,17 @@ var pneuAct = (function () {
   // start wires it to page (shell.js show): page.els {rows, status, and
   // the controls and their sheets: toViews, toFind, toCompose,
   // views, find;
-  // and pull, what a pull draws};
+  // and pull and ink, the marks a pull draws: over the title, and the
+  // empty list's};
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
   // ended(), each write once, and telling(), its outcome is about to be
-  // said; ease(), a hold may have ended; checkIn();
+  // said; ease(), a hold may have ended; checkIn(); begun(), how many
+  // check-ins have begun;
   // visit(to, line), the way to an online list, line what it says when
   // there is no connection; write(), the way to compose's card online; reached(), pneu answered; said(), what
-  // syncing() says has changed.
+  // syncing() or look() says has changed.
   function start(page) {
     var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume;
     var dead = false;
@@ -545,19 +551,35 @@ var pneuAct = (function () {
 
     // ---- the pull --------------------------------------------------------------------
 
-    // The mark over the title is drawn from its foot up as the page goes,
-    // whole where the pull is a Sync: the box that clips it comes up as
-    // far as the mark in it goes down. Nothing here stops or makes a
-    // scroll. Once the finger is up it holds the page until it is back.
-    // It begins and goes on only while a tap on Sync would be taken (its own
-    // is out once it has crossed) and nothing covers the list (pulls).
-    var pull = new Pull(), clip = page.els.pull, ink = clip.children[0], lacks = 100, bounce = 0;
+    // A pull draws pneu's mark as the page goes: the one over the title,
+    // or with no rows the empty list's own, whose ink traces over its
+    // faint copy. Its walls are drawn along the stroke from the stem's
+    // foot by the distance (their pathLength is 1, so an offset of 1 is
+    // none of the mark and 0 all of it), whole where the pull is a Sync,
+    // which pops it (data-pull, shell.js say). Nothing here stops or makes
+    // a scroll. Once the finger is up it holds the page until it is back.
+    // It begins and goes on only while a Sync would be taken (its own is
+    // out once it has crossed) and nothing covers the list (pulls).
+    var pull = new Pull(), drew = null, lacks = 100, popped = false, bounce = 0;
+    function dash(el, now) {
+      el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);
+    }
     function drawPull() {
+      var at = page.rows().length > 0 ? page.els.pull.children[0] : page.els.ink;
       var now = 100 - Math.round(Math.min(1, pull.far / PULL_PX) * 100);
-      if (now === lacks) return;
-      lacks = now;
-      clip.style.transform = 'translateY(' + now + '%)';
-      ink.style.transform = 'translateY(' + -now + '%)';
+      if (at !== drew) {
+        if (drew && lacks !== 100) dash(drew, 100);
+        drew = at;
+        lacks = 100;
+      }
+      if (now !== lacks) {
+        lacks = now;
+        dash(at, now);
+      }
+      if (pull.crossed !== popped) {
+        popped = pull.crossed;
+        page.said();
+      }
     }
     function unpull() {
       pull.end();
@@ -648,6 +670,8 @@ var pneuAct = (function () {
       if (still().length === 0) return;
       leftTimer = setTimeout(function () {
         leftNext();
+        // The last account it waited on had no word of its end.
+        if (tide && !asking && still().length === 0) tide.failed = true;
         page.said();
       }, Math.min.apply(null, left.map(function (x) { return x.till; })) - Date.now());
     }
@@ -669,6 +693,7 @@ var pneuAct = (function () {
       if (dead || asking) return;
       asking = true;
       over = [];
+      begin();
       page.said();
       postSync().then(function (a) {
         if (dead) return;
@@ -678,11 +703,112 @@ var pneuAct = (function () {
         if (how === 'done') page.reached();
         if (yet.length > 0) checkFor(yet);
         else if (queued.length > 0) viewed();
+        // Nothing was synced, and nothing it asked for before is waited on.
+        if (tide && queued.length === 0 && still().length === 0) tide.failed = true;
         if (how === 'refused') flash('Sync failed: ' + a.data.error, 'error');
         else if (how !== 'done') flash('Sync needs a connection.', 'error');
         else if (queued.length === 0) flash(tri.spacedLine(a.data.wait));
         page.said();
       });
+    }
+
+    // ---- the mark's answer -------------------------------------------------------------
+
+    // tide is a Sync's mark from its ask until its answer is drawn, null
+    // when there is none: at, when it began, and with it the retrace (each
+    // LOOP_MS from then is the mark whole again); big, the list was empty,
+    // so the empty mark is what moves; before, the threads drawn then;
+    // fresh, a thread not among them has been drawn since; failed, the
+    // sync was refused, had no answer, timed out, or a check-in after it
+    // couldn't say; quiet, when nothing it asked for was out any more
+    // (0 while some is), and begun, the check-ins begun by then; checked,
+    // one begun after that has ended with the list as the server has it;
+    // end, the retrace's end once the answer is known (0 before).
+    // ending is the empty mark's answer showing ('new' or 'done'), and
+    // noneUntil until when the line says there is no new mail.
+    var tide = null, tideTimer = 0, ending = null, endTimer = 0, noneUntil = 0, noneTimer = 0;
+    function threadKeys() { return page.rows().map(function (x) { return x.row.account + '/' + x.row.thread; }); }
+    function begin() {
+      clearTimeout(endTimer);
+      clearTimeout(noneTimer);
+      ending = null;
+      noneUntil = 0;
+      if (tide) {
+        // A Sync asked while the last one's accounts are still out: the
+        // retrace goes on, and waits for this one too.
+        tide.failed = tide.checked = false;
+        tide.quiet = tide.end = 0;
+        return;
+      }
+      tide = { at: Date.now(), big: page.rows().length === 0, before: threadKeys(), fresh: false, failed: false, quiet: 0, begun: 0, checked: false, end: 0 };
+    }
+    function moving() { return !window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+    // tend moves the tide on by the clock and what is known, and has a
+    // timer for its next step; it draws nothing (shell.js say asks it, by
+    // look). While the Sync is out it waits. Once it isn't, the answer is
+    // known when the sync failed, a new thread was drawn, a check-in begun
+    // since has ended, or ANSWER_MS have passed; then the retrace ends
+    // where the mark is whole, at the end of the cycle it is in (at once
+    // under Reduce Motion, which has none).
+    function tend() {
+      clearTimeout(tideTimer);
+      if (!tide) return;
+      var now = Date.now();
+      if (asking || still().length > 0) {
+        tide.quiet = tide.end = 0;
+        return;
+      }
+      if (!tide.quiet) {
+        tide.quiet = now;
+        tide.begun = page.begun();
+      }
+      if (!tide.end) {
+        if (!tide.failed && !tide.fresh && !tide.checked && now < tide.quiet + ANSWER_MS) {
+          later(tide.quiet + ANSWER_MS - now);
+          return;
+        }
+        tide.end = moving() ? tide.at + Math.max(1, Math.ceil((now - tide.at) / LOOP_MS)) * LOOP_MS : now;
+      }
+      if (now < tide.end) {
+        later(tide.end - now);
+        return;
+      }
+      finish(now);
+    }
+    function later(ms) {
+      tideTimer = setTimeout(function () {
+        if (dead) return;
+        tend();
+        page.said();
+      }, ms);
+    }
+    // finish ends the tide with its answer: new mail pops the empty mark
+    // once, and it fades as the rows arrive; anything else fades its ink.
+    // A check-in that found nothing new has the line say so, once; a sync
+    // that failed or couldn't be checked says nothing more.
+    function finish(now) {
+      var t = tide;
+      tide = null;
+      if (t.big) {
+        ending = t.fresh ? 'new' : 'done';
+        endTimer = setTimeout(function () {
+          ending = null;
+          if (!dead) page.said();
+        }, ENDING_MS);
+      }
+      if (!t.fresh && t.checked && !t.failed) {
+        noneUntil = now + NONE_MS;
+        noneTimer = setTimeout(function () { if (!dead) page.said(); }, NONE_MS);
+      }
+    }
+    // dropTide ends the tide with no answer: the page left the front, or
+    // retired.
+    function dropTide() {
+      clearTimeout(tideTimer);
+      clearTimeout(endTimer);
+      clearTimeout(noneTimer);
+      tide = ending = null;
+      noneUntil = 0;
     }
 
     // ---- the stream -----------------------------------------------------------------
@@ -782,14 +908,37 @@ var pneuAct = (function () {
     var stream = null;
     return {
       holding: holding,
-      // syncing is what a Sync tapped is checking: null for nothing, its
-      // accounts, or none named while its answer is out.
+      // syncing is what a Sync asked for is checking: null for nothing,
+      // its accounts, or none named while its answer is out.
       syncing: function () { return still().length > 0 ? left.map(function (x) { return x.name; }) : asking ? [] : null; },
+      // look is how the marks stand, for shell.js say: mark, what moves
+      // (loop, the line's mark retracing; big, the empty mark's too; new
+      // or done, the empty mark's answer; null), pull, a pull has crossed
+      // into a Sync, and none, the line is to say there is no new mail.
+      look: function () {
+        tend();
+        return { mark: tide ? (tide.big ? 'big' : 'loop') : ending, pull: popped, none: Date.now() < noneUntil };
+      },
+      // checked: a check-in, the id'th begun (page.begun), has ended, how:
+      // ok (the list drawn is the server's), held (what it brought waits
+      // for a hold to end), or failed (it couldn't say).
+      checked: function (id, how) {
+        if (dead || !tide || !tide.quiet || id <= tide.begun) return;
+        if (how === 'ok') tide.checked = true;
+        else if (how === 'failed') tide.failed = true;
+        else return;
+        page.said();
+      },
       // drawn: the rows on the page are new ones. Each has the button a
       // hold's sheet opens from for whoever can only click (VoiceOver, a
       // keyboard), never drawn, as the online rows do.
       drawn: function () {
         letGo();
+        if (tide && !tide.fresh) {
+          var before = tide.before;
+          tide.fresh = threadKeys().some(function (k) { return before.indexOf(k) < 0; });
+          if (tide.fresh) later(0);
+        }
         page.rows().forEach(function (x) {
           var b = document.createElement('button');
           b.setAttribute('type', 'button');
@@ -815,6 +964,8 @@ var pneuAct = (function () {
         press.away();
         letGo();
         unpull();
+        dropTide();
+        page.said();
         if (stream) stream.pagehide();
       },
       // leaving: the page is going, to a thread with from its handoff, in
@@ -854,6 +1005,7 @@ var pneuAct = (function () {
       retire: function () {
         dead = true;
         unpull();
+        dropTide();
         clearTimeout(viewTimer);
         clearTimeout(leftTimer);
         left = [];

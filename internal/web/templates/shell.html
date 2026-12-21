@@ -42,14 +42,14 @@
 <p>The inbox opens from the server.</p>
 <p><a href="/">Open the inbox</a></p>
 </div>
-<div id="pull" aria-hidden="true" hidden><svg class="mark" viewBox="0 0 15 15">{{template "mark"}}</svg></div>
+<div id="pull" aria-hidden="true" hidden><svg class="mark" viewBox="0 0 15 15">{{template "mark-traced"}}</svg></div>
 <main id="list" hidden>
 <p id="mini" aria-hidden="true">Inbox</p>
 <h1>Inbox</h1>
-<p id="sync"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg><span id="launch"></span></p>
+<p id="sync"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark-traced"}}</svg><span id="launch"></span></p>
 <p id="note" hidden></p>
 <ol id="rows"></ol>
-<svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg>
+<svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}<g id="ink">{{template "mark-traced"}}</g></svg>
 <footer>
 <button type="button" id="erase" hidden>Erase this phone's copy</button>
 <div id="ask" role="alertdialog" aria-labelledby="ask-q" hidden>

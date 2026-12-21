@@ -207,15 +207,16 @@ func TestShellTextOnly(t *testing.T) {
 			"b.setAttribute('aria-label', 'Actions')",
 		},
 	}
-	// The one style a script sets: where a swiped row's link is, by a
-	// number of px from the finger or a literal, and a pull's mark and its
-	// box, by a number of hundredths.
+	// The two styles a script sets: where a swiped row's link is, by a
+	// number of px from the finger or a literal, and how much of the mark
+	// a pull has drawn, by a number of hundredths.
 	moves := []string{"s.link.style.transform = '';", "swiped.link.style.transform = 'translateX(' + far + 'px)';",
 		"s.link.style.transform = 'translateX(-100%)';", "s.link.style.transform = 'translateX(0)';",
-		"clip.style.transform = 'translateY(' + now + '%)';", "ink.style.transform = 'translateY(' + -now + '%)';"}
+		"el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);"}
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
-	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty"}
+	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty",
+		"data-mark", "data-pull"}
 	call := regexp.MustCompile(`([A-Za-z_.]+)\.setAttribute\((.*)\);`)
 	propWrite := regexp.MustCompile(`\.(href|src|action|formAction|srcdoc|ping|target|title|id|className|cssText|style)\s*(=[^=]|\+=)`)
 	for _, name := range []string{"shell.js", "shell-list.js", "shell-act.js"} {
@@ -263,7 +264,7 @@ func TestShellTextOnly(t *testing.T) {
 			}
 			got = append(got, m[0][1]+".setAttribute("+m[0][2]+")")
 			if name == "shell.js" {
-				lit := regexp.MustCompile(`^'([a-z-]+)', (?:'[a-z]*'|state|status)$`).FindStringSubmatch(m[0][2])
+				lit := regexp.MustCompile(`^'([a-z-]+)', (?:'[a-z]*'|state|status|motion)$`).FindStringSubmatch(m[0][2])
 				if lit == nil || !slices.Contains(names, lit[1]) {
 					t.Errorf("shell.js sets %s", m[0][2])
 				}

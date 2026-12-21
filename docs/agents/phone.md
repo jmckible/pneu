@@ -403,7 +403,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   them on the page in one step; rows that won't build change nothing
   drawn. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
   `document.write` in any of its own scripts, no URL set as a property, no style but a
-  `transform` by a pinned statement,
+  swiped row's `transform` and a pulled mark's `stroke-dashoffset` (in
+  hundredths, unset at rest), each by a pinned statement,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
   list asks for no thread, body or part. Every way off the page (a row,
@@ -425,7 +426,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   Sync (shell-act.js `resync`; there is no button, docs/phone-native.md
   "Ruled", 2026-12-20), read from a negative `scrollY` and never from a
   scroll prevented, and holds the page until it is back
-  (docs/phone-local.md "As built: 3c"). From a way off the page being taken until the page has
+  (docs/phone-local.md "As built: 3c"). Its motion is the mark's alone:
+  drawn by the distance, then CSS keyed by the root's `data-mark` and
+  `data-pull` (shell.js `moved`, from shell-act.js `look`), all of it
+  under `prefers-reduced-motion: no-preference` (`TestShellMarkMotion`);
+  a retrace ends only where the mark is whole, and the line says "No new
+  mail" only for a check-in that found the list as it was. From a way off the page being taken until the page has
   gone or stayed (`going`: ten seconds, or a return to the front) no
   write, Erase or reload starts, but a newer tap may. `/phone/app/` is
   only ever a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,

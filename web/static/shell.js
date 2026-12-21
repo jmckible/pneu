@@ -529,8 +529,10 @@
     if (state === 'proved' || state === 'stored') root.setAttribute('data-copy', state);
     else root.removeAttribute('data-copy');
     root.setAttribute('data-sync', status);
+    var look = acts ? acts.look() : null;
+    moved(look);
     els.line.textContent = list.syncLine({ copy: state, at: shown ? shown.at : 0, saved: !!shown && shown.saved, stored: !!shown && shown.stored,
-      status: status, erase: eraseState, mail: acts ? acts.syncing() : null }, Date.now());
+      status: status, erase: eraseState, mail: acts ? acts.syncing() : null, none: !!look && look.none }, Date.now());
     var note = eraseState === 'failed' ? "The saved copy couldn't be erased." : failed && failed.length ? "Couldn't read " + failed.join(', ') + '.' : '';
     els.note.textContent = note;
     if (note) els.note.removeAttribute('hidden');
@@ -538,6 +540,20 @@
     if (shown && shown.stored && !asking && !retiring && eraseState !== 'erasing') els.erase.removeAttribute('hidden');
     else els.erase.setAttribute('hidden', '');
     if (acts) acts.changed();
+  }
+
+  // moved puts the marks' motion on the root for shell.css: data-mark,
+  // what moves (shell-act.js look, ahead of the empty mark drawing itself
+  // as a write here clears the last row), and data-pull, a pull has
+  // crossed into a Sync. drawing ends with any of acts' motion, or rows.
+  var drawing = false;
+  function moved(look) {
+    if (look && look.mark) drawing = false;
+    var motion = look && look.mark || (drawing ? 'draw' : '');
+    if (motion) root.setAttribute('data-mark', motion);
+    else root.removeAttribute('data-mark');
+    if (look && look.pull) root.setAttribute('data-pull', '');
+    else root.removeAttribute('data-pull');
   }
 
   // held: something is under way that new rows would take away: a finger
@@ -603,6 +619,11 @@
   function mark(m) {
     marks.push(m);
     owed = true;
+    var after = list.marked(shown ? shown.doc : null, marks);
+    if (items.length > 0 && after && after.rows.length === 0) {
+      drawing = true;
+      moved(acts ? acts.look() : null);
+    }
     var x = m.gone && items.filter(function (i) { return i.row.account === m.account && i.row.thread === m.thread; })[0];
     if (x && document.visibilityState === 'visible' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       var timer = 0;
@@ -660,6 +681,10 @@
     else els.main.removeAttribute('data-sections');
     if (!doc || doc.rows.length === 0) els.main.setAttribute('data-empty', '');
     else els.main.removeAttribute('data-empty');
+    if (drawing && doc && doc.rows.length > 0) {
+      drawing = false;
+      moved(acts ? acts.look() : null);
+    }
     if (window.scrollY !== y) window.scrollTo(0, y);
     if (acts) acts.drawn();
   }
@@ -1288,12 +1313,16 @@
   // that ends current. The flight ends whatever the refresh does, a throw included,
   // and every step in it is bounded. Once retiring has begun this
   // document checks in no more. checking: one is out, or about to be.
-  var inFlight = false, again = false, flown = false, dispatched = false;
+  // begun counts the flights begun; one that ends tells acts how it found
+  // the list (shell-act.js checked): as the server has it, waiting for a
+  // hold to end, or unknown.
+  var inFlight = false, again = false, flown = false, dispatched = false, begun = 0;
   function checking() { return !first || again || flown; }
   function fly(job) {
     if (retiring) return;
     if (inFlight) { again = true; return; }
     inFlight = true;
+    var id = ++begun;
     var p;
     try { p = Promise.resolve(job()); } catch (e) { p = Promise.resolve(); }
     p.catch(noop).then(function () {
@@ -1306,7 +1335,9 @@
         return;
       }
       owe();
-      if (acts) acts.changed();
+      if (!acts) return;
+      acts.changed();
+      acts.checked(id, eraseState !== null || status !== 'ok' || failed && failed.length ? 'failed' : waiting ? 'held' : 'ok');
     });
   }
   function checkIn() {
@@ -1445,7 +1476,7 @@
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no'), laterN: byId('later-n'), laterSay: byId('later-say'), laterCt: byId('later-ct') };
     acts = actions.start({
       els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), toCompose: byId('to-compose'),
-        views: byId('views'), find: byId('find'), pull: byId('pull') },
+        views: byId('views'), find: byId('find'), pull: byId('pull'), ink: byId('ink') },
       rows: function () { return items; },
       stands: stillDrawn,
       state: function () {
@@ -1453,7 +1484,7 @@
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
       mark: mark, unmark: unmark, was: was, asked: wrote, telling: telling, ended: answered, ease: ease, checkIn: checkIn, visit: visit, write: write, reached: reached,
-      said: say,
+      said: say, begun: function () { return begun; },
     });
     els.erase.addEventListener('click', function () {
       asking = true;

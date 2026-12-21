@@ -2505,11 +2505,14 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 })()`
 		const syncedJS = `window.__said.join('|').includes('Checking')`
 		p.value(watchJS)
+		// The mark over the title at rest: none of it drawn, by the style
+		// sheet alone, and not popped.
 		const markJS = `(() => {
   const b = document.getElementById('pull'), m = b.firstElementChild;
-  return [scrollY, b.hidden, getComputedStyle(b).display, b.style.transform, m.style.transform, document.querySelectorAll('[data-swipe]').length];
+  return [scrollY, b.hidden, getComputedStyle(b).display, m.style.strokeDashoffset, parseFloat(getComputedStyle(m).strokeDashoffset),
+    document.documentElement.hasAttribute('data-pull'), document.querySelectorAll('[data-swipe]').length];
 })()`
-		const atRest = `[0,true,"block","","",0]`
+		const atRest = `[0,true,"block","",1,false,0]`
 		if v := p.value(markJS); v != atRest {
 			t.Fatalf("at rest: %s", v)
 		}
@@ -2532,6 +2535,39 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		drag(p, line(300, 600, 0, -20, 10)...)
 		p.until("the list scrolled", `window.scrollY > 40`, 5*time.Second, func(v string) bool { return v == "true" })
 		lift(p)
+		noMail(p)
+	})
+
+	// The empty list's mark is on the page now, not the screen, so a pull
+	// takes it down with the page (shell.css): at rest it is where the
+	// fixed one was and the launch image draws it, half --screen-h up from
+	// the bottom (the screen's height where no size names one), centred,
+	// with the page unable to scroll, and none of its ink drawn.
+	check("an empty inbox's mark rests where the launch image drew it, on a page that doesn't scroll, its ink undrawn", func(t *testing.T, p *shellPhone) {
+		_, doc := p.rig.snapshot()
+		doc.Rows = []snapRow{}
+		empty, _ := json.Marshal(doc)
+		undo := serveSnapshot(p, string(empty))
+		defer undo()
+		p.open(PhoneShellPath)
+		p.settled()
+		p.until("the empty list", `document.querySelector('main').hasAttribute('data-empty') && !document.documentElement.hasAttribute('data-loading')`, 15*time.Second,
+			func(v string) bool { return v == "true" })
+		const place = `((h) => {
+  const root = document.documentElement;
+  if (h) root.style.setProperty('--screen-h', h + 'px');
+  const m = document.querySelector('.empty-mark'), r = m.getBoundingClientRect(), ink = getComputedStyle(document.getElementById('ink'));
+  const s = parseFloat(getComputedStyle(root).getPropertyValue('--screen-h')) || innerHeight;
+  const out = [r.width, r.height, Math.round((r.left - (innerWidth - 160) / 2) * 100) / 100, Math.round((innerHeight - r.bottom - (s / 2 - 80)) * 100) / 100,
+    getComputedStyle(m).position, root.scrollHeight <= innerHeight, scrollY, parseFloat(ink.strokeDashoffset), root.getAttribute('data-mark')];
+  root.style.removeProperty('--screen-h');
+  return out;
+})`
+		for _, h := range []int{0, 700} {
+			if v := p.value(fmt.Sprintf("%s(%d)", place, h)); v != `[160,160,0,0,"absolute",true,0,1,null]` {
+				t.Fatalf("the mark, --screen-h %d: %s", h, v)
+			}
+		}
 		noMail(p)
 	})
 
