@@ -553,7 +553,9 @@ func (s *Store) start(g *gen, a Ask, urls []string, watch map[string]*call, answ
 }
 
 // run is one fetch: its outcome is recorded under g's lock, the index
-// committed (exact once nothing is in flight), and only then is it done.
+// committed (exact once nothing is in flight), its place in the queue
+// given back, and only then is it done: whoever has its answer finds the
+// queue without it.
 func (s *Store) run(g *gen, u string, c *call) {
 	defer s.wg.Done()
 	if s.fetching != nil {
@@ -596,10 +598,10 @@ func (s *Store) run(g *gen, u string, c *call) {
 	}
 	s.resize(g.account, g.name)
 	g.mu.Unlock()
-	close(c.done)
 	s.mu.Lock()
 	s.queued--
 	s.mu.Unlock()
+	close(c.done)
 	s.evict()
 	s.release(g)
 }

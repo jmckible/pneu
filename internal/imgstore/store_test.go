@@ -616,6 +616,31 @@ func TestQueueBound(t *testing.T) {
 	}
 }
 
+// A fetch gives its place in the queue back before it is answered: a
+// request that has the answer and asks again never finds the queue
+// fuller than it is. The window was a worker's few instructions, so the
+// test asks many times.
+func TestAnswerFreesQueue(t *testing.T) {
+	f := newFake()
+	s := open(t, newDirs(t), f)
+	var urls []string
+	for i := range 200 {
+		urls = append(urls, fmt.Sprintf("https://cdn.example.com/a%d.png", i))
+	}
+	content := page(urls...)
+	for _, u := range urls {
+		if ans := load(t, s, ask(content, u)); ans.More {
+			t.Fatalf("%s: still in flight after the wait", u)
+		}
+		s.mu.Lock()
+		queued := s.queued
+		s.mu.Unlock()
+		if queued != 0 {
+			t.Fatalf("%s: answered with %d still queued", u, queued)
+		}
+	}
+}
+
 // GET reads the index and the file through one directory handle: an
 // eviction and a reload under the same name between the two can't serve
 // the new file under the old entry.
