@@ -434,8 +434,10 @@ func TestComposeBrowser(t *testing.T) {
 		p.back()
 		p.wait(`window.kept === true && field('subject').value`, "Moved on")
 		p.want(value+` + chips()`, "hi\n")
+		// The body let go of the focus as the page went, and has it again,
+		// the caret where it was.
+		p.want(`document.activeElement.name + field('body').selectionStart`, "body3")
 		// Chromium can still undo the removal, so the image is still there.
-		p.js(body + `.focus()`)
 		p.undo()
 		p.want(value+` + chips()`, "hi\n[image: shot.gif]\nshot.gif|6 B|in the text")
 	})
@@ -879,15 +881,12 @@ func (p *composeBrowser) arrived(path string) {
 }
 
 // follow leaves as the page's own links do, and waits for the next page.
-// It leaves a frame later, as a click can't be sooner: the field a check
-// has just changed tells the browser its new state at the next frame, and
-// told once the page is in the back-forward cache, Chromium evicts it
-// (IgnoreEventAndEvict, its histogram's DisallowActivationReason 53,
-// kTextInputStateChanged), and back loads the page anew about half the
-// time.
+// It leaves at once, a field the check has just changed still to tell the
+// browser at the next frame: what keeps the page in the back-forward cache
+// is app.js letting go of the focus at pagehide, not the timing.
 func (p *composeBrowser) follow(path string) {
 	p.t.Helper()
-	p.js(`window.leaving = true; requestAnimationFrame(() => requestAnimationFrame(() => { location.href = ` + strconv.Quote(path) + ` }))`)
+	p.js(`window.leaving = true; setTimeout(() => { location.href = ` + strconv.Quote(path) + ` }, 0)`)
 	p.arrived(path)
 }
 

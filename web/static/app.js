@@ -4650,6 +4650,31 @@
     });
   }
 
+  // A field with the focus lets it go as the page goes into the
+  // back-forward cache, and has it again on the way back. Chromium evicts a
+  // cached page whose widget reports a text field once it is in
+  // (IgnoreEventAndEvict; DisallowActivationReason 53,
+  // kTextInputStateChanged), and the page still draws a frame if one was
+  // asked for before it learns it is hidden: the frame pageswap's
+  // skipTransition (tube.js) asks for, or any animation's. A focused field
+  // reports itself at that frame, and back then loads the page anew, its
+  // undo gone. Unfocused, it reports nothing. The desk's alone: WebKit has
+  // no such rule, and iOS raises no keyboard for a focus() without a tap.
+  var heldFocus = null;
+  if (!phone) {
+    window.addEventListener('pagehide', function (e) {
+      var a = document.activeElement;
+      if (!e.persisted || !a || !(a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))) return;
+      heldFocus = a;
+      a.blur();
+    });
+    window.addEventListener('pageshow', function (e) {
+      var a = heldFocus;
+      heldFocus = null;
+      if (e.persisted && a && a.isConnected && (!document.activeElement || document.activeElement === body)) a.focus({ preventScroll: true });
+    });
+  }
+
   // A list restored from the back-forward cache after a triage elsewhere
   // (archive on the thread page, read-on-open) is stale: reload it.
   var genAtHide = null;
