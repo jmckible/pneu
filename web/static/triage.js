@@ -53,8 +53,8 @@
   }
 
   // Undo stack, oldest first, capped. Pure: every call returns a new array.
-  // An Archive all's entry holds one server entry per account it archived
-  // (sweep) and counts as that many, so the stack never keeps more ids
+  // A sweep's entry holds one server entry per write it made, an account's
+  // trash or archive (sweep), and counts as that many, so the stack never keeps more ids
   // than the server's ring. The ring forgets a group's oldest parts first,
   // so the stack does too: the group keeps the parts still in reach and
   // names the accounts it lost (lost), and goes only with its last part.
@@ -136,11 +136,13 @@
     return Array.isArray(v) && v.length <= UNDO_CAP && v.every(function (a) { return typeof a === 'string' && a !== ''; });
   }
 
-  // sweepParts: an Archive all entry's parts, oldest first, each the
-  // server's undo id for one account's archive.
+  // sweepParts: a sweep entry's parts, oldest first, each the server's
+  // undo id for one account's trash or archive (action; a part stored
+  // before there was a choice has none, and was an archive).
   function sweepParts(v) {
     return Array.isArray(v) && v.length > 0 && v.length <= UNDO_CAP && v.every(function (p) {
-      return p && typeof p.id === 'string' && /^[0-9a-f]{1,64}$/.test(p.id) && typeof p.account === 'string' && p.account !== '';
+      return p && typeof p.id === 'string' && /^[0-9a-f]{1,64}$/.test(p.id) && typeof p.account === 'string' && p.account !== '' &&
+        (p.action === undefined || p.action === 'archive' || p.action === 'trash');
     });
   }
 
@@ -643,51 +645,96 @@
   function phoneTag(opts) { return capTag(opts, MAX_IDS); }
   function deskTag(opts) { return capTag(opts, DESK_MAX_IDS); }
 
-  // ---- Archive all (docs/inbox.md, 5) -------------------------------------
-  // Later and Noise only. One ordinary archive per account, one after the
-  // other, each with the ids its rows were drawn with: never a thread,
-  // nothing from another page, and every rule a single archive has.
+  // ---- The sweep (docs/inbox.md, 5) ---------------------------------------
+  // Later and Noise only: Noise's trashes every row the page drew; Later's
+  // clears it, each row to its usual Trash or Archive. One ordinary write
+  // per account and action, one after the other, each with the ids its
+  // rows were drawn with: never a thread, nothing from another page, and
+  // every rule a single trash or archive has.
 
   var SWEEP_VIEWS = { later: true, noise: true };
   function sweeps(view) { return typeof view === 'string' && Object.prototype.hasOwnProperty.call(SWEEP_VIEWS, view); }
 
+  // sweepAction is what the sweep does with one row of view: on Noise,
+  // Trash; on Later the row's usual (data-usual, the server's word), but a
+  // starred row is one he keeps, so Archive, and anything but the
+  // server's trash is Archive, which loses nothing.
+  function sweepAction(view, usual, flagged) {
+    if (view === 'noise') return 'trash';
+    return usual === 'trash' && !flagged ? 'trash' : 'archive';
+  }
+
+  // The sweep's words by what it does: every row to Trash, every row to
+  // Archive, or some of each (clear).
+  var SWEEP_WORDS = {
+    trash: { label: 'Trash all', verb: 'trash', past: 'trashed', busy: 'Trashing all\u2026', undid: 'trash all' },
+    archive: { label: 'Archive all', verb: 'archive', past: 'archived', busy: 'Archiving all\u2026', undid: 'archive all' },
+    clear: { label: 'Clear', verb: 'clear', past: 'cleared', busy: 'Clearing\u2026', undid: 'trash and archive' },
+  };
+  function sweepKind(actions) {
+    var t = actions.indexOf('trash') >= 0, a = actions.some(function (x) { return x !== 'trash'; });
+    return t && a ? 'clear' : t ? 'trash' : 'archive';
+  }
+  function sweepWords(actions) { return SWEEP_WORDS[sweepKind(actions || [])]; }
+
+  // sweepButton is what the phone's button says for rows ({action}, as
+  // sweepAction gave them): when they all go one way, Trash all or Archive
+  // all and that one's icon; when they part, Clear, the split under it
+  // ("18 to Trash · 5 to Archive") and the icon of the more.
+  function sweepButton(rows) {
+    var n = { trash: 0, archive: 0 };
+    (rows || []).forEach(function (r) { n[r && r.action === 'trash' ? 'trash' : 'archive']++; });
+    if (n.trash && n.archive) {
+      return { label: 'Clear', split: count(n.trash) + ' to Trash \u00b7 ' + count(n.archive) + ' to Archive', icon: n.trash >= n.archive ? 'trash' : 'archive' };
+    }
+    return n.trash ? { label: 'Trash all', split: '', icon: 'trash' } : { label: 'Archive all', split: '', icon: 'archive' };
+  }
+
   function count(n) { return Number(n).toLocaleString('en-US'); }
   function threads(n) { return count(n) + (n === 1 ? ' thread' : ' threads'); }
 
-  // sweepPlan is the archives for rows (the page's, in order: {account,
-  // threadIds}): one per account, in the order the accounts first appear,
-  // each with every id its rows carry, once. Or {refuse}, and nothing is
-  // sent: a row without its thread's ids, an account past the cap (the
-  // phone's or the desk's), checked for every account first, or more
-  // accounts than the server's undo ring holds, whose oldest archives it
-  // would forget before the sweep's undo could reach them.
+  // sweepPlan is the writes for rows (the page's, in order: {account,
+  // threadIds, action}, an action other than trash being archive): one
+  // per account and action, in the order they first appear, each with
+  // every id its rows carry, once, and its rows' indexes. Or {refuse},
+  // and nothing is sent: a row without its thread's ids, a write past the
+  // cap (the phone's or the desk's), checked for every one first, or more
+  // writes than the server's undo ring holds, whose oldest it would
+  // forget before the sweep's undo could reach them. words: sweepWords.
   function sweepPlan(rows, phone) {
     var max = phone ? MAX_IDS : DESK_MAX_IDS;
     var by = Object.create(null), order = [];
     for (var i = 0; i < (rows || []).length; i++) {
       var r = rows[i] || {}, ids = splitIds(r.threadIds);
       if (!ids.length || typeof r.account !== 'string' || !r.account) return { refuse: NO_THREAD_IDS };
-      var g = by[r.account];
+      var action = r.action === 'trash' ? 'trash' : 'archive';
+      var key = action + ' ' + r.account;
+      var g = by[key];
       if (!g) {
-        g = by[r.account] = { account: r.account, ids: [], threads: 0, seen: Object.create(null) };
-        order.push(r.account);
+        g = by[key] = { account: r.account, action: action, ids: [], threads: 0, rows: [], seen: Object.create(null) };
+        order.push(key);
       }
       g.threads++;
+      g.rows.push(i);
       ids.forEach(function (id) {
         var k = decodeId(id);
         if (g.seen[k] !== true) { g.seen[k] = true; g.ids.push(id); }
       });
     }
-    var over = order.filter(function (a) { return by[a].ids.length > max; });
+    var words = sweepWords(order.map(function (k) { return by[k].action; }));
+    var mixed = words === SWEEP_WORDS.clear;
+    var over = order.filter(function (k) { return by[k].ids.length > max; });
     if (over.length) {
-      return { refuse: 'Too many messages to archive at once: ' + over.map(function (a) { return count(by[a].ids.length) + ' in ' + a; }).join(', ') +
-        ', and ' + count(max) + ' an account is the most. Archive in smaller pieces.' };
+      return { refuse: 'Too many messages to ' + words.verb + ' at once: ' + over.map(function (k) {
+        return count(by[k].ids.length) + (mixed ? ' to ' + by[k].action : '') + ' in ' + by[k].account;
+      }).join(', ') + ', and ' + count(max) + (mixed ? ' is the most for one account\u2019s trash or archive. ' : ' an account is the most. ') +
+        words.label.split(' ')[0] + ' in smaller pieces.' };
     }
     if (order.length > UNDO_CAP) {
-      return { refuse: 'Too many accounts to archive at once: ' + count(order.length) + ', and ' + UNDO_CAP +
-        ' is the most one undo can take back. Archive in smaller pieces.' };
+      return { refuse: 'Too many ' + (mixed ? 'writes' : 'accounts') + ' to ' + words.verb + ' at once: ' + count(order.length) + ', and ' + UNDO_CAP +
+        ' is the most one undo can take back. ' + words.label.split(' ')[0] + ' in smaller pieces.' };
     }
-    return { groups: order.map(function (a) { return { account: a, ids: by[a].ids, threads: by[a].threads }; }) };
+    return { words: words, groups: order.map(function (k) { var g = by[k]; return { account: g.account, action: g.action, ids: g.ids, threads: g.threads, rows: g.rows }; }) };
   }
 
   // writeOutcome is what a failed write is known to have done: 'failed'
@@ -708,39 +755,51 @@
     return s.charAt(0).toUpperCase() + s.slice(1);
   }
 
-  // sweepLine is what the page says when a sweep has ended, an outcome an
-  // account in the plan's order ({account, outcome, threads, why}): done
-  // (archived, with its undo), unchanged (the server had nothing left to
-  // archive), failed (refused, nothing written: why) or unknown (no answer,
-  // or the server couldn't say). It claims no more than it knows.
+  // sweepLine is what the page says when a sweep has ended, an outcome a
+  // write in the plan's order ({account, action, outcome, threads, why};
+  // no action is archive): done (with its undo), unchanged (the server had
+  // nothing left to do), failed (refused, nothing written: why) or unknown
+  // (no answer, or the server couldn't say). Trash's and Archive's are
+  // each named, so the line says the split. It claims no more than it
+  // knows.
   function sweepLine(results) {
-    var by = { done: [], unchanged: [], failed: [], unknown: [] };
-    (results || []).forEach(function (r) { if (r && by[r.outcome]) by[r.outcome].push(r); });
-    var n = 0;
-    by.done.forEach(function (d) { n += d.threads; });
+    results = (results || []).filter(function (r) { return r && /^(done|unchanged|failed|unknown)$/.test(r.outcome); });
+    var acts = [];
+    results.forEach(function (r) { var a = actOf(r); if (acts.indexOf(a) < 0) acts.push(a); });
+    var of = function (o, a) { return results.filter(function (r) { return r.outcome === o && actOf(r) === a; }); };
+    var others = results.some(function (r) { return r.outcome !== 'done'; });
     var out = [];
-    var others = by.unchanged.length + by.failed.length + by.unknown.length;
-    if (by.done.length) out.push('archived ' + threads(n) + (others ? ' in ' + accountsOf(by.done) : ''));
-    if (by.unchanged.length) out.push('nothing to archive in ' + accountsOf(by.unchanged));
-    if (by.failed.length) out.push('not archived in ' + whys(by.failed));
-    if (by.unknown.length) out.push('may have been archived in ' + accountsOf(by.unknown));
-    return out.length ? sentence(out) : 'Nothing to archive';
+    acts.forEach(function (a) {
+      var d = of('done', a), n = 0;
+      d.forEach(function (x) { n += x.threads; });
+      if (d.length) out.push(SWEEP_WORDS[a].past + ' ' + threads(n) + (others ? ' in ' + accountsOf(d) : ''));
+    });
+    acts.forEach(function (a) { var u = of('unchanged', a); if (u.length) out.push('nothing to ' + SWEEP_WORDS[a].verb + ' in ' + accountsOf(u)); });
+    acts.forEach(function (a) { var f = of('failed', a); if (f.length) out.push('not ' + SWEEP_WORDS[a].past + ' in ' + whys(f)); });
+    acts.forEach(function (a) { var k = of('unknown', a); if (k.length) out.push('may have been ' + SWEEP_WORDS[a].past + ' in ' + accountsOf(k)); });
+    return out.length ? sentence(out) : 'Nothing to ' + sweepWords(acts).verb;
   }
 
-  // sweepUndoLine is what an Archive all's undo says, an outcome a part in
-  // the order tried ({account, outcome, why, again}): done (restored),
+  function actOf(r) { return r && r.action === 'trash' ? 'trash' : 'archive'; }
+
+  // sweepUndoLine is what a sweep's undo says, an outcome a part in the
+  // order tried ({account, action, outcome, why, again}): done (restored),
   // failed (refused, nothing written; again: it stays on the stack for
   // another undo), spent (its mail changed since, left as it is) or
-  // unknown; and lost, the accounts whose archives the server's ring has
+  // unknown; and lost, the accounts whose writes the server's ring has
   // forgotten since, which no undo can reach.
   function sweepUndoLine(results, lost) {
+    results = (results || []).filter(Boolean);
     var by = { done: [], failed: [], spent: [], unknown: [] };
-    (results || []).forEach(function (r) { if (r && by[r.outcome]) by[r.outcome].push(r); });
+    results.forEach(function (r) { if (by[r.outcome]) by[r.outcome].push(r); });
     lost = Array.isArray(lost) ? lost : [];
     var out = [];
     var others = by.failed.length + by.spent.length + by.unknown.length + lost.length;
-    if (by.done.length) out.push('undid archive all' + (others ? ' in ' + accountsOf(by.done) : ''));
-    if (by.failed.length) out.push('still archived in ' + whys(by.failed));
+    if (by.done.length) out.push('undid ' + sweepWords(results.map(actOf)).undid + (others ? ' in ' + accountsOf(by.done) : ''));
+    ['trash', 'archive'].forEach(function (a) {
+      var f = by.failed.filter(function (r) { return actOf(r) === a; });
+      if (f.length) out.push('still ' + SWEEP_WORDS[a].past + ' in ' + whys(f));
+    });
     if (by.spent.length) out.push(accountsOf(by.spent) + ' changed since, left as it is');
     if (by.unknown.length) out.push('may have been restored in ' + accountsOf(by.unknown));
     if (lost.length) out.push('too long ago to undo in ' + lost.join(', '));
@@ -787,7 +846,7 @@
     viewLabel: viewLabel, behind: behind, advance: advance, predates: predates, names: names, appliedKey: appliedKey,
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,
     putBack: putBack, stationsMoved: stationsMoved, section: section, homeBefore: homeBefore, spanEnds: spanEnds,
-    sweeps: sweeps, sweepPlan: sweepPlan, sweepLine: sweepLine, sweepUndoLine: sweepUndoLine, sweepParts: sweepParts,
+    sweeps: sweeps, sweepAction: sweepAction, sweepWords: sweepWords, sweepButton: sweepButton, sweepPlan: sweepPlan, sweepLine: sweepLine, sweepUndoLine: sweepUndoLine, sweepParts: sweepParts,
     sweepDrop: sweepDrop, writeOutcome: writeOutcome,
   };
   if (typeof module === 'object' && module.exports) module.exports = T;

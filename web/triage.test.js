@@ -608,7 +608,7 @@ test('spanEnds: by date, wherever the rows are', () => {
   assert.deepEqual(T.spanEnds([]), { newest: null, oldest: null });
 });
 
-test('sweeps: Archive all is on Later and Noise alone', () => {
+test('sweeps: the sweep is on Later and Noise alone', () => {
   for (const v of ['later', 'noise']) assert.equal(T.sweeps(v), true);
   for (const v of ['inbox', 'all', 'starred', 'sent', 'spam', 'trash', 'search', '', undefined, 'toString', '__proto__']) assert.equal(T.sweeps(v), false, String(v));
 });
@@ -619,13 +619,82 @@ test('sweepPlan: one archive an account, its rows\' ids, in the page\'s order', 
     { account: 'personal', threadIds: 'c%40x' },
     { account: 'work', threadIds: 'd%40x a@x' }, // a@x again, in the other encoding: once
   ], false);
-  assert.deepEqual(p, { groups: [
-    { account: 'work', ids: ['a%40x', 'b%40x', 'd%40x'], threads: 2 },
-    { account: 'personal', ids: ['c%40x'], threads: 1 },
-  ] });
-  assert.deepEqual(T.sweepPlan([], true), { groups: [] });
+  assert.deepEqual(p.groups, [
+    { account: 'work', action: 'archive', ids: ['a%40x', 'b%40x', 'd%40x'], threads: 2, rows: [0, 2] },
+    { account: 'personal', action: 'archive', ids: ['c%40x'], threads: 1, rows: [1] },
+  ]);
+  assert.equal(p.words.label, 'Archive all');
+  assert.deepEqual(T.sweepPlan([], true).groups, []);
   // An account named like Object's own is one like any other.
-  assert.deepEqual(T.sweepPlan([{ account: '__proto__', threadIds: 'a%40x' }], true).groups, [{ account: '__proto__', ids: ['a%40x'], threads: 1 }]);
+  assert.deepEqual(T.sweepPlan([{ account: '__proto__', threadIds: 'a%40x' }], true).groups, [{ account: '__proto__', action: 'archive', ids: ['a%40x'], threads: 1, rows: [0] }]);
+});
+
+test('sweepAction: Noise trashes; Later files each row its usual way, a starred one kept', () => {
+  for (const u of ['trash', 'archive', '', undefined, 'spam']) {
+    assert.equal(T.sweepAction('noise', u, false), 'trash');
+    assert.equal(T.sweepAction('noise', u, true), 'trash');
+  }
+  assert.equal(T.sweepAction('later', 'trash', false), 'trash');
+  assert.equal(T.sweepAction('later', 'trash', true), 'archive'); // starred: he keeps it
+  for (const u of ['archive', '', undefined, 'Trash', 'spam', 'toString']) assert.equal(T.sweepAction('later', u, false), 'archive', String(u));
+});
+
+test('sweepPlan: one write an account and action, in the order they first appear', () => {
+  const p = T.sweepPlan([
+    { account: 'work', threadIds: 'a%40x', action: 'trash' },
+    { account: 'work', threadIds: 'b%40x', action: 'archive' },
+    { account: 'personal', threadIds: 'c%40x', action: 'trash' },
+    { account: 'work', threadIds: 'd%40x', action: 'trash' },
+    { account: 'work', threadIds: 'e%40x', action: 'spam' }, // anything but trash is archive
+  ], true);
+  assert.deepEqual(p.groups, [
+    { account: 'work', action: 'trash', ids: ['a%40x', 'd%40x'], threads: 2, rows: [0, 3] },
+    { account: 'work', action: 'archive', ids: ['b%40x', 'e%40x'], threads: 2, rows: [1, 4] },
+    { account: 'personal', action: 'trash', ids: ['c%40x'], threads: 1, rows: [2] },
+  ]);
+  assert.equal(p.words.label, 'Clear');
+  assert.equal(p.words.busy, 'Clearing\u2026');
+  const t = T.sweepPlan([{ account: 'work', threadIds: 'a%40x', action: 'trash' }], false);
+  assert.equal(t.words.label, 'Trash all');
+  assert.equal(t.words.busy, 'Trashing all\u2026');
+  // The cap is each write's, checked for every one before anything goes.
+  const many = (n, x) => Array.from({ length: n }, (_, i) => x + i + '%40x').join(' ');
+  const over = T.sweepPlan([{ account: 'work', threadIds: many(400, 't'), action: 'trash' }, { account: 'work', threadIds: many(400, 'a'), action: 'archive' }], true);
+  assert.equal(over.refuse, undefined, 'two writes of 400 each');
+  const big = T.sweepPlan([{ account: 'work', threadIds: many(501, 't'), action: 'trash' }, { account: 'work', threadIds: many(3, 'a'), action: 'archive' }], true);
+  assert.equal(big.refuse, 'Too many messages to clear at once: 501 to trash in work, and 500 is the most for one account\u2019s trash or archive. Clear in smaller pieces.');
+  const bigT = T.sweepPlan([{ account: 'work', threadIds: many(501, 't'), action: 'trash' }], true);
+  assert.equal(bigT.refuse, 'Too many messages to trash at once: 501 in work, and 500 an account is the most. Trash in smaller pieces.');
+  // The ring counts writes, not accounts.
+  const rows = Array.from({ length: 11 }, (_, i) => [{ account: 'a' + i, threadIds: 't' + i + '%40x', action: 'trash' }, { account: 'a' + i, threadIds: 'r' + i + '%40x' }]).flat();
+  assert.equal(T.sweepPlan(rows, false).refuse, 'Too many writes to clear at once: 22, and 20 is the most one undo can take back. Clear in smaller pieces.');
+});
+
+test('sweepButton: one way says it; two say Clear and the split', () => {
+  const r = (a) => ({ action: a });
+  assert.deepEqual(T.sweepButton([r('trash'), r('trash')]), { label: 'Trash all', split: '', icon: 'trash' });
+  assert.deepEqual(T.sweepButton([r('archive')]), { label: 'Archive all', split: '', icon: 'archive' });
+  assert.deepEqual(T.sweepButton([]), { label: 'Archive all', split: '', icon: 'archive' });
+  const many = Array.from({ length: 18 }, () => r('trash')).concat(Array.from({ length: 5 }, () => r('archive')));
+  assert.deepEqual(T.sweepButton(many), { label: 'Clear', split: '18 to Trash \u00b7 5 to Archive', icon: 'trash' });
+  assert.equal(T.sweepButton([r('trash'), r('archive'), r('archive')]).icon, 'archive');
+});
+
+test('sweepLine and sweepUndoLine: Trash and Archive each named', () => {
+  const done = (account, action, threads) => ({ account, action, outcome: 'done', threads });
+  assert.equal(T.sweepLine([done('personal', 'trash', 18)]), 'Trashed 18 threads');
+  assert.equal(T.sweepLine([done('personal', 'trash', 18), done('personal', 'archive', 5)]), 'Trashed 18 threads \u00b7 archived 5 threads');
+  assert.equal(T.sweepLine([done('personal', 'trash', 3), done('work', 'trash', 1), done('work', 'archive', 2)]), 'Trashed 4 threads \u00b7 archived 2 threads');
+  assert.equal(T.sweepLine([done('personal', 'trash', 3), { account: 'personal', action: 'archive', outcome: 'failed', why: 'locked' }]),
+    'Trashed 3 threads in personal \u00b7 not archived in personal: locked');
+  assert.equal(T.sweepLine([{ account: 'work', action: 'trash', outcome: 'unknown' }, { account: 'work', action: 'archive', outcome: 'unchanged' }]),
+    'Nothing to archive in work \u00b7 may have been trashed in work');
+  assert.equal(T.sweepLine([{ account: 'work', action: 'trash', outcome: 'unchanged' }]), 'Nothing to trash in work');
+  const back = (account, action) => ({ account, action, outcome: 'done' });
+  assert.equal(T.sweepUndoLine([back('work', 'trash')]), 'Undid trash all');
+  assert.equal(T.sweepUndoLine([back('work', 'archive'), back('work', 'trash')]), 'Undid trash and archive');
+  assert.equal(T.sweepUndoLine([back('work', 'archive'), { account: 'work', action: 'trash', outcome: 'failed', why: 'locked', again: true }]),
+    'Undid trash and archive in work \u00b7 still trashed in work: locked \u00b7 undo again to retry');
 });
 
 test('sweepPlan: past the cap for any account, or a row without its ids, nothing is sent', () => {
@@ -704,7 +773,7 @@ test('sweepPlan: more accounts than the ring holds is refused before anything is
   assert.equal(T.sweepPlan(rows(T.UNDO_CAP + 1), true).refuse, p.refuse);
 });
 
-test('undo stack: an Archive all entry counts as its parts', () => {
+test('undo stack: a sweep entry counts as its parts', () => {
   const one = (id) => ({ id, action: 'archive' });
   const sweep = { id: 'b2', action: 'archive', sweep: [{ id: 'b1', account: 'work' }, { id: 'b2', account: 'personal' }] };
   let st = [];
@@ -716,8 +785,13 @@ test('undo stack: an Archive all entry counts as its parts', () => {
   assert.equal(st[st.length - 1], sweep);
   // A stored one reads back, its parts checked; a malformed one is dropped.
   const back = T.parse(JSON.stringify([one('c1'), sweep, { id: 'd1', action: 'archive', sweep: [] }, { id: 'd2', action: 'archive', sweep: [{ id: 'zz', account: 'work' }] },
-    { id: 'd3', action: 'archive', sweep: [{ id: 'd3', account: '' }] }, { id: 'd4', action: 'archive', sweep: 'b1' }]));
+    { id: 'd3', action: 'archive', sweep: [{ id: 'd3', account: '' }] }, { id: 'd4', action: 'archive', sweep: 'b1' },
+    { id: 'd5', action: 'trash', sweep: [{ id: 'd5', account: 'work', action: 'spam' }] }]));
   assert.deepEqual(back, [one('c1'), sweep]);
+  // A part says whether it was a trash or an archive; one stored before
+  // there was a choice has no action.
+  const mixed = { id: 'c2', action: 'archive', sweep: [{ id: 'c1', account: 'work', action: 'trash' }, { id: 'c2', account: 'work', action: 'archive' }] };
+  assert.deepEqual(T.parse(JSON.stringify([mixed])), [mixed]);
   // Read back, the weight holds too: twenty parts and one more single.
   const big = { id: 'e1', action: 'archive', sweep: Array.from({ length: 20 }, (_, i) => ({ id: 'f' + i.toString(16), account: 'a' + i })) };
   assert.deepEqual(T.parse(JSON.stringify([one('c1'), big])), [big]);

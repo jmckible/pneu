@@ -443,8 +443,11 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   tab's storage refusing writes, the Undo still undoes, and a thread's
   action is said on the thread; a conflict keeps the toast's deadline; Back
   claims the note a real row tap left; on Later with a row in each of two
-  accounts, Archive all posts one archive an account, in turn, and a tap
-  while one is out sends nothing. Both engines run all of them
+  accounts, the sweep posts one archive an account, in turn, and a tap
+  while one is out sends nothing (`sweep`); with both rows' usual Trash
+  and one starred, the button says Clear and the split and posts a trash
+  and an archive (`sweep-clear`); on Noise it says Trash all and trashes
+  both (`sweep-noise`). Both engines run all of them
   but `page-phone-callout`: neither implements `-webkit-touch-callout`, so
   it is skipped in both, pinned in run.sh's inventories, never passed.
 

@@ -8,14 +8,14 @@
 <p class="error">{{.Err}}</p>
 {{- end}}
 {{- if and .Phone .Sweep}}
-<div class="sweep"><button type="button" class="sweep-all">Archive all</button></div>
+<div class="sweep"><button type="button" class="sweep-all"><span class="words"><span class="nm">{{if eq .View "noise"}}Trash all{{else}}Clear{{end}}</span><span class="split" hidden></span></span></button></div>
 {{- end}}
 <ol>
 {{- range .Rows}}
 {{- with .Section}}
 <li class="sec" data-sec="{{.Key}}"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .Icon}}</svg>{{.Name}}</li>
 {{- end}}
-<li class="{{.Class}}" data-account="{{.Account}}" data-thread="{{.Thread}}" data-url="{{.URL}}" data-msgids="{{.MsgIDs}}" data-thread-ids="{{.ThreadIDs}}" data-gmail="{{.Gmail}}"{{if .Attn}} data-attn="{{.Attn}}" data-attn-by="{{.AttnBy}}" data-attn-msg="{{.AttnMsg}}"{{end}}><span class="authors"{{if ne .Authors .AllAuthors}} title="{{.AllAuthors}}"{{end}}>{{.Authors}}</span> <span class="subject">{{.Subject}}</span>{{if gt .Total 1}} <span class="count">{{.Total}}</span>{{end}}{{with .Why}} <span class="why{{if .Mine}} mine{{end}}">{{with .Kind}}{{.}} · {{end}}{{.By}}</span>{{end}} <span class="date"><time datetime="{{.ISO}}" title="{{.Title}}">{{.Date}}</time></span>{{if $.Phone}}<button type="button" class="acts" aria-label="Actions: {{.Subject}}">Actions</button>{{end}}</li>
+<li class="{{.Class}}" data-account="{{.Account}}" data-thread="{{.Thread}}" data-url="{{.URL}}" data-msgids="{{.MsgIDs}}" data-thread-ids="{{.ThreadIDs}}" data-gmail="{{.Gmail}}"{{if .Attn}} data-attn="{{.Attn}}" data-attn-by="{{.AttnBy}}" data-attn-msg="{{.AttnMsg}}"{{end}}{{with .Usual}} data-usual="{{.}}"{{end}}><span class="authors"{{if ne .Authors .AllAuthors}} title="{{.AllAuthors}}"{{end}}>{{.Authors}}</span> <span class="subject">{{.Subject}}</span>{{if gt .Total 1}} <span class="count">{{.Total}}</span>{{end}}{{with .Why}} <span class="why{{if .Mine}} mine{{end}}">{{with .Kind}}{{.}} · {{end}}{{.By}}</span>{{end}} <span class="date"><time datetime="{{.ISO}}" title="{{.Title}}">{{.Date}}</time></span>{{if $.Phone}}<button type="button" class="acts" aria-label="Actions: {{.Subject}}">Actions</button>{{end}}</li>
 {{- end}}
 </ol>
 {{- with .Unsorted}}

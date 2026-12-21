@@ -3440,7 +3440,7 @@ body { margin: 0; font: 13px monospace; }
     // Archive all on the phone's Later (docs/inbox.md, 5), a row in each of
     // two accounts: the button posts one archive an account, in turn, and
     // a tap while one is out sends nothing.
-    const phoneLater = listHTML.replace('<div class="pager" aria-hidden="true"></div>\n<ol>', '<div class="pager" aria-hidden="true"></div>\n<div class="sweep"><button type="button" class="sweep-all">Archive all</button></div>\n<ol>')
+    const phoneLater = listHTML.replace('<div class="pager" aria-hidden="true"></div>\n<ol>', '<div class="pager" aria-hidden="true"></div>\n<div class="sweep"><button type="button" class="sweep-all"><span class="words"><span class="nm">Clear</span><span class="split" hidden></span></span></button></div>\n<ol>')
       .replace('<main class="list" data-view="inbox">', '<main class="list" data-view="later">').replaceAll('data-attn="today"', 'data-attn="later"')
       .replace('data-account="personal" data-thread="00000000000000a2"', 'data-account="work" data-thread="00000000000000a2"');
     if (!phoneLater.includes('sweep-all') || !phoneLater.includes('data-view="later"') || !phoneLater.includes('data-account="work"')) throw new Error('could not make the phone\'s Later');
@@ -3467,6 +3467,45 @@ body { margin: 0; font: 13px monospace; }
       if (t.length !== 2 || t.some((b) => b.get('action') !== 'archive' || b.has('thread')) || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
       if (!status().startsWith('Archived 2 threads')) fails.push('the toast says ' + status());
+    });
+
+    // The sweep's split (docs/inbox.md, 5). On Later each row goes its
+    // usual way: both rows' usual is Trash, but a2 is starred, so it is
+    // kept: the button says Clear and the split, and its tap trashes a1
+    // and archives a2, one write each, in the rows' order. On Noise every
+    // row goes to Trash, starred or not.
+    const usualTrash = (html) => html.replace(/(data-thread="00000000000000a1"[^>]*)>/, '$1 data-usual="trash">').replace(/(data-thread="00000000000000a2"[^>]*)>/, '$1 data-usual="trash">');
+    const phoneClear = usualTrash(phoneLater);
+    const phoneNoise = phoneClear.replace('data-view="later"', 'data-view="noise"').replaceAll('data-attn="later"', 'data-attn="never"');
+    if ((phoneClear.match(/data-usual="trash"/g) || []).length !== 2 || !phoneClear.includes('class="row flagged" data-account="work"') || !phoneNoise.includes('data-view="noise"')) {
+      throw new Error('could not make the phone\'s Later and Noise with their usual');
+    }
+    const trashedP = Object.assign({}, ok, { id: 'cc03', action: 'trash', changes: ['+trash', '-inbox'] });
+    const trashedW = Object.assign({}, ok, { id: 'dd04', action: 'trash', account: 'work', changes: ['+trash', '-inbox'] });
+    const sweepWords = (D) => {
+      const b = D.querySelector('main.list > .sweep .sweep-all');
+      const sp = b.querySelector('.split');
+      return b.querySelector('.nm').textContent + '|' + (sp.hidden ? '' : sp.textContent) + '|' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico;
+    };
+    await run('sweep-clear', phoneClear, { answers: { '/tag': [{ body: trashedP }, { body: sweptW }] } }, async ({ D, tap, posts, status, fails }) => {
+      const w = sweepWords(D);
+      if (w !== 'Clear|1 to Trash \u00b7 1 to Archive|trash') fails.push('the button says ' + w);
+      await tap(D.querySelector('main.list > .sweep .sweep-all'));
+      await sleep(2500);
+      const t = posts('/tag');
+      if (t.length !== 2 || t.some((b) => b.has('thread')) || t[0].get('action') !== 'trash' || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
+        t[1].get('action') !== 'archive' || t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
+      if (!status().startsWith('Trashed 1 thread \u00b7 archived 1 thread')) fails.push('the toast says ' + status());
+    });
+    await run('sweep-noise', phoneNoise, { answers: { '/tag': [{ body: trashedP }, { body: trashedW }] } }, async ({ D, tap, posts, status, fails }) => {
+      const w = sweepWords(D);
+      if (w !== 'Trash all||trash') fails.push('the button says ' + w);
+      await tap(D.querySelector('main.list > .sweep .sweep-all'));
+      await sleep(2500);
+      const t = posts('/tag');
+      if (t.length !== 2 || t.some((b) => b.get('action') !== 'trash' || b.has('thread')) || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
+        t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
+      if (!status().startsWith('Trashed 2 threads')) fails.push('the toast says ' + status());
     });
 
     // The strip is four in one order on every thread (docs/phone-native.md

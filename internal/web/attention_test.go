@@ -294,16 +294,50 @@ func TestLaterNoiseWhy(t *testing.T) {
 		}
 	}
 
-	const sweep = `<div class="sweep"><button type="button" class="sweep-all">Archive all</button></div>`
+	// The phone's button: Noise's trashes; Later's clears, each row its
+	// usual way, and app.js redraws its words from the rows.
+	sweep := func(label string) string {
+		return `<div class="sweep"><button type="button" class="sweep-all"><span class="words"><span class="nm">` + label + `</span><span class="split" hidden></span></span></button></div>`
+	}
 	h := s.PhoneHandler(pairedPhone())
-	for target, has := range map[string]bool{"/later": true, "/noise": true, "/": false, "/all": false} {
+	for target, want := range map[string]string{"/later": sweep("Clear"), "/noise": sweep("Trash all"), "/": "", "/all": ""} {
 		w := phoneGet(h, target)
-		if w.Code != 200 || strings.Contains(w.Body.String(), sweep) != has {
-			t.Errorf("the phone's %s: %d, Archive all %v", target, w.Code, !has)
+		if body := w.Body.String(); w.Code != 200 || (want == "") != !strings.Contains(body, "sweep") || want != "" && !strings.Contains(body, want) {
+			t.Errorf("the phone's %s: %d, its sweep wrong (want %q)", target, w.Code, want)
 		}
 	}
 	if desk := getOK(t, s, "/noise"); strings.Contains(desk, "sweep") {
-		t.Error("the desk's Noise draws Archive all")
+		t.Error("the desk's Noise draws the sweep's button")
+	}
+	// Each Later and Noise row carries its usual, on the desk and the
+	// phone alike (usualOf: fixed words), and no other list's does.
+	for target, want := range map[string]map[string]string{
+		"/later": {
+			"Invitation: Dental cleaning @ Thu Oct 15, 2026 9am - 10am (PDT)": "trash",   // transactional
+			"🎉 You're invited: Maya turns 40":                                 "archive", // a person's
+		},
+		"/noise": {
+			"The Weekend Reader - Issue 112: the case for boring software": "trash", // bulk
+			"Fwd: Signed lease addendum":                                   "trash", // no kind, but at never
+		},
+	} {
+		got := map[string]string{}
+		for _, r := range rows(t, s, target) {
+			got[r.Subject] = r.Usual
+		}
+		for subj, u := range want {
+			if g, ok := got[subj]; !ok || g != u {
+				t.Errorf("%s %q: usual %q, want %q", target, subj, g, u)
+			}
+		}
+		if w := phoneGet(h, target); strings.Count(w.Body.String(), "data-usual=") != strings.Count(getOK(t, s, target), "data-usual=") {
+			t.Errorf("%s: the phone's and the desk's rows carry their usual differently", target)
+		}
+	}
+	for _, target := range []string{"/", "/all"} {
+		if strings.Contains(getOK(t, s, target), "data-usual") || strings.Contains(phoneGet(h, target).Body.String(), "data-usual") {
+			t.Errorf("%s: a row carries its usual", target)
+		}
 	}
 	// An empty Noise has nothing to archive.
 	f.set("personal", "issue-112.a8c1f0@send.weekendreader.example", attention.Later)

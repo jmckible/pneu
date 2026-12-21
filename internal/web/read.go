@@ -59,6 +59,10 @@ type row struct {
 	AttnMsg string
 	// Why is a Later or Noise row's why-line; nil on every other list.
 	Why *rowWhy
+	// Usual is what a Later or Noise row's thread usually gets (usualOf
+	// on its inbox messages: "archive", "trash" or ""), its part in Later's
+	// sweep; "" on every other list.
+	Usual string
 	// Section, on a sectioned Inbox, is the header drawn above the first
 	// row of each section on the page: nil on every other row.
 	Section *listSection
@@ -158,8 +162,8 @@ type listPage struct {
 	// (Fold) and taken again from the server after a change on it.
 	Sections bool
 	Fold     []foldRow
-	// Sweep: Later or Noise with rows, where the phone draws Archive all
-	// (docs/inbox.md, 5); the desk's is the key A.
+	// Sweep: Later or Noise with rows, where the phone draws the sweep's
+	// button (docs/inbox.md, 5); the desk's is the key A.
 	Sweep bool
 }
 
@@ -214,7 +218,7 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 			for i, it := range d.rows {
 				rw := it.row
 				if view == "later" || view == "noise" {
-					rw.Why = it.why
+					rw.Why, rw.Usual = it.why, it.usual
 				}
 				if i == 0 || d.rows[i-1].sec != it.sec {
 					rw.Section = it.sec
@@ -304,8 +308,9 @@ type listItem struct {
 	// raw; "" when the row has none.
 	msg string
 	// why is the why-line of every row a verdict placed; the page draws
-	// it on Later and Noise alone.
-	why *rowWhy
+	// it on Later and Noise alone, and usual with it.
+	why   *rowWhy
+	usual string
 	// sec is the row's own section on a sectioned list; the page draws
 	// its header above the first row of each.
 	sec *listSection
@@ -329,9 +334,13 @@ func (s *Server) listData(ctx context.Context, view, query string, page int) lis
 		it.Attn = m.levels[t.Account+"/"+t.Thread]
 		if it.Attn != "" {
 			var kind attention.Kind
-			it.AttnBy, it.msg, kind = s.attnBy(t.Account, matchedIDs(t.Query[0]), it.Attn)
+			in := matchedIDs(t.Query[0])
+			it.AttnBy, it.msg, kind = s.attnBy(t.Account, in, it.Attn)
 			it.AttnMsg = url.PathEscape(it.msg)
 			it.why = whyOf(it.AttnBy, kind)
+			if view == "later" || view == "noise" {
+				it.usual = s.usualOf(t.Account, in)
+			}
 		}
 		if d.sections {
 			it.sec = sectionToday

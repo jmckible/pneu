@@ -398,9 +398,8 @@
     if (touch) touch.hold(root, 'li.row', rowSheet);
     var sw = touch && root.querySelector(':scope > .sweep .sweep-all');
     if (sw) {
-      touch.setIcon(sw, touch.ICONS.archive);
       sweepButton();
-      sw.addEventListener('click', whenReady(archiveAll));
+      sw.addEventListener('click', whenReady(sweepAll));
     }
   }
 
@@ -2132,7 +2131,7 @@
 
   // listCount keeps the pager row with the rows: a removal or an undo may
   // change the page's first or last row (updatePager); and the phone's
-  // Archive all, which has nothing to take once they are gone.
+  // the sweep, which has nothing to take once they are gone.
   function listCount() { updatePager(); sweepButton(); }
 
   function clearSelection() {
@@ -2276,7 +2275,7 @@
 
   // listMoved asks for the same in-place fetch on any list: a failed
   // removal not put back, a correction on Later or Noise (their why-line
-  // is the server's), and Archive all and its undo however they ended.
+  // is the server's), and the sweep and its undo however they ended.
   // own (a sweep or its undo) makes the in-place fetch win on any layout
   // (inPlace).
   function listMoved(own) {
@@ -2294,7 +2293,7 @@
   var inPlace = false;
 
   // whyShown: the list is Later or Noise, whose rows say why they are
-  // there in the server's words (docs/inbox.md, 5), the lists Archive all
+  // there in the server's words (docs/inbox.md, 5), the lists the sweep
   // empties.
   function whyShown() { return !!(L.root && tri.sweeps(L.root.dataset.view)); }
 
@@ -2325,11 +2324,13 @@
     }).catch(function (err) { fail(tri.verb(action || 'star'), err); });
   }
 
-  // setFlag stars or unstars a row; a change pops the star (motion.js).
+  // setFlag stars or unstars a row; a change pops the star (motion.js),
+  // and on Later moves the row's part in the sweep (a starred one is kept).
   function setFlag(row, on) {
     if (row.classList.contains('flagged') === on) return;
     row.classList.toggle('flagged', on);
     if (mo) mo.star(row, on);
+    sweepButton();
   }
 
   function rowFor(e) {
@@ -2364,21 +2365,24 @@
     }
   }
 
-  // ---- Archive all (docs/inbox.md, 5) -------------------------------------
+  // ---- The sweep (docs/inbox.md, 5) ---------------------------------------
   // A on Later and Noise, and the phone's button there: every thread the
-  // page drew, archived, with one undo. It is one ordinary archive per
-  // account (tri.sweepPlan), one after the other, each with that account's
-  // rows' ids, so each has every rule an archive has; never a thread, never
-  // another page's rows, never a new route. An account's rows leave once
-  // its archive is in, and its part of the undo is stored at once
-  // (rememberSweep). An account that failed, or whose outcome is unknown,
-  // is named as such; nothing is sent again by itself. However it ends,
-  // the list is taken from the server again in place. While it runs a
-  // second press does nothing, and every other write and undo is turned
-  // away (sweepHolds), so nothing acts on a row it is taking.
+  // page drew, with one undo. Noise's goes to Trash; Later's sends each
+  // row its usual way (tri.sweepAction: the server's data-usual, Archive
+  // for a starred one). It is one ordinary trash or archive per account
+  // and action (tri.sweepPlan), one after the other, each with its rows'
+  // ids, so each has every rule a single write has; never a thread, never
+  // another page's rows, never a new route. A write's rows leave once it
+  // is in, and its part of the undo is stored at once (rememberSweep). A
+  // write that failed, or whose outcome is unknown, is named as such;
+  // nothing is sent again by itself. However it ends, the list is taken
+  // from the server again in place. While it runs a second press does
+  // nothing, and every other write and undo is turned away (sweepHolds),
+  // so nothing acts on a row it is taking.
   var sweeping = false;
+  var sweepBusy = '';
   function sweepHolds() {
-    if (sweeping) flash('Archiving all…');
+    if (sweeping) flash(sweepBusy);
     return sweeping;
   }
 
@@ -2389,12 +2393,28 @@
     return lt || (err && err.message) || 'error';
   }
 
-  // sweepButton draws the phone's Archive all as the sweep stands: off
-  // while one runs, and once the rows are gone (a second tap would take
-  // the toast's Undo away to say there is nothing).
+  // sweepRows is the page's rows as the sweep takes them: account, the
+  // thread's ids, and what this row gets.
+  function sweepRows(rows) {
+    var view = L.root.dataset.view;
+    return rows.map(function (r) {
+      return { account: r.dataset.account, threadIds: r.dataset.threadIds, action: tri.sweepAction(view, r.dataset.usual, r.classList.contains('flagged')) };
+    });
+  }
+
+  // sweepButton draws the phone's button as the sweep and the rows stand:
+  // what it would do now (Trash all, Archive all, or Clear and the
+  // split), off while one runs, and once the rows are gone (a second tap
+  // would take the toast's Undo away to say there is nothing).
   function sweepButton() {
     var b = L.root && L.root.querySelector(':scope > .sweep .sweep-all');
-    if (b) b.disabled = sweeping || !L.items.length;
+    if (!b) return;
+    var d = tri.sweepButton(sweepRows(L.items));
+    var nm = b.querySelector('.nm'), sp = b.querySelector('.split');
+    if (nm) nm.textContent = d.label;
+    if (sp) { sp.textContent = d.split; sp.hidden = !d.split; }
+    touch.setIcon(b, touch.ICONS[d.icon]);
+    b.disabled = sweeping || !L.items.length;
   }
 
   // sweepSaid puts a sweep's or its undo's outcome on the status line,
@@ -2406,42 +2426,43 @@
     undoShown = id;
   }
 
-  // archiveAll is A, and the phone's button; a key held down repeats
+  // sweepAll is A, and the phone's button; a key held down repeats
   // nothing.
-  function archiveAll(e) {
+  function sweepAll(e) {
     if (e && e.repeat || sweeping || !L.root) return;
-    if (!tri.sweeps(L.root.dataset.view)) { flash('Archive all is for Later and Noise'); return; }
+    if (!tri.sweeps(L.root.dataset.view)) { flash('A sweeps Later and Noise alone'); return; }
     var rows = L.items.slice();
     if (!rows.length) return;
-    var plan = tri.sweepPlan(rows.map(function (r) { return { account: r.dataset.account, threadIds: r.dataset.threadIds }; }), phone);
+    var plan = tri.sweepPlan(sweepRows(rows), phone);
     if (plan.refuse) { flash(plan.refuse, 'error'); return; }
     sweeping = true;
+    sweepBusy = plan.words.busy;
     inPlace = true;
     sweepButton();
-    var out = Object.create(null), sent = Object.create(null), group = null;
+    var out = [], sent = [], group = null;
     function finish() {
       sweeping = false;
       sweepButton();
-      // The chain broke: an account sent and not settled may have been
-      // archived; one never sent wasn't.
-      var results = plan.groups.map(function (g) {
-        return out[g.account] || (sent[g.account] ? { account: g.account, outcome: 'unknown' } : { account: g.account, outcome: 'failed', why: 'not sent' });
+      // The chain broke: a write sent and not settled may have been
+      // done; one never sent wasn't.
+      var results = plan.groups.map(function (g, i) {
+        return out[i] || (sent[i] ? { account: g.account, action: g.action, outcome: 'unknown' } : { account: g.account, action: g.action, outcome: 'failed', why: 'not sent' });
       });
       var bad = results.some(function (r) { return r.outcome === 'failed' || r.outcome === 'unknown'; });
       sweepSaid(tri.sweepLine(results), bad ? 'error' : '', group ? group.id : '');
       listMoved(true);
     }
     enqueue(function () {
-      return plan.groups.reduce(function (chain, g) {
+      return plan.groups.reduce(function (chain, g, i) {
         return chain.then(function () {
-          sent[g.account] = true;
-          return tag('archive', { account: g.account, ids: g.ids }).then(function (resp) {
-            if (resp.id) group = rememberSweep(group, { id: resp.id, account: g.account }, resp);
-            out[g.account] = { account: g.account, outcome: resp.id ? 'done' : 'unchanged', threads: g.threads };
-            dropRows(rows.filter(function (r) { return r.dataset.account === g.account; }));
+          sent[i] = true;
+          return tag(g.action, { account: g.account, ids: g.ids }).then(function (resp) {
+            if (resp.id) group = rememberSweep(group, { id: resp.id, account: g.account, action: g.action }, resp);
+            out[i] = { account: g.account, action: g.action, outcome: resp.id ? 'done' : 'unchanged', threads: g.threads };
+            dropRows(g.rows.map(function (k) { return rows[k]; }));
           }, function (err) {
             var o = tri.writeOutcome(err);
-            out[g.account] = { account: g.account, outcome: o, why: o === 'failed' ? failWhy(err) : '' };
+            out[i] = { account: g.account, action: g.action, outcome: o, why: o === 'failed' ? failWhy(err) : '' };
             if (err && err.uncertain) refetchAt(err);
           });
         });
@@ -2450,13 +2471,14 @@
   }
 
   // rememberSweep stores a sweep's part on the undo stack the moment its
-  // archive is in, so the stack never lags a write the server took: the
+  // write is in, so the stack never lags a write the server took: the
   // sweep is one entry, under its first part's id, its parts oldest first,
-  // each one account's archive. It answers the entry.
+  // each one account's trash or archive. It answers the entry.
   function rememberSweep(e, part, resp) {
+    var parts = (e ? e.sweep : []).concat([part]);
     var next = {
-      id: e ? e.id : part.id, action: 'archive', at: e ? e.at : Date.now(), epoch: resp.epoch, gen: resp.gen,
-      sweep: (e ? e.sweep : []).concat([part]),
+      id: e ? e.id : part.id, action: parts.every(function (p) { return p.action === 'trash'; }) ? 'trash' : 'archive',
+      at: e ? e.at : Date.now(), epoch: resp.epoch, gen: resp.gen, sweep: parts,
     };
     saveStack(tri.push(tri.take(loadStack(), next.id).stack, next));
     if (touch) pageUndo(next);
@@ -2842,8 +2864,8 @@
     });
   }
 
-  // undoSweep takes an Archive all back as one undo: each account's
-  // archive, newest first, as z takes back any archive. The stored entry
+  // undoSweep takes a sweep back as one undo: each account's trash or
+  // archive, newest first, as z takes back any one. The stored entry
   // loses each part as its outcome is known, so a page left midway keeps
   // exactly the parts not yet tried, and nothing tried is sent again by
   // itself; a part the server can't do yet (tri.undoOutcome's later) stays
@@ -2859,13 +2881,13 @@
     return e.sweep.slice().reverse().reduce(function (chain, part) {
       return chain.then(function () {
         return tag('undo', { id: part.id }).then(function () {
-          results.push({ account: part.account, outcome: 'done' });
+          results.push({ account: part.account, action: part.action, outcome: 'done' });
           settle(part);
         }, function (err) {
           if (err && err.uncertain) refetchAt(err);
           var o = err && err.spent ? 'spent' : tri.writeOutcome(err);
           var again = o === 'failed' && tri.undoOutcome(err.status, err.undo) === 'later';
-          results.push({ account: part.account, outcome: o, why: o === 'failed' ? failWhy(err) : '', again: again });
+          results.push({ account: part.account, action: part.action, outcome: o, why: o === 'failed' ? failWhy(err) : '', again: again });
           if (!again) settle(part);
         });
       });
@@ -3089,7 +3111,7 @@
     ]],
     ['Act', [
       ['a', 'Archive'],
-      ['A', 'Archive all: every thread on the page, one undo (Later and Noise)'],
+      ['A', 'Sweep the page, one undo: Noise trashes every thread, Later files each its usual way (Trash or Archive)'],
       ['t, #', 'Trash'],
       ['!', 'Mark as spam'],
       ['s', 'Star / unstar'],
@@ -3506,7 +3528,7 @@
       '>': whenReady(page(1)),
       '<': whenReady(page(-1)),
       a: whenReady(function () { listRemove('archive'); }),
-      A: whenReady(archiveAll),
+      A: whenReady(sweepAll),
       '#': whenReady(function () { listRemove('trash'); }),
       t: whenReady(function () { listRemove('trash'); }),
       '!': whenReady(function () { listRemove('spam'); }),

@@ -39,7 +39,7 @@ func items(t *testing.T, body string) []string {
 		out = append(out, at{m[0], k})
 	}
 	for _, m := range rowRE.FindAllStringSubmatchIndex(body, -1) {
-		sub := subjectRE.FindStringSubmatch(body[m[20]:m[21]])
+		sub := subjectRE.FindStringSubmatch(body[m[22]:m[23]])
 		out = append(out, at{m[0], body[m[4]:m[5]] + ": " + html.UnescapeString(sub[1])})
 	}
 	if n := strings.Count(body, "<li class="); n != len(out) {
