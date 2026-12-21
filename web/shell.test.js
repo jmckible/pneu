@@ -855,6 +855,7 @@ function launch(st, opts = {}) {
   const win = {
     scrollY: 0,
     innerWidth: 390,
+    innerHeight: 844,
     addEventListener(t, f) { (winOn[t] ||= []).push(f); },
     removeEventListener(t, f) { winOn[t] = (winOn[t] || []).filter((x) => x !== f); },
     // With no rows the page is no longer than the window.
@@ -1115,6 +1116,8 @@ function launch(st, opts = {}) {
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
       removeAttribute(k) { attrs.delete(k); },
       hasAttribute(k) { return k === 'data-shell' || attrs.has(k); },
+      // With no rows the page is no longer than the window.
+      get scrollHeight() { return byId.rows.children.length > 0 ? 3000 : win.innerHeight; },
     },
     addEventListener(t, f) { (docOn[t] ||= []).push(f); },
     removeEventListener(t, f) { docOn[t] = (docOn[t] || []).filter((x) => x !== f); },
@@ -2327,6 +2330,27 @@ test('new rows wait for a finger to lift, and keep the scroll position', async (
   assert.equal(L.subjects()[0], 'Dinner Saturday?');
   assert.equal(L.copy(), 'proved');
   assert.equal(L.win.scrollY, 300);
+});
+
+test('the small title shows only for what the page can scroll, never for a bounce past its end', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const L = await launched(st);
+  const scrolled = () => L.attrs.has('data-scrolled');
+  L.scroll(30);
+  assert.equal(scrolled(), false);
+  L.scroll(60);
+  assert.equal(scrolled(), true);
+  L.scroll(3000 - 844 + 80); // a bounce past the end of a long list
+  assert.equal(scrolled(), true);
+  L.scroll(0);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  assert.deepEqual(L.rows(), []);
+  L.scroll(90); // the bounce of a list no longer than the screen
+  assert.equal(scrolled(), false);
+  L.scroll(-90);
+  assert.equal(scrolled(), false);
 });
 
 test('the dates follow the phone\'s clock on each return', async () => {

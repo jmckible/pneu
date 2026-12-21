@@ -1471,7 +1471,11 @@
     document.addEventListener('click', tapped);
     window.addEventListener('scroll', function () {
       if (steered) resting = null;
-      if (window.scrollY > 40) root.setAttribute('data-scrolled', '');
+      // Only what the page can scroll counts: WebKit's bounce takes scrollY
+      // past the end, and on a page shorter than the screen that would show
+      // the small title over the large one until the page settles.
+      var most = document.documentElement.scrollHeight - window.innerHeight;
+      if (Math.min(window.scrollY, most) > 40) root.setAttribute('data-scrolled', '');
       else root.removeAttribute('data-scrolled');
     }, { passive: true });
     swap({ rows: [], of: [] }, null);
