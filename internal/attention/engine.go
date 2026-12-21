@@ -841,6 +841,14 @@ func (e *Engine) decideOne(ctx context.Context, j judge, a *acct, c candidate, i
 	if err != nil {
 		return decided{}, false, err
 	}
+	// A rule says where mail goes, not what it is: one whose headers name
+	// no kind keeps the kind of the verdict it replaces (a model's, a
+	// header rule's, or its own from the last pass), so the why-line and
+	// the usual Archive or Trash still know it. Undone, the rule's verdict
+	// is replaced by one not Ruled, which takes nothing over.
+	if p := c.expect; p != nil && v.Ruled && v.Kind == KindNone {
+		v.Kind = p.Kind
+	}
 	// An arrival is set at first sight; after that a verdict carries it,
 	// and it goes if the message's files change so that it no longer
 	// stands. It is never added later.

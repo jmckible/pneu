@@ -88,7 +88,8 @@ func TestRuleRevisionPersists(t *testing.T) {
 	f.lookups()
 	f.pass(e2)
 	v, _ := e2.Verdict("personal", "p1@x")
-	want(t, "after a restart", v, KindNone, Later, true, false)
+	// The rule keeps the kind of the verdict it replaced.
+	want(t, "after a restart", v, KindPerson, Later, true, false)
 	if v.Rev != 1 || !v.Ruled {
 		t.Errorf("rev %d ruled %v", v.Rev, v.Ruled)
 	}
@@ -103,7 +104,7 @@ func TestRuleRevisionPersists(t *testing.T) {
 	f.acct.Notmuch(t, "tag", "+inbox", "--", testmail.QuoteID("p2@x"))
 	f.pass(e2)
 	v, _ = e2.Verdict("personal", "p2@x")
-	want(t, "back in the inbox", v, KindNone, Later, true, false)
+	want(t, "back in the inbox", v, KindPerson, Later, true, false)
 }
 
 // C8: an inverse restores only what its correction installed and is still

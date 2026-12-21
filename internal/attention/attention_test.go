@@ -643,7 +643,7 @@ func TestCorrection(t *testing.T) {
 	f.pass(e)
 	for _, id := range []string{"p1@x", "p2@x"} {
 		v, _ := e.Verdict("personal", id)
-		want(t, "under the rule "+id, v, KindNone, Later, true, false)
+		want(t, "under the rule "+id, v, KindPerson, Later, true, false)
 	}
 	if v, _ := e.Verdict("personal", "o1@x"); v.Attention != Today {
 		t.Errorf("an unmatched message changed: %+v", v)

@@ -128,7 +128,13 @@ In this order; the first that answers wins.
 8. **Otherwise** no kind, `today`. Not final.
 
 The kind of steps 6 and 7 is also the kind of the verdict the user's
-rule (step 2) or kept mail (step 3) gives such a message.
+rule (step 2) or kept mail (step 3) gives such a message. A rule's
+verdict that would still have no kind keeps the kind of the verdict it
+replaced (a model's, a header rule's, or its own from the pass before),
+through every re-decision under that rule: a rule says where mail goes,
+not what it is, and the why-line and the thread's usual Archive or Trash
+read the kind. Undone, the rule's verdict gives way to an ordinary
+decision, which carries nothing over.
 
 A message that isn't final goes to the model when the account has one
 (below). Until it answers, and when it can't, the rule's answer stands.

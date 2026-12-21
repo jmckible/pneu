@@ -404,9 +404,67 @@ func TestModelVerdictAndThePass(t *testing.T) {
 	}
 	f.pass(e)
 	v, _ = e.Verdict("personal", "o1@x")
-	want(t, "a rule", v, KindNone, Later, true, false)
+	// The rule says where; what the mail is stays the model's word.
+	want(t, "a rule", v, KindNoise, Later, true, false)
 	if v.By != ByRule {
 		t.Errorf("%+v", v)
+	}
+}
+
+// A rule over mail whose headers name no kind keeps the kind of the
+// verdict it replaced, through a re-decision under it; undone, the
+// message is decided as if it had never been made.
+func TestRuleKeepsKind(t *testing.T) {
+	f := newFixture(t)
+	p := f.deliver("k1", "o1@x", f.msg("o1@x", "From: app@app.example"))
+	fm := &fakeModel{answer: model.Answer{Kind: "transactional", Attention: "later"}}
+	e := f.modelEngine(fm, Options{})
+	f.pass(e)
+	drain(e)
+	if v, _ := e.Verdict("personal", "o1@x"); v.By != ByModel || v.Kind != KindTransactional {
+		t.Fatalf("the model's: %+v", v)
+	}
+	pv, err := e.Preview(context.Background(), "personal", "o1@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := e.CreateRule(pv, Never)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pass(e)
+	v, _ := e.Verdict("personal", "o1@x")
+	want(t, "under the rule", v, KindTransactional, Never, true, false)
+	if v.By != ByRule || !v.Ruled {
+		t.Fatalf("%+v", v)
+	}
+	// Its files change: decided again under the rule, kind and all.
+	if err := os.Rename(p, filepath.Join(filepath.Dir(p), "k1moved:2,")); err != nil {
+		t.Fatal(err)
+	}
+	f.acct.Notmuch(t, "new", "--quiet")
+	f.pass(e)
+	v, _ = e.Verdict("personal", "o1@x")
+	want(t, "re-decided under the rule", v, KindTransactional, Never, true, false)
+	if !v.Ruled {
+		t.Fatalf("%+v", v)
+	}
+	if _, err := e.Apply(inv); err != nil {
+		t.Fatal(err)
+	}
+	f.pass(e)
+	v, _ = e.Verdict("personal", "o1@x")
+	want(t, "the rule undone", v, KindNone, Today, false, false)
+	if v.Ruled || v.By != ByRule {
+		t.Fatalf("%+v", v)
+	}
+	// The model's answer comes back from its ledger, with no call.
+	drain(e)
+	if v, _ := e.Verdict("personal", "o1@x"); v.By != ByModel || v.Kind != KindTransactional || v.Attention != Later {
+		t.Errorf("after the model: %+v", v)
+	}
+	if n := len(fm.subjects()); n != 1 {
+		t.Errorf("%d calls", n)
 	}
 }
 
