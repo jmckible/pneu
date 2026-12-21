@@ -35,7 +35,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   (`users.stop` ends every watch on the mailbox). Topic, subscription
   and grants stay.
 - The Google boundary is `internal/google` alone, for push and contacts
-  both: one `http.Client`, constant hosts only (`oauth2`, `gmail`,
+  both: one `http.Client` (handed to `golang.org/x/oauth2` by context
+  for the token endpoint, its errors classified and never wrapped:
+  they print Google's words), constant hosts only (`oauth2`, `gmail`,
   `pubsub`, `people.googleapis.com`, and the fixed photo hosts, today
   `lh3.googleusercontent.com`, asked with no token; tests swap a base
   through an unexported hook, never config or env), no redirects, no

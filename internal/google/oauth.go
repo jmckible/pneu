@@ -1,18 +1,22 @@
 package google
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/jmckible/pneu/internal/strictjson"
 )
@@ -131,7 +135,7 @@ func NewConsent(creds Credentials, kind Kind, loginHint string) (*Consent, error
 	case kind == Contacts && loginHint == "":
 		return nil, errors.New("google: a contacts consent needs the account's address")
 	}
-	c := &Consent{creds: creds, kind: kind, hint: loginHint, state: random(16), verifier: random(32)}
+	c := &Consent{creds: creds, kind: kind, hint: loginHint, state: random(16), verifier: oauth2.GenerateVerifier()}
 	if kind.identified() {
 		c.nonce = random(16)
 	}
@@ -160,26 +164,33 @@ func (c *Consent) State() string { return c.state }
 // URL is the consent screen to open (D3). It always passes
 // gmi.ValidConsentURL.
 func (c *Consent) URL() string {
-	sum := sha256.Sum256([]byte(c.verifier))
-	q := url.Values{
-		"client_id":              {c.creds.ID},
-		"redirect_uri":           {Redirect},
-		"response_type":          {"code"},
-		"scope":                  {strings.Join(c.kind.Scopes(), " ")},
-		"access_type":            {"offline"},
-		"prompt":                 {"consent"},
-		"include_granted_scopes": {"false"},
-		"state":                  {c.state},
-		"code_challenge":         {base64.RawURLEncoding.EncodeToString(sum[:])},
-		"code_challenge_method":  {"S256"},
+	opts := []oauth2.AuthCodeOption{
+		oauth2.AccessTypeOffline,
+		oauth2.ApprovalForce,
+		oauth2.SetAuthURLParam("include_granted_scopes", "false"),
+		oauth2.S256ChallengeOption(c.verifier),
 	}
 	if c.nonce != "" {
-		q.Set("nonce", c.nonce)
+		opts = append(opts, oauth2.SetAuthURLParam("nonce", c.nonce))
 	}
 	if c.hint != "" {
-		q.Set("login_hint", c.hint)
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", c.hint))
 	}
-	return AuthURL + "?" + q.Encode()
+	return config(c.creds, c.kind, "").AuthCodeURL(c.state, opts...)
+}
+
+// config is the x/oauth2 client for creds and kind. tokenURL is the
+// API's token endpoint ("" for building a consent URL, which never
+// reaches it). The secret goes in the form, as Google wants it; leaving
+// AuthStyle to x/oauth2 would first send it in a header and retry.
+func config(creds Credentials, kind Kind, tokenURL string) *oauth2.Config {
+	return &oauth2.Config{
+		ClientID:     creds.ID,
+		ClientSecret: creds.Secret,
+		Endpoint:     oauth2.Endpoint{AuthURL: AuthURL, TokenURL: tokenURL, AuthStyle: oauth2.AuthStyleInParams},
+		RedirectURL:  Redirect,
+		Scopes:       kind.Scopes(),
+	}
 }
 
 // Callback errors.
@@ -248,19 +259,13 @@ func (a *API) Exchange(ctx context.Context, c *Consent, code string) (Token, err
 	if !printable(code, MaxCode) {
 		return Token{}, fail(OpExchange, CodeUnknown)
 	}
-	b, err := a.call(ctx, request{op: OpExchange, host: TokenHost, method: http.MethodPost, path: "/token",
-		form: url.Values{
-			"grant_type":    {"authorization_code"},
-			"code":          {code},
-			"code_verifier": {c.verifier},
-			"redirect_uri":  {Redirect},
-			"client_id":     {c.creds.ID},
-			"client_secret": {c.creds.Secret},
-		}})
+	cctx, cancel := a.tokenContext(ctx)
+	defer cancel()
+	tk, err := config(c.creds, c.kind, a.tokenURL()).Exchange(cctx, code, oauth2.VerifierOption(c.verifier))
 	if err != nil {
-		return Token{}, err
+		return Token{}, tokenFail(ctx, OpExchange, err)
 	}
-	return a.token(OpExchange, b, c.creds, c.kind, c.nonce, "", c.hint)
+	return a.token(OpExchange, tk, c.creds, c.kind, c.nonce, "", c.hint)
 }
 
 // Refresh trades a stored refresh token for a fresh access token. The
@@ -276,86 +281,128 @@ func (a *API) Refresh(ctx context.Context, creds Credentials, kind Kind, refresh
 	if !ValidRefresh(refresh) || !kind.valid() || (kind.identified() && !ValidSub(sub)) {
 		return Token{}, fail(OpRefresh, CodeUnknown)
 	}
-	b, err := a.call(ctx, request{op: OpRefresh, host: TokenHost, method: http.MethodPost, path: "/token",
-		form: url.Values{
-			"grant_type":    {"refresh_token"},
-			"refresh_token": {refresh},
-			"client_id":     {creds.ID},
-			"client_secret": {creds.Secret},
-		}})
+	cctx, cancel := a.tokenContext(ctx)
+	defer cancel()
+	tk, err := config(creds, kind, a.tokenURL()).TokenSource(cctx, &oauth2.Token{RefreshToken: refresh}).Token()
 	if err != nil {
-		return Token{}, err
+		return Token{}, tokenFail(ctx, OpRefresh, err)
 	}
-	t, err := a.token(OpRefresh, b, creds, kind, "", sub, "")
+	t, err := a.token(OpRefresh, tk, creds, kind, "", sub, "")
 	t.Refresh = ""
 	return t, err
 }
 
-// tokenAnswer is the token endpoint's answer, as read.
-type tokenAnswer struct {
-	access, refresh, scope, tokenType, idToken string
-	expiresIn                                  uint64
-	hasExpires, hasIDToken                     bool
+// tokenURL is the token endpoint, on the base the test hook may move.
+func (a *API) tokenURL() string { return a.bases[TokenHost] + "/token" }
+
+// tokenContext bounds one token call by the per-call timeout and hands
+// x/oauth2 the API's token client, so it never reaches for
+// http.DefaultClient.
+func (a *API) tokenContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	cctx, cancel := context.WithTimeout(ctx, a.opts.Timeout)
+	return context.WithValue(cctx, oauth2.HTTPClient, a.tokenHC), cancel
 }
 
-func parseTokenAnswer(b []byte) (tokenAnswer, error) {
-	var t tokenAnswer
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		var err error
-		switch key {
-		case "access_token":
-			t.access, err = strictjson.String(dec, MaxAccess)
-		case "refresh_token":
-			t.refresh, err = strictjson.String(dec, MaxRefresh)
-		case "scope":
-			t.scope, err = strictjson.String(dec, 2048)
-		case "token_type":
-			t.tokenType, err = strictjson.String(dec, 32)
-		case "id_token":
-			t.idToken, err = strictjson.String(dec, 16<<10)
-			t.hasIDToken = true
-		case "expires_in":
-			t.expiresIn, err = strictjson.Uint(dec, 1<<32)
-			t.hasExpires = true
-		default:
-			return strictjson.Skip(dec) // refresh_token_expires_in and whatever Google adds
+// tokenFail maps an x/oauth2 failure to an *Error, never wrapping it: a
+// RetrieveError prints Google's error, description and body. The answer
+// is read only by classify, against fixed strings. ctx is the caller's:
+// its end comes back as its own error, as from call.
+func tokenFail(ctx context.Context, op Op, err error) error {
+	var re *oauth2.RetrieveError
+	var ue *url.Error
+	switch {
+	case errors.As(err, &re):
+		if re.Response == nil {
+			return fail(op, CodeUnknown)
 		}
-		return err
-	})
-	return t, err
+		return fail(op, classify(re.Response.StatusCode, re.Body, true))
+	case errors.Is(err, errShape):
+		return fail(op, CodeUnknown) // tokenTransport refused the answer
+	case errors.As(err, &ue):
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fail(op, CodeNetwork)
+	}
+	return fail(op, CodeUnknown) // x/oauth2 couldn't read the answer, or it had no access_token
 }
 
-// token holds a token answer to D2's rules. nonce is the consent's (an
-// exchange's ID token must carry it); sub is the pinned identity (a
-// refresh's ID token must name it); email is the address a contacts
-// exchange's ID token must name.
-func (a *API) token(op Op, b []byte, creds Credentials, kind Kind, nonce, sub, email string) (Token, error) {
-	t, err := parseTokenAnswer(b)
+// tokenTransport is the token client's transport: x/oauth2's requests go
+// out only to the token endpoint, through the API's own transport, and
+// it reads each answer here rather than leaving it to x/oauth2, which
+// reads up to 1 MiB through encoding/json (a repeated key's last value
+// wins). An answer is capped at MaxBody like every other, and a 2xx one
+// must be exactly one JSON object, each key once, nothing after: what
+// x/oauth2 then parses can't mean two things.
+type tokenTransport struct{ a *API }
+
+func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close() // a RoundTripper closes the body, even on error
+	}
+	if req.Method != http.MethodPost || req.URL.String() != t.a.tokenURL() {
+		return nil, errShape
+	}
+	r := req.Clone(req.Context())
+	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", "pneu")
+	resp, err := t.a.tr.RoundTrip(r)
 	if err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
+	resp.Body.Close()
+	switch {
+	case err != nil:
+		return nil, err
+	case len(b) > MaxBody:
+		return nil, errShape
+	case resp.StatusCode >= 200 && resp.StatusCode <= 299 &&
+		strictjson.Whole(b, func(dec *json.Decoder, _ string) error { return strictjson.Skip(dec) }) != nil:
+		return nil, errShape
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	resp.ContentLength = int64(len(b))
+	return resp, nil
+}
+
+// token holds a token answer x/oauth2 read to D2's rules. nonce is the
+// consent's (an exchange's ID token must carry it); sub is the pinned
+// identity (a refresh's ID token must name it); email is the address a
+// contacts exchange's ID token must name. x/oauth2 computes an expiry by
+// the system clock and takes expires_in as a string too; the expiry here
+// is the API's clock plus expires_in as the JSON number it must be.
+func (a *API) token(op Op, tk *oauth2.Token, creds Credentials, kind Kind, nonce, sub, email string) (Token, error) {
+	scope, scopeOK := extraString(tk, "scope", 2048)
+	idToken, idOK := extraString(tk, "id_token", 16<<10)
+	_, hasIDToken := tk.Extra("id_token").(string)
+	if !scopeOK || !idOK {
 		return Token{}, fail(op, CodeUnknown)
 	}
-	if !sameScopes(t.scope, kind) {
+	if !sameScopes(scope, kind) {
 		return Token{}, fail(op, CodeScope)
 	}
+	expiresIn, _ := tk.Extra("expires_in").(float64)
 	switch {
-	case !strings.EqualFold(t.tokenType, "Bearer"),
-		!t.hasExpires || t.expiresIn == 0 || t.expiresIn > MaxExpiresIn,
-		!printable(t.access, MaxAccess),
-		op == OpExchange && !ValidRefresh(t.refresh):
+	case len(tk.TokenType) > 32 || !strings.EqualFold(tk.TokenType, "Bearer"),
+		expiresIn <= 0 || expiresIn > MaxExpiresIn || expiresIn != math.Trunc(expiresIn),
+		!printable(tk.AccessToken, MaxAccess),
+		len(tk.RefreshToken) > MaxRefresh,
+		op == OpExchange && !ValidRefresh(tk.RefreshToken):
 		return Token{}, fail(op, CodeUnknown)
 	}
 	now := a.now()
-	tok := Token{Access: t.access, Refresh: t.refresh, Expiry: now.Add(time.Duration(t.expiresIn) * time.Second)}
+	t := Token{Access: tk.AccessToken, Refresh: tk.RefreshToken, Expiry: now.Add(time.Duration(expiresIn) * time.Second)}
 	if kind.identified() {
 		switch {
-		case op == OpExchange && t.idToken == "":
+		case op == OpExchange && idToken == "":
 			return Token{}, fail(op, CodeUnknown)
-		case t.hasIDToken && t.idToken == "" && kind == Contacts:
+		case hasIDToken && idToken == "" && kind == Contacts:
 			return Token{}, fail(op, CodeIdentity) // there, and naming no one
-		case t.hasIDToken && t.idToken == "":
+		case hasIDToken && idToken == "":
 			return Token{}, fail(op, CodeUnknown)
-		case t.idToken != "":
-			id, err := checkIDToken(t.idToken, creds.ID, nonce, sub, now)
+		case idToken != "":
+			id, err := checkIDToken(idToken, creds.ID, nonce, sub, now)
 			switch {
 			case kind == Contacts && (errors.Is(err, errIDSub) || errors.Is(err, errIDEmail)):
 				return Token{}, fail(op, CodeIdentity)
@@ -364,10 +411,22 @@ func (a *API) token(op Op, b []byte, creds Credentials, kind Kind, nonce, sub, e
 			case kind == Contacts && op == OpExchange && !SameAddress(id.Email, email):
 				return Token{}, fail(op, CodeIdentity)
 			}
-			tok.Identity = &id
+			t.Identity = &id
 		}
 	}
-	return tok, nil
+	return t, nil
+}
+
+// extraString is a token answer's field key: "" when absent, and not ok
+// when it's there but not a string of at most max bytes.
+func extraString(tk *oauth2.Token, key string, max int) (string, bool) {
+	switch v := tk.Extra(key).(type) {
+	case nil:
+		return "", true
+	case string:
+		return v, len(v) <= max
+	}
+	return "", false
 }
 
 // The ID-token failures a contacts grant reports as CodeIdentity: the

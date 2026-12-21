@@ -708,10 +708,66 @@ func TestFailuresCarryNoGoogleText(t *testing.T) {
 			t.Fatalf("%s: %v", c, err)
 		}
 	}
-	f.FailCode(google.OpRefresh, google.CodeOrgPolicy, 1)
-	_, err := api.Refresh(ctx, f.Credentials(), google.Owner, owner.Refresh, owner.Identity.Sub)
-	code(t, err, google.CodeOrgPolicy)
+	// The token endpoint's failures come through x/oauth2, whose error
+	// prints Google's error, description and body: none of it survives.
+	for _, c := range []google.Code{google.CodeOrgPolicy, google.CodeInvalidGrant, google.CodeScope,
+		google.CodePermission, google.CodeQuota, google.CodeUnavailable} {
+		f.FailCode(google.OpRefresh, c, 1)
+		_, err := api.Refresh(ctx, f.Credentials(), google.Owner, owner.Refresh, owner.Identity.Sub)
+		code(t, err, c)
+		var ge *google.Error
+		if !errors.As(err, &ge) || errors.Unwrap(err) != nil || strings.Contains(err.Error(), "words") {
+			t.Fatalf("%s: %v", c, err)
+		}
+	}
+	f.Fail(google.OpExchange, googletest.Failure{Status: 200, Body: `{"error":"invalid_grant","error_description":"Google's words"}`})
+	c, _ := google.NewConsent(f.Credentials(), google.Mailbox, "j@example.com")
+	_, err := api.Exchange(ctx, c, "4/x")
+	code(t, err, google.CodeInvalidGrant)
+	if strings.Contains(err.Error(), "words") {
+		t.Fatal(err)
+	}
 }
+
+// x/oauth2 is handed the API's own client: with every default and the
+// environment's proxy pointing nowhere, the token calls still work, and a
+// token endpoint's redirect is an answer, never followed.
+func TestTokenCallsUseOwnClient(t *testing.T) {
+	f := googletest.New(t)
+	f.AddUser("o@example.com")
+	f.AddUser("j@example.com")
+	api := f.API()
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	dt, dc := http.DefaultTransport, http.DefaultClient
+	refuse := roundTripper(func(*http.Request) (*http.Response, error) {
+		t.Error("the default client was used")
+		return nil, errors.New("refused")
+	})
+	http.DefaultTransport, http.DefaultClient = refuse, &http.Client{Transport: refuse}
+	t.Cleanup(func() { http.DefaultTransport, http.DefaultClient = dt, dc })
+
+	_, owner := consent(t, f, api, google.Owner, "o@example.com")
+	if _, err := api.Refresh(context.Background(), f.Credentials(), google.Owner, owner.Refresh, owner.Identity.Sub); err != nil {
+		t.Fatal(err)
+	}
+	n := len(f.Requests())
+	f.Fail(google.OpRefresh, googletest.Failure{Status: http.StatusFound, Body: ""})
+	_, err := api.Refresh(context.Background(), f.Credentials(), google.Owner, owner.Refresh, owner.Identity.Sub)
+	code(t, err, google.CodeUnknown)
+	if len(f.Requests()) != n+1 {
+		t.Fatal("redirect followed")
+	}
+	for _, r := range f.Requests() {
+		if (r.Op == google.OpExchange || r.Op == google.OpRefresh) && r.Header.Get("User-Agent") != "pneu" {
+			t.Fatalf("%s: User-Agent %q", r.Op, r.Header.Get("User-Agent"))
+		}
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestTransportFailures(t *testing.T) {
 	f, _, owner, mbox := setup(t)

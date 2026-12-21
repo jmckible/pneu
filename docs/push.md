@@ -130,7 +130,7 @@ config.json is not touched by push.
 
 ### D3. Consent
 
-pneu builds the URL: `https://accounts.google.com/o/oauth2/v2/auth`,
+pneu builds the URL with x/oauth2 (D6): `https://accounts.google.com/o/oauth2/v2/auth`,
 `access_type=offline`, `prompt=consent`, `include_granted_scopes=false`,
 PKCE S256, 128-bit `state`, (owner) a `nonce`, `login_hint`, redirect
 `http://localhost:8080/`. It passes `gmi.ValidConsentURL`. One consent
@@ -303,6 +303,17 @@ worker per `on` account.
   layer's error type carries only the code and the operation.
 - Hosts are constants; tests swap a base URL through an unexported hook,
   never config or env.
+- The OAuth client is `golang.org/x/oauth2` (consent URL, PKCE S256,
+  exchange, refresh), not code of pneu's own. It gets the one transport
+  through a client handed by context (`oauth2.HTTPClient`), whose
+  RoundTripper lets a request reach only the token endpoint and reads
+  the answer itself: capped at 64 KiB, and a 2xx one exactly one JSON
+  object, each key once, before x/oauth2 parses it. What pneu holds the
+  answer to (D2) is checked on x/oauth2's token afterwards, the expiry
+  by the API's own clock. x/oauth2's errors print Google's `error`,
+  description and body, so they're classified into the vocabulary
+  above and never wrapped. The ID token's claims are still pneu's to
+  read: x/oauth2 does no OpenID Connect.
 
 ### D7. Surfaces (C17, K12)
 

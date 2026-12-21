@@ -66,11 +66,14 @@ type Options struct {
 
 // API calls Google. Safe for concurrent use.
 type API struct {
-	hc    *http.Client
-	tr    *http.Transport
-	bases map[string]string // host -> scheme://host; only testhook changes it
-	now   func() time.Time
-	opts  Options
+	hc *http.Client
+	tr *http.Transport
+	// tokenHC is what x/oauth2 is handed for the token endpoint: the same
+	// transport, behind tokenTransport, and no redirects either.
+	tokenHC *http.Client
+	bases   map[string]string // host -> scheme://host; only testhook changes it
+	now     func() time.Time
+	opts    Options
 }
 
 // New makes an API with its own transport.
@@ -93,15 +96,17 @@ func New(opts Options) *API {
 		IdleConnTimeout:     90 * time.Second,
 		MaxIdleConnsPerHost: 4,
 	}
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse // a 3xx is an answer we don't accept, never followed
+	}
 	a := &API{
-		tr: tr,
-		hc: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // a 3xx is an answer we don't accept, never followed
-		}},
+		tr:    tr,
+		hc:    &http.Client{Transport: tr, CheckRedirect: noRedirect},
 		bases: map[string]string{},
 		now:   opts.Now,
 		opts:  opts,
 	}
+	a.tokenHC = &http.Client{Transport: tokenTransport{a}, CheckRedirect: noRedirect}
 	for _, h := range apiHosts {
 		a.bases[h] = "https://" + h
 	}
@@ -134,7 +139,6 @@ type request struct {
 	path    string     // starts with /; built only from validated parts
 	query   url.Values // nil: none
 	bearer  string     // "": no Authorization
-	form    url.Values // a form body (the token endpoint)
 	json    []byte     // a JSON body
 	timeout time.Duration
 	max     int    // the answer's cap; 0: MaxBody
@@ -150,7 +154,7 @@ func (a *API) call(ctx context.Context, r request) ([]byte, error) {
 		return nil, err
 	}
 	if status < 200 || status > 299 {
-		return nil, fail(r.op, classify(status, b, r.host == TokenHost))
+		return nil, fail(r.op, classify(status, b, false))
 	}
 	return b, nil
 }
@@ -183,10 +187,7 @@ func (a *API) do(ctx context.Context, r request) (int, http.Header, []byte, erro
 	}
 	var body io.Reader
 	ctype := ""
-	switch {
-	case r.form != nil:
-		body, ctype = bytes.NewReader([]byte(r.form.Encode())), "application/x-www-form-urlencoded"
-	case r.json != nil:
+	if r.json != nil {
 		body, ctype = bytes.NewReader(r.json), "application/json"
 	}
 	req, err := http.NewRequestWithContext(cctx, r.method, u, body)
