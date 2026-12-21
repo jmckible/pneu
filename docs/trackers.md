@@ -874,11 +874,11 @@ server at open. The sender still learns the open's time, nothing else.
   `video[poster]`, `[background]`, `style` attributes and `<style>`
   text (`url(…)`), entity-decoded (not `source[srcset]`: see "Settled
   for 4d"). Never an `href`. A tag the input ends inside (an
-  unterminated quote included) gives nothing, as in a browser. It will
-  still disagree with the browser where only a tree builder could tell
-  (foreign content); a miss waits for a click, an extra is one GET
-  inside the budgets. (Until 2026-12 this was a hand-written scanner,
-  when the rule was stdlib only.)
+  unterminated quote included) gives nothing, as in a browser. Where
+  the tokenizers can't match the browser's parse, the scan declines:
+  fewer URLs or the scan's end, never more. A miss waits for a click;
+  an extra would be a fetch the page never makes. (Until 2026-12 this
+  was a hand-written scanner, when the rule was stdlib only.)
 - It skips trackers.js's `drop` hosts and redirectors (the
   fetcher's contract does), so a read-receipt tool sees no open at all.
   An unlisted pixel is fetched once at arrival and never again: the
@@ -1070,7 +1070,8 @@ the bullets above where they differ, and each difference says why.
   `github.com/tdewolff/parse/v2/css`'s lexer for CSS, both single
   forward passes (D14's "every cursor only advances" is now theirs;
   `TestURLsLinear` times sixteen times the input against the input on
-  the shapes that would make a rescanning tokenizer quadratic). As
+  the shapes that would make a rescanning tokenizer quadratic, the best
+  of five runs a size and three tries before it fails). As
   built first it was a hand-written scanner under the stdlib-only rule,
   which declined any value it couldn't decode for certain; the
   differences are noted below.
@@ -1086,9 +1087,21 @@ the bullets above where they differ, and each difference says why.
     matching `</template>` is skipped, nested ones counted. A tag the
     input ends inside (an unterminated quote included) gives nothing,
     as in a browser; an unterminated comment or raw-text element runs
-    to the end. (Before: an unterminated `<style>` gave nothing, `--!>`
-    didn't end a comment, and a template or an escaped script ended at
-    its first end tag.)
+    to the end, and a `<style>`'s text is read only once its end tag
+    comes. (Before: `--!>` didn't end a comment, and a nested template
+    ended at its first end tag.)
+  - **Where only a tree builder could tell, the scan ends** (review of
+    the library build, 2026-12): at `<svg>` or `<math>` (foreign
+    content: CDATA, a self-closing `<style>`, raw text that isn't), at
+    `<noscript>` (the frame's parser has scripting off, so it is
+    markup, and a table inside can swallow its end tag), at `<select>`
+    (whose parse ignores or moves what is inside it), and at any
+    `<script>` whose text holds `<!--`: x/net/html v0.65.0 leaves the
+    escaped state on `<` and anything but `/` or a letter, where the
+    standard stays escaped, so it can end such a script early
+    (TestURLs's "escaped script" cases hold the input; they go when
+    x/net fixes it). Each was an extra before: the old scanner also
+    read `noscript` as raw text.
   - **A value is decoded as the standard decodes an attribute** (D10):
     the tokenizer's `TagAttr`, the whole named-reference table with the
     attribute rule (a legacy name without its `;` and followed by `=`
@@ -1124,7 +1137,14 @@ the bullets above where they differ, and each difference says why.
     any case, not part of a longer name; its argument quoted or bare; a
     bare one with whitespace, a quote or a parenthesis inside is a bad
     URL, which gives nothing and, as the standard says, runs to the next
-    `)`; one holding a backslash is not taken. (Before: a `url(` the
+    `)`; one holding a backslash is not taken. A quoted argument the
+    text ends inside is all that follows its quote, a `)` included, as
+    Chromium reads it. Where the lexer can't match CSS Syntax 3 the
+    text gives nothing more: a quoted `url(` it reads as a bad URL
+    (`url("a"/*) … */)` is a function, a string and a comment to the
+    standard), and an escape in an at-rule's name, a function's name
+    or a property's name at a declaration's start (`@font\2d face`,
+    `\2d -x`), names the lexer leaves as written. (Before: a `url(` the
     text ended inside gave nothing, where a browser loads it, and a bad
     URL's remnants were read on.)
   - **A declared pixel isn't fetched.** An `img` whose `width` and
@@ -1136,10 +1156,9 @@ the bullets above where they differ, and each difference says why.
     pixel that hides only by CSS is still fetched once at arrival. The
     guess can be wrong one way, an image the page would have shown,
     which costs a click.
-  - It will disagree with the browser where only a tree builder can
-    tell (foreign content: a `<style>` inside `<svg>`). A miss waits for the control; an extra is one GET
-    inside the budgets, to a URL the message wrote, and still passes
-    `start`'s occurrence test or isn't fetched.
+  - It still disagrees with the browser, by misses only: what comes
+    after a scan's end, an escaped `u\72l(`, a `<head>`'s `<noscript>`
+    whose content a browser moves out. A miss waits for the control.
 - **Logs:** a fixed line naming the account and counts, never a
   Message-ID, a URL or an error's words. Nothing in status.json, no SSE
   event when a pass ends.
@@ -1261,7 +1280,8 @@ ends at a `{`, `;` or `}` outside every bracket it opens (one left open
 runs to the text's end, giving nothing); a custom property's
 declaration ends at `;` or the `}` it didn't open, its brackets
 counted; `<image>` is read as the `img` the parser makes it; a
-`<template>`'s contents, nested ones counted, give nothing.
+`<template>`'s contents, nested ones counted, give nothing; the scan
+ends where it declines (the markup and CSS bullets above).
 
 **As built (piece 2: the phone).** Both `/img` routes carry `Phone:
 true` (routes.go), and `/body` sends the image fields wherever the
@@ -1449,7 +1469,9 @@ the fetcher with 4b, when the daemon first calls it.
      claim that couldn't be written when a write of ours un-held a
      message leaves it for a pass to take as newly arrived.
   4. The tokenizer misses what it can't read for certain: an
-     `image-set()` string, a `<source>`, foreign content. Each is a
+     `image-set()` string, a `<source>`, and everything after an
+     `<svg>`, `<math>`, `<noscript>`, `<select>` or a `<script>` holding
+     `<!--` (the last until x/net/html's escaped-script fix). Each is a
      control at open, never a wrong fetch. (A named reference beyond
      the five and a nested `template` were misses too until the
      tokenizer became x/net/html's, 2026-12.)

@@ -1,6 +1,7 @@
 package prefetch
 
 import (
+	"bytes"
 	"strings"
 	"unicode/utf8"
 
@@ -21,37 +22,65 @@ const maxURLBytes = 2048
 // read by x/net/html's tokenizer and CSS by tdewolff's lexer, so tags,
 // attributes, character references, raw text and CSS tokens are each
 // read as the standard reads them; what is kept here is only which of
-// them the page would load. It never reads an href. It will still
-// disagree with the browser (no tree is built: foreign content), and
-// where the markup ends inside a tag the tag gives nothing.
+// them the page would load. It never reads an href. Where the tokenizer
+// can't match the browser's parse, the scan ends there, keeping what it
+// found before: a miss waits for a click, a URL the page never loads
+// would be a fetch the contract forbids.
 func URLs(body string) []string {
 	s := &scanner{seen: map[string]bool{}}
 	z := html.NewTokenizer(strings.NewReader(body))
 	template := 0 // depth of open <template>s, whose contents are inert
-	style := false
+	raw := ""     // the raw-text element whose start tag came just before
+	var styleText *string
 	for !s.full() {
 		tt := z.Next()
-		inStyle := style
-		style = false
+		after := raw
+		raw = ""
+		pending := styleText
+		styleText = nil
 		switch tt {
 		case html.ErrorToken:
+			// The input ended, inside a tag or not: a tag it ends inside
+			// gives nothing, nor a <style> it ends inside.
 			return s.out
 		case html.TextToken:
-			// The text of a raw-text element: the tokenizer reads script,
-			// style, textarea, title, noscript, xmp, iframe, noembed,
-			// noframes and plaintext as text to their end tag (or the end).
-			if inStyle && template == 0 {
-				s.css(string(z.Text()))
+			switch after {
+			case "script":
+				// x/net/html v0.65.0 leaves the escaped state on "<"
+				// followed by anything but "/" or a letter (token.go's
+				// scriptDataEscapedLessThanSign goes to scriptData, where
+				// the standard stays escaped), so in
+				// <script><!--< <script></script><img src=…></script>
+				// it ends the script at the first </script> where a
+				// browser doesn't. Any script that enters the escaped
+				// state may be misread: end the scan. When x/net fixes
+				// it, this and TestURLs's "escaped script" cases go.
+				if strings.Contains(string(z.Raw()), "<!--") {
+					return s.out
+				}
+			case "style":
+				if template == 0 {
+					t := string(z.Text())
+					styleText = &t // read only once its end tag comes
+				}
 			}
 		case html.StartTagToken, html.SelfClosingTagToken:
 			// A self-closing flag on any of these is ignored by a browser.
 			name, hasAttr := z.TagName()
-			switch string(name) {
+			switch n := string(name); n {
+			case "svg", "math", "noscript", "select":
+				// Foreign content (CDATA, a self-closing <style>, raw
+				// text that isn't), a <noscript> the frame's parser reads
+				// as markup (scripting is off) and whose end tag a table
+				// inside can swallow, and a <select>, whose parse
+				// ignores or moves the tags inside it: each needs the
+				// tree builder, which the scan doesn't have.
+				return s.out
 			case "template":
 				template++
 				continue
-			case "style":
-				style = true
+			case "script", "style":
+				raw = n
 			}
 			if template == 0 && hasAttr {
 				s.element(string(name), readAttrs(z))
@@ -59,8 +88,16 @@ func URLs(body string) []string {
 		case html.EndTagToken:
 			// The tokenizer reads an end tag's attributes, quotes and all,
 			// and they give nothing.
-			if name, _ := z.TagName(); template > 0 && string(name) == "template" {
-				template--
+			name, _ := z.TagName()
+			switch string(name) {
+			case "style":
+				if pending != nil {
+					s.css(*pending)
+				}
+			case "template":
+				if template > 0 {
+					template--
+				}
 			}
 		}
 	}
@@ -291,7 +328,10 @@ func firstCandidate(v string) string {
 // where it is used). Comments and strings are the lexer's, so a url( in
 // either gives nothing, and so is what a url( is: not part of a longer
 // name, its argument quoted or bare, a bare one with whitespace, a quote
-// or a parenthesis inside a bad URL that gives nothing.
+// or a parenthesis inside a bad URL that gives nothing. Where the lexer
+// can't match the standard, the text gives nothing more: a quoted url(
+// it reads as a bad URL, and an escaped name where the name decides
+// something (an at-rule, a function, a declaration's property).
 func (s *scanner) css(text string) {
 	l := css.NewLexer(parse.NewInputString(text))
 	declStart := true // at the start of a declaration or a rule
@@ -319,8 +359,13 @@ func (s *scanner) css(text string) {
 			declStart = true
 			continue
 		case css.AtKeywordToken:
+			if escaped(data) {
+				return
+			}
 			font := strings.EqualFold(string(data), "@font-face")
 			switch skipTo(l, true) {
+			case css.ErrorToken:
+				return
 			case css.LeftBraceToken:
 				if font || skip > 0 {
 					skip++
@@ -332,13 +377,29 @@ func (s *scanner) css(text string) {
 			}
 			declStart = true
 			continue
+		case css.FunctionToken:
+			if escaped(data) {
+				return
+			}
 		case css.CustomPropertyNameToken, css.IdentToken:
+			if declStart && escaped(data) {
+				return
+			}
 			if declStart && strings.HasPrefix(string(data), "--") {
-				if skipTo(l, false) == css.RightBraceToken && skip > 0 {
-					skip--
+				switch skipTo(l, false) {
+				case css.ErrorToken:
+					return
+				case css.RightBraceToken:
+					if skip > 0 {
+						skip--
+					}
 				}
 				declStart = true
 				continue
+			}
+		case css.BadURLToken:
+			if quotedURL(data) {
+				return
 			}
 		case css.URLToken:
 			if skip == 0 {
@@ -351,17 +412,36 @@ func (s *scanner) css(text string) {
 	}
 }
 
+// escaped: a name holds an escape, which the lexer leaves as written
+// (@font\2d face is @font-face to a browser).
+func escaped(name []byte) bool { return bytes.IndexByte(name, '\\') >= 0 }
+
+// quotedURL: a url( token whose argument starts with a quote. The lexer
+// reads url("…" …) as one token, a bad URL unless only whitespace and ")"
+// follow the string, where CSS Syntax 3 reads a function, a string and
+// whatever comes after (a comment included) to its ")".
+func quotedURL(tok []byte) bool {
+	i := bytes.IndexByte(tok, '(')
+	rest := bytes.TrimLeft(tok[i+1:], " \t\n\r\f")
+	return len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'')
+}
+
 // skipTo reads tokens to the ';' or '}' outside every bracket opened
 // since, or, for an at-rule's prelude (prelude), a '{' there too, and
-// answers which ended it (ErrorToken: the text ended first). A '}' that
-// closes nothing opened here ends it, and is the caller's.
+// answers which ended it. A '}' that closes nothing opened here ends it,
+// and is the caller's. ErrorToken: the text ended first, or held a
+// quoted bad URL, past which nothing is read.
 func skipTo(l *css.Lexer, prelude bool) css.TokenType {
 	depth := 0
 	for {
-		tt, _ := l.Next()
+		tt, data := l.Next()
 		switch tt {
 		case css.ErrorToken:
 			return tt
+		case css.BadURLToken:
+			if quotedURL(data) {
+				return css.ErrorToken
+			}
 		case css.SemicolonToken:
 			if depth == 0 {
 				return tt
@@ -385,21 +465,24 @@ func skipTo(l *css.Lexer, prelude bool) css.TokenType {
 }
 
 // urlArg is a url token's argument: "url(" (any case), whitespace, the
-// argument quoted or bare, whitespace, and ")" (absent where the text
-// ended). One holding a backslash, an escape the lexer leaves as written,
-// is not taken.
+// argument quoted or bare, whitespace, and ")". Where the text ended
+// inside it there is no ")", and inside a quoted one no closing quote:
+// the argument is then all that follows the quote, a ")" included. One
+// holding a backslash, an escape the lexer leaves as written, is not
+// taken.
 func urlArg(tok string) (string, bool) {
-	if strings.IndexByte(tok, '\\') >= 0 || len(tok) < len("url(") {
+	i := strings.IndexByte(tok, '(')
+	if i < 0 || strings.IndexByte(tok, '\\') >= 0 {
 		return "", false
 	}
-	arg := strings.TrimSuffix(tok[len("url("):], ")")
-	arg = trim(arg)
+	arg := strings.TrimLeft(tok[i+1:], " \t\n\r\f")
 	if arg != "" && (arg[0] == '"' || arg[0] == '\'') {
 		q := arg[0]
 		arg = arg[1:]
-		if n := len(arg); n > 0 && arg[n-1] == q {
-			arg = arg[:n-1]
+		if j := strings.IndexByte(arg, q); j >= 0 {
+			arg = arg[:j]
 		}
+		return arg, true
 	}
-	return arg, true
+	return trim(strings.TrimSuffix(arg, ")")), true
 }
