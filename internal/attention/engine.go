@@ -228,7 +228,7 @@ func New(o Options) *Engine {
 	}
 	e.start = e.now()
 	for _, a := range o.Own {
-		e.own[strings.ToLower(a)] = true
+		e.own[lowerASCII(a)] = true
 	}
 	for _, a := range o.Accounts {
 		ac := &acct{name: a.Name, maildir: a.Maildir, mail: a.Mail, model: a.Model, kick: make(chan struct{}, 1), health: HealthOK,
@@ -1011,7 +1011,7 @@ func (e *Engine) known(ctx context.Context, a *acct, addr string) (bool, error) 
 		}
 		set := make(map[string]bool, len(list))
 		for _, r := range list {
-			if addr := strings.ToLower(r.Address); !e.own[addr] {
+			if addr := lowerASCII(r.Address); !e.own[addr] {
 				set[addr] = true
 			}
 		}

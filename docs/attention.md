@@ -156,10 +156,14 @@ A message that isn't final goes to the model when the account has one
   so `d=github.io` never speaks for `alice.github.io`, nor
   `d=blogspot.com` for a blog. A `d=` equal to From's domain counts even
   when that domain is itself a suffix: only its owner holds its key.
-  Both names are compared as the headers give them, lowercased, one
-  root dot dropped: `d=` is ASCII (unsub's parser), the list is in
-  A-labels, so an `xn--` From domain aligns as any other and one written
-  in UTF-8 aligns with nothing; a name the list can't take (a bare
+  Both names are compared as the headers give them, one root dot
+  dropped, and must be ASCII before anything is lowercased, and then only
+  A-Z are (`lowerASCII`; unsub's parser reads `d=` the same way):
+  `strings.ToLower` maps U+0130 to `i` and U+212A KELVIN SIGN to `k`,
+  which would let `mail.İ.example` pass for `mail.i.example`. A From
+  address with such a letter is no From at all. The list is in A-labels,
+  so an `xn--` From domain aligns as any other and one written in UTF-8
+  aligns with nothing; a name the list can't take (a bare
   suffix, an empty label) has no parent that counts. Any qualifying
   signature counts, not only the first; one whose `d=` isn't aligned is
   never looked up: eligibility is decided before any DNS or body read.

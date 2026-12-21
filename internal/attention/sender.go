@@ -83,7 +83,7 @@ func readHeaders(h *unsub.Header) headers {
 	out := headers{parsed: true}
 	if from := h.Values("From"); len(from) == 1 && oneMailbox(from[0]) {
 		if a, err := addressParser.Parse(from[0]); err == nil {
-			if addr := strings.ToLower(a.Address); validAddress(addr) {
+			if addr := lowerASCII(a.Address); validAddress(addr) {
 				out.From = addr
 				out.Bot = out.domain() == "github.com" && strings.HasSuffix(strings.TrimSpace(a.Name), "[bot]")
 			}
@@ -127,7 +127,7 @@ func githubCcReason(v string) string {
 	}
 	reason, n := "", 0
 	for _, a := range list {
-		addr := strings.ToLower(a.Address)
+		addr := lowerASCII(a.Address)
 		if local, ok := strings.CutSuffix(addr, "@noreply.github.com"); ok {
 			reason, n = local, n+1
 		}
@@ -215,7 +215,7 @@ func listID(v string) string {
 		}
 		v = v[i+1 : i+j]
 	}
-	v = strings.ToLower(strings.TrimSpace(v))
+	v = lowerASCII(strings.TrimSpace(v))
 	if !validList(v) {
 		return ""
 	}
@@ -427,7 +427,7 @@ func verifiedSender(ctx context.Context, v *unsub.Verifier, maildir string, file
 		return false, err
 	}
 	defer m.close()
-	if !m.agree || m.h.From == "" || m.h.From != strings.ToLower(from) {
+	if !m.agree || m.h.From == "" || m.h.From != lowerASCII(from) {
 		return false, nil
 	}
 	s, err := m.verifyAs(ctx, v, workspace)
@@ -462,11 +462,12 @@ func aligned(dom, d string) bool {
 	return err == nil && (d == reg || strings.HasSuffix(d, "."+reg))
 }
 
-// asciiName is s lowercased, one trailing dot dropped, if it is then a
-// DNS name of ASCII letters, digits, '-' and '_' in non-empty labels of
-// at most 63 bytes, 253 in all; "" otherwise.
+// asciiName is s with one trailing dot dropped, if it is then a DNS name
+// of ASCII letters, digits, '-' and '_' in non-empty labels of at most 63
+// bytes, 253 in all, lowercased; "" otherwise. ASCII is checked before
+// lowercasing, and only A-Z are lowered (lowerASCII).
 func asciiName(s string) string {
-	s = strings.ToLower(strings.TrimSuffix(s, "."))
+	s = strings.TrimSuffix(s, ".")
 	if s == "" || len(s) > 253 {
 		return ""
 	}
@@ -475,9 +476,28 @@ func asciiName(s string) string {
 			return ""
 		}
 		for i := 0; i < len(l); i++ {
-			if c := l[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			if c := l[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
 				return ""
 			}
+		}
+	}
+	return lowerASCII(s)
+}
+
+// lowerASCII lowercases A-Z alone. strings.ToLower maps some non-ASCII
+// letters into ASCII (U+0130 to i, U+212A KELVIN SIGN to k), which would
+// let an address or domain in another script pass for an ASCII one. A
+// From that still has an upper-case letter after it fails validAddress.
+func lowerASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if c := b[j]; c >= 'A' && c <= 'Z' {
+					b[j] = c + 'a' - 'A'
+				}
+			}
+			return string(b)
 		}
 	}
 	return s

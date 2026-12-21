@@ -15,9 +15,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jmckible/pneu/internal/unsub/unsubtest"
 )
@@ -466,5 +468,42 @@ func TestVerifyEach(t *testing.T) {
 	h, body = read(gone)
 	if _, err := v.VerifyEach(context.Background(), h, body, all); err == nil || errors.Is(err, ErrTemporary) {
 		t.Fatalf("not found: %v", err)
+	}
+}
+
+// d=, s= and i= are lowercased as ASCII alone: a letter strings.ToLower
+// maps into ASCII (U+0130 to i, U+212A KELVIN SIGN to k, and any other)
+// leaves the name not a DNS name, refused, never read as its ASCII twin.
+func TestDKIMNamesASCII(t *testing.T) {
+	bh := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	sig := func(d, s, i string) string {
+		v := "v=1; a=ed25519-sha256; d=" + d + "; s=" + s + "; h=from; bh=" + bh + "; b=QQ=="
+		if i != "" {
+			v += "; i=" + i
+		}
+		return v
+	}
+	if got, err := parseSignature(sig("News.EXAMPLE", "E1", "@Mail.News.Example")); err != nil || got.domain != "news.example" || got.selector != "e1" || got.auid != "mail.news.example" {
+		t.Fatalf("ASCII: %+v %v", got, err)
+	}
+	var folds []rune
+	for r := rune(0x80); r <= unicode.MaxRune; r++ {
+		if l := unicode.ToLower(r); l < 0x80 {
+			folds = append(folds, r)
+		}
+	}
+	if !slices.Contains(folds, 0x130) || !slices.Contains(folds, 0x212a) {
+		t.Fatalf("folds %U", folds)
+	}
+	for _, r := range folds {
+		w := string(r)
+		for _, c := range [][3]string{
+			{w + ".example", "e1", ""},
+			{"news.example", "e" + w, ""},
+		} {
+			if got, err := parseSignature(sig(c[0], c[1], c[2])); err == nil {
+				t.Errorf("%U %q: parsed %+v", r, c, got)
+			}
+		}
 	}
 }

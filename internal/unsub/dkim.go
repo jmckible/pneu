@@ -304,8 +304,10 @@ func parseSignature(v string) (signature, error) {
 			return bad("canonicalization")
 		}
 	}
-	s.domain = strings.ToLower(t["d"])
-	s.selector = strings.ToLower(t["s"])
+	// ASCII only: strings.ToLower maps U+0130 to i and U+212A to k, and
+	// dnsName would then pass a d= written in another script.
+	s.domain = lowerASCII(t["d"])
+	s.selector = lowerASCII(t["s"])
 	if !dnsName(s.domain) || !dnsName(s.selector) || !strings.Contains(s.domain, ".") {
 		return bad("d= or s=")
 	}
@@ -314,7 +316,7 @@ func parseSignature(v string) (signature, error) {
 		if at < 0 {
 			return bad("i=")
 		}
-		dom := strings.ToLower(i[at+1:])
+		dom := lowerASCII(i[at+1:])
 		if dom != s.domain && !strings.HasSuffix(dom, "."+s.domain) {
 			return bad("i= outside d=")
 		}
@@ -649,4 +651,15 @@ func (c *bodyCanon) sum() []byte {
 	}
 	c.w.Flush()
 	return c.h.Sum(nil)
+}
+
+// lowerASCII lowercases A-Z alone, so no other character becomes ASCII.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }

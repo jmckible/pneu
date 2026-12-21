@@ -1,12 +1,14 @@
 package attention
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 
 	"github.com/jmckible/pneu/internal/unsub"
 	"github.com/jmckible/pneu/internal/unsub/unsubtest"
@@ -61,6 +63,64 @@ func TestAligned(t *testing.T) {
 			t.Errorf("aligned(%q, %q) = %v, want %v", c.dom, c.d, got, c.want)
 		}
 	}
+	// No letter strings.ToLower maps into ASCII (U+0130 to i, U+212A
+	// KELVIN SIGN to k, and any other) passes for its ASCII twin, in From
+	// or in d=.
+	for _, r := range foldsToASCII(t) {
+		w, a := string(r), string(unicode.ToLower(r))
+		for _, c := range [][2]string{
+			{"mail." + w + ".example", a + ".example"},
+			{w + ".example", a + ".example"},
+			{"mail." + a + ".example", w + ".example"},
+			{w + ".example", w + ".example"},
+		} {
+			if aligned(c[0], c[1]) {
+				t.Errorf("%U: aligned(%q, %q)", r, c[0], c[1])
+			}
+		}
+		if got := lowerASCII("ANN@" + w + ".EXAMPLE"); got != "ann@"+w+".example" {
+			t.Errorf("%U: lowerASCII %q", r, got)
+		}
+	}
+}
+
+// foldsToASCII are the non-ASCII runes unicode.ToLower maps into ASCII.
+func foldsToASCII(t *testing.T) []rune {
+	var out []rune
+	for r := rune(0x80); r <= unicode.MaxRune; r++ {
+		if unicode.ToLower(r) < 0x80 {
+			out = append(out, r)
+		}
+	}
+	if !slices.Contains(out, 0x130) || !slices.Contains(out, 0x212a) {
+		t.Fatalf("folds %U", out)
+	}
+	return out
+}
+
+// A From address holding such a letter is no From at all: it never reads
+// as the ASCII address, for verification, rules or known correspondents.
+func TestFromNotFolded(t *testing.T) {
+	for _, r := range foldsToASCII(t) {
+		w := string(r)
+		for _, from := range []string{"ann@mail." + w + ".example", "ann" + w + "@friend.example"} {
+			h, err := unsub.ReadHeader(bufio.NewReader(strings.NewReader("From: Ann <" + from + ">\r\n\r\n")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readHeaders(h).From; got != "" {
+				t.Errorf("%U: From %q", r, got)
+			}
+		}
+		h, _ := unsub.ReadHeader(bufio.NewReader(strings.NewReader("Cc: <mention@noreply.g" + w + "thub.com>\r\nList-Id: <x." + w + ".example>\r\n\r\n")))
+		if got := readHeaders(h); got.GitHubCc != "" || got.List != "" {
+			t.Errorf("%U: %+v", r, got)
+		}
+	}
+	h, _ := unsub.ReadHeader(bufio.NewReader(strings.NewReader("From: Ann <ANN@Friend.Example>\r\n\r\n")))
+	if got := readHeaders(h).From; got != "ann@friend.example" {
+		t.Errorf("ASCII From %q", got)
+	}
 }
 
 // A signature whose d= isn't aligned with From's domain is never looked
@@ -95,6 +155,8 @@ func TestAlignedLookups(t *testing.T) {
 		{"a private suffix", "ann@alice.github.io", "github.io", false},
 		{"unrelated", "ann@quill.example", "other.example", false},
 		{"a child", "ann@quill.example", "mail.quill.example", false},
+		{"a dotted capital I", "ann@mail.\u0130.example", "i.example", false},
+		{"a Kelvin sign", "ann@mail.\u212a.example", "k.example", false},
 		// unsub's parser refuses a d= with an empty label before it is
 		// offered to eligibility at all.
 		{"a trailing dot", "ann@mail.quill.example", "quill.example.", false},
