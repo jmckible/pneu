@@ -82,7 +82,7 @@ here does, and a new area rule goes there, not here.
   INSTALL.md's Audit items 1 and 2 and its "no third-party dependencies"
   line. Dependabot (`.github/dependabot.yml`) and `govulncheck`
   (`scripts/test --full`) keep them current. The stdlib comes first when
-  it has the thing (`encoding/json/v2` over `internal/strictjson`).
+  it has the thing (`encoding/json/v2` over a JSON reader of our own).
   Three rules stand for their own reasons, not for being stdlib: no MIME
   library (`notmuch show` is the one parser), no HTML sanitizer on the
   server (DOMPurify in the browser, behind the sandbox), and notmuch and
