@@ -81,6 +81,15 @@ func (d *Daemon) proxy(rt *web.Route) http.Handler {
 				return
 			}
 		}
+		if r.Body != nil && r.Body != http.NoBody {
+			// The server may answer before it has the body (HTTP/2 allows
+			// it), and the transport goes on sending it as the answer
+			// streams down. net/http's HTTP/1 server closes an unread body
+			// at the answer's first flush: the transport's next read would
+			// fail, aborting the stream and cutting an answer already
+			// admitted and begun.
+			http.NewResponseController(w).EnableFullDuplex()
+		}
 		ex := &exchange{rt: rt, in: r}
 		fw := &finalWriter{w: w, ex: ex, hdr: http.Header{}, d: d}
 		d.rp.ServeHTTP(fw, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, ex)))

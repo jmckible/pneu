@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmckible/pneu/internal/link"
 	"github.com/jmckible/pneu/internal/link/linktest"
 	"github.com/jmckible/pneu/internal/web"
 )
@@ -541,5 +542,65 @@ func TestStalledBody(t *testing.T) {
 	}
 	if u.Conns.Load() != conns {
 		t.Fatalf("connections %d -> %d: the stall took the connection down", conns, u.Conns.Load())
+	}
+}
+
+// lateReader is a link whose server answers a POST at once and takes its
+// body only when let: HTTP/2 lets a server answer before reading, and the
+// transport goes on sending the body while the answer streams down.
+type lateReader struct {
+	*link.Link
+	let chan struct{}
+	got chan string
+}
+
+func (l *lateReader) RoundTripOn(req *http.Request) (*http.Response, link.SessionID, error) {
+	if req.Method != http.MethodPost {
+		return l.Link.RoundTripOn(req)
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		<-l.let
+		b, err := io.ReadAll(req.Body)
+		if err != nil {
+			l.got <- "read: " + err.Error()
+			pw.CloseWithError(err) // as the transport aborts the stream
+			return
+		}
+		l.got <- string(b)
+		io.WriteString(pw, `{"ok":true}`)
+		pw.Close()
+	}()
+	h := http.Header{}
+	h.Set(web.PolicyHeader, "data")
+	h.Set("Content-Type", "application/json")
+	return &http.Response{StatusCode: 200, Proto: "HTTP/2.0", ProtoMajor: 2, Header: h, Body: pr, ContentLength: -1, Request: req}, 1, nil
+}
+
+// An answer that starts before the server has taken the request's body
+// leaves the body readable: net/http's HTTP/1 server would otherwise close
+// it at the answer's first flush, the transport's next read would fail,
+// and the failure would cut the answer the browser already has.
+func TestEarlyAnswerKeepsBody(t *testing.T) {
+	keys := linktest.NewKeys(t)
+	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, nil)
+	late := &lateReader{let: make(chan struct{}), got: make(chan string, 1)}
+	r := newRig(t, keys, u.Port, nil, func(d *Daemon) {
+		late.Link = d.up.(*link.Link)
+		d.up = late
+	})
+	r.waitUp()
+	resp, err := r.hc.Do(r.req("POST", "/tag", "a=1", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(late.let) // the browser has the answer's headers
+	if got := <-late.got; got != "a=1" {
+		t.Errorf("the server got %q", got)
+	}
+	b, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || err != nil || string(b) != `{"ok":true}` {
+		t.Fatalf("%d %q %v", resp.StatusCode, b, err)
 	}
 }
