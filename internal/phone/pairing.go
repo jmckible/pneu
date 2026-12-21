@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
+	"github.com/jmckible/pneu/internal/jsonopt"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -170,15 +172,16 @@ func (s *Server) recordNamed(name string) (Record, bool) {
 // parseTries reads the pairing file: exactly its keys, each once, every
 // count bounded.
 func parseTries(b []byte) (map[string]*tries, error) {
+	type triesIn struct {
+		Codes   *uint64 `json:"codes"`
+		Numbers *uint64 `json:"numbers"`
+		Used    *bool   `json:"used"`
+		Ended   *bool   `json:"ended"`
+		Open    *bool   `json:"open"`
+	}
 	var w struct {
-		Version  *uint64 `json:"version"`
-		Pairings map[string]struct {
-			Codes   *uint64 `json:"codes"`
-			Numbers *uint64 `json:"numbers"`
-			Used    *bool   `json:"used"`
-			Ended   *bool   `json:"ended"`
-			Open    *bool   `json:"open"`
-		} `json:"pairings"`
+		Version  *uint64        `json:"version"`
+		Pairings jsontext.Value `json:"pairings"`
 	}
 	if err := decode(b, &w); err != nil {
 		return nil, err
@@ -187,13 +190,17 @@ func parseTries(b []byte) (map[string]*tries, error) {
 		return nil, errors.New("fields missing")
 	}
 	if *w.Version != pairingVersion {
-		return nil, fmt.Errorf("version %d, want %d", *w.Version, pairingVersion)
+		return nil, errors.New("another version")
 	}
-	if len(w.Pairings) > 4*MaxPhones {
+	pairings, err := jsonopt.Object[triesIn](w.Pairings, 4*MaxPhones, jsonopt.Strict)
+	if errors.Is(err, jsonopt.ErrOver) {
 		return nil, errors.New("too many pairings")
 	}
+	if err != nil {
+		return nil, errNotOurs
+	}
 	out := map[string]*tries{}
-	for code, p := range w.Pairings {
+	for code, p := range pairings {
 		if !ValidHash(code) {
 			return nil, errors.New("bad code hash")
 		}

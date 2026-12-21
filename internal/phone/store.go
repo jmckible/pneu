@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -321,7 +322,7 @@ func Parse(b []byte) (File, error) {
 			Domain *string `json:"domain"`
 			At     *string `json:"at"`
 		} `json:"consent"`
-		Phones []recordIn `json:"phones"`
+		Phones jsontext.Value `json:"phones"`
 	}
 	if err := decode(b, &w); err != nil {
 		return File{}, err
@@ -329,8 +330,12 @@ func Parse(b []byte) (File, error) {
 	if !present(w.Version, w.Generation, w.Phones) {
 		return File{}, errors.New("a field missing")
 	}
-	if *w.Version > 1000 || *w.Generation > maxGen || len(w.Phones) > MaxPhones {
+	if *w.Version > 1000 || *w.Generation > maxGen {
 		return File{}, errors.New("a field over its bound")
+	}
+	phones, err := list[recordIn](w.Phones, MaxPhones)
+	if err != nil {
+		return File{}, err
 	}
 	f := File{Generation: *w.Generation, Phones: []Record{}}
 	if c := w.Consent; c != nil {
@@ -343,7 +348,7 @@ func Parse(b []byte) (File, error) {
 		}
 		f.Consent = &Consent{*c.Domain, at}
 	}
-	for _, p := range w.Phones {
+	for _, p := range phones {
 		if err := fields(128, p.Name, p.Node, p.State, p.Code, p.Expires, p.Session, p.Added); err != nil {
 			return File{}, err
 		}
@@ -360,7 +365,7 @@ func Parse(b []byte) (File, error) {
 		f.Phones = append(f.Phones, r)
 	}
 	if *w.Version != Version {
-		return File{}, fmt.Errorf("version %d, want %d", *w.Version, Version)
+		return File{}, errors.New("another version")
 	}
 	if f.Generation == 0 {
 		return File{}, errors.New("generation 0")
@@ -383,6 +388,20 @@ func decode(b []byte, v any) error {
 		return errNotOurs
 	}
 	return nil
+}
+
+// list reads raw, a list the decode left as written, an element at a
+// time, and stops past max: a count cap holds before the work of
+// decoding the rest. Its errors are fixed words.
+func list[T any](raw jsontext.Value, max int) ([]T, error) {
+	out, err := jsonopt.Array[T](raw, max, jsonopt.Strict)
+	if errors.Is(err, jsonopt.ErrOver) {
+		return nil, fmt.Errorf("more than %d entries", max)
+	}
+	if err != nil {
+		return nil, errNotOurs
+	}
+	return out, nil
 }
 
 // present reports whether each of ps, a pointer, slice or map a decode
