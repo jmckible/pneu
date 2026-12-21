@@ -1,11 +1,14 @@
 package client
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -134,17 +137,50 @@ func waitOpens(t *testing.T, s *script, n int, within time.Duration) []time.Time
 	return s.opens()
 }
 
+// backoffs records the waits runUpstream chooses, and why each stream
+// ended.
+type backoffs struct {
+	mu    sync.Mutex
+	errs  []error
+	waits []time.Duration
+}
+
+func (b *backoffs) hook(d *Daemon) {
+	d.onBackoff = func(err error, delay time.Duration) {
+		b.mu.Lock()
+		b.errs, b.waits = append(b.errs, err), append(b.waits, delay)
+		b.mu.Unlock()
+	}
+}
+
+func (b *backoffs) get() ([]error, []time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.errs), slices.Clone(b.waits)
+}
+
 // A server flooding valid events goes over the budget: the stream is
 // closed long before the flood ends, and each reopen waits longer, a
-// valid hello notwithstanding.
+// valid hello notwithstanding. The waits are the ones the daemon chose:
+// the gaps between opens also hold each stream's own work, which a loaded
+// machine stretches at random.
 func TestStreamBudgetEvents(t *testing.T) {
 	s := &script{perOpen: func(int) []string { return flood(5000) }}
-	r, _, _ := scriptRig(t, s, func(d *Daemon) { d.streamMin, d.streamMax = 50*time.Millisecond, 2*time.Second })
+	var b backoffs
+	r, _, _ := scriptRig(t, s, func(d *Daemon) { d.streamMin, d.streamMax = 50*time.Millisecond, 2*time.Second }, b.hook)
 	p := r.page()
 	at := waitOpens(t, s, 5, 10*time.Second)
-	for i := 2; i < len(at)-1; i++ {
-		if a, b := at[i].Sub(at[i-1]), at[i+1].Sub(at[i]); b < a*3/2 {
-			t.Fatalf("backoff didn't grow: %v then %v (%v)", a, b, at)
+	errs, waits := b.get()
+	if len(waits) < len(at)-1 {
+		t.Fatalf("%d waits for %d opens", len(waits), len(at))
+	}
+	for i, w := range waits[:len(at)-1] {
+		if want := min(50*time.Millisecond<<i, 2*time.Second); w != want || !errors.Is(errs[i], errBudget) {
+			t.Fatalf("stream %d ended with %v and waited %v; want the budget and %v (%v)", i, errs[i], w, want, waits)
+		}
+		// Only ever later: the gap also holds the stream's own work.
+		if gap := at[i+1].Sub(at[i]); gap < w {
+			t.Fatalf("reopened %v after stream %d, before its %v wait", gap, i, w)
 		}
 	}
 	// What reached a page is bounded by the budget per stream: its burst,

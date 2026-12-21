@@ -164,6 +164,9 @@ func (d *Daemon) runUpstream(ctx context.Context) {
 			d.up.Retry()
 		}
 		delay = min(max(delay*2, d.streamMin), d.streamMax)
+		if d.onBackoff != nil {
+			d.onBackoff(err, delay)
+		}
 		select {
 		case <-ctx.Done():
 			return

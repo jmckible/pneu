@@ -110,6 +110,9 @@ type Daemon struct {
 	streamMin, streamMax, healthy time.Duration
 	budget                        Budget
 	onStatusWrite                 func() // tests only
+	// onBackoff sees each wait runUpstream chooses, and the stream's end
+	// that chose it; tests only.
+	onBackoff func(err error, delay time.Duration)
 	// Rate-limited logs: dropped upstream events, and streams ending.
 	dropLog, streamLog logLimit
 }
