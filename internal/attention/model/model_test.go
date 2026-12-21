@@ -362,6 +362,9 @@ func TestInputFraming(t *testing.T) {
 			default:
 				var x string
 				err, got[key] = json.Unmarshal(v, &x, jsonopt.NoNull), x
+				if err == nil && len(x) > 1<<16 {
+					err = errors.New("a string over 64 KiB")
+				}
 			}
 			if err != nil {
 				return err
@@ -541,6 +544,31 @@ func TestEnvelopeMemory(t *testing.T) {
 	lines := bytes.Repeat([]byte(`{"type":"assistant"}`+"\n"), maxLines+10)
 	if _, err := checkEnvelope(append([]byte(fakeInit([]string{"StructuredOutput"}, []any{}, "none")+"\n"), lines...), 100, nil); CodeOf(err) != CodeOutput {
 		t.Errorf("past maxLines: %v", err)
+	}
+}
+
+// The token check reads only its three counts from usage: whatever else
+// the CLI puts there, a repeated key or invalid UTF-8 below them
+// included, can't turn a run over its allowance into a malformed one.
+// A count itself twice is still out of shape.
+func TestTokensReadPastUsageNoise(t *testing.T) {
+	init := fakeInit([]string{"StructuredOutput"}, []any{}, "none")
+	result := func(usage string) []byte {
+		return []byte(init + "\n" + `{"type":"result","subtype":"success","is_error":false,"structured_output":{"kind":"bulk","attention":"later"},"usage":` + usage + "}\n")
+	}
+	for _, usage := range []string{
+		`{"input_tokens":999999,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"extra":{"x":1,"x":2}}`,
+		"{\"input_tokens\":999999,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"tier\":\"\xff\\ud800\"}",
+	} {
+		if _, err := checkEnvelope(result(usage), 100, nil); CodeOf(err) != CodeTokens {
+			t.Errorf("%s: %v, want tokens", usage, err)
+		}
+	}
+	if _, err := checkEnvelope(result(`{"input_tokens":1,"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}`), 100, nil); CodeOf(err) != CodeMalformed {
+		t.Errorf("a count twice: %v", err)
+	}
+	if a, err := checkEnvelope(result(`{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"extra":{"x":1,"x":2}}`), 100, nil); err != nil || a != (Answer{"bulk", "later"}) {
+		t.Errorf("within the allowance: %+v %v", a, err)
 	}
 }
 

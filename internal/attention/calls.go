@@ -191,8 +191,8 @@ func parseCall(raw jsontext.Value) (call, error) {
 		Kind      *string `json:"kind"`
 		Attention *string `json:"attention"`
 	}
-	if err := jsonv2.Unmarshal(raw, &w, jsonopt.Strict); err != nil {
-		return call{}, err
+	if jsonv2.Unmarshal(raw, &w, jsonopt.Strict) != nil {
+		return call{}, errNotOurs
 	}
 	if !short(w.At, 32) || !short(w.Kind, 32) || !short(w.Attention, 32) {
 		return call{}, errors.New("an answer needs at, kind and attention")
@@ -302,29 +302,37 @@ func saveCalls(dir, account string, c calls) error {
 }
 
 // parseCalls reads a ledger: exactly version and calls, each once, every
-// id, prompt and time valid, nothing after.
+// id, prompt and time valid, nothing after, at most maxCalls calls (read
+// no further than that). Its errors are fixed words: nothing read from
+// the file is in them.
 func parseCalls(b []byte) (calls, error) {
 	var w struct {
-		Version *uint64                              `json:"version"`
-		Calls   map[string]map[string]jsontext.Value `json:"calls"`
+		Version *uint64                   `json:"version"`
+		Calls   map[string]jsontext.Value `json:"calls"`
 	}
-	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
-		return nil, err
+	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil {
+		return nil, errNotOurs
 	}
 	if w.Version == nil || w.Calls == nil {
 		return nil, errors.New("version or calls missing")
 	}
-	n := 0
-	for _, ps := range w.Calls {
-		if n += len(ps); n > maxCalls {
-			return nil, fmt.Errorf("more than %d calls", maxCalls)
-		}
+	if *w.Version != Version {
+		return nil, errors.New("another version")
 	}
 	c := calls{}
-	for id, ps := range w.Calls {
+	n := 0
+	for id, raw := range w.Calls {
 		if !validID(id) {
 			return nil, errors.New("bad message-id")
 		}
+		ps, err := jsonopt.Object[jsontext.Value](raw, maxCalls-n, jsonopt.Strict)
+		if errors.Is(err, jsonopt.ErrOver) {
+			return nil, fmt.Errorf("more than %d calls", maxCalls)
+		}
+		if err != nil {
+			return nil, errNotOurs
+		}
+		n += len(ps)
 		if len(ps) == 0 {
 			continue
 		}
@@ -339,9 +347,6 @@ func parseCalls(b []byte) (calls, error) {
 			}
 			c[id][p] = r
 		}
-	}
-	if *w.Version != Version {
-		return nil, fmt.Errorf("version %d, want %d", *w.Version, Version)
 	}
 	return c, nil
 }
