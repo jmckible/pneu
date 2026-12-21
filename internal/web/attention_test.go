@@ -986,10 +986,17 @@ func settle(t *testing.T, s *Server) {
 // bar reads unread alone rather than every thread at today; an inbox
 // snapshot that misses it leaves laterThreads out, and holds nothing else
 // back. The scans go on, and the next rewrite has them.
+//
+// The first rewrite's deadline is short so its stalled scans miss it,
+// but it bounds the reads that aren't stalled too (the unread count, the
+// senders), so it is a second: a loaded machine can take more than 100ms
+// over a notmuch read. The rest have the real deadline, and only a stall
+// is late.
 func TestAttentionTallyLate(t *testing.T) {
 	s, f := attnFixture(t)
 	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
-	statusReadTimeout = 100 * time.Millisecond
+	full := statusReadTimeout
+	statusReadTimeout = time.Second
 	release := make(chan struct{})
 	s.scans.afterRead = func(scanKey) { <-release }
 	doc := s.statusSnapshot(true)
@@ -998,6 +1005,7 @@ func TestAttentionTallyLate(t *testing.T) {
 		t.Fatalf("late: %+v %q %+v %v", doc.Attention, doc.NowSenders, doc.Accounts[0], doc.LaterThreads)
 	}
 	settle(t, s) // the flight, released, finishes on its own
+	statusReadTimeout = full // read by the tally, whose flight settle saw end
 	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 1 || doc.LaterThreads == nil || *doc.LaterThreads != 2 {
 		t.Errorf("after: %+v %v", doc.Attention, doc.LaterThreads)
 	}
