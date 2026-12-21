@@ -330,11 +330,14 @@ func tokenFail(ctx context.Context, op Op, err error) error {
 
 // tokenTransport is the token client's transport: x/oauth2's requests go
 // out only to the token endpoint, through the API's own transport, and
-// it reads each answer here rather than leaving it to x/oauth2, which
-// reads up to 1 MiB through encoding/json (a repeated key's last value
-// wins). An answer is capped at MaxBody like every other, and a 2xx one
-// must be exactly one JSON object, each key once, nothing after: what
-// x/oauth2 then parses can't mean two things.
+// it reads each answer here, capped at MaxBody like every other. x/oauth2
+// reads up to 1 MiB, matches keys without regard to case, keeps a
+// repeated key's last value, and reads a text/plain or form-typed answer
+// as a form, so a 2xx answer never reaches it as Google sent it: it's
+// read here by exact key and type (each key once, no null, nothing after;
+// readTokenAnswer), and x/oauth2 gets a JSON object rebuilt from only the
+// fields pneu reads. A failure's answer passes through as it came, for
+// classify alone.
 type tokenTransport struct{ a *API }
 
 func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -358,13 +361,63 @@ func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	case len(b) > MaxBody:
 		return nil, errShape
-	case resp.StatusCode >= 200 && resp.StatusCode <= 299 &&
-		!jsontext.Value(b).IsValid() || jsontext.Value(b).Kind() != '{':
-		return nil, errShape
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		fields, err := readTokenAnswer(b)
+		if err != nil {
+			return nil, errShape
+		}
+		if b, err = json.Marshal(fields, json.Deterministic(true)); err != nil {
+			return nil, errShape
+		}
+		resp.Header = http.Header{"Content-Type": {"application/json"}}
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(b))
 	resp.ContentLength = int64(len(b))
 	return resp, nil
+}
+
+// readTokenAnswer reads a token endpoint's 2xx answer into the fields
+// pneu reads, by their exact names, each a string within its bound or
+// expires_in a plain integer, never null. A field is in the map only
+// when the answer has it; anything else Google sends
+// (refresh_token_expires_in, whatever it adds) is dropped.
+func readTokenAnswer(b []byte) (map[string]any, error) {
+	var w struct {
+		Access  *string `json:"access_token"`
+		Refresh *string `json:"refresh_token"`
+		Scope   *string `json:"scope"`
+		Type    *string `json:"token_type"`
+		ID      *string `json:"id_token"`
+		Expires *uint64 `json:"expires_in"`
+	}
+	if err := json.Unmarshal(b, &w, jsonopt.NoNull); err != nil {
+		return nil, err
+	}
+	fields := map[string]any{}
+	for _, f := range []struct {
+		key string
+		v   *string
+		max int
+	}{
+		{"access_token", w.Access, MaxAccess}, {"refresh_token", w.Refresh, MaxRefresh},
+		{"scope", w.Scope, 2048}, {"token_type", w.Type, 32}, {"id_token", w.ID, 16 << 10},
+	} {
+		if f.v == nil {
+			continue
+		}
+		if len(*f.v) > f.max {
+			return nil, errShape
+		}
+		fields[f.key] = *f.v
+	}
+	if w.Expires != nil {
+		if *w.Expires > 1<<32 {
+			return nil, errShape
+		}
+		fields["expires_in"] = *w.Expires
+	}
+	return fields, nil
 }
 
 // token holds a token answer x/oauth2 read to D2's rules. nonce is the

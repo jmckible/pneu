@@ -379,6 +379,12 @@ func TestTransportFixed(t *testing.T) {
 	if a.hc.CheckRedirect == nil || a.hc.Jar != nil {
 		t.Fatal("redirects or cookies")
 	}
+	// x/oauth2's client is the same transport behind tokenTransport: the
+	// environment's proxy can't reach it either (a loopback test server
+	// would be exempt from one, so this is checked here, not live).
+	if tt, ok := a.tokenHC.Transport.(tokenTransport); !ok || tt.a != a || a.tokenHC.CheckRedirect == nil || a.tokenHC.Jar != nil {
+		t.Fatal("token client")
+	}
 	want := []string{GmailHost, PubSubHost, TokenHost, PeopleHost, "lh3.googleusercontent.com"}
 	if len(a.bases) != len(want) {
 		t.Fatal(a.bases)

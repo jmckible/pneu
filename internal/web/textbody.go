@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"mvdan.cc/xurls/v2"
 )
 
 // textLine is one logical line of a text/plain body: format=flowed soft
@@ -411,31 +413,27 @@ func flowedLines(s string, delsp bool) []textLine {
 	return out
 }
 
-var urlRE = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'\x60\x00-\x1f\x7f]+`)
+// urlRE is an http or https URL as xurls finds it: a host or path after
+// the scheme, only the characters RFC 3987 allows, brackets only in
+// balanced pairs, and no trailing punctuation. The \b is ours, as
+// StrictMatchingScheme has no left boundary ("xhttps://").
+var urlRE = func() *regexp.Regexp {
+	re, err := xurls.StrictMatchingScheme(`\bhttps?://`)
+	if err != nil {
+		panic(err)
+	}
+	return re
+}()
 
-// linkify escapes s and wraps http(s) URLs in links. Trailing sentence
-// punctuation and an unbalanced closing paren stay outside the link.
+// linkify escapes s and wraps http(s) URLs in links, escaping each link's
+// text and its href alike.
 func linkify(b *strings.Builder, s string) {
 	last := 0
 	for _, m := range urlRE.FindAllStringIndex(s, -1) {
-		start, end := m[0], m[1]
-		for end > start {
-			c := s[end-1]
-			if strings.IndexByte(".,;:!?*", c) >= 0 ||
-				c == ')' && strings.Count(s[start:end], "(") < strings.Count(s[start:end], ")") ||
-				c == ']' && strings.Count(s[start:end], "[") < strings.Count(s[start:end], "]") {
-				end--
-				continue
-			}
-			break
-		}
-		if u := s[start:end]; strings.HasSuffix(u, "://") {
-			continue
-		}
-		b.WriteString(html.EscapeString(s[last:start]))
-		u := html.EscapeString(s[start:end])
+		b.WriteString(html.EscapeString(s[last:m[0]]))
+		u := html.EscapeString(s[m[0]:m[1]])
 		b.WriteString(`<a href="` + u + `" target="_blank" rel="noopener">` + u + `</a>`)
-		last = end
+		last = m[1]
 	}
 	b.WriteString(html.EscapeString(s[last:]))
 }

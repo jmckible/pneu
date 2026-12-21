@@ -22,7 +22,9 @@ import (
 // DKIM (RFC 6376, RFC 8463), just enough for RFC 8058 §4: a signature
 // counts only if pneu verified it itself, it has no l=, and its h= signs
 // every copy of each header in need. x= is parsed but not enforced
-// (docs/actions.md, DKIM).
+// (docs/actions.md, DKIM). Ours rather than emersion/go-msgauth's, which
+// fails an expired x= before it checks the signature, on a clock no
+// option sets.
 
 const (
 	maxSignatures = 5

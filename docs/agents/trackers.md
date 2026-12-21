@@ -123,9 +123,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   methods, which read through `notmuch.Account`, never `Server.message`)
   and everything else through `prefetch.Store` (`*imgstore.Store`). The
   frame's body is `analyze`'s and its state `imgState`'s, given the time
-  of that same read; never a copy of either. The tokenizer (`URLs`) takes
-  no regular expression and never rescans: keep every change linear and
-  `TestURLsLinear` counting it, and it never reads an `href`.
+  of that same read; never a copy of either. The tokenizer (`URLs`) reads
+  markup only through x/net/html's `Tokenizer` and CSS only through
+  tdewolff's `css.Lexer`, never a regular expression nor a scanner of
+  our own beside them, and never builds a tree; what it keeps is only
+  which tokens the page would load. Keep it linear and `TestURLsLinear`
+  timing it (a shape that might rescan gains a case), and it never
+  reads an `href`.
 - The pass logs one fixed line, the account's name and counts, and only
   when it claimed, failed or was cut short; the tag write's claim one
   fixed line when it fails. Never a Message-ID, a URL, a host, or an
