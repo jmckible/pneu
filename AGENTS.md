@@ -39,18 +39,20 @@ here does, and a new area rule goes there, not here.
   sends `launch` over the control socket (a sync on every account), and
   launches or focuses the window through `omarchy-launch-or-focus-webapp`
   (pattern `pneu.localhost__open`, the class minus browser prefix and profile);
-  `pneu gmi <account> <args>` is the manual lieer run (below);
+  `pneu gmi <account> <args>` is the manual lieer run (docs/agents/lieer.md);
   `pneu account add|auth|status` sets an account up (INSTALL.md step 5),
-  and on a client runs on the server over SSH (below);
+  and on a client runs on the server over SSH (docs/agents/client.md);
   `pneu push init` and `pneu account push <name> [--reconsent|--off]` set
-  up push sync (INSTALL.md "Instant mail"; below), the same way;
+  up push sync (INSTALL.md "Instant mail"; docs/agents/push.md), the same way;
   `pneu account contacts <name> [--reconsent|--off]` turns contacts on
   or off (INSTALL.md "Sender photos"), the same way;
-  `pneu peer add --stdin|list|remove` pairs other machines' clients (below);
+  `pneu peer add --stdin|list|remove` pairs other machines' clients
+  (docs/agents/client.md);
   `pneu phone init|add|list|remove|reset|confirm|test` sets up and pairs
   a phone and confirms and tests its notifications, at the server's
-  terminal (a client refuses with the SSH command; below);
-  `pneu client pair <ssh-target>|unpair` makes this machine one (below);
+  terminal (a client refuses with the SSH command; docs/agents/phone.md);
+  `pneu client pair <ssh-target>|unpair` makes this machine one
+  (docs/agents/client.md);
   `pneu agent [-print]` and `pneu reset-window` are the bar menu's Fix with
   agent and Reset window data (docs/client.md "As built: step 6"; the
   reset closes only pneu's app windows, says to quit the browser for any
@@ -78,9 +80,9 @@ here does, and a new area rule goes there, not here.
   or is small and finished (`rsc.io/qr`), no cgo and a small tree of its
   own; and it does no I/O we don't hand it (our `http.Client`, resolver,
   file), so INSTALL.md's audit of what pneu connects to still holds. The
-  commit that adds one says why it qualifies, and the first one rewrites
-  INSTALL.md's Audit items 1 and 2 and its "no third-party dependencies"
-  line. Dependabot (`.github/dependabot.yml`) and `govulncheck`
+  commit that adds one says why it qualifies and updates INSTALL.md: the
+  module count and list (Audit item 1) and, if what pneu connects to
+  changes, item 2. Dependabot (`.github/dependabot.yml`) and `govulncheck`
   (`scripts/test --full`) keep them current: Cue lands a bump on Jordan's
   Approve once `scripts/ci` passes on it (`.cue.yml`), and `scripts/ci`
   fails one that brings in a module or a Go that main's go.mod doesn't
@@ -224,7 +226,7 @@ here does, and a new area rule goes there, not here.
   names nothing the frame needs, and no service worker on the desk or the
   link (one would outlive the page and any fix). Never add `default-src`,
   `img-src`, `style-src` or `font-src` to it. The phone's twins differ
-  only in naming the phone's push worker in `worker-src` (below).
+  only in naming the phone's push worker in `worker-src` (docs/agents/phone.md).
 - `/open?nonce=N` takes a single-use nonce from `~/.local/state/pneu/launch`,
   written by the server at startup and rotated on every successful open. The
   install token stays in the token file and the cookie; never log or print it.
@@ -248,10 +250,10 @@ here does, and a new area rule goes there, not here.
   `phone-confirm <name> <six digits>`, `phone-state`, `phone-reset
   <name>`, `phone-notify-pending <name>`, `phone-notify-confirm <name>
   <version> <six digits>` and
-  `phone-notify-test <name>` (the phone listener, below; a client's
+  `phone-notify-test <name>` (the phone listener, docs/agents/phone.md; a client's
   daemon refuses them all,
   a server without one answers `phones off`), `push-reload <gen> <hash>` and
-  `push-state <account>` (push sync, below; a client's daemon answers
+  `push-state <account>` (push sync, docs/agents/push.md; a client's daemon answers
   push off), `contacts-reload <gen> <hash>` and `contacts-state
   <account>` (contacts, push's twins; a client's daemon answers contacts
   off), whose only arguments are a decimal generation and 64 hex
