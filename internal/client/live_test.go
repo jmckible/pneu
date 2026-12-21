@@ -585,6 +585,9 @@ func TestLaunchProbe(t *testing.T) {
 // the POST), data class, read-only and input-free.
 func TestClientEndpoints(t *testing.T) {
 	r, u, _ := scriptRig(t, newScript(nil, helloBlock("")))
+	// The daemon's own stream opens once the link is up: in before the
+	// count below, so it counts only what these requests send.
+	r.page().handshaken()
 	resp, body := r.get("/client/link", nil)
 	var lv LinkView
 	if resp.StatusCode != 200 || resp.Header.Get(web.PolicyHeader) != "data" || json.Unmarshal([]byte(body), &lv) != nil ||
