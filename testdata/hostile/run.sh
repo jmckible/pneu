@@ -20,14 +20,19 @@
 # through web/static/mailframe.js, the file the app ships. Fails if
 #   - any case's checks fail (see harness.html), or top.__pwned is set,
 #     in any load,
-#   - a load produced no results, threw, timed out or lost its web
-#     process (each named, with the check it was on), or the loads
+#   - a load produced no results or results not of their shape, threw,
+#     timed out or lost its web process (each named, with the check it
+#     was on), or the loads
 #     didn't run exactly the pinned checks: each check once, by the one
 #     load it is pinned to (below),
 #   - a browser process exited but 0 or outlived its wall-clock bound
-#     (each has one; below), or the DNS recorder was gone by the end,
+#     (each has one; below), the ledger of those exits is missing, or the
+#     DNS recorder was gone by the end,
 #   - the mail frames were watched for less than the floor before the
-#     verdict, in WebKit, or any was no longer attached (below),
+#     verdict, in WebKit, or any wasn't the same frame, attached, with the
+#     same document all the while, or there aren't the pinned number of
+#     them (below),
+#   - a Chromium load left no net log, or an empty one,
 #   - the net log mentions tracker.invalid or a receipt-tracker host from
 #     case 38 at all (a blocked request still leaked),
 #   - the page requested any host:port other than the two servers (loopback
@@ -59,7 +64,8 @@
 # other load's results and the requests every load made.
 #
 # The mail frames' window: once the last mail case has rendered, every
-# mail frame stays attached, and the mail load's browser alive and
+# mail frame stays attached with the document it had (only the opener
+# control's may navigate, by name), and the mail load's browser alive and
 # recording requests, until the verdict reads top.__pwned; the servers'
 # logs and the recorded requests are read only after every browser has
 # exited. So a request or top.__pwned a message manages late is caught
@@ -89,7 +95,8 @@
 # that tunnels only remote.test, and each load's display a private
 # broadwayd of its own, as are its HOME, runtime and cache directories and
 # its WebKit data (ephemeral). Every process it starts dies with the
-# namespace. Its net log is the requests every load's page started (every
+# namespace. Each Chromium runs in a process group of its own, killed
+# whole when the browser ends and by the cleanup. Its net log is the requests every load's page started (every
 # frame's), the proxy's log and the DNS listener's.
 #
 # Exit 77: the engine or a tool it needs isn't installed (harness_test.go
@@ -131,8 +138,15 @@ done
 
 tmp=$(mktemp -d)
 servers=()
+# The Chromium running now, if any: its timeout's pid, which is its process
+# group (below).
+chromium_group=
 cleanup() {
   for s in "${servers[@]}"; do kill "$s" 2>/dev/null || true; done
+  if [[ -n $chromium_group ]]; then
+    kill -KILL -- -"$chromium_group" 2>/dev/null || true
+    kill -KILL "$chromium_group" 2>/dev/null || true
+  fi
   rm -rf "$tmp/profile" "$tmp/profile-workers" "$tmp"/home-*
   if [[ -n ${RUN_SH_KEEP:-} ]]; then echo "run.sh: kept $tmp" >&2; else rm -rf "$tmp"; fi
 }
@@ -496,6 +510,22 @@ failed_load() {
 }
 
 if [[ $engine == chromium ]]; then
+  # timeout makes itself a process group's leader and the browser its
+  # member. At the limit it signals the group, but its KILL behind the
+  # TERM waits on the browser alone: a descendant that ignores TERM would
+  # outlive a browser that obeys it. So the group is killed whole once the
+  # browser has ended, however it ended, and by the cleanup if run.sh
+  # ends first. (WebKit's loads have their pid namespace instead.)
+  run_chromium() {
+    local name=$1 bound=$2 rc=0
+    shift 2
+    timeout --kill-after=$kill_after "$bound" "$chromium" "$@" &
+    chromium_group=$!
+    wait "$chromium_group" || rc=$?
+    kill -KILL -- -"$chromium_group" 2>/dev/null || true
+    chromium_group=
+    [[ $rc == 0 ]] || failed_load "$name" $rc "$bound"
+  }
   # The time budget is virtual (it passes only while the page is idle, so it
   # costs no wall time): the app-document checks after the cases wait on many
   # timers, and the page is dumped when it runs out. A frame's clock jumps
@@ -507,24 +537,24 @@ if [[ $engine == chromium ]]; then
   # one: the budget is kept at about twice what the run spends.
   # Every other name resolves to nothing: case 38 names real receipt-tracker
   # hosts, and a leak must show up in the net log without reaching them.
-  timeout --kill-after=$kill_after $chromium_main_s "$chromium" --headless=new --disable-gpu --no-sandbox \
+  run_chromium main $chromium_main_s --headless=new --disable-gpu --no-sandbox \
     --user-data-dir="$tmp/profile" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
     --virtual-time-budget=9600000 --log-net-log="$tmp/net.json" \
-    --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || failed_load main $? $chromium_main_s
+    --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log"
   # The service worker checks: a load of their own, in real time (the
   # worker process isn't on the page's virtual clock), dumped at its load
   # event, which the page holds until its results are written. remote.test
   # is the https server here too: the shell probe's other origin, which
   # must never be asked, would be answered if it were.
-  timeout --kill-after=$kill_after $chromium_workers_s "$chromium" --headless=new --disable-gpu --no-sandbox \
+  run_chromium workers $chromium_workers_s --headless=new --disable-gpu --no-sandbox \
     --user-data-dir="$tmp/profile-workers" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --timeout=$chromium_workers_dump_ms --log-net-log="$tmp/net-workers.json" \
-    --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log" || failed_load workers $? $chromium_workers_s
+    --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log"
 else
   # The recording DNS listener: every name asked is logged, none answered.
   python3 -I -u - >"$tmp/dns.log" 2>&1 <<'PY' &
@@ -740,9 +770,51 @@ if len(set(everywhere)) != len(everywhere):
 # reported in full, and every request any load made is held to the rules
 # below, so one load's failure never hides what another found.
 summaries, fatal = {}, []
+# The ledger is where run.sh recorded each browser's exit: without it, a
+# load that wrote passing results and then failed would read as passed.
+if not os.path.exists(os.path.join(tmp, "failures")):
+    fatal.append(("ledger", "the failures ledger is missing, so no browser's exit can be judged"))
 for line in read("failures").splitlines():
     name, _, why = line.partition("\t")
     fatal.append((name, why if name == "dns" else "%s (load %s): %s" % (engine, name, why)))
+kind = lambda v: "null" if v is None else {dict: "an object", list: "a list", str: "a string", bool: "a boolean"}.get(type(v), "a number")
+strings = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)
+# What a load's output and its page's results must be before anything
+# reads them: one misshapen load is that load's failure, named, never
+# an exception that ends the verdict before the others are reported.
+def misshapen_output(got):
+    if not isinstance(got, dict):
+        return "the output is %s, not an object" % kind(got)
+    if not strings(got.get("requests")):
+        return "requests is %s, not a list of strings" % kind(got.get("requests"))
+    for k in ("engine", "error", "pwned", "results"):
+        if got.get(k) is not None and not isinstance(got[k], str):
+            return "%s is %s, not a string" % (k, kind(got[k]))
+    if not isinstance(got.get("seconds"), (int, float)) or isinstance(got.get("seconds"), bool):
+        return "seconds is %s, not a number" % kind(got.get("seconds"))
+def misshapen(summary):
+    if not isinstance(summary, dict):
+        return "the results are %s, not an object" % kind(summary)
+    if "error" in summary:
+        return None
+    if not isinstance(summary.get("cases"), list):
+        return "cases is %s, not a list" % kind(summary.get("cases"))
+    for i, c in enumerate(summary["cases"]):
+        if not isinstance(c, dict):
+            return "case %d is %s, not an object" % (i, kind(c))
+        if not isinstance(c.get("id"), str):
+            return "case %d's id is %s, not a string" % (i, kind(c.get("id")))
+        if not isinstance(c.get("pass"), bool):
+            return "case %s's pass is %s, not a boolean" % (c["id"], kind(c.get("pass")))
+        for k in ("fails", "skips", "notes", "blocked"):
+            if (k == "fails" or k in c) and not strings(c.get(k)):
+                return "case %s's %s is %s, not a list of strings" % (c["id"], k, kind(c.get(k)))
+        if "skipped" in c and not isinstance(c["skipped"], bool):
+            return "case %s's skipped is %s, not a boolean" % (c["id"], kind(c["skipped"]))
+        if "height" in c and (not isinstance(c["height"], (int, float)) or isinstance(c["height"], bool)):
+            return "case %s's height is %s, not a number" % (c["id"], kind(c["height"]))
+    if "mailWindow" in summary and not isinstance(summary["mailWindow"], dict):
+        return "mailWindow is %s, not an object" % kind(summary["mailWindow"])
 if engine == "chromium":
     net = read("net.json")
     net_workers = read("net-workers.json")
@@ -757,6 +829,10 @@ for name in pinned:
             got = json.load(open(os.path.join(tmp, "webkit-%s.json" % name), encoding="utf-8"))
         except Exception as e:
             fatal.append((name, "webkit (load %s): no output: %s" % (name, e)))
+            continue
+        bad = misshapen_output(got)
+        if bad:
+            fatal.append((name, "webkit (load %s): misshapen output: %s" % (name, bad)))
             continue
         if not engine_printed:
             engine_printed = True
@@ -777,6 +853,10 @@ for name in pinned:
     except Exception as e:
         fatal.append((name, "no harness results (load %s): %s %s" % (name, e, (raw or "no #results")[:200])))
         continue
+    bad = misshapen(summary)
+    if bad:
+        fatal.append((name, "misshapen harness results (load %s): %s" % (name, bad)))
+        continue
     if "error" in summary:
         fatal.append((name, "harness error (load %s): %s" % (name, summary["error"])))
         continue
@@ -784,7 +864,7 @@ for name in pinned:
 if fatal:
     ok = False
     print("note: %s failed (each last, below), so an exact count below may fall short by what it would have asked"
-          % ", ".join(sorted({"the DNS recorder" if n == "dns" else "load " + n for n, _ in fatal})))
+          % ", ".join(sorted({{"dns": "the DNS recorder", "ledger": "the failures ledger"}.get(n, "load " + n) for n, _ in fatal})))
 if engine != "chromium":
     wk = {"requests": requests}
     proxy_log = read("proxy.log")
@@ -841,17 +921,39 @@ for i in sorted(i for i, n in times.items() if n > 1):
 # frames for about six minutes; the mail load alone now does for about
 # two). Chromium's is virtual and far longer: it is reported, with no
 # floor.
+#
+# Watched means unbroken: at the verdict each frame is the element, the
+# browsing context and the document it was when the window opened
+# (changed names each that isn't), so a frame taken out and put back, or
+# given another document, fails rather than counting attached. The one
+# exception is the opener control, whose popup navigates its frame on
+# purpose: its document may change, nothing else of it, and the
+# exception is pinned by name. So is the number of frames, apart from
+# cases.json: every case's frame and case 76's two probe frames
+# (76-img-prefix, 76-phone-img-prefix). A case added or removed changes
+# MAIL_FRAMES on purpose, or fails here.
 MAIL_WINDOW_FLOOR_S = 100
+MAIL_FRAMES = 99
+NAVIGATES = ["harness-link-opener-control"]
 mail_load = "main" if engine == "chromium" else "mail"
+frames = len(cases) + sum(1 for c in cases if c.get("inject"))
+if frames != MAIL_FRAMES:
+    ok = False
+    print("FAIL cases.json gives %d mail frames, not the %d pinned (MAIL_FRAMES): a case added or removed changes the pin on purpose" % (frames, MAIL_FRAMES))
 if mail_load in summaries:
     w = summaries[mail_load].get("mailWindow") or {}
-    frames = len(cases) + sum(1 for c in cases if c.get("inject"))
-    print("mail frames watched (load %s): %s, %s of %s attached at the verdict" % (
+    print("mail frames watched (load %s): %s, %s of %s attached at the verdict, %s changed, exempt: %s" % (
         mail_load, "%.1fs" % (w["ms"] / 1000) + (" virtual" if engine == "chromium" else "") if isinstance(w.get("ms"), int) else "unreported",
-        w.get("attached"), w.get("frames")))
-    if not isinstance(w.get("ms"), int) or w.get("frames") != frames or w.get("attached") != frames:
+        w.get("attached"), w.get("frames"), len(w["changed"]) if isinstance(w.get("changed"), list) else w.get("changed"), w.get("exempt")))
+    if not isinstance(w.get("ms"), int) or w.get("frames") != MAIL_FRAMES or w.get("attached") != MAIL_FRAMES:
         ok = False
-        print("FAIL the mail frames' window: want every one of the %d mail frames attached at the verdict, got %s" % (frames, w or "none reported"))
+        print("FAIL the mail frames' window: want every one of the %d mail frames attached at the verdict, got %s" % (MAIL_FRAMES, w or "none reported"))
+    elif w.get("changed") != [] or w.get("exempt") != NAVIGATES:
+        ok = False
+        if w.get("exempt") != NAVIGATES:
+            print("FAIL the mail frames' window: exempt from keeping their document: %s, want exactly %s" % (w.get("exempt"), NAVIGATES))
+        for x in w.get("changed") if isinstance(w.get("changed"), list) else ["changed is %s, not a list" % kind(w.get("changed"))]:
+            print("FAIL the mail frames' window: not watched unbroken to the verdict:", x)
     elif engine == "webkit" and w["ms"] < MAIL_WINDOW_FLOOR_S * 1000:
         ok = False
         print("FAIL the mail frames were watched for %.1fs before the verdict, under the floor of %ds: a request or top.__pwned "
@@ -913,10 +1015,16 @@ if failed:
 for cid, why in skipped:
     print("skipped:", cid, "-", why)
 
+# Each Chromium load's net log on its own, before they are read as one:
+# the other's can't stand in for a missing one.
 if engine == "chromium":
-    if not net_workers.strip():
-        print("FAIL empty net log (workers)")
-        ok = False
+    for name, f in (("main", "net.json"), ("workers", "net-workers.json")):
+        if not os.path.exists(os.path.join(tmp, f)):
+            ok = False
+            print("FAIL no net log for load %s (%s)" % (name, f))
+        elif not read(f).strip():
+            ok = False
+            print("FAIL empty net log for load %s (%s)" % (name, f))
     net = net + "\n" + net_workers
 # Raw text, not parsed events: a DNS lookup, preconnect or blocked request
 # that names the host anywhere is a leak.

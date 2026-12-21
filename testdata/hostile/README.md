@@ -652,9 +652,12 @@ which `webkit.py` keeps; the slowest takes about 130), then fails naming the che
 it was on; each prints the checks it reaches to its log; the page posts each marker to
 `webkit.py` as it sets it, a message that leaves the web process at once, so even
 a hang that never yields names its check. run.sh waits for every load,
-and a load that failed (an error, a timeout, a lost web process, an exit but 0)
-never hides another's: the verdict reports each with its log's tail, alongside
-every other load's results and the rules on every request any load made.
+and a load that failed (an error, a timeout, a lost web process, an exit but 0,
+output or results not of their shape) never hides another's: the verdict reports
+each with its log's tail, alongside every other load's results and the rules on
+every request any load made. The ledger run.sh records each browser's exit in must
+exist at the verdict, and each of Chromium's two loads must leave a net log of its
+own, neither standing in for the other.
 
 The mail frames' window. Before the split, the hostile frames stayed in the page
 for the whole six-minute load, so a request or `top.__pwned` a message managed
@@ -662,14 +665,25 @@ only minutes in was still seen; the mail load alone ends in about two. The windo
 is now explicit: from the last mail frame's render to the verdict (when the page
 reads `top.__pwned`), every mail frame stays attached and the mail load's WebKit
 alive and recording requests, and the servers' logs are read only after every
-browser has exited. The page reports it (`mailWindow`: milliseconds, and how many
-of the mail frames were still attached), and run.sh fails a run with any of them
-detached, and a WebKit run whose window is under `MAIL_WINDOW_FLOOR_S`, 100
-seconds. Nothing idles to reach it: it is what the mail load's other checks take
+browser has exited. The page records each frame's browsing context and document
+as the window opens, and reports it (`mailWindow`: milliseconds, how many of the
+mail frames were still attached, and `changed`, each that is no longer the same
+element, attached, in the same browsing context with the same document, so a frame
+taken out and put back in between, or given another document, is caught though it
+is attached at the end). run.sh fails a run with any of them detached or changed,
+a WebKit run whose window is under `MAIL_WINDOW_FLOOR_S`, 100 seconds, and any
+count of frames but `MAIL_FRAMES`, 99 (every case's frame and case 76's two probe
+frames), pinned apart from cases.json so a case removed fails until the pin is
+changed on purpose. The one exception, pinned by name (`NAVIGATES`), is the opener
+control, whose popup navigates its frame on purpose: its document may change,
+nothing else of it. Nothing idles to reach it: it is what the mail load's other checks take
 (about 120 seconds). Chromium's is virtual time, over an hour of it, and has no
 floor. Something a message does later than its window is not seen.
 
 Every browser process has a wall-clock bound (`timeout`, then KILL 10 seconds on):
 Chromium's main load 60 seconds, its workers load 40 (it dumps itself at 30),
-each WebKit load 285. In sequence, as `go test` runs both engines, the bounds and
+each WebKit load 285. Each Chromium runs in a process group of its own (timeout's),
+killed whole once the browser ends, and by run.sh's cleanup if it ends first, so a
+descendant that outlives the browser's TERM dies too; WebKit's die with their pid
+namespace. In sequence, as `go test` runs both engines, the bounds and
 setup stay under 540 seconds, inside `go test`'s default ten minutes.

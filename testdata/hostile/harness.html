@@ -250,8 +250,10 @@ body { margin: 0; font: 13px monospace; }
   try {
     if (LOAD !== null && !Object.values(PHASES).includes(LOAD)) throw new Error('no such load: ' + LOAD);
     try { localStorage.clear(); } catch (e) { /* the link cases report missing */ }
+    out.textContent = 'pending: the frame listener probe';
     frameListeners = await probeFrameListeners();
     // The mail cases, and the app document's checks that read their runs.
+    if (phase('mail')) out.textContent = 'pending: fetching cases.json';
     const cases = !phase('mail') ? [] : (await (await fetch('cases.json')).json()).map((c) =>
       c.engines && c.engines[engine] ? Object.assign({}, c, c.engines[engine], { engineWhy: c.engines[engine].why }) : c);
     const runs = [];
@@ -390,12 +392,19 @@ body { margin: 0; font: 13px monospace; }
         hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
       });
     }
-    out.textContent = 'pending: the mail frames\' loads';
+    out.textContent = phase('mail') ? 'pending: the mail frames\' loads' : 'pending: no mail frames in this load';
     for (const r of runs) r.loaded = await r.loaded;
     // From here to the verdict below, every mail frame stays attached
     // and watched: what one does late (a request, top.__pwned) is still
     // seen. run.sh holds WebKit's mail load to a floor on that window.
+    // Each frame's browsing context and document as the window opens: a
+    // frame detached in between and put back has another context, one
+    // whose document was replaced another document, so the verdict sees
+    // the gap an attached-at-the-end count would miss.
     const renderedAt = performance.now();
+    const watched = runs.flatMap((r) => [['frame', r.c.id], ['probes', r.c.id + ' (its probes)']].filter(([k]) => r[k])
+      .map(([k, name]) => ({ r, k, name, frame: r[k], win: r[k].contentWindow, doc: r[k].contentDocument })));
+    if (phase('mail')) out.textContent = 'pending: the mail frames\' keys and folds';
     await sleep(400); // images, ResizeObserver sizing
 
     for (const r of runs) {
@@ -448,11 +457,13 @@ body { margin: 0; font: 13px monospace; }
     const appHref = location.href;
     const clicks = runs.filter((r) => r.c.click);
     for (const r of clicks) {
+      out.textContent = 'pending: ' + r.c.id + ' (its click)';
       r.before = snapshot(r);
       const a = r.frame.contentDocument && r.frame.contentDocument.querySelector('a');
       if (a) HTMLElement.prototype.click.call(a);
     }
     for (const r of clicks) {
+      out.textContent = 'pending: ' + r.c.id + ' (its popup\'s report)';
       const key = 'pneu-opener:' + r.c.id;
       for (let i = 0; i < 60 && localStorage.getItem(key) === null; i++) await sleep(50);
       await sleep(100); // a tabnabbing navigation lands after the report
@@ -470,6 +481,7 @@ body { margin: 0; font: 13px monospace; }
     if (phase('page')) for (const res of await pageChecks()) results.push(res);
     if (phase('guess')) for (const res of await guessPageChecks()) results.push(res);
     if (phase('attn') || phase('triage')) {
+      out.textContent = 'pending: fetching app-thread.html';
       const pageHTML = await (await fetch('app-thread.html')).text();
       if (phase('attn')) for (const res of await attnChecks(pageHTML)) results.push(res);
       if (phase('triage')) for (const res of await triageChecks(pageHTML)) results.push(res);
@@ -480,11 +492,24 @@ body { margin: 0; font: 13px monospace; }
     if (phase('touch1') || phase('touch2')) for (const res of await phoneTouchChecks(phase('touch1'), phase('touch2'))) results.push(res);
     const pwned = window.__pwned;
     // The mail frames' window: real milliseconds in WebKit, virtual in
-    // Chromium. A frame no longer in the page isn't counted attached.
-    const mailFrames = runs.flatMap((r) => [r.frame, r.probes].filter(Boolean));
+    // Chromium. A frame no longer in the page isn't counted attached;
+    // changed names each that isn't still the run's own element, attached,
+    // in the browsing context and with the document it had when the window
+    // opened. The opener control's popup navigates its frame on purpose
+    // (checkClick), so only its document may differ: exempt names it, and
+    // run.sh pins that list.
     const mailWindow = !phase('mail') ? undefined : {
-      ms: Math.round(performance.now() - renderedAt), frames: mailFrames.length,
-      attached: mailFrames.filter((f) => f.isConnected && f.contentWindow !== null).length,
+      ms: Math.round(performance.now() - renderedAt), frames: watched.length,
+      attached: watched.filter((w) => w.frame.isConnected && w.frame.contentWindow !== null).length,
+      exempt: watched.filter((w) => w.r.c.control).map((w) => w.name),
+      changed: watched.map((w) => {
+        const f = w.frame;
+        const why = w.r[w.k] !== f ? 'no longer its run\'s frame' : !f.isConnected ? 'detached'
+          : w.win === null || f.contentWindow !== w.win ? 'another browsing context (detached and put back?)'
+          : w.r.c.control ? '' : w.doc === null ? 'no document when the window opened'
+          : f.contentDocument !== w.doc ? 'its document replaced' : '';
+        return why && w.name + ': ' + why;
+      }).filter(Boolean),
     };
     const appWide = document.documentElement.scrollWidth > window.innerWidth;
     const summary = {
@@ -1640,6 +1665,7 @@ body { margin: 0; font: 13px monospace; }
   // list again.
   async function triageChecks(pageHTML) {
     const results = [];
+    out.textContent = 'pending: fetching app-list.html (triage)';
     const listHTML = await (await fetch('app-list.html')).text();
     const bodies = { '/body/personal/h2@hostile.test': { html: '<!DOCTYPE html><html><body><p>triage</p><p style="height:400px">tall</p></body></html>', cids: {} } };
     const epoch = '00000000000000e1';
@@ -2059,6 +2085,7 @@ body { margin: 0; font: 13px monospace; }
     const results = [];
     // A body in the app's colours (none of its own), so a theme repaints it.
     const bodies = { '/body/personal/h2@hostile.test': { html: '<!DOCTYPE html><html><body><p class="canary">attention</p><p style="height:400px">tall</p></body></html>', cids: {} } };
+    out.textContent = 'pending: fetching app-list.html (attention)';
     const listHTML = await (await fetch('app-list.html')).text();
     const epoch = '00000000000000e1', thread = '00000000000000a1';
     const both = ['h1%40hostile.test', 'h2%40hostile.test'];
@@ -3296,6 +3323,7 @@ body { margin: 0; font: 13px monospace; }
     const results = [];
     let half = 1;
     const mine = () => (half === 1 ? first : second);
+    out.textContent = 'pending: fetching the phone\'s list and thread pages';
     const listHTML = await (await fetch('app-phone-list.html')).text();
     const threadHTML = await (await fetch('app-phone-thread.html')).text();
     if (!listHTML.includes('data-phone') || !threadHTML.includes('data-phone')) throw new Error('the phone pages are not the phone\'s');
