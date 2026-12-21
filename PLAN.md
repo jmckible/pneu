@@ -627,6 +627,17 @@ is the owner's trial on both screens; nothing is next until that says
 what is: the tube's counts as totals if the two numbers grate, the
 digest only if Later still needs it once it can be emptied.
 
+**Later and Noise off the page** (docs/inbox.md, 6, decided 2026-12-20
+after that trial) is built, reviewed and running, 2026-12-20: the fold is
+gone from both screens; the tube's keys run 1 to 8 top to bottom, Later
+`2` and Noise `3`, and Later's count is every thread it holds (the
+status document's `laterThreads`), Noise's none; on the phone a capsule
+where the views button was is the views and one tap to Later with its
+count, on the shell and on the online Inbox, Later and Noise, and the
+sheet lists Later and Noise under Inbox. The digest was turned down
+there. A client older than this shows no count on Later until `pneu
+update`. What it owes is the owner's trial on both screens.
+
 Not built:
 
 - **The digest** (step 5 here, step 6 in docs/phone.md): one notification
