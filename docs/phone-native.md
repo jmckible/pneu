@@ -134,7 +134,7 @@ Settled with `pwa-assessment`, 2026-12-14. The online list (`list.html`
 at `/`) keeps its markup and its two-line rows until the shell draws the
 phone's list: it takes the new type and colour, and none of the list's
 new shapes (large title, scrolled title, floating bottom controls, Now's
-cards, snippet, the fold card). Those are the shell's stylesheet's. The
+cards, snippet). Those are the shell's stylesheet's. The
 bar on a list stays a bar across the top, in the new type.
 
 ### The tokens
@@ -561,7 +561,7 @@ implementer with one brief, three Codex reviews after the build (the
 unwrapping; the look; transitions and the next thread) and a fresh
 implementer for each review's fixes. Not built: anything of the list's
 (the large title, the scrolled title, the floating bottom controls, Now's
-cards, the snippet, the fold card, the empty inbox), which is the shell's;
+cards, the snippet, the empty inbox), which is the shell's;
 swipe to archive and pull to sync, which waited on it by the owner's
 ruling and are built there (docs/phone-local.md "As built: 3c").
 

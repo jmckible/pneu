@@ -1142,8 +1142,8 @@ last look (Later is still mail to look at, so its total is the number).
   are one tap on.
 - **Online counts follow the status**, the capsule's and the sheet's:
   rendered from the last published status and set again on hello and on
-  `status` by the one function that sets the tube's, so an Archive all
-  or an undo that refreshes the list in place doesn't leave them stale.
+  `status` by the one function that sets the tube's, so a sweep or an
+  undo that refreshes the list in place doesn't leave them stale.
 - Phone markup and CSS stay under `{{if .Phone}}` and
   `body[data-phone]`.
 

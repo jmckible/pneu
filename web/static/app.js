@@ -2752,7 +2752,7 @@
       if (inSplit) {
         if (T.root === root) clearThread();
         done(action, undoable);
-        sectionsMoved(); // a Later or Noise thread beside Inbox: the fold moved
+        sectionsMoved(); // a Later or Noise thread beside Inbox: its section moved
         return;
       }
       if (touch) { phoneLeft(action, root, undoable); return; }
@@ -3001,7 +3001,7 @@
 
   // attnSet is act 1: the thread's own level. On a list the row leaves
   // when its level isn't the list's (Later off Inbox, as archive does); a
-  // sectioned Inbox is taken again, the row's section and the fold moved.
+  // sectioned Inbox is taken again, the row's section moved.
   function attnSet(id, level) {
     if (Pneu.attn.splitIds(id.ids).length > Pneu.attn.MAX_IDS) return; // the chooser never offers it
     var prev = { attn: id.level, by: id.by };
