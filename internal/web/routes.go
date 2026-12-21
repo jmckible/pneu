@@ -273,7 +273,7 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/client/static/", Local: true, ClientOnly: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/javascript", "text/plain"}}},
 	// The phone listener's own (docs/phone.md, "Pairing"; phone.go): the
-	// pairing form's two posts and their stylesheet. The pairing form
+	// pairing form's two posts, its stylesheet and its code field's script. The pairing form
 	// itself and the one-tap page are the gate's, at whatever path a
 	// navigation without a session asked for.
 	{Method: "POST", Pattern: "/phone/pair", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Cache: CacheNoStore, Handler: handler((*Server).phonePair)},
@@ -281,6 +281,8 @@ var Routes = []Route{
 		Handler: handler((*Server).phoneContinue)},
 	{Method: "GET", Pattern: "/phone/pair.css", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneCSS)},
+	{Method: "GET", Pattern: "/phone/pair.js", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/javascript", "text/plain"}}, Cache: CacheNoStore,
+		Handler: handler((*Server).phonePairJS)},
 	{Method: "GET", Pattern: PhoneIconPath, PhoneOnly: true, Pairing: true, HomeScreen: true, Types: map[Policy][]string{PolicyData: {"image/png", "text/plain"}}, Cache: CacheRevalidate,
 		Handler: handler((*Server).phoneIcon)},
 	{Method: "GET", Pattern: PhoneLaunchPath, PhoneOnly: true, Pairing: true, HomeScreen: true, Types: map[Policy][]string{PolicyData: {"image/png", "text/plain"}}, Cache: CacheRevalidate,

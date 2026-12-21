@@ -535,3 +535,14 @@ func (s *Server) phoneCSS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Write(b)
 }
+
+// phonePairJS is the pairing form's script: the code field's dash.
+func (s *Server) phonePairJS(w http.ResponseWriter, r *http.Request) {
+	b, err := templateFS.ReadFile("templates/pair.js")
+	if err != nil {
+		http.Error(w, "no script", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Write(b)
+}

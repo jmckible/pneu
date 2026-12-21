@@ -41,9 +41,9 @@ const (
 	// the part route's, with img-src 'self' the favicon doesn't need.
 	PolicyStaticSVG Policy = "static-svg"
 	// PolicyPhonePair is the phone listener's own pages (docs/phone.md,
-	// "Requests"): the pairing form, the number and the one-tap page. No
-	// script, nothing to load but its
-	// own stylesheet, forms that post only to itself, and Referrer-Policy
+	// "Requests"): the pairing form, the number and the one-tap page.
+	// Nothing to load but its own stylesheet and the form's one script
+	// (pair.js, which shapes the code field), forms that post only to itself, and Referrer-Policy
 	// same-origin as compose's, so the form's POST carries its Origin.
 	PolicyPhonePair Policy = "phone-pair"
 	// PolicyPhoneApp and PolicyPhoneCompose are PolicyApp and
@@ -71,7 +71,7 @@ const (
 )
 
 // phonePairCSP is PolicyPhonePair's policy.
-const phonePairCSP = "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+const phonePairCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
 // PhoneAppCSP is the phone twins' policy for a listener whose worker
 // script is at worker (its absolute URL, PhoneWorkerPath on the

@@ -198,7 +198,10 @@ confirming a number that only the browser being paired displays.
    waits.
 5. On the phone, in Safari: open the URL, Add to Home Screen. The page a
    paired node sees without a cookie is the pairing page: static, its own
-   policy class, no script.
+   policy class, and one script of its own (`/phone/pair.js`), which only
+   shows the code field as `ABCD-EFGH` while it is typed, so the phone's
+   keyboard never reaches for the dash; the server reads the code with
+   or without it.
 6. **In the installed app,** enter the code. A Home Screen app may not
    share Safari's storage (verify on the device), so the cookie has to be
    set there. A right code makes an attempt: the daemon mints the session
@@ -1284,7 +1287,7 @@ first add, and three things about it are deliberate.
   would redirect or decode to it.
 - **The pairing page's policy** gains `img-src 'self'`: if WebKit loads
   the touch icon through the page, `default-src 'none'` alone would
-  block it. The page has no script and nothing of anyone else's in it,
+  block it. The page's one script is its own and nothing of anyone else's is in it,
   and the only image on the origin a phone without a session can read
   is the icon.
 

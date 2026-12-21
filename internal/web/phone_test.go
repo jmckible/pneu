@@ -157,7 +157,7 @@ var (
 		"POST /outbox/{draft}", "GET /outbox/{draft}", "POST /outbox/{draft}/discard", "GET /outbox/{draft}/{id}", "GET /addresses",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull",
-		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png", "GET /phone/launch.png",
+		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
 		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
 		"GET /phone/checkin", "GET /phone/snapshot",
@@ -202,7 +202,7 @@ func TestListenerRoutes(t *testing.T) {
 			t.Errorf("%s %s: on the phone and %+v", rt.Method, rt.Pattern, rt)
 		}
 	}
-	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/icon.png", "GET /phone/launch.png",
+	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
 		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
 		"GET /phone/checkin", "GET /phone/snapshot"}) {
@@ -394,6 +394,10 @@ func TestPhoneGuard(t *testing.T) {
 		if w.Code != 200 || w.Header().Get("Content-Type") != "text/css; charset=utf-8" || !strings.Contains(w.Body.String(), "prefers-color-scheme: dark") {
 			t.Errorf("css: %d %v", w.Code, w.Header())
 		}
+		w = doPhone(h, "GET", "/phone/pair.js", "", mods...)
+		if w.Code != 200 || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || !strings.Contains(w.Body.String(), "function format(") {
+			t.Errorf("js: %d %v", w.Code, w.Header())
+		}
 	}
 }
 
@@ -402,12 +406,13 @@ func TestPhonePairing(t *testing.T) {
 	f := pairingPhone()
 	h := s.PhoneHandler(f)
 
-	// Without a session, a navigation anywhere gets the pairing form: no
-	// script, its own class.
+	// Without a session, a navigation anywhere gets the pairing form: its
+	// own class, and no script but its own.
 	for _, p := range []string{"/", "/t/a/b", "/phone/x"} {
 		w := doPhone(h, "GET", p, "", navigate)
 		body := w.Body.String()
-		if w.Code != 200 || !strings.Contains(body, `action="/phone/pair"`) || strings.Contains(body, "<script") ||
+		if w.Code != 200 || !strings.Contains(body, `action="/phone/pair"`) ||
+			strings.Count(body, "<script") != 1 || !strings.Contains(body, `<script src="/phone/pair.js"></script>`) ||
 			!maps.Equal(pinned(w.Header()), wantHeaders(PolicyPhonePair, CacheNoStore)) {
 			t.Fatalf("%s: %d %v\n%s", p, w.Code, w.Header(), body)
 		}
