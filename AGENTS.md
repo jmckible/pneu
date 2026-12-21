@@ -166,7 +166,10 @@ here does, and a new area rule goes there, not here.
 
 - go 1.27, notmuch 0.40 and lieer 1.6 are installed. Per-account notmuch configs
   live in `~/.config/pneu/<account>/notmuch-config`; INSTALL.md is the
-  operator doc. Tests never touch those: `internal/testmail` builds fixtures in
+  operator doc. `scripts/test` runs Go and the JS suites together and
+  prints only failures: quick (`-short`, no browser) by default, `--full`
+  for the browser tests and the hostile corpus. Tests never touch those
+  configs: `internal/testmail` builds fixtures in
   a temp dir from `testdata/`. Tests that need lieer's behaviour run
   `internal/testmail/cmd/stubgmi`, a lieer simulator (its output format, files,
   and token/stall/kill failures); `testdata/fakegmi` is the internal/gmi

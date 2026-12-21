@@ -24,7 +24,9 @@ var updateLists = flag.Bool("update-lists", false, "rewrite testdata/lists")
 // (listData): every view on the desk and on the phone listener, sorted
 // and unsorted, paged, over the sorting bound and with an account
 // failing, on a fixed clock, zone and view generation. Each file is the
-// status line and the body.
+// status line and the body, unpinned as the harness's pages are, so an
+// edit to a static file leaves them alone (TestStaticPinned holds the
+// pins).
 func TestListPagesGolden(t *testing.T) {
 	zone := time.FixedZone("golden", -7*3600)
 	saved := time.Local
@@ -76,7 +78,7 @@ func TestListPagesGolden(t *testing.T) {
 					w := doPhone(phone, "GET", target, "", withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document"))
 					code, body = w.Code, w.Body.Bytes()
 				}
-				got := append([]byte(fmt.Sprintf("%d %s\n", code, http.StatusText(code))), body...)
+				got := append([]byte(fmt.Sprintf("%d %s\n", code, http.StatusText(code))), unpinned(body)...)
 				name := c.name + "-" + on + strings.NewReplacer("/", "_", "?", "_", "=", "", "%3A", "-").Replace(target) + ".html"
 				path := filepath.Join("testdata", "lists", name)
 				if *updateLists {

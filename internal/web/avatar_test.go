@@ -2,7 +2,6 @@ package web
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -1074,13 +1073,7 @@ func TestAvatarCard(t *testing.T) {
 // In headless Chromium, on the phone's handler over TLS on a loopback
 // port of its own (as TestShellWorkerBrowser's rig).
 func TestAvatarBrowser(t *testing.T) {
-	bin, err := exec.LookPath(cmp.Or(os.Getenv("CHROMIUM"), "chromium"))
-	if err != nil {
-		t.Skip("chromium not installed")
-	}
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	bin := chromium(t)
 	f := newAvatarFixture(t)
 	path := f.deliver("browser@x", f.sign(f.msg("browser@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
 	f.arrive()

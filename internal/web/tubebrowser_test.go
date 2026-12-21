@@ -1,12 +1,9 @@
 package web
 
 import (
-	"cmp"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,13 +18,7 @@ import (
 // says (docs/inbox.md, 6), and with attention off everywhere 2 and 3 do
 // nothing while the rest still go.
 func TestTubeKeysBrowser(t *testing.T) {
-	bin, err := exec.LookPath(cmp.Or(os.Getenv("CHROMIUM"), "chromium"))
-	if err != nil {
-		t.Skip("chromium not installed")
-	}
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
+	bin := chromium(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
