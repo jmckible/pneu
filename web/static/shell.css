@@ -204,7 +204,6 @@ body[data-phone] #controls > :is(#piles, button) {
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
-body[data-phone] #controls #resync { right: calc(26px + var(--control) + env(safe-area-inset-right)); }
 body[data-phone] #controls #to-compose { right: calc(16px + env(safe-area-inset-right)); }
 /* The capsule (docs/inbox.md, 6 "The phone"): the views, and Later, its
    clock and count in the accent while it holds anything, the clock in
@@ -229,7 +228,7 @@ body[data-phone] #controls {
   right: 0;
   bottom: 0;
   height: 0;
-  padding: 0 calc(36px + 2 * var(--control) + env(safe-area-inset-right)) 0 calc(26px + var(--piles-whole) + env(safe-area-inset-left));
+  padding: 0 calc(26px + var(--control) + env(safe-area-inset-right)) 0 calc(26px + var(--piles-whole) + env(safe-area-inset-left));
   container: controls / inline-size;
 }
 @container controls (width < 48px) {
@@ -264,7 +263,7 @@ body[data-phone] #later-n:empty { display: none; }
    narrow for its word whole, it is the magnifier alone, still named. */
 body[data-phone] #controls #to-find {
   left: calc(26px + var(--piles) + env(safe-area-inset-left));
-  right: calc(36px + 2 * var(--control) + env(safe-area-inset-right));
+  right: calc(26px + var(--control) + env(safe-area-inset-right));
   justify-content: flex-start;
   gap: 8px;
   width: auto;
@@ -303,25 +302,21 @@ body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before
 :root[data-phone] #mini { view-transition-name: bar; }
 :root[data-phone] #to-find { view-transition-name: strip; }
 :root[data-phone] #piles { view-transition-name: views; }
-:root[data-phone] #resync { view-transition-name: resync; }
 :root[data-phone] #to-compose { view-transition-name: compose; }
 :root[data-phone] #status { view-transition-name: toast; }
 :root[data-phone]::view-transition-group(bar),
 :root[data-phone]::view-transition-group(strip),
 :root[data-phone]::view-transition-group(views),
-:root[data-phone]::view-transition-group(resync),
 :root[data-phone]::view-transition-group(compose),
 :root[data-phone]::view-transition-group(toast) { z-index: 2; animation: none; }
 :root[data-phone]::view-transition-old(bar),
 :root[data-phone]::view-transition-old(strip),
 :root[data-phone]::view-transition-old(views),
-:root[data-phone]::view-transition-old(resync),
 :root[data-phone]::view-transition-old(compose),
 :root[data-phone]::view-transition-old(toast) { animation: none; opacity: 0; }
 :root[data-phone]::view-transition-new(bar),
 :root[data-phone]::view-transition-new(strip),
 :root[data-phone]::view-transition-new(views),
-:root[data-phone]::view-transition-new(resync),
 :root[data-phone]::view-transition-new(compose),
 :root[data-phone]::view-transition-new(toast) { animation: none; }
 :root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
@@ -348,7 +343,6 @@ body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before
 :root[data-phone]:active-view-transition-type(rise)::view-transition-old(bar),
 :root[data-phone]:active-view-transition-type(rise)::view-transition-old(strip),
 :root[data-phone]:active-view-transition-type(rise)::view-transition-old(views),
-:root[data-phone]:active-view-transition-type(rise)::view-transition-old(resync),
 :root[data-phone]:active-view-transition-type(rise)::view-transition-old(compose),
 :root[data-phone]:active-view-transition-type(rise)::view-transition-old(toast) { opacity: 1; }
 :root[data-phone]:active-view-transition-type(fall)::view-transition-old(page) { z-index: 1; animation-name: page-fall; }

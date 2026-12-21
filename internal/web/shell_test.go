@@ -113,7 +113,7 @@ func TestPhoneShell(t *testing.T) {
 		"</main>\n" + `<div id="controls" hidden>` + "\n" + `<div id="piles"><button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg`,
 		`</svg></button><a id="to-later" href="/later"><svg`,
 		`</svg><span id="later-n" aria-hidden="true"></span><span id="later-say" class="sr-only">Later</span></a></div>` + "\n" + `<button type="button" id="to-find" aria-label="Search" aria-haspopup="dialog" aria-controls="find"><svg`,
-		`</svg><span class="word">Search</span></button>` + "\n" + `<button type="button" id="resync" aria-label="Sync now"><svg`,
+		`</svg><span class="word">Search</span></button>` + "\n" + `<button type="button" id="to-compose" aria-label="New message"><svg`,
 		// Inbox, Later and Noise a group, Later's count an empty target.
 		`<span class="nm">Later</span><span class="ct" id="later-ct"></span></a>`,
 		`<span class="nm">Noise</span></a><hr><a class="item station" href="/starred">`,
@@ -145,7 +145,7 @@ func TestPhoneShell(t *testing.T) {
 			t.Errorf("the shell's sheets say %s", not)
 		}
 	}
-	if strings.Count(body, "<dialog") != 2 || strings.Count(body, "<form") != 1 || strings.Count(body, "<input") != 1 || strings.Count(body, "<button") != 9 {
+	if strings.Count(body, "<dialog") != 2 || strings.Count(body, "<form") != 1 || strings.Count(body, "<input") != 1 || strings.Count(body, "<button") != 8 {
 		t.Errorf("the shell's sheets:\n%s", body)
 	}
 	if strings.Count(body, "<script") != 8 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {

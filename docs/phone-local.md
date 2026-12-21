@@ -887,10 +887,12 @@ negative: pull reads that, and never prevents a scroll. The mark above
 the title draws itself with the distance and is whole at 72px. A pull is
 one finger that came down with the page at its top and at rest, and then
 moved it there (`touchstart` to `touchend`; the browser ends pointer
-events when it takes a scroll). Crossing 72px is the Sync button's tap,
-once a gesture; a finger laid on a bounce is nothing, and a second
-finger, `touchcancel` or a hidden page ends it. An engine whose `scrollY`
-never goes negative has the button alone.
+events when it takes a scroll). Crossing 72px is a Sync, once a
+gesture; a finger laid on a bounce is nothing, and a second finger,
+`touchcancel` or a hidden page ends it. Since 2026-12-20 the pull is
+the shell's only Sync (docs/phone-native.md "Ruled"): the button it
+stood beside is gone, and an engine whose `scrollY` never goes negative
+has none.
 
 ### From the review
 
@@ -1987,8 +1989,8 @@ To a thread and Back, and the floating controls, to the contract above.
   the last ends the page checks in, whether or not anything came: the
   line then says when the rows were proved, not when mail last moved.
 - **The controls are named one by one** for the page transition (`views`,
-  `strip`, `resync`, in app.css's rules too; `views` is the capsule's
-  since 6B). A name on what holds them
+  `strip`, `compose`, in app.css's rules too; `views` is the capsule's
+  since 6B; `resync`, the Sync button's, went with it on 2026-12-20). A name on what holds them
   makes it the root of their backdrop, and the glass blurs nothing:
   the captures showed it.
 
@@ -2087,12 +2089,12 @@ Swipe to archive and pull to sync, to the contract above.
   without a scroll. A pull has the page (`holding`) from its first px
   until the page is back at its top, or a second after the lift, so no
   redraw or reload lands on the bounce. It begins and goes on only while a
-  tap on Sync would be taken and nothing covers the list (`pulls`): not as
+  Sync would be taken and nothing covers the list (`pulls`): not as
   the page leaves, with a Sync's answer still out, nor under a sheet,
   whatever opened it. The lift looks at the distance once more, since the
-  last scroll can come after it. Crossing 72px calls `resync`, the
-  button's listener, so its refusals, its line and its 60 seconds are the
-  button's. A sheet opening, a swipe, a second finger, `touchcancel`, the
+  last scroll can come after it. Crossing 72px calls `resync`, the Sync
+  button's listener until the button went (2026-12-20), so its refusals,
+  its line and its 60 seconds are as they were. A sheet opening, a swipe, a second finger, `touchcancel`, the
   page hiding, an Erase and a retire each end it and take the mark back.
 - **The mark draws itself** from its foot up: its box is moved down by what
   isn't drawn yet and the mark in it up by as much, two transforms and

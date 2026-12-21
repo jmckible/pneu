@@ -2492,7 +2492,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("before: %+v", l)
 		}
 		// A launch's own sync is quiet and may go at any time: what is
-		// looked for is the line the button's has at its tap, and its toast.
+		// looked for is the line a Sync has as it is asked, and its toast.
 		const watchJS = `(() => {
   const l = document.getElementById('launch'), s = document.getElementById('status');
   window.__said = [];
@@ -2525,9 +2525,6 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if p.value(syncedJS) != "false" {
 			t.Fatal("the drag was a Sync")
 		}
-		// The button's is seen so.
-		press(p, "#resync")
-		p.until("the button's Sync", syncedJS, 5*time.Second, func(v string) bool { return v == "true" })
 		// And the list still scrolls.
 		drag(p, line(300, 600, 0, -20, 10)...)
 		p.until("the list scrolled", `window.scrollY > 40`, 5*time.Second, func(v string) bool { return v == "true" })
@@ -2630,7 +2627,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		// Each is under a finger at its middle, and the last line of the
 		// list, scrolled to its end, and a toast end above them all.
 		const layout = `(() => {
-			const box = (e) => e.getBoundingClientRect(), bar = ['piles', 'to-find', 'resync'].map((id) => document.getElementById(id));
+			const box = (e) => e.getBoundingClientRect(), bar = ['piles', 'to-find', 'to-compose'].map((id) => document.getElementById(id));
 			window.scrollTo(0, document.documentElement.scrollHeight);
 			const top = Math.min(...bar.map((e) => box(e).top)), toast = document.getElementById('status');
 			return {
@@ -2648,18 +2645,13 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(layout); v != clear {
 			t.Fatalf("the controls: %s", v)
 		}
-		// The launch's quiet sync may have taken the turn already; the
-		// second tap is held off either way.
-		const word = `[document.getElementById('status').classList.contains('show') && /^Synced a moment ago/.test(document.getElementById('status').textContent),
-			/^Checking [a-z, ]+ for mail…$/.test(document.getElementById('launch').textContent)]`
-		press(p, "#resync")
-		if v := p.until("the sync's word", word, 5*time.Second, func(v string) bool { return v != "[false,false]" }); v == "[false,true]" {
-			press(p, "#resync")
-			p.until("the second sync held off", word, 5*time.Second, func(v string) bool { return v == "[true,true]" })
-		}
+		// A toast where shell-act.js shows one: nothing here but a pull,
+		// which neither engine gives, says something without a write.
+		p.value(`(() => { const s = document.getElementById('status'); s.textContent = 'Synced a moment ago. Again in 12 seconds.'; s.setAttribute('class', 'show'); return 'ok'; })()`)
 		if v := p.value(layout); v != clear {
 			t.Fatalf("the controls with a toast: %s", v)
 		}
+		p.value(`(() => { const s = document.getElementById('status'); s.textContent = ''; s.setAttribute('class', ''); return 'ok'; })()`)
 
 		// The views in the tube's order: Later and Noise under Inbox while
 		// the list is sorted.
@@ -2718,10 +2710,10 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		// the capsule its two targets (docs/inbox.md "As built: 6B").
 		const row = `((left, right, digits) => {
 			const box = (id) => document.getElementById(id).getBoundingClientRect();
-			const ids = ['piles', 'to-views', 'to-later', 'to-find', 'resync', 'to-compose'], b = Object.fromEntries(ids.map((id) => [id, box(id)]));
+			const ids = ['piles', 'to-views', 'to-later', 'to-find', 'to-compose'], b = Object.fromEntries(ids.map((id) => [id, box(id)]));
 			const word = document.querySelector('#to-find .word'), shown = word.getClientRects().length > 0, n = document.getElementById('later-n');
 			const hit = (id) => { const r = b[id], x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!x && document.getElementById(id).contains(x); };
-			const fails = [], targets = ['to-views', 'to-later', 'to-find', 'resync', 'to-compose'];
+			const fails = [], targets = ['to-views', 'to-later', 'to-find', 'to-compose'];
 			for (const id of targets) {
 				if (!hit(id)) fails.push(id + ' not under a finger at its middle');
 				if (b[id].height < 48 || b[id].width < 48) fails.push(id + ' is ' + b[id].width + 'x' + b[id].height);
@@ -2733,7 +2725,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			}
 			if (Math.abs(b.piles.left - 16 - left) > 0.5) fails.push('the capsule at ' + b.piles.left);
 			if (Math.abs(innerWidth - b['to-compose'].right - 16 - right) > 0.5) fails.push('compose ends at ' + b['to-compose'].right + ' of ' + innerWidth);
-			const order = ['piles', 'to-find', 'resync', 'to-compose'];
+			const order = ['piles', 'to-find', 'to-compose'];
 			for (let i = 1; i < order.length; i++) if (b[order[i]].left - b[order[i - 1]].right < 9.5) fails.push(order[i - 1] + ' and ' + order[i] + ' touch');
 			if (b['to-views'].left < b.piles.left - 0.5 || b['to-later'].right > b.piles.right + 0.5 || b['to-views'].right > b['to-later'].left + 0.5) fails.push('the halves are not the capsule\'s');
 			const later = document.getElementById('to-later'), drawn = n.getClientRects().length > 0;

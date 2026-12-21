@@ -667,7 +667,7 @@ func TestShellTransitions(t *testing.T) {
 		return got
 	}
 	wantShell := map[string]string{":root": "none", ":root[data-phone] main": "page", ":root[data-phone] #mini": "bar", ":root[data-phone] #to-find": "strip",
-		":root[data-phone] #piles": "views", ":root[data-phone] #resync": "resync", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast"}
+		":root[data-phone] #piles": "views", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast"}
 	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root[data-phone] #panes > main:only-of-type": "page", ":root[data-phone] #bar": "bar",
 		":root[data-phone] #strip": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #write": "compose", ":root[data-phone] #piles": "views"}
 	if got := names("shell.css", shell); !maps.Equal(got, wantShell) {
@@ -693,7 +693,7 @@ func TestShellControls(t *testing.T) {
 	// (background: none, in their one rule and nowhere else). No later
 	// rule touches a control's ground.
 	var grounds, sels []string
-	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|piles|to-views|to-later|to-find|resync|to-compose)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|piles|to-views|to-later|to-find|to-compose)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
 		sel, body := strings.TrimSpace(r[1]), r[2]
 		if sel == "body[data-phone] #piles > :is(button, a)" && strings.Count(body, "  background: none;\n") == 1 {
 			body = strings.Replace(body, "  background: none;\n", "", 1)

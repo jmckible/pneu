@@ -141,7 +141,7 @@ var pneuAct = (function () {
   function encoded(ids) { return ids.map(encodeURIComponent).join(' '); }
 
   // start wires it to page (shell.js show): page.els {rows, status, and
-  // the controls and their sheets: toViews, toFind, resync, toCompose,
+  // the controls and their sheets: toViews, toFind, toCompose,
   // views, find;
   // and pull, what a pull draws};
   // rows() the drawn [{li, row}]; stands(row), the row still drawn with
@@ -684,7 +684,6 @@ var pneuAct = (function () {
         page.said();
       });
     }
-    page.els.resync.addEventListener('click', resync);
 
     // ---- the stream -----------------------------------------------------------------
 

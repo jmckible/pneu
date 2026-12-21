@@ -1444,7 +1444,7 @@
     els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), erase: byId('erase'),
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no'), laterN: byId('later-n'), laterSay: byId('later-say'), laterCt: byId('later-ct') };
     acts = actions.start({
-      els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), resync: byId('resync'), toCompose: byId('to-compose'),
+      els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), toCompose: byId('to-compose'),
         views: byId('views'), find: byId('find'), pull: byId('pull') },
       rows: function () { return items; },
       stands: stillDrawn,

@@ -421,8 +421,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   holds the page until its row is back; a row let go past the limit is out
   of sight, and takes and opens nothing until rows are drawn again. Neither
   gesture is taken on an erased shell or a hidden page, nor a pull while
-  the page leaves or under a sheet. A pull is the Sync
-  button's own function, read from a negative `scrollY` and never from a
+  the page leaves or under a sheet. A pull is the shell's one way to
+  Sync (shell-act.js `resync`; there is no button, docs/phone-native.md
+  "Ruled", 2026-12-20), read from a negative `scrollY` and never from a
   scroll prevented, and holds the page until it is back
   (docs/phone-local.md "As built: 3c"). From a way off the page being taken until the page has
   gone or stayed (`going`: ten seconds, or a return to the front) no

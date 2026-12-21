@@ -128,6 +128,15 @@ The owner, 2026-12-14:
   unwrapping plain text, solid controls under Reduce Transparency.
 - **Built on the shell's list**: swipe left to archive, pull to sync.
 
+The owner, 2026-12-20:
+
+- **The shell's Sync button goes; a pull is the one way to sync there.**
+  The button came with the chosen list (the three floating controls,
+  above) and the pull after it, as a way to tap it; asked why both, he
+  had it out. VoiceOver can't pull, and that is accepted: no hidden
+  button stands in for it. The online list at `/` keeps its Sync in the
+  bar, since it has no pull.
+
 ### What is whose
 
 Settled with `pwa-assessment`, 2026-12-14. The online list (`list.html`
@@ -643,13 +652,13 @@ same files (docs/phone-local.md "As built: 3a"); a row an action takes
 away closes its gap. A tap on a row slides to its thread, whose Back and
 Archive come back to this list, and the floating controls are as drawn
 above: the views button (since 6B the capsule, views and Later), the
-search capsule and Sync, the page fading
-out under them and the toast over them (docs/phone-local.md "As built:
-3b"). A swipe left on a row archives it: the row goes with the finger
-over the accent, whose archive icon fills where letting go takes the row
-(docs/phone-local.md "As built: 3c"). Pulled down past its top the page
-draws the mark over the title, whole where the pull is the Sync button's
-tap.
+search capsule and compose (Sync until 2026-12-20, "Ruled"), the page
+fading out under them and the toast over them (docs/phone-local.md "As
+built: 3b"). A swipe left on a row archives it: the row goes with the
+finger over the accent, whose archive icon fills where letting go takes
+the row (docs/phone-local.md "As built: 3c"). Pulled down past its top
+the page draws the mark over the title, whole where the pull is a Sync,
+the shell's only one.
 
 ## Where it lands
 

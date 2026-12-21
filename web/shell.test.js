@@ -681,7 +681,7 @@ test.afterEach(() => {
 // The elements shell.html gives the scripts, by id, and the icons its
 // template holds.
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
-  'to-views': 'button', 'to-find': 'button', resync: 'button', 'to-compose': 'button', pull: 'div' };
+  'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', pull: 'div' };
 // The views sheet's links in the tube's order, the first the one the page
 // is on.
 const STATIONS = ['/', '/later', '/noise', '/starred', '/sent', '/all', '/spam', '/trash'];
@@ -1319,7 +1319,7 @@ function launch(st, opts = {}) {
   L.pageshow = (persisted) => fire(winOn.pageshow, { persisted });
   L.touch = (type, n) => fire(winOn[type], { touches: { length: n } });
   L.pagehide = () => fire(winOn.pagehide, {});
-  L.scroll = (y) => { win.scrollY = y; fire(winOn.scroll, {}); };
+  L.scroll = (y) => { win.scrollY = y; L.scrolled = st.clock; fire(winOn.scroll, {}); };
   // reveal is the page's first frame after a navigation that has a view
   // transition: the type it was given, '' for none (skipped).
   L.reveal = () => {
@@ -1343,6 +1343,16 @@ function launch(st, opts = {}) {
   // controls: a tap on one of the floating controls, on a view of the
   // views sheet, and a search typed and sent.
   L.control = (id) => { L.touch('touchstart', 1); L.touch('touchend', 0); return byId[id].dispatch('click', { detail: 1 }); };
+  // resync is a Sync, the shell's one way to ask for one: a pull past the
+  // mark's whole, from the page at its top and at rest, and back, taking
+  // no time but what the page needs to be at rest.
+  L.resync = () => {
+    if (st.clock - L.scrolled < 100) st.clock = L.scrolled + 100;
+    L.down(null);
+    L.page(-80, 0);
+    L.up();
+    L.page(0, 0);
+  };
   L.view = (href, pressed = true) => {
     const a = byId.views.children.find((e) => e.getAttribute('href') === href);
     if (pressed) a.dispatch('pointerdown', { pointerId: 3 });
@@ -5481,7 +5491,7 @@ test('the pick looks again at whether the row may act', () => {
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
-    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), resync: dialog(), toCompose: dialog(), pull: { children: [{}] } }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), toCompose: dialog(), pull: { children: [{}] } }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
       ended() {}, ease() {}, checkIn() {} });
     for (const [s, there, want] of [
       [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],
@@ -6224,8 +6234,8 @@ test('Sync says it checks for mail until each account it queued has ended', asyn
   const before = sent(L).length;
   const held = deferred();
   st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => tagBody({ ok: true, queued: ['personal', 'work'] })) : undefined);
-  L.control('resync');
-  L.control('resync');
+  L.resync();
+  L.resync();
   await flush();
   assert.equal(said(L), 'Checking for mail…');
   assert.deepEqual(sent(L).slice(before), ['/sync ']);
@@ -6256,7 +6266,7 @@ test('a sync that ends before its answer arrives isn\'t waited for', async () =>
     await flush();
     const held = deferred();
     st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => tagBody({ ok: true, queued: ['personal', 'work'] })) : undefined);
-    L.control('resync');
+    L.resync();
     await flush();
     const n = L.checkins();
     for (const account of ends) L.stream().say('sync', { account, op: 'pull' });
@@ -6268,7 +6278,7 @@ test('a sync that ends before its answer arrives isn\'t waited for', async () =>
     assert.equal(L.checkins(), ends.length === 2 ? n + 1 : n);
     // The next Sync waits for its own.
     L.stream().say('sync', { account: 'work', op: 'pull' });
-    L.control('resync');
+    L.resync();
     await flush();
     assert.equal(said(L), CHECKING_MAIL);
   }
@@ -6279,7 +6289,7 @@ test('with no word of their end it says so for 60 seconds, by the clock too', as
   let L = await launched(st);
   // Off the line's own minute.
   await advance(st, 1234);
-  L.control('resync');
+  L.resync();
   await flush();
   await advance(st, 59999);
   assert.equal(said(L), CHECKING_MAIL);
@@ -6288,7 +6298,7 @@ test('with no word of their end it says so for 60 seconds, by the clock too', as
   // A page frozen past it, whose timer hasn't run.
   st = acting();
   L = await launched(st);
-  L.control('resync');
+  L.resync();
   await flush();
   st.clock += 60000;
   L.hello();
@@ -6305,12 +6315,12 @@ test('Sync says when it was held off, refused, or got no answer', async () => {
     const st = acting();
     const L = await launched(st);
     st.hooks.post = (url) => (url === '/sync' ? a() : undefined);
-    L.control('resync');
+    L.resync();
     await flush();
     assert.deepEqual([L.toast(), said(L)], [toast, '']);
     // And it can be asked again.
     const n = sent(L).length;
-    L.control('resync');
+    L.resync();
     await flush();
     assert.equal(sent(L).length, n + 1);
   }
@@ -6320,7 +6330,7 @@ test('retiring closes the sheets, forgets the words, and leaves the controls dea
   for (const id of ['views', 'find']) {
     const st = acting();
     const L = await launched(st);
-    L.control('resync');
+    L.resync();
     await flush();
     L.control('to-' + id);
     L.input.value = 'dinner';
@@ -6331,7 +6341,9 @@ test('retiring closes the sheets, forgets the words, and leaves the controls dea
     await flush();
     assert.deepEqual([open(L), L.input.value], [[], '']);
     const n = sent(L).length;
-    for (const c of ['to-views', 'to-find', 'resync']) L.byId[c].dispatch('click', { detail: 1 });
+    for (const c of ['to-views', 'to-find']) L.byId[c].dispatch('click', { detail: 1 });
+    L.page(-80); // the finger down pulls
+    L.page(0);
     await flush();
     assert.deepEqual([open(L), sent(L).length], [[], n]);
   }
@@ -6782,10 +6794,10 @@ test('each account a Sync queued has its own sixty seconds', async () => {
   await flush();
   let queued = ['work'];
   st.hooks.post = (url) => (url === '/sync' ? tagBody({ ok: true, queued }) : undefined);
-  L.control('resync');
+  L.resync();
   await advance(st, 45000);
   queued = ['personal'];
-  L.control('resync');
+  L.resync();
   await flush();
   assert.equal(said(L), 'Checking work, personal for mail…');
   L.stream().say('sync', { account: 'personal', op: 'pull' });
@@ -6796,10 +6808,10 @@ test('each account a Sync queued has its own sixty seconds', async () => {
   assert.equal(said(L), '');
   // The other way about: the later one goes on past the first's end.
   queued = ['work'];
-  L.control('resync');
+  L.resync();
   await advance(st, 45000);
   queued = ['personal'];
-  L.control('resync');
+  L.resync();
   await advance(st, 15000);
   assert.equal(said(L), 'Checking personal for mail…');
   await advance(st, 45000);
@@ -6815,7 +6827,7 @@ test('a Sync the server took says what it checks, and checks in, though the last
   assert.match(said(L), /no connection/);
   heal();
   const check = holdFetch(st, '/phone/checkin');
-  L.control('resync');
+  L.resync();
   await flush();
   assert.equal(said(L), CHECKING_MAIL);
   await check.go();
@@ -6825,7 +6837,7 @@ test('a Sync the server took says what it checks, and checks in, though the last
 test('a retired page names no account a Sync was checking', async () => {
   const st = acting();
   const L = await launched(st);
-  L.control('resync');
+  L.resync();
   await flush();
   // A finger down, so the page stays to be looked at.
   L.touch('touchstart', 1);
@@ -7803,7 +7815,7 @@ test('a swipe begins only on a row that still stands: one archived by a key unde
   assert.equal(L.toast(), 'Archived: Dinner Friday? | Undo');
 });
 
-test('no gesture is taken on an erased shell, nor on a page not in sight; Sync is still the button\'s', async () => {
+test('no gesture is taken on an erased shell, nor on a page not in sight', async () => {
   for (const name of ['erasing', 'a failed erase', 'hidden']) {
     const { st, L, n } = await pulling();
     if (name === 'hidden') L.hide();
@@ -7826,8 +7838,7 @@ test('no gesture is taken on an erased shell, nor on a page not in sight; Sync i
     L.up();
     L.page(0);
     await flush();
-    L.byId.resync.click();
-    assert.equal(n(), 1, name);
+    assert.equal(n(), 0, name);
   }
 });
 
@@ -7885,7 +7896,7 @@ const pulling = async (over) => {
   return { st, L, n: () => syncs(L) - was };
 };
 
-test('a pull draws the mark with its distance, and is the Sync button\'s tap where the mark is whole, once a gesture', async () => {
+test('a pull draws the mark with its distance, and is a Sync where the mark is whole, once a gesture', async () => {
   const { st, L, n } = await pulling();
   st.hooks.post = (url) => (url === '/sync' ? tagBody({ ok: true, queued: ['personal', 'work'] }) : undefined);
   assert.equal(L.pulled(), 0);
@@ -7976,7 +7987,7 @@ test('a pull during a sync, or with no connection, says what the button does', a
   };
   const held = deferred();
   st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => 'throw') : undefined);
-  L.control('resync');
+  L.resync();
   await pull();
   assert.deepEqual([n(), said(L)], [1, 'Checking for mail…']);
   held.resolve();
@@ -8146,17 +8157,9 @@ test('a pull begins only while a Sync tap would be taken: not while the page is 
   ({ st, L, n } = await pulling());
   const held = deferred();
   st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => undefined) : undefined);
-  L.control('resync');
+  L.resync();
   await advance(st, 1000);
   L.down(null);
-  L.page(-80);
-  assert.deepEqual([n(), L.pulled()], [1, 0]);
-  // Nor does one go on once the button has been pressed under it.
-  ({ st, L, n } = await pulling());
-  st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => undefined) : undefined);
-  L.down(null);
-  L.page(-40);
-  L.byId.resync.click();
   L.page(-80);
   assert.deepEqual([n(), L.pulled()], [1, 0]);
 });
