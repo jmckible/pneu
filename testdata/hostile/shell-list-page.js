@@ -93,6 +93,12 @@
   var bad = JSON.parse(JSON.stringify(doc));
   bad.rows[0].url = 'javascript:' + P;
 
+  // unsectioned is d as an Inbox no account sorts, its fold kept.
+  function unsectioned(d) {
+    d.sections = false;
+    d.rows.forEach(function (r) { r.attn = ''; r.by = ''; r.msg = ''; r.why = null; r.sec = ''; });
+  }
+
   out.doc = doc;
   out.now = NOW;
   var valid = pneuList.snapshot(esc(doc));
@@ -106,12 +112,18 @@
     function (d) { d.fold[0].who = d.fold[0].authors; },
     function (d) { d.fold[0].count = '<b>1</b>'; },
     function (d) { d.fold.reverse(); },
-    function (d) { d.sections = false; },
+    unsectioned,
   ].map(function (f) {
     var b = JSON.parse(JSON.stringify(doc));
     f(b);
     return pneuList.snapshot(esc(b)) === null;
   });
+  // The last is refused for its fold alone: the same rows with no fold
+  // are a good snapshot.
+  var bare = JSON.parse(JSON.stringify(doc));
+  unsectioned(bare);
+  bare.fold = [];
+  out.unsectioned = pneuList.snapshot(esc(bare)) !== null;
   document.addEventListener('DOMContentLoaded', function () {
     try {
       var got = pneuList.render(valid, NOW);

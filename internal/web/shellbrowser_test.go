@@ -2702,7 +2702,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.takeMail()
 	})
 
-	check("the capsule's row at 375 pt, at a larger Text Size and with either side's inset: every control a whole target, apart, unclipped", func(t *testing.T, p *shellPhone) {
+	check("the capsule's row at 320 and 375 pt, at the largest Text Size and with either side's inset: every control a whole target, none over another, unclipped, and the number given up first", func(t *testing.T, p *shellPhone) {
 		_, doc := p.rig.snapshot()
 		if !doc.Sections {
 			t.Fatalf("the fixture's Inbox isn't sectioned: %+v", doc)
@@ -2713,23 +2713,41 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		undo := serveSnapshot(p, string(wide))
 		defer undo()
 		defer p.do("screen", map[string]any{"width": 390, "height": 844})
-		const row = `((left, right) => {
+		// Where the row can't hold the whole capsule, the count goes and
+		// Later is its clock alone, in the accent and named with the count,
+		// the capsule its two targets (docs/inbox.md "As built: 6B").
+		const row = `((left, right, digits) => {
 			const box = (id) => document.getElementById(id).getBoundingClientRect();
 			const ids = ['piles', 'to-views', 'to-later', 'to-find', 'resync', 'to-compose'], b = Object.fromEntries(ids.map((id) => [id, box(id)]));
 			const word = document.querySelector('#to-find .word'), shown = word.getClientRects().length > 0, n = document.getElementById('later-n');
 			const hit = (id) => { const r = b[id], x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!x && document.getElementById(id).contains(x); };
-			const fails = [];
-			for (const id of ['to-views', 'to-later', 'to-find', 'resync', 'to-compose']) {
+			const fails = [], targets = ['to-views', 'to-later', 'to-find', 'resync', 'to-compose'];
+			for (const id of targets) {
 				if (!hit(id)) fails.push(id + ' not under a finger at its middle');
 				if (b[id].height < 48 || b[id].width < 48) fails.push(id + ' is ' + b[id].width + 'x' + b[id].height);
+				if (b[id].left < -0.5 || b[id].right > innerWidth + 0.5) fails.push(id + ' leaves the screen');
+			}
+			for (let i = 0; i < targets.length; i++) for (let j = i + 1; j < targets.length; j++) {
+				const p = b[targets[i]], q = b[targets[j]];
+				if (Math.min(p.right, q.right) - Math.max(p.left, q.left) > 0.5 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 0.5) fails.push(targets[i] + ' and ' + targets[j] + ' overlap');
 			}
 			if (Math.abs(b.piles.left - 16 - left) > 0.5) fails.push('the capsule at ' + b.piles.left);
 			if (Math.abs(innerWidth - b['to-compose'].right - 16 - right) > 0.5) fails.push('compose ends at ' + b['to-compose'].right + ' of ' + innerWidth);
 			const order = ['piles', 'to-find', 'resync', 'to-compose'];
 			for (let i = 1; i < order.length; i++) if (b[order[i]].left - b[order[i - 1]].right < 9.5) fails.push(order[i - 1] + ' and ' + order[i] + ' touch');
 			if (b['to-views'].left < b.piles.left - 0.5 || b['to-later'].right > b.piles.right + 0.5 || b['to-views'].right > b['to-later'].left + 0.5) fails.push('the halves are not the capsule\'s');
-			const later = document.getElementById('to-later');
-			if (n.textContent !== '999+' || n.getBoundingClientRect().right > b['to-later'].right - 11.5 || later.scrollWidth > later.clientWidth) fails.push('the count is clipped: ' + n.textContent);
+			const later = document.getElementById('to-later'), drawn = n.getClientRects().length > 0;
+			if (drawn !== digits) fails.push('the number drawn: ' + drawn);
+			if (drawn && (n.textContent !== '999+' || n.getBoundingClientRect().right > b['to-later'].right - 11.5 || later.scrollWidth > later.clientWidth)) fails.push('the count is clipped: ' + n.textContent);
+			if (!drawn && (Math.abs(b.piles.width - 96) > 0.5 || Math.abs(b['to-later'].width - 48) > 0.5)) fails.push('without its number the capsule is ' + b.piles.width + ', Later ' + b['to-later'].width);
+			const probe = document.body.appendChild(document.createElement('span'));
+			probe.style.color = 'var(--accent)';
+			const accent = getComputedStyle(probe).color;
+			probe.remove();
+			if (getComputedStyle(later).color !== accent) fails.push('Later is ' + getComputedStyle(later).color + ', not the accent ' + accent);
+			if (document.getElementById('later-say').textContent !== 'Later, 12345+ threads') fails.push('Later is named ' + document.getElementById('later-say').textContent);
+			const clock = later.querySelector('.ico').getBoundingClientRect();
+			if (clock.left < b['to-later'].left || clock.right > b['to-later'].right) fails.push('the clock is cut');
 			if (shown && (word.getBoundingClientRect().right > b['to-find'].right - 15.5 || word.scrollWidth > word.clientWidth)) fails.push('the word is cut');
 			const ico = document.querySelector('#to-find .ico').getBoundingClientRect();
 			if (ico.left < b['to-find'].left || ico.right > b['to-find'].right) fails.push('the magnifier is cut');
@@ -2741,14 +2759,20 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			width, height int
 			left, right   int
 			size          string
-			word          bool
+			word, digits  bool
 		}{
-			{"375 pt", 375, 812, 0, 0, "", false},
-			{"375 pt at the largest Text Size the type takes", 375, 812, 0, 0, "23px", false},
-			{"landscape", 812, 375, 0, 0, "", true},
-			{"landscape, the inset on the left", 812, 375, 50, 0, "", true},
-			{"landscape, the inset on the right", 812, 375, 0, 50, "", true},
-			{"landscape at the largest Text Size, the inset on the left", 812, 375, 50, 0, "23px", true},
+			{"320 pt (a 375 pt iPhone with Display Zoom)", 320, 568, 0, 0, "", false, false},
+			{"320 pt at the largest Text Size the type takes", 320, 568, 0, 0, "23px", false, false},
+			{"375 pt", 375, 812, 0, 0, "", false, true},
+			{"375 pt at the largest Text Size the type takes", 375, 812, 0, 0, "23px", false, true},
+			// One width, two answers: the Text Size decides, not the screen.
+			{"355 pt at the default Text Size", 355, 812, 0, 0, "17px", false, true},
+			{"355 pt at the largest Text Size the type takes", 355, 812, 0, 0, "23px", false, false},
+			{"landscape", 812, 375, 0, 0, "", true, true},
+			{"landscape, the inset on the left", 812, 375, 50, 0, "", true, true},
+			{"landscape, the inset on the right", 812, 375, 0, 50, "", true, true},
+			{"landscape at the largest Text Size, the inset on the left", 812, 375, 50, 0, "23px", true, true},
+			{"landscape at the largest Text Size, the inset on the right", 812, 375, 0, 50, "23px", true, true},
 		} {
 			if _, err := p.d.do("screen", map[string]any{"width": c.width, "height": c.height, "left": c.left, "right": c.right}); err != nil {
 				p.skip(c.name+" (the engine can't set the screen's insets)", err)
@@ -2763,7 +2787,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 				Word  bool
 				Width int
 			}
-			if err := p.eval(fmt.Sprintf(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(%s(%d, %d)))))`, row, c.left, c.right), &got); err != nil {
+			if err := p.eval(fmt.Sprintf(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(%s(%d, %d, %v)))))`, row, c.left, c.right, c.digits), &got); err != nil {
 				t.Fatal(err)
 			}
 			if len(got.Fails) > 0 || got.Word != c.word {

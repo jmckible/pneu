@@ -4325,6 +4325,49 @@ body { margin: 0; font: 13px monospace; }
       if (W.__mark === 1) fails.push('the page never reloaded once search closed');
     });
 
+    // Later's count on the online Inbox (docs/inbox.md, 6 "The phone"),
+    // the phone's twin of page-later-count: the page (app-phone-list.html,
+    // attention on, rendered with 7) draws it in the capsule, its name and
+    // the views sheet's row, and hello and `status` set all three again
+    // through the function that sets the tube's: capped in the capsule,
+    // uncapped in its name and the sheet, the `+` kept and lost, gone at
+    // zero, on a status without the field and on a hostile value, and
+    // left by a hello without a status. The sheet's row reads as the
+    // tube's station does.
+    await run('later-count', listHTML, live({}), async ({ W, D, fails }) => {
+      const text = (id) => { const e = D.getElementById(id); return e ? e.textContent : null; };
+      const tube = () => { const a = D.querySelector('#tube a[href="/later"]'), c = a && a.querySelector('.ct'); return c ? c.textContent : ''; };
+      const state = () => [text('later-n'), text('later-say'), text('later-ct'), tube()].join(' | ');
+      const want = (cap, n) => [cap, n ? 'Later, ' + n + (n === '1' ? ' thread' : ' threads') : 'Later', n ? ', threads ' + n : '', n ? ', threads ' + n : ''].join(' | ');
+      if (!D.getElementById('piles') || D.querySelector('#piles a[href="/later"]') !== D.getElementById('to-later')) throw new Error('the page has no capsule with Later');
+      if (state() !== want('7', '7')) fails.push('rendered: ' + state());
+      if (!W.__es) throw new Error('the page opened no stream');
+      const send = (name, data) => W.__es.listeners[name]({ data: JSON.stringify(data) });
+      // The handlers write as the event comes, and a timer here costs
+      // Chromium's virtual time up to a minute a wait: look once the
+      // microtasks have run, and wait on a timer only (keep) to see that
+      // nothing changes.
+      const step = async (what, name, data, w, keep) => {
+        send(name, data);
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        if (keep) await sleep(100);
+        if (state() !== w) fails.push(what + ': ' + JSON.stringify(state()) + ', want ' + JSON.stringify(w));
+      };
+      await step('hello at zero', 'hello', { epoch, gen: 1, accounts: [], stations: true, status: { unread: 4, laterThreads: 0 } }, want('', ''));
+      await step('a count', 'status', { laterThreads: 34 }, want('34', '34'));
+      await step('more', 'status', { laterThreads: 34, laterMore: true }, want('34+', '34+'));
+      await step('past 999', 'status', { laterThreads: 1234 }, want('999+', '1234'));
+      await step('zero past the bound', 'status', { laterThreads: 0, laterMore: true }, want('0+', '0+'));
+      await step('one', 'status', { laterThreads: 1 }, want('1', '1'));
+      await step('no field', 'status', { unread: 9, attention: { now: 1, today: 2, later: 6, never: 0 } }, want('', ''));
+      await step('hello with a count', 'hello', { epoch, gen: 1, accounts: [], stations: true, status: { unread: 4, laterThreads: 5 } }, want('5', '5'));
+      await step('not a count', 'status', { laterThreads: '<img src=x onerror="top.__pwned=\'later-phone\'">' }, want('', ''));
+      await step('again', 'status', { laterThreads: 7 }, want('7', '7'));
+      await step('a hello without a status', 'hello', { epoch, gen: 1, accounts: [], stations: true }, want('7', '7'), true);
+      if (D.querySelectorAll('#later-n *, #later-say *').length || D.querySelectorAll('#later-ct > *').length !== 1) fails.push('the count is drawn as more than text: ' + D.getElementById('to-later').innerHTML);
+      if (window.__pwned || W.__pwned) fails.push('pwned: ' + (window.__pwned || W.__pwned));
+    });
+
     // Tab on the phone is the browser's: from a row's Actions it is not
     // taken for the desk's pane switch (which would open the row), and
     // the next stop is the next row's Actions.
@@ -4543,6 +4586,7 @@ body { margin: 0; font: 13px monospace; }
       if (!got.refused) fails.push('the javascript: snapshot validated');
       got.folds.forEach((refused, i) => { if (!refused) fails.push('malformed fold ' + i + ' validated'); });
       if (got.folds.length !== 7) fails.push(got.folds.length + ' malformed folds tried');
+      if (!got.unsectioned) fails.push('the unsectioned rows were refused without a fold');
       const doc = got.doc;
       const hostile = (s) => s === '' || s.includes('<') || s.includes('javascript:');
       for (const r of doc.rows) for (const k of ['authors', 'subject', 'snip']) if (!hostile(r[k])) fails.push(r.thread + ' ' + k + ' is not hostile');

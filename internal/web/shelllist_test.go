@@ -294,7 +294,7 @@ func TestShellTextOnly(t *testing.T) {
 	// Nothing draws the fold (docs/inbox.md, 6): its authors are only
 	// validated, and of Later's entry the controls read the count and more.
 	if strings.Count(src, "f.authors") != 1 || strings.Count(src, "f.href") != 1 || strings.Contains(src, "data-fold") ||
-		!strings.Contains(src, "return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: false };") {
+		!strings.Contains(src, "return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: doc.fold.some(function (x) { return x.more; }) };") {
 		t.Error("shell-list.js draws from the fold")
 	}
 	// A class is a literal, or a literal and the words of a row's flags.
@@ -643,9 +643,38 @@ func TestShellTransitions(t *testing.T) {
 			}
 		}
 	}
-	// Glass under a named ancestor has only that to blur.
-	if strings.Count(shell, "view-transition-name: ") != 8 || regexp.MustCompile(`#controls \{[^}]*view-transition-name`).MatchString(shell) {
-		t.Error("the floating controls aren't named each for itself")
+	// Each surface is named for itself, once: two elements with one name
+	// abort the transition, and glass under a named ancestor has only that
+	// to blur. The capsule is views on both, whichever page draws it.
+	names := func(name, css string) map[string]string {
+		got := map[string]string{}
+		for _, r := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+			for _, n := range regexp.MustCompile(`view-transition-name: ([a-z-]+);`).FindAllStringSubmatch(r[2], -1) {
+				sel := strings.TrimSpace(r[1])
+				if _, dup := got[sel]; dup {
+					t.Errorf("%s names %s twice", name, sel)
+				}
+				got[sel] = n[1]
+			}
+		}
+		seen := map[string]string{}
+		for sel, n := range got {
+			if was, dup := seen[n]; dup && n != "none" {
+				t.Errorf("%s gives %s to %s and %s", name, n, was, sel)
+			}
+			seen[n] = sel
+		}
+		return got
+	}
+	wantShell := map[string]string{":root": "none", ":root[data-phone] main": "page", ":root[data-phone] #mini": "bar", ":root[data-phone] #to-find": "strip",
+		":root[data-phone] #piles": "views", ":root[data-phone] #resync": "resync", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast"}
+	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root[data-phone] #panes > main:only-of-type": "page", ":root[data-phone] #bar": "bar",
+		":root[data-phone] #strip": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #write": "compose", ":root[data-phone] #piles": "views"}
+	if got := names("shell.css", shell); !maps.Equal(got, wantShell) {
+		t.Errorf("shell.css names %v, want %v", got, wantShell)
+	}
+	if got := names("app.css", app); !maps.Equal(got, wantApp) {
+		t.Errorf("app.css names %v, want %v", got, wantApp)
 	}
 }
 
@@ -660,13 +689,18 @@ func TestShellControls(t *testing.T) {
 	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
 	glass := "  background: var(--glass);\n  -webkit-backdrop-filter: var(--blur);\n  backdrop-filter: var(--blur);\n"
 	// The capsule (docs/inbox.md, 6) is one surface: its glass is the
-	// round buttons' rule, and its two halves have no ground of their own.
+	// round buttons' rule, and its two halves have no ground of their own
+	// (background: none, in their one rule and nowhere else). No later
+	// rule touches a control's ground.
 	var grounds, sels []string
-	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|piles|to-views|to-later|to-find|resync)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
-		body := strings.ReplaceAll(r[2], "  background: none;\n", "")
+	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|piles|to-views|to-later|to-find|resync|to-compose)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		sel, body := strings.TrimSpace(r[1]), r[2]
+		if sel == "body[data-phone] #piles > :is(button, a)" && strings.Count(body, "  background: none;\n") == 1 {
+			body = strings.Replace(body, "  background: none;\n", "", 1)
+		}
 		if strings.Contains(body, "background") || strings.Contains(body, "backdrop-filter") || strings.Contains(body, "box-shadow") {
 			grounds = append(grounds, r[2])
-			sels = append(sels, strings.TrimSpace(r[1]))
+			sels = append(sels, sel)
 		}
 	}
 	if len(grounds) != 1 || !strings.Contains(grounds[0], glass) || !strings.Contains(grounds[0], "  box-shadow: var(--float-shadow);\n") || strings.Contains(css, "!important") {
@@ -674,6 +708,31 @@ func TestShellControls(t *testing.T) {
 	}
 	if !slices.Equal(sels, []string{"body[data-phone] #controls > :is(#piles, button)"}) {
 		t.Errorf("the glass is on %q", sels)
+	}
+	// app.css's capsule is the same: its own glass, its halves none.
+	ab, err := webStatic("app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(ab), "")
+	grounds, sels = nil, nil
+	for _, r := range regexp.MustCompile(`([^{}]*#(?:piles|to-views|to-later|to-home|later-n)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(app, -1) {
+		sel, body := strings.TrimSpace(r[1]), r[2]
+		if sel == "body[data-phone] #piles > :is(button, a)" && strings.Count(body, "  background: none;\n") == 1 {
+			body = strings.Replace(body, "  background: none;\n", "", 1)
+		}
+		if strings.Contains(body, "background") || strings.Contains(body, "backdrop-filter") || strings.Contains(body, "box-shadow") {
+			grounds = append(grounds, r[2])
+			sels = append(sels, sel)
+		}
+	}
+	if len(grounds) != 1 || !strings.Contains(grounds[0], glass) || !strings.Contains(grounds[0], "  box-shadow: var(--float-shadow);\n") || !slices.Equal(sels, []string{"body[data-phone] #piles"}) {
+		t.Errorf("app.css's capsule's ground is on %q: %q", sels, grounds)
+	}
+	// The row's question (shell.css's container query) is asked in
+	// --control's own number: a query can't read a property.
+	if !strings.Contains(css, "--control: 48px;") || !strings.Contains(css, "@container controls (width < 48px) {") {
+		t.Error("the row's container query and --control disagree")
 	}
 }
 

@@ -209,8 +209,31 @@ body[data-phone] #controls #to-compose { right: calc(16px + env(safe-area-inset-
    --l3 when empty. One width, sized for 999+ at the type's size, whatever
    the count says; with no sections there is no Later and it is the views
    alone. Each half a target of its own. */
-body[data-phone] { --piles: calc(var(--control) + 50px + 2.5 * var(--t-body)); }
+body[data-phone] { --piles-whole: calc(var(--control) + 50px + 2.5 * var(--t-body)); --piles: var(--piles-whole); }
 body[data-phone]:not(:has(main[data-sections])) { --piles: var(--control); }
+/* Where the row can't hold the whole capsule beside a search of at least
+   a control, at this Text Size and between these insets, the capsule
+   gives up its number first: Later is its clock alone, still in the
+   accent and still named with its count, and the capsule its two
+   targets. #controls is the question: a container lying along the
+   screen's foot whose content box is the room search would have beside
+   the whole capsule, so the answer follows the real width and type, and
+   the controls in it sit where they would without it. A query can't
+   read a property: 48px is --control. */
+body[data-phone] #controls {
+  position: fixed;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0;
+  padding: 0 calc(36px + 2 * var(--control) + env(safe-area-inset-right)) 0 calc(26px + var(--piles-whole) + env(safe-area-inset-left));
+  container: controls / inline-size;
+}
+@container controls (width < 48px) {
+  body[data-phone] main[data-sections] ~ #controls > * { --piles: calc(2 * var(--control)); }
+  body[data-phone] #later-n { display: none; }
+}
 body[data-phone]:not(:has(main[data-sections])) #to-later { display: none; }
 body[data-phone] #controls #piles { left: calc(16px + env(safe-area-inset-left)); justify-content: flex-start; width: var(--piles); }
 body[data-phone] #piles > :is(button, a) {

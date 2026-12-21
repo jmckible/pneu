@@ -5976,6 +5976,11 @@ test('the capsule says Later\'s count from the snapshot the rows came from: capp
     ['999', laterOf((f) => { f.count = '999'; f.more = false; }), '999 | Later, 999 threads | , threads 999', true],
     ['past 999', laterOf((f) => { f.count = '1,000'; f.more = false; }), '999+ | Later, 1000 threads | , threads 1000', true],
     ['empty: Noise alone', laterOf((f, d) => { d.fold = [d.fold[1]]; }), EMPTY_LATER, true],
+    // An entry's more is the inbox's: Noise's past the bound says Later
+    // may hold some, as the online pages' 0+ does.
+    ['0+: Noise alone, past the bound', laterOf((f, d) => { d.fold = [{ ...d.fold[1], more: true }]; }), '0+ | Later, 0+ threads | , threads 0+', true],
+    // With neither entry the snapshot can't say whether it was past the
+    // bound: no count.
     ['empty: no fold', laterOf((f, d) => { d.fold = []; }), EMPTY_LATER, true],
     ['no sections', goodText((d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; r.attn = ''; r.by = ''; r.msg = ''; r.why = null; }); }), EMPTY_LATER, false],
   ]) {
@@ -6039,9 +6044,25 @@ test('a mark made here leaves Later\'s count as the snapshot said it until the n
   const st = acting();
   const L = await launched(st);
   const was = L.later();
+  assert.equal(was, '999+ | Later, 1234+ threads | , threads 1234+');
+  // The server's Later moves with the write, and its snapshot is held,
+  // so the mark lies over the rows the whole time.
+  st.change((d) => { d.fold[0].count = '34'; d.fold[0].more = false; });
+  const snap = holdFetch(st, '/phone/snapshot');
+  const asked = () => L.fetches.filter((f) => f.url === '/phone/snapshot').length;
+  const before = asked();
   await L.act(BUILD, 'Archive');
-  await advance(st, 1000);
-  assert.equal(L.later(), was);
+  let at = 0;
+  for (const ms of [200, 300, 500, 1000]) {
+    await advance(st, ms);
+    at += ms;
+    assert.deepEqual([L.subjects().includes(BUILD), L.later()], [false, was], 'marked, at ' + at);
+  }
+  assert.equal(asked(), before + 1, 'the check-in after the write asked for the snapshot');
+  // Adopted: the mark ends and the count is the new snapshot's.
+  await snap.go();
+  await advance(st, 100);
+  assert.deepEqual([L.subjects().includes(BUILD), L.later()], [false, '34 | Later, 34 threads | , threads 34']);
 });
 
 test('the capsule\'s Later leaves as a view of the sheet does: through move, after the write out, and says so with no connection', async () => {

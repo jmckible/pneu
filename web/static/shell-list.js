@@ -508,12 +508,14 @@ var pneuList = (function () {
   // later is Later's count from doc's fold, as the controls say it
   // (docs/inbox.md, 6 "The phone"): {n, more}, n 0 when Later holds
   // nothing; null with no doc or no sections, where there is no Later. Of
-  // the fold only Later's count and more are read: nothing draws its
-  // authors.
+  // the fold only Later's count and the entries' more are read: nothing
+  // draws its authors. Every entry's more is the inbox's, past the
+  // snapshot's bound, so with no Later entry Noise's more still says
+  // Later may hold some (0+, as the online pages say).
   function later(doc) {
     if (!doc || !doc.sections) return null;
     var f = doc.fold.filter(function (x) { return x.view === 'later'; })[0];
-    return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: false };
+    return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: doc.fold.some(function (x) { return x.more; }) };
   }
 
   // laterItems is the views sheet's Later count, words for whoever can't

@@ -117,7 +117,9 @@ func TestHarnessThreadPage(t *testing.T) {
 	if err := pages["thread"].ExecuteTemplate(&tb, "base", data); err != nil {
 		t.Fatal(err)
 	}
-	list.Origin, list.Phone = data.Origin, true
+	// The phone's Inbox with attention on, so it has the capsule, and
+	// Later's count as the last status said it (page-phone-later-count).
+	list.Origin, list.Phone, list.Attention, list.LaterThreads = data.Origin, true, true, 7
 	list.Rows[0].Class, list.Rows[1].Class = "row unread", "row flagged"
 	var plb bytes.Buffer
 	if err := pages["list"].ExecuteTemplate(&plb, "base", list); err != nil {
