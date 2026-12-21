@@ -164,8 +164,8 @@ Gmail ◀── Gmail API ──▶ lieer       the only piece that talks to Goo
   which asks Google only *when* to sync.
 - **notmuch** (Arch repo) indexes each account's maildir into its own
   database.
-- **pneu** (this repo) is a single Go binary with no third-party
-  dependencies. It serves the mail UI on loopback at `pneu.localhost:7317`,
+- **pneu** (this repo) is a single Go binary with four small third-party
+  Go modules, pinned and listed in [Audit](#audit) item 1. It serves the mail UI on loopback at `pneu.localhost:7317`,
   runs lieer on a timer, and opens as an app window in your default
   Chromium-family browser.
 - An **Omarchy bar widget**, a **theme hook** and a **desktop entry**, all in
@@ -192,8 +192,26 @@ Each claim is followed by how to check it, and when: *before step 1* needs
 only what Omarchy ships; *after step 1* needs Go. All paths are relative to
 the repo root.
 
-1. **No third-party Go code.** *Before step 1:* `go.mod` has no `require`
-   block. *After step 1:* `go list -m all` prints only this module.
+1. **Third-party Go code is four modules, pinned.** *Before step 1:*
+   `go.mod`'s `require` names only these, and `go.sum` pins each one's
+   hash, which `go build` checks on every build (and, on a first download,
+   against Go's checksum database, `sum.golang.org`):
+   - `golang.org/x/oauth2` (the Go team): Google's consent and token
+     refresh for Instant mail and Sender photos, through
+     `internal/google`'s own client (item 14);
+   - `golang.org/x/net` (the Go team): its HTML tokenizer, which finds a
+     new message's remote images for the prefetch pass
+     (docs/trackers.md, step 4);
+   - `github.com/tdewolff/parse/v2` (Taco de Wolff): its CSS tokenizer,
+     for the same pass's `url(…)`;
+   - `mvdan.cc/xurls/v2` (Daniel Martí): finds the links in plain-text
+     mail.
+
+   AGENTS.md's "Dependencies" rule is what a module meets to be here.
+   *After step 1:* `go version -m ~/.local/bin/pneu` lists the modules
+   compiled in, as `dep` lines: exactly these. (`go list -m all` lists
+   more: modules their own tests and commands use, which are never
+   built.)
 2. **The pneu binary connects to nothing but what's listed here.**
    *Before step 1:* search the non-test Go files for clients and dialers:
    `grep -rnE 'http\.(Get|Post|Head|NewRequest\w*|Client|DefaultClient)\b|net\.Dial|tls\.Dial|DialContext' --include='*.go' cmd internal web | grep -v _test.go | grep -v internal/testmail`
@@ -225,10 +243,23 @@ the repo root.
 
    A wider search also finds `https://mail.google.com/…` in
    `internal/web/mail.go`: a link the app renders, never fetched.
+   That search covers pneu's own code. The modules in item 1 connect to
+   nothing of their own: x/oauth2 sends only through the client
+   `internal/google` hands it, and the rest are tokenizers over strings
+   they're given. *After step 1,* the same search over the library
+   packages compiled in:
+   `for d in $(go list -deps -f '{{if .Module}}{{if ne .Module.Path "github.com/jmckible/pneu"}}{{.Dir}}{{end}}{{end}}' ./cmd/pneu); do grep -nHE 'http\.(Get|Post|Head|NewRequest\w*|Client|DefaultClient)\b|net\.Dial|tls\.Dial|DialContext' $d/*.go | grep -v _test.go; done`
+   finds only x/oauth2: its token and device requests, built on the
+   client a context carries, and its fallback to `http.DefaultClient`
+   when a context carries none, which pneu never leaves it
+   (`TestTokenCallsUseOwnClient` fails if it does).
+
    Everything else that goes to the internet is lieer's (`internal/gmi`
-   runs `gmi` as a subprocess); only when you run `pneu update`, a
-   `git fetch` of the remote recorded with `pneu source set`
-   (`internal/update`); and only for an account [sorted](#sorting-mail)
+   runs `gmi` as a subprocess); `go build` fetching item 1's modules from
+   `proxy.golang.org` when they aren't already cached (step 2, and
+   `pneu update`'s build after `go.mod` changes); only when you run
+   `pneu update`, a `git fetch` of the remote recorded with
+   `pneu source set` (`internal/update`); and only for an account [sorted](#sorting-mail)
    with `--model claude`, the `claude` CLI, which
    `internal/attention/model` runs as a subprocess under the CLI's own
    login.

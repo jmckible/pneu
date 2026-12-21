@@ -253,8 +253,10 @@ mkdir -p "$SANDBOX"/{home,bin,stubs,run,units,tmp}
 : >"$SANDBOX/stubs.log"
 
 # Tools, built outside: the namespace has no network, and GOCACHE is the
-# real one either way.
-(cd "$REPO" && go build -o "$SANDBOX/bin/gmi" ./internal/testmail/cmd/stubgmi &&
+# real one either way. go.mod's modules are fetched here too, for the same
+# reason: inside, GOPROXY is off and the build reads only GOMODCACHE.
+(cd "$REPO" && go mod download &&
+	go build -o "$SANDBOX/bin/gmi" ./internal/testmail/cmd/stubgmi &&
 	go build -o "$SANDBOX/bin/rehearse" ./internal/testmail/cmd/rehearse)
 
 H=$SANDBOX/home
@@ -267,7 +269,7 @@ cp ~/.local/state/omarchy/current/theme/colors.toml "$H/.local/state/omarchy/cur
 cat >"$SANDBOX/env.sh" <<EOF
 export HOME='$H' USER='$USER' LOGNAME='$USER' SHELL=/bin/bash LANG='${LANG:-C.UTF-8}' TERM='${TERM:-xterm}'
 export PATH='$SANDBOX/stubs:$SANDBOX/bin:$H/.local/bin:/usr/local/bin:/usr/bin:/bin'
-export GOCACHE='$(go env GOCACHE)' GOMODCACHE='$(go env GOMODCACHE)' GOTOOLCHAIN=local
+export GOCACHE='$(go env GOCACHE)' GOMODCACHE='$(go env GOMODCACHE)' GOTOOLCHAIN=local GOPROXY=off
 export XDG_RUNTIME_DIR='$SANDBOX/run' TMPDIR='$SANDBOX/tmp'
 export REHEARSE_SANDBOX='$SANDBOX' REPO='$REPO' REHEARSE_PORT='$PORT'
 export ACCT='$ACCT' ADDRESS='$ADDRESS' FULLNAME='Rehearsal User' OTHER_ADDRESS=''
