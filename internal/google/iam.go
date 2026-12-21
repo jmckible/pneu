@@ -4,13 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // PolicyAttempts bounds GrantPublisher's read-modify-write: the first try
@@ -66,19 +68,43 @@ type member struct {
 	raw json.RawMessage
 }
 
-// readMembers reads one object as its keys and raw values in order,
-// refusing a duplicate key (it couldn't be round-tripped faithfully).
-func readMembers(dec *json.Decoder) ([]member, error) {
+// readMembers reads one object as its keys and raw values in order. The
+// decoder refuses a duplicate key at any depth (it couldn't be
+// round-tripped faithfully).
+func readMembers(dec *jsontext.Decoder) ([]member, error) {
+	if t, err := dec.ReadToken(); err != nil || t.Kind() != '{' {
+		return nil, errPolicy
+	}
 	var ms []member
-	err := strictjson.Object(dec, func(key string) error {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return err
+	for dec.PeekKind() != '}' {
+		k, err := dec.ReadToken()
+		if err != nil || k.Kind() != '"' {
+			return nil, errPolicy
 		}
-		ms = append(ms, member{key, raw})
-		return nil
-	})
-	return ms, err
+		key := k.String()
+		v, err := dec.ReadValue()
+		if err != nil {
+			return nil, err
+		}
+		ms = append(ms, member{key, json.RawMessage(slices.Clone(v))})
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, err
+	}
+	return ms, nil
+}
+
+// readObject reads b as exactly one object through readMembers.
+func readObject(b []byte) ([]member, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(b))
+	ms, err := readMembers(dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
+		return nil, errPolicy // something after the object
+	}
+	return ms, nil
 }
 
 func writeMembers(buf *bytes.Buffer, ms []member) error {
@@ -114,19 +140,14 @@ var errPolicy = errors.New("google: IAM policy can't be preserved")
 // condition below version 3), no etag, or a binding whose role or members
 // it can't read.
 func addPublisher(policy []byte) (next []byte, add bool, err error) {
-	dec := json.NewDecoder(bytes.NewReader(policy))
-	top, err := readMembers(dec)
+	top, err := readObject(policy)
 	if err != nil {
 		return nil, false, errPolicy
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, false, errPolicy // something after the object
-	}
 	version := uint64(1)
 	if i, ok := find(top, "version"); ok {
-		d := json.NewDecoder(bytes.NewReader(top[i].raw))
-		v, err := strictjson.Uint(d, 3)
-		if err != nil || (v != 0 && v != 1 && v != 3) {
+		var v uint64
+		if jsonv2.Unmarshal(top[i].raw, &v, jsonopt.NoNull) != nil || (v != 0 && v != 1 && v != 3) {
 			return nil, false, errPolicy
 		}
 		version = max(v, 1)
@@ -135,7 +156,7 @@ func addPublisher(policy []byte) (next []byte, add bool, err error) {
 		return nil, false, errPolicy
 	} else {
 		var etag string
-		if json.Unmarshal(top[i].raw, &etag) != nil || !printable(etag, 256) {
+		if jsonv2.Unmarshal(top[i].raw, &etag) != nil || !printable(etag, 256) {
 			return nil, false, errPolicy
 		}
 	}
@@ -148,28 +169,27 @@ func addPublisher(policy []byte) (next []byte, add bool, err error) {
 	var bindings []binding
 	bi, hasBindings := find(top, "bindings")
 	if hasBindings {
-		d := json.NewDecoder(bytes.NewReader(top[bi].raw))
-		err := strictjson.Array(d, 1500, func(int) error {
-			ms, err := readMembers(d)
+		var raws []jsontext.Value
+		if jsonv2.Unmarshal(top[bi].raw, &raws, jsonopt.NoNull) != nil || len(raws) > 1500 {
+			return nil, false, errPolicy
+		}
+		for _, raw := range raws {
+			ms, err := readObject(raw)
 			if err != nil {
-				return err
+				return nil, false, errPolicy
 			}
 			b := binding{ms: ms}
 			ri, ok := find(ms, "role")
-			if !ok || json.Unmarshal(ms[ri].raw, &b.role) != nil || b.role == "" {
-				return errPolicy
+			if !ok || jsonv2.Unmarshal(ms[ri].raw, &b.role) != nil || b.role == "" {
+				return nil, false, errPolicy
 			}
-			if mi, ok := find(ms, "members"); ok {
-				if err := json.Unmarshal(ms[mi].raw, &b.members); err != nil {
-					return errPolicy
-				}
+			// A null, or a null member, reads as encoding/json always read
+			// it: no members, or "".
+			if mi, ok := find(ms, "members"); ok && jsonv2.Unmarshal(ms[mi].raw, &b.members) != nil {
+				return nil, false, errPolicy
 			}
 			_, b.conditional = find(ms, "condition")
 			bindings = append(bindings, b)
-			return nil
-		})
-		if err != nil {
-			return nil, false, errPolicy
 		}
 	}
 	target := -1

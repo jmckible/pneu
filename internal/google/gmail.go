@@ -3,10 +3,11 @@ package google
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"net/http"
 	"time"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // Profile is the mailbox's address (users.getProfile), which must be the
@@ -20,19 +21,13 @@ func (a *API) Profile(ctx context.Context, access string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var addr string
-	err = strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		if key != "emailAddress" {
-			return strictjson.Skip(dec)
-		}
-		var err error
-		addr, err = strictjson.String(dec, 254)
-		return err
-	})
-	if err != nil || !ValidAddress(addr) {
+	var p struct {
+		Address string `json:"emailAddress"`
+	}
+	if jsonv2.Unmarshal(b, &p, jsonopt.NoNull) != nil || !ValidAddress(p.Address) {
 		return "", fail(OpProfile, CodeUnknown)
 	}
-	return addr, nil
+	return p.Address, nil
 }
 
 // maxExpiryDigits bounds a watch's expiration: epoch milliseconds before
@@ -57,19 +52,13 @@ func (a *API) Watch(ctx context.Context, access, project, topic string) (time.Ti
 	if err != nil {
 		return time.Time{}, err
 	}
-	var exp string
-	err = strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		if key != "expiration" {
-			return strictjson.Skip(dec) // historyId: never decoded
-		}
-		var err error
-		exp, err = strictjson.String(dec, 32)
-		return err
-	})
-	if err != nil {
+	var w struct {
+		Expiration string `json:"expiration"` // historyId: never decoded
+	}
+	if jsonv2.Unmarshal(b, &w, jsonopt.NoNull) != nil {
 		return time.Time{}, fail(OpWatch, CodeUnknown)
 	}
-	ms, ok := parseMillis(exp)
+	ms, ok := parseMillis(w.Expiration)
 	if !ok {
 		return time.Time{}, fail(OpWatch, CodeUnknown)
 	}

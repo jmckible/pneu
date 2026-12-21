@@ -6,7 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"math"
@@ -18,7 +19,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // Credentials are the push project's own OAuth client (D1), from the
@@ -358,7 +359,7 @@ func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	case len(b) > MaxBody:
 		return nil, errShape
 	case resp.StatusCode >= 200 && resp.StatusCode <= 299 &&
-		strictjson.Whole(b, func(dec *json.Decoder, _ string) error { return strictjson.Skip(dec) }) != nil:
+		!jsontext.Value(b).IsValid() || jsontext.Value(b).Kind() != '{':
 		return nil, errShape
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(b))
@@ -467,40 +468,35 @@ func checkIDToken(raw, clientID, nonce, sub string, now time.Time) (Identity, er
 	if err != nil {
 		return Identity{}, errShape
 	}
-	var (
-		iss, azp, gotNonce string
-		id                 Identity
-		aud                []string
-		exp                uint64
-		verified, hasExp   bool
-	)
-	err = strictjson.Whole(payload, func(dec *json.Decoder, key string) error {
-		var err error
-		switch key {
-		case "iss":
-			iss, err = strictjson.String(dec, 64)
-		case "azp":
-			azp, err = strictjson.String(dec, 256)
-		case "aud":
-			aud, err = readAud(dec)
-		case "sub":
-			id.Sub, err = strictjson.String(dec, 255)
-		case "email":
-			id.Email, err = strictjson.String(dec, 254)
-		case "email_verified":
-			verified, err = readVerified(dec)
-		case "nonce":
-			gotNonce, err = strictjson.String(dec, 256)
-		case "exp":
-			exp, err = strictjson.Uint(dec, 1<<40)
-			hasExp = true
-		default:
-			return strictjson.Skip(dec)
-		}
-		return err
-	})
+	var c struct {
+		Iss      string         `json:"iss"`
+		Azp      string         `json:"azp"`
+		Aud      jsontext.Value `json:"aud"`
+		Sub      string         `json:"sub"`
+		Email    string         `json:"email"`
+		Verified jsontext.Value `json:"email_verified"`
+		Nonce    string         `json:"nonce"`
+		Exp      *uint64        `json:"exp"`
+	}
+	err = json.Unmarshal(payload, &c, jsonopt.NoNull)
+	if err != nil || len(c.Iss) > 64 || len(c.Azp) > 256 || len(c.Sub) > 255 || len(c.Email) > 254 ||
+		len(c.Nonce) > 256 || (c.Exp != nil && *c.Exp > 1<<40) {
+		return Identity{}, errShape
+	}
+	aud, err := readAud(c.Aud)
 	if err != nil {
 		return Identity{}, errShape
+	}
+	verified, err := readVerified(c.Verified)
+	if err != nil {
+		return Identity{}, errShape
+	}
+	iss, azp, gotNonce := c.Iss, c.Azp, c.Nonce
+	id := Identity{Sub: c.Sub, Email: c.Email}
+	hasExp := c.Exp != nil
+	var exp uint64
+	if hasExp {
+		exp = *c.Exp
 	}
 	switch {
 	case iss != "https://accounts.google.com" && iss != "accounts.google.com":
@@ -530,33 +526,32 @@ func checkIDToken(raw, clientID, nonce, sub string, now time.Time) (Identity, er
 }
 
 // readAud reads aud: a string, or an array of strings (OIDC allows both).
-func readAud(dec *json.Decoder) ([]string, error) {
-	var raw json.RawMessage
-	if err := dec.Decode(&raw); err != nil {
-		return nil, err
+func readAud(raw jsontext.Value) ([]string, error) {
+	if raw == nil {
+		return nil, nil
 	}
 	var one string
-	if json.Unmarshal(raw, &one) == nil {
+	if json.Unmarshal(raw, &one, jsonopt.NoNull) == nil {
 		return []string{one}, nil
 	}
 	var many []string
-	if err := json.Unmarshal(raw, &many); err != nil || len(many) > 8 {
+	if err := json.Unmarshal(raw, &many, jsonopt.NoNull); err != nil || len(many) > 8 {
 		return nil, errShape
 	}
 	return many, nil
 }
 
 // readVerified reads email_verified: a boolean, or Google's older "true".
-func readVerified(dec *json.Decoder) (bool, error) {
-	t, err := dec.Token()
-	if err != nil {
-		return false, err
-	}
-	switch v := t.(type) {
-	case bool:
+func readVerified(raw jsontext.Value) (bool, error) {
+	var v bool
+	var s string
+	switch {
+	case raw == nil:
+		return false, nil
+	case json.Unmarshal(raw, &v, jsonopt.NoNull) == nil:
 		return v, nil
-	case string:
-		return v == "true", nil
+	case json.Unmarshal(raw, &s, jsonopt.NoNull) == nil:
+		return s == "true", nil
 	}
 	return false, errShape
 }

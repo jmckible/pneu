@@ -2,14 +2,15 @@ package google
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // The People lists' bounds (docs/contacts.md C3).
@@ -201,140 +202,117 @@ func (a *API) people(ctx context.Context, access string, l list, budget *Budget)
 	return nil, fail(l.op, CodeUnknown)
 }
 
+// The wire shapes of a list page, by the fields asked for; every other
+// field (etag, verified, sourcePrimary, nextSyncToken, totalPeople,
+// totalItems, totalSize and the rest) is skipped.
+type (
+	wireMeta struct {
+		Primary bool `json:"primary"`
+		Source  struct {
+			Type string `json:"type"` // id, etag, updateTime, profileMetadata: skipped
+		} `json:"source"`
+	}
+	wirePerson struct {
+		Resource string `json:"resourceName"`
+		Names    []struct {
+			Display string   `json:"displayName"`
+			Meta    wireMeta `json:"metadata"`
+		} `json:"names"`
+		Emails []struct {
+			Value string   `json:"value"`
+			Meta  wireMeta `json:"metadata"`
+		} `json:"emailAddresses"`
+		Photos []struct {
+			URL     string   `json:"url"`
+			Default bool     `json:"default"`
+			Meta    wireMeta `json:"metadata"`
+		} `json:"photos"`
+	}
+	wirePage struct {
+		Connections   jsontext.Value `json:"connections"`
+		OtherContacts jsontext.Value `json:"otherContacts"`
+		Next          string         `json:"nextPageToken"`
+	}
+)
+
 // parsePage reads one list page: the people with an address, the next
 // page's token ("" for the last), and how many people it held, at most
 // room.
 func parsePage(b []byte, l list, room int) (people []Person, next string, n int, err error) {
-	err = strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		switch key {
-		case l.items:
-			return strictjson.Array(dec, -1, func(int) error {
-				if n >= room {
-					return errTooMany
-				}
-				n++
-				p, err := parsePerson(dec, l.resource)
-				if err == nil && len(p.Emails) > 0 {
-					people = append(people, p)
-				}
-				return err
-			})
-		case "nextPageToken":
-			var err error
-			next, err = strictjson.String(dec, maxToken)
-			if err == nil && next != "" && !printable(next, maxToken) {
-				err = errShape
-			}
-			return err
-		}
-		return strictjson.Skip(dec) // nextSyncToken, totalPeople, totalItems, totalSize
-	})
-	return people, next, n, err
-}
-
-func parsePerson(dec *json.Decoder, resource *regexp.Regexp) (Person, error) {
-	var p Person
-	err := strictjson.Object(dec, func(key string) error {
-		switch key {
-		case "resourceName":
-			r, err := strictjson.String(dec, 512)
-			if err == nil && !resource.MatchString(r) {
-				err = errShape
-			}
-			p.Resource = r
-			return err
-		case "names":
-			return strictjson.Array(dec, -1, func(int) error {
-				var n Name
-				err := strictjson.Object(dec, func(key string) error {
-					switch key {
-					case "displayName":
-						return text(dec, &n.Display)
-					case "metadata":
-						return parseMeta(dec, &n.Meta)
-					}
-					return strictjson.Skip(dec)
-				})
-				if err == nil && keep(n.Display, maxName) && len(p.Names) < maxKept {
-					p.Names = append(p.Names, n)
-				}
-				return err
-			})
-		case "emailAddresses":
-			return strictjson.Array(dec, -1, func(int) error {
-				var e Email
-				err := strictjson.Object(dec, func(key string) error {
-					switch key {
-					case "value":
-						return text(dec, &e.Value)
-					case "metadata":
-						return parseMeta(dec, &e.Meta)
-					}
-					return strictjson.Skip(dec)
-				})
-				if err == nil && keep(e.Value, maxAddress) && len(p.Emails) < MaxAddresses {
-					p.Emails = append(p.Emails, e)
-				}
-				return err
-			})
-		case "photos":
-			return strictjson.Array(dec, -1, func(int) error {
-				var ph Photo
-				err := strictjson.Object(dec, func(key string) error {
-					switch key {
-					case "url":
-						return text(dec, &ph.URL)
-					case "default":
-						var err error
-						ph.Default, err = strictjson.Bool(dec)
-						return err
-					case "metadata":
-						return parseMeta(dec, &ph.Meta)
-					}
-					return strictjson.Skip(dec)
-				})
-				if err == nil && printable(ph.URL, maxPhotoURL) && len(p.Photos) < maxKept {
-					p.Photos = append(p.Photos, ph)
-				}
-				return err
-			})
-		}
-		return strictjson.Skip(dec) // etag, metadata and the fields not asked for
-	})
-	if err == nil && p.Resource == "" {
-		err = errShape
+	var page wirePage
+	if err := json.Unmarshal(b, &page, jsonopt.NoNull); err != nil {
+		return nil, "", 0, err
 	}
-	return p, err
-}
-
-// parseMeta reads a field's metadata: primary and source.type.
-func parseMeta(dec *json.Decoder, m *Meta) error {
-	return strictjson.Object(dec, func(key string) error {
-		switch key {
-		case "primary":
-			var err error
-			m.Primary, err = strictjson.Bool(dec)
-			return err
-		case "source":
-			return strictjson.Object(dec, func(key string) error {
-				if key != "type" {
-					return strictjson.Skip(dec) // id, etag, updateTime, profileMetadata
-				}
-				s, err := strictjson.String(dec, 64)
-				m.Source = sourceOf(s)
-				return err
-			})
+	if page.Next != "" && !printable(page.Next, maxToken) {
+		return nil, "", 0, errShape
+	}
+	items := page.Connections
+	if l.items == "otherContacts" {
+		items = page.OtherContacts
+	}
+	var wire []wirePerson
+	if items != nil {
+		if err := json.Unmarshal(items, &wire, jsonopt.NoNull); err != nil {
+			return nil, "", 0, err
 		}
-		return strictjson.Skip(dec) // verified, sourcePrimary
-	})
+	}
+	if len(wire) > room {
+		return nil, "", 0, errTooMany
+	}
+	for _, w := range wire {
+		p, err := person(w, l.resource)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		if len(p.Emails) > 0 {
+			people = append(people, p)
+		}
+	}
+	return people, page.Next, len(wire), nil
 }
 
-// text reads a string value; its length is bounded by the page's cap,
-// and keep decides whether it's kept.
-func text(dec *json.Decoder, dst *string) error {
-	s, err := strictjson.String(dec, MaxPage)
-	*dst = s
-	return err
+// person keeps what a list reads of w.
+func person(w wirePerson, resource *regexp.Regexp) (Person, error) {
+	if !resource.MatchString(w.Resource) {
+		return Person{}, errShape
+	}
+	p := Person{Resource: w.Resource}
+	for _, n := range w.Names {
+		meta, err := keepMeta(n.Meta)
+		if err != nil {
+			return Person{}, err
+		}
+		if keep(n.Display, maxName) && len(p.Names) < maxKept {
+			p.Names = append(p.Names, Name{n.Display, meta})
+		}
+	}
+	for _, e := range w.Emails {
+		meta, err := keepMeta(e.Meta)
+		if err != nil {
+			return Person{}, err
+		}
+		if keep(e.Value, maxAddress) && len(p.Emails) < MaxAddresses {
+			p.Emails = append(p.Emails, Email{e.Value, meta})
+		}
+	}
+	for _, ph := range w.Photos {
+		meta, err := keepMeta(ph.Meta)
+		if err != nil {
+			return Person{}, err
+		}
+		if printable(ph.URL, maxPhotoURL) && len(p.Photos) < maxKept {
+			p.Photos = append(p.Photos, Photo{ph.URL, ph.Default, meta})
+		}
+	}
+	return p, nil
+}
+
+// keepMeta keeps a field's metadata: primary and source.type.
+func keepMeta(m wireMeta) (Meta, error) {
+	if len(m.Source.Type) > 64 {
+		return Meta{}, errShape
+	}
+	return Meta{m.Primary, sourceOf(m.Source.Type)}, nil
 }
 
 // keep: s is 1..max bytes with no control character.

@@ -3,11 +3,13 @@ package google
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/url"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 func topicPath(project, topic string) string { return "/v1/projects/" + project + "/topics/" + topic }
@@ -69,16 +71,10 @@ func (a *API) EnsureTopic(ctx context.Context, access, project, topic string) (c
 
 // namesItself reports whether a resource's answer has name want.
 func namesItself(b []byte, want string) bool {
-	var name string
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		if key != "name" {
-			return strictjson.Skip(dec)
-		}
-		var err error
-		name, err = strictjson.String(dec, 512)
-		return err
-	})
-	return err == nil && name == want
+	var r struct {
+		Name string `json:"name"`
+	}
+	return jsonv2.Unmarshal(b, &r, jsonopt.NoNull) == nil && r.Name == want
 }
 
 // The subscription D4 provisions.
@@ -182,106 +178,80 @@ func wrapShape(op Op, err error) error {
 
 // compareSubscription holds a subscription resource to D4's shape.
 func compareSubscription(b []byte, project, sub, topic, install string) error {
-	var (
-		name, gotTopic, retention, filter string
-		ack                               uint64
-		label                             string
-		hasLabel, hasExpiration, detached bool
-		mismatch                          string
-	)
-	miss := func(f string) {
-		if mismatch == "" {
-			mismatch = f
-		}
+	// An object field here must be absent or have nothing set in it.
+	type empty map[string]jsontext.Value
+	var r struct {
+		Name       string           `json:"name"`
+		Topic      string           `json:"topic"`
+		Push       empty            `json:"pushConfig"`
+		BigQuery   empty            `json:"bigqueryConfig"`
+		Storage    empty            `json:"cloudStorageConfig"`
+		Bigtable   empty            `json:"bigtableConfig"`
+		DeadLetter empty            `json:"deadLetterPolicy"`
+		Ack        uint64           `json:"ackDeadlineSeconds"`
+		Retention  string           `json:"messageRetentionDuration"`
+		Filter     string           `json:"filter"`
+		Detached   bool             `json:"detached"`
+		Transforms []jsontext.Value `json:"messageTransforms"`
+		Labels     empty            `json:"labels"`
+		Expiration empty            `json:"expirationPolicy"`
 	}
-	// emptyObject: absent, or an object with nothing set in it.
-	emptyObject := func(dec *json.Decoder, field string) error {
-		return strictjson.Object(dec, func(string) error {
-			miss(field)
-			return strictjson.Skip(dec)
-		})
-	}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		var err error
-		switch key {
-		case "name":
-			name, err = strictjson.String(dec, 512)
-		case "topic":
-			gotTopic, err = strictjson.String(dec, 512)
-		case "pushConfig":
-			err = emptyObject(dec, FieldPush)
-		case "bigqueryConfig":
-			err = emptyObject(dec, FieldBigQuery)
-		case "cloudStorageConfig":
-			err = emptyObject(dec, FieldStorage)
-		case "bigtableConfig":
-			err = emptyObject(dec, FieldBigtable)
-		case "deadLetterPolicy":
-			err = emptyObject(dec, FieldDeadLetter)
-		case "ackDeadlineSeconds":
-			ack, err = strictjson.Uint(dec, 1<<20)
-		case "messageRetentionDuration":
-			retention, err = strictjson.String(dec, 64)
-		case "filter":
-			filter, err = strictjson.String(dec, 1024)
-		case "detached":
-			detached, err = strictjson.Bool(dec)
-		case "messageTransforms":
-			err = strictjson.Array(dec, -1, func(int) error {
-				miss(FieldTransforms)
-				return strictjson.Skip(dec)
-			})
-		case "labels":
-			err = strictjson.Object(dec, func(k string) error {
-				if k != InstallLabel {
-					return strictjson.Skip(dec)
-				}
-				hasLabel = true
-				var err error
-				label, err = strictjson.String(dec, 63)
-				return err
-			})
-		case "expirationPolicy":
-			hasExpiration = true
-			err = strictjson.Object(dec, func(k string) error {
-				if k != "ttl" {
-					miss(FieldExpiration)
-					return strictjson.Skip(dec)
-				}
-				ttl, err := strictjson.String(dec, 64)
-				if ttl != "" {
-					miss(FieldExpiration)
-				}
-				return err
-			})
-		default:
-			return strictjson.Skip(dec)
-		}
-		return err
-	})
-	if err != nil {
+	if jsonv2.Unmarshal(b, &r, jsonopt.NoNull) != nil ||
+		len(r.Name) > 512 || len(r.Topic) > 512 || r.Ack > 1<<20 || len(r.Retention) > 64 || len(r.Filter) > 1024 {
 		return errShape
+	}
+	var label string
+	raw, hasLabel := r.Labels[InstallLabel]
+	if hasLabel && (jsonv2.Unmarshal(raw, &label, jsonopt.NoNull) != nil || len(label) > 63) {
+		return errShape
+	}
+	expiration := ""
+	for k, v := range r.Expiration {
+		var ttl string
+		if k == "ttl" && (jsonv2.Unmarshal(v, &ttl, jsonopt.NoNull) != nil || len(ttl) > 64) {
+			return errShape
+		}
+		if k != "ttl" || ttl != "" {
+			expiration = FieldExpiration
+		}
+	}
+	mismatch := ""
+	for _, f := range []struct {
+		set   bool
+		field string
+	}{
+		{len(r.Push) > 0, FieldPush},
+		{len(r.BigQuery) > 0, FieldBigQuery},
+		{len(r.Storage) > 0, FieldStorage},
+		{len(r.Bigtable) > 0, FieldBigtable},
+		{len(r.DeadLetter) > 0, FieldDeadLetter},
+		{len(r.Transforms) > 0, FieldTransforms},
+		{expiration != "", FieldExpiration},
+	} {
+		if f.set && mismatch == "" {
+			mismatch = f.field
+		}
 	}
 	switch {
 	case hasLabel && label != install:
 		return &MismatchError{Field: FieldLabel, OtherInstall: true}
-	case name != "projects/"+project+"/subscriptions/"+sub:
+	case r.Name != "projects/"+project+"/subscriptions/"+sub:
 		return &MismatchError{Field: FieldName}
-	case gotTopic != "projects/"+project+"/topics/"+topic:
+	case r.Topic != "projects/"+project+"/topics/"+topic:
 		return &MismatchError{Field: FieldTopic}
 	case !hasLabel:
 		return &MismatchError{Field: FieldLabel}
 	case mismatch != "":
 		return &MismatchError{Field: mismatch}
-	case ack != AckDeadlineSeconds:
+	case r.Ack != AckDeadlineSeconds:
 		return &MismatchError{Field: FieldAck}
-	case retention != MessageRetention:
+	case r.Retention != MessageRetention:
 		return &MismatchError{Field: FieldRetention}
-	case !hasExpiration:
+	case r.Expiration == nil:
 		return &MismatchError{Field: FieldExpiration}
-	case filter != "":
+	case r.Filter != "":
 		return &MismatchError{Field: FieldFilter}
-	case detached:
+	case r.Detached:
 		return &MismatchError{Field: FieldDetached}
 	}
 	return nil
@@ -307,33 +277,20 @@ func (a *API) Pull(ctx context.Context, access, project, sub string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
-	err = strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		if key != "receivedMessages" {
-			return strictjson.Skip(dec)
-		}
-		return strictjson.Array(dec, MaxMessages, func(int) error {
-			id := ""
-			err := strictjson.Object(dec, func(k string) error {
-				if k != "ackId" {
-					return strictjson.Skip(dec) // message, deliveryAttempt: never decoded
-				}
-				var err error
-				id, err = strictjson.String(dec, MaxAckID)
-				return err
-			})
-			if err != nil {
-				return err
-			}
-			if !printable(id, MaxAckID) {
-				return errShape
-			}
-			ids = append(ids, id)
-			return nil
-		})
-	})
-	if err != nil {
+	var r struct {
+		Received []struct {
+			AckID string `json:"ackId"` // message, deliveryAttempt: never decoded
+		} `json:"receivedMessages"`
+	}
+	if jsonv2.Unmarshal(b, &r, jsonopt.NoNull) != nil || len(r.Received) > MaxMessages {
 		return nil, fail(OpPull, CodeUnknown)
+	}
+	var ids []string
+	for _, m := range r.Received {
+		if !printable(m.AckID, MaxAckID) {
+			return nil, fail(OpPull, CodeUnknown)
+		}
+		ids = append(ids, m.AckID)
 	}
 	return ids, nil
 }
