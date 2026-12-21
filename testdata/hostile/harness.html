@@ -209,11 +209,17 @@ body { margin: 0; font: 13px monospace; }
     return LOAD === null || PHASES[name] === LOAD;
   };
 
+  // A throw that ends the page, with the check it was on (#results says,
+  // as each phase sets it) and its message, which WebKit's stack leaves
+  // out.
+  const thrown = (e) => 'on ' + out.textContent.slice(0, 200) + ': ' + String(e) + (e && e.stack ? ' ' + e.stack : '');
+
   // ?only=workers: the service worker checks alone, in a load of their
-  // own (run.sh's last: Chromium's second, one of WebKit's four). They wait on the engine's worker process, which
-  // Chromium's virtual time doesn't wait for, so that load runs in real
-  // time, its load event held by a frame run.sh's server answers only
-  // once the page asks it to (the results are written first).
+  // own (run.sh's last: Chromium's second, one of WebKit's four). They
+  // wait on the engine's worker process, which Chromium's virtual time
+  // doesn't wait for, so that load runs in real time, its load event
+  // held by a frame run.sh's server answers only once the page asks it
+  // to (the results are written first).
   if (params.get('only') === 'workers') {
     const hold = document.createElement('iframe');
     hold.src = '/testdata/hostile/hold';
@@ -224,7 +230,7 @@ body { margin: 0; font: 13px monospace; }
       const results = [await shellListCheck(), ...await workerChecks()];
       summary = { engine, pass: results.every((r) => !(r.fails || []).length && (r.pass || r.skipped)), cases: results };
     } catch (e) {
-      summary = { pass: false, error: String(e && e.stack || e) };
+      summary = { pass: false, error: thrown(e) };
     }
     out.textContent = JSON.stringify(summary, null, 1);
     document.body.dataset.done = '1';
@@ -468,7 +474,7 @@ body { margin: 0; font: 13px monospace; }
     };
     out.textContent = JSON.stringify(summary, null, 1);
   } catch (e) {
-    out.textContent = JSON.stringify({ pass: false, error: String(e && e.stack || e) });
+    out.textContent = JSON.stringify({ pass: false, error: thrown(e) });
   }
   document.body.dataset.done = '1';
 
