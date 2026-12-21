@@ -191,8 +191,26 @@ body { margin: 0; font: 13px monospace; }
   let frameListeners = true;
   const noListeners = 'listeners on a frame without allow-scripts never run in this engine';
 
+  // ?load=<name>: one of the loads WebKit runs at once (run.sh), each the
+  // phases this table gives it, in the page's own order. WebKit has no
+  // virtual clock, so every sleep is waited, and one load of everything
+  // took minutes. With no load, every phase: Chromium's one load. The
+  // phone's touch checks are two phases, divided where the chooser's
+  // begin; each of those checks builds its own page from nothing. run.sh
+  // pins the ids each load reports, so a check no load runs, or two do,
+  // fails the run there.
+  const LOAD = params.get('load');
+  const PHASES = {
+    mail: 'mail', page: 'mail', guess: 'mail', attn: 'triage', triage: 'triage', phonePage: 'mail',
+    viewer: 'mail', images: 'mail', touch1: 'mail', touch2: 'phone',
+  };
+  const phase = (name) => {
+    if (!(name in PHASES)) throw new Error('no load for the phase ' + name);
+    return LOAD === null || PHASES[name] === LOAD;
+  };
+
   // ?only=workers: the service worker checks alone, in a load of their
-  // own (run.sh's second). They wait on the engine's worker process, which
+  // own (run.sh's last: Chromium's second, one of WebKit's four). They wait on the engine's worker process, which
   // Chromium's virtual time doesn't wait for, so that load runs in real
   // time, its load event held by a frame run.sh's server answers only
   // once the page asks it to (the results are written first).
@@ -215,9 +233,11 @@ body { margin: 0; font: 13px monospace; }
   }
 
   try {
+    if (LOAD !== null && !Object.values(PHASES).includes(LOAD)) throw new Error('no such load: ' + LOAD);
     try { localStorage.clear(); } catch (e) { /* the link cases report missing */ }
     frameListeners = await probeFrameListeners();
-    const cases = (await (await fetch('cases.json')).json()).map((c) =>
+    // The mail cases, and the app document's checks that read their runs.
+    const cases = !phase('mail') ? [] : (await (await fetch('cases.json')).json()).map((c) =>
       c.engines && c.engines[engine] ? Object.assign({}, c, c.engines[engine], { engineWhy: c.engines[engine].why }) : c);
     const runs = [];
     // A frame's relative URLs (a mapped image's /img path) resolve against
@@ -423,13 +443,18 @@ body { margin: 0; font: 13px monospace; }
       try { return check(r, appHref); } catch (e) { return { id: r.c.id, pass: false, fails: ['harness error: ' + e] }; }
     });
     // The trusted document's sinks, after every case has its snapshot.
-    for (const res of await appChecks(runs)) results.push(res);
-    for (const res of await pageChecks()) results.push(res);
-    for (const res of await guessPageChecks()) results.push(res);
-    for (const res of await phonePageChecks()) results.push(res);
-    for (const res of await viewerPrefixChecks()) results.push(res);
-    for (const res of await pageImageChecks()) results.push(res);
-    for (const res of await phoneTouchChecks()) results.push(res);
+    if (phase('mail')) for (const res of await appChecks(runs)) results.push(res);
+    if (phase('page')) for (const res of await pageChecks()) results.push(res);
+    if (phase('guess')) for (const res of await guessPageChecks()) results.push(res);
+    if (phase('attn') || phase('triage')) {
+      const pageHTML = await (await fetch('app-thread.html')).text();
+      if (phase('attn')) for (const res of await attnChecks(pageHTML)) results.push(res);
+      if (phase('triage')) for (const res of await triageChecks(pageHTML)) results.push(res);
+    }
+    if (phase('phonePage')) for (const res of await phonePageChecks()) results.push(res);
+    if (phase('viewer')) for (const res of await viewerPrefixChecks()) results.push(res);
+    if (phase('images')) for (const res of await pageImageChecks()) results.push(res);
+    if (phase('touch1') || phase('touch2')) for (const res of await phoneTouchChecks(phase('touch1'), phase('touch2'))) results.push(res);
     const pwned = window.__pwned;
     const appWide = document.documentElement.scrollWidth > window.innerWidth;
     const summary = {
@@ -1569,8 +1594,8 @@ body { margin: 0; font: 13px monospace; }
     for (const layout of ['narrow', 'split']) results.push(await viewChecks(pageHTML, plain, layout));
     results.push(await pushChecks(pageHTML, plain));
     results.push(await laterChecks(pageHTML, plain));
-    results.push(...await attnChecks(pageHTML));
-    results.push(...await triageChecks(pageHTML));
+    // Then the chooser's and the triage keys' (attnChecks, triageChecks),
+    // phases of their own (PHASES).
     return results;
   }
 
@@ -3232,8 +3257,13 @@ body { margin: 0; font: 13px monospace; }
   // of type touch and the click a lift makes, dispatched as WebKit's
   // and Chromium's touch input produce them; a row's URL is made a
   // blank page's, so an open is seen and asks the harness server nothing.
-  async function phoneTouchChecks() {
+  // first, second: which of the two phases to run (touch1, touch2; the
+  // second begins at the chooser). Only a check runs or not: what the
+  // checks share is built in both, and each check builds its own page.
+  async function phoneTouchChecks(first, second) {
     const results = [];
+    let half = 1;
+    const mine = () => (half === 1 ? first : second);
     const listHTML = await (await fetch('app-phone-list.html')).text();
     const threadHTML = await (await fetch('app-phone-thread.html')).text();
     if (!listHTML.includes('data-phone') || !threadHTML.includes('data-phone')) throw new Error('the phone pages are not the phone\'s');
@@ -3248,6 +3278,7 @@ body { margin: 0; font: 13px monospace; }
     // claims a list's tap is at a thread path (options.at).
     const A1 = '/t/personal/00000000000000a1';
     const run = async (id, html, extra, fn) => {
+      if (!mine()) return;
       const fails = [], skips = [];
       out.textContent = 'pending: page-phone-' + id;
       const P = await phonePage(html, bodies, Object.assign({ frames: true, freshStorage: true, pages: { '/': listHTML },
@@ -3810,6 +3841,9 @@ body { margin: 0; font: 13px monospace; }
       });
     }
 
+    // touch2 (PHASES) from here.
+    half = 2;
+
     // The chooser on the phone leads with the sender: the binding above the
     // levels, the levels the set's icons (cloned, hidden from the reader),
     // the mail claiming the sender drawn as text, every button in the tab
@@ -3988,7 +4022,7 @@ body { margin: 0; font: 13px monospace; }
     // Undo, for the toast's whole time: past the four seconds a plain
     // line lasts, the list's toast still undoes that action by its id;
     // once its time is up, the line says nothing and offers nothing.
-    {
+    if (mine()) {
       const fails = [];
       out.textContent = 'pending: page-phone-handoff';
       let P = await phonePage(threadHTML, bodies, { at: A1, frames: true, freshStorage: true, opened: '/', answers: { '/tag': [{ body: ok }] } });
@@ -4482,7 +4516,7 @@ body { margin: 0; font: 13px monospace; }
     // that path claims into its entry, next checked again as it is kept.
     // The list's frame goes before its open does (that is page-phone-
     // tap's); its own name, srcdoc, is put back as the server's, /later.
-    {
+    if (mine()) {
       const fails = [];
       out.textContent = 'pending: page-phone-back-tapped';
       let P = await phonePage(listHTML, bodies, { frames: true, freshStorage: true });

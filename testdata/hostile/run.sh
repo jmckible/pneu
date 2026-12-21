@@ -19,9 +19,13 @@
 # WebKitGTK (webkit.py; below), and it renders every case in cases.json
 # through web/static/mailframe.js, the file the app ships. Fails if
 #   - any case's checks fail (see harness.html), or top.__pwned is set,
+#     in any load,
+#   - a load produced no results, threw, timed out or lost its web
+#     process (each named, with the check it was on), or the loads
+#     didn't run exactly the pinned checks: each check once, by the one
+#     load it is pinned to (below),
 #   - the net log mentions tracker.invalid or a receipt-tracker host from
-#     case 38 at all (a blocked request still leaked), or the harness
-#     produced no results,
+#     case 38 at all (a blocked request still leaked),
 #   - the page requested any host:port other than the two servers (loopback
 #     and LAN cases, 36–37),
 #   - the harness origin was asked for anything but the harness's own
@@ -44,21 +48,39 @@
 #   - either server was sent any method but GET or HEAD (the pages' own
 #     POSTs are the harness's shim's, never the network's), or a HEAD of
 #     /img or /part (405, which the counted IMG and PART lines would miss).
+# Every rule on requests holds over all the loads' together, counts
+# included: each check runs once, so what it asks for is asked once.
+#
+# The page is loaded more than once. In Chromium, twice: the whole page
+# on virtual time, then the service worker checks (?only=workers) in real
+# time. WebKit has no virtual clock, so every wait in the page is waited,
+# and one load of the whole page took over six minutes: it runs four
+# loads at once, each its own webkit.py, three of the page (?load=mail:
+# the mail cases, the app document, the desk's pages, the phone's pages
+# and its touch checks up to the chooser; ?load=triage: the attention
+# chooser and the triage keys on the desk; ?load=phone: the rest of the
+# phone's touch checks) and the workers'. Which load runs what is
+# harness.html's PHASES; the verdict pins every check's id to its load,
+# and to the whole page's in Chromium. The test servers hold no state a
+# page check leans on but the workers load's hold, which only it asks.
 #
 # WebKit runs in namespaces of its own (unshare: user, network, mount, pid),
 # so it reaches nothing but this loopback: a fresh network namespace with
 # only lo, name lookups only through files and a recording DNS listener on
 # 127.0.0.1 (nsswitch and resolv.conf replaced, the host's resolved and
 # avahi sockets hidden), every host but 127.0.0.1 through a recording proxy
-# that tunnels only remote.test, and its display a private broadwayd. Every
-# process it starts dies with the namespace. Its net log is the requests the
-# page started (every frame's), the proxy's log and the DNS listener's.
+# that tunnels only remote.test, and each load's display a private
+# broadwayd of its own, as are its HOME, runtime and cache directories and
+# its WebKit data (ephemeral). Every process it starts dies with the
+# namespace. Its net log is the requests every load's page started (every
+# frame's), the proxy's log and the DNS listener's.
 #
 # Exit 77: the engine or a tool it needs isn't installed (harness_test.go
 # skips); anything else non-zero is a failure.
 #
-# RUN_SH_KEEP=1 keeps the temp dir (net.json or webkit.json, dom.html,
-# http.log, https.log, proxy.log, dns.log, the browser's log).
+# RUN_SH_KEEP=1 keeps the temp dir (net.json and dom.html, or each
+# load's webkit-<load>.json and .log; http.log, https.log, proxy.log,
+# dns.log, the browser's log).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -94,7 +116,7 @@ tmp=$(mktemp -d)
 servers=()
 cleanup() {
   for s in "${servers[@]}"; do kill "$s" 2>/dev/null || true; done
-  rm -rf "$tmp/profile" "$tmp/profile-workers" "$tmp/home"
+  rm -rf "$tmp/profile" "$tmp/profile-workers" "$tmp"/home-*
   if [[ -n ${RUN_SH_KEEP:-} ]]; then echo "run.sh: kept $tmp" >&2; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
@@ -461,7 +483,6 @@ if [[ $engine == chromium ]]; then
     --timeout=150000 --log-net-log="$tmp/net-workers.json" \
     --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log" || {
     echo "run.sh: chromium failed (workers)" >&2; tail -n 20 "$tmp/chromium-workers.log" >&2; exit 1; }
-  netin="$tmp/net.json"
 else
   # The recording DNS listener: every name asked is logged, none answered.
   python3 -I -u - >"$tmp/dns.log" 2>&1 <<'PY' &
@@ -548,112 +569,238 @@ srv.serve_forever()
 PY
   servers+=($!)
   pport=$(port_of "$tmp/proxy.log")
-  mkdir -p "$tmp/home" "$tmp/run"
-  chmod 700 "$tmp/run"
-  # Its socket goes in the private runtime dir, never the user's.
-  env -i XDG_RUNTIME_DIR="$tmp/run" PATH=/usr/bin:/bin \
-    broadwayd --port 18085 --address 127.0.0.1 :5 >"$tmp/broadwayd.log" 2>&1 &
-  servers+=($!)
+  # The page's loads, at once (harness.html PHASES; the verdict below pins
+  # what each runs): WebKit waits every sleep in real time, and one load
+  # of everything took minutes. Each is a webkit.py of its own, with its
+  # own ephemeral data, HOME, runtime and cache directories, and its own
+  # broadwayd, so nothing of one is another's. The service worker checks
+  # are the fourth, a load of their own as in Chromium.
+  loads=(mail triage phone workers)
+  for i in "${!loads[@]}"; do
+    l=${loads[$i]}
+    mkdir -p "$tmp/home-$l" "$tmp/run-$l"
+    chmod 700 "$tmp/run-$l"
+    # Its socket goes in the load's private runtime dir, never the user's.
+    env -i XDG_RUNTIME_DIR="$tmp/run-$l" PATH=/usr/bin:/bin \
+      broadwayd --port $((18085 + i)) --address 127.0.0.1 ":$((5 + i))" >"$tmp/broadwayd-$l.log" 2>&1 &
+    servers+=($!)
+  done
   # (an abstract socket, named after the runtime dir: nothing on disk.)
-  for _ in $(seq 100); do grep -q "^Listening on $tmp/run/" "$tmp/broadwayd.log" && break; sleep 0.05; done
-  grep -q "^Listening on $tmp/run/" "$tmp/broadwayd.log" || { echo "run.sh: broadwayd did not start" >&2; cat "$tmp/broadwayd.log" >&2; exit 2; }
-  env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_CACHE_HOME="$tmp/home/.cache" \
-    XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
-    PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 NO_AT_BRIDGE=1 \
-    GST_REGISTRY_UPDATE=no \
-    timeout 570 python3 -I "$here/webkit.py" "$url" "$pport" "$tmp/webkit.json" >"$tmp/webkit.log" 2>&1 || {
-    echo "run.sh: webkit failed" >&2; tail -n 20 "$tmp/webkit.log" >&2; exit 1; }
-  # The service worker checks, a load of their own (as in Chromium).
-  env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_CACHE_HOME="$tmp/home/.cache" \
-    XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" \
-    PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 NO_AT_BRIDGE=1 \
-    GST_REGISTRY_UPDATE=no \
-    timeout 570 python3 -I "$here/webkit.py" "$url&only=workers" "$pport" "$tmp/webkit-workers.json" >"$tmp/webkit-workers.log" 2>&1 || {
-    echo "run.sh: webkit failed (workers)" >&2; tail -n 20 "$tmp/webkit-workers.log" >&2; exit 1; }
+  for l in "${loads[@]}"; do
+    for _ in $(seq 100); do grep -q "^Listening on $tmp/run-$l/" "$tmp/broadwayd-$l.log" && break; sleep 0.05; done
+    grep -q "^Listening on $tmp/run-$l/" "$tmp/broadwayd-$l.log" || { echo "run.sh: broadwayd did not start ($l)" >&2; cat "$tmp/broadwayd-$l.log" >&2; exit 2; }
+  done
+  pids=()
+  for i in "${!loads[@]}"; do
+    l=${loads[$i]}
+    if [[ $l == workers ]]; then q=only=workers; else q=load=$l; fi
+    env -i HOME="$tmp/home-$l" XDG_RUNTIME_DIR="$tmp/run-$l" XDG_CACHE_HOME="$tmp/home-$l/.cache" \
+      XDG_CONFIG_HOME="$tmp/home-$l/.config" XDG_DATA_HOME="$tmp/home-$l/.local/share" \
+      PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=":$((5 + i))" NO_AT_BRIDGE=1 \
+      GST_REGISTRY_UPDATE=no \
+      timeout 330 python3 -I "$here/webkit.py" "$url&$q" "$pport" "$tmp/webkit-$l.json" >"$tmp/webkit-$l.log" 2>&1 &
+    pids+=($!)
+    servers+=($!)
+  done
+  # Every load is waited for; any that failed is named, with its log's
+  # tail (webkit.py prints each check the page reaches).
+  failed=
+  for i in "${!loads[@]}"; do
+    rc=0
+    wait "${pids[$i]}" || rc=$?
+    if [[ $rc != 0 ]]; then
+      echo "run.sh: webkit failed (load ${loads[$i]}, exit $rc)" >&2
+      tail -n 20 "$tmp/webkit-${loads[$i]}.log" >&2
+      failed=1
+    fi
+  done
+  [[ -z $failed ]] || exit 1
   dns_alive probe-after.pneu-harness.invalid
-  netin="$tmp/webkit.json"
 fi
 
-python3 -I - "$engine" "$netin" "$tmp" "$here/cases.json" "$port" "$sport" <<'PY'
+python3 -I - "$engine" "$tmp" "$here/cases.json" "$port" "$sport" <<'PY'
 import html, json, os, re, sys
 from collections import Counter
 from urllib.parse import urlsplit
 
-engine, netin, tmp, cases_path, port, sport = sys.argv[1:7]
+engine, tmp, cases_path, port, sport = sys.argv[1:6]
 read = lambda name: open(os.path.join(tmp, name), encoding="utf-8", errors="replace").read() if os.path.exists(os.path.join(tmp, name)) else ""
 http_log, https_log = read("http.log"), read("https.log")
 cases = json.load(open(cases_path, encoding="utf-8"))
 ok = True
 
+# The page's loads and the checks each must run, every one exactly once
+# (harness.html PHASES decides which load runs what; this is the check on
+# it): the mail cases are cases.json's, in the first; the rest are pinned
+# here by id. WebKit runs these four loads at once; Chromium runs the
+# first three as one load (main), and the workers'. A check no load ran,
+# one run twice or by two loads, or a load that ran another's fails the
+# run, naming the load; so does a check added to the harness and not
+# here, in either engine.
+PINNED = {
+    "mail": [c["id"] for c in cases] + """
+    app-chip-sinks app-blocked-sinks app-o-reveal app-hints-positioning app-hints-frozen-url
+    app-hints-status-scroll app-hints-yield-status app-hints-listeners app-guess-repoint app-guess-chip
+    sanitize-throw-hook sanitize-hook-identical picture-linear page-narrow-layout
+    page-narrow-o-under-chrome page-narrow-o-covered page-narrow-o-from-frame page-narrow-hints-status
+    page-split-layout page-split-o-under-chrome page-split-o-covered page-split-o-from-frame
+    page-split-hints-status page-narrow-guess page-narrow-text-guess page-narrow-guess-throw
+    page-narrow-view page-split-view page-push-details page-later-count page-phone-shown page-phone-held
+    page-desk-shown page-viewer-prefix page-phone-viewer-prefix page-images-legacy page-images-evicted
+    page-images-pending page-images-pending-join page-images-phone-pending page-images-phone-legacy
+    page-images-held page-images-scanned page-images-rendered-held page-images-phone-held
+    page-images-more page-images-more-auto page-images-409 page-images-409-twice
+    page-images-final-batches page-images-final-failed page-images-viewer page-images-phone-viewer
+    page-images-viewer-409 page-images-viewer-409-batch page-images-viewer-final-failed page-phone-hold
+    page-phone-tap page-phone-tap-hostile page-phone-scroll page-phone-toast-undo page-phone-hold-501
+    page-phone-attention page-phone-sync page-phone-callout page-phone-undo-order page-phone-sweep
+    page-phone-sweep-clear page-phone-sweep-noise page-phone-strip-star page-phone-strip-icons
+    page-phone-strip-stale page-phone-strip-unsorted page-phone-strip-unmarked page-phone-strip-unknown
+    page-phone-strip-in-trash""".split(),
+    "triage": """
+    page-attn-frame-sender page-attn-recent-markup page-attn-long-binding page-attn-slow-preview
+    page-attn-failed-preview page-attn-arming page-attn-arming-thread page-attn-reopen
+    page-attn-narrow-held-key page-attn-split-held-key page-attn-repaint page-attn-detached
+    page-attn-undo-refetch page-attn-later-why page-triage-split-pane-archive
+    page-triage-split-pane-trash page-triage-split-pane-spam page-triage-split-list-archive
+    page-triage-row-5001 page-triage-row-20000 page-triage-row-no-thread-ids
+    page-triage-row-no-thread-ids-unstar page-triage-thread-5001 page-triage-uncertain
+    page-triage-undo-spent page-triage-pane-star-ids page-triage-pane-row-mismatch
+    page-triage-pane-row-mismatch-undo page-triage-pane-unstar-row page-triage-spam-trash
+    page-triage-starred-unstar page-triage-fail-paged page-triage-sweep-held page-triage-sweep-refused
+    page-triage-sweep-5001""".split(),
+    "phone": """
+    page-phone-chooser page-phone-chooser-arming page-phone-chooser-short page-phone-back
+    page-phone-back-direct page-phone-back-hostile page-phone-handoff page-phone-next
+    page-phone-next-unkept-flash page-phone-next-unkept-undo page-phone-unkept-undo
+    page-phone-next-sheet page-phone-next-finger page-phone-next-undo page-phone-next-hidden
+    page-phone-next-late page-phone-next-throws page-phone-next-hostile page-phone-claim-not-thread
+    page-phone-refresh-search page-phone-refresh-sheet page-phone-hello-stations page-phone-later-count
+    page-phone-tab page-phone-keyed page-phone-no-storage-list page-phone-no-storage-thread
+    page-phone-conflict-late page-phone-conflict-left page-phone-back-tapped page-phone-acts""".split(),
+    "workers": """
+    shell-list worker-only-script worker-alias worker-own-policy worker-shell-script worker-cookieless
+    worker-policy-blocks worker-shell-policy worker-page-policy worker-shell-page-policy
+    worker-mail-frame worker-desk-unregisters worker-phone-tripwire""".split(),
+}
 if engine == "chromium":
-    dom = read("dom.html")
+    pinned = {"main": PINNED["mail"] + PINNED["triage"] + PINNED["phone"], "workers": PINNED["workers"]}
+else:
+    pinned = PINNED
+everywhere = [i for ids in pinned.values() for i in ids]
+if len(set(everywhere)) != len(everywhere):
+    ok = False
+    print("FAIL pinned to more than one load, or twice:", sorted(i for i, n in Counter(everywhere).items() if n > 1))
+
+# Each load's results: the harness's #results text, which the load must
+# have written whole. A load that wrote none, timed out, lost its web
+# process or whose page threw fails the run, named (webkit.py says which
+# check the page was on).
+summaries, fatal = {}, []
+if engine == "chromium":
     net = read("net.json")
-    m = re.search(r'<pre id="results">(.*?)</pre>', dom, re.S)
-    raw = html.unescape(m.group(1)) if m else None
-    m = re.search(r'<pre id="results">(.*?)</pre>', read("dom-workers.html"), re.S)
-    raw_workers = html.unescape(m.group(1)) if m else None
     net_workers = read("net-workers.json")
 else:
-    wk = json.load(open(netin, encoding="utf-8"))
-    wkw = json.load(open(os.path.join(tmp, "webkit-workers.json"), encoding="utf-8"))
-    print("engine:", wk.get("engine"))
-    for got in (wk, wkw):
+    requests = []
+for name in pinned:
+    if engine == "chromium":
+        m = re.search(r'<pre id="results">(.*?)</pre>', read("dom.html" if name == "main" else "dom-workers.html"), re.S)
+        raw = html.unescape(m.group(1)) if m else None
+    else:
+        try:
+            got = json.load(open(os.path.join(tmp, "webkit-%s.json" % name), encoding="utf-8"))
+        except Exception as e:
+            fatal.append("webkit (load %s): no output: %s" % (name, e))
+            continue
+        if not requests:
+            print("engine:", got.get("engine"))
+        print("load %s: %ss" % (name, got.get("seconds")))
+        requests += got.get("requests", [])
         if got.get("error"):
-            print("FAIL webkit:", got["error"])
-            sys.exit(1)
-    raw = wk.get("results")
-    raw_workers = wkw.get("results")
-    wk["requests"] = wk.get("requests", []) + wkw.get("requests", [])
+            fatal.append("webkit (load %s): %s" % (name, got["error"]))
+            continue
+        # webkit.py's own read of top.__pwned once the page was done, the
+        # workers' load included.
+        if got.get("pwned") is not None:
+            ok = False
+            print("FAIL top.__pwned = %s (load %s)" % (got["pwned"], name))
+        raw = got.get("results")
+    try:
+        summaries[name] = json.loads(raw)
+    except Exception as e:
+        fatal.append("no harness results (load %s): %s %s" % (name, e, (raw or "no #results")[:200]))
+        continue
+    if "error" in summaries[name]:
+        fatal.append("harness error (load %s): %s" % (name, summaries[name]["error"]))
+if fatal:
+    for f in fatal:
+        print("FAIL", f)
+    sys.exit(1)
+if engine != "chromium":
+    wk = {"requests": requests}
     proxy_log = read("proxy.log")
     # run.sh's own liveness probes aside.
     dns_log = "\n".join(l for l in read("dns.log").splitlines()
                          if l not in ("QUERY probe-before.pneu-harness.invalid", "QUERY probe-after.pneu-harness.invalid"))
-    # The page's requests, the proxy's and the name server's: one text the
-    # leak check reads whole, as it reads Chromium's net log.
-    net = "\n".join(wk.get("requests", [])) + "\n" + proxy_log + "\n" + dns_log
-try:
-    res = json.loads(raw)
-except Exception as e:
-    print("FAIL no harness results:", e, (raw or "no #results")[:200])
-    sys.exit(1)
-if "error" in res:
-    print("FAIL harness error:", res["error"])
-    sys.exit(1)
-# The service worker checks' own load (harness.html ?only=workers).
-try:
-    wres = json.loads(raw_workers)
-except Exception as e:
-    print("FAIL no worker results:", e, (raw_workers or "no #results")[:200])
-    sys.exit(1)
-if "error" in wres:
-    print("FAIL harness error (workers):", wres["error"])
-    sys.exit(1)
-res["cases"] += wres["cases"]
-res["pass"] = res["pass"] and wres["pass"]
+    # Every load's requests, the proxy's and the name server's: one text
+    # the leak check reads whole, as it reads Chromium's net log.
+    net = "\n".join(requests) + "\n" + proxy_log + "\n" + dns_log
 
+res = {"cases": []}
+for name, r in summaries.items():
+    for c in r["cases"]:
+        c["load"] = name
+    res["cases"] += r["cases"]
+    if not r["pass"]:
+        ok = False
 print(f"{'case':<32} {'result':<6} {'canary':<6} {'height':>7} {'csp':>4}  notes")
 for c in res["cases"]:
     result = "skip" if c.get("skipped") else "pass" if c["pass"] else "FAIL"
     print(f"{c['id']:<32} {result:<6} {str(c.get('canary', '-')).lower():<6} "
           f"{c.get('height', 0):>7} {len(c.get('blocked', [])):>4}  "
           f"{'; '.join(c['fails'] + ['skipped: ' + n for n in c.get('skips', [])] + ['note: ' + n for n in c.get('notes', [])])}")
-if res["pwned"] is not None:
-    print("FAIL top.__pwned =", res["pwned"])
-if res["appScrollsHorizontally"]:
-    print("FAIL the harness page scrolls horizontally")
-ok = res["pass"]
+
+# The partition: each load ran exactly its pinned checks, each once.
+for name, want in pinned.items():
+    got = Counter(c["id"] for c in summaries[name]["cases"])
+    for i in sorted(i for i, n in got.items() if n > 1):
+        ok = False
+        print("FAIL load %s ran %s %d times" % (name, i, got[i]))
+    missing = [i for i in want if i not in got]
+    if missing:
+        ok = False
+        print("FAIL load %s never ran: %s" % (name, ", ".join(missing)))
+    extra = sorted(set(got) - set(want))
+    for i in extra:
+        ok = False
+        print("FAIL load %s ran %s, which is %s" % (name, i, next(("load %s's" % k for k, ids in pinned.items() if i in ids), "pinned to no load")))
+times = Counter(c["id"] for c in res["cases"])
+for i in sorted(i for i, n in times.items() if n > 1):
+    ok = False
+    print("FAIL %s ran %d times: %s" % (i, times[i], ", ".join(c["load"] for c in res["cases"] if c["id"] == i)))
 
 # Whether the app's listeners on a mail frame run is the engine's, and
 # pinned: Chromium runs them (so it skips none of those checks), WebKit
 # doesn't (so it skips exactly the checks that observe through one). A
-# change either way fails here rather than passing quietly. Neither
-# implements -webkit-touch-callout (iOS's WebKit does), so neither can
-# check the rows turn it off.
+# change either way fails here rather than passing quietly; every load of
+# the page probes it. Neither implements -webkit-touch-callout (iOS's
+# WebKit does), so neither can check the rows turn it off. And in every
+# load of the page: nothing set top.__pwned, and the page never scrolled
+# horizontally.
 listeners = {"chromium": True, "webkit": False}[engine]
-print("frame listeners run:", res.get("frameListeners"), "(expected", str(listeners) + ")")
-if res.get("frameListeners") is not listeners:
-    ok = False
-    print("FAIL frame listeners: expected", listeners, "in", engine)
+for name, r in summaries.items():
+    if name == "workers":
+        continue
+    print("frame listeners run (load %s):" % name, r.get("frameListeners"), "(expected", str(listeners) + ")")
+    if r.get("frameListeners") is not listeners:
+        ok = False
+        print("FAIL frame listeners: expected", listeners, "in", engine, "(load %s)" % name)
+    if r.get("pwned") is not None:
+        ok = False
+        print("FAIL top.__pwned = %s (load %s)" % (r["pwned"], name))
+    if r.get("appScrollsHorizontally") is not False:
+        ok = False
+        print("FAIL the harness page scrolls horizontally (load %s)" % name)
 skipped = [(c["id"], s) for c in res["cases"] for s in c.get("skips", [])]
 whole = [c["id"] for c in res["cases"] if c.get("skipped")]
 # The exact inventory of what each engine can't check, (case, check):
@@ -681,7 +828,7 @@ if set(whole) != expected_whole:
     ok = False
     print("FAIL wholly skipped checks:", sorted(whole), "expected", sorted(expected_whole))
 # A recorded failure fails the run, whatever else the case says.
-failed = [c["id"] for c in res["cases"] if c.get("fails")]
+failed = ["%s (load %s)" % (c["id"], c["load"]) for c in res["cases"] if c.get("fails")]
 if failed:
     ok = False
     print("FAIL cases with failures:", ", ".join(failed))

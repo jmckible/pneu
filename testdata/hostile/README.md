@@ -456,7 +456,7 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   `-shell-page-policy`, `-mail-frame`, `-desk-unregisters`,
   `-phone-tripwire`: the phone's two service workers, push
   (docs/phone.md "As built: step 5a") and the shell's
-  (docs/phone-local.md "As built: 1b"), in a second load of their own,
+  (docs/phone-local.md "As built: 1b"), in a load of their own,
   `harness.html?only=workers`, in real time: the worker runs in the
   engine's worker process, which Chromium's virtual time doesn't wait
   for. That load's event is held by a frame run.sh's server answers
@@ -630,3 +630,23 @@ write to the real filesystem. Everything it starts dies with the pid
 namespace. Needs `unshare` with unprivileged user namespaces, `ip`, `broadwayd`
 (GTK 3) and WebKit2 4.1 with PyGObject; without them run.sh exits 77 and the test
 skips.
+
+WebKit has no virtual clock, so every wait in the page is waited: one load of the
+whole page took over six minutes. run.sh runs it as four loads at once, each a
+`webkit.py` of its own with its own ephemeral WebKit data, HOME, runtime and cache
+directories and broadwayd: `harness.html?load=mail` (the cases, the app document,
+the desk's pages, the phone's pages and its touch checks up to the chooser),
+`?load=triage` (the attention chooser and the triage keys, `page-attn-*` and
+`page-triage-*`), `?load=phone` (the phone's touch checks from the chooser on) and
+`?only=workers`. Which load runs which phase is `PHASES` in harness.html; each of
+those checks builds its own page, so none leans on another load's. Without `load`
+the page runs every phase, as Chromium's one load does. run.sh pins every check's id
+to its load (the cases are cases.json's, in `mail`) and fails a check no load ran,
+one run twice or by two loads, or one pinned to another load; Chromium's two loads
+are held to the same pins, so a check added to the harness and not to run.sh fails
+in both engines. Each load's verdict is its own (results written, no page error,
+`top.__pwned` unset, the page never wider than the window, frame listeners as the
+engine's) and all must pass; the rules on requests hold over every load's together,
+as they did over one. A load has 300 real seconds (`webkit.py` `deadline_s`; the
+slowest takes about 130), then fails naming the check it was on; each prints the
+checks it reaches to its log, whose tail run.sh shows if it fails otherwise.

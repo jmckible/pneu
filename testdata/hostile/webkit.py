@@ -11,11 +11,15 @@ frame's), and every host but 127.0.0.1 goes to run.sh's recording proxy:
 the stand-in for Chromium's --host-resolver-rules and its net log. A link
 the harness clicks opens its window in a related view, as Chromium's
 --disable-popup-blocking lets it. The results are the harness's own
-#results text once it sets body[data-done].
+#results text once it sets body[data-done]. Until then that text says
+which check the page is on ("pending: <id>"): a deadline, or a web
+process that ends, is reported with it, and each change is printed, so
+the log's tail names it even if this process is killed.
 """
 
 import json
 import sys
+import time
 
 import gi
 
@@ -25,10 +29,11 @@ from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 
 url, proxy_port, out_path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 # Real seconds: WebKit has no virtual clock, so the harness's waits are
-# waited. The page took about 380s when this was set; the ceiling is
-# go test's default 10 minutes for both engines, under which a hang still
-# ends here and names the check it was on.
-deadline_s = 540
+# waited. run.sh runs the page as several loads at once; the slowest took
+# about 130s when this was set, and this is twice that and more. run.sh's
+# own timeout is a little longer, so a hang ends here and names the check
+# it was on, well inside go test's default 10 minutes for both engines.
+deadline_s = 300
 
 # A broadway display with no client has no resolution: WebKit would scale
 # by it (a device pixel ratio of -1/96). 96 dpi is 1:1.
@@ -61,7 +66,7 @@ result = {"engine": "WebKitGTK %d.%d.%d" % (WebKit2.get_major_version(), WebKit2
 def watch(view):
     view.connect("resource-load-started", lambda v, res, req: requests.append(req.get_uri()))
     view.connect("create", create)
-    view.connect("web-process-terminated", lambda v, why: finish("web process ended: %s" % why))
+    view.connect("web-process-terminated", lambda v, why: finish("web process ended: %s, on %s" % (why, pending)))
 
 
 def show(view, width, height):
@@ -82,6 +87,8 @@ def create(view, action):
 
 
 done = False
+# The page's #results text while it isn't done: "pending: <id>".
+pending = "the page's first poll"
 
 
 def finish(error=None):
@@ -92,6 +99,7 @@ def finish(error=None):
     if error:
         result["error"] = error
     result["requests"] = requests
+    result["seconds"] = round(time.monotonic() - started, 1)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f)
     Gtk.main_quit()
@@ -114,6 +122,7 @@ def poll():
 
 
 def polled(v, res):
+    global pending
     try:
         got = json.loads(v.evaluate_javascript_finish(res).to_string())
     except GLib.Error:
@@ -122,9 +131,13 @@ def polled(v, res):
         result["results"] = got["results"]
         result["pwned"] = got["pwned"]
         finish()
+    elif got.get("results") and got["results"] != pending and len(got["results"]) < 200:
+        pending = got["results"]
+        print("harness: " + pending, flush=True)
 
 
+started = time.monotonic()
 GLib.timeout_add(500, poll)
-GLib.timeout_add_seconds(deadline_s, lambda: finish("timed out after %ds" % deadline_s))
+GLib.timeout_add_seconds(deadline_s, lambda: finish("timed out after %ds, on %s" % (deadline_s, pending)))
 view.load_uri(url)
 Gtk.main()
