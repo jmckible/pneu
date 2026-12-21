@@ -1,5 +1,5 @@
-version: 18.0.14
-sha256:  21568877a938d2c4e7d74e27f18e60da96bb73a68809610ca39216e1efebae62  marked.umd.js
-source:  https://registry.npmjs.org/marked/-/marked-18.0.14.tgz (sha512-mBHK6FBHuBAlhgRe88w9F0O1AbwwXJUcQibUbC/QcdTbVGAD7aWza+xt3N6oT/jCZx3/OMeS+8rnuiHZcQ9s7A==)
+version: 18.4.2
+sha256:  ea991c98719f156fce04f95081916679f274f1e5c54ae37f33df69daf162b70e  marked.umd.js
+source:  https://registry.npmjs.org/marked/-/marked-18.4.2.tgz (sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==)
 check:   byte-identical to package/lib/marked.umd.js in that tarball (already minified; no separate .min build ships)
-fetched: 2026-09-29
+fetched: 2026-12-21
