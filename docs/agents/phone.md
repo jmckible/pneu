@@ -430,7 +430,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   sheets are base.html's templates (`phone-piles`, `phone-stations`),
   static in the shell, with no query and no Notifications, and no count
   in the document: Later's, from the snapshot, is written as text at run
-  time into the empty targets the template leaves. Each glass surface
+  time into the empty targets the template leaves. Where the row can't
+  hold the whole capsule beside a search of at least `--control`, the
+  capsule gives up its number, never a control its target
+  (`@container controls`, asked at the real Text Size and insets, never
+  a viewport width; docs/inbox.md "As built: 6B"). Each glass surface
   has a view-transition name of its own (the capsule's is `views`, on
   `#piles`, not its halves), since a named ancestor leaves its glass
   nothing to blur. A held row opens the online list's own sheet

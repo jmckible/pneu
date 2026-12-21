@@ -1329,6 +1329,14 @@ didn't meet the code, this is what was taken and why.
   `aria-hidden` number, not an `aria-label`: the shell writes only text,
   and a new `setAttribute` would be a new pin. Plain digits, as the tube
   has them: the shell reads the fold's `1,234` as a number.
+- **`0+` without Later's entry.** Every fold entry's `more` is the
+  inbox's (`inboxSnap.over`, any sorted account past the bound), so a
+  snapshot with Noise's entry and no Later's, Noise's `more` true, says
+  `0+` in the accent, as the online pages do for the same inbox. With
+  neither entry the snapshot can't say whether the inbox was past the
+  bound, and the capsule shows the empty clock where the online pages
+  may say `0+`: the snapshot's keys stay as they are, so that case is
+  left.
 - **Where it is set.** In the shell, `swap` sets the capsule's and the
   sheet's count from the adopted document and clears them with the rows
   (Erase, a retire, no snapshot); `render` never touches them. Online,
@@ -1346,25 +1354,74 @@ didn't meet the code, this is what was taken and why.
   own box is 7em wide (a container query): on a portrait iPhone that is
   never, 390 pt included, so search there is the magnifier alone, named
   Search. Landscape keeps the word.
+- **A short row gives up the number.** At 320 pt (a 375 pt iPhone with
+  Display Zoom) the whole capsule left search 21.5 pt at the default
+  Text Size and 6.5 at the largest, under its own padding, and search
+  slid under Sync. Where
+  the row can't hold the whole capsule beside a search of at least
+  `--control`, Later's half is its clock alone (in the accent while
+  Later holds anything, its count still in its name and the sheet) and
+  the capsule is its two targets, 96 pt. The question is a container
+  query, not a viewport width: `#controls` is a box along the screen's
+  foot whose content box is padded to the room search would have beside
+  the whole capsule, at the real Text Size and between the real insets,
+  and the capsule's width is set under `@container controls (width <
+  48px)`. A query can't read a property, so 48px is `--control` written
+  out, and `TestShellControls` holds the two together. The box is fixed
+  to the screen's foot edge to edge, so the controls sit where they did
+  whether or not an engine makes it their containing block. On a real
+  phone that means 320 pt always gives up the number, 375 pt never, and
+  in between the Text Size decides. The online pages' capsule shares its
+  row only with `#write`: at 320 pt and the largest Text Size the two
+  take 16 + 155.5 + 48 + 16 pt with 84.5 pt between, so it keeps its
+  number there.
 - **Colours.** The accent is on Later's clock and number only, `--l3`
   for the empty clock; the menu glyph and the online Inbox tray are
   `--fg`. Each half is a target of the row's height; the capsule has the
   `views` transition name, the halves none.
+- **The names don't make a morph.** The shell's capsule and the online
+  pages' are both `views`, unique in each page, so each keeps its own
+  glass. A tap from the shell to Later is a fresh navigation with no
+  handoff, which touch.js types as nothing, so it cuts, as
+  docs/phone-native.md has every such navigation do.
 - **The online menu half** is the bar's views opener (`openViews`:
   `showModal` and the current view's focus), shared, not copied.
-- **Tests.** web/shell.test.js covers the count's cases, its life with
-  Erase, a retire, a failed refresh, memory-only rows and a held finger,
-  and `#to-later` leaving through `move()`; `TestPhonePiles` the
-  template and the pages that draw it (Inbox, Later and Noise, empty
-  ones included, attention on; nothing elsewhere or on the desk);
-  `TestShellWorkerBrowser` a new check of the row at 375 pt, at the
-  largest Text Size the tokens take and in landscape with the inset on
-  either side, every control a whole target, apart and unclipped, and
+- **Tests.** web/shell.test.js covers the count's cases (`0+` from
+  Noise's `more` included), its life with Erase, a retire, a failed
+  refresh, memory-only rows and a held finger, a mark made on the shell
+  (the count held while the mark lies over the rows and the snapshot is
+  held back, then the new snapshot's count once adopted), and
+  `#to-later` leaving through `move()`; `TestPhonePiles` the template
+  and the pages that draw it (Inbox, Later and Noise, empty ones
+  included, attention on; nothing elsewhere or on the desk);
+  `TestShellWorkerBrowser` a check of the row at 320 and 375 pt, at the
+  default and the largest Text Size the tokens take, at one width (355
+  pt) where the Text Size alone decides, and in landscape with the inset
+  on either side: every control at least `--control` square, none over another,
+  on the screen and unclipped, the number drawn or given up as the row
+  allows, Later in the accent and named with its count either way, and
   `#to-later` reaching `/later`. The drivers gained a `screen` op;
   WebKitGTK can't set safe-area insets, so those cases are skipped
-  there, never passed. The hostile `shell-list` case now draws Later's
-  count from the hostile snapshot, asserts no fold author is in the
-  document, and that seven malformed folds are still refused whole.
+  there, never passed. At the smallest Text Size (14px) the rig's
+  WebKitGTK font sets `999+` 39 px wide, 2.8em of the 2.5 the capsule
+  gives it, 2 px into its half's padding and not past its edge; the
+  check holds the padding, so it runs at the default size there, and
+  how wide SF sets `999+` on a phone at 14px is not measured here.
+  `TestShellTransitions` holds each stylesheet's
+  view-transition names to the exact set, each once, the capsule
+  `views` in both; `TestShellControls` holds each glass surface's ground
+  to one rule, in shell.css and app.css alike, `background: none` let
+  only into the halves' own rule. The hostile `shell-list` case now draws
+  Later's count from the hostile snapshot, asserts no fold author is in
+  the document, and that seven malformed folds are still refused whole;
+  the seventh is an unsorted Inbox with its rows made unsorted too, and
+  the same rows with no fold must validate, so it is refused for its fold
+  alone. `page-phone-later-count`, the phone's twin of
+  `page-later-count`, runs app.js on the phone's Inbox (the harness
+  page is now rendered with attention on and a count of 7) and sends
+  hello and `status` with zero, counts, `+`, past 999, no field and a
+  hostile value: the capsule's number, its name and the sheet's row
+  follow, and the sheet's row reads as the tube's.
 - **The preview has a status.** `TestPhonePreview` writes one status at
   its start, as the server does, so phoneshot's pages carry the
   fixture's Later count.
