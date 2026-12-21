@@ -275,7 +275,7 @@ test('mark says the level and who decided, from the closed sets only', () => {
   assert.equal(A.mark('later', 'user'), 'later · by you');
   assert.equal(A.mark('now', 'rule'), 'now · by your rule');
   assert.equal(A.mark('today', 'model'), 'today · by the model');
-  assert.equal(A.mark('never', 'auto'), 'never · by pneu');
+  assert.equal(A.mark('never', 'auto'), 'noise · by pneu'); // the list's name, never the stored word
   assert.equal(A.mark('today', 'none'), 'today · not judged yet');
   assert.equal(A.mark('today', 'constructor'), 'today · not judged yet');
   assert.equal(A.mark('urgent', 'user'), '');
@@ -329,22 +329,28 @@ test('preview: anything else is refused', () => {
 });
 
 test('status lines', () => {
-  assert.equal(A.doneText({ action: 'attention', level: 'later' }), 'Attention: Later, this thread');
+  assert.equal(A.doneText({ action: 'attention', level: 'later' }), 'This thread goes to the Later list');
+  assert.equal(A.doneText({ action: 'attention', level: 'never' }), 'This thread goes to the Noise list');
+  assert.equal(A.doneText({ action: 'attention', level: 'today' }), 'This thread goes to Inbox');
   // A rule's names no sender; at Now it says what the chooser said.
   const p = A.preview({ from: 'shop@example.net', verified: false, token: tok });
   assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, p),
-    'Always Now for this sender. This message: Today (not verified); later mail: Now when signed by the sender’s domain, else Today.');
+    'Mail from this sender goes to Inbox, counted on the bar. This message: Today (not verified); later mail: Now when signed by the sender’s domain, else Today.');
   const bot = A.preview({ list: 'w.o.github.com', domain: 'github.com', verified: true, github: true, bot: true, token: tok });
   assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, bot),
-    'Always Now for this list. This message: Today, a GitHub bot never interrupts; later mail: this bot’s notices stay at Today; the list’s verified mail from people goes to Now.');
+    'Mail on this list goes to Inbox, counted on the bar. This message: Today, a GitHub bot never interrupts; later mail: this bot’s notices stay at Today; the list’s verified mail from people goes to Now.');
   const ubot = A.preview({ list: 'w.o.github.com', verified: false, github: true, bot: true, token: tok });
-  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, ubot), 'Always Now for this list. Nothing on this list can reach Now; this message stays at Today.');
+  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, ubot), 'Mail on this list goes to Inbox, counted on the bar. Nothing on this list can reach Now; this message stays at Today.');
   // The server's word that this message held wins over the page's reading.
   const v = A.preview({ from: 'news@example.org', verified: true, token: tok });
   assert.match(A.doneText({ action: 'rule', level: 'now', capped: true }, v), /This message: Today/);
   assert.match(A.doneText({ action: 'rule', level: 'now' }, v), /This message: Now/);
   const l = A.preview({ list: 'team.example.org', verified: false, token: tok });
-  assert.equal(A.doneText({ action: 'rule', level: 'never' }, l), 'Always Never for this list');
+  assert.equal(A.doneText({ action: 'rule', level: 'never' }, l), 'Mail on this list goes to the Noise list');
+  assert.equal(A.doneText({ action: 'rule', level: 'never' }, p), 'Mail from this sender goes to the Noise list');
+  assert.equal(A.doneText({ action: 'rule', level: 'later' }, p), 'Mail from this sender goes to the Later list');
+  assert.equal(A.NAMES.never, 'Noise');
+  for (const x of ['now', 'today', 'later', 'never']) assert.doesNotMatch(A.doneText({ action: 'rule', level: x }, p) + A.doneText({ action: 'attention', level: x }), /Never|Always/);
   for (const x of [p, bot, ubot, v, l]) assert.doesNotMatch(A.doneText({ action: 'rule', level: 'now' }, x), /example|github\.com|w\.o\./);
   assert.equal(A.undoText('attention', { ids: ['a', 'b'] }), 'Undid the attention change');
   assert.equal(A.undoText('attention', { ids: [], kept: 2 }), 'Changed since; left as it is');

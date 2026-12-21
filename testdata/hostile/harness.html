@@ -2104,7 +2104,7 @@ body { margin: 0; font: 13px monospace; }
       if (r.length !== 1 || body.get('token') !== 'd'.repeat(32) || body.get('level') !== 'later' || [...body.keys()].length !== 2) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
       if (posts('/attention').length) fails.push('a thread correction as well');
       const status = D.getElementById('status').textContent;
-      if (!status.startsWith('Always Later for this sender') || status.includes('weekend.example')) fails.push('status: ' + status);
+      if (!status.startsWith('Mail from this sender goes to the Later list') || status.includes('weekend.example')) fails.push('status: ' + status);
     }, signed);
 
     // A short window, a binding at its longest and five long subjects:
@@ -2175,7 +2175,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(1200);
       if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length + ', rule ×' + posts('/attention/rule').length);
       const status = D.getElementById('status').textContent;
-      if (!status.startsWith('Attention: Later, this thread')) fails.push('status: ' + status);
+      if (!status.startsWith('This thread goes to the Later list')) fails.push('status: ' + status);
     }, null);
 
     // A failed preview leaves the thread: 3 sets it, and nothing else is

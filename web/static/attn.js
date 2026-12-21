@@ -24,9 +24,11 @@
   var own = Object.prototype.hasOwnProperty;
 
   var LEVELS = ['now', 'today', 'later', 'never'];
-  var NAMES = { now: 'Now', today: 'Today', later: 'Later', never: 'Never' };
+  // A level as the user reads it: never is stored as never, and read as
+  // the list it puts mail on.
+  var NAMES = { now: 'Now', today: 'Today', later: 'Later', never: 'Noise' };
   // Where a thread at each level shows (docs/attention.md "Threads and lists").
-  var WHERE = { now: 'Inbox, counted on the bar', today: 'Inbox', later: 'the Later list', never: 'Noise' };
+  var WHERE = { now: 'Inbox, counted on the bar', today: 'Inbox', later: 'the Later list', never: 'the Noise list' };
   // Who decided (correct.go's words).
   var BY = { user: 'you', rule: 'your rule', model: 'the model', auto: 'pneu', none: '' };
   // The lists cut from the inbox, and the levels each shows.
@@ -38,12 +40,12 @@
   function by(s) { return typeof s === 'string' && own.call(BY, s) ? s : 'none'; }
 
   // mark is a thread's attention as the thread page and the chooser say
-  // it: "later · by you", "today · not judged yet".
+  // it: "later · by you", "today · not judged yet", "noise · by pneu".
   function mark(l, b) {
     l = level(l);
     if (!l) return '';
     b = by(b);
-    return l + ' · ' + (b === 'none' ? 'not judged yet' : 'by ' + BY[b]);
+    return NAMES[l].toLowerCase() + ' · ' + (b === 'none' ? 'not judged yet' : 'by ' + BY[b]);
   }
 
   // sorted says view is one of the lists attention cuts; leaves, that a
@@ -324,12 +326,12 @@
   // binding.
   function doneText(resp, p) {
     var l = level(resp && resp.level);
-    var name = NAMES[l] || '';
+    var where = WHERE[l] || '';
     if (resp && resp.action === 'rule') {
-      var what = 'Always ' + name + ' for this ' + (p && p.list ? 'list' : 'sender');
+      var what = (p && p.list ? 'Mail on this list goes to ' : 'Mail from this sender goes to ') + where;
       return l === 'now' && p ? what + '. ' + nowWhere(p, resp.capped === true) : what;
     }
-    return 'Attention: ' + name + ', this thread';
+    return 'This thread goes to ' + where;
   }
 
   function undoText(action, resp) {

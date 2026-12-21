@@ -203,7 +203,8 @@ them here if they're wrong.
   not`) and whether this message's sender is verified; then up to five
   subjects with dates of the mail claiming that sender in the last 30
   days, drawn as the sender's text, a hint and never proof (From can be
-  forged); then the four levels on `1`–`4` (Now, Today, Later, Never),
+  forged); then the four levels on `1`–`4` (Now, Today, Later, Noise: the level
+  stored as `never` is read everywhere by its list's name),
   each with where it puts the thread, the current one marked with who
   decided it (`set by you`, `your rule`, `the model`, `pneu`, or `not
   judged yet`); then the scope, `s` flipping it: "This sender, always"
@@ -229,8 +230,8 @@ them here if they're wrong.
   toast and `z` (whose undo fetches the list again rather than putting
   the row back); a rule moves threads through the next pass, and a
   thread with your own verdict keeps it. The status line says which was
-  made (`Attention: Later, this thread`, `Always Later for this sender`,
-  naming no sender, and at Now what it does), and `z` takes back either.
+  made (`This thread goes to the Later list`, `Mail from this sender goes
+  to the Later list`, naming no sender, and at Now what it does), and `z` takes back either.
   A thread with more than 500 inbox messages can't be set as one: the
   chooser says so and offers the rule alone, already chosen only where
   always is the default; otherwise no level acts until always is picked.

@@ -3969,7 +3969,7 @@ test('Attention is the online chooser on the row: a level that leaves the Inbox 
   L.tap('Later');
   await advance(st, 200);
   assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
-  assert.equal(L.toast(), 'Attention: Later, this thread | Undo');
+  assert.equal(L.toast(), 'This thread goes to the Later list | Undo');
   assert.deepEqual(sent(L), ['/attention account=personal&ids=a1%40x.example a2%40x.example&level=later']);
   assert.deepEqual(JSON.parse(st.session.get('pneu:undo'))[0].prev, { attn: 'now', by: 'model' });
   L.undo();
@@ -3986,7 +3986,7 @@ test('Attention is the online chooser on the row: a level that leaves the Inbox 
   L.frame();
   L.tap('Now');
   await advance(st, 200);
-  assert.equal(L.toast(), 'Attention: Now, this thread | Undo');
+  assert.equal(L.toast(), 'This thread goes to Inbox, counted on the bar | Undo');
   assert.deepEqual(L.subjects(), ALL);
 
   // Not offered on a row no one has sorted.
@@ -4003,12 +4003,12 @@ test('a rule posts the preview\'s token; one expired is refused in the server\'s
     await flush();
     L.frame();
     L.frame();
-    L.tap('Never');
+    L.tap('Noise');
     await flush();
   };
   await rule();
   assert.deepEqual(sent(L), ['/attention/rule token=' + PREVIEW.token + '&level=never']);
-  assert.equal(L.toast(), 'Always Never for this sender | Undo');
+  assert.equal(L.toast(), 'Mail from this sender goes to the Noise list | Undo');
   assert.deepEqual(L.subjects(), ALL);
   st.hooks.post = () => tagBody({ ok: false, status: 409, error: 'expired' });
   await rule();
@@ -4438,7 +4438,7 @@ test('an Erase keeps what was asked for before it, and its Undo, and from its ta
     return L.toast();
   };
   assert.equal(await hand('Moved to trash: Dinner Friday?', { action: 'trash' }), 'Moved to trash | Undo');
-  assert.equal(await hand('Attention: Later, this thread', { action: 'attention' }), 'Attention: Later, this thread | Undo');
+  assert.equal(await hand('This thread goes to the Later list', { action: 'attention' }), 'This thread goes to the Later list | Undo');
   await advance(st, 6000);
   assert.equal(await hand('Opened dinner.example', null), null);
 
@@ -4672,7 +4672,7 @@ test('another window\'s event is weighed at once though a write is out; one that
   await flush();
   L.frame();
   L.frame();
-  L.tap('Never');
+  L.tap('Noise');
   await flush();
   const e = st.gen;
   L.stream().say('view', { epoch: 'e1', gen: e, from: '', threads: [{ account: 'personal', thread: '00000000000000ff' }, { account: 'work', thread: goodDoc().rows[1].thread }] });
@@ -5327,7 +5327,7 @@ test('a chooser\'s rule refuses as its level does when the row isn\'t what it wa
   st.change((d) => { d.rows[0].ids = ['a9@x.example']; d.rows[0].msg = 'a9@x.example'; });
   L.hello();
   await flush();
-  L.tap('Never');
+  L.tap('Noise');
   await flush();
   assert.equal(L.toast(), '! The list changed: nothing done');
   assert.deepEqual(sent(L), ['/sync ']);

@@ -725,8 +725,10 @@ and why.
   bot's later notices, while the list's (or the address's) verified
   mail from people goes to Now; otherwise this message is Now or held at
   Today (not verified), and later mail Now when signed by the sender's
-  domain. The status line for the thread is `Attention: Later, this
-  thread`; for a rule `Always Later for this sender` (or list), naming
+  domain. The status line for the thread is `This thread goes to the
+  Later list`; for a rule `Mail from this sender goes to the Later list`
+  (or `Mail on this list`; the words changed with the sweep's, see "As
+  built: 5"), naming
   no sender, since the line is plain text and the chooser drew the
   binding; at Now it adds the same two parts, this message's from the
   server's `capped`.
