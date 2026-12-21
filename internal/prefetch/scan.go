@@ -54,7 +54,8 @@ func URLs(body string) []string {
 				// it ends the script at the first </script> where a
 				// browser doesn't. Any script that enters the escaped
 				// state may be misread: end the scan. When x/net fixes
-				// it, this and TestURLs's "escaped script" cases go.
+				// it (golang/go#84270), this and TestURLs's "escaped script"
+				// cases go.
 				if strings.Contains(string(z.Raw()), "<!--") {
 					return s.out
 				}

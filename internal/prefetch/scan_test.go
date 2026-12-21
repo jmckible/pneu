@@ -90,8 +90,8 @@ func TestURLs(t *testing.T) {
 		// ends. x/net/html v0.65.0 reads this script as ending at its
 		// first </script> (token.go, scriptDataEscapedLessThanSign goes
 		// back to scriptData after "< "); a browser stays escaped, and the
-		// img is script text. When x/net fixes it, the escaped-script
-		// cases can expect what follows the script.
+		// img is script text. When x/net fixes it (golang/go#84270), the
+		// escaped-script cases can expect what follows the script.
 		{"escaped script: the upstream input", `<img src="` + b + `"><script><!--< <script></script><img src="` + a + `"></script>`, []string{b}},
 		{"escaped script ends", `<script><!--<script></script><img src="` + b + `"></script>--></script><img src="` + a + `">`, nil},
 		{"escaped script in a template ends", `<template><script><!--< <script></script></template><img src="` + a + `"></script></template>`, nil},
