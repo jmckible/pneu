@@ -1,0 +1,40 @@
+#!/bin/bash
+# What a PR lands on: the full tests, then the signoff status on HEAD, which
+# Cue's landing reads (.cue.yml's gates) before it merges a Dependabot bump.
+# Posting it needs `gh extension install basecamp/gh-signoff`, and HEAD pushed.
+#
+#   scripts/ci
+#
+# A merge to main is a release: every install's `pneu update` takes it. So
+# before the tests run, go.mod must name the modules and Go that origin/main's
+# does, at any version. A bump can bring a module in, or raise the Go it
+# needs, without the commit AGENTS.md asks for ("Dependencies"); such a PR
+# fails here, and is read and merged by hand if it qualifies.
+set -uo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$REPO"
+
+main=$(mktemp "${TMPDIR:-/tmp}/pneu-ci.XXXXXX")
+trap 'rm -f "$main"' EXIT
+if ! git show origin/main:go.mod >"$main" 2>/dev/null; then
+	echo "ci: origin/main has no go.mod to compare against; fetch first" >&2
+	exit 1
+fi
+
+# Read from / with GOTOOLCHAIN=local: in the repo, go would switch to the Go
+# the PR's go.mod asks for, downloading it before anything has checked it.
+shape() { (cd / && GOTOOLCHAIN=local go mod edit -json "$1" | jq -r '"go " + .Go, "toolchain " + (.Toolchain // "none"), (.Require // [] | .[].Path)' | sort); }
+if ! was=$(shape "$main") || ! now=$(shape "$REPO/go.mod"); then
+	echo "ci: couldn't read go.mod" >&2
+	exit 1
+fi
+added=$(comm -13 <(echo "$was") <(echo "$now"))
+if [[ -n $added ]]; then
+	sed 's/^/  not on main: /' <<<"$added"
+	echo "ci: go.mod names modules or a Go that origin/main's doesn't: read it, and merge by hand if it qualifies"
+	exit 1
+fi
+
+scripts/test --full || { echo "ci: tests failed, no signoff"; exit 1; }
+gh signoff

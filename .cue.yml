@@ -1,0 +1,8 @@
+# What pneu tells Cue (github.com/vocalvideo/cue, README "What a repo tells Cue"). Cue lands
+# Dependabot's bumps here, each on Jordan's Approve, and nothing else: pneu is built by hand
+# on main, so it offers no sessions. A merge to main is a release, which every install's
+# `pneu update` takes, so nothing is deployed and nothing lands unread.
+bot: jmckible-cue[bot]
+
+gates:
+  signoff: { proof: scripts/ci }

@@ -81,7 +81,10 @@ here does, and a new area rule goes there, not here.
   commit that adds one says why it qualifies, and the first one rewrites
   INSTALL.md's Audit items 1 and 2 and its "no third-party dependencies"
   line. Dependabot (`.github/dependabot.yml`) and `govulncheck`
-  (`scripts/test --full`) keep them current. The stdlib comes first when
+  (`scripts/test --full`) keep them current: Cue lands a bump on Jordan's
+  Approve once `scripts/ci` passes on it (`.cue.yml`), and `scripts/ci`
+  fails one that brings in a module or a Go that main's go.mod doesn't
+  name, for this rule's commit to come first. The stdlib comes first when
   it has the thing (`encoding/json/v2` over a JSON reader of our own).
   Three rules stand for their own reasons, not for being stdlib: no MIME
   library (`notmuch show` is the one parser), no HTML sanitizer on the
