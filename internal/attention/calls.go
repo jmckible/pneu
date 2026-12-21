@@ -2,6 +2,8 @@ package attention
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,7 +13,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/config"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // The call ledger, attention/<account>.calls (A8), under the verdict
@@ -169,59 +171,36 @@ func validHex(s string) bool {
 	return true
 }
 
-// parseCall reads one reservation by token: a time (no answer yet), or an
-// object of exactly at, kind and attention, the answer one a model may
-// give.
-func parseCall(dec *json.Decoder) (call, error) {
-	tok, err := dec.Token()
-	if err != nil {
-		return call{}, err
-	}
-	if s, ok := tok.(string); ok {
-		if len(s) > 32 {
+// parseCall reads one reservation: a time (no answer yet), or an object
+// of exactly at, kind and attention, the answer one a model may give.
+func parseCall(raw jsontext.Value) (call, error) {
+	switch raw.Kind() {
+	case '"':
+		var s string
+		if err := jsonv2.Unmarshal(raw, &s); err != nil || len(s) > 32 {
 			return call{}, errors.New("bad time")
 		}
 		at, err := parseTime(s)
 		return call{At: at}, err
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
+	case '{':
+	default:
 		return call{}, errors.New("a call is a time or an answer")
 	}
-	var r call
-	seen := map[string]bool{}
-	for dec.More() {
-		kt, err := dec.Token()
-		if err != nil {
-			return call{}, err
-		}
-		key, _ := kt.(string)
-		if seen[key] {
-			return call{}, fmt.Errorf("%q twice", key)
-		}
-		seen[key] = true
-		s, err := strictjson.String(dec, 32)
-		if err != nil {
-			return call{}, err
-		}
-		switch key {
-		case "at":
-			r.At, err = parseTime(s)
-		case "kind":
-			r.Kind = Kind(s)
-		case "attention":
-			r.Attention = Level(s)
-		default:
-			return call{}, strictjson.ErrUnknown
-		}
-		if err != nil {
-			return call{}, err
-		}
+	var w struct {
+		At        *string `json:"at"`
+		Kind      *string `json:"kind"`
+		Attention *string `json:"attention"`
 	}
-	if _, err := dec.Token(); err != nil {
+	if err := jsonv2.Unmarshal(raw, &w, jsonopt.Strict); err != nil {
 		return call{}, err
 	}
-	if len(seen) != 3 {
+	if !short(w.At, 32) || !short(w.Kind, 32) || !short(w.Attention, 32) {
 		return call{}, errors.New("an answer needs at, kind and attention")
+	}
+	r := call{Kind: Kind(*w.Kind), Attention: Level(*w.Attention)}
+	var err error
+	if r.At, err = parseTime(*w.At); err != nil {
+		return call{}, err
 	}
 	return r, validAnswer(r.Kind, r.Attention)
 }
@@ -322,56 +301,47 @@ func saveCalls(dir, account string, c calls) error {
 	return nil
 }
 
-// parseCalls reads a ledger by token: exactly version and calls, each
-// once, every id, prompt and time valid, nothing after.
+// parseCalls reads a ledger: exactly version and calls, each once, every
+// id, prompt and time valid, nothing after.
 func parseCalls(b []byte) (calls, error) {
-	c := calls{}
-	var version uint64
-	seen := map[string]bool{}
-	n := 0
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "version":
-			version, err = strictjson.Uint(dec, 1000)
-		case "calls":
-			err = strictjson.Object(dec, func(id string) error {
-				if !validID(id) {
-					return errors.New("bad message-id")
-				}
-				ps := map[string]call{}
-				c[id] = ps
-				return strictjson.Object(dec, func(p string) error {
-					if !validPrompt(p) {
-						return errors.New("bad prompt")
-					}
-					if n++; n > maxCalls {
-						return fmt.Errorf("more than %d calls", maxCalls)
-					}
-					r, err := parseCall(dec)
-					ps[p] = r
-					return err
-				})
-			})
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+	var w struct {
+		Version *uint64                              `json:"version"`
+		Calls   map[string]map[string]jsontext.Value `json:"calls"`
+	}
+	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return nil, err
 	}
-	if !seen["version"] || !seen["calls"] {
+	if w.Version == nil || w.Calls == nil {
 		return nil, errors.New("version or calls missing")
 	}
-	if version != Version {
-		return nil, fmt.Errorf("version %d, want %d", version, Version)
-	}
-	for id, ps := range c {
-		if len(ps) == 0 {
-			delete(c, id)
+	n := 0
+	for _, ps := range w.Calls {
+		if n += len(ps); n > maxCalls {
+			return nil, fmt.Errorf("more than %d calls", maxCalls)
 		}
+	}
+	c := calls{}
+	for id, ps := range w.Calls {
+		if !validID(id) {
+			return nil, errors.New("bad message-id")
+		}
+		if len(ps) == 0 {
+			continue
+		}
+		c[id] = map[string]call{}
+		for p, raw := range ps {
+			if !validPrompt(p) {
+				return nil, errors.New("bad prompt")
+			}
+			r, err := parseCall(raw)
+			if err != nil {
+				return nil, err
+			}
+			c[id][p] = r
+		}
+	}
+	if *w.Version != Version {
+		return nil, fmt.Errorf("version %d, want %d", *w.Version, Version)
 	}
 	return c, nil
 }

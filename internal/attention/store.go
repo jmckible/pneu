@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jmckible/pneu/internal/config"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // The verdict file, $XDG_STATE_HOME/pneu/attention/<account>.json (A2,
@@ -352,184 +353,153 @@ func (f File) validate() error {
 	return nil
 }
 
-// parse reads a file's bytes by token: exactly the known keys, each once,
-// no null, nothing after, every field bounded and valid.
+// The file as read: a required key, or an optional one whose presence
+// matters, is a pointer until checked.
+type (
+	fileIn struct {
+		Version     *uint64              `json:"version"`
+		Revision    *uint64              `json:"revision"`
+		Owners      string               `json:"owners"`
+		OwnersRev   uint64               `json:"ownersRev"`
+		HeaderRules uint64               `json:"headerRules"`
+		Verdicts    map[string]verdictIn `json:"verdicts"`
+		Rules       []ruleIn             `json:"rules"`
+	}
+	verdictIn struct {
+		Kind      *string `json:"kind"`
+		Attention *string `json:"attention"`
+		By        *string `json:"by"`
+		Final     *bool   `json:"final"`
+		Verified  *bool   `json:"verified"`
+		At        *string `json:"at"`
+		Out       *string `json:"out"`
+		Arrived   *string `json:"arrived"`
+		Files     string  `json:"files"`
+		Rev       uint64  `json:"rev"`
+		Ruled     bool    `json:"ruled"`
+		Kept      bool    `json:"kept"`
+		Prompt    string  `json:"prompt"`
+		Tries     uint64  `json:"tries"`
+		Retry     *string `json:"retry"`
+	}
+	ruleIn struct {
+		From      *string `json:"from"`
+		List      *string `json:"list"`
+		Domain    *string `json:"domain"`
+		Attention *string `json:"attention"`
+		At        *string `json:"at"`
+	}
+)
+
+// parse reads a file's bytes: exactly the known keys, each once, no null,
+// nothing after, every field bounded and valid.
 func parse(b []byte) (File, error) {
-	f := File{Verdicts: map[string]Verdict{}}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "version":
-			version, err = strictjson.Uint(dec, 1000)
-		case "revision":
-			f.Revision, err = strictjson.Uint(dec, maxRev-1)
-		case "owners":
-			f.Owners, err = strictjson.String(dec, ownersLen)
-		case "ownersRev":
-			f.OwnersRev, err = strictjson.Uint(dec, maxRev-1)
-		case "headerRules":
-			f.HeaderRules, err = strictjson.Uint(dec, 1000)
-		case "verdicts":
-			err = strictjson.Object(dec, func(id string) error {
-				if !validID(id) {
-					return errors.New("bad message-id")
-				}
-				if len(f.Verdicts) >= maxVerdicts {
-					return fmt.Errorf("more than %d verdicts", maxVerdicts)
-				}
-				v, err := parseVerdict(dec)
-				f.Verdicts[id] = v
-				return err
-			})
-		case "rules":
-			err = strictjson.Array(dec, MaxRules, func(int) error {
-				r, err := parseRule(dec)
-				f.Rules = append(f.Rules, r)
-				return err
-			})
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+	var w fileIn
+	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return File{}, err
 	}
-	for _, k := range []string{"version", "revision", "verdicts", "rules"} {
-		if !seen[k] {
-			return File{}, fmt.Errorf("field %q missing", k)
+	switch {
+	case w.Version != nil && *w.Version > 1000, w.Revision != nil && *w.Revision > maxRev-1,
+		len(w.Owners) > ownersLen, w.OwnersRev > maxRev-1, w.HeaderRules > 1000:
+		return File{}, errors.New("a field over its bound")
+	case len(w.Verdicts) > maxVerdicts:
+		return File{}, fmt.Errorf("more than %d verdicts", maxVerdicts)
+	case len(w.Rules) > MaxRules:
+		return File{}, fmt.Errorf("more than %d rules", MaxRules)
+	}
+	f := File{Owners: w.Owners, OwnersRev: w.OwnersRev, HeaderRules: w.HeaderRules, Verdicts: map[string]Verdict{}}
+	for id, wv := range w.Verdicts {
+		if !validID(id) {
+			return File{}, errors.New("bad message-id")
+		}
+		v, err := parseVerdict(wv)
+		if err != nil {
+			return File{}, err
+		}
+		f.Verdicts[id] = v
+	}
+	for _, wr := range w.Rules {
+		r, err := parseRule(wr)
+		if err != nil {
+			return File{}, err
+		}
+		f.Rules = append(f.Rules, r)
+	}
+	for _, k := range []struct {
+		name string
+		ok   bool
+	}{{"version", w.Version != nil}, {"revision", w.Revision != nil}, {"verdicts", w.Verdicts != nil}, {"rules", w.Rules != nil}} {
+		if !k.ok {
+			return File{}, fmt.Errorf("field %q missing", k.name)
 		}
 	}
-	if version != Version {
-		return File{}, fmt.Errorf("version %d, want %d", version, Version)
+	if *w.Version != Version {
+		return File{}, fmt.Errorf("version %d, want %d", *w.Version, Version)
 	}
+	f.Revision = *w.Revision
 	if err := f.validate(); err != nil {
 		return File{}, err
 	}
 	return f, nil
 }
 
-func parseVerdict(dec *json.Decoder) (Verdict, error) {
-	var v Verdict
-	var kind, level, by, at, out, arrived, retry string
-	seen := map[string]bool{}
-	err := strictjson.Object(dec, func(key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "kind":
-			kind, err = strictjson.String(dec, 32)
-		case "attention":
-			level, err = strictjson.String(dec, 32)
-		case "by":
-			by, err = strictjson.String(dec, 32)
-		case "final":
-			v.Final, err = strictjson.Bool(dec)
-		case "verified":
-			v.Verified, err = strictjson.Bool(dec)
-		case "at":
-			at, err = strictjson.String(dec, 32)
-		case "out":
-			out, err = strictjson.String(dec, 32)
-		case "arrived":
-			arrived, err = strictjson.String(dec, 32)
-		case "files":
-			v.Files, err = strictjson.String(dec, 64)
-		case "rev":
-			v.Rev, err = strictjson.Uint(dec, maxRev-1)
-		case "ruled":
-			v.Ruled, err = strictjson.Bool(dec)
-		case "kept":
-			v.Kept, err = strictjson.Bool(dec)
-		case "prompt":
-			v.Prompt, err = strictjson.String(dec, maxPrompt)
-		case "tries":
-			var n uint64
-			n, err = strictjson.Uint(dec, MaxTries)
-			v.Tries = int(n)
-		case "retry":
-			retry, err = strictjson.String(dec, 32)
-		default:
-			return strictjson.ErrUnknown
+// short: s is set and at most max bytes.
+func short(s *string, max int) bool { return s != nil && len(*s) <= max }
+
+func parseVerdict(w verdictIn) (Verdict, error) {
+	for _, k := range []struct {
+		name string
+		ok   bool
+	}{
+		{"kind", short(w.Kind, 32)}, {"attention", short(w.Attention, 32)}, {"by", short(w.By, 32)},
+		{"final", w.Final != nil}, {"verified", w.Verified != nil}, {"at", short(w.At, 32)},
+	} {
+		if !k.ok {
+			return Verdict{}, fmt.Errorf("field %q missing or over its bound", k.name)
 		}
-		return err
-	})
-	if err != nil {
+	}
+	if (w.Out != nil && len(*w.Out) > 32) || (w.Arrived != nil && len(*w.Arrived) > 32) || (w.Retry != nil && len(*w.Retry) > 32) ||
+		len(w.Files) > 64 || w.Rev > maxRev-1 || len(w.Prompt) > maxPrompt || w.Tries > MaxTries {
+		return Verdict{}, errors.New("a field over its bound")
+	}
+	v := Verdict{Kind: Kind(*w.Kind), Attention: Level(*w.Attention), By: By(*w.By), Final: *w.Final, Verified: *w.Verified,
+		Files: w.Files, Rev: w.Rev, Ruled: w.Ruled, Kept: w.Kept, Prompt: w.Prompt, Tries: int(w.Tries)}
+	var err error
+	if v.At, err = parseTime(*w.At); err != nil {
 		return Verdict{}, err
 	}
-	for _, k := range []string{"kind", "attention", "by", "final", "verified", "at"} {
-		if !seen[k] {
-			return Verdict{}, fmt.Errorf("field %q missing", k)
-		}
-	}
-	v.Kind, v.Attention, v.By = Kind(kind), Level(level), By(by)
-	if v.At, err = parseTime(at); err != nil {
-		return Verdict{}, err
-	}
-	if seen["out"] {
-		if v.Out, err = parseTime(out); err != nil {
-			return Verdict{}, err
-		}
-	}
-	if seen["arrived"] {
-		if v.Arrived, err = parseTime(arrived); err != nil {
-			return Verdict{}, err
-		}
-	}
-	if seen["retry"] {
-		if v.Retry, err = parseTime(retry); err != nil {
-			return Verdict{}, err
+	for _, t := range []struct {
+		s   *string
+		dst *time.Time
+	}{{w.Out, &v.Out}, {w.Arrived, &v.Arrived}, {w.Retry, &v.Retry}} {
+		if t.s != nil {
+			if *t.dst, err = parseTime(*t.s); err != nil {
+				return Verdict{}, err
+			}
 		}
 	}
 	return v, v.validate()
 }
 
-func parseRule(dec *json.Decoder) (Rule, error) {
-	var r Rule
-	var level, at string
-	seen := map[string]bool{}
-	err := strictjson.Object(dec, func(key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "from":
-			r.From, err = strictjson.String(dec, maxAddress)
-		case "list":
-			r.List, err = strictjson.String(dec, maxList)
-		case "domain":
-			r.Domain, err = strictjson.String(dec, 253)
-		case "attention":
-			level, err = strictjson.String(dec, 32)
-		case "at":
-			at, err = strictjson.String(dec, 32)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
-		return Rule{}, err
-	}
-	want := []string{"from", "attention", "at"}
-	if !seen["from"] {
-		want = []string{"list", "domain", "attention", "at"}
-	}
-	if len(seen) != len(want) {
+func parseRule(w ruleIn) (Rule, error) {
+	if (w.From != nil && len(*w.From) > maxAddress) || (w.List != nil && len(*w.List) > maxList) ||
+		(w.Domain != nil && len(*w.Domain) > 253) || !short(w.Attention, 32) || !short(w.At, 32) {
 		return Rule{}, errors.New("a rule is from, or list and domain, with attention and at")
 	}
-	for _, k := range want {
-		if !seen[k] {
-			return Rule{}, fmt.Errorf("field %q missing", k)
+	r := Rule{Attention: Level(*w.Attention)}
+	switch {
+	case w.From != nil && w.List == nil && w.Domain == nil:
+		if *w.From == "" {
+			return Rule{}, errors.New("empty from")
 		}
+		r.From = *w.From
+	case w.From == nil && w.List != nil && w.Domain != nil:
+		r.List, r.Domain = *w.List, *w.Domain
+	default:
+		return Rule{}, errors.New("a rule is from, or list and domain, with attention and at")
 	}
-	if seen["from"] && r.From == "" {
-		return Rule{}, errors.New("empty from")
-	}
-	r.Attention = Level(level)
-	if r.At, err = parseTime(at); err != nil {
+	var err error
+	if r.At, err = parseTime(*w.At); err != nil {
 		return Rule{}, err
 	}
 	return r, r.validate()

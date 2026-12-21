@@ -11,6 +11,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os/user"
@@ -20,7 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // Code is the closed vocabulary every failed call is classified into.
@@ -223,27 +224,17 @@ var (
 	levels = []string{"today", "later", "never"}
 )
 
-// ParseAnswer reads the contract's object by token: exactly kind and
-// attention, each once, strings from their sets, nothing after it but
-// whitespace.
+// ParseAnswer reads the contract's object: exactly kind and attention,
+// each once, strings from their sets, nothing after it but whitespace.
 func ParseAnswer(b []byte) (Answer, error) {
-	var a Answer
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		var err error
-		switch key {
-		case "kind":
-			a.Kind, err = strictjson.String(dec, 32)
-		case "attention":
-			a.Attention, err = strictjson.String(dec, 32)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil || !oneOf(kinds, a.Kind) || !oneOf(levels, a.Attention) {
+	var a struct {
+		Kind      string `json:"kind"`
+		Attention string `json:"attention"`
+	}
+	if jsonv2.Unmarshal(b, &a, jsonopt.Strict) != nil || !oneOf(kinds, a.Kind) || !oneOf(levels, a.Attention) {
 		return Answer{}, fail(CodeAnswer)
 	}
-	return a, nil
+	return Answer{a.Kind, a.Attention}, nil
 }
 
 func oneOf(set []string, s string) bool {

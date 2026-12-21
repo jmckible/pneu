@@ -3,7 +3,8 @@ package model
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"os/user"
@@ -16,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 func mustClaude(t *testing.T, p string, env []string) *Claude {
@@ -344,23 +345,31 @@ func TestInputFraming(t *testing.T) {
 		t.Fatalf("not one line: %q", b)
 	}
 	got := map[string]any{}
-	read := func(dec *json.Decoder, key string) error {
-		switch key {
-		case "bulk_headers":
-			v, err := strictjson.Bool(dec)
-			got[key] = v
-			return err
-		case "earlier":
-			var v []map[string]string
-			err := dec.Decode(&v)
-			got[key] = v
+	read := func(b []byte) error {
+		var raw map[string]jsontext.Value
+		if err := json.Unmarshal(b, &raw, jsonopt.NoNull); err != nil {
 			return err
 		}
-		v, err := strictjson.String(dec, 1<<16)
-		got[key] = v
-		return err
+		for key, v := range raw {
+			var err error
+			switch key {
+			case "bulk_headers":
+				var x bool
+				err, got[key] = json.Unmarshal(v, &x, jsonopt.NoNull), x
+			case "earlier":
+				var x []map[string]string
+				err, got[key] = json.Unmarshal(v, &x, jsonopt.NoNull), x
+			default:
+				var x string
+				err, got[key] = json.Unmarshal(v, &x, jsonopt.NoNull), x
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if err := strictjson.Whole(b, read); err != nil {
+	if err := read(b); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 9 || got["bulk_headers"] != true || len(got["earlier"].([]map[string]string)) != 0 {
@@ -377,7 +386,7 @@ func TestInputFraming(t *testing.T) {
 	for range 7 {
 		long.Earlier = append(long.Earlier, Earlier{Date: strings.Repeat("d", 300), Subject: "a\n\"}" + strings.Repeat("e", 300) + "\u202e"})
 	}
-	if err := strictjson.Whole(long.Encode(), read); err != nil {
+	if err := read(long.Encode()); err != nil {
 		t.Fatal(err)
 	}
 	for key, n := range map[string]int{"body": MaxBody, "subject": maxHeader, "to": maxAddress} {
