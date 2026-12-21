@@ -201,9 +201,13 @@ the repo root.
      `internal/google`'s own client (item 14);
    - `golang.org/x/net` (the Go team): its HTML tokenizer, which finds a
      new message's remote images for the prefetch pass
-     (docs/trackers.md, step 4);
+     (docs/trackers.md, step 4) and reads the visible text of HTML-only
+     mail for [sorting](#sorting-mail); and its public suffix list, which
+     lets a DKIM signature from a parent of the sender's domain count
+     (docs/attention.md);
    - `github.com/tdewolff/parse/v2` (Taco de Wolff): its CSS tokenizer,
-     for the same pass's `url(…)`;
+     for the prefetch pass's `url(…)` and for the inline styles that hide
+     text from sorting;
    - `mvdan.cc/xurls/v2` (Daniel Martí): finds the links in plain-text
      mail.
 
