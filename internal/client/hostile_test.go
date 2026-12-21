@@ -3,6 +3,7 @@ package client
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,14 +47,35 @@ func (s *seen) count() int {
 
 // hostileRig is a daemon whose link reaches an upstream that holds the
 // pinned server key and answers as each test says: a compromised server
-// (T6), within what the link lets it do.
-func hostileRig(t *testing.T) (*rig, *linktest.Upstream, *seen) {
+// (T6), within what the link lets it do. With h, the upstream answers
+// with it from the start, and the daemon's own /events gets a stream that
+// opens and says nothing, so h sees only what the test sends.
+func hostileRig(t *testing.T, h http.HandlerFunc) (*rig, *linktest.Upstream, *seen) {
 	t.Helper()
 	keys := linktest.NewKeys(t)
-	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, nil)
+	var up http.Handler
+	if h != nil {
+		up = quietEvents(h)
+	}
+	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, up)
 	r := newRig(t, keys, u.Port, nil)
 	r.waitUp()
 	return r, u, &seen{}
+}
+
+// quietEvents answers the daemon's own /events with an open, silent
+// stream, and hands everything else to h.
+func quietEvents(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/events" {
+			h(w, r)
+			return
+		}
+		w.Header().Set(web.ProtocolHeader, strconv.Itoa(web.Protocol))
+		answer(w, "data", "text/event-stream", 200, "")
+		http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}
 }
 
 // answer sets a class and a type, then the status.
@@ -67,7 +89,12 @@ func answer(w http.ResponseWriter, policy, ctype string, status int, body string
 }
 
 func TestHostileUpstream(t *testing.T) {
-	r, u, s := hostileRig(t)
+	// Each case gets its own rig (below); the cases' closures see it here.
+	var (
+		r *rig
+		u *linktest.Upstream
+		s *seen
+	)
 	type tc struct {
 		method, path string
 		hdr          map[string]string
@@ -163,6 +190,9 @@ func TestHostileUpstream(t *testing.T) {
 			answer(w, "data", "text/javascript", 200, "ok()")
 		}, func(t *testing.T, resp *http.Response, body string) {
 			up, _ := s.last()
+			if up == nil {
+				t.Fatalf("nothing reached the server: %d %q", resp.StatusCode, body)
+			}
 			for _, k := range conditionals {
 				if up.Header.Get(k) != "" {
 					t.Errorf("%s went upstream", k)
@@ -369,6 +399,9 @@ func TestHostileUpstream(t *testing.T) {
 			answer(w, "data", "application/json", 200, `{"ok":true}`)
 		}, func(t *testing.T, resp *http.Response, body string) {
 			up, got := s.last()
+			if up == nil {
+				t.Fatalf("nothing reached the server: %d %q", resp.StatusCode, body)
+			}
 			if resp.StatusCode != 200 || up.Method != "POST" || got != "a=1" || up.Host != u.Host() || up.URL.Path != "/tag" {
 				t.Fatalf("%d %s %q %q", resp.StatusCode, up.Method, got, up.Host)
 			}
@@ -384,12 +417,12 @@ func TestHostileUpstream(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			// A case that breaks the connection (a header HPACK refuses)
-			// takes the session down with its safe retry; the next case
-			// starts on a fresh one.
-			r.waitUp()
-			r.got1xx.Store(0)
-			u.SetHandler(c.up)
+			// A daemon, link and upstream of its own: a case that breaks
+			// the connection (a header HPACK refuses) takes its session
+			// down, and the probe its failure kicks would land on the
+			// next case's request. Only the case's request reaches its
+			// handler, never the daemon's own /events.
+			r, u, s = hostileRig(t, c.up)
 			body := ""
 			if c.method == "POST" {
 				body = "a=1"
@@ -403,7 +436,7 @@ func TestHostileUpstream(t *testing.T) {
 // Requests that never go upstream: routes the table doesn't have, the
 // server-only hello, a wrong method, a service worker's script, upgrades.
 func TestRefusedLocally(t *testing.T) {
-	r, u, _ := hostileRig(t)
+	r, u, _ := hostileRig(t, nil)
 	var upstream atomic.Int32 // the daemon's own /events aside
 	u.SetHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/events" {
@@ -479,7 +512,7 @@ func crossSite(site, dest string) map[string]string {
 // A stalled body is cancelled on its own after the idle limit; another
 // stream on the same connection carries on, and the connection stays.
 func TestStalledBody(t *testing.T) {
-	r, u, _ := hostileRig(t)
+	r, u, _ := hostileRig(t, nil)
 	r.d.idle = 300 * time.Millisecond
 	u.SetHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
