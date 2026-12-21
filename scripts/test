@@ -72,14 +72,22 @@ if [[ -n $go && -n $full && ${#args[@]} -eq 0 ]]; then
 		echo "vuln: FAIL"
 	fi
 	# The vendored JS, which Dependabot can't see: its hashes, and npm's
-	# latest release of each.
-	if scripts/vendorcheck >"$out/vendor" 2>&1; then
-		echo "vendor: ok"
-	else
+	# latest release of each. A file that doesn't match its record fails;
+	# a newer release on npm is said, not failed, so CI doesn't go red on
+	# a release no commit made.
+	scripts/vendorcheck >"$out/vendor" 2>&1
+	case $? in
+	0) echo "vendor: ok" ;;
+	2)
+		cat "$out/vendor"
+		echo "vendor: behind (not a failure)"
+		;;
+	*)
 		status=1
 		cat "$out/vendor"
 		echo "vendor: FAIL"
-	fi
+		;;
+	esac
 fi
 
 if [[ -n $jspid ]]; then
