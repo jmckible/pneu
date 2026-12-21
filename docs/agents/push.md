@@ -17,7 +17,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   forged one can only cause a sync. One server per push project
   (subscriptions carry a `pneu-install` label; another's is refused).
 - Push state is `$XDG_STATE_HOME/pneu/push/` (dir exactly 0700, `Lstat`;
-  files 0600, `O_NOFOLLOW`, size-capped, parsed by token): `state.json`
+  files 0600, `O_NOFOLLOW`, size-capped, read strictly: encoding/json/v2
+  under `internal/jsonopt`, each key once, no unknown key or null, arrays
+  stopped at their cap, nothing after): `state.json`
   (generation, project, install, client, owner, accounts `on` |
   `off-pending`, refresh tokens) and `client.json`, written only by the
   CLI under `push.lock` (never replaced; temp + fsync + rename + fsync
@@ -74,7 +76,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   exactly `openid email contacts.readonly contacts.other.readonly`, the
   ID token's email the account's and its `sub` pinned on refresh).
   `push/contacts.json` holds the grants, under `state.json`'s rules
-  exactly (0600, `O_NOFOLLOW`, size-capped, by token, written only by
+  exactly (0600, `O_NOFOLLOW`, size-capped, read strictly, written only by
   the CLI under `push.lock`, generation+1, read only by the daemon), and
   never in `state.json`, whose parser would refuse the key. Its `client`
   must be `state.json`'s. The daemon takes a generation on

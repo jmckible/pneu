@@ -200,7 +200,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a pairing without counts at start is over); codes, numbers, attempts and tokens are never logged or
   stored but as hashes, and only the token's hash crosses the control
   socket. `phones.json` has push state's file discipline (dir 0700,
-  files 0600, `O_NOFOLLOW`, parsed by token, generation and hash,
+  files 0600, `O_NOFOLLOW`, read strictly, generation and hash,
   `phones.lock` never replaced). Tests use `tailscaletest` (a fake
   LocalAPI and a CA), never the real tailscaled. phones.json carries
   nothing of resets: a pairing's reset count is the daemon's own

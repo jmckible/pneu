@@ -37,7 +37,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   (systemd-coredump does). Every claude run's envelope is checked a line
   at a time: one init, first, tools exactly `StructuredOutput`, no MCP
   server, `apiKeySource` `none`; one result, last, a success, input
-  tokens at most 2,500 plus the bytes sent and the notes; the answer parsed by token,
+  tokens at most 2,500 plus the bytes sent and the notes; the answer read strictly,
   attention never `now`. An isolation failure any line shows wins over
   any other failure of the run and turns that account's model off until
   restart. The envelope proves no tools, no MCP, no API key and input
