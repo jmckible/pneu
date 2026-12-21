@@ -456,28 +456,45 @@ func TestLocalHelloOrdering(t *testing.T) {
 }
 
 // `link` on every change, from the daemon's own state: down with a local
-// reason, then up again, and a new hello once the stream is back.
+// reason, then up again, and a new hello once the stream is back. The
+// link wakes the stream before its OnChange publishes the up, so the new
+// stream's hello may reach the page first, carrying the link as last
+// published (down); either order is the daemon's.
 func TestLinkEvents(t *testing.T) {
 	r, u, _ := scriptRig(t, newScript(nil, helloBlock("")))
 	p := r.page()
-	p.until("hello", ownLinkUp)
+	p.handshaken() // the first stream's hello is in: none comes after the down
 	u.SetHello(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", 500) })
 	if resp, _ := r.do(r.req("POST", "/client/retry", "", nil)); resp.StatusCode != 200 {
 		t.Fatalf("retry: %d", resp.StatusCode)
 	}
-	down := p.until("link", func(ev sseEvent) bool { return ev.name == "hello" || ownLinkUp(ev) })
+	down := p.until("link", nil)
 	var lv LinkView
 	if err := json.Unmarshal(down.data, &lv); err != nil || lv.State != "down" || lv.Reason == nil || *lv.Reason != "refused" || lv.Server != "server" {
 		t.Fatalf("down %s", down.data)
 	}
 	u.SetHello(linktest.DefaultHello)
-	up := p.until("link", nil)
+	var up, h sseEvent
+	helloFirst := false
+	for up.name == "" || h.name == "" {
+		switch ev := p.next(); {
+		case ev.name == "link" && up.name == "":
+			up = ev
+		case ev.name == "hello" && h.name == "":
+			h, helloFirst = ev, up.name == ""
+		default:
+			t.Fatalf("got %s %s waiting for the link's return", ev.name, ev.data)
+		}
+	}
 	if err := json.Unmarshal(up.data, &lv); err != nil || lv.State != "up" || lv.Reason != nil || lv.Revision.Server != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("up %s", up.data)
 	}
-	h := p.until("hello", nil)
-	if !bytes.Contains(h.data, []byte(`"epoch":"abcd"`)) || !bytes.Contains(h.data, []byte(`"state":"up"`)) {
-		t.Fatalf("hello after reconnect %s", h.data)
+	state := `"state":"up"`
+	if helloFirst {
+		state = `"state":"down"`
+	}
+	if !bytes.Contains(h.data, []byte(`"epoch":"abcd"`)) || !bytes.Contains(h.data, []byte(state)) {
+		t.Fatalf("hello after reconnect (before the up: %v) %s", helloFirst, h.data)
 	}
 }
 
