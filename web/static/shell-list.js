@@ -7,8 +7,8 @@
 // Mail reaches the page only as the snapshot's JSON, validated whole
 // before anything is stored or drawn, and drawn as text into elements
 // made here; icons and the mark are cloned from the document's static
-// markup. A URL on the page is a row's url or a fold's href, each
-// checked against its row or its view.
+// markup. A URL on the page is a row's url, checked against its row; a
+// fold's href is checked against its view, and nothing draws it.
 var pneuList = (function () {
   'use strict';
 
@@ -505,17 +505,21 @@ var pneuList = (function () {
     return li;
   }
 
-  function foldItem(f) {
-    var a = el('a');
-    a.setAttribute('href', f.href);
-    a.setAttribute('data-fold', f.view);
-    add(a, icon(f.view));
-    add(a, el('span', 'nm', f.name));
-    add(a, el('span', 'who', f.authors));
-    var n = add(a, el('span', 'n'));
-    add(n, el('span', 'sr-only', ', threads '));
-    add(n, el('span', null, f.count + (f.more ? '+' : '')));
-    return a;
+  // later is Later's count from doc's fold, as the controls say it
+  // (docs/inbox.md, 6 "The phone"): {n, more}, n 0 when Later holds
+  // nothing; null with no doc or no sections, where there is no Later. Of
+  // the fold only Later's count and more are read: nothing draws its
+  // authors.
+  function later(doc) {
+    if (!doc || !doc.sections) return null;
+    var f = doc.fold.filter(function (x) { return x.view === 'later'; })[0];
+    return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: false };
+  }
+
+  // laterItems is the views sheet's Later count, words for whoever can't
+  // see it and the number, for its .ct; none for none.
+  function laterItems(full) {
+    return full ? [el('span', 'sr-only', ', threads '), el('span', null, full)] : [];
   }
 
   // put is o with k set to v, o unchanged.
@@ -539,12 +543,12 @@ var pneuList = (function () {
     }, doc.rows));
   }
 
-  // render builds doc's rows and folds off the document: {rows, fold},
-  // each a list of elements for its container, and of, the row each of
-  // rows is, null for a section's header; with doc null, none. It
-  // throws, having put nothing on the page, if any of it won't build.
+  // render builds doc's rows off the document: {rows, of}, rows a list of
+  // elements for the list and of the row each of them is, null for a
+  // section's header; with doc null, none. It throws, having put nothing
+  // on the page, if any of it won't build.
   function render(doc, now) {
-    var out = { rows: [], fold: [], of: [] };
+    var out = { rows: [], of: [] };
     if (!doc) return out;
     var sec = '';
     doc.rows.forEach(function (r) {
@@ -556,7 +560,6 @@ var pneuList = (function () {
       out.rows.push(rowItem(r, now));
       out.of.push(r);
     });
-    doc.fold.forEach(function (f) { out.fold.push(foldItem(f)); });
     return out;
   }
 
@@ -580,6 +583,7 @@ var pneuList = (function () {
     snapshot: snapshot, record: record, sameRecord: sameRecord, fresh: fresh, digest: digest, judge: judge, shortDate: shortDate, ago: ago,
     syncLine: syncLine, read: read, generation: generation, mark: mark, recordMark: recordMark, forgetMark: forgetMark, store: store,
     renew: renew, eraseAll: eraseAll, eraseIf: eraseIf, abortWrites: abortWrites, marked: marked, render: render, dates: dates,
+    later: later, laterItems: laterItems,
   });
 })();
 if (typeof module === 'object' && module.exports) module.exports = pneuList;

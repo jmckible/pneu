@@ -74,15 +74,18 @@
 {{/* The stations as the views sheet lists them, and the search sheet: the
    phone's pages' (phone-sheets) and the local inbox's shell's
    (shell.html). */}}
+{{/* Inbox, Later and Noise are one group when attention is on (docs/inbox.md,
+   6 "The phone"), so the break before Starred is written here; with it off
+   Inbox heads the group it always did. */}}
 {{define "phone-stations"}}<nav class="items" aria-label="Views">
-{{- range .MainLine}}{{template "phone-station" .}}{{end}}<hr>{{range .Bins}}{{template "phone-station" .}}{{end -}}
+{{- range .MainLine}}{{if and $.Attention (eq .View "starred")}}<hr>{{end}}{{template "phone-station" .}}{{end}}<hr>{{range .Bins}}{{template "phone-station" .}}{{end -}}
 </nav>{{end}}
 {{define "phone-find"}}<dialog id="find" class="sheet top" aria-label="Search mail"><form class="box" action="/search" method="get" role="search"><input type="search" name="q" value="{{.Query}}" placeholder="Search mail" aria-label="Search mail" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"><button class="item cancel" type="button">Cancel</button></form></dialog>{{end}}
 {{define "sync-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7a5 5 0 0 1-8.9 3.1"/><path d="M2 7a5 5 0 0 1 8.9-3.1"/><path d="M11.2 1.2v2.9H8.3"/><path d="M2.8 12.8V9.9h2.9"/></g>{{end}}
 {{define "phone-sheets"}}<dialog id="views" class="sheet" aria-label="Views"><div class="box">{{template "phone-stations" .}}<hr><button class="item station notify-open" type="button" aria-haspopup="dialog" aria-controls="notify"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 10V6.4a3.6 3.6 0 0 1 7.2 0V10l1.2 1.4H2.2z"/><path d="M5.8 12.9h2.4"/></g></svg><span class="nm">Notifications</span><span class="nstate"></span></button><button class="item cancel" type="button">Close</button></div></dialog>
 <dialog id="notify" class="sheet" aria-label="Notifications"><div class="box"><p class="title">Notifications</p><p class="ntext" role="status"></p><p class="ncmd" hidden><code></code></p><button class="item nact" type="button" hidden></button><button class="item cancel" type="button">Close</button></div></dialog>
 {{template "phone-find" .}}
-{{if .View}}<button id="write" type="button" aria-label="New message">{{template "phone-ico" "compose"}}</button>
+{{if .View}}{{if and .Attention (or (eq .View "inbox") (eq .View "later") (eq .View "noise"))}}{{template "phone-piles" .}}{{end}}<button id="write" type="button" aria-label="New message">{{template "phone-ico" "compose"}}</button>
 {{else if not .Compose}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="reply" aria-label="Reply" aria-haspopup="dialog"></button></nav>
 {{end}}{{template "phone-icons"}}{{end}}
 {{/* The phone's one icon set (docs/inbox.md "As built: 3"): touch.js
@@ -94,8 +97,18 @@
 {{- template "phone-ico" "archive"}}{{template "phone-ico" "trash"}}{{template "phone-ico" "starred"}}{{template "phone-ico" "unread"}}{{template "phone-ico" "read"}}{{template "phone-ico" "spam"}}{{template "phone-ico" "more"}}
 {{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}
 {{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "send"}}{{end}}
+{{/* The capsule at the bottom left of Inbox, Later and Noise (docs/inbox.md,
+   6 "The phone"): the views, then on Inbox Later with its count, 999+ past
+   999, and on Later and Noise the way home (app.js sets homeURL). The
+   shell's is Inbox's with no count: shell.js writes it from the snapshot,
+   and app.js writes the online pages' again from each status. */}}
+{{define "phone-piles"}}<div id="piles"><button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "menu"}}</svg></button>
+{{- if eq .View "inbox"}}<a id="to-later" href="/later"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "later"}}</svg><span id="later-n" aria-hidden="true">{{if gt .LaterThreads 999}}999+{{else if or .LaterThreads .LaterMore}}{{.LaterThreads}}{{if .LaterMore}}+{{end}}{{end}}</span><span id="later-say" class="sr-only">Later{{if or .LaterThreads .LaterMore}}, {{.LaterThreads}}{{if .LaterMore}}+{{end}} {{if and (eq .LaterThreads 1) (not .LaterMore)}}thread{{else}}threads{{end}}{{end}}</span></a>
+{{- else}}<a id="to-home" href="/"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "inbox"}}</svg><span class="sr-only">Inbox</span></a>{{end -}}
+</div>
+{{end}}
 {{define "phone-ico"}}<svg class="ico" data-ico="{{.}}" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .}}</svg>{{end}}
-{{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if or .Count .More}}{{template "station-count" .}}{{end}}</a>{{end}}
+{{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if eq .View "later"}}<span class="ct" id="later-ct">{{if or .Count .More}}<span class="sr-only">, threads </span>{{.Count}}{{if .More}}+{{end}}{{end}}</span>{{end}}</a>{{end}}
 {{define "search-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="6" cy="6" r="4.2"/><path d="M9.1 9.1 12.6 12.6"/></g>{{end}}
 {{/* A station on the tube; the active one carries the capsule (app.css
    .cap, which the view transition moves between pages). The title names
@@ -110,9 +123,10 @@
    archive, unread, read and more are no station's either: the phone's
    actions (phone-icons), as are attach (the paperclip, a row's in the
    local inbox and the card's), compose, reply, reply-all and send
-   (docs/phone-compose.md). */}}
+   (docs/phone-compose.md), and menu, the phone's capsule's views. */}}
 {{define "station-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
-{{- if eq . "inbox"}}<path d="M1.5 8.5 3.4 2.5h7.2l1.9 6v3.5h-11z"/><path d="M1.5 8.5h3.2l.9 1.6h2.8l.9-1.6h3.2"/>
+{{- if eq . "menu"}}<path d="M2 3.6h10"/><path d="M2 7h10"/><path d="M2 10.4h10"/>
+{{- else if eq . "inbox"}}<path d="M1.5 8.5 3.4 2.5h7.2l1.9 6v3.5h-11z"/><path d="M1.5 8.5h3.2l.9 1.6h2.8l.9-1.6h3.2"/>
 {{- else if eq . "starred"}}<path d="M7 1.4 8.53 5.3l4.18.25-3.24 2.65 1.06 4.05L7 10l-3.53 2.25 1.06-4.05-3.24-2.65 4.18-.25z"/>
 {{- else if eq . "sent"}}<path d="M12.5 1.5 1.5 6.2l4.6 1.7 1.7 4.6z"/><path d="M12.5 1.5 6.1 7.9"/>
 {{- else if eq . "all"}}<path d="M7 1.5l5.5 3-5.5 3-5.5-3z"/><path d="M1.5 7.2 7 10.2l5.5-3"/><path d="M1.5 9.9 7 12.9l5.5-3"/>

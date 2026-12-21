@@ -198,11 +198,12 @@ test('with no list to name, a tab that has shown the local inbox goes back to it
   }
 });
 
-test('the Views sheet\'s Inbox and the bar\'s Back are that way back, and the split\'s pane isn\'t', () => {
+test('the Views sheet\'s Inbox, the capsule\'s on Later and Noise and the bar\'s Back are that way back, and the split\'s pane isn\'t', () => {
   assert.ok(SRC.includes("  var homeEl = viewsEl && viewsEl.querySelector('a[href=\"/\"]');\n  if (homeEl) homeEl.href = homeURL();\n"));
+  assert.ok(SRC.includes("  var toHome = touch ? document.getElementById('to-home') : null;\n  if (toHome) toHome.href = homeURL();\n"));
   assert.ok(SRC.includes("  var viewsEl = touch ? document.getElementById('views') : null;\n"));
   assert.ok(SRC.includes('    backEl.href = openedFrom() || storedView();\n'));
-  assert.equal(SRC.split('homeURL()').length, 4, 'a place that goes to the local inbox, or not, untested here');
+  assert.equal(SRC.split('homeURL()').length, 5, 'a place that goes to the local inbox, or not, untested here');
   assert.equal(SRC.split('SHELL_KEY').length, 2);
   assert.ok(SRC.includes('var url = L.root ? L.url : tri.paneView(history.state, storage(function (s) { return s.getItem(VIEW_KEY); }));\n'));
 });

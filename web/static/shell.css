@@ -149,23 +149,13 @@ body[data-phone] main[data-sections] li.row[data-sec=now]::after { display: none
 body[data-phone] main[data-sections] li.row[data-sec=now].unread > a::before { left: 14px; top: calc(13px + (var(--t-body) * var(--lh-body) - 10px) / 2); }
 body[data-phone] main[data-sections] li.row[data-sec=now] + li.sec { padding-top: 30px; }
 
-/* Later and Noise, folded into one inset card under the rows. */
-body[data-phone] #fold:not(:empty) { margin: 28px 16px 0; overflow: hidden; background: var(--sheet); border-radius: var(--r-card); }
-body[data-phone] #fold > a { position: relative; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 16px; color: var(--fg); text-decoration: none; -webkit-tap-highlight-color: transparent; }
-body[data-phone] #fold > a:active { background: var(--selection); }
-body[data-phone] #fold > a + a::before { content: ""; position: absolute; top: 0; left: 50px; right: 0; border-top: 0.5px solid var(--sep); }
-body[data-phone] #fold .ico { flex: none; width: 22px; height: 22px; color: var(--accent); }
-body[data-phone] #fold .nm { flex: none; }
-body[data-phone] #fold .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
-body[data-phone] #fold .n { flex: none; color: var(--l2); font-variant-numeric: tabular-nums; }
-body[data-phone] #fold > a::after { content: ""; flex: none; width: 8px; height: 8px; margin: 0 4px 0 2px; border: solid var(--l3); border-width: 2px 2px 0 0; transform: rotate(45deg); }
 body[data-phone] .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* With no rows: the fold, and the mark where the launch image drew it,
-   at the screen's middle (--screen-h, phone-tokens.css) at the online
-   list's size and colour (app.css .empty-mark, TestLaunchColours), so a
-   cold open into an empty inbox doesn't move it. It lies under the fold
-   and the foot. 80px is half its side. */
+/* With no rows: the mark where the launch image drew it, at the
+   screen's middle (--screen-h, phone-tokens.css) at the online list's
+   size and colour (app.css .empty-mark, TestLaunchColours), so a cold
+   open into an empty inbox doesn't move it. It lies under the foot.
+   80px is half its side. */
 body[data-phone] .empty-mark { display: none; }
 body[data-phone] main[data-empty] .empty-mark { display: block; position: fixed; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; width: 160px; height: 160px; color: color-mix(in srgb, var(--fg) 9%, var(--bg)); pointer-events: none; }
 
@@ -181,14 +171,15 @@ body[data-phone] #erase:active,
 body[data-phone] #ask button:active { background: var(--selection); }
 body[data-phone] main > footer p { margin: 16px 0 0; }
 
-/* The floating controls: the views, search, Sync and compose over the
+/* The floating controls: the capsule, search, Sync and compose over the
    home indicator (compose at the bottom right, docs/phone-compose.md
    section 9), the page fading out under them. The list's foot ends above
    the fade, and the toast above the controls. A sheet open over the page
-   has them gone. */
+   has them gone, and they wait for the list while the store is read. */
 :root[data-phone] { --control: 48px; --under: calc(var(--float) + var(--control) + 36px); scroll-padding-bottom: var(--under); }
+html[data-loading] body[data-phone] #controls { visibility: hidden; }
 html[data-admitted] body[data-phone]::after { content: ""; position: fixed; z-index: 4; left: 0; right: 0; bottom: 0; height: var(--under); background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 86%, transparent) 55%, var(--bg)); pointer-events: none; }
-body[data-phone] #controls button {
+body[data-phone] #controls > :is(#piles, button) {
   position: fixed;
   z-index: 5;
   bottom: var(--float);
@@ -211,33 +202,72 @@ body[data-phone] #controls button {
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
-body[data-phone] #controls #to-views { left: calc(16px + env(safe-area-inset-left)); }
 body[data-phone] #controls #resync { right: calc(26px + var(--control) + env(safe-area-inset-right)); }
 body[data-phone] #controls #to-compose { right: calc(16px + env(safe-area-inset-right)); }
+/* The capsule (docs/inbox.md, 6 "The phone"): the views, and Later, its
+   clock and count in the accent while it holds anything, the clock in
+   --l3 when empty. One width, sized for 999+ at the type's size, whatever
+   the count says; with no sections there is no Later and it is the views
+   alone. Each half a target of its own. */
+body[data-phone] { --piles: calc(var(--control) + 50px + 2.5 * var(--t-body)); }
+body[data-phone]:not(:has(main[data-sections])) { --piles: var(--control); }
+body[data-phone]:not(:has(main[data-sections])) #to-later { display: none; }
+body[data-phone] #controls #piles { left: calc(16px + env(safe-area-inset-left)); justify-content: flex-start; width: var(--piles); }
+body[data-phone] #piles > :is(button, a) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  text-decoration: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #to-views { width: var(--control); }
+body[data-phone] #piles > a { position: relative; flex: 1 1 0; min-width: 0; gap: 6px; padding: 0 12px; color: var(--accent); }
+body[data-phone] #piles > a::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 0; border-left: 1px solid var(--sep); }
+body[data-phone] #to-later:has(#later-n:empty) { color: var(--l3); }
+body[data-phone] #later-n { font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+body[data-phone] #later-n:empty { display: none; }
+/* Search's left edge follows the capsule; where that leaves it too
+   narrow for its word whole, it is the magnifier alone, still named. */
 body[data-phone] #controls #to-find {
-  left: calc(26px + var(--control) + env(safe-area-inset-left));
+  left: calc(26px + var(--piles) + env(safe-area-inset-left));
   right: calc(36px + 2 * var(--control) + env(safe-area-inset-right));
   justify-content: flex-start;
   gap: 8px;
   width: auto;
   padding: 0 16px;
   color: var(--l2);
+  container-type: inline-size;
 }
-body[data-phone] #controls button:active > * { opacity: 0.4; }
-body[data-phone] #controls button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@container (width < 7em) {
+  body[data-phone] #to-find .word { display: none; }
+  body[data-phone] #to-find .ico { margin: 0 auto; }
+}
+body[data-phone] #controls :is(button, a):active > * { opacity: 0.4; }
+body[data-phone] #controls :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }
 body[data-phone]:has(#controls) #status { bottom: calc(var(--float) + var(--control) + 10px); }
 
 /* Later and Noise are views only while some account sorts its mail, as
-   the online sheet has it; the station above them is then the last. */
-body[data-phone]:not(:has(main[data-sections])) #views :is([href="/later"], [href="/noise"]) { display: none; }
-body[data-phone]:not(:has(main[data-sections])) #views .station:has(+ [href="/later"]) { border-bottom-left-radius: var(--r-cell); border-bottom-right-radius: var(--r-cell); }
+   the online sheet has it, and then a group with Inbox, a break before
+   Starred; without them Inbox heads Starred's group. */
+body[data-phone]:not(:has(main[data-sections])) #views :is([href="/later"], [href="/noise"], hr:has(+ [href="/starred"])) { display: none; }
+body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"] { border-top-left-radius: 0; border-top-right-radius: 0; }
+body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before { content: ""; position: absolute; top: 0; left: 52px; right: 0; border-top: 0.5px solid var(--sep); pointer-events: none; }
 
 /* Page transitions (docs/phone-native.md "Page transitions"), as app.css
    has them, whose rules and names these are (TestShellTransitions): the
    shell is a thread's list, pushed from and popped back to. The small
    title is the bar's part and the search capsule the strip's, which cut
-   as the round buttons do. Each control has a name of its own: named as
+   as the round buttons and the views' capsule do. Each control has a name of its own: named as
    one, their glass would blur nothing but themselves. The page's own
    ground isn't captured. */
 @view-transition { navigation: auto; }
@@ -247,7 +277,7 @@ body[data-phone]:not(:has(main[data-sections])) #views .station:has(+ [href="/la
 :root[data-phone] main { view-transition-name: page; }
 :root[data-phone] #mini { view-transition-name: bar; }
 :root[data-phone] #to-find { view-transition-name: strip; }
-:root[data-phone] #to-views { view-transition-name: views; }
+:root[data-phone] #piles { view-transition-name: views; }
 :root[data-phone] #resync { view-transition-name: resync; }
 :root[data-phone] #to-compose { view-transition-name: compose; }
 :root[data-phone] #status { view-transition-name: toast; }

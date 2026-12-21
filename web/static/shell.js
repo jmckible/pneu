@@ -644,13 +644,18 @@
   }
 
   // swap puts rows built off the document (pneuList.render) on the page
-  // in one step, keeping the scroll position: doc's, marks applied.
+  // in one step, keeping the scroll position: doc's, marks applied. Later's
+  // count in the capsule and the views sheet is set here with them, from
+  // the same bytes (docs/inbox.md, 6 "The phone"), and goes with them.
   function swap(built, doc) {
     var y = window.scrollY;
     drawn = doc;
     items = built.rows.map(function (li, i) { return { li: li, row: built.of[i] }; }).filter(function (x) { return x.row; });
     els.rows.replaceChildren.apply(els.rows, built.rows);
-    els.fold.replaceChildren.apply(els.fold, built.fold);
+    var w = shared.touch.laterWords(list.later(doc));
+    els.laterN.textContent = w.cap;
+    els.laterSay.textContent = w.label;
+    els.laterCt.replaceChildren.apply(els.laterCt, list.laterItems(w.full));
     if (doc && doc.sections) els.main.setAttribute('data-sections', '');
     else els.main.removeAttribute('data-sections');
     if (!doc || doc.rows.length === 0) els.main.setAttribute('data-empty', '');
@@ -750,7 +755,7 @@
     vouched = false;
     marks = [];
     owed = false;
-    if (els) swap({ rows: [], fold: [], of: [] }, null);
+    if (els) swap({ rows: [], of: [] }, null);
     say();
   }
 
@@ -1436,8 +1441,8 @@
 
   function show() {
     var byId = function (id) { return document.getElementById(id); };
-    els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), fold: byId('fold'), erase: byId('erase'),
-      ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no') };
+    els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), erase: byId('erase'),
+      ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no'), laterN: byId('later-n'), laterSay: byId('later-say'), laterCt: byId('later-ct') };
     acts = actions.start({
       els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), resync: byId('resync'), toCompose: byId('to-compose'),
         views: byId('views'), find: byId('find'), pull: byId('pull') },
@@ -1469,7 +1474,7 @@
       if (window.scrollY > 40) root.setAttribute('data-scrolled', '');
       else root.removeAttribute('data-scrolled');
     }, { passive: true });
-    swap({ rows: [], fold: [], of: [] }, null);
+    swap({ rows: [], of: [] }, null);
     say();
     // The list stays unpainted until the store has been read, so a launch
     // with a copy never shows the empty state first; a store that doesn't

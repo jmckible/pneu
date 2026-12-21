@@ -760,8 +760,9 @@ const drawnJS = `((el) => {
 // body's ground as computed, every service worker call its scripts made
 // (__swCalls, the drivers' recorder), and the list: the copy's state
 // (data-copy), each drawn row's subject and classes, every item of the
-// rows and the fold as drawn (classes, section, text), the rows in the
-// document drawn or not (present), and whether Erase and its ask show.
+// rows as drawn (classes, section, text), Later's count as the capsule
+// and the views sheet have it, the rows and that count in the document
+// drawn or not (present), and whether Erase and its ask show.
 const shellState = `(() => {
   const drawn = ` + drawnJS + `;
   const css = document.querySelector('link[rel=stylesheet][href^="/phone/app/shell.css?"]'), js = document.querySelector('script[src^="/phone/app/shell.js?"]');
@@ -769,7 +770,7 @@ const shellState = `(() => {
   const line = document.getElementById('launch'), main = document.querySelector('main'), fb = document.getElementById('fallback');
   const link = fb && fb.querySelector('a[href="/"]');
   const rows = Array.from(document.querySelectorAll('#rows li.row')).filter(drawn);
-  const items = Array.from(document.querySelectorAll('#rows > li, #fold > a')).filter(drawn)
+  const items = Array.from(document.querySelectorAll('#rows > li')).filter(drawn)
     .map((e) => e.className + '|' + (e.getAttribute('data-sec') || '') + '|' + (e.getAttribute('data-attn') || '') + '|' + e.textContent);
   return { path: location.pathname, line: line ? line.textContent : null, shown: drawn(main),
     fallback: drawn(fb) && !!link && drawn(link) && link.textContent === 'Open the inbox',
@@ -779,22 +780,26 @@ const shellState = `(() => {
     controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller), calls: (window.__swCalls || []).slice(),
     copy: document.documentElement.getAttribute('data-copy') || '',
     subjects: rows.map((e) => (e.querySelector('.subject') || {}).textContent || ''),
-    rows: rows.map((e) => e.className), items, present: document.querySelectorAll('#rows li.row, #fold > a').length,
+    later: ['later-n', 'later-say', 'later-ct'].map((id) => (document.getElementById(id) || {}).textContent).join(' | '),
+    rows: rows.map((e) => e.className), items, present: document.querySelectorAll('#rows li.row').length + ((document.getElementById('later-n') || {}).textContent ? 1 : 0),
     erase: drawn(document.getElementById('erase')), ask: drawn(document.getElementById('ask')),
     note: drawn(document.getElementById('note')) ? document.getElementById('note').textContent : '' };
 })()`
 
 type launch struct {
 	Path, Line, CSS, JS, Title, Ready     string
-	Bg, Ground, Copy, Note                string
+	Bg, Ground, Copy, Note, Later         string
 	Shown, Fallback, Admitted, Controlled bool
 	Erase, Ask                            bool
 	Present                               int
 	Calls, Sheets, Subjects, Rows, Items  []string
 }
 
-// bare is a launch with no rows or fold in the document, drawn or not.
-func bare(l launch) bool { return l.Present == 0 && len(l.Subjects) == 0 && len(l.Items) == 0 }
+// bare is a launch with no rows nor Later's count in the document, drawn
+// or not.
+func bare(l launch) bool {
+	return l.Present == 0 && len(l.Subjects) == 0 && len(l.Items) == 0 && l.Later == " | Later | "
+}
 
 // logEntry is one state of the list the page could have drawn, as
 // scripts/swcalls.js records it.
@@ -2118,7 +2123,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.take()
 		p.open(PhoneShellPath)
 		again := p.settled()
-		if !online(again) || !slices.Equal(again.Items, l.Items) {
+		if !online(again) || !slices.Equal(again.Items, l.Items) || again.Later != l.Later {
 			t.Fatalf("the launch after: %+v, was %+v", again, l)
 		}
 		// Proved by the hash alone: the snapshot isn't fetched again.
@@ -2128,8 +2133,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		off := p.settled()
 		p.rig.start()
 		// The whole list, in order, as the launch online drew it: every
-		// row's subject and classes, the sections and the fold.
-		if !offline(off) || !slices.Equal(off.Subjects, l.Subjects) || !slices.Equal(off.Rows, l.Rows) || !slices.Equal(off.Items, l.Items) {
+		// row's subject and classes, the sections and Later's count.
+		if !offline(off) || !slices.Equal(off.Subjects, l.Subjects) || !slices.Equal(off.Rows, l.Rows) || !slices.Equal(off.Items, l.Items) || off.Later != l.Later {
 			t.Fatalf("offline: %+v, online: %+v", off, l)
 		}
 		neverCurrent(p, "offline")
@@ -2625,7 +2630,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		// Each is under a finger at its middle, and the last line of the
 		// list, scrolled to its end, and a toast end above them all.
 		const layout = `(() => {
-			const box = (e) => e.getBoundingClientRect(), bar = ['to-views', 'to-find', 'resync'].map((id) => document.getElementById(id));
+			const box = (e) => e.getBoundingClientRect(), bar = ['piles', 'to-find', 'resync'].map((id) => document.getElementById(id));
 			window.scrollTo(0, document.documentElement.scrollHeight);
 			const top = Math.min(...bar.map((e) => box(e).top)), toast = document.getElementById('status');
 			return {
@@ -2675,6 +2680,14 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		press(p, `#views a[href="/starred"]`)
 		at(p, "/starred")
 
+		// Later's half of the capsule leaves for Later as a view's link does.
+		if doc.Sections {
+			p.open(PhoneShellPath)
+			p.settled()
+			press(p, "#to-later")
+			at(p, "/later")
+		}
+
 		p.open(PhoneShellPath)
 		p.settled()
 		press(p, "#to-find")
@@ -2687,6 +2700,76 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("searched for %s", v)
 		}
 		p.rig.takeMail()
+	})
+
+	check("the capsule's row at 375 pt, at a larger Text Size and with either side's inset: every control a whole target, apart, unclipped", func(t *testing.T, p *shellPhone) {
+		_, doc := p.rig.snapshot()
+		if !doc.Sections {
+			t.Fatalf("the fixture's Inbox isn't sectioned: %+v", doc)
+		}
+		// The widest count the capsule draws.
+		doc.Fold = []snapFold{{View: "later", Name: "Later", Count: "12,345", More: true, Href: "/later"}}
+		wide, _ := json.Marshal(doc)
+		undo := serveSnapshot(p, string(wide))
+		defer undo()
+		defer p.do("screen", map[string]any{"width": 390, "height": 844})
+		const row = `((left, right) => {
+			const box = (id) => document.getElementById(id).getBoundingClientRect();
+			const ids = ['piles', 'to-views', 'to-later', 'to-find', 'resync', 'to-compose'], b = Object.fromEntries(ids.map((id) => [id, box(id)]));
+			const word = document.querySelector('#to-find .word'), shown = word.getClientRects().length > 0, n = document.getElementById('later-n');
+			const hit = (id) => { const r = b[id], x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!x && document.getElementById(id).contains(x); };
+			const fails = [];
+			for (const id of ['to-views', 'to-later', 'to-find', 'resync', 'to-compose']) {
+				if (!hit(id)) fails.push(id + ' not under a finger at its middle');
+				if (b[id].height < 48 || b[id].width < 48) fails.push(id + ' is ' + b[id].width + 'x' + b[id].height);
+			}
+			if (Math.abs(b.piles.left - 16 - left) > 0.5) fails.push('the capsule at ' + b.piles.left);
+			if (Math.abs(innerWidth - b['to-compose'].right - 16 - right) > 0.5) fails.push('compose ends at ' + b['to-compose'].right + ' of ' + innerWidth);
+			const order = ['piles', 'to-find', 'resync', 'to-compose'];
+			for (let i = 1; i < order.length; i++) if (b[order[i]].left - b[order[i - 1]].right < 9.5) fails.push(order[i - 1] + ' and ' + order[i] + ' touch');
+			if (b['to-views'].left < b.piles.left - 0.5 || b['to-later'].right > b.piles.right + 0.5 || b['to-views'].right > b['to-later'].left + 0.5) fails.push('the halves are not the capsule\'s');
+			const later = document.getElementById('to-later');
+			if (n.textContent !== '999+' || n.getBoundingClientRect().right > b['to-later'].right - 11.5 || later.scrollWidth > later.clientWidth) fails.push('the count is clipped: ' + n.textContent);
+			if (shown && (word.getBoundingClientRect().right > b['to-find'].right - 15.5 || word.scrollWidth > word.clientWidth)) fails.push('the word is cut');
+			const ico = document.querySelector('#to-find .ico').getBoundingClientRect();
+			if (ico.left < b['to-find'].left || ico.right > b['to-find'].right) fails.push('the magnifier is cut');
+			if (document.getElementById('to-find').getAttribute('aria-label') !== 'Search') fails.push('search has lost its name');
+			return { fails, word: shown, width: innerWidth };
+		})`
+		for _, c := range []struct {
+			name          string
+			width, height int
+			left, right   int
+			size          string
+			word          bool
+		}{
+			{"375 pt", 375, 812, 0, 0, "", false},
+			{"375 pt at the largest Text Size the type takes", 375, 812, 0, 0, "23px", false},
+			{"landscape", 812, 375, 0, 0, "", true},
+			{"landscape, the inset on the left", 812, 375, 50, 0, "", true},
+			{"landscape, the inset on the right", 812, 375, 0, 50, "", true},
+			{"landscape at the largest Text Size, the inset on the left", 812, 375, 50, 0, "23px", true},
+		} {
+			if _, err := p.d.do("screen", map[string]any{"width": c.width, "height": c.height, "left": c.left, "right": c.right}); err != nil {
+				p.skip(c.name+" (the engine can't set the screen's insets)", err)
+				continue
+			}
+			p.open(PhoneShellPath)
+			p.settled()
+			p.value(fmt.Sprintf(`(document.documentElement.style.fontSize = %q, 'ok')`, c.size))
+			p.until(c.name+": the screen's width", `innerWidth`, 10*time.Second, func(v string) bool { return v == strconv.Itoa(c.width) })
+			var got struct {
+				Fails []string
+				Word  bool
+				Width int
+			}
+			if err := p.eval(fmt.Sprintf(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(%s(%d, %d)))))`, row, c.left, c.right), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Fails) > 0 || got.Word != c.word {
+				t.Errorf("%s: %q, the word shown %v", c.name, got.Fails, got.Word)
+			}
+		}
 	})
 
 	check("a copy changed on the phone, its sum made to match, is drawn as saved and never as current, and the server's replaces it", func(t *testing.T, p *shellPhone) {
@@ -2927,7 +3010,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		noMail(p)
 	})
 
-	check("a snapshot's strings are drawn as text in every field that carries them, and one with a javascript: url or a why not in the words is refused whole", func(t *testing.T, p *shellPhone) {
+	check("a snapshot's strings are drawn as text in every field that carries them, the fold's authors nowhere, and one with a javascript: url or a why not in the words is refused whole", func(t *testing.T, p *shellPhone) {
 		seed(p, "", true)
 		_, doc := p.rig.snapshot()
 		if !doc.Sections || len(doc.Rows) < 2 {
@@ -2950,10 +3033,13 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if r.Msg = "m"; len(r.IDs) > 0 {
 			r.Msg = r.IDs[0]
 		}
-		if len(doc.Fold) == 0 {
-			doc.Fold = []snapFold{{View: "later", Name: "Later", Count: "1", Href: "/later"}}
+		// The fold's authors, which nothing draws (docs/inbox.md, 6): Later's
+		// count is all the shell takes from it.
+		if len(doc.Fold) == 0 || doc.Fold[0].View != "later" {
+			doc.Fold = append([]snapFold{{View: "later", Name: "Later", Count: "1", Href: "/later"}}, doc.Fold...)
 		}
 		doc.Fold[0].Authors = evil("fold")
+		doc.Fold[0].Count, doc.Fold[0].More = "1,234", false
 		hostile, _ := json.Marshal(doc)
 		undo := serveSnapshot(p, string(hostile))
 		defer undo()
@@ -2964,20 +3050,23 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("hostile: %+v", l)
 		}
 		var got struct {
-			Authors, Subject, Snip, Why, Fold *string
-			Markup                            int
-			Pwned                             string
-			Links                             []string
+			Authors, Subject, Snip, Why, Later *string
+			Fold                               bool
+			Markup                             int
+			Pwned                              string
+			Links                              []string
 		}
+		fold, _ := json.Marshal(evil("fold"))
 		if err := p.eval(`(() => {
   const drawn = `+drawnJS+`;
-  const row = document.querySelector('#rows li.row'), fold = document.querySelector('#fold > a');
+  const row = document.querySelector('#rows li.row');
   const text = (el) => drawn(el) ? el.textContent : null;
   return { authors: text(row.querySelector('.authors')), subject: text(row.querySelector('.subject')), snip: text(row.querySelector('.snip')),
-    why: text(row.querySelector('.why')), fold: text(fold && fold.querySelector('.who')),
-    markup: document.querySelectorAll('#rows :is(img, script, link, style, iframe, object, embed), #fold :is(img, script, link, style, iframe, object, embed)').length,
+    why: text(row.querySelector('.why')), later: text(document.getElementById('later-n')),
+    fold: document.body.textContent.includes(`+string(fold)+`),
+    markup: document.querySelectorAll('#rows :is(img, script, link, style, iframe, object, embed), #controls :is(img, script, link, style, iframe, object, embed)').length,
     pwned: typeof window.__pwned,
-    links: Array.from(document.querySelectorAll('#rows a, #fold a'), (a) => a.protocol + a.host + ' ' + a.getAttribute('href')) };
+    links: Array.from(document.querySelectorAll('#rows a'), (a) => a.protocol + a.host + ' ' + a.getAttribute('href')) };
 })()`, &got); err != nil {
 			t.Fatal(err)
 		}
@@ -2986,17 +3075,20 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			got  *string
 			want string
 		}{{"authors", got.Authors, evil("authors")}, {"subject", got.Subject, evil("subject")}, {"snip", got.Snip, evil("snip")},
-			{"why", got.Why, "person · your rule"}, {"fold", got.Fold, evil("fold")}} {
+			{"why", got.Why, "person · your rule"}, {"Later's count", got.Later, "999+"}} {
 			if f.got == nil || *f.got != f.want {
 				t.Errorf("%s drawn as %v, want %q", f.name, f.got, f.want)
 			}
+		}
+		if got.Fold {
+			t.Error("the fold's authors are drawn")
 		}
 		if got.Markup != 0 || got.Pwned != "undefined" {
 			t.Fatalf("the markup ran: %d elements, __pwned %s", got.Markup, got.Pwned)
 		}
 		host := strings.TrimPrefix(p.rig.origin, "https://")
 		for _, a := range got.Links {
-			if !strings.HasPrefix(a, "https:"+host+" /t/") && !strings.HasPrefix(a, "https:"+host+" /later") && !strings.HasPrefix(a, "https:"+host+" /noise") {
+			if !strings.HasPrefix(a, "https:"+host+" /t/") {
 				t.Fatalf("a link %q", a)
 			}
 		}

@@ -190,8 +190,6 @@ func TestShellTextOnly(t *testing.T) {
 			"li.setAttribute('data-sec', r.sec)",
 			"a.setAttribute('href', r.url)",
 			"time.setAttribute('datetime', new Date(r.ts * 1000).toISOString())",
-			"a.setAttribute('href', f.href)",
-			"a.setAttribute('data-fold', f.view)",
 		},
 		"shell-act.js": {
 			"page.els.status.setAttribute('class', '')",
@@ -292,6 +290,12 @@ func TestShellTextOnly(t *testing.T) {
 	}
 	if !strings.Contains(src, "return f.name === want[0] && f.href === want[1] &&") {
 		t.Error("shell-list.js no longer takes only a fold's own href")
+	}
+	// Nothing draws the fold (docs/inbox.md, 6): its authors are only
+	// validated, and of Later's entry the controls read the count and more.
+	if strings.Count(src, "f.authors") != 1 || strings.Count(src, "f.href") != 1 || strings.Contains(src, "data-fold") ||
+		!strings.Contains(src, "return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: false };") {
+		t.Error("shell-list.js draws from the fold")
 	}
 	// A class is a literal, or a literal and the words of a row's flags.
 	if strings.Count(src, "createElement(") != 1 || !strings.Contains(src, "var e = document.createElement(tag);") {
@@ -655,14 +659,21 @@ func TestShellControls(t *testing.T) {
 	}
 	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
 	glass := "  background: var(--glass);\n  -webkit-backdrop-filter: var(--blur);\n  backdrop-filter: var(--blur);\n"
-	var grounds []string
-	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|to-views|to-find|resync)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
-		if strings.Contains(r[2], "background") || strings.Contains(r[2], "backdrop-filter") || strings.Contains(r[2], "box-shadow") {
+	// The capsule (docs/inbox.md, 6) is one surface: its glass is the
+	// round buttons' rule, and its two halves have no ground of their own.
+	var grounds, sels []string
+	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|piles|to-views|to-later|to-find|resync)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		body := strings.ReplaceAll(r[2], "  background: none;\n", "")
+		if strings.Contains(body, "background") || strings.Contains(body, "backdrop-filter") || strings.Contains(body, "box-shadow") {
 			grounds = append(grounds, r[2])
+			sels = append(sels, strings.TrimSpace(r[1]))
 		}
 	}
 	if len(grounds) != 1 || !strings.Contains(grounds[0], glass) || !strings.Contains(grounds[0], "  box-shadow: var(--float-shadow);\n") || strings.Contains(css, "!important") {
 		t.Errorf("the controls' ground: %q", grounds)
+	}
+	if !slices.Equal(sels, []string{"body[data-phone] #controls > :is(#piles, button)"}) {
+		t.Errorf("the glass is on %q", sels)
 	}
 }
 

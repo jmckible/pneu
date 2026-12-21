@@ -4,8 +4,10 @@
 // drawn strings are markup naming tracker.invalid and this origin's
 // /shell-list-canary/ (a path img-src, style-src and script-src 'self'
 // would all admit, so only drawing as text keeps it from loading), and
-// one whose row url is javascript:, which must be refused whole. Results
-// in window.__list; the harness reads the drawn document itself.
+// one whose row url is javascript:, which must be refused whole, as must
+// each snapshot with a malformed fold. Of the fold only Later's count is
+// drawn (docs/inbox.md, 6), never its authors. Results in window.__list;
+// the harness reads the drawn document itself.
 (function () {
   'use strict';
   var out = window.__list = { done: false, violations: [], errors: [] };
@@ -97,14 +99,28 @@
   var refused = pneuList.snapshot(esc(bad));
   out.valid = valid !== null;
   out.refused = refused === null;
+  out.folds = [
+    function (d) { d.fold[0].href = 'javascript:' + P; },
+    function (d) { d.fold[1].href = T + 'noise'; },
+    function (d) { d.fold[0].authors += new Array(302).join('a'); },
+    function (d) { d.fold[0].who = d.fold[0].authors; },
+    function (d) { d.fold[0].count = '<b>1</b>'; },
+    function (d) { d.fold.reverse(); },
+    function (d) { d.sections = false; },
+  ].map(function (f) {
+    var b = JSON.parse(JSON.stringify(doc));
+    f(b);
+    return pneuList.snapshot(esc(b)) === null;
+  });
   document.addEventListener('DOMContentLoaded', function () {
     try {
       var got = pneuList.render(valid, NOW);
       document.getElementById('rows').replaceChildren.apply(document.getElementById('rows'), got.rows);
-      document.getElementById('fold').replaceChildren.apply(document.getElementById('fold'), got.fold);
+      var later = out.later = pneuList.later(valid);
+      var ct = document.getElementById('later-ct');
+      ct.replaceChildren.apply(ct, pneuList.laterItems(later.n + (later.more ? '+' : '')));
       var none = pneuList.render(refused, NOW);
       document.getElementById('refused-rows').replaceChildren.apply(document.getElementById('refused-rows'), none.rows);
-      document.getElementById('refused-fold').replaceChildren.apply(document.getElementById('refused-fold'), none.fold);
     } catch (e) {
       out.errors.push('draw: ' + (e && e.message));
     }

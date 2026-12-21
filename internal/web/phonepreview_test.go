@@ -85,6 +85,9 @@ func TestPhonePreview(t *testing.T) {
 		t.Skip("PNEU_PHONE_PREVIEW not set")
 	}
 	s, _ := whyFixture(t)
+	// The status the server writes at its start, so a page's counts (Later's
+	// in the tube and the capsule) are the fixture's.
+	s.writeStatus(filepath.Join(t.TempDir(), "status.json"), true)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

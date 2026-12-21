@@ -3798,6 +3798,21 @@
   var helloSeen = false; // the document's first hello is in (tri.pullRefresh)
   var STATIONS_KEY = 'pneu:stations-reload'; // the epoch a tube mismatch last reloaded for
 
+  // setLater sets Later's count from a status doc wherever the page shows
+  // it: the tube's station, and on the phone the capsule and the views
+  // sheet (docs/inbox.md, 6 "The phone"). A doc that can't say leaves
+  // them as they are.
+  function setLater(doc) {
+    var c = tube ? tube.laterCount(doc) : null;
+    if (!c) return;
+    tube.setCount(keyOf('/later'), c);
+    if (!touch) return;
+    var w = touch.laterWords(c), n = document.getElementById('later-n'), say = document.getElementById('later-say'), ct = document.getElementById('later-ct');
+    if (n) n.textContent = w.cap;
+    if (say) say.textContent = w.label;
+    if (ct) ct.replaceChildren.apply(ct, w.full ? [el('span', 'sr-only', ', threads '), document.createTextNode(w.full)] : []);
+  }
+
   function onHello(h) {
     var tubeEl = document.getElementById('tube');
     if (tubeEl && tri.stationsMoved(h, hasView('/later'), storage(function (s) { return s.getItem(STATIONS_KEY); }))) {
@@ -3807,7 +3822,7 @@
       return;
     }
     if (h.link) setLink(h.link);
-    if (tube) tube.setCount(keyOf('/later'), tube.laterCount(h.status));
+    setLater(h.status);
     heldViews = []; // hello counts them
     var first = !helloSeen;
     helloSeen = true;
@@ -4613,7 +4628,7 @@
     es.addEventListener('status', function (e) {
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
-      if (tube) tube.setCount(keyOf('/later'), tube.laterCount(d));
+      setLater(d);
     });
     // The desk's theme; the phone keeps its own light and dark.
     if (!phone) es.addEventListener('theme', reloadTheme);
@@ -4823,6 +4838,19 @@
 
   var homeEl = viewsEl && viewsEl.querySelector('a[href="/"]');
   if (homeEl) homeEl.href = homeURL();
+  var toHome = touch ? document.getElementById('to-home') : null;
+  if (toHome) toHome.href = homeURL();
+
+  // The views sheet, from the bar's button or the capsule's (base.html
+  // phone-piles), with the view it is on in focus.
+  function openViews() {
+    if (!viewsEl || viewsEl.open) return;
+    viewsEl.showModal();
+    var here = viewsEl.querySelector('[aria-current]');
+    if (here) here.focus({ preventScroll: true });
+  }
+  var toViews = touch ? document.getElementById('to-views') : null;
+  if (toViews) toViews.addEventListener('click', openViews);
 
   if (findEl) findEl.querySelector('form').addEventListener('submit', function (e) {
     if (!findEl.querySelector('input').value.trim()) { e.preventDefault(); findEl.close(); }
@@ -4831,11 +4859,8 @@
   if (barEl) barEl.addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!b) return;
-    if (b.classList.contains('views') && viewsEl) {
-      viewsEl.showModal();
-      var here = viewsEl.querySelector('[aria-current]');
-      if (here) here.focus({ preventScroll: true });
-    } else if (b.classList.contains('find')) openFind();
+    if (b.classList.contains('views')) openViews();
+    else if (b.classList.contains('find')) openFind();
     else if (b.classList.contains('resync')) syncNow();
   });
 

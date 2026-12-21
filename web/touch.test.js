@@ -709,3 +709,17 @@ test('a second finger ends a sheet\'s drag; only the first is followed', () => {
   assert.equal(g.up(1, 150, 32), '');
   assert.equal(g.move(1, 100, 200, 48), '');
 });
+
+test('laterWords: the capsule caps at 999+, the sheet never does, more is a +, and nothing held is no number', () => {
+  const w = (n, more) => { const x = T.laterWords(n === null ? null : { n, more }); return [x.cap, x.full, x.label]; };
+  assert.deepEqual(w(null), ['', '', 'Later']);
+  assert.deepEqual(w(0, false), ['', '', 'Later']);
+  assert.deepEqual(w(0, true), ['0+', '0+', 'Later, 0+ threads']);
+  assert.deepEqual(w(1, false), ['1', '1', 'Later, 1 thread']);
+  assert.deepEqual(w(1, true), ['1+', '1+', 'Later, 1+ threads']);
+  assert.deepEqual(w(34, false), ['34', '34', 'Later, 34 threads']);
+  assert.deepEqual(w(999, false), ['999', '999', 'Later, 999 threads']);
+  assert.deepEqual(w(999, true), ['999+', '999+', 'Later, 999+ threads']);
+  assert.deepEqual(w(1000, false), ['999+', '1000', 'Later, 1000 threads']);
+  assert.deepEqual(w(123456, true), ['999+', '123456+', 'Later, 123456+ threads']);
+});

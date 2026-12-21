@@ -26,6 +26,8 @@
 // awaited), loads (main-frame loads since the last navigate began),
 // fromWorker (the URLs a service worker answered since then or since the
 // last fromWorker, whichever is later),
+// screen {width, height, left, right} (the screen's size, and its left
+// and right safe-area insets),
 // touch {phase: start | end} (one finger, held until end), key {key, ctrl,
 // shift} (one character's key, pressed and let go as a keyboard does: typed,
 // or with ctrl the browser's own shortcut), drag {paths, x, y, drop} (files
@@ -138,6 +140,11 @@ try {
       const r = await must('Runtime.evaluate', { expression: js, returnByValue: true, awaitPromise: true });
       if (r.exceptionDetails) throw new Error('eval: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
       return r.result.value === undefined ? null : r.result.value;
+    },
+    async screen({ width, height, left = 0, right = 0 }) {
+      await must('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
+      const m = await send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, topMax: 0, bottom: 0, bottomMax: 0, left, leftMax: left, right, rightMax: right } });
+      if (m.error && (left || right)) throw new Error('insets: ' + m.error.message);
     },
     async loads() { return loads; },
     async fromWorker() { const out = fromWorker; fromWorker = []; return out; },

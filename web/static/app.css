@@ -2188,6 +2188,56 @@ body[data-phone] #write .ico { flex: none; width: 22px; height: 22px; }
 body[data-phone] #write:active > * { opacity: 0.4; }
 body[data-phone] #write:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 body[data-phone]:has(dialog[open]) #write { visibility: hidden; }
+/* The capsule on Inbox, Later and Noise (docs/inbox.md, 6 "The phone"),
+   where the local inbox's views button floats: the views, then Later
+   (its clock and count in the accent while it holds anything, the clock
+   in --l3 when empty) or the way home. One width whatever it says, sized
+   for 999+ at the type's size, as the shell's; each half a target of its
+   own. The list's last row and the toast clear it as they clear #write. */
+body[data-phone] #piles {
+  --piles: calc(var(--write) + 50px + 2.5 * var(--t-body));
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left));
+  bottom: var(--float);
+  z-index: 5;
+  display: flex;
+  box-sizing: border-box;
+  width: var(--piles);
+  height: var(--write);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border-radius: calc(var(--write) / 2);
+  box-shadow: var(--float-shadow);
+}
+body[data-phone] #piles > :is(button, a) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #piles #to-views { width: var(--write); }
+body[data-phone] #piles > a { position: relative; flex: 1 1 0; min-width: 0; gap: 6px; padding: 0 12px; }
+body[data-phone] #piles > a::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 0; border-left: 1px solid var(--sep); }
+body[data-phone] #piles .ico { flex: none; width: 20px; height: 20px; }
+body[data-phone] #piles #to-later { color: var(--accent); }
+body[data-phone] #piles #to-later:has(#later-n:empty) { color: var(--l3); }
+body[data-phone] #later-n { font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+body[data-phone] #later-n:empty { display: none; }
+body[data-phone] #piles > :is(button, a):active > * { opacity: 0.4; }
+body[data-phone] #piles > :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+body[data-phone]:has(dialog[open]) #piles { visibility: hidden; }
 
 /* The card (docs/phone-compose.md, section 8): iOS Mail's compose sheet
    as a page of its own. A top bar of Cancel, the title, the paperclip and
@@ -2444,12 +2494,13 @@ body[data-phone] .row:has(> .acts:focus-visible) { outline: 2px solid var(--acce
 /* The bar, the strip and the toast are each a part of its own that
    doesn't move, above the page's: the old one gone at once and the new
    one shown at once, so a page sliding in or out never passes over them.
-   The local inbox's search capsule is its strip, and its two round
-   buttons (shell.css) are views and resync. */
+   The local inbox's search capsule is its strip, and its Sync button
+   (shell.css) resync; the capsule at the bottom left is views on both. */
 :root[data-phone] #bar { view-transition-name: bar; }
 :root[data-phone] #strip { view-transition-name: strip; }
 :root[data-phone] #status { view-transition-name: toast; }
 :root[data-phone] #write { view-transition-name: compose; }
+:root[data-phone] #piles { view-transition-name: views; }
 :root[data-phone]::view-transition-group(bar),
 :root[data-phone]::view-transition-group(strip),
 :root[data-phone]::view-transition-group(views),

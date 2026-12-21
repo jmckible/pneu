@@ -6,8 +6,10 @@
    shell.js admits the launch (data-admitted on the root, shell.css): a
    launch it doesn't admit, a script that fails to load or throws, still
    leaves a link to tap. main and the floating controls show only then;
-   the sheets they open are the online pages' own templates, every view
-   listed, with no counts and no query. The compose button goes online
+   the capsule and the sheets the controls open are the online pages' own
+   templates, every view listed, with no count and no query: Later's,
+   when there is one, shell.js writes as text from the snapshot, into the
+   empty targets here. The compose button goes online
    (docs/phone-compose.md, section 9): nothing is written here. shell-list.js draws the
    rows into it from the snapshot, as text, and clones its icons from the
    template here. */}}
@@ -48,7 +50,6 @@
 <p id="note" hidden></p>
 <ol id="rows"></ol>
 <svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg>
-<nav id="fold" aria-label="Later and Noise"></nav>
 <footer>
 <button type="button" id="erase" hidden>Erase this phone's copy</button>
 <div id="ask" role="alertdialog" aria-labelledby="ask-q" hidden>
@@ -59,8 +60,7 @@
 </footer>
 </main>
 <div id="controls" hidden>
-<button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "inbox"}}</svg></button>
-<button type="button" id="to-find" aria-haspopup="dialog" aria-controls="find"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "search-ico"}}</svg>Search</button>
+{{with .Page}}{{template "phone-piles" .}}{{end}}<button type="button" id="to-find" aria-label="Search" aria-haspopup="dialog" aria-controls="find"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "search-ico"}}</svg><span class="word">Search</span></button>
 <button type="button" id="resync" aria-label="Sync now"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "sync-ico"}}</svg></button>
 <button type="button" id="to-compose" aria-label="New message"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "compose"}}</svg></button>
 </div>

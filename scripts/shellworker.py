@@ -21,9 +21,12 @@ A request is {id, op, ...}: standalone {on} (navigator.standalone true in
 every new document, before its scripts, or not), navigate {url} (answers
 at the main frame's next finished load), eval {js} (an expression,
 awaited), loads (finished main-frame loads since the last navigate
-began), touch {phase: start | move | end, x, y} (one finger, as the .mjs
-has it), quit. fromWorker is Chromium's alone: this engine answers it as
-unsupported, and the test records that part as skipped.
+began), screen {width, height, left, right} (the window's size; safe-area
+insets this engine can't set, and a screen with any it answers as
+unsupported, the size still set), touch {phase: start | move | end, x, y}
+(one finger, as the .mjs has it), quit. fromWorker is Chromium's alone:
+this engine answers it as unsupported, and the test records that part as
+skipped.
 """
 
 import ctypes
@@ -203,6 +206,16 @@ def handle(req):
             answer(rid)
         except Exception as e:  # the test records the part as skipped
             answer(rid, error="touch: " + str(e))
+    elif op == "screen":
+        # An offscreen window is its default size or its child's request,
+        # whichever is larger, and takes no resize.
+        window.set_default_size(req["width"], req["height"])
+        view.set_size_request(req["width"], req["height"])
+        window.queue_resize()
+        if req.get("left") or req.get("right"):
+            answer(rid, error="safe-area insets unsupported in WebKitGTK")
+        else:
+            answer(rid)
     elif op == "fromWorker":
         answer(rid, error="unsupported in WebKitGTK")
     else:

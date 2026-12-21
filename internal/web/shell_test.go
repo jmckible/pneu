@@ -107,11 +107,16 @@ func TestPhoneShell(t *testing.T) {
 		`<main id="list" hidden>`,
 		`<span id="launch"></span>`,
 		`<ol id="rows"></ol>`,
-		`<nav id="fold" aria-label="Later and Noise"></nav>`,
 		`<button type="button" id="erase" hidden>Erase this phone's copy</button>`,
-		"</main>\n" + `<div id="controls" hidden>` + "\n" + `<button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg`,
-		`<button type="button" id="to-find" aria-haspopup="dialog" aria-controls="find"><svg`,
-		"</svg>Search</button>\n" + `<button type="button" id="resync" aria-label="Sync now"><svg`,
+		// The capsule (docs/inbox.md, 6 "The phone"): the views, and Later
+		// with empty targets for the count shell.js writes.
+		"</main>\n" + `<div id="controls" hidden>` + "\n" + `<div id="piles"><button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg`,
+		`</svg></button><a id="to-later" href="/later"><svg`,
+		`</svg><span id="later-n" aria-hidden="true"></span><span id="later-say" class="sr-only">Later</span></a></div>` + "\n" + `<button type="button" id="to-find" aria-label="Search" aria-haspopup="dialog" aria-controls="find"><svg`,
+		`</svg><span class="word">Search</span></button>` + "\n" + `<button type="button" id="resync" aria-label="Sync now"><svg`,
+		// Inbox, Later and Noise a group, Later's count an empty target.
+		`<span class="nm">Later</span><span class="ct" id="later-ct"></span></a>`,
+		`<span class="nm">Noise</span></a><hr><a class="item station" href="/starred">`,
 		"</svg></button>\n</div>\n" + `<div id="status" role="status" aria-live="polite"></div>`,
 		`<dialog id="views" class="sheet" aria-label="Views"><div class="box"><nav class="items" aria-label="Views">`,
 		`<button class="item cancel" type="button">Close</button></div></dialog>`,
@@ -122,17 +127,20 @@ func TestPhoneShell(t *testing.T) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	// Its links: the fallback's, the foot's, and the online lists as the
-	// views sheet names them, the Inbox the one it is on; no count and
-	// nothing of notifications.
+	// Its links: the fallback's, the foot's, the capsule's Later, and the
+	// online lists as the views sheet names them, the Inbox the one it is
+	// on; no count but Later's empty one, and nothing of notifications.
 	var links []string
 	for _, m := range regexp.MustCompile(`<a [^>]*href="([^"]*)"([^>]*)>`).FindAllStringSubmatch(body, -1) {
 		links = append(links, m[1]+m[2])
 	}
-	if !slices.Equal(links, []string{"/", "/", `/ aria-current="page"`, "/later", "/noise", "/starred", "/sent", "/all", "/spam", "/trash"}) {
+	if !slices.Equal(links, []string{"/", "/", "/later", `/ aria-current="page"`, "/later", "/noise", "/starred", "/sent", "/all", "/spam", "/trash"}) {
 		t.Errorf("the shell links %q", links)
 	}
-	for _, not := range []string{`class="ct"`, "unread,", "otification", "nstate"} {
+	if strings.Count(body, `class="ct"`) != 1 || strings.Count(body, "<hr>") != 3 {
+		t.Errorf("the shell's counts or groups:\n%s", body)
+	}
+	for _, not := range []string{"threads", "unread,", "otification", "nstate", "data-fold"} {
 		if strings.Contains(body, not) {
 			t.Errorf("the shell's sheets say %s", not)
 		}

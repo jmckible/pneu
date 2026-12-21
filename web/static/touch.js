@@ -16,7 +16,7 @@
 // nothing, decided once. A list that gives hold no swipe has none.
 //
 // The pure half (Press, rowActions, threadMore, usual, levelIcon,
-// doneText)
+// doneText, laterWords)
 // runs under node (web/touch.test.js); app.js wires the rest to the
 // page, as it does attn.js's chooser.
 //
@@ -501,11 +501,25 @@
     return isFinite(dy) ? dy : NaN;
   }
 
+  // laterWords is what the phone says of Later's count c ({n, more}, from
+  // the status or the shell's snapshot; null for none), docs/inbox.md, 6
+  // "The phone": the capsule's number (cap, 999+ past 999, N+ with more),
+  // the views sheet's (full, uncapped) and the capsule's half's name
+  // (label); cap and full are '' while Later holds nothing, more counting
+  // as something. Plain digits, as the tube's; base.html phone-piles and
+  // phone-station render the same.
+  var LATER_CAP = 999;
+  function laterWords(c) {
+    if (!c || !(c.n > 0 || c.more)) return { cap: '', full: '', label: 'Later' };
+    var full = String(c.n) + (c.more ? '+' : '');
+    return { cap: c.n > LATER_CAP ? LATER_CAP + '+' : full, full: full, label: 'Later, ' + full + (c.n === 1 && !c.more ? ' thread' : ' threads') };
+  }
+
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
-    traversal: traversal, pageDy: pageDy,
+    traversal: traversal, pageDy: pageDy, laterWords: laterWords,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = T;

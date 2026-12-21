@@ -4506,8 +4506,10 @@ body { margin: 0; font: 13px monospace; }
   // same snapshot with one row's url javascript:. Every element drawn is
   // one of the list's own, an icon exactly as the page's template holds
   // it, each string reads back as text, every link is the row's own
-  // /t/<account>/<hex> or the fold's view on this origin, and the
-  // javascript: one draws nothing.
+  // /t/<account>/<hex> on this origin, and the javascript: one draws
+  // nothing. Of the fold (docs/inbox.md, 6) only Later's count is drawn,
+  // as the views sheet's, its authors nowhere; a snapshot with a malformed
+  // fold is still refused whole.
   async function shellListCheck() {
     const id = 'shell-list', fails = [], notes = [];
     out.textContent = 'pending: ' + id;
@@ -4539,6 +4541,8 @@ body { margin: 0; font: 13px monospace; }
       if (got.violations.length) fails.push('policy violations (nothing should have tried): ' + got.violations.join(' | '));
       if (!got.valid) fails.push('the hostile snapshot did not validate');
       if (!got.refused) fails.push('the javascript: snapshot validated');
+      got.folds.forEach((refused, i) => { if (!refused) fails.push('malformed fold ' + i + ' validated'); });
+      if (got.folds.length !== 7) fails.push(got.folds.length + ' malformed folds tried');
       const doc = got.doc;
       const hostile = (s) => s === '' || s.includes('<') || s.includes('javascript:');
       for (const r of doc.rows) for (const k of ['authors', 'subject', 'snip']) if (!hostile(r[k])) fails.push(r.thread + ' ' + k + ' is not hostile');
@@ -4548,7 +4552,7 @@ body { margin: 0; font: 13px monospace; }
       // icon that is the template's, whole.
       const icons = {};
       for (const c of D.getElementById('icons').content.children) icons[c.getAttribute('data-ico')] = c.outerHTML;
-      const ATTRS = { LI: ['class', 'data-attn', 'data-sec'], A: ['href', 'data-fold'], SPAN: ['class'], TIME: ['datetime'] };
+      const ATTRS = { LI: ['class', 'data-attn', 'data-sec'], A: ['href'], SPAN: ['class'], TIME: ['datetime'] };
       let drawn = 0;
       const walk = (n) => {
         for (const e of n.children) {
@@ -4563,9 +4567,9 @@ body { margin: 0; font: 13px monospace; }
           walk(e);
         }
       };
-      const rows = D.getElementById('rows'), fold = D.getElementById('fold');
+      const rows = D.getElementById('rows'), ct = D.getElementById('later-ct');
       walk(rows);
-      walk(fold);
+      walk(ct);
       const sameOrigin = (a, path) => a.getAttribute('href') === path && a.href === window.origin + path && new URL(a.href).origin === window.origin;
       const items = rows.querySelectorAll(':scope > li.row');
       if (items.length !== doc.rows.length) fails.push('drew ' + items.length + ' rows of ' + doc.rows.length);
@@ -4592,20 +4596,16 @@ body { margin: 0; font: 13px monospace; }
         const subj = one('.subject')[0];
         if (subj && Array.from(subj.children).filter((c) => c.tagName === 'SPAN').length !== 1) fails.push(r.thread + ': subject is not one span');
       });
-      const folds = fold.querySelectorAll(':scope > a');
-      if (folds.length !== doc.fold.length) fails.push('drew ' + folds.length + ' folds of ' + doc.fold.length);
-      doc.fold.forEach((fo, i) => {
-        const a = folds[i];
-        if (!a) return;
-        if (!sameOrigin(a, fo.href)) fails.push(fo.view + ': its link is ' + a.getAttribute('href'));
-        const who = a.querySelectorAll('.who');
-        if (who.length !== 1 || who[0].textContent !== fo.authors) fails.push(fo.view + ': authors read ' + (who[0] && JSON.stringify(who[0].textContent)));
-      });
+      // Later's count, as text; the fold's authors drawn nowhere.
+      if (JSON.stringify(got.later) !== '{"n":1234,"more":true}' || ct.textContent !== ', threads 1234+' || ct.querySelectorAll('a').length)
+        fails.push('Later\'s count reads ' + JSON.stringify(got.later) + ' ' + JSON.stringify(ct.textContent));
+      for (const fo of doc.fold) if (D.body.textContent.includes(fo.authors)) fails.push(fo.view + '\'s authors are drawn');
+      if (D.querySelectorAll('[data-fold], .who').length) fails.push('a fold is drawn');
       const whys = rows.querySelectorAll('.why').length;
       if (whys !== doc.rows.filter((r) => r.sec === 'now' && r.why).length) fails.push(whys + ' why lines');
 
       // The javascript: snapshot drew nothing at all.
-      for (const k of ['refused-rows', 'refused-fold']) if (D.getElementById(k).childNodes.length) fails.push(k + ' holds ' + D.getElementById(k).innerHTML.slice(0, 120));
+      if (D.getElementById('refused-rows').childNodes.length) fails.push('refused-rows holds ' + D.getElementById('refused-rows').innerHTML.slice(0, 120));
       // The whole document: its two scripts and nothing of the strings'.
       const scripts = Array.from(D.scripts).map((s) => s.getAttribute('src'));
       if (scripts.join() !== '/web/static/shell-list.js,/testdata/hostile/shell-list-page.js') fails.push('scripts: ' + scripts.join());
@@ -4614,10 +4614,10 @@ body { margin: 0; font: 13px monospace; }
       for (const e of D.querySelectorAll('*')) {
         for (const a of e.attributes) if (/^on/i.test(a.name)) fails.push(e.tagName + ' has ' + a.name);
         const h = e.getAttribute('href');
-        if (h !== null && !/^\/(t\/[A-Za-z0-9._-]+\/[0-9a-f]+|later|noise)$/.test(h)) fails.push(e.tagName + ' links to ' + h);
+        if (h !== null && !/^\/t\/[A-Za-z0-9._-]+\/[0-9a-f]+$/.test(h)) fails.push(e.tagName + ' links to ' + h);
       }
       if (D.baseURI !== window.origin + src) fails.push('the base is ' + D.baseURI);
-      notes.push(items.length + ' rows, ' + folds.length + ' folds, ' + whys + ' why lines, ' + drawn + ' elements drawn; javascript: refused');
+      notes.push(items.length + ' rows, ' + whys + ' why lines, ' + drawn + ' elements drawn, Later ' + ct.textContent.trim() + ', no fold drawn; javascript: and ' + got.folds.length + ' malformed folds refused');
     } catch (e) {
       fails.push('harness error: ' + (e && e.stack || e));
     } finally {

@@ -676,7 +676,7 @@ test.afterEach(() => {
 
 // The elements shell.html gives the scripts, by id, and the icons its
 // template holds.
-const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', fold: 'nav', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
+const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
   'to-views': 'button', 'to-find': 'button', resync: 'button', 'to-compose': 'button', pull: 'div' };
 // The views sheet's links in the tube's order, the first the one the page
 // is on.
@@ -1080,6 +1080,18 @@ function launch(st, opts = {}) {
     (id === 'find' ? d.children[0] : d).appendChild(c);
     body.appendChild(d);
   }
+  // The capsule's Later (base.html phone-piles), its empty count and
+  // name, and the views sheet's empty count on Later's row.
+  const toLater = byId['to-later'] = new El('a');
+  toLater.top = true;
+  toLater.attrs.set('href', '/later');
+  for (const [id, cls] of [['later-n', null], ['later-say', 'sr-only']]) {
+    byId[id] = toLater.appendChild(new El('span'));
+    if (cls) byId[id].attrs.set('class', cls);
+  }
+  byId['later-say'].text = 'Later';
+  byId['later-ct'] = byId.views.children.find((e) => e.getAttribute('href') === '/later').appendChild(new El('span'));
+  byId['later-ct'].attrs.set('class', 'ct');
   const input = byId.find.children[0].appendChild(new LooseEl('input'));
   input.value = '';
   input.select = () => { L.selected = input; };
@@ -1447,7 +1459,10 @@ function launch(st, opts = {}) {
   L.stream = () => L.streams[L.streams.length - 1];
   L.hello = () => L.stream().say('hello', { epoch: 'e1', gen: 1, accounts: [] });
   L.posts = () => L.fetches.filter((f) => f.init.method === 'POST').map((f) => f.url + ' ' + decodeURIComponent(f.init.body));
-  L.folds = () => byId.fold.children.map((a) => [a.getAttribute('href'), a.getAttribute('data-fold'), a.textContent].join(' | '));
+  // later is Later's count as the capsule and the views sheet show it:
+  // the capsule's number, its name, the sheet's count (its words and its
+  // number), each as text.
+  L.later = () => [byId['later-n'].textContent, byId['later-say'].textContent, byId['later-ct'].textContent].join(' | ');
   return L;
 }
 
@@ -1997,7 +2012,9 @@ test('a first launch fetches the snapshot the check-in names, stores it under it
     `row | today | /t/work/0000000000000100 | A long thread | 600 | ${d(1796800000)} | Many | the newest |  | `,
     `row |  | /t/personal/0000000000000101 | Unsorted |  | ${d(1796700000)} | Before sorting |  |  | `,
   ]);
-  assert.deepEqual(L.folds(), ['/later | later | LaterDentist, threads 1,234+', '/noise | noise | Noise, threads 2']);
+  // Later's count, every thread it holds, capped in the capsule; nothing
+  // of the fold's authors (docs/inbox.md, 6).
+  assert.equal(L.later(), '999+ | Later, 1234+ threads | , threads 1234+');
   assert.equal(L.byId.list.hasAttribute('data-sections'), true);
   assert.equal(L.byId.list.hasAttribute('data-empty'), false);
 });
@@ -2106,7 +2123,8 @@ test('hostile strings are drawn as text, and nothing is written as markup', asyn
   const st = phone({ snap: text, clock: NOW });
   const L = await launched(st);
   assert.deepEqual(L.subjects(), [evil, evil, evil, evil]);
-  assert.equal(L.folds()[0], `/later | later | Later${evil}, threads 1,234+`);
+  // The fold's authors are validated and never drawn.
+  assert.equal(L.later(), '999+ | Later, 1234+ threads | , threads 1234+');
   // Only elements the list is made of were created, and each row's
   // Actions button.
   assert.deepEqual([...new Set(L.created)].sort(), ['a', 'button', 'li', 'span', 'time']);
@@ -5942,6 +5960,117 @@ test('the views button opens the sheet on the Inbox, and a view leaves once it h
   await flush();
   assert.deepEqual([open(L), L.moves], [[], ['assign /later']]);
   assert.equal(st.session.has('pneu:from'), false);
+});
+
+// ---- the capsule's Later (docs/inbox.md, 6 "The phone") ----------------------
+
+const EMPTY_LATER = ' | Later | ';
+const laterOf = (f) => goodText((d) => { f(d.fold[0], d); });
+
+test('the capsule says Later\'s count from the snapshot the rows came from: capped, with more, empty, and none without sections', async () => {
+  for (const [name, text, want, sections] of [
+    ['a count', laterOf((f) => { f.count = '34'; f.more = false; }), '34 | Later, 34 threads | , threads 34', true],
+    ['one', laterOf((f) => { f.count = '1'; f.more = false; }), '1 | Later, 1 thread | , threads 1', true],
+    ['more', laterOf((f) => { f.count = '12'; }), '12+ | Later, 12+ threads | , threads 12+', true],
+    ['999 and more', laterOf((f) => { f.count = '999'; }), '999+ | Later, 999+ threads | , threads 999+', true],
+    ['999', laterOf((f) => { f.count = '999'; f.more = false; }), '999 | Later, 999 threads | , threads 999', true],
+    ['past 999', laterOf((f) => { f.count = '1,000'; f.more = false; }), '999+ | Later, 1000 threads | , threads 1000', true],
+    ['empty: Noise alone', laterOf((f, d) => { d.fold = [d.fold[1]]; }), EMPTY_LATER, true],
+    ['empty: no fold', laterOf((f, d) => { d.fold = []; }), EMPTY_LATER, true],
+    ['no sections', goodText((d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; r.attn = ''; r.by = ''; r.msg = ''; r.why = null; }); }), EMPTY_LATER, false],
+  ]) {
+    const st = phone({ snap: text, clock: NOW });
+    const L = launch(st);
+    // Before any snapshot there is no Later: the views alone.
+    assert.deepEqual([L.later(), L.byId.list.hasAttribute('data-sections')], [EMPTY_LATER, false], name);
+    await flush();
+    L.frame();
+    await flush();
+    assert.equal(L.subjects().length, 4, name);
+    assert.deepEqual([L.later(), L.byId.list.hasAttribute('data-sections')], [want, sections], name);
+  }
+});
+
+test('Later\'s count comes and goes with the rows: Erase, a retire, a failed refresh, rows in memory alone, and a newer snapshot under a finger', async () => {
+  const COUNT = '999+ | Later, 1234+ threads | , threads 1234+';
+  const SNAP34 = laterOf((f) => { f.count = '34'; f.more = false; });
+  // Erase takes it with the rows.
+  let st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  let L = await launched(st);
+  assert.equal(L.later(), COUNT);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  assert.deepEqual([L.rows(), L.later(), L.byId.list.hasAttribute('data-sections')], [[], EMPTY_LATER, false]);
+  // A retire, over a stored copy drawn before its first frame.
+  st = phone({ idb: new Map([['reset', OTHER], ['copy', rec(SNAP, NOW - 3600000)]]), clock: NOW });
+  L = launch(st);
+  await flush();
+  assert.equal(L.later(), COUNT);
+  L.frame();
+  await flush();
+  assertRetired(st, L);
+  assert.equal(L.later(), EMPTY_LATER);
+  // A refresh that fails keeps the copy's rows, and their count.
+  st = withCopy(SNAP, NOW - 3600000, { snap: SNAP34 });
+  st.server = (s, url) => (url === '/phone/snapshot' ? answer(500, 'text/plain', 'no') : defaultServer(s, url));
+  L = await launched(st);
+  assert.deepEqual([L.copy(), L.later()], ['stored', COUNT]);
+  // Rows the store wouldn't take are drawn from memory, with their count.
+  st = phone({ snap: SNAP34, clock: NOW });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
+  L = await launched(st);
+  assert.deepEqual([st.idb.has('copy'), L.later()], [false, '34 | Later, 34 threads | , threads 34']);
+  // A newer snapshot waits under a finger, its count with it.
+  st = withCopy(SNAP, NOW - 3600000, { snap: SNAP34 });
+  L = launch(st);
+  await flush();
+  L.touch('touchstart', 1);
+  L.frame();
+  await flush();
+  assert.deepEqual(st.idb.get('copy'), rec(SNAP34, NOW));
+  assert.equal(L.later(), COUNT);
+  L.touch('touchend', 0);
+  await advance(st, 100);
+  assert.equal(L.later(), '34 | Later, 34 threads | , threads 34');
+});
+
+test('a mark made here leaves Later\'s count as the snapshot said it until the next one is adopted', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const was = L.later();
+  await L.act(BUILD, 'Archive');
+  await advance(st, 1000);
+  assert.equal(L.later(), was);
+});
+
+test('the capsule\'s Later leaves as a view of the sheet does: through move, after the write out, and says so with no connection', async () => {
+  let st = acting();
+  let L = await launched(st);
+  L.touch('touchstart', 1);
+  L.touch('touchend', 0);
+  const e = L.byId['to-later'].dispatch('click', { detail: 1 });
+  assert.equal(e.defaultPrevented, true);
+  await flush();
+  assert.deepEqual(L.moves, ['assign /later']);
+  assert.equal(st.session.has('pneu:from'), false);
+  // A write out holds it, as it holds a row.
+  st = acting();
+  L = await launched(st);
+  const write = holdPost(st);
+  await L.act(BUILD, 'Archive');
+  await advance(st, 200);
+  L.control('to-later');
+  await advance(st, 1500);
+  assert.deepEqual(L.moves, []);
+  await write.go();
+  assert.deepEqual(L.moves, ['assign /later']);
+  // No connection: it asks first, and stays.
+  [st, L] = await doubtful['the phone says so']();
+  st.head = () => 'throw';
+  L.control('to-later');
+  await flush();
+  assert.deepEqual([L.moves, L.toast()], [[], '! This list needs a connection.']);
 });
 
 test('the Inbox, where the page is, Close and the backdrop only close the views', async () => {
