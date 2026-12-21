@@ -114,6 +114,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   strip; docs/phone.md "As built: step 3c"): every phone-only rule is
   under `{{if .Phone}}` and `body[data-phone]`, and each control calls
   the function its key calls, so it sends what the key sends. The
+  capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
+  Inbox, Later and Noise alone, and only with attention on; its menu
+  half is the bar's views opener, and Later's count in it and in the
+  views sheet is the tube's, set by app.js `setLater` from hello and
+  `status` and by nothing else. The
   strip's four (More, Archive, Trash, Reply) keep their order on every
   thread; only the mark moves (`data-usual`, the server's word, through
   touch.js `usual`), and what left the strip (Star, Mark unread,
@@ -387,7 +392,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   ids, canonical fold counts, no lone surrogate, a `ts` a Date can
   hold): a check of the producer's rules, not a second producer. Each
   row's `url` is the one it builds from its account and thread, each
-  fold's `href` `/later` or `/noise`; one bad field rejects it all. It
+  fold's `href` `/later` or `/noise`; one bad field rejects it all. Of
+  the folds only Later's count is ever drawn (the capsule's and the
+  views sheet's, as text, set where rows are adopted), never a fold's
+  authors nor a link from one. It
   builds the rows off the document with `textContent` and created
   elements, icons cloned from shell.html's `#icons` template, and puts
   them on the page in one step; rows that won't build change nothing
@@ -397,7 +405,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
   list asks for no thread, body or part. Every way off the page (a row,
-  a fold, a view, a search, a new worker's reload) is `move()`, which
+  the capsule's Later, a view, a search, a new worker's reload) is `move()`, which
   waits for a write out, an Erase and an open sheet and asks for the page
   with a HEAD first when the connection is in doubt; a second way out is
   a bug (docs/phone-local.md "As built: 3b"). A swipe left on a row is the
@@ -418,10 +426,14 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   gone or stayed (`going`: ten seconds, or a return to the front) no
   write, Erase or reload starts, but a newer tap may. `/phone/app/` is
   only ever a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
-  and is never fetched into a page. The floating controls' sheets are
-  base.html's templates, static in the shell, with no counts, no query
-  and no Notifications; each control has a view-transition name of its
-  own, since a named ancestor leaves its glass nothing to blur. A held row opens the online list's own sheet
+  and is never fetched into a page. The floating controls' capsule and
+  sheets are base.html's templates (`phone-piles`, `phone-stations`),
+  static in the shell, with no query and no Notifications, and no count
+  in the document: Later's, from the snapshot, is written as text at run
+  time into the empty targets the template leaves. Each glass surface
+  has a view-transition name of its own (the capsule's is `views`, on
+  `#piles`, not its halves), since a named ancestor leaves its glass
+  nothing to blur. A held row opens the online list's own sheet
   (`shell-act.js`, docs/phone-local.md "As built: 3a"), and what it sends
   names only the ids the snapshot carries, never `thread`. A row acts
   only while its bytes are vouched for: fetched, or their sum answered by

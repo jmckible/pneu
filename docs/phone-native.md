@@ -633,14 +633,16 @@ the accent, the sender bold only when unread, and read mail not dimmed,
 the star in `--orange` and the attachment mark by the date, Now as
 cards, with a why-line when the row has one, Today a plain list under
 its heading, Later and Noise in
-one inset card, an empty inbox as the mark alone, and "Erase this
+one inset card (gone since docs/inbox.md "As built: 6B": Later's count
+is the capsule's), an empty inbox as the mark alone, and "Erase this
 phone's copy" at the foot with its inline ask. Every size, colour and
 shape is a token. A held row opens the same sheet the online
 list's does, with the same chooser and the same toast and Undo, from the
 same files (docs/phone-local.md "As built: 3a"); a row an action takes
 away closes its gap. A tap on a row slides to its thread, whose Back and
 Archive come back to this list, and the floating controls are as drawn
-above: the views button, the search capsule and Sync, the page fading
+above: the views button (since 6B the capsule, views and Later), the
+search capsule and Sync, the page fading
 out under them and the toast over them (docs/phone-local.md "As built:
 3b"). A swipe left on a row archives it: the row goes with the finger
 over the accent, whose archive icon fills where letting go takes the row

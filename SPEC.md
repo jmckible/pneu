@@ -484,7 +484,9 @@ attention Later and Noise. Same template, different query. Paginated
   and name, no count), which keys, the cursor and the pager never see.
   Nothing is drawn under the rows (docs/inbox.md, 6: the fold went):
   Later is reached by its station and its key, and its count is the
-  station's. After an archive, an undo or a correction, done or
+  station's; on the phone by the capsule at the bottom left of Inbox,
+  whose right half carries the same count (docs/inbox.md "As built:
+  6B"). After an archive, an undo or a correction, done or
   put back, a sectioned Inbox fetches its list again in place, in every
   layout and on the phone, never reloading (the URL, the toast and its
   Undo, an open or maximized pane stay), once writes, keys and a finger

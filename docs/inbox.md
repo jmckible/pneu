@@ -1307,3 +1307,66 @@ taken and why.
   overlay with attention on and off, and `2` and `3` doing nothing on a
   page without their stations. The `hello-stations` case looks for
   Later by its href.
+
+## As built: 6B, the phone
+
+base.html's `phone-piles` (the capsule) and `phone-stations` (the
+sheet's group and Later's count target), shell.html, shell.css,
+shell.js, shell-list.js (`later`, `laterItems`; `foldItem` gone),
+touch.js (`laterWords`), app.js (`setLater`, `openViews`) and app.css.
+No route, policy class, CSP or snapshot key changed; the validator is
+as it was, `fold` and all. Where the design left a choice open, or
+didn't meet the code, this is what was taken and why.
+
+- **One template, two documents.** The capsule is one template for the
+  shell and the online pages, chosen by the page's view: Inbox's has
+  Later's half, Later's and Noise's the Inbox tray (`homeURL()`, set by
+  app.js). The shell renders it with its Page's view as Inbox and no
+  count, so its bytes stay the same for every phone.
+- **The count's words.** `laterWords` (touch.js, shared by both) makes
+  the capsule's text (`999+`, `N+`, empty), the sheet's (uncapped, `N+`)
+  and the accessible name. The name is a visually hidden span beside an
+  `aria-hidden` number, not an `aria-label`: the shell writes only text,
+  and a new `setAttribute` would be a new pin. Plain digits, as the tube
+  has them: the shell reads the fold's `1,234` as a number.
+- **Where it is set.** In the shell, `swap` sets the capsule's and the
+  sheet's count from the adopted document and clears them with the rows
+  (Erase, a retire, no snapshot); `render` never touches them. Online,
+  the page renders them from the last published status and `setLater`,
+  the function that sets the tube's, sets them again on hello and
+  `status`.
+- **No sections, no right half.** shell.css keys on `main[data-sections]`,
+  which `swap` already sets: without it the capsule is the round views
+  button and search's left edge follows it in.
+- **The controls wait for the list.** Under `data-loading` the shell's
+  controls are hidden, so a launch doesn't show the round views button
+  and then grow it into the capsule as the store is read.
+- **The width** is `--control + 50px + 2.5 × --t-body`, fixed for a
+  Text Size and never for a count. Search keeps its word only where its
+  own box is 7em wide (a container query): on a portrait iPhone that is
+  never, 390 pt included, so search there is the magnifier alone, named
+  Search. Landscape keeps the word.
+- **Colours.** The accent is on Later's clock and number only, `--l3`
+  for the empty clock; the menu glyph and the online Inbox tray are
+  `--fg`. Each half is a target of the row's height; the capsule has the
+  `views` transition name, the halves none.
+- **The online menu half** is the bar's views opener (`openViews`:
+  `showModal` and the current view's focus), shared, not copied.
+- **Tests.** web/shell.test.js covers the count's cases, its life with
+  Erase, a retire, a failed refresh, memory-only rows and a held finger,
+  and `#to-later` leaving through `move()`; `TestPhonePiles` the
+  template and the pages that draw it (Inbox, Later and Noise, empty
+  ones included, attention on; nothing elsewhere or on the desk);
+  `TestShellWorkerBrowser` a new check of the row at 375 pt, at the
+  largest Text Size the tokens take and in landscape with the inset on
+  either side, every control a whole target, apart and unclipped, and
+  `#to-later` reaching `/later`. The drivers gained a `screen` op;
+  WebKitGTK can't set safe-area insets, so those cases are skipped
+  there, never passed. The hostile `shell-list` case now draws Later's
+  count from the hostile snapshot, asserts no fold author is in the
+  document, and that seven malformed folds are still refused whole.
+- **The preview has a status.** `TestPhonePreview` writes one status at
+  its start, as the server does, so phoneshot's pages carry the
+  fixture's Later count.
+- **The desk's goldens** change only in app.css's and app.js's `?v=`
+  hashes, since the phone's rules live in those files.

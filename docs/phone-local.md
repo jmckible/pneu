@@ -1975,7 +1975,11 @@ To a thread and Back, and the floating controls, to the contract above.
   `phone-stations` and `phone-find`, which the online pages' sheets are
   made of too. The sheet lists every view; `shell.css` shows Later and
   Noise while the list is sorted. The dialogs stay in the document and
-  are closed or open; one open counts as a hold (`holding`).
+  are closed or open; one open counts as a hold (`holding`). Since
+  docs/inbox.md "As built: 6B" the views button is the capsule's left
+  half (`phone-piles`), Later's count is written into the sheet's Later
+  row at run time, and nothing of the snapshot's folds is drawn under
+  the rows.
 - **Sync** is `left`, the accounts the answer queued that haven't ended,
   each for its own 60 seconds. Its answer, after a check-in that found no
   connection, is a connection: the page checks in.
@@ -1983,7 +1987,8 @@ To a thread and Back, and the floating controls, to the contract above.
   the last ends the page checks in, whether or not anything came: the
   line then says when the rows were proved, not when mail last moved.
 - **The controls are named one by one** for the page transition (`views`,
-  `strip`, `resync`, in app.css's rules too). A name on what holds them
+  `strip`, `resync`, in app.css's rules too; `views` is the capsule's
+  since 6B). A name on what holds them
   makes it the root of their backdrop, and the glass blurs nothing:
   the captures showed it.
 
