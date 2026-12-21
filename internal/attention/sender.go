@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/unsub"
 )
@@ -334,9 +336,8 @@ func readMessage(maildir string, files []string) (*message, error) {
 }
 
 // verify checks each copy's DKIM signatures, once: only a signature whose
-// d= is exactly the From address's domain and which covers From is
-// eligible (a parent domain could be a public suffix, and stdlib has no
-// list of those), so no other domain is ever looked up. Every copy must
+// d= is aligned with the From address's domain (aligned) and which covers
+// From is eligible, so no other domain is ever looked up. Every copy must
 // give the same answer, or the message is unverified. The error is ctx's,
 // or unsub.ErrTemporary when a key lookup failed for now and nothing
 // verified. It costs DNS and a read of each body, so deciding calls it
@@ -358,9 +359,9 @@ func (m *message) verifyAs(ctx context.Context, v *unsub.Verifier, workspace boo
 		return sigs{}, nil
 	}
 	dom := m.h.domain()
-	eligible := func(s unsub.Signature) bool { return s.Domain == dom }
+	eligible := func(s unsub.Signature) bool { return aligned(dom, s.Domain) }
 	if workspace {
-		eligible = func(s unsub.Signature) bool { return s.Domain == dom || workspaceSigner(dom, s.Domain) }
+		eligible = func(s unsub.Signature) bool { return aligned(dom, s.Domain) || workspaceSigner(dom, s.Domain) }
 	}
 	temporary := false
 	var first sigs
@@ -375,7 +376,7 @@ func (m *message) verifyAs(ctx context.Context, v *unsub.Verifier, workspace boo
 			temporary = temporary || errors.Is(err, unsub.ErrTemporary)
 			for _, s := range found {
 				got.From = true
-				if s.Domain != dom {
+				if !aligned(dom, s.Domain) {
 					continue
 				}
 				got.List = got.List || (m.h.List != "" && s.Covers(c.hdr, "List-Id"))
@@ -405,7 +406,8 @@ func FileKey(files []string) string { return fileKey(files) }
 // deciding verifies one (docs/attention.md "Who sent it"): its files read
 // here, every copy agreeing on its headers and on its signatures, From
 // exactly one mailbox equal to from (compared lowercased), and a
-// signature by From's own domain that covers From verifying.
+// signature aligned with From's domain (aligned) that covers From
+// verifying.
 // false with a nil error is a verdict; an error (a file gone, ctx's,
 // unsub.ErrTemporary) is none yet.
 func VerifiedSender(ctx context.Context, v *unsub.Verifier, maildir string, files []string, from string) (bool, error) {
@@ -433,6 +435,52 @@ func verifiedSender(ctx context.Context, v *unsub.Verifier, maildir string, file
 		return false, err
 	}
 	return s.From, nil
+}
+
+// aligned reports whether a signature by d speaks for mail From dom
+// (docs/attention.md "Who sent it"), as DMARC's relaxed alignment does:
+// d is dom, or a parent of dom at or below dom's registrable domain, the
+// public suffix list's eTLD+1, its private section included (d=github.io
+// never speaks for alice.github.io). So a public suffix is never a
+// parent that counts. Both are read as the headers give them, ASCII
+// only, lowercased, one trailing root dot dropped: d= is ASCII (unsub's
+// parser), and the list is in A-labels, so a From domain in UTF-8 is
+// never compared with it. Anything else aligns with nothing. Deciding
+// calls it before any lookup, so an unaligned d= costs no DNS.
+func aligned(dom, d string) bool {
+	dom, d = asciiName(dom), asciiName(d)
+	if dom == "" || d == "" {
+		return false
+	}
+	if d == dom {
+		return true
+	}
+	if !strings.HasSuffix(dom, "."+d) {
+		return false
+	}
+	reg, err := publicsuffix.EffectiveTLDPlusOne(dom)
+	return err == nil && (d == reg || strings.HasSuffix(d, "."+reg))
+}
+
+// asciiName is s lowercased, one trailing dot dropped, if it is then a
+// DNS name of ASCII letters, digits, '-' and '_' in non-empty labels of
+// at most 63 bytes, 253 in all; "" otherwise.
+func asciiName(s string) string {
+	s = strings.ToLower(strings.TrimSuffix(s, "."))
+	if s == "" || len(s) > 253 {
+		return ""
+	}
+	for l := range strings.SplitSeq(s, ".") {
+		if l == "" || len(l) > 63 {
+			return ""
+		}
+		for i := 0; i < len(l); i++ {
+			if c := l[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return ""
+			}
+		}
+	}
+	return s
 }
 
 // workspaceSigner reports whether d is the d= Google Workspace signs a

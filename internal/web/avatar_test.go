@@ -389,13 +389,14 @@ func TestAvatarRoute(t *testing.T) {
 }
 
 // A card shows its sender's photo only once a pass has verified the
-// sender as attention's does: From one mailbox, a signature by exactly
-// its domain covering it, every copy agreeing. Nothing Gmail wrote
-// counts.
+// sender as attention's does: From one mailbox, a signature aligned with
+// its domain (the domain or a parent short of a public suffix) covering
+// it, every copy agreeing. Nothing Gmail wrote counts.
 func TestAvatarVerified(t *testing.T) {
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	cy := "/avatar/work/" + f.photo("work", "cy@signed.example")
+	bo := "/avatar/personal/" + f.photo("personal", "bo@mail.signed.example")
 
 	signed := f.sign(f.msg("ok@x", "From: Ada Example <ada@signed.example>"), "signed.example")
 	unsigned := f.msg("dup-sig@x", "From: Ada Example <ada@signed.example>")
@@ -409,7 +410,7 @@ func TestAvatarVerified(t *testing.T) {
 		{"verified", "ok@x", []string{signed}, ada},
 		{"the other account's index", "cy@x", []string{f.sign(f.msg("cy@x", "From: Cy Example <cy@signed.example>"), "signed.example")}, cy},
 		{"forged, no signature", "forged@x", []string{f.msg("forged@x", "From: Ada Example <ada@signed.example>")}, ""},
-		{"signed by a parent domain", "parent@x", []string{f.sign(f.msg("parent@x", "From: Bo Example <bo@mail.signed.example>"), "signed.example")}, ""},
+		{"signed by a parent domain", "parent@x", []string{f.sign(f.msg("parent@x", "From: Bo Example <bo@mail.signed.example>"), "signed.example")}, bo},
 		{"signed by another domain", "other@x", []string{f.sign(f.msg("other@x", "From: Ada Example <ada@signed.example>"), "hale.example")}, ""},
 		{"Workspace's default signature", "ws@x", []string{f.sign(f.msg("ws@x", "From: Ada Example <ada@signed.example>"), "signed-example.20260707.gappssmtp.com")}, ada},
 		{"Workspace's signature for another domain", "ws-other@x", []string{f.sign(f.msg("ws-other@x", "From: Ada Example <ada@signed.example>"), "hale-example.20260707.gappssmtp.com")}, ""},

@@ -276,9 +276,9 @@ func TestDecide(t *testing.T) {
 		{"gh6@x", f.sign(f.msg("gh6@x", "From: notifications@evil.example", "X-GitHub-Reason: mention"), "evil.example"), KindNone, Today, false, false},
 
 		{"p1@x", f.sign(f.msg("p1@x", "From: Friend <Friend@Friend.example>"), "friend.example"), KindPerson, Now, true, true},
-		// Alignment is exact: d= a parent of From's domain is not aligned
-		// (it could be a public suffix), d= co.uk least of all.
-		{"p2@x", f.sign(f.msg("p2@x", "From: pal@mail.friend.example"), "friend.example"), KindNone, Today, false, false},
+		// Alignment is relaxed: d= a parent of From's domain is aligned
+		// down to its registrable domain, never a public suffix (co.uk).
+		{"p2@x", f.sign(f.msg("p2@x", "From: pal@mail.friend.example"), "friend.example"), KindPerson, Now, true, true},
 		{"p2b@x", f.sign(f.msg("p2b@x", "From: boss@company.co.uk"), "co.uk"), KindNone, Today, false, false},
 		// A spoofed known correspondent: unsigned, or signed by someone else.
 		{"p3@x", f.msg("p3@x", "From: friend@friend.example"), KindNone, Today, false, false},
@@ -319,8 +319,8 @@ func TestDecide(t *testing.T) {
 	for _, c := range cases {
 		want(t, c.id, f.decide(e, c.id), c.kind, c.level, c.final, c.verified)
 	}
-	// Only From's own domain is ever looked up: a signature by any other
-	// costs no DNS.
+	// Only From's own domain or an aligned parent is ever looked up: a
+	// signature by any other costs no DNS.
 	for _, n := range f.lookups() {
 		if n != "k1._domainkey.github.com." && n != "k1._domainkey.friend.example." && n != "k1._domainkey.hale.example." {
 			t.Errorf("looked up %s", n)

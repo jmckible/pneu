@@ -274,8 +274,11 @@ photo only when its sender is **verified** as attention verifies one
   `unsub.Open`, `unsub.ReadHeader` and `internal/unsub`'s verifier, the
   copies of a duplicate agreeing on headers and on signatures;
 - From is exactly one mailbox, the address the card shows;
-- a signature verifies, covers From, and its `d=` is exactly From's
-  domain.
+- a signature verifies, covers From, and its `d=` is aligned with From's
+  domain: the domain itself or a parent no higher than its registrable
+  domain, never a public suffix (docs/attention.md, "Who sent it"). The
+  same rule as attention's, since a photo asks the same question: does
+  the domain's owner stand behind this From line.
 
 **Google Workspace's default signature counts too, for photos only.**
 A Workspace domain with no DKIM key of its own has its mail signed by
@@ -283,7 +286,8 @@ Google as `d=<From's domain, each '.' a '-'>.<8 digits>.gappssmtp.com`
 (`hollisfield.org` as `hollisfield-org.20260707.gappssmtp.com`), which Gmail
 accepts for the sender's photo and attention's rule above doesn't. A
 signature that verifies and covers From qualifies for a photo when its
-`d=` is exactly that form for From's domain (compared lowercased), and
+`d=` is exactly that form for From's own domain (compared lowercased;
+a parent's form, as alignment would allow above, never counts), and
 only when From's domain is plain letters, digits and dots, no `-` in any
 label: then the mapping is one-to-one and no other domain names the same
 signer, where `a-b.c` and `a.b-c` would share `a-b-c`. Its key is looked

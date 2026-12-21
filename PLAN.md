@@ -312,7 +312,9 @@ In this order; the first that answers wins.
 
 - **Who sent it is the DKIM signature's word.** `internal/unsub`'s verifier
   (docs/actions.md) must find a signature that covers From and whose `d=`
-  is the From address's domain, on a message with exactly one From mailbox.
+  is the From address's domain or a parent of it short of a public suffix
+  (docs/attention.md, "Who sent it"), on a message with exactly one From
+  mailbox.
   Gmail's `Authentication-Results` is not consulted: nothing in the message
   proves it is Gmail's. A GitHub header counts only under `github.com`'s
   signature. A known correspondent is an address the user has written *to*

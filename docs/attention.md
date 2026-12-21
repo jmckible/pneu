@@ -146,12 +146,25 @@ A message that isn't final goes to the model when the account has one
   checked from the same open descriptor. A message with duplicate files
   must agree across them, on headers and on signatures, or is unverified.
 - **Verified** means `internal/unsub`'s DKIM verifier finds a signature
-  that verifies, covers From, and whose `d=` is exactly the From address's
-  domain. Not a parent of it: a parent can be a public suffix (`d=co.uk`
-  for `company.co.uk`), and stdlib has no suffix list. Any qualifying
-  signature counts, not only the first; one whose `d=` isn't From's domain
-  is never looked up. Gmail's `Authentication-Results` is not consulted
-  (docs/actions.md: nothing in the message proves it is Gmail's).
+  that verifies, covers From, and whose `d=` is aligned with the From
+  address's domain, as DMARC's relaxed alignment is (`aligned`,
+  sender.go): `d=` is From's domain, or a parent of it at or below its
+  registrable domain, `golang.org/x/net/publicsuffix`'s eTLD+1
+  (`d=friend.example` for `mail.friend.example`; never `d=co.uk` for
+  `company.co.uk`). The list's private section counts as suffixes too,
+  which is wanted: it names domains whose subdomains are other people's,
+  so `d=github.io` never speaks for `alice.github.io`, nor
+  `d=blogspot.com` for a blog. A `d=` equal to From's domain counts even
+  when that domain is itself a suffix: only its owner holds its key.
+  Both names are compared as the headers give them, lowercased, one
+  root dot dropped: `d=` is ASCII (unsub's parser), the list is in
+  A-labels, so an `xn--` From domain aligns as any other and one written
+  in UTF-8 aligns with nothing; a name the list can't take (a bare
+  suffix, an empty label) has no parent that counts. Any qualifying
+  signature counts, not only the first; one whose `d=` isn't aligned is
+  never looked up: eligibility is decided before any DNS or body read.
+  Gmail's `Authentication-Results` is not consulted (docs/actions.md:
+  nothing in the message proves it is Gmail's).
 - Verification costs DNS and a read of the body, so it runs only where the
   answer can raise attention: a GitHub header or Cc reason, a
   known-correspondent candidate, a rule that says `now`. Kept mail is
@@ -399,10 +412,10 @@ meet the code, this is what was taken and why.
 - **Rules bind.** A From rule matches only mail with no `List-Id`; a list
   rule matches the one `List-Id` (lowercased, the id in angle brackets),
   so mail with two List-Id headers matches no rule. A list rule's domain
-  is From's domain when a signature by it covered From and List-Id; it is
-  empty otherwise, and such a rule never raises. "Verified under the
-  recorded domain" is: From's domain is the recorded one and a signature
-  by it covers From and List-Id (C3). A rule verdict is final,
+  is From's domain when a signature aligned with it covered From and
+  List-Id; it is empty otherwise, and such a rule never raises. "Verified
+  under the recorded domain" is: From's domain is the recorded one and a
+  signature aligned with it covers From and List-Id (C3). A rule verdict is final,
   with kind `bulk` when the message carries bulk headers and none
   otherwise (a rule says nothing about kind).
 - **GitHub** is From's domain exactly `github.com`, signed by
@@ -436,8 +449,8 @@ meet the code, this is what was taken and why.
 - **Cost.** A pass runs one `notmuch show --body=false` over the inbox
   (`Mail.Headers`, which `notmuch.Account` already has), for ids, dates
   and files at once, in place of the design's `MessageIDs` plus a `Files`
-  per message. Its cost is in reading files and DKIM, and only From's
-  own domain is ever looked up.
+  per message. Its cost is in reading files and DKIM, and only a `d=`
+  aligned with From's domain is ever looked up.
 
 ### Review fixes (C1…)
 
@@ -448,15 +461,20 @@ meet the code, this is what was taken and why.
   (`sel._domainkey.d.`), so a search domain can't complete it;
   unsubscribe's lookup is the same call.
 - **C3** A list rule raises only when From's domain is the recorded one
-  and a signature by it covers List-Id as well as From; Preview records a
+  and a signature aligned with it covers List-Id as well as From; Preview records a
   domain only then. Design text corrected above.
 - **C4** `readMessage` keeps each copy open, positioned at the body:
   headers are classified and the signature verified from one descriptor.
-- **C5** Alignment is exact, `d=` equals From's domain; parents are out.
-  Design text corrected above.
+- **C5** Alignment was exact, `d=` equal to From's domain, while stdlib
+  had no suffix list to stop a parent at. With `golang.org/x/net` in
+  (AGENTS.md, Dependencies) it is relaxed, a parent down to From's
+  registrable domain ("Who sent it" above). Mail from a subdomain signed
+  by its organization (`pal@mail.friend.example`, `d=friend.example`)
+  is now verified, and so can be a known correspondent and buzz.
+  Existing verdicts move only when a pass decides them again.
 - **C6** `unsub.Verifier.VerifyEach(ctx, h, body, eligible)` filters
-  signatures (covers From, and the caller's predicate, here `d=` ==
-  From's domain) before any DNS or body read, and returns every one that
+  signatures (covers From, and the caller's predicate, here `d=`
+  aligned with From's domain) before any DNS or body read, and returns every one that
   verifies (`Signature{Domain, Headers}`, `Covers`).
 - **C7** The file has a `revision`, moved on by every rule change, and
   each automatic verdict a `rev`; a pass re-decides verdicts behind it,
