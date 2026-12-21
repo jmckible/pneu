@@ -246,6 +246,9 @@ var pneuList = (function () {
   }
 
   var WHY_NOT = { offline: ' · no connection', failed: " · couldn't check" };
+  // How long rows proved and saved, with nothing wrong, go without a word:
+  // the line is for news, and "Updated just now" isn't.
+  var QUIET = 5 * 60000;
 
   // syncLine is what the line under the title says: what the latest
   // check-in found, and when the rows shown were last proved. s: copy
@@ -255,6 +258,8 @@ var pneuList = (function () {
   // rows), saved (it holds that proof too), status (checking, offline,
   // failed or ok), erase (null, erasing, erased or failed), mail (the
   // accounts a Sync asked for is still checking, none named yet, or null).
+  // Rows proved within QUIET, saved, with no connection or check missing,
+  // say nothing ('').
   function syncLine(s, now) {
     var why = WHY_NOT[s.status] || '';
     if (s.erase === 'erasing') return "Erasing this phone's copy…";
@@ -265,6 +270,7 @@ var pneuList = (function () {
       if (s.status === 'offline') return 'Nothing is saved on this phone, and there is no connection.';
       return 'Nothing is saved on this phone yet' + (why || '.');
     }
+    if (s.copy === 'proved' && s.saved && !why && now - s.at < QUIET) return '';
     if (s.copy === 'proved') return 'Updated ' + ago(s.at, now) + (s.saved ? '' : s.stored ? " · couldn't save" : ' · not saved on this phone') + why;
     if (s.copy === 'memory') return 'Not saved on this phone' + why;
     var saved = 'saved copy from ' + shortDate(Math.floor(s.at / 1000), now);

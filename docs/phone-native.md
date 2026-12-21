@@ -623,8 +623,9 @@ down").
 
 The local inbox's shell now draws Inbox's first page from the copy it
 keeps (docs/phone-local.md "As built: 2b"): the large title, the sync
-line under it with the mark (updated just now or how long ago, said
-again each minute, only while the latest check-in proved the rows; not
+line under it with the mark (nothing, its place kept, while the latest
+check-in proved the rows within five minutes and they are saved; then
+how long ago, said again each minute, while that check-in proved them; not
 saved on this phone, for rows held in memory; saved copy from when,
 with no connection or couldn't check, once the server's word is
 another; checking; nothing saved), the small centred title under an

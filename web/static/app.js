@@ -4359,10 +4359,13 @@
     var st = lineState();
     lineEl.dataset.state = st.state;
     lineText.textContent = st.text;
+    // The phone's bar says nothing while fresh, as the desk's foot
+    // doesn't: only checking and a problem are news there.
     if (barLine) {
+      var barText = st.state === 'fresh' ? '' : st.text;
       barLine.dataset.state = st.state;
-      barLine.textContent = st.text;
-      barLine.setAttribute('aria-label', (st.text || 'Sync') + ' · details');
+      barLine.textContent = barText;
+      barLine.setAttribute('aria-label', (barText || 'Sync') + ' · details');
     }
     // A client's version nudge, a muted tail (link.js; none on a server).
     var nudge = lk ? lk.nudge(linkInfo) : '';

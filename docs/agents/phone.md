@@ -350,7 +350,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   code points of the newest matched message's plain text (`snip`), kept
   on the phone for at most 7 days. The page reads the check-in's
   `snapshot` key, the hash of the bytes that route would answer now.
-  Three things are separate, and the line under the title says each:
+  Three things are separate, and the line under the title says each
+  (and nothing, its place kept, while rows proved in the last five
+  minutes are saved and the check found nothing wrong):
   what the latest check-in proved (`data-copy="proved"` only while its
   hash is the drawn rows' sum, or the rows were fetched since; once a
   check-in answers another hash they are `stored` until a refresh proves

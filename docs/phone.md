@@ -1596,8 +1596,9 @@ Go addition is `Page.Here`, the view the bar names.
 
 - **The bar** (`#bar`, topmost): on a list, the view's station icon and
   name, which opens the views; on a thread, Back. Then the sync line
-  (what the tube's foot says on the desk: Checking…, Updated 3 min ago,
-  a failing account; a tap opens the sync details), Search and Sync.
+  (what the tube's foot says on the desk: Checking…, stale, a failing
+  account; nothing while fresh; a tap opens the sync details), Search
+  and Sync.
   Sync is R: one `POST /sync`, and the phone's answer as 3b made it
   ("Synced a moment ago. Again in N seconds."). The first pull's Retry
   is the accounts strip's own button, 44px here.

@@ -499,15 +499,19 @@ test('the line under the title says what the latest check-in found and when the 
     [{ copy: 'none', erase: 'erased', status: 'offline' }, 'Nothing is saved on this phone.'],
     [{ copy: 'stored', erase: 'erasing' }, "Erasing this phone's copy…"],
     [{ copy: 'stored', erase: 'failed' }, 'Saved copy from 3:00 PM'],
-    [{ copy: 'proved' }, 'Updated just now'],
-    [{ copy: 'proved', status: 'checking' }, 'Updated just now'],
-    [{ copy: 'proved', mail: null }, 'Updated just now'],
+    [{ copy: 'proved' }, ''],
+    [{ copy: 'proved', status: 'checking' }, ''],
+    [{ copy: 'proved', mail: null }, ''],
+    [{ copy: 'proved', at: now - 5 * 60000 + 1 }, ''],
+    [{ copy: 'proved', at: now + 60000 }, ''],
+    [{ copy: 'proved', at: now - 5 * 60000 }, 'Updated 5 minutes ago'],
+    [{ copy: 'proved', at: now - 5 * 60000, status: 'checking' }, 'Updated 5 minutes ago'],
     [{ copy: 'proved', mail: [] }, 'Checking for mail…'],
     [{ copy: 'proved', mail: ['personal'] }, 'Checking personal for mail…'],
     [{ copy: 'stored', mail: ['personal', 'work'] }, 'Checking personal, work for mail…'],
     [{ copy: 'proved', status: 'offline', mail: ['personal'] }, 'Updated just now · no connection'],
     [{ copy: 'none', erase: 'erasing', mail: ['personal'] }, "Erasing this phone's copy…"],
-    [{ copy: 'proved', at: now - 60000 }, 'Updated 1 minute ago'],
+    [{ copy: 'proved', at: now - 60000 }, ''],
     [{ copy: 'proved', at: now - 59 * 60000 }, 'Updated 59 minutes ago'],
     [{ copy: 'proved', at: now - 3600000 }, 'Updated 1 hour ago'],
     [{ copy: 'proved', at: now - 5 * 3600000 }, 'Updated 5 hours ago'],
@@ -2001,7 +2005,7 @@ test('a first launch fetches the snapshot the check-in names, stores it under it
   assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW));
   assert.equal(L.copy(), 'proved');
   assert.equal(L.attrs.get('data-sync'), 'ok');
-  assert.equal(L.text('launch'), 'Updated just now');
+  assert.equal(L.text('launch'), '');
   assert.equal(L.shown('erase'), true);
   const d = (ts) => P.shortDate(ts, NOW);
   assert.deepEqual(L.rows(), [
@@ -2035,7 +2039,7 @@ test('a stored copy is drawn before the first frame, unproved, and proved by a c
   await flush();
   assert.equal(L.snapshots(), 0);
   assert.equal(L.copy(), 'proved');
-  assert.equal(L.text('launch'), 'Updated just now');
+  assert.equal(L.text('launch'), '');
   // Renewed: the same bytes, proved now.
   assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW));
 });
@@ -3054,13 +3058,17 @@ test('a renewal the store refuses keeps the rows proved and says it couldn\'t sa
   assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW - 3600000));
 });
 
-test('"Updated" is said again each minute while the page is visible', async () => {
+test('"Updated" is said once five minutes pass, and again each minute while the page is visible', async () => {
   const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
   const L = await launched(st);
-  assert.equal(L.text('launch'), 'Updated just now');
+  assert.equal(L.text('launch'), '');
+  await advance(st, 4 * 60000);
+  assert.equal(L.text('launch'), '');
   await advance(st, 60000);
-  assert.equal(L.text('launch'), 'Updated 1 minute ago');
-  await advance(st, 59 * 60000);
+  assert.equal(L.text('launch'), 'Updated 5 minutes ago');
+  await advance(st, 60000);
+  assert.equal(L.text('launch'), 'Updated 6 minutes ago');
+  await advance(st, 54 * 60000);
   assert.equal(L.text('launch'), 'Updated 1 hour ago');
   L.hide();
   await advance(st, 3 * 3600000);
@@ -6188,7 +6196,7 @@ test('Sync says it checks for mail until each account it queued has ended', asyn
   d.resolve();
   await flush();
   // The launch's own sync is quiet.
-  assert.equal(said(L), 'Updated just now');
+  assert.equal(said(L), '');
   const before = sent(L).length;
   const held = deferred();
   st.hooks.post = (url) => (url === '/sync' ? held.promise.then(() => tagBody({ ok: true, queued: ['personal', 'work'] })) : undefined);
@@ -6209,7 +6217,7 @@ test('Sync says it checks for mail until each account it queued has ended', asyn
   assert.equal(said(L), 'Checking work for mail…');
   const n = L.checkins();
   L.stream().say('sync', { account: 'work', op: 'pull' });
-  assert.equal(said(L), 'Updated just now');
+  assert.equal(said(L), '');
   // The rows are asked after then, whether or not it brought anything.
   await advance(st, 500);
   assert.equal(L.checkins(), n + 1);
@@ -6231,7 +6239,7 @@ test('a sync that ends before its answer arrives isn\'t waited for', async () =>
     assert.equal(said(L), 'Checking for mail…');
     held.resolve();
     await flush();
-    assert.equal(said(L), ends.length === 2 ? 'Updated just now' : 'Checking work for mail…');
+    assert.equal(said(L), ends.length === 2 ? '' : 'Checking work for mail…');
     await advance(st, 500);
     assert.equal(L.checkins(), ends.length === 2 ? n + 1 : n);
     // The next Sync waits for its own.
@@ -6252,7 +6260,7 @@ test('with no word of their end it says so for 60 seconds, by the clock too', as
   await advance(st, 59999);
   assert.equal(said(L), CHECKING_MAIL);
   await advance(st, 1);
-  assert.match(said(L), /^Updated /);
+  assert.equal(said(L), '');
   // A page frozen past it, whose timer hasn't run.
   st = acting();
   L = await launched(st);
@@ -6261,7 +6269,7 @@ test('with no word of their end it says so for 60 seconds, by the clock too', as
   st.clock += 60000;
   L.hello();
   await flush();
-  assert.match(said(L), /^Updated /);
+  assert.equal(said(L), '');
 });
 
 test('Sync says when it was held off, refused, or got no answer', async () => {
@@ -6275,7 +6283,7 @@ test('Sync says when it was held off, refused, or got no answer', async () => {
     st.hooks.post = (url) => (url === '/sync' ? a() : undefined);
     L.control('resync');
     await flush();
-    assert.deepEqual([L.toast(), said(L)], [toast, 'Updated just now']);
+    assert.deepEqual([L.toast(), said(L)], [toast, '']);
     // And it can be asked again.
     const n = sent(L).length;
     L.control('resync');
@@ -6761,7 +6769,7 @@ test('each account a Sync queued has its own sixty seconds', async () => {
   await advance(st, 14999);
   assert.equal(said(L), 'Checking work for mail…');
   await advance(st, 1);
-  assert.match(said(L), /^Updated /);
+  assert.equal(said(L), '');
   // The other way about: the later one goes on past the first's end.
   queued = ['work'];
   L.control('resync');
@@ -6771,7 +6779,7 @@ test('each account a Sync queued has its own sixty seconds', async () => {
   await advance(st, 15000);
   assert.equal(said(L), 'Checking personal for mail…');
   await advance(st, 45000);
-  assert.match(said(L), /^Updated /);
+  assert.equal(said(L), '');
 });
 
 test('a Sync the server took says what it checks, and checks in, though the last check-in found no connection', async () => {
@@ -8295,7 +8303,7 @@ test('rows in memory that the server vouches for are as fresh as its answer, tho
 test('rows vouched for again aren\'t said to be saved while the store holds others', async () => {
   const st = acting();
   const L = await launched(st);
-  assert.equal(L.text('launch'), 'Updated just now');
+  assert.equal(L.text('launch'), '');
   L.touch('touchstart', 1);
   st.idb.set('copy', rec(elsewhereText('A'), st.clock));
   const d = deferred(), server = st.server;
@@ -8305,7 +8313,7 @@ test('rows vouched for again aren\'t said to be saved while the store holds othe
   assert.equal(L.text('launch'), "Updated just now · couldn't save");
   d.resolve();
   await flush();
-  assert.equal(L.text('launch'), 'Updated just now');
+  assert.equal(L.text('launch'), '');
 });
 
 test('a retire\'s move begun as the page hides is asked for once more on its return', async () => {
