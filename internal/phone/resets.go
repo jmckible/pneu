@@ -11,7 +11,6 @@ import (
 	"strconv"
 
 	"github.com/jmckible/pneu/internal/control"
-	"github.com/jmckible/pneu/internal/strictjson"
 )
 
 // resets.json (docs/phone-local.md, "As built: 1c"): per pairing, how
@@ -19,7 +18,7 @@ import (
 // check-in answers as part of the reset mark. The daemon's own file,
 // apart from phones.json so that a build that never knew it still reads
 // phones.json; with subs.json's rules (0600 in the 0700 phone directory,
-// O_NOFOLLOW, size-capped, parsed by token, temp + fsync + rename +
+// O_NOFOLLOW, size-capped, parsed strictly, temp + fsync + rename +
 // fsync dir). A pairing is its name and session hash, as subs.json keys
 // one: a removal or a re-pairing drops its entry where it drops the
 // phone's subscriptions. Read once at Start; a file that doesn't read
@@ -74,63 +73,46 @@ func encodeResets(m resetsMap) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// parseResets reads resets.json's bytes by token: exactly the known keys,
-// each once, no null, nothing after, every field bounded. A file that
-// breaks any of it is refused whole.
+// parseResets reads resets.json's bytes: exactly the known keys, each
+// once, no null, nothing after, every field bounded. A file that breaks
+// any of it is refused whole.
 func parseResets(b []byte) (resetsMap, error) {
-	m := resetsMap{}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		switch key {
-		case "version":
-			var err error
-			version, err = strictjson.Uint(dec, 1000)
-			return err
-		case "phones":
-			return strictjson.Array(dec, MaxPhones, func(int) error {
-				var w wireReset
-				got := map[string]bool{}
-				err := strictjson.Object(dec, func(k string) error {
-					got[k] = true
-					var err error
-					switch k {
-					case "name":
-						w.Name, err = strictjson.String(dec, 64)
-					case "session":
-						w.Session, err = strictjson.String(dec, 64)
-					case "count":
-						w.Count, err = strictjson.Uint(dec, MaxResets-1)
-					default:
-						return strictjson.ErrUnknown
-					}
-					return err
-				})
-				switch {
-				case err != nil:
-					return err
-				case len(got) != 3:
-					return errors.New("fields missing")
-				case !control.ValidPhoneName(w.Name) || !ValidHash(w.Session) || w.Count == 0:
-					return errors.New("bad name, session or count")
-				case m[w.Name] != (resetEntry{}):
-					return fmt.Errorf("phone %s twice", w.Name)
-				}
-				m[w.Name] = resetEntry{w.Session, w.Count}
-				return nil
-			})
-		}
-		return strictjson.ErrUnknown
-	})
-	if err != nil {
+	var w struct {
+		Version *uint64 `json:"version"`
+		Phones  []struct {
+			Name    *string `json:"name"`
+			Session *string `json:"session"`
+			Count   *uint64 `json:"count"`
+		} `json:"phones"`
+	}
+	if err := decode(b, &w); err != nil {
 		return nil, err
 	}
-	if !seen["version"] || !seen["phones"] {
+	if !present(w.Version, w.Phones) {
 		return nil, errors.New("fields missing")
 	}
-	if version != resetsVersion {
-		return nil, fmt.Errorf("version %d, want %d", version, resetsVersion)
+	if *w.Version > 1000 || len(w.Phones) > MaxPhones {
+		return nil, errors.New("a field over its bound")
+	}
+	m := resetsMap{}
+	for _, p := range w.Phones {
+		if err := fields(64, p.Name, p.Session); err != nil {
+			return nil, err
+		}
+		if err := atMost(MaxResets-1, p.Count); err != nil {
+			return nil, err
+		}
+		e := wireReset{*p.Name, *p.Session, *p.Count}
+		switch {
+		case !control.ValidPhoneName(e.Name) || !ValidHash(e.Session) || e.Count == 0:
+			return nil, errors.New("bad name, session or count")
+		case m[e.Name] != (resetEntry{}):
+			return nil, fmt.Errorf("phone %s twice", e.Name)
+		}
+		m[e.Name] = resetEntry{e.Session, e.Count}
+	}
+	if *w.Version != resetsVersion {
+		return nil, fmt.Errorf("version %d, want %d", *w.Version, resetsVersion)
 	}
 	return m, nil
 }

@@ -8,7 +8,7 @@
 // it, on a phones-reload naming its generation and the SHA-256 of its
 // bytes. Everything is checked on every open: the directory exactly 0700
 // and ours (Lstat, no symlink), each file regular, ours, 0600, opened
-// O_NOFOLLOW, size-capped, and parsed by token (each key once, nothing
+// O_NOFOLLOW, size-capped, and parsed strictly (each key once, nothing
 // after, every field bounded). The daemon's own file beside it, pairing,
 // counts wrong tries (pairing.go).
 package phone
@@ -19,12 +19,14 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,8 +34,8 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
+	"github.com/jmckible/pneu/internal/jsonopt"
 	"github.com/jmckible/pneu/internal/peer"
-	"github.com/jmckible/pneu/internal/strictjson"
 	"github.com/jmckible/pneu/internal/tailscale"
 )
 
@@ -299,49 +301,66 @@ func (r Record) validate() error {
 	return nil
 }
 
-// Parse reads phones.json's bytes by token: exactly the known keys, each
-// once, no null, nothing after, every field bounded and valid. consent is
-// the one optional key.
+// Parse reads phones.json's bytes: exactly the known keys, each once, no
+// null, nothing after, every field bounded and valid. consent is the one
+// optional key.
 func Parse(b []byte) (File, error) {
-	f := File{Phones: []Record{}}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "version":
-			version, err = strictjson.Uint(dec, 1000)
-		case "generation":
-			f.Generation, err = strictjson.Uint(dec, maxGen)
-		case "consent":
-			var c Consent
-			var at string
-			if err = fields(dec, map[string]*string{"domain": &c.Domain, "at": &at}, 256); err == nil {
-				c.At, err = parseTime(at)
-			}
-			f.Consent = &c
-		case "phones":
-			err = strictjson.Array(dec, MaxPhones, func(int) error {
-				r, err := parseRecord(dec)
-				f.Phones = append(f.Phones, r)
-				return err
-			})
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+	type recordIn struct {
+		Name    *string `json:"name"`
+		Node    *string `json:"node"`
+		State   *string `json:"state"`
+		Code    *string `json:"code"`
+		Expires *string `json:"expires"`
+		Session *string `json:"session"`
+		Added   *string `json:"added"`
+	}
+	var w struct {
+		Version    *uint64 `json:"version"`
+		Generation *uint64 `json:"generation"`
+		Consent    *struct {
+			Domain *string `json:"domain"`
+			At     *string `json:"at"`
+		} `json:"consent"`
+		Phones []recordIn `json:"phones"`
+	}
+	if err := decode(b, &w); err != nil {
 		return File{}, err
 	}
-	for _, k := range []string{"version", "generation", "phones"} {
-		if !seen[k] {
-			return File{}, fmt.Errorf("field %q missing", k)
-		}
+	if !present(w.Version, w.Generation, w.Phones) {
+		return File{}, errors.New("a field missing")
 	}
-	if version != Version {
-		return File{}, fmt.Errorf("version %d, want %d", version, Version)
+	if *w.Version > 1000 || *w.Generation > maxGen || len(w.Phones) > MaxPhones {
+		return File{}, errors.New("a field over its bound")
+	}
+	f := File{Generation: *w.Generation, Phones: []Record{}}
+	if c := w.Consent; c != nil {
+		if err := fields(256, c.Domain, c.At); err != nil {
+			return File{}, fmt.Errorf("consent: %w", err)
+		}
+		at, err := parseTime(*c.At)
+		if err != nil {
+			return File{}, fmt.Errorf("consent: %w", err)
+		}
+		f.Consent = &Consent{*c.Domain, at}
+	}
+	for _, p := range w.Phones {
+		if err := fields(128, p.Name, p.Node, p.State, p.Code, p.Expires, p.Session, p.Added); err != nil {
+			return File{}, err
+		}
+		r := Record{Name: *p.Name, Node: *p.Node, State: State(*p.State), Code: *p.Code, Session: *p.Session}
+		var err error
+		if *p.Expires != "" {
+			if r.Expires, err = parseTime(*p.Expires); err != nil {
+				return File{}, err
+			}
+		}
+		if r.Added, err = parseTime(*p.Added); err != nil {
+			return File{}, err
+		}
+		f.Phones = append(f.Phones, r)
+	}
+	if *w.Version != Version {
+		return File{}, fmt.Errorf("version %d, want %d", *w.Version, Version)
 	}
 	if f.Generation == 0 {
 		return File{}, errors.New("generation 0")
@@ -352,42 +371,52 @@ func Parse(b []byte) (File, error) {
 	return f, nil
 }
 
-// fields reads an object whose every key is in want, each once, all
-// present, all strings of at most max bytes.
-func fields(dec *json.Decoder, want map[string]*string, max int) error {
-	seen := 0
-	err := strictjson.Object(dec, func(key string) error {
-		dst, ok := want[key]
-		if !ok {
-			return strictjson.ErrUnknown
-		}
-		seen++
-		var err error
-		*dst, err = strictjson.String(dec, max)
-		return err
-	})
-	if err == nil && seen != len(want) {
-		return errors.New("fields missing")
+// errNotOurs is every refusal of a phone file's decode, in fixed words:
+// the decoder's own can quote the file, and subs.json holds endpoints
+// and keys.
+var errNotOurs = errors.New("not JSON as pneu writes it")
+
+// decode reads one of the phone directory's files into v: exactly the
+// keys v names, each once at every depth, no null, nothing after.
+func decode(b []byte, v any) error {
+	if jsonv2.Unmarshal(b, v, jsonopt.Strict) != nil {
+		return errNotOurs
 	}
-	return err
+	return nil
 }
 
-func parseRecord(dec *json.Decoder) (Record, error) {
-	var r Record
-	var st, expires, added string
-	if err := fields(dec, map[string]*string{"name": &r.Name, "node": &r.Node, "state": &st, "code": &r.Code,
-		"expires": &expires, "session": &r.Session, "added": &added}, 128); err != nil {
-		return Record{}, err
-	}
-	r.State = State(st)
-	var err error
-	if expires != "" {
-		if r.Expires, err = parseTime(expires); err != nil {
-			return Record{}, err
+// present reports whether each of ps, a pointer, slice or map a decode
+// leaves nil for a key that isn't there, was set.
+func present(ps ...any) bool {
+	return !slices.ContainsFunc(ps, func(p any) bool { return reflect.ValueOf(p).IsNil() })
+}
+
+// fields checks an object's required strings: all present, each at most
+// max bytes.
+func fields(max int, ss ...*string) error {
+	for _, s := range ss {
+		if s == nil {
+			return errors.New("a field missing")
+		}
+		if len(*s) > max {
+			return fmt.Errorf("a field over %d bytes", max)
 		}
 	}
-	r.Added, err = parseTime(added)
-	return r, err
+	return nil
+}
+
+// atMost checks an object's required numbers: all present, each at most
+// max.
+func atMost(max uint64, ns ...*uint64) error {
+	for _, n := range ns {
+		if n == nil {
+			return errors.New("a field missing")
+		}
+		if *n > max {
+			return fmt.Errorf("a field over %d", max)
+		}
+	}
+	return nil
 }
 
 type wireRecord struct {

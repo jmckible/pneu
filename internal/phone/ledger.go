@@ -13,14 +13,13 @@ import (
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/control"
-	"github.com/jmckible/pneu/internal/strictjson"
 )
 
 // The ledgers (docs/phone.md "What buzzes", "As built: step 5b"): what
 // has been sent, each entry written as reserved before its send, so a
 // restart or a retry never sends twice. The daemon's own files, with
 // subs.json's rules (0600 in the 0700 phone directory, O_NOFOLLOW,
-// parsed by token, temp + fsync + rename + fsync dir, written only
+// parsed strictly, temp + fsync + rename + fsync dir, written only
 // under nmu). A file that doesn't read leaves that kind of notification
 // off until a restart reads it, and is never written over. The digest's
 // ledger, step 6, will be a third file beside them.
@@ -117,98 +116,56 @@ func encodeLedger(w any, max int) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// parseBuzzed reads buzzed.json by token: the known keys, each once,
-// every field bounded and valid, no entry twice, at most MaxBuzzed.
+// parseBuzzed reads buzzed.json: the known keys, each once, every field
+// bounded and valid, no entry twice, at most MaxBuzzed.
 func parseBuzzed(b []byte) ([]buzzEntry, error) {
+	var w struct {
+		Version *uint64 `json:"version"`
+		Entries []struct {
+			Phone   *string `json:"phone"`
+			Session *string `json:"session"`
+			Version *uint64 `json:"version"`
+			Account *string `json:"account"`
+			Message *string `json:"message"`
+			At      *string `json:"at"`
+			Out     *string `json:"out"`
+		} `json:"entries"`
+	}
+	if err := decode(b, &w); err != nil {
+		return nil, err
+	}
+	if err := ledgerHead(w.Version, w.Entries != nil, len(w.Entries), MaxBuzzed); err != nil {
+		return nil, err
+	}
 	var es []buzzEntry
-	version, err := parseLedger(b, "entries", MaxBuzzed, func(dec *json.Decoder) error {
-		var e buzzEntry
-		var at string
-		err := fieldsOnce(dec, map[string]func() error{
-			"phone":   func() (err error) { e.Phone, err = strictjson.String(dec, 64); return },
-			"session": func() (err error) { e.Session, err = strictjson.String(dec, 64); return },
-			"version": func() (err error) { e.Version, err = strictjson.Uint(dec, maxGen); return },
-			"account": func() (err error) { e.Account, err = strictjson.String(dec, 64); return },
-			"message": func() (err error) { e.Message, err = strictjson.String(dec, 64); return },
-			"at":      func() (err error) { at, err = strictjson.String(dec, 64); return },
-			"out":     func() (err error) { e.Out, err = strictjson.String(dec, 16); return },
-		})
-		if err != nil {
-			return err
+	for _, x := range w.Entries {
+		if err := fields(64, x.Phone, x.Session, x.Account, x.Message, x.At); err != nil {
+			return nil, err
 		}
-		if e.At, err = parseTime(at); err != nil {
-			return err
+		if err := fields(16, x.Out); err != nil {
+			return nil, err
+		}
+		if err := atMost(maxGen, x.Version); err != nil {
+			return nil, err
+		}
+		e := buzzEntry{Phone: *x.Phone, Session: *x.Session, Version: *x.Version, Account: *x.Account, Message: *x.Message, Out: *x.Out}
+		var err error
+		if e.At, err = parseTime(*x.At); err != nil {
+			return nil, err
 		}
 		if !control.ValidPhoneName(e.Phone) || !ValidHash(e.Session) || e.Version == 0 || !config.ValidName(e.Account) ||
 			!ValidHash(e.Message) || !slices.Contains(outcomes, e.Out) {
-			return errors.New("bad entry")
+			return nil, errors.New("bad entry")
 		}
 		if slices.ContainsFunc(es, e.same) {
-			return errors.New("an entry twice")
+			return nil, errors.New("an entry twice")
 		}
 		es = append(es, e)
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	if version != ledgerVersion {
-		return nil, fmt.Errorf("version %d, want %d", version, ledgerVersion)
+	if *w.Version != ledgerVersion {
+		return nil, fmt.Errorf("version %d, want %d", *w.Version, ledgerVersion)
 	}
 	return es, nil
-}
-
-// parseLedger reads a ledger's two keys, version and the named list,
-// each exactly once.
-func parseLedger(b []byte, list string, max int, elem func(dec *json.Decoder) error) (uint64, error) {
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		if seen[key] {
-			return fmt.Errorf("%q twice", key)
-		}
-		seen[key] = true
-		switch key {
-		case "version":
-			var err error
-			version, err = strictjson.Uint(dec, 1000)
-			return err
-		case list:
-			return strictjson.Array(dec, max, func(int) error { return elem(dec) })
-		}
-		return strictjson.ErrUnknown
-	})
-	if err != nil {
-		return 0, err
-	}
-	if !seen["version"] || !seen[list] {
-		return 0, errors.New("fields missing")
-	}
-	return version, nil
-}
-
-// fieldsOnce reads one object whose keys are exactly those of read, each
-// once.
-func fieldsOnce(dec *json.Decoder, read map[string]func() error) error {
-	seen := map[string]bool{}
-	err := strictjson.Object(dec, func(key string) error {
-		f := read[key]
-		if f == nil {
-			return strictjson.ErrUnknown
-		}
-		if seen[key] {
-			return fmt.Errorf("%q twice", key)
-		}
-		seen[key] = true
-		return f()
-	})
-	if err != nil {
-		return err
-	}
-	if len(seen) != len(read) {
-		return errors.New("fields missing")
-	}
-	return nil
 }
 
 // sickSend is one sickness notification to one subscription version.
@@ -287,76 +244,109 @@ func encodeSick(l sickLedger) ([]byte, error) {
 }
 
 func parseSick(b []byte) (sickLedger, error) {
+	var w struct {
+		Version  *uint64 `json:"version"`
+		Accounts []struct {
+			Account *string `json:"account"`
+			State   *string `json:"state"`
+			Since   *string `json:"since"`
+			Day     *string `json:"day"`
+			Count   *uint64 `json:"count"`
+			Sends   []struct {
+				Phone   *string `json:"phone"`
+				Session *string `json:"session"`
+				Version *uint64 `json:"version"`
+				At      *string `json:"at"`
+				Out     *string `json:"out"`
+			} `json:"sends"`
+		} `json:"accounts"`
+	}
+	if err := decode(b, &w); err != nil {
+		return nil, err
+	}
+	if err := ledgerHead(w.Version, w.Accounts != nil, len(w.Accounts), MaxSickAccounts); err != nil {
+		return nil, err
+	}
 	l := sickLedger{}
-	version, err := parseLedger(b, "accounts", MaxSickAccounts, func(dec *json.Decoder) error {
-		e := &sickEntry{}
-		var state, since string
-		var count uint64
-		err := fieldsOnce(dec, map[string]func() error{
-			"account": func() (err error) { e.Account, err = strictjson.String(dec, 64); return },
-			"state":   func() (err error) { state, err = strictjson.String(dec, 16); return },
-			"since":   func() (err error) { since, err = strictjson.String(dec, 64); return },
-			"day":     func() (err error) { e.Day, err = strictjson.String(dec, 10); return },
-			"count":   func() (err error) { count, err = strictjson.Uint(dec, SickDailyCap); e.Count = int(count); return },
-			"sends": func() error {
-				return strictjson.Array(dec, MaxPhones, func(int) error {
-					var s sickSend
-					var at string
-					err := fieldsOnce(dec, map[string]func() error{
-						"phone":   func() (err error) { s.Phone, err = strictjson.String(dec, 64); return },
-						"session": func() (err error) { s.Session, err = strictjson.String(dec, 64); return },
-						"version": func() (err error) { s.Version, err = strictjson.Uint(dec, maxGen); return },
-						"at":      func() (err error) { at, err = strictjson.String(dec, 64); return },
-						"out":     func() (err error) { s.Out, err = strictjson.String(dec, 16); return },
-					})
-					if err != nil {
-						return err
-					}
-					if s.At, err = parseTime(at); err != nil {
-						return err
-					}
-					if !control.ValidPhoneName(s.Phone) || !ValidHash(s.Session) || s.Version == 0 || !slices.Contains(outcomes, s.Out) {
-						return errors.New("bad send")
-					}
-					if slices.ContainsFunc(e.Sends, func(t sickSend) bool { return t.Phone == s.Phone }) {
-						return errors.New("a phone twice")
-					}
-					e.Sends = append(e.Sends, s)
-					return nil
-				})
-			},
-		})
-		if err != nil {
-			return err
+	for _, x := range w.Accounts {
+		if err := fields(64, x.Account, x.Since); err != nil {
+			return nil, err
 		}
-		e.State = Sickness(state)
-		if e.Since, err = parseTime(since); err != nil {
-			return err
+		if err := fields(16, x.State); err != nil {
+			return nil, err
+		}
+		if err := fields(10, x.Day); err != nil {
+			return nil, err
+		}
+		if err := atMost(SickDailyCap, x.Count); err != nil {
+			return nil, err
+		}
+		if x.Sends == nil {
+			return nil, errors.New("a field missing")
+		}
+		if len(x.Sends) > MaxPhones {
+			return nil, fmt.Errorf("more than %d sends", MaxPhones)
+		}
+		e := &sickEntry{Account: *x.Account, State: Sickness(*x.State), Day: *x.Day, Count: int(*x.Count)}
+		for _, y := range x.Sends {
+			if err := fields(64, y.Phone, y.Session, y.At); err != nil {
+				return nil, err
+			}
+			if err := fields(16, y.Out); err != nil {
+				return nil, err
+			}
+			if err := atMost(maxGen, y.Version); err != nil {
+				return nil, err
+			}
+			s := sickSend{Phone: *y.Phone, Session: *y.Session, Version: *y.Version, Out: *y.Out}
+			var err error
+			if s.At, err = parseTime(*y.At); err != nil {
+				return nil, err
+			}
+			if !control.ValidPhoneName(s.Phone) || !ValidHash(s.Session) || s.Version == 0 || !slices.Contains(outcomes, s.Out) {
+				return nil, errors.New("bad send")
+			}
+			if slices.ContainsFunc(e.Sends, func(t sickSend) bool { return t.Phone == s.Phone }) {
+				return nil, errors.New("a phone twice")
+			}
+			e.Sends = append(e.Sends, s)
+		}
+		var err error
+		if e.Since, err = parseTime(*x.Since); err != nil {
+			return nil, err
 		}
 		if !config.ValidName(e.Account) || !slices.Contains(sicknesses, e.State) {
-			return errors.New("bad account or state")
+			return nil, errors.New("bad account or state")
 		}
 		if e.Day != "" {
 			if d, err := time.Parse(time.DateOnly, e.Day); err != nil || d.Format(time.DateOnly) != e.Day {
-				return errors.New("bad day")
+				return nil, errors.New("bad day")
 			}
 		}
 		if (e.Day == "") != (e.Count == 0) || (e.State == SickOK && len(e.Sends) > 0) {
-			return errors.New("bad count or sends")
+			return nil, errors.New("bad count or sends")
 		}
 		if l[e.Account] != nil {
-			return fmt.Errorf("account %s twice", e.Account)
+			return nil, fmt.Errorf("account %s twice", e.Account)
 		}
 		l[e.Account] = e
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	if version != ledgerVersion {
-		return nil, fmt.Errorf("version %d, want %d", version, ledgerVersion)
+	if *w.Version != ledgerVersion {
+		return nil, fmt.Errorf("version %d, want %d", *w.Version, ledgerVersion)
 	}
 	return l, nil
+}
+
+// ledgerHead checks a ledger's two keys, version and its list of n
+// entries: both there, each within its bound.
+func ledgerHead(version *uint64, list bool, n, max int) error {
+	switch {
+	case version == nil || !list:
+		return errors.New("fields missing")
+	case *version > 1000 || n > max:
+		return errors.New("a field over its bound")
+	}
+	return nil
 }
 
 // loadLedgers reads both ledgers at Start: one that isn't there is

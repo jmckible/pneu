@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
-	"github.com/jmckible/pneu/internal/strictjson"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -168,61 +167,46 @@ func (s *Server) recordNamed(name string) (Record, bool) {
 	return Record{}, false
 }
 
-// parseTries reads the pairing file by token.
+// parseTries reads the pairing file: exactly its keys, each once, every
+// count bounded.
 func parseTries(b []byte) (map[string]*tries, error) {
-	out := map[string]*tries{}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		switch key {
-		case "version":
-			var err error
-			version, err = strictjson.Uint(dec, 1000)
-			return err
-		case "pairings":
-			return strictjson.Object(dec, func(code string) error {
-				if !ValidHash(code) || out[code] != nil {
-					return errors.New("bad code hash")
-				}
-				if len(out) >= 4*MaxPhones {
-					return errors.New("too many pairings")
-				}
-				t := &tries{}
-				n := 0
-				err := strictjson.Object(dec, func(k string) error {
-					n++
-					var err error
-					switch k {
-					case "codes":
-						t.Codes, err = strictjson.Uint(dec, CodeTries)
-					case "numbers":
-						t.Numbers, err = strictjson.Uint(dec, control.PhoneTries)
-					case "used":
-						t.Used, err = strictjson.Bool(dec)
-					case "ended":
-						t.Ended, err = strictjson.Bool(dec)
-					case "open":
-						t.Open, err = strictjson.Bool(dec)
-					default:
-						return strictjson.ErrUnknown
-					}
-					return err
-				})
-				if err == nil && n != 5 {
-					err = errors.New("fields missing")
-				}
-				out[code] = t
-				return err
-			})
-		}
-		return strictjson.ErrUnknown
-	})
-	if err != nil {
+	var w struct {
+		Version  *uint64 `json:"version"`
+		Pairings map[string]struct {
+			Codes   *uint64 `json:"codes"`
+			Numbers *uint64 `json:"numbers"`
+			Used    *bool   `json:"used"`
+			Ended   *bool   `json:"ended"`
+			Open    *bool   `json:"open"`
+		} `json:"pairings"`
+	}
+	if err := decode(b, &w); err != nil {
 		return nil, err
 	}
-	if !seen["version"] || !seen["pairings"] || version != pairingVersion {
-		return nil, fmt.Errorf("version %d, want %d", version, pairingVersion)
+	if !present(w.Version, w.Pairings) {
+		return nil, errors.New("fields missing")
+	}
+	if *w.Version != pairingVersion {
+		return nil, fmt.Errorf("version %d, want %d", *w.Version, pairingVersion)
+	}
+	if len(w.Pairings) > 4*MaxPhones {
+		return nil, errors.New("too many pairings")
+	}
+	out := map[string]*tries{}
+	for code, p := range w.Pairings {
+		if !ValidHash(code) {
+			return nil, errors.New("bad code hash")
+		}
+		if !present(p.Used, p.Ended, p.Open) {
+			return nil, errors.New("fields missing")
+		}
+		if err := atMost(CodeTries, p.Codes); err != nil {
+			return nil, err
+		}
+		if err := atMost(control.PhoneTries, p.Numbers); err != nil {
+			return nil, err
+		}
+		out[code] = &tries{*p.Codes, *p.Numbers, *p.Used, *p.Ended, *p.Open}
 	}
 	return out, nil
 }

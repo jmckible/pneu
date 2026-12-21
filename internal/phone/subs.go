@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
-	"github.com/jmckible/pneu/internal/strictjson"
 	"github.com/jmckible/pneu/internal/webpush"
 )
 
@@ -18,7 +17,7 @@ import (
 // phone, its active subscription and at most one pending one, each with
 // its version and the fingerprint of the VAPID key it was made under.
 // The daemon's own file, written only by it under nmu, with phones.json's
-// rules (0600 in the 0700 phone directory, O_NOFOLLOW, parsed by token,
+// rules (0600 in the 0700 phone directory, O_NOFOLLOW, parsed strictly,
 // temp + fsync + rename + fsync dir). The pending one's number is kept
 // only as a salted SHA-256; the number itself lives in the send that
 // carries it, in memory.
@@ -199,97 +198,107 @@ func encodeSubs(m subsMap) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// parseSubs reads subs.json's bytes by token: exactly the known keys,
-// each once, no null, nothing after, every field bounded, every
-// subscription one webpush.ParseSubscription takes. A file that breaks
-// any of it is refused whole, never cleaned.
+// The subscriptions as read: every key required (a phone's active and
+// pending are optional), so each is a pointer until checked.
+type (
+	subIn struct {
+		Version  *uint64 `json:"version"`
+		Endpoint *string `json:"endpoint"`
+		P256DH   *string `json:"p256dh"`
+		Auth     *string `json:"auth"`
+		Key      *string `json:"key"`
+		Made     *string `json:"made"`
+		Broken   *bool   `json:"broken"`
+	}
+	pendingIn struct {
+		subIn   `json:",inline"`
+		Salt    *string `json:"salt"`
+		Number  *string `json:"number"`
+		Tries   *uint64 `json:"tries"`
+		Expires *string `json:"expires"`
+		Sent    *string `json:"sent"`
+	}
+	phoneSubsIn struct {
+		Name      *string    `json:"name"`
+		Session   *string    `json:"session"`
+		Next      *uint64    `json:"next"`
+		Last      *string    `json:"last"`
+		Day       *string    `json:"day"`
+		Sends     *uint64    `json:"sends"`
+		Confirmed *string    `json:"confirmed"`
+		Active    *subIn     `json:"active"`
+		Pending   *pendingIn `json:"pending"`
+	}
+)
+
+// parseSubs reads subs.json's bytes: exactly the known keys, each once,
+// no null, nothing after, every field bounded, every subscription one
+// webpush.ParseSubscription takes. A file that breaks any of it is
+// refused whole, never cleaned.
 func parseSubs(b []byte) (subsMap, error) {
-	m := subsMap{}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		switch key {
-		case "version":
-			var err error
-			version, err = strictjson.Uint(dec, 1000)
-			return err
-		case "phones":
-			return strictjson.Array(dec, MaxPhones, func(int) error {
-				p, err := parsePhoneSubs(dec)
-				if err != nil {
-					return err
-				}
-				if m[p.Name] != nil {
-					return fmt.Errorf("phone %s twice", p.Name)
-				}
-				m[p.Name] = p
-				return nil
-			})
-		}
-		return strictjson.ErrUnknown
-	})
-	if err != nil {
+	var w struct {
+		Version *uint64       `json:"version"`
+		Phones  []phoneSubsIn `json:"phones"`
+	}
+	if err := decode(b, &w); err != nil {
 		return nil, err
 	}
-	if !seen["version"] || !seen["phones"] {
+	if !present(w.Version, w.Phones) {
 		return nil, errors.New("fields missing")
 	}
-	if version != subsVersion {
-		return nil, fmt.Errorf("version %d, want %d", version, subsVersion)
+	if *w.Version > 1000 || len(w.Phones) > MaxPhones {
+		return nil, errors.New("a field over its bound")
+	}
+	m := subsMap{}
+	for _, x := range w.Phones {
+		p, err := parsePhoneSubs(x)
+		if err != nil {
+			return nil, err
+		}
+		if m[p.Name] != nil {
+			return nil, fmt.Errorf("phone %s twice", p.Name)
+		}
+		m[p.Name] = p
+	}
+	if *w.Version != subsVersion {
+		return nil, fmt.Errorf("version %d, want %d", *w.Version, subsVersion)
 	}
 	return m, nil
 }
 
-func parsePhoneSubs(dec *json.Decoder) (*phoneSubs, error) {
-	p := &phoneSubs{}
-	var last, confirmed string
-	var sends uint64
-	seen := map[string]bool{}
-	err := strictjson.Object(dec, func(key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "name":
-			p.Name, err = strictjson.String(dec, 64)
-		case "session":
-			p.Session, err = strictjson.String(dec, 64)
-		case "next":
-			p.Next, err = strictjson.Uint(dec, maxGen)
-		case "last":
-			last, err = strictjson.String(dec, 64)
-		case "day":
-			p.Day, err = strictjson.String(dec, 10)
-		case "sends":
-			sends, err = strictjson.Uint(dec, NotifyDailyCap)
-			p.Sends = int(sends)
-		case "confirmed":
-			confirmed, err = strictjson.String(dec, 64)
-		case "active":
-			var s sub
-			s, _, err = parseSub(dec, false)
-			p.Active = &s
-		case "pending":
-			var q pending
-			q.sub, q.Salt, err = parseSubPending(dec, &q)
-			p.Pending = &q
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+func parsePhoneSubs(x phoneSubsIn) (*phoneSubs, error) {
+	if err := fields(64, x.Name, x.Session, x.Last, x.Confirmed); err != nil {
 		return nil, err
 	}
-	for _, k := range []string{"name", "session", "next", "last", "day", "sends", "confirmed"} {
-		if !seen[k] {
-			return nil, fmt.Errorf("field %q missing", k)
+	if err := fields(10, x.Day); err != nil {
+		return nil, err
+	}
+	if err := atMost(maxGen, x.Next); err != nil {
+		return nil, err
+	}
+	if err := atMost(NotifyDailyCap, x.Sends); err != nil {
+		return nil, err
+	}
+	p := &phoneSubs{Name: *x.Name, Session: *x.Session, Next: *x.Next, Day: *x.Day, Sends: int(*x.Sends)}
+	if x.Active != nil {
+		s, err := parseSub(*x.Active)
+		if err != nil {
+			return nil, err
 		}
+		p.Active = &s
+	}
+	if x.Pending != nil {
+		q, err := parseSubPending(*x.Pending)
+		if err != nil {
+			return nil, err
+		}
+		p.Pending = &q
 	}
 	if !control.ValidPhoneName(p.Name) || !ValidHash(p.Session) {
 		return nil, errors.New("bad name or session")
 	}
-	if p.Last, err = parseTime(last); err != nil {
+	var err error
+	if p.Last, err = parseTime(*x.Last); err != nil {
 		return nil, err
 	}
 	if d, err := time.Parse(time.DateOnly, p.Day); err != nil || d.Format(time.DateOnly) != p.Day || p.Sends == 0 {
@@ -298,8 +307,8 @@ func parsePhoneSubs(dec *json.Decoder) (*phoneSubs, error) {
 	if p.Next < 2 {
 		return nil, fmt.Errorf("phone %s: no version given", p.Name)
 	}
-	if confirmed != "" {
-		if p.Confirmed, err = parseTime(confirmed); err != nil {
+	if *x.Confirmed != "" {
+		if p.Confirmed, err = parseTime(*x.Confirmed); err != nil {
 			return nil, err
 		}
 	}
@@ -331,101 +340,59 @@ func versionOfPending(q *pending) uint64 {
 	return q.Version
 }
 
-// parseSub reads a subscription object; withPending also takes the
-// pending one's keys, handed to extra.
-func parseSub(dec *json.Decoder, withPending bool, extra ...func(key string) (bool, error)) (sub, bool, error) {
-	var s sub
-	var made string
-	seen := map[string]bool{}
-	err := strictjson.Object(dec, func(key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "version":
-			s.Version, err = strictjson.Uint(dec, maxGen)
-		case "endpoint":
-			s.Endpoint, err = strictjson.String(dec, 2048)
-		case "p256dh":
-			s.P256DH, err = strictjson.String(dec, 128)
-		case "auth":
-			s.Auth, err = strictjson.String(dec, 64)
-		case "key":
-			s.Key, err = strictjson.String(dec, 64)
-		case "made":
-			made, err = strictjson.String(dec, 64)
-		case "broken":
-			s.Broken, err = strictjson.Bool(dec)
-		default:
-			if withPending && len(extra) == 1 {
-				if ok, err := extra[0](key); ok || err != nil {
-					return err
-				}
-			}
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
-		return sub{}, false, err
-	}
-	for _, k := range []string{"version", "endpoint", "p256dh", "auth", "key", "made", "broken"} {
-		if !seen[k] {
-			return sub{}, false, fmt.Errorf("field %q missing", k)
+// parseSub checks a subscription as read.
+func parseSub(x subIn) (sub, error) {
+	for _, f := range []struct {
+		s   *string
+		max int
+	}{{x.Endpoint, 2048}, {x.P256DH, 128}, {x.Auth, 64}, {x.Key, 64}, {x.Made, 64}} {
+		if err := fields(f.max, f.s); err != nil {
+			return sub{}, err
 		}
 	}
+	if err := atMost(maxGen, x.Version); err != nil {
+		return sub{}, err
+	}
+	if !present(x.Broken) {
+		return sub{}, errors.New("a field missing")
+	}
+	s := sub{Version: *x.Version, Endpoint: *x.Endpoint, P256DH: *x.P256DH, Auth: *x.Auth, Key: *x.Key, Broken: *x.Broken}
 	if s.Version == 0 || !ValidHash(s.Key) {
-		return sub{}, false, errors.New("bad version or key")
+		return sub{}, errors.New("bad version or key")
 	}
-	if s.Made, err = parseTime(made); err != nil {
-		return sub{}, false, err
+	var err error
+	if s.Made, err = parseTime(*x.Made); err != nil {
+		return sub{}, err
 	}
 	if _, err := s.subscription(); err != nil {
-		return sub{}, false, errors.New("not a subscription webpush takes")
+		return sub{}, errors.New("not a subscription webpush takes")
 	}
-	return s, true, nil
+	return s, nil
 }
 
-// parseSubPending reads a pending subscription into q's extra fields and
-// returns its sub.
-func parseSubPending(dec *json.Decoder, q *pending) (sub, string, error) {
-	var expires string
-	seen := map[string]bool{}
-	s, _, err := parseSub(dec, true, func(key string) (bool, error) {
-		var err error
-		switch key {
-		case "salt":
-			q.Salt, err = strictjson.String(dec, 64)
-		case "number":
-			q.Number, err = strictjson.String(dec, 64)
-		case "tries":
-			var n uint64
-			n, err = strictjson.Uint(dec, 1000)
-			q.Tries = int(n)
-		case "expires":
-			expires, err = strictjson.String(dec, 64)
-		case "sent":
-			q.Sent, err = strictjson.String(dec, 16)
-		default:
-			return false, nil
-		}
-		seen[key] = true
-		return true, err
-	})
+// parseSubPending checks a pending subscription as read.
+func parseSubPending(x pendingIn) (pending, error) {
+	s, err := parseSub(x.subIn)
 	if err != nil {
-		return sub{}, "", err
+		return pending{}, err
 	}
-	for _, k := range []string{"salt", "number", "tries", "expires", "sent"} {
-		if !seen[k] {
-			return sub{}, "", fmt.Errorf("field %q missing", k)
-		}
+	if err := fields(64, x.Salt, x.Number, x.Expires); err != nil {
+		return pending{}, err
 	}
+	if err := fields(16, x.Sent); err != nil {
+		return pending{}, err
+	}
+	if err := atMost(1000, x.Tries); err != nil {
+		return pending{}, err
+	}
+	q := pending{sub: s, Salt: *x.Salt, Number: *x.Number, Tries: int(*x.Tries), Sent: *x.Sent}
 	if len(q.Salt) != 32 || !isHex(q.Salt) || !ValidHash(q.Number) || s.Broken || !slices.Contains([]string{SentSending, SentSent, SentFailed}, q.Sent) {
-		return sub{}, "", errors.New("bad pending subscription")
+		return pending{}, errors.New("bad pending subscription")
 	}
-	if q.Expires, err = parseTime(expires); err != nil {
-		return sub{}, "", err
+	if q.Expires, err = parseTime(*x.Expires); err != nil {
+		return pending{}, err
 	}
-	return s, q.Salt, nil
+	return q, nil
 }
 
 func isHex(s string) bool {
