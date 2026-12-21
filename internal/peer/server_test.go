@@ -779,33 +779,56 @@ func TestReloadAfterTimeoutWaitsAgain(t *testing.T) {
 }
 
 // P2: the lease runs from the handshake's whois, not from registration: a
-// handshake stalled after its whois gets no extra time.
+// handshake stalled after its whois gets no extra time. The lease runs on
+// the test's clock, which only the test moves, so a loaded machine's
+// stalls can't run it out before the stream opens.
 func TestLeaseFromWhois(t *testing.T) {
 	const lease, stall = 400 * time.Millisecond, 300 * time.Millisecond
 	sh := newStreamHandler()
-	var h *harness
-	var whoisAt atomic.Int64
-	h = newHarness(t, sh.build, func(s *Server) {
-		s.lease, s.renewBelow, s.sweep = lease, 200*time.Millisecond, 50*time.Millisecond
-		s.beforeRegister = func() { time.Sleep(stall) }
+	clk := newTestClock()
+	h := newHarness(t, sh.build, func(s *Server) {
+		s.clock = clk.clock()
+		// Renewal starts only below 50ms, so the 100ms the stall leaves
+		// isn't renewed before whois fails.
+		s.lease, s.renewBelow, s.sweep = lease, 50*time.Millisecond, 20*time.Millisecond
+		s.beforeRegister = func() { clk.awake(stall) }
 	})
 	mac := newIdentity(t)
 	h.pair("macbook", clientNode, mac)
 	var failing atomic.Bool
+	var whoisAt atomic.Int64 // the awake clock at the last good whois
 	h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
 		if failing.Load() {
 			return tailscale.WhoIs{}, errors.New("tailscaled away")
 		}
-		whoisAt.Store(time.Now().UnixNano())
+		whoisAt.Store(clk.mono.Load())
 		return goodWhoIs(a.Addr()), nil
 	})
 	sse := open(t, h.client(&mac, nil), h.url("/sse"))
 	defer sse.Close()
 	failing.Store(true)
-	if err := drainErr(sse, 3*time.Second); err == nil || err == io.EOF {
-		t.Fatalf("stream after the lease: %v", err)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, sse)
+		if err == nil {
+			err = io.EOF
+		}
+		ended <- err
+	}()
+	at := func(d time.Duration) { clk.awake(time.Duration(whoisAt.Load()) + d - time.Duration(clk.mono.Load())) }
+	at(lease - 10*time.Millisecond) // the sweep tries to renew, and can't
+	select {
+	case err := <-ended:
+		t.Fatalf("closed before the lease ran out: %v", err)
+	case <-time.After(200 * time.Millisecond):
 	}
-	if d := time.Since(time.Unix(0, whoisAt.Load())); d > lease+150*time.Millisecond {
-		t.Fatalf("closed %v after the last good whois; the lease is %v", d, lease)
+	at(lease + 10*time.Millisecond) // a lease from registration would have 290ms left
+	select {
+	case err := <-ended:
+		if err == io.EOF {
+			t.Fatalf("stream after the lease: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("still open after the lease from the whois ran out")
 	}
 }
