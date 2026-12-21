@@ -4,7 +4,7 @@ run.sh runs this under ENGINE=webkit, inside a network namespace of its
 own and on a private broadwayd display, so nothing reaches the network or
 the desktop. Usage:
 
-    python3 -I webkit.py <harness URL> <proxy port> <out.json>
+    python3 -I webkit.py <harness URL> <proxy port> <out.json> <deadline s>
 
 Every request the page starts is recorded (resource-load-started, every
 frame's), and every host but 127.0.0.1 goes to run.sh's recording proxy:
@@ -14,7 +14,10 @@ the harness clicks opens its window in a related view, as Chromium's
 #results text once it sets body[data-done]. Until then that text says
 which check the page is on ("pending: <id>"): a deadline, or a web
 process that ends, is reported with it, and each change is printed, so
-the log's tail names it even if this process is killed.
+the log's tail names it even if this process is killed. The page also
+posts each marker here as it sets it (the "pending" message handler),
+which leaves the web process at once: a hang that never yields to the
+poll still names its check.
 """
 
 import json
@@ -27,13 +30,10 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 
-url, proxy_port, out_path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-# Real seconds: WebKit has no virtual clock, so the harness's waits are
-# waited. run.sh runs the page as several loads at once; the slowest took
-# about 130s when this was set, and this is twice that and more. run.sh's
-# own timeout is a little longer, so a hang ends here and names the check
-# it was on, well inside go test's default 10 minutes for both engines.
-deadline_s = 300
+# deadline_s: real seconds (WebKit has no virtual clock, so the harness's
+# waits are waited). run.sh sets it, a little under its own timeout, so a
+# hang ends here and names the check it was on.
+url, proxy_port, out_path, deadline_s = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 
 # A broadway display with no client has no resolution: WebKit would scale
 # by it (a device pixel ratio of -1/96). 96 dpi is 1:1.
@@ -46,6 +46,10 @@ data.set_network_proxy_settings(
     WebKit2.NetworkProxySettings.new("http://127.0.0.1:%d" % proxy_port, ["127.0.0.1"]),
 )
 context = WebKit2.WebContext.new_with_website_data_manager(data)
+# Console output is off in an ephemeral session, so the page's markers
+# come by message instead.
+content = WebKit2.UserContentManager()
+content.register_script_message_handler("pending")
 context.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
 
 settings = WebKit2.Settings()
@@ -105,7 +109,7 @@ def finish(error=None):
     Gtk.main_quit()
 
 
-view = WebKit2.WebView(web_context=context, settings=settings)
+view = WebKit2.WebView(web_context=context, settings=settings, user_content_manager=content)
 watch(view)
 show(view, 1024, 768)
 
@@ -119,6 +123,17 @@ def poll():
         " pwned: top.__pwned === undefined ? null : String(top.__pwned)})",
         -1, None, None, None, polled)
     return True
+
+
+def marked(manager, res):
+    global pending
+    got = res.get_js_value().to_string() if hasattr(res, "get_js_value") else res.to_string()
+    if not done and got != pending:
+        pending = got[:200]
+        print("harness: " + pending, flush=True)
+
+
+content.connect("script-message-received::pending", marked)
 
 
 def polled(v, res):

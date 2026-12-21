@@ -34,6 +34,15 @@ body { margin: 0; font: 13px monospace; }
 (async function () {
   'use strict';
   const out = document.getElementById('results');
+  // Under webkit.py, each "pending: <check>" marker is also posted to it
+  // as it is set: the message leaves the web process at once, so a hang
+  // that never yields to its poll still names the check it was on.
+  const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+  const tell = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pending;
+  Object.defineProperty(out, 'textContent', {
+    get() { return text.get.call(this); },
+    set(v) { if (tell && String(v).startsWith('pending')) tell.postMessage(String(v).slice(0, 199)); text.set.call(this, v); },
+  });
   const origin = location.origin;
   const LINK_OK = /^(?:https?:\/\/|mailto:)/i;
   const FORBIDDEN = 'script, iframe, frame, frameset, object, embed, portal, form, input, button, ' +
@@ -266,6 +275,7 @@ body { margin: 0; font: 13px monospace; }
       return phoneFrames;
     };
     for (const c of cases) {
+      out.textContent = 'pending: ' + c.id;
       // The app origin the case renders for: the harness's own, or (a
       // phone case) phone.test's, which stands in for the phone's.
       const appOrigin = c.appOrigin === 'https' ? phoneOrigin : origin;
@@ -380,7 +390,12 @@ body { margin: 0; font: 13px monospace; }
         hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
       });
     }
+    out.textContent = 'pending: the mail frames\' loads';
     for (const r of runs) r.loaded = await r.loaded;
+    // From here to the verdict below, every mail frame stays attached
+    // and watched: what one does late (a request, top.__pwned) is still
+    // seen. run.sh holds WebKit's mail load to a floor on that window.
+    const renderedAt = performance.now();
     await sleep(400); // images, ResizeObserver sizing
 
     for (const r of runs) {
@@ -414,6 +429,7 @@ body { margin: 0; font: 13px monospace; }
     // the frame's document is the same before and after.
     for (const r of runs) {
       if (!('guess' in r.c) || !r.frame.contentDocument) continue;
+      out.textContent = 'pending: ' + r.c.id + ' (its guess)';
       const root = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(r.frame.contentDocument);
       const before = root.outerHTML;
       const g = Pneu.actions.guess(r.frame, [origin]);
@@ -446,6 +462,7 @@ body { margin: 0; font: 13px monospace; }
     }
 
     const results = runs.map((r) => {
+      out.textContent = 'pending: ' + r.c.id + ' (its checks)';
       try { return check(r, appHref); } catch (e) { return { id: r.c.id, pass: false, fails: ['harness error: ' + e] }; }
     });
     // The trusted document's sinks, after every case has its snapshot.
@@ -462,9 +479,16 @@ body { margin: 0; font: 13px monospace; }
     if (phase('images')) for (const res of await pageImageChecks()) results.push(res);
     if (phase('touch1') || phase('touch2')) for (const res of await phoneTouchChecks(phase('touch1'), phase('touch2'))) results.push(res);
     const pwned = window.__pwned;
+    // The mail frames' window: real milliseconds in WebKit, virtual in
+    // Chromium. A frame no longer in the page isn't counted attached.
+    const mailFrames = runs.flatMap((r) => [r.frame, r.probes].filter(Boolean));
+    const mailWindow = !phase('mail') ? undefined : {
+      ms: Math.round(performance.now() - renderedAt), frames: mailFrames.length,
+      attached: mailFrames.filter((f) => f.isConnected && f.contentWindow !== null).length,
+    };
     const appWide = document.documentElement.scrollWidth > window.innerWidth;
     const summary = {
-      engine, frameListeners,
+      engine, frameListeners, mailWindow,
       // A wholly skipped check isn't a pass, and doesn't fail the page:
       // run.sh holds the skips to what this engine is expected to skip.
       pass: results.every((r) => !(r.fails || []).length && (r.pass || r.skipped)) && pwned === undefined && !appWide,
@@ -1311,6 +1335,7 @@ body { margin: 0; font: 13px monospace; }
     mail += '</body></html>';
     const bodies = { '/body/personal/h2@hostile.test': { html: mail, cids: {} } };
     for (const layout of ['narrow', 'split']) {
+      out.textContent = 'pending: page-' + layout + '-layout';
       const P = await threadPage(pageHTML, layout, bodies);
       const check = async (id, fn) => {
         const fails = [], notes = [], skips = [];
@@ -1472,11 +1497,11 @@ body { margin: 0; font: 13px monospace; }
   // showing where the link goes.
   async function guessPageChecks() {
     const results = [];
+    out.textContent = 'pending: page-guess';
     const pageHTML = await (await fetch('app-thread.html')).text();
     const html = await (await fetch('56-cta-repoint.html')).text();
     const P = await threadPage(pageHTML, 'narrow', { '/body/personal/h2@hostile.test': { html, cids: {} } });
     const fails = [];
-    out.textContent = 'pending: page-guess';
     try {
       if (P.error) throw new Error(P.error);
       const { W, D } = P;
@@ -1527,6 +1552,7 @@ body { margin: 0; font: 13px monospace; }
     // sign-in link, not its signature's, as a guess chip; the link marked
     // in place on the cursor message only; o opens it, and once its href
     // changes o opens nothing and the chip is guessed afresh.
+    out.textContent = 'pending: page-narrow-text-guess';
     const xfails = [];
     try {
       if (P.error) throw new Error(P.error);

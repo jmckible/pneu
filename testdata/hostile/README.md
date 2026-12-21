@@ -647,6 +647,29 @@ are held to the same pins, so a check added to the harness and not to run.sh fai
 in both engines. Each load's verdict is its own (results written, no page error,
 `top.__pwned` unset, the page never wider than the window, frame listeners as the
 engine's) and all must pass; the rules on requests hold over every load's together,
-as they did over one. A load has 300 real seconds (`webkit.py` `deadline_s`; the
-slowest takes about 130), then fails naming the check it was on; each prints the
-checks it reaches to its log, whose tail run.sh shows if it fails otherwise.
+as they did over one. A load has 270 real seconds (run.sh's `webkit_deadline_s`,
+which `webkit.py` keeps; the slowest takes about 130), then fails naming the check
+it was on; each prints the checks it reaches to its log; the page posts each marker to
+`webkit.py` as it sets it, a message that leaves the web process at once, so even
+a hang that never yields names its check. run.sh waits for every load,
+and a load that failed (an error, a timeout, a lost web process, an exit but 0)
+never hides another's: the verdict reports each with its log's tail, alongside
+every other load's results and the rules on every request any load made.
+
+The mail frames' window. Before the split, the hostile frames stayed in the page
+for the whole six-minute load, so a request or `top.__pwned` a message managed
+only minutes in was still seen; the mail load alone ends in about two. The window
+is now explicit: from the last mail frame's render to the verdict (when the page
+reads `top.__pwned`), every mail frame stays attached and the mail load's WebKit
+alive and recording requests, and the servers' logs are read only after every
+browser has exited. The page reports it (`mailWindow`: milliseconds, and how many
+of the mail frames were still attached), and run.sh fails a run with any of them
+detached, and a WebKit run whose window is under `MAIL_WINDOW_FLOOR_S`, 100
+seconds. Nothing idles to reach it: it is what the mail load's other checks take
+(about 120 seconds). Chromium's is virtual time, over an hour of it, and has no
+floor. Something a message does later than its window is not seen.
+
+Every browser process has a wall-clock bound (`timeout`, then KILL 10 seconds on):
+Chromium's main load 60 seconds, its workers load 40 (it dumps itself at 30),
+each WebKit load 285. In sequence, as `go test` runs both engines, the bounds and
+setup stay under 540 seconds, inside `go test`'s default ten minutes.

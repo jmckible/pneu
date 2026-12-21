@@ -24,6 +24,10 @@
 #     process (each named, with the check it was on), or the loads
 #     didn't run exactly the pinned checks: each check once, by the one
 #     load it is pinned to (below),
+#   - a browser process exited but 0 or outlived its wall-clock bound
+#     (each has one; below), or the DNS recorder was gone by the end,
+#   - the mail frames were watched for less than the floor before the
+#     verdict, in WebKit, or any was no longer attached (below),
 #   - the net log mentions tracker.invalid or a receipt-tracker host from
 #     case 38 at all (a blocked request still leaked),
 #   - the page requested any host:port other than the two servers (loopback
@@ -49,7 +53,20 @@
 #     POSTs are the harness's shim's, never the network's), or a HEAD of
 #     /img or /part (405, which the counted IMG and PART lines would miss).
 # Every rule on requests holds over all the loads' together, counts
-# included: each check runs once, so what it asks for is asked once.
+# included: each check runs once, so what it asks for is asked once. A
+# load's failure doesn't end the run early: every load is waited for, and
+# the verdict reports each failure with its log's tail alongside every
+# other load's results and the requests every load made.
+#
+# The mail frames' window: once the last mail case has rendered, every
+# mail frame stays attached, and the mail load's browser alive and
+# recording requests, until the verdict reads top.__pwned; the servers'
+# logs and the recorded requests are read only after every browser has
+# exited. So a request or top.__pwned a message manages late is caught
+# if it comes inside that window. The window is what the mail load's
+# other checks take (nothing idles to stretch it), reported in real
+# seconds in WebKit, where it must be at least MAIL_WINDOW_FLOOR_S, and
+# in virtual time in Chromium, where it is far longer and has no floor.
 #
 # The page is loaded more than once. In Chromium, twice: the whole page
 # on virtual time, then the service worker checks (?only=workers) in real
@@ -451,6 +468,33 @@ echo "$sport" >"$tmp/sport"
 
 url="http://127.0.0.1:$port/testdata/hostile/harness.html?https=$sport&engine=$engine"
 
+# Every browser process has a wall-clock bound (timeout: TERM at its
+# limit, KILL kill_after seconds on), each a few times what it takes:
+# Chromium's main load under 20s, its workers load a few seconds (its own
+# --timeout dumps it first), each WebKit load at most about 131s (webkit.py
+# ends it first at its deadline, naming the check it was on). go test runs
+# both engines in sequence, so the worst case is the sum: Chromium's
+# (60+10) + (40+10) and WebKit's parallel loads (285+10) are 415s, and
+# setup and the two verdicts, every bounded wait in them at its limit,
+# under 65s more: under 540s, so go test's default ten minutes never
+# fires first.
+kill_after=10
+chromium_main_s=60
+chromium_workers_s=40 chromium_workers_dump_ms=30000
+webkit_s=285 webkit_deadline_s=270
+# A browser that failed is recorded, not fatal at once: the verdict below
+# reports it, with its log's tail, beside everything the other loads
+# found, and the run fails.
+: >"$tmp/failures"
+failed_load() {
+  local why="exit $2"
+  case $2 in
+  124) why="timed out after ${3}s (exit 124)" ;;
+  137) why="killed (exit 137: timeout sends KILL ${kill_after}s after a TERM that didn't end it)" ;;
+  esac
+  printf '%s\t%s\n' "$1" "$why" >>"$tmp/failures"
+}
+
 if [[ $engine == chromium ]]; then
   # The time budget is virtual (it passes only while the page is idle, so it
   # costs no wall time): the app-document checks after the cases wait on many
@@ -463,26 +507,24 @@ if [[ $engine == chromium ]]; then
   # one: the budget is kept at about twice what the run spends.
   # Every other name resolves to nothing: case 38 names real receipt-tracker
   # hosts, and a leak must show up in the net log without reaching them.
-  "$chromium" --headless=new --disable-gpu --no-sandbox \
+  timeout --kill-after=$kill_after $chromium_main_s "$chromium" --headless=new --disable-gpu --no-sandbox \
     --user-data-dir="$tmp/profile" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
     --virtual-time-budget=9600000 --log-net-log="$tmp/net.json" \
-    --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
-    echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
+    --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || failed_load main $? $chromium_main_s
   # The service worker checks: a load of their own, in real time (the
   # worker process isn't on the page's virtual clock), dumped at its load
   # event, which the page holds until its results are written. remote.test
   # is the https server here too: the shell probe's other origin, which
   # must never be asked, would be answered if it were.
-  "$chromium" --headless=new --disable-gpu --no-sandbox \
+  timeout --kill-after=$kill_after $chromium_workers_s "$chromium" --headless=new --disable-gpu --no-sandbox \
     --user-data-dir="$tmp/profile-workers" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
-    --timeout=150000 --log-net-log="$tmp/net-workers.json" \
-    --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log" || {
-    echo "run.sh: chromium failed (workers)" >&2; tail -n 20 "$tmp/chromium-workers.log" >&2; exit 1; }
+    --timeout=$chromium_workers_dump_ms --log-net-log="$tmp/net-workers.json" \
+    --dump-dom "$url&only=workers" >"$tmp/dom-workers.html" 2>"$tmp/chromium-workers.log" || failed_load workers $? $chromium_workers_s
 else
   # The recording DNS listener: every name asked is logged, none answered.
   python3 -I -u - >"$tmp/dns.log" 2>&1 <<'PY' &
@@ -518,12 +560,12 @@ sys.exit(0 if d[:2] == b"\x12\x34" and d[3] & 0x0f == 5 else 1)
 PY
   }
   dns_alive() {
-    kill -0 "$dnspid" 2>/dev/null && dns_probe "$1" && grep -qx "QUERY $1" "$tmp/dns.log" ||
-      { echo "run.sh: the DNS recorder is not answering ($1)" >&2; cat "$tmp/dns.log" >&2; exit 2; }
+    kill -0 "$dnspid" 2>/dev/null && dns_probe "$1" && grep -qx "QUERY $1" "$tmp/dns.log"
   }
   for _ in $(seq 100); do grep -qx "dns listening" "$tmp/dns.log" && break; sleep 0.05; done
   grep -qx "dns listening" "$tmp/dns.log" || { echo "run.sh: the DNS recorder did not start" >&2; cat "$tmp/dns.log" >&2; exit 2; }
-  dns_alive probe-before.pneu-harness.invalid
+  dns_alive probe-before.pneu-harness.invalid ||
+    { echo "run.sh: the DNS recorder is not answering (probe-before.pneu-harness.invalid)" >&2; cat "$tmp/dns.log" >&2; exit 2; }
   # The recording proxy: every request line is logged; only a CONNECT to
   # remote.test:<https port> or phone.test:<https port> is tunnelled, to
   # the https server.
@@ -598,24 +640,21 @@ PY
       XDG_CONFIG_HOME="$tmp/home-$l/.config" XDG_DATA_HOME="$tmp/home-$l/.local/share" \
       PATH=/usr/bin:/bin LANG=C.UTF-8 GDK_BACKEND=broadway BROADWAY_DISPLAY=":$((5 + i))" NO_AT_BRIDGE=1 \
       GST_REGISTRY_UPDATE=no \
-      timeout 330 python3 -I "$here/webkit.py" "$url&$q" "$pport" "$tmp/webkit-$l.json" >"$tmp/webkit-$l.log" 2>&1 &
+      timeout --kill-after=$kill_after $webkit_s python3 -I "$here/webkit.py" "$url&$q" "$pport" "$tmp/webkit-$l.json" $webkit_deadline_s \
+      >"$tmp/webkit-$l.log" 2>&1 &
     pids+=($!)
     servers+=($!)
   done
-  # Every load is waited for; any that failed is named, with its log's
-  # tail (webkit.py prints each check the page reaches).
-  failed=
+  # Every load is waited for, and any that failed recorded for the
+  # verdict, which names it with its log's tail (webkit.py prints each
+  # check the page reaches, the page each marker as it sets it).
   for i in "${!loads[@]}"; do
     rc=0
     wait "${pids[$i]}" || rc=$?
-    if [[ $rc != 0 ]]; then
-      echo "run.sh: webkit failed (load ${loads[$i]}, exit $rc)" >&2
-      tail -n 20 "$tmp/webkit-${loads[$i]}.log" >&2
-      failed=1
-    fi
+    [[ $rc == 0 ]] || failed_load "${loads[$i]}" $rc $webkit_s
   done
-  [[ -z $failed ]] || exit 1
-  dns_alive probe-after.pneu-harness.invalid
+  dns_alive probe-after.pneu-harness.invalid ||
+    printf 'dns\tthe DNS recorder is not answering (probe-after.pneu-harness.invalid)\n' >>"$tmp/failures"
 fi
 
 python3 -I - "$engine" "$tmp" "$here/cases.json" "$port" "$sport" <<'PY'
@@ -695,13 +734,20 @@ if len(set(everywhere)) != len(everywhere):
 # Each load's results: the harness's #results text, which the load must
 # have written whole. A load that wrote none, timed out, lost its web
 # process or whose page threw fails the run, named (webkit.py says which
-# check the page was on).
+# check the page was on), as does one run.sh recorded failing (an exit
+# but 0, a timeout, a kill) or the DNS recorder gone by the end. None of
+# them ends the verdict: every load that wrote results is checked and
+# reported in full, and every request any load made is held to the rules
+# below, so one load's failure never hides what another found.
 summaries, fatal = {}, []
+for line in read("failures").splitlines():
+    name, _, why = line.partition("\t")
+    fatal.append((name, why if name == "dns" else "%s (load %s): %s" % (engine, name, why)))
 if engine == "chromium":
     net = read("net.json")
     net_workers = read("net-workers.json")
 else:
-    requests = []
+    requests, engine_printed = [], False
 for name in pinned:
     if engine == "chromium":
         m = re.search(r'<pre id="results">(.*?)</pre>', read("dom.html" if name == "main" else "dom-workers.html"), re.S)
@@ -710,14 +756,15 @@ for name in pinned:
         try:
             got = json.load(open(os.path.join(tmp, "webkit-%s.json" % name), encoding="utf-8"))
         except Exception as e:
-            fatal.append("webkit (load %s): no output: %s" % (name, e))
+            fatal.append((name, "webkit (load %s): no output: %s" % (name, e)))
             continue
-        if not requests:
+        if not engine_printed:
+            engine_printed = True
             print("engine:", got.get("engine"))
         print("load %s: %ss" % (name, got.get("seconds")))
         requests += got.get("requests", [])
         if got.get("error"):
-            fatal.append("webkit (load %s): %s" % (name, got["error"]))
+            fatal.append((name, "webkit (load %s): %s" % (name, got["error"])))
             continue
         # webkit.py's own read of top.__pwned once the page was done, the
         # workers' load included.
@@ -726,16 +773,18 @@ for name in pinned:
             print("FAIL top.__pwned = %s (load %s)" % (got["pwned"], name))
         raw = got.get("results")
     try:
-        summaries[name] = json.loads(raw)
+        summary = json.loads(raw)
     except Exception as e:
-        fatal.append("no harness results (load %s): %s %s" % (name, e, (raw or "no #results")[:200]))
+        fatal.append((name, "no harness results (load %s): %s %s" % (name, e, (raw or "no #results")[:200])))
         continue
-    if "error" in summaries[name]:
-        fatal.append("harness error (load %s): %s" % (name, summaries[name]["error"]))
+    if "error" in summary:
+        fatal.append((name, "harness error (load %s): %s" % (name, summary["error"])))
+        continue
+    summaries[name] = summary
 if fatal:
-    for f in fatal:
-        print("FAIL", f)
-    sys.exit(1)
+    ok = False
+    print("note: %s failed (each last, below), so an exact count below may fall short by what it would have asked"
+          % ", ".join(sorted({"the DNS recorder" if n == "dns" else "load " + n for n, _ in fatal})))
 if engine != "chromium":
     wk = {"requests": requests}
     proxy_log = read("proxy.log")
@@ -748,10 +797,10 @@ if engine != "chromium":
 
 res = {"cases": []}
 for name, r in summaries.items():
-    for c in r["cases"]:
+    for c in r.get("cases", []):
         c["load"] = name
-    res["cases"] += r["cases"]
-    if not r["pass"]:
+    res["cases"] += r.get("cases", [])
+    if r.get("pass") is not True:
         ok = False
 print(f"{'case':<32} {'result':<6} {'canary':<6} {'height':>7} {'csp':>4}  notes")
 for c in res["cases"]:
@@ -760,9 +809,12 @@ for c in res["cases"]:
           f"{c.get('height', 0):>7} {len(c.get('blocked', [])):>4}  "
           f"{'; '.join(c['fails'] + ['skipped: ' + n for n in c.get('skips', [])] + ['note: ' + n for n in c.get('notes', [])])}")
 
-# The partition: each load ran exactly its pinned checks, each once.
+# The partition: each load ran exactly its pinned checks, each once (a
+# load with no results is a failure above).
 for name, want in pinned.items():
-    got = Counter(c["id"] for c in summaries[name]["cases"])
+    if name not in summaries:
+        continue
+    got = Counter(c["id"] for c in summaries[name].get("cases", []))
     for i in sorted(i for i, n in got.items() if n > 1):
         ok = False
         print("FAIL load %s ran %s %d times" % (name, i, got[i]))
@@ -778,6 +830,32 @@ times = Counter(c["id"] for c in res["cases"])
 for i in sorted(i for i, n in times.items() if n > 1):
     ok = False
     print("FAIL %s ran %d times: %s" % (i, times[i], ", ".join(c["load"] for c in res["cases"] if c["id"] == i)))
+
+# The mail frames' window (harness.html mailWindow): from the last mail
+# frame's render to the verdict, every one stays attached and its load's
+# browser alive and recording requests, so a request or a top.__pwned a
+# message manages only late is still seen. Nothing waits to stretch it:
+# it is the time the mail load's other checks take. WebKit's is real
+# time, and the floor keeps it from shrinking unnoticed again, as it did
+# when the page was split into loads (one load of everything watched the
+# frames for about six minutes; the mail load alone now does for about
+# two). Chromium's is virtual and far longer: it is reported, with no
+# floor.
+MAIL_WINDOW_FLOOR_S = 100
+mail_load = "main" if engine == "chromium" else "mail"
+if mail_load in summaries:
+    w = summaries[mail_load].get("mailWindow") or {}
+    frames = len(cases) + sum(1 for c in cases if c.get("inject"))
+    print("mail frames watched (load %s): %s, %s of %s attached at the verdict" % (
+        mail_load, "%.1fs" % (w["ms"] / 1000) + (" virtual" if engine == "chromium" else "") if isinstance(w.get("ms"), int) else "unreported",
+        w.get("attached"), w.get("frames")))
+    if not isinstance(w.get("ms"), int) or w.get("frames") != frames or w.get("attached") != frames:
+        ok = False
+        print("FAIL the mail frames' window: want every one of the %d mail frames attached at the verdict, got %s" % (frames, w or "none reported"))
+    elif engine == "webkit" and w["ms"] < MAIL_WINDOW_FLOOR_S * 1000:
+        ok = False
+        print("FAIL the mail frames were watched for %.1fs before the verdict, under the floor of %ds: a request or top.__pwned "
+              "a message manages later than that is no longer seen in WebKit" % (w["ms"] / 1000, MAIL_WINDOW_FLOOR_S))
 
 # Whether the app's listeners on a mail frame run is the engine's, and
 # pinned: Chromium runs them (so it skips none of those checks), WebKit
@@ -1094,6 +1172,15 @@ for p in requested(http_log) + https_got:
         ok = False
         print("FAIL shell-list: a drawn string reached a server:", p)
 
+# Every load that failed outright, each with its log's tail, last so
+# the end of the output names it; what the other loads found is above.
+if fatal:
+    logs = {"main": "chromium.log", "workers": "chromium-workers.log"} if engine == "chromium" else {l: "webkit-%s.log" % l for l in pinned}
+    logs["dns"] = "dns.log"
+    for name, why in fatal:
+        print("FAIL", why)
+        for line in (read(logs[name]) if name in logs else "").splitlines()[-20:]:
+            print("   ", line)
 ran = [c for c in res["cases"] if not c.get("skipped")]
 passed = sum(c["pass"] for c in ran)
 print(f"{'PASS' if ok else 'FAIL'} ({engine}): {passed}/{len(ran)} cases, {len(whole)} skipped whole, "
