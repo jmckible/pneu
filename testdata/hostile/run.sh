@@ -434,8 +434,11 @@ if [[ $engine == chromium ]]; then
   # costs no wall time): the app-document checks after the cases wait on many
   # timers, and the page is dumped when it runs out. A frame's clock jumps
   # tens of seconds while one of its requests is held unanswered, so the
-  # cases that hold one spend it fast; the phone's took it past 1200s, and
-  # the chooser's arming cases (held previews) past 2400s.
+  # cases that hold one spend it fast; the phone's took it past 1200s, the
+  # chooser's arming cases (held previews) past 2400s, and by the phone's
+  # Later count the run stood near 4600s of 4800s. A run past the budget
+  # is dumped before its results are written, so it loses every case, not
+  # one: the budget is kept at about twice what the run spends.
   # Every other name resolves to nothing: case 38 names real receipt-tracker
   # hosts, and a leak must show up in the net log without reaching them.
   "$chromium" --headless=new --disable-gpu --no-sandbox \
@@ -443,7 +446,7 @@ if [[ $engine == chromium ]]; then
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
-    --virtual-time-budget=4800000 --log-net-log="$tmp/net.json" \
+    --virtual-time-budget=9600000 --log-net-log="$tmp/net.json" \
     --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log" || {
     echo "run.sh: chromium failed" >&2; tail -n 20 "$tmp/chromium.log" >&2; exit 1; }
   # The service worker checks: a load of their own, in real time (the
