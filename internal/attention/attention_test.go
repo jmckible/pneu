@@ -299,13 +299,18 @@ func TestDecide(t *testing.T) {
 		// An unknown sender that verifies.
 		{"p9@x", f.sign(f.msg("p9@x", "From: stranger@friend.example"), "friend.example"), KindNone, Today, false, false},
 		// Known, verified, but automatic or bulk.
-		{"p10@x", f.sign(f.msg("p10@x", "From: friend@friend.example", "Auto-Submitted: auto-replied"), "friend.example"), KindNone, Today, false, false},
+		// Auto-Submitted is a machine's mail, as bulk headers are: a
+		// notification at Later, for the model to place.
+		{"p10@x", f.sign(f.msg("p10@x", "From: friend@friend.example", "Auto-Submitted: auto-replied"), "friend.example"), KindNotification, Later, false, false},
 		{"p11@x", f.sign(f.msg("p11@x", "From: friend@friend.example", "Auto-Submitted: no"), "friend.example"), KindPerson, Now, true, true},
 		{"p12@x", f.sign(f.msg("p12@x", "From: friend@friend.example", "Precedence: bulk"), "friend.example"), KindBulk, Later, false, false},
 		{"p13@x", f.sign(f.msg("p13@x", "From: friend@friend.example", "Precedence: first-class"), "friend.example"), KindPerson, Now, true, true},
 
 		{"b1@x", f.msg("b1@x", "From: news@news.example", "List-Unsubscribe: <https://news.example/u>"), KindBulk, Later, false, false},
 		{"o1@x", f.msg("o1@x", "From: shop@shop.example"), KindNone, Today, false, false},
+		{"a1@x", f.msg("a1@x", "From: app@app.example", "Auto-Submitted: auto-generated"), KindNotification, Later, false, false},
+		{"a2@x", f.msg("a2@x", "From: app@app.example", "Auto-Submitted: auto-generated", "List-Unsubscribe: <https://app.example/u>"), KindBulk, Later, false, false},
+		{"a3@x", f.msg("a3@x", "From: app@app.example", "Auto-Submitted: No"), KindNone, Today, false, false},
 	}
 	for i, c := range cases {
 		f.deliver(fmt.Sprintf("d%02d", i), c.id, c.msg)
@@ -405,6 +410,15 @@ func TestRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(t, "a rule lowers a known correspondent", f.decide(e, "p1@x"), KindNone, Never, true, false)
+
+	// Under a rule, Auto-Submitted mail is a notification, as a list's is
+	// bulk.
+	f.deliver("r8", "n1@x", f.msg("n1@x", "From: app@app.example", "Auto-Submitted: auto-generated"))
+	p, _ = e.Preview(ctx, "personal", "n1@x")
+	if _, err := e.CreateRule(p, Never); err != nil {
+		t.Fatal(err)
+	}
+	want(t, "a rule over Auto-Submitted mail", f.decide(e, "n1@x"), KindNotification, Never, true, false)
 
 	// A preview's domain can't be claimed for an unverified one.
 	if _, err := e.CreateRule(Preview{Account: "personal", List: "team.example.org", Domain: "example.org"}, Now); err == nil {

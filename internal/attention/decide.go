@@ -102,9 +102,9 @@ func matchRule(rules []Rule, h headers) (Rule, bool) {
 	return Rule{}, false
 }
 
-// decide is docs/attention.md "Deciding", steps 2 to 6 (a user verdict,
+// decide is docs/attention.md "Deciding", steps 2 to 8 (a user verdict,
 // step 1, is never handed to it): the user's rule, mail kept read, GitHub,
-// a known correspondent, bulk headers, otherwise. id is the message's,
+// a known correspondent, bulk headers, Auto-Submitted, otherwise. id is the message's,
 // kept says it was read when pneu first judged it (Verdict.Kept). The
 // sender is verified only where the answer can raise attention. temporary
 // says a verification it needed failed for now: the verdict is what an
@@ -126,8 +126,11 @@ func (j judge) decide(ctx context.Context, id string, m *message, kept bool) (v 
 		return Verdict{Kind: kind, Attention: level, By: ByRule, Final: final, Verified: found.From, At: j.now, Rev: j.rev}
 	}
 	kind := KindNone
-	if h.bulk() {
+	switch {
+	case h.bulk():
 		kind = KindBulk
+	case h.Auto:
+		kind = KindNotification
 	}
 	if r, ok := matchRule(j.rules, h); ok {
 		level := r.Attention
@@ -197,8 +200,9 @@ func (j judge) decide(ctx context.Context, id string, m *message, kept bool) (v 
 			}
 		}
 	}
-	if h.bulk() {
-		return verdict(KindBulk, Later, false), temporary, nil
+	// Machine mail: a model, when there is one, places it.
+	if kind != KindNone {
+		return verdict(kind, Later, false), temporary, nil
 	}
 	return verdict(KindNone, Today, false), temporary, nil
 }

@@ -121,7 +121,14 @@ In this order; the first that answers wins.
 6. **Bulk headers** (`List-Id`, `List-Unsubscribe`, `Precedence`): kind
    `bulk`, `later`. Not final: with a model on, the model decides, because
    telling a newsletter from a notice nobody needs is exactly its job.
-7. **Otherwise** no kind, `today`. Not final.
+7. **Auto-Submitted** other than `no`, with no bulk headers: kind
+   `notification`, `later`. Not final, as bulk. An app's transactional
+   notices often carry no list headers at all, only this one, and
+   without it they were mail of no kind at `today`.
+8. **Otherwise** no kind, `today`. Not final.
+
+The kind of steps 6 and 7 is also the kind of the verdict the user's
+rule (step 2) or kept mail (step 3) gives such a message.
 
 A message that isn't final goes to the model when the account has one
 (below). Until it answers, and when it can't, the rule's answer stands.
