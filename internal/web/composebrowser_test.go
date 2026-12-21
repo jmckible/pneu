@@ -849,6 +849,14 @@ func (p *composeBrowser) wait(js, want string) {
 			return
 		}
 	}
+	// A page that wasn't kept says why, which no wait on the page can.
+	var why []string
+	if b, err := p.d.do("notCached", nil); err == nil {
+		json.Unmarshal(b, &why)
+	}
+	if len(why) > 0 {
+		p.t.Fatalf("%s: %q (%v), want %q; not restored from the back-forward cache: %s", js, got, err, want, strings.Join(why, "; "))
+	}
 	p.t.Fatalf("%s: %q (%v), want %q", js, got, err, want)
 }
 
@@ -871,9 +879,15 @@ func (p *composeBrowser) arrived(path string) {
 }
 
 // follow leaves as the page's own links do, and waits for the next page.
+// It leaves a frame later, as a click can't be sooner: the field a check
+// has just changed tells the browser its new state at the next frame, and
+// told once the page is in the back-forward cache, Chromium evicts it
+// (IgnoreEventAndEvict, its histogram's DisallowActivationReason 53,
+// kTextInputStateChanged), and back loads the page anew about half the
+// time.
 func (p *composeBrowser) follow(path string) {
 	p.t.Helper()
-	p.js(`window.leaving = true; setTimeout(() => { location.href = ` + strconv.Quote(path) + ` }, 0)`)
+	p.js(`window.leaving = true; requestAnimationFrame(() => requestAnimationFrame(() => { location.href = ` + strconv.Quote(path) + ` }))`)
 	p.arrived(path)
 }
 

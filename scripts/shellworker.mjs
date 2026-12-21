@@ -25,7 +25,9 @@
 // (resolves at the main frame's next load), eval {js} (an expression,
 // awaited), loads (main-frame loads since the last navigate began),
 // fromWorker (the URLs a service worker answered since then or since the
-// last fromWorker, whichever is later),
+// last fromWorker, whichever is later), notCached (likewise, why each
+// history navigation wasn't restored from the back-forward cache, as
+// Chromium's reasons joined by commas),
 // screen {width, height, left, right} (the screen's size, and its left
 // and right safe-area insets),
 // touch {phase: start | end} (one finger, held until end), key {key, ctrl,
@@ -77,10 +79,12 @@ try {
   let loads = 0;
   let loadWaiters = [];
   let fromWorker = [];
+  let notCached = [];
   sock.onmessage = ({ data }) => {
     const m = JSON.parse(data);
     if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); return; }
     if (m.method === 'Network.responseReceived' && m.params.response.fromServiceWorker) fromWorker.push(m.params.response.url);
+    if (m.method === 'Page.backForwardCacheNotUsed') notCached.push(m.params.notRestoredExplanations.map((e) => e.reason).join(', '));
     if (m.method === 'Page.loadEventFired') {
       loads++;
       loadWaiters.forEach((f) => f());
@@ -127,6 +131,7 @@ try {
     async navigate({ url }) {
       loads = 0;
       fromWorker = [];
+      notCached = [];
       const loaded = new Promise((resolve, reject) => {
         const t = setTimeout(() => reject(new Error('no load within 20s')), 20000);
         loadWaiters.push(() => { clearTimeout(t); resolve(); });
@@ -147,6 +152,7 @@ try {
       if (m.error && (left || right)) throw new Error('insets: ' + m.error.message);
     },
     async loads() { return loads; },
+    async notCached() { const out = notCached; notCached = []; return out; },
     async fromWorker() { const out = fromWorker; fromWorker = []; return out; },
     async touch({ phase, x = 195, y = 24 }) {
       const type = { start: 'touchStart', move: 'touchMove', end: 'touchEnd' }[phase];
