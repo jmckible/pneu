@@ -419,9 +419,17 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   within 5 seconds, each fetch (its body included) within 20, with late
   completions ignored; a body is read to its bound and no further.
   Erasing is one transaction (delete `copy`, advance `erase`), the first
-  step of retiring and the foot's "Erase this phone's copy", which first
+  step of retiring and "Erase this phone's copy", which first
   aborts any refresh write still open; its rows go when it is done, and
-  a failed one says so and keeps the rows and the button. After it the
+  a failed one says so and keeps the rows and the button. That button is
+  the views sheet's last row, the shell's alone (in shell.html after the
+  `phone-stations` template, so the online pages' sheet doesn't change by
+  a byte), shown only while a copy is stored and nothing retires or
+  erases; its taps come through the sheet's own (`touch.armed`,
+  shell-act.js `closing`, shell.js `erasing`), a tap on it closes nothing
+  and puts its question in its place, Cancel gives the row back, the
+  sheet closed any other way drops the question, and the question's Erase
+  closes the sheet and erases (docs/phone-native.md "Ruled", 2026-12-21). After it the
   load fetches and stores no copy, and still checks in and retires. A
   copy proved more than 7 days ago, or more than 5 minutes ahead of the
   phone's clock, is erased unread and never drawn, and rows drawn leave
@@ -442,14 +450,16 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   builds the rows off the document with `textContent` and created
   elements, icons cloned from shell.html's `#icons` template, and puts
   them on the page in one step; rows that won't build change nothing
-  drawn. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
+  drawn. Under the rows, "More in the inbox" (shell.html's one static
+  link, `/?page=1`, the online Inbox's second page) shows only while
+  rows are drawn and the snapshot's `more` says Inbox holds more. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
   `document.write` in any of its own scripts, no URL set as a property, no style but a
   swiped row's `transform` and a pulled mark's `stroke-dashoffset` (in
   hundredths, unset at rest), each by a pinned statement,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
   list asks for no thread, body or part. Every way off the page (a row,
-  the capsule's Later, a view, a search, a new worker's reload) is `move()`, which
+  More in the inbox, the capsule's Later, a view, a search, a new worker's reload) is `move()`, which
   waits for a write out, an Erase and an open sheet and asks for the page
   with a HEAD first when the connection is in doubt; a second way out is
   a bug (docs/phone-local.md "As built: 3b"). A swipe left on a row is the

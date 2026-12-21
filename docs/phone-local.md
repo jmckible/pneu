@@ -1745,7 +1745,9 @@ link to the online thread.
   partial held in memory; `data-sync` is the refresh's state,
   `checking`, `ok`, `offline` or `failed`, and always ends in one of the
   last three. Step 3 lets a row act only under `proved`.
-- **Erase this phone's copy** sits at the foot when a copy is stored.
+- **Erase this phone's copy** sits at the foot when a copy is stored
+  (since 2026-12-21 the views sheet's last row: "As built: the foot
+  smoothed").
   Its ask is inline, an `alertdialog` with Cancel and Erase. Erase first
   aborts any write of a refresh still open (one already committing lands
   first, and the erase takes it away), then runs one transaction; a
@@ -1986,7 +1988,8 @@ To a thread and Back, and the floating controls, to the contract above.
   fresh ones that wait outlive the 7 days of those drawn.
 - **Back's scroll** is put back after the line and the Erase button are
   drawn, since they give the page its height; a touch, a wheel or a key
-  first wins over it.
+  first wins over it. (Since "As built: the foot smoothed" it is the rows
+  and More in the inbox, drawn together.)
 - **The views sheet's links and the search sheet** are base.html's
   `phone-stations` and `phone-find`, which the online pages' sheets are
   made of too. The sheet lists every view; `shell.css` shows Later and
@@ -2183,3 +2186,52 @@ with it; where iOS keeps the fixed band under the status bar meanwhile;
 how far a finger goes for 72px; whether the retrace's end lands whole on
 the phone's own clock; the swipe beside iOS's own back gesture, and what
 a flick takes.
+
+## As built: the foot smoothed
+
+Jordan's first launches of the shell on his iPhone (2026-12-21) found two
+edges under the list: "Erase this phone's copy" and a link, "Open the
+inbox online". Ruled in docs/phone-native.md ("Ruled", 2026-12-21).
+
+- **The foot is gone**, its CSS with it. `main`'s bottom padding
+  (`--under`) is still the room the floating controls need under the
+  last row.
+- **More in the inbox** is the list's last row when Inbox holds more
+  threads than the snapshot does (its top-level `more`, which
+  shell-list.js already validates): shell.html's one static link,
+  `/?page=1`, the online Inbox's second page as its pager writes it
+  (read.go `pageURL`, page 0 the first), and in the rows' own look, its
+  word in the accent. shell.js `swap` shows it with the rows it draws
+  (marks applied) only while there are some and `more` is true, so an
+  Erase, an expiry, a retire or a write clearing the last row takes it
+  too. A tap on it is `tapped`'s like any link's: `tri.listURL` passes
+  it, and it leaves through `move()` (a write out, an Erase or an open
+  sheet holds it, and with the connection in doubt a HEAD asks first).
+  It shows what the server has now, which can differ from the saved
+  copy's first page by what arrived since: the online page says what is
+  there.
+- **Erase this phone's copy** is the views sheet's last row, a group of
+  its own in iOS's red, written in shell.html after the `phone-stations`
+  template, so the online pages' sheet (`phone-sheets`) is unchanged.
+  It shows where the foot's did: a stored copy, nothing retiring or
+  erasing. Its taps come through the sheet's (`touch.armed`, so the press
+  that opened the sheet presses nothing in it; shell-act.js `closing`
+  asks shell.js `erasing` first). A tap on it closes nothing: the
+  question ("Erase the inbox saved on this phone?") takes its place,
+  laid out as iOS's two-button alert, Cancel focused. Cancel gives the
+  row back, focused; the sheet closed by its backdrop, a drag or Esc
+  drops the question; the question's Erase closes the sheet and runs the
+  same `erase()` as before, with everything "As built: 2b" and "3a"
+  said of it (it aborts a refresh write still open, the rows go once it
+  is done, a failed one says so in the note and the sheet's row is back
+  at the next opening, and from its tap no toast says mail's words). A
+  refused Erase (the page already leaving) still closes the sheet, so
+  the toast that says why is in sight.
+
+Tests. `web/shell.test.js` has More's rule (drawn only with `more` and
+rows, gone with them) and its way out through `move()`, and the sheet's
+Erase (its visibility, the question in the sheet, Cancel, the backdrop,
+the press-through, Erase closing the sheet, a failed one), each checked by
+breaking it. `TestPhoneShell` pins the markup; `TestShellWorkerBrowser`
+opens the sheet to erase in both engines and follows More in the inbox
+to `/?page=1`.

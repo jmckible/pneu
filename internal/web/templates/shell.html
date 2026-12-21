@@ -11,8 +11,13 @@
    the capsule and the sheets the controls open are the online pages' own
    templates, every view listed, with no count and no query: Later's,
    when there is one, shell.js writes as text from the snapshot, into the
-   empty targets here. The compose button goes online
-   (docs/phone-compose.md, section 9): nothing is written here. shell-list.js draws the
+   empty targets here. The views sheet's last row, Erase this phone's
+   copy with the question it asks in its place, is the shell's alone,
+   after the template (docs/phone-native.md "Ruled", 2026-12-21). Under
+   the rows, More in the inbox goes to the online Inbox's second page,
+   shown by shell.js only while the snapshot says Inbox holds more. The
+   compose button goes online (docs/phone-compose.md, section 9): nothing
+   is written here. shell-list.js draws the
    rows into it from the snapshot, as text, and clones its icons from the
    template here. */}}
 {{define "shell"}}<!doctype html>
@@ -56,22 +61,16 @@
 <p id="sync"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark-traced"}}</svg><span id="launch"></span></p>
 <p id="note" hidden></p>
 <ol id="rows"></ol>
+<a href="/?page=1" id="more" hidden>More in the inbox</a>
 <svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}<g id="ink">{{template "mark-traced"}}</g></svg>
-<footer>
-<button type="button" id="erase" hidden>Erase this phone's copy</button>
-<div id="ask" role="alertdialog" aria-labelledby="ask-q" hidden>
-<p id="ask-q">Erase the inbox saved on this phone?</p>
-<button type="button" id="erase-no">Cancel</button><button type="button" id="erase-yes">Erase</button>
-</div>
-<p><a href="/">Open the inbox online</a></p>
-</footer>
 </main>
 <div id="controls" hidden>
 {{with .Page}}{{template "phone-piles" .}}{{end}}<button type="button" id="to-find" aria-label="Search" aria-haspopup="dialog" aria-controls="find"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "search-ico"}}</svg><span class="word">Search</span></button>
 <button type="button" id="to-compose" aria-label="New message"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "compose"}}</svg></button>
 </div>
 <div id="status" role="status" aria-live="polite"></div>
-{{with .Page}}<dialog id="views" class="sheet" aria-label="Views"><div class="box">{{template "phone-stations" .}}<hr><button class="item cancel" type="button">Close</button></div></dialog>
+{{with .Page}}<dialog id="views" class="sheet" aria-label="Views"><div class="box">{{template "phone-stations" .}}<hr><button type="button" class="item" id="erase" hidden>Erase this phone's copy</button>
+<div id="ask" role="alertdialog" aria-labelledby="ask-q" hidden><p id="ask-q">Erase the inbox saved on this phone?</p><button type="button" id="erase-no">Cancel</button><button type="button" id="erase-yes">Erase</button></div><hr><button class="item cancel" type="button">Close</button></div></dialog>
 {{template "phone-find" .}}{{end}}
 <template id="icons">
 {{- template "phone-icon-set"}}

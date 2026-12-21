@@ -148,6 +148,20 @@ The owner, 2026-12-20:
   page, which he had found weird when only the heading dragged. Built in
   docs/phone-local.md "As built: 3c".
 
+The owner, 2026-12-21, his iPhone on the shell for the first time:
+
+- **The list's foot goes.** He saw "Erase this phone's copy" and "Open
+  the inbox online" under the list and called them two edges to smooth.
+- **"More in the inbox"** is the list's last row, in the rows' own look,
+  only when Inbox holds more threads than the phone does; it goes to the
+  online Inbox's second page. With no rows, or nothing more, nothing is
+  drawn.
+- **Erase this phone's copy** is the views sheet's last row, in iOS's
+  red, the shell's alone, shown where the foot's was. Its question is
+  asked in the sheet, which a tap on the row doesn't close: Cancel goes
+  back to the sheet, Erase closes it and erases. Built in
+  docs/phone-local.md "As built: the foot smoothed".
+
 ### What is whose
 
 Settled with `pwa-assessment`, 2026-12-14. The online list (`list.html`
@@ -656,7 +670,9 @@ cards, with a why-line when the row has one, Today a plain list under
 its heading, Later and Noise in
 one inset card (gone since docs/inbox.md "As built: 6B": Later's count
 is the capsule's), an empty inbox as the mark alone, and "Erase this
-phone's copy" at the foot with its inline ask. Every size, colour and
+phone's copy" at the foot with its inline ask (since 2026-12-21 the views
+sheet's last row, and the foot gone: "Ruled"; under the rows, "More in the
+inbox" while Inbox holds more). Every size, colour and
 shape is a token. A held row opens the same sheet the online
 list's does, with the same chooser and the same toast and Undo, from the
 same files (docs/phone-local.md "As built: 3a"); a row an action takes

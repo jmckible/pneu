@@ -600,8 +600,7 @@
 
   // resting is how far down the list was when a page gone back to was
   // left (keepPlace), null once it has been put back, or the user has
-  // scrolled: it is put back once, when rows are drawn, the foot under
-  // them as tall as it will be, and in sight.
+  // scrolled: it is put back once, when rows are drawn and in sight.
   var resting = null, steered = false;
   if (shared.touch.traversed()) {
     var st = history.state;
@@ -677,7 +676,8 @@
   // swap puts rows built off the document (pneuList.render) on the page
   // in one step, keeping the scroll position: doc's, marks applied. Later's
   // count in the capsule and the views sheet is set here with them, from
-  // the same bytes (docs/inbox.md, 6 "The phone"), and goes with them.
+  // the same bytes (docs/inbox.md, 6 "The phone"), and goes with them, as
+  // does More in the inbox.
   function swap(built, doc) {
     var y = window.scrollY;
     drawn = doc;
@@ -691,6 +691,10 @@
     else els.main.removeAttribute('data-sections');
     if (!doc || doc.rows.length === 0) els.main.setAttribute('data-empty', '');
     else els.main.removeAttribute('data-empty');
+    // More in the inbox is the rows' last, and only while there are rows
+    // and Inbox holds more than they do.
+    if (doc && doc.more && doc.rows.length > 0) els.more.removeAttribute('hidden');
+    else els.more.setAttribute('hidden', '');
     if (drawing && doc && doc.rows.length > 0) {
       drawing = false;
       moved(acts ? acts.look() : null);
@@ -1445,6 +1449,39 @@
     }, 60000);
   }
 
+  // The views sheet's last row is "Erase this phone's copy" (shell.html),
+  // shown while a copy is stored and nothing retires or erases (say). A
+  // tap on it closes nothing: the question takes its place in the sheet,
+  // which Cancel gives back, and Erase closes the sheet and erases. The
+  // sheet closed any other way drops the question. Its taps come through
+  // the sheet's own (shell-act.js closing, touch.js armed), so the press
+  // that opened it presses nothing in it; erasing says which was this
+  // row's or its question's, and did what it asks.
+  function question(on) {
+    asking = on;
+    if (on) els.ask.removeAttribute('hidden');
+    else els.ask.setAttribute('hidden', '');
+    say();
+    if (els.views.open) (on ? els.no : els.erase).focus({ preventScroll: true });
+    if (!on) ease();
+  }
+  function erasing(t) {
+    var b = t && t.closest ? t.closest('button') : null;
+    if (!els || !b) return false;
+    if (b === els.erase) {
+      if (!els.erase.hasAttribute('hidden')) question(true);
+      return true;
+    }
+    if (b === els.no) {
+      if (asking) question(false);
+      return true;
+    }
+    if (b !== els.yes) return false;
+    els.views.close();
+    erase();
+    return true;
+  }
+
   // erase is "Erase this phone's copy": any write of a refresh in flight
   // aborted, then one transaction, the copy deleted and the generation
   // advanced; the rows go once it is done. A failed erase says so and
@@ -1482,11 +1519,11 @@
 
   function show() {
     var byId = function (id) { return document.getElementById(id); };
-    els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), erase: byId('erase'),
+    els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), more: byId('more'), views: byId('views'), erase: byId('erase'),
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no'), laterN: byId('later-n'), laterSay: byId('later-say'), laterCt: byId('later-ct') };
     acts = actions.start({
       els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), toCompose: byId('to-compose'),
-        views: byId('views'), find: byId('find'), pull: byId('pull'), ink: byId('ink') },
+        views: els.views, find: byId('find'), pull: byId('pull'), ink: byId('ink') },
       rows: function () { return items; },
       stands: stillDrawn,
       state: function () {
@@ -1494,20 +1531,11 @@
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
       mark: mark, unmark: unmark, was: was, asked: wrote, telling: telling, ended: answered, ease: ease, checkIn: checkIn, visit: visit, write: write, reached: reached,
-      said: say, begun: function () { return begun; },
+      said: say, begun: function () { return begun; }, erasing: erasing,
     });
-    els.erase.addEventListener('click', function () {
-      asking = true;
-      els.ask.removeAttribute('hidden');
-      say();
+    els.views.addEventListener('close', function () {
+      if (asking) question(false);
     });
-    els.no.addEventListener('click', function () {
-      asking = false;
-      els.ask.setAttribute('hidden', '');
-      say();
-      ease();
-    });
-    els.yes.addEventListener('click', erase);
     window.addEventListener('click', clicked, true);
     document.addEventListener('click', tapped);
     window.addEventListener('scroll', function () {

@@ -157,7 +157,8 @@ var pneuAct = (function () {
   // check-ins have begun;
   // visit(to, line), the way to an online list, line what it says when
   // there is no connection; write(), the way to compose's card online; reached(), pneu answered; said(), what
-  // syncing() or look() says has changed.
+  // syncing() or look() says has changed; erasing(target), a tap in the
+  // views sheet was its Erase row's or its question's, and was done.
   function start(page) {
     var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume;
     var dead = false;
@@ -617,9 +618,12 @@ var pneuAct = (function () {
 
     // The two sheets are the document's own and stay in it, each open or
     // not. A tap on a view closes its sheet first, for the page to leave.
+    // The views sheet's Erase row and its question are shell.js's
+    // (page.erasing), which closes the sheet only for an Erase.
     var views = page.els.views, find = page.els.find, words = find.querySelector('input');
     function closing(d) {
       return function (e) {
+        if (d === views && page.erasing(e.target)) return;
         if (e.target.closest('button.cancel') || e.target.closest('a[href]')) d.close();
         if (e.target.closest('[aria-current="page"]')) e.preventDefault(); // it is here
       };

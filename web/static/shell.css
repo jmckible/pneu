@@ -161,10 +161,10 @@ body[data-phone] .sr-only { position: absolute; width: 1px; height: 1px; overflo
 /* With no rows: the mark where the launch image drew it, at the
    screen's middle (--screen-h, phone-tokens.css) at the online list's
    size and colour (app.css .empty-mark, TestLaunchColours), so a cold
-   open into an empty inbox doesn't move it. It lies under the foot.
-   80px is half its side. It is placed on the page, not the screen: the
-   empty page doesn't scroll, so at rest that is the same place, and a
-   pull takes it down with everything else. Over it is its ink, an
+   open into an empty inbox doesn't move it. 80px is half its side. It
+   is placed on the page, not the screen: the empty page doesn't scroll,
+   so at rest that is the same place, and a pull takes it down with
+   everything else. Over it is its ink, an
    accent copy a pull draws (shell-act.js), none of it at rest. */
 body[data-phone] .empty-mark { display: none; position: absolute; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; width: 160px; height: 160px; overflow: visible; color: color-mix(in srgb, var(--fg) 9%, var(--bg)); pointer-events: none; }
 body[data-phone] main[data-empty] .empty-mark { display: block; }
@@ -198,22 +198,34 @@ body[data-phone] #ink { color: color-mix(in srgb, var(--accent) 60%, var(--bg));
 @keyframes mark-fade { to { opacity: 0; } }
 @keyframes mark-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
-/* The foot: erasing the copy, asked inline, and the online inbox. */
-body[data-phone] main > footer { margin: 40px 16px 0; text-align: center; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
-body[data-phone] #erase,
-body[data-phone] #ask button { min-height: 44px; padding: 0 16px; font: inherit; font-size: var(--t-body); color: var(--red); background: var(--fill); border: 0; border-radius: var(--r-chip); -webkit-tap-highlight-color: transparent; }
-body[data-phone] #ask { max-width: 320px; margin: 0 auto; padding: 16px; background: var(--sheet); border-radius: var(--r-card); }
-body[data-phone] #ask p { margin: 0 0 12px; font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; color: var(--fg); }
-body[data-phone] #ask button { min-width: 112px; margin: 0 4px; background: var(--cell); }
-body[data-phone] #ask #erase-no { color: var(--accent); }
-body[data-phone] #erase:active,
-body[data-phone] #ask button:active { background: var(--selection); }
-body[data-phone] main > footer p { margin: 16px 0 0; }
+/* More in the inbox: the list's last row while Inbox holds more than the
+   snapshot does, a row of the list's own with its word in the accent,
+   to the online Inbox's second page. */
+body[data-phone] #more { position: relative; display: block; box-sizing: border-box; min-height: 44px; padding: 11px 16px 11px 30px; font-size: var(--t-body); line-height: var(--lh-body); color: var(--accent); text-decoration: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+body[data-phone] #more[hidden] { display: none; }
+body[data-phone] #more:active { background: var(--selection); }
+body[data-phone] #more::after { content: ""; position: absolute; left: 30px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
+body[data-phone] #more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* The views sheet's last row, the shell's alone (docs/phone-native.md
+   "Ruled", 2026-12-21): Erase this phone's copy, a cell of its own in
+   iOS's red, its word in the middle as an action sheet's. The question
+   takes its place as iOS's alert does: the words, then Cancel and Erase
+   side by side, Erase in the red. With neither shown its group's gap
+   goes too. */
+body[data-phone] #views #erase { justify-content: center; color: var(--red); }
+body[data-phone] #views hr:has(+ #erase[hidden] + #ask[hidden]) { display: none; }
+body[data-phone] #views #ask:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; background: var(--cell); border-radius: var(--r-cell); }
+body[data-phone] #views #ask p { grid-column: 1 / -1; margin: 0; padding: 18px 16px 16px; font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; text-align: center; color: var(--fg); }
+body[data-phone] #views #ask button { min-height: 50px; padding: 0 8px; font: inherit; color: var(--accent); background: none; border: 0; border-top: 0.5px solid var(--sep); -webkit-tap-highlight-color: transparent; }
+body[data-phone] #views #erase-yes { color: var(--red); border-left: 0.5px solid var(--sep); }
+body[data-phone] #views #ask button:active { background: var(--fill); }
+body[data-phone] #views #ask button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* The floating controls: the capsule, search, Sync and compose over the
    home indicator (compose at the bottom right, docs/phone-compose.md
-   section 9), the page fading out under them. The list's foot ends above
-   the fade, and the toast above the controls. A sheet open over the page
+   section 9), the page fading out under them. The list's last row ends
+   above the fade, and the toast above the controls. A sheet open over the page
    has them gone, and they wait for the list while the store is read. */
 :root[data-phone] { --control: 48px; --under: calc(var(--float) + var(--control) + 36px); scroll-padding-bottom: var(--under); }
 html[data-loading] body[data-phone] #controls { visibility: hidden; }

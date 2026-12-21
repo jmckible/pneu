@@ -108,8 +108,10 @@ func TestPhoneShell(t *testing.T) {
 		`<div id="pull" aria-hidden="true" hidden><svg class="mark" `,
 		`<main id="list" hidden>`,
 		`<span id="launch"></span>`,
-		`<ol id="rows"></ol>`,
-		`<button type="button" id="erase" hidden>Erase this phone's copy</button>`,
+		// Under the rows, More in the inbox, to the online Inbox's second
+		// page; the rows' last thing, with nothing after them in main.
+		`<ol id="rows"></ol>` + "\n" + `<a href="/?page=1" id="more" hidden>More in the inbox</a>` + "\n" + `<svg class="empty-mark" `,
+		`</svg>` + "\n</main>",
 		// The capsule (docs/inbox.md, 6 "The phone"): the views, and Later
 		// with empty targets for the count shell.js writes.
 		"</main>\n" + `<div id="controls" hidden>` + "\n" + `<div id="piles"><button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg`,
@@ -121,7 +123,12 @@ func TestPhoneShell(t *testing.T) {
 		`<span class="nm">Noise</span></a><hr><a class="item station" href="/starred">`,
 		"</svg></button>\n</div>\n" + `<div id="status" role="status" aria-live="polite"></div>`,
 		`<dialog id="views" class="sheet" aria-label="Views"><div class="box"><nav class="items" aria-label="Views">`,
-		`<button class="item cancel" type="button">Close</button></div></dialog>`,
+		// The views sheet's last row, the shell's alone, and the question
+		// it asks in its place (docs/phone-native.md "Ruled", 2026-12-21).
+		`</nav><hr><button type="button" class="item" id="erase" hidden>Erase this phone's copy</button>` + "\n" +
+			`<div id="ask" role="alertdialog" aria-labelledby="ask-q" hidden><p id="ask-q">Erase the inbox saved on this phone?</p>` +
+			`<button type="button" id="erase-no">Cancel</button><button type="button" id="erase-yes">Erase</button></div>` +
+			`<hr><button class="item cancel" type="button">Close</button></div></dialog>`,
 		`<dialog id="find" class="sheet top" aria-label="Search mail"><form class="box" action="/search" method="get" role="search"><input type="search" name="q" value="" `,
 		`<template id="icons">`,
 	} {
@@ -129,17 +136,18 @@ func TestPhoneShell(t *testing.T) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	// Its links: the fallback's, the foot's, the capsule's Later, and the
-	// online lists as the views sheet names them, the Inbox the one it is
-	// on; no count but Later's empty one, and nothing of notifications.
+	// Its links: the fallback's, More in the inbox, the capsule's Later,
+	// and the online lists as the views sheet names them, the Inbox the
+	// one it is on; no count but Later's empty one, and nothing of
+	// notifications.
 	var links []string
 	for _, m := range regexp.MustCompile(`<a [^>]*href="([^"]*)"([^>]*)>`).FindAllStringSubmatch(body, -1) {
 		links = append(links, m[1]+m[2])
 	}
-	if !slices.Equal(links, []string{"/", "/", "/later", `/ aria-current="page"`, "/later", "/noise", "/starred", "/sent", "/all", "/spam", "/trash"}) {
+	if !slices.Equal(links, []string{"/", `/?page=1 id="more" hidden`, "/later", `/ aria-current="page"`, "/later", "/noise", "/starred", "/sent", "/all", "/spam", "/trash"}) {
 		t.Errorf("the shell links %q", links)
 	}
-	if strings.Count(body, `class="ct"`) != 1 || strings.Count(body, "<hr>") != 3 {
+	if strings.Count(body, `class="ct"`) != 1 || strings.Count(body, "<hr>") != 4 || strings.Count(body, "<footer") != 0 {
 		t.Errorf("the shell's counts or groups:\n%s", body)
 	}
 	for _, not := range []string{"threads", "unread,", "otification", "nstate", "data-fold"} {

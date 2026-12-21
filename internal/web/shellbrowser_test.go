@@ -790,9 +790,11 @@ const drawnJS = `((el) => {
 // (data-copy), each drawn row's subject and classes, every item of the
 // rows as drawn (classes, section, text), Later's count as the capsule
 // and the views sheet have it, the rows and that count in the document
-// drawn or not (present), and whether Erase and its ask show.
+// drawn or not (present), whether More in the inbox is drawn, whether the
+// views sheet is open, and whether it shows Erase or its ask (the sheet's
+// last row: shown in it, open or not).
 const shellState = `(() => {
-  const drawn = ` + drawnJS + `;
+  const drawn = ` + drawnJS + `, shows = (e) => !!e && !e.hidden;
   const css = document.querySelector('link[rel=stylesheet][href^="/phone/app/shell.css?"]'), js = document.querySelector('script[src^="/phone/app/shell.js?"]');
   const sheets = Array.from(document.querySelectorAll('link[rel=stylesheet]'), (l) => l.getAttribute('href'));
   const line = document.getElementById('launch'), main = document.querySelector('main'), fb = document.getElementById('fallback');
@@ -813,7 +815,8 @@ const shellState = `(() => {
     subjects: rows.map((e) => (e.querySelector('.subject') || {}).textContent || ''),
     later: ['later-n', 'later-say', 'later-ct'].map((id) => (document.getElementById(id) || {}).textContent).join(' | '),
     rows: rows.map((e) => e.className), items, present: document.querySelectorAll('#rows li.row').length + ((document.getElementById('later-n') || {}).textContent ? 1 : 0),
-    erase: drawn(document.getElementById('erase')), ask: drawn(document.getElementById('ask')),
+    more: drawn(document.getElementById('more')), views: !!(document.getElementById('views') || {}).open,
+    erase: shows(document.getElementById('erase')), ask: shows(document.getElementById('ask')),
     note: drawn(document.getElementById('note')) ? document.getElementById('note').textContent : '' };
 })()`
 
@@ -822,7 +825,7 @@ type launch struct {
 	Block                                 string // the fallback's block drawn: app, tab
 	Bg, Ground, Copy, Sync, Note, Later   string
 	Shown, Fallback, Admitted, Controlled bool
-	Erase, Ask                            bool
+	More, Views, Erase, Ask               bool
 	Present                               int
 	Calls, Sheets, Subjects, Rows, Items  []string
 }
@@ -2718,7 +2721,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 					+getComputedStyle(e).zIndex > +getComputedStyle(document.body, '::after').zIndex),
 				apart: bar.every((e, i) => i === 0 || box(bar[i - 1]).right < box(e).left) && box(bar[0]).left >= 8 && box(bar[2]).right <= innerWidth - 8,
 				size: bar.every((e) => box(e).height === 48 && box(e).width >= 48 && box(e).bottom <= innerHeight - 8),
-				foot: Math.max(...[...document.querySelectorAll('#rows > li, main > footer > *')].map((e) => box(e).bottom)) <= top,
+				foot: Math.max(...[...document.querySelectorAll('#rows > li, #more')].map((e) => box(e).bottom)) <= top,
 				toast: !toast.classList.contains('show') || box(toast).bottom < top,
 				shown: getComputedStyle(document.getElementById('controls')).visibility,
 			};
@@ -2772,6 +2775,34 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		at(p, "/search")
 		if v := p.value(`[new URLSearchParams(location.search).get('q'), document.querySelector('#find input').value, location.href.split('?')[1]]`); v != `["it's a\u0026b + c","it's a\u0026b + c","q=it%27s%20a%26b%20%2B%20c"]` {
 			t.Fatalf("searched for %s", v)
+		}
+		p.rig.takeMail()
+	})
+
+	check("More in the inbox: under the rows only while Inbox holds more, and it leaves for the online Inbox's second page", func(t *testing.T, p *shellPhone) {
+		_, doc := p.rig.snapshot()
+		if doc.More {
+			t.Fatalf("the fixture's Inbox is more than a page: %+v", doc)
+		}
+		p.open(PhoneShellPath)
+		if l := p.settled(); !online(l) || l.More {
+			t.Fatalf("all of Inbox: %+v", l)
+		}
+		doc.More = true
+		more, _ := json.Marshal(doc)
+		undo := serveSnapshot(p, string(more))
+		defer undo()
+		p.open(PhoneShellPath)
+		p.settled()
+		// Drawn, the rows' last, a whole target.
+		p.until("More in the inbox", `(() => {
+			const m = document.getElementById('more'), rows = [...document.querySelectorAll('#rows > li')], b = m.getBoundingClientRect();
+			return [`+drawnJS+`(m), m.textContent, rows.length > 0 && b.top >= rows[rows.length - 1].getBoundingClientRect().bottom - 0.5, b.height >= 44];
+		})()`, 15*time.Second, func(v string) bool { return v == `[true,"More in the inbox",true,true]` })
+		press(p, "#more")
+		at(p, "/")
+		if v := p.value(`location.search`); v != `"?page=1"` {
+			t.Fatalf("More in the inbox went to %s", v)
 		}
 		p.rig.takeMail()
 	})
@@ -2979,15 +3010,25 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			}
 		}
 		unblock := func() { p.value(`(window.__block = false, 'ok')`) }
+		// Erase is the views sheet's last row: a tap on it closes nothing
+		// and its question takes its place; the question's Erase closes
+		// the sheet.
 		press := func() {
 			t.Helper()
+			p.value(`(document.getElementById('to-views').click(), 'ok')`)
+			if v := p.value(`[document.getElementById('views').open, ` + drawnJS + `(document.getElementById('erase'))]`); v != "[true,true]" {
+				t.Fatalf("the views sheet's Erase: %s", v)
+			}
 			p.value(`(document.getElementById('erase').click(), 'ok')`)
-			if l := p.launch(); !l.Ask || l.Erase {
+			if l := p.launch(); !l.Ask || l.Erase || !l.Views {
 				t.Fatalf("the ask: %+v", l)
+			}
+			if v := p.value(drawnJS + `(document.getElementById('erase-yes'))`); v != "true" {
+				t.Fatalf("the ask's Erase drawn: %s", v)
 			}
 			p.value(`(document.getElementById('erase-yes').click(), 'ok')`)
 			if l := p.launch(); l.Line != "Erasing this phone's copy…" || !slices.Equal(l.Subjects, before.Subjects) || !slices.Equal(l.Rows, before.Rows) ||
-				l.Copy != before.Copy || l.Erase || l.Ask {
+				l.Copy != before.Copy || l.Erase || l.Ask || l.Views {
 				t.Fatalf("erasing: %+v", l)
 			}
 		}

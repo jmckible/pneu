@@ -689,13 +689,16 @@ test.afterEach(() => {
 });
 
 // The elements shell.html gives the scripts, by id, and the icons its
-// template holds.
-const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', erase: 'button', ask: 'div', 'erase-yes': 'button', 'erase-no': 'button', status: 'div',
+// template holds. More in the inbox is the link under the rows; Erase and
+// its question are the views sheet's last row (ERASE_IDS), made with it.
+const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', more: 'a', status: 'div',
   'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', pull: 'div', ink: 'g' };
+const ERASE_IDS = { erase: 'button', ask: 'div', 'erase-no': 'button', 'erase-yes': 'button' };
+const MORE = '/?page=1';
 // The views sheet's links in the tube's order, the first the one the page
 // is on.
 const STATIONS = ['/', '/later', '/noise', '/starred', '/sent', '/all', '/spam', '/trash'];
-const HIDDEN_IDS = ['list', 'note', 'erase', 'ask'];
+const HIDDEN_IDS = ['list', 'note', 'more', 'erase', 'ask'];
 const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 'now', 'inbox', 'later', 'noise', 'attach', 'compose', 'reply', 'reply-all', 'send'];
 // The attributes the scripts may set, each with the values it may take:
 // on an element (shell-list.js's rows and folds, shell.js's own
@@ -1018,6 +1021,7 @@ function launch(st, opts = {}) {
       return ev;
     }
     click() { return this.dispatch('click'); }
+    focus(o) { misuse(!!o && o.preventScroll === true, 'a focus that scrolls'); L.active = this; }
     // all is every element under this one that ok holds of, in order.
     all(ok) {
       const out = [];
@@ -1081,6 +1085,7 @@ function launch(st, opts = {}) {
     byId[id].top = true;
     if (HIDDEN_IDS.includes(id)) byId[id].attrs.set('hidden', '');
   }
+  byId.more.attrs.set('href', MORE);
   byId.pull.appendChild(new El('svg'));
   byId.icons = new El('template');
   byId.icons.content = new El('fragment');
@@ -1097,6 +1102,15 @@ function launch(st, opts = {}) {
     for (const [tag, set] of parts) {
       const e = d.appendChild(new LooseEl(tag));
       for (const [k, v] of Object.entries(set)) e.attrs.set(k, v);
+    }
+    if (id === 'views') {
+      for (const [eid, tag] of Object.entries(ERASE_IDS)) {
+        const e = byId[eid] = new El(tag);
+        e.text = { erase: 'Erase this phone\'s copy', 'erase-no': 'Cancel', 'erase-yes': 'Erase' }[eid] || '';
+        if (HIDDEN_IDS.includes(eid)) e.attrs.set('hidden', '');
+        (eid === 'erase' || eid === 'ask' ? d : byId.ask).appendChild(e);
+      }
+      byId.erase.attrs.set('class', 'item');
     }
     const c = new LooseEl('button');
     c.attrs.set('class', 'item cancel');
@@ -6184,6 +6198,148 @@ test('the Inbox, where the page is, Close and the backdrop only close the views'
   assert.deepEqual([open(L), L.moves], [['views'], []]);
 });
 
+// ---- the list's last row and the views sheet's (docs/phone-native.md "Ruled", 2026-12-21) ----
+
+// tapIn is a finger's tap on an element of an open sheet: down on it
+// after the sheet opened, then its click.
+const tapIn = (L, id) => {
+  L.byId[id].dispatch('pointerdown', { pointerId: 2 });
+  return L.byId[id].dispatch('click', { detail: 1 });
+};
+const withMore = (over) => {
+  const st = acting(over);
+  st.change((d) => { d.more = true; });
+  return st;
+};
+
+test('More in the inbox is the rows\' last only while the snapshot says Inbox holds more, and goes with the rows', async () => {
+  // The snapshot holds the whole Inbox: nothing.
+  let st = acting();
+  let L = await launched(st);
+  assert.deepEqual([L.subjects().length, L.shown('more')], [4, false]);
+  // It holds more: the link to the online Inbox's second page.
+  st = withMore();
+  L = await launched(st);
+  assert.deepEqual([L.subjects().length, L.shown('more'), L.byId.more.getAttribute('href')], [4, true, MORE]);
+  // Before the store is read there are no rows, and so no link.
+  st = withMore();
+  L = launch(st);
+  assert.equal(L.shown('more'), false);
+  await flush();
+  L.frame();
+  await flush();
+  assert.equal(L.shown('more'), true);
+  // The server's word that Inbox holds no more takes it away; more with
+  // no rows draws nothing.
+  st.change((d) => { d.more = false; });
+  L.hello();
+  await flush();
+  assert.deepEqual([L.subjects().length, L.shown('more')], [4, false]);
+  st.change((d) => { d.more = true; d.rows = []; d.sections = false; d.fold = []; });
+  L.hello();
+  await flush();
+  assert.deepEqual([L.subjects().length, L.shown('more')], [0, false]);
+  // A write here that clears the last row takes it with it.
+  st = withMore();
+  st.change((d) => { d.rows = [d.rows[1]]; });
+  L = await launched(st);
+  assert.deepEqual([L.subjects(), L.shown('more')], [[BUILD], true]);
+  await L.act(BUILD, 'Archive');
+  await advance(st, 300);
+  assert.deepEqual([L.subjects(), L.shown('more')], [[], false]);
+  // An Erase takes it with the rows.
+  st = withCopy(goodText((d) => { d.more = true; }), NOW - 3600000, { snap: goodText((d) => { d.more = true; }) });
+  L = await launched(st);
+  assert.equal(L.shown('more'), true);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  assert.deepEqual([L.rows(), L.shown('more')], [[], false]);
+});
+
+test('More in the inbox leaves as a view does: through move, after the write out, and asks first with no connection', async () => {
+  let st = withMore();
+  let L = await launched(st);
+  const e = L.control('more');
+  assert.equal(e.defaultPrevented, true);
+  await flush();
+  assert.deepEqual(L.moves, ['assign ' + MORE]);
+  assert.equal(st.session.has('pneu:from'), false);
+  // A write out holds it, as it holds a row.
+  st = withMore();
+  L = await launched(st);
+  const write = holdPost(st);
+  await L.act(BUILD, 'Archive');
+  await advance(st, 200);
+  L.control('more');
+  await advance(st, 1500);
+  assert.deepEqual(L.moves, []);
+  await write.go();
+  assert.deepEqual(L.moves, ['assign ' + MORE]);
+  // No connection: it asks for the page first, and stays.
+  st = withMore();
+  L = await launched(st);
+  st.onLine = false;
+  st.head = () => 'throw';
+  L.control('more');
+  await flush();
+  assert.deepEqual([L.heads(), L.moves, L.toast()], [[MORE], [], '! This list needs a connection.']);
+});
+
+test('Erase is the views sheet\'s last row while a copy is stored: its question takes its place, Cancel gives the row back, and Erase closes the sheet and erases', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  const L = await launched(st);
+  const d = L.byId.views;
+  L.control('to-views');
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask')], [['views'], true, false]);
+  // The press that opened the sheet is no tap on it.
+  L.byId.erase.dispatch('click', { detail: 1 });
+  await flush();
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask')], [['views'], true, false]);
+  // Tapped, it closes nothing: the question in its place, Cancel focused,
+  // and nothing erased.
+  tapIn(L, 'erase');
+  await flush();
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask'), L.active === L.byId['erase-no']], [['views'], false, true, true]);
+  // Cancel gives the sheet back as it was.
+  tapIn(L, 'erase-no');
+  await flush();
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask'), L.active === L.byId.erase], [['views'], true, false, true]);
+  // The backdrop closes the sheet and drops the question: the next
+  // opening shows the row.
+  tapIn(L, 'erase');
+  d.dispatch('pointerdown', { pointerId: 3 });
+  d.dispatch('click', { detail: 1 });
+  await advance(st, 400);
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask')], [[], true, false]);
+  L.control('to-views');
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask')], [['views'], true, false]);
+  assert.deepEqual([L.subjects(), st.idb.has('copy'), L.moves], [ALL, true, []]);
+  // Erase closes the sheet; the rows stay until the erase is done.
+  tapIn(L, 'erase');
+  tapIn(L, 'erase-yes');
+  assert.deepEqual([open(L), L.text('launch'), L.subjects()], [[], "Erasing this phone's copy…", ALL]);
+  await flush();
+  assert.deepEqual([L.rows(), st.idb.has('copy'), L.shown('erase'), L.shown('ask'), L.moves], [[], false, false, false, []]);
+  assert.equal(L.text('launch'), 'Nothing is saved on this phone.');
+  // Nothing stored, nothing to erase: the sheet has no such row.
+  L.control('to-views');
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask')], [['views'], false, false]);
+});
+
+test('a failed Erase in the sheet says so, and the sheet\'s next opening has the row again', async () => {
+  const st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
+  st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'delete' && o[1] === 'copy') ? 'fail' : undefined);
+  const L = await launched(st);
+  L.control('to-views');
+  tapIn(L, 'erase');
+  tapIn(L, 'erase-yes');
+  await flush();
+  assert.deepEqual([open(L), L.subjects(), st.idb.has('copy'), L.text('note')], [[], ALL, true, "The saved copy couldn't be erased."]);
+  L.control('to-views');
+  assert.deepEqual([open(L), L.shown('erase'), L.shown('ask')], [['views'], true, false]);
+});
+
 test('a view and a search wait for the write out, as a row does', async () => {
   for (const [go, to] of [[(L) => { L.control('to-views'); L.view('/all'); }, '/all'], [(L) => { L.control('to-find'); L.search('tuesday'); }, '/search?q=tuesday']]) {
     const st = acting();
@@ -6643,8 +6799,10 @@ test('the handoff names the threads under the row in the list tapped, whatever c
       st.change((x) => { x.rows.splice(1, 1); });
       L.hello();
     } else {
-      // Asked for before the tap was: its question's Erase is a click.
-      for (const f of L.byId['erase-yes'].on.click) f.f({});
+      // Asked for before the tap was: its question's Erase is a click,
+      // which the views sheet takes.
+      const ev = { type: 'click', target: L.byId['erase-yes'], detail: 0, preventDefault() {}, stopImmediatePropagation() {} };
+      for (const f of L.byId.views.on.click) f.f(ev);
     }
     await flush();
     assert.equal(L.subjects().length, how === 'a refresh' ? 3 : 0);
