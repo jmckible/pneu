@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"html"
 	"image"
@@ -29,7 +29,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // The composer's files (docs/compose-files.md). A file uploads when it is
@@ -311,53 +311,34 @@ func parseManifest(s string) ([]outFile, error) {
 	if s == "" {
 		return nil, nil
 	}
-	dec := json.NewDecoder(strings.NewReader(s))
+	var w []struct {
+		ID     *string `json:"id"`
+		Name   *string `json:"name"`
+		Type   *string `json:"type"`
+		Size   *uint64 `json:"size"`
+		Inline *bool   `json:"inline"`
+	}
+	if json.Unmarshal([]byte(s), &w, jsonopt.Strict) != nil || len(w) > maxFiles {
+		return nil, errManifest
+	}
 	var out []outFile
 	inline := map[string]bool{}
-	err := strictjson.Array(dec, maxFiles, func(int) error {
-		var f outFile
-		seen := 0
-		err := strictjson.Object(dec, func(key string) error {
-			seen++
-			var err error
-			switch key {
-			case "id":
-				f.id, err = strictjson.String(dec, 64)
-			case "name":
-				f.name, err = strictjson.String(dec, maxFileName)
-			case "type":
-				f.typ, err = strictjson.String(dec, 255)
-			case "size":
-				_, err = strictjson.Uint(dec, maxFilesBytes)
-			case "inline":
-				f.inline, err = strictjson.Bool(dec)
-			default:
-				return strictjson.ErrUnknown
-			}
-			return err
-		})
-		if err != nil {
-			return err
+	for _, x := range w {
+		if x.ID == nil || x.Name == nil || x.Type == nil || x.Size == nil || x.Inline == nil ||
+			len(*x.ID) > 64 || len(*x.Name) > maxFileName || len(*x.Type) > 255 || *x.Size > maxFilesBytes {
+			return nil, errManifest
 		}
-		if seen != 5 || !fileIDRE.MatchString(f.id) || f.name != fileName(f.name) || f.typ != fileType(f.typ) {
-			return errManifest
+		f := outFile{id: *x.ID, name: *x.Name, typ: *x.Type, inline: *x.Inline}
+		if !fileIDRE.MatchString(f.id) || f.name != fileName(f.name) || f.typ != fileType(f.typ) {
+			return nil, errManifest
 		}
 		if f.inline {
 			if !slices.Contains(rasterTypes, f.typ) || inline[f.name] {
-				return errManifest
+				return nil, errManifest
 			}
 			inline[f.name] = true
 		}
 		out = append(out, f)
-		return nil
-	})
-	if err == nil {
-		if _, end := dec.Token(); end != io.EOF {
-			err = errManifest
-		}
-	}
-	if err != nil {
-		return nil, errManifest
 	}
 	return out, nil
 }

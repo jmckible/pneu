@@ -2,17 +2,19 @@ package web
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/jmckible/pneu/internal/imgstore"
+	"github.com/jmckible/pneu/internal/jsonopt"
 	"github.com/jmckible/pneu/internal/notmuch"
-	"github.com/jmckible/pneu/internal/strictjson"
 )
 
 // The image proxy's routes (docs/trackers.md, 4b): GET /img serves what
@@ -101,38 +103,24 @@ var errImgAsk = errors.New("img: malformed request")
 // maxImgURLs strings of at most maxImgURLBytes; auto and retry booleans.
 // urls is required, and so is gen without a part.
 func parseImgAsk(b []byte) (imgAsk, error) {
-	var a imgAsk
-	haveURLs := false
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		var err error
-		switch key {
-		case "gen":
-			if a.gen, err = strictjson.String(dec, 64); err == nil && !imgstore.ValidGen(a.gen) {
-				err = errImgAsk
-			}
-		case "part":
-			var n uint64
-			n, err = strictjson.Uint(dec, maxImgPart)
-			a.part, a.hasPart = int(n), true
-		case "urls":
-			haveURLs = true
-			a.urls = []string{}
-			err = strictjson.Array(dec, maxImgURLs, func(int) error {
-				u, err := strictjson.String(dec, maxImgURLBytes)
-				a.urls = append(a.urls, u)
-				return err
-			})
-		case "auto":
-			a.auto, err = strictjson.Bool(dec)
-		case "retry":
-			a.retry, err = strictjson.Bool(dec)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil || !haveURLs || !a.hasPart && a.gen == "" {
+	var w struct {
+		Gen   *string  `json:"gen"`
+		Part  *uint64  `json:"part"`
+		URLs  []string `json:"urls"`
+		Auto  bool     `json:"auto"`
+		Retry bool     `json:"retry"`
+	}
+	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil || w.URLs == nil || len(w.URLs) > maxImgURLs ||
+		slices.ContainsFunc(w.URLs, func(u string) bool { return len(u) > maxImgURLBytes }) ||
+		(w.Gen != nil && !imgstore.ValidGen(*w.Gen)) || (w.Part != nil && *w.Part > maxImgPart) || (w.Part == nil && w.Gen == nil) {
 		return imgAsk{}, errImgAsk
+	}
+	a := imgAsk{urls: w.URLs, auto: w.Auto, retry: w.Retry}
+	if w.Gen != nil {
+		a.gen = *w.Gen
+	}
+	if w.Part != nil {
+		a.part, a.hasPart = int(*w.Part), true
 	}
 	return a, nil
 }

@@ -3,13 +3,14 @@ package imgstore
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"io/fs"
 	"regexp"
 
 	"github.com/jmckible/pneu/internal/imgproxy"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // indexName is a generation's index in its directory.
@@ -146,55 +147,49 @@ var (
 // can have; a failure a category that is recorded; at most MaxURLs
 // successes and MaxFailures failures.
 func parseIndex(b []byte) (*index, error) {
-	ix := newIndex()
-	var v uint64
-	var haveV, haveURLs, haveUsed bool
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		var err error
-		switch key {
-		case "v":
-			haveV = true
-			v, err = strictjson.Uint(dec, 1000)
-		case "urls":
-			haveURLs = true
-			err = strictjson.Object(dec, func(u string) error {
-				if u == "" || len(u) > maxURLBytes {
-					return errBadIndex
-				}
-				e, err := parseEntry(dec)
-				ix.urls[u] = e
-				return err
-			})
-		case "used":
-			haveUsed = true
-			var hu, hb bool
-			err = strictjson.Object(dec, func(k string) error {
-				switch k {
-				case "urls":
-					hu = true
-					n, err := strictjson.Uint(dec, imgproxy.MaxURLs)
-					ix.usedURLs = int(n)
-					return err
-				case "bytes":
-					hb = true
-					n, err := strictjson.Uint(dec, imgproxy.MaxMessageBytes)
-					ix.usedBytes = int64(n)
-					return err
-				}
-				return strictjson.ErrUnknown
-			})
-			if err == nil && (!hu || !hb) {
-				err = errBadIndex
-			}
-		case "dirty":
-			ix.dirty, err = strictjson.Bool(dec)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil || !haveV || v != 1 || !haveURLs || !haveUsed {
+	var w struct {
+		V    *uint64 `json:"v"`
+		URLs map[string]struct {
+			N    *uint64 `json:"n"`
+			Type *string `json:"type"`
+			Size *uint64 `json:"size"`
+			Fail *string `json:"fail"`
+		} `json:"urls"`
+		Used *struct {
+			URLs  *uint64 `json:"urls"`
+			Bytes *uint64 `json:"bytes"`
+		} `json:"used"`
+		Dirty bool `json:"dirty"`
+	}
+	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil || w.V == nil || *w.V != 1 || w.URLs == nil ||
+		w.Used == nil || w.Used.URLs == nil || w.Used.Bytes == nil ||
+		*w.Used.URLs > imgproxy.MaxURLs || *w.Used.Bytes > imgproxy.MaxMessageBytes {
 		return nil, errBadIndex
+	}
+	ix := &index{urls: map[string]entry{}, usedURLs: int(*w.Used.URLs), usedBytes: int64(*w.Used.Bytes), dirty: w.Dirty}
+	for u, x := range w.URLs {
+		if u == "" || len(u) > maxURLBytes {
+			return nil, errBadIndex
+		}
+		var e entry
+		switch {
+		case x.Fail != nil && x.N == nil && x.Type == nil && x.Size == nil:
+			e.fail = *x.Fail
+			if !categoryRE.MatchString(e.fail) || Kind(e.fail) == "" {
+				return nil, errBadIndex
+			}
+		case x.Fail == nil && x.N != nil && x.Type != nil && x.Size != nil:
+			if *x.N > imgproxy.MaxURLs-1 || *x.Size > imgproxy.MaxImageBytes {
+				return nil, errBadIndex
+			}
+			e.n, e.typ, e.size = int(*x.N), *x.Type, int64(*x.Size)
+			if !rasterType(e.typ) || e.size < 1 {
+				return nil, errBadIndex
+			}
+		default:
+			return nil, errBadIndex
+		}
+		ix.urls[u] = e
 	}
 	ns := map[int]bool{}
 	for _, e := range ix.urls {
@@ -209,48 +204,4 @@ func parseIndex(b []byte) (*index, error) {
 		return nil, errBadIndex
 	}
 	return ix, nil
-}
-
-func parseEntry(dec *json.Decoder) (entry, error) {
-	var e entry
-	var hn, ht, hs, hf bool
-	err := strictjson.Object(dec, func(k string) error {
-		var err error
-		switch k {
-		case "n":
-			hn = true
-			var n uint64
-			n, err = strictjson.Uint(dec, imgproxy.MaxURLs-1)
-			e.n = int(n)
-		case "type":
-			ht = true
-			e.typ, err = strictjson.String(dec, 16)
-		case "size":
-			hs = true
-			var n uint64
-			n, err = strictjson.Uint(dec, imgproxy.MaxImageBytes)
-			e.size = int64(n)
-		case "fail":
-			hf = true
-			e.fail, err = strictjson.String(dec, 32)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	switch {
-	case err != nil:
-		return e, err
-	case hf && !hn && !ht && !hs:
-		if !categoryRE.MatchString(e.fail) || Kind(e.fail) == "" {
-			return e, errBadIndex
-		}
-	case !hf && hn && ht && hs:
-		if !rasterType(e.typ) || e.size < 1 {
-			return e, errBadIndex
-		}
-	default:
-		return e, errBadIndex
-	}
-	return e, nil
 }
