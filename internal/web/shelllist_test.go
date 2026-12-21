@@ -216,7 +216,7 @@ func TestShellTextOnly(t *testing.T) {
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
 	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty",
-		"data-mark", "data-pull"}
+		"data-mark", "data-pull", "data-browser"}
 	call := regexp.MustCompile(`([A-Za-z_.]+)\.setAttribute\((.*)\);`)
 	propWrite := regexp.MustCompile(`\.(href|src|action|formAction|srcdoc|ping|target|title|id|className|cssText|style)\s*(=[^=]|\+=)`)
 	for _, name := range []string{"shell.js", "shell-list.js", "shell-act.js"} {

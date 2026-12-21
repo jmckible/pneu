@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `internal/control/phone.go`, `pair.js` and `web/pair.test.js`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`, and the phone's compose: `compose.html`'s card, `compose.js`'s phone half, `web/compose.test.js`'s phone tests, `web/card.test.js`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `cmd/pneu/phoneqr.go`, `internal/control/phone.go`, `pair.js` and `web/pair.test.js`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`, and the phone's compose: `compose.html`'s card, `compose.js`'s phone half, `web/compose.test.js`'s phone tests, `web/card.test.js`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -74,7 +74,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   GET and HEAD, `Identify`, then the `__Host-pneu-phone` cookie (Secure,
   HttpOnly, SameSite=Strict, its SHA-256 the record's, constant time) on
   every route but the `Pairing` ones; a navigation without it gets the
-  pairing form or the one-tap page, never a redirect. What the phone's
+  pairing form, the handoff page (a paired record and a live
+  `__Host-pneu-handoff` cookie) or the one-tap page, never a redirect.
+  Every `phone.html` page links the manifest, so an icon added from any
+  of them opens the shell. What the phone's
   system reads itself when the page is added, the Home Screen icon
   (`/phone/icon.png`) and the launch images (`/phone/launch.png`, its
   query closed), are the two routes served without `Sec-Fetch-Site` or
@@ -197,9 +200,24 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   to the same mapping. Pairing's counts
   (`phone/pairing`, the daemon's own file) are written as reserved before
   a try is judged and its outcome before it is answered (an open try or
-  a pairing without counts at start is over); codes, numbers, attempts and tokens are never logged or
-  stored but as hashes, and only the token's hash crosses the control
-  socket. `phones.json` has push state's file discipline (dir 0700,
+  a pairing without counts at start is over); codes, numbers, attempts, handoff tokens and session tokens are never logged or
+  stored but as hashes, and only the session token's hash crosses the control
+  socket. Pairing by QR (docs/phone.md, "As built: pairing by QR"):
+  `add` prints the code only in the URL's fragment (and as text), which
+  `pair.js` reads in the code's alphabet alone and takes out of the
+  address, never submitting; Continue sets only the handoff cookie
+  (`__Host-`, Secure, HttpOnly, Strict, Path=/, Max-Age 600) and a 303
+  to `/phone/app/`, never the session; the one answer that sets the
+  session cookie is `POST /phone/pair/handoff` (`PhoneOnly`, `Pairing`),
+  for a handoff the daemon holds (at most four a pairing, ten minutes
+  each, in memory only), the record paired with the session the attempt
+  holds and the connection admitted as it. A handoff exchanges for the
+  same session until a request carrying that session is first seen
+  (`SessionSeen`, from the guard on every request with the session),
+  which forgets the attempt; anything else is one fixed 410. Only the
+  handoff page's script sends that form, and only when
+  `navigator.standalone === true`: against a session landing in the
+  daily browser by accident, not against script in the origin. `phones.json` has push state's file discipline (dir 0700,
   files 0600, `O_NOFOLLOW`, read strictly, generation and hash,
   `phones.lock` never replaced). Tests use `tailscaletest` (a fake
   LocalAPI and a CA), never the real tailscaled. phones.json carries
@@ -227,14 +245,16 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   are `ErrOutcomeUnknown` (an `error` line is a refusal), and the
   command says the outcome isn't known and that running it again is
   safe; with no socket answering, that pneu couldn't be reached and the
-  command reset nothing. It is not a sign-out (`remove` is). Pairing's
-  Continue, the first time it hands a session to a browser not carrying
+  command reset nothing. It is not a sign-out (`remove` is). The
+  handoff's exchange, the first time it hands a session to a browser not carrying
   it, arms the same flag through the guard (`ArmClearSite`, which the
   daemon honours only for the session the record is paired with now,
   and once while that record is live);
   an arm is held for its session alone (`TakeClearSite` gives it to
   that session only, and a generation whose record has another session
-  drops it); the 303's `GET /` takes it on its 200. No
+  drops it); the 303's `GET /phone/app/` takes it on its 200 (in a
+  fresh icon no worker answers it; over an old shell, that shell finds
+  no session and retires first). No
   pairing answer carries the header, a `Pairing` route never takes an
   arm, and the header comes only from the writer
   (docs/phone-local.md "As built: 1c").
@@ -297,10 +317,15 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   (`navigator.standalone`) with no referrer or its own origin's, reading
   nothing of its URL. Not admitted, its script draws, polices and
   registers nothing and never redirects: the document's static,
-  mail-free fallback (a line and "Open the inbox" to `/`), shown unless
-  the script marks the root `data-admitted`, is what the user taps,
-  never an automatic redirect, since the worker answered without the
-  server seeing it. The same fallback stands when the script fails. It
+  mail-free fallback, shown unless the script marks the root
+  `data-admitted`, is two blocks. In a browser tab (`navigator.standalone
+  !== true`, the script's first act: the root's `data-browser`, and
+  nothing else) it says how to add the icon, with no link; otherwise
+  (the app not admitted, a rollback, a script that failed or never ran)
+  a recovery line and "Open the inbox online" to `/`, which the user
+  taps, never an automatic redirect, since the worker answered without
+  the server seeing it. The script picks the block, not a display-mode
+  query, so a failed script leaves the recovery line. It
   reloads on a new controller only when it had one at its start, and
   only with no finger down, no write out and no sheet open. An admitted
   launch checks in after its first paint (after a frame; a page loaded
@@ -435,7 +460,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   gone or stayed (`going`: ten seconds, or a return to the front) no
   write, Erase or reload starts, but a newer tap may. `/phone/app/` is
   only ever a place to go back to: it passes `tri.fromURL`, never `tri.listURL`,
-  and is never fetched into a page. The floating controls' capsule and
+  and is never fetched into a page. An old icon (start_url `/`) goes on
+  to it: the server marks the page `data-launch` only for the phone's
+  `GET /` with no query, `Sec-Fetch-Site: none`, a navigation, the
+  session and a shell (`Page.Launch`), and `resume.js` in the head
+  replaces it with `tri.SHELL_PATH` only when marked and
+  `navigator.standalone === true`; a same-origin way to `/` is never
+  marked, so never a loop. The floating controls' capsule and
   sheets are base.html's templates (`phone-piles`, `phone-stations`),
   static in the shell, with no query and no Notifications, and no count
   in the document: Later's, from the snapshot, is written as text at run

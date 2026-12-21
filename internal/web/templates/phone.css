@@ -1,62 +1,75 @@
-/* The phone's pages: the phone's own light and dark, nothing else loaded. */
+/* The phone's pairing pages (phone.html): iOS's grounds and labels with
+   pneu's accent, as phone-tokens.css has them (these pages are served
+   without a session, so they can't link that file), the system font
+   sized by the phone's Text Size, and nothing else loaded. */
 :root {
   color-scheme: light dark;
-  --bg: #fbfaf7;
-  --fg: #1d1c1a;
-  --muted: #6b6862;
-  --line: #d9d6cf;
-  --accent: #2f5d8a;
+  --bg: #f2f2f7;
+  --fg: #000000;
+  --muted: rgb(60 60 67 / 0.6);
+  --cell: #ffffff;
+  --sep: rgb(60 60 67 / 0.29);
+  --accent: #2a6a96;
+  --on-accent: #ffffff;
+  font: -apple-system-body;
+  font-family: -apple-system, system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #161615;
-    --fg: #ecebe7;
-    --muted: #9a978f;
-    --line: #3a3936;
-    --accent: #8fb6dc;
+    --bg: #000000;
+    --fg: #ffffff;
+    --muted: rgb(235 235 245 / 0.6);
+    --cell: #1c1c1e;
+    --sep: rgb(84 84 88 / 0.65);
+    --accent: #86aecb;
+    --on-accent: #000000;
   }
 }
 html { background: var(--bg); color: var(--fg); }
 body {
   margin: 0;
-  font: 17px/1.45 -apple-system, system-ui, sans-serif;
+  line-height: 1.29;
   -webkit-text-size-adjust: 100%;
 }
 main {
   max-width: 28rem;
   margin: 0 auto;
-  padding: max(2rem, env(safe-area-inset-top)) 1.25rem 2rem;
+  padding: max(2.5rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
 }
-h1 { font-size: 1.5rem; font-weight: 600; margin: 0 0 1.5rem; }
+h1 { font-size: clamp(31px, 2rem, 40px); line-height: 1.21; font-weight: 700; margin: 0 0 1.25rem; }
 p { margin: 0 0 1rem; }
-code { font-family: ui-monospace, monospace; font-size: 0.9em; }
-.aside, label { color: var(--muted); font-size: 0.9rem; }
+code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; }
+.aside, label { color: var(--muted); font-size: 0.8824rem; }
 .note { border-left: 3px solid var(--accent); padding-left: 0.75rem; }
 .number {
-  font: 600 2.5rem/1 ui-monospace, monospace;
+  font: 600 2.5rem/1 ui-monospace, Menlo, monospace;
   letter-spacing: 0.15em;
   margin: 1rem 0 1.5rem;
 }
 form { display: grid; gap: 0.75rem; margin: 0 0 1.5rem; }
 input {
-  font: 1.25rem ui-monospace, monospace;
+  font: max(16px, 1.25rem) ui-monospace, Menlo, monospace;
   letter-spacing: 0.1em;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: transparent;
+  padding: 0.7rem 0.9rem;
+  border: 0;
+  border-radius: 12px;
+  background: var(--cell);
   color: inherit;
   text-transform: uppercase;
 }
 button, .button {
-  display: inline-block;
+  display: block;
   font: inherit;
   font-weight: 600;
-  padding: 0.7rem 1rem;
+  padding: 0.8rem 1rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
   text-align: center;
   text-decoration: none;
 }
+/* The handoff page: its browser words unless pair.js, in the Home Screen
+   app, marks the root. */
+.in-app, :root[data-app] .in-browser { display: none; }
+:root[data-app] .in-app { display: block; }

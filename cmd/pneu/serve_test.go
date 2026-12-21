@@ -149,6 +149,10 @@ func (syncGuard) EnterCode(web.PhoneID, string) web.PairEntry   { return web.Pai
 func (syncGuard) Continue(web.PhoneID, string) web.PairContinue { return web.PairContinue{} }
 func (syncGuard) TakeClearSite(web.PhoneID) bool                { return false }
 func (syncGuard) ArmClearSite(web.PhoneID)                      {}
+func (syncGuard) SessionSeen(web.PhoneID)                       {}
+func (syncGuard) Handoff(web.PhoneID, string, bool) web.PairHandoff {
+	return web.PairHandoff{Outcome: web.HandoffGone}
+}
 
 // The daemon's OnSynced drops the account's snippets: after a sync the
 // phone's next snapshot reads that account's snippets again, and only

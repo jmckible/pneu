@@ -8,3 +8,5 @@ golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/5
 golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
 mvdan.cc/xurls/v2 v2.7.0/go.mod h1:akv1erjxsNTB7I5jkwxyniHHOE3BrSe0v5gUOVLsOPo=
 mvdan.cc/xurls/v2 v2.7.0 h1:+MC1BSRCKqQ4/sp0iVfpOnAHPgys2m7Zu7qhYBb+M7s=
+rsc.io/qr v0.2.0 h1:6vBLea5/NRMVTz8V66gipeLycZMl/+UlFmk8DvqQ6WY=
+rsc.io/qr v0.2.0/go.mod h1:IF+uZjkb9fqyeF/4tlBoynqmQxUoPfWEKh921coOuXs=

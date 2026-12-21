@@ -129,7 +129,7 @@ func TestSNIRefused(t *testing.T) {
 
 // Pairing, end to end through web's handler: the form, the code (single
 // use), the number confirmed at the terminal, the CLI's paired generation,
-// Continue's cookie, the inbox.
+// Continue's handoff, its exchange for the session, the inbox.
 func TestPairingEndToEnd(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "http1", true: "h2"}[h2], func(t *testing.T) {
@@ -208,24 +208,59 @@ func TestPairingEndToEnd(t *testing.T) {
 			if resp, _ := do(t, c, req("POST", "/phone/pair/continue", "attempt="+strings.Repeat("0", 64))); resp.StatusCode != 410 {
 				t.Fatalf("another browser's continue: %d", resp.StatusCode)
 			}
+			// The right one: a handoff, never the session, and on to the
+			// shell's path, where the gate shows the handoff page.
 			resp, _ = do(t, c, req("POST", "/phone/pair/continue", "attempt="+secret))
-			if resp.StatusCode != 303 || resp.Header.Get("Location") != "/" {
+			if resp.StatusCode != 303 || resp.Header.Get("Location") != web.PhoneShellPath {
 				t.Fatalf("continue: %d %v", resp.StatusCode, resp.Header)
 			}
-			var tok string
+			var hand string
 			for _, ck := range resp.Cookies() {
-				if ck.Name == web.PhoneCookie && ck.Secure && ck.HttpOnly && ck.SameSite == http.SameSiteStrictMode && ck.Path == "/" && ck.Domain == "" {
-					tok = ck.Value
+				if ck.Name == web.PhoneCookie {
+					t.Fatal("Continue set the session")
+				}
+				if ck.Name == web.PhoneHandoffCookie && ck.Secure && ck.HttpOnly && ck.SameSite == http.SameSiteStrictMode && ck.Path == "/" && ck.Domain == "" && ck.MaxAge == 600 {
+					hand = ck.Value
 				}
 			}
-			if SHA(tok) != conf.Session {
-				t.Fatalf("cookie %v", resp.Header.Values("Set-Cookie"))
+			if !ValidHash(hand) {
+				t.Fatalf("handoff cookie %v", resp.Header.Values("Set-Cookie"))
+			}
+			handoff := func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneHandoffCookie, Value: hand}) }
+			resp, body = do(t, c, req("GET", web.PhoneShellPath, "", nav, handoff))
+			if resp.StatusCode != 200 || !strings.Contains(body, `id="handoff"`) || resp.Header.Get("Pneu-Policy") != "phone-pair" {
+				t.Fatalf("the handoff page: %d\n%s", resp.StatusCode, body)
+			}
+			// The exchange, twice (an answer lost): the session both times.
+			var tok string
+			for range 2 {
+				resp, _ = do(t, c, req("POST", web.PhoneHandoffPath, "", handoff))
+				if resp.StatusCode != 303 || resp.Header.Get("Location") != web.PhoneShellPath {
+					t.Fatalf("handoff: %d %v", resp.StatusCode, resp.Header)
+				}
+				tok = ""
+				for _, ck := range resp.Cookies() {
+					if ck.Name == web.PhoneCookie && ck.Secure && ck.HttpOnly && ck.SameSite == http.SameSiteStrictMode && ck.Path == "/" && ck.Domain == "" {
+						tok = ck.Value
+					}
+				}
+				if SHA(tok) != conf.Session {
+					t.Fatalf("cookie %v", resp.Header.Values("Set-Cookie"))
+				}
 			}
 			cookie := func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) }
 			resp, body = do(t, c, req("GET", "/", "", nav, cookie))
 			if resp.StatusCode != 200 || resp.Header.Get("Pneu-Policy") != "phone-app" || !strings.Contains(body, `data-view="inbox"`) ||
 				!strings.Contains(body, `data-origin="https://`+hostPort+`"`) {
 				t.Fatalf("home: %d %v\n%s", resp.StatusCode, resp.Header, body)
+			}
+			// The session seen, the handoff is spent: one refusal, and no
+			// handoff page.
+			if resp, body := do(t, c, req("POST", web.PhoneHandoffPath, "", handoff)); resp.StatusCode != 410 || !strings.Contains(body, "pair again") {
+				t.Fatalf("a spent handoff: %d\n%s", resp.StatusCode, body)
+			}
+			if _, body := do(t, c, req("GET", "/", "", nav, handoff)); strings.Contains(body, `id="handoff"`) {
+				t.Fatal("a spent handoff's page")
 			}
 			// The app's assets; never the desk's theme or launch.
 			if resp, _ := do(t, c, req("GET", "/static/app.js", "", cookie)); resp.StatusCode != 200 || resp.Header.Get("Pneu-Policy") != "data" {

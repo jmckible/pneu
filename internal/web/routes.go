@@ -272,13 +272,16 @@ var Routes = []Route{
 	{Method: "POST", Pattern: "/client/retry", Local: true, ClientOnly: true, Types: jsonTypes, Cache: CacheNoStore},
 	{Method: "GET", Pattern: "/client/static/", Local: true, ClientOnly: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/javascript", "text/plain"}}},
-	// The phone listener's own (docs/phone.md, "Pairing"; phone.go): the
-	// pairing form's two posts, its stylesheet and its code field's script. The pairing form
+	// The phone listener's own (docs/phone.md, "Pairing" and "As built:
+	// pairing by QR"; phone.go): the pairing form's two posts, the
+	// handoff's exchange, their stylesheet and their script. The pairing form
 	// itself and the one-tap page are the gate's, at whatever path a
 	// navigation without a session asked for.
 	{Method: "POST", Pattern: "/phone/pair", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Cache: CacheNoStore, Handler: handler((*Server).phonePair)},
 	{Method: "POST", Pattern: "/phone/pair/continue", PhoneOnly: true, Pairing: true, Types: phonePageTypes, Location: LocLocal, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneContinue)},
+	{Method: "POST", Pattern: PhoneHandoffPath, PhoneOnly: true, Pairing: true, Types: phonePageTypes, Location: LocLocal, Cache: CacheNoStore,
+		Handler: handler((*Server).phoneHandoff)},
 	{Method: "GET", Pattern: "/phone/pair.css", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Cache: CacheNoStore,
 		Handler: handler((*Server).phoneCSS)},
 	{Method: "GET", Pattern: "/phone/pair.js", PhoneOnly: true, Pairing: true, Types: map[Policy][]string{PolicyData: {"text/javascript", "text/plain"}}, Cache: CacheNoStore,

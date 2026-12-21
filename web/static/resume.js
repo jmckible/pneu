@@ -128,7 +128,29 @@
     return ask;
   }
 
-  var api = { create: create, syncer: syncer };
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  else (root.Pneu = root.Pneu || {}).resume = api;
+  // oldIcon reports whether a load is an old Home Screen icon's launch:
+  // an icon added before the shell, whose start page is / (docs/phone.md,
+  // "As built: pairing by QR"). The server marks the page (data-launch on
+  // the root) only for a GET of / that the user started (Sec-Fetch-Site
+  // none) with the session, and only the Home Screen app is
+  // navigator.standalone, so a tab, a link followed and the shell's own
+  // way back to / (same-origin) are never marked: no loop, and the online
+  // list stays a tap away from the shell.
+  function oldIcon(marked, standalone) { return marked === true && standalone === true; }
+
+  var api = { create: create, syncer: syncer, oldIcon: oldIcon };
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+    return;
+  }
+  (root.Pneu = root.Pneu || {}).resume = api;
+  // This runs in the head (after triage.js, which names the shell's
+  // path), before the body is parsed and before any handler is on the
+  // page, so no finger is on it: the launch replaces itself with the
+  // shell's.
+  var el = root.document && root.document.documentElement;
+  var tri = root.Pneu.triage;
+  if (el && tri && oldIcon(el.hasAttribute('data-launch'), root.navigator && root.navigator.standalone)) {
+    root.location.replace(tri.SHELL_PATH);
+  }
 })(this);

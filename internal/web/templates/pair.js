@@ -1,10 +1,26 @@
-// pair.js: the pairing form's code field (phone.html). It shows what is
-// typed in `pneu phone add`'s spelling, ABCD-EFGH, so the phone's
-// keyboard never has to reach for the dash. The server reads the code with
-// or without it (phone.NormalizeCode), so this only shapes the field: a
-// page without it pairs the same.
+// pair.js: the pairing pages' one script (phone.html; docs/phone.md, "As
+// built: pairing by QR").
 //
-// format is the pure half and runs under node (web/pair.test.js).
+// The code field shows what is typed in `pneu phone add`'s spelling,
+// ABCD-EFGH, so the phone's keyboard never has to reach for the dash. The
+// server reads the code with or without it (phone.NormalizeCode), so this
+// only shapes the field: a page without it pairs the same.
+//
+// A code in the address's fragment (the QR code's URL, .../#ABCD-EFGH)
+// fills the field, if it is a code in the code's own alphabet; anything
+// else is ignored. Either way the fragment leaves the address
+// (history.replaceState), so the code isn't kept in history. The fragment
+// never reaches the server. Nothing is submitted: the user taps Pair.
+//
+// The handoff page (#handoff) finishes pairing only in the Home Screen
+// app (navigator.standalone): there it shows its in-app words and sends
+// the handoff's form, once; its button is there for an answer that never
+// came. In a browser tab it does nothing, so a session never lands in the
+// daily browser by accident. That is against accident, not an attacker:
+// anything that can run script here could send the form itself.
+//
+// format and fromHash are the pure half and run under node
+// (web/pair.test.js).
 (function (root) {
   'use strict';
 
@@ -26,20 +42,48 @@
     return { value: out, caret: before > 4 ? before + 1 : before };
   }
 
-  var api = { format: format };
+  // CODE is a code as pneu phone add makes it (phone.codeAlphabet: no 0,
+  // 1, I or O), with or without its dash, in either case.
+  var CODE = /^[2-9A-HJ-NP-Z]{4}-?[2-9A-HJ-NP-Z]{4}$/;
+
+  // fromHash is the code a location.hash carries, as the field shows it,
+  // or '' for anything else.
+  function fromHash(hash) {
+    if (typeof hash !== 'string' || hash.charAt(0) !== '#' || hash.length > 16) return '';
+    var v = hash.slice(1).toUpperCase();
+    if (!CODE.test(v)) return '';
+    return format(v, v.length).value;
+  }
+
+  var api = { format: format, fromHash: fromHash };
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
     return;
   }
 
-  var field = root.document.getElementById('code');
-  if (!field) return;
-  field.addEventListener('input', function () {
-    var atEnd = field.selectionEnd === field.value.length;
-    var f = format(field.value, field.selectionEnd);
-    if (f.value === field.value) return;
-    field.value = f.value;
-    var at = atEnd ? f.value.length : f.caret;
-    field.setSelectionRange(at, at);
-  });
+  var doc = root.document;
+  var field = doc.getElementById('code');
+  if (root.location.hash) {
+    var code = fromHash(root.location.hash);
+    try {
+      root.history.replaceState(root.history.state, '', root.location.pathname + root.location.search);
+    } catch (e) {}
+    if (field && code) field.value = code;
+  }
+  if (field) {
+    field.addEventListener('input', function () {
+      var atEnd = field.selectionEnd === field.value.length;
+      var f = format(field.value, field.selectionEnd);
+      if (f.value === field.value) return;
+      field.value = f.value;
+      var at = atEnd ? f.value.length : f.caret;
+      field.setSelectionRange(at, at);
+    });
+  }
+
+  var handoff = doc.getElementById('handoff');
+  if (handoff && root.navigator.standalone === true) {
+    doc.documentElement.setAttribute('data-app', '');
+    handoff.submit();
+  }
 })(this);

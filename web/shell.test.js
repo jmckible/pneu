@@ -734,6 +734,7 @@ const ROOT_ATTRS = {
   'data-scrolled': (v) => v === '',
   'data-mark': (v) => ['loop', 'big', 'new', 'done', 'draw'].includes(v),
   'data-pull': (v) => v === '',
+  'data-browser': (v) => v === '',
 };
 
 // The copy's database as IndexedDB runs one, shared by the documents of
@@ -1880,9 +1881,11 @@ test('a launch not admitted touches nothing', async () => {
     L.frame();
     await flush();
     // attn.js's own blur listener is there on any document that loads it.
+    // Not the app: the one mark that picks the fallback's words for a tab.
+    const tab = over.standalone !== true && !('referrer' in over);
     assert.deepEqual([L.fetches, L.frames, L.sw, L.moves, L.idbOpens, [...L.attrs.keys()], L.line.textContent, Object.keys(L.docOn), Object.keys(L.winOn), st.log,
       L.created, L.shown('list'), L.streams, L.byId.rows.on],
-      [[], [], [], [], 0, [], '', [], ['blur'], [], [], false, [], {}], name);
+      [[], [], [], [], 0, tab ? ['data-browser'] : [], '', [], ['blur'], [], [], false, [], {}], name);
   }
   // Its own origin's referrer is admitted.
   const st = phone({ referrer: ORIGIN + '/' });

@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	phoneHost   = "host.tailnet-example.ts.net:7321"
-	phoneOrigin = "https://" + phoneHost
-	phoneToken  = "5d0b9a3c7e1f2a4b6c8d0e2f4a6b8c0d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b"
+	phoneHandoffToken = "7a6b5c4d3e2f10f9e8d7c6b5a49382716a5b4c3d2e1f0f1e2d3c4b5a69788796"
+	phoneHost         = "host.tailnet-example.ts.net:7321"
+	phoneOrigin       = "https://" + phoneHost
+	phoneToken        = "5d0b9a3c7e1f2a4b6c8d0e2f4a6b8c0d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b"
 )
 
 func hashHex(s string) string {
@@ -35,6 +36,9 @@ type fakePhone struct {
 	ok         bool
 	entry      PairEntry
 	cont       PairContinue
+	hand       PairHandoff // what an exchange answers; a check, Live for a Set
+	handoffs   []string    // each token asked about, "check " or "take " first
+	seen       atomic.Int32
 	codes      []string
 	attempts   []string
 	identifies atomic.Int32
@@ -69,6 +73,20 @@ func (f *fakePhone) Continue(id PhoneID, attempt string) PairContinue {
 	f.attempts = append(f.attempts, attempt)
 	return f.cont
 }
+func (f *fakePhone) Handoff(id PhoneID, token string, exchange bool) PairHandoff {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !exchange {
+		f.handoffs = append(f.handoffs, "check "+token)
+		if f.hand.Outcome == HandoffSet {
+			return PairHandoff{Outcome: HandoffLive}
+		}
+		return PairHandoff{Outcome: f.hand.Outcome}
+	}
+	f.handoffs = append(f.handoffs, "take "+token)
+	return f.hand
+}
+func (f *fakePhone) SessionSeen(PhoneID)        { f.seen.Add(1) }
 func (f *fakePhone) TakeClearSite(PhoneID) bool { return f.clear.CompareAndSwap(true, false) }
 func (f *fakePhone) ArmClearSite(PhoneID) {
 	f.arms.Add(1)
@@ -157,7 +175,7 @@ var (
 		"POST /outbox/{draft}", "GET /outbox/{draft}", "POST /outbox/{draft}/discard", "GET /outbox/{draft}/{id}", "GET /addresses",
 		"POST /attention", "GET /attention/{account}/{msgid}", "POST /attention/rule",
 		"POST /accounts/{account}/pull",
-		"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
+		"POST /phone/pair", "POST /phone/pair/continue", "POST /phone/pair/handoff", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
 		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
 		"GET /phone/checkin", "GET /phone/snapshot",
@@ -202,7 +220,7 @@ func TestListenerRoutes(t *testing.T) {
 			t.Errorf("%s %s: on the phone and %+v", rt.Method, rt.Pattern, rt)
 		}
 	}
-	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
+	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "POST /phone/pair/handoff", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
 		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
 		"GET /phone/checkin", "GET /phone/snapshot"}) {
@@ -412,7 +430,8 @@ func TestPhonePairing(t *testing.T) {
 		w := doPhone(h, "GET", p, "", navigate)
 		body := w.Body.String()
 		if w.Code != 200 || !strings.Contains(body, `action="/phone/pair"`) ||
-			strings.Count(body, "<script") != 1 || !strings.Contains(body, `<script src="/phone/pair.js"></script>`) ||
+			strings.Count(body, "<script") != 1 || !strings.Contains(body, `<script src="/phone/pair.js" defer></script>`) ||
+			!strings.Contains(body, `<link rel="manifest" href="/phone/app/app.webmanifest">`) ||
 			!maps.Equal(pinned(w.Header()), wantHeaders(PolicyPhonePair, CacheNoStore)) {
 			t.Fatalf("%s: %d %v\n%s", p, w.Code, w.Header(), body)
 		}
@@ -464,14 +483,15 @@ func TestPhonePairing(t *testing.T) {
 	if w := doPhone(h, "POST", "/phone/pair/continue", "attempt=x"); w.Code != http.StatusGone || w.Header().Get("Set-Cookie") != "" {
 		t.Fatalf("gone: %d", w.Code)
 	}
-	// Confirmed: the cookie, exactly, and home.
-	f.cont = PairContinue{Outcome: ContinueSet, Token: phoneToken}
+	// Confirmed: the handoff cookie, exactly, never the session, and on to
+	// the shell's path.
+	f.cont = PairContinue{Outcome: ContinueSet, Handoff: phoneHandoffToken}
 	w = doPhone(h, "POST", "/phone/pair/continue", "attempt=att-secret")
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath || f.arms.Load() != 0 {
 		t.Fatalf("continue: %d %v", w.Code, w.Header())
 	}
 	cs := w.Header().Values("Set-Cookie")
-	if len(cs) != 1 || cs[0] != PhoneCookie+"="+phoneToken+"; Path=/; Max-Age=34560000; HttpOnly; Secure; SameSite=Strict" {
+	if len(cs) != 1 || cs[0] != PhoneHandoffCookie+"="+phoneHandoffToken+"; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Strict" {
 		t.Fatalf("cookie %q", cs)
 	}
 	c, err := http.ParseSetCookie(cs[0])
@@ -480,6 +500,158 @@ func TestPhonePairing(t *testing.T) {
 	}
 	if got := f.attempts[len(f.attempts)-1]; got != "att-secret" {
 		t.Fatalf("attempt handed over %q", got)
+	}
+}
+
+func withHandoff(v string) func(*http.Request) {
+	return func(r *http.Request) { r.AddCookie(&http.Cookie{Name: PhoneHandoffCookie, Value: v}) }
+}
+
+// The handoff (docs/phone.md, "As built: pairing by QR"): a navigation
+// without the session but with a live handoff gets the handoff page,
+// which links the manifest; its form, the one way the session is set,
+// answers a live handoff with the session cookie, the handoff cookie
+// expired and a 303 to the shell, and anything else with one fixed
+// refusal. A session in hand gets the 303 alone.
+func TestPhoneHandoff(t *testing.T) {
+	s := phoneServer(t)
+	f := pairedPhone()
+	h := s.PhoneHandler(f)
+	f.hand = PairHandoff{Outcome: HandoffSet, Token: phoneToken}
+
+	// The gate: the handoff page for a live handoff, at any page path.
+	for _, p := range []string{"/", PhoneShellPath, "/t/a/b"} {
+		w := doPhone(h, "GET", p, "", navigate, withHandoff(phoneHandoffToken))
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, `<form id="handoff" method="post" action="/phone/pair/handoff">`) ||
+			!strings.Contains(body, "Tap Share, then Add to Home Screen, and open pneu from the new icon.") ||
+			!strings.Contains(body, `<link rel="manifest" href="/phone/app/app.webmanifest">`) || strings.Contains(body, "Safari") ||
+			!maps.Equal(pinned(w.Header()), wantHeaders(PolicyPhonePair, CacheNoStore)) || len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("%s: %d %v\n%s", p, w.Code, w.Header(), body)
+		}
+	}
+	// Not live, malformed or none: the one-tap page. A malformed cookie
+	// never reaches the guard.
+	f.handoffs = nil
+	for name, mods := range map[string][]func(*http.Request){
+		"none":      {navigate},
+		"malformed": {navigate, withHandoff("ABC"), withHandoff(strings.ToUpper(phoneHandoffToken))},
+	} {
+		if w := doPhone(h, "GET", "/", "", mods...); w.Code != 200 || strings.Contains(w.Body.String(), `id="handoff"`) || !strings.Contains(w.Body.String(), "Continue to pneu") {
+			t.Errorf("%s: %d\n%s", name, w.Code, w.Body)
+		}
+	}
+	if len(f.handoffs) != 0 {
+		t.Fatalf("asked about %q", f.handoffs)
+	}
+	f.hand = PairHandoff{Outcome: HandoffGone}
+	if w := doPhone(h, "GET", "/", "", navigate, withHandoff(phoneHandoffToken)); strings.Contains(w.Body.String(), `id="handoff"`) {
+		t.Fatal("a gone handoff's page")
+	}
+
+	// The exchange.
+	f.hand = PairHandoff{Outcome: HandoffSet, Token: phoneToken}
+	f.handoffs = nil
+	w := doPhone(h, "POST", PhoneHandoffPath, "", withHandoff(phoneHandoffToken))
+	cs := w.Header().Values("Set-Cookie")
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath || len(cs) != 2 ||
+		cs[0] != PhoneCookie+"="+phoneToken+"; Path=/; Max-Age=34560000; HttpOnly; Secure; SameSite=Strict" ||
+		cs[1] != PhoneHandoffCookie+"=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict" || f.arms.Load() != 1 {
+		t.Fatalf("exchange: %d %v, %d arms", w.Code, w.Header(), f.arms.Load())
+	}
+	if !slices.Equal(f.handoffs, []string{"take " + phoneHandoffToken}) {
+		t.Fatalf("asked %q", f.handoffs)
+	}
+	// With the session already: the 303, the handoff expired, no session
+	// set and nothing armed.
+	w = doPhone(h, "POST", PhoneHandoffPath, "", withHandoff(phoneHandoffToken), withSession)
+	cs = w.Header().Values("Set-Cookie")
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath || len(cs) != 1 || !strings.HasPrefix(cs[0], PhoneHandoffCookie+"=;") || f.arms.Load() != 1 {
+		t.Fatalf("with a session: %d %v", w.Code, w.Header())
+	}
+	// Spent, expired, unknown or another record's: one refusal, the
+	// handoff expired, no session.
+	f.hand = PairHandoff{Outcome: HandoffGone}
+	for name, mods := range map[string][]func(*http.Request){
+		"gone":      {withHandoff(phoneHandoffToken)},
+		"none":      nil,
+		"malformed": {withHandoff("x")},
+	} {
+		w := doPhone(h, "POST", PhoneHandoffPath, "", mods...)
+		cs := w.Header().Values("Set-Cookie")
+		if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "pair again") || len(cs) != 1 || !strings.HasPrefix(cs[0], PhoneHandoffCookie+"=;") {
+			t.Errorf("%s: %d %v\n%s", name, w.Code, w.Header(), w.Body)
+		}
+	}
+	// A form with fields is no handoff's.
+	f.hand = PairHandoff{Outcome: HandoffSet, Token: phoneToken}
+	if w := doPhone(h, "POST", PhoneHandoffPath, "x=1", withHandoff(phoneHandoffToken)); w.Code != http.StatusBadRequest || len(w.Header().Values("Set-Cookie")) != 0 {
+		t.Fatalf("a form with a field: %d %v", w.Code, w.Header())
+	}
+	// A pairing phone's Continue and handoff never set the session.
+	g := pairingPhone()
+	g.hand = PairHandoff{Outcome: HandoffGone}
+	if w := doPhone(s.PhoneHandler(g), "POST", PhoneHandoffPath, "", withHandoff(phoneHandoffToken)); w.Code != http.StatusGone {
+		t.Fatalf("pairing: %d", w.Code)
+	}
+}
+
+// Every request with the session tells the guard it was seen, Pairing
+// routes included; one without it never does.
+func TestPhoneSessionSeen(t *testing.T) {
+	s := phoneServer(t)
+	f := pairedPhone()
+	h := s.PhoneHandler(f)
+	doPhone(h, "GET", PhoneCheckinPath, "", withSession)
+	doPhone(h, "GET", "/", "", withSession, navigate)
+	if n := f.seen.Load(); n != 2 {
+		t.Fatalf("%d seen", n)
+	}
+	doPhone(h, "GET", PhoneCheckinPath, "")
+	doPhone(h, "GET", "/", "", navigate)
+	doPhone(h, "GET", "/", "", withPhoneCookie(strings.Repeat("0", 64)), navigate)
+	if n := f.seen.Load(); n != 2 {
+		t.Fatalf("%d seen without the session", n)
+	}
+}
+
+// Every phone.html page links the manifest, so an icon added from any of
+// them opens the shell.
+func TestPhonePagesLinkManifest(t *testing.T) {
+	s := phoneServer(t)
+	for _, k := range []phonePage{{Kind: "pair"}, {Kind: "number", Number: "123456", Attempt: "a"}, {Kind: "handoff"}, {Kind: "tap", Href: "/"}, {Kind: "message", Message: "m"}} {
+		w := httptest.NewRecorder()
+		s.renderPhone(w, 200, k)
+		if !strings.Contains(w.Body.String(), `<link rel="manifest" href="/phone/app/app.webmanifest">`) || strings.Contains(w.Body.String(), "Safari") {
+			t.Errorf("%s:\n%s", k.Kind, w.Body)
+		}
+	}
+}
+
+// The phone's GET of / that the user started, with the session, is marked
+// for resume.js's old-icon forward; a same-origin navigation, another
+// page, a query and the desk never are.
+func TestPhoneOldIconMark(t *testing.T) {
+	s := phoneServer(t)
+	h := s.PhoneHandler(pairedPhone())
+	same := []func(*http.Request){withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document")}
+	for _, c := range []struct {
+		target string
+		mods   []func(*http.Request)
+		want   bool
+	}{
+		{"/", []func(*http.Request){withSession, navigate}, true},
+		{"/", same, false},
+		{"/?x=1", []func(*http.Request){withSession, navigate}, false},
+		{"/later", []func(*http.Request){withSession, navigate}, false},
+	} {
+		w := doPhone(h, "GET", c.target, "", c.mods...)
+		if got := strings.Contains(w.Body.String(), "<html lang=\"en\" data-phone data-launch>"); w.Code != 200 || got != c.want {
+			t.Errorf("%s %v: %d, marked %v", c.target, c.want, w.Code, got)
+		}
+	}
+	if _, body := get(t, s, "/"); strings.Contains(body, "data-launch") {
+		t.Error("the desk's / is marked")
 	}
 }
 

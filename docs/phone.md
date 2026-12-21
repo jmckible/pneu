@@ -178,6 +178,11 @@ is what keeps `Strict` meaning something.
 
 ## Pairing (P5)
 
+(Steps 4, 5, 6 and 8 as first built. Since 2026-12-21 `add` prints a QR
+code, the phone pairs in the browser it opens, and Continue sets a
+handoff, not the session: "As built: pairing by QR" below is the
+contract.)
+
 Modelled on `peers.json`: only the CLI writes the file, the daemon
 acknowledges. A code proves possession of the code and nothing about which
 browser typed it: another app on the phone is the same node and can send
@@ -3172,3 +3177,171 @@ On the device, once the server runs this build:
    that shows the wrong scheme, or a stretched or offset mark, means iOS
    didn't match that link's media. A plain blank screen means it read
    no image: check the phone's model against the table.
+
+## As built: pairing by QR
+
+2026-12-21. The owner re-paired his iPhone and it went badly: `add`
+printed the bare origin, but only the shell's page linked the manifest,
+so an icon added from the origin opened the online list for good; he
+typed the code in the browser, so the browser got the session (iOS seeds
+a new icon's cookies from the browser's, docs/phone-local.md "The
+design", and "pairing stays in the app" was never enforced); Continue's
+303 went to `/`; and the shell's page in a browser said "The inbox opens
+from the server", which read as broken. His rulings: a QR code carrying
+the code, nothing typed on the phone but a tap; the six-digit number
+stays at the terminal; a dependency where one is apt.
+
+**The flow.**
+
+1. `pneu phone add <name>` prints, once the daemon holds the pairing, a
+   QR code of `https://<name>:<port>/#<code>` (the code in the fragment,
+   which a browser never sends: not to the server, a log or a Referer),
+   the URL as text, "Then type the number the phone shows here", and the
+   bare origin with the code as text for a phone that can't scan; then
+   that pneu holds the pairing in memory until the phone opens pneu from
+   its new icon, so a restart before then means remove and add again.
+   The QR code is `rsc.io/qr` (level L, byte mode, mask 0), drawn by
+   `cmd/pneu/phoneqr.go` in half blocks, two module rows a line, the
+   four-module quiet zone included, black on white as 256-colour cube
+   indexes 16 and 231 (no theme recolours them), so it reads in a dark
+   terminal and a light one. `TestQRText` reads the drawing back,
+   checks the format bits' BCH code and the quiet zone, decodes the data
+   modules, and has `zbarimg` read it too when it is installed (a reader
+   that shares nothing with the encoder); `TestPairingWords` decodes the
+   code `add` printed.
+2. **The pairing page** is the gate's for a record being paired, at any
+   path, in any browser or the app, and every `phone.html` page links the
+   manifest now (start_url `/phone/app/`, scope the origin), so an icon
+   added from any of them opens the shell. `pair.js` reads a code from
+   `location.hash` only if it is one in the code's alphabet
+   (`fromHash`, either case, the dash optional), fills `#code`, and takes
+   the fragment out of the address with `history.replaceState` whatever
+   it held. Nothing is submitted: the user checks the code against the
+   terminal's and taps Pair.
+3. **Continue sets no session.** `POST /phone/pair/continue`, once the
+   terminal has confirmed the number and that generation is live
+   (`ContinueSet`), sets `__Host-pneu-handoff` (Secure, HttpOnly,
+   SameSite=Strict, Path=/, Max-Age 600) to a fresh 256-bit handoff
+   token and answers 303 to `/phone/app/`. The session token is minted
+   at the code's entry and held in the daemon's attempt, as before; the
+   terminal's confirmation carries only its hash over the control
+   socket, as before; and the only answer that ever sets the session
+   cookie is the handoff's exchange. The attempt keeps the hash of each
+   handoff Continue made and when (at most four, oldest dropped: a double
+   tap makes two, and whichever answer lands last is the cookie the
+   browser keeps). A request that already carries the session gets the
+   303 alone.
+4. **The handoff page.** A navigation with no session but a live handoff
+   cookie (`Handoff(id, token, false)`: one of the pairing's, within its
+   ten minutes, the record paired with the session the attempt holds,
+   the connection admitted as that record) gets the handoff page: "This
+   phone is paired. Tap Share, then Add to Home Screen, and open pneu
+   from the new icon." Its form posts to `/phone/pair/handoff`, and
+   `pair.js` sends it, once, only when `navigator.standalone === true`
+   (the Home Screen app), first marking the root `data-app`, which
+   swaps the words for "Opening pneu…" and an Open pneu button (for an
+   answer that never came, or a page restored from the back-forward
+   cache). In a browser tab it does nothing. That check is against
+   accident, a session left in the daily browser, not an attacker:
+   anything that can run script in the origin can send the form. A dead
+   handoff cookie gets the gate's one-tap page as before.
+5. **The exchange,** `POST /phone/pair/handoff` (`PhoneOnly`, `Pairing`,
+   `phone-pair`, `LocLocal`, `no-store`; same-origin and the listener's
+   Origin like every phone POST; no session needed, an empty form):
+   for a handoff cookie the daemon finds live, it sets the session
+   cookie, expires the handoff cookie and answers 303 to `/phone/app/`.
+   With the session already: the handoff expired and the 303 alone.
+   Anything else (spent, expired, unknown, another record's, a malformed
+   cookie, none) is one fixed 410 that says to pair again, with the
+   handoff cookie expired. **A lost answer:** a handoff stays good, and
+   gives the same session, until a request carrying that session is
+   first seen (`SessionSeen`, called by the guard for every request
+   with the session, Pairing routes included), which ends the pairing:
+   the daemon forgets the attempt, and its handoffs are spent. So an
+   app whose answer was lost (no cookie set) asks again from its icon,
+   and once the app is in, a browser still holding a copy of the handoff
+   cookie can't exchange it. Ten minutes bound it either way.
+   A removal or re-pairing of the record drops the attempt (as before);
+   a wake ends it (as every pairing in progress); a restart loses it.
+   Each answers the refusal, and the record is paired with a session no
+   one holds: `pneu phone remove`, then `add`.
+6. **The clean start moves with the session** (docs/phone-local.md "As
+   built: 1c"): the exchange, the first time it hands the session to a
+   browser not carrying it, arms `Clear-Site-Data` through
+   `ArmClearSite` (once while the record is live, as before); the 303's
+   `GET /phone/app/` carries the new session and takes it on its 200. In
+   a fresh icon there is no worker, so that GET reaches the server. An
+   icon re-paired over its old shell (the code typed in the app as
+   before) goes: Continue's 303 to `/phone/app/` is the old worker's to
+   answer; that shell checks in, finds no session (the app holds only
+   the handoff), retires (its registration, caches and mark) and goes to
+   `/`; the gate there shows the handoff page, the app sends it, and the
+   303's GET of the shell reaches the server, the worker gone, takes the
+   arm and clears the rest (localStorage, the push registration);
+   the shell then registers and records anew. `TestShellWorkerBrowser`
+   drives exactly that in both engines.
+7. **An old icon** (start_url `/`) goes on to the shell. The server marks
+   the phone's page `data-launch` only for a GET of `/` with no query
+   that the user started (`Sec-Fetch-Site: none`, a navigation) with the
+   session, when there is a shell; `resume.js`, in the head after
+   `triage.js`, replaces the page with `triage.SHELL_PATH` only when the
+   root is marked and `navigator.standalone === true`. Server and script
+   both, because neither knows enough alone: only the server sees that
+   the user started the navigation (a link, the shell's way back to `/`
+   and a retire's `location.replace('/')` are same-origin, never
+   marked, so no loop, and the online list stays reachable from the
+   shell's views, Later and Noise), and only the page knows it is the
+   Home Screen app (a tab with an old session keeps the online list).
+   It runs before the body is parsed and before any handler is on the
+   page, so never under a finger. A notification's click that opens `/`
+   from the Home Screen app goes on the same way, if iOS sends it as
+   `none`. Offline an old icon can't start at all: its start page is
+   `/`, online only; re-adding the icon is the cure.
+8. **The shell's page in a browser** (`#fallback`, not admitted) is two
+   static, mail-free blocks. `shell.js`, before anything else, marks the
+   root `data-browser` when `navigator.standalone !== true` and stops;
+   `shell.css` then shows `#in-browser`: "This phone is paired. Tap
+   Share, then Add to Home Screen, and open pneu from the new icon. You
+   can close this tab." with no link. Otherwise, in the app not admitted
+   (a referrer from elsewhere, a rollback, a script that failed or never
+   loaded) `#in-app` stands: "pneu couldn't start. Close it and open it
+   again, or open the inbox online." with the link to `/`. The script
+   chooses, not `@media (display-mode: standalone)`: that WebKit honours
+   it for a Home Screen app is unmeasured here, the rig's WebKitGTK says
+   `browser` always, and a script that failed must leave the recovery
+   line, which only a default of `#in-app` gives.
+9. **Words.** Every page names no browser ("this browser", "Tap Share,
+   then Add to Home Screen": Safari and Chrome on iOS both have it); the
+   owner's default browser is Chrome. The pairing pages are drawn in the
+   phone's look (iOS's grounds, labels, type and pneu's accent, mirrored
+   in `pair.css` from `phone-tokens.css`, which a page without a session
+   can't link). The owner rewords later.
+
+**Unmeasured.** That iOS seeds an icon added from Chrome (or any browser
+but Safari) with that browser's cookies: measured from Safari only
+(docs/phone-local.md, "The design"). If an icon starts without the
+handoff cookie, it shows the one-tap page. The way round is pairing in
+the app, which still works: `pneu phone remove`, `add` again, scan, and
+on the pairing page tap Share, Add to Home Screen before Pair; open the
+new icon (a pairing page too, the fragment left behind), type the code
+there, and the handoff page then finishes in place.
+
+**Checked, and how.** `TestHandoff` (internal/phone) runs the daemon's
+states: fresh, a lost answer (two exchanges, one session), spent once
+seen and not by another session, two presses each good and the oldest
+past four gone, expired at ten minutes on the wall clock, unknown,
+malformed and another record's, after a removal, a re-pairing, a wake
+and a restart. `TestPairingEndToEnd` goes through the listener: Continue
+sets only the handoff, the gate's handoff page, two exchanges, the inbox,
+then a spent handoff refused. `TestPhoneHandoff`, `TestPhoneSessionSeen`,
+`TestPhonePagesLinkManifest`, `TestPhoneShellGate`, `TestPhoneOldIconMark`
+and `TestPairingArmsClearSite` (internal/web) hold the handlers; the
+route is in `TestListenerRoutes`, and `TestPhonePostOrigin` and
+`TestPhoneSessionRoutes` sweep it. `web/pair.test.js` runs `fromHash`
+and the script in a `vm` (the fragment filled and taken out of the
+address; the handoff sent only as the app, once); `web/resume.test.js`
+runs `oldIcon`; `web/shell.test.js` holds the one mark a tab gets.
+`TestShellWorkerBrowser` (Chromium and WebKitGTK) adds an old icon's
+launch going on to the shell while a tab and the shell's way back stay on
+`/`, the fallback's block for a tab and for the app, and the re-pairing
+over an old shell above.

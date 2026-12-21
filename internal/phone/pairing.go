@@ -46,16 +46,35 @@ type tries struct {
 
 // attempt is what a right code made, in memory only: the number the phone
 // shows, the hash of the secret its Continue form carries, and the
-// session token Continue sets once the terminal has confirmed the number.
-// A restart loses it, and with it the pairing.
+// session token, which only the handoff's exchange hands over, once the
+// terminal has confirmed the number (docs/phone.md, "As built: pairing by
+// QR"). A restart loses it, and with it the pairing. It is forgotten once
+// a request carries its session (SessionSeen): the pairing is done.
 type attempt struct {
-	code    string // the record's code hash
-	number  string
-	secret  string // SHA of the form's secret
-	token   string
-	made    time.Time
-	confirm bool
+	code     string // the record's code hash
+	number   string
+	secret   string // SHA of the form's secret
+	token    string
+	made     time.Time
+	confirm  bool
+	handoffs []handoff // Continue's, oldest first, at most maxHandoffs
 }
+
+// handoff is one Continue's handoff: the hash of the token its cookie
+// carries, and when it was made. It is good for HandoffTTL, and until the
+// session it hands over is first seen.
+type handoff struct {
+	hash string
+	made time.Time
+}
+
+// HandoffTTL is a handoff's life: its cookie's Max-Age (web.PhoneHandoffAge).
+const HandoffTTL = 10 * time.Minute
+
+// maxHandoffs bounds a pairing's handoffs: a double tap on Continue makes
+// two, and whichever answer lands last is the cookie the browser keeps, so
+// each stays good.
+const maxHandoffs = 4
 
 // loadTries reads the pairing file at start. A file that can't be read or
 // parsed counts as none, so every pairing in progress is over (Start's
@@ -353,9 +372,10 @@ func (s *Server) confirm(name, number string) (control.Confirmed, error) {
 	return control.Confirmed{Session: SHA(a.token)}, nil
 }
 
-// Continue is the number page's button: the token, for the browser that
-// holds the attempt's secret, once the record is paired with that
-// token's hash and the connection was admitted as that record.
+// Continue is the number page's button: a handoff, for the browser that
+// holds the attempt's secret, once the record is paired with the
+// session token's hash and the connection was admitted as that record.
+// Never the session itself: only Handoff's exchange hands that over.
 func (s *Server) Continue(id web.PhoneID, secret string) web.PairContinue {
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
@@ -370,10 +390,66 @@ func (s *Server) Continue(id web.PhoneID, secret string) web.PairContinue {
 	case rec.State == Pairing && rec.Code == a.code && !id.Paired && id.Pairing == a.code:
 		return web.PairContinue{Outcome: web.ContinueWaiting, Number: a.number}
 	case rec.State == Paired && a.confirm && id.Paired && equalHex(rec.Session, SHA(a.token)) && equalHex(id.Session, rec.Session):
-		log.Printf("phone %s: paired; session set", id.Name)
-		return web.PairContinue{Outcome: web.ContinueSet, Token: a.token}
+		token := randHex(32)
+		a.handoffs = append(a.handoffs, handoff{hash: SHA(token), made: s.now()})
+		if len(a.handoffs) > maxHandoffs {
+			a.handoffs = a.handoffs[len(a.handoffs)-maxHandoffs:]
+		}
+		log.Printf("phone %s: paired; handing off to the Home Screen app", id.Name)
+		return web.PairContinue{Outcome: web.ContinueSet, Handoff: token}
 	}
 	return web.PairContinue{Outcome: web.ContinueGone}
+}
+
+// Handoff checks a handoff cookie's token for id (docs/phone.md, "As
+// built: pairing by QR"): HandoffLive while it is one of this pairing's,
+// within its ten minutes, the record id was admitted as paired with the
+// session it holds, and that session not yet seen; exchanged, the session
+// token, as often as asked until then, so an answer lost on the way (the
+// cookie never set) leaves the app a way in. Anything else, a spent,
+// expired, unknown or another record's handoff, is HandoffGone.
+func (s *Server) Handoff(id web.PhoneID, token string, exchange bool) web.PairHandoff {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	a := s.attempts[id.Name]
+	if a == nil || !a.confirm || !ValidHash(token) || !id.Paired {
+		return web.PairHandoff{Outcome: web.HandoffGone}
+	}
+	rec, found := s.recordNamed(id.Name)
+	session := SHA(a.token)
+	if !found || rec.State != Paired || rec.Node != id.Node || !equalHex(rec.Session, session) || !equalHex(id.Session, session) {
+		return web.PairHandoff{Outcome: web.HandoffGone}
+	}
+	h, now := SHA(token), s.now()
+	live := false
+	for _, m := range a.handoffs {
+		if equalHex(m.hash, h) && now.Before(m.made.Add(HandoffTTL)) {
+			live = true
+		}
+	}
+	switch {
+	case !live:
+		return web.PairHandoff{Outcome: web.HandoffGone}
+	case !exchange:
+		return web.PairHandoff{Outcome: web.HandoffLive}
+	}
+	log.Printf("phone %s: the handoff gave the Home Screen app its session", id.Name)
+	return web.PairHandoff{Outcome: web.HandoffSet, Token: a.token}
+}
+
+// SessionSeen is a request carrying id's session: if a pairing's attempt
+// still holds that session, the app has it, so the pairing is done and its
+// handoffs are spent. Cheap when there is none.
+func (s *Server) SessionSeen(id web.PhoneID) {
+	if !id.Paired {
+		return
+	}
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	if a := s.attempts[id.Name]; a != nil && a.confirm && equalHex(SHA(a.token), id.Session) {
+		delete(s.attempts, id.Name)
+		log.Printf("phone %s: its session is in use; the pairing is done", id.Name)
+	}
 }
 
 // endPairings ends every pairing in progress (Woke): its counts marked

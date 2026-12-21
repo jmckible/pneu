@@ -238,11 +238,11 @@ func TestShellNumber(t *testing.T) {
 	}
 }
 
-// Pairing's Continue arms Clear-Site-Data the first time it hands the
-// session to a browser that doesn't carry it, and the 303's GET / takes
-// it; a repeat carries the cookie the first set and arms nothing, so it
-// never clears what the new pairing made since. No answer of pairing
-// carries the header itself.
+// The handoff arms Clear-Site-Data the first time it hands the session
+// to a browser that doesn't carry it, and the 303's GET of the shell
+// takes it; Continue arms nothing, and a repeat carries the cookie the
+// first set and arms nothing, so it never clears what the new pairing
+// made since. No answer of pairing carries the header itself.
 func TestPairingArmsClearSite(t *testing.T) {
 	s := phoneServer(t)
 	f := pairedPhone()
@@ -254,37 +254,38 @@ func TestPairingArmsClearSite(t *testing.T) {
 	}{
 		"waiting":  {PairContinue{Outcome: ContinueWaiting, Number: "482913"}, "attempt=a", http.StatusConflict},
 		"gone":     {PairContinue{Outcome: ContinueGone}, "attempt=a", http.StatusGone},
-		"bad form": {PairContinue{Outcome: ContinueSet, Token: phoneToken}, "attempt=a&attempt=b", http.StatusBadRequest},
+		"bad form": {PairContinue{Outcome: ContinueSet, Handoff: phoneHandoffToken}, "attempt=a&attempt=b", http.StatusBadRequest},
+		"set":      {PairContinue{Outcome: ContinueSet, Handoff: phoneHandoffToken}, "attempt=a", http.StatusSeeOther},
 	} {
 		f.cont = c.cont
 		if w := doPhone(h, "POST", "/phone/pair/continue", c.body); w.Code != c.code || w.Header().Get("Clear-Site-Data") != "" || f.arms.Load() != 0 {
 			t.Errorf("%s: %d %v, %d arms", name, w.Code, w.Header(), f.arms.Load())
 		}
 	}
-	f.cont = PairContinue{Outcome: ContinueSet, Token: phoneToken}
-	cont := func(mods ...func(*http.Request)) {
+	f.hand = PairHandoff{Outcome: HandoffSet, Token: phoneToken}
+	hand := func(mods ...func(*http.Request)) {
 		t.Helper()
-		w := doPhone(h, "POST", "/phone/pair/continue", "attempt=a", mods...)
-		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || len(w.Header().Values("Set-Cookie")) != 1 || w.Header().Get("Clear-Site-Data") != "" {
-			t.Fatalf("continue: %d %v", w.Code, w.Header())
+		w := doPhone(h, "POST", PhoneHandoffPath, "", append([]func(*http.Request){withHandoff(phoneHandoffToken)}, mods...)...)
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath || w.Header().Get("Clear-Site-Data") != "" {
+			t.Fatalf("handoff: %d %v", w.Code, w.Header())
 		}
 	}
 	page := func() string {
 		t.Helper()
-		w := doPhone(h, "GET", "/", "", withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document"))
+		w := doPhone(h, "GET", PhoneShellPath, "", withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document"))
 		if w.Code != 200 {
-			t.Fatalf("GET /: %d", w.Code)
+			t.Fatalf("GET %s: %d", PhoneShellPath, w.Code)
 		}
 		return w.Header().Get("Clear-Site-Data")
 	}
-	cont()
-	cont(withSession)
-	cont(withSession)
+	hand()
+	hand(withSession)
+	hand(withSession)
 	if n := f.arms.Load(); n != 1 {
 		t.Fatalf("%d arms for three presses", n)
 	}
 	if got := page(); got != ClearSiteData {
-		t.Fatalf("the 303's GET /: %q", got)
+		t.Fatalf("the 303's GET of the shell: %q", got)
 	}
 	if got := page(); got != "" {
 		t.Fatal("cleared twice")
@@ -294,7 +295,7 @@ func TestPairingArmsClearSite(t *testing.T) {
 	if got := page(); got != ClearSiteData {
 		t.Fatal("the reset's arm")
 	}
-	cont(withSession)
+	hand(withSession)
 	if n, got := f.arms.Load(), page(); n != 1 || got != "" {
 		t.Fatalf("a fourth press: %d arms, %q", n, got)
 	}

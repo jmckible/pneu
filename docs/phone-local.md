@@ -336,6 +336,14 @@ far only because pairing was done in the app. A phone paired in Safari
 would hand its session to the icon, and keep a copy in the daily
 browser; pairing stays in the app.
 
+(2026-12-21, docs/phone.md "As built: pairing by QR": pairing is now
+done in the browser the QR code opens, and that seeding is what carries
+it into the icon. Continue sets no session there, only a one-time
+handoff cookie, which the new icon is seeded with and exchanges for the
+session from the Home Screen app alone; the browser never holds the
+session. The seeding was measured from Safari only: whether iOS seeds an
+icon added from Chrome, or another browser, is unmeasured.)
+
 **What is trusted.** The worker script, and the server's own answers
 over TLS as today. Cache Storage and IndexedDB are open to any script in
 the origin, so one bad script would otherwise write a shell that
@@ -1253,7 +1261,11 @@ the 7 days are step 2.
   shell.js; `TestShellNumber` fails unless `oldestShell` is at most it
   and both are at least 1, since a server that called its own shell too
   old would retire every phone at every launch.
-- **A clean start at pairing.** `POST /phone/pair/continue`, the first
+- **A clean start at pairing.** (Since 2026-12-21 the arm is the
+  handoff's, `POST /phone/pair/handoff`, and the navigation that takes
+  it is the 303's `GET /phone/app/`: docs/phone.md "As built: pairing by
+  QR". What follows is the rule as first built, with Continue's name.)
+  `POST /phone/pair/continue`, the first
   time it answers `ContinueSet` to a request that doesn't carry that
   session, arms the phone's `Clear-Site-Data` through the guard
   (`ArmClearSite`, the same flag and lock as reset); its 303 leads to

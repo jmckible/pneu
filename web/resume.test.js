@@ -229,3 +229,10 @@ test('syncer: a page that left before the answer leaves the sync owed', async ()
   g.stored = g.t + 1e6;
   assert.equal(g.ask(), true);
 });
+
+test('an old icon\'s launch goes on to the shell only when marked and the Home Screen app', () => {
+  assert.equal(R.oldIcon(true, true), true);
+  for (const [marked, standalone] of [[false, true], [true, false], [true, undefined], [true, 'true'], ['', true], [false, false]]) {
+    assert.equal(R.oldIcon(marked, standalone), false, JSON.stringify([marked, standalone]));
+  }
+});

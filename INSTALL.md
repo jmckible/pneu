@@ -164,7 +164,7 @@ Gmail ◀── Gmail API ──▶ lieer       the only piece that talks to Goo
   which asks Google only *when* to sync.
 - **notmuch** (Arch repo) indexes each account's maildir into its own
   database.
-- **pneu** (this repo) is a single Go binary with four small third-party
+- **pneu** (this repo) is a single Go binary with five small third-party
   Go modules, pinned and listed in [Audit](#audit) item 1. It serves the mail UI on loopback at `pneu.localhost:7317`,
   runs lieer on a timer, and opens as an app window in your default
   Chromium-family browser.
@@ -192,7 +192,7 @@ Each claim is followed by how to check it, and when: *before step 1* needs
 only what Omarchy ships; *after step 1* needs Go. All paths are relative to
 the repo root.
 
-1. **Third-party Go code is four modules, pinned.** *Before step 1:*
+1. **Third-party Go code is five modules, pinned.** *Before step 1:*
    `go.mod`'s `require` names only these, and `go.sum` pins each one's
    hash, which `go build` checks on every build (and, on a first download,
    against Go's checksum database, `sum.golang.org`):
@@ -209,7 +209,9 @@ the repo root.
      for the prefetch pass's `url(…)` and for the inline styles that hide
      text from sorting;
    - `mvdan.cc/xurls/v2` (Daniel Martí): finds the links in plain-text
-     mail.
+     mail;
+   - `rsc.io/qr` (Russ Cox): draws the pairing QR code in the terminal
+     for `pneu phone add`.
 
    AGENTS.md's "Dependencies" rule is what a module meets to be here.
    *After step 1:* `go version -m ~/.local/bin/pneu` lists the modules
@@ -249,8 +251,8 @@ the repo root.
    `internal/web/mail.go`: a link the app renders, never fetched.
    That search covers pneu's own code. The modules in item 1 connect to
    nothing of their own: x/oauth2 sends only through the client
-   `internal/google` hands it, and the rest are tokenizers over strings
-   they're given. *After step 1,* the same search over the library
+   `internal/google` hands it, and the rest are tokenizers and an encoder
+   over strings they're given. *After step 1,* the same search over the library
    packages compiled in:
    `for d in $(go list -deps -f '{{if .Module}}{{if ne .Module.Path "github.com/jmckible/pneu"}}{{.Dir}}{{end}}{{end}}' ./cmd/pneu); do grep -nHE 'http\.(Get|Post|Head|NewRequest\w*|Client|DefaultClient)\b|net\.Dial|tls\.Dial|DialContext' $d/*.go | grep -v _test.go; done`
    finds only x/oauth2: its token and device requests, built on the
@@ -1304,14 +1306,21 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   init` again. Making the user tailscaled's operator (`tailscale set
   --operator=$USER`) also works but lets the user reconfigure tailscaled
   entirely. Either is the human's call.
-- **Pairing:** `add` prints a URL and a code. On the phone, open the URL in
-  Safari, Share → Add to Home Screen, open pneu from the Home Screen, and
-  enter the code there (the Home Screen app keeps its own cookies). The
-  phone shows a six-digit number; type it at the terminal, then press
-  Continue on the phone. The code works once, for ten minutes; five wrong
-  codes or three wrong numbers end the pairing (`pneu phone remove
-  <name>`, then `add` again). So does a pneu restart before Continue: the
-  pairing lives in the running pneu's memory, and `add` says so.
+- **Pairing:** `add` prints a QR code, the URL it carries (the code is in
+  the URL's `#` part, which never leaves the phone) and the code as text.
+  Scan it with the phone's camera and open the link in the phone's
+  browser (no camera: open the URL and type the code), then tap Pair. The
+  phone shows a six-digit number; type it at the terminal, then tap
+  Continue on the phone. The phone then says it is paired: tap Share,
+  then Add to Home Screen, and open pneu from the new icon, which finishes
+  pairing (the session goes only to the Home Screen app, never the
+  browser tab). The code works once, for ten minutes, and so does the
+  step from Continue to the new icon; five wrong codes or three wrong
+  numbers end the pairing (`pneu phone remove <name>`, then `add`
+  again). So does a pneu restart before the new icon opens: the pairing
+  lives in the running pneu's memory, and `add` says so. An icon added
+  before this (one that opens the online list) goes on to the local
+  inbox by itself when the phone is paired; it can't start offline.
 - **On the phone,** what only the server can do stays there: an account
   that needs reconnecting to Gmail says to run `pneu account auth <name>`
   at the server.
@@ -1333,7 +1342,7 @@ holds port 7321 on this machine's tailnet addresses (`ss -ltn`).
   so this machine needs outbound HTTPS to it. Apple learns this
   machine's address, the phone's subscription, and when; never what a
   notification says. On the phone, in pneu (from the Home Screen, not
-  Safari): the views button, Notifications, Turn on notifications, and
+  a browser tab): the views button, Notifications, Turn on notifications, and
   allow them. The phone then gets a notification with a six-digit
   number; at the server's terminal:
 

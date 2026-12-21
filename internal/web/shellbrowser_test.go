@@ -254,6 +254,7 @@ const (
 	rigMarkReset = "a1b2c3d4e5f60718.1"
 	rigMarkPair  = "9e8d7c6b5a493827.0"
 	rigToken2    = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	rigHandoff   = "c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4"
 )
 
 // rigPaired is the record the rig starts as.
@@ -273,15 +274,18 @@ func rigRepaired() PhoneID {
 
 // rigPhone is the rig's stand-in guard: the paired phone, whose record a
 // check changes (its reset mark, its session). Its Continue, once armed,
-// answers ContinueSet only to a request identified as rigRepaired, as
-// the daemon's does once the terminal has confirmed the number; its
-// ArmClearSite arms only the record it holds now, with that record's
-// session, and that session once, as the daemon's does, and counts what
-// it refuses.
+// answers ContinueSet with rigHandoff only to a request identified as
+// rigRepaired, as the daemon's does once the terminal has confirmed the
+// number; that handoff is live, and exchanges for rigToken2, until a
+// request carries rigToken2's session. Its ArmClearSite arms only the
+// record it holds now, with that record's session, and that session
+// once, as the daemon's does, and counts what it refuses.
 type rigPhone struct {
 	previewPhone
 	once      string // the session ArmClearSite last armed, under mu
 	armed     atomic.Bool
+	handing   atomic.Bool             // rigHandoff is live
+	handed    atomic.Int32            // exchanges
 	continued atomic.Pointer[PhoneID] // the id the latest Continue was asked as
 	refused   atomic.Int32
 }
@@ -291,7 +295,25 @@ func (g *rigPhone) Continue(id PhoneID, attempt string) PairContinue {
 	if want := rigRepaired(); !id.Paired || id.Name != want.Name || id.Session != want.Session || !g.armed.CompareAndSwap(true, false) {
 		return PairContinue{Outcome: ContinueGone}
 	}
-	return PairContinue{Outcome: ContinueSet, Token: rigToken2}
+	g.handing.Store(true)
+	return PairContinue{Outcome: ContinueSet, Handoff: rigHandoff}
+}
+
+func (g *rigPhone) Handoff(id PhoneID, token string, exchange bool) PairHandoff {
+	if want := rigRepaired(); !g.handing.Load() || token != rigHandoff || !id.Paired || id.Name != want.Name || id.Session != want.Session {
+		return PairHandoff{Outcome: HandoffGone}
+	}
+	if !exchange {
+		return PairHandoff{Outcome: HandoffLive}
+	}
+	g.handed.Add(1)
+	return PairHandoff{Outcome: HandoffSet, Token: rigToken2}
+}
+
+func (g *rigPhone) SessionSeen(id PhoneID) {
+	if id.Session == hashHex(rigToken2) {
+		g.handing.Store(false)
+	}
 }
 
 func (g *rigPhone) ArmClearSite(id PhoneID) {
@@ -768,12 +790,15 @@ const shellState = `(() => {
   const css = document.querySelector('link[rel=stylesheet][href^="/phone/app/shell.css?"]'), js = document.querySelector('script[src^="/phone/app/shell.js?"]');
   const sheets = Array.from(document.querySelectorAll('link[rel=stylesheet]'), (l) => l.getAttribute('href'));
   const line = document.getElementById('launch'), main = document.querySelector('main'), fb = document.getElementById('fallback');
-  const link = fb && fb.querySelector('a[href="/"]');
+  const app = document.getElementById('in-app'), tab = document.getElementById('in-browser');
+  const link = app && app.querySelector('a[href="/"]');
+  const block = app && drawn(app) ? (tab && drawn(tab) ? 'both' : 'app') : tab && drawn(tab) ? 'tab' : '';
   const rows = Array.from(document.querySelectorAll('#rows li.row')).filter(drawn);
   const items = Array.from(document.querySelectorAll('#rows > li')).filter(drawn)
     .map((e) => e.className + '|' + (e.getAttribute('data-sec') || '') + '|' + (e.getAttribute('data-attn') || '') + '|' + e.textContent);
   return { path: location.pathname, line: line ? line.textContent : null, shown: drawn(main),
-    fallback: drawn(fb) && !!link && drawn(link) && link.textContent === 'Open the inbox',
+    fallback: drawn(fb) && (block === 'app' && !!link && drawn(link) && link.textContent === 'Open the inbox online' ||
+      block === 'tab' && tab.textContent.includes('Add to Home Screen') && !tab.querySelector('a')), block,
     admitted: document.documentElement.hasAttribute('data-admitted'), ready: document.readyState,
     css: css ? css.getAttribute('href') : null, js: js ? js.getAttribute('src') : null, title: document.title, sheets,
     bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(), ground: getComputedStyle(document.body).backgroundColor,
@@ -788,6 +813,7 @@ const shellState = `(() => {
 
 type launch struct {
 	Path, Line, CSS, JS, Title, Ready     string
+	Block                                 string // the fallback's block drawn: app, tab
 	Bg, Ground, Copy, Sync, Note, Later   string
 	Shown, Fallback, Admitted, Controlled bool
 	Erase, Ask                            bool
@@ -907,6 +933,15 @@ func (p *shellPhone) refused() launch {
 
 // navigate is a navigation that may fail (the server stopped): its error
 // text, "" for a load.
+// openOnline opens path as a tab does, not the Home Screen app, so an old
+// icon's forward (resume.js) leaves the online page where it is.
+func (p *shellPhone) openOnline(path string) {
+	p.t.Helper()
+	p.do("standalone", map[string]any{"on": false})
+	defer p.do("standalone", map[string]any{"on": true})
+	p.open(path)
+}
+
 func (p *shellPhone) navigate(path string) string {
 	p.t.Helper()
 	var r struct{ ErrorText string }
@@ -1317,7 +1352,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.open(PhoneShellPath)
 		l := p.refused()
 		p.rig.setRefuse(nil)
-		if l.JS != js1 {
+		if l.JS != js1 || l.Block != "app" {
 			t.Fatalf("the script blocked: %+v", l)
 		}
 		var asked bool
@@ -1338,7 +1373,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		defer p.do("standalone", map[string]any{"on": true})
 		p.rig.take()
 		p.open(PhoneShellPath)
-		p.refused()
+		if l := p.refused(); l.Block != "tab" {
+			t.Fatalf("a tab: %+v", l)
+		}
 		p.sawNone("a request to / or a check-in", toRootOrCheckin)
 		if got := p.registrations(); len(got) != 0 {
 			t.Fatalf("registrations %v", got)
@@ -1479,7 +1516,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			return 0
 		})
 		p.rig.take()
-		p.open("/")
+		p.openOnline("/")
 		p.until("app.js's line", `document.body.textContent.includes('A service worker was removed from this app')`, 15*time.Second,
 			func(v string) bool { return v == "true" })
 		p.rig.setRefuse(nil)
@@ -1555,7 +1592,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			}
 		}
 		p.rig.take()
-		p.open("/")
+		p.openOnline("/")
 		if got, ok := p.fromWorker(); ok && len(got) > 0 {
 			t.Fatalf("the worker answered %v", got)
 		}
@@ -1791,8 +1828,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.take()
 		p.fromWorker()
 		p.open(PhoneShellPath)
-		if l := p.refused(); !l.Controlled {
-			t.Fatalf("not the worker's: %+v", l)
+		if l := p.refused(); !l.Controlled || l.Block != "tab" {
+			t.Fatalf("not the worker's, or not a tab's words: %+v", l)
 		}
 		if got, ok := p.fromWorker(); ok && !slices.Contains(got, rig.origin+PhoneShellPath) {
 			t.Fatalf("the worker didn't answer the launch: %v", got)
@@ -1824,8 +1861,8 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			})
 			l := p.refused()
 			elsewhere.Close()
-			if !l.Controlled {
-				t.Fatalf("rel %q: not the worker's: %+v", c.rel, l)
+			if want := map[bool]string{true: "app", false: "tab"}[c.standalone]; !l.Controlled || l.Block != want {
+				t.Fatalf("rel %q: not the worker's, or not the %s's words: %+v", c.rel, want, l)
 			}
 			p.sawNone("a request to / or a check-in", toRootOrCheckin)
 		}
@@ -3377,18 +3414,36 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.controlledBy(worker)
 	})
 
-	// What Clear-Site-Data clears on a 200 navigation, as each engine
-	// does it today: localStorage, Cache Storage, the recorded mark's
-	// database, registrations.
-	type clearedBy struct {
-		Local, Caches, Recorded string
-		Regs                    []string
-	}
-	pairCleared := map[string]clearedBy{
-		"chromium": {Local: "null", Caches: "[]", Recorded: `"no database"`},
-		"webkit":   {Local: "null", Caches: "[]", Recorded: `"no database"`},
-	}
-	check("pairing again arms Clear-Site-Data, and the first GET / with the new session takes it", func(t *testing.T, p *shellPhone) {
+	check("an old icon's launch of / goes on to the shell; a tab and the shell's way back stay on /", func(t *testing.T, p *shellPhone) {
+		p.rig.take()
+		p.open("/")
+		p.until("the shell after an old icon's launch", `[location.pathname, document.documentElement.hasAttribute('data-admitted')]`, 15*time.Second,
+			func(v string) bool { return v == `["/phone/app/",true]` })
+		var root bool
+		for _, r := range p.rig.take() {
+			root = root || r.Method == "GET" && r.Target == "/" && r.Mode == "navigate"
+		}
+		if !root {
+			t.Fatal("the server never saw the launch of /")
+		}
+		// Not the app: the online list stays.
+		p.openOnline("/")
+		time.Sleep(time.Second)
+		if v := p.value(`[location.pathname, document.documentElement.hasAttribute('data-launch'), !!document.querySelector('main.list')]`); v != `["/",true,true]` {
+			t.Fatalf("a tab: %s", v)
+		}
+		// From the shell to / by a link (same-origin): no mark, no forward.
+		p.open(PhoneShellPath)
+		p.settled()
+		p.value(`(() => { const a = document.createElement('a'); a.href = '/'; document.body.appendChild(a); a.click(); return 'ok'; })()`)
+		p.until("the online list from the shell", `[location.pathname, !!document.querySelector('main.list')]`, 15*time.Second, func(v string) bool { return v == `["/",true]` })
+		time.Sleep(time.Second)
+		if v := p.value(`[location.pathname, document.documentElement.hasAttribute('data-launch')]`); v != `["/",false]` {
+			t.Fatalf("from the shell: %s", v)
+		}
+	})
+
+	check("pairing again in the app over its old shell hands the session over, and the first GET of the shell with it takes Clear-Site-Data", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
 		p.settled()
 		p.current()
@@ -3403,59 +3458,76 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.guard.set(pairingPhone().id)
 		defer p.rig.guard.set(rigPaired())
 		p.open("/")
-		if v := p.value(`!!document.querySelector('form[action="/phone/pair"]')`); v != "true" {
+		if v := p.value(`!!document.querySelector('form[action="/phone/pair"]') && !!document.querySelector('link[rel=manifest]')`); v != "true" {
 			t.Fatalf("not the pairing form: %s", v)
 		}
 		// The terminal confirms the number: the record is paired, with the
 		// new session, before the phone presses Continue, and the browser
-		// still carries the old cookie.
+		// still carries the old cookie. Continue's 303 to the shell's path
+		// is the old worker's to answer: its shell finds no session,
+		// retires and goes to /, where the gate shows the handoff page,
+		// whose script, in the app, sends the handoff; its 303 to the
+		// shell reaches the server, the worker gone, with the new session.
 		p.rig.guard.set(rigRepaired())
 		p.rig.guard.armed.Store(true)
 		p.rig.take()
 		p.rig.takeCleared()
 		p.value(`(() => { const f = document.createElement('form'); f.method = 'POST'; f.action = '/phone/pair/continue';
   const i = document.createElement('input'); i.name = 'attempt'; i.value = 'a'; f.appendChild(i); document.body.appendChild(f); f.submit(); return 'ok'; })()`)
-		p.until("the inbox after pairing", `[location.pathname, !!document.querySelector('main.list')]`, 20*time.Second, func(v string) bool { return v == `["/",true]` })
-		var posted bool
+		p.until("the shell after pairing", `[location.pathname, document.documentElement.hasAttribute('data-admitted'), document.documentElement.getAttribute('data-checkin')]`,
+			30*time.Second, func(v string) bool { return v == `["/phone/app/",true,"current"]` })
+		var continued, handed bool
 		var landed *seenReq
 		for _, r := range p.rig.take() {
-			if r.Method == "POST" && r.Target == "/phone/pair/continue" {
-				posted = true
+			switch {
+			case r.Method == "POST" && r.Target == "/phone/pair/continue":
+				continued = true
 				if !r.Cookie || r.Cookie2 {
 					t.Fatalf("the press: %+v", r)
 				}
-			}
-			if posted && landed == nil && r.Method == "GET" && r.Target == "/" {
+			case r.Method == "POST" && r.Target == PhoneHandoffPath:
+				handed = continued
+				if r.Cookie2 {
+					t.Fatalf("the handoff: %+v", r)
+				}
+			case handed && landed == nil && r.Method == "GET" && r.Target == PhoneShellPath:
 				landed = &r
+			case r.Cookie2 && !handed:
+				t.Fatalf("the new session before the handoff: %+v", r)
 			}
 		}
-		if !posted || landed == nil || landed.Mode != "navigate" || !landed.Cookie2 || landed.Cookie {
-			t.Fatalf("posted %v, then %+v", posted, landed)
+		if !handed || landed == nil || landed.Mode != "navigate" || !landed.Cookie2 || landed.Cookie {
+			t.Fatalf("continued %v, handed %v, then %+v", continued, handed, landed)
 		}
 		if id := p.rig.guard.continued.Load(); id == nil || *id != rigRepaired() {
 			t.Fatalf("Continue was asked as %+v", id)
 		}
-		if n, r := p.rig.guard.arms.Load(), p.rig.guard.refused.Load(); n != 1 || r != 0 {
-			t.Fatalf("%d arms, %d refused, for the first press", n, r)
+		if n, r, h := p.rig.guard.arms.Load(), p.rig.guard.refused.Load(), p.rig.guard.handed.Load(); n != 1 || r != 0 || h != 1 {
+			t.Fatalf("%d arms, %d refused, %d handed, for the first press", n, r, h)
 		}
-		if got, want := p.rig.takeCleared(), []string{`GET / "cache", "storage"`}; !slices.Equal(got, want) {
+		if p.rig.guard.handing.Load() {
+			t.Fatal("the handoff is still live once the session was seen")
+		}
+		if got, want := p.rig.takeCleared(), []string{`GET /phone/app/ "cache", "storage"`}; !slices.Equal(got, want) {
 			t.Fatalf("answered with Clear-Site-Data: %q", got)
 		}
 		if v := p.value(`fetch('/phone/checkin', { cache: 'no-store' }).then(r => r.json()).then(j => j.session + ' ' + j.reset)`); v != strconv.Quote("true "+rigMarkPair) {
 			t.Fatalf("the session after: %s", v)
 		}
-		want := pairCleared[engine]
-		var got clearedBy
-		for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-			got = clearedBy{Local: p.value(`localStorage.getItem('pneu-c4')`), Caches: p.value(`caches.keys()`), Recorded: p.value(recordedJS), Regs: p.registrations()}
-			if slices.Equal(got.Regs, want.Regs) && got.Local == want.Local && got.Caches == want.Caches && got.Recorded == want.Recorded || time.Now().After(end) {
+		// What the clearing took: localStorage, the unrelated cache and
+		// the push registration; the shell, admitted after it, registered
+		// and recorded its own again.
+		var local, cs, rec string
+		var regs []string
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			local, cs, rec, regs = p.value(`localStorage.getItem('pneu-c4')`), p.value(`caches.keys()`), p.value(recordedJS), p.registrations()
+			if local == "null" && !strings.Contains(cs, "pneu-c4") && rec == strconv.Quote(rigMarkPair) && slices.Equal(regs, []string{shellReg}) || time.Now().After(end) {
 				break
 			}
 		}
-		t.Logf("note: %s, after the first GET / with the new session: localStorage %s, caches %s, the recorded mark %s, registrations %v",
-			engine, got.Local, got.Caches, got.Recorded, got.Regs)
-		if !slices.Equal(got.Regs, want.Regs) || got.Local != want.Local || got.Caches != want.Caches || got.Recorded != want.Recorded {
-			t.Fatalf("%s cleared %+v, did %+v", engine, got, want)
+		t.Logf("note: %s, after the shell's GET with the new session: localStorage %s, caches %s, the recorded mark %s, registrations %v", engine, local, cs, rec, regs)
+		if local != "null" || strings.Contains(cs, "pneu-c4") || rec != strconv.Quote(rigMarkPair) || !slices.Equal(regs, []string{shellReg}) {
+			t.Fatalf("%s: localStorage %s, caches %s, mark %s, registrations %v", engine, local, cs, rec, regs)
 		}
 		// The guard refuses an arm for any record but the one it holds,
 		// and a second for that one, as the daemon does: the old
@@ -3466,16 +3538,22 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if n, r := p.rig.guard.arms.Load(), p.rig.guard.refused.Load(); n != 1 || r != 3 {
 			t.Fatalf("%d arms, %d refused, after arming the old session, a pairing and the new pairing again", n, r)
 		}
-		// A second press, carrying the new session (from this page a
-		// fetch: its form posts would say Origin null): nothing armed,
-		// nothing cleared.
+		// A second press of each, carrying the new session (from this page
+		// a fetch): each goes on to the shell, nothing armed, nothing
+		// cleared.
 		p.rig.guard.armed.Store(true)
 		p.rig.take()
-		if v := p.value(`(localStorage.setItem('pneu-c4', 'y'), fetch('/phone/pair/continue', { method: 'POST', body: new URLSearchParams('attempt=a'), redirect: 'manual' })).then(r => r.type)`); v != `"opaqueredirect"` {
-			t.Fatalf("the second press: %s", v)
+		for _, path := range []string{"/phone/pair/continue", PhoneHandoffPath} {
+			body := "new URLSearchParams('attempt=a')"
+			if path == PhoneHandoffPath {
+				body = "''"
+			}
+			if v := p.value(`(localStorage.setItem('pneu-c4', 'y'), fetch('` + path + `', { method: 'POST', body: ` + body + `, redirect: 'manual' })).then(r => r.type)`); v != `"opaqueredirect"` {
+				t.Fatalf("the second press of %s: %s", path, v)
+			}
+			p.saw("the second press", 5*time.Second, func(r seenReq) bool { return r.Method == "POST" && r.Target == path && r.Cookie2 })
 		}
-		p.saw("the second press", 5*time.Second, func(r seenReq) bool { return r.Method == "POST" && r.Target == "/phone/pair/continue" && r.Cookie2 })
-		p.open("/")
+		p.openOnline("/")
 		if n := p.rig.guard.arms.Load(); n != 1 {
 			t.Fatalf("%d arms after a press with the session", n)
 		}

@@ -315,6 +315,11 @@ type Page struct {
 	// Compose: the page is compose's, which on the phone is the card
 	// (docs/phone-compose.md, section 8): no bar and no strip.
 	Compose bool
+	// Launch: the phone's GET of / that the user started (Sec-Fetch-Site
+	// none; only a page with the session renders), which resume.js sends
+	// on to the shell when it is the Home Screen app: an old icon, whose
+	// start page is / (docs/phone.md, "As built: pairing by QR").
+	Launch bool
 }
 
 // NavLink is one station on the tube, the left column.
@@ -397,6 +402,8 @@ func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
 	p := Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
 		Attention: s.attnAny(), Phone: phone}
 	p.LaterThreads, p.LaterMore = s.laterCount()
+	p.Launch = phone && r.Method == http.MethodGet && r.URL.Path == "/" && r.URL.RawQuery == "" &&
+		r.Header.Get("Sec-Fetch-Site") == "none" && Navigation(r) && s.currentShell() != nil
 	return p
 }
 

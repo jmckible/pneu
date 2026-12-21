@@ -102,7 +102,9 @@ func TestPhoneShell(t *testing.T) {
 			`<script src="/phone/app/shell-list.js?v=` + files["shell-list.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell-act.js?v=` + files["shell-act.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell.js?v=` + files["shell.js"].sum + `"></script>` + "\n</head>",
-		`<div id="fallback">` + "\n<p>The inbox opens from the server.</p>\n" + `<p><a href="/">Open the inbox</a></p>` + "\n</div>",
+		`<div id="fallback">` + "\n" + `<div id="in-app">` + "\n<p>pneu couldn't start. Close it and open it again, or open the inbox online.</p>\n" +
+			`<p><a href="/">Open the inbox online</a></p>` + "\n</div>\n" + `<div id="in-browser">` + "\n" +
+			"<p>This phone is paired. Tap Share, then Add to Home Screen, and open pneu from the new icon. You can close this tab.</p>\n</div>\n</div>",
 		`<div id="pull" aria-hidden="true" hidden><svg class="mark" `,
 		`<main id="list" hidden>`,
 		`<span id="launch"></span>`,
@@ -169,9 +171,10 @@ func TestPhoneShell(t *testing.T) {
 	}
 }
 
-// The gate's page links the manifest only when it answers for the
-// shell's own path: Safari, with no session, reads the manifest from
-// there when the icon is added. Nowhere else.
+// The gate's page links the manifest wherever it answers (docs/phone.md,
+// "As built: pairing by QR"): the browser, with no session, reads the
+// manifest from the page the icon is added from, and the icon opens the
+// shell whichever page that was.
 func TestPhoneShellGate(t *testing.T) {
 	s := phoneServer(t)
 	const link = `<link rel="manifest" href="/phone/app/app.webmanifest">`
@@ -180,7 +183,7 @@ func TestPhoneShellGate(t *testing.T) {
 		for _, c := range []struct {
 			path string
 			want bool
-		}{{PhoneShellPath, true}, {PhoneShellPath + "?x=1", true}, {"/", false}, {"/t/a/b", false}, {"/phone/x", false}, {"/phone/app", false}, {"//phone/app/", false}, {"/phone/app/x", false}} {
+		}{{PhoneShellPath, true}, {PhoneShellPath + "?x=1", true}, {"/", true}, {"/t/a/b", true}, {"/phone/x", true}, {"/phone/app", true}, {"//phone/app/", true}, {"/phone/app/x", true}} {
 			r := httptest.NewRequest("GET", "https://"+phoneHost+c.path, nil)
 			r.Host = phoneHost
 			navigate(r)

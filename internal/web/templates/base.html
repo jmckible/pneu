@@ -1,5 +1,5 @@
 {{define "base"}}<!doctype html>
-<html lang="en"{{if .Phone}} data-phone{{end}}>
+<html lang="en"{{if .Phone}} data-phone{{end}}{{if .Launch}} data-launch{{end}}>
 <head>
 <meta charset="utf-8">
 {{if .Phone}}<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">{{else}}<meta name="viewport" content="width=device-width, initial-scale=1">{{end}}

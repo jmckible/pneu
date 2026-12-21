@@ -439,8 +439,7 @@ func (e *phoneEnv) add(ctx context.Context, name string) error {
 	}
 	lock.Unlock()
 
-	fmt.Fprintf(e.stdout, "\nOn the phone, open in Safari\n\n    %s/\n\nthen Share, Add to Home Screen. Open pneu from the Home Screen and enter\n\n    %s\n\nThe code works once, for ten minutes. The phone then shows a number.\n\n",
-		e.origin(cur.Consent.Domain), shown)
+	e.pairingWords(cur.Consent.Domain, shown)
 	// The daemon that confirms the number holds the token: its instance,
 	// not one sampled earlier, is the one the last step must find (U5).
 	confirmed, err := e.confirm(ctx, name, expires)
@@ -469,6 +468,23 @@ func (e *phoneEnv) add(ctx context.Context, name string) error {
 	return e.finish(name, confirmed.Instance, snap)
 }
 
+// pairingWords is what add prints once the daemon holds the pairing
+// (docs/phone.md, "As built: pairing by QR"): the URL with the code in its
+// fragment, which never reaches the server, its QR code, and the two
+// steps; the code as text too, for a phone that can't scan.
+func (e *phoneEnv) pairingWords(domain, shown string) {
+	base := e.origin(domain) + "/"
+	link := base + "#" + shown
+	fmt.Fprintf(e.stdout, "\nScan this with the phone's camera and open the link:\n\n")
+	if q, err := qrText(link, "    "); err == nil {
+		fmt.Fprint(e.stdout, q)
+	}
+	fmt.Fprintf(e.stdout, "\n    %s\n\n", link)
+	fmt.Fprintf(e.stdout, "Then type the number the phone shows here.\n\n")
+	fmt.Fprintf(e.stdout, "No camera? Open %s in the phone's browser and type the code %s there.\n", base, shown)
+	fmt.Fprintf(e.stdout, "The code works once, for ten minutes. pneu holds the pairing in memory until the phone\nopens pneu from its new Home Screen icon: if pneu restarts before then, run\npneu phone remove, then pneu phone add, again.\n\n")
+}
+
 // finish has the daemon that confirmed the number take the paired record,
 // retrying its acknowledgment while that same daemon answers. The token
 // the phone's Continue receives lives only in that daemon's memory: once
@@ -482,7 +498,7 @@ func (e *phoneEnv) finish(name, daemon string, snap phone.Snapshot) error {
 		return errors.New("not paired")
 	}
 	paired := func() error {
-		fmt.Fprintf(e.stdout, "Paired %s. On the phone, press Continue.\n", name)
+		fmt.Fprintf(e.stdout, "Paired %s. On the phone, tap Continue, then do what it says: tap Share, then Add to Home Screen, and open pneu from the new icon.\n", name)
 		return nil
 	}
 	interrupted := func() error {

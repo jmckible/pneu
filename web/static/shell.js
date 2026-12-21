@@ -7,8 +7,10 @@
 // (navigator.standalone) with no referrer or its own origin's, and reads
 // nothing from the URL's query or fragment. A launch it doesn't admit
 // gets nothing from this script: no copy read or drawn, no worker check,
-// no registration, no check-in, and never a redirect. The document's
-// static fallback, a link to /, stands. The worker may have answered this
+// no registration, no check-in, and never a redirect: only, in a browser
+// tab, the mark that picks the fallback's words for one. The document's
+// static fallback stands: in a tab, how to add the icon; in the app, a
+// recovery line and a link to /. The worker may have answered this
 // launch without the server seeing it, so sending it on to / by script
 // would turn a cross-site navigation into a same-origin one; the tap is
 // what keeps Strict meaning something (docs/agents/phone.md).
@@ -172,6 +174,14 @@
     return;
   }
 
+  // In a browser tab the fallback says how to add the icon, and nothing
+  // else of this script runs (not the app: never admitted). This is the
+  // one thing it does before the files it stands on are known to be
+  // there, and it only picks one of the fallback's two static blocks.
+  if (navigator.standalone !== true) {
+    document.documentElement.setAttribute('data-browser', '');
+    return;
+  }
   var origin = location.origin;
   var list = typeof pneuList === 'object' && pneuList ? pneuList : null;
   var actions = typeof pneuAct === 'object' && pneuAct ? pneuAct : null;

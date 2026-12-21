@@ -9,14 +9,15 @@
 <meta name="apple-mobile-web-app-title" content="pneu">
 <title>pneu</title>
 <link rel="apple-touch-icon" href="/phone/icon.png?v=5484d2dc">
-{{template "phone-launch"}}{{if .Manifest}}<link rel="manifest" href="/phone/app/app.webmanifest">
-{{end}}<link rel="stylesheet" href="/phone/pair.css">
+{{template "phone-launch"}}<link rel="manifest" href="/phone/app/app.webmanifest">
+<link rel="stylesheet" href="/phone/pair.css">
+<script src="/phone/pair.js" defer></script>
 </head>
 <body>
 <main>
 <h1>pneu</h1>
 {{- if eq .Kind "pair"}}
-<p>Add this page to the Home Screen (Share, then Add to Home Screen), open it from there, and pair there: the Home Screen app keeps its own cookies.</p>
+<p>Pair this phone with pneu. Check that the code is the one the terminal shows, then tap Pair.</p>
 {{- with .Message}}
 <p class="note">{{.}}</p>
 {{- end}}
@@ -25,18 +26,28 @@
 <input id="code" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="16" required>
 <button type="submit">Pair</button>
 </form>
-<script src="/phone/pair.js"></script>
 {{- else if eq .Kind "number"}}
-<p>The terminal asks for this number:</p>
+<p>Type this number at the terminal:</p>
 <p class="number">{{.Number}}</p>
 {{- with .Message}}
 <p class="note">{{.}}</p>
 {{- end}}
-<p>Type it there. Once it says this phone is paired, press Continue.</p>
+<p>Once the terminal says this phone is paired, tap Continue.</p>
 <form method="post" action="/phone/pair/continue">
 <input type="hidden" name="attempt" value="{{.Attempt}}">
 <button type="submit">Continue</button>
 </form>
+{{- else if eq .Kind "handoff"}}
+<div class="in-browser">
+<p>This phone is paired.</p>
+<p>Tap Share, then Add to Home Screen, and open pneu from the new icon.</p>
+</div>
+<div class="in-app">
+<p>Opening pneu…</p>
+<form id="handoff" method="post" action="/phone/pair/handoff">
+<button type="submit">Open pneu</button>
+</form>
+</div>
 {{- else if eq .Kind "tap"}}
 <p>Opened from outside pneu.</p>
 <p><a class="button" href="{{.Href}}">Continue to pneu</a></p>

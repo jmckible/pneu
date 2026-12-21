@@ -3,9 +3,11 @@
    for every request and every phone, so nothing per request, per
    session or per server goes in it, and nothing of mail; its worker
    holds their hash. The fallback, static and mail-free, shows unless
-   shell.js admits the launch (data-admitted on the root, shell.css): a
-   launch it doesn't admit, a script that fails to load or throws, still
-   leaves a link to tap. main and the floating controls show only then;
+   shell.js admits the launch (data-admitted on the root, shell.css). It
+   is two blocks: in a browser tab (shell.js marks the root data-browser)
+   how to add the icon, with no link; otherwise, a launch in the app it
+   doesn't admit or a script that fails to load or throws, a recovery
+   line and a link to tap. main and the floating controls show only then;
    the capsule and the sheets the controls open are the online pages' own
    templates, every view listed, with no count and no query: Later's,
    when there is one, shell.js writes as text from the snapshot, into the
@@ -39,8 +41,13 @@
 </head>
 <body data-phone>
 <div id="fallback">
-<p>The inbox opens from the server.</p>
-<p><a href="/">Open the inbox</a></p>
+<div id="in-app">
+<p>pneu couldn't start. Close it and open it again, or open the inbox online.</p>
+<p><a href="/">Open the inbox online</a></p>
+</div>
+<div id="in-browser">
+<p>This phone is paired. Tap Share, then Add to Home Screen, and open pneu from the new icon. You can close this tab.</p>
+</div>
 </div>
 <div id="pull" aria-hidden="true" hidden><svg class="mark" viewBox="0 0 15 15">{{template "mark-traced"}}</svg></div>
 <main id="list" hidden>

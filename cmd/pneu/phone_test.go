@@ -523,7 +523,7 @@ func TestPhoneAddFinish(t *testing.T) {
 			}
 			return nil
 		}, same)
-		if err != nil || !strings.Contains(out, "Paired iphone. On the phone, press Continue.") {
+		if err != nil || !strings.Contains(out, "Paired iphone. On the phone, tap Continue,") {
 			t.Fatalf("%v\n%s", err, out)
 		}
 	})
@@ -534,7 +534,7 @@ func TestPhoneAddFinish(t *testing.T) {
 			}
 			return control.Instance()
 		})
-		if err == nil || strings.Contains(out, "press Continue") || !strings.Contains(out, "pneu phone remove iphone, then pneu phone add iphone") {
+		if err == nil || strings.Contains(out, "tap Continue") || !strings.Contains(out, "pneu phone remove iphone, then pneu phone add iphone") {
 			t.Fatalf("%v\n%s", err, out)
 		}
 	})
@@ -545,7 +545,7 @@ func TestPhoneAddFinish(t *testing.T) {
 			}
 			return nil
 		}, same)
-		if !errors.Is(err, errPending) || strings.Contains(out, "press Continue") || !strings.Contains(out, "pneu phone remove iphone") {
+		if !errors.Is(err, errPending) || strings.Contains(out, "tap Continue") || !strings.Contains(out, "pneu phone remove iphone") {
 			t.Fatalf("%v\n%s", err, out)
 		}
 	})
@@ -601,7 +601,7 @@ func TestPhoneAddInconclusive(t *testing.T) {
 			}
 			return inst, nil
 		})
-		if err != nil || !strings.Contains(out, "Paired iphone. On the phone, press Continue.") || strings.Contains(out, "restarted") {
+		if err != nil || !strings.Contains(out, "Paired iphone. On the phone, tap Continue,") || strings.Contains(out, "restarted") {
 			t.Fatalf("%v\n%s", err, out)
 		}
 	})
@@ -655,7 +655,7 @@ func TestPhoneAddRestartBeforeConfirm(t *testing.T) {
 			return control.Confirmed{Session: strings.Repeat("ab", 32)}, nil
 		},
 	})
-	if err := e.add(context.Background(), "iphone"); err != nil || !strings.Contains(out.String(), "Paired iphone. On the phone, press Continue.") {
+	if err := e.add(context.Background(), "iphone"); err != nil || !strings.Contains(out.String(), "Paired iphone. On the phone, tap Continue,") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
@@ -687,7 +687,7 @@ func TestPhoneAddInterrupted(t *testing.T) {
 		want  string
 	}{
 		{[]string{"iphone"}, "The pairing was interrupted (pneu's machine slept), so the phone's Continue can't finish it. Run pneu phone remove iphone, then pneu phone add iphone again."},
-		{[]string{"ipad"}, "Paired iphone. On the phone, press Continue."},
+		{[]string{"ipad"}, "Paired iphone. On the phone, tap Continue,"},
 	} {
 		e, out := consentedEnv(t, "1", "482913")
 		var confirmed atomic.Bool

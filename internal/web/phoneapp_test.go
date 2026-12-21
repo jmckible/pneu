@@ -144,21 +144,26 @@ func TestPhoneAppPages(t *testing.T) {
 	}
 }
 
-// pairContinue lands on the inbox: the redirect passes the phone's checker
-// with the listener's origin, and what it lands on is the app.
-func TestPhoneContinueLandsOnInbox(t *testing.T) {
+// Continue and the handoff land on the shell: each redirect passes the
+// phone's checker with the listener's origin, and what the handoff's
+// lands on, with the session, is the shell.
+func TestPhoneContinueLandsOnShell(t *testing.T) {
 	s := phoneServer(t)
-	f := pairingPhone()
-	f.cont = PairContinue{Outcome: ContinueSet, Token: phoneToken}
+	f := pairedPhone()
+	f.cont = PairContinue{Outcome: ContinueSet, Handoff: phoneHandoffToken}
+	f.hand = PairHandoff{Outcome: HandoffSet, Token: phoneToken}
 	h := s.PhoneHandler(f)
 	w := doPhone(h, "POST", "/phone/pair/continue", "attempt=att")
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath {
 		t.Fatalf("continue: %d %v", w.Code, w.Header())
 	}
-	paired := pairedPhone()
-	w = doPhone(s.PhoneHandler(paired), "GET", "/", "", withSession, header("Sec-Fetch-Site", "same-origin"), header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document"))
-	if w.Code != 200 || w.Header().Get(PolicyHeader) != "phone-app" || !strings.Contains(w.Body.String(), `data-view="inbox"`) {
-		t.Fatalf("after continue: %d %v", w.Code, w.Header())
+	w = doPhone(h, "POST", PhoneHandoffPath, "", withHandoff(phoneHandoffToken))
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != PhoneShellPath {
+		t.Fatalf("handoff: %d %v", w.Code, w.Header())
+	}
+	w = doPhone(h, "GET", PhoneShellPath, "", withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document"))
+	if w.Code != 200 || w.Header().Get(PolicyHeader) != string(PolicyPhoneShell) {
+		t.Fatalf("after the handoff: %d %v", w.Code, w.Header())
 	}
 }
 
