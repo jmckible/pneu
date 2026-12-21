@@ -162,6 +162,10 @@ func pushStateReply(p PushState) string {
 	return string(b)
 }
 
+// errReply is a state reply that doesn't decode, in fixed words: the
+// decoder's own quote what it read.
+var errReply = errors.New("not a reply as pneu writes it")
+
 // ParsePushState reads a push-state reply: the known keys once each,
 // instance, generation and state required, nothing after, every field
 // within its shape.
@@ -173,8 +177,8 @@ func ParsePushState(b []byte) (PushState, error) {
 		Reason       *string `json:"reason"`
 		LastDelivery *string `json:"lastDelivery"`
 	}
-	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
-		return PushState{}, err
+	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil {
+		return PushState{}, errReply
 	}
 	if w.Instance == nil || w.Generation == nil || w.State == nil {
 		return PushState{}, errors.New("missing fields")

@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
@@ -104,18 +105,21 @@ var errImgAsk = errors.New("img: malformed request")
 // urls is required, and so is gen without a part.
 func parseImgAsk(b []byte) (imgAsk, error) {
 	var w struct {
-		Gen   *string  `json:"gen"`
-		Part  *uint64  `json:"part"`
-		URLs  []string `json:"urls"`
-		Auto  bool     `json:"auto"`
-		Retry bool     `json:"retry"`
+		Gen   *string        `json:"gen"`
+		Part  *uint64        `json:"part"`
+		URLs  jsontext.Value `json:"urls"`
+		Auto  bool           `json:"auto"`
+		Retry bool           `json:"retry"`
 	}
-	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil || w.URLs == nil || len(w.URLs) > maxImgURLs ||
-		slices.ContainsFunc(w.URLs, func(u string) bool { return len(u) > maxImgURLBytes }) ||
+	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil || w.URLs == nil {
+		return imgAsk{}, errImgAsk
+	}
+	urls, err := jsonopt.Array[string](w.URLs, maxImgURLs, jsonopt.Strict)
+	if err != nil || slices.ContainsFunc(urls, func(u string) bool { return len(u) > maxImgURLBytes }) ||
 		(w.Gen != nil && !imgstore.ValidGen(*w.Gen)) || (w.Part != nil && *w.Part > maxImgPart) || (w.Part == nil && w.Gen == nil) {
 		return imgAsk{}, errImgAsk
 	}
-	a := imgAsk{urls: w.URLs, auto: w.Auto, retry: w.Retry}
+	a := imgAsk{urls: urls, auto: w.Auto, retry: w.Retry}
 	if w.Gen != nil {
 		a.gen = *w.Gen
 	}

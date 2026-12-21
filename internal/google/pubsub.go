@@ -278,15 +278,23 @@ func (a *API) Pull(ctx context.Context, access, project, sub string) ([]string, 
 		return nil, err
 	}
 	var r struct {
-		Received []struct {
-			AckID string `json:"ackId"` // message, deliveryAttempt: never decoded
-		} `json:"receivedMessages"`
+		Received jsontext.Value `json:"receivedMessages"`
 	}
-	if jsonv2.Unmarshal(b, &r, jsonopt.NoNull) != nil || len(r.Received) > MaxMessages {
+	if jsonv2.Unmarshal(b, &r, jsonopt.NoNull) != nil {
 		return nil, fail(OpPull, CodeUnknown)
 	}
+	type received struct {
+		AckID string `json:"ackId"` // message, deliveryAttempt: never decoded
+	}
+	var got []received
+	if r.Received != nil {
+		var err error
+		if got, err = jsonopt.Array[received](r.Received, MaxMessages, jsonopt.NoNull); err != nil {
+			return nil, fail(OpPull, CodeUnknown)
+		}
+	}
 	var ids []string
-	for _, m := range r.Received {
+	for _, m := range got {
 		if !printable(m.AckID, MaxAckID) {
 			return nil, fail(OpPull, CodeUnknown)
 		}

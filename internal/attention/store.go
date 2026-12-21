@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -357,13 +358,13 @@ func (f File) validate() error {
 // matters, is a pointer until checked.
 type (
 	fileIn struct {
-		Version     *uint64              `json:"version"`
-		Revision    *uint64              `json:"revision"`
-		Owners      string               `json:"owners"`
-		OwnersRev   uint64               `json:"ownersRev"`
-		HeaderRules uint64               `json:"headerRules"`
-		Verdicts    map[string]verdictIn `json:"verdicts"`
-		Rules       []ruleIn             `json:"rules"`
+		Version     *uint64        `json:"version"`
+		Revision    *uint64        `json:"revision"`
+		Owners      string         `json:"owners"`
+		OwnersRev   uint64         `json:"ownersRev"`
+		HeaderRules uint64         `json:"headerRules"`
+		Verdicts    jsontext.Value `json:"verdicts"`
+		Rules       jsontext.Value `json:"rules"`
 	}
 	verdictIn struct {
 		Kind      *string `json:"kind"`
@@ -391,24 +392,44 @@ type (
 	}
 )
 
+// errNotOurs is every refusal of a decode, in fixed words: the decoder's
+// own quote what it read (a number as written), and the files' errors
+// reach the log.
+var errNotOurs = errors.New("not JSON as pneu writes it")
+
 // parse reads a file's bytes: exactly the known keys, each once, no null,
-// nothing after, every field bounded and valid.
+// nothing after, every field bounded and valid, the verdicts and rules
+// read no further than their caps. Its errors are fixed words: nothing
+// read from the file is in them.
 func parse(b []byte) (File, error) {
 	var w fileIn
-	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
-		return File{}, err
+	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil {
+		return File{}, errNotOurs
 	}
 	switch {
 	case w.Version != nil && *w.Version > 1000, w.Revision != nil && *w.Revision > maxRev-1,
 		len(w.Owners) > ownersLen, w.OwnersRev > maxRev-1, w.HeaderRules > 1000:
 		return File{}, errors.New("a field over its bound")
-	case len(w.Verdicts) > maxVerdicts:
-		return File{}, fmt.Errorf("more than %d verdicts", maxVerdicts)
-	case len(w.Rules) > MaxRules:
-		return File{}, fmt.Errorf("more than %d rules", MaxRules)
+	}
+	var verdicts map[string]verdictIn
+	var rules []ruleIn
+	var err error
+	if w.Verdicts != nil {
+		if verdicts, err = jsonopt.Object[verdictIn](w.Verdicts, maxVerdicts, jsonopt.Strict); errors.Is(err, jsonopt.ErrOver) {
+			return File{}, fmt.Errorf("more than %d verdicts", maxVerdicts)
+		} else if err != nil {
+			return File{}, errNotOurs
+		}
+	}
+	if w.Rules != nil {
+		if rules, err = jsonopt.Array[ruleIn](w.Rules, MaxRules, jsonopt.Strict); errors.Is(err, jsonopt.ErrOver) {
+			return File{}, fmt.Errorf("more than %d rules", MaxRules)
+		} else if err != nil {
+			return File{}, errNotOurs
+		}
 	}
 	f := File{Owners: w.Owners, OwnersRev: w.OwnersRev, HeaderRules: w.HeaderRules, Verdicts: map[string]Verdict{}}
-	for id, wv := range w.Verdicts {
+	for id, wv := range verdicts {
 		if !validID(id) {
 			return File{}, errors.New("bad message-id")
 		}
@@ -418,7 +439,7 @@ func parse(b []byte) (File, error) {
 		}
 		f.Verdicts[id] = v
 	}
-	for _, wr := range w.Rules {
+	for _, wr := range rules {
 		r, err := parseRule(wr)
 		if err != nil {
 			return File{}, err
@@ -434,7 +455,7 @@ func parse(b []byte) (File, error) {
 		}
 	}
 	if *w.Version != Version {
-		return File{}, fmt.Errorf("version %d, want %d", *w.Version, Version)
+		return File{}, errors.New("another version")
 	}
 	f.Revision = *w.Revision
 	if err := f.validate(); err != nil {

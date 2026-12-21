@@ -2,6 +2,7 @@ package phone
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -77,13 +78,14 @@ func encodeResets(m resetsMap) ([]byte, error) {
 // once, no null, nothing after, every field bounded. A file that breaks
 // any of it is refused whole.
 func parseResets(b []byte) (resetsMap, error) {
+	type resetIn struct {
+		Name    *string `json:"name"`
+		Session *string `json:"session"`
+		Count   *uint64 `json:"count"`
+	}
 	var w struct {
-		Version *uint64 `json:"version"`
-		Phones  []struct {
-			Name    *string `json:"name"`
-			Session *string `json:"session"`
-			Count   *uint64 `json:"count"`
-		} `json:"phones"`
+		Version *uint64        `json:"version"`
+		Phones  jsontext.Value `json:"phones"`
 	}
 	if err := decode(b, &w); err != nil {
 		return nil, err
@@ -91,11 +93,15 @@ func parseResets(b []byte) (resetsMap, error) {
 	if !present(w.Version, w.Phones) {
 		return nil, errors.New("fields missing")
 	}
-	if *w.Version > 1000 || len(w.Phones) > MaxPhones {
+	if *w.Version > 1000 {
 		return nil, errors.New("a field over its bound")
 	}
+	phones, err := list[resetIn](w.Phones, MaxPhones)
+	if err != nil {
+		return nil, err
+	}
 	m := resetsMap{}
-	for _, p := range w.Phones {
+	for _, p := range phones {
 		if err := fields(64, p.Name, p.Session); err != nil {
 			return nil, err
 		}
@@ -112,7 +118,7 @@ func parseResets(b []byte) (resetsMap, error) {
 		m[e.Name] = resetEntry{e.Session, e.Count}
 	}
 	if *w.Version != resetsVersion {
-		return nil, fmt.Errorf("version %d, want %d", *w.Version, resetsVersion)
+		return nil, errors.New("another version")
 	}
 	return m, nil
 }

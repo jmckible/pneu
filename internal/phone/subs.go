@@ -2,6 +2,7 @@ package phone
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -237,8 +238,8 @@ type (
 // refused whole, never cleaned.
 func parseSubs(b []byte) (subsMap, error) {
 	var w struct {
-		Version *uint64       `json:"version"`
-		Phones  []phoneSubsIn `json:"phones"`
+		Version *uint64        `json:"version"`
+		Phones  jsontext.Value `json:"phones"`
 	}
 	if err := decode(b, &w); err != nil {
 		return nil, err
@@ -246,11 +247,15 @@ func parseSubs(b []byte) (subsMap, error) {
 	if !present(w.Version, w.Phones) {
 		return nil, errors.New("fields missing")
 	}
-	if *w.Version > 1000 || len(w.Phones) > MaxPhones {
+	if *w.Version > 1000 {
 		return nil, errors.New("a field over its bound")
 	}
+	phones, err := list[phoneSubsIn](w.Phones, MaxPhones)
+	if err != nil {
+		return nil, err
+	}
 	m := subsMap{}
-	for _, x := range w.Phones {
+	for _, x := range phones {
 		p, err := parsePhoneSubs(x)
 		if err != nil {
 			return nil, err
@@ -261,7 +266,7 @@ func parseSubs(b []byte) (subsMap, error) {
 		m[p.Name] = p
 	}
 	if *w.Version != subsVersion {
-		return nil, fmt.Errorf("version %d, want %d", *w.Version, subsVersion)
+		return nil, errors.New("another version")
 	}
 	return m, nil
 }

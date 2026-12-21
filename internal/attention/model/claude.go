@@ -173,38 +173,16 @@ type event struct {
 
 // readEvent reads one line as a JSON object (a key twice at the top level
 // is refused) and keeps the fields the checks read; a field they read is
-// checked again where it is used. What the line holds below its top
-// level is the CLI's, and is read as encoding/json read it: a repeated
-// key or invalid UTF-8 there isn't the line's failure.
+// checked again where it is used.
 func readEvent(line []byte) (event, error) {
-	notEvent := errors.New("not an event")
-	lenient := json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
-	dec := jsontext.NewDecoder(bytes.NewReader(line), lenient)
-	if t, err := dec.ReadToken(); err != nil || t.Kind() != '{' {
-		return event{}, notEvent
-	}
 	var ev event
-	seen := map[string]bool{}
-	for dec.PeekKind() != '}' {
-		t, err := dec.ReadToken()
-		if err != nil || t.Kind() != '"' {
-			return event{}, notEvent
-		}
-		key := t.String()
-		if seen[key] {
-			return event{}, notEvent
-		}
-		seen[key] = true
-		v, err := dec.ReadValue()
-		if err != nil {
-			return event{}, notEvent
-		}
-		v = slices.Clone(v)
+	err := members(line, func(key string, v jsontext.Value) error {
+		var err error
 		switch key {
 		case "type":
-			ev.typ, err = text(v, 64, lenient)
+			ev.typ, err = text(v, 64)
 		case "subtype":
-			ev.subtype, err = text(v, 64, lenient)
+			ev.subtype, err = text(v, 64)
 		case "tools":
 			ev.tools = v
 		case "mcp_servers":
@@ -218,23 +196,59 @@ func readEvent(line []byte) (event, error) {
 		case "usage":
 			ev.usage = v
 		}
-		if err != nil {
-			return event{}, notEvent
-		}
-	}
-	if _, err := dec.ReadToken(); err != nil {
-		return event{}, notEvent
-	}
-	if _, err := dec.ReadToken(); err != io.EOF || ev.typ == "" {
-		return event{}, notEvent
+		return err
+	})
+	if err != nil || ev.typ == "" {
+		return event{}, errors.New("not an event")
 	}
 	return ev, nil
 }
 
+// lenient is how what the CLI wrote is read below the keys the checks
+// name: as encoding/json read it, a repeated key or invalid UTF-8 there
+// (an assistant's text, a usage field pneu doesn't read) not the line's
+// failure, so that no check, the token check above all, loses to it.
+var lenient = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+
+// members reads raw as exactly one JSON object, nothing after it, calling
+// field with each key and its value as written; a key twice is refused.
+func members(raw []byte, field func(key string, v jsontext.Value) error) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw), lenient)
+	if t, err := dec.ReadToken(); err != nil || t.Kind() != '{' {
+		return errors.New("not an object")
+	}
+	seen := map[string]bool{}
+	for dec.PeekKind() != '}' {
+		t, err := dec.ReadToken()
+		if err != nil || t.Kind() != '"' {
+			return errors.New("not an object")
+		}
+		key := t.String()
+		if seen[key] {
+			return errors.New("a key twice")
+		}
+		seen[key] = true
+		v, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		if err := field(key, slices.Clone(v)); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
+		return errors.New("data after the object")
+	}
+	return nil
+}
+
 // text is v as a string of at most max bytes.
-func text(v jsontext.Value, max int, opts json.Options) (string, error) {
+func text(v jsontext.Value, max int) (string, error) {
 	var s string
-	if v.Kind() != '"' || json.Unmarshal(v, &s, opts) != nil || len(s) > max {
+	if v.Kind() != '"' || json.Unmarshal(v, &s, lenient) != nil || len(s) > max {
 		return "", errors.New("not a string within its bound")
 	}
 	return s, nil
@@ -335,27 +349,41 @@ func checkEnvelope(out []byte, sent int, runErr error) (Answer, error) {
 // exactly reports whether raw is a JSON array of exactly these strings,
 // in order.
 func exactly(raw jsontext.Value, want []string) bool {
-	var got []string
-	return len(raw) > 0 && json.Unmarshal(raw, &got, jsonopt.NoNull) == nil && slices.Equal(got, want)
+	got, err := jsonopt.Array[string](raw, len(want), jsonopt.NoNull)
+	return len(raw) > 0 && err == nil && slices.Equal(got, want)
 }
 
 // maxTokens bounds each usage counter as read; far above any real run.
 const maxTokens = 1 << 40
 
 // inputTokens is a usage object's input, cache creation and cache read
-// tokens summed; each must be there, once.
+// tokens summed; each must be there, once, a plain integer. The rest of
+// the object is read leniently (members).
 func inputTokens(raw jsontext.Value) (uint64, error) {
 	if len(raw) == 0 {
 		return 0, errors.New("no usage")
 	}
-	var u struct {
-		In      *uint64 `json:"input_tokens"`
-		Created *uint64 `json:"cache_creation_input_tokens"`
-		Read    *uint64 `json:"cache_read_input_tokens"`
+	counts := map[string]*uint64{"input_tokens": nil, "cache_creation_input_tokens": nil, "cache_read_input_tokens": nil}
+	err := members(raw, func(key string, v jsontext.Value) error {
+		if _, ok := counts[key]; !ok {
+			return nil
+		}
+		var n uint64
+		if json.Unmarshal(v, &n, jsonopt.NoNull) != nil || n > maxTokens {
+			return errors.New("not a count")
+		}
+		counts[key] = &n
+		return nil
+	})
+	var sum uint64
+	for _, n := range counts {
+		if n == nil {
+			return 0, errors.New("bad usage")
+		}
+		sum += *n
 	}
-	if json.Unmarshal(raw, &u, jsonopt.NoNull) != nil || u.In == nil || u.Created == nil || u.Read == nil ||
-		*u.In > maxTokens || *u.Created > maxTokens || *u.Read > maxTokens {
+	if err != nil {
 		return 0, errors.New("bad usage")
 	}
-	return *u.In + *u.Created + *u.Read, nil
+	return sum, nil
 }

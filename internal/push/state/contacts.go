@@ -7,6 +7,7 @@ package state
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -97,16 +98,17 @@ func CheckContacts(c Contacts, f File) error {
 // may quote the file, so it is never shown (Parse's rule).
 func ParseContacts(b []byte) (Contacts, error) {
 	var w struct {
-		Version    *uint64 `json:"version"`
-		Generation *uint64 `json:"generation"`
-		Client     *string `json:"client"`
-		Accounts   map[string]struct {
-			State   *string `json:"state"`
-			Address *string `json:"address"`
-			Sub     *string `json:"sub"`
-			Refresh *string `json:"refresh"`
-			Granted *string `json:"granted"`
-		} `json:"accounts"`
+		Version    *uint64        `json:"version"`
+		Generation *uint64        `json:"generation"`
+		Client     *string        `json:"client"`
+		Accounts   jsontext.Value `json:"accounts"`
+	}
+	type contactIn struct {
+		State   *string `json:"state"`
+		Address *string `json:"address"`
+		Sub     *string `json:"sub"`
+		Refresh *string `json:"refresh"`
+		Granted *string `json:"granted"`
 	}
 	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return Contacts{}, err
@@ -114,11 +116,15 @@ func ParseContacts(b []byte) (Contacts, error) {
 	if over(w.Version, 1000) || over(w.Generation, maxGen) || long(w.Client, 256) {
 		return Contacts{}, errors.New("a field over its bound")
 	}
-	if len(w.Accounts) > MaxAccounts {
-		return Contacts{}, fmt.Errorf("more than %d accounts", MaxAccounts)
+	var accounts map[string]contactIn
+	if w.Accounts != nil {
+		var err error
+		if accounts, err = capped[contactIn](w.Accounts); err != nil {
+			return Contacts{}, err
+		}
 	}
 	c := Contacts{Accounts: map[string]Contact{}}
-	for name, a := range w.Accounts {
+	for name, a := range accounts {
 		if !config.ValidName(name) {
 			return Contacts{}, errors.New("bad account name")
 		}

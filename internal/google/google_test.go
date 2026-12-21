@@ -754,6 +754,19 @@ func TestFailuresCarryNoGoogleText(t *testing.T) {
 	if strings.Contains(err.Error(), "words") {
 		t.Fatal(err)
 	}
+	// An error beside a whole token is still a failure: the answer is
+	// rebuilt from the token's fields, which would drop it. So is an
+	// error of any value, null included.
+	whole := `"access_token":"ya29.a","expires_in":3599,"token_type":"Bearer","scope":"` + google.ScopeMetadata + `"`
+	for _, e := range []string{`"invalid_grant"`, `null`, `""`, `{}`} {
+		api := tokenServer(t, answer("application/json", `{`+whole+`,"error":`+e+`}`))
+		_, err = api.Refresh(ctx, google.Credentials{ID: googletest.ClientID, Secret: "secret"}, google.Mailbox, "1//stored", "")
+		code(t, err, google.CodeUnknown)
+	}
+	api = tokenServer(t, answer("application/json", `{`+whole+`}`))
+	if _, err = api.Refresh(ctx, google.Credentials{ID: googletest.ClientID, Secret: "secret"}, google.Mailbox, "1//stored", ""); err != nil {
+		t.Fatal("the same token without the error:", err)
+	}
 }
 
 // x/oauth2 is handed the API's own client: with the default client and

@@ -268,12 +268,13 @@ func Parse(b []byte) (File, error) {
 			Refresh *string `json:"refresh"`
 			Granted *string `json:"granted"`
 		} `json:"owner"`
-		Accounts map[string]struct {
-			State   *string `json:"state"`
-			Address *string `json:"address"`
-			Refresh *string `json:"refresh"`
-			Granted *string `json:"granted"`
-		} `json:"accounts"`
+		Accounts jsontext.Value `json:"accounts"`
+	}
+	type accountIn struct {
+		State   *string `json:"state"`
+		Address *string `json:"address"`
+		Refresh *string `json:"refresh"`
+		Granted *string `json:"granted"`
 	}
 	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return File{}, err
@@ -281,8 +282,12 @@ func Parse(b []byte) (File, error) {
 	if over(w.Version, 1000) || over(w.Generation, maxGen) || long(w.Project, 64) || long(w.Install, 64) || long(w.Client, 256) {
 		return File{}, errors.New("a field over its bound")
 	}
-	if len(w.Accounts) > MaxAccounts {
-		return File{}, fmt.Errorf("more than %d accounts", MaxAccounts)
+	var accounts map[string]accountIn
+	if w.Accounts != nil {
+		var err error
+		if accounts, err = capped[accountIn](w.Accounts); err != nil {
+			return File{}, err
+		}
 	}
 	f := File{Accounts: map[string]Account{}}
 	if o := w.Owner; o != nil {
@@ -295,7 +300,7 @@ func Parse(b []byte) (File, error) {
 		}
 		f.Owner = Owner{*o.Sub, *o.Email, *o.Refresh, granted}
 	}
-	for name, a := range w.Accounts {
+	for name, a := range accounts {
 		if !config.ValidName(name) {
 			return File{}, errors.New("bad account name")
 		}
@@ -331,6 +336,16 @@ func Parse(b []byte) (File, error) {
 		return File{}, fmt.Errorf("%w: %w", errInvalid, err)
 	}
 	return f, nil
+}
+
+// capped reads raw, a file's accounts, a member at a time, and stops
+// past MaxAccounts.
+func capped[T any](raw jsontext.Value) (map[string]T, error) {
+	m, err := jsonopt.Object[T](raw, MaxAccounts, jsonopt.Strict)
+	if errors.Is(err, jsonopt.ErrOver) {
+		return nil, fmt.Errorf("more than %d accounts", MaxAccounts)
+	}
+	return m, err
 }
 
 func over(n *uint64, max uint64) bool { return n != nil && *n > max }

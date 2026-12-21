@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -119,26 +120,31 @@ func encodeLedger(w any, max int) ([]byte, error) {
 // parseBuzzed reads buzzed.json: the known keys, each once, every field
 // bounded and valid, no entry twice, at most MaxBuzzed.
 func parseBuzzed(b []byte) ([]buzzEntry, error) {
-	var w struct {
+	type entryIn struct {
+		Phone   *string `json:"phone"`
+		Session *string `json:"session"`
 		Version *uint64 `json:"version"`
-		Entries []struct {
-			Phone   *string `json:"phone"`
-			Session *string `json:"session"`
-			Version *uint64 `json:"version"`
-			Account *string `json:"account"`
-			Message *string `json:"message"`
-			At      *string `json:"at"`
-			Out     *string `json:"out"`
-		} `json:"entries"`
+		Account *string `json:"account"`
+		Message *string `json:"message"`
+		At      *string `json:"at"`
+		Out     *string `json:"out"`
+	}
+	var w struct {
+		Version *uint64        `json:"version"`
+		Entries jsontext.Value `json:"entries"`
 	}
 	if err := decode(b, &w); err != nil {
 		return nil, err
 	}
-	if err := ledgerHead(w.Version, w.Entries != nil, len(w.Entries), MaxBuzzed); err != nil {
+	if err := ledgerHead(w.Version, w.Entries != nil); err != nil {
+		return nil, err
+	}
+	entries, err := list[entryIn](w.Entries, MaxBuzzed)
+	if err != nil {
 		return nil, err
 	}
 	var es []buzzEntry
-	for _, x := range w.Entries {
+	for _, x := range entries {
 		if err := fields(64, x.Phone, x.Session, x.Account, x.Message, x.At); err != nil {
 			return nil, err
 		}
@@ -163,7 +169,7 @@ func parseBuzzed(b []byte) ([]buzzEntry, error) {
 		es = append(es, e)
 	}
 	if *w.Version != ledgerVersion {
-		return nil, fmt.Errorf("version %d, want %d", *w.Version, ledgerVersion)
+		return nil, errors.New("another version")
 	}
 	return es, nil
 }
@@ -244,31 +250,37 @@ func encodeSick(l sickLedger) ([]byte, error) {
 }
 
 func parseSick(b []byte) (sickLedger, error) {
+	type sendIn struct {
+		Phone   *string `json:"phone"`
+		Session *string `json:"session"`
+		Version *uint64 `json:"version"`
+		At      *string `json:"at"`
+		Out     *string `json:"out"`
+	}
+	type accountIn struct {
+		Account *string        `json:"account"`
+		State   *string        `json:"state"`
+		Since   *string        `json:"since"`
+		Day     *string        `json:"day"`
+		Count   *uint64        `json:"count"`
+		Sends   jsontext.Value `json:"sends"`
+	}
 	var w struct {
-		Version  *uint64 `json:"version"`
-		Accounts []struct {
-			Account *string `json:"account"`
-			State   *string `json:"state"`
-			Since   *string `json:"since"`
-			Day     *string `json:"day"`
-			Count   *uint64 `json:"count"`
-			Sends   []struct {
-				Phone   *string `json:"phone"`
-				Session *string `json:"session"`
-				Version *uint64 `json:"version"`
-				At      *string `json:"at"`
-				Out     *string `json:"out"`
-			} `json:"sends"`
-		} `json:"accounts"`
+		Version  *uint64        `json:"version"`
+		Accounts jsontext.Value `json:"accounts"`
 	}
 	if err := decode(b, &w); err != nil {
 		return nil, err
 	}
-	if err := ledgerHead(w.Version, w.Accounts != nil, len(w.Accounts), MaxSickAccounts); err != nil {
+	if err := ledgerHead(w.Version, w.Accounts != nil); err != nil {
+		return nil, err
+	}
+	accounts, err := list[accountIn](w.Accounts, MaxSickAccounts)
+	if err != nil {
 		return nil, err
 	}
 	l := sickLedger{}
-	for _, x := range w.Accounts {
+	for _, x := range accounts {
 		if err := fields(64, x.Account, x.Since); err != nil {
 			return nil, err
 		}
@@ -284,11 +296,12 @@ func parseSick(b []byte) (sickLedger, error) {
 		if x.Sends == nil {
 			return nil, errors.New("a field missing")
 		}
-		if len(x.Sends) > MaxPhones {
-			return nil, fmt.Errorf("more than %d sends", MaxPhones)
+		sends, err := list[sendIn](x.Sends, MaxPhones)
+		if err != nil {
+			return nil, err
 		}
 		e := &sickEntry{Account: *x.Account, State: Sickness(*x.State), Day: *x.Day, Count: int(*x.Count)}
-		for _, y := range x.Sends {
+		for _, y := range sends {
 			if err := fields(64, y.Phone, y.Session, y.At); err != nil {
 				return nil, err
 			}
@@ -311,7 +324,6 @@ func parseSick(b []byte) (sickLedger, error) {
 			}
 			e.Sends = append(e.Sends, s)
 		}
-		var err error
 		if e.Since, err = parseTime(*x.Since); err != nil {
 			return nil, err
 		}
@@ -332,18 +344,18 @@ func parseSick(b []byte) (sickLedger, error) {
 		l[e.Account] = e
 	}
 	if *w.Version != ledgerVersion {
-		return nil, fmt.Errorf("version %d, want %d", *w.Version, ledgerVersion)
+		return nil, errors.New("another version")
 	}
 	return l, nil
 }
 
-// ledgerHead checks a ledger's two keys, version and its list of n
-// entries: both there, each within its bound.
-func ledgerHead(version *uint64, list bool, n, max int) error {
+// ledgerHead checks a ledger's two keys, version and its list: both
+// there, the version within its bound.
+func ledgerHead(version *uint64, list bool) error {
 	switch {
 	case version == nil || !list:
 		return errors.New("fields missing")
-	case *version > 1000 || n > max:
+	case *version > 1000:
 		return errors.New("a field over its bound")
 	}
 	return nil

@@ -390,9 +390,15 @@ func readTokenAnswer(b []byte) (map[string]any, error) {
 		Type    *string `json:"token_type"`
 		ID      *string `json:"id_token"`
 		Expires *uint64 `json:"expires_in"`
+		// An error key, whatever its value, makes the answer a failure
+		// whatever its status: rebuilt without it, it would pass.
+		Error jsontext.Value `json:"error"`
 	}
 	if err := json.Unmarshal(b, &w, jsonopt.NoNull); err != nil {
 		return nil, err
+	}
+	if w.Error != nil {
+		return nil, errShape
 	}
 	fields := map[string]any{}
 	for _, f := range []struct {

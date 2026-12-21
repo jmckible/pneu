@@ -169,8 +169,8 @@ func addPublisher(policy []byte) (next []byte, add bool, err error) {
 	var bindings []binding
 	bi, hasBindings := find(top, "bindings")
 	if hasBindings {
-		var raws []jsontext.Value
-		if jsonv2.Unmarshal(top[bi].raw, &raws, jsonopt.NoNull) != nil || len(raws) > 1500 {
+		raws, err := jsonopt.Array[jsontext.Value](top[bi].raw, 1500, jsonopt.NoNull)
+		if err != nil {
 			return nil, false, errPolicy
 		}
 		for _, raw := range raws {
