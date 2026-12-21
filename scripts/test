@@ -60,6 +60,19 @@ if [[ -n $go ]]; then
 	fi
 fi
 
+# govulncheck reads the Go vulnerability database (vuln.go.dev), so only
+# the full run checks it: the modules and Go version pneu builds with,
+# against the code paths it calls.
+if [[ -n $go && -n $full && ${#args[@]} -eq 0 ]]; then
+	if go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... >"$out/vuln" 2>&1; then
+		echo "vuln: ok"
+	else
+		status=1
+		cat "$out/vuln"
+		echo "vuln: FAIL"
+	fi
+fi
+
 if [[ -n $jspid ]]; then
 	if wait "$jspid"; then
 		echo "js: ok ($(ls web/*.test.js | wc -l) files)"

@@ -68,9 +68,25 @@ here does, and a new area rule goes there, not here.
 
 ## Code rules
 
-- Go stdlib only: `net/http`, `html/template`, `os/exec`, hand-rolled SSE. No
-  MIME library (`notmuch show` is the parser), no HTML sanitizer (DOMPurify in the
-  browser). A dependency needs a reason written in the commit.
+- Dependencies: a well-used, maintained library beats code of our own
+  wherever the code would implement a spec or read hostile input (crypto
+  protocols, auth flows, parsers, encoders): ours has had one reader, a
+  library thousands. Write it here only when it is glue, or no library
+  meets a requirement, and the code says which requirement. A Go module
+  qualifies when it is the stdlib or `golang.org/x`, or else has a known
+  maintainer, real use (pkg.go.dev importers), a release in the last year
+  or is small and finished (`rsc.io/qr`), no cgo and a small tree of its
+  own; and it does no I/O we don't hand it (our `http.Client`, resolver,
+  file), so INSTALL.md's audit of what pneu connects to still holds. The
+  commit that adds one says why it qualifies, and the first one rewrites
+  INSTALL.md's Audit items 1 and 2 and its "no third-party dependencies"
+  line. Dependabot (`.github/dependabot.yml`) and `govulncheck`
+  (`scripts/test --full`) keep them current. The stdlib comes first when
+  it has the thing (`encoding/json/v2` over `internal/strictjson`).
+  Three rules stand for their own reasons, not for being stdlib: no MIME
+  library (`notmuch show` is the one parser), no HTML sanitizer on the
+  server (DOMPurify in the browser, behind the sandbox), and notmuch and
+  gmi through their CLIs.
 - Every notmuch and gmi call goes through the CLI (`--format=json`), never bindings.
   Select the account's database with `NOTMUCH_CONFIG`; the database that answered
   is the account. Retry notmuch writes on "already locked" — Xapian has one writer.
