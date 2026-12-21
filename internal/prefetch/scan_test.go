@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -71,8 +72,22 @@ func TestURLs(t *testing.T) {
 			`<noscript><img src="` + b + `"></noscript><xmp><img src="` + b + `"></xmp><iframe><img src="` + b + `"></iframe>` +
 			`<noembed><img src="` + b + `"></noembed><noframes><img src="` + b + `"></noframes><img src="` + a + `">`, []string{a}},
 		{"plaintext ends", `<img src="` + a + `"><plaintext><img src="` + b + `">`, []string{a}},
+		{"template's own style", `<template><style>.x{background:url(` + b + `)}</style></template><img src="` + a + `">`, []string{a}},
+		{"unterminated template", `<img src="` + a + `"><template><img src="` + b + `">`, []string{a}},
+		{"stray template end", `</template><img src="` + a + `">`, []string{a}},
+		{"self-closing template still opens", `<template/><img src="` + b + `"></template><img src="` + a + `">`, []string{a}},
+		{"slash between attributes", `<img/src="` + a + `"/>`, []string{a}},
+		{"= opening a name", `<img =x src="` + a + `">`, []string{a}},
+		// Where the standard's recovery differs from the hand-written
+		// scanner's (2026-12, which ended the scan at the first two, and
+		// took the img inside the last two).
+		{"comment ended by --!>", `<!-- x --!><img src="` + a + `">`, []string{a}},
+		{"unterminated style read to the end", `<img src="` + a + `"><style>.x{background:url(` + b + `)}`, []string{a, b}},
+		{"script's escaped <script> holds its end tag", `<script><!--<script></script><img src="` + b + `"></script>--></script><img src="` + a + `">`, []string{a}},
+		{"nested template", `<template><template></template><img src="` + b + `"></template><img src="` + a + `">`, []string{a}},
 
-		// A value decoded as an attribute is, or declined (D10).
+		// A value decoded as the tokenizer decodes an attribute: the
+		// standard's whole table and its attribute rule (D10).
 		{"&amp;", `<img src="https://x.example/p?a=1&amp;b=2">`, []string{"https://x.example/p?a=1&b=2"}},
 		{"&timestamp= as written", `<img src="https://x.example/p?a=1&timestamp=2">`, []string{"https://x.example/p?a=1&timestamp=2"}},
 		{"&amp= as written", `<img src="https://x.example/p?x&amp=2">`, []string{"https://x.example/p?x&amp=2"}},
@@ -83,27 +98,30 @@ func TestURLs(t *testing.T) {
 		{"decimal reference", `<img src="https://x.example/&#97;.png">`, []string{"https://x.example/a.png"}},
 		{"hex reference", `<img src="&#X68;ttps://x.example/&#x61;.png">`, []string{"https://x.example/a.png"}},
 		{"&# with no digit stays", `<img src="https://x.example/&#x.png&#;">`, []string{"https://x.example/&#x.png&#;"}},
-		{"numeric without ; declines", `<img src="https://x.example/&#97.png">`, nil},
-		{"another named reference declines", `<img src="https://x.example/p?a=1&copy;">`, nil},
+		{"numeric without ;", `<img src="https://x.example/&#97.png">`, []string{"https://x.example/a.png"}},
+		{"another named reference", `<img src="https://x.example/p?a=1&copy;">`, []string{"https://x.example/p?a=1©"}},
 		{"the five named references", `<img src="https://x.example/p?a=&quot;&apos;&lt;&gt;&amp;">`, []string{`https://x.example/p?a="'<>&`}},
 		{"&quot; round a style url", `<div style="background:url(&quot;` + a + `&quot;)">`, []string{a}},
-		{"&quot without ; declines", `<img src="https://x.example/p?a=&quot">`, nil},
-		{"&QUOT; declines", `<img src="https://x.example/p?a=&QUOT;">`, nil},
-		{"&lt without ; declines", `<img src="https://x.example/p?a=&lt.">`, nil},
-		{"numeric past 32 bits declines", `<img src="https://example.com/&#4294967393;.png">`, nil},
-		{"eight digits decline", `<img src="https://x.example/&#00000097;.png">`, nil},
+		{"&quot without ;", `<img src="https://x.example/p?a=&quot">`, []string{`https://x.example/p?a="`}},
+		{"&QUOT;", `<img src="https://x.example/p?a=&QUOT;">`, []string{`https://x.example/p?a="`}},
+		{"&lt without ;", `<img src="https://x.example/p?a=&lt.">`, []string{"https://x.example/p?a=<."}},
+		{"numeric past 32 bits", `<img src="https://example.com/&#4294967393;.png">`, []string{"https://example.com/\uFFFD.png"}},
+		{"eight digits", `<img src="https://x.example/&#00000097;.png">`, []string{"https://x.example/a.png"}},
 		{"seven digits", `<img src="https://x.example/&#0000097;&#x0000062;.png">`, []string{"https://x.example/ab.png"}},
-		{"past ASCII declines", `<img src="https://x.example/&#xe9;.png">`, nil},
-		{"astral declines", `<img src="https://x.example/&#x1F600;.png">`, nil},
-		{"past U+10FFFF declines", `<img src="https://x.example/&#x110061;.png">`, nil},
+		{"past ASCII", `<img src="https://x.example/&#xe9;.png">`, []string{"https://x.example/é.png"}},
+		{"astral", `<img src="https://x.example/&#x1F600;.png">`, []string{"https://x.example/\U0001F600.png"}},
+		{"past U+10FFFF", `<img src="https://x.example/&#x110061;.png">`, []string{"https://x.example/\uFFFD.png"}},
+		{"windows-1252", `<img src="https://x.example/&#x80;.png">`, []string{"https://x.example/€.png"}},
 		{"control declines", `<img src="https://x.example/&#31;.png">`, nil},
 		{"DEL declines", `<img src="https://x.example/&#127;.png">`, nil},
 		{"~ is printable", `<img src="https://x.example/&#126;.png">`, []string{"https://x.example/~.png"}},
-		{"NUL declines", `<img src="https://x.example/&#0;.png">`, nil},
-		{"&times declines", `<img src="https://x.example/p?a=1&times">`, nil},
-		{"&amp without ; declines", `<img src="https://x.example/p&amp">`, nil},
-		{"&AMP; declines", `<img src="https://x.example/p?a&AMP;b=1">`, nil},
-		{"a declined src says nothing of srcset", `<img src="https://x.example/&copy;" srcset="` + a + `">`, nil},
+		{"NUL", `<img src="https://x.example/&#0;.png">`, []string{"https://x.example/\uFFFD.png"}},
+		{"&times at the end", `<img src="https://x.example/p?a=1&times">`, []string{"https://x.example/p?a=1×"}},
+		{"&times before a letter stays", `<img src="https://x.example/p?a=1&timesx=2&notit;">`, []string{"https://x.example/p?a=1&timesx=2&notit;"}},
+		{"&amp without ;", `<img src="https://x.example/p&amp">`, []string{"https://x.example/p&"}},
+		{"&AMP;", `<img src="https://x.example/p?a&AMP;b=1">`, []string{"https://x.example/p?a&b=1"}},
+		{"a decoded src is remote: no srcset", `<img src="https://x.example/&copy;" srcset="` + a + `">`, []string{"https://x.example/©"}},
+		{"a style with another reference", `<div style="background:url(` + a + `)&nbsp;">`, []string{a}},
 		{"decoded then trimmed", `<img src="&#32;` + a + `">`, []string{a}},
 
 		// CSS (D11).
@@ -139,7 +157,10 @@ func TestURLs(t *testing.T) {
 		{"bare with a quote inside", `<div style="background:url(https://x.example/a'.png)">`, nil},
 		{"bare with a paren inside", `<div style="background:url(https://x.example/(a).png)">`, nil},
 		{"url not closed", `<div style="background:url('` + a + `' x)">`, nil},
-		{"unterminated style ends", `<img src="` + a + `"><style>.x{background:url(` + b + `)}`, []string{a}},
+		// The CSS standard's recovery, where the hand-written scanner took
+		// nothing from the first and b from the second.
+		{"url ended by the text", `<div style="background:url(` + a + `"><div style="background:url('` + b + `">`, []string{a, b}},
+		{"a bad url's remnants", `<style>.x{background:url(https://x.example/ a; y:url(` + b + `)} .y{background:url(` + a + `)}</style>`, []string{a}},
 		{"style end any case", `<style>.x{}</STYLE><img src="` + a + `">`, []string{a}},
 		{"style string holding the end tag", `<style>.x{content:"</style>"}<img src="` + a + `">`, []string{a}},
 
@@ -179,52 +200,103 @@ func TestURLsCap(t *testing.T) {
 	}
 }
 
-// The scan is linear for every input: the bytes it examines, counted,
-// stay within a constant of the input's length on inputs built to make a
-// rescanning tokenizer quadratic.
+// The scan is linear for every input: on inputs built to make a
+// rescanning tokenizer quadratic, sixteen times the input takes about
+// sixteen times as long, never the 256 a quadratic scan would. The
+// tokenizers are x/net/html's and tdewolff's, so their steps can't be
+// counted: the test times them, the best of three, with slack for a
+// loaded machine.
 func TestURLsLinear(t *testing.T) {
-	const n = 1 << 20
-	rep := func(s string) string { return strings.Repeat(s, n/len(s)+1)[:n] }
-	for _, tc := range []struct{ name, html string }{
-		{"unterminated quotes", rep(`<a b="`)},
-		{"quotes closed late", `<img x="` + rep(`'`) + `">`},
-		{"< runs", rep("<")},
-		{"</ runs", rep("</")},
-		{"<! runs", rep("<!")},
-		{"<!-- runs", rep("<!--")},
-		{"tag starts", rep("<a")},
-		{"attributes", "<img " + rep("a=b ") + ">"},
-		{"repeated attributes", "<img " + rep(`src="x" `) + ">"},
-		{"</scrip near-misses", "<script>" + rep("</scrip")},
-		{"</script near-misses", "<script>" + rep("</scripta")},
-		{"</style near-misses", "<style>" + rep("</styl")},
-		{"nested comments", rep("<!--<!--")},
-		{"comment dashes", "<!--" + rep("--!>-")},
-		{"a megabyte of url(", "<style>" + rep("url(")},
-		{"url( in an attribute", `<div style="` + rep("url(") + `">`},
-		{"url(' unterminated", "<style>" + rep("url('")},
-		{"url( spaces", "<style>" + rep("url(   ")},
-		{"css comments", "<style>" + rep("/*/")},
-		{"css strings", "<style>" + rep(`"\`)},
-		{"at-rules", "<style>" + rep("@a ")},
-		{"font-face", "<style>@font-face{" + rep("{")},
-		{"custom properties", "<style>.x{" + rep("--a:(;")},
-		{"ampersands", `<img src="https://x.example/` + rep("&a") + `">`},
-		{"numeric refs", `<img src="https://x.example/` + rep("&#1") + `">`},
-		{"long numeric refs", `<img src="https://x.example/` + rep("&#11111111") + `">`},
-		{"named refs", `<img src="https://x.example/` + rep("&quot;") + `">`},
-		{"nested preludes", "<style>@a " + rep("([{")},
-		{"srcset commas", `<img srcset="` + rep(",") + `">`},
-		{"pixel style", `<img width=1 style="` + rep("widt") + `">`},
-		{"many images", rep(`<img src="https://x.example/a.png">`)},
-		{"many backgrounds", rep(`<td background="https://x.example/a.png">`)},
+	const small, large = 1 << 16, 1 << 20
+	for _, tc := range []struct {
+		name         string
+		before, unit string
+	}{
+		{"unterminated quotes", "", `<a b="`},
+		{"quotes closed late", `<img x="`, `'`},
+		{"< runs", "", "<"},
+		{"</ runs", "", "</"},
+		{"<! runs", "", "<!"},
+		{"<!-- runs", "", "<!--"},
+		{"tag starts", "", "<a"},
+		{"attributes", "<img ", "a=b "},
+		{"distinct attributes", "<img ", "a"},
+		{"repeated attributes", "<img ", `src="x" `},
+		{"</scrip near-misses", "<script>", "</scrip"},
+		{"</script near-misses", "<script>", "</scripta"},
+		{"escaped script starts", "<script><!--", "<script>"},
+		{"escaped script ends", "<script><!--<script>", "</script>"},
+		{"</style near-misses", "<style>", "</styl"},
+		{"nested comments", "", "<!--<!--"},
+		{"comment dashes", "<!--", "--!>-"},
+		{"nested templates", "", "<template>"},
+		{"a megabyte of url(", "<style>", "url("},
+		{"url( in an attribute", `<div style="`, "url("},
+		{"url(' unterminated", "<style>", "url('"},
+		{"url( spaces", "<style>", "url(   "},
+		{"url( escapes", "<style>", `url(\`},
+		{"css comments", "<style>", "/*/"},
+		{"css strings", "<style>", `"\`},
+		{"css escapes", "<style>", `\`},
+		{"css numbers", "<style>", "1e"},
+		{"css unicode ranges", "<style>", "u+"},
+		{"at-rules", "<style>", "@a "},
+		{"font-face", "<style>@font-face{", "{"},
+		{"custom properties", "<style>.x{", "--a:(;"},
+		{"ampersands", `<img src="https://x.example/`, "&a"},
+		{"numeric refs", `<img src="https://x.example/`, "&#1"},
+		{"long numeric refs", `<img src="https://x.example/`, "&#11111111"},
+		{"named refs", `<img src="https://x.example/`, "&quot;"},
+		{"legacy name prefixes", `<img src="https://x.example/`, "&timesb"},
+		{"nested preludes", "<style>@a ", "([{"},
+		{"srcset commas", `<img srcset="`, ","},
+		{"pixel style", `<img width=1 style="`, "widt"},
+		{"many images", "", `<img src="https://x.example/a.png">`},
+		{"many backgrounds", "", `<td background="https://x.example/a.png">`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &scanner{text: tc.html, seen: map[string]bool{}}
-			s.run()
-			if s.work > 8*len(tc.html)+64 {
-				t.Errorf("%d bytes examined for %d of input", s.work, len(tc.html))
+			build := func(n int) string {
+				return tc.before + strings.Repeat(tc.unit, n/len(tc.unit)+1)[:n]
+			}
+			best := func(html string) time.Duration {
+				d := time.Duration(1 << 62)
+				for range 3 {
+					start := time.Now()
+					URLs(html)
+					d = min(d, time.Since(start))
+				}
+				return d
+			}
+			s, l := best(build(small)), best(build(large))
+			if l > 48*s+5*time.Millisecond {
+				t.Errorf("%v for %d bytes, %v for %d", s, small, l, large)
 			}
 		})
 	}
+}
+
+// No input panics the scan or makes it answer what it never takes.
+func FuzzURLs(f *testing.F) {
+	for _, s := range []string{
+		`<img src="` + a + `" srcset="` + b + `">`,
+		`<style>@font-face{src:url(` + a + `)} .x{background:url("` + b + `")}</style>`,
+		`<div style="--x:url(` + a + `);background:url(` + b + `">`,
+		`<template><img src="` + a + `"></template><script><!--<script></script>`,
+		`<img src="https://x.example/&#x110061;&timesx;&copy">`,
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, html string) {
+		got := URLs(html)
+		if len(got) > MaxURLs {
+			t.Fatalf("%d URLs", len(got))
+		}
+		seen := map[string]bool{}
+		for _, u := range got {
+			if !takeable(u) || seen[u] {
+				t.Fatalf("took %q", u)
+			}
+			seen[u] = true
+		}
+	})
 }
