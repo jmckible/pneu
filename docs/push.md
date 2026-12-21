@@ -307,8 +307,11 @@ worker per `on` account.
   exchange, refresh), not code of pneu's own. It gets the one transport
   through a client handed by context (`oauth2.HTTPClient`), whose
   RoundTripper lets a request reach only the token endpoint and reads
-  the answer itself: capped at 64 KiB, and a 2xx one exactly one JSON
-  object, each key once, before x/oauth2 parses it. What pneu holds the
+  the answer itself, capped at 64 KiB. A 2xx one is read by exact key
+  and type (one JSON object, each key once, no null, nothing after),
+  and x/oauth2 is handed a JSON object rebuilt from only those fields:
+  it matches keys regardless of case and reads a text/plain or
+  form-typed answer as a form, so Google's bytes never reach it. What pneu holds the
   answer to (D2) is checked on x/oauth2's token afterwards, the expiry
   by the API's own clock. x/oauth2's errors print Google's `error`,
   description and body, so they're classified into the vocabulary
