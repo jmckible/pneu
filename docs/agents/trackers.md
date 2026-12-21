@@ -127,9 +127,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   markup only through x/net/html's `Tokenizer` and CSS only through
   tdewolff's `css.Lexer`, never a regular expression nor a scanner of
   our own beside them, and never builds a tree; what it keeps is only
-  which tokens the page would load. Keep it linear and `TestURLsLinear`
-  timing it (a shape that might rescan gains a case), and it never
-  reads an `href`.
+  which tokens the page would load. Where those tokenizers can't match
+  the browser's parse (foreign content, `noscript`, `select`, an
+  escaped script, a CSS escape or quoted bad URL), it declines: fewer
+  URLs or the scan's end, never one more. Keep it linear and
+  `TestURLsLinear` timing it (a shape that might rescan gains a case,
+  closed so it reaches the code it names), and it never reads an
+  `href`.
 - The pass logs one fixed line, the account's name and counts, and only
   when it claimed, failed or was cut short; the tag write's claim one
   fixed line when it fails. Never a Message-ID, a URL, a host, or an

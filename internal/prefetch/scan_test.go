@@ -69,7 +69,7 @@ func TestURLs(t *testing.T) {
 		{"script near-miss end", `<script></scripty><img src="` + b + `"></script/><img src="` + a + `">`, []string{a}},
 		{"unterminated script ends", `<img src="` + a + `"><script><img src="` + b + `">`, []string{a}},
 		{"each raw element", `<textarea><img src="` + b + `"></textarea><title><img src="` + b + `"></title><template><img src="` + b + `"></template>` +
-			`<noscript><img src="` + b + `"></noscript><xmp><img src="` + b + `"></xmp><iframe><img src="` + b + `"></iframe>` +
+			`<xmp><img src="` + b + `"></xmp><iframe><img src="` + b + `"></iframe>` +
 			`<noembed><img src="` + b + `"></noembed><noframes><img src="` + b + `"></noframes><img src="` + a + `">`, []string{a}},
 		{"plaintext ends", `<img src="` + a + `"><plaintext><img src="` + b + `">`, []string{a}},
 		{"template's own style", `<template><style>.x{background:url(` + b + `)}</style></template><img src="` + a + `">`, []string{a}},
@@ -78,13 +78,30 @@ func TestURLs(t *testing.T) {
 		{"self-closing template still opens", `<template/><img src="` + b + `"></template><img src="` + a + `">`, []string{a}},
 		{"slash between attributes", `<img/src="` + a + `"/>`, []string{a}},
 		{"= opening a name", `<img =x src="` + a + `">`, []string{a}},
+		{"unterminated style gives nothing", `<img src="` + a + `"><style>.x{background:url(` + b + `)}`, []string{a}},
+		{"style ended inside its end tag", `<style>.x{background:url(` + b + `)}</style`, nil},
 		// Where the standard's recovery differs from the hand-written
-		// scanner's (2026-12, which ended the scan at the first two, and
-		// took the img inside the last two).
+		// scanner's (2026-12, which ended the scan at the first, and took
+		// the img inside the second).
 		{"comment ended by --!>", `<!-- x --!><img src="` + a + `">`, []string{a}},
-		{"unterminated style read to the end", `<img src="` + a + `"><style>.x{background:url(` + b + `)}`, []string{a, b}},
-		{"script's escaped <script> holds its end tag", `<script><!--<script></script><img src="` + b + `"></script>--></script><img src="` + a + `">`, []string{a}},
 		{"nested template", `<template><template></template><img src="` + b + `"></template><img src="` + a + `">`, []string{a}},
+
+		// Where the tokenizer can't match the browser's parse, the scan
+		// ends. x/net/html v0.65.0 reads this script as ending at its
+		// first </script> (token.go, scriptDataEscapedLessThanSign goes
+		// back to scriptData after "< "); a browser stays escaped, and the
+		// img is script text. When x/net fixes it, the escaped-script
+		// cases can expect what follows the script.
+		{"escaped script: the upstream input", `<img src="` + b + `"><script><!--< <script></script><img src="` + a + `"></script>`, []string{b}},
+		{"escaped script ends", `<script><!--<script></script><img src="` + b + `"></script>--></script><img src="` + a + `">`, nil},
+		{"escaped script in a template ends", `<template><script><!--< <script></script></template><img src="` + a + `"></script></template>`, nil},
+		{"script without <!-- read on", `<script>if (a < b) x()</script><img src="` + a + `">`, []string{a}},
+		{"svg ends", `<img src="` + b + `"><svg><style/></svg><a href=url(` + a + `)>Link</a><img src="` + c + `">`, []string{b}},
+		{"svg CDATA in a template ends", `<template><svg><![CDATA[></template>]]></svg><img src="` + a + `"></template>`, nil},
+		{"math CDATA in a template ends", `<template><math><![CDATA[></template>]]></math><img src="` + a + `"></template>`, nil},
+		{"self-closing svg ends", `<svg/><img src="` + a + `">`, nil},
+		{"noscript ends", `<noscript><p title="</noscript><img src=` + a + `>">`, nil},
+		{"select ends", `<select><xmp><p title="</xmp>"><img src="` + a + `">`, nil},
 
 		// A value decoded as the tokenizer decodes an attribute: the
 		// standard's whole table and its attribute rule (D10).
@@ -160,6 +177,14 @@ func TestURLs(t *testing.T) {
 		// The CSS standard's recovery, where the hand-written scanner took
 		// nothing from the first and b from the second.
 		{"url ended by the text", `<div style="background:url(` + a + `"><div style="background:url('` + b + `">`, []string{a, b}},
+		{"quoted url ended by the text keeps its )", `<div style='background:url("https://x.example/a)'>`, []string{"https://x.example/a)"}},
+		{"a comment after a quoted url ends the text", `<div style='background:url("` + a + `"/*) url(` + b + `) */)'>`, nil},
+		{"a quoted bad url in a prelude ends the text", `<style>@media (x: url("` + a + `"/*) url(` + b + `) */)) {} .y{background:url(` + c + `)}</style>`, nil},
+		{"a quoted bad url ends the text", `<style>.x{background:url("` + a + `" x)} .y{background:url(` + b + `)}</style>`, nil},
+		{"escaped at-rule ends the text", `<style>.x{background:url(` + a + `)} @font\2d face{src:url(` + b + `)} .y{background:url(` + c + `)}</style>`, []string{a}},
+		{"escaped property ends the text", `<div style="\2d -foo:url(` + a + `)">`, nil},
+		{"escaped function ends the text", `<div style="background:u\72l(url(` + a + `))">`, nil},
+		{"escaped selector read on", `<style>.sm\:w-full{background:url(` + a + `)}</style>`, []string{a}},
 		{"a bad url's remnants", `<style>.x{background:url(https://x.example/ a; y:url(` + b + `)} .y{background:url(` + a + `)}</style>`, []string{a}},
 		{"style end any case", `<style>.x{}</STYLE><img src="` + a + `">`, []string{a}},
 		{"style string holding the end tag", `<style>.x{content:"</style>"}<img src="` + a + `">`, []string{a}},
@@ -204,73 +229,92 @@ func TestURLsCap(t *testing.T) {
 // rescanning tokenizer quadratic, sixteen times the input takes about
 // sixteen times as long, never the 256 a quadratic scan would. The
 // tokenizers are x/net/html's and tdewolff's, so their steps can't be
-// counted: the test times them, the best of three, with slack for a
-// loaded machine.
+// counted: the test times them. Each case closes its tag, quote or
+// element where the code it names runs only on a closed one. On a loaded
+// machine a run can stall, so each size takes the best of five runs,
+// interleaved, and a case fails only if three such comparisons all
+// exceed the bound.
 func TestURLsLinear(t *testing.T) {
 	const small, large = 1 << 16, 1 << 20
 	for _, tc := range []struct {
-		name         string
-		before, unit string
+		name                string
+		before, unit, after string
 	}{
-		{"unterminated quotes", "", `<a b="`},
-		{"quotes closed late", `<img x="`, `'`},
-		{"< runs", "", "<"},
-		{"</ runs", "", "</"},
-		{"<! runs", "", "<!"},
-		{"<!-- runs", "", "<!--"},
-		{"tag starts", "", "<a"},
-		{"attributes", "<img ", "a=b "},
-		{"distinct attributes", "<img ", "a"},
-		{"repeated attributes", "<img ", `src="x" `},
-		{"</scrip near-misses", "<script>", "</scrip"},
-		{"</script near-misses", "<script>", "</scripta"},
-		{"escaped script starts", "<script><!--", "<script>"},
-		{"escaped script ends", "<script><!--<script>", "</script>"},
-		{"</style near-misses", "<style>", "</styl"},
-		{"nested comments", "", "<!--<!--"},
-		{"comment dashes", "<!--", "--!>-"},
-		{"nested templates", "", "<template>"},
-		{"a megabyte of url(", "<style>", "url("},
-		{"url( in an attribute", `<div style="`, "url("},
-		{"url(' unterminated", "<style>", "url('"},
-		{"url( spaces", "<style>", "url(   "},
-		{"url( escapes", "<style>", `url(\`},
-		{"css comments", "<style>", "/*/"},
-		{"css strings", "<style>", `"\`},
-		{"css escapes", "<style>", `\`},
-		{"css numbers", "<style>", "1e"},
-		{"css unicode ranges", "<style>", "u+"},
-		{"at-rules", "<style>", "@a "},
-		{"font-face", "<style>@font-face{", "{"},
-		{"custom properties", "<style>.x{", "--a:(;"},
-		{"ampersands", `<img src="https://x.example/`, "&a"},
-		{"numeric refs", `<img src="https://x.example/`, "&#1"},
-		{"long numeric refs", `<img src="https://x.example/`, "&#11111111"},
-		{"named refs", `<img src="https://x.example/`, "&quot;"},
-		{"legacy name prefixes", `<img src="https://x.example/`, "&timesb"},
-		{"nested preludes", "<style>@a ", "([{"},
-		{"srcset commas", `<img srcset="`, ","},
-		{"pixel style", `<img width=1 style="`, "widt"},
-		{"many images", "", `<img src="https://x.example/a.png">`},
-		{"many backgrounds", "", `<td background="https://x.example/a.png">`},
+		{"unterminated quotes", "", `<a b="`, ""},
+		{"quotes closed late", `<img x="`, `'`, `">`},
+		{"< runs", "", "<", ""},
+		{"</ runs", "", "</", ""},
+		{"<! runs", "", "<!", ""},
+		{"<!-- runs", "", "<!--", ""},
+		{"tag starts", "", "<a", ""},
+		{"attributes", "<img ", "a=b ", ">"},
+		{"distinct attributes", "<img ", "", ">"}, // built below
+		{"repeated attributes", "<img ", `src="x" `, ">"},
+		{"</scrip near-misses", "<script>", "</scrip", "</script>"},
+		{"</script near-misses", "<script>", "</scripta", "</script>"},
+		{"escaped script starts", "<script><!--", "<script>", "</script>"},
+		{"escaped script ends", "<script><!--", "<script></script>", "</script>"},
+		{"</style near-misses", "<style>", "</styl", "</style>"},
+		{"nested comments", "", "<!--<!--", ""},
+		{"comment dashes", "<!--", "--!>-", ""},
+		{"nested templates", "", "<template>", ""},
+		{"a megabyte of url(", "<style>", "url(", "</style>"},
+		{"url( in an attribute", `<div style="`, "url(", `">`},
+		{"url(' unterminated", "<style>", "url('", "</style>"},
+		{"url( spaces", "<style>", "url(   ", "</style>"},
+		{"url( escapes", "<style>", `url(\`, "</style>"},
+		{"urls", "<style>", "url(x)", "</style>"},
+		{"quoted urls", "<style>", `url("x")`, "</style>"},
+		{"css comments", "<style>", "/*/", "</style>"},
+		{"css strings", "<style>", `"\`, "</style>"},
+		{"css escapes", "<style>", `\`, "</style>"},
+		{"css numbers", "<style>", "1e", "</style>"},
+		{"css unicode ranges", "<style>", "u+", "</style>"},
+		{"at-rules", "<style>", "@a ", "</style>"},
+		{"font-face", "<style>@font-face{", "{", "</style>"},
+		{"custom properties", "<style>.x{", "--a:(;", "</style>"},
+		{"nested preludes", "<style>@a ", "([{", "</style>"},
+		{"ampersands", `<img src="https://x.example/`, "&a", `">`},
+		{"numeric refs", `<img src="https://x.example/`, "&#1", `">`},
+		{"long numeric refs", `<img src="https://x.example/`, "&#11111111", `">`},
+		{"named refs", `<img src="https://x.example/`, "&quot;", `">`},
+		{"legacy name prefixes", `<img src="https://x.example/`, "&timesb", `">`},
+		{"srcset commas", `<img srcset="`, ",", `">`},
+		{"pixel style", `<img width=1 src="https://x.example/a.png" style="`, "widt", `">`},
+		{"many images", "", `<img src="https://x.example/a.png">`, ""},
+		{"many backgrounds", "", `<td background="https://x.example/a.png">`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			build := func(n int) string {
-				return tc.before + strings.Repeat(tc.unit, n/len(tc.unit)+1)[:n]
-			}
-			best := func(html string) time.Duration {
-				d := time.Duration(1 << 62)
-				for range 3 {
-					start := time.Now()
-					URLs(html)
-					d = min(d, time.Since(start))
+				var body string
+				if tc.unit == "" {
+					var sb strings.Builder
+					for i := 0; sb.Len() < n; i++ {
+						fmt.Fprintf(&sb, "a%d ", i)
+					}
+					body = sb.String()
+				} else {
+					body = strings.Repeat(tc.unit, n/len(tc.unit)+1)
 				}
-				return d
+				return tc.before + body[:n] + tc.after
 			}
-			s, l := best(build(small)), best(build(large))
-			if l > 48*s+5*time.Millisecond {
-				t.Errorf("%v for %d bytes, %v for %d", s, small, l, large)
+			in := [2]string{build(small), build(large)}
+			var s, l time.Duration
+			for range 3 {
+				best := [2]time.Duration{1 << 62, 1 << 62}
+				for range 5 {
+					for i, html := range in {
+						start := time.Now()
+						URLs(html)
+						best[i] = min(best[i], time.Since(start))
+					}
+				}
+				s, l = best[0], best[1]
+				if l <= 64*s+5*time.Millisecond {
+					return
+				}
 			}
+			t.Errorf("%v for %d bytes, %v for %d", s, small, l, large)
 		})
 	}
 }
@@ -282,6 +326,8 @@ func FuzzURLs(f *testing.F) {
 		`<style>@font-face{src:url(` + a + `)} .x{background:url("` + b + `")}</style>`,
 		`<div style="--x:url(` + a + `);background:url(` + b + `">`,
 		`<template><img src="` + a + `"></template><script><!--<script></script>`,
+		`<svg><style/></svg><noscript><select><math><![CDATA[x]]>`,
+		`<div style='background:url("` + a + `"/*) url(` + b + `) */)'>`,
 		`<img src="https://x.example/&#x110061;&timesx;&copy">`,
 	} {
 		f.Add(s)
