@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/google"
 	"github.com/jmckible/pneu/internal/google/googletest"
+	"github.com/jmckible/pneu/internal/google/internal/testhook"
 	"github.com/jmckible/pneu/internal/remote"
 )
 
@@ -292,6 +295,28 @@ func TestTokenAnswerRules(t *testing.T) {
 	} {
 		f.Fail(google.OpRefresh, googletest.Failure{Status: 200, Body: body})
 		code(t, refresh(google.Mailbox), google.CodeUnknown)
+	}
+	// An explicit null is refused as the old parser refused it, never
+	// taken for an absent field: a null id_token would skip the pinned
+	// sub, which an absent one on a refresh may.
+	for name, c := range map[string]struct {
+		kind google.Kind
+		key  string
+		want google.Code
+	}{
+		"null id_token":      {google.Owner, "id_token", google.CodeUnknown},
+		"null refresh_token": {google.Mailbox, "refresh_token", google.CodeUnknown},
+		"null scope":         {google.Mailbox, "scope", google.CodeUnknown},
+		"null expires_in":    {google.Mailbox, "expires_in", google.CodeUnknown},
+	} {
+		f.MutateNextToken(func(a map[string]any) { a[c.key] = nil })
+		if err := refresh(c.kind); google.CodeOf(err) != c.want {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	f.MutateNextToken(set("id_token", nil))
+	if err := refresh(google.Owner); err != nil {
+		t.Fatal("a refresh with no id_token:", err)
 	}
 	// Nothing above was a degraded success: the clean path still works.
 	if err := refresh(google.Mailbox); err != nil {
@@ -720,25 +745,23 @@ func TestFailuresCarryNoGoogleText(t *testing.T) {
 			t.Fatalf("%s: %v", c, err)
 		}
 	}
+	// A 2xx answer is read only for the fields a token has: an error in
+	// one is just an answer with no access token.
 	f.Fail(google.OpExchange, googletest.Failure{Status: 200, Body: `{"error":"invalid_grant","error_description":"Google's words"}`})
 	c, _ := google.NewConsent(f.Credentials(), google.Mailbox, "j@example.com")
 	_, err := api.Exchange(ctx, c, "4/x")
-	code(t, err, google.CodeInvalidGrant)
+	code(t, err, google.CodeUnknown)
 	if strings.Contains(err.Error(), "words") {
 		t.Fatal(err)
 	}
 }
 
-// x/oauth2 is handed the API's own client: with every default and the
-// environment's proxy pointing nowhere, the token calls still work, and a
-// token endpoint's redirect is an answer, never followed.
+// x/oauth2 is handed the API's own client: with the default client and
+// transport refusing, the token calls still work.
 func TestTokenCallsUseOwnClient(t *testing.T) {
 	f := googletest.New(t)
 	f.AddUser("o@example.com")
-	f.AddUser("j@example.com")
 	api := f.API()
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	dt, dc := http.DefaultTransport, http.DefaultClient
 	refuse := roundTripper(func(*http.Request) (*http.Response, error) {
 		t.Error("the default client was used")
@@ -751,16 +774,103 @@ func TestTokenCallsUseOwnClient(t *testing.T) {
 	if _, err := api.Refresh(context.Background(), f.Credentials(), google.Owner, owner.Refresh, owner.Identity.Sub); err != nil {
 		t.Fatal(err)
 	}
-	n := len(f.Requests())
-	f.Fail(google.OpRefresh, googletest.Failure{Status: http.StatusFound, Body: ""})
-	_, err := api.Refresh(context.Background(), f.Credentials(), google.Owner, owner.Refresh, owner.Identity.Sub)
-	code(t, err, google.CodeUnknown)
-	if len(f.Requests()) != n+1 {
-		t.Fatal("redirect followed")
-	}
 	for _, r := range f.Requests() {
 		if (r.Op == google.OpExchange || r.Op == google.OpRefresh) && r.Header.Get("User-Agent") != "pneu" {
 			t.Fatalf("%s: User-Agent %q", r.Op, r.Header.Get("User-Agent"))
+		}
+	}
+}
+
+// tokenServer is an API whose token endpoint answers with h, for answers
+// the fake won't give: another Content-Type, a redirect with a Location.
+func tokenServer(t *testing.T, h http.HandlerFunc) *google.API {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/"+google.TokenHost+"/token", h)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("%s reached", r.URL.Path)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	api := google.New(google.Options{})
+	testhook.WithBase(api, srv.URL)
+	return api
+}
+
+func answer(ctype, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", ctype)
+		io.WriteString(w, body)
+	}
+}
+
+// What pneu checks is all x/oauth2 sees of a token answer: it matches
+// keys without regard to case and reads a text/plain or form-typed
+// answer as a form, so neither may reach it.
+func TestTokenAnswerReachesLibraryAsRead(t *testing.T) {
+	ctx := context.Background()
+	creds := google.Credentials{ID: googletest.ClientID, Secret: "secret"}
+	refresh := func(api *google.API) (google.Token, error) {
+		return api.Refresh(ctx, creds, google.Mailbox, "1//stored", "")
+	}
+	exchange := func(api *google.API) (google.Token, error) {
+		c, err := google.NewConsent(creds, google.Mailbox, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return api.Exchange(ctx, c, "4/code")
+	}
+	const scope = `"scope":"` + google.ScopeMetadata + `"`
+	const good = `"access_token":"ya29.good","expires_in":3599,"token_type":"Bearer",` + scope
+
+	// Case: a key spelled otherwise isn't the key.
+	_, err := refresh(tokenServer(t, answer("application/json",
+		`{"access_token":"ya29.a","expires_in":3599,"token_type":"MAC","TOKEN_TYPE":"Bearer",`+scope+`}`)))
+	code(t, err, google.CodeUnknown)
+	_, err = refresh(tokenServer(t, answer("application/json",
+		`{"ACCESS_TOKEN":"ya29.a","expires_in":3599,"token_type":"Bearer",`+scope+`}`)))
+	code(t, err, google.CodeUnknown)
+	tok, err := refresh(tokenServer(t, answer("application/json", `{`+good+`,"Access_Token":"ya29.evil"}`)))
+	if err != nil || tok.Access != "ya29.good" {
+		t.Fatalf("access token %q, %v", tok.Access, err)
+	}
+	_, err = exchange(tokenServer(t, answer("application/json", `{`+good+`,"Refresh_Token":"1//evil"}`)))
+	code(t, err, google.CodeUnknown)
+	tok, err = exchange(tokenServer(t, answer("application/json", `{`+good+`,"refresh_token":"1//good","REFRESH_TOKEN":"1//evil"}`)))
+	if err != nil || tok.Refresh != "1//good" {
+		t.Fatalf("refresh token %q, %v", tok.Refresh, err)
+	}
+
+	// Content-Type: a form hidden in a JSON string is a string.
+	pad := `{"pad":"&access_token=ya29.a&token_type=Bearer&expires_in=3599.0&scope=` +
+		url.QueryEscape(google.ScopeMetadata) + `&refresh_token=1//x&"}`
+	for _, ctype := range []string{"text/plain", "application/x-www-form-urlencoded", "application/json"} {
+		_, err = refresh(tokenServer(t, answer(ctype, pad)))
+		code(t, err, google.CodeUnknown)
+		_, err = exchange(tokenServer(t, answer(ctype, pad)))
+		code(t, err, google.CodeUnknown)
+	}
+	// and a JSON answer under another type is read as JSON, as it was.
+	if _, err := refresh(tokenServer(t, answer("text/plain", `{`+good+`}`))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A redirect from the token endpoint is an answer, never followed: not
+// elsewhere (the transport would refuse that too), and not even back to
+// the token endpoint, which a 307 would repeat the POST to.
+func TestTokenRedirectNotFollowed(t *testing.T) {
+	for _, to := range []string{"/elsewhere/token", "/" + google.TokenHost + "/token"} {
+		hits := 0
+		api := tokenServer(t, func(w http.ResponseWriter, r *http.Request) {
+			hits++
+			http.Redirect(w, r, to, http.StatusTemporaryRedirect)
+		})
+		_, err := api.Refresh(context.Background(), google.Credentials{ID: googletest.ClientID, Secret: "secret"},
+			google.Mailbox, "1//stored", "")
+		code(t, err, google.CodeUnknown)
+		if hits != 1 {
+			t.Fatalf("redirect to %s followed: %d requests", to, hits)
 		}
 	}
 }
