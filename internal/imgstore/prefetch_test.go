@@ -531,12 +531,12 @@ func TestCursor(t *testing.T) {
 	// A cursor ends in its newline: one torn short of it is none, so a
 	// pass sweeps rather than list from a shortened revision.
 	for text, want := range map[string]string{
-		"x 1\n":    "x 1",
-		"db1 12":   "",
-		"db1 1":    "",
-		"x 1\n\n":  "",
-		"\n":       "",
-		"x\n1\n":   "",
+		"x 1\n":                                 "x 1",
+		"db1 12":                                "",
+		"db1 1":                                 "",
+		"x 1\n\n":                               "",
+		"\n":                                    "",
+		"x\n1\n":                                "",
 		strings.Repeat("x", maxCursor) + "\n":   strings.Repeat("x", maxCursor),
 		strings.Repeat("x", maxCursor+1) + "\n": "",
 	} {

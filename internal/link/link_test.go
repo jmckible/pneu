@@ -919,7 +919,7 @@ func TestWakeWindow(t *testing.T) {
 	zz.sleep(55 * time.Minute)
 	l.CheckWake()
 	time.Sleep(150 * time.Millisecond) // several attempts at BackoffMin
-	if st := l.State(); st.Reason != link.Starting || (st.Asleep - 55*time.Minute).Abs() > time.Second || !strings.Contains(st.Detail, "tailscale-down") {
+	if st := l.State(); st.Reason != link.Starting || (st.Asleep-55*time.Minute).Abs() > time.Second || !strings.Contains(st.Detail, "tailscale-down") {
 		t.Fatalf("in the window: %+v", st)
 	}
 	waitReason(t, l, link.TailscaleDown)
