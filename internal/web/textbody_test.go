@@ -37,6 +37,27 @@ func TestRenderTextLinks(t *testing.T) {
 		{"javascript:alert(1) and ftp://x", "javascript:alert(1) and ftp://x\n"},
 		{"bare https:// alone", "bare https:// alone\n"},
 		{"HTTPS://E.COM, then", a("HTTPS://E.COM") + ", then\n"},
+		{"xhttps://e.com/x", "xhttps://e.com/x\n"},
+		{"'https://e.com/x' and https://e.com/it's", "&#39;" + a("https://e.com/x") + "&#39; and " + a("https://e.com/it&#39;s") + "\n"},
+		{"\u201chttps://e.com/x\u201d", "\u201c" + a("https://e.com/x") + "\u201d\n"},
+		{"https://e.com/x\u2026", a("https://e.com/x") + "\u2026\n"},
+		// Brackets go in only in balanced pairs, three deep at most.
+		{"https://e.com/{x} https://e.com/[x]", a("https://e.com/{x}") + " " + a("https://e.com/[x]") + "\n"},
+		{"https://e.com/a(b https://e.com/a)b", a("https://e.com/a") + "(b " + a("https://e.com/a") + ")b\n"},
+		{"https://e.com/(((a)))", a("https://e.com/(((a)))") + "\n"},
+		{"https://e.com/((((a))))", a("https://e.com/") + "((((a))))\n"},
+		// Only RFC 3987's characters: no |, ^, \\ or invalid UTF-8.
+		{"https://e.com/a|b", a("https://e.com/a") + "|b\n"},
+		{"https://e.com/a^b", a("https://e.com/a") + "^b\n"},
+		{"https://e.com/a\\b", a("https://e.com/a") + "\\b\n"},
+		{"https://e.com/a\xffb", a("https://e.com/a") + "\xffb\n"},
+		{"https://e.com/\u00fcber", a("https://e.com/\u00fcber") + "\n"},
+		{"https://\u00a0", "https://\u00a0\n"},
+	}
+	// Unicode's white space ends a URL, not only ASCII's.
+	for _, r := range []rune{0x85, 0xa0, 0x2000, 0x200b, 0x2028, 0x202f, 0x3000, 0xfeff} {
+		in := "https://e.com/x" + string(r) + "y"
+		cases = append(cases, struct{ in, want string }{in, a("https://e.com/x") + string(r) + "y\n"})
 	}
 	for _, c := range cases {
 		if got := string(RenderText(c.in, false, false)); got != c.want {
@@ -535,7 +556,8 @@ func TestRenderTextUnwrapRules(t *testing.T) {
 		joins("no marker", wrapAt("x "+weatherPara, 72), "x "+weatherPara),
 		same("Unicode digits", fill(71)+"\n"+one+". Depart at nine"),
 		joins("a word where the marker was", fill(71)+"\nDepart at nine", fill(71)+" Depart at nine"),
-		same("the URL as linkify sees it", fill(62)+" https://"+nbsp+"\nnext words here"),
+		joins("no URL, as linkify sees it", fill(62)+" https://"+nbsp+"\nnext words here", fill(62)+" https:// next words here"),
+		same("a URL, as linkify sees it", fill(62)+" https://a.example\nnext words here"),
 		joins("a typist's sentence spacing", fill(30)+".  Then "+fill(32)+"\n"+fill(30)+"!  And "+fill(33)+"\nend?  Yes.",
 			fill(30)+".  Then "+fill(32)+" "+fill(30)+"!  And "+fill(33)+" end?  Yes."),
 		same("two spaces after a colon", fill(71)+"\nName:  Kai Larsen"),
