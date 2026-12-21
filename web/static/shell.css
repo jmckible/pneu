@@ -45,6 +45,7 @@ body[data-phone] main > h1 { margin: 0; padding: 4px 16px 0; font-size: var(--t-
 body[data-phone] #sync { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
 /* A line with nothing to say keeps its place, so the rows never move. */
 body[data-phone] #sync:has(#launch:empty) { visibility: hidden; }
+body[data-phone] #launch { min-height: calc(var(--t-sub) * var(--lh-sub)); }
 body[data-phone] #sync .mark { flex: none; width: 15px; height: 15px; margin-top: calc((var(--t-sub) * var(--lh-sub) - 15px) / 2); color: var(--accent); }
 body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 600; color: var(--fg); }
 

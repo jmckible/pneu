@@ -778,7 +778,7 @@ const shellState = `(() => {
     css: css ? css.getAttribute('href') : null, js: js ? js.getAttribute('src') : null, title: document.title, sheets,
     bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(), ground: getComputedStyle(document.body).backgroundColor,
     controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller), calls: (window.__swCalls || []).slice(),
-    copy: document.documentElement.getAttribute('data-copy') || '',
+    copy: document.documentElement.getAttribute('data-copy') || '', sync: document.documentElement.getAttribute('data-sync') || '',
     subjects: rows.map((e) => (e.querySelector('.subject') || {}).textContent || ''),
     later: ['later-n', 'later-say', 'later-ct'].map((id) => (document.getElementById(id) || {}).textContent).join(' | '),
     rows: rows.map((e) => e.className), items, present: document.querySelectorAll('#rows li.row').length + ((document.getElementById('later-n') || {}).textContent ? 1 : 0),
@@ -788,7 +788,7 @@ const shellState = `(() => {
 
 type launch struct {
 	Path, Line, CSS, JS, Title, Ready     string
-	Bg, Ground, Copy, Note, Later         string
+	Bg, Ground, Copy, Sync, Note, Later   string
 	Shown, Fallback, Admitted, Controlled bool
 	Erase, Ask                            bool
 	Present                               int
@@ -844,13 +844,15 @@ func (p *shellPhone) launch() launch {
 }
 
 // drawn is the launch once its line is drawn and the shell shows, the
-// check-in perhaps still out: the shell shown, the fallback not.
+// check-in perhaps still out: the shell shown, the fallback not. The line
+// is drawn when data-sync is, in the same step (shell.js say); its words
+// may be none, while the rows are current.
 func (p *shellPhone) drawn() launch {
 	p.t.Helper()
-	p.until("the shell's line, drawn", `[(document.getElementById('launch') || {}).textContent || '', `+drawnJS+`(document.querySelector('main'))]`, 15*time.Second,
-		func(v string) bool { return !strings.HasPrefix(v, `["",`) && strings.HasSuffix(v, ",true]") })
+	p.until("the shell's line, drawn", `[document.documentElement.hasAttribute('data-sync'), `+drawnJS+`(document.querySelector('main'))]`, 15*time.Second,
+		func(v string) bool { return v == "[true,true]" })
 	l := p.launch()
-	if !l.Shown || l.Fallback || !l.Admitted || l.Line == "" {
+	if !l.Shown || l.Fallback || !l.Admitted || l.Sync == "" {
 		p.t.Fatalf("the shell: %+v", l)
 	}
 	return l
@@ -875,9 +877,10 @@ func (p *shellPhone) settled() launch {
 }
 
 // online is a launch that drew the server's snapshot, proved by the
-// check-in: its rows, and the line saying when.
+// check-in: its rows, and the line saying when or, while they are
+// current, nothing (shell-list.js syncLine's QUIET).
 func online(l launch) bool {
-	return l.Copy == "proved" && len(l.Subjects) > 0 && strings.HasPrefix(l.Line, "Updated ")
+	return l.Copy == "proved" && len(l.Subjects) > 0 && (l.Line == "" || strings.HasPrefix(l.Line, "Updated "))
 }
 
 // offline is a launch that drew the copy saved on the phone with no
@@ -2753,13 +2756,16 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			size          string
 			word, digits  bool
 		}{
-			{"320 pt (a 375 pt iPhone with Display Zoom)", 320, 568, 0, 0, "", false, false},
-			{"320 pt at the largest Text Size the type takes", 320, 568, 0, 0, "23px", false, false},
+			{"320 pt (a 375 pt iPhone with Display Zoom)", 320, 568, 0, 0, "", false, true},
+			{"320 pt at the largest Text Size the type takes", 320, 568, 0, 0, "23px", false, true},
 			{"375 pt", 375, 812, 0, 0, "", false, true},
 			{"375 pt at the largest Text Size the type takes", 375, 812, 0, 0, "23px", false, true},
 			// One width, two answers: the Text Size decides, not the screen.
-			{"355 pt at the default Text Size", 355, 812, 0, 0, "17px", false, true},
-			{"355 pt at the largest Text Size the type takes", 355, 812, 0, 0, "23px", false, false},
+			// With no Sync button beside search, no iPhone's width gives
+			// the number up; one narrower than any shows that it still goes
+			// first.
+			{"296 pt at the default Text Size", 296, 640, 0, 0, "17px", false, true},
+			{"296 pt at the largest Text Size the type takes", 296, 640, 0, 0, "23px", false, false},
 			{"landscape", 812, 375, 0, 0, "", true, true},
 			{"landscape, the inset on the left", 812, 375, 50, 0, "", true, true},
 			{"landscape, the inset on the right", 812, 375, 0, 50, "", true, true},
