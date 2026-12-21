@@ -252,12 +252,13 @@ func parsePage(b []byte, l list, room int) (people []Person, next string, n int,
 	}
 	var wire []wirePerson
 	if items != nil {
-		if err := json.Unmarshal(items, &wire, jsonopt.NoNull); err != nil {
+		wire, err = jsonopt.Array[wirePerson](items, room, jsonopt.NoNull)
+		if errors.Is(err, jsonopt.ErrOver) {
+			return nil, "", 0, errTooMany
+		}
+		if err != nil {
 			return nil, "", 0, err
 		}
-	}
-	if len(wire) > room {
-		return nil, "", 0, errTooMany
 	}
 	for _, w := range wire {
 		p, err := person(w, l.resource)
