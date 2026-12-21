@@ -457,16 +457,23 @@ func IsAttachment(p *Part) bool {
 // embedded message; nil when there is none. The thread page's snippet and
 // the attention model's input read the same part, so what the model is
 // sent is never an enclosure.
-func PlainPart(parts []Part) *Part {
+func PlainPart(parts []Part) *Part { return textPart(parts, "text/plain") }
+
+// HTMLPart is PlainPart for text/html, by the same rules: the part the
+// attention model's input reads its text from when there is no plain
+// part. Its Content is there only from a show with --include-html.
+func HTMLPart(parts []Part) *Part { return textPart(parts, "text/html") }
+
+func textPart(parts []Part, ctype string) *Part {
 	for i := range parts {
 		p := &parts[i]
 		if IsAttachment(p) {
 			continue
 		}
-		if strings.ToLower(strings.TrimSpace(p.ContentType)) == "text/plain" && p.Content != "" {
+		if strings.ToLower(strings.TrimSpace(p.ContentType)) == ctype && p.Content != "" {
 			return p
 		}
-		if c := PlainPart(p.Children); c != nil {
+		if c := textPart(p.Children, ctype); c != nil {
 			return c
 		}
 	}

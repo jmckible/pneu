@@ -338,8 +338,8 @@ In this order; the first that answers wins.
   values, nothing after. Anything else is no verdict.
 - **Input:** From, To, Cc, Subject, Date, List-Id and the first 2,000 runes
   of the message's inline text/plain part; no attachments. Mail with no
-  plain part goes as headers alone, as it has no snippet: stdlib has no HTML
-  parser, and a crude strip would hand the model hidden text.
+  plain part sends its HTML part's visible text in its place, hidden text
+  left out (docs/attention.md, "As built: text for HTML-only mail").
 - **Backends, a closed set.** `claude`: a fixed argv, `claude -p --safe-mode
   --setting-sources "" --tools "" --strict-mcp-config --system-prompt …
   --output-format stream-json --json-schema … --model haiku

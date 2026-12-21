@@ -270,8 +270,10 @@ reads differently from the third, and a campaign from a letter. That is
 the only mail besides the message that leaves the machine, and only those
 two fields of it. The exec backend also gets the owner's notes (below) as
 `notes`; claude gets them in its system prompt. No attachments.
-Mail with no plain part goes as headers alone: stdlib has no HTML parser,
-and a crude strip would hand the model hidden text. Every field is
+Mail with no plain part sends the visible text of its HTML part in the
+same field, read by `golang.org/x/net/html`'s tokenizer, hidden text left
+out ("As built: text for HTML-only mail"); with neither it goes as
+headers alone. Every field is
 bounded and cleaned before it is written, and the message goes as one
 JSON object, so nothing the sender wrote stands outside a JSON string.
 
@@ -1421,3 +1423,81 @@ into memory and storing nothing but `arrived`.
   the fixture's clock, a year from the wall clock in the window test.
   `deliver` dates every test file a day back, so no other test sees an
   arrival.
+
+## As built: text for HTML-only mail
+
+Mail with no plain part used to go to the model as headers alone, because
+stdlib had no HTML parser and a crude strip would hand the model hidden
+text. With `golang.org/x/net` in (AGENTS.md, Dependencies) the input's
+`body` is, when `notmuch.PlainPart` finds nothing, the visible text of
+`notmuch.HTMLPart`: the first text/html part with content, by the plain
+part's rules (never an attachment or under one, never inside an embedded
+message), its content as notmuch's JSON gives it, so `notmuch show` stays
+the one MIME parser. `htmlText` (internal/attention/htmltext.go) reads it.
+Where the brief left a choice open, this is what was taken and why.
+
+- **Extraction, not sanitizing.** It produces text for the body string
+  alone, under the same budget (`model.MaxBody`, 2,000 runes, counted as
+  sent: control and format characters, a preheader's zero-width padding
+  included, are dropped and not counted), then `Input.Encode` bounds and
+  cleans it as any body. Nothing it returns is HTML or reaches a page. The
+  system prompt's word that every string is the sender's data is
+  unchanged.
+- **The tokenizer, no tree.** `x/net/html`'s tokenizer reads the markup
+  (tags, attributes, character references, raw text, as the standard
+  reads them) and tdewolff's CSS parser, already in for prefetch, the
+  inline style. `html.Parse` would place every element as a browser does,
+  but builds the whole document first; the tokenizer stops at the budget,
+  at most 1 MiB is read, and the stack of open elements is bounded at 512,
+  so the time is linear in the markup.
+- **What is skipped.** `script`, `style`, `template`, `head`, `title`,
+  `noscript`, `iframe`, `noembed`, `noframes` (the last three are content
+  a reader never sees, and DOMPurify drops it too), and any element with
+  the `hidden` attribute, a closed `details` (its summary goes with it),
+  or an inline style that hides it: `display: none`, `visibility: hidden`
+  or `collapse`, `mso-hide: all`, a font size at or near zero (`font-size`
+  or the `font` shorthand: 1px, 0.1em, 10% and the like), opacity at or
+  under 0.1, a transparent colour (`transparent`, a zero alpha in a hex
+  colour or an `rgb()`-family function), and a height or width at or near
+  zero with overflow hidden or clipped (the preheader's `max-height: 0`).
+  CSS escapes, comments and character references in a style are read as
+  a browser reads them; later declarations win and `!important` wins over
+  them. Style sheets are not applied (no CSS engine): a class that hides
+  is missed, as is a colour matching its background. A hidden `html` or
+  `body` hides everything.
+- **`svg` and `math` end the text.** Foreign content changes how the
+  tokenizer must read what follows (CDATA, raw text that isn't) and is
+  left by a browser on tags a tokenizer can't judge alone; what came
+  before is kept. Mail clients mostly drop inline SVG anyway. A script
+  that enters the escaped state (`<!--`) ends it too, for the tokenizer
+  bug prefetch's scan names (golang/go#84270).
+- **Closing hidden elements.** Without a tree builder, which element an
+  end tag closes is a guess, and it is made so that a hidden element is
+  never closed sooner than a browser would close it. With nothing hidden
+  open, an end tag closes its innermost match and everything inside:
+  closing too much can only drop elements that hide nothing. With
+  something hidden open, an end tag closes only when nothing between it
+  and its match is hidden and each element between is one the browser's
+  handling of that end tag closes too: anything for `</template>`; for a
+  block's, a formatting element's or a table part's end tag, only the
+  elements that close on their own (`p`, `li`, `dd`, `dt`, `option`
+  and the like); for any other end tag, only elements that aren't the
+  standard's special ones. Otherwise it is ignored, so a misnested hidden
+  element stays open to the end and the text after it is lost, not shown.
+  The start tags that close what is open are followed only where the
+  innermost element is the one closed (a `p` before a block, `li` before
+  `li`), which is exactly what a browser does there. A self-closing flag
+  on an HTML element is ignored, as a browser ignores it.
+- **Layout.** Block boundaries and `<br>` are one line break, table cells
+  a space, whitespace runs one space, nothing leading. A hidden block adds
+  no break, as `display: none` adds no box.
+- **PromptVersion is left at 2.** It numbers the prompt, the schema and
+  the input's shape, and none changed: the body field, its bound and what
+  the prompt says of it ("the start of its plain text") are the same;
+  only mail that had no body now has one. Moving it would send every
+  inbox message with a model verdict to the model again, under the daily
+  cap, most of them mail with a plain part whose input is unchanged, to
+  improve the few judged on headers alone, which are mostly bulk and
+  transactional mail the headers already place. New mail gets the text;
+  mail already judged keeps its verdict until it leaves the inbox. The
+  owner can still decide to move it.

@@ -487,8 +487,9 @@ func (e *Engine) reserveLocked(a *acct, id string, now time.Time) error {
 // input is the message as the model reads it (A8), only while it is in
 // the inbox with the files its verdict was judged from: From, To, Cc, Subject
 // and Date as notmuch decodes them, the List-Id and the bulk headers off
-// the file deciding read, the first inline text/plain part (none: headers
-// alone), and the date and subject of the sender's earlier mail
+// the file deciding read, the first inline text/plain part (none: the
+// visible text of the first inline text/html part, htmlText's; neither:
+// headers alone), and the date and subject of the sender's earlier mail
 // (Input.Encode bounds and cleans each).
 func (e *Engine) input(ctx context.Context, a *acct, id, files string) (model.Input, error) {
 	msg, err := a.mail.Message(ctx, id)
@@ -515,6 +516,8 @@ func (e *Engine) input(ctx context.Context, a *acct, id, files string) (model.In
 	}
 	if p := notmuch.PlainPart(msg.Body); p != nil {
 		in.Body = p.Content
+	} else if p := notmuch.HTMLPart(msg.Body); p != nil {
+		in.Body = htmlText(p.Content, model.MaxBody)
 	}
 	if in.Earlier, err = e.earlier(ctx, a, id, senderOf(h["From"]), msg.Timestamp); err != nil {
 		return model.Input{}, err

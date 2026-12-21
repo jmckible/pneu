@@ -44,9 +44,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   within the allowance; it can't prove nothing else reached the model
   (short extra instructions fit in the allowance). The message goes as
   one JSON object (`Input.Encode`), never text spliced into a prompt,
-  its body `notmuch.PlainPart` (never an attachment or anything under
-  one), and only while it is in the inbox with the files its verdict was
-  judged from, checked again before the answer commits. Besides the
+  its body `notmuch.PlainPart`, or with none the visible text of
+  `notmuch.HTMLPart` (`htmlText`: hidden elements skipped, an end tag
+  that may not close a hidden element in a browser ignored, text, never
+  markup; docs/attention.md "As built: text for HTML-only mail"), never
+  an attachment or anything under one, and only while it is in the
+  inbox with the files its verdict was judged from, checked again
+  before the answer commits. Besides the
   message, only `earlier` leaves the machine: the date and subject of up
   to five other messages from its single From address, dated in the 14
   days before it (`notmuch.Recent`, the query only the address's

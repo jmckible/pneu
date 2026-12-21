@@ -121,7 +121,8 @@ func CodeOf(err error) Code {
 }
 
 // Input is one message as the model sees it (A8): a few headers, whether
-// it carries bulk headers, the start of its plain text, and the date and
+// it carries bulk headers, the start of its text (its plain part's, or
+// with none its HTML part's visible text), and the date and
 // subject of the sender's earlier mail. Notes are the owner's, set by the
 // exec backend alone (claude's are in its prompt). Encode bounds and
 // cleans every field.
