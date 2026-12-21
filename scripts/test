@@ -71,6 +71,15 @@ if [[ -n $go && -n $full && ${#args[@]} -eq 0 ]]; then
 		cat "$out/vuln"
 		echo "vuln: FAIL"
 	fi
+	# The vendored JS, which Dependabot can't see: its hashes, and npm's
+	# latest release of each.
+	if scripts/vendorcheck >"$out/vendor" 2>&1; then
+		echo "vendor: ok"
+	else
+		status=1
+		cat "$out/vendor"
+		echo "vendor: FAIL"
+	fi
 fi
 
 if [[ -n $jspid ]]; then

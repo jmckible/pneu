@@ -1,0 +1,51 @@
+#!/bin/bash
+# Check the vendored JS: each web/static/*_VERSION file's recorded sha256
+# against the file it names, and its version against npm's latest release.
+# Dependabot watches go.mod only; this is the same watch for what we vendor.
+#
+#   scripts/vendorcheck [--offline]
+#
+# Exit 0: every file matches and is current. 1: a file doesn't match its
+# recorded hash, or a record can't be read. 2: all match, but one or more
+# is behind npm's latest (each named on stdout), or npm couldn't be asked.
+# --offline checks the hashes only.
+set -uo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$REPO/web/static"
+
+offline=
+case ${1-} in
+--offline) offline=1 ;;
+"") ;;
+*) sed -n '6p' "$0" | sed 's/^# *//' >&2; exit 2 ;;
+esac
+
+status=0
+for rec in *_VERSION; do
+	version=$(sed -n 's/^version: *//p' "$rec")
+	read -r sum file < <(sed -n 's/^sha256: *//p' "$rec")
+	# The npm package is the one whose tarball the record names.
+	pkg=$(grep -oE 'registry\.npmjs\.org/[^/]+/-/' "$rec" | head -1 | cut -d/ -f2)
+	if [[ -z $version || -z $sum || -z $file || -z $pkg ]]; then
+		echo "$rec: can't read version, sha256 or npm package"
+		status=1
+		continue
+	fi
+	if [[ $(sha256sum "$file" | cut -d' ' -f1) != "$sum" ]]; then
+		echo "$file: doesn't match the sha256 in $rec"
+		status=1
+		continue
+	fi
+	[[ -n $offline ]] && continue
+	latest=$(curl -fsS --max-time 10 "https://registry.npmjs.org/$pkg/latest" |
+		python3 -I -c 'import json, sys; print(json.load(sys.stdin)["version"])' 2>/dev/null)
+	if [[ ! $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		echo "$pkg: couldn't ask npm for its latest version"
+		((status == 0)) && status=2
+	elif [[ $latest != "$version" && $(printf '%s\n%s\n' "$version" "$latest" | sort -V | tail -1) == "$latest" ]]; then
+		echo "$pkg: $version vendored, $latest on npm"
+		((status == 0)) && status=2
+	fi
+done
+exit $status
