@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json/v2"
 	"errors"
 	"html"
 	"image"
@@ -311,14 +310,15 @@ func parseManifest(s string) ([]outFile, error) {
 	if s == "" {
 		return nil, nil
 	}
-	var w []struct {
+	type fileIn struct {
 		ID     *string `json:"id"`
 		Name   *string `json:"name"`
 		Type   *string `json:"type"`
 		Size   *uint64 `json:"size"`
 		Inline *bool   `json:"inline"`
 	}
-	if json.Unmarshal([]byte(s), &w, jsonopt.Strict) != nil || len(w) > maxFiles {
+	w, err := jsonopt.Array[fileIn]([]byte(s), maxFiles, jsonopt.Strict)
+	if err != nil {
 		return nil, errManifest
 	}
 	var out []outFile

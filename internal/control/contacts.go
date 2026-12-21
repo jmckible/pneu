@@ -97,8 +97,8 @@ func ParseContactsState(b []byte) (ContactsState, error) {
 		Generation *uint64 `json:"generation"`
 		State      *string `json:"state"`
 	}
-	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
-		return ContactsState{}, err
+	if jsonv2.Unmarshal(b, &w, jsonopt.Strict) != nil {
+		return ContactsState{}, errReply
 	}
 	if w.Instance == nil || w.Generation == nil || w.State == nil {
 		return ContactsState{}, errors.New("missing fields")
