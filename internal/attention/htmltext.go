@@ -145,25 +145,18 @@ var (
 		"tr", "ul", "xmp")
 	// cells are separated by a space.
 	cells = set("td", "th")
-	// closesP are the start tags that close an open p in a browser (in
-	// no-quirks mode table would too; mail is often in quirks mode).
+	// closesP are the start tags that always close an open p in a
+	// browser. Not form: a second <form> is ignored while one is open.
+	// Not table: in quirks mode, which mail often is, it doesn't.
 	closesP = set("address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "dd", "dt", "fieldset",
-		"figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "listing", "main",
+		"figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "listing", "main",
 		"menu", "nav", "ol", "p", "plaintext", "pre", "search", "section", "summary", "ul", "xmp")
-	// impliedEnd are the elements a browser closes on its own when an
-	// element under them is closed ("generate implied end tags").
-	impliedEnd = set("dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc")
-	// formatting are the elements a browser closes by the adoption
-	// agency algorithm.
-	formatting = set("a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u")
-	// special are the HTML standard's special elements: "any other end
-	// tag" is ignored when one of them is open above its match.
-	special = set("address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote", "body", "br", "button",
-		"caption", "center", "col", "colgroup", "dd", "details", "dir", "div", "dl", "dt", "embed", "fieldset", "figcaption", "figure",
-		"footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe",
-		"img", "input", "keygen", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav", "noembed", "noframes", "noscript",
-		"object", "ol", "p", "param", "plaintext", "pre", "script", "search", "section", "select", "source", "style", "summary",
-		"table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp")
+	// blockEnd are the end tags a browser handles by closing the
+	// elements that close on their own, then the block, when it is in
+	// scope.
+	blockEnd = set("address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset",
+		"figcaption", "figure", "footer", "header", "hgroup", "listing", "main", "menu", "nav", "ol", "pre", "search", "section",
+		"summary", "ul")
 )
 
 // openStack is the elements open, innermost last, and how many of them
@@ -225,15 +218,16 @@ func (s *openStack) implied(name string) {
 // closeTag closes the innermost open element named name, and everything
 // open inside it, when a browser surely would. With nothing hidden open,
 // any guess is safe, so it always does: closing too much can't reveal
-// what isn't hidden. With something hidden open, it closes only when
-// nothing between is hidden and each element between is one the
-// browser's handling of this end tag closes too: for a template,
-// anything; for the end tags that close what is open inside them
-// (a block, a formatting element through the adoption agency, a table's
-// parts), only the elements that close on their own (impliedEnd); for
-// any other end tag, only elements that aren't special. Otherwise the
-// end tag is ignored, and the hidden element stays open: text lost,
-// never shown.
+// what isn't hidden. With something hidden open, it closes only the
+// innermost element, and only when the end tag names it exactly, which
+// a browser does too; or for </template>, which a browser closes
+// whatever is open inside it; or for a block's end tag (blockEnd) when
+// all that is open inside the block is p, li, dd or dt, none of them
+// hidden, which a browser closes for it ("generate implied end tags",
+// the block being in scope). Any other end tag is ignored, and what is
+// hidden stays hidden: a browser may keep open what this would close
+// (<span hidden><b><p>A</b></span>B leaves the p open in the span), so
+// text is lost, never shown.
 func (s *openStack) closeTag(name string) {
 	if s.count[name] == 0 {
 		return
@@ -242,10 +236,12 @@ func (s *openStack) closeTag(name string) {
 	for s.open[i].name != name {
 		i--
 	}
-	if s.hidden > 0 && name != "template" {
-		other := !formatting[name] && !special[name]
+	if s.hidden > 0 && i != len(s.open)-1 && name != "template" {
+		if !blockEnd[name] {
+			return
+		}
 		for _, e := range s.open[i+1:] {
-			if e.hidden || (other && special[e.name]) || (!other && !impliedEnd[e.name]) {
+			if e.hidden || !(e.name == "p" || e.name == "li" || e.name == "dd" || e.name == "dt") {
 				return
 			}
 		}
@@ -282,12 +278,19 @@ func attrsHide(z *html.Tokenizer) (hides, open bool) {
 // cssHides reports whether an inline style hides its element's text:
 // display none, visibility hidden or collapse, mso-hide all (Outlook's),
 // a font size at or near zero (font-size or the font shorthand), opacity
-// at or near zero, a transparent color, or a height or width at or near
-// zero with overflow hidden or clipped. Later declarations win, and
-// !important wins over them, as in a browser. Style sheets aren't
-// applied: there is no CSS engine, so a class that hides is missed.
+// at or near zero, a transparent colour, or a height or width at or near
+// zero with overflow hidden or clipped on either axis. Each property's
+// last declaration wins, and !important wins over the rest, as in a
+// browser. A value of one of these properties that isn't read here in
+// full counts as hiding: a keyword not on its list, a function (calc,
+// var, min and the rest; only colour's rgb() family is read), a
+// backslash escape, a shorthand that doesn't parse. So an unknown value
+// never clears an earlier hide, and where a browser might hide, this
+// does. Style sheets aren't applied: there is no CSS engine, so a class
+// that hides is missed.
 func cssHides(style string) bool {
-	var display, visibility, mso, size, opacity, color, box, clip decl
+	var display, visibility, mso, size, opacity, color decl
+	var height, maxHeight, width, maxWidth, clipX, clipY decl
 	p := css.NewParser(cssinput.NewInputString(style), true)
 	for range len(style) + 2 { // each round reads at least a token
 		gt, _, data := p.Next()
@@ -301,34 +304,44 @@ func cssHides(style string) bool {
 			continue
 		}
 		vals, important := cssValues(p.Values())
-		if len(vals) == 0 {
-			continue
-		}
-		first := cssUnescape(vals[0].Data)
+		known := cssPlain(vals) // no escape, no function but rgb()'s family
 		switch cssUnescape(data) {
 		case "display":
-			display.set(first == "none", important)
+			display.set(!known || displayHides(vals), important)
 		case "visibility":
-			visibility.set(first == "hidden" || first == "collapse", important)
+			visibility.set(!known || !oneIdent(vals, visibilityShows), important)
 		case "mso-hide":
-			mso.set(first == "all", important)
+			mso.set(!known || !oneIdent(vals, msoShows), important)
 		case "font-size":
-			size.set(cssTiny(vals[0]), important)
+			size.set(!known || sizeHides(vals), important)
 		case "font":
-			size.set(fontTiny(vals), important)
+			size.set(fontHides(vals), important) // its family may be escaped
 		case "opacity":
-			opacity.set(cssFaint(vals[0]), important)
+			opacity.set(!known || opacityHides(vals), important)
 		case "color":
-			color.set(cssClear(vals), important)
-		case "height", "max-height", "width", "max-width":
-			if cssTiny(vals[0]) {
-				box.set(true, important)
-			}
-		case "overflow", "overflow-x", "overflow-y":
-			clip.set(first == "hidden" || first == "clip", important)
+			color.set(!known || colorHides(vals), important)
+		case "height":
+			height.set(!known || boxTiny(vals), important)
+		case "max-height":
+			maxHeight.set(!known || boxTiny(vals), important)
+		case "width":
+			width.set(!known || boxTiny(vals), important)
+		case "max-width":
+			maxWidth.set(!known || boxTiny(vals), important)
+		case "overflow":
+			x, y := overflowClips(vals)
+			clipX.set(!known || x, important)
+			clipY.set(!known || y, important)
+		case "overflow-x":
+			x, y := overflowClips(vals)
+			clipX.set(!known || x || y || len(vals) != 1, important)
+		case "overflow-y":
+			x, y := overflowClips(vals)
+			clipY.set(!known || x || y || len(vals) != 1, important)
 		}
 	}
-	return display.on || visibility.on || mso.on || size.on || opacity.on || color.on || (box.on && clip.on)
+	tiny := height.on || maxHeight.on || width.on || maxWidth.on
+	return display.on || visibility.on || mso.on || size.on || opacity.on || color.on || (tiny && (clipX.on || clipY.on))
 }
 
 // decl is one property's effect so far.
@@ -356,9 +369,221 @@ func cssValues(tokens []css.Token) ([]css.Token, bool) {
 	return out, false
 }
 
+// cssPlain: a value this reads in full may be judged; one with a
+// backslash escape, or a function other than the rgb() family's, isn't.
+// An empty value isn't either: a browser drops it, keeping the earlier.
+func cssPlain(vals []css.Token) bool {
+	if len(vals) == 0 {
+		return false
+	}
+	for _, t := range vals {
+		if strings.IndexByte(string(t.Data), '\\') >= 0 {
+			return false
+		}
+		if t.TokenType == css.FunctionToken && !colorFuncs[strings.ToLower(string(t.Data))] {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	// cssGlobal are the keywords every property takes; none hides here
+	// (an element inheriting a hidden parent's value is hidden already).
+	cssGlobal = set("inherit", "initial", "unset", "revert", "revert-layer")
+	// displayShows are display's keywords other than none.
+	displayShows = set("block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "table", "inline-table",
+		"table-row", "table-cell", "table-row-group", "table-header-group", "table-footer-group", "table-column",
+		"table-column-group", "table-caption", "list-item", "flow", "flow-root", "contents", "run-in", "ruby", "ruby-base",
+		"ruby-text", "ruby-base-container", "ruby-text-container", "math", "-webkit-box", "-webkit-inline-box", "-ms-flexbox",
+		"-ms-inline-flexbox", "-moz-box", "-moz-inline-box")
+	visibilityShows = set("visible")
+	msoShows        = set("none")
+	// sizeKeywords are font-size's keywords; none is near zero.
+	sizeKeywords = set("xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", "math")
+	// fontPrefix are the font shorthand's keywords before its size:
+	// style, variant, weight and width.
+	fontPrefix = set("normal", "italic", "oblique", "small-caps", "bold", "bolder", "lighter", "ultra-condensed", "extra-condensed",
+		"condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded")
+	// fontSystem are the font shorthand's system fonts, a whole value.
+	fontSystem = set("caption", "icon", "menu", "message-box", "small-caption", "status-bar")
+	// boxShows are a length's keywords for height, width and their max-.
+	boxShows = set("auto", "none", "fit-content", "min-content", "max-content", "stretch", "-webkit-fill-available", "-moz-available")
+	// overflowShows are overflow's keywords that don't clip.
+	overflowShows = set("visible", "auto", "scroll", "overlay")
+	// colorFuncs are the colour functions colorHides reads.
+	colorFuncs = set("rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(", "oklab(", "oklch(")
+	// colorNames are CSS's named colours (transparent apart) and
+	// currentcolor.
+	colorNames = set("currentcolor", "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black",
+		"blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate", "coral",
+		"cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod", "darkgray", "darkgreen",
+		"darkgrey", "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon",
+		"darkseagreen", "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink",
+		"deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen", "fuchsia", "gainsboro",
+		"ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow", "grey", "honeydew", "hotpink", "indianred", "indigo",
+		"ivory", "khaki", "lavender", "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
+		"lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon", "lightseagreen",
+		"lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue", "lightyellow", "lime", "limegreen", "linen",
+		"magenta", "maroon", "mediumaquamarine", "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen",
+		"mediumslateblue", "mediumspringgreen", "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream", "mistyrose",
+		"moccasin", "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange", "orangered", "orchid", "palegoldenrod",
+		"palegreen", "paleturquoise", "palevioletred", "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "purple",
+		"rebeccapurple", "red", "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell", "sienna",
+		"silver", "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen", "steelblue", "tan", "teal", "thistle",
+		"tomato", "turquoise", "violet", "wheat", "white", "whitesmoke", "yellow", "yellowgreen")
+)
+
+// oneIdent: the value is one keyword, from shows or a global one.
+func oneIdent(vals []css.Token, shows map[string]bool) bool {
+	if len(vals) != 1 || vals[0].TokenType != css.IdentToken {
+		return false
+	}
+	k := cssUnescape(vals[0].Data)
+	return shows[k] || cssGlobal[k]
+}
+
+// displayHides: none, or anything but display's other keywords.
+func displayHides(vals []css.Token) bool {
+	if oneIdent(vals, nil) {
+		return false
+	}
+	for _, t := range vals {
+		if t.TokenType != css.IdentToken || !displayShows[cssUnescape(t.Data)] {
+			return true
+		}
+	}
+	return false
+}
+
+// sizeHides: a font-size at or near zero, or not one this reads.
+func sizeHides(vals []css.Token) bool {
+	if len(vals) != 1 {
+		return true
+	}
+	if t := vals[0]; t.TokenType == css.IdentToken {
+		return !oneIdent(vals, sizeKeywords)
+	}
+	return cssTiny(vals[0])
+}
+
+// fontHides: the font shorthand's size is at or near zero, or the value
+// doesn't read as [style variant weight width]* size[/line-height]
+// family, a system font or a global keyword. A function anywhere, or an
+// escape before the family, is a value not read; the family alone may
+// hold escapes (CJK font names are often written so).
+func fontHides(vals []css.Token) bool {
+	if oneIdent(vals, fontSystem) {
+		return false
+	}
+	head := fontSizeAt(vals) // the last token before the family
+	if head+1 < len(vals) && vals[head+1].TokenType == css.DelimToken && string(vals[head+1].Data) == "/" {
+		head += 2 // and its line height
+	}
+	for j, t := range vals {
+		if t.TokenType == css.FunctionToken || j <= head && strings.IndexByte(string(t.Data), '\\') >= 0 {
+			return true
+		}
+	}
+	i := fontSizeAt(vals)
+	if i == len(vals) {
+		return true // no size
+	}
+	t := vals[i]
+	switch t.TokenType {
+	case css.IdentToken:
+		if !sizeKeywords[cssUnescape(t.Data)] {
+			return true
+		}
+	case css.NumberToken:
+		n, _, ok := cssNumber(cssUnescape(t.Data))
+		return !ok || n <= 0
+	case css.DimensionToken, css.PercentageToken:
+		if cssTiny(t) {
+			return true
+		}
+	default:
+		return true
+	}
+	return i+1 == len(vals) // a size with no family doesn't parse
+}
+
+// fontSizeAt is the index of the font shorthand's size: the first token
+// after its style, variant, weight and width; len(vals) with none.
+func fontSizeAt(vals []css.Token) int {
+	i := 0
+	for ; i < len(vals) && i < 5; i++ {
+		t := vals[i]
+		if t.TokenType == css.IdentToken && fontPrefix[cssUnescape(t.Data)] {
+			// oblique may take an angle.
+			if cssUnescape(t.Data) == "oblique" && i+1 < len(vals) && vals[i+1].TokenType == css.DimensionToken {
+				if _, unit, ok := cssNumber(cssUnescape(vals[i+1].Data)); ok && (unit == "deg" || unit == "grad" || unit == "rad" || unit == "turn") {
+					i++
+				}
+			}
+			continue
+		}
+		if t.TokenType == css.NumberToken {
+			// A weight is 1 to 1000; a bare 0 is the size.
+			if n, _, ok := cssNumber(cssUnescape(t.Data)); ok && n >= 1 && n <= 1000 {
+				continue
+			}
+		}
+		break
+	}
+	return i
+}
+
+// opacityHides: an opacity at or below a tenth, or not one this reads.
+func opacityHides(vals []css.Token) bool {
+	if oneIdent(vals, nil) {
+		return false
+	}
+	if len(vals) != 1 {
+		return true
+	}
+	t := vals[0]
+	n, unit, ok := cssNumber(cssUnescape(t.Data))
+	switch {
+	case !ok:
+		return true
+	case t.TokenType == css.NumberToken:
+		return n <= 0.1
+	case t.TokenType == css.PercentageToken && unit == "%":
+		return n <= 10
+	}
+	return true
+}
+
+// boxTiny: a height or width at or near zero, or not one this reads.
+func boxTiny(vals []css.Token) bool {
+	if len(vals) != 1 {
+		return true
+	}
+	if vals[0].TokenType == css.IdentToken {
+		return !oneIdent(vals, boxShows)
+	}
+	return cssTiny(vals[0])
+}
+
+// overflowClips: whether overflow's value clips each axis (one keyword
+// for both, or x then y); anything not read clips both.
+func overflowClips(vals []css.Token) (x, y bool) {
+	clips := func(t css.Token) bool {
+		return t.TokenType != css.IdentToken || !oneIdent([]css.Token{t}, overflowShows)
+	}
+	switch len(vals) {
+	case 1:
+		c := clips(vals[0])
+		return c, c
+	case 2:
+		return clips(vals[0]), clips(vals[1])
+	}
+	return true, true
+}
+
 // tinyAt is the size at or below which a length hides text, by unit
-// (a unitless number is px, as quirks mode reads it); a unit not here
-// hides only at zero or below.
+// (a unitless number is px, as quirks mode reads it).
 var tinyAt = map[string]float64{
 	"": 1, "px": 1, "pt": 1, "q": 1, "%": 10,
 	"em": 0.1, "rem": 0.1, "ex": 0.2, "ch": 0.2, "cap": 0.2, "ic": 0.1, "lh": 0.1, "rlh": 0.1,
@@ -366,91 +591,83 @@ var tinyAt = map[string]float64{
 	"vw": 0.1, "vh": 0.1, "vmin": 0.1, "vmax": 0.1,
 }
 
-// cssTiny: a length token at or near zero.
+// cssTiny: a length token at or near zero, or one this doesn't read (a
+// unit not in tinyAt, a token that isn't a number).
 func cssTiny(t css.Token) bool {
 	switch t.TokenType {
 	case css.NumberToken, css.DimensionToken, css.PercentageToken:
 	default:
-		return false
+		return true
 	}
 	n, unit, ok := cssNumber(cssUnescape(t.Data))
 	if !ok {
-		return false
+		return true
 	}
-	if at, known := tinyAt[unit]; known {
-		return n <= at
-	}
-	return n <= 0
+	at, known := tinyAt[unit]
+	return !known || n <= at
 }
 
-// fontTiny: the font shorthand's size is at or near zero. The size is
-// its first length or percentage, or a bare 0 (a weight is never 0).
-func fontTiny(vals []css.Token) bool {
-	for _, t := range vals {
-		switch t.TokenType {
-		case css.DimensionToken, css.PercentageToken:
-			return cssTiny(t)
-		case css.NumberToken:
-			if n, _, ok := cssNumber(cssUnescape(t.Data)); ok && n == 0 {
-				return true
-			}
-		case css.DelimToken:
-			if string(t.Data) == "/" {
-				return false
-			}
-		}
-	}
-	return false
-}
-
-// cssFaint: an opacity at or below a tenth.
-func cssFaint(t css.Token) bool {
-	n, unit, ok := cssNumber(cssUnescape(t.Data))
-	switch {
-	case !ok:
-		return false
-	case t.TokenType == css.NumberToken:
-		return n <= 0.1
-	case t.TokenType == css.PercentageToken && unit == "%":
-		return n <= 10
-	}
-	return false
-}
-
-// cssClear: a color with no alpha: transparent, #rgb0 or #rrggbb00, or an
-// rgb()/hsl() family function whose alpha is zero.
-func cssClear(vals []css.Token) bool {
+// colorHides: a colour with no alpha (transparent, #rgb0, #rrggbb00, an
+// rgb() family function with alpha zero), or one this doesn't read: a
+// keyword that isn't a named colour, a hex of another length, a function
+// whose arguments aren't plain numbers.
+func colorHides(vals []css.Token) bool {
 	t := vals[0]
 	switch t.TokenType {
 	case css.IdentToken:
-		return cssUnescape(t.Data) == "transparent"
+		return len(vals) != 1 || !oneIdent(vals, colorNames)
 	case css.HashToken:
 		h := strings.ToLower(string(t.Data))
-		return len(h) == 5 && h[4] == '0' || len(h) == 9 && h[7:] == "00"
-	case css.FunctionToken:
-		switch cssUnescape(t.Data) {
-		case "rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(", "oklab(", "oklch(":
-		default:
-			return false
+		if len(vals) != 1 || len(h) < 1 || h[0] != '#' {
+			return true
 		}
+		for i := 1; i < len(h); i++ {
+			if !isHex(h[i]) {
+				return true
+			}
+		}
+		switch len(h) {
+		case 4, 7:
+			return false
+		case 5:
+			return h[4] == '0'
+		case 9:
+			return h[7:] == "00"
+		}
+		return true
+	case css.FunctionToken:
 		var nums []css.Token
 		slash := false
-		for _, a := range vals[1:] {
+		for j, a := range vals[1:] {
 			switch a.TokenType {
 			case css.RightParenthesisToken:
-				if len(nums) == 0 || !slash && len(nums) != 4 {
-					return false
+				if j+2 != len(vals) || len(nums) < 3 {
+					return true
+				}
+				if !slash && len(nums) != 4 {
+					return false // no alpha: opaque
 				}
 				n, _, ok := cssNumber(cssUnescape(nums[len(nums)-1].Data))
-				return ok && n <= 0
+				return !ok || n <= 0
 			case css.NumberToken, css.PercentageToken, css.DimensionToken:
 				nums = append(nums, a)
+			case css.CommaToken:
 			case css.DelimToken:
-				slash = slash || string(a.Data) == "/"
+				if string(a.Data) != "/" {
+					return true
+				}
+				slash = true
+			case css.IdentToken:
+				if cssUnescape(a.Data) != "none" {
+					return true
+				}
+				nums = append(nums, a)
+			default:
+				return true
 			}
 		}
 	}
-	return false
+	return true
 }
 
 // cssNumber splits a numeric token's text into its number and its unit,

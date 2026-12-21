@@ -1453,7 +1453,10 @@ Where the brief left a choice open, this is what was taken and why.
   inline style. `html.Parse` would place every element as a browser does,
   but builds the whole document first; the tokenizer stops at the budget,
   at most 1 MiB is read, and the stack of open elements is bounded at 512,
-  so the time is linear in the markup.
+  so the time is linear in the markup. The tokenizer clears its
+  attribute-name map on every tag, so one tag with a huge attribute set
+  followed by many small ones was checked: 64 KiB and 1 MiB of it take
+  times about 16 apart (`TestHTMLTextBounds`).
 - **What is skipped.** `script`, `style`, `template`, `head`, `title`,
   `noscript`, `iframe`, `noembed`, `noframes` (the last three are content
   a reader never sees, and DOMPurify drops it too), and any element with
@@ -1464,10 +1467,20 @@ Where the brief left a choice open, this is what was taken and why.
   under 0.1, a transparent colour (`transparent`, a zero alpha in a hex
   colour or an `rgb()`-family function), and a height or width at or near
   zero with overflow hidden or clipped (the preheader's `max-height: 0`).
-  CSS escapes, comments and character references in a style are read as
-  a browser reads them; later declarations win and `!important` wins over
-  them. Style sheets are not applied (no CSS engine): a class that hides
-  is missed, as is a colour matching its background. A hidden `html` or
+  Comments and character references in a style are read as a browser
+  reads them, as are escapes in a property's name; each property's last
+  declaration wins and `!important` wins over the rest. A value of one of
+  these properties that isn't read in full counts as hiding, so an
+  unknown value never clears an earlier hide: a keyword not on the
+  property's list (`display: bogus`), any function but colour's `rgb()`
+  family (`calc`, `min`, `max`, `clamp`, `var`, `env`), a backslash
+  escape in the value (the font shorthand's family alone may hold them:
+  CJK font names are often written so), a font shorthand whose size
+  can't be found past its style, variant, weight and width, a colour that
+  isn't a named one, a hex of 3, 4, 6 or 8 digits or a plain `rgb()`.
+  Either overflow axis clipping counts. Style sheets are not applied (no
+  CSS engine): a class that hides is missed, as is a colour matching its
+  background. A hidden `html` or
   `body` hides everything.
 - **`svg` and `math` end the text.** Foreign content changes how the
   tokenizer must read what follows (CDATA, raw text that isn't) and is
@@ -1477,21 +1490,22 @@ Where the brief left a choice open, this is what was taken and why.
   bug prefetch's scan names (golang/go#84270).
 - **Closing hidden elements.** Without a tree builder, which element an
   end tag closes is a guess, and it is made so that a hidden element is
-  never closed sooner than a browser would close it. With nothing hidden
-  open, an end tag closes its innermost match and everything inside:
-  closing too much can only drop elements that hide nothing. With
-  something hidden open, an end tag closes only when nothing between it
-  and its match is hidden and each element between is one the browser's
-  handling of that end tag closes too: anything for `</template>`; for a
-  block's, a formatting element's or a table part's end tag, only the
-  elements that close on their own (`p`, `li`, `dd`, `dt`, `option`
-  and the like); for any other end tag, only elements that aren't the
-  standard's special ones. Otherwise it is ignored, so a misnested hidden
-  element stays open to the end and the text after it is lost, not shown.
-  The start tags that close what is open are followed only where the
-  innermost element is the one closed (a `p` before a block, `li` before
-  `li`), which is exactly what a browser does there. A self-closing flag
-  on an HTML element is ignored, as a browser ignores it.
+  never closed sooner than a browser would close it: where it can't be
+  sure, text is hidden. With nothing hidden open, an end tag closes its
+  innermost match and everything inside: closing too much can only drop
+  elements that hide nothing. With something hidden open, an end tag
+  closes only the innermost element, and only when it names it exactly;
+  besides that only `</template>` (a browser closes whatever is open in
+  it) and a block's end tag over nothing but unhidden `p`, `li`, `dd` or
+  `dt` (which a browser closes for it). Anything else is ignored, so a
+  misnested hidden element stays open and the text after it is lost, not
+  shown: `<span hidden><b><p>A</b></span>B` hides B, as a browser does
+  after the adoption agency leaves the `p` open in the span, and so does
+  `<b hidden><p>A</b>B`, which a browser shows. The start tags that close
+  what is open are followed only where the innermost element is the one
+  closed (a `p` before a block, `li` before `li`), and never a second
+  `<form>`, which a browser ignores while one is open. A self-closing
+  flag on an HTML element is ignored, as a browser ignores it.
 - **Layout.** Block boundaries and `<br>` are one line break, table cells
   a space, whitespace runs one space, nothing leading. A hidden block adds
   no break, as `display: none` adds no box.

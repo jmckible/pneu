@@ -1,6 +1,7 @@
 package attention
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,23 @@ func TestHTMLText(t *testing.T) {
 		{"closed details", "a<details><summary>s</summary>b</details>c", "a\nc"},
 		{"open details", "a<details open><summary>s</summary>b</details>c", "a\ns\nb\nc"},
 		{"hidden br", "a<br hidden>b", "ab"},
+
+		// A value not read in full hides; the last declaration wins.
+		{"bogus after none", `a<span style="display:none;display:bogus">b</span>c`, "ac"},
+		{"inherit after none", `a<span style="display:none;display:inherit">b</span>c`, "abc"},
+		{"either axis clips", `a<div style="height:0;overflow:visible hidden">b</div>c`, "ac"},
+		{"later height", `a<span style="height:0;height:30px;overflow:hidden">b</span>c`, "abc"},
+		{"later overflow", `a<span style="height:0;overflow:hidden;overflow:visible">b</span>c`, "abc"},
+		{"calc opacity", `a<span style="opacity:calc(0)">b</span>c`, "ac"},
+		{"calc font-size", `a<span style="font-size:calc(0px)">b</span>c`, "ac"},
+		{"var display", `a<span style="display:var(--d)">b</span>c`, "ac"},
+		{"clamp width", `a<span style="width:clamp(0px,0px,0px);overflow:hidden">b</span>c`, "ac"},
+		{"env font-size", `a<span style="font-size:env(x)">b</span>c`, "ac"},
+		{"escaped colour", `a<span style="color:#fff\30">b</span>c`, "ac"},
+		{"oblique angle", `a<span style="font:oblique 25deg 0px Arial">b</span>c`, "ac"},
+		{"escaped family", `a<span style="font:14px '\5FAE\8F6F\96C5\9ED1'">b</span>c`, "abc"},
+		{"named colour", `a<span style="color:red">b</span>c`, "abc"},
+		{"rgb colour", `a<span style="color:rgb(51, 51, 51)">b</span>c`, "abc"},
 		{"hidden body", "a<body style=display:none>b", ""},
 		{"hidden html", `<html hidden><p>a`, ""},
 
@@ -72,7 +90,14 @@ func TestHTMLText(t *testing.T) {
 		{"self-closing is ignored", "<div hidden/>a</div>b", "b"},
 		{"block closes p", "<p hidden>a<div>b</div>", "b"},
 		{"li closes li", "<ul><li hidden>a<li>b</ul>", "b"},
-		{"formatting over a block", "<b hidden><p>a</b>b", "b"},
+		// A browser shows b here, the adoption agency moving the p out of
+		// the b; with the p left open in a hidden span (below) it doesn't.
+		// Only the end tag of the innermost element closes it.
+		{"formatting over a block", "<b hidden><p>a</b>b", ""},
+		{"adoption agency in hidden", "<span hidden><b><p>A</b></span>B", ""},
+		{"second form", "<form><p hidden>A<form>B", ""},
+		{"block over hidden p", "<div><p hidden>a</div>b", ""},
+		{"block over li", "<ul hidden><li>a<li>b</ul>c", "c"},
 		{"hidden under inline", "<span><b hidden>a</span>b", ""},
 		{"other end over special", "<span hidden><p>a</span>b", ""},
 		{"block end over inline", "<div hidden><span>a</div>b", ""},
@@ -120,6 +145,35 @@ func TestHTMLTextBounds(t *testing.T) {
 			t.Errorf("%s: %v", name, d)
 		}
 	}
+	// One tag with a huge attribute set, then many small attributed tags
+	// (the tokenizer clears its attribute-name map per tag): the time
+	// grows with the size, not its square.
+	shape := func(size int) string {
+		var b strings.Builder
+		b.WriteString("<p")
+		for i := 0; b.Len() < size/2; i++ {
+			b.WriteString(" a" + strconv.Itoa(i) + "=1")
+		}
+		b.WriteString(">")
+		for b.Len() < size {
+			b.WriteString("<img a=1>")
+		}
+		return b.String()
+	}
+	took := func(src string) time.Duration {
+		best := time.Duration(1 << 62)
+		for range 3 {
+			start := time.Now()
+			htmlText(src, 2000)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	small, large := took(shape(64<<10)), took(shape(1<<20))
+	t.Logf("attributes: %v at 64 KiB, %v at 1 MiB, ratio %.1f", small, large, float64(large)/float64(small))
+	if large > 64*small && large > 50*time.Millisecond {
+		t.Errorf("attributes: %v at 64 KiB, %v at 1 MiB", small, large)
+	}
 	// Nothing past maxHTMLScan is read.
 	if got := htmlText(strings.Repeat(" ", maxHTMLScan)+"late", 2000); got != "" {
 		t.Errorf("past the scan: %q", got)
@@ -133,7 +187,7 @@ func TestCSSHides(t *testing.T) {
 		"display:none":                         true,
 		"display:NONE":                         true,
 		"display:block":                        false,
-		"display:":                             false,
+		"display:":                             true,
 		"display none":                         false,
 		"x:y;display:none":                     true,
 		"{display:none}":                       false,
