@@ -236,29 +236,35 @@ the marks in 5 are for that case. A sender who really is mixed gets
   earns trust or loses it. A verdict that changes only in who decided
   (automatic to the user's rule, same level) must still count as a
   visible change, which `Verdict.same` doesn't today.
-- **Archive all** is the sweep PLAN.md names: one press archives every
-  thread the page drew, with one undo. On the desk `A`, only on Later and
-  Noise.
-  - It sends what the page rendered, per account, the message ids of each
-    row (AGENTS.md: never `thread:X`), and nothing from other pages.
-  - **No new route.** It is one ordinary `POST /tag` archive per account,
-    one after the other, each carrying that account's rows' ids, so every
-    rule an archive already has holds unchanged: the read-only refusal,
-    the lock and its deadline, the id cap (500 on the phone, 5,000 on the
-    desk, checked on the page before anything is sent), the view
+- **The sweep** is the one PLAN.md names: one press files every thread
+  the page drew, with one undo. On the desk `A`, only on Later and Noise.
+  On Noise it is **Trash all**. On Later it is **Clear**: each row goes
+  to its usual Trash or Archive (the server's `usualOf` on the row's
+  inbox messages, as the thread strip's mark; a starred row Archive). It
+  was first Archive all, everywhere; the owner's Later held eighteen of
+  an app's notices he wanted in Trash, and Archive was the only sweep.
+  - It sends what the page rendered, per account and action, the message
+    ids of each row (AGENTS.md: never `thread:X`), and nothing from other
+    pages.
+  - **No new route.** It is one ordinary `POST /tag` trash or archive
+    per account and action, one after the other, each carrying its rows'
+    ids, so every rule a trash or archive already has holds unchanged:
+    the read-only refusal, the lock and its deadline, the id cap (500 on
+    the phone, 5,000 on the desk, checked on the page for every write
+    before anything is sent), the view
     generation, and above all what happens to a write that failed partway
     (no undo, no replay). A single request over two accounts was the
     first design and the review turned it down: it needs an undo entry
     with several owners, its own time budget on both listeners, and its
     own answer to a half-committed batch.
-  - **Undo is the page's group.** Each archive returns its own undo id;
+  - **Undo is the page's group.** Each write returns its own undo id;
     the page keeps the sweep's ids together, and the toast or `z` takes
-    them back newest first. After one account's archive has succeeded the
-    sweep is never sent again whole: a second account that fails is
-    reported by name, and the first stays archived with its undo.
+    them back newest first. After one write has succeeded the sweep is
+    never sent again whole: a later one that fails is reported by name,
+    and the first stays done with its undo.
   - The page takes the server's list again when the sweep ends, however
     it ended.
-  - It archives and nothing else: no mark-read, no trash. Never
+  - It trashes or archives and nothing else: no mark-read. Never
     automatic. Noise that archives itself after some days would reopen
     "a verdict places and buzzes, nothing else" (PLAN.md); it waits until
     the owner trusts the list.
@@ -918,3 +924,48 @@ taken and why.
 - **S11** The corpus cases above, in both engines; no check in them is
   one an engine can't run, so the pinned skip inventories are
   unchanged.
+
+### Trash all and Clear
+
+Archive all became Noise's Trash all and Later's Clear (section 5), with
+three changes under it in attention (docs/attention.md "Deciding"):
+`Auto-Submitted` mail is a notification at Later, a rule keeps the kind
+of the verdict it replaced, and `usualOf` counts mail at never as
+machine mail whatever its kind. Without those the owner's app notices,
+under his own rule at never with no kind, would have been Archive. The
+level `never` reads as Noise wherever the user sees it (the chooser,
+the thread's mark, the status line: `Mail from this sender goes to the
+Noise list`, `This thread goes to the Later list`). Where the brief
+left a choice:
+
+- **The row's usual** is `data-usual` on every Later and Noise row,
+  desk and phone alike (`row.Usual`, `usualOf` on the row's matched
+  inbox ids, the ones `attnBy` reads), never on another list. The page
+  decides each row's action (`tri.sweepAction`): Noise's is Trash
+  whatever the word; Later's is the word, Archive for a starred row or
+  any word but `trash`.
+- **Order.** One write per account and action, in the order the rows
+  first name them (`tri.sweepPlan`), so a page's writes follow its rows.
+  The cap is each write's; over it, the line names the action when the
+  sweep has both. The ring's limit counts writes, not accounts.
+- **Words.** The button's label is the server's for the view (`Trash
+  all` on Noise, `Clear` on Later) and app.js draws it again from the
+  rows at once and on every change (`tri.sweepButton`): one way, `Trash
+  all` or `Archive all`; both, `Clear` with the split on a second line
+  inside the button, so VoiceOver reads both, and the icon of the larger
+  part. The busy word follows the plan (`Trashing all…`, `Archiving
+  all…`, `Clearing…`); the result names each action's count
+  (`Trashed 18 threads · archived 5 threads`), and the undo `Undid
+  trash all`, `Undid archive all` or `Undid trash and archive`.
+- **The undo group.** Each part carries its `action`; a part stored
+  before has none and reads as an archive, so a stack left in a tab
+  across the update still parses. The entry's own `action` is `trash`
+  when every part is, else `archive` (nothing reads it for a group but
+  the shell's toast label).
+- **Tests.** `TestDecide`, `TestRules` (Auto-Submitted, under a rule),
+  `TestRuleKeepsKind` (carried through a re-decision, gone with the
+  undo), `TestThreadUsual` (never), `TestLaterNoiseWhy` (each row's
+  usual, the button's words); node tests for `sweepAction`, the split
+  plan, its caps, the button, the lines and a part's action on the
+  stack; corpus cases `page-phone-sweep-clear` and
+  `page-phone-sweep-noise`.

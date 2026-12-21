@@ -1833,8 +1833,9 @@ What departs from the contract, and why:
 - The desk's and the online phone's `attn.js` listens for the window's
   `blur` as it loads, so a document that isn't admitted has that one
   listener, which does nothing with no chooser open.
-- A toast in hand whose Undo is an Archive all's shows its words without
-  the Undo: that one is several requests, which the shell never sends.
+- A toast in hand whose Undo is a sweep's (Trash all, Archive all,
+  Clear) shows its words without the Undo: that one is several requests,
+  which the shell never sends.
 
 Tests. `web/shell.test.js` runs the shell's eight scripts whole in its fake
 phone, which gains a tab's storage, an event stream, dialogs and a server that

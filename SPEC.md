@@ -162,7 +162,8 @@ them here if they're wrong.
   first blurs any input; on a search's list with no thread pane open, Esc
   leaves the search).
   Panes: `h` (`←`) list · `l` (`→`) thread · `Tab`/`Shift+Tab` switch · `Esc` (list) closes the thread · `+` maximize.
-  Act: `a` archive · `A` archive all (Later and Noise only; below) ·
+  Act: `a` archive · `A` the sweep: Noise's Trash all, Later's Clear
+  (Later and Noise only; below) ·
   `t` or `#` trash · `!` spam · `s` star · `U` unread ·
   `z` undo · `r` reply all · `R` reply · `w` or `c` write · `v` open in
   Gmail (forward, block, RSVP live there) · `S` sync now · `/` search ·
@@ -183,12 +184,12 @@ them here if they're wrong.
   (`Changed since; left as it is`, `The rule changed since; left as it
   is`). An undo the server can't do yet (the first pull still running,
   a lock) stays on the stack for `z` to try again; one that failed for
-  good, or that the server no longer has, goes. Archive all is one entry
-  on the stack however many accounts it wrote, each account's part stored
-  as its archive is answered: `z` or its toast takes every account's
-  archive back, newest first, each part leaving the stored entry as its
-  outcome is known, and the toast names each account that stays archived
-  (and why), changed since, or may have been restored; a part the server
+  good, or that the server no longer has, goes. A sweep is one entry
+  on the stack however many writes it made, each part (an account's trash
+  or archive) stored as it is answered: `z` or its toast takes every
+  part back, newest first, each leaving the stored entry as its outcome
+  is known, and the toast names each account that stays trashed or
+  archived (and why), changed since, or may have been restored; a part the server
   can't do yet stays for `z` again, alone. The entry weighs as many as
   its parts against the server's 20: when later actions push its oldest
   parts out of the server's reach it keeps the rest, and its undo names
@@ -504,26 +505,34 @@ attention Later and Noise. Same template, different query. Paginated
   rule placed is in the accent. Fixed words from the server, never the
   mail's. On the desk it is a column before the date; on the phone a
   third line. No other list has it.
-- **Archive all**, on Later and Noise only: `A` on the desk, a button
-  above the rows on the phone while the page has any. It archives every
-  thread the page drew and nothing else, never by itself and with no
-  confirmation: one ordinary `POST /tag` archive per account, one after
-  the other, each with that account's rows' message ids. The id cap
-  (5,000 on the desk, 500 on the phone) is checked on the page for every
-  account before anything is sent; over it, nothing is sent and the
-  status line says how many and to archive in smaller pieces. So is a
-  page with more than 20 accounts, more than one undo can take back. A
-  part behaves as an ordinary archive does on `locked` (the one retry
-  the server asked for, which wrote nothing), and is never sent again
-  after a failed or uncertain write. The toast says, an account at a
-  time, only what is known: archived; nothing to archive; not archived,
-  and why (refused, nothing written); or may have been archived (no
-  answer, or the server couldn't say). One that succeeded stays archived
+- **The sweep**, on Later and Noise only: `A` on the desk, a button
+  above the rows on the phone while the page has any. Noise's is
+  **Trash all**: every thread the page drew goes to Trash. Later's is
+  **Clear**: each thread goes the way it usually does, the server's word
+  on the row (`data-usual`, `usualOf`, the same as the thread strip's
+  mark), a starred one to Archive. The phone's button says what it will
+  do: Trash all or Archive all when every row goes one way, else Clear
+  with the split under it (`18 to Trash · 5 to Archive`), its icon the
+  larger part's; a star changed on a row redraws it. Never by itself and
+  with no confirmation: one ordinary `POST /tag` per account and action,
+  in the order the rows first name them, one after the other, each with
+  its rows' message ids. The id cap (5,000 on the desk, 500 on the
+  phone) is checked on the page for every write before anything is
+  sent; over it, nothing is sent and the status line says how many and
+  to sweep in smaller pieces. So is a sweep of more than 20 writes,
+  more than one undo can take back. A part behaves as an ordinary trash
+  or archive does on `locked` (the one retry the server asked for, which
+  wrote nothing), and is never sent again after a failed or uncertain
+  write. The toast says the split (`Trashed 18 threads · archived 5
+  threads`) and, a write at a time, only what is known: done; nothing
+  to do; not done, and why (refused, nothing written); or may have been
+  done (no answer, or the server couldn't say). One that succeeded stays
   with its undo, and nothing is retried by itself. On the desk the line
   wraps, a few lines at most, its Undo first. While it runs, a second
-  `A` or tap, the triage keys, the chooser and undo say `Archiving all…`
-  and do nothing, and a held `A` never starts another. However it ends,
-  the page fetches its list again in place, never reloading.
+  `A` or tap, the triage keys, the chooser and undo say `Trashing all…`,
+  `Archiving all…` or `Clearing…` and do nothing, and a held `A` never
+  starts another. However it ends, the page fetches its list again in
+  place, never reloading.
   A correction on Later or Noise, its undo, or a rule made there, fetches
   the list again in place, so the why-line is the server's.
 A paged list's `main.list` carries `data-paged` and `data-oldest`, the
