@@ -7,6 +7,7 @@ package state
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,7 +16,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/google"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // ContactsFile is contacts.json's name in the push directory.
@@ -91,51 +92,60 @@ func CheckContacts(c Contacts, f File) error {
 	return nil
 }
 
-// ParseContacts reads contacts.json's bytes by token: exactly the known
-// keys, each once, no null, nothing after, every field bounded and valid.
-// Its error may quote the file, so it is never shown (Parse's rule).
+// ParseContacts reads contacts.json's bytes: exactly the known keys, each
+// once, no null, nothing after, every field bounded and valid. Its error
+// may quote the file, so it is never shown (Parse's rule).
 func ParseContacts(b []byte) (Contacts, error) {
-	c := Contacts{Accounts: map[string]Contact{}}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "version":
-			version, err = strictjson.Uint(dec, 1000)
-		case "generation":
-			c.Generation, err = strictjson.Uint(dec, maxGen)
-		case "client":
-			c.Client, err = strictjson.String(dec, 256)
-		case "accounts":
-			err = strictjson.Object(dec, func(name string) error {
-				if !config.ValidName(name) {
-					return errors.New("bad account name")
-				}
-				if len(c.Accounts) >= MaxAccounts {
-					return fmt.Errorf("more than %d accounts", MaxAccounts)
-				}
-				a, err := parseContact(dec)
-				c.Accounts[name] = a
-				return err
-			})
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+	var w struct {
+		Version    *uint64 `json:"version"`
+		Generation *uint64 `json:"generation"`
+		Client     *string `json:"client"`
+		Accounts   map[string]struct {
+			State   *string `json:"state"`
+			Address *string `json:"address"`
+			Sub     *string `json:"sub"`
+			Refresh *string `json:"refresh"`
+			Granted *string `json:"granted"`
+		} `json:"accounts"`
+	}
+	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return Contacts{}, err
 	}
-	for _, k := range []string{"version", "generation", "client", "accounts"} {
-		if !seen[k] {
-			return Contacts{}, fmt.Errorf("%w: %q", errMissing, k)
+	if over(w.Version, 1000) || over(w.Generation, maxGen) || long(w.Client, 256) {
+		return Contacts{}, errors.New("a field over its bound")
+	}
+	if len(w.Accounts) > MaxAccounts {
+		return Contacts{}, fmt.Errorf("more than %d accounts", MaxAccounts)
+	}
+	c := Contacts{Accounts: map[string]Contact{}}
+	for name, a := range w.Accounts {
+		if !config.ValidName(name) {
+			return Contacts{}, errors.New("bad account name")
+		}
+		if err := fields(google.MaxRefresh, a.State, a.Address, a.Sub, a.Refresh, a.Granted); err != nil {
+			return Contacts{}, err
+		}
+		granted, err := parseTime(*a.Granted)
+		if err != nil {
+			return Contacts{}, err
+		}
+		c.Accounts[name] = Contact{AccountState(*a.State), *a.Address, *a.Sub, *a.Refresh, granted}
+	}
+	for _, k := range []struct {
+		name string
+		ok   bool
+	}{
+		{"version", w.Version != nil}, {"generation", w.Generation != nil},
+		{"client", w.Client != nil}, {"accounts", w.Accounts != nil},
+	} {
+		if !k.ok {
+			return Contacts{}, fmt.Errorf("%w: %q", errMissing, k.name)
 		}
 	}
-	if version != Version {
-		return Contacts{}, fmt.Errorf("%w: %d, want %d", errVersion, version, Version)
+	if *w.Version != Version {
+		return Contacts{}, fmt.Errorf("%w: %d, want %d", errVersion, *w.Version, Version)
 	}
+	c.Generation, c.Client = *w.Generation, *w.Client
 	if c.Generation == 0 {
 		return Contacts{}, fmt.Errorf("%w: generation 0", errInvalid)
 	}
@@ -143,18 +153,6 @@ func ParseContacts(b []byte) (Contacts, error) {
 		return Contacts{}, fmt.Errorf("%w: %w", errInvalid, err)
 	}
 	return c, nil
-}
-
-func parseContact(dec *json.Decoder) (Contact, error) {
-	var a Contact
-	var st, granted string
-	if err := fields(dec, map[string]*string{"state": &st, "address": &a.Address, "sub": &a.Sub, "refresh": &a.Refresh, "granted": &granted}, google.MaxRefresh); err != nil {
-		return Contact{}, err
-	}
-	a.State = AccountState(st)
-	var err error
-	a.Granted, err = parseTime(granted)
-	return a, err
 }
 
 // contactsWire is contacts.json's encoding: fixed key order, times as

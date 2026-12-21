@@ -11,7 +11,7 @@
 // SHA-256 over the file's bytes, which push-reload names along with the
 // generation. Everything is checked on every open: the directory exactly
 // 0700 and ours (Lstat, no symlink), each file regular, ours, 0600,
-// opened O_NOFOLLOW, size-capped, and parsed by token (each key once,
+// opened O_NOFOLLOW, size-capped, and parsed strictly (each key once,
 // nothing after, every field bounded).
 package state
 
@@ -21,6 +21,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -33,7 +35,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/google"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // File names in the push directory. The lock files are never replaced or
@@ -248,58 +250,80 @@ func validTime(t time.Time) bool {
 	return err == nil
 }
 
-// Parse reads state.json's bytes by token: exactly the known keys, each
-// once, no null, nothing after, every field bounded and valid. Its error
-// may quote the file (a key), so it is never shown: Load gives a
-// DamagedError instead.
+// Parse reads state.json's bytes: exactly the known keys, each once, no
+// null, nothing after, every field bounded and valid. Its error may quote
+// the file (a key), so it is never shown: Load gives a DamagedError
+// instead.
 func Parse(b []byte) (File, error) {
-	f := File{Accounts: map[string]Account{}}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "version":
-			version, err = strictjson.Uint(dec, 1000)
-		case "generation":
-			f.Generation, err = strictjson.Uint(dec, maxGen)
-		case "project":
-			f.Project, err = strictjson.String(dec, 64)
-		case "install":
-			f.Install, err = strictjson.String(dec, 64)
-		case "client":
-			f.Client, err = strictjson.String(dec, 256)
-		case "owner":
-			f.Owner, err = parseOwner(dec)
-		case "accounts":
-			err = strictjson.Object(dec, func(name string) error {
-				if !config.ValidName(name) {
-					return errors.New("bad account name")
-				}
-				if len(f.Accounts) >= MaxAccounts {
-					return fmt.Errorf("more than %d accounts", MaxAccounts)
-				}
-				a, err := parseAccount(dec)
-				f.Accounts[name] = a
-				return err
-			})
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+	// Every key is required, so each is a pointer until it's checked.
+	var w struct {
+		Version    *uint64 `json:"version"`
+		Generation *uint64 `json:"generation"`
+		Project    *string `json:"project"`
+		Install    *string `json:"install"`
+		Client     *string `json:"client"`
+		Owner      *struct {
+			Sub     *string `json:"sub"`
+			Email   *string `json:"email"`
+			Refresh *string `json:"refresh"`
+			Granted *string `json:"granted"`
+		} `json:"owner"`
+		Accounts map[string]struct {
+			State   *string `json:"state"`
+			Address *string `json:"address"`
+			Refresh *string `json:"refresh"`
+			Granted *string `json:"granted"`
+		} `json:"accounts"`
+	}
+	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return File{}, err
 	}
-	for _, k := range []string{"version", "generation", "project", "install", "client", "owner", "accounts"} {
-		if !seen[k] {
-			return File{}, fmt.Errorf("%w: %q", errMissing, k)
+	if over(w.Version, 1000) || over(w.Generation, maxGen) || long(w.Project, 64) || long(w.Install, 64) || long(w.Client, 256) {
+		return File{}, errors.New("a field over its bound")
+	}
+	if len(w.Accounts) > MaxAccounts {
+		return File{}, fmt.Errorf("more than %d accounts", MaxAccounts)
+	}
+	f := File{Accounts: map[string]Account{}}
+	if o := w.Owner; o != nil {
+		if err := fields(google.MaxRefresh, o.Sub, o.Email, o.Refresh, o.Granted); err != nil {
+			return File{}, fmt.Errorf("owner: %w", err)
+		}
+		granted, err := parseTime(*o.Granted)
+		if err != nil {
+			return File{}, fmt.Errorf("owner: %w", err)
+		}
+		f.Owner = Owner{*o.Sub, *o.Email, *o.Refresh, granted}
+	}
+	for name, a := range w.Accounts {
+		if !config.ValidName(name) {
+			return File{}, errors.New("bad account name")
+		}
+		if err := fields(google.MaxRefresh, a.State, a.Address, a.Refresh, a.Granted); err != nil {
+			return File{}, err
+		}
+		granted, err := parseTime(*a.Granted)
+		if err != nil {
+			return File{}, err
+		}
+		f.Accounts[name] = Account{AccountState(*a.State), *a.Address, *a.Refresh, granted}
+	}
+	for _, k := range []struct {
+		name string
+		ok   bool
+	}{
+		{"version", w.Version != nil}, {"generation", w.Generation != nil}, {"project", w.Project != nil},
+		{"install", w.Install != nil}, {"client", w.Client != nil}, {"owner", w.Owner != nil},
+		{"accounts", w.Accounts != nil},
+	} {
+		if !k.ok {
+			return File{}, fmt.Errorf("%w: %q", errMissing, k.name)
 		}
 	}
-	if version != Version {
-		return File{}, fmt.Errorf("%w: %d, want %d", errVersion, version, Version)
+	if *w.Version != Version {
+		return File{}, fmt.Errorf("%w: %d, want %d", errVersion, *w.Version, Version)
 	}
+	f.Generation, f.Project, f.Install, f.Client = *w.Generation, *w.Project, *w.Install, *w.Client
 	if f.Generation == 0 {
 		return File{}, fmt.Errorf("%w: generation 0", errInvalid)
 	}
@@ -309,47 +333,21 @@ func Parse(b []byte) (File, error) {
 	return f, nil
 }
 
-// fields reads an object whose every key is in want, each once, all
-// present, all strings of at most max bytes.
-func fields(dec *json.Decoder, want map[string]*string, max int) error {
-	seen := 0
-	err := strictjson.Object(dec, func(key string) error {
-		dst, ok := want[key]
-		if !ok {
-			return strictjson.ErrUnknown
+func over(n *uint64, max uint64) bool { return n != nil && *n > max }
+func long(s *string, max int) bool    { return s != nil && len(*s) > max }
+
+// fields checks an object's string fields: all present, each at most max
+// bytes.
+func fields(max int, ss ...*string) error {
+	for _, s := range ss {
+		if s == nil {
+			return errors.New("fields missing")
 		}
-		seen++
-		var err error
-		*dst, err = strictjson.String(dec, max)
-		return err
-	})
-	if err == nil && seen != len(want) {
-		return errors.New("fields missing")
+		if len(*s) > max {
+			return fmt.Errorf("over %d bytes", max)
+		}
 	}
-	return err
-}
-
-func parseOwner(dec *json.Decoder) (Owner, error) {
-	var o Owner
-	var granted string
-	if err := fields(dec, map[string]*string{"sub": &o.Sub, "email": &o.Email, "refresh": &o.Refresh, "granted": &granted}, google.MaxRefresh); err != nil {
-		return Owner{}, err
-	}
-	var err error
-	o.Granted, err = parseTime(granted)
-	return o, err
-}
-
-func parseAccount(dec *json.Decoder) (Account, error) {
-	var a Account
-	var st, granted string
-	if err := fields(dec, map[string]*string{"state": &st, "address": &a.Address, "refresh": &a.Refresh, "granted": &granted}, google.MaxRefresh); err != nil {
-		return Account{}, err
-	}
-	a.State = AccountState(st)
-	var err error
-	a.Granted, err = parseTime(granted)
-	return a, err
+	return nil
 }
 
 // wire is state.json's encoding: fixed key order, times as formatTime.
@@ -521,7 +519,7 @@ var (
 	errClientProject = &clientError{"push: client JSON: bad or missing project_id", errInvalid}
 )
 
-// ParseClient reads a client JSON by token: one key, "installed", whose
+// ParseClient reads a client JSON: one key, "installed", whose
 // client_id, client_secret and project_id are required and valid; its
 // other keys (auth_uri, token_uri, redirect_uris, …) are skipped, never
 // used: pneu's hosts are its own constants. Each key at most once. Its
@@ -530,31 +528,25 @@ func ParseClient(b []byte) (Client, error) {
 	if len(b) > MaxClient {
 		return Client{}, errClientSize
 	}
-	var c Client
-	installed := false
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		if key != "installed" {
-			return ErrNotDesktop
-		}
-		installed = true
-		return strictjson.Object(dec, func(k string) error {
-			var err error
-			switch k {
-			case "client_id":
-				c.ID, err = strictjson.String(dec, 256)
-			case "client_secret":
-				c.Secret, err = strictjson.String(dec, 256)
-			case "project_id":
-				c.Project, err = strictjson.String(dec, 64)
-			default:
-				return strictjson.Skip(dec)
-			}
-			return err
-		})
-	})
-	switch {
-	case errors.Is(err, ErrNotDesktop) || (err == nil && !installed):
+	var top map[string]jsontext.Value
+	if jsonv2.Unmarshal(b, &top, jsonopt.NoNull) != nil {
+		return Client{}, errClientJSON
+	}
+	installed, ok := top["installed"]
+	if !ok || len(top) != 1 {
 		return Client{}, ErrNotDesktop
+	}
+	// Its other keys (auth_uri, token_uri, redirect_uris, …) are skipped.
+	var c struct {
+		ID      string `json:"client_id"`
+		Secret  string `json:"client_secret"`
+		Project string `json:"project_id"`
+	}
+	err := jsonv2.Unmarshal(installed, &c, jsonopt.NoNull)
+	if err == nil && (len(c.ID) > 256 || len(c.Secret) > 256 || len(c.Project) > 64) {
+		err = errClientJSON
+	}
+	switch {
 	case err != nil:
 		return Client{}, errClientJSON
 	case !google.ValidClientID(c.ID):
@@ -564,7 +556,7 @@ func ParseClient(b []byte) (Client, error) {
 	case !google.ValidProject(c.Project):
 		return Client{}, errClientProject
 	}
-	return c, nil
+	return Client{c.ID, c.Secret, c.Project}, nil
 }
 
 // LoadClient reads and checks client.json. One that can't be parsed is a
