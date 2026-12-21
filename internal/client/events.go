@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -35,8 +36,8 @@ import (
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/jsonopt"
 	"github.com/jmckible/pneu/internal/link"
-	"github.com/jmckible/pneu/internal/strictjson"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -783,9 +784,8 @@ func cleanLater(threads, more json.RawMessage) (*int, bool) {
 	if len(threads) == 0 {
 		return nil, false
 	}
-	dec := json.NewDecoder(bytes.NewReader(threads))
-	n, err := strictjson.Uint(dec, MaxAttention)
-	if err != nil || dec.More() {
+	var n uint64
+	if jsonv2.Unmarshal(threads, &n, jsonopt.NoNull) != nil || n > MaxAttention {
 		return nil, false
 	}
 	if more != nil && string(more) != "true" {
@@ -880,29 +880,27 @@ func cleanContacts(raw json.RawMessage) string {
 const MaxAttention = 1_000_000
 
 // cleanCounts holds an attention count object (web.AttentionCounts) to
-// shape, by token: exactly now, today, later and never, each once, each a
-// plain integer from 0 to MaxAttention. Absent, null or anything else is
-// nil: the field dropped, the rest of the doc kept, as push is.
+// shape: exactly now, today, later and never, each once, each a plain
+// integer from 0 to MaxAttention. Absent, null or anything else is nil:
+// the field dropped, the rest of the doc kept, as push is.
 func cleanCounts(raw json.RawMessage) *web.AttentionCounts {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
-	var c web.AttentionCounts
-	fields := map[string]*int{"now": &c.Now, "today": &c.Today, "later": &c.Later, "never": &c.Never}
-	err := strictjson.Whole(raw, func(dec *json.Decoder, key string) error {
-		dst, ok := fields[key]
-		if !ok {
-			return strictjson.ErrUnknown
-		}
-		n, err := strictjson.Uint(dec, MaxAttention)
-		*dst = int(n)
-		delete(fields, key)
-		return err
-	})
-	if err != nil || len(fields) != 0 {
+	var w struct {
+		Now   *uint64 `json:"now"`
+		Today *uint64 `json:"today"`
+		Later *uint64 `json:"later"`
+		Never *uint64 `json:"never"`
+	}
+	if jsonv2.Unmarshal(raw, &w, jsonopt.Strict) != nil {
 		return nil
 	}
-	return &c
+	ns := []*uint64{w.Now, w.Today, w.Later, w.Never}
+	if slices.ContainsFunc(ns, func(n *uint64) bool { return n == nil || *n > MaxAttention }) {
+		return nil
+	}
+	return &web.AttentionCounts{Now: int(*w.Now), Today: int(*w.Today), Later: int(*w.Later), Never: int(*w.Never)}
 }
 
 // cleanNames holds nowSenders to shape: an array of at most maxSenders
@@ -922,102 +920,69 @@ func cleanNames(raw json.RawMessage) []string {
 	return out
 }
 
-// cleanAttentionView holds an account view's attention to shape, by token:
-// mode one of the three, health, when present, one of the engine's states
-// but ok and off. Anything else is nil (shown as off).
+// cleanAttentionView holds an account view's attention to shape: mode
+// one of the three, health, when present, one of the engine's states but
+// ok and off; its model a state from the set and, exactly with waiting
+// and disabled, a reason from model.Codes; its notes used, a boolean,
+// and only when it is false a reason from model.NotesCodes. Anything
+// else, a key it doesn't know included, is nil (shown as off).
 func cleanAttentionView(raw json.RawMessage) *web.AttentionView {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
-	var v web.AttentionView
-	err := strictjson.Whole(raw, func(dec *json.Decoder, key string) error {
-		switch key {
-		case "model":
-			m, err := cleanModelView(dec)
-			v.Model = m
-			return err
-		case "notes":
-			n, err := cleanNotesView(dec)
-			v.Notes = n
-			return err
-		}
-		s, err := strictjson.String(dec, 32)
-		switch {
-		case err != nil:
-			return err
-		case key == "mode" && slices.Contains([]string{web.AttentionRules, web.AttentionClaude, web.AttentionExec}, s):
-			v.Mode = s
-		case key == "health" && slices.Contains(attentionHealths, attention.Health(s)):
-			v.Health = s
-		case key == "mode" || key == "health":
-			return errors.New("not one of the set")
-		default:
-			return strictjson.ErrUnknown
-		}
+	var w struct {
+		Mode   *string `json:"mode"`
+		Health *string `json:"health"`
+		Model  *struct {
+			State  *string `json:"state"`
+			Reason *string `json:"reason"`
+		} `json:"model"`
+		Notes *struct {
+			Used   *bool   `json:"used"`
+			Reason *string `json:"reason"`
+		} `json:"notes"`
+	}
+	if jsonv2.Unmarshal(raw, &w, jsonopt.Strict) != nil {
 		return nil
-	})
-	if err != nil || v.Mode == "" || ((v.Model != nil || v.Notes != nil) && v.Mode == web.AttentionRules) {
+	}
+	in := func(s *string, ok func(string) bool) bool { return s == nil || ok(*s) }
+	modes := []string{web.AttentionRules, web.AttentionClaude, web.AttentionExec}
+	states := []attention.ModelState{attention.ModelWaiting, attention.ModelCapped, attention.ModelDisabled}
+	if w.Mode == nil || !slices.Contains(modes, *w.Mode) ||
+		!in(w.Health, func(s string) bool { return slices.Contains(attentionHealths, attention.Health(s)) }) {
+		return nil
+	}
+	v := web.AttentionView{Mode: *w.Mode, Health: deref(w.Health)}
+	if m := w.Model; m != nil {
+		if m.State == nil || !slices.Contains(states, attention.ModelState(*m.State)) ||
+			!in(m.Reason, func(s string) bool { return slices.Contains(model.Codes, model.Code(s)) }) {
+			return nil
+		}
+		v.Model = &web.ModelView{State: *m.State, Reason: deref(m.Reason)}
+		if (v.Model.Reason == "") != (v.Model.State == string(attention.ModelCapped)) {
+			return nil
+		}
+	}
+	if n := w.Notes; n != nil {
+		if n.Used == nil || !in(n.Reason, func(s string) bool { return slices.Contains(model.NotesCodes, model.NotesCode(s)) }) {
+			return nil
+		}
+		v.Notes = &web.NotesView{Used: *n.Used, Reason: deref(n.Reason)}
+		if v.Notes.Used && v.Notes.Reason != "" {
+			return nil
+		}
+	}
+	if (v.Model != nil || v.Notes != nil) && v.Mode == web.AttentionRules {
 		return nil
 	}
 	return &v
 }
 
-// cleanNotesView reads an attention view's notes by token: used, a
-// boolean, and only when it is false a reason from model.NotesCodes.
-// Anything else refuses the whole attention view.
-func cleanNotesView(dec *json.Decoder) (*web.NotesView, error) {
-	var n web.NotesView
-	seen := false
-	err := strictjson.Object(dec, func(key string) error {
-		switch key {
-		case "used":
-			b, err := strictjson.Bool(dec)
-			n.Used, seen = b, true
-			return err
-		case "reason":
-			s, err := strictjson.String(dec, 32)
-			if err != nil {
-				return err
-			}
-			if !slices.Contains(model.NotesCodes, model.NotesCode(s)) {
-				return errors.New("not one of the set")
-			}
-			n.Reason = s
-			return nil
-		}
-		return strictjson.ErrUnknown
-	})
-	if err != nil || !seen || (n.Used && n.Reason != "") {
-		return nil, errors.New("not a notes view")
+func deref(s *string) string {
+	if s == nil {
+		return ""
 	}
-	return &n, nil
-}
-
-// cleanModelView reads an attention view's model by token: a state from
-// the set and, exactly with waiting and disabled, a reason from
-// model.Codes. Anything else refuses the whole attention view.
-func cleanModelView(dec *json.Decoder) (*web.ModelView, error) {
-	var m web.ModelView
-	err := strictjson.Object(dec, func(key string) error {
-		s, err := strictjson.String(dec, 32)
-		switch {
-		case err != nil:
-			return err
-		case key == "state" && slices.Contains([]attention.ModelState{attention.ModelWaiting, attention.ModelCapped, attention.ModelDisabled}, attention.ModelState(s)):
-			m.State = s
-		case key == "reason" && slices.Contains(model.Codes, model.Code(s)):
-			m.Reason = s
-		case key == "state" || key == "reason":
-			return errors.New("not one of the set")
-		default:
-			return strictjson.ErrUnknown
-		}
-		return nil
-	})
-	if err != nil || m.State == "" || (m.Reason == "") != (m.State == string(attention.ModelCapped)) {
-		return nil, errors.New("not a model view")
-	}
-	return &m, nil
+	return *s
 }
 
 // attentionHealths are the health states an account view may name: ok and
