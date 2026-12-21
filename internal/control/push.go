@@ -8,6 +8,7 @@ package control
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,7 +19,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/config"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 const (
@@ -161,47 +162,39 @@ func pushStateReply(p PushState) string {
 	return string(b)
 }
 
-// ParsePushState reads a push-state reply by token: the known keys once
-// each, instance, generation and state required, nothing after, every
-// field within its shape.
+// ParsePushState reads a push-state reply: the known keys once each,
+// instance, generation and state required, nothing after, every field
+// within its shape.
 func ParsePushState(b []byte) (PushState, error) {
-	var p PushState
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "instance":
-			p.Instance, err = strictjson.String(dec, 16)
-		case "generation":
-			p.Generation, err = strictjson.Uint(dec, maxPushGen)
-		case "state":
-			p.State, err = strictjson.String(dec, 16)
-		case "reason":
-			p.Reason, err = strictjson.String(dec, 32)
-			if err == nil && p.Reason == "" {
-				err = errors.New("empty")
-			}
-		case "lastDelivery":
-			var s string
-			if s, err = strictjson.String(dec, 32); err != nil {
-				return err
-			}
-			t, perr := time.Parse(deliveryLayout, s)
-			if perr != nil || t.UTC().Format(deliveryLayout) != s || !validDelivery(t) {
-				return errors.New("not a UTC RFC 3339 time in bounds")
-			}
-			p.LastDelivery = t
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+	var w struct {
+		Instance     *string `json:"instance"`
+		Generation   *uint64 `json:"generation"`
+		State        *string `json:"state"`
+		Reason       *string `json:"reason"`
+		LastDelivery *string `json:"lastDelivery"`
+	}
+	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return PushState{}, err
 	}
-	if !seen["instance"] || !seen["generation"] || !seen["state"] {
+	if w.Instance == nil || w.Generation == nil || w.State == nil {
 		return PushState{}, errors.New("missing fields")
+	}
+	if len(*w.Instance) > 16 || len(*w.State) > 16 {
+		return PushState{}, errors.New("a field over its bound")
+	}
+	p := PushState{Instance: *w.Instance, Generation: *w.Generation, State: *w.State}
+	if r := w.Reason; r != nil {
+		if *r == "" || len(*r) > 32 {
+			return PushState{}, errors.New("reason empty or over its bound")
+		}
+		p.Reason = *r
+	}
+	if s := w.LastDelivery; s != nil {
+		t, err := time.Parse(deliveryLayout, *s)
+		if err != nil || len(*s) > 32 || t.UTC().Format(deliveryLayout) != *s || !validDelivery(t) {
+			return PushState{}, errors.New("lastDelivery: not a UTC RFC 3339 time in bounds")
+		}
+		p.LastDelivery = t
 	}
 	if err := p.Validate(); err != nil {
 		return PushState{}, err

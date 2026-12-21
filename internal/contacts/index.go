@@ -7,6 +7,7 @@ package contacts
 import (
 	"cmp"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"maps"
 	"net/mail"
@@ -15,7 +16,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/google"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 // Entry is what the index knows of one address.
@@ -342,9 +343,9 @@ const (
 // quote the file, and nothing of the file reaches an error.
 var errIndex = errors.New("contacts: index.json isn't one this pneu writes")
 
-// parseIndex reads index.json by token: exactly its keys, each once at
-// every depth, nothing after, and every field held to what a pass would
-// have written.
+// parseIndex reads index.json: exactly its keys, each once at every
+// depth, nothing after, and every field held to what a pass would have
+// written.
 func parseIndex(b []byte) (*Index, error) {
 	idx, err := readIndex(b)
 	if err != nil {
@@ -353,68 +354,62 @@ func parseIndex(b []byte) (*Index, error) {
 	return idx, nil
 }
 
+// The index as read: every key is required (but a photo's tried, which
+// an index before it has none of), so each is a pointer until checked.
+type (
+	indexIn struct {
+		Version *uint64   `json:"version"`
+		Address *string   `json:"address"`
+		Sub     *string   `json:"sub"`
+		Entries []entryIn `json:"entries"`
+		Photos  []photoIn `json:"photos"`
+	}
+	entryIn struct {
+		Address *string `json:"address"`
+		Name    *string `json:"name"`
+		Saved   *bool   `json:"saved"`
+		Photo   *string `json:"photo"`
+	}
+	photoIn struct {
+		URL     *string `json:"url"`
+		File    *string `json:"file"`
+		Fetched *string `json:"fetched"`
+		Tried   *string `json:"tried"`
+	}
+)
+
 func readIndex(b []byte) (*Index, error) {
-	idx := &Index{Entries: map[string]Entry{}, Photos: map[string]photoRec{}}
-	var version uint64
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "version":
-			version, err = strictjson.Uint(dec, 1000)
-		case "address":
-			idx.Address, err = strictjson.String(dec, maxAddress)
-		case "sub":
-			idx.Sub, err = strictjson.String(dec, maxSub)
-		case "entries":
-			err = strictjson.Array(dec, -1, func(int) error { return readEntry(dec, idx) })
-		case "photos":
-			err = strictjson.Array(dec, -1, func(int) error { return readPhoto(dec, idx) })
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	switch {
-	case err != nil:
+	var w indexIn
+	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return nil, err
-	case len(seen) != 5:
+	}
+	switch {
+	case w.Version == nil || w.Address == nil || w.Sub == nil || w.Entries == nil || w.Photos == nil:
 		return nil, errors.New("a key missing")
-	case version != indexVersion || !google.ValidAddress(idx.Address) || !google.ValidSub(idx.Sub):
+	case *w.Version != indexVersion || !google.ValidAddress(*w.Address) || !google.ValidSub(*w.Sub):
 		return nil, errors.New("bad header")
+	}
+	idx := &Index{Address: *w.Address, Sub: *w.Sub, Entries: map[string]Entry{}, Photos: map[string]photoRec{}}
+	for _, e := range w.Entries {
+		if err := readEntry(e, idx); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range w.Photos {
+		if err := readPhoto(p, idx); err != nil {
+			return nil, err
+		}
 	}
 	return idx.withPhotos(idx.Photos), nil
 }
 
-func readEntry(dec *json.Decoder, idx *Index) error {
-	var (
-		w    entryWire
-		seen int
-	)
-	err := strictjson.Object(dec, func(k string) error {
-		seen++
-		var err error
-		switch k {
-		case "address":
-			w.Address, err = strictjson.String(dec, maxAddress)
-		case "name":
-			w.Name, err = strictjson.String(dec, maxName)
-		case "saved":
-			w.Saved, err = strictjson.Bool(dec)
-		case "photo":
-			w.Photo, err = strictjson.String(dec, maxPhotoURL)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	switch {
-	case err != nil:
-		return err
-	case seen != 4:
+func readEntry(e entryIn, idx *Index) error {
+	if e.Address == nil || e.Name == nil || e.Saved == nil || e.Photo == nil {
 		return errors.New("a key missing")
-	case !validKey(w.Address):
+	}
+	w := entryWire{*e.Address, *e.Name, *e.Saved, *e.Photo}
+	switch {
+	case len(w.Address) > maxAddress || !validKey(w.Address):
 		return errors.New("bad address")
 	case w.Name != "" && !plainText(w.Name, maxName):
 		return errors.New("bad name")
@@ -428,43 +423,22 @@ func readEntry(dec *json.Decoder, idx *Index) error {
 	return nil
 }
 
-func readPhoto(dec *json.Decoder, idx *Index) error {
-	var (
-		w     photoWire
-		seen  int
-		tried bool
-	)
-	err := strictjson.Object(dec, func(k string) error {
-		seen++
-		var err error
-		switch k {
-		case "url":
-			w.URL, err = strictjson.String(dec, maxPhotoURL)
-		case "file":
-			w.File, err = strictjson.String(dec, 68)
-		case "fetched":
-			w.Fetched, err = strictjson.String(dec, 64)
-		case "tried":
-			tried = true
-			w.Tried, err = strictjson.String(dec, 64)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
-		return err
+func readPhoto(p photoIn, idx *Index) error {
+	if p.URL == nil || p.File == nil || p.Fetched == nil {
+		return errors.New("a key missing")
+	}
+	w := photoWire{URL: *p.URL, File: *p.File, Fetched: *p.Fetched}
+	if p.Tried != nil { // an index before tried has none: never tried
+		w.Tried = *p.Tried
 	}
 	var r photoRec
 	var fetchedOK, triedOK bool
 	r.Fetched, fetchedOK = parseTime(w.Fetched)
 	r.Tried, triedOK = parseTime(w.Tried)
 	switch {
-	case seen != 4 && (tried || seen != 3): // an index before tried has none: never tried
-		return errors.New("a key missing")
 	case !printable(w.URL, maxPhotoURL):
 		return errors.New("bad photo URL")
-	case w.File != "" && (!ValidHash(w.File) || r.Fetched.IsZero()):
+	case w.File != "" && (len(w.File) > 68 || !ValidHash(w.File) || r.Fetched.IsZero()):
 		return errors.New("bad photo file")
 	case !fetchedOK || !triedOK:
 		return errors.New("bad time")

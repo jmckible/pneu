@@ -8,13 +8,14 @@ package control
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jmckible/pneu/internal/config"
-	"github.com/jmckible/pneu/internal/strictjson"
+	"github.com/jmckible/pneu/internal/jsonopt"
 )
 
 const (
@@ -88,32 +89,24 @@ func contactsStateReply(c ContactsState) string {
 	return string(b)
 }
 
-// ParseContactsState reads a contacts-state reply by token: exactly its
-// three keys, once each, nothing after, every field within its shape.
+// ParseContactsState reads a contacts-state reply: exactly its three
+// keys, once each, nothing after, every field within its shape.
 func ParseContactsState(b []byte) (ContactsState, error) {
-	var c ContactsState
-	seen := map[string]bool{}
-	err := strictjson.Whole(b, func(dec *json.Decoder, key string) error {
-		seen[key] = true
-		var err error
-		switch key {
-		case "instance":
-			c.Instance, err = strictjson.String(dec, 16)
-		case "generation":
-			c.Generation, err = strictjson.Uint(dec, maxPushGen)
-		case "state":
-			c.State, err = strictjson.String(dec, 16)
-		default:
-			return strictjson.ErrUnknown
-		}
-		return err
-	})
-	if err != nil {
+	var w struct {
+		Instance   *string `json:"instance"`
+		Generation *uint64 `json:"generation"`
+		State      *string `json:"state"`
+	}
+	if err := jsonv2.Unmarshal(b, &w, jsonopt.Strict); err != nil {
 		return ContactsState{}, err
 	}
-	if !seen["instance"] || !seen["generation"] || !seen["state"] {
+	if w.Instance == nil || w.Generation == nil || w.State == nil {
 		return ContactsState{}, errors.New("missing fields")
 	}
+	if len(*w.Instance) > 16 || len(*w.State) > 16 {
+		return ContactsState{}, errors.New("a field over its bound")
+	}
+	c := ContactsState{Instance: *w.Instance, Generation: *w.Generation, State: *w.State}
 	if err := c.Validate(); err != nil {
 		return ContactsState{}, err
 	}
