@@ -1036,7 +1036,7 @@ func mkfifo(p string) error { return syscall.Mkfifo(p, 0o600) }
 // A snapshot is one read of an account: sorted, its generation, its
 // verdicts, all as of the same moment, and unaffected by later writes. The
 // generation is the account's own, and OnHealth hears every health change
-// in both directions, including one no verdict changed.
+// after New, in both directions, including one no verdict changed.
 func TestSnapshotAndHealth(t *testing.T) {
 	f := newFixture(t)
 	f.deliver("s1", "o1@x", f.msg("o1@x", "From: shop@shop.example"))
@@ -1061,7 +1061,12 @@ func TestSnapshotAndHealth(t *testing.T) {
 			}
 		}
 	}
-	hear(true) // ok at New's start, then the load failed
+	// The health New finds is where the account starts, not a change:
+	// serve hands the server its engine only once New returns.
+	hear(false)
+	if h := e.Health("personal"); h != HealthStore {
+		t.Fatalf("health %s, want %s", h, HealthStore)
+	}
 	if s := e.Snapshot("personal"); s.Sorted || s.Highest([]string{"o1@x"}) != Today {
 		t.Fatalf("unreadable: %+v", s)
 	}

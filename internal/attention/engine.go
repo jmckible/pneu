@@ -79,6 +79,7 @@ type Options struct {
 	// OnHealth runs, on a goroutine of its own, whenever an account's
 	// Health changes, whatever changed it: a health that leaves or reaches
 	// ok sorts the account's inbox differently with no verdict changed.
+	// The health New finds is no change, and isn't reported.
 	OnHealth func(account string)
 	// OnModel runs, on a goroutine of its own, whenever an account's
 	// ModelStatus changes.
@@ -180,7 +181,8 @@ type acct struct {
 	// gen moves on with every change to the account's verdicts in memory
 	// (a load or a write), for readers that cache what they decide.
 	gen uint64
-	// health is the last Health reported to OnHealth (noteLocked).
+	// health is the last Health reported to OnHealth (noteLocked), at
+	// first the one New found.
 	health Health
 
 	// The model's (modelrun.go). cls and modelKick are fixed at New; the
@@ -258,7 +260,9 @@ func New(o Options) *Engine {
 		if a.cls != nil {
 			e.loadCallsLocked(a)
 		}
-		a.reported = e.modelStatusLocked(a, e.now())
+		// Where the account starts, not a change: no callback runs before
+		// New returns, when its caller doesn't hold the engine yet.
+		a.health, a.reported = e.healthLocked(a), e.modelStatusLocked(a, e.now())
 		a.mu.Unlock()
 	}
 	return e
@@ -278,12 +282,10 @@ func (e *Engine) loadLocked(a *acct) bool {
 			log.Printf("attention %s: %v", a.name, err)
 		}
 		a.storeErr = true
-		e.noteLocked(a)
 		return false
 	}
 	a.file, a.storeErr = f, false
 	a.gen++
-	e.noteLocked(a)
 	return true
 }
 
@@ -709,6 +711,7 @@ func (e *Engine) pass(ctx context.Context, a *acct) (deferred, whole bool) {
 	}
 	a.mu.Lock()
 	ok := !a.storeErr || e.loadLocked(a)
+	e.noteLocked(a)
 	a.mu.Unlock()
 	if !ok {
 		return

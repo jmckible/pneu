@@ -266,10 +266,10 @@ func serve(args []string) error {
 	sendJoin = web.SendWait + syncer.PushTimeout() + sendRecordWait
 	// Push sync (docs/push.md D5): a nudge per message on each pushed
 	// account's subscription; and contacts (docs/contacts.md). Both
-	// wired before the engine runs and before attention is built, whose
-	// callbacks (its constructor's health reports among them) read them
-	// through the account view; started once the control socket is up
-	// (until then, and if never, every account is off).
+	// wired before the engine runs and before attention does, whose
+	// callbacks read them through the account view; started once the
+	// control socket is up (until then, and if never, every account is
+	// off).
 	pm, ch := newPushManager(syncer, srv)
 	if pm != nil {
 		srv.Push = pm.State

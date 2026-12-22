@@ -230,9 +230,9 @@ func TestOnSyncedDropsSnippets(t *testing.T) {
 
 // serve installs what the account view reads of push and contacts
 // (srv.Push, and newPushManager's Server.WireContacts) before it builds
-// attention, whose constructor can already report a health change (a
-// goroutine calling AccountChanged): installed after, the two race. The
-// order is serve's own, so this reads its source.
+// attention and runs it, whose passes report health changes (a goroutine
+// calling AccountChanged): installed after, the two race. The order is
+// serve's own, so this reads its source.
 func TestServeWiresViewBeforeAttention(t *testing.T) {
 	fset := gotoken.NewFileSet()
 	file, err := parser.ParseFile(fset, "main.go", nil, 0)
