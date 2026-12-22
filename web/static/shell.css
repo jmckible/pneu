@@ -21,9 +21,15 @@ html[data-loading] body[data-phone] main { visibility: hidden; }
    clear at rest, so the large title starts below it, out of the band iOS
    26 blurs; once that has scrolled away, the small title on an opaque
    ground with its hairline. The row is fixed, so a pull doesn't move it
-   or its mark. */
+   or its mark. #edge, over both, declares the page's ground and paints
+   nothing (clipped to text, and it is empty): WebKit leaves iOS's blur
+   out only over a fixed, full-width box at the top edge with a
+   background colour, over 10px tall, and the band is 0px tall where the
+   page starts below the status bar (docs/phone.md "The status bar and
+   the safe areas"). */
 :root[data-phone] { --nav: 44px; }
 body[data-phone]::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); pointer-events: none; }
+body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
 body[data-phone] main { padding: calc(env(safe-area-inset-top) + var(--nav)) 0 var(--under); }
 body[data-phone] #nav { position: fixed; z-index: 5; top: 0; left: 0; right: 0; box-sizing: content-box; height: var(--nav); padding-top: env(safe-area-inset-top); pointer-events: none; }
 body[data-phone] #mini {

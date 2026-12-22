@@ -2589,7 +2589,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	// it, out of the band iOS 26 blurs; its one mark at its right end, 22px,
 	// inset by 16, centred in the row, in the accent, undrawn at rest and
 	// never under a finger; the small title only once the large one has
-	// scrolled away, the mark where it was. Neither engine draws iOS's
+	// scrolled away, the mark where it was. #edge declares the page's
+	// ground and paints none of it, which is what has WebKit leave the
+	// blur out (docs/phone.md). Neither engine draws iOS's
 	// glass: this measures where things are, and the phone judges the rest.
 	check("the navigation row: the large title below it and the inset, its mark at its right end, the small title once scrolled", func(t *testing.T, p *shellPhone) {
 		defer p.do("screen", map[string]any{"width": 390, "height": 844})
@@ -2603,8 +2605,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
   probe.remove();
   const r = (x) => Math.round(x * 100) / 100, box = (s) => document.querySelector(s).getBoundingClientRect();
   const h1 = box('main > h1'), nav = box('#nav'), m = box('#nav-mark'), svg = document.querySelector('#nav-mark .mark');
+  const edge = document.getElementById('edge'), ground = getComputedStyle(edge), e = edge.getBoundingClientRect();
   const under = document.elementFromPoint(m.left + m.width / 2, m.top + m.height / 2);
-  return { inset, title: h1.top - inset >= 44, row: [r(nav.top), r(nav.bottom - inset)],
+  return { inset, ground: [ground.backgroundColor === getComputedStyle(document.body).backgroundColor, ground.webkitBackgroundClip, edge.childNodes.length, e.left, e.top, e.width === innerWidth, e.height], title: h1.top - inset >= 44, row: [r(nav.top), r(nav.bottom - inset)],
     mark: [r(m.width), r(m.height), r(innerWidth - m.right), r(m.top + m.height / 2 - inset - 22)],
     accent: getComputedStyle(document.getElementById('nav-mark')).color === accent, drawn: parseFloat(getComputedStyle(svg).strokeDashoffset) !== 1,
     pressed: !!under && document.getElementById('nav').contains(under), mini: getComputedStyle(document.getElementById('mini')).opacity, y: Math.round(scrollY) };
@@ -2619,7 +2622,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 				t.Fatalf("inset %d: %+v", top, l)
 			}
 			p.until(fmt.Sprintf("inset %d: the screen", top), `innerWidth`, 10*time.Second, func(v string) bool { return v == "390" })
-			want := fmt.Sprintf(`{"accent":true,"drawn":false,"inset":%d,"mark":[22,22,16,0],"mini":"0","pressed":false,"row":[0,44],"title":true,"y":0}`, top)
+			want := fmt.Sprintf(`{"accent":true,"drawn":false,"ground":[true,"text",0,0,0,true,12],"inset":%d,"mark":[22,22,16,0],"mini":"0","pressed":false,"row":[0,44],"title":true,"y":0}`, top)
 			if v := p.value(rowJS); v != want {
 				t.Fatalf("inset %d, at rest: %s, want %s", top, v, want)
 			}

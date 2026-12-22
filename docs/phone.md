@@ -1705,6 +1705,24 @@ and opaque with the small title once scrolled, and the large title
 below it, so the title clears that edge by the row
 (docs/phone-local.md "As built: the navigation row").
 
+The blur is iOS 26's scroll edge effect, and no CSS property or meta tag
+turns it off. WebKit leaves it out, filling the status bar with a solid
+colour, when the page has an edge to take a colour from
+(`LocalFrameView::fixedContainerEdges`, `_shouldHideTopScrollPocket`,
+read in WebKit's main, 2026-12-21): what a hit test finds 4px down the
+middle of the top edge, up to its first fixed or sticky box, as wide as
+the screen, over 10px tall, with a `background-color` of its own (read
+from the style, not the pixels) and no `backdrop-filter`. The band above
+can't be that box where the page starts below the bar, since the inset
+is 0 there and so is its height, and the row was clear. So the shell has
+an empty 12px strip over both (`#edge`) that declares `--bg` with
+`background-clip: text`, which paints nothing. Not on the row itself:
+the clip paints through the small title's letters, though it is at
+opacity 0. Reported to work on iOS 26 and 27 by others
+(https://github.com/rexdotsh/ios-pwa-top-blur); the owner's iPhone hasn't
+judged it yet. If it does work, the large title can take the row's 44px
+back.
+
 None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
 bar or its glass. Chromium's inset emulation
 (`Emulation.setSafeAreaInsetsOverride`, 59px top, 34px bottom, what

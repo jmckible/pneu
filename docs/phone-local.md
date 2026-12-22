@@ -2251,7 +2251,9 @@ geometry.
 
 - **The navigation row** (shell.html `#nav`, `aria-hidden`) is iOS's
   large-title navigation bar: fixed under the status bar's inset, 44px
-  (`--nav`), clear at rest. `#mini`, the small title, is its ground: on
+  (`--nav`), clear at rest. Over it, `#edge` declares the page's ground
+  and paints nothing, so that WebKit leaves the blur out (docs/phone.md
+  "The status bar and the safe areas"). `#mini`, the small title, is its ground: on
   `data-scrolled` (shell.js, unchanged) it shows, opaque, with its
   hairline, as before. `main`'s top padding is the inset and the row, so
   the large title starts below the row and out of the band iOS blurs
