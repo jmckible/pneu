@@ -2716,6 +2716,17 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(`Math.round(window.scrollY)`); v != "0" {
 			t.Fatalf("a new launch at %s", v)
 		}
+		// A notification's thread is a page whose storage has never seen
+		// the shell: its Back is the shell all the same.
+		p.value(`(sessionStorage.clear(), 'ok')`)
+		p.open(doc.Rows[0].URL)
+		at(p, doc.Rows[0].URL)
+		if v := p.value(`[sessionStorage.getItem('pneu:shell'), document.querySelector('#bar a.back').getAttribute('href'), document.querySelector('#views a[href="/phone/app/"]') !== null]`); v != `[null,"/phone/app/",true]` {
+			t.Fatalf("a notification's thread: %s", v)
+		}
+		press(p, "#bar a.back")
+		at(p, PhoneShellPath)
+		p.settled()
 		p.rig.takeMail()
 	})
 

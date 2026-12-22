@@ -269,10 +269,12 @@
   // (reload, resize, link): every list page writes its own path+query here.
   var VIEW_KEY = 'pneu.view';
 
-  // homeURL is the inbox to go back to: on the phone, in a tab that has
-  // shown the local inbox's shell, that one.
+  // homeURL is the inbox to go back to: on the phone, the local inbox's
+  // shell in the Home Screen app, and in a tab that has shown it. The app
+  // is asked for itself: a notification opens its thread in a page of its
+  // own, whose storage has never seen the shell.
   function homeURL() {
-    return touch && storage(function (s) { return s.getItem(touch.SHELL_KEY); }) ? tri.SHELL_PATH : '/';
+    return touch && (navigator.standalone === true || storage(function (s) { return s.getItem(touch.SHELL_KEY); })) ? tri.SHELL_PATH : '/';
   }
 
   // storedView is the way back with no list to name: the last list this

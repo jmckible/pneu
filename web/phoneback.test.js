@@ -28,7 +28,7 @@ const NOW = 1_000_000;
 // entry's, phone whether touch.js is on it. Time stands at P.now, and a
 // timer runs when P.later is called. P.held is touchHolds, P.hidden the
 // page put away, P.released the advances that ended here.
-function page(kept = {}, { state = null, phone = true, at = THREAD } = {}) {
+function page(kept = {}, { state = null, phone = true, at = THREAD, app = false } = {}) {
   const tab = new Map(Object.entries(kept));
   const P = { went: [], tab, now: NOW, timers: [], later: () => P.timers.splice(0).forEach((f) => f()), held: false, hidden: false, released: 0 };
   const history = { state, length: 2, back() { P.went.push('back'); }, replaceState(s, t, url) { this.state = s; if (url) location.pathname = url; }, pushState(s, t, url) { this.replaceState(s, t, url); } };
@@ -41,8 +41,8 @@ function page(kept = {}, { state = null, phone = true, at = THREAD } = {}) {
     document: { get visibilityState() { return P.hidden ? 'hidden' : 'visible'; } }, setTimeout: (f) => { P.timers.push(f); }, setPrimary() {}, subjectOf: () => '', done() {}, undoAction: () => ({}), touchHolds: () => P.held, touchReleased() { P.released++; },
     keptUndo: () => true, flashLater: () => true, headOK: (u, ms) => P.head(u, ms) };
   const window = { sessionStorage: { getItem: (k) => tab.get(k) ?? null, setItem: (k, v) => tab.set(k, v), removeItem: (k) => tab.delete(k) } };
-  const f = vm.runInThisContext('(function (window, history, location, tri, touch, Date, split, L, FROM_KEY, VIEW_KEY, ' + Object.keys(rest).join(', ') + ') {\n' + cut +
-    '\nreturn { ' + NAMES.join(', ') + ' }; })')(window, history, location, tri, phone ? touchJS : null, { now: () => P.now }, false, {}, 'pneu:from', 'pneu.view', ...Object.values(rest));
+  const f = vm.runInThisContext('(function (window, navigator, history, location, tri, touch, Date, split, L, FROM_KEY, VIEW_KEY, ' + Object.keys(rest).join(', ') + ') {\n' + cut +
+    '\nreturn { ' + NAMES.join(', ') + ' }; })')(window, app ? { standalone: true } : {}, history, location, tri, phone ? touchJS : null, { now: () => P.now }, false, {}, 'pneu:from', 'pneu.view', ...Object.values(rest));
   return Object.assign(P, f, { history });
 }
 const handoff = (o) => JSON.stringify({ list: '/phone/app/', thread: THREAD, at: NOW - 100, next: ['/t/personal/2f'], ...o });
@@ -180,7 +180,7 @@ test('only the newest departure\'s handoff is left: not a slow advance\'s over a
   }
 });
 
-test('with no list to name, a tab that has shown the local inbox goes back to it; another list, another tab and the desk don\'t change', () => {
+test('with no list to name, the Home Screen app and a tab that has shown the local inbox go back to it; another list, another tab and the desk don\'t change', () => {
   const flag = { 'pneu:shell': '1' };
   for (const [kept, opts, want] of [
     [flag, {}, '/phone/app/'],
@@ -189,6 +189,10 @@ test('with no list to name, a tab that has shown the local inbox goes back to it
     [{ ...flag, 'pneu.view': '/starred' }, {}, '/starred'],
     [{ 'pneu.view': '/phone/app/' }, {}, '/'],
     [{}, {}, '/'],
+    [{}, { app: true }, '/phone/app/'], // a notification's thread
+    [{ 'pneu.view': '/' }, { app: true }, '/phone/app/'],
+    [{ 'pneu.view': '/later' }, { app: true }, '/later'],
+    [{}, { app: true, phone: false }, '/'],
     [flag, { phone: false }, '/'],
     [{ ...flag, 'pneu.view': '/later' }, { phone: false }, '/later'],
   ]) {

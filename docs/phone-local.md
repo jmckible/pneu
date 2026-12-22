@@ -853,6 +853,10 @@ keys.
   pages' way back with no list to name (`storedView` answering `/`: a
   thread from a notification) and their Views sheet's Inbox go to
   `/phone/app/`. `pneu.view` and the split's `paneView` don't change.
+  In the Home Screen app they go there with or without it (2026-12-22):
+  a notification opens its thread in a page of its own, whose storage
+  has never seen the shell, and Back from it left the app on the online
+  inbox until it was killed.
 - Transitions are touch.js's, with app.css's names: push as today; pop on
   the shell only if its rows are painted when it is revealed, else a cut.
 
