@@ -34,7 +34,7 @@
 {{end}}<script src="{{static "app.js"}}" defer></script>
 </head>
 <body data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}"{{if .Phone}} data-worker="/phone/push/worker.js" data-worker-scope="/phone/push/" data-phone{{end}}>
-{{if and .Phone (not .Compose)}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
+{{if .Phone}}<div id="edge" aria-hidden="true"></div>{{end}}{{if and .Phone (not .Compose)}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
 <nav id="tube" aria-label="Views">
 <button id="mark" type="button" aria-label="pneu"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg></button>
 <div class="line"><span class="main">

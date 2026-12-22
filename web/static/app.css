@@ -1740,6 +1740,11 @@ body[data-phone] #panes { --tube-at: 0px; }
    are the desk's (TestLaunchColours): 80px is half its side. */
 body[data-phone]:not(.split) .empty-mark { position: fixed; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; pointer-events: none; }
 
+/* The shell's #edge (shell.css; docs/phone.md "The status bar and the
+   safe areas"): it declares the page's ground at the top edge and paints
+   nothing, for WebKit to leave iOS's blur out. */
+body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
+body[data-phone]:has(#bar .back) #edge { background-color: var(--group); }
 body[data-phone] #bar {
   position: sticky;
   top: 0;

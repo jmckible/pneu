@@ -1723,6 +1723,12 @@ opacity 0. Reported to work on iOS 26 and 27 by others
 showed the shell's top sharp with it (2026-12-21), so the large title
 took the row's 44px back and starts at the inset.
 
+The online pages had no such strip, and the owner's iPhone showed the
+blur on Later (2026-12-22), whose sticky, opaque `#bar` ought to have
+been an edge by the rules above; why it wasn't isn't known. They carry
+`#edge` too (base.html, app.css), in the ground each page has: `--bg`,
+or `--group` on a thread. The iPhone hasn't judged them yet.
+
 None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
 bar or its glass. Chromium's inset emulation
 (`Emulation.setSafeAreaInsetsOverride`, 59px top, 34px bottom, what
