@@ -651,7 +651,9 @@ as they did over one. A load has 270 real seconds (run.sh's `webkit_deadline_s`,
 which `webkit.py` keeps; the slowest takes about 130), then fails naming the check
 it was on; each prints the checks it reaches to its log; the page posts each marker to
 `webkit.py` as it sets it, a message that leaves the web process at once, so even
-a hang that never yields names its check. run.sh waits for every load,
+a hang that never yields names its check. Chromium's loads write the same markers
+to their logs as console lines, and one killed at its limit fails naming the last.
+run.sh waits for every load,
 and a load that failed (an error, a timeout, a lost web process, an exit but 0,
 output or results not of their shape) never hides another's: the verdict reports
 each with its log's tail, alongside every other load's results and the rules on
@@ -678,10 +680,13 @@ changed on purpose. The one exception, pinned by name (`NAVIGATES`), is the open
 control, whose popup navigates its frame on purpose: its document may change,
 nothing else of it. Nothing idles to reach it: it is what the mail load's other checks take
 (about 120 seconds). Chromium's is virtual time, over an hour of it, and has no
-floor. Something a message does later than its window is not seen.
+floor. Something a message does later than its window is not seen. The check was
+broken on purpose in both engines (in WebKit on 2026-12-21): a frame removed and
+re-inserted, and one given another document, each fail the run by name with every
+frame counted attached.
 
 Every browser process has a wall-clock bound (`timeout`, then KILL 10 seconds on):
-Chromium's main load 60 seconds, its workers load 40 (it dumps itself at 30),
+Chromium's main load 90 seconds, its workers load 40 (it dumps itself at 30),
 each WebKit load 285. Each Chromium runs in a process group of its own (timeout's),
 killed whole once the browser ends, and by run.sh's cleanup if it ends first, so a
 descendant that outlives the browser's TERM dies too; WebKit's die with their pid

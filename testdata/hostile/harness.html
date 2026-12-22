@@ -37,11 +37,17 @@ body { margin: 0; font: 13px monospace; }
   // Under webkit.py, each "pending: <check>" marker is also posted to it
   // as it is set: the message leaves the web process at once, so a hang
   // that never yields to its poll still names the check it was on.
+  // Chromium has no such handler: there the marker is a console line,
+  // which run.sh has the browser write to its log.
   const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
   const tell = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pending;
   Object.defineProperty(out, 'textContent', {
     get() { return text.get.call(this); },
-    set(v) { if (tell && String(v).startsWith('pending')) tell.postMessage(String(v).slice(0, 199)); text.set.call(this, v); },
+    set(v) {
+      const mark = String(v).slice(0, 199);
+      if (mark.startsWith('pending')) { if (tell) tell.postMessage(mark); else console.log('harness: ' + mark); }
+      text.set.call(this, v);
+    },
   });
   const origin = location.origin;
   const LINK_OK = /^(?:https?:\/\/|mailto:)/i;

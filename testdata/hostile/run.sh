@@ -484,16 +484,17 @@ url="http://127.0.0.1:$port/testdata/hostile/harness.html?https=$sport&engine=$e
 
 # Every browser process has a wall-clock bound (timeout: TERM at its
 # limit, KILL kill_after seconds on), each a few times what it takes:
-# Chromium's main load under 20s, its workers load a few seconds (its own
+# Chromium's main load under 30s (it is CPU-bound, on virtual time, so a
+# busy machine stretches it), its workers load a few seconds (its own
 # --timeout dumps it first), each WebKit load at most about 131s (webkit.py
 # ends it first at its deadline, naming the check it was on). go test runs
 # both engines in sequence, so the worst case is the sum: Chromium's
-# (60+10) + (40+10) and WebKit's parallel loads (285+10) are 415s, and
+# (90+10) + (40+10) and WebKit's parallel loads (285+10) are 445s, and
 # setup and the two verdicts, every bounded wait in them at its limit,
 # under 65s more: under 540s, so go test's default ten minutes never
 # fires first.
 kill_after=10
-chromium_main_s=60
+chromium_main_s=90
 chromium_workers_s=40 chromium_workers_dump_ms=30000
 webkit_s=285 webkit_deadline_s=270
 # A browser that failed is recorded, not fatal at once: the verdict below
@@ -537,7 +538,10 @@ if [[ $engine == chromium ]]; then
   # one: the budget is kept at about twice what the run spends.
   # Every other name resolves to nothing: case 38 names real receipt-tracker
   # hosts, and a leak must show up in the net log without reaching them.
-  run_chromium main $chromium_main_s --headless=new --disable-gpu --no-sandbox \
+  # --enable-logging=stderr puts the page's console in the log, and with
+  # it each check the page reaches (harness.html), so the verdict can say
+  # where a load that was killed had got to.
+  run_chromium main $chromium_main_s --headless=new --disable-gpu --no-sandbox --enable-logging=stderr \
     --user-data-dir="$tmp/profile" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
@@ -549,7 +553,7 @@ if [[ $engine == chromium ]]; then
   # event, which the page holds until its results are written. remote.test
   # is the https server here too: the shell probe's other origin, which
   # must never be asked, would be answered if it were.
-  run_chromium workers $chromium_workers_s --headless=new --disable-gpu --no-sandbox \
+  run_chromium workers $chromium_workers_s --headless=new --disable-gpu --no-sandbox --enable-logging=stderr \
     --user-data-dir="$tmp/profile-workers" --no-first-run --disable-background-networking \
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
@@ -774,8 +778,16 @@ summaries, fatal = {}, []
 # load that wrote passing results and then failed would read as passed.
 if not os.path.exists(os.path.join(tmp, "failures")):
     fatal.append(("ledger", "the failures ledger is missing, so no browser's exit can be judged"))
+# The last check a Chromium load's page said it was on, from the console
+# lines in its log (webkit.py names a WebKit load's itself).
+chromium_logs = {"main": "chromium.log", "workers": "chromium-workers.log"}
+def last_pending(name):
+    marks = re.findall(r':CONSOLE:\d+\] "harness: (pending.*)", source: http://127\.0\.0\.1:\d+/testdata/hostile/harness\.html', read(chromium_logs[name]))
+    return marks[-1] if marks else "no check: its page never named one"
 for line in read("failures").splitlines():
     name, _, why = line.partition("\t")
+    if engine == "chromium" and name in chromium_logs:
+        why += ", last on " + last_pending(name)
     fatal.append((name, why if name == "dns" else "%s (load %s): %s" % (engine, name, why)))
 kind = lambda v: "null" if v is None else {dict: "an object", list: "a list", str: "a string", bool: "a boolean"}.get(type(v), "a number")
 strings = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)
@@ -1283,11 +1295,13 @@ for p in requested(http_log) + https_got:
 # Every load that failed outright, each with its log's tail, last so
 # the end of the output names it; what the other loads found is above.
 if fatal:
-    logs = {"main": "chromium.log", "workers": "chromium-workers.log"} if engine == "chromium" else {l: "webkit-%s.log" % l for l in pinned}
+    logs = dict(chromium_logs) if engine == "chromium" else {l: "webkit-%s.log" % l for l in pinned}
     logs["dns"] = "dns.log"
     for name, why in fatal:
         print("FAIL", why)
-        for line in (read(logs[name]) if name in logs else "").splitlines()[-20:]:
+        # Without the page's console, which would crowd out the browser's
+        # own errors; the check it was on is in why.
+        for line in [l for l in (read(logs[name]) if name in logs else "").splitlines() if ":CONSOLE:" not in l][-20:]:
             print("   ", line)
 ran = [c for c in res["cases"] if not c.get("skipped")]
 passed = sum(c["pass"] for c in ran)
