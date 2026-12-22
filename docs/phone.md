@@ -1699,7 +1699,7 @@ measured from the page's bottom it lines up ("As built: launch").
 
 The band is not all iOS 26 blurs: its glass reaches a little below the
 status bar, and the shell's large title, starting at the inset, had its
-top blurred on the owner's iPhone (2026-12-21). The shell now has iOS's
+top blurred on the owner's iPhone (2026-12-21). The shell first took iOS's
 large-title navigation bar: a 44px row under the inset, clear at rest
 and opaque with the small title once scrolled, and the large title
 below it, so the title clears that edge by the row
@@ -1719,9 +1719,9 @@ an empty 12px strip over both (`#edge`) that declares `--bg` with
 `background-clip: text`, which paints nothing. Not on the row itself:
 the clip paints through the small title's letters, though it is at
 opacity 0. Reported to work on iOS 26 and 27 by others
-(https://github.com/rexdotsh/ios-pwa-top-blur); the owner's iPhone hasn't
-judged it yet. If it does work, the large title can take the row's 44px
-back.
+(https://github.com/rexdotsh/ios-pwa-top-blur), and the owner's iPhone
+showed the shell's top sharp with it (2026-12-21), so the large title
+took the row's 44px back and starts at the inset.
 
 None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
 bar or its glass. Chromium's inset emulation

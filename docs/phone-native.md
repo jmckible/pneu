@@ -66,7 +66,7 @@ owner judged the type on his iPhone from still copies of the pages.
   under it with the mark, and gives way to a small centred title once
   scrolled. The band under the status bar stays opaque (docs/phone.md "The
   status bar and the safe areas"). In the shell since 2026-12-21 the
-  small title is a 44px navigation row's, the large title starts below
+  small title is a 44px navigation row's, the large title starts in
   that row, and the mark is at its right end, not beside the line
   ("Ruled").
 - **Rows** are three lines: senders, count and date; the subject on one
@@ -173,6 +173,11 @@ The owner, 2026-12-21, his iPhone on the shell for the first time:
   as the large-title navigation bar, clear at rest and opaque with the
   small title and its hairline once scrolled, and the large title below
   it.
+- **Then back up into the row**, the same day: the shell got an edge that
+  has iOS leave the blur out (docs/phone.md "The status bar and the safe
+  areas"), he saw it sharp on his iPhone, and the empty inbox's title had
+  looked low. The large title starts at the inset; the row and the small
+  title stay.
 - **One mark, at the row's right end.** With rows, a pull showed two
   marks: one over the title, which seemed pinned to the drag and gone at
   the pull point, and a small one beside the sync line, awkward under

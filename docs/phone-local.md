@@ -2255,9 +2255,10 @@ geometry.
   and paints nothing, so that WebKit leaves the blur out (docs/phone.md
   "The status bar and the safe areas"). `#mini`, the small title, is its ground: on
   `data-scrolled` (shell.js, unchanged) it shows, opaque, with its
-  hairline, as before. `main`'s top padding is the inset and the row, so
-  the large title starts below the row and out of the band iOS blurs
-  under the status bar. The opaque band behind the status bar stays
+  hairline, as before. The large title started below the row, out of
+  the band iOS blurs under the status bar; since `#edge` took the blur
+  away it starts at the inset, in the row, the mark beside it (`main`'s
+  top padding is the inset alone). The opaque band behind the status bar stays
   (`body::before`). The row takes no pointer. It is the `bar` of the
   page transitions, as the online page's `#bar` is.
 - **One mark, at the row's right end** (`#nav-mark`): where iOS puts a
@@ -2305,9 +2306,9 @@ and Reduce Motion's at-once end, each checked by breaking it.
 paths now: the row's mark and the ink), `TestShellGestures` what shows
 the row, `TestShellTransitions` the row as `bar`. `TestShellWorkerBrowser`
 measures the row at rest and scrolled in both engines: the large title's
-top at least 44px below the inset, the row 44px under it, the mark 22px,
+top at the inset, the row 44px under it, the mark 22px,
 16px in from the right, centred in the row, in the accent, undrawn and
 under no finger, the small title shown only once scrolled with the mark
 where it was. Chromium does it at a 59px top inset as well (the driver's
 `screen` takes `top` now); WebKitGTK sets no insets. Neither engine draws
-iOS's glass: whether the title now clears it is the phone's to judge.
+iOS's glass: the owner's iPhone showed the top sharp.

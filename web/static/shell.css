@@ -17,11 +17,10 @@ html[data-loading] body[data-phone] main { visibility: hidden; }
 
 /* The band under the status bar stays opaque (docs/phone.md "The status
    bar and the safe areas"). Under it is the navigation row, iOS's
-   large-title navigation bar (docs/phone-native.md "Ruled", 2026-12-21):
-   clear at rest, so the large title starts below it, out of the band iOS
-   26 blurs; once that has scrolled away, the small title on an opaque
-   ground with its hairline. The row is fixed, so a pull doesn't move it
-   or its mark. #edge, over both, declares the page's ground and paints
+   navigation bar (docs/phone-native.md "Ruled", 2026-12-21): clear at
+   rest, the large title in it; once that has scrolled away, the small
+   title on an opaque ground with its hairline. The row is fixed, so a
+   pull doesn't move it or its mark. #edge, over both, declares the page's ground and paints
    nothing (clipped to text, and it is empty): WebKit leaves iOS's blur
    out only over a fixed, full-width box at the top edge with a
    background colour, over 10px tall, and the band is 0px tall where the
@@ -30,7 +29,7 @@ html[data-loading] body[data-phone] main { visibility: hidden; }
 :root[data-phone] { --nav: 44px; }
 body[data-phone]::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); pointer-events: none; }
 body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
-body[data-phone] main { padding: calc(env(safe-area-inset-top) + var(--nav)) 0 var(--under); }
+body[data-phone] main { padding: env(safe-area-inset-top) 0 var(--under); }
 body[data-phone] #nav { position: fixed; z-index: 5; top: 0; left: 0; right: 0; box-sizing: content-box; height: var(--nav); padding-top: env(safe-area-inset-top); pointer-events: none; }
 body[data-phone] #mini {
   position: absolute;
