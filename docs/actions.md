@@ -278,7 +278,8 @@ never presents it as a fallback for a security refusal.
      view opens. The same from inside a frame. A click needs no such check:
      the chip was on screen to be clicked. (`primaryKey`, `primary` in
      actions.js.)
-2. **Button heuristic.** Built 2026-09-30 (`guess` in actions.js). With no
+2. **Button heuristic.** Built 2026-09-30 (`guess` in actions.js); the desk
+   only since 2026-12-21 (app.js `guessLink`, `guessText`). With no
    declared action, it runs *after* the frame has laid out, on its live
    (script-less) document (R5). Candidates: `a[href]` with an absolute
    http(s) href that passes the browser-open check (never a mailto), at

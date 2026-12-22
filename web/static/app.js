@@ -954,9 +954,10 @@
   // out frame and shows its pick, if any, as a chip marked as a guess, with
   // the link highlighted over the frame (the cursor message's only, by
   // app.css). A frame with no layout yet (its message collapsed before it
-  // loaded) is tried again when the message expands.
+  // loaded) is tried again when the message expands. Never on the phone: a
+  // guess is o's target, and there a tap on the link itself does it.
   function guessLink(article, mail) {
-    if (!Pneu.actions || !Pneu.actions.guess || mail.declared || !mail.frame) return;
+    if (phone || !Pneu.actions || !Pneu.actions.guess || mail.declared || !mail.frame) return;
     var g = Pneu.actions.guess(mail.frame);
     mail.guessPending = !g.layout;
     setGuess(article, mail, g.action);
@@ -966,8 +967,9 @@
   // guessText: a text body has no frame to lay out, so its guess
   // (actions.js textGuess) is made from the server's markup as the thread
   // renders. Its link is marked in place (data-pick; app.css shows it on
-  // the cursor message only).
+  // the cursor message only). Not on the phone, as guessLink.
   function guessText(article) {
+    if (phone) return;
     var pre = article.querySelector(':scope > .body[data-kind=text] > pre');
     if (!pre || !Pneu.actions || !Pneu.actions.textGuess) return;
     Array.prototype.forEach.call(pre.querySelectorAll('a[data-pick]'), function (a) { a.removeAttribute('data-pick'); });
@@ -1040,7 +1042,9 @@
   // list) in the header, after the o chip, or takes an old note away; a
   // body that dropped only unnamed images gets none (blockedChip).
   // Held mail (spam, trash) shows it too: it says what the message carries.
+  // Not on the phone: nothing there to act on (docs/trackers.md step 2).
   function setBlocked(article, built) {
+    if (phone) return;
     var header = article.querySelector(':scope > header');
     if (!header || !Pneu.actions || !Pneu.actions.blockedChip) return;
     var old = header.querySelector(':scope > .blocked');

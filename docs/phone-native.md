@@ -87,7 +87,9 @@ owner judged the type on his iPhone from still copies of the pages.
   subject as a title with the level as a chip under it, each message a
   card with a monogram, the sender's name, "to" and the time, and no
   address. The link chip is a button: the link's name, then where it
-  goes, no key. The actions float in a capsule at the bottom. Search and
+  goes, no key; only a link the message declares has one (since
+  2026-12-21, Jordan: guesses weren't worth the space, nor was the
+  `blocked` line, so the phone shows neither). The actions float in a capsule at the bottom. Search and
   Sync aren't on a thread.
 - **Sheets** float inset from the screen's edges with a grabber; a tap
   outside closes one, so its Cancel row goes. The attention chooser and

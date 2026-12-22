@@ -177,6 +177,8 @@ error. Vendor-level facts only; the output itself stays out of the repo.
   rule already drops what they would.
 - Held mail (spam, trash) reports the same way: the chip says what the
   message carries, whether or not images were asked for.
+- The desk only, since 2026-12-21 (Jordan): the phone's header is too
+  small for what can't be acted on. The pixels are removed there the same.
 
 **As built.** `web/static/trackers.js` holds the table: `sources`,
 `pixels` (`{host, name}`, `drop: true` on the receipt hosts and on
