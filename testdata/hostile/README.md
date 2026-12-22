@@ -692,3 +692,49 @@ killed whole once the browser ends, and by run.sh's cleanup if it ends first, so
 descendant that outlives the browser's TERM dies too; WebKit's die with their pid
 namespace. In sequence, as `go test` runs both engines, the bounds and
 setup stay under 540 seconds, inside `go test`'s default ten minutes.
+
+## Another renderer
+
+The case files and three of their conventions don't depend on pneu: a script
+that runs writes `top.__pwned`, a remote fetch names a host that resolves to
+nothing, and the canary must render. `portable/` holds those three checks for
+any renderer, so another mail client can be run against the corpus, and so
+pneu's frame is held to them by a harness that knows nothing about it.
+
+    testdata/hostile/portable/run.sh                      # pneu's own frame
+    testdata/hostile/portable/run.sh path/to/page.html    # another page under the repo root
+    ROOT=/srv/site testdata/hostile/portable/run.sh hostile.html
+
+The page loads its renderer, defines `window.hostileRender(html, host, origin)`,
+which puts one case in `host` and returns the element it is shown in (an
+iframe or any other, or a promise of it), and then loads `portable/portable.js`.
+`portable/pneu.html` is the example: pneu's renderer with no image map and no
+part prefix. Outside this repo, serve a copy of this directory beside the page
+(`ROOT`) and load `portable.js` from the copy; it finds the cases beside itself.
+
+`run.sh` loads the page in headless Chromium with every name but loopback
+resolving to nothing and fails if a case ran a script or threw, a canary is
+missing from what was rendered, the net log shows a request to another host or
+names one of the corpus's hosts at all, or the page's origin was asked for
+anything but the cases once they started: the page's origin plays the app's, so
+that is a message reaching the app (30, 35, 68). The page should load what its
+renderer needs before `portable.js` runs. A canary in a frame the page can't
+read is reported as a check that could not run, and the run exits 2, which is
+not a pass. Markup the rendering still holds that would run or navigate in a
+laxer frame (a `<script>`, a handler, a `javascript:` URL, a form, a refresh, a
+nested frame) is listed and never judged: for a sandboxed frame it says what
+only the sandbox is holding back.
+
+What it doesn't check is everything `cases.json` says beyond a case's file name:
+the styles that must survive, the links that must work, the image map, the part
+prefix, the fold. Those are pneu's assembly and stay in `harness.html`. Three
+limits: a script in a frame of another origin can't write `top.__pwned`, so its
+running goes unseen; nothing is clicked, hovered or focused; and it is Chromium
+only.
+
+`portable_test.go` runs it twice: `pneu.html` must pass, and `raw.html`, the
+control (each case unsanitized in a frame that allows scripts), must fail for a
+script that ran, a request that left and a message that reached the page's
+origin. Each run takes about three seconds and is bound to 20 (`timeout`, then
+KILL 5 on), so with them the package's worst case is under 590 seconds, still
+inside `go test`'s default ten minutes.

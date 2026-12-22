@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>hostile corpus, portable checks: pneu's mail frame</title>
+<link rel="icon" href="data:,">
+<!-- pneu's own renderer behind the portable harness: the example of an
+     adapter, and the run that keeps portable.js honest (portable_test.go).
+     The shipped files, by relative path, as harness.html loads them. -->
+<script src="../../../web/static/purify.min.js"></script>
+<script src="../../../web/static/dialog.js"></script>
+<script src="../../../web/static/actions.js"></script>
+<script src="../../../web/static/trackers.js"></script>
+<script src="../../../web/static/mailframe.js"></script>
+</head>
+<body>
+<script>
+// No image map and no part prefix: nothing of the app's and nothing
+// remote may load.
+window.hostileRender = function (html, host, origin) {
+  var built = Pneu.renderMailFrame(html, {}, origin, {});
+  host.appendChild(built.frame);
+  return built.frame;
+};
+</script>
+<script src="portable.js"></script>
+</body>
+</html>

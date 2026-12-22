@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>hostile corpus, portable checks: the control</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<script>
+// The control: no sanitizer, no policy, and a frame that runs scripts.
+// run.sh must fail it, for scripts that ran and for requests that left
+// (portable_test.go). A harness that passes this passes anything.
+window.hostileRender = function (html, host) {
+  var frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-same-origin allow-scripts');
+  frame.srcdoc = html;
+  host.appendChild(frame);
+  return frame;
+};
+</script>
+<script src="portable.js"></script>
+</body>
+</html>
