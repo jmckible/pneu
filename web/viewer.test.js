@@ -155,3 +155,56 @@ test('frameScope: an image base, a map and an ask only with a valid part prefix'
     }
   }
 });
+
+// The phone's Share: the file alone, fetched once, and a tap WebKit has let
+// lapse by the time the file is here is answered by the next one.
+test('sharer: shares the file, keeps it for a second tap, and says what failed', async () => {
+  const named = (name) => Object.assign(new Error(name), { name });
+  const rig = (over) => {
+    const r = { said: [], shared: [], gets: 0, fail: [], getFail: 0 };
+    const nav = Object.assign({
+      canShare: () => true,
+      share: (d) => { r.shared.push(d); const e = r.fail.shift(); return e ? Promise.reject(e) : Promise.resolve(); },
+    }, over);
+    r.s = V.sharer(nav, () => { r.gets++; return r.getFail-- > 0 ? Promise.reject(new Error('HTTP 500')) : Promise.resolve('FILE'); },
+      (t) => r.said.push(t));
+    return r;
+  };
+  let r = rig();
+  await r.s.load();
+  await r.s.tap();
+  assert.deepEqual(r.shared, [{ files: ['FILE'] }]);
+  assert.equal(r.gets, 1);
+  assert.equal(r.said.at(-1), '');
+
+  r = rig();
+  r.fail = [named('NotAllowedError')];
+  await r.s.tap();
+  assert.equal(r.said.at(-1), 'Ready. Tap Share again.');
+  await r.s.tap();
+  assert.equal(r.shared.length, 2);
+  assert.equal(r.gets, 1);
+
+  r = rig();
+  r.fail = [named('AbortError')];
+  await r.s.tap();
+  assert.equal(r.said.at(-1), '');
+
+  r = rig();
+  r.getFail = 1;
+  await r.s.tap();
+  assert.match(r.said.at(-1), /Could not get/);
+  await r.s.tap();
+  assert.equal(r.shared.length, 1);
+
+  r = rig();
+  await Promise.all([r.s.tap(), r.s.tap()]);
+  assert.equal(r.shared.length, 1);
+
+  for (const over of [{ share: undefined }, { canShare: undefined }, { canShare: () => false }]) {
+    r = rig(over);
+    await r.s.tap();
+    assert.match(r.said.at(-1), /can’t share/);
+    assert.equal(r.shared.length, 0);
+  }
+});

@@ -323,7 +323,15 @@ What the stylesheets leave open:
   desk's `!important`. The selection stays as state (a held row's sheet
   acts on it). `/` on a hardware keyboard still opens search.
 - **The other dialogs** (sync details, the viewer) take the alert's
-  ground and radius and are otherwise as they are.
+  ground and radius and are otherwise as they are, but for the viewer's
+  controls (2026-12-22): Close, Previous, Next and Share, under the stage.
+  Every attachment opens in it on the phone, and pneu starts no download
+  there: in a Home Screen app a download replaces the page with iOS's own
+  file page, which has no way back (webkit.org/b/236943, Apple's, open
+  since iOS 15). What has no preview, a PDF included, is its name and
+  Share (`data-view="file"`), which gives the fetched file to the share
+  sheet (viewer.js `sharer`). Nor does it open a tab: whether one has the
+  app's cookie isn't known.
 
 ### Reduce Transparency
 

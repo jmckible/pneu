@@ -694,7 +694,8 @@ it unknown and uncached. An unpaged list never asks.
   marker-less trim) is not done. A fold's state outlives a repaint and a
   refetch.
 - **Attachments.** Each is a link to its `/part` URL: images, PDFs, audio
-  and video open in a tab, everything else downloads. What pneu can show
+  and video open in a tab, everything else downloads (on the phone each
+  opens in the viewer, with Share for Download: docs/phone-native.md). What pneu can show
   gets a viewer: `f` opens the cursor message's first (else the thread's
   first), a plain click the one clicked (a modified click keeps the link's
   own behaviour). It is a

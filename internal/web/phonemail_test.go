@@ -220,7 +220,7 @@ func TestPhoneThreadAttachments(t *testing.T) {
 	if !strings.Contains(page, `<body data-origin="`+phoneOrigin+`"`) || strings.Contains(page, "data-images") {
 		t.Fatalf("phone thread body: %s", page[strings.Index(page, "<body"):][:200])
 	}
-	if strings.Contains(page, `data-view="pdf"`) || !strings.Contains(page, `<a href="`+survey1+`5" download="survey.pdf">survey.pdf</a>`) {
+	if strings.Contains(page, `data-view="pdf"`) || !strings.Contains(page, `<a href="`+survey1+`5" download="survey.pdf" data-view="file">survey.pdf</a>`) {
 		t.Errorf("phone PDF link:\n%s", page)
 	}
 	links := attachLinkRE.FindAllStringSubmatch(page, -1)
@@ -242,6 +242,9 @@ func TestPhoneThreadAttachments(t *testing.T) {
 		if view == "pdf" {
 			t.Errorf("%s: the PDF viewer on the phone", href)
 		}
+		if view == "" {
+			t.Errorf("%s: a tap would start a download, which a Home Screen app can't leave", href)
+		}
 	}
 
 	// The desk's page: its origin, the remote-image frames, the PDF viewer.
@@ -259,7 +262,8 @@ func TestPhoneThreadAttachments(t *testing.T) {
 }
 
 // partView and partInline say the same thing /part does for every type
-// the viewer knows, on both sides: a PDF is the only difference.
+// the viewer knows, on both sides: a PDF is the only difference, and what
+// has no viewer is a file to share on the phone, a download on the desk.
 func TestPartViewPhone(t *testing.T) {
 	for mt := range viewByType {
 		for _, phone := range []bool{false, true} {
@@ -268,13 +272,18 @@ func TestPartViewPhone(t *testing.T) {
 				t.Errorf("%s phone=%v: partHeaders inline=%v", mt, phone, inline)
 			}
 			v := partView(mt, phone)
-			if v != viewKind(mt) && !(phone && mt == "application/pdf" && v == "") {
+			if v != viewKind(mt) && !(phone && mt == "application/pdf" && v == "file") {
 				t.Errorf("%s phone=%v: view %q", mt, phone, v)
 			}
 		}
 	}
-	if partInline("application/pdf", true) || !partInline("application/pdf", false) || partView("application/pdf", true) != "" {
+	if partInline("application/pdf", true) || !partInline("application/pdf", false) || partView("application/pdf", true) != "file" {
 		t.Error("the phone's PDF")
+	}
+	for _, mt := range []string{"application/octet-stream", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ""} {
+		if partView(mt, true) != "file" || partView(mt, false) != "" {
+			t.Errorf("%q: phone %q, desk %q", mt, partView(mt, true), partView(mt, false))
+		}
 	}
 }
 

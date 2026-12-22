@@ -113,13 +113,16 @@ var viewByType = map[string]string{
 }
 
 // partView is the viewer kind of a part of effective type mt on the desk
-// or, phone, on the phone, where /part serves a PDF as a sandboxed
-// attachment (partInline) that no frame can show: download-only there.
+// or, phone, on the phone. There every part has one: a plain download in a
+// Home Screen app is a page of iOS's own with no way back, so what has no
+// viewer, and a PDF, which /part serves as a sandboxed attachment
+// (partInline) that no frame can show, is "file": a name and Share.
 func partView(mt string, phone bool) string {
-	if k := viewKind(mt); !(phone && k == "pdf") {
-		return k
+	k := viewKind(mt)
+	if phone && (k == "" || k == "pdf") {
+		return "file"
 	}
-	return ""
+	return k
 }
 
 // viewKind is the viewer that shows a part of effective type mt, or "".

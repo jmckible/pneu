@@ -1144,8 +1144,8 @@ step that adds them will.
   `part-sandbox`,** for a fetch, a range, a navigation, a frame or an
   embed request alike: the request's shape never chooses the class.
   `partInline` and `partView` decide the disposition and the viewer kind
-  together, so the thread page's link is a download with no `data-view`
-  where `/part` would refuse to be shown, and a test walks every link on
+  together, so the thread page's link never asks for a viewer `/part`
+  would refuse, and a test walks every link on
   the phone's page against what `/part` answers it. `Checker` with
   `Phone` judges a part's disposition by `partInline` too, so an inline
   PDF fails the phone's contract even under the part sandbox. The phone's writer

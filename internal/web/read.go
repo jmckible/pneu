@@ -708,7 +708,7 @@ type attachView struct {
 	Href   string
 	Name   string
 	Inline bool   // the part endpoint serves it inline: open it in a tab, don't force a download
-	View   string // the in-app viewer's kind (attach.go viewKind); "" downloads only
+	View   string // the in-app viewer's kind (attach.go partView); "" downloads only
 }
 
 type threadPage struct {

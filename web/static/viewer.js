@@ -244,10 +244,47 @@
     return '<div style="max-width:46em;margin:0 auto">' + marked.parse(text, { gfm: true, async: false }) + '</div>';
   }
 
+  // sharer hands one attachment to the phone's share sheet. A download in a
+  // Home Screen app replaces the page with iOS's own, which has no way back
+  // (webkit.org/b/236943), so the phone never starts one. get() resolves to
+  // the File, once, and is asked again only after it failed; say(text)
+  // tells the user. Files alone go to share(): a title or text becomes an
+  // item of its own. The tap is spent if the file takes longer than
+  // WebKit's five seconds: the file is kept, and the next tap shares it.
+  function sharer(nav, get, say) {
+    var got = null, busy = false;
+    function load() {
+      if (!got) {
+        got = get();
+        got.catch(function () { got = null; });
+      }
+      return got;
+    }
+    function tap() {
+      if (busy) return Promise.resolve();
+      busy = true;
+      say('Getting the file…');
+      return load().then(function (file) {
+        say('');
+        if (!nav.share || !nav.canShare || !nav.canShare({ files: [file] })) {
+          say('This phone can’t share this file.');
+          return null;
+        }
+        return nav.share({ files: [file] }).catch(function (err) {
+          if (err && err.name === 'AbortError') return; // the sheet, dismissed
+          say(err && err.name === 'NotAllowedError' ? 'Ready. Tap Share again.' : 'Could not share the file.');
+        });
+      }, function () {
+        say('Could not get the file. Tap Share to try again.');
+      }).then(function () { busy = false; });
+    }
+    return { load: load, tap: tap };
+  }
+
   var V = {
     TEXT_CAP: TEXT_CAP, CSV_ROWS: CSV_ROWS, CSV_COLS: CSV_COLS, CSV_CELLS: CSV_CELLS, charset: charset, decode: decode, parseCSV: parseCSV,
     icsFields: icsFields, size: size, markdownHTML: markdownHTML, partPrefix: partPrefix, imagesAsk: imagesAsk,
-    frameScope: frameScope,
+    frameScope: frameScope, sharer: sharer,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = V;
@@ -265,6 +302,9 @@
   //   onClose        called once the dialog has closed
 
   var dlg = null, els = {}, state = null, markedP = null;
+  // On the phone the controls are a row of words under the stage, Share
+  // stands for Download, and nothing opens in a tab.
+  var phone = false;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -276,13 +316,18 @@
   function button(key, label, fn) {
     var b = el('button');
     b.type = 'button';
-    b.appendChild(el('kbd', '', key));
-    b.appendChild(document.createTextNode(' ' + label));
+    if (phone) {
+      b.textContent = label;
+    } else {
+      b.appendChild(el('kbd', '', key));
+      b.appendChild(document.createTextNode(' ' + label));
+    }
     b.addEventListener('click', fn);
     return b;
   }
 
   function build() {
+    phone = document.body.hasAttribute('data-phone');
     dlg = el('dialog');
     dlg.id = 'viewer';
     dlg.tabIndex = -1;
@@ -293,13 +338,21 @@
     els.hint = el('span', 'hint', 'Keys go to the PDF while it has focus — click outside it for n/p/Esc');
     els.prev = button('p', 'Previous', step(-1));
     els.next = button('n', 'Next', step(1));
-    els.download = button('d', 'Download', download);
+    els.download = button('d', phone ? 'Share' : 'Download', download);
     els.tab = button('o', 'Open in tab', openTab);
     var actions = el('span', 'actions');
-    actions.append(els.prev, els.next, els.download, els.tab, button('Esc', 'Close', close));
-    head.append(els.name, els.pos, els.hint, actions);
     els.stage = el('div', 'stage');
-    dlg.append(head, els.stage);
+    if (phone) {
+      els.said = el('p', 'said');
+      els.said.setAttribute('role', 'status');
+      actions.append(button('Esc', 'Close', close), els.prev, els.next, els.download);
+      head.append(els.name, els.pos);
+      dlg.append(head, els.stage, els.said, actions);
+    } else {
+      actions.append(els.prev, els.next, els.download, els.tab, button('Esc', 'Close', close));
+      head.append(els.name, els.pos, els.hint, actions);
+      dlg.append(head, els.stage);
+    }
     dlg.addEventListener('keydown', onKey);
     dlg.addEventListener('close', closed);
     // A click on the backdrop (the dialog box itself is covered by its
@@ -352,6 +405,10 @@
   function download() {
     var it = current();
     if (!it) return;
+    if (phone) {
+      state.share.tap();
+      return;
+    }
     // Inside the dialog: everything outside a modal is inert.
     var a = el('a');
     a.href = it.href;
@@ -365,7 +422,7 @@
   // openTab: only what /part serves inline (inlineTypes) would show there.
   function openTab() {
     var it = current();
-    if (it && it.inline) window.open(it.href, '_blank', 'noopener');
+    if (it && it.inline && !phone) window.open(it.href, '_blank', 'noopener');
   }
 
   function close() { if (dlg && dlg.open) dlg.close(); }
@@ -384,8 +441,13 @@
     return p;
   }
 
-  // unshown: a note, and the download that remains.
+  // unshown: a note, and the download that remains (on the phone, the Share
+  // under the stage).
   function unshown(text) {
+    if (phone) {
+      note(text);
+      return;
+    }
     var p = note(text + ' ');
     p.appendChild(button('d', 'Download', download));
   }
@@ -400,6 +462,13 @@
     els.name.textContent = it.name;
     els.name.title = it.name;
     els.pos.textContent = (i + 1) + ' of ' + s.items.length;
+    if (phone) {
+      els.pos.hidden = els.prev.hidden = els.next.hidden = s.items.length < 2;
+      els.said.textContent = '';
+      s.share = sharer(navigator, function () { return fetchFile(it, signal); }, function (text) {
+        if (!signal.aborted) els.said.textContent = text;
+      });
+    }
     els.tab.hidden = !it.inline;
     els.hint.hidden = it.kind !== 'pdf';
     // Focus in the outgoing content (a mail frame, a player), or on a button
@@ -422,6 +491,18 @@
       if (signal.aborted) return;
       els.stage.replaceChildren();
       unshown('Could not show ' + it.name + ': ' + err.message + '.');
+    });
+  }
+
+  // fetchFile reads a part as the File the share sheet takes. iOS goes by
+  // the name; the type /part answers isn't the file's (a .docx's says xml,
+  // so it is served as text/plain), and isn't passed on.
+  function fetchFile(it, signal) {
+    return fetch(it.href, { credentials: 'same-origin', signal: signal }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.blob();
+    }).then(function (b) {
+      return new File([b], it.name.replace(/\//g, '_'), { type: 'application/octet-stream' });
     });
   }
 
@@ -583,6 +664,12 @@
   }
 
   var RENDER = {
+    // The phone's alone (attach.go partView). Fetched now, so that Share
+    // has it within the tap; a failure waits for the tap to say so.
+    file: function () {
+      note('No preview for this file here. Share opens it in another app or saves it to Files.');
+      state.share.load().catch(function () {});
+    },
     image: function (it) {
       var img = el('img');
       img.alt = it.name;
