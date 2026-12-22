@@ -765,8 +765,8 @@ it unknown and uncached. An unpaged list never asks.
   did when picked. A plain-text body gets the same guess chip from the
   words around its links (the one link left after footers, or the one
   whose line says "verify", "sign in" and the like), the link outlined in
-  place. The phone makes no guesses: only a declared action has a chip
-  there. docs/actions.md.
+  place. The phone has no chip, declared or guessed: a tap on the link in
+  the body does it. docs/actions.md.
 - **Blocked images.** An HTML body whose frame dropped receipt pixels (a
   read-receipt tool's host, or a remote image too small or hidden to be
   read) says so in its header, after the `o` chip, when a service it

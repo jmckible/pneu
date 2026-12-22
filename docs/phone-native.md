@@ -58,7 +58,7 @@ owner judged the type on his iPhone from still copies of the pages.
   blue-black.
 - **One accent, petit bleu** (`brand/README.md`): `#2a6a96` on white, where
   it has to carry text, `#86aecb` on black. It is on the controls that
-  iOS tints (Undo, the link chip's name, the tick on the current view),
+  iOS tints (Undo, the tick on the current view),
   the unread dots, Now's bell and pneu's mark beside the sync line. No
   coloured grounds: the owner found a tinted card too much in light.
   Trash and Spam are iOS's red. A star is iOS's orange.
@@ -86,11 +86,10 @@ owner judged the type on his iPhone from still copies of the pages.
 - **A thread** has Back as a round button floating at the top left, the
   subject as a title with the level as a chip under it, each message a
   card with a monogram, the sender's name, "to" and the time, and no
-  address. The link chip is a button: the link's name, then where it
-  goes, no key; only a link the message declares has one (since
-  2026-12-21, Jordan: guesses weren't worth the space, nor was the
-  `blocked` line, so the phone shows neither). The actions float in a capsule at the bottom. Search and
-  Sync aren't on a thread.
+  address. There is no link chip and no `blocked` line (Jordan,
+  2026-12-21 and 22: a guessed link, then a declared one, wasn't worth
+  the space over a link the body has). The actions float in a capsule at
+  the bottom. Search and Sync aren't on a thread.
 - **Sheets** float inset from the screen's edges with a grabber; a tap
   outside closes one, so its Cancel row goes. The attention chooser and
   unsubscribe take an alert's shape, the current level filled.
@@ -612,7 +611,7 @@ the start, beside A (it shares no file with it).
 - **A. Tokens and type.** `phone-tokens.css`, the root's `data-phone`
   and the link, every existing phone rule moved to the tokens, the bar,
   the online list's retune, the cursor.
-- **B. The thread.** Cards, the monogram, the link chip, the level chip,
+- **B. The thread.** Cards, the monogram, the level chip,
   Back, the strip, the band and the fades; a themed body checked on a
   card in both appearances.
 - **C. Sheets, toast, dialogs.** Inset sheets, the toast, the chooser
@@ -655,8 +654,7 @@ What differs from "The build", and what the reviews changed:
   initial's combining marks (three at most). A card clips its body to
   its corners, and a frame in the card's colours keeps 12px under it so
   the corner can't cut the mail. A mail that declares colours sits
-  inset on its sheet with a hairline. A collapsed message shows no link
-  chip. The floating Back, the grey ground and the fades key on the bar
+  inset on its sheet with a hairline. The floating Back, the grey ground and the fades key on the bar
   holding Back, so a list wide enough to open a thread beside itself
   keeps its bar.
 - **Sheets and dialogs.** The current level in the chooser is filled in

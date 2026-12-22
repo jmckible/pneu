@@ -2074,33 +2074,6 @@ body[data-phone] article.message > header .addr { display: none; }
 body[data-phone] article.message.flagged > header .from::after { color: var(--orange); }
 body[data-phone] article.message > header time { grid-column: 3; grid-row: 1; font-size: var(--t-sub); line-height: var(--lh-sub); }
 body[data-phone] article.message > header :is(.rcpt, .snip) { grid-column: 2 / -1; grid-row: 2; font-size: var(--t-sub); line-height: var(--lh-sub); }
-/* The link chip (actions.js chip): a button of two lines, the link's
-   name in the accent, then where it goes. Only a declared link: the phone
-   makes no guess (app.js guessLink). No key on a touch screen, no arrow;
-   none on a collapsed message, as on the desk. */
-body[data-phone] article.message:not(.collapsed) > header > .cta {
-  grid-column: 1 / -1;
-  grid-row: 3;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 2px 8px;
-  min-height: 44px;
-  margin: 12px 0 0;
-  padding: 9px 14px;
-  font-size: var(--t-body);
-  line-height: var(--lh-body);
-  color: var(--accent);
-  background: var(--fill);
-  border: 0;
-  border-radius: var(--r-chip);
-  -webkit-tap-highlight-color: transparent;
-}
-body[data-phone] article.message > header > .cta:active { background: var(--selection); }
-body[data-phone] article.message > header > .cta.reveal { box-shadow: 0 0 0 2px var(--accent); }
-body[data-phone] .cta :is(kbd, .arrow) { display: none; }
-body[data-phone] article.message > header > .cta bdi.name { grid-column: 1; grid-row: 1; font-weight: 600; color: var(--accent); }
-body[data-phone] .cta .dest { grid-column: 1 / -1; grid-row: 2; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
 body[data-phone] article.message .remote-images { min-height: 44px; margin: 0 14px 12px; padding: 0 14px; font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: 600; color: var(--accent); background: var(--fill); border: 0; border-radius: var(--r-chip); }
 body[data-phone] article.message .remote-images:active { background: var(--selection); }
 /* The body: a plain-text one in the system font at body size; a frame

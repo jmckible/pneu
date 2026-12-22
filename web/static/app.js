@@ -954,8 +954,8 @@
   // out frame and shows its pick, if any, as a chip marked as a guess, with
   // the link highlighted over the frame (the cursor message's only, by
   // app.css). A frame with no layout yet (its message collapsed before it
-  // loaded) is tried again when the message expands. Never on the phone: a
-  // guess is o's target, and there a tap on the link itself does it.
+  // loaded) is tried again when the message expands. Not on the phone, as
+  // setChip.
   function guessLink(article, mail) {
     if (phone || !Pneu.actions || !Pneu.actions.guess || mail.declared || !mail.frame) return;
     var g = Pneu.actions.guess(mail.frame);
@@ -967,7 +967,7 @@
   // guessText: a text body has no frame to lay out, so its guess
   // (actions.js textGuess) is made from the server's markup as the thread
   // renders. Its link is marked in place (data-pick; app.css shows it on
-  // the cursor message only). Not on the phone, as guessLink.
+  // the cursor message only). Not on the phone, as setChip.
   function guessText(article) {
     if (phone) return;
     var pre = article.querySelector(':scope > .body[data-kind=text] > pre');
@@ -1027,8 +1027,10 @@
 
   // setChip puts the message's action in its header as the o chip, or
   // takes an old one away: the declared one (mailframe.js, from its
-  // JSON-LD), or a guess (guessLink).
+  // JSON-LD), or a guess (guessLink). Never on the phone: the chip is o's
+  // preview, and there a tap on the link in the body does it.
   function setChip(article, action) {
+    if (phone) return;
     var header = article.querySelector(':scope > header');
     if (!header || !Pneu.actions) return;
     var old = header.querySelector(':scope > .cta');

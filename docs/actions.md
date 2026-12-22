@@ -577,6 +577,11 @@ never presents it as a fallback for a security refusal.
 
 ### Showing it
 
+The desk only since 2026-12-22 (Jordan; app.js `setChip`): the phone has
+no `o` to preview, the chip repeated a link the body has, and it pushed
+the message down. A mail that declares an action its body doesn't link
+shows nothing for it there.
+
 The chip in the message header: `o  <label> → <destination>`, with the
 label and destination rules of the confirmation (bdi, controls visible,
 capped, destination space reserved, port shown). The destination is always
