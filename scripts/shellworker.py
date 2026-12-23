@@ -78,14 +78,16 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "swcalls.js")
     SWCALLS = f.read()
 # WebKitGTK (2.54, no GPU) ends its web process when a page opted into
 # cross-document view transitions goes to another of its origin, so every
-# page here opts out again, after its own stylesheets (a constructed one,
-# which the shell's style-src doesn't cover): no slide is shown, or
-# checked, in this engine (testdata/hostile/harness.html noTransitions).
-CUTS = """document.addEventListener('DOMContentLoaded', () => {
+# page here opts out again: no slide is shown, or checked, in this engine
+# (testdata/hostile/harness.html noTransitions). It is a constructed sheet,
+# which the shell's style-src doesn't cover and which comes after the page's
+# own whenever they load, and it is there from the start: / as the app goes
+# on to the shell from its head.
+CUTS = """{
   const s = new CSSStyleSheet();
   s.replaceSync('@view-transition { navigation: none; }');
   document.adoptedStyleSheets = [s];
-});"""
+}"""
 
 
 def user_script(src):

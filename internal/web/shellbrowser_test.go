@@ -958,10 +958,13 @@ func (p *shellPhone) drawn() launch {
 
 // settled is the launch once the line says how the check went
 // (data-sync, the shell's word for it, no longer checking) and goes on
-// saying it: a launch checks in again at its event stream's hello.
+// saying it: a launch checks in again at its event stream's hello. The
+// document's own load is over too, a reload's as well, so what the check
+// navigates to next cuts nothing short.
 func (p *shellPhone) settled() launch {
 	p.t.Helper()
 	p.until("the check said", `(async () => {
+  if (document.readyState !== 'complete') return 'checking';
   const said = () => document.documentElement.getAttribute('data-sync');
   for (let i = 0; i < 6; i++) {
     if (!said() || said() === 'checking') break;
@@ -1045,8 +1048,13 @@ func (p *shellPhone) registered(what string, want ...string) {
 }
 
 // activeShell is true once the shell's registration has an activated
-// worker and nothing installing or waiting.
-const activeShell = `navigator.serviceWorker.getRegistration('/phone/app/').then(r => !!r && !!r.active && r.active.state === 'activated' && !r.installing && !r.waiting)`
+// worker and nothing installing or waiting. A page WebKitGTK told of the
+// worker activating it sometimes never tells of the end (a new document
+// sees it activated), so there the worker in control of the page will do:
+// claiming its pages is the last thing its activation does
+// (shell-worker.js).
+const activeShell = `navigator.serviceWorker.getRegistration('/phone/app/').then(r => !!r && !!r.active && !r.installing && !r.waiting &&
+  (r.active.state === 'activated' || r.active.state === 'activating' && r.active === navigator.serviceWorker.controller))`
 
 // serving waits for sh's version to be the active one: the
 // registration's worker activated, nothing installing or waiting, and
@@ -1174,7 +1182,7 @@ func (p *shellPhone) unrelated() {
 // current.
 func (p *shellPhone) retired(what, pushReg string) {
 	p.t.Helper()
-	p.until(what+": the page at /", `location.pathname`, takeover, func(v string) bool { return v == `"/"` })
+	p.until(what+": the page at /", `[location.pathname, document.readyState]`, takeover, func(v string) bool { return v == `["/","complete"]` })
 	p.until(what+": the unrelated cache alone", `caches.keys().then(ks => ks.sort())`, patience, func(v string) bool { return v == `["`+unrelatedCache+`"]` })
 	if pushReg != "" {
 		p.registered(what+": the push registration alone", pushReg)
@@ -1569,9 +1577,9 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			if v := p.value(stray); v != `"ok"` {
 				t.Fatalf("register by hand: %s", v)
 			}
-			// Active, not only registered: its install writes the cache the
-			// next launch reads.
-			p.until("the third registration active", `navigator.serviceWorker.getRegistration('/phone/app/x/').then(r => !!r && r.scope.endsWith('/x/') && !!r.active && r.active.state === 'activated' && !r.installing && !r.waiting)`,
+			// Installed, not only registered: its install writes the cache
+			// the next launch reads.
+			p.until("the third registration installed", `navigator.serviceWorker.getRegistration('/phone/app/x/').then(r => !!r && r.scope.endsWith('/x/') && !!r.active && !r.installing && !r.waiting)`,
 				patience, func(v string) bool { return v == "true" })
 			p.registered("the third beside both", pushReg, shellReg, strayReg)
 		}
@@ -3635,9 +3643,11 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 
 	check("an old icon's launch of / goes on to the shell; a tab and the shell's way back stay on /", func(t *testing.T, p *shellPhone) {
 		p.rig.take()
-		p.open("/")
-		p.until("the shell after an old icon's launch", `[location.pathname, document.documentElement.hasAttribute('data-admitted')]`, patience,
-			func(v string) bool { return v == `["/phone/app/",true]` })
+		// Not open: / sends itself on from its head, so its own load may
+		// be reported cancelled. Where the page comes to is the check.
+		p.navigate("/")
+		p.until("the shell after an old icon's launch", `[location.pathname, document.documentElement.hasAttribute('data-admitted'), document.readyState]`, patience,
+			func(v string) bool { return v == `["/phone/app/",true,"complete"]` })
 		var root bool
 		for _, r := range p.rig.take() {
 			root = root || r.Method == "GET" && r.Target == "/" && r.Mode == "navigate"
@@ -3655,7 +3665,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.open(PhoneShellPath)
 		p.settled()
 		p.value(`(() => { const a = document.createElement('a'); a.href = '/'; document.body.appendChild(a); a.click(); return 'ok'; })()`)
-		p.until("the online list from the shell", `[location.pathname, !!document.querySelector('main.list')]`, patience, func(v string) bool { return v == `["/",true]` })
+		p.until("the online list from the shell", `[location.pathname, !!document.querySelector('main.list'), document.readyState]`, patience, func(v string) bool { return v == `["/",true,"complete"]` })
 		p.past(0)
 		if v := p.value(`[location.pathname, document.documentElement.hasAttribute('data-launch')]`); v != `["/",false]` {
 			t.Fatalf("from the shell: %s", v)
@@ -3696,7 +3706,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.guard.armed.Store(true)
 		p.value(`(() => { const f = document.createElement('form'); f.method = 'POST'; f.action = '/phone/pair/continue';
   const i = document.createElement('input'); i.name = 'attempt'; i.value = 'a'; f.appendChild(i); document.body.appendChild(f); f.submit(); return 'ok'; })()`)
-		p.until("Continue's answer", `location.pathname`, patience, func(v string) bool { return v == `"/phone/app/"` })
+		p.until("Continue's answer", `[location.pathname, document.readyState]`, patience, func(v string) bool { return v == `["/phone/app/","complete"]` })
 		if !p.rig.guard.handing.Load() {
 			t.Fatal("Continue made no handoff")
 		}
