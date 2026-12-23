@@ -41,17 +41,21 @@ func TestComposeBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	// loseAnswer: the next send reaches the server and its answer doesn't
-	// reach the page. stall: uploads never arrive; aborted counts those the
-	// page gave up. slowBody: a reply's HTML original waits for holdBody, and
+	// reach the page. stall: uploads are never answered; stalled counts
+	// those that have reached the server whole, aborted those the page gave up. slowBody: a reply's HTML original waits for holdBody, and
 	// with longBody is 2,000 lines.
 	var loseAnswer, stall, slowBody, longBody atomic.Bool
 	holdBody := make(chan struct{})
 	var answer atomic.Pointer[fileEntry] // what the next uploads are answered with, stored nowhere
-	var aborted atomic.Int32
+	var stalled, aborted atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if stall.Load() && r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/outbox/") && !strings.HasSuffix(r.URL.Path, "/discard") {
-			io.Copy(io.Discard, r.Body) // unread, it would hide the page's going
-			<-r.Context().Done()
+			// Unread, it would hide the page's going from the context; one
+			// that breaks off is the page's going.
+			if _, err := io.Copy(io.Discard, r.Body); err == nil {
+				stalled.Add(1)
+				<-r.Context().Done()
+			}
 			aborted.Add(1)
 			return
 		}
@@ -127,6 +131,7 @@ func TestComposeBrowser(t *testing.T) {
 		stall.Store(true)
 		p.attach("half.txt", "half")
 		p.want(`chips()`, "half.txt|4 B|0%")
+		p.until("the upload at the server", func() bool { return stalled.Load() == 1 })
 		p.js(`window.kept = true`)
 		p.follow("/compose?account=personal&again=1") // the same URL would replace the entry
 		stall.Store(false)
@@ -387,11 +392,14 @@ func TestComposeBrowser(t *testing.T) {
 	check("a marker gone mid-upload", func(t *testing.T) {
 		stall.Store(true)
 		defer stall.Store(false)
-		gaveUp := aborted.Load()
+		reached, gaveUp := stalled.Load(), aborted.Load()
 		p.set("to", "sam@ortega.example")
 		p.js(body + `.focus()`)
 		p.drop(body, gifFile("shot.gif"))
 		p.wait(`chips().replace(/\d+%/, 'n%')`, "shot.gif|6 B|in the text · n%")
+		// The chip says so before the upload has left the page, and one
+		// given up first would never be the server's to see given up.
+		p.until("the upload at the server", func() bool { return stalled.Load() > reached })
 		p.js(`document.querySelector('ul.files .remove').click()`)
 		p.want(value+` + chips()`, "")
 		p.undo()
