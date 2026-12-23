@@ -49,6 +49,8 @@ import (
 //
 // RawStreams counts the requests the raw listener saw, whatever the mode;
 // OpenConns, the connections open on the fake's side, either listener.
+// The fake never gives up on a connection of its own accord: one the
+// client leaves open stays open until Close.
 type Mode int
 
 const (
@@ -114,6 +116,18 @@ func (f *Fake) RawStreams() int {
 	return f.streams
 }
 
+// hold has Close close c, a connection net/http's server doesn't have.
+func (f *Fake) hold(c net.Conn) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	select {
+	case <-f.closed:
+		c.Close()
+	default:
+		f.held = append(f.held, c)
+	}
+}
+
 func (f *Fake) startRaw(cert tls.Certificate) error {
 	base := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	f.h2TLS = base.Clone()
@@ -147,6 +161,7 @@ func (f *Fake) startRaw(cert tls.Certificate) error {
 				return
 			}
 			f.opened(1)
+			f.hold(c)
 			hc := &holdConn{Conn: c, hold: f.Mode() == ModeHTTP1Early}
 			go f.serveRaw(tls.Server(hc, cfg), hc)
 		}
@@ -164,7 +179,6 @@ func (f *Fake) serveRaw(c *tls.Conn, hc *holdConn) {
 	defer f.opened(-1)
 	defer c.Close()
 	mode := f.Mode()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
 	if mode == ModeSlowHandshake {
 		select {
 		case <-time.After(SlowHandshake):
@@ -294,10 +308,7 @@ func (f *Fake) serveH2(c net.Conn, mode Mode) {
 				}
 				frame(c, 0x1, 0x4, fr.stream, []byte{0x08, 0x03, '2', '0', '1'})
 				frame(c, 0x0, 0, fr.stream, make([]byte, 16<<10))
-				select { // nothing more is read
-				case <-f.closed:
-				case <-time.After(10 * time.Second):
-				}
+				<-f.closed // nothing more is read
 				return
 			}
 		case 0x1: // HEADERS: a request stream
@@ -352,20 +363,17 @@ func (f *Fake) pipe(mode Mode) (net.Conn, error) {
 		cfg.NextProtos = []string{"http/1.1"}
 	}
 	f.opened(1)
+	f.hold(server)
 	go func() {
 		defer f.opened(-1)
 		defer server.Close()
 		c := tls.Server(server, cfg)
-		c.SetDeadline(time.Now().Add(10 * time.Second))
 		if c.Handshake() != nil || c.ConnectionState().NegotiatedProtocol != cfg.NextProtos[0] {
 			return
 		}
 		if mode == ModeEarly201H1 {
 			io.WriteString(c, "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
-			select { // nothing is read
-			case <-f.closed:
-			case <-time.After(10 * time.Second):
-			}
+			<-f.closed // nothing is read
 			return
 		}
 		f.serveH2(c, mode)

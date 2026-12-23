@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/testmem"
@@ -48,7 +47,7 @@ func TestSend(t *testing.T) {
 	if r.Proto != "HTTP/2.0" {
 		t.Fatalf("sent over %s, want HTTP/2 on the send's own connection", r.Proto)
 	}
-	waitClosed(t, f) // and the connection is gone once Send returns
+	letGo(t, f)
 	if !bytes.Equal(r.Plaintext, payload) {
 		t.Fatal("payload didn't decrypt to what was sent")
 	}
@@ -235,7 +234,7 @@ func TestAddressRefused(t *testing.T) {
 // TestBodyNeverRead: an answer whose body never ends doesn't hold the
 // send: only the status is read.
 func TestBodyNeverRead(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		f := webpushtest.NewOn(t, testmem.New())
 		c := f.NewClient(t, webpush.Options{Timeout: 5 * time.Second})
 		s := f.Subscribe(t)
@@ -249,12 +248,13 @@ func TestBodyNeverRead(t *testing.T) {
 			if d := time.Since(start); d != 0 {
 				t.Fatalf("%d: the send waited %v on the body", st, d)
 			}
+			letGo(t, f)
 		}
 	})
 }
 
 func TestTimeoutAndCancel(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		f := webpushtest.NewOn(t, testmem.New())
 		c := f.NewClient(t, webpush.Options{Timeout: 200 * time.Millisecond})
 		s := f.Subscribe(t)
@@ -264,6 +264,7 @@ func TestTimeoutAndCancel(t *testing.T) {
 		if d := time.Since(start); d != 200*time.Millisecond {
 			t.Fatalf("timed out after %v", d)
 		}
+		letGo(t, f)
 
 		// The caller's own cancel is returned as itself (a revocation joining
 		// its sends tells it apart from a failure).
@@ -275,6 +276,7 @@ func TestTimeoutAndCancel(t *testing.T) {
 		if err := c2.Send(ctx, s.Subscription, webpush.Message{}); !errors.Is(err, context.Canceled) || time.Since(start) != 50*time.Millisecond {
 			t.Fatalf("cancel: %v after %v", err, time.Since(start))
 		}
+		letGo(t, f)
 	})
 }
 
@@ -347,6 +349,7 @@ func TestOneRequestPerSend(t *testing.T) {
 		s := f.Subscribe(t)
 		f.SetMode(m)
 		code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
+		letGo(t, f)
 		if n := f.RawStreams(); n != 1 {
 			t.Fatalf("mode %d: %d request streams for one Send", m, n)
 		}
@@ -440,7 +443,7 @@ func TestRetryAfterBounded(t *testing.T) {
 // TestNothingLogged: the standard logger hears nothing from a send,
 // whatever the far side does, synthetic capabilities included.
 func TestNothingLogged(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		var buf bytes.Buffer
 		var mu sync.Mutex
 		log.SetOutput(lockedWriter{&mu, &buf})
@@ -489,16 +492,15 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// waitClosed fails the test unless every connection on the fake's side
-// closes.
-func waitClosed(t *testing.T, f *webpushtest.Fake) {
+// letGo fails the test unless the client has itself closed every
+// connection it made: asked as soon as Send returns, when nothing else can
+// have.
+func letGo(t *testing.T, f *webpushtest.Fake) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for f.OpenConns() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d connections still open after the send", f.OpenConns())
+	for i, c := range f.Conns() {
+		if c.Closed().IsZero() {
+			t.Fatalf("the client left connection %d of %d open", i+1, len(f.Conns()))
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -507,7 +509,7 @@ func waitClosed(t *testing.T, f *webpushtest.Fake) {
 // the standard logger (net/http logs bytes that arrive before it expects
 // an answer, quoted). Twenty sends, as the window is a race.
 func TestEarlyBytesNotLogged(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		var buf bytes.Buffer
 		var mu sync.Mutex
 		log.SetOutput(lockedWriter{&mu, &buf})
@@ -522,6 +524,7 @@ func TestEarlyBytesNotLogged(t *testing.T) {
 			if err := c.Send(context.Background(), s.Subscription, webpush.Message{}); err == nil {
 				t.Fatal("the early answer was taken for an acceptance")
 			}
+			letGo(t, f)
 		}
 		time.Sleep(time.Minute) // nothing is still on its way
 		mu.Lock()
@@ -530,7 +533,9 @@ func TestEarlyBytesNotLogged(t *testing.T) {
 			t.Fatalf("the standard logger got %d bytes (the marker in them: %v)", buf.Len(),
 				strings.Contains(buf.String(), webpushtest.EarlyMarker))
 		}
-		waitClosed(t, f)
+		if n := f.OpenConns(); n != 0 {
+			t.Fatalf("%d connections still open on the fake's side", n)
+		}
 	})
 }
 
@@ -538,7 +543,7 @@ func TestEarlyBytesNotLogged(t *testing.T) {
 // handshake returns at its deadline and leaves no connection behind,
 // even though the far side would complete the handshake later.
 func TestTimeoutMidHandshake(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		f := webpushtest.NewOn(t, testmem.New())
 		s := f.Subscribe(t)
 		const timeout = 100 * time.Millisecond
@@ -549,8 +554,11 @@ func TestTimeoutMidHandshake(t *testing.T) {
 		if el := time.Since(start); el != timeout {
 			t.Fatalf("Send took %v, not its %v timeout", el, timeout)
 		}
-		time.Sleep(webpushtest.SlowHandshake) // the far side's handshake would be done by now
-		waitClosed(t, f)
+		letGo(t, f)
+		time.Sleep(time.Minute) // long past the far side's handshake, which it would hold open
+		if n := f.OpenConns(); n != 0 {
+			t.Fatalf("%d connections still open on the fake's side", n)
+		}
 	})
 }
 
@@ -558,7 +566,7 @@ func TestTimeoutMidHandshake(t *testing.T) {
 // client never reads, and then reads nothing; Send still returns, and
 // at once.
 func TestStalledPeerBufferedData(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		f := webpushtest.NewOn(t, testmem.New())
 		s := f.Subscribe(t)
 		const timeout = 400 * time.Millisecond
@@ -572,6 +580,11 @@ func TestStalledPeerBufferedData(t *testing.T) {
 		// the body, so the body's close has nothing to wait on.
 		if el := time.Since(start); el != 0 {
 			t.Fatalf("Send waited %v on a stalled peer", el)
+		}
+		letGo(t, f)
+		// Had it had to wait, the socket itself had the send's deadline.
+		if dl := f.Conns()[0].Deadline(); !dl.Equal(start.Add(timeout)) {
+			t.Fatalf("the socket's deadline is %v from the send's", dl.Sub(start.Add(timeout)))
 		}
 		if f.RawStreams() != 1 {
 			t.Fatalf("%d request streams", f.RawStreams())
@@ -590,7 +603,7 @@ func TestStalledPeerBufferedData(t *testing.T) {
 // and each is held to its own outcome. TestAcceptedOnlyOnceSent forces
 // the HTTP/2 orderings through the trace.
 func TestEarly201NotDelivered(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		f := webpushtest.NewOn(t, testmem.New())
 		s := f.Subscribe(t)
 		const timeout = 300 * time.Millisecond
@@ -601,11 +614,13 @@ func TestEarly201NotDelivered(t *testing.T) {
 		if el := time.Since(start); el != timeout {
 			t.Fatalf("Send took %v, not its %v timeout", el, timeout)
 		}
+		letGo(t, f)
 		f.SetMode(webpushtest.ModeEarly201H2)
 		withheld, held := 0, f.OpenConns() // the HTTP/1.1 one is never let go
 		for range 10 {
 			before := f.EarlyData()
 			err := c.Send(context.Background(), s.Subscription, webpush.Message{})
+			letGo(t, f)
 			for deadline := time.Now().Add(2 * time.Second); f.OpenConns() > held; {
 				// Until the fake has counted all it read.
 				if time.Now().After(deadline) {

@@ -13,8 +13,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
+
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // spyBody fails the test on any Read and records Close.
@@ -130,7 +131,7 @@ func TestAcceptedOnlyOnceSent(t *testing.T) {
 		// HTTP/1's WroteRequest comes before the transport's last flush.
 		{"HTTP/1, WroteRequest alone", false, func(r *http.Request) { trace(r, nil) }, CodeNetwork, timeout},
 	} {
-		synctest.Test(t, func(t *testing.T) {
+		testmem.Bubble(t, func(t *testing.T) {
 			cl, err := New(Options{Key: k, Contact: "https://pneu.example.com/", Timeout: timeout})
 			if err != nil {
 				t.Fatal(err)

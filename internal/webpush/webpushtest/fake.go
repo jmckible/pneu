@@ -139,6 +139,54 @@ type Fake struct {
 	streams    int // requests the raw listener saw
 	open       int // connections open, server side, either listener
 	earlyData  int // DATA bytes ModeEarly201H2 read
+	conns      []*Conn
+	held       []net.Conn // the raw listener's and the pipe modes', fake's side
+}
+
+// Conn is the client's end of a connection it made to the fake: what the
+// client itself did with it, whatever the fake has seen.
+type Conn struct {
+	net.Conn
+	mu       sync.Mutex
+	deadline time.Time
+	closed   time.Time
+}
+
+func (c *Conn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *Conn) Close() error {
+	c.mu.Lock()
+	if c.closed.IsZero() {
+		c.closed = time.Now()
+	}
+	c.mu.Unlock()
+	return c.Conn.Close()
+}
+
+// Deadline is the last deadline the client gave the socket.
+func (c *Conn) Deadline() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deadline
+}
+
+// Closed is when the client closed the socket, zero while it hasn't.
+func (c *Conn) Closed() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// Conns are the connections made so far, in order.
+func (f *Fake) Conns() []*Conn {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*Conn(nil), f.conns...)
 }
 
 // New starts a fake, closed when the test ends.
@@ -203,8 +251,14 @@ func (f *Fake) Close() {
 		return
 	default:
 	}
+	f.mu.Lock()
 	close(f.closed)
+	held := f.held
+	f.mu.Unlock()
 	f.raw.Close()
+	for _, c := range held {
+		c.Close()
+	}
 	f.srv.CloseClientConnections()
 	f.srv.Close()
 }
@@ -266,6 +320,18 @@ func (f *Fake) connect(ctx context.Context, network, addr string) (net.Conn, err
 	f.mu.Lock()
 	f.dials = append(f.dials, addr)
 	f.mu.Unlock()
+	nc, err := f.reach(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c := &Conn{Conn: nc}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.conns = append(f.conns, c)
+	return c, nil
+}
+
+func (f *Fake) reach(ctx context.Context) (net.Conn, error) {
 	target := f.srv.Listener.Addr().String()
 	switch f.Mode() {
 	case ModeNormal:

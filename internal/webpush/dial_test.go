@@ -9,6 +9,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // TestPublicAddr is the address check's hostile table: each refusal its
@@ -148,11 +151,15 @@ func TestControlRefusesLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	d := newDialer()
-	_, err = d.connect(context.Background(), "tcp", ln.Addr().String())
-	if !errors.Is(err, errAddress) {
-		t.Fatalf("connect to loopback: %v", err)
-	}
+	// A bubble ends once every goroutine started in it has, so a connect
+	// left running behind the refusal, or timed for later, is over too.
+	testmem.Bubble(t, func(t *testing.T) {
+		_, err := newDialer().connect(context.Background(), "tcp", ln.Addr().String())
+		if !errors.Is(err, errAddress) {
+			t.Fatalf("connect to loopback: %v", err)
+		}
+		time.Sleep(time.Minute)
+	})
 	// Control itself, on the addresses a connect could be handed.
 	for _, addr := range []string{"127.0.0.1:443", "[::1]:443", "10.0.0.1:443", "11.22.33.44:80"} {
 		if err := controlPublic("tcp", addr, nil); !errors.Is(err, errAddress) {
