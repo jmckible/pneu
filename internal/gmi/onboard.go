@@ -90,6 +90,20 @@ func FileState(gmiDir string) State {
 	return StateReady
 }
 
+// pullClock times a running first pull: the times its progress is stamped
+// with, the stall watchdog and the frontier's re-reads. It is the system's
+// but in this package's tests (Engine.clock), which move their own: a
+// synctest clock stands still while a gmi runs.
+type pullClock struct {
+	now    func() time.Time
+	ticker func(time.Duration) (c <-chan time.Time, stop func())
+}
+
+var systemClock = pullClock{now: time.Now, ticker: func(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTicker(d)
+	return t.C, t.Stop
+}}
+
 // firstPull runs `gmi pull` for an account lieer has never completed a pull
 // for, as a child of the server: no timeout, the stall watchdog instead,
 // interrupted (SIGINT) on shutdown, progress parsed from its output. The
@@ -103,7 +117,7 @@ func (e *Engine) firstPull(ctx context.Context, a *account) (Result, bool) {
 		// expired lieer starts over by itself (gmailieer.py:full_pull).
 		args = append(args, "--resume")
 	}
-	pw := newProgressWriter(time.Now)
+	pw := newProgressWriter(e.clock.now)
 	defer func() {
 		a.smu.Lock()
 		a.pulling = nil
@@ -120,7 +134,7 @@ func (e *Engine) firstPull(ctx context.Context, a *account) (Result, bool) {
 		// auth`): only from here is the account pulling, and only from
 		// here does the watchdog's clock run.
 		before: func() {
-			pw.restart(time.Now())
+			pw.restart(e.clock.now())
 			a.smu.Lock()
 			a.pulling = pw
 			a.smu.Unlock()
@@ -190,21 +204,22 @@ func lockLieer(gmiDir string) (unlock func(), ok bool) {
 // reads matter: lieer fetches 50 messages in one batch request and prints
 // their dots only when the whole response is in, which for big messages
 // over a slow link can take longer than d.
-func watchStall(ctx context.Context, cancel context.CancelCauseFunc, pw *progressWriter, d time.Duration, pgid int) {
-	t := time.NewTicker(min(d/4, time.Second))
-	defer t.Stop()
+func watchStall(ctx context.Context, cancel context.CancelCauseFunc, clock pullClock, pw *progressWriter, d time.Duration, pgid int) {
+	tick, stop := clock.ticker(min(d/4, time.Second))
+	defer stop()
 	lastIO, _ := groupRead(pgid)
-	ioAt := time.Now()
+	ioAt := clock.now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-tick:
 		}
 		if n, ok := groupRead(pgid); ok && n != lastIO {
-			lastIO, ioAt = n, time.Now()
+			lastIO, ioAt = n, clock.now()
 		}
-		idle := min(time.Since(pw.snapshot().Updated), time.Since(ioAt))
+		now := clock.now()
+		idle := min(now.Sub(pw.snapshot().Updated), now.Sub(ioAt))
 		if idle > d {
 			cancel(errStalled)
 			return
@@ -253,25 +268,25 @@ func groupRead(pgid int) (total uint64, ok bool) {
 }
 
 // frontierEvery is how often a running pull's frontier is re-read.
-var frontierEvery = 30 * time.Second
+const frontierEvery = 30 * time.Second
 
 // watchPull reports progress (OnProgress) once a second when it changed,
 // and keeps the frontier: the oldest message stored so far, which is how
 // far back the mail is complete because lieer stores newest first.
 func (e *Engine) watchPull(ctx context.Context, a *account, pw *progressWriter) {
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	tick, stop := e.clock.ticker(time.Second)
+	defer stop()
 	var last Progress
 	var lastFrontier time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-tick:
 		}
 		p := pw.snapshot()
-		if p.Phase == PhaseContent && time.Since(lastFrontier) >= frontierEvery {
-			lastFrontier = time.Now()
+		if p.Phase == PhaseContent && e.clock.now().Sub(lastFrontier) >= frontierEvery {
+			lastFrontier = e.clock.now()
 			if t, err := e.frontier(ctx, a); err == nil && !t.IsZero() {
 				pw.setFrontier(t)
 				p = pw.snapshot()

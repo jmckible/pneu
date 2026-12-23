@@ -207,6 +207,7 @@ type Engine struct {
 	opts  Options
 	accts map[string]*account
 	order []*account
+	clock pullClock // systemClock; only tests set another, before Run
 
 	// Runs outside the account loops (a re-auth's gmi) take their context
 	// from Run's and Run waits for them; under mu.
@@ -256,7 +257,7 @@ func New(accounts []Account, opts Options) (*Engine, error) {
 	if opts.Logf == nil {
 		opts.Logf = log.Printf
 	}
-	e := &Engine{opts: opts, accts: map[string]*account{}}
+	e := &Engine{opts: opts, accts: map[string]*account{}, clock: systemClock}
 	for _, a := range accounts {
 		if a.Name == "" || a.GmiDir == "" {
 			return nil, fmt.Errorf("gmi: account %q needs a name and GmiDir", a.Name)
@@ -961,7 +962,7 @@ func (e *Engine) run(ctx context.Context, a *account, op Op, args []string, o ru
 		drained := make(chan error, 1)
 		go func() { _, err := io.Copy(out, pr); drained <- err }()
 		if o.stall > 0 && o.out != nil {
-			go watchStall(cctx, cancel, o.out, o.stall, cmd.Process.Pid)
+			go watchStall(cctx, cancel, e.clock, o.out, o.stall, cmd.Process.Pid)
 		}
 		err = cmd.Wait()
 		// A descendant may hold the pipe past gmi's exit: wait for EOF as

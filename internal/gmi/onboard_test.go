@@ -161,17 +161,10 @@ func (r *recorder) logged(sub string) bool {
 	return false
 }
 
-func withFrontierEvery(t *testing.T, d time.Duration) {
-	old := frontierEvery
-	frontierEvery = d
-	t.Cleanup(func() { frontierEvery = old })
-}
-
 // The first pull starts by itself, reports progress with the exact total
 // and a frontier, flips the account to ready, and a sync follows at once.
 func TestFirstPullAutomatic(t *testing.T) {
 	a := stubAccount(t, "personal")
-	withFrontierEvery(t, 100*time.Millisecond)
 	t.Setenv("STUBGMI_COUNT", "300")
 	t.Setenv("STUBGMI_DURATION", "3s")
 	var rec recorder
