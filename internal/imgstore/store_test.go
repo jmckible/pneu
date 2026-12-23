@@ -177,16 +177,26 @@ func poll(t *testing.T, what string, cond func() bool) bool {
 	return true
 }
 
-// waitsForLock says a goroutine running fn, a method of Store, is waiting
-// for a mutex. Only its stack tells: a mutex can't be asked, and a
-// synctest bubble doesn't count the wait as one.
+// waitsForLock says a goroutine is waiting for a mutex that fn, a method of
+// Store, takes itself, not in anything it calls: run's first and State's
+// only one is its generation's. Only the stack tells: a mutex can't be
+// asked, and a synctest bubble doesn't count the wait as one.
 func waitsForLock(fn string) bool {
 	buf := make([]byte, 1<<20)
 	buf = buf[:runtime.Stack(buf, true)]
 	for g := range strings.SplitSeq(string(buf), "\n\n") {
-		if head, frames, _ := strings.Cut(g, "\n"); strings.Contains(head, "[sync.Mutex.Lock") &&
-			strings.Contains(frames, "imgstore.(*Store)."+fn+"(") {
-			return true
+		head, frames, _ := strings.Cut(g, "\n")
+		if !strings.Contains(head, "[sync.Mutex.Lock") {
+			continue
+		}
+		for frame := range strings.SplitSeq(frames, "\n") {
+			if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "sync.") || strings.HasPrefix(frame, "internal/sync.") {
+				continue // where a call is, and the mutex's own
+			}
+			if strings.Contains(frame, "/internal/imgstore.(*Store)."+fn+"(") {
+				return true
+			}
+			break
 		}
 	}
 	return false
