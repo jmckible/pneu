@@ -160,12 +160,13 @@ func (c *Conn) SetDeadline(t time.Time) error {
 }
 
 func (c *Conn) Close() error {
+	err := c.Conn.Close()
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.closed.IsZero() {
 		c.closed = time.Now()
 	}
-	c.mu.Unlock()
-	return c.Conn.Close()
+	return err
 }
 
 // Deadline is the last deadline the client gave the socket.
@@ -175,7 +176,8 @@ func (c *Conn) Deadline() time.Time {
 	return c.deadline
 }
 
-// Closed is when the client closed the socket, zero while it hasn't.
+// Closed is when the client had closed the socket, zero until it is closed: a
+// close still running isn't one.
 func (c *Conn) Closed() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()

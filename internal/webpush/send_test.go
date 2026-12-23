@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/testmem"
@@ -27,8 +28,10 @@ func code(t *testing.T, err error, want webpush.Code) {
 	}
 }
 
-func TestSend(t *testing.T) {
-	f := webpushtest.New(t)
+func TestSend(t *testing.T) { testmem.Bubble(t, testSend) }
+
+func testSend(t *testing.T) {
+	f := webpushtest.NewOn(t, testmem.New())
 	c := f.NewClient(t, webpush.Options{})
 	s := f.Subscribe(t)
 	payload := []byte(`{"from":"Ada","subject":"Lunch?","path":"/t/work/0000000000001234","now":2}`)
@@ -48,6 +51,11 @@ func TestSend(t *testing.T) {
 		t.Fatalf("sent over %s, want HTTP/2 on the send's own connection", r.Proto)
 	}
 	letGo(t, f)
+	at := time.Now()
+	synctest.Wait()
+	if n := f.OpenConns(); n != 0 || !time.Now().Equal(at) { // and the far side saw it go
+		t.Fatalf("%d connections still open on the fake's side", n)
+	}
 	if !bytes.Equal(r.Plaintext, payload) {
 		t.Fatal("payload didn't decrypt to what was sent")
 	}
