@@ -53,6 +53,7 @@ const (
 const (
 	// ReadyWait bounds the wait for a restarted service to prove itself.
 	ReadyWait = 20 * time.Second
+	readyPoll = 250 * time.Millisecond
 	smokeWait = 10 * time.Second
 	maxRecord = 8 << 10
 	// maxIncoming bounds the commits listed before asking.
@@ -104,9 +105,11 @@ type Env struct {
 	Yes     bool
 	Confirm func(question string) (bool, error)
 
-	Ready, Poll time.Duration
-	Out, Err    io.Writer
-	Now         func() time.Time
+	Out, Err io.Writer
+	// Now and Sleep are the clock the readiness wait runs on; nil is the
+	// real one.
+	Now   func() time.Time
+	Sleep func(time.Duration)
 
 	// lock is the held update.lock, handed to every child (child).
 	lock *os.File
@@ -976,7 +979,7 @@ func (e *Env) baseline() (baseline, error) {
 	return baseline{instance: in.Instance, legacy: in.Legacy}, nil
 }
 
-// verify waits up to Ready for readiness, not just liveness (N13, U5): the
+// verify waits up to ReadyWait for readiness, not just liveness (N13, U5): the
 // control socket answers status with want's build, listening, and an
 // instance other than before (a process started after the restart), and
 // the loopback HTTP listener answers as pneu carrying that same instance
@@ -986,14 +989,11 @@ func (e *Env) baseline() (baseline, error) {
 // record says that build's daemon answered legacy-style at the baseline
 // (V1): a target that answers without `listening` is not ready.
 func (e *Env) verify(want Build, before string, allowLegacy bool) error {
-	ready, poll := e.Ready, e.Poll
-	if ready == 0 {
-		ready = ReadyWait
+	sleep := e.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
 	}
-	if poll == 0 {
-		poll = 250 * time.Millisecond
-	}
-	deadline := e.now().Add(ready)
+	deadline := e.now().Add(ReadyWait)
 	last := errors.New("no answer yet")
 	for {
 		e.at("verify") // a test seam: something may move under the wait
@@ -1030,9 +1030,9 @@ func (e *Env) verify(want Build, before string, allowLegacy bool) error {
 			}
 		}
 		if !e.now().Before(deadline) {
-			return fmt.Errorf("not ready after %v: %w", ready, last)
+			return fmt.Errorf("not ready after %v: %w", ReadyWait, last)
 		}
-		time.Sleep(poll)
+		sleep(readyPoll)
 	}
 }
 

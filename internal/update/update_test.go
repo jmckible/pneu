@@ -227,8 +227,13 @@ func newRig(t *testing.T) *rig {
 		Source: config.Source{Dir: r.dir, Remote: "origin", URL: r.origin, Branch: "main"},
 		Port:   r.port, Git: "git", Go: filepath.Join(r.scripts, "go"), Systemctl: filepath.Join(r.scripts, "systemctl"),
 		BinDir: r.bin, StateDir: r.state, LockDir: filepath.Dir(r.sock), Socket: r.sock,
-		Yes: true, Ready: 600 * time.Millisecond, Poll: 10 * time.Millisecond, Out: r.out, Err: r.out,
+		Yes: true, Out: r.out, Err: r.out,
 	}
+	// The readiness wait's clock is its own sleeps: a build that never
+	// comes up is asked ReadyWait's worth of times, at once.
+	now := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
+	r.env.Now = func() time.Time { return now }
+	r.env.Sleep = func(d time.Duration) { now = now.Add(d) }
 	return r
 }
 
@@ -541,6 +546,23 @@ func TestUpdateReadiness(t *testing.T) {
 		r.notListen = true
 		if err := r.env.Run(); err == nil || !strings.Contains(r.out.String(), "hasn't bound its HTTP listeners") {
 			t.Fatalf("%v\n%s", err, r.out)
+		}
+	})
+	t.Run("listening at the last moment", func(t *testing.T) {
+		r := newRig(t)
+		target := r.commit("second")
+		r.notListen = true
+		sleep, waited := r.env.Sleep, time.Duration(0)
+		r.env.Sleep = func(d time.Duration) {
+			sleep(d)
+			if waited += d; waited >= ReadyWait {
+				r.mu.Lock()
+				r.running.Listening = true
+				r.mu.Unlock()
+			}
+		}
+		if err := r.env.Run(); err != nil || r.liveRev() != target || waited != ReadyWait {
+			t.Fatalf("after %v: %v\n%s", waited, err, r.out)
 		}
 	})
 }
@@ -1134,16 +1156,16 @@ func TestUpdateKilledMidBuild(t *testing.T) {
 	litter := filepath.Join(r.bin, newPrefix+"ffffffffffffffff")
 	os.WriteFile(litter, []byte("x"), 0o755)
 	os.WriteFile(block+".release", nil, 0o644)
-	for i := 0; ; i++ {
+	// Released, the orphan first finishes its build, a real one.
+	for end := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
 		f, err := Lock(r.env.LockDir)
 		if err == nil {
 			f.Close()
 			break
 		}
-		if i > 200 {
+		if time.Now().After(end) {
 			t.Fatal("the orphan never let go")
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
 	if err := r.env.Run(); err != nil {
 		t.Fatalf("%v\n%s", err, r.out)
