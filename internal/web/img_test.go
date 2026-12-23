@@ -80,12 +80,19 @@ type imgFixture struct {
 
 func newImgFixture(t *testing.T) imgFixture {
 	t.Helper()
+	return imgFixtureWait(t, 300*time.Millisecond)
+}
+
+// imgFixtureWait is newImgFixture with an ask waiting that long for the
+// fetches it joined.
+func imgFixtureWait(t *testing.T, wait time.Duration) imgFixture {
+	t.Helper()
 	env := testmail.Setup(t)
 	s := serverFor(t, env.Accounts)
 	f := &imgFetcher{fetched: map[string]int{}, result: map[string]imgproxy.Result{}}
 	dir := t.TempDir()
 	cache := filepath.Join(dir, "cache", "img")
-	st, err := imgstore.New(imgstore.Options{StateDir: filepath.Join(dir, "state", "img"), CacheDir: cache, Fetcher: f, Wait: 300 * time.Millisecond})
+	st, err := imgstore.New(imgstore.Options{StateDir: filepath.Join(dir, "state", "img"), CacheDir: cache, Fetcher: f, Wait: wait})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,26 +666,37 @@ func TestImgPostFlow(t *testing.T) {
 // until that returns, and then the map. The handler is 4c's, unchanged.
 func TestImgAutoPendingJoins(t *testing.T) {
 	t.Parallel()
-	fx := newImgFixture(t)
-	s, f := fx.s, fx.f
 	share := "sso-plan-share-7Hq2@docs-share.google.com"
 	sharePost := "/img/work/" + url.PathEscape(share)
 	icon := "https://ssl.gstatic.com/docs/doclist/images/mediatype/icon_1_document_x32.png"
-	docP := "https://docs.google.com/document/d/1sSoRoLL0utPlaN4kQ7vXw2Zt9Yb3Cd5Ef6Gh/edit?usp=sharing_eip_se_dm&ts=66f0a1b2"
-	if err := fx.store.SetStart("work", time.Now().Add(-time.Hour)); err != nil {
-		t.Fatal(err)
+	pending := func(fx imgFixture) bodyFields {
+		t.Helper()
+		if err := fx.store.SetStart("work", time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		b := getBody(t, fx.s, "work", share)
+		if b.State != "pending" || len(b.Images) != 0 {
+			t.Fatalf("pending: %+v", b)
+		}
+		return b
 	}
-	b := getBody(t, s, "work", share)
-	if b.State != "pending" || len(b.Images) != 0 {
-		t.Fatalf("pending: %+v", b)
-	}
-	// Nothing in flight: an answer at once, nothing started.
+
+	// Nothing in flight: an answer at once, nothing started. The wait is
+	// a minute here, so an ask that took it can't pass for a slow machine.
+	const wait = time.Minute
+	idle := imgFixtureWait(t, wait)
+	b := pending(idle)
 	began := time.Now()
-	a := askImg(t, s, sharePost, map[string]any{"gen": b.Gen, "urls": []string{icon}, "auto": true})
-	if a.More || len(a.Images) != 0 || len(a.Failed) != 0 || f.count(icon) != 0 || time.Since(began) > 250*time.Millisecond {
-		t.Fatalf("pending, nothing in flight: %+v, %d fetches, %v", a, f.count(icon), time.Since(began))
+	a := askImg(t, idle.s, sharePost, map[string]any{"gen": b.Gen, "urls": []string{icon}, "auto": true})
+	if a.More || len(a.Images) != 0 || len(a.Failed) != 0 || idle.f.count(icon) != 0 || time.Since(began) >= wait {
+		t.Fatalf("pending, nothing in flight: %+v, %d fetches, %v", a, idle.f.count(icon), time.Since(began))
 	}
+
 	// The pass's fetch in flight, held.
+	fx := newImgFixture(t)
+	s, f := fx.s, fx.f
+	b = pending(fx)
+	docP := "https://docs.google.com/document/d/1sSoRoLL0utPlaN4kQ7vXw2Zt9Yb3Cd5Ef6Gh/edit?usp=sharing_eip_se_dm&ts=66f0a1b2"
 	f.mu.Lock()
 	f.gate = make(chan struct{})
 	f.mu.Unlock()
