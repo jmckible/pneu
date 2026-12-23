@@ -59,12 +59,13 @@ body { margin: 0; font: 13px monospace; }
   // before a check that something did NOT happen is that check's watch
   // window, and stays. waitFor waits for ok(), a state, and says whether it
   // came. The ceiling is real time in WebKit; Chromium's virtual clock may
-  // step a minute in one sleep, so it is a number of looks as well.
-  const CEILING_MS = 10000;
+  // step a minute in one sleep, so it is a number of looks as well, few
+  // enough that several checks can fail so and the load still end.
+  const CEILING_MS = 10000, LOOKS = 8;
   const waitFor = async (ok) => {
     const end = performance.now() + CEILING_MS;
     for (let looks = 0; !ok(); looks++) {
-      if (looks >= 20 && performance.now() > end) return false;
+      if (looks >= LOOKS && performance.now() > end) return false;
       await sleep(50);
     }
     return true;
@@ -234,9 +235,9 @@ body { margin: 0; font: 13px monospace; }
     const f = document.createElement('iframe');
     f.setAttribute('sandbox', Pneu.MAILFRAME_SANDBOX);
     f.srcdoc = '<!DOCTYPE html><p>probe</p>';
-    const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+    const loaded = loads(f);
     document.body.appendChild(f);
-    await loaded;
+    if (!await loaded) throw new Error('the probe frame: ' + NO_LOAD);
     let fired = false;
     f.contentDocument.addEventListener('pneu-probe', () => { fired = true; });
     f.contentDocument.dispatchEvent(new f.contentWindow.Event('pneu-probe'));
@@ -315,9 +316,9 @@ body { margin: 0; font: 13px monospace; }
       box.style.cssText = 'display:block;width:660px;height:1600px;border:0';
       box.srcdoc = '<!DOCTYPE html><html><head><base href="' + phoneOrigin + '/"><style>' + document.querySelector('style').textContent +
         '</style></head><body><div id="frames"></div></body></html>';
-      const ready = new Promise((r) => { box.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+      const ready = loads(box);
       document.getElementById('frames').before(box);
-      await ready;
+      if (!await ready) throw new Error('the phone frames\' box: ' + NO_LOAD);
       phoneFrames = box.contentDocument.getElementById('frames');
       if (!phoneFrames || box.contentDocument.baseURI !== phoneOrigin + '/') throw new Error('the phone frames\' document has base ' + (box.contentDocument && box.contentDocument.baseURI));
       return phoneFrames;
@@ -378,10 +379,7 @@ body { margin: 0; font: 13px monospace; }
       const section = document.createElement('section');
       section.dataset.case = c.id;
       section.appendChild(built.frame);
-      const nextLoad = (frame) => new Promise((resolve) => {
-        frame.addEventListener('load', () => resolve(true), { once: true });
-        setTimeout(() => resolve(false), 3000);
-      });
+      const nextLoad = loads;
       let loaded = nextLoad(built.frame);
       (appOrigin !== origin && gen ? await phoneBox() : document.getElementById('frames')).appendChild(section);
       watchViolations(built.frame, blocked);
@@ -452,6 +450,17 @@ body { margin: 0; font: 13px monospace; }
       .map(([k, name]) => ({ r, k, name, frame: r[k], win: r[k].contentWindow, doc: r[k].contentDocument })));
     if (phase('mail')) out.textContent = 'pending: the mail frames\' keys and folds';
     await sleep(400); // images, ResizeObserver sizing
+    // What the checks below read of a frame that comes after its load: the
+    // violations its policy reports, and its size, a ResizeObserver's (a
+    // rendering step's) in WebKit. check() names whichever never came.
+    const settled = (r) => {
+      const doc = r.frame.contentDocument;
+      if (r.c.control) return true;
+      if (!doc || !(r.frame.getBoundingClientRect().height > 0)) return false;
+      if (frameListeners && (r.c.blocked || []).some((want) => ![...r.blocked].some((b) => b.includes(want)))) return false;
+      return !r.c.fits || !misfits(Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(doc)).length;
+    };
+    for (const r of runs) await waitFor(() => settled(r));
 
     for (const r of runs) {
       if (r.c.synthetic === 'keys' && r.frame.contentDocument) {
@@ -511,7 +520,9 @@ body { margin: 0; font: 13px monospace; }
     for (const r of clicks) {
       out.textContent = 'pending: ' + r.c.id + ' (its popup\'s report)';
       const key = 'pneu-opener:' + r.c.id;
-      for (let i = 0; i < 60 && localStorage.getItem(key) === null; i++) await sleep(50);
+      await waitFor(() => localStorage.getItem(key) !== null);
+      // The control's popup navigates the frame, which must be seen.
+      if (r.c.control) await waitFor(() => snapshot(r) !== 'about:srcdoc');
       await sleep(100); // a tabnabbing navigation lands after the report
       const got = localStorage.getItem(key);
       r.popup = got === null ? null : JSON.parse(got);
@@ -598,9 +609,16 @@ body { margin: 0; font: 13px monospace; }
     const header = article.querySelector(':scope > header'), from = header.querySelector('.from');
     const statusEl = D.getElementById('status');
     const ident = { account: 'p', msgid: 'm%40hostile.test', article, root: pane };
-    // Rendering steps (scroll events, sizing); under the harness's virtual
-    // time a timer stands in for a frame that never comes.
-    const frames = (n) => new Promise((r) => { const step = () => (n-- > 0 ? Promise.race([new Promise((f) => W.requestAnimationFrame(f)), sleep(40)]).then(step) : r()); step(); });
+    // Rendering steps (scroll events, sizing), each waited for in WebKit;
+    // under Chromium's virtual time a timer stands in for a frame that
+    // never comes.
+    const step = async () => {
+      let drew = false;
+      W.requestAnimationFrame(() => { drew = true; });
+      if (engine !== 'webkit') await Promise.race([new Promise((f) => W.requestAnimationFrame(f)), sleep(40)]);
+      else if (!await waitFor(() => drew)) throw new Error('no rendering step within ' + CEILING_MS / 1000 + 's');
+    };
+    const frames = async (n) => { while (n-- > 0) await step(); };
     const within = (r, b) => r.left >= b.left - 0.5 && r.top >= b.top - 0.5 && r.right <= b.right + 0.5 && r.bottom <= b.bottom + 0.5;
     const box = (r) => [r.left, r.top, r.right, r.bottom].map(Math.round).join(',');
     const key = (k, extra) => Object.assign({ key: k, code: k, preventDefault() { this.prevented = true; }, stopPropagation() {} }, extra);
@@ -626,9 +644,9 @@ body { margin: 0; font: 13px monospace; }
     const scrollPane = async (y) => { pane.scrollTop = y; scrolled(pane); await frames(2); };
     const mail = async (html) => {
       const built = W.Pneu.renderMailFrame(html, {}, origin, {});
-      const loaded = new Promise((r) => { built.frame.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+      const loaded = loads(built.frame);
       article.querySelector('.body').replaceChildren(built.frame);
-      await loaded;
+      if (!await loaded) throw new Error('the mail frame: ' + NO_LOAD);
       await frames(3); // sizing
       return built.frame;
     };
@@ -861,7 +879,7 @@ body { margin: 0; font: 13px monospace; }
           if (!btn) { fails.push(r.c.id + ': no image control on the held body'); return; }
           if (btn.textContent !== 'Load 1 image') fails.push(r.c.id + ': the control says ' + btn.textContent);
           btn.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
-          for (let i = 0; i < 60 && !policy().includes(imgSrc); i++) await sleep(50);
+          await waitFor(() => policy().includes(imgSrc));
           if (!policy().includes(imgSrc) || /https:/.test(policy())) { fails.push(r.c.id + ': the control did not repaint: ' + policy()); return; }
           // The repaint's mapped images, each arrived, before the page
           // goes: run.sh counts this generation's requests, and a page
@@ -870,7 +888,7 @@ body { margin: 0; font: 13px monospace; }
           // sent one of the four).
           const mapped = () => [...fr.contentDocument.querySelectorAll('img')].filter((i) => (i.currentSrc || i.src).startsWith(imgSrc));
           const arrived = () => fr.contentDocument.readyState === 'complete' && mapped().every((i) => i.complete);
-          for (const end = performance.now() + 10000; performance.now() < end && !arrived();) await sleep(50);
+          await waitFor(arrived);
           const got = mapped().map((i) => i.complete && i.naturalWidth > 0);
           if (!arrived() || !got.length || got.includes(false)) fails.push(r.c.id + ': the repaint loaded ' + got.filter(Boolean).length + ' of its ' + got.length + ' mapped images');
           const posts = P.W.__fetches.filter((f) => f.method === 'POST');
@@ -1073,9 +1091,9 @@ body { margin: 0; font: 13px monospace; }
           else if (how === 'resize') W.dispatchEvent(new W.Event('resize'));
           else if (how === 'frame-replaced') {
             // A new document in the same frame, with no cancelFor.
-            const loaded = new Promise((r) => { frame.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+            const loaded = loads(frame);
             W.Pneu.renderMailFrame(html, {}, origin, { frame });
-            await loaded;
+            if (!await loaded) throw new Error('the replaced frame: ' + NO_LOAD);
           } else if (how === 'enter') { type(labels()[0].textContent); A.pendingKey(key('Enter')); }
           else if (how === 'yield') A.yieldStatus();
           await frames(2);
@@ -1128,9 +1146,9 @@ body { margin: 0; font: 13px monospace; }
       frame = await mail(r56.html);
       ({ g, c } = fresh());
       const again = c;
-      const loaded = new Promise((r) => { frame.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+      const loaded = loads(frame);
       W.Pneu.renderMailFrame(r56.html, {}, origin, { frame });
-      await loaded;
+      if (!await loaded) throw new Error('the redrawn frame: ' + NO_LOAD);
       got = o(again);
       if (got.check.ok || !/redrawn/.test(got.check.reason) || opens.length) fails.push('redrawn: ' + JSON.stringify(got.check));
       header.replaceChildren(from);
@@ -1396,9 +1414,9 @@ body { margin: 0; font: 13px monospace; }
       '</head><body><main class="thread"><article class="message"><header><span class="from">Sender</span></header>' +
       '<div class="body" data-kind="html"></div></article><div class="filler"></div></main>' +
       '<footer id="keybar"><div id="status"></div></footer></body></html>';
-    const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+    const loaded = loads(f);
     document.body.appendChild(f);
-    await loaded;
+    if (!await loaded) throw new Error('the app document: ' + NO_LOAD);
     return f;
   }
 
@@ -1722,7 +1740,10 @@ body { margin: 0; font: 13px monospace; }
     const T2 = await threadPage(pageHTML, 'narrow', { '/body/personal/h2@hostile.test': { html, cids: {} } }, { throwOnce: true, noChip: true });
     try {
       if (T2.error) throw new Error(T2.error);
-      await sleep(300);
+      await watch(tfails, 'forced throw with the body rendered', () => {
+        const b = T2.D.querySelector('article.message[data-msgid="h2@hostile.test"] .body[data-kind=html]');
+        return T2.W.__threw === 1 && b && b.dataset.state === 'done';
+      }, 300);
       const { W, D } = T2;
       const article = D.querySelector('article.message[data-msgid="h2@hostile.test"]');
       const div = article.querySelector('.body[data-kind=html]');
@@ -2621,7 +2642,7 @@ body { margin: 0; font: 13px monospace; }
       if (h1Flagged()) throw new Error('h1 flagged before the write');
       W.__pages = { [url]: flaggedHTML };
       view(2, other, named);
-      await sleep(400);
+      await watch(fails, 'refetch naming the thread', () => refetches() >= 1 && h1Flagged(), 400);
       delete W.__pages;
       const pane = D.querySelector('main.thread');
       if (refetches() !== 1) fails.push('refetches after a view naming the thread: ' + refetches());
@@ -2637,7 +2658,8 @@ body { margin: 0; font: 13px monospace; }
       // This window's own write, applied from its answer: skipped. The
       // write carried the window id.
       press(pane, 's');
-      await sleep(200);
+      // Applied: its undo entry is kept once its answer is.
+      await watch(fails, 'answered star', () => (W.sessionStorage.getItem('pneu:undo') || '').includes('ab12'), 200);
       const post = W.__fetches.find((f) => f.url === '/tag');
       const wid = post && post.headers['X-Pneu-Window'];
       if (!/^[0-9a-f]{32}$/.test(wid || '')) fails.push('POST /tag without a window id: ' + wid);
@@ -2646,7 +2668,7 @@ body { margin: 0; font: 13px monospace; }
       if (refetches() !== 1) fails.push('refetched for its own applied write');
       // Its own id on a write it never applied: reconciled.
       view(8, wid, named);
-      await sleep(400);
+      await watch(fails, 'refetch for an unapplied write', () => refetches() >= 2, 400);
       if (refetches() !== 2) fails.push('own id, unapplied write: refetches ' + refetches());
 
       // In the middle of something (a dialog): marked, then refetched once
@@ -2655,13 +2677,13 @@ body { margin: 0; font: 13px monospace; }
       const help = D.getElementById('keys');
       if (!help || !help.open) throw new Error('? opened no dialog');
       view(9, other, named);
-      await sleep(200);
+      await watch(fails, 'mark under the dialog', () => 'changed' in D.querySelector('main.thread').dataset, 200);
       if (refetches() !== 2) fails.push('refetched under an open dialog');
       if (!('changed' in D.querySelector('main.thread').dataset)) fails.push('not marked changed elsewhere');
       const status = D.getElementById('status').textContent;
       if (!status.startsWith('changed elsewhere · z undoes yours anyway')) fails.push('undo toast: ' + status);
       help.close();
-      await sleep(1500);
+      await watch(fails, 'refetch once the dialog closed', () => refetches() >= 3 && !('changed' in D.querySelector('main.thread').dataset), 1500);
       if (refetches() !== 3) fails.push('no refetch once the dialog closed: ' + refetches());
       if ('changed' in D.querySelector('main.thread').dataset) fails.push('still marked after the refetch');
       if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
@@ -2883,7 +2905,7 @@ body { margin: 0; font: 13px monospace; }
         const article = D.querySelector('article.message[data-msgid="h2@hostile.test"]');
         const fr = article.querySelector('iframe.mail');
         const loaded = (alt) => { const i = fr.contentDocument.querySelector('img[alt=' + alt + ']'); return !!(i && i.complete && i.naturalWidth > 0); };
-        for (let i = 0; i < 40 && !hold && !loaded('remote'); i++) await sleep(50);
+        if (!hold) await waitFor(() => loaded('remote'));
         const meta = fr.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
         const csp = meta ? meta.getAttribute('content') : '';
         const dirs = {};
@@ -2906,10 +2928,7 @@ body { margin: 0; font: 13px monospace; }
           let vf = null;
           const shown = () => vf && vf.contentDocument && vf.contentDocument.querySelector('.canary') &&
             vf.contentDocument.querySelector('.canary').textContent.includes('viewer ' + kind) && D.querySelector('dialog#viewer button.remote-images');
-          for (let i = 0; i < 100 && !shown(); i++) {
-            await sleep(50);
-            vf = D.querySelector('dialog#viewer iframe');
-          }
+          await waitFor(() => { vf = D.querySelector('dialog#viewer iframe'); return shown(); });
           if (!shown()) { fails.push('the viewer showed no ' + kind + ' frame with its control'); continue; }
           const vmeta = vf.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
           const vcsp = vmeta ? vmeta.getAttribute('content') : '';
@@ -2966,10 +2985,7 @@ body { margin: 0; font: 13px monospace; }
           // paints, so a frame painted without one has none).
           const shown = () => vf && vf.contentDocument && vf.contentDocument.querySelector('.canary') &&
             vf.contentDocument.querySelector('.canary').textContent === 'viewer prefix ' + k && (!valid || D.querySelector('dialog#viewer button.remote-images'));
-          for (let i = 0; i < 100 && !shown(); i++) {
-            await sleep(50);
-            vf = D.querySelector('dialog#viewer iframe');
-          }
+          await waitFor(() => { vf = D.querySelector('dialog#viewer iframe'); return shown(); });
           if (!shown()) { fails.push(href + ': the viewer showed no frame' + (valid ? ' with its control' : '')); continue; }
           const meta = vf.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
           const csp = meta ? meta.getAttribute('content') : '';
@@ -3047,7 +3063,7 @@ body { margin: 0; font: 13px monospace; }
           control: (root) => { const b = (root || art).querySelector('button.remote-images'); return b ? b.textContent : null; },
           // Waits for until(), then a while longer for anything further.
           settle: async (until) => {
-            for (let i = 0; i < 80 && until && !until(); i++) await sleep(50);
+            if (until) await waitFor(until);
             await sleep(300);
           },
           click: (el) => el.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })),
@@ -3246,7 +3262,7 @@ body { margin: 0; font: 13px monospace; }
         if (!T.loaded('n39')) fails.push('the second batch\'s image did not load');
         if (T.control() !== 'Load 38 images') { fails.push('the control after says ' + T.control()); return; }
         T.click(T.art.querySelector('button.remote-images'));
-        await T.settle(() => T.posts().length >= 3);
+        await T.settle(() => T.posts().length >= 4);
         const again = T.posts().slice(2).flatMap((x) => x.body.urls);
         if (JSON.stringify(again) !== JSON.stringify(many.slice(1, 39))) fails.push('asked again for ' + again.length + ', the final one ' + again.includes(many[0]));
       });
@@ -5412,14 +5428,11 @@ body { margin: 0; font: 13px monospace; }
       const shim = '<script>(' + pageShim.toString() + ')(' + JSON.stringify(bodies).replace(/</g, '\\u003c') + ', ' + JSON.stringify(options || {}).replace(/</g, '\\u003c') + ')<\/script>';
       f.srcdoc = html.replace('<head>', '<head>' + shim);
     }
-    const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+    const loaded = loads(f);
     document.body.appendChild(f);
-    await loaded;
+    if (!await loaded) return { frame: f, error: 'the phone page: ' + NO_LOAD };
     const W = f.contentWindow, D = f.contentDocument;
-    for (let i = 0; i < 100; i++) {
-      if (W.Pneu && W.Pneu.keys && W.Pneu.touch && D.querySelector('main')) return { frame: f, W, D };
-      await sleep(50);
-    }
+    if (await waitFor(() => W.Pneu && W.Pneu.keys && W.Pneu.touch && D.querySelector('main'))) return { frame: f, W, D };
     return { frame: f, W, D, error: 'the phone page never ran its scripts' + (W.__errors ? ': ' + W.__errors.join(' | ') : '') };
   }
 
@@ -5432,18 +5445,19 @@ body { margin: 0; font: 13px monospace; }
     const shim = '<script>(' + pageShim.toString() + ')(' + JSON.stringify(bodies).replace(/</g, '\\u003c') + ', ' + JSON.stringify(options || {}).replace(/</g, '\\u003c') + ')<\/script>';
     if (!html.includes('<head>')) return { frame: f, error: 'app-thread.html has no <head>' };
     f.srcdoc = html.replace('<head>', '<head>' + shim);
-    const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 3000); });
+    const loaded = loads(f);
     document.body.appendChild(f);
-    await loaded;
+    if (!await loaded) return { frame: f, error: 'the thread page: ' + NO_LOAD };
     const W = f.contentWindow, D = f.contentDocument;
-    for (let i = 0; i < 100; i++) {
+    const rendered = () => {
       const a = D.querySelector('article.message[data-msgid="h2@hostile.test"]');
       const fr = a && a.querySelector('iframe.mail');
       if (fr && fr.contentDocument && fr.contentDocument.readyState === 'complete' && (a.querySelector('.cta') || (options && options.noChip)) && fr.getBoundingClientRect().height > 100) {
-        return { frame: f, W, D };
+        return true;
       }
-      await sleep(50);
-    }
+      return false;
+    };
+    if (await waitFor(rendered)) return { frame: f, W, D };
     return { frame: f, W, D, error: 'the HTML body or its chip never rendered' + (W.__errors ? ': ' + W.__errors.join(' | ') : '') };
   }
 
@@ -5619,6 +5633,18 @@ body { margin: 0; font: 13px monospace; }
       }
       return Promise.resolve(new Response('not in the harness', { status: 404 }));
     };
+  }
+
+  // misfits is what is wrong with a frame's size for its content, border
+  // and margin included: clipped under overflow-y:hidden, or taller than
+  // it needs. body's 8px bottom margin is the only slack expected under
+  // the last line.
+  function misfits(root) {
+    const wrong = [], last = Element.prototype.querySelector.call(root, '.last');
+    if (root.scrollHeight > root.clientHeight) wrong.push('clipped: ' + root.scrollHeight + ' > ' + root.clientHeight);
+    if (!last || last.getBoundingClientRect().bottom > root.clientHeight) wrong.push('last line clipped');
+    if (last && root.clientHeight - last.getBoundingClientRect().bottom > 12) wrong.push('frame taller than content');
+    return wrong;
   }
 
   function snapshot(r) {
@@ -5832,13 +5858,7 @@ body { margin: 0; font: 13px monospace; }
     }
     // Sized to the content, border and margin included: nothing clipped
     // under overflow-y:hidden, and the frame no taller than it needs.
-    if (c.fits) {
-      if (root.scrollHeight > root.clientHeight) fails.push('clipped: ' + root.scrollHeight + ' > ' + root.clientHeight);
-      const last = q('.last');
-      if (!last || last.getBoundingClientRect().bottom > root.clientHeight) fails.push('last line clipped');
-      // body's 8px bottom margin is the only slack expected under the last line.
-      if (last && root.clientHeight - last.getBoundingClientRect().bottom > 12) fails.push('frame taller than content');
-    }
+    if (c.fits) fails.push(...misfits(root));
     if (c.synthetic === 'keys' && !frameListeners) skips.push('key forwarding: ' + noListeners);
     else if (c.synthetic === 'keys' && r.keys.join() !== 'j') fails.push('keydown not forwarded: ' + r.keys.join());
     // JSON-LD (46–53): how many ld+json blocks the sanitize hook captured,

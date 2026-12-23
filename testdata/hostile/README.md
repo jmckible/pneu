@@ -670,6 +670,17 @@ every request any load made. The ledger run.sh records each browser's exit in mu
 exist at the verdict, and each of Chromium's two loads must leave a net log of its
 own, neither standing in for the other.
 
+What a check says must have happened is waited for as a state (`until`), 10 real
+seconds at most, and then fails the check by name ("no POST /tag within 10s"); a
+sleep in its place would be a bet on how late a loaded machine's page is. A check
+that something did not happen has a watch window, a sleep of fixed length, and
+where both are asked (one POST, and no second) the window runs in full from the
+state (`watch`). A new check waits the same way: never a longer sleep, never a
+shorter window. Chromium's virtual clock doesn't run on while a page has work to
+do, so machine load can't make a sleep there too short, and `until` and `watch`
+sleep first there: each look is one more timer, and one timer may step that clock
+a minute.
+
 The mail frames' window. Before the split, the hostile frames stayed in the page
 for the whole six-minute load, so a request or `top.__pwned` a message managed
 only minutes in was still seen; the mail load alone ends in about two. The window
