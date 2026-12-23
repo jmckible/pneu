@@ -51,7 +51,28 @@ if [[ -n $slow ]] && ! command -v jq >/dev/null; then
 fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/pneu-test.XXXXXX")
-trap 'rm -rf "$out"' EXIT
+# mark is in the environment of all a run starts (marked), and running is
+# set while there may be any of it: a runner that ends early stops it.
+mark=$$.$SECONDS.$RANDOM running=
+ended() {
+	trap '' INT TERM HUP
+	[[ -z $running ]] || stop_marked "stopped, with the run:" >&2
+	rm -rf "$out"
+}
+trap ended EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# marked runs a command with the run's mark, its stdout to file $1 and its
+# stderr to $2 (they may be one). In the background and waited for, since
+# bash runs a trap only once a foreground command has ended; and told its
+# files, since a redirection of marked itself would hold for the trap too.
+marked() {
+	: >"$1" >"$2"
+	PNEU_TEST_RUN=$mark "${@:3}" >>"$1" 2>>"$2" &
+	wait $!
+}
 
 jsfiles=(web/*.test.js shell/*.test.js)
 flags=(-count=1) mode=full
@@ -78,11 +99,11 @@ fi
 # Building and vetting report on stderr or as events of their own.
 go_test() {
 	if [[ -z $slow ]]; then
-		PNEU_TEST_RUN=$mark go test "${flags[@]}" "${pkgs[@]}" >"$out/go" 2>&1
+		marked "$out/go" "$out/go" go test "${flags[@]}" "${pkgs[@]}"
 		return
 	fi
 	local status=0
-	PNEU_TEST_RUN=$mark go test -json "${flags[@]}" "${pkgs[@]}" >"$out/go.json" 2>"$out/go" || status=$?
+	marked "$out/go.json" "$out/go" go test -json "${flags[@]}" "${pkgs[@]}" || status=$?
 	jq -Rrj '. as $line | (fromjson? // {Output: ($line + "\n")}) | .Output // empty' "$out/go.json" >"$out/go.all"
 	jq -Rnrj '
 		[inputs | . as $line | (fromjson? // {Output: ($line + "\n")})] as $events
@@ -138,31 +159,104 @@ seeds() {
 		/^FAIL\t/ && seed != "" { print "shuffled: " $2 " -shuffle=" seed; seed = "" }' "$out/go"
 }
 
+# carries says whether process $1 has the run's mark, $2, in its
+# environment: that entry whole, compared as a string. One that can't be
+# read doesn't: it is a zombie, or gone, or a program that hides its own,
+# which nothing here is.
+carries() {
+	local env entry
+	{ mapfile -d '' -t env <"/proc/$1/environ"; } 2>/dev/null || return 1
+	[[ "${env[*]}" == *"PNEU_TEST_RUN=$2"* ]] || return 1
+	for entry in "${env[@]}"; do [[ $entry == "PNEU_TEST_RUN=$2" ]] && return 0; done
+	return 1
+}
+
+# scan sets found to the pids that carry the mark. The shell that looks
+# carries it too and must find itself: a look that doesn't has failed, and
+# has not found nothing.
+scan() {
+	local said self p
+	found=()
+	said=$(PNEU_TEST_RUN=$mark bash -c "$(declare -f carries)"'
+		echo $$
+		for d in /proc/[0-9]*; do carries "${d#/proc/}" "$PNEU_TEST_RUN" && echo "${d#/proc/}"; done
+		echo end' 2>/dev/null)
+	mapfile -t said <<<"$said"
+	self=${said[0]}
+	[[ -n $self && ${said[-1]} == end && " ${said[*]:1} " == *" $self "* ]] || return 1
+	for p in "${said[@]:1}"; do [[ $p == "$self" || $p == end ]] || found+=("$p"); done
+}
+
+# none looks up to $1 times, $2 seconds apart, for a process with the
+# mark, and is true once two looks in a row find none: one may miss a
+# child started after /proc was listed, by a parent gone before it was
+# read. False with found set, or, a look having failed, with found empty.
+none() {
+	local looks=$1 empty=
+	while :; do
+		scan || { found=(); return 1; }
+		if ((${#found[@]} == 0)); then
+			[[ -z $empty ]] || return 0
+			empty=1
+			((looks--))
+			continue
+		fi
+		empty=
+		((--looks > 0)) || return 1
+		sleep "$2"
+	done
+}
+
+# stop_marked stops what carries the mark and names each it stops, under
+# the heading $1: TERM first, and KILL for what is left a second later. A
+# pid may be another process's by the time it is signalled, so each is
+# looked at again right before; and one told to end may start another
+# first, so each round looks for all of them anew. named counts them.
+# False, saying so, if any is left or the looking failed.
+stop_marked() {
+	local sig round p name
+	local -A told=()
+	named=0
+	for sig in TERM KILL; do
+		for ((round = 0; round < 10; round++)); do
+			none 1 0 && return 0
+			((${#found[@]})) || { echo "the look for processes left running failed"; return 1; }
+			for p in "${found[@]}"; do
+				[[ -n ${told[$sig.$p]-} ]] && continue
+				name=$({ tr '\0' ' ' <"/proc/$p/cmdline" | cut -c1-200; } 2>/dev/null)
+				carries "$p" "$mark" && kill "-$sig" "$p" 2>/dev/null || continue
+				told[$sig.$p]=1
+				[[ -n ${told[$p]-} ]] && continue
+				told[$p]=1
+				((named++)) || echo "$1"
+				echo "  $p $name"
+				echo "left running: ${name:0:120}" >>"$out/failed"
+			done
+			sleep 0.1
+		done
+	done
+	none 1 0 && return 0
+	echo "still running after a KILL: ${found[*]:-(the look for them failed)}"
+	return 1
+}
+
 # survivors fails a run that left a process behind: whatever still has
-# the run's mark in its environment once go test and node have ended (all
-# they started has it, but a child given an environment of its own, and
-# what ran in a pid namespace that has gone). A stand-in that outlives its
+# the run's mark ten seconds after go test and node have ended (all they
+# started has it, but a child given an environment of its own, and what
+# ran in a pid namespace that has gone). A stand-in that outlives its
 # test fails no assertion and costs the machine from then on: 545 of one
 # test's, each forking a sleep twenty times a second, once went unseen for
-# a night. What is left is named, counted as a failure, and stopped, being
-# this run's by its mark.
+# a night. What is left is named, counted as a failure, and stopped.
 survivors() {
-	local pids=() p tries
-	for ((tries = 0; tries < 40; tries++)); do
-		mapfile -t pids < <(grep -lszx "PNEU_TEST_RUN=$mark" /proc/[0-9]*/environ | cut -d/ -f3)
-		((${#pids[@]})) || return 0
-		sleep 0.25
-	done
-	echo "left running:"
-	for p in "${pids[@]}"; do
-		[[ -r /proc/$p/cmdline ]] || continue
-		printf '  %s %s\n' "$p" "$(tr '\0' ' ' <"/proc/$p/cmdline" | cut -c1-200)"
-		echo "left running: $(tr '\0' ' ' <"/proc/$p/cmdline" | cut -c1-120)" >>"$out/failed"
-	done
-	kill "${pids[@]}" 2>/dev/null
-	sleep 1
-	kill -9 "${pids[@]}" 2>/dev/null
-	return 1
+	none 40 0.25 && return 0
+	if ((${#found[@]} == 0)); then
+		echo "the look for processes left running failed"
+		echo "left running: not known, the look failed" >>"$out/failed"
+		stop_marked "left running:"
+		return 1
+	fi
+	# One that ended by itself since the last look was none.
+	stop_marked "left running:" && ((named == 0))
 }
 
 # suite runs the selection once: its report on stdout, the failing tests'
@@ -170,7 +264,7 @@ survivors() {
 # halves' reports.
 suite() {
 	local status=0 jspid= start
-	mark=$$.$SECONDS.$RANDOM
+	mark=$$.$SECONDS.$RANDOM running=1
 	: >"$out/failed"
 	if [[ -n $js ]]; then
 		PNEU_TEST_RUN=$mark node --test --test-reporter=dot "${jsfiles[@]}" >"$out/js" 2>&1 &
@@ -203,6 +297,7 @@ suite() {
 		fi
 	fi
 	survivors || status=1
+	running=
 	return $status
 }
 
@@ -212,7 +307,7 @@ suite() {
 checks() {
 	local status=0
 	[[ -n $go && -n $full && ${#args[@]} -eq 0 ]] || return 0
-	if go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... >"$out/vuln" 2>&1; then
+	if marked "$out/vuln" "$out/vuln" go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...; then
 		echo "vuln: ok"
 	else
 		status=1
@@ -223,7 +318,7 @@ checks() {
 	# latest release of each. A file that doesn't match its record fails;
 	# a newer release on npm is said, not failed, so CI doesn't go red on
 	# a release no commit made.
-	scripts/vendorcheck >"$out/vendor" 2>&1
+	marked "$out/vendor" "$out/vendor" scripts/vendorcheck
 	case $? in
 	0) echo "vendor: ok" ;;
 	2)
@@ -256,7 +351,7 @@ if [[ -z $repeat ]]; then
 	exit $status
 fi
 
-status=0 red=
+status=0 red= running=1
 checks || status=1 red="checks: FAIL (above)"
 times=()
 for ((i = 1; i <= repeat; i++)); do
