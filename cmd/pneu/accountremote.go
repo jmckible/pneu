@@ -36,13 +36,27 @@ type remoteEnv struct {
 	open   func(string) error // the consent URL's opener (openURL)
 	stdout io.Writer
 	stderr io.Writer
+	// The session's bounds (lingerWait, relayStartWait and consentWait),
+	// and time.AfterFunc, whose stop it returns: every timer run has.
+	linger, relayStart, consent time.Duration
+	afterFunc                   func(time.Duration, func()) (stop func() bool)
 }
 
 // newRemoteEnv builds the real one; a variable so tests can replace it.
 var newRemoteEnv = func(target string) *remoteEnv {
 	return &remoteEnv{target: target, ssh: "ssh",
 		listen: func() ([]net.Listener, error) { return listenRelay(gmi.AuthPort) },
-		open:   openURL, stdout: os.Stdout, stderr: os.Stderr}
+		open:   openURL, stdout: os.Stdout, stderr: os.Stderr,
+		linger: lingerWait, relayStart: relayStartWait, consent: consentWait,
+		afterFunc: realAfterFunc}
+}
+
+func realAfterFunc(d time.Duration, f func()) (stop func() bool) { return time.AfterFunc(d, f).Stop }
+
+// timer is a channel closed once d has passed, unless stop comes first.
+func (e *remoteEnv) timer(d time.Duration) (c <-chan struct{}, stop func() bool) {
+	up := make(chan struct{})
+	return up, e.afterFunc(d, func() { close(up) })
 }
 
 // argv is ssh's arguments for verb: the fixed options, "--", the target as
@@ -130,7 +144,7 @@ func (e *remoteEnv) run(verb remote.Verb, req any) error {
 	finished := make(chan struct{})
 	relayed := make(chan struct{})
 	// A closing event ends the session's use (Z2): the relay goes and
-	// stdin closes at once, and ssh gets lingerWait to finish before it's
+	// stdin closes at once, and ssh gets e.linger to finish before it's
 	// killed.
 	terminal := make(chan struct{})
 	var termOnce sync.Once
@@ -141,7 +155,7 @@ func (e *remoteEnv) run(verb remote.Verb, req any) error {
 			if rl != nil {
 				rl.close()
 			}
-			time.AfterFunc(lingerWait, func() {
+			e.afterFunc(e.linger, func() {
 				select {
 				case <-finished:
 				default:
@@ -156,16 +170,16 @@ func (e *remoteEnv) run(verb remote.Verb, req any) error {
 		stdin.Close()
 		close(relayed)
 	} else {
-		// The relay waits relayStartWait for the consent URL, then
-		// consentWait from that URL for Google's answer; stdin stays open
+		// The relay waits e.relayStart for the consent URL, then
+		// e.consent from that URL for Google's answer; stdin stays open
 		// for the callback until then. Running out ends the session.
 		go func() {
 			defer close(relayed)
 			defer stdin.Close()
 			defer rl.close()
-			start := time.NewTimer(relayStartWait)
-			defer start.Stop()
-			var consent <-chan time.Time
+			start, stopStart := e.timer(e.relayStart)
+			defer stopStart()
+			var consent <-chan struct{}
 			armed := rl.armed
 			abort := func(why string) {
 				expired.Store(why)
@@ -174,16 +188,16 @@ func (e *remoteEnv) run(verb remote.Verb, req any) error {
 			for {
 				select {
 				case <-armed:
-					start.Stop()
-					armed = nil
-					t := time.NewTimer(consentWait)
-					defer t.Stop()
-					consent = t.C
-				case <-start.C:
-					abort(fmt.Sprintf("%s sent no consent URL within %v; stopped", server, relayStartWait))
+					stopStart()
+					start, armed = nil, nil // a start that ran out as the URL came is over
+					c, stop := e.timer(e.consent)
+					defer stop()
+					consent = c
+				case <-start:
+					abort(fmt.Sprintf("%s sent no consent URL within %v; stopped", server, e.relayStart))
 					return
 				case <-consent:
-					abort(fmt.Sprintf("Google's answer didn't come within %v of the consent screen; stopped", consentWait))
+					abort(fmt.Sprintf("Google's answer didn't come within %v of the consent screen; stopped", e.consent))
 					return
 				case q := <-rl.got:
 					rl.close()
@@ -242,7 +256,7 @@ func (e *remoteEnv) run(verb remote.Verb, req any) error {
 // The client's bounds on a session (Z2): how long ssh may run on after
 // the closing event, and how long the relay waits for the consent URL
 // before its own consentWait starts.
-var (
+const (
 	lingerWait     = 5 * time.Second
 	relayStartWait = 3 * time.Minute
 )

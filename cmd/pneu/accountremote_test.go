@@ -129,7 +129,9 @@ func newTestRemote(t *testing.T, f acctSSH, target string) *testRemote {
 			}
 			return nil
 		},
-		stdout: &r.out, stderr: &r.errb}
+		stdout: &r.out, stderr: &r.errb,
+		linger: lingerWait, relayStart: relayStartWait, consent: consentWait,
+		afterFunc: realAfterFunc}
 	return r
 }
 
@@ -652,12 +654,10 @@ func relayClosed(port int) bool {
 // stdin closed), and a server that keeps its stdout open after it is cut
 // off after lingerWait.
 func TestRemoteResultEndsSession(t *testing.T) {
-	oldL := lingerWait
-	lingerWait = time.Second
-	t.Cleanup(func() { lingerWait = oldL })
 	evs := lines(remote.Event{Kind: remote.Consent, URL: consentURL}, remote.Event{Kind: remote.Result})
 	f := scriptSSH(t, "auth", "server", "printf '%s' '"+evs+"'\nexec sleep 30")
 	r := newTestRemote(t, f, "server")
+	r.linger = time.Second
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() { done <- r.run(remote.Auth, remote.AuthRequest{Name: "work", ConsentOpen: remote.ConsentPrint}) }()
@@ -684,21 +684,18 @@ func TestRemoteResultEndsSession(t *testing.T) {
 // Z2: no consent URL within relayStartWait ends it; the consent wait runs
 // from the URL's arrival, not from the start.
 func TestRemoteRelayTimers(t *testing.T) {
-	oldS, oldC := relayStartWait, consentWait
-	t.Cleanup(func() { relayStartWait, consentWait = oldS, oldC })
-
-	relayStartWait, consentWait = 300*time.Millisecond, time.Minute
 	f := scriptSSH(t, "auth", "server", "exec sleep 30")
 	r := newTestRemote(t, f, "server")
+	r.relayStart = 300 * time.Millisecond
 	start := time.Now()
 	err := r.run(remote.Auth, remote.AuthRequest{Name: "work", ConsentOpen: remote.ConsentPrint})
 	if err == nil || !strings.Contains(err.Error(), "sent no consent URL within") || time.Since(start) > 3*time.Second || !relayClosed(r.port) {
 		t.Errorf("startup bound: %v after %v", err, time.Since(start))
 	}
 
-	relayStartWait, consentWait = time.Second, 1500*time.Millisecond
 	f = scriptSSH(t, "auth", "server", "sleep 0.8\nprintf '%s' '"+lines(remote.Event{Kind: remote.Consent, URL: consentURL})+"'\nexec sleep 30")
 	r = newTestRemote(t, f, "server")
+	r.relayStart, r.consent = time.Second, 1500*time.Millisecond
 	start = time.Now()
 	err = r.run(remote.Auth, remote.AuthRequest{Name: "work", ConsentOpen: remote.ConsentPrint})
 	d := time.Since(start)
