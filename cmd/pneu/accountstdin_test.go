@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -424,6 +425,64 @@ func (g *urlGate) Write(b []byte) (int, error) {
 		}
 	}
 	return len(b), nil
+}
+
+// A consent URL that is announced but queued behind another event's write
+// hasn't begun to go out: a callback read then is refused.
+func TestConsentCallbackURLQueued(t *testing.T) {
+	got := fakeLieer(t, fakeConsentGmi(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	beat := &beatGate{writing: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(beat.release) })
+	o := &eventOut{w: beat, c: ctx, cancel: cancel, callback: make(chan url.Values, 1)}
+	go o.emit(remote.Event{Kind: remote.Waiting})
+	<-beat.writing // the heartbeat holds the output lock
+	ended := make(chan error, 1)
+	dir := t.TempDir()
+	go func() { ended <- o.consent(dir, "", nil, "auth", "-c", "x") }()
+	defer func() { cancel(); release(); <-ended }()
+	waitURLQueued(t)
+	o.readCallback(bufio.NewReader(bytes.NewReader(remote.CallbackLine(callbackQuery))))
+	release()
+	err := <-ended
+	ended <- err
+	if err == nil || !strings.Contains(err.Error(), "before the consent URL") {
+		t.Errorf("err = %v", err)
+	}
+	if uri, _ := got.request(); uri != "" {
+		t.Errorf("relayed %q", uri)
+	}
+}
+
+// beatGate holds the first heartbeat's write: it closes writing when that
+// write begins, and the write returns once release is closed.
+type beatGate struct{ writing, release chan struct{} }
+
+func (g *beatGate) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte(`"waiting"`)) {
+		close(g.writing)
+		<-g.release
+	}
+	return len(b), nil
+}
+
+// waitURLQueued returns once the goroutine reading gmi's output is parked
+// on a mutex: with the output lock held, that is the consent URL's event
+// waiting for it. The runtime's own account of its goroutines is the only
+// thing that says so.
+func waitURLQueued(t *testing.T) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			state, _, _ := strings.Cut(g, "\n")
+			if strings.Contains(state, "[sync.Mutex.Lock") && strings.Contains(g, "(*consentOpener).Write") {
+				return
+			}
+		}
+	}
+	t.Fatal("the consent URL never came to wait for the output lock")
 }
 
 // A callback that comes while the consent URL's write is in flight waits

@@ -2077,15 +2077,17 @@ and reauth from the UI on a client.
 - **The protocol's stdin.** The request is the first line (16 KiB). `add`
   and `status` then need the end of input. `auth`'s stays open for at
   most one more line, the callback, read by token (exactly `callback`,
-  then `ParseCallback` again on the server); the server takes it only once
-  it has sent the consent URL (one that comes while the URL's write is in
-  flight waits, and goes on only if the write succeeds; after a failed
-  write nothing does), and replays it as `GET /?<query rebuilt
+  then `ParseCallback` again on the server). The consent URL begins to go
+  out when its event holds the output lock, about to be written; queued
+  behind another event's write, it hasn't begun. The server looks as soon
+  as it has read the line. If the URL hasn't begun to go out, the callback
+  is refused. If it has, the callback waits for the URL's write, and goes
+  on only if that succeeds. The server replays it as `GET /?<query rebuilt
   from the parsed keys>` to `127.0.0.1:8080` (where lieer's AF_INET
   wsgiref server listens) with Host `localhost:8080`, no proxy, no
-  redirects, 10s. A line that isn't a callback, or one before the URL,
-  ends the consent and interrupts lieer. Stdin ending before a callback
-  means the client is gone.
+  redirects, 10s. A line that isn't a callback, or one refused as before
+  the URL, ends the consent and interrupts lieer. Stdin ending before a
+  callback means the client is gone.
 - **One consent-URL rule** (`gmi.ValidConsentURL`), used by a local
   consent's line (`gmi.ConsentURL`), the server's Reauth, and a client
   reading the event: https, host exactly `accounts.google.com` (by

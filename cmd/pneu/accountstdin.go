@@ -84,8 +84,14 @@ type eventOut struct {
 	// why one was refused.
 	callback chan url.Values
 	cbErr    error
-	// urlBegan: lieer's consent URL has begun to go out. early: the
-	// callback line had come before that; set before callback delivers it.
+	// The boundary between a callback that came before lieer's consent URL
+	// (refused) and one that waits for its write: the URL begins to go out
+	// when its emission holds mu, about to write, and urlBegan is set
+	// there. readCallback loads it as soon as it has read the callback's
+	// line, and early says it wasn't set yet (a line read just before the
+	// boundary and looked at just after counts as after); early is set
+	// before callback delivers the line. The reader can't take mu for this:
+	// the URL's own write holds it, and a callback during that is good.
 	urlBegan atomic.Bool
 	early    bool
 }
@@ -94,7 +100,11 @@ func (o *eventOut) ctx() context.Context { return o.c }
 
 // emit writes one event; past the stream's bounds it writes nothing more
 // (the client would refuse it).
-func (o *eventOut) emit(e remote.Event) error {
+func (o *eventOut) emit(e remote.Event) error { return o.emitFrom(e, nil) }
+
+// emitFrom is emit; began, if any, runs with mu held just before the
+// event's write, and not at all if nothing is to be written.
+func (o *eventOut) emitFrom(e remote.Event, began func()) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.failed {
@@ -107,6 +117,9 @@ func (o *eventOut) emit(e remote.Event) error {
 		return nil // keep room for the last word
 	}
 	o.n++
+	if began != nil {
+		began()
+	}
 	if _, err := o.w.Write(e.Line()); err != nil {
 		o.failed = true
 		o.cancel()
@@ -142,7 +155,7 @@ func (o *eventOut) fail(err error) {
 // The client's callback is replayed to lieer once the URL's write has
 // succeeded. The client can answer before that write returns, so a callback
 // that comes during it waits for its outcome; one that came before it began
-// is refused. The wait's end, a client gone, or a callback refused
+// (urlBegan) is refused. The wait's end, a client gone, or a callback refused
 // interrupts lieer's whole process group.
 func (o *eventOut) consent(gmiDir, nmConfig string, env []string, args ...string) error {
 	bin, err := exec.LookPath("gmi")
@@ -158,8 +171,7 @@ func (o *eventOut) consent(gmiDir, nmConfig string, env []string, args ...string
 	w := &consentOpener{
 		lines: func(l string) { o.emit(remote.Event{Kind: remote.Progress, Text: l}) },
 		open: func(u string) error {
-			o.urlBegan.Store(true)
-			err := o.emit(remote.Event{Kind: remote.Consent, URL: u})
+			err := o.emitFrom(remote.Event{Kind: remote.Consent, URL: u}, func() { o.urlBegan.Store(true) })
 			wrote <- err
 			return err
 		},
