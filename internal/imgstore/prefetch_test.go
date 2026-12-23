@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/imgproxy"
@@ -130,31 +131,34 @@ func TestPrefetchBudgetStillLines(t *testing.T) {
 // Prefetch joins a POST's fetch in flight and waits for it, not three
 // seconds: one fetch, and the line once it has returned.
 func TestPrefetchCoalesces(t *testing.T) {
-	f := newFake()
-	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
-	u := "https://cdn.example.com/1.png"
-	gate := f.hold(u)
-	a := ask(page(u), u)
-	if ans := load(t, s, a); !ans.More {
-		t.Fatalf("%+v", ans)
-	}
-	done := make(chan error, 1)
-	go func() { done <- prefetch(t, s, a) }()
-	select {
-	case err := <-done:
-		t.Fatalf("returned with a fetch in flight: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	if recordedInFile(t, s, a.Gen) {
-		t.Error("a line with a fetch in flight")
-	}
-	close(gate)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if f.count(u) != 1 || !recordedInFile(t, s, a.Gen) || len(readIndexFile(t, s, a.Gen).urls) != 1 {
-		t.Errorf("fetched %d, ledger %q", f.count(u), ledgerText(t, s))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
+		u := "https://cdn.example.com/1.png"
+		gate := f.hold(u)
+		a := ask(page(u), u)
+		if ans := load(t, s, a); !ans.More {
+			t.Fatalf("%+v", ans)
+		}
+		done := make(chan error, 1)
+		go func() { done <- prefetch(t, s, a) }()
+		time.Sleep(time.Hour) // the bubble's: everything else waits
+		select {
+		case err := <-done:
+			t.Fatalf("returned with a fetch in flight: %v", err)
+		default:
+		}
+		if recordedInFile(t, s, a.Gen) {
+			t.Error("a line with a fetch in flight")
+		}
+		close(gate)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if f.count(u) != 1 || !recordedInFile(t, s, a.Gen) || len(readIndexFile(t, s, a.Gen).urls) != 1 {
+			t.Errorf("fetched %d, ledger %q", f.count(u), ledgerText(t, s))
+		}
+	})
 }
 
 // An eviction between the last fetch's return and Prefetch's finish
@@ -196,39 +200,36 @@ func TestPrefetchEvictedBeforeFinish(t *testing.T) {
 // A call whose index commit fails inside run is a storage failure: no
 // line, though the finish could commit.
 func TestPrefetchRunCommitFails(t *testing.T) {
-	f := newFake()
-	s := open(t, newDirs(t), f)
-	u := "https://cdn.example.com/1.png"
-	gate := f.hold(u)
-	a := ask(page(u), u)
-	dir := s.genDir(acct, a.Gen)
-	go func() {
-		for range 400 {
-			if _, err := os.Stat(filepath.Join(dir, indexName)); err == nil {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f)
+		u := "https://cdn.example.com/1.png"
+		gate := f.hold(u)
+		a := ask(page(u), u)
+		dir := s.genDir(acct, a.Gen)
+		go func() {
+			synctest.Wait() // the reservation is on disk, the fetch held
+			os.Remove(filepath.Join(dir, indexName))
+			os.Mkdir(filepath.Join(dir, indexName), 0o700)
+			close(gate)
+		}()
+		s.prefetched = func() { os.Remove(filepath.Join(dir, indexName)) }
+		if err := prefetch(t, s, a); !errors.Is(err, ErrStorage) {
+			t.Errorf("%v", err)
 		}
-		os.Remove(filepath.Join(dir, indexName))
-		os.Mkdir(filepath.Join(dir, indexName), 0o700)
-		close(gate)
-	}()
-	s.prefetched = func() { os.Remove(filepath.Join(dir, indexName)) }
-	if err := prefetch(t, s, a); !errors.Is(err, ErrStorage) {
-		t.Errorf("%v", err)
-	}
-	if recordedInFile(t, s, a.Gen) {
-		t.Error("a line after a storage failure")
-	}
-	// An image that couldn't be written is a storage failure too.
-	s.prefetched = nil
-	u2 := "https://cdn.example.com/2.png"
-	b := ask(page(u2), u2)
-	b.Gen = Gen("other@example.com", "body", []byte(b.Content))
-	os.MkdirAll(filepath.Join(s.genDir(acct, b.Gen), "0"), 0o700)
-	if err := prefetch(t, s, b); !errors.Is(err, ErrStorage) || recordedInFile(t, s, b.Gen) {
-		t.Errorf("an image's write failed: %v", err)
-	}
+		if recordedInFile(t, s, a.Gen) {
+			t.Error("a line after a storage failure")
+		}
+		// An image that couldn't be written is a storage failure too.
+		s.prefetched = nil
+		u2 := "https://cdn.example.com/2.png"
+		b := ask(page(u2), u2)
+		b.Gen = Gen("other@example.com", "body", []byte(b.Content))
+		os.MkdirAll(filepath.Join(s.genDir(acct, b.Gen), "0"), 0o700)
+		if err := prefetch(t, s, b); !errors.Is(err, ErrStorage) || recordedInFile(t, s, b.Gen) {
+			t.Errorf("an image's write failed: %v", err)
+		}
+	})
 }
 
 // The index is committed before the line: fail the commit, then the
@@ -277,29 +278,29 @@ func TestPrefetchIndexBeforeLine(t *testing.T) {
 
 // Shutdown before Prefetch finishes writes no line.
 func TestPrefetchStopped(t *testing.T) {
-	f := newFake()
-	ctx, stop := context.WithCancel(context.Background())
-	s := open(t, newDirs(t), f, func(o *Options) { o.Context = ctx })
-	u := "https://cdn.example.com/1.png"
-	f.hold(u)
-	a := ask(page(u), u)
-	go func() {
-		for f.count(u) == 0 {
-			time.Sleep(time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		ctx, stop := context.WithCancel(context.Background())
+		s := open(t, newDirs(t), f, func(o *Options) { o.Context = ctx })
+		u := "https://cdn.example.com/1.png"
+		f.hold(u)
+		a := ask(page(u), u)
+		go func() {
+			synctest.Wait() // the fetch is held
+			stop()
+		}()
+		if err := prefetch(t, s, a); !errors.Is(err, ErrStopped) || recordedInFile(t, s, a.Gen) {
+			t.Errorf("%v", err)
 		}
-		stop()
-	}()
-	if err := prefetch(t, s, a); !errors.Is(err, ErrStopped) || recordedInFile(t, s, a.Gen) {
-		t.Errorf("%v", err)
-	}
-	// The caller's context too.
-	b := ask(page(u), u)
-	b.Gen = Gen("other@example.com", "body", []byte(b.Content))
-	cctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := s.Prefetch(cctx, acct, b.Gen, b.Content, nil); !errors.Is(err, ErrStopped) || recordedInFile(t, s, b.Gen) {
-		t.Errorf("%v", err)
-	}
+		// The caller's context too.
+		b := ask(page(u), u)
+		b.Gen = Gen("other@example.com", "body", []byte(b.Content))
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := s.Prefetch(cctx, acct, b.Gen, b.Content, nil); !errors.Is(err, ErrStopped) || recordedInFile(t, s, b.Gen) {
+			t.Errorf("%v", err)
+		}
+	})
 }
 
 // A ledger append whose sync fails after its write is reread, not
@@ -480,12 +481,15 @@ func TestStateDuringReplacement(t *testing.T) {
 				t.Errorf("mid-replacement, the directory is there: %v", err)
 			}
 			go func() { got <- s.State(acct, a.Gen, false, after) }()
-			select {
-			case st := <-got:
-				early = true
-				t.Errorf("answered from inside a replacement: %s", st)
-			case <-time.After(100 * time.Millisecond):
-			}
+			poll(t, "State waiting for the lock", func() bool {
+				select {
+				case st := <-got:
+					early = true
+					t.Errorf("answered from inside a replacement: %s", st)
+				default:
+				}
+				return early || waitsForLock("State")
+			})
 		})
 	}
 	load(t, s, Ask{Account: acct, Gen: a.Gen, Content: a.Content})
@@ -577,32 +581,35 @@ func TestMarkSeenBadLedger(t *testing.T) {
 // reservation's commit fails with another call's fetch in flight, and
 // the error is answered only once that call has returned (D15).
 func TestPrefetchStartFailsWaits(t *testing.T) {
-	f := newFake()
-	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
-	u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
-	gate := f.hold(u1)
-	a := ask(page(u1, u2), u1)
-	if ans := load(t, s, a); !ans.More {
-		t.Fatalf("%+v", ans)
-	}
-	ix := filepath.Join(s.genDir(acct, a.Gen), indexName)
-	os.Remove(ix)
-	os.Mkdir(ix, 0o700)
-	done := make(chan error, 1)
-	go func() { done <- s.Prefetch(context.Background(), acct, a.Gen, a.Content, []string{u1, u2}) }()
-	select {
-	case err := <-done:
-		t.Fatalf("returned with a joined call in flight: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(gate)
-	if err := <-done; err == nil || recordedInFile(t, s, a.Gen) {
-		t.Errorf("%v, ledger %q", err, ledgerText(t, s))
-	}
-	if f.count(u2) != 0 {
-		t.Error("a fetch started without its reservation")
-	}
-	os.Remove(ix)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
+		u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
+		gate := f.hold(u1)
+		a := ask(page(u1, u2), u1)
+		if ans := load(t, s, a); !ans.More {
+			t.Fatalf("%+v", ans)
+		}
+		ix := filepath.Join(s.genDir(acct, a.Gen), indexName)
+		os.Remove(ix)
+		os.Mkdir(ix, 0o700)
+		done := make(chan error, 1)
+		go func() { done <- s.Prefetch(context.Background(), acct, a.Gen, a.Content, []string{u1, u2}) }()
+		time.Sleep(time.Hour) // the bubble's: everything else waits
+		select {
+		case err := <-done:
+			t.Fatalf("returned with a joined call in flight: %v", err)
+		default:
+		}
+		close(gate)
+		if err := <-done; err == nil || recordedInFile(t, s, a.Gen) {
+			t.Errorf("%v, ledger %q", err, ledgerText(t, s))
+		}
+		if f.count(u2) != 0 {
+			t.Error("a fetch started without its reservation")
+		}
+		os.Remove(ix)
+	})
 }
 
 // syncs records each directory synced, in order, from here on; fail, if

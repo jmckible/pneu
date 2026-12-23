@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/cputest"
@@ -113,7 +116,7 @@ func newDirs(t *testing.T) dirs {
 
 func open(t *testing.T, d dirs, f *fake, mod ...func(*Options)) *Store {
 	t.Helper()
-	o := Options{StateDir: d.state, CacheDir: d.cache, Fetcher: f, Wait: 2 * time.Second}
+	o := Options{StateDir: d.state, CacheDir: d.cache, Fetcher: f, Wait: time.Minute}
 	for _, m := range mod {
 		m(&o)
 	}
@@ -153,16 +156,40 @@ func load(t *testing.T, s *Store, a Ask) Answer {
 // before it lets go, and a load while it holds one reads nothing.
 func idle(t *testing.T, s *Store) {
 	t.Helper()
-	for range 400 {
+	if !poll(t, "no generation held", func() bool {
 		s.mu.Lock()
-		n := len(s.gens)
-		s.mu.Unlock()
-		if n == 0 {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+		defer s.mu.Unlock()
+		return len(s.gens) == 0
+	}) {
+		t.FailNow()
 	}
-	t.Fatal("a generation still held")
+}
+
+// poll waits for a state no channel announces.
+func poll(t *testing.T, what string, cond func() bool) bool {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("never: %s", what)
+			return false
+		}
+	}
+	return true
+}
+
+// waitsForLock says a goroutine running fn, a method of Store, is waiting
+// for a mutex. Only its stack tells: a mutex can't be asked, and a
+// synctest bubble doesn't count the wait as one.
+func waitsForLock(fn string) bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		if head, frames, _ := strings.Cut(g, "\n"); strings.Contains(head, "[sync.Mutex.Lock") &&
+			strings.Contains(frames, "imgstore.(*Store)."+fn+"(") {
+			return true
+		}
+	}
+	return false
 }
 
 func readIndexFile(t *testing.T, s *Store, gen string) *index {
@@ -359,58 +386,60 @@ func TestLoadRecordsAndServes(t *testing.T) {
 // The same URL asked twice while in flight is one fetch; the first answer
 // says more, and the index holds the reservation while it runs.
 func TestCoalesceAndReserve(t *testing.T) {
-	f := newFake()
-	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 100 * time.Millisecond })
-	gate := f.hold()
-	u1, u2, u3 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"
-	content := page(u1, u2, u3)
-	a := ask(content, u1, u2)
-	if ans := load(t, s, a); !ans.More || len(ans.Images) != 0 {
-		t.Fatalf("%+v", ans)
-	}
-	ix := readIndexFile(t, s, a.Gen)
-	if !ix.dirty || ix.usedURLs != 2 {
-		t.Errorf("the reservation before the batch: dirty %v, used.urls %d", ix.dirty, ix.usedURLs)
-	}
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() {
-			if ans, err := s.Load(context.Background(), ask(content, u1, u2, u3)); err != nil || !ans.More {
-				t.Errorf("%+v %v", ans, err)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 100 * time.Millisecond })
+		gate := f.hold()
+		u1, u2, u3 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"
+		content := page(u1, u2, u3)
+		a := ask(content, u1, u2)
+		if ans := load(t, s, a); !ans.More || len(ans.Images) != 0 {
+			t.Fatalf("%+v", ans)
+		}
+		ix := readIndexFile(t, s, a.Gen)
+		if !ix.dirty || ix.usedURLs != 2 {
+			t.Errorf("the reservation before the batch: dirty %v, used.urls %d", ix.dirty, ix.usedURLs)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if ans, err := s.Load(context.Background(), ask(content, u1, u2, u3)); err != nil || !ans.More {
+					t.Errorf("%+v %v", ans, err)
+				}
+			})
+		}
+		wg.Wait()
+		if f.count(u1) != 1 || f.count(u2) != 1 || f.count(u3) != 1 {
+			t.Errorf("fetched %v", f.fetched)
+		}
+		ix = readIndexFile(t, s, a.Gen)
+		if !ix.dirty || ix.usedURLs != 3 {
+			t.Errorf("a second batch raises the reservation: %v %d", ix.dirty, ix.usedURLs)
+		}
+		close(gate)
+		var ans Answer
+		for range 50 {
+			if ans = load(t, s, ask(content, u1, u2, u3)); !ans.More {
+				break
 			}
-		})
-	}
-	wg.Wait()
-	if f.count(u1) != 1 || f.count(u2) != 1 || f.count(u3) != 1 {
-		t.Errorf("fetched %v", f.fetched)
-	}
-	ix = readIndexFile(t, s, a.Gen)
-	if !ix.dirty || ix.usedURLs != 3 {
-		t.Errorf("a second batch raises the reservation: %v %d", ix.dirty, ix.usedURLs)
-	}
-	close(gate)
-	var ans Answer
-	for range 50 {
-		if ans = load(t, s, ask(content, u1, u2, u3)); !ans.More {
-			break
 		}
-	}
-	if ans.More || len(ans.Images) != 3 {
-		t.Errorf("after: %+v", ans)
-	}
-	if f.total() != 3 {
-		t.Errorf("%d fetches", f.total())
-	}
-	ix = readIndexFile(t, s, a.Gen)
-	if ix.dirty || ix.usedURLs != 0 {
-		t.Errorf("the last fetch's commit: dirty %v, used.urls %d (the fake spends nothing)", ix.dirty, ix.usedURLs)
-	}
-	// Every fetch of the generation shares one budget.
-	for _, m := range f.budgets[1:] {
-		if m != f.budgets[0] {
-			t.Error("two budgets for one generation in flight")
+		if ans.More || len(ans.Images) != 3 {
+			t.Errorf("after: %+v", ans)
 		}
-	}
+		if f.total() != 3 {
+			t.Errorf("%d fetches", f.total())
+		}
+		ix = readIndexFile(t, s, a.Gen)
+		if ix.dirty || ix.usedURLs != 0 {
+			t.Errorf("the last fetch's commit: dirty %v, used.urls %d (the fake spends nothing)", ix.dirty, ix.usedURLs)
+		}
+		// Every fetch of the generation shares one budget.
+		for _, m := range f.budgets[1:] {
+			if m != f.budgets[0] {
+				t.Error("two budgets for one generation in flight")
+			}
+		}
+	})
 }
 
 func TestFailureKinds(t *testing.T) {
@@ -597,34 +626,36 @@ func TestFailureCap(t *testing.T) {
 }
 
 func TestQueueBound(t *testing.T) {
-	f := newFake()
-	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
-	gate := f.hold()
-	defer close(gate)
-	var urls []string
-	for i := range 260 {
-		urls = append(urls, fmt.Sprintf("https://cdn.example.com/q%d.png", i))
-	}
-	content := page(urls...)
-	var last Answer
-	for _, batch := range [][]string{urls[:100], urls[100:200], urls[200:]} {
-		last = load(t, s, ask(content, batch...))
-	}
-	for _, u := range urls[256:] {
-		if last.Failed[u] != Retry {
-			t.Errorf("%s past the queue: %q", u, last.Failed[u])
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 10 * time.Millisecond })
+		gate := f.hold()
+		defer close(gate)
+		var urls []string
+		for i := range 260 {
+			urls = append(urls, fmt.Sprintf("https://cdn.example.com/q%d.png", i))
 		}
-	}
-	time.Sleep(50 * time.Millisecond)
-	if n := f.total(); n != MaxQueued {
-		t.Errorf("%d fetches started", n)
-	}
-	ix := readIndexFile(t, s, ask(content).Gen)
-	for _, u := range urls[256:] {
-		if _, ok := ix.urls[u]; ok {
-			t.Errorf("%s recorded", u)
+		content := page(urls...)
+		var last Answer
+		for _, batch := range [][]string{urls[:100], urls[100:200], urls[200:]} {
+			last = load(t, s, ask(content, batch...))
 		}
-	}
+		for _, u := range urls[256:] {
+			if last.Failed[u] != Retry {
+				t.Errorf("%s past the queue: %q", u, last.Failed[u])
+			}
+		}
+		synctest.Wait() // whatever was going to start has
+		if n := f.total(); n != MaxQueued {
+			t.Errorf("%d fetches started", n)
+		}
+		ix := readIndexFile(t, s, ask(content).Gen)
+		for _, u := range urls[256:] {
+			if _, ok := ix.urls[u]; ok {
+				t.Errorf("%s recorded", u)
+			}
+		}
+	})
 }
 
 // A fetch gives its place in the queue back before it is answered: a
@@ -962,30 +993,27 @@ func TestNewest(t *testing.T) {
 // cache's total is never left short of what is on disk.
 func TestMeasureOrdered(t *testing.T) {
 	f := newFake()
-	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 50 * time.Millisecond })
+	s := open(t, newDirs(t), f)
 	small, big := "https://cdn.example.com/small.png", "https://cdn.example.com/big.png"
 	f.set(big, imgproxy.Result{Cat: imgproxy.CatOK, Type: "image/png", Body: make([]byte, 1<<20)})
 	gate := f.hold(big)
 	a := ask(page(small, big), small, big)
 	dir := s.genDir(acct, a.Gen)
-	var once sync.Once
+	var first atomic.Bool
 	s.measured = func(k string) {
-		if _, err := os.Stat(filepath.Join(dir, "0")); err != nil {
+		// Only the first: the big image's own measurement goes on.
+		if _, err := os.Stat(filepath.Join(dir, "0")); err != nil || !first.CompareAndSwap(false, true) {
 			return
 		}
-		once.Do(func() {
-			// Measured, not yet published: let the big image land, and
-			// give its own measurement the chance to publish first.
-			close(gate)
-			for range 30 {
-				s.mu.Lock()
-				grown := s.sizes[k].bytes >= 1<<20
-				s.mu.Unlock()
-				if grown {
-					return
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+		// Measured, not yet published: let the big image land, and its own
+		// measurement publish first if it can. It can't: it waits for the
+		// generation's lock.
+		close(gate)
+		poll(t, "the big image landed", func() bool {
+			s.mu.Lock()
+			grown := s.sizes[k].bytes >= 1<<20
+			s.mu.Unlock()
+			return grown || waitsForLock("run")
 		})
 	}
 	load(t, s, a)
@@ -1082,34 +1110,31 @@ func TestIndexWorstCase(t *testing.T) {
 // An outcome whose index wasn't committed is answered retry, never from
 // memory: the map names only what a committed index names.
 func TestUncommittedNotAnswered(t *testing.T) {
-	f := newFake()
-	s := open(t, newDirs(t), f)
-	u := "https://cdn.example.com/1.png"
-	gate := f.hold()
-	a := ask(page(u), u)
-	dir := s.genDir(acct, a.Gen)
-	go func() {
-		// Once the reservation is on disk, make the next index write fail
-		// (a directory where the index goes), then let the fetch return.
-		for range 200 {
-			if _, err := os.Stat(filepath.Join(dir, indexName)); err == nil {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f)
+		u := "https://cdn.example.com/1.png"
+		gate := f.hold()
+		a := ask(page(u), u)
+		dir := s.genDir(acct, a.Gen)
+		go func() {
+			// Once the reservation is on disk, make the next index write fail
+			// (a directory where the index goes), then let the fetch return.
+			synctest.Wait()
+			os.Remove(filepath.Join(dir, indexName))
+			os.Mkdir(filepath.Join(dir, indexName), 0o700)
+			close(gate)
+		}()
+		ans := load(t, s, a)
+		if len(ans.Images) != 0 || ans.Failed[u] != Retry || ans.More {
+			t.Errorf("an uncommitted image answered: %+v", ans)
 		}
+		// With the index writable again, the next ask fetches it again.
 		os.Remove(filepath.Join(dir, indexName))
-		os.Mkdir(filepath.Join(dir, indexName), 0o700)
-		close(gate)
-	}()
-	ans := load(t, s, a)
-	if len(ans.Images) != 0 || ans.Failed[u] != Retry || ans.More {
-		t.Errorf("an uncommitted image answered: %+v", ans)
-	}
-	// With the index writable again, the next ask fetches it again.
-	os.Remove(filepath.Join(dir, indexName))
-	if ans := load(t, s, a); len(ans.Images) != 1 || f.count(u) != 2 {
-		t.Errorf("asked again: %+v, %d fetches", ans, f.count(u))
-	}
+		if ans := load(t, s, a); len(ans.Images) != 1 || f.count(u) != 2 {
+			t.Errorf("asked again: %+v, %d fetches", ans, f.count(u))
+		}
+	})
 }
 
 // An index that couldn't be read (an I/O error, not absence) is replaced
@@ -1180,80 +1205,76 @@ func TestUnreadableIndexReplaced(t *testing.T) {
 // admitted one twice: with four admitted and one returned, three in
 // flight are already among the four spent.
 func TestReservationCountsOnce(t *testing.T) {
-	f := newFake()
-	s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 20 * time.Millisecond })
-	gate := f.hold()
-	defer close(gate)
-	us := []string{"https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png",
-		"https://cdn.example.com/4.png", "https://cdn.example.com/5.png"}
-	content := page(us...)
-	a := ask(content, us[:4]...)
-	load(t, s, a)
-	if ix := readIndexFile(t, s, a.Gen); !ix.dirty || ix.usedURLs != 4 {
-		t.Fatalf("before the batch: %+v", ix)
-	}
-	// Every fetch has its budget (read before Fetch, which the fake's
-	// lock orders before this).
-	for f.total() < 4 {
-		time.Sleep(time.Millisecond)
-	}
-	s.mu.Lock()
-	g := s.gens[acct+"/"+a.Gen]
-	s.mu.Unlock()
-	// All four admitted (the fake spends nothing: stand the budget in),
-	// and the first returned.
-	g.mu.Lock()
-	g.budget = imgproxy.NewMessageBudget(4, 0)
-	c := g.calls[us[0]]
-	delete(g.calls, us[0])
-	err := s.commit(g)
-	g.calls[us[0]] = c
-	g.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ix := readIndexFile(t, s, a.Gen); ix.usedURLs != 4 {
-		t.Errorf("after one returned: used.urls %d, want 4", ix.usedURLs)
-	}
-	// A second batch while they run reserves its own one more.
-	load(t, s, ask(content, us[4]))
-	if ix := readIndexFile(t, s, a.Gen); ix.usedURLs != 5 {
-		t.Errorf("a second batch: used.urls %d, want 5", ix.usedURLs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f, func(o *Options) { o.Wait = 20 * time.Millisecond })
+		gate := f.hold()
+		defer close(gate)
+		us := []string{"https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png",
+			"https://cdn.example.com/4.png", "https://cdn.example.com/5.png"}
+		content := page(us...)
+		a := ask(content, us[:4]...)
+		load(t, s, a)
+		if ix := readIndexFile(t, s, a.Gen); !ix.dirty || ix.usedURLs != 4 {
+			t.Fatalf("before the batch: %+v", ix)
+		}
+		// Every fetch has its budget (read before Fetch, which the fake's
+		// lock orders before this).
+		synctest.Wait()
+		s.mu.Lock()
+		g := s.gens[acct+"/"+a.Gen]
+		s.mu.Unlock()
+		// All four admitted (the fake spends nothing: stand the budget in),
+		// and the first returned.
+		g.mu.Lock()
+		g.budget = imgproxy.NewMessageBudget(4, 0)
+		c := g.calls[us[0]]
+		delete(g.calls, us[0])
+		err := s.commit(g)
+		g.calls[us[0]] = c
+		g.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ix := readIndexFile(t, s, a.Gen); ix.usedURLs != 4 {
+			t.Errorf("after one returned: used.urls %d, want 4", ix.usedURLs)
+		}
+		// A second batch while they run reserves its own one more.
+		load(t, s, ask(content, us[4]))
+		if ix := readIndexFile(t, s, a.Gen); ix.usedURLs != 5 {
+			t.Errorf("a second batch: used.urls %d, want 5", ix.usedURLs)
+		}
+	})
 }
 
 // The server's context ends the store's fetches when shutdown begins, not
 // at Close; nothing starts after it.
 func TestContextEndsFetches(t *testing.T) {
-	f := newFake()
-	ctx, stop := context.WithCancel(context.Background())
-	s := open(t, newDirs(t), f, func(o *Options) { o.Context = ctx; o.Wait = 20 * time.Millisecond })
-	f.hold()
-	u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
-	a := ask(page(u1, u2), u1)
-	if ans := load(t, s, a); !ans.More {
-		t.Fatalf("%+v", ans)
-	}
-	stop()
-	idle := false
-	for range 200 {
-		s.mu.Lock()
-		idle = s.queued == 0
-		s.mu.Unlock()
-		if idle {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		ctx, stop := context.WithCancel(context.Background())
+		s := open(t, newDirs(t), f, func(o *Options) { o.Context = ctx; o.Wait = 20 * time.Millisecond })
+		f.hold()
+		u1, u2 := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png"
+		a := ask(page(u1, u2), u1)
+		if ans := load(t, s, a); !ans.More {
+			t.Fatalf("%+v", ans)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !idle {
-		t.Error("a fetch outlived the server's context")
-	}
-	if ans := load(t, s, ask(page(u1, u2), u2)); ans.Failed[u2] != Retry || f.count(u2) != 0 {
-		t.Errorf("started after shutdown began: %+v, %d", ans, f.count(u2))
-	}
-	if ix := readIndexFile(t, s, a.Gen); len(ix.urls) != 0 {
-		t.Errorf("a cancelled fetch recorded: %+v", ix.urls)
-	}
+		stop()
+		synctest.Wait()
+		s.mu.Lock()
+		queued := s.queued
+		s.mu.Unlock()
+		if queued != 0 {
+			t.Error("a fetch outlived the server's context")
+		}
+		if ans := load(t, s, ask(page(u1, u2), u2)); ans.Failed[u2] != Retry || f.count(u2) != 0 {
+			t.Errorf("started after shutdown began: %+v, %d", ans, f.count(u2))
+		}
+		if ix := readIndexFile(t, s, a.Gen); len(ix.urls) != 0 {
+			t.Errorf("a cancelled fetch recorded: %+v", ix.urls)
+		}
+	})
 }
 
 // State reads the ledger under its lock while Record and SetStart write
@@ -1284,29 +1305,31 @@ func TestLedgerConcurrent(t *testing.T) {
 // past its bytes across loads: two in flight hold 16 MiB and two bytes,
 // three the whole budget.
 func TestDirtyBytesReserved(t *testing.T) {
-	d := newDirs(t)
-	f := newFake()
-	s := open(t, d, f, func(o *Options) { o.Wait = 20 * time.Millisecond })
-	gate := f.hold()
-	defer close(gate)
-	us := []string{"https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"}
-	content := page(us...)
-	a := ask(content, us[:2]...)
-	load(t, s, a)
-	if ix := readIndexFile(t, s, a.Gen); !ix.dirty || ix.usedBytes != 2*(imgproxy.MaxImageBytes+1) {
-		t.Errorf("two in flight: %+v", ix)
-	}
-	load(t, s, ask(content, us[2]))
-	if ix := readIndexFile(t, s, a.Gen); ix.usedBytes != imgproxy.MaxMessageBytes {
-		t.Errorf("three in flight: %+v", ix)
-	}
-	// The process ends with them in flight: another store over the same
-	// directories reads what it left, and the generation's bytes are spent.
-	s2 := open(t, d, newFake())
-	load(t, s2, Ask{Account: acct, Gen: a.Gen, Content: content})
-	if ix := readIndexFile(t, s2, a.Gen); ix.dirty || ix.usedBytes != imgproxy.MaxMessageBytes || ix.usedURLs != 3 {
-		t.Errorf("after the crash: %+v", ix)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d := newDirs(t)
+		f := newFake()
+		s := open(t, d, f, func(o *Options) { o.Wait = 20 * time.Millisecond })
+		gate := f.hold()
+		defer close(gate)
+		us := []string{"https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"}
+		content := page(us...)
+		a := ask(content, us[:2]...)
+		load(t, s, a)
+		if ix := readIndexFile(t, s, a.Gen); !ix.dirty || ix.usedBytes != 2*(imgproxy.MaxImageBytes+1) {
+			t.Errorf("two in flight: %+v", ix)
+		}
+		load(t, s, ask(content, us[2]))
+		if ix := readIndexFile(t, s, a.Gen); ix.usedBytes != imgproxy.MaxMessageBytes {
+			t.Errorf("three in flight: %+v", ix)
+		}
+		// The process ends with them in flight: another store over the same
+		// directories reads what it left, and the generation's bytes are spent.
+		s2 := open(t, d, newFake())
+		load(t, s2, Ask{Account: acct, Gen: a.Gen, Content: content})
+		if ix := readIndexFile(t, s2, a.Gen); ix.dirty || ix.usedBytes != imgproxy.MaxMessageBytes || ix.usedURLs != 3 {
+			t.Errorf("after the crash: %+v", ix)
+		}
+	})
 }
 
 // A worker whose store's context ended after the reservation committed
