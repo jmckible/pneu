@@ -1047,7 +1047,11 @@ if not net.strip():
 # Case 38's receipt-tracker hosts are real names, so they are held to the
 # same rule (and resolve to nothing, see --host-resolver-rules).
 leaky = r"tracker\.invalid|mltrk\.io|superhuman\.com|bl-1\.com|yesware\.com|mixmax\.com|gmtrack\.net|sidekickopen\d*\.com|strk\d*\.email"
-hits = sorted(set(re.findall(r"[\w./:-]*(?:" + leaky + r")[\w./?=&%-]*", net, re.I)))
+# The names alone first: the pattern that reports a hit in its context
+# matches only where one of them does, and its leading run backtracks
+# over every long token of Chromium's net log (tens of megabytes: most
+# of that verdict's time), so it is run only when there is a hit to report.
+hits = sorted(set(re.findall(r"[\w./:-]*(?:" + leaky + r")[\w./?=&%-]*", net, re.I))) if re.search(leaky, net, re.I) else []
 if hits:
     ok = False
     print("FAIL net log mentions tracker.invalid or a receipt-tracker host:")
