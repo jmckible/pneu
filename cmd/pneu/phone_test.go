@@ -198,11 +198,15 @@ func TestPhoneInit(t *testing.T) {
 	t.Run("listening", func(t *testing.T) {
 		e, _, out := testPhoneEnv(t, "yes")
 		var reloaded atomic.Bool
-		var looks atomic.Int32 // since the reload: starting at the first two
+		// Starting at every look since the reload but the last there is.
+		clock := &skipClock{now: time.Now()}
+		e.now, e.after, e.poll, e.certWait = clock.Now, clock.After, time.Second, 3*time.Minute
+		last := int32(e.certWait/e.poll) + 1
+		var looks atomic.Int32
 		phoneDaemon(t, e, control.Handler{
 			PhonesReload: func(uint64, string) error { reloaded.Store(true); return nil },
 			PhoneState: func() (string, string) {
-				if reloaded.Load() && looks.Add(1) > 2 {
+				if reloaded.Load() && looks.Add(1) >= last {
 					return control.PhoneListening, phDomain
 				}
 				return control.PhoneStarting, ""
@@ -211,7 +215,7 @@ func TestPhoneInit(t *testing.T) {
 		if err := e.init(context.Background(), ""); err != nil {
 			t.Fatal(err)
 		}
-		if n := looks.Load(); n != 3 || !strings.Contains(out.String(), "Listening on https://"+phDomain+":7321/") {
+		if n := looks.Load(); n != last || !strings.Contains(out.String(), "Listening on https://"+phDomain+":7321/") {
 			t.Fatalf("%d looks\n%s", n, out)
 		}
 		// Again: no second question, no second warning.

@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -308,6 +309,30 @@ func parked(state, re string) bool {
 	return false
 }
 
+// connectedTo counts this process's open sockets connected to port on
+// 127.0.0.1. A net.Conn's Close returns with its socket closed.
+func connectedTo(t *testing.T, port int) int {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range fds {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Anything but a connected socket is an error.
+		if sa, err := syscall.Getpeername(fd); err == nil {
+			if sa, ok := sa.(*syscall.SockaddrInet4); ok && sa.Port == port && sa.Addr == [4]byte{127, 0, 0, 1} {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // C3: unpair asks the running daemon to drop the link first. With it
 // running, the link's open stream is cut, a request after is not sent
 // (not-paired), and nothing reconnects; only then do the files go.
@@ -342,10 +367,12 @@ func TestClientUnpairRunning(t *testing.T) {
 	lk := link.New(linktest.NewAPI(), creds, u.Port)
 	lk.Start()
 	defer lk.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// Up by its first attempt: HelloWait bounds the attempt, and a second
+	// would be another connection.
+	ctx, cancel := context.WithTimeout(context.Background(), link.HelloWait)
 	defer cancel()
-	if !lk.WaitUp(ctx) {
-		t.Fatalf("link %+v", lk.State())
+	if !lk.WaitUp(ctx) || u.Conns.Load() != 1 {
+		t.Fatalf("link %+v after %d connections", lk.State(), u.Conns.Load())
 	}
 	req, _ := http.NewRequest("GET", "https://server/stream", nil)
 	resp, err := lk.RoundTrip(req)
@@ -372,10 +399,17 @@ func TestClientUnpairRunning(t *testing.T) {
 	}
 	defer ctl.Close()
 	conns := u.Conns.Load()
+	if n := connectedTo(t, u.Port); n != 1 {
+		t.Fatalf("%d connections to the server before unlink, want 1", n)
+	}
 	if err := e.unpair(); err != nil {
 		t.Fatal(err)
 	}
-	// The ack came after the connections closed: the stream is already cut.
+	// The ack came after the connections closed, so the stream has nothing
+	// left to run on; its reader has only to notice.
+	if n := connectedTo(t, u.Port); n != 0 {
+		t.Fatalf("%d connections to the server still open after the ack", n)
+	}
 	select {
 	case err := <-cut:
 		if err == nil {
@@ -507,7 +541,9 @@ func TestUnpairTransaction(t *testing.T) {
 	sockBase, _ := os.MkdirTemp("", "pneutx")
 	defer os.RemoveAll(sockBase)
 	started := make(chan error, 1)
+	var asked time.Time
 	e.beforeDelete = func() {
+		asked = time.Now()
 		go func() {
 			c, err := startClient(cfg, e.credDir, filepath.Join(sockBase, "pneu", "control"), nil, linktest.NewAPI(), auth, "")
 			if c != nil {
@@ -532,8 +568,13 @@ func TestUnpairTransaction(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "pneu client pair") {
 			t.Fatalf("the restarted daemon: %v", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(2 * link.PairWait):
 		t.Fatal("the restarted daemon never got past the transaction")
+	}
+	// In by a try soon after the release, not by the last one, which comes
+	// at PairWait's end whatever the tries before it did.
+	if d := time.Since(asked); d >= link.PairWait {
+		t.Errorf("the restarted daemon got in after %v", d)
 	}
 }
 
@@ -548,6 +589,7 @@ func TestPairTakesPairLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
+	asked := time.Now()
 	go func() { done <- e.pair("server", "") }()
 	await(t, "pair to wait for pair.lock", func() bool {
 		return len(done) > 0 || parked("sleep", inPairLock)
@@ -564,8 +606,12 @@ func TestPairTakesPairLock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(2 * link.PairWait):
 		t.Fatal("pair never finished after the lock was released")
+	}
+	// As in TestUnpairTransaction.
+	if d := time.Since(asked); d >= link.PairWait {
+		t.Errorf("pair got in after %v", d)
 	}
 	if !link.Paired(e.credDir) {
 		t.Error("pair didn't commit")

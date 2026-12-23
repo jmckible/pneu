@@ -52,16 +52,24 @@ func (pt *pushTest) noSecrets(text string) {
 }
 
 // pushLockHeld is whether push.lock is held elsewhere now: Lock tries once
-// before it looks at its context.
+// before it looks at its context. A Lock that stopped doing so would call
+// every lock held, so one nobody holds is asked about first.
 func (pt *pushTest) pushLockHeld() bool {
+	pt.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	l, err := pt.e.store.Lock(ctx)
-	if err != nil {
-		return true
+	held := func(s state.Store) bool {
+		l, err := s.Lock(ctx)
+		if err != nil {
+			return true
+		}
+		l.Unlock()
+		return false
 	}
-	l.Unlock()
-	return false
+	if held(state.Store{Dir: filepath.Join(pt.t.TempDir(), "push")}) {
+		pt.t.Error("a lock nobody holds can't be told from one held")
+	}
+	return held(pt.e.store)
 }
 
 func (pt *pushTest) contacts() state.ContactsSnapshot {
