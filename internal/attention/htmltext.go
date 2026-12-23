@@ -29,13 +29,17 @@ import (
 // text ends there, keeping what came before.
 //
 // Linear in its input: maxHTMLScan bytes are read at most, and each tag
-// costs at most maxHTMLDepth steps of the stack.
+// costs at most twice maxHTMLDepth steps of the stack.
 func htmlText(src string, max int) string {
+	return scanHTML(src, max, &openStack{count: map[string]int{}})
+}
+
+// scanHTML is htmlText over an empty stack, whose steps a test reads.
+func scanHTML(src string, max int, st *openStack) string {
 	if len(src) > maxHTMLScan {
 		src = src[:maxHTMLScan]
 	}
 	z := html.NewTokenizer(strings.NewReader(src))
-	st := &openStack{count: map[string]int{}}
 	o := &textOut{max: max}
 	raw := "" // the raw-text element whose start tag came just before
 	for !o.full() {
@@ -165,6 +169,7 @@ type openStack struct {
 	open   []openElem
 	count  map[string]int // open elements by name
 	hidden int
+	steps  int // elements pushed, popped or looked at: what maxHTMLDepth bounds
 }
 
 type openElem struct {
@@ -184,6 +189,7 @@ func (s *openStack) push(name string, hidden bool) bool {
 	if len(s.open) >= maxHTMLDepth {
 		return false
 	}
+	s.steps++
 	s.open = append(s.open, openElem{name, hidden})
 	s.count[name]++
 	if hidden {
@@ -193,6 +199,7 @@ func (s *openStack) push(name string, hidden bool) bool {
 }
 
 func (s *openStack) pop() {
+	s.steps++
 	e := s.open[len(s.open)-1]
 	s.open = s.open[:len(s.open)-1]
 	s.count[e.name]--
@@ -234,6 +241,7 @@ func (s *openStack) closeTag(name string) {
 	}
 	i := len(s.open) - 1
 	for s.open[i].name != name {
+		s.steps++
 		i--
 	}
 	if s.hidden > 0 && i != len(s.open)-1 && name != "template" {
@@ -241,6 +249,7 @@ func (s *openStack) closeTag(name string) {
 			return
 		}
 		for _, e := range s.open[i+1:] {
+			s.steps++
 			if e.hidden || !(e.name == "p" || e.name == "li" || e.name == "dd" || e.name == "dt") {
 				return
 			}

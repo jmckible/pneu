@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jmckible/pneu/internal/cputest"
 )
 
 func TestHTMLText(t *testing.T) {
@@ -131,19 +133,37 @@ func TestHTMLTextBounds(t *testing.T) {
 	if got := htmlText(deep, 2000); got != "a" {
 		t.Errorf("deep: %q", got)
 	}
-	// Under a hidden element, end tags that close nothing near the top
-	// scan at most the depth bound each.
-	for name, src := range map[string]string{
-		"hidden, deep, ignored ends": "<div hidden>" + strings.Repeat("<table>", maxHTMLDepth-2) + strings.Repeat("</div>", 200000),
-		"unclosed blocks":            strings.Repeat("<p><div>", 100000),
-		"hidden spans":               strings.Repeat(`<span style="display:none;font:0/0 a;color:rgba(0,0,0,0)">`, 100000),
-		"all hidden, long":           "<div hidden>" + strings.Repeat("x ", maxHTMLScan),
+	// The stack's work is bounded per tag, by the depth and not by how
+	// much is open or how long the body is; the tokenizers' work, which
+	// can't be counted here, grows with the size (cputest).
+	for _, c := range []struct {
+		name, before, unit string
+		perTag             int // the most stack steps a tag may cost
+	}{
+		{"hidden, deep, ignored ends", "<div hidden>" + strings.Repeat("<table>", maxHTMLDepth-2), "</div>", maxHTMLDepth},
+		{"hidden, deep, ends refused last", "<div hidden><div>" + strings.Repeat("<li><dd>", maxHTMLDepth/2-2) + "<b hidden>", "</div>", 2 * maxHTMLDepth},
+		{"unclosed blocks", "", "<p><div>", 2},
+		{"hidden spans", "", `<span style="display:none;font:0/0 a;color:rgba(0,0,0,0)">`, 1},
+		{"opened and closed", "<div hidden>", "<p><b></b></p>", 1},
+		{"all hidden, long", "<div hidden>", "x ", 1},
 	} {
-		start := time.Now()
-		htmlText(src, 2000)
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%s: %v", name, d)
+		build := func(size int) string { return c.before + strings.Repeat(c.unit, (size-len(c.before))/len(c.unit)) }
+		large := build(maxHTMLScan)
+		st := &openStack{count: map[string]int{}}
+		cputest.Within(t, 5*time.Second, func() { scanHTML(large, 2000, st) })
+		if most := c.perTag * strings.Count(large, "<"); st.steps > most {
+			t.Errorf("%s: %d stack steps, want at most %d", c.name, st.steps, most)
 		}
+		t.Run(c.name, func(t *testing.T) {
+			cputest.Linear(t, func(src string) { htmlText(src, 2000) }, build(maxHTMLScan/64), build(maxHTMLScan/4))
+		})
+	}
+	// An end tag for each of far more tags than the depth bound: the scan
+	// ends at the bound, however many follow.
+	st := &openStack{count: map[string]int{}}
+	scanHTML("<div hidden>"+strings.Repeat("<table>", 60000)+strings.Repeat("</div>", 60000), 2000, st)
+	if st.steps != maxHTMLDepth {
+		t.Errorf("past the depth: %d stack steps, want %d", st.steps, maxHTMLDepth)
 	}
 	// One tag with a huge attribute set, then many small attributed tags
 	// (the tokenizer clears its attribute-name map per tag): the time
@@ -160,20 +180,9 @@ func TestHTMLTextBounds(t *testing.T) {
 		}
 		return b.String()
 	}
-	took := func(src string) time.Duration {
-		best := time.Duration(1 << 62)
-		for range 3 {
-			start := time.Now()
-			htmlText(src, 2000)
-			best = min(best, time.Since(start))
-		}
-		return best
-	}
-	small, large := took(shape(64<<10)), took(shape(1<<20))
-	t.Logf("attributes: %v at 64 KiB, %v at 1 MiB, ratio %.1f", small, large, float64(large)/float64(small))
-	if large > 64*small && large > 50*time.Millisecond {
-		t.Errorf("attributes: %v at 64 KiB, %v at 1 MiB", small, large)
-	}
+	t.Run("attributes", func(t *testing.T) {
+		cputest.Linear(t, func(src string) { htmlText(src, 2000) }, shape(maxHTMLScan/16), shape(maxHTMLScan))
+	})
 	// Nothing past maxHTMLScan is read.
 	if got := htmlText(strings.Repeat(" ", maxHTMLScan)+"late", 2000); got != "" {
 		t.Errorf("past the scan: %q", got)
