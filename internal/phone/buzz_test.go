@@ -13,9 +13,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmem"
+	"github.com/jmckible/pneu/internal/testpark"
 	"github.com/jmckible/pneu/internal/web"
 	"github.com/jmckible/pneu/internal/webpush"
 	"github.com/jmckible/pneu/internal/webpush/webpushtest"
@@ -76,6 +79,11 @@ func ada() *web.Buzz {
 // sender (nil: none).
 func buzzHarness(t *testing.T, g *gateSender, also ...func(*harness)) (*notifyHarness, *fakeMail, *webpushtest.Sub) {
 	t.Helper()
+	return buzzHarnessOn(t, nil, g, also...)
+}
+
+func buzzHarnessOn(t *testing.T, n *testmem.Net, g *gateSender, also ...func(*harness)) (*notifyHarness, *fakeMail, *webpushtest.Sub) {
+	t.Helper()
 	fm := &fakeMail{buzz: map[string]web.Buzz{}}
 	before := func(h *harness) {
 		h.s.mail = fm.read
@@ -85,9 +93,9 @@ func buzzHarness(t *testing.T, g *gateSender, also ...func(*harness)) (*notifyHa
 	}
 	var h *notifyHarness
 	if g != nil {
-		h = gated(t, g, before)
+		h = gatedOn(t, n, g, before)
 	} else {
-		h = newNotifyHarnessWith(t, before)
+		h = newNotifyHarnessOn(t, n, before)
 	}
 	a := h.push.SubscribeUnder(t, h.key.PublicKey())
 	h.confirmed(t, a)
@@ -414,19 +422,21 @@ func TestBuzzOutcomes(t *testing.T) {
 		{"503 twice", webpushtest.Failure{Status: 503, Times: 2}, OutAccepted, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h, fm, _ := buzzHarness(t, nil)
-			fm.set("work", "m1@x", ada())
-			h.push.Fail(c.fail)
-			h.s.Arrived("work", []string{"m1@x"})
-			h.settled(t)
-			es := h.buzzed(t)
-			if len(es) != 1 || es[0].Out != c.out {
-				t.Fatalf("ledger %+v", es)
-			}
-			f := h.file(t)["iphone"]
-			if (f.Active != nil) != c.active || c.active && f.Active.Broken != c.broken {
-				t.Fatalf("subscription %+v", f.Active)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				h, fm, _ := buzzHarnessOn(t, testmem.New(), nil)
+				fm.set("work", "m1@x", ada())
+				h.push.Fail(c.fail)
+				h.s.Arrived("work", []string{"m1@x"})
+				h.settled(t)
+				es := h.buzzed(t)
+				if len(es) != 1 || es[0].Out != c.out {
+					t.Fatalf("ledger %+v", es)
+				}
+				f := h.file(t)["iphone"]
+				if (f.Active != nil) != c.active || c.active && f.Active.Broken != c.broken {
+					t.Fatalf("subscription %+v", f.Active)
+				}
+			})
 		})
 	}
 }
@@ -706,16 +716,18 @@ func TestSickFailingClock(t *testing.T) {
 // An account that recovers before its notification goes sends nothing:
 // the transition is checked at each transmission.
 func TestSickRecovered(t *testing.T) {
-	h, _, _ := buzzHarness(t, nil)
-	from := len(h.push.Requests())
-	h.push.Fail(webpushtest.Failure{Status: 503, RetryAfter: "1", Times: 1})
-	h.s.AccountStatus("work", pulled(gmi.StateReauth))
-	waitFor(t, "the first try", func() bool { return len(h.mailSent(from)) == 1 })
-	h.s.AccountStatus("work", synced())
-	h.settled(t)
-	if got := h.mailSent(from); len(got) != 1 {
-		t.Fatalf("%d sends", len(got))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h, _, _ := buzzHarnessOn(t, testmem.New(), nil)
+		from := len(h.push.Requests())
+		h.push.Fail(webpushtest.Failure{Status: 503, RetryAfter: "1", Times: 1})
+		h.s.AccountStatus("work", pulled(gmi.StateReauth))
+		waitFor(t, "the first try", func() bool { return len(h.mailSent(from)) == 1 })
+		h.s.AccountStatus("work", synced())
+		h.settled(t)
+		if got := h.mailSent(from); len(got) != 1 {
+			t.Fatalf("%d sends", len(got))
+		}
+	})
 }
 
 // The ledgers' formats: what the daemon writes reads back, and anything
@@ -922,11 +934,7 @@ func TestBuzzOffDuringBuild(t *testing.T) {
 				}()
 			}
 			waitFor(t, "the send cancelled", func() bool { return j.ctx.Err() != nil })
-			select {
-			case <-done:
-				t.Fatal("answered before the send ended")
-			case <-time.After(50 * time.Millisecond):
-			}
+			testpark.Wait(t, done, "phone.(*Server).joinJobs(", "[select")
 			close(release)
 			if n := <-done; n != 0 {
 				t.Fatalf("answered with %d sends still registered", n)

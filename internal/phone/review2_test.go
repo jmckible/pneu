@@ -21,6 +21,7 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testpark"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -38,7 +39,7 @@ func restartOn(h *harness) *Server {
 // waitGone waits for the connection to be closed by the server.
 func waitGone(t *testing.T, c net.Conn) {
 	t.Helper()
-	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	c.SetReadDeadline(time.Now().Add(hang))
 	for {
 		_, err := c.Read(make([]byte, 64))
 		if err == nil {
@@ -55,7 +56,7 @@ func waitGone(t *testing.T, c net.Conn) {
 // waitLockFree waits until daemon.lock can be taken, and takes it.
 func waitLockFree(t *testing.T, store Store) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for {
 		l, err := store.TryDaemonLock()
 		if err == nil {
@@ -175,7 +176,7 @@ func TestRenameRetryWaits(t *testing.T) {
 		t.Fatal("the retry acknowledged with the old name's handler running")
 	}
 	close(release)
-	h.s.closeWait = time.Second
+	h.s.closeWait = hang
 	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
 		t.Fatalf("after the handler returned: %v", err)
 	}
@@ -239,6 +240,7 @@ func TestCloseJoins(t *testing.T) {
 				<-release
 			})
 		})
+		h.s.joinWait = hang
 		h.start()
 		h.pairPhone("iphone", token)
 		h.waitState(control.PhoneListening)
@@ -253,16 +255,13 @@ func TestCloseJoins(t *testing.T) {
 			running, _ := h.store.DaemonRunning()
 			heldAtEnd.Store(running)
 		}
-		var released atomic.Bool
-		go func() {
-			<-h.s.ctx.Done()                   // Close has begun
-			time.Sleep(200 * time.Millisecond) // time for it to return early, were it to
-			released.Store(true)
-			close(release)
-		}()
-		h.s.Close()
-		if !released.Load() {
-			t.Fatal("Close returned before the handler did")
+		closed := make(chan error, 1)
+		go func() { closed <- h.s.Close() }()
+		// Everything else is over, and the handler still runs.
+		testpark.Wait(t, closed, "phone.(*Server).join(", "[sleep")
+		close(release)
+		if err := <-closed; err != nil {
+			t.Fatal(err)
 		}
 		if !heldAtEnd.Load() {
 			t.Fatal("daemon.lock free before the join ended")
@@ -283,11 +282,7 @@ func TestCloseJoins(t *testing.T) {
 		<-inHook
 		second := make(chan struct{})
 		go func() { h.s.Close(); close(second) }()
-		select {
-		case <-second:
-			t.Fatal("a second Close returned before the first finished")
-		case <-time.After(100 * time.Millisecond):
-		}
+		testpark.Wait(t, second, "phone.(*Server).Close(", "[sync.Mutex.Lock")
 		close(gate)
 		<-first
 		<-second
@@ -320,7 +315,7 @@ func TestPanicCleanup(t *testing.T) {
 			// Registered, not just pending: the client's handshake ends
 			// before the server's, and an injection armed while open is
 			// still pending fires on open's own registration.
-			deadline := time.Now().Add(5 * time.Second)
+			deadline := time.Now().Add(hang)
 			for p, c := h.counts(); p != 0 || c != 1; p, c = h.counts() {
 				if time.Now().After(deadline) {
 					t.Fatalf("%d pending and %d connections", p, c)
@@ -342,7 +337,7 @@ func TestPanicCleanup(t *testing.T) {
 				}
 				defer nc.Close()
 				tc := tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain, NextProtos: []string{"http/1.1"}})
-				tc.SetDeadline(time.Now().Add(5 * time.Second))
+				tc.SetDeadline(time.Now().Add(hang))
 				tc.Handshake()
 				fresh = tc
 			}
@@ -443,7 +438,7 @@ func captureLog(t *testing.T) *lockedBuffer {
 
 func waitLog(t *testing.T, buf *lockedBuffer, want string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for !strings.Contains(buf.String(), want) {
 		if time.Now().After(deadline) {
 			t.Fatalf("no %q in the log:\n%s", want, buf)
@@ -468,7 +463,7 @@ func TestNoPeerBytesLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	tc := tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain, NextProtos: []string{"x-" + marker + "-alpn"}})
-	tc.SetDeadline(time.Now().Add(5 * time.Second))
+	tc.SetDeadline(time.Now().Add(hang))
 	if tc.Handshake() == nil {
 		t.Fatal("an unknown protocol was accepted")
 	}
@@ -480,7 +475,7 @@ func TestNoPeerBytesLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	tc = tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain, NextProtos: []string{"h2"}})
-	tc.SetDeadline(time.Now().Add(5 * time.Second))
+	tc.SetDeadline(time.Now().Add(hang))
 	if err := tc.Handshake(); err != nil || tc.ConnectionState().NegotiatedProtocol != "h2" {
 		t.Fatalf("%v %q", err, tc.ConnectionState().NegotiatedProtocol)
 	}
@@ -526,7 +521,7 @@ func TestNoSessionTickets(t *testing.T) {
 					return nil, err
 				}
 				tc := tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain, NextProtos: []string{"http/1.1"}, ClientSessionCache: cache})
-				tc.SetDeadline(time.Now().Add(5 * time.Second))
+				tc.SetDeadline(time.Now().Add(hang))
 				return tc, tc.Handshake()
 			}
 			first, err := dial()

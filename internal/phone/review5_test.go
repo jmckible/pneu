@@ -2,7 +2,6 @@ package phone
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -17,23 +16,6 @@ import (
 
 // The peer listener's lease review, where the phone listener shares the
 // arithmetic (docs/phone.md, "Review fixes", W1–W3).
-
-// goneWithin: c is closed by the server within d.
-func goneWithin(t *testing.T, c net.Conn, d time.Duration, what string) {
-	t.Helper()
-	c.SetReadDeadline(time.Now().Add(d))
-	for {
-		_, err := c.Read(make([]byte, 64))
-		if err == nil {
-			continue
-		}
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			t.Fatalf("%s: the socket is still open after %v", what, d)
-		}
-		return
-	}
-}
 
 // leaseClock is a lease clock only the test moves; real time doesn't.
 // jump moves the wall clock alone (a suspend forward, a step backward);
@@ -62,7 +44,7 @@ func (c *leaseClock) awake(d time.Duration) {
 // waitRegistered: n connections registered, none pending.
 func (h *harness) waitRegistered(n int) {
 	h.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for {
 		if p, c := h.counts(); p == 0 && c == n {
 			return
@@ -82,7 +64,7 @@ func TestPhoneBackwardStep(t *testing.T) {
 	h := newHarness(t, nil)
 	clk := newLeaseClock()
 	h.s.clock = clk.clock()
-	h.s.lease = 10 * time.Second // the real timer won't fire in the test
+	h.s.lease = 10 * time.Minute // the real timer won't fire in the test
 	h.s.renewBelow = time.Nanosecond
 	h.s.sweep = time.Hour
 	h.start()
@@ -94,11 +76,11 @@ func TestPhoneBackwardStep(t *testing.T) {
 	}
 	h.waitRegistered(1)
 	clk.jump(-time.Hour)
-	clk.awake(9 * time.Second)
+	clk.awake(9 * time.Minute)
 	if resp, _ := do(t, c, req("GET", "/", "", session, nav)); resp.StatusCode != 200 {
-		t.Fatalf("refused with a second of awake time left: %d", resp.StatusCode)
+		t.Fatalf("refused with a minute of awake time left: %d", resp.StatusCode)
 	}
-	clk.awake(2 * time.Second) // the wall clock still 49 minutes short of it
+	clk.awake(2 * time.Minute) // the wall clock still an hour short of it
 	if resp, err := c.Do(req("GET", "/", "", session, nav)); err == nil {
 		resp.Body.Close()
 		if resp.StatusCode == 200 {
@@ -185,8 +167,8 @@ func TestPhoneSweepClosesLapsed(t *testing.T) {
 	h := newHarness(t, nil)
 	clk := newLeaseClock()
 	h.s.clock = clk.clock()
-	h.s.lease = 10 * time.Second
-	h.s.renewBelow = 8 * time.Second
+	h.s.lease = 10 * time.Minute
+	h.s.renewBelow = 8 * time.Minute
 	h.s.sweep = time.Hour // sweepOnce by hand
 	h.s.maxRenewals = 1
 	h.start()
@@ -202,28 +184,25 @@ func TestPhoneSweepClosesLapsed(t *testing.T) {
 		old = append(old, tc)
 	}
 	h.waitRegistered(3)
-	clk.awake(6 * time.Second)
+	clk.awake(6 * time.Minute)
 	fresh, err := h.dialTLS()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
 	h.waitRegistered(4)
-	clk.awake(5 * time.Second) // the three lapsed; the fresh one due
+	clk.awake(5 * time.Minute) // the three lapsed; the fresh one due
 	release := make(chan struct{})
 	var asked atomic.Int32
-	h.api.SetWhois(func(ctx context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+	h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
 		asked.Add(1)
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
+		<-release // past its own limit too: only the test lets it go
 		return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
 	})
 	done := make(chan struct{})
 	go func() { h.s.sweepOnce(); close(done) }()
 	for _, tc := range old {
-		goneWithin(t, tc, time.Second, "a lapsed lease behind a stalled renewal")
+		waitGone(t, tc) // behind a renewal that is still stalled
 	}
 	close(release)
 	<-done
@@ -238,8 +217,8 @@ func TestPhoneRenewalLapsedWhileQueued(t *testing.T) {
 	h := newHarness(t, nil)
 	clk := newLeaseClock()
 	h.s.clock = clk.clock()
-	h.s.lease = 10 * time.Second
-	h.s.renewBelow = 20 * time.Second // both due at once
+	h.s.lease = time.Hour
+	h.s.renewBelow = 2 * time.Hour // both due at once
 	h.s.sweep = time.Hour
 	h.s.maxRenewals = 1 // one at a time: the second waits on the first
 	h.start()

@@ -14,11 +14,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testpark"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -27,12 +29,12 @@ import (
 
 // dialTLS is a raw TLS connection from the phone, its handshake done.
 func (h *harness) dialTLS() (*tls.Conn, error) {
-	nc, err := net.Dial("tcp", h.addr())
+	nc, err := h.dial(context.Background(), "tcp", h.addr())
 	if err != nil {
 		return nil, err
 	}
 	tc := tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain, NextProtos: []string{"http/1.1"}})
-	tc.SetDeadline(time.Now().Add(5 * time.Second))
+	tc.SetDeadline(time.Now().Add(hang))
 	if err := tc.Handshake(); err != nil {
 		tc.Close()
 		return nil, err
@@ -49,7 +51,7 @@ func (h *harness) counts() (pending, conns int) {
 
 func (h *harness) waitConns(want int) {
 	h.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for {
 		p, c := h.counts()
 		if p+c == want {
@@ -139,11 +141,8 @@ func TestReloadSeesPendingAdmission(t *testing.T) {
 	snap := h.update(func(f *File) error { f.Phones = nil; return nil })
 	acked := make(chan error, 1)
 	go func() { acked <- h.s.Reload(snap.Generation, snap.Hash) }()
-	select {
-	case err := <-acked:
-		t.Fatalf("acknowledged with an admission in flight: %v", err)
-	case <-time.After(150 * time.Millisecond):
-	}
+	// The admission is still in flight.
+	testpark.Wait(t, acked, "phone.(*Server).awaitFinished(", "[select")
 	close(release)
 	if err := <-acked; err != nil {
 		t.Fatalf("after the admission ended: %v", err)
@@ -168,13 +167,8 @@ func TestNoPanicReachesTheDaemon(t *testing.T) {
 			fetched.Add(1)
 		}
 		h.start()
-		deadline := time.Now().Add(3 * time.Second)
-		for fetched.Load() < 2 && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
-		if fetched.Load() < 1 {
-			t.Fatal("never fetched")
-		}
+		// The loop went on past the pair it lost, and asked for another.
+		waitFor(t, "a second fetch", func() bool { return fetched.Load() >= 2 })
 	})
 	t.Run("panic in an admission", func(t *testing.T) {
 		h := newHarness(t, nil)
@@ -186,7 +180,7 @@ func TestNoPanicReachesTheDaemon(t *testing.T) {
 			tc.Close()
 			t.Fatal("handshake after a panic")
 		}
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(hang)
 		for {
 			h.s.mu.Lock()
 			closed := h.s.closed
@@ -250,7 +244,7 @@ func TestConnectionBounds(t *testing.T) {
 			}
 			cc := &countingConn{Conn: nc}
 			tlc := tls.Client(cc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain})
-			tlc.SetDeadline(time.Now().Add(5 * time.Second))
+			tlc.SetDeadline(time.Now().Add(hang))
 			if err := tlc.Handshake(); err == nil {
 				t.Fatal("a connection over the bound completed its handshake")
 			}
@@ -270,47 +264,49 @@ func TestConnectionBounds(t *testing.T) {
 		})
 	}
 	t.Run("renewals", func(t *testing.T) {
-		h := newHarness(t, nil)
-		h.s.maxRenewals = 2
-		h.s.lease = 2 * time.Second
-		h.s.renewBelow = 2 * time.Second // every connection due at every sweep
-		h.start()
-		h.pairPhone("iphone", token)
-		h.waitState(control.PhoneListening)
-		var open []*tls.Conn
-		for range 6 {
-			c, err := h.dialTLS()
-			if err != nil {
-				t.Fatal(err)
-			}
-			open = append(open, c)
-		}
-		defer func() {
-			for _, c := range open {
-				c.Close()
-			}
-		}()
-		h.waitConns(6)
-		var now, peak, calls atomic.Int32
-		h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
-			n := now.Add(1)
-			defer now.Add(-1)
-			for {
-				p := peak.Load()
-				if n <= p || peak.CompareAndSwap(p, n) {
-					break
+		synctest.Test(t, func(t *testing.T) {
+			h := memHarness(t, nil)
+			h.s.maxRenewals = 2
+			h.s.lease = 2 * time.Second
+			h.s.renewBelow = 2 * time.Second // every connection due at every sweep
+			h.start()
+			h.pairPhone("iphone", token)
+			h.waitState(control.PhoneListening)
+			var open []*tls.Conn
+			for range 6 {
+				c, err := h.dialTLS()
+				if err != nil {
+					t.Fatal(err)
 				}
+				open = append(open, c)
 			}
-			calls.Add(1)
-			time.Sleep(30 * time.Millisecond)
-			return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
+			defer func() {
+				for _, c := range open {
+					c.Close()
+				}
+			}()
+			h.waitConns(6)
+			var now, peak, calls atomic.Int32
+			h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+				n := now.Add(1)
+				defer now.Add(-1)
+				for {
+					p := peak.Load()
+					if n <= p || peak.CompareAndSwap(p, n) {
+						break
+					}
+				}
+				calls.Add(1)
+				time.Sleep(30 * time.Millisecond)
+				return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
+			})
+			for calls.Load() < 12 {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if p := peak.Load(); p != 2 {
+				t.Fatalf("%d renewals at once with 6 due, bound 2", p)
+			}
 		})
-		for calls.Load() < 12 {
-			time.Sleep(10 * time.Millisecond)
-		}
-		if p := peak.Load(); p > 2 {
-			t.Fatalf("%d renewals at once, bound 2", p)
-		}
 	})
 }
 
@@ -347,15 +343,12 @@ func TestRenameClosesOldName(t *testing.T) {
 	if _, c := h.counts(); c != 0 {
 		t.Fatalf("%d connections after the rename's ack", c)
 	}
-	tc.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := tc.Read(make([]byte, 1)); err == nil {
-		t.Fatal("the old name's connection still open")
-	}
+	waitGone(t, tc)
 	// A handshake for the old name is refused.
 	nc, err := net.Dial("tcp", h.addr())
 	if err == nil {
 		old := tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain})
-		old.SetDeadline(time.Now().Add(5 * time.Second))
+		old.SetDeadline(time.Now().Add(hang))
 		if old.Handshake() == nil {
 			t.Fatal("the old name's handshake completed")
 		}
@@ -369,47 +362,48 @@ func TestRenameClosesOldName(t *testing.T) {
 func TestDefinitiveNegativeRevokes(t *testing.T) {
 	for _, mode := range []string{"refused", "no match", "silent"} {
 		t.Run(mode, func(t *testing.T) {
-			h := newHarness(t, nil)
-			h.s.lease = 1500 * time.Millisecond
-			h.s.renewBelow = 1500 * time.Millisecond
-			h.start()
-			h.pairPhone("iphone", token)
-			h.waitState(control.PhoneListening)
-			tc, err := h.dialTLS()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tc.Close()
-			h.waitConns(1)
-			asked := h.api.WhoisCalls.Load()
-			waitFor(t, "a few renewals", func() bool { return h.api.WhoisCalls.Load() >= asked+3 })
-			switch mode {
-			case "refused":
-				h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
-					return tailscaletest.WhoIsFor(otherNode, ourUser, a.Addr()), nil
-				})
-			case "no match":
-				h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
-					return tailscale.WhoIs{}, tailscale.ErrNoMatch
-				})
-			default:
-				h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
-					return tailscale.WhoIs{}, errors.New("tailscaled: timeout")
-				})
-			}
-			start := time.Now()
-			tc.SetReadDeadline(time.Now().Add(5 * time.Second))
-			tc.Read(make([]byte, 1))
-			took := time.Since(start)
-			if mode == "silent" {
-				if took < 1000*time.Millisecond {
-					t.Fatalf("closed after %v; a silent whois must leave the lease", took)
+			synctest.Test(t, func(t *testing.T) {
+				h := memHarness(t, nil)
+				h.s.lease = 1500 * time.Millisecond
+				h.s.renewBelow = 1500 * time.Millisecond
+				h.start()
+				h.pairPhone("iphone", token)
+				h.waitState(control.PhoneListening)
+				tc, err := h.dialTLS()
+				if err != nil {
+					t.Fatal(err)
 				}
-				return
-			}
-			if took > 600*time.Millisecond {
-				t.Fatalf("closed after %v; the remaining lease was over 1.3s", took)
-			}
+				defer tc.Close()
+				h.waitConns(1)
+				asked := h.api.WhoisCalls.Load()
+				waitFor(t, "a few renewals", func() bool { return h.api.WhoisCalls.Load() >= asked+3 })
+				switch mode {
+				case "refused":
+					h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+						return tailscaletest.WhoIsFor(otherNode, ourUser, a.Addr()), nil
+					})
+				case "no match":
+					h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+						return tailscale.WhoIs{}, tailscale.ErrNoMatch
+					})
+				default:
+					h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+						return tailscale.WhoIs{}, errors.New("tailscaled: timeout")
+					})
+				}
+				start := time.Now()
+				waitGone(t, tc)
+				took := time.Since(start)
+				if mode == "silent" {
+					if took < h.s.lease-h.s.sweep || took > h.s.lease {
+						t.Fatalf("closed after %v; a silent whois must leave the lease, renewed a sweep ago at most", took)
+					}
+					return
+				}
+				if took > h.s.sweep {
+					t.Fatalf("closed after %v, not at the next sweep", took)
+				}
+			})
 		})
 	}
 }
@@ -462,7 +456,7 @@ func TestOptionsAsterisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tc.Close()
-	tc.SetDeadline(time.Now().Add(5 * time.Second))
+	tc.SetDeadline(time.Now().Add(hang))
 	if _, err := tc.Write([]byte("OPTIONS * HTTP/1.1\r\nHost: " + hostPort + "\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}

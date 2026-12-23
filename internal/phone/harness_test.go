@@ -15,6 +15,7 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -37,7 +38,13 @@ type harness struct {
 	api   *tailscaletest.Fake
 	ca    *tailscaletest.CA
 	store Store
+	net   *testmem.Net // nil: real sockets
 }
+
+// hang is how long a test waits for what must happen: a guard against a
+// hang, never what is measured. A lease whose timer mustn't be what closes
+// a connection is longer.
+const hang = 30 * time.Second
 
 // newHarness is a phone Server on loopback (the fake's "tailnet"
 // address; every connection comes from 127.0.0.1, which the fake's whois
@@ -46,6 +53,25 @@ type harness struct {
 // web's PhoneHandler on a server with no accounts). It doesn't start.
 func newHarness(t *testing.T, h func(*Server) http.Handler) *harness {
 	t.Helper()
+	return newHarnessOn(t, nil, h)
+}
+
+// memHarness is newHarness on a network in memory, for a synctest bubble:
+// leases, sweeps and write timeouts end exactly when they say, and take no
+// real time.
+func memHarness(t *testing.T, h func(*Server) http.Handler) *harness {
+	t.Helper()
+	return newHarnessOn(t, testmem.New(), h)
+}
+
+func newHarnessOn(t *testing.T, n *testmem.Net, h func(*Server) http.Handler) *harness {
+	t.Helper()
+	listen := net.Listen
+	if n != nil {
+		listen = n.Listen
+		// A bubble starts in 2000, a time phones.json refuses.
+		time.Sleep(time.Until(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)))
+	}
 	api := tailscaletest.New(tailscale.Self{StableID: serverNode, UserID: ourUser, TailscaleIPs: []netip.Addr{loop}})
 	api.SetDomains(domain)
 	api.AddNode("nodekey:phone", loop, tailscaletest.WhoIsFor(phoneNode, ourUser, loop), tailscale.PeerStatus{HostName: "iphone", OS: "iOS", UserID: ourUser})
@@ -62,13 +88,16 @@ func newHarness(t *testing.T, h func(*Server) http.Handler) *harness {
 	s := New(Config{API: api, Port: port, Store: store, Handler: h, Refuse: ws.PhoneError})
 	s.reconcile = 50 * time.Millisecond
 	s.sweep = 50 * time.Millisecond
-	s.closeWait = time.Second
+	s.closeWait = hang
+	// Longer than hang, or a connection they closed would pass for one the
+	// listener did.
+	s.hs.ReadHeaderTimeout, s.hs.ReadTimeout, s.hs.IdleTimeout = time.Hour, time.Hour, time.Hour
 	// The port is the phone port in Host; the socket is whatever is free.
 	s.listen = func(network, addr string) (net.Listener, error) {
 		host, _, _ := net.SplitHostPort(addr)
-		return net.Listen(network, net.JoinHostPort(host, "0"))
+		return listen(network, net.JoinHostPort(host, "0"))
 	}
-	hs := &harness{t: t, s: s, api: api, ca: ca, store: store}
+	hs := &harness{t: t, s: s, api: api, ca: ca, store: store, net: n}
 	hs.update(func(f *File) error {
 		f.Consent = &Consent{Domain: domain, At: time.Now().UTC().Truncate(time.Second)}
 		return nil
@@ -157,7 +186,7 @@ func (h *harness) pairingPhone(name, code string, expires time.Time) Snapshot {
 // waitState waits for the listener's state.
 func (h *harness) waitState(want string) {
 	h.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for {
 		st, d := h.s.State()
 		listening := h.addr() != ""
@@ -181,6 +210,14 @@ func (h *harness) addr() string {
 	return ""
 }
 
+func (h *harness) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if h.net != nil {
+		return h.net.Dial(ctx, network, addr)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
 // client is a browser on the phone: it trusts the test CA, names the
 // domain in SNI and Host, and dials the listener.
 func (h *harness) client(http2 bool) *http.Client {
@@ -188,8 +225,7 @@ func (h *harness) client(http2 bool) *http.Client {
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain},
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, addr)
+			return h.dial(ctx, network, addr)
 		},
 		ForceAttemptHTTP2: http2,
 	}

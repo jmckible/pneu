@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
@@ -210,67 +211,65 @@ func TestCloseBound(t *testing.T) {
 			cancelled.Store(true)
 			return nil, ctx.Err()
 		})
-		h.s.joinWait = 500 * time.Millisecond
+		h.s.joinWait = hang // under the request's own limit, tailscale.CertTimeout
 		h.start()
 		for asked.Load() == 0 {
 			time.Sleep(5 * time.Millisecond)
 		}
-		start := time.Now()
+		// ErrCloseTimeout, had it waited the request out.
 		err := h.s.Close()
-		if took := time.Since(start); took > 1500*time.Millisecond {
-			t.Fatalf("Close took %v behind a certificate request", took)
-		}
 		if !cancelled.Load() || err != nil {
 			t.Fatalf("cancelled %v, Close %v", cancelled.Load(), err)
 		}
 		waitLockFree(t, h.store)
 	})
 	t.Run("stalled confirm", func(t *testing.T) {
-		h := newHarness(t, nil)
-		h.s.joinWait = 300 * time.Millisecond
-		h.start()
-		code, _ := NewCode()
-		snap := h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))
-		id := web.PhoneID{Name: "iphone", Node: phoneNode, Pairing: snap.Lookup("iphone").Code}
-		e := h.s.EnterCode(id, code)
-		if e.Outcome != web.PairRight {
-			t.Fatalf("%+v", e)
-		}
-		stall := make(chan struct{})
-		defer close(stall)
-		writing := make(chan struct{}, 1)
-		h.s.writeFile = func(string, []byte) error {
-			writing <- struct{}{}
-			<-stall
-			return errors.New("disk gone")
-		}
-		returned := make(chan error, 1)
-		go func() {
-			_, err := h.s.Confirm("iphone", e.Number)
-			returned <- err
-		}()
-		<-writing
-		start := time.Now()
-		closed := make(chan error, 1)
-		go func() { closed <- h.s.Close() }()
-		select {
-		case err := <-returned:
-			if err == nil {
+		synctest.Test(t, func(t *testing.T) {
+			h := memHarness(t, nil)
+			h.s.joinWait = 300 * time.Millisecond
+			h.s.sweep = time.Hour // a sweep blocked on the pairing file's lock would stop the bubble's clock
+			h.start()
+			code, _ := NewCode()
+			snap := h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))
+			id := web.PhoneID{Name: "iphone", Node: phoneNode, Pairing: snap.Lookup("iphone").Code}
+			e := h.s.EnterCode(id, code)
+			if e.Outcome != web.PairRight {
+				t.Fatalf("%+v", e)
+			}
+			stall := make(chan struct{})
+			defer close(stall)
+			writing := make(chan struct{}, 1)
+			h.s.writeFile = func(string, []byte) error {
+				writing <- struct{}{}
+				<-stall
+				return errors.New("disk gone")
+			}
+			returned := make(chan error, 1)
+			go func() {
+				_, err := h.s.Confirm("iphone", e.Number)
+				returned <- err
+			}()
+			<-writing
+			start := time.Now()
+			closed := make(chan error, 1)
+			go func() { closed <- h.s.Close() }()
+			if err := <-returned; err == nil {
 				t.Fatal("a stalled confirm succeeded")
 			}
-		case <-time.After(time.Second):
-			t.Fatal("a control call stalled on the pairing file held up shutdown")
-		}
-		err := <-closed
-		if took := time.Since(start); took > 1500*time.Millisecond {
-			t.Fatalf("Close took %v", took)
-		}
-		if !errors.Is(err, ErrCloseTimeout) {
-			t.Fatalf("Close: %v", err)
-		}
-		if running, _ := h.store.DaemonRunning(); !running {
-			t.Fatal("daemon.lock let go with a pairing write still in flight")
-		}
+			if took := time.Since(start); took != 0 {
+				t.Fatalf("a control call stalled on the pairing file held up shutdown for %v", took)
+			}
+			err := <-closed
+			if took := time.Since(start); took != h.s.joinWait {
+				t.Fatalf("Close took %v", took)
+			}
+			if !errors.Is(err, ErrCloseTimeout) {
+				t.Fatalf("Close: %v", err)
+			}
+			if running, _ := h.store.DaemonRunning(); !running {
+				t.Fatal("daemon.lock let go with a pairing write still in flight")
+			}
+		})
 	})
 }
 
@@ -332,7 +331,7 @@ func TestRenameResetsBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(gate) // the old name's request fails now
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for {
 		st, d := h.s.State()
 		if st == control.PhoneListening && d == newName {
@@ -371,7 +370,7 @@ func TestRenameAfterFailure(t *testing.T) {
 	})
 	h.api.SetDomains(domain, newName)
 	h.start()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for {
 		h.s.mu.Lock()
 		failed := h.s.certErr != ""
@@ -391,7 +390,7 @@ func TestRenameAfterFailure(t *testing.T) {
 	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(hang)
 	for {
 		st, d := h.s.State()
 		if st == control.PhoneListening && d == newName {

@@ -13,11 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/web"
 	"github.com/jmckible/pneu/internal/webpush"
 	"github.com/jmckible/pneu/internal/webpush/webpushtest"
@@ -44,8 +46,20 @@ func newNotifyHarness(t *testing.T) *notifyHarness {
 // at its start.
 func newNotifyHarnessWith(t *testing.T, before func(*harness)) *notifyHarness {
 	t.Helper()
-	h := newHarness(t, nil)
-	f := webpushtest.New(t)
+	return newNotifyHarnessOn(t, nil, before)
+}
+
+// newNotifyHarnessOn is newNotifyHarnessWith, the listener and the push
+// service both on n (nil: real sockets), for a synctest bubble.
+func newNotifyHarnessOn(t *testing.T, n *testmem.Net, before func(*harness)) *notifyHarness {
+	t.Helper()
+	h := newHarnessOn(t, n, nil)
+	var f *webpushtest.Fake
+	if n != nil {
+		f = webpushtest.NewOn(t, n)
+	} else {
+		f = webpushtest.New(t)
+	}
 	k, err := webpush.LoadOrCreateKey(h.store.Dir)
 	if err != nil {
 		t.Fatal(err)
@@ -69,10 +83,10 @@ func (h *notifyHarness) sub(s *webpushtest.Sub, tap bool) (web.NotifyView, error
 	return h.s.Subscribe(h.id, web.NotifySub{Endpoint: s.Endpoint, P256DH: s.P256DH, Auth: s.Auth, Key: h.key.PublicKey(), Tap: tap})
 }
 
-// waitFor polls cond for up to 5 seconds.
+// waitFor polls cond until it holds.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hang)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("waited for %s", what)
@@ -728,7 +742,11 @@ func (g *gateSender) count() int {
 
 // gated is a notify harness whose sends go through g.
 func gated(t *testing.T, g *gateSender, before func(*harness)) *notifyHarness {
-	return newNotifyHarnessWith(t, func(h *harness) {
+	return gatedOn(t, nil, g, before)
+}
+
+func gatedOn(t *testing.T, n *testmem.Net, g *gateSender, before func(*harness)) *notifyHarness {
+	return newNotifyHarnessOn(t, n, func(h *harness) {
 		inner := h.s.newSender
 		h.s.newSender = func(k *webpush.Key) (Sender, error) {
 			snd, err := inner(k)
@@ -905,6 +923,7 @@ func TestNotifyRevocationJoins(t *testing.T) {
 					t.Fatalf("reload %d acknowledged with the send running", i)
 				}
 			}
+			h.s.closeWait = hang
 			close(release)
 			if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
 				t.Fatal(err)
@@ -1086,11 +1105,12 @@ func TestNotifyRechecks(t *testing.T) {
 	t.Run("time left", func(t *testing.T) {
 		g := &gateSender{}
 		api := &slowWhoIs{}
+		base := time.Now().Round(0) // only the check moves the clock
 		var offset atomic.Int64
 		h := gated(t, g, func(h *harness) {
 			api.Fake = h.api
 			h.s.api = api
-			h.s.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())).Round(0) }
+			h.s.now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
 		})
 		// The check takes all but 2.5s of the ten minutes.
 		api.mu.Lock()
@@ -1131,35 +1151,37 @@ func TestNotifyRechecks(t *testing.T) {
 // service said, not the local backoff; one that reaches past the ten
 // minutes ends the send without another.
 func TestNotifyRetryAfter(t *testing.T) {
-	g := &gateSender{}
-	h := gated(t, g, nil)
-	h.push.Fail(webpushtest.Failure{Status: 429, RetryAfter: "1", Times: 1})
-	if _, err := h.sub(h.push.SubscribeUnder(t, h.key.PublicKey()), true); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "sent", func() bool { return h.view(t).Sent == SentSent })
-	g.mu.Lock()
-	times := g.times
-	g.mu.Unlock()
-	if len(times) != 2 || times[1].Sub(times[0]) < time.Second {
-		t.Fatalf("sends at %v", times)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		g := &gateSender{}
+		h := gatedOn(t, testmem.New(), g, nil)
+		h.push.Fail(webpushtest.Failure{Status: 429, RetryAfter: "1", Times: 1})
+		if _, err := h.sub(h.push.SubscribeUnder(t, h.key.PublicKey()), true); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "sent", func() bool { return h.view(t).Sent == SentSent })
+		g.mu.Lock()
+		times := g.times
+		g.mu.Unlock()
+		if len(times) != 2 || times[1].Sub(times[0]) != time.Second {
+			t.Fatalf("sends at %v", times)
+		}
 
-	g2 := &gateSender{}
-	h2 := gated(t, g2, func(h *harness) { h.s.nwindow = 5 * time.Second })
-	h2.push.Fail(webpushtest.Failure{Status: 503, RetryAfter: "30", Times: -1})
-	start := time.Now()
-	if _, err := h2.sub(h2.push.SubscribeUnder(t, h2.key.PublicKey()), true); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the end", func() bool { return h2.jobs() == 0 })
-	// Ended at the answer, not by waiting out the window.
-	if g2.count() != 1 || time.Since(start) > 2*time.Second {
-		t.Fatalf("%d sends, ended after %v", g2.count(), time.Since(start))
-	}
-	if f := h2.file(t)["iphone"]; f.Pending == nil || f.Pending.Sent != SentFailed {
-		t.Fatalf("%+v", f)
-	}
+		g2 := &gateSender{}
+		h2 := gatedOn(t, testmem.New(), g2, func(h *harness) { h.s.nwindow = 5 * time.Second })
+		h2.push.Fail(webpushtest.Failure{Status: 503, RetryAfter: "30", Times: -1})
+		start := time.Now()
+		if _, err := h2.sub(h2.push.SubscribeUnder(t, h2.key.PublicKey()), true); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the end", func() bool { return h2.jobs() == 0 })
+		// Ended at the answer, not by waiting out the window.
+		if g2.count() != 1 || time.Since(start) >= time.Second {
+			t.Fatalf("%d sends, ended after %v", g2.count(), time.Since(start))
+		}
+		if f := h2.file(t)["iphone"]; f.Pending == nil || f.Pending.Sent != SentFailed {
+			t.Fatalf("%+v", f)
+		}
+	})
 }
 
 // The largest subs.json the daemon can be asked to write reads back: every
@@ -1314,7 +1336,7 @@ func TestNotifyWake(t *testing.T) {
 	h.s.Woke(time.Hour)
 	select {
 	case <-job.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(hang):
 		t.Fatal("the send outlived the wake")
 	}
 	f := h.file(t)["iphone"]

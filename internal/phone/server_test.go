@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
@@ -72,7 +73,7 @@ func TestNothingBeforeWhois(t *testing.T) {
 			}
 			cc := &countingConn{Conn: nc}
 			tc := tls.Client(cc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain})
-			tc.SetDeadline(time.Now().Add(5 * time.Second))
+			tc.SetDeadline(time.Now().Add(hang))
 			if err := tc.Handshake(); err == nil {
 				t.Fatal("handshake completed")
 			}
@@ -102,7 +103,7 @@ func TestSNIRefused(t *testing.T) {
 		}
 		cfg := &tls.Config{InsecureSkipVerify: true, ServerName: sni}
 		tc := tls.Client(nc, cfg)
-		tc.SetDeadline(time.Now().Add(5 * time.Second))
+		tc.SetDeadline(time.Now().Add(hang))
 		err = tc.Handshake()
 		tc.Close()
 		if err == nil {
@@ -424,7 +425,7 @@ func TestRemoveAck(t *testing.T) {
 		t.Fatal("the request finished on a removed phone's connection")
 	}
 	close(release)
-	h.s.closeWait = time.Second
+	h.s.closeWait = hang
 	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
 		t.Fatalf("after the handler returned: %v", err)
 	}
@@ -449,60 +450,75 @@ func TestRemoveAck(t *testing.T) {
 func TestLeaseLapse(t *testing.T) {
 	for _, mode := range []string{"refused", "silent"} {
 		t.Run(mode, func(t *testing.T) {
-			var streams atomic.Int32
-			h := newHarness(t, func(s *Server) http.Handler {
-				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					streams.Add(1)
-					rc := http.NewResponseController(w)
-					for {
-						if _, err := w.Write([]byte("tick\n")); err != nil {
-							return
+			synctest.Test(t, func(t *testing.T) {
+				var streams atomic.Int32
+				h := memHarness(t, func(s *Server) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						streams.Add(1)
+						rc := http.NewResponseController(w)
+						for {
+							if _, err := w.Write([]byte("tick\n")); err != nil {
+								return
+							}
+							rc.Flush()
+							select {
+							case <-r.Context().Done():
+								return
+							case <-time.After(20 * time.Millisecond):
+							}
 						}
-						rc.Flush()
-						select {
-						case <-r.Context().Done():
-							return
-						case <-time.After(20 * time.Millisecond):
-						}
-					}
+					})
 				})
-			})
-			h.s.lease = 300 * time.Millisecond
-			h.s.renewBelow = 200 * time.Millisecond
-			h.s.hs.WriteTimeout = 0 // a stream; the lease is what ends it
-			h.start()
-			h.pairPhone("iphone", token)
-			h.waitState(control.PhoneListening)
-			resp, err := h.client(true).Do(req("GET", "/", ""))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			// Renewed past several leases while whois agrees.
-			buf := make([]byte, 64)
-			until := time.Now().Add(time.Second)
-			for time.Now().Before(until) {
-				if _, err := resp.Body.Read(buf); err != nil {
-					t.Fatalf("stream ended while whois agreed: %v", err)
-				}
-			}
-			if mode == "refused" {
+				h.s.lease = 300 * time.Millisecond
+				h.s.renewBelow = 200 * time.Millisecond
+				h.s.sweep = 70 * time.Millisecond // no sweep falls where a lease ends
+				var agreed atomic.Int64
 				h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
-					return tailscaletest.WhoIsFor(otherNode, ourUser, a.Addr()), nil
+					agreed.Store(time.Now().UnixNano())
+					return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
 				})
-			} else {
-				h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
-					return tailscale.WhoIs{}, errors.New("tailscaled: timeout")
-				})
-			}
-			start := time.Now()
-			_, err = io.Copy(io.Discard, resp.Body)
-			if err == nil {
-				t.Fatal("the stream ended cleanly; the connection should have closed")
-			}
-			if took := time.Since(start); took > 2*time.Second {
-				t.Fatalf("closed after %v", took)
-			}
+				h.s.hs.WriteTimeout = 0 // a stream; the lease is what ends it
+				h.start()
+				h.pairPhone("iphone", token)
+				h.waitState(control.PhoneListening)
+				resp, err := h.client(true).Do(req("GET", "/", ""))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				// Renewed past several leases while whois agrees.
+				buf := make([]byte, 64)
+				until := time.Now().Add(time.Minute)
+				for time.Now().Before(until) {
+					if _, err := resp.Body.Read(buf); err != nil {
+						t.Fatalf("stream ended while whois agreed: %v", err)
+					}
+				}
+				if mode == "refused" {
+					h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+						return tailscaletest.WhoIsFor(otherNode, ourUser, a.Addr()), nil
+					})
+				} else {
+					h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+						return tailscale.WhoIs{}, errors.New("tailscaled: timeout")
+					})
+				}
+				start := time.Now()
+				_, err = io.Copy(io.Discard, resp.Body)
+				if err == nil {
+					t.Fatal("the stream ended cleanly; the connection should have closed")
+				}
+				// Silence ends it when what the last answer granted has run
+				// out; a refusal, once a sweep asks again, which it does of
+				// what has under 200ms left.
+				if mode == "silent" {
+					if left := time.Since(time.Unix(0, agreed.Load())); left != h.s.lease {
+						t.Fatalf("closed %v after the last whois that agreed, not its lease of %v", left, h.s.lease)
+					}
+				} else if took := time.Since(start); took > 170*time.Millisecond {
+					t.Fatalf("closed %v after whois began to refuse", took)
+				}
+			})
 		})
 	}
 }
@@ -510,42 +526,44 @@ func TestLeaseLapse(t *testing.T) {
 // A write to a phone that stopped reading fails within the write timeout,
 // not when the lease next comes up.
 func TestWriteDeadline(t *testing.T) {
-	failed := make(chan time.Duration, 1)
-	h := newHarness(t, func(s *Server) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			chunk := make([]byte, 64<<10)
-			for {
-				if _, err := w.Write(chunk); err != nil {
-					failed <- time.Since(start)
-					return
+	synctest.Test(t, func(t *testing.T) {
+		failed := make(chan time.Duration, 1)
+		h := memHarness(t, func(s *Server) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				start := time.Now()
+				chunk := make([]byte, 64<<10)
+				for {
+					if _, err := w.Write(chunk); err != nil {
+						failed <- time.Since(start)
+						return
+					}
 				}
-			}
+			})
 		})
-	})
-	if h.s.hs.WriteTimeout != WriteTimeout || WriteTimeout <= 0 || h.s.hs.ReadHeaderTimeout <= 0 || h.s.hs.IdleTimeout <= 0 {
-		t.Fatal("the listener's own timeouts aren't set")
-	}
-	h.s.hs.WriteTimeout = 300 * time.Millisecond
-	h.start()
-	h.pairPhone("iphone", token)
-	h.waitState(control.PhoneListening)
-	for _, h2 := range []bool{false, true} {
-		resp, err := h.client(h2).Do(req("GET", "/", ""))
-		if err != nil {
-			t.Fatal(err)
+		if hs := restartOn(h).hs; hs.WriteTimeout != WriteTimeout || WriteTimeout <= 0 || hs.ReadHeaderTimeout <= 0 || hs.IdleTimeout <= 0 {
+			t.Fatal("the listener's own timeouts aren't set")
 		}
-		// Never read the body.
-		select {
-		case took := <-failed:
-			if took > 2*time.Second {
-				t.Fatalf("h2 %v: the write failed after %v", h2, took)
+		h.s.hs.WriteTimeout = 300 * time.Millisecond
+		h.start()
+		h.pairPhone("iphone", token)
+		h.waitState(control.PhoneListening)
+		for _, h2 := range []bool{false, true} {
+			resp, err := h.client(h2).Do(req("GET", "/", ""))
+			if err != nil {
+				t.Fatal(err)
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("h2 %v: the write never failed", h2)
+			// Never read the body.
+			select {
+			case took := <-failed:
+				if took != h.s.hs.WriteTimeout {
+					t.Fatalf("h2 %v: the write failed after %v", h2, took)
+				}
+			case <-time.After(hang):
+				t.Fatalf("h2 %v: the write never failed", h2)
+			}
+			resp.Body.Close()
 		}
-		resp.Body.Close()
-	}
+	})
 }
 
 // The certificate: never asked for without the consent, for exactly the
@@ -553,23 +571,26 @@ func TestWriteDeadline(t *testing.T) {
 // expiry, or the name leaving CertDomains, stops the listener.
 func TestCertificate(t *testing.T) {
 	t.Run("no consent", func(t *testing.T) {
-		h := newHarness(t, nil)
-		h.update(func(f *File) error { f.Consent = nil; return nil })
-		h.start()
-		h.waitState(control.PhoneNoConsent)
-		time.Sleep(150 * time.Millisecond)
-		if n := h.api.CertCalls.Load(); n != 0 {
-			t.Fatalf("%d certificate calls without consent", n)
-		}
-		// A consent for another name than tailscaled lists: still none.
-		h.reload(func(f *File) error {
-			f.Consent = &Consent{Domain: "renamed.tailnet-example.ts.net", At: added()}
-			return nil
+		synctest.Test(t, func(t *testing.T) {
+			h := memHarness(t, nil)
+			h.update(func(f *File) error { f.Consent = nil; return nil })
+			h.start()
+			h.waitState(control.PhoneNoConsent)
+			time.Sleep(time.Minute)
+			if n := h.api.CertCalls.Load(); n != 0 {
+				t.Fatalf("%d certificate calls without consent", n)
+			}
+			// A consent for another name than tailscaled lists: still none.
+			h.reload(func(f *File) error {
+				f.Consent = &Consent{Domain: "renamed.tailnet-example.ts.net", At: added()}
+				return nil
+			})
+			time.Sleep(time.Minute)
+			h.waitState(control.PhoneNoConsent)
+			if n := h.api.CertCalls.Load(); n != 0 {
+				t.Fatalf("%d certificate calls for an unlisted name", n)
+			}
 		})
-		h.waitState(control.PhoneNoConsent)
-		if n := h.api.CertCalls.Load(); n != 0 {
-			t.Fatalf("%d certificate calls for an unlisted name", n)
-		}
 	})
 	t.Run("no name", func(t *testing.T) {
 		h := newHarness(t, nil)
@@ -626,34 +647,37 @@ func TestCertificate(t *testing.T) {
 		}
 	})
 	t.Run("expiry", func(t *testing.T) {
-		h := newHarness(t, nil)
-		var calls atomic.Int32
-		ca := h.ca
-		notAfter := time.Now().Add(3 * time.Second).Truncate(time.Second)
-		h.api.SetCert(func(_ context.Context, d string, _ time.Duration) ([]byte, error) {
-			if calls.Add(1) > 1 {
-				return nil, errors.New("acme: down")
+		synctest.Test(t, func(t *testing.T) {
+			h := memHarness(t, nil)
+			var calls atomic.Int32
+			ca := h.ca
+			notAfter := time.Now().Add(3 * time.Second).Truncate(time.Second)
+			h.api.SetCert(func(_ context.Context, d string, _ time.Duration) ([]byte, error) {
+				if calls.Add(1) > 1 {
+					return nil, errors.New("acme: down")
+				}
+				return ca.Pair([]string{d}, time.Now().Add(-time.Hour), notAfter), nil
+			})
+			h.s.backoffMin = 50 * time.Millisecond
+			h.start()
+			h.pairPhone("iphone", token)
+			h.waitState(control.PhoneListening)
+			resp, err := h.client(false).Do(req("GET", "/", "", session))
+			if err != nil {
+				t.Fatal(err)
 			}
-			return ca.Pair([]string{d}, time.Now().Add(-time.Hour), notAfter), nil
+			resp.Body.Close()
+			// A failed refresh keeps the still-valid pair...
+			time.Sleep(time.Until(notAfter) - time.Millisecond)
+			if st, _ := h.s.State(); calls.Load() < 2 || st != control.PhoneListening {
+				t.Fatalf("calls %d state %s", calls.Load(), st)
+			}
+			// ...until it expires, as the next reconcile sees.
+			h.waitState(control.PhoneCertExpired)
+			if late := time.Since(notAfter); late > h.s.reconcile+10*time.Millisecond { // waitState looks every 10ms
+				t.Fatalf("listening %v past the expiry", late)
+			}
 		})
-		h.s.backoffMin = 50 * time.Millisecond
-		h.start()
-		h.pairPhone("iphone", token)
-		h.waitState(control.PhoneListening)
-		resp, err := h.client(false).Do(req("GET", "/", "", session))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		// A failed refresh keeps the still-valid pair...
-		for calls.Load() < 2 && time.Now().Before(notAfter) {
-			time.Sleep(10 * time.Millisecond)
-		}
-		if st, _ := h.s.State(); time.Until(notAfter) > 500*time.Millisecond && (calls.Load() < 2 || st != control.PhoneListening) {
-			t.Fatalf("calls %d state %s", calls.Load(), st)
-		}
-		// ...until it expires.
-		h.waitState(control.PhoneCertExpired)
 	})
 	t.Run("name leaves", func(t *testing.T) {
 		h := newHarness(t, nil)
@@ -764,52 +788,54 @@ func httptestRequest() *http.Request {
 
 // /events on the real listener, over HTTP/1.1 and HTTP/2: the server's
 // hub, its hello first, alive through several of the listener's write
-// timeouts (scaled down here with the hub's WriteWait), since each of its
+// timeouts (300 of them, scaled down here with the hub's WriteWait), since each of its
 // writes renews its own deadline (web.Hub.Serve).
 func TestEventsOutliveWriteTimeout(t *testing.T) {
 	const wait = 200 * time.Millisecond
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "http1", true: "h2"}[h2], func(t *testing.T) {
-			ws, err := web.New(nil, "pneu.localhost:7317", "0123456789abcdef0123456789abcdef")
-			if err != nil {
-				t.Fatal(err)
-			}
-			ws.Hub.Heartbeat = 40 * time.Millisecond
-			ws.Hub.WriteWait = wait
-			h := newHarness(t, func(s *Server) http.Handler { return ws.PhoneHandler(s) })
-			h.s.hs.WriteTimeout = wait
-			h.s.hs.ReadTimeout = wait
-			h.start()
-			tok := "5d0b9a3c7e1f2a4b6c8d0e2f4a6b8c0d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b"
-			h.pairPhone("iphone", tok)
-			h.waitState(control.PhoneListening)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			r := req("GET", "/events", "", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) }).WithContext(ctx)
-			resp, err := h.client(h2).Do(r)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != 200 || (resp.ProtoMajor == 2) != h2 || resp.Header.Get("Content-Type") != "text/event-stream" {
-				t.Fatalf("%d %s %v", resp.StatusCode, resp.Proto, resp.Header)
-			}
-			rd := bufio.NewReader(resp.Body)
-			var lines []string
-			start, pings := time.Now(), 0
-			for time.Since(start) < 6*wait {
-				line, err := rd.ReadString('\n')
+			synctest.Test(t, func(t *testing.T) {
+				ws, err := web.New(nil, "pneu.localhost:7317", "0123456789abcdef0123456789abcdef")
 				if err != nil {
-					t.Fatalf("%s: the stream ended after %v, %d pings: %v", resp.Proto, time.Since(start), pings, err)
+					t.Fatal(err)
 				}
-				lines = append(lines, line)
-				if line == ": ping\n" {
-					pings++
+				ws.Hub.Heartbeat = 40 * time.Millisecond
+				ws.Hub.WriteWait = wait
+				h := memHarness(t, func(s *Server) http.Handler { return ws.PhoneHandler(s) })
+				h.s.hs.WriteTimeout = wait
+				h.s.hs.ReadTimeout = wait
+				h.start()
+				tok := "5d0b9a3c7e1f2a4b6c8d0e2f4a6b8c0d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b"
+				h.pairPhone("iphone", tok)
+				h.waitState(control.PhoneListening)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+				defer cancel()
+				r := req("GET", "/events", "", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: web.PhoneCookie, Value: tok}) }).WithContext(ctx)
+				resp, err := h.client(h2).Do(r)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if len(lines) < 3 || lines[0] != ": open\n" || lines[2] != "event: hello\n" || pings < 10 {
-				t.Fatalf("%s: %d pings, %q", resp.Proto, pings, lines[:min(len(lines), 4)])
-			}
+				defer resp.Body.Close()
+				if resp.StatusCode != 200 || (resp.ProtoMajor == 2) != h2 || resp.Header.Get("Content-Type") != "text/event-stream" {
+					t.Fatalf("%d %s %v", resp.StatusCode, resp.Proto, resp.Header)
+				}
+				rd := bufio.NewReader(resp.Body)
+				var lines []string
+				start, pings := time.Now(), 0
+				for time.Since(start) < time.Minute {
+					line, err := rd.ReadString('\n')
+					if err != nil {
+						t.Fatalf("%s: the stream ended after %v, %d pings: %v", resp.Proto, time.Since(start), pings, err)
+					}
+					lines = append(lines, line)
+					if line == ": ping\n" {
+						pings++
+					}
+				}
+				if len(lines) < 3 || lines[0] != ": open\n" || lines[2] != "event: hello\n" || pings < 1499 { // one every 40ms
+					t.Fatalf("%s: %d pings, %q", resp.Proto, pings, lines[:min(len(lines), 4)])
+				}
+			})
 		})
 	}
 }

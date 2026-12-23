@@ -151,7 +151,7 @@ func TestWakeWriteRetried(t *testing.T) {
 
 // V4: a reload stalled while holding mu: Close signals first, so control
 // calls answer "shutting down" at once, and Close returns ErrCloseTimeout
-// within its bound, keeping daemon.lock.
+// all the same, keeping daemon.lock (its bound exactly: TestCloseBound).
 func TestCloseBehindStalledReload(t *testing.T) {
 	h := newHarness(t, nil)
 	h.s.joinWait = 300 * time.Millisecond
@@ -189,7 +189,6 @@ func TestCloseBehindStalledReload(t *testing.T) {
 	reset := make(chan error, 1)
 	go func() { reset <- h.s.Reset("iphone") }()
 	waitFor(t, "the reset to be admitted", func() bool { return running("phone.(*Server).reset(") })
-	start := time.Now()
 	closed := make(chan error, 1)
 	go func() { closed <- h.s.Close() }()
 	<-h.s.ctx.Done() // Close has begun
@@ -205,7 +204,7 @@ func TestCloseBehindStalledReload(t *testing.T) {
 			if !errors.Is(err, errClosing) {
 				t.Fatalf("a control call while closing: %v", err)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(hang):
 			t.Fatal("a control call waited on the stalled reload")
 		}
 	}
@@ -215,7 +214,7 @@ func TestCloseBehindStalledReload(t *testing.T) {
 			if !errors.Is(err, errClosing) {
 				t.Fatalf("the stalled %s: %v", what, err)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(hang):
 			t.Fatalf("the stalled %s's caller waited on it", what)
 		}
 	}
@@ -224,11 +223,8 @@ func TestCloseBehindStalledReload(t *testing.T) {
 		if !errors.Is(err, ErrCloseTimeout) {
 			t.Fatalf("Close: %v", err)
 		}
-	case <-time.After(1500 * time.Millisecond):
-		t.Fatal("Close waited on the stalled reload past its bound")
-	}
-	if took := time.Since(start); took > time.Second {
-		t.Fatalf("Close took %v", took)
+	case <-time.After(hang):
+		t.Fatal("Close waited on the stalled reload")
 	}
 	if running, _ := h.store.DaemonRunning(); !running {
 		t.Fatal("daemon.lock let go with the reload still stalled")
