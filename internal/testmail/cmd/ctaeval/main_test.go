@@ -19,6 +19,7 @@ import (
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/testmail"
 	"github.com/jmckible/pneu/internal/testslot"
+	"github.com/jmckible/pneu/internal/teststand"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -367,20 +368,24 @@ func scriptSignal(t *testing.T, name string) {
 }
 
 // stubNotmuch puts a notmuch on PATH that says it started (a file in dir)
-// and then sleeps as `sleep <marker>`: in place of itself (exec), or under
+// and then idles as `sh idle <marker>`, for as long as this process lives
+// at most (teststand): in place of itself (exec), or under
 // a child of its own, which writes started's twin "termed" when a SIGTERM
 // reaches it: a child, since the extractor kills the stub itself as the
 // signal comes. It returns the PATH, the marker and started.
-func stubNotmuch(t *testing.T, execSleep bool) (string, string, string) {
+func stubNotmuch(t *testing.T, execIdle bool) (string, string, string) {
 	t.Helper()
 	bin := t.TempDir()
 	marker := fmt.Sprintf("%d", 100000+time.Now().UnixNano()%800000)
-	started := filepath.Join(bin, "started")
+	started, idle := filepath.Join(bin, "started"), filepath.Join(bin, "idle")
+	if err := os.WriteFile(idle, []byte(teststand.Idle()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	body := "#!/bin/sh\ntouch " + started + "\n"
-	if execSleep {
-		body += "exec sleep " + marker + "\n"
+	if execIdle {
+		body += "exec sh " + idle + " " + marker + "\n"
 	} else {
-		body += "(trap ': >" + filepath.Join(bin, "termed") + "; exit 143' TERM\nsleep " + marker + " &\nwait) &\nwait\n"
+		body += "(trap ': >" + filepath.Join(bin, "termed") + "; exit 143' TERM\nsh " + idle + " " + marker + " &\nwait) &\nwait\n"
 	}
 	if err := os.WriteFile(filepath.Join(bin, "notmuch"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
@@ -398,29 +403,29 @@ func waitFile(t *testing.T, p string) {
 	t.Fatalf("%s never appeared", p)
 }
 
-// waitSleeping waits for the stub's sleep to be running.
-func waitSleeping(t *testing.T, marker string) {
+// waitIdling waits for the stub's idler to be running.
+func waitIdling(t *testing.T, marker string) {
 	t.Helper()
 	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if exec.Command("pgrep", "-f", "sleep "+marker+"$").Run() == nil {
+		if exec.Command("pgrep", "-f", "idle "+marker+"$").Run() == nil {
 			return
 		}
 	}
-	t.Fatal("the stub never slept")
+	t.Fatal("the stub never idled")
 }
 
-// survivors are the processes still sleeping as marker, after a moment
+// survivors are the processes still idling as marker, after a moment
 // for the killed ones to be reaped.
 func survivors(marker string) string {
 	var out []byte
 	for i := 0; i < 20; i++ {
-		out, _ = exec.Command("pgrep", "-f", "sleep "+marker+"$").Output()
+		out, _ = exec.Command("pgrep", "-f", "idle "+marker+"$").Output()
 		if len(out) == 0 {
 			return ""
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	exec.Command("pkill", "-f", "sleep "+marker+"$").Run()
+	exec.Command("pkill", "-f", "idle "+marker+"$").Run()
 	return string(out)
 }
 
@@ -469,7 +474,7 @@ func TestExtractorSignal(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFile(t, started)
-	waitSleeping(t, marker)
+	waitIdling(t, marker)
 	cmd.Process.Signal(syscall.SIGTERM)
 	err := waitExit(t, cmd, 30*time.Second)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 || stderr.String() != "ctaeval: interrupted\n" {
@@ -505,7 +510,7 @@ func scriptSignalDuringExtraction(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	waitFile(t, started)
-	waitSleeping(t, marker)
+	waitIdling(t, marker)
 	cmd.Process.Signal(syscall.SIGTERM)
 	err := waitExit(t, cmd, 30*time.Second)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 {
