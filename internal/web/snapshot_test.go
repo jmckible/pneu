@@ -27,10 +27,21 @@ import (
 	"github.com/jmckible/pneu/internal/testmail"
 )
 
-// notmuchLog puts a stand-in notmuch in front of the real one for the
-// test: it records each run as "<NOTMUCH_CONFIG> <args>" and runs the real
-// one. runs is every run so far, in order.
-func notmuchLog(t *testing.T) (runs func() []string) {
+// stubNotmuch has every notmuch command s runs from here on run bin.
+func stubNotmuch(s *Server, bin string) {
+	for i := range s.Accounts {
+		s.Accounts[i].Binary = bin
+	}
+	for name, a := range s.byName {
+		a.Binary = bin
+		s.byName[name] = a
+	}
+}
+
+// notmuchLog puts a stand-in notmuch in front of the real one for each of
+// servers: it records each run as "<NOTMUCH_CONFIG> <args>" and runs the
+// real one. runs is every run so far, in order.
+func notmuchLog(t *testing.T, servers ...*Server) (runs func() []string) {
 	t.Helper()
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
@@ -38,11 +49,11 @@ func notmuchLog(t *testing.T) (runs func() []string) {
 	}
 	return notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
 exec '`+real+`' "$@"
-`)
+`, servers...)
 }
 
 // notmuchScript is notmuchLog's stand-in with body in place of the run.
-func notmuchScript(t *testing.T, body string) (runs func() []string) {
+func notmuchScript(t *testing.T, body string, servers ...*Server) (runs func() []string) {
 	t.Helper()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "runs")
@@ -50,9 +61,9 @@ func notmuchScript(t *testing.T, body string) (runs func() []string) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nLOG='"+logPath+"'\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	saved := notmuch.Binary
-	notmuch.Binary = script
-	t.Cleanup(func() { notmuch.Binary = saved })
+	for _, s := range servers {
+		stubNotmuch(s, script)
+	}
 	return func() []string {
 		b, err := os.ReadFile(logPath)
 		if os.IsNotExist(err) {
@@ -502,10 +513,10 @@ var snapshotLogRE = regexp.MustCompile(`^(snapshot (personal|work): (the inbox d
 	`|snapshot: (not built in time|over its size bound|didn't encode)` +
 	`|check-in: (the snapshot wasn't built in time|snapshot: over its size bound|snapshot: didn't encode))$`)
 
-// failNotmuch puts a stand-in notmuch in front of the real one that
+// failNotmuch puts a stand-in notmuch in front of s's real one that
 // records each run as "<account> <args>" and fails the nth run recorded
 // as key, logMarker on its stderr; it runs the real one otherwise.
-func failNotmuch(t *testing.T, real, key string, nth int) (runs func() []string) {
+func failNotmuch(t *testing.T, s *Server, real, key string, nth int) (runs func() []string) {
 	t.Helper()
 	fail := filepath.Join(t.TempDir(), "fail")
 	if err := os.WriteFile(fail, []byte(key), 0o600); err != nil {
@@ -518,7 +529,7 @@ if [ "$key" = "$(cat '`+fail+`')" ] && [ "$(grep -cxF -e "$key" "$LOG")" = `+str
 	exit 1
 fi
 exec '`+real+`' "$@"
-`)
+`, s)
 }
 
 // loggedBy is what fn logs, line by line, without the date.
@@ -549,7 +560,7 @@ func checkSnapshotLogs(t *testing.T, ask func(*testing.T, *Server)) {
 		t.Skip("notmuch not on PATH")
 	}
 	s, _ := whyFixture(t)
-	runs := failNotmuch(t, real, "", 0)
+	runs := failNotmuch(t, s, real, "", 0)
 	if got := loggedBy(func() { ask(t, s) }); len(got) != 0 {
 		t.Fatalf("a healthy build logged %q", got)
 	}
@@ -567,7 +578,7 @@ func checkSnapshotLogs(t *testing.T, ask func(*testing.T, *Server)) {
 		f := strings.Fields(key)
 		t.Run(fmt.Sprintf("%d %s %s #%d", i, f[0], f[1], nth), func(t *testing.T) {
 			s, _ := whyFixture(t)
-			runs := failNotmuch(t, real, key, nth)
+			runs := failNotmuch(t, s, real, key, nth)
 			got := loggedBy(func() { ask(t, s) })
 			all = append(all, got...)
 			if n := len(slices.DeleteFunc(runs(), func(r string) bool { return r != key })); n < nth {
@@ -851,7 +862,7 @@ func TestSnapshotSnippets(t *testing.T) {
 	f.set("personal", "s1@x", attention.Now)
 	s.Attention = verdictAttention{f, map[string]attention.Verdict{"s1@x": {Attention: attention.Now, By: attention.ByUser}}}
 	before := mailState(t, env)
-	runs := notmuchLog(t)
+	runs := notmuchLog(t, s)
 	_, doc := getSnapshot(t, s)
 	first := runs()
 	bySubject := map[string]snapRow{}
@@ -1008,7 +1019,7 @@ func TestSnapshotSnippetFails(t *testing.T) {
 	runs := notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
 [ "$1" = show ] && { echo "Error: everything about id:secret@x" >&2; exit 1; }
 exec '`+real+`' "$@"
-`)
+`, s)
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -1052,10 +1063,10 @@ func TestSnapshotProductionBounds(t *testing.T) {
 	}
 }
 
-// holdNotmuch puts a stand-in notmuch in front of the real one that,
+// holdNotmuch puts a stand-in notmuch in front of s's real one that,
 // when hold (a shell condition) is true, touches the file it returns and
 // sleeps in notmuch's place until it is killed.
-func holdNotmuch(t *testing.T, hold string) (held string, runs func() []string) {
+func holdNotmuch(t *testing.T, s *Server, hold string) (held string, runs func() []string) {
 	t.Helper()
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
@@ -1065,7 +1076,7 @@ func holdNotmuch(t *testing.T, hold string) (held string, runs func() []string) 
 	return held, notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
 if `+hold+`; then touch '`+held+`'; exec sleep 5; fi
 exec '`+real+`' "$@"
-`)
+`, s)
 }
 
 func waitFile(t *testing.T, path string) {
@@ -1096,7 +1107,7 @@ func TestSnapshotDeadline(t *testing.T) {
 	} {
 		s := serverFor(t, env.Accounts)
 		prep(s)
-		held, _ := holdNotmuch(t, `[ "$1" = search ] && [ "$NOTMUCH_CONFIG" = '`+env.Accounts[1].NotmuchConfig+`' ]`)
+		held, _ := holdNotmuch(t, s, `[ "$1" = search ] && [ "$NOTMUCH_CONFIG" = '`+env.Accounts[1].NotmuchConfig+`' ]`)
 		var logged bytes.Buffer
 		log.SetOutput(&logged)
 		t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -1138,7 +1149,7 @@ func TestSnapshotCancelled(t *testing.T) {
 		"the snippets": `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '` + work + `' ]`,
 	} {
 		s := serverFor(t, env.Accounts)
-		held, runs := holdNotmuch(t, hold)
+		held, runs := holdNotmuch(t, s, hold)
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
 			for range 500 {
@@ -1286,7 +1297,7 @@ if [ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '`+personal.NotmuchConfig+`' ] && mv
   exit 0
 fi
 exec '`+real+`' "$@"
-`)
+`, s)
 	snip := func(doc snapshotDoc) string {
 		for _, r := range doc.Rows {
 			if r.Subject == "Cached" {
@@ -1330,7 +1341,7 @@ func TestSnapshotSnippetsOverTheirBound(t *testing.T) {
 		strings.Repeat(line, notmuch.TextsMax/len(line)+1) + "--b--\n"
 	deliverMail(t, personal, []string{"big@x"}, map[string]string{"big": mailMsg("big@x", "Wed, 02 Dec 2026 09:00:00 +0000", "Big log", "", big, body)})
 	s := serverFor(t, env.Accounts)
-	runs := notmuchLog(t)
+	runs := notmuchLog(t, s)
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })

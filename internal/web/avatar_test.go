@@ -26,7 +26,6 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/google"
 	"github.com/jmckible/pneu/internal/google/googletest"
-	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/remote"
 	"github.com/jmckible/pneu/internal/testmail"
@@ -167,11 +166,11 @@ func (f *avatarFixture) restart() {
 	f.s.senders.mu.Unlock()
 }
 
-// refuseNotmuch has every notmuch call whose subcommand is sub fail while
-// the returned file exists.
-func refuseNotmuch(t *testing.T, sub string) string {
+// refuseNotmuch has every notmuch call of s whose subcommand is sub fail
+// while the returned file exists.
+func refuseNotmuch(t *testing.T, s *Server, sub string) string {
 	t.Helper()
-	real, err := exec.LookPath(notmuch.Binary)
+	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("no notmuch")
 	}
@@ -181,9 +180,7 @@ func refuseNotmuch(t *testing.T, sub string) string {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$1\" = "+sub+" ] && [ -e "+refuse+" ]; then echo refused >&2; exit 1; fi\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	saved := notmuch.Binary
-	notmuch.Binary = script
-	t.Cleanup(func() { notmuch.Binary = saved })
+	stubNotmuch(s, script)
 	return refuse
 }
 
@@ -733,8 +730,8 @@ func TestAvatarSpamArrival(t *testing.T) {
 // started too, stays the backfill's: the reader's tag writes on it later
 // make no check.
 func TestAvatarStartBackfillFails(t *testing.T) {
-	refuse := refuseNotmuch(t, "show")
 	f := newAvatarFixture(t)
+	refuse := refuseNotmuch(t, f.s, "show")
 	acct := f.env.Account(t, "personal")
 	f.restart()
 	f.deliverAt(time.Now(), true, "early@x", f.sign(f.msg("early@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
@@ -877,8 +874,8 @@ func TestAvatarQuietPasses(t *testing.T) {
 // A pass whose listing fails looks nothing up, and a retry it was given
 // keeps its tries.
 func TestAvatarListingFailure(t *testing.T) {
-	refuse := refuseNotmuch(t, "show")
 	f := newAvatarFixture(t)
+	refuse := refuseNotmuch(t, f.s, "show")
 	f.deliver("listing@x", f.sign(f.msg("listing@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
 	f.fail.Store(true)
 	f.arrive()

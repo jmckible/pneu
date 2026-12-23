@@ -21,7 +21,6 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/attention/model"
-	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/testmail"
 	assets "github.com/jmckible/pneu/web"
 )
@@ -882,8 +881,8 @@ off=0; lim=0
 for a; do case "$a" in --offset=*) off=${a#--offset=};; --limit=*) lim=${a#--limit=};; esac; done
 if [ "$lim" -gt 0 ]; then rows=$(tail -n +$((off+1)) "$list" | head -n "$lim"); else rows=$(tail -n +$((off+1)) "$list"); fi
 printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
-`)
-	a := notmuch.Account{Name: "personal", ConfigPath: filepath.Join(dir, "notmuch-config")}
+`, s)
+	a := s.byName["personal"]
 	v, stable, err := s.scan(context.Background(), a, scanInbox)
 	got := runs()
 	if err != nil || !stable {
@@ -1180,7 +1179,7 @@ off=0; lim=0
 for a; do case "$a" in --offset=*) off=${a#--offset=};; --limit=*) lim=${a#--limit=};; esac; done
 rows=$(tail -n +$((off+1)) '`+filepath.Join(dir, "list")+`' | head -n "$lim")
 printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
-`)
+`, s)
 	f.set("personal", "b@x", attention.Later)
 	a := s.byName["personal"]
 	v, stable, err := s.scan(context.Background(), a, scanInbox)

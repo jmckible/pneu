@@ -746,10 +746,10 @@ func bigThread(t *testing.T, a testmail.Account, n int) (string, []string) {
 	return strings.TrimPrefix(threads[0], "thread:"), ids
 }
 
-// countingNotmuch wraps the notmuch binary and counts `tag` invocations.
-func countingNotmuch(t *testing.T) func() int {
+// countingNotmuch wraps s's notmuch and counts `tag` invocations.
+func countingNotmuch(t *testing.T, s *Server) func() int {
 	t.Helper()
-	real, err := exec.LookPath(notmuch.Binary)
+	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("no notmuch")
 	}
@@ -759,9 +759,7 @@ func countingNotmuch(t *testing.T) func() int {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$1\" >>"+log+"\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	saved := notmuch.Binary
-	notmuch.Binary = script
-	t.Cleanup(func() { notmuch.Binary = saved })
+	stubNotmuch(s, script)
 	return func() int {
 		b, _ := os.ReadFile(log)
 		return strings.Count(string(b), "tag\n")
@@ -784,7 +782,7 @@ func TestTagLargeThread(t *testing.T) {
 	inbox := func() string {
 		return strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "thread:"+thread+" and tag:inbox")))
 	}
-	count := countingNotmuch(t)
+	count := countingNotmuch(t, f.s)
 
 	// A thread alone, for any action, writes nothing.
 	for action := range tagActions {

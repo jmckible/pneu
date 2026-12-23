@@ -150,7 +150,7 @@ func TestPhoneCheckin(t *testing.T) {
 // accounts, no notmuch command runs.
 func TestPhoneCheckinWithoutSessionReadsNoMail(t *testing.T) {
 	s, _ := whyFixture(t)
-	runs := notmuchLog(t)
+	runs := notmuchLog(t, s)
 	unknown := pairedPhone()
 	for _, f := range []*fakePhone{pairedPhone(), pairingPhone()} {
 		for _, mods := range [][]func(*http.Request){{withPhoneCookie(strings.Repeat("0", 64))}, nil} {
@@ -197,7 +197,7 @@ func TestPhoneCheckinReadsWhatSnapshotReads(t *testing.T) {
 	s1.Attention, s2.Attention = w.Attention, w.Attention
 	paired := pairedPhone()
 	paired.id.Reset = testMark
-	runs := notmuchLog(t)
+	runs := notmuchLog(t, s1, s2)
 	if w := doPhone(s1.PhoneHandler(paired), "GET", PhoneCheckinPath, "", withSession); w.Code != 200 {
 		t.Fatalf("check-in %d", w.Code)
 	}

@@ -56,7 +56,7 @@ func TestPhonePreviewIsTheSnapshots(t *testing.T) {
 			w, _ := whyFixture(t)
 			s.Attention = w.Attention
 		}
-		runs := notmuchLog(t)
+		runs := notmuchLog(t, s)
 		// Not Sent: it reads messages on the desk too, for who they went to.
 		for _, v := range []string{"/", "/all", "/later", "/starred", "/search?q=the"} {
 			if w := do(s, "GET", v, withCookie); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `class="snip"`) || strings.Contains(w.Body.String(), `class="face"`) {
@@ -145,10 +145,10 @@ func TestPhonePreviewFails(t *testing.T) {
 		"failing": `echo "Error: everything about id:secret@x" >&2; exit 1`,
 		"slow":    `exec sleep 20`,
 	} {
+		s := serverFor(t, env.Accounts)
 		notmuchScript(t, `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '`+env.Account(t, last).NotmuchConfig+`' ] && { `+body+`; }
 exec '`+real+`' "$@"
-`)
-		s := serverFor(t, env.Accounts)
+`, s)
 		var logged bytes.Buffer
 		log.SetOutput(&logged)
 		start := time.Now()
@@ -194,7 +194,7 @@ func TestPhonePreviewLateIsKept(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	previewWait = saved
-	runs := notmuchLog(t)
+	runs := notmuchLog(t, s)
 	for k, got := range phoneSnips(t, s, "/") {
 		if got != want[k] {
 			t.Errorf("%s previews %q, want %q", k, got, want[k])

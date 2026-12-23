@@ -159,14 +159,6 @@ func (syncGuard) Handoff(web.PhoneID, string, bool) web.PairHandoff {
 // that account's; without one it reads none.
 func TestOnSyncedDropsSnippets(t *testing.T) {
 	env := testmail.Setup(t)
-	var accounts []notmuch.Account
-	for _, a := range env.Accounts {
-		accounts = append(accounts, notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig})
-	}
-	srv, err := web.New(accounts, "pneu.localhost:7317", strings.Repeat("0", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("notmuch not on PATH")
@@ -176,9 +168,14 @@ func TestOnSyncedDropsSnippets(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s %s\\n' \"$NOTMUCH_CONFIG\" \"$1\" >> '"+runs+"'\nexec '"+real+"' \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	saved := notmuch.Binary
-	notmuch.Binary = script
-	t.Cleanup(func() { notmuch.Binary = saved })
+	var accounts []notmuch.Account
+	for _, a := range env.Accounts {
+		accounts = append(accounts, notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig, Binary: script})
+	}
+	srv, err := web.New(accounts, "pneu.localhost:7317", strings.Repeat("0", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	shows := func() map[string]int {
 		b, _ := os.ReadFile(runs)
 		out := map[string]int{}

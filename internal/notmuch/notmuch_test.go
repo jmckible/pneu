@@ -105,7 +105,7 @@ JVBERi0xLjQK
 
 func setup(t *testing.T) Account {
 	t.Helper()
-	if _, err := exec.LookPath(Binary); err != nil {
+	if _, err := exec.LookPath("notmuch"); err != nil {
 		t.Skip("notmuch not on PATH")
 	}
 	dir := t.TempDir()
@@ -326,7 +326,7 @@ func TestTag(t *testing.T) {
 // for as long as its stdin is open) and returns the release func.
 func holdLock(t *testing.T, a Account) func() {
 	t.Helper()
-	cmd := exec.Command(Binary, "tag", "--batch")
+	cmd := exec.Command("notmuch", "tag", "--batch")
 	cmd.Env = append(os.Environ(), "NOTMUCH_CONFIG="+a.ConfigPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -624,7 +624,7 @@ func TestTagKilledCommitsNothing(t *testing.T) {
 	if _, err := a.run(context.Background(), nil, "new", "--quiet"); err != nil {
 		t.Fatal(err)
 	}
-	real, err := exec.LookPath(Binary)
+	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,12 +646,11 @@ exec "` + real + `" "$@" <"$fifo" 3<&-
 		}
 	})
 	t.Setenv("XAPIAN_FLUSH_THRESHOLD", "100")
-	saved := Binary
-	Binary = script
+	slow := a
+	slow.Binary = script
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err = a.Tag(ctx, []string{"+killed"}, ids)
+	err = slow.Tag(ctx, []string{"+killed"}, ids)
 	cancel()
-	Binary = saved
 	if !errors.Is(err, ErrLocked) {
 		t.Fatalf("want the deadline's ErrLocked, got %v", err)
 	}
@@ -692,9 +691,7 @@ func TestTexts(t *testing.T) {
 		}
 		return true
 	})
-	saved := Binary
-	Binary = "/nonexistent/notmuch"
-	defer func() { Binary = saved }()
+	a.Binary = "/nonexistent/notmuch"
 	if msgs, err := a.Texts(ctx, nil); msgs != nil || err != nil {
 		t.Fatalf("none named: %v %v", msgs, err)
 	}

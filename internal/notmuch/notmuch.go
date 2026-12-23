@@ -7,6 +7,7 @@ package notmuch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,9 +21,6 @@ import (
 	"time"
 )
 
-// Binary is the notmuch executable; tests may override it.
-var Binary = "notmuch"
-
 // Account is one notmuch database, selected by its config file.
 type Account struct {
 	Name       string
@@ -32,6 +30,9 @@ type Account struct {
 	// database indexes lives under it. notmuch itself never uses it; the
 	// unsubscribe reader opens message files only inside it.
 	Maildir string
+	// Binary is the notmuch every command of this account runs; "" is the
+	// one on PATH. Only a test sets it.
+	Binary string
 }
 
 // Error is a failed notmuch invocation. Stderr is the tool's own diagnosis.
@@ -73,7 +74,7 @@ func (a Account) runEnv(ctx context.Context, env []string, stdin io.Reader, args
 // Past it the pipe closes, notmuch ends on the broken pipe, and the run is
 // ErrOutputBound.
 func (a Account) runBounded(ctx context.Context, env []string, stdin io.Reader, max int, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, Binary, args...)
+	cmd := exec.CommandContext(ctx, cmp.Or(a.Binary, "notmuch"), args...)
 	cmd.Env = append(append(os.Environ(), "NOTMUCH_CONFIG="+a.ConfigPath), env...)
 	cmd.Stdin = stdin
 	stdout := &bounded{max: max}

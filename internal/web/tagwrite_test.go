@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/testmail"
 )
 
@@ -155,7 +154,7 @@ func TestTagStarInTrash(t *testing.T) {
 	}
 }
 
-// fakeNotmuch puts a wrapper in front of notmuch. With dir/before, the
+// fakeNotmuch puts a wrapper in front of s's notmuch. With dir/before, the
 // next `tag --batch` lets another writer's `notmuch tag` (its args in the
 // file) land first; with dir/revert, the next one succeeds and then
 // another writer's (its args in the file) lands right after it, and with
@@ -164,9 +163,9 @@ func TestTagStarInTrash(t *testing.T) {
 // dir/after landing before it fails); with dir/blind present as well,
 // every read (search, show) after that failure fails too, until
 // dir/blinded is removed.
-func fakeNotmuch(t *testing.T) string {
+func fakeNotmuch(t *testing.T, s *Server) string {
 	t.Helper()
-	real, err := exec.LookPath(notmuch.Binary)
+	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("no notmuch")
 	}
@@ -201,9 +200,7 @@ exec "$real" "$@"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	saved := notmuch.Binary
-	notmuch.Binary = script
-	t.Cleanup(func() { notmuch.Binary = saved })
+	stubNotmuch(s, script)
 	return dir
 }
 
@@ -222,7 +219,7 @@ func failedTag(t *testing.T, s http.Handler, f url.Values) (int, tagError) {
 // its control files and c the view events.
 func tagFixtureFake(t *testing.T) (tagFixture, func(name, v string), chan []byte) {
 	f := newTagFixture(t)
-	d := fakeNotmuch(t)
+	d := fakeNotmuch(t, f.s)
 	set := func(name, v string) {
 		if err := os.WriteFile(filepath.Join(d, name), []byte(v), 0o644); err != nil {
 			t.Fatal(err)
@@ -420,8 +417,8 @@ func TestUndoNotedBeforeReadBack(t *testing.T) {
 	set("revert", "+unrelated -- id:nobody@example.org")
 	set("blind", "")
 	u := tagOK(t, f.s, form("action", "undo", "id", whole.ID))
-	os.Remove(filepath.Join(filepath.Dir(notmuch.Binary), "blinded"))
-	os.Remove(filepath.Join(filepath.Dir(notmuch.Binary), "blind"))
+	os.Remove(filepath.Join(filepath.Dir(f.s.byName["personal"].Binary), "blinded"))
+	os.Remove(filepath.Join(filepath.Dir(f.s.byName["personal"].Binary), "blind"))
 	if !slices.Equal(u.IDs, strings.Fields(esc(kitchen1, kitchen2))) || !slices.Equal(f.sync.noted("personal")[notes:], []string{kitchen1, kitchen2}) {
 		t.Fatalf("undo read blind %+v, noted %q", u, f.sync.noted("personal")[notes:])
 	}
