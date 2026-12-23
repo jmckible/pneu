@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -60,18 +61,22 @@ func main() {
 `
 
 // goWrapper runs the real go (logging each run to FAKEGO_LOG), except: FAKEGO_FAIL fails the build;
-// FAKEGO_BLOCK=<path> leaves a grandchild holding its inherited fds until
-// <path>.release exists (what a compiler would be when its updater dies),
-// writes its own pid and the grandchild's to <path>.pids, then touches
-// <path>.started, for the updater is killed at that, and waits for it.
+// FAKEGO_BLOCK=<path> leaves a grandchild holding the update lock it
+// inherited, as a compiler would when its updater dies, until <path>.gate,
+// a FIFO, gives it a line or has no writer left. The grandchild is the
+// lock's one holder: the wrapper lets go of its own fd 3 before it says
+// "started" on the FIFO <path>.says, both start nothing that would inherit
+// it (shell builtins alone), and the grandchild lets go before it says
+// "over". The wrapper then only waits for its updater to be killed.
 const goWrapper = `#!/bin/bash
 echo "$*" >>"$FAKEGO_LOG"
 if [ -n "$FAKEGO_FAIL" ]; then echo "fake go: build failed" >&2; exit 1; fi
 if [ -n "$FAKEGO_BLOCK" ]; then
-	( while [ ! -e "$FAKEGO_BLOCK.release" ]; do sleep 0.05; done ) &
-	echo "$$ $!" >"$FAKEGO_BLOCK.pids"
-	touch "$FAKEGO_BLOCK.started"
+	( read -r _ <"$FAKEGO_BLOCK.gate"; exec 3>&-; echo over 1<>"$FAKEGO_BLOCK.says" ) &
+	exec 3>&-
+	echo started 1<>"$FAKEGO_BLOCK.says"
 	wait
+	exit 1
 fi
 exec "$REALGO" "$@"
 `
@@ -1124,6 +1129,21 @@ func TestUpdateKilledMidBuild(t *testing.T) {
 	block := filepath.Join(t.TempDir(), "block")
 	spec, _ := json.Marshal(helperSpec{Source: r.env.Source, Port: r.port, Go: r.env.Go, Systemctl: r.env.Systemctl,
 		BinDir: r.bin, StateDir: r.state, LockDir: r.env.LockDir, Socket: r.sock})
+	// Open both ways, so that no open or write waits for the other end;
+	// closed, or this process gone, the gate has no writer.
+	fifo := func(name string) *os.File {
+		t.Helper()
+		if err := syscall.Mkfifo(block+name, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(block+name, os.O_RDWR|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	gate, says := fifo(".gate"), bufio.NewReader(fifo(".says"))
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperUpdate$")
 	cmd.Env = append(os.Environ(), "PNEU_UPDATE_HELPER="+string(spec), "FAKEGO_BLOCK="+block)
 	// A file, not a pipe: the orphan holds the helper's stdout, and Wait
@@ -1137,16 +1157,23 @@ func TestUpdateKilledMidBuild(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; !exists(block + ".started"); i++ {
-		if i > 600 {
-			cmd.Process.Kill()
-			b, _ := os.ReadFile(hout.Name())
-			t.Fatalf("the build never started:\n%s", b)
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	t.Cleanup(func() { cmd.Process.Kill(); <-exited })
+	said := make(chan string, 1)
+	go func() { l, _ := says.ReadString('\n'); said <- l }()
+	// However long its git takes: the updater gets to its build, or exits.
+	select {
+	case l := <-said:
+		if l != "started\n" {
+			t.Fatalf("the build said %q", l)
 		}
-		time.Sleep(50 * time.Millisecond)
+	case <-exited:
+		b, _ := os.ReadFile(hout.Name())
+		t.Fatalf("the build never started:\n%s", b)
 	}
-	cmd.Process.Signal(syscall.SIGKILL)
-	cmd.Wait()
+	cmd.Process.Kill()
+	<-exited
 	// The updater is dead; the build it started still runs, holding the lock.
 	if f, err := Lock(r.env.LockDir); !errors.Is(err, ErrLocked) {
 		if f != nil {
@@ -1159,24 +1186,13 @@ func TestUpdateKilledMidBuild(t *testing.T) {
 	}
 	litter := filepath.Join(r.bin, newPrefix+"ffffffffffffffff")
 	os.WriteFile(litter, []byte("x"), 0o755)
-	os.WriteFile(block+".release", nil, 0o644)
-	// The lock is the build's alone: free as soon as its processes are gone,
-	// with nothing else to wait out. A minute for them to go, as one the
-	// updater's death didn't kill does a real go build first.
-	pids, err := os.ReadFile(block + ".pids")
-	if err != nil {
+	if _, err := gate.WriteString("\n"); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range strings.Fields(string(pids)) {
-		pid, err := strconv.Atoi(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for end := time.Now().Add(time.Minute); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatalf("the build's process %d never went", pid)
-			}
-		}
+	// The lock is the build's alone: free once its last process has let go,
+	// with nothing else to wait out.
+	if l, err := says.ReadString('\n'); l != "over\n" {
+		t.Fatalf("the orphan said %q (%v)", l, err)
 	}
 	if f, err := Lock(r.env.LockDir); err != nil {
 		t.Fatalf("the build is over and the lock still held: %v", err)
