@@ -2,6 +2,7 @@ package link
 
 import (
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,13 +14,16 @@ import (
 // being torn down; later Closes return at once, as Go's own do.
 type blockingConn struct {
 	net.Conn
-	release chan struct{}
-	calls   atomic.Int32
+	release, entered chan struct{}
+	calls            atomic.Int32
+	closed           atomic.Bool // the first Close is over
 }
 
 func (c *blockingConn) Close() error {
 	if c.calls.Add(1) == 1 {
+		close(c.entered)
 		<-c.release
+		c.closed.Store(true)
 	}
 	return nil
 }
@@ -29,20 +33,27 @@ func (c *blockingConn) Close() error {
 // still open.
 func TestTrackedConnCloseWaits(t *testing.T) {
 	s := &session{conns: map[net.Conn]struct{}{}}
-	bc := &blockingConn{release: make(chan struct{})}
+	bc := &blockingConn{release: make(chan struct{}), entered: make(chan struct{})}
+	let := sync.OnceFunc(func() { close(bc.release) })
+	defer let()
 	tc := &trackedConn{Conn: bc, s: s}
 	s.conns[tc] = struct{}{}
 
 	go tc.Close() // the handshake failure's close, stuck mid-teardown
-	for bc.calls.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
-	second := make(chan struct{})
-	go func() { tc.Close(); close(second) }()
-	testpark.Wait(t, second, "sync.Mutex.Lock", "link.(*trackedConn).Close(")
-	close(bc.release)
 	select {
-	case <-second:
+	case <-bc.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first Close never reached the socket")
+	}
+	second := make(chan bool, 1)
+	go func() { tc.Close(); second <- bc.closed.Load() }()
+	testpark.Wait(t, second, "sync.Mutex.Lock", "link.(*trackedConn).Close(")
+	let()
+	select {
+	case over := <-second:
+		if !over {
+			t.Error("the second Close returned before the first was over")
+		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the second Close never returned")
 	}

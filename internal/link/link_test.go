@@ -63,12 +63,66 @@ type rig struct {
 	*linktest.Upstream
 	net  *testmem.Net
 	keys linktest.Keys
+
+	mu    sync.Mutex
+	conns []*testmem.Watched // the links', oldest first
+}
+
+func (r *rig) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	nc, err := r.net.Dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	w := testmem.Watch(nc)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.conns = append(r.conns, w)
+	return w, nil
+}
+
+// last is the connection dialed last.
+func (r *rig) last() *testmem.Watched {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.conns[len(r.conns)-1]
+}
+
+// closedAt fails the test unless the link itself closes c, at want
+// exactly.
+func closedAt(t *testing.T, c *testmem.Watched, want time.Time, what string) {
+	t.Helper()
+	select {
+	case <-c.Ended():
+	case <-time.After(time.Until(want) + hang):
+		t.Fatalf("%s: the connection is still open", what)
+	}
+	if at, err := c.End(); !errors.Is(err, net.ErrClosed) || !at.Equal(want) {
+		t.Fatalf("%s: the connection ended with %v, %v from when the link should have closed it", what, err, at.Sub(want))
+	}
+}
+
+// change is a state OnChange reported, and when it did.
+type change struct {
+	link.State
+	at time.Time
+}
+
+// changes is what l reports from here on.
+func changes(l *link.Link) <-chan change {
+	c := make(chan change, 16)
+	l.OnChange = func(st link.State) {
+		select {
+		case c <- change{st, time.Now()}:
+		default:
+		}
+	}
+	return c
 }
 
 // bubble runs f in a bubble with an upstream holding the pinned key.
 func bubble(t *testing.T, h http.Handler, f func(t *testing.T, r *rig)) {
 	t.Helper()
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		r := &rig{net: testmem.New(), keys: linktest.NewKeys(t)}
 		r.Upstream = r.upstream(t, r.keys.Server, r.keys.Creds.Identity.SPKI, h)
 		f(t, r)
@@ -87,7 +141,7 @@ func (r *rig) upstream(t *testing.T, id peer.Identity, clientPin string, h http.
 func (r *rig) start(t *testing.T, api link.API, port int, tune func(*link.Link)) *link.Link {
 	t.Helper()
 	return start(t, api, r.keys, port, func(l *link.Link) {
-		link.SetDial(l, r.net.Dial)
+		link.SetDial(l, r.dial)
 		if tune != nil {
 			tune(l)
 		}
@@ -358,71 +412,104 @@ func TestBackoffAndRetry(t *testing.T) {
 }
 
 // The client's lease (N9): a renewal whois that refuses closes the
-// connection at once, with the stream it carries.
+// connection at once, with the stream it carries, before it is reported.
 func TestLeaseRefusalClosesStreams(t *testing.T) {
 	bubble(t, http.HandlerFunc(stream), func(t *testing.T, r *rig) {
 		api := linktest.NewAPI()
+		var seen <-chan change
 		l := r.start(t, api, r.Port, func(l *link.Link) {
 			// Every sweep renews.
 			l.Timing.Lease, l.Timing.RenewBelow, l.Timing.Sweep = 2*time.Second, 3*time.Second, 50*time.Millisecond
+			seen = changes(l)
 		})
 		waitReason(t, l, link.Up)
-		body := openStream(t, l)
+		body, conn := openStream(t, l), r.last()
+		refused := make(chan time.Time, 1)
 		api.Set(func(a *linktest.API) {
 			a.WhoIsFn = func(netip.AddrPort) (tailscale.WhoIs, error) {
+				select {
+				case refused <- time.Now():
+				default:
+				}
 				w := linktest.ServerWhoIs(netip.MustParseAddr("127.0.0.1"))
 				w.Node.Tags = []string{"tag:x"}
 				return w, nil
 			}
 		})
 		set := time.Now()
-		// At the next sweep, not at the lease's end (nor by a reconnect's
-		// pre-dial check after it).
-		if st := waitReason(t, l, link.NodeMismatch); st.Since.Sub(set) > 50*time.Millisecond || !strings.Contains(st.Detail, "tagged") {
-			t.Fatalf("%+v after %v", st, st.Since.Sub(set))
+		at := <-refused
+		if d := at.Sub(set); d > l.Timing.Sweep {
+			t.Fatalf("asked after %v, not at the next sweep", d)
 		}
-		assertStreamDies(t, body)
+		// At that answer, not at the lease's end (nor by a reconnect's
+		// pre-dial check after it).
+		closedAt(t, conn, at, "refused")
+		streamDied(t, body, at)
+		down := nextDown(t, seen)
+		if down.Reason != link.NodeMismatch || !strings.Contains(down.Detail, "tagged") || !down.Since.Equal(at) || !down.at.Equal(at) {
+			t.Fatalf("%+v, reported %v after the refusal", down.State, down.at.Sub(at))
+		}
 	})
 }
 
+// nextDown is the next report of any reason but up.
+func nextDown(t *testing.T, seen <-chan change) change {
+	t.Helper()
+	late := time.After(hang)
+	for {
+		select {
+		case st := <-seen:
+			if st.Reason != link.Up {
+				return st
+			}
+		case <-late:
+			t.Fatal("never reported down")
+		}
+	}
+}
+
 // A lease that can't be renewed (whois doesn't answer) runs out, and the
-// connection goes with it.
+// connection goes with it, exactly a lease after whois last answered.
 func TestLeaseExpiry(t *testing.T) {
 	bubble(t, http.HandlerFunc(stream), func(t *testing.T, r *rig) {
 		api := linktest.NewAPI()
-		changes := make(chan link.State, 16)
+		var granted atomic.Pointer[time.Time]
+		api.WhoIsFn = func(netip.AddrPort) (tailscale.WhoIs, error) {
+			now := time.Now()
+			granted.Store(&now)
+			return linktest.ServerWhoIs(netip.MustParseAddr("127.0.0.1")), nil
+		}
+		var seen <-chan change
 		l := r.start(t, api, r.Port, func(l *link.Link) {
 			l.Timing.Lease, l.Timing.RenewBelow, l.Timing.Sweep = 400*time.Millisecond, 300*time.Millisecond, 50*time.Millisecond
-			l.OnChange = func(st link.State) {
-				select {
-				case changes <- st:
-				default:
-				}
-			}
+			seen = changes(l)
 		})
 		waitReason(t, l, link.Up)
-		body := openStream(t, l)
+		body, conn := openStream(t, l), r.last()
 		// Renewals keep it up while whois answers.
-		time.Sleep(time.Minute)
-		if l.State().Reason != link.Up {
-			t.Fatalf("renewed lease lapsed: %+v", l.State())
+		select {
+		case st := <-seen: // up
+			if st.Reason != link.Up {
+				t.Fatalf("%+v", st)
+			}
+		default:
+			t.Fatal("up, unreported")
+		}
+		select {
+		case st := <-seen:
+			t.Fatalf("renewed lease lapsed: %+v", st)
+		case <-time.After(time.Minute):
 		}
 		api.Set(func(a *linktest.API) {
 			a.WhoIsFn = func(netip.AddrPort) (tailscale.WhoIs, error) { return tailscale.WhoIs{}, errors.New("timeout") }
 		})
-		set := time.Now()
-		// Sweeps every 50ms renew what has under 300ms left, so 250 to 400ms
-		// of the lease were left when whois went quiet.
-		for st := range changes {
-			if st.Reason == link.Up {
-				continue
-			}
-			if st.Reason != link.TailscaleDown || !strings.Contains(st.Detail, "lease") || st.Since.Sub(set) < 250*time.Millisecond || st.Since.Sub(set) > 400*time.Millisecond {
-				t.Fatalf("%+v after %v", st, st.Since.Sub(set))
-			}
-			break
+		ends := granted.Load().Add(l.Timing.Lease)
+		closedAt(t, conn, ends, "whois quiet")
+		streamDied(t, body, ends)
+		down := nextDown(t, seen)
+		if down.Reason != link.TailscaleDown || !strings.Contains(down.Detail, "lease") || !down.Since.Equal(ends) || !down.at.Equal(ends) {
+			t.Fatalf("%+v, reported %v after the lease", down.State, down.at.Sub(ends))
 		}
-		assertStreamDies(t, body)
 	})
 }
 
@@ -473,7 +560,9 @@ func openStream(t *testing.T, l *link.Link) io.ReadCloser {
 	return resp.Body
 }
 
-func assertStreamDies(t *testing.T, body io.Reader) {
+// streamDied fails the test unless body's stream was cut at want, the
+// instant its connection closed.
+func streamDied(t *testing.T, body io.Reader, want time.Time) {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() {
@@ -484,6 +573,9 @@ func assertStreamDies(t *testing.T, body io.Reader) {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("stream ended cleanly; want it cut")
+		}
+		if late := time.Since(want); late != 0 {
+			t.Fatalf("stream cut %v after its connection should have closed", late)
 		}
 	case <-time.After(hang):
 		t.Fatal("stream still running after the link went down")
@@ -595,31 +687,29 @@ func TestLeaseFromWhoisNotHello(t *testing.T) {
 					}
 					return tailscale.WhoIs{}, errors.New("timeout") // no renewal ever
 				}
-				changes := make(chan link.State, 16)
-				r.start(t, api, r.Port, func(l *link.Link) {
+				var seen <-chan change
+				start := time.Now() // and the whois's
+				l := r.start(t, api, r.Port, func(l *link.Link) {
 					l.Timing.Lease, l.Timing.RenewBelow, l.Timing.Sweep = 600*time.Millisecond, 100*time.Millisecond, 50*time.Millisecond
-					l.OnChange = func(st link.State) {
-						select {
-						case changes <- st:
-						default:
-						}
-					}
+					seen = changes(l)
 				})
-				first := <-changes
+				first := <-seen
 				if c.hello > 600*time.Millisecond {
 					if first.Reason != link.TailscaleDown || !strings.Contains(first.Detail, "before hello") {
 						t.Fatalf("published a lapsed session: %+v", first)
 					}
+					closedAt(t, r.last(), start.Add(c.hello), "a hello past the lease")
 					return
 				}
 				if first.Reason != link.Up {
 					t.Fatalf("%+v", first)
 				}
-				down := <-changes
 				// Up at 400ms, down at the lease from the whois (600ms), not a
 				// full lease after hello (1s).
-				if down.Reason != link.TailscaleDown || down.Since.Sub(first.Since) != 200*time.Millisecond {
-					t.Fatalf("down %+v, %v after up", down, down.Since.Sub(first.Since))
+				ends := start.Add(l.Timing.Lease)
+				closedAt(t, r.last(), ends, "the lease from the whois")
+				if down := <-seen; down.Reason != link.TailscaleDown || !down.Since.Equal(ends) || !down.at.Equal(ends) {
+					t.Fatalf("down %+v, reported %v after the lease", down.State, down.at.Sub(ends))
 				}
 			})
 		})
@@ -633,12 +723,16 @@ func TestUnpair(t *testing.T) {
 	bubble(t, http.HandlerFunc(stream), func(t *testing.T, r *rig) {
 		l := r.start(t, linktest.NewAPI(), r.Port, nil)
 		waitReason(t, l, link.Up)
-		body := openStream(t, l)
+		body, conn, at := openStream(t, l), r.last(), time.Now()
 		l.Unpair()
+		if d := time.Since(at); d != 0 {
+			t.Fatalf("Unpair took %v", d)
+		}
 		if st := l.State(); st.Reason != link.NotPaired {
 			t.Fatalf("%+v", st)
 		}
-		assertStreamDies(t, body)
+		closedAt(t, conn, at, "unpaired")
+		streamDied(t, body, at)
 		var down *link.DownError
 		if _, err := get(t, l, "/x"); !errors.As(err, &down) || down.Reason != link.NotPaired {
 			t.Fatalf("request after unpair: %v", err)
@@ -657,9 +751,14 @@ type gate struct {
 	armed   atomic.Bool
 	entered chan struct{}
 	release chan struct{}
+	let     func() // closes release, once
 }
 
-func newGate() *gate { return &gate{entered: make(chan struct{}, 4), release: make(chan struct{})} }
+func newGate() *gate {
+	g := &gate{entered: make(chan struct{}, 4), release: make(chan struct{})}
+	g.let = sync.OnceFunc(func() { close(g.release) })
+	return g
+}
 
 func (g *gate) hook() {
 	if g.armed.Load() {
@@ -698,13 +797,14 @@ func returns(c chan struct{}) bool {
 func TestUnpairRacesPublish(t *testing.T) {
 	bubble(t, nil, func(t *testing.T, r *rig) {
 		l := link.New(linktest.NewAPI(), r.keys.Creds, r.Port)
-		link.SetDial(l, r.net.Dial)
+		link.SetDial(l, r.dial)
 		fast(l)
 		checked := make(chan string, 1)
 		link.SetBeforePublish(l, func() {
+			at := time.Now()
 			done := unpairAsync(l)
-			if !returns(done) {
-				checked <- "Unpair didn't return"
+			if !returns(done) || time.Since(at) != 0 {
+				checked <- "Unpair didn't return at once"
 				return
 			}
 			if s, c := link.Owned(l); s != 0 || c != 0 {
@@ -728,26 +828,44 @@ func TestUnpairRacesPublish(t *testing.T) {
 // D2: a session going down (setDown mid-close) is still the link's: Unpair
 // waits for that close to finish.
 func TestUnpairRacesSetDown(t *testing.T) {
-	keys := linktest.NewKeys(t)
-	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, nil)
-	l := link.New(linktest.NewAPI(), keys.Creds, u.Port)
-	fast(l)
-	l.Timing.BackoffMin = time.Hour // no reconnect muddying the count
-	g := newGate()
-	link.SetBeforeClose(l, g.hook)
-	l.Start()
-	defer l.Close()
-	waitReason(t, l, link.Up)
-	g.armed.Store(true)
-	go link.GoDown(l)
-	<-g.entered
-	g.armed.Store(false)
-	done := unpairAsync(l)
-	// The session is still closing: its close is held at the gate.
-	testpark.Wait(t, done, "sync.Mutex.Lock", "link.(*Link).Unpair(", "link.(*session).close(")
-	close(g.release)
-	if !returns(done) {
-		t.Fatal("Unpair never returned")
+	bubble(t, nil, func(t *testing.T, r *rig) {
+		g := newGate()
+		l := r.start(t, linktest.NewAPI(), r.Port, func(l *link.Link) {
+			l.Timing.BackoffMin = time.Hour // no reconnect muddying the count
+			link.SetBeforeClose(l, g.hook)
+		})
+		defer g.let() // or a failure hangs in the link's Close
+		waitReason(t, l, link.Up)
+		conn, at := r.last(), time.Now()
+		g.armed.Store(true)
+		go link.GoDown(l)
+		<-g.entered
+		g.armed.Store(false)
+		done := unpairAsync(l)
+		// The session is still closing: its close is held at the gate.
+		p := testpark.Wait(t, done, "sync.Mutex.Lock", "link.(*Link).Unpair(", "link.(*session).close(")
+		l.Retry() // nothing the close is waiting for
+		if s, c := link.Owned(l); s != 1 || c != 1 {
+			t.Fatalf("%d sessions, %d conns owned while the close is held", s, c)
+		}
+		testpark.Still(t, p, done)
+		g.let()
+		unpaired(t, l, at, done)
+		closedAt(t, conn, at, "unpaired")
+	})
+}
+
+// unpaired fails the test unless every Unpair in done returns at at, the
+// instant what held it was let go, with nothing left that the link owns.
+func unpaired(t *testing.T, l *link.Link, at time.Time, done ...chan struct{}) {
+	t.Helper()
+	for _, d := range done {
+		if !returns(d) {
+			t.Fatal("Unpair never returned")
+		}
+	}
+	if d := time.Since(at); d != 0 {
+		t.Fatalf("Unpair returned %v after the close it waited for", d)
 	}
 	if s, c := link.Owned(l); s != 0 || c != 0 {
 		t.Fatalf("owned %d sessions, %d conns", s, c)
@@ -756,68 +874,71 @@ func TestUnpairRacesSetDown(t *testing.T) {
 
 // D2: concurrent Unpairs all wait for the one teardown.
 func TestConcurrentUnpairs(t *testing.T) {
-	keys := linktest.NewKeys(t)
-	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, nil)
-	l := link.New(linktest.NewAPI(), keys.Creds, u.Port)
-	fast(l)
-	g := newGate()
-	link.SetBeforeClose(l, g.hook)
-	l.Start()
-	defer l.Close()
-	waitReason(t, l, link.Up)
-	g.armed.Store(true)
-	a := unpairAsync(l)
-	<-g.entered
-	g.armed.Store(false)
-	b := unpairAsync(l)
-	// a's close is held at the gate; b waits for that close.
-	testpark.Wait(t, b, "sync.Mutex.Lock", "link.(*Link).Unpair(", "link.(*session).close(")
-	if returned(a) {
-		t.Fatal("an Unpair returned while the session was still closing")
-	}
-	close(g.release)
-	if !returns(a) || !returns(b) {
-		t.Fatal("Unpair never returned")
-	}
-	if s, c := link.Owned(l); s != 0 || c != 0 {
-		t.Fatalf("owned %d sessions, %d conns", s, c)
-	}
+	bubble(t, nil, func(t *testing.T, r *rig) {
+		g := newGate()
+		l := r.start(t, linktest.NewAPI(), r.Port, func(l *link.Link) { link.SetBeforeClose(l, g.hook) })
+		defer g.let() // or a failure hangs in the link's Close
+		waitReason(t, l, link.Up)
+		conn, at := r.last(), time.Now()
+		g.armed.Store(true)
+		a := unpairAsync(l)
+		<-g.entered
+		g.armed.Store(false)
+		b := unpairAsync(l)
+		// a's close is held at the gate; b waits for that close.
+		p := testpark.Wait(t, b, "sync.Mutex.Lock", "link.(*Link).Unpair(", "link.(*session).close(")
+		l.Retry() // nothing the close is waiting for
+		if s, c := link.Owned(l); s != 1 || c != 1 {
+			t.Fatalf("%d sessions, %d conns owned while the close is held", s, c)
+		}
+		if returned(a) {
+			t.Fatal("an Unpair returned while the session was still closing")
+		}
+		testpark.Still(t, p, b)
+		g.let()
+		unpaired(t, l, at, a, b)
+		closedAt(t, conn, at, "unpaired")
+	})
 }
 
 // E2: a socket established while the session closes is closed before
 // Unpair returns, even when it hasn't been registered yet.
 func TestUnpairWaitsForDial(t *testing.T) {
-	keys := linktest.NewKeys(t)
-	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, nil)
-	l := link.New(linktest.NewAPI(), keys.Creds, u.Port)
-	fast(l)
-	dialed := make(chan net.Conn, 1)
-	release := make(chan struct{})
-	var once sync.Once
-	link.SetAfterDial(l, func(nc net.Conn) {
-		first := false
-		once.Do(func() { first = true })
-		if first {
-			dialed <- nc
-			<-release
+	bubble(t, nil, func(t *testing.T, r *rig) {
+		dialed := make(chan net.Conn, 1)
+		release := make(chan struct{})
+		let := sync.OnceFunc(func() { close(release) })
+		var once sync.Once
+		l := r.start(t, linktest.NewAPI(), r.Port, func(l *link.Link) {
+			link.SetAfterDial(l, func(nc net.Conn) {
+				first := false
+				once.Do(func() { first = true })
+				if first {
+					dialed <- nc
+					<-release
+				}
+			})
+		})
+		defer let()    // or a failure hangs in the link's Close
+		nc := <-dialed // the attempt's dial: established, not registered
+		done := unpairAsync(l)
+		p := testpark.Wait(t, done, "sync.WaitGroup.Wait", "link.(*Link).Unpair(", "link.(*session).doClose(")
+		// The attempt's hello times out, and it closes the session too, which
+		// doesn't finish the dial. (To that instant and no further: from
+		// there on it waits on a mutex, and the bubble's clock with it.)
+		time.Sleep(l.Timing.HelloWait)
+		testpark.Wait(t, done, "sync.Mutex.Lock", "link.(*Link).attempt(", "link.(*session).close(")
+		testpark.Still(t, p, done)
+		at := time.Now()
+		let()
+		unpaired(t, l, at, done)
+		if _, err := nc.Write([]byte{0}); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("the dial's socket is still open: %v", err)
+		}
+		if st := l.State(); st.Reason != link.NotPaired {
+			t.Fatalf("%+v", st)
 		}
 	})
-	l.Start()
-	defer l.Close()
-	nc := <-dialed // the attempt's dial: established, not registered
-	done := unpairAsync(l)
-	// The dial's socket is still open.
-	testpark.Wait(t, done, "sync.WaitGroup.Wait", "link.(*Link).Unpair(", "link.(*session).doClose(")
-	close(release)
-	if !returns(done) {
-		t.Fatal("Unpair never returned")
-	}
-	if _, err := nc.Write([]byte{0}); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("the dial's socket is still open: %v", err)
-	}
-	if st := l.State(); st.Reason != link.NotPaired {
-		t.Fatalf("%+v", st)
-	}
 }
 
 // Stalled blames only the session that carried the stream: one already
