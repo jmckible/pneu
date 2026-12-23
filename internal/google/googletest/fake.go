@@ -5,8 +5,8 @@
 // fake clock, failures injectable per call, and a scripted message feed.
 // It behaves as the real services do where pneu depends on it (PKCE,
 // one-shot codes, scopes per token, etags, a watch publishing at once,
-// unacked messages outstanding until redelivered, list paging and
-// sources), and no further.
+// unacked messages outstanding until their ack deadline and then delivered
+// again, list paging and sources), and no further.
 package googletest
 
 import (
@@ -53,7 +53,8 @@ type User struct {
 	Sub   string
 }
 
-// Request is one request the fake answered, as it arrived.
+// Request is one request the fake was sent, as it arrived. One whose
+// client had given it up by then isn't among them (abandon).
 type Request struct {
 	Op     google.Op
 	Method string
@@ -104,6 +105,7 @@ type Fake struct {
 	claimMut   []func(map[string]any)
 	policyRace map[string]int // topic full name -> concurrent changes to make
 	requests   []Request
+	calls      map[string]*call // callHeader's value -> the call, while its client waits or once it gave up
 	nextID     int
 
 	// PeoplePage, when positive, caps a People list page below the
@@ -144,6 +146,7 @@ type sub struct {
 	topic       string
 	queue       []message
 	outstanding map[string]message // ackId -> message
+	ackDeadline time.Duration      // on the fake's clock
 	acked       int
 	holding     int           // pulls waiting for the queue to grow
 	wake        chan struct{} // closed and replaced when the queue grows
@@ -153,6 +156,53 @@ type message struct {
 	id      string
 	data    string
 	attempt int
+	due     time.Time // once delivered: when it is queued again unless acked
+}
+
+// callHeader names a call to the fake, which takes it off before logging
+// the request.
+const callHeader = "Googletest-Call"
+
+// call is one request of an API the fake made, from the client's side.
+type call struct {
+	gone bool // the client has given up: nothing answered now is read
+	held *sub // the subscription a pull is held on
+}
+
+// release ends c's hold, if it has one. Called with f.mu held.
+func (c *call) release() {
+	if c.held != nil {
+		c.held.holding--
+		c.held = nil
+	}
+}
+
+// tracked is an API's transport that tells the fake when a call is given
+// up, before the caller learns of it. A server hears of a client's cancel
+// only when the closed connection reaches it, any time later; until then a
+// held pull looks alive, and a message handed to it is read by nobody.
+type tracked struct {
+	f    *Fake
+	next http.RoundTripper
+}
+
+func (t tracked) RoundTrip(r *http.Request) (*http.Response, error) {
+	id, c := randomID(), &call{}
+	t.f.mu.Lock()
+	t.f.calls[id] = c
+	t.f.mu.Unlock()
+	r = r.Clone(r.Context())
+	r.Header.Set(callHeader, id)
+	resp, err := t.next.RoundTrip(r)
+	t.f.mu.Lock()
+	defer t.f.mu.Unlock()
+	if err != nil {
+		c.gone = true // kept in calls: the request may still arrive
+		c.release()
+	} else {
+		delete(t.f.calls, id)
+	}
+	return resp, err
 }
 
 // New starts a fake, closed when the test ends.
@@ -164,9 +214,11 @@ func New(t testing.TB) *Fake {
 		users:    map[string]*User{}, codes: map[string]*grant{}, refresh: map[string]*grant{},
 		access: map[string]*accessTok{}, watches: map[string]watch{},
 		stops: map[string]int{}, topics: map[string]*topic{}, subs: map[string]*sub{},
+		calls:    map[string]*call{},
 		failures: map[google.Op][]Failure{}, policyRace: map[string]int{},
 		people: map[string]*book{}, pages: map[string]pageState{}, photos: map[string]PhotoAnswer{},
 	}
+	f.Clock.moved = f.expireLeases
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -187,13 +239,17 @@ func (f *Fake) Close() {
 // API is a google.API pointed at the fake, on the fake's clock.
 func (f *Fake) API() *google.API { return f.NewAPI(google.Options{}) }
 
-// NewAPI is API with options; Now is the fake's clock unless set.
+// NewAPI is API with options; Now is the fake's clock unless set. Once a
+// call of its (any but the token endpoint's) has returned an error for want
+// of an answer, the fake does nothing more for that call: it takes no
+// message, isn't counted by Holding, and isn't logged if it arrives later.
 func (f *Fake) NewAPI(opts google.Options) *google.API {
 	if opts.Now == nil {
 		opts.Now = f.Clock.Now
 	}
 	a := google.New(opts)
 	testhook.WithBase(a, f.srv.URL)
+	testhook.WithTransport(a, func(next http.RoundTripper) http.RoundTripper { return tracked{f, next} })
 	return a
 }
 
@@ -578,8 +634,19 @@ func (t *topic) policyJSON() []byte {
 func (f *Fake) SetSubscription(id, topicID, raw string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.subs[f.subName(id)] = &sub{resource: []byte(raw), topic: f.topicName(topicID),
-		outstanding: map[string]message{}, wake: make(chan struct{})}
+	f.subs[f.subName(id)] = newSub([]byte(raw), f.topicName(topicID))
+}
+
+func newSub(resource []byte, topic string) *sub {
+	var r struct {
+		AckDeadlineSeconds int `json:"ackDeadlineSeconds"`
+	}
+	json.Unmarshal(resource, &r)
+	if r.AckDeadlineSeconds <= 0 {
+		r.AckDeadlineSeconds = 10 // Pub/Sub's default
+	}
+	return &sub{resource: resource, topic: topic, outstanding: map[string]message{},
+		ackDeadline: time.Duration(r.AckDeadlineSeconds) * time.Second, wake: make(chan struct{})}
 }
 
 // Subscription is subscription id's resource; "" when there's none.
@@ -605,8 +672,8 @@ func (f *Fake) Publish(id string, n int) {
 	}
 }
 
-// Redeliver puts subscription id's unacked messages back in its queue, as
-// Pub/Sub does once their ack deadline passes.
+// Redeliver puts subscription id's unacked messages back in its queue now,
+// as the fake does by itself once the clock passes their ack deadline.
 func (f *Fake) Redeliver(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -614,11 +681,31 @@ func (f *Fake) Redeliver(id string) {
 	if s == nil {
 		return
 	}
-	for ackID, m := range s.outstanding {
-		delete(s.outstanding, ackID)
-		s.queue = append(s.queue, m)
+	s.requeue(func(message) bool { return true })
+}
+
+// expireLeases queues again every message whose ack deadline the clock has
+// passed: one nobody read, or whose ack never came.
+func (f *Fake) expireLeases() {
+	now := f.Clock.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.subs {
+		s.requeue(func(m message) bool { return !now.Before(m.due) })
 	}
-	s.signal()
+}
+
+func (s *sub) requeue(which func(message) bool) {
+	n := len(s.queue)
+	for ackID, m := range s.outstanding {
+		if which(m) {
+			delete(s.outstanding, ackID)
+			s.queue = append(s.queue, m)
+		}
+	}
+	if len(s.queue) > n {
+		s.signal()
+	}
 }
 
 // Queued, Outstanding and Acked count subscription id's messages waiting,
@@ -690,7 +777,17 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			op = google.OpRefresh
 		}
 	}
+	id := r.Header.Get(callHeader)
+	r.Header.Del(callHeader)
 	f.mu.Lock()
+	c := f.calls[id]
+	if c == nil {
+		c = &call{} // not from an API of the fake's: only its connection tells
+	}
+	if c.gone {
+		f.mu.Unlock()
+		return
+	}
 	f.requests = append(f.requests, Request{Op: op, Method: r.Method, Host: host, Path: path,
 		Query: r.URL.RawQuery, Header: r.Header.Clone(), Body: body})
 	fl, failed := f.takeFailure(op)
@@ -745,7 +842,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	case google.OpConnections, google.OpOtherContacts:
 		f.servePeople(w, op, at, r.URL.Query())
 	case google.OpPull:
-		f.servePull(w, r, path, body)
+		f.servePull(w, r, c, path, body)
 	default:
 		f.servePubSub(w, op, path, r.URL.RawQuery, body)
 	}
@@ -1125,7 +1222,7 @@ func (f *Fake) servePubSub(w http.ResponseWriter, op google.Op, path, query stri
 			res["expirationPolicy"] = json.RawMessage(`{"ttl":"2678400s"}`)
 		}
 		b, _ := json.Marshal(res)
-		f.subs[name] = &sub{resource: b, topic: topicName, outstanding: map[string]message{}, wake: make(chan struct{})}
+		f.subs[name] = newSub(b, topicName)
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(b)
 	case google.OpSubGet:
@@ -1159,7 +1256,7 @@ func (f *Fake) servePubSub(w http.ResponseWriter, op google.Op, path, query stri
 	}
 }
 
-func (f *Fake) servePull(w http.ResponseWriter, r *http.Request, path string, body []byte) {
+func (f *Fake) servePull(w http.ResponseWriter, r *http.Request, c *call, path string, body []byte) {
 	parts := strings.Split(strings.TrimPrefix(path, "/v1/"), "/")
 	id, _, _ := strings.Cut(parts[3], ":")
 	var req struct {
@@ -1171,21 +1268,21 @@ func (f *Fake) servePull(w http.ResponseWriter, r *http.Request, path string, bo
 	}
 	hold := time.NewTimer(f.PullHold)
 	defer hold.Stop()
-	var held *sub
-	release := func() { // with f.mu held
-		if held != nil {
-			held.holding--
-			held = nil
-		}
-	}
 	defer func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		release()
+		c.release()
 	}()
 	for {
 		f.mu.Lock()
-		release()
+		c.release()
+		// Under the lock the messages are taken under, so none goes to a
+		// client known to have left. One that leaves after this has a
+		// message it may never read: that is queued again at its deadline.
+		if c.gone {
+			f.mu.Unlock()
+			return
+		}
 		s := f.subs[f.subName(id)]
 		if parts[1] != f.Project || s == nil {
 			f.mu.Unlock()
@@ -1197,6 +1294,7 @@ func (f *Fake) servePull(w http.ResponseWriter, r *http.Request, path string, bo
 			var out []any
 			for _, m := range s.queue[:n] {
 				m.attempt++
+				m.due = f.Clock.Now().Add(s.ackDeadline)
 				ackID := "ack-" + randomID() + strings.Repeat("x", 60)
 				s.outstanding[ackID] = m
 				out = append(out, map[string]any{"ackId": ackID, "deliveryAttempt": m.attempt,
@@ -1213,14 +1311,14 @@ func (f *Fake) servePull(w http.ResponseWriter, r *http.Request, path string, bo
 			return
 		}
 		wake := s.wake
-		held = s
+		c.held = s
 		s.holding++
 		f.mu.Unlock()
 		select {
 		case <-wake:
 		case <-hold.C:
 			f.mu.Lock()
-			release()
+			c.release()
 			f.mu.Unlock()
 			jsonAnswer(w, 200, map[string]any{})
 			return

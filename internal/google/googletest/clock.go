@@ -13,6 +13,7 @@ type Clock struct {
 	mu      sync.Mutex
 	now     time.Time
 	waiters []waiter
+	moved   func() // the Fake's, run at each move before any After fires
 }
 
 type waiter struct {
@@ -49,6 +50,9 @@ func (c *Clock) Set(t time.Time) {
 	}
 	c.waiters = keep
 	c.mu.Unlock()
+	if c.moved != nil {
+		c.moved()
+	}
 	for _, w := range due {
 		w.c <- t
 	}

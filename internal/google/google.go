@@ -123,6 +123,10 @@ func init() {
 			a.bases[h] = base + "/" + h
 		}
 	}
+	testhook.WithTransport = func(api any, wrap func(http.RoundTripper) http.RoundTripper) {
+		a := api.(*API)
+		a.hc.Transport = wrap(a.hc.Transport)
+	}
 }
 
 // CloseIdle drops pooled connections (after a wake: they died in suspend).

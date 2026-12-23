@@ -430,7 +430,9 @@ Gmail: `f.Watch(email)`, `f.Stops(email)`, `f.Notify(email)` (new mail);
 Pub/Sub: `f.AddTopic`, `f.HasTopic`, `f.SetPolicy`, `f.Policy`,
 `f.PolicyWrites`, `f.RacePolicy(topic, n)`, `f.SetSubscription`,
 `f.Subscription`, `f.Publish(sub, n)`, `f.Redeliver(sub)`, `f.Queued`,
-`f.Outstanding`, `f.Acked`, `f.PullHold`; clock: `f.Clock.Now/Advance/Set/After/Waiters`.
+`f.Outstanding`, `f.Acked`, `f.Holding`, `f.PullHold` (an unacked message
+is queued again at its ack deadline on `f.Clock`, and a pull its client
+has given up takes none); clock: `f.Clock.Now/Advance/Set/After/Waiters`.
 
 **`internal/push/state`**:
 
