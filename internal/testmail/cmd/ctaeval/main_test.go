@@ -396,6 +396,17 @@ func waitFile(t *testing.T, p string) {
 	t.Fatalf("%s never appeared", p)
 }
 
+// waitSleeping waits for the stub's sleep to be running.
+func waitSleeping(t *testing.T, marker string) {
+	t.Helper()
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if exec.Command("pgrep", "-f", "sleep "+marker+"$").Run() == nil {
+			return
+		}
+	}
+	t.Fatal("the stub never slept")
+}
+
 // survivors are the processes still sleeping as marker, after a moment
 // for the killed ones to be reaped.
 func survivors(marker string) string {
@@ -456,9 +467,9 @@ func TestExtractorSignal(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFile(t, started)
-	time.Sleep(100 * time.Millisecond) // the stub is now sleep
+	waitSleeping(t, marker)
 	cmd.Process.Signal(syscall.SIGTERM)
-	err := waitExit(t, cmd, 5*time.Second)
+	err := waitExit(t, cmd, 30*time.Second)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 || stderr.String() != "ctaeval: interrupted\n" {
 		t.Errorf("exit %v, stderr %q", err, stderr.String())
 	}
@@ -492,9 +503,9 @@ func scriptSignalDuringExtraction(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	waitFile(t, started)
-	time.Sleep(100 * time.Millisecond)
+	waitSleeping(t, marker)
 	cmd.Process.Signal(syscall.SIGTERM)
-	err := waitExit(t, cmd, 5*time.Second)
+	err := waitExit(t, cmd, 30*time.Second)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 {
 		t.Errorf("exit: %v", err)
 	}

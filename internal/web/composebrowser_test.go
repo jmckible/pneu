@@ -678,7 +678,7 @@ func TestComposeBrowser(t *testing.T) {
 			t.Helper()
 			select {
 			case holdBody <- struct{}{}:
-			case <-time.After(15 * time.Second):
+			case <-time.After(patience):
 				t.Fatal("the page never asked for the original")
 			}
 			p.wait(value+`.includes('\n> ')`, "true")
@@ -731,7 +731,7 @@ func TestComposeBrowser(t *testing.T) {
 			p.js(openHelp)
 			select {
 			case holdBody <- struct{}{}:
-			case <-time.After(15 * time.Second):
+			case <-time.After(patience):
 				t.Fatal("the page never asked for the original")
 			}
 			p.wait(`performance.getEntriesByType('resource').some((e) => e.name.includes('/body/') && e.responseEnd > 0)`, "true")
@@ -844,7 +844,7 @@ func (p *composeBrowser) wait(js, want string) {
 	p.t.Helper()
 	var got string
 	var err error
-	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
+	for end := time.Now().Add(patience); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
 		if got, err = p.eval(js); err == nil && got == want {
 			return
 		}
@@ -883,7 +883,7 @@ func (p *composeBrowser) past(d time.Duration) {
 // until waits for what the server's side of a check says.
 func (p *composeBrowser) until(what string, ok func() bool) {
 	p.t.Helper()
-	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(25 * time.Millisecond) {
+	for end := time.Now().Add(patience); !ok(); time.Sleep(25 * time.Millisecond) {
 		if time.Now().After(end) {
 			p.t.Fatalf("never: %s", what)
 		}

@@ -154,7 +154,7 @@ view.connect("web-process-terminated", lambda v, why: (out({"ok": False, "error"
 def nav_timeout(rid):
     if state["nav"] == rid:
         state["nav"] = None
-        answer(rid, error="no load within 20s")
+        answer(rid, error="no load within 60s")
     return False
 
 
@@ -213,7 +213,7 @@ def handle(req):
         answer(rid)
     elif op == "navigate":
         state["nav"] = rid
-        state["timer"] = GLib.timeout_add_seconds(20, nav_timeout, rid)
+        state["timer"] = GLib.timeout_add_seconds(60, nav_timeout, rid)
         # A load the page itself began and hasn't finished is ended first,
         # or its end would be taken for this one's.
         if view.is_loading():

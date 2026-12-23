@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 )
 
 // chromium is the headless Chromium a browser test drives through node.
@@ -24,3 +25,9 @@ func chromium(t *testing.T) string {
 	}
 	return bin
 }
+
+// patience is how long a browser test waits for what must come: it bounds
+// how long a failure takes and nothing that passes, so it is far past what
+// a loaded machine needs. The drivers give a page's load as long, and are
+// themselves given half as long again, so that they are who says so.
+const patience = time.Minute

@@ -133,7 +133,7 @@ try {
       fromWorker = [];
       notCached = [];
       const loaded = new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('no load within 20s')), 20000);
+        const t = setTimeout(() => reject(new Error('no load within 60s')), 60000);
         loadWaiters.push(() => { clearTimeout(t); resolve(); });
       });
       const r = await must('Page.navigate', { url });
