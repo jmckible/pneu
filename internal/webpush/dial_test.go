@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 )
 
 // TestPublicAddr is the address check's hostile table: each refusal its
@@ -149,13 +148,6 @@ func TestControlRefusesLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	accepted := make(chan struct{}, 1)
-	go func() {
-		if c, err := ln.Accept(); err == nil {
-			c.Close()
-			accepted <- struct{}{}
-		}
-	}()
 	d := newDialer()
 	_, err = d.connect(context.Background(), "tcp", ln.Addr().String())
 	if !errors.Is(err, errAddress) {
@@ -170,10 +162,20 @@ func TestControlRefusesLoopback(t *testing.T) {
 	if err := controlPublic("tcp4", "11.22.33.44:443", nil); err != nil {
 		t.Errorf("controlPublic refused a public address: %v", err)
 	}
-	select {
-	case <-accepted:
+	// Connections are accepted in the order they came: the first is ours,
+	// so there was none before it.
+	ours, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ours.Close()
+	first, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if first.RemoteAddr().String() != ours.LocalAddr().String() {
 		t.Fatal("the loopback listener got a connection")
-	case <-time.After(50 * time.Millisecond):
 	}
 }
 

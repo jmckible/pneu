@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/webpush"
 	"github.com/jmckible/pneu/internal/webpush/internal/testhook"
 	"github.com/jmckible/pneu/internal/webpush/webpushtest"
@@ -233,42 +235,47 @@ func TestAddressRefused(t *testing.T) {
 // TestBodyNeverRead: an answer whose body never ends doesn't hold the
 // send: only the status is read.
 func TestBodyNeverRead(t *testing.T) {
-	f := webpushtest.New(t)
-	c := f.NewClient(t, webpush.Options{Timeout: 5 * time.Second})
-	s := f.Subscribe(t)
-	for _, st := range []int{201, 503} {
-		f.Fail(webpushtest.Failure{Status: st, Body: strings.Repeat("x", 1<<16), Trickle: true})
-		start := time.Now()
-		err := c.Send(context.Background(), s.Subscription, webpush.Message{})
-		if st == 201 && err != nil || st == 503 && webpush.CodeOf(err) != webpush.CodeUnavailable {
-			t.Fatalf("%d: %v", st, err)
+	synctest.Test(t, func(t *testing.T) {
+		f := webpushtest.NewOn(t, testmem.New())
+		c := f.NewClient(t, webpush.Options{Timeout: 5 * time.Second})
+		s := f.Subscribe(t)
+		for _, st := range []int{201, 503} {
+			f.Fail(webpushtest.Failure{Status: st, Body: strings.Repeat("x", 1<<16), Trickle: true})
+			start := time.Now()
+			err := c.Send(context.Background(), s.Subscription, webpush.Message{})
+			if st == 201 && err != nil || st == 503 && webpush.CodeOf(err) != webpush.CodeUnavailable {
+				t.Fatalf("%d: %v", st, err)
+			}
+			if d := time.Since(start); d != 0 {
+				t.Fatalf("%d: the send waited %v on the body", st, d)
+			}
 		}
-		if d := time.Since(start); d > 2*time.Second {
-			t.Fatalf("%d: the send waited %v on the body", st, d)
-		}
-	}
+	})
 }
 
 func TestTimeoutAndCancel(t *testing.T) {
-	f := webpushtest.New(t)
-	c := f.NewClient(t, webpush.Options{Timeout: 200 * time.Millisecond})
-	s := f.Subscribe(t)
-	f.Fail(webpushtest.Failure{Stall: true})
-	start := time.Now()
-	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("timed out after %v", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := webpushtest.NewOn(t, testmem.New())
+		c := f.NewClient(t, webpush.Options{Timeout: 200 * time.Millisecond})
+		s := f.Subscribe(t)
+		f.Fail(webpushtest.Failure{Stall: true})
+		start := time.Now()
+		code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
+		if d := time.Since(start); d != 200*time.Millisecond {
+			t.Fatalf("timed out after %v", d)
+		}
 
-	// The caller's own cancel is returned as itself (a revocation joining
-	// its sends tells it apart from a failure).
-	c2 := f.NewClient(t, webpush.Options{Timeout: time.Minute})
-	f.Fail(webpushtest.Failure{Stall: true})
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
-	if err := c2.Send(ctx, s.Subscription, webpush.Message{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancel: %v", err)
-	}
+		// The caller's own cancel is returned as itself (a revocation joining
+		// its sends tells it apart from a failure).
+		c2 := f.NewClient(t, webpush.Options{Timeout: time.Minute})
+		f.Fail(webpushtest.Failure{Stall: true})
+		start = time.Now()
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+		if err := c2.Send(ctx, s.Subscription, webpush.Message{}); !errors.Is(err, context.Canceled) || time.Since(start) != 50*time.Millisecond {
+			t.Fatalf("cancel: %v after %v", err, time.Since(start))
+		}
+	})
 }
 
 func TestMessageRefused(t *testing.T) {
@@ -433,40 +440,42 @@ func TestRetryAfterBounded(t *testing.T) {
 // TestNothingLogged: the standard logger hears nothing from a send,
 // whatever the far side does, synthetic capabilities included.
 func TestNothingLogged(t *testing.T) {
-	var buf bytes.Buffer
-	var mu sync.Mutex
-	log.SetOutput(lockedWriter{&mu, &buf})
-	defer log.SetOutput(os.Stderr)
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		var mu sync.Mutex
+		log.SetOutput(lockedWriter{&mu, &buf})
+		defer log.SetOutput(os.Stderr)
 
-	f := webpushtest.New(t)
-	s := f.Subscribe(t)
-	c := f.NewClient(t, webpush.Options{Timeout: 300 * time.Millisecond})
-	secret := strings.TrimPrefix(s.Endpoint, "https://web.push.apple.com/")
+		f := webpushtest.NewOn(t, testmem.New())
+		s := f.Subscribe(t)
+		c := f.NewClient(t, webpush.Options{Timeout: 300 * time.Millisecond})
+		secret := strings.TrimPrefix(s.Endpoint, "https://web.push.apple.com/")
 
-	if err := c.Send(context.Background(), s.Subscription, webpush.Message{Payload: []byte("hello")}); err != nil {
-		t.Fatal(err)
-	}
-	f.Fail(webpushtest.Failure{Stall: true})
-	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
-	f.Fail(webpushtest.Failure{Status: 500, Body: "echo " + s.Endpoint, Trickle: true})
-	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeUnavailable)
-	for _, m := range []webpushtest.Mode{webpushtest.ModeRefuseStream, webpushtest.ModeGoAway} {
-		f.SetMode(m)
+		if err := c.Send(context.Background(), s.Subscription, webpush.Message{Payload: []byte("hello")}); err != nil {
+			t.Fatal(err)
+		}
+		f.Fail(webpushtest.Failure{Stall: true})
 		code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
-	}
-	// HTTP/1.1, and the far side writes the endpoint's path back on the
-	// connection after its answer.
-	f.SetMode(webpushtest.ModeHTTP1Unsolicited)
-	if err := c.Send(context.Background(), s.Subscription, webpush.Message{}); err != nil {
-		t.Fatalf("over HTTP/1.1: %v", err)
-	}
-	time.Sleep(200 * time.Millisecond) // past the unsolicited bytes
-	mu.Lock()
-	defer mu.Unlock()
-	if buf.Len() != 0 {
-		leaked := strings.Contains(buf.String(), secret[:16])
-		t.Fatalf("the standard logger got %d bytes (an endpoint in them: %v)", buf.Len(), leaked)
-	}
+		f.Fail(webpushtest.Failure{Status: 500, Body: "echo " + s.Endpoint, Trickle: true})
+		code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeUnavailable)
+		for _, m := range []webpushtest.Mode{webpushtest.ModeRefuseStream, webpushtest.ModeGoAway} {
+			f.SetMode(m)
+			code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
+		}
+		// HTTP/1.1, and the far side writes the endpoint's path back on the
+		// connection after its answer.
+		f.SetMode(webpushtest.ModeHTTP1Unsolicited)
+		if err := c.Send(context.Background(), s.Subscription, webpush.Message{}); err != nil {
+			t.Fatalf("over HTTP/1.1: %v", err)
+		}
+		time.Sleep(time.Minute) // past the unsolicited bytes
+		mu.Lock()
+		defer mu.Unlock()
+		if buf.Len() != 0 {
+			leaked := strings.Contains(buf.String(), secret[:16])
+			t.Fatalf("the standard logger got %d bytes (an endpoint in them: %v)", buf.Len(), leaked)
+		}
+	})
 }
 
 type lockedWriter struct {
@@ -481,10 +490,10 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 }
 
 // waitClosed fails the test unless every connection on the fake's side
-// is closed within 2s.
+// closes.
 func waitClosed(t *testing.T, f *webpushtest.Fake) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for f.OpenConns() != 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d connections still open after the send", f.OpenConns())
@@ -498,77 +507,76 @@ func waitClosed(t *testing.T, f *webpushtest.Fake) {
 // the standard logger (net/http logs bytes that arrive before it expects
 // an answer, quoted). Twenty sends, as the window is a race.
 func TestEarlyBytesNotLogged(t *testing.T) {
-	var buf bytes.Buffer
-	var mu sync.Mutex
-	log.SetOutput(lockedWriter{&mu, &buf})
-	defer log.SetOutput(os.Stderr)
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		var mu sync.Mutex
+		log.SetOutput(lockedWriter{&mu, &buf})
+		defer log.SetOutput(os.Stderr)
 
-	f := webpushtest.New(t)
-	s := f.Subscribe(t)
-	c := f.NewClient(t, webpush.Options{Timeout: time.Second})
-	f.SetMode(webpushtest.ModeHTTP1Early)
-	for range 200 {
-		// The early answer is read as the answer: a 200 isn't a 201.
-		if err := c.Send(context.Background(), s.Subscription, webpush.Message{}); err == nil {
-			t.Fatal("the early answer was taken for an acceptance")
+		f := webpushtest.NewOn(t, testmem.New())
+		s := f.Subscribe(t)
+		c := f.NewClient(t, webpush.Options{Timeout: time.Second})
+		f.SetMode(webpushtest.ModeHTTP1Early)
+		for range 200 {
+			// The early answer is read as the answer: a 200 isn't a 201.
+			if err := c.Send(context.Background(), s.Subscription, webpush.Message{}); err == nil {
+				t.Fatal("the early answer was taken for an acceptance")
+			}
 		}
-	}
-	time.Sleep(100 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	if buf.Len() != 0 {
-		t.Fatalf("the standard logger got %d bytes (the marker in them: %v)", buf.Len(),
-			strings.Contains(buf.String(), webpushtest.EarlyMarker))
-	}
-	waitClosed(t, f)
+		time.Sleep(time.Minute) // nothing is still on its way
+		mu.Lock()
+		defer mu.Unlock()
+		if buf.Len() != 0 {
+			t.Fatalf("the standard logger got %d bytes (the marker in them: %v)", buf.Len(),
+				strings.Contains(buf.String(), webpushtest.EarlyMarker))
+		}
+		waitClosed(t, f)
+	})
 }
 
 // TestTimeoutMidHandshake: a send that runs out of time during the TLS
 // handshake returns at its deadline and leaves no connection behind,
 // even though the far side would complete the handshake later.
 func TestTimeoutMidHandshake(t *testing.T) {
-	f := webpushtest.New(t)
-	s := f.Subscribe(t)
-	const timeout = 100 * time.Millisecond
-	c := f.NewClient(t, webpush.Options{Timeout: timeout})
-	f.SetMode(webpushtest.ModeSlowHandshake)
-	start := time.Now()
-	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNotSent) // in the handshake: nothing of the request went out
-	if el := time.Since(start); el > timeout+150*time.Millisecond {
-		t.Fatalf("Send took %v past a %v timeout", el-timeout, timeout)
-	}
-	time.Sleep(webpushtest.SlowHandshake) // the far side's handshake would be done by now
-	waitClosed(t, f)
+	synctest.Test(t, func(t *testing.T) {
+		f := webpushtest.NewOn(t, testmem.New())
+		s := f.Subscribe(t)
+		const timeout = 100 * time.Millisecond
+		c := f.NewClient(t, webpush.Options{Timeout: timeout})
+		f.SetMode(webpushtest.ModeSlowHandshake)
+		start := time.Now()
+		code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNotSent) // in the handshake: nothing of the request went out
+		if el := time.Since(start); el != timeout {
+			t.Fatalf("Send took %v, not its %v timeout", el, timeout)
+		}
+		time.Sleep(webpushtest.SlowHandshake) // the far side's handshake would be done by now
+		waitClosed(t, f)
+	})
 }
 
 // TestStalledPeerBufferedData: the far side answers, sends data the
 // client never reads, and then reads nothing; Send still returns, and
 // at once.
 func TestStalledPeerBufferedData(t *testing.T) {
-	f := webpushtest.New(t)
-	s := f.Subscribe(t)
-	const timeout = 400 * time.Millisecond
-	c := f.NewClient(t, webpush.Options{Timeout: timeout})
-	f.SetMode(webpushtest.ModeStallData)
-	done := make(chan error, 1)
-	start := time.Now()
-	go func() { done <- c.Send(context.Background(), s.Subscription, webpush.Message{}) }()
-	select {
-	case err := <-done:
-		if err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		f := webpushtest.NewOn(t, testmem.New())
+		s := f.Subscribe(t)
+		const timeout = 400 * time.Millisecond
+		c := f.NewClient(t, webpush.Options{Timeout: timeout})
+		f.SetMode(webpushtest.ModeStallData)
+		start := time.Now()
+		if err := c.Send(context.Background(), s.Subscription, webpush.Message{}); err != nil {
 			t.Fatalf("the 201 came back as %v", err)
 		}
-		// The 201 came at once, and so does Send: the socket closes
-		// before the body, so the body's close has nothing to wait on.
-		if el := time.Since(start); el > timeout/2 {
-			t.Fatalf("Send took %v of a %v timeout", el, timeout)
+		// The 201 came at once, and so does Send: the socket closes before
+		// the body, so the body's close has nothing to wait on.
+		if el := time.Since(start); el != 0 {
+			t.Fatalf("Send waited %v on a stalled peer", el)
 		}
-	case <-time.After(timeout + 2*time.Second):
-		t.Fatal("Send held by a stalled peer")
-	}
-	if f.RawStreams() != 1 {
-		t.Fatalf("%d request streams", f.RawStreams())
-	}
+		if f.RawStreams() != 1 {
+			t.Fatalf("%d request streams", f.RawStreams())
+		}
+	})
 }
 
 // TestEarly201NotDelivered: a 201 that comes before the body is all out
@@ -582,43 +590,45 @@ func TestStalledPeerBufferedData(t *testing.T) {
 // and each is held to its own outcome. TestAcceptedOnlyOnceSent forces
 // the HTTP/2 orderings through the trace.
 func TestEarly201NotDelivered(t *testing.T) {
-	f := webpushtest.New(t)
-	s := f.Subscribe(t)
-	const timeout = 300 * time.Millisecond
-	c := f.NewClient(t, webpush.Options{Timeout: timeout})
-	f.SetMode(webpushtest.ModeEarly201H1)
-	start := time.Now()
-	code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
-	if el := time.Since(start); el > timeout+200*time.Millisecond {
-		t.Fatalf("Send took %v past a %v timeout", el-timeout, timeout)
-	}
-	f.SetMode(webpushtest.ModeEarly201H2)
-	withheld, held := 0, f.OpenConns() // the HTTP/1.1 one is never let go
-	for range 10 {
-		before := f.EarlyData()
-		err := c.Send(context.Background(), s.Subscription, webpush.Message{})
-		for deadline := time.Now().Add(2 * time.Second); f.OpenConns() > held; {
-			// Until the fake has counted all it read.
-			if time.Now().After(deadline) {
-				t.Fatal("the HTTP/2 connection still open after the send")
+	synctest.Test(t, func(t *testing.T) {
+		f := webpushtest.NewOn(t, testmem.New())
+		s := f.Subscribe(t)
+		const timeout = 300 * time.Millisecond
+		c := f.NewClient(t, webpush.Options{Timeout: timeout})
+		f.SetMode(webpushtest.ModeEarly201H1)
+		start := time.Now()
+		code(t, c.Send(context.Background(), s.Subscription, webpush.Message{}), webpush.CodeNetwork)
+		if el := time.Since(start); el != timeout {
+			t.Fatalf("Send took %v, not its %v timeout", el, timeout)
+		}
+		f.SetMode(webpushtest.ModeEarly201H2)
+		withheld, held := 0, f.OpenConns() // the HTTP/1.1 one is never let go
+		for range 10 {
+			before := f.EarlyData()
+			err := c.Send(context.Background(), s.Subscription, webpush.Message{})
+			for deadline := time.Now().Add(2 * time.Second); f.OpenConns() > held; {
+				// Until the fake has counted all it read.
+				if time.Now().After(deadline) {
+					t.Fatal("the HTTP/2 connection still open after the send")
+				}
+				time.Sleep(5 * time.Millisecond)
 			}
-			time.Sleep(5 * time.Millisecond)
+			if f.EarlyData() == before {
+				withheld++
+				code(t, err, webpush.CodeNetwork)
+			} else if err != nil {
+				t.Fatalf("a body sent whole before its 201 came back %v", webpush.CodeOf(err))
+			}
 		}
-		if f.EarlyData() == before {
-			withheld++
-			code(t, err, webpush.CodeNetwork)
-		} else if err != nil {
-			t.Fatalf("a body sent whole before its 201 came back %v", webpush.CodeOf(err))
+		t.Logf("HTTP/2: %d of 10 bodies withheld", withheld)
+		// The caller's own cancel during the wait is the caller's error.
+		f.SetMode(webpushtest.ModeEarly201H1)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		if err := c.Send(ctx, s.Subscription, webpush.Message{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a cancelled wait came back as %v", err)
 		}
-	}
-	t.Logf("HTTP/2: %d of 10 bodies withheld", withheld)
-	// The caller's own cancel during the wait is the caller's error.
-	f.SetMode(webpushtest.ModeEarly201H1)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if err := c.Send(ctx, s.Subscription, webpush.Message{}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a cancelled wait came back as %v", err)
-	}
+	})
 }
 
 // TestHTTP1WhenTransportHasNoHTTP2: with GODEBUG=http2client=0 the

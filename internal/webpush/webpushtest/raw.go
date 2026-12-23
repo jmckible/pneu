@@ -135,7 +135,7 @@ func (f *Fake) startRaw(cert tls.Certificate) error {
 		}
 		return c, nil
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := f.listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}

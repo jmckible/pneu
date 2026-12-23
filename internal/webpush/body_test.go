@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -116,37 +117,39 @@ func TestAcceptedOnlyOnceSent(t *testing.T) {
 		h2   bool
 		play func(*http.Request)
 		want Code
-		slow bool
+		took time.Duration
 	}{
-		{"h2, written", true, func(r *http.Request) { trace(r, nil) }, "", false},
+		{"h2, written", true, func(r *http.Request) { trace(r, nil) }, "", 0},
 		{"h2, written after the answer", true, func(r *http.Request) {
 			go func() { time.Sleep(20 * time.Millisecond); trace(r, nil) }()
-		}, "", false},
+		}, "", 20 * time.Millisecond},
 		{"h2, the write failed", true, func(r *http.Request) {
 			go func() { time.Sleep(20 * time.Millisecond); trace(r, errors.New("stopped")) }()
-		}, CodeNetwork, false},
-		{"h2, never written", true, func(*http.Request) {}, CodeNetwork, true},
+		}, CodeNetwork, 20 * time.Millisecond},
+		{"h2, never written", true, func(*http.Request) {}, CodeNetwork, timeout},
 		// HTTP/1's WroteRequest comes before the transport's last flush.
-		{"HTTP/1, WroteRequest alone", false, func(r *http.Request) { trace(r, nil) }, CodeNetwork, true},
+		{"HTTP/1, WroteRequest alone", false, func(r *http.Request) { trace(r, nil) }, CodeNetwork, timeout},
 	} {
-		cl, err := New(Options{Key: k, Contact: "https://pneu.example.com/", Timeout: timeout})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rt := &spyRT{status: 201, body: &spyBody{t: t}, wire: func(r *http.Request, w *wire) {
-			w.h2.Store(c.h2)
-			c.play(r)
-		}}
-		cl.exchange = rt.exchange
-		start := time.Now()
-		err = cl.Send(context.Background(), s, Message{})
-		el := time.Since(start)
-		if CodeOf(err) != c.want {
-			t.Fatalf("%s: %v", c.name, err)
-		}
-		if c.slow != (el >= timeout) || el > timeout+time.Second {
-			t.Fatalf("%s: took %v", c.name, el)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			cl, err := New(Options{Key: k, Contact: "https://pneu.example.com/", Timeout: timeout})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := &spyRT{status: 201, body: &spyBody{t: t}, wire: func(r *http.Request, w *wire) {
+				w.h2.Store(c.h2)
+				c.play(r)
+			}}
+			cl.exchange = rt.exchange
+			start := time.Now()
+			err = cl.Send(context.Background(), s, Message{})
+			el := time.Since(start)
+			if CodeOf(err) != c.want {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if el != c.took {
+				t.Fatalf("%s: took %v, want %v", c.name, el, c.took)
+			}
+		})
 	}
 }
 

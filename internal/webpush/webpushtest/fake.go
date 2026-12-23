@@ -43,6 +43,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/webpush"
 	"github.com/jmckible/pneu/internal/webpush/internal/testhook"
 )
@@ -118,6 +119,8 @@ type Fake struct {
 	Clock *Clock
 	Key   *webpush.Key // the VAPID key NewClient uses unless told otherwise
 
+	listen func(network, addr string) (net.Listener, error)
+	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
 	srv    *httptest.Server
 	raw    net.Listener // the modes but ModeNormal and the pipe modes
 	h2TLS  *tls.Config  // the pipe modes'
@@ -141,12 +144,26 @@ type Fake struct {
 // New starts a fake, closed when the test ends.
 func New(t testing.TB) *Fake {
 	t.Helper()
+	return start(t, net.Listen, new(net.Dialer).DialContext)
+}
+
+// NewOn is New with its listeners on n, for a synctest bubble: made in the
+// bubble, its answers and a client's timeouts take no real time.
+func NewOn(t testing.TB, n *testmem.Net) *Fake {
+	t.Helper()
+	return start(t, n.Listen, n.Dial)
+}
+
+func start(t testing.TB, listen func(network, addr string) (net.Listener, error),
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)) *Fake {
+	t.Helper()
 	key, err := webpush.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &Fake{
 		Clock: NewClock(Epoch), Key: key, closed: make(chan struct{}),
+		listen: listen, dial: dial,
 		subs: map[string]*Sub{}, gone: map[string]bool{}, addrs: []netip.Addr{PublicAddr},
 	}
 	cert, roots, err := certFor(webpush.Hosts())
@@ -154,7 +171,11 @@ func New(t testing.TB) *Fake {
 		t.Fatal(err)
 	}
 	f.roots = roots
-	f.srv = httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
+	ln, err := listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv = &httptest.Server{Listener: ln, Config: &http.Server{Handler: http.HandlerFunc(f.serve)}}
 	f.srv.EnableHTTP2 = true
 	f.srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	f.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -253,8 +274,7 @@ func (f *Fake) connect(ctx context.Context, network, addr string) (net.Conn, err
 	default:
 		target = f.raw.Addr().String()
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, "tcp", target)
+	return f.dial(ctx, "tcp", target)
 }
 
 // Subscribe issues a subscription under f.Key, as a browser would.
