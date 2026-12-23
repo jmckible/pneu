@@ -16,7 +16,7 @@ import (
 
 // stranger is an end that takes its peer for another user's.
 func stranger() end {
-	as := ours()
+	as := patient()
 	as.uid++
 	return as
 }
@@ -114,42 +114,68 @@ func TestTimeouts(t *testing.T) {
 
 // ours is what puts a deadline on a real connection, at both ends: a
 // caller that says nothing more is hung up on, and a daemon that doesn't
-// answer is given up on, neither before its time.
+// answer is given up on, neither before its time. Only the end asked about
+// has a deadline, so nothing else can end the wait.
 func TestRealDeadline(t *testing.T) {
 	const wait = 50 * time.Millisecond
-	short := ours()
-	short.deadline = func(c net.Conn, _ time.Duration) { ours().deadline(c, wait) }
 	// Only a deadline that never comes gets as far as this.
 	const never = 10 * time.Second
 
-	path := filepath.Join(sockDir(t), "pneu", "control")
-	s, err := listen(path, Handler{}, short)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	start := time.Now()
-	c, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.SetReadDeadline(start.Add(never))
-	if _, err := io.ReadAll(c); errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Error("the daemon never hung up on a caller that said nothing")
-	} else if d := time.Since(start); d < wait {
-		t.Errorf("the daemon hung up after %v, before its %v", d, wait)
-	}
+	t.Run("daemon", func(t *testing.T) {
+		var set time.Time // written before the hang-up it is read after
+		short := ours()
+		short.deadline = func(c net.Conn, _ time.Duration) {
+			set = time.Now()
+			ours().deadline(c, wait)
+		}
+		path := filepath.Join(sockDir(t), "pneu", "control")
+		s, err := listen(path, Handler{}, short)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close() // waits for the connection, so after c's Close
+		defer c.Close()
+		c.SetReadDeadline(time.Now().Add(never))
+		b, err := io.ReadAll(c)
+		at := time.Now()
+		if err != nil || len(b) != 0 {
+			t.Fatalf("a caller that said nothing: %q %v, want hung up on", b, err)
+		}
+		c.Close()
+		s.Close()
+		if d := at.Sub(set); d < wait {
+			t.Errorf("the daemon hung up after %v, before its %v", d, wait)
+		}
+	})
 
-	held := make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	defer release()
-	defer time.AfterFunc(never, release).Stop()
-	_, path = startServer(t, Handler{Launch: func() { <-held }})
-	start = time.Now()
-	if r, err := send(path, Launch, Timeout, short); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("a daemon that doesn't answer: %q %v", r, err)
-	} else if d := time.Since(start); d < wait {
-		t.Errorf("gave up on the daemon after %v, before its %v", d, wait)
-	}
+	// The deadline is set once the daemon has the whole request, so it can
+	// only end the read of the reply.
+	t.Run("caller", func(t *testing.T) {
+		conn := make(chan net.Conn, 1)
+		caller := ours()
+		caller.deadline = func(c net.Conn, _ time.Duration) { conn <- c }
+		held := make(chan struct{})
+		release := sync.OnceFunc(func() { close(held) })
+		defer release()
+		var set time.Time
+		_, path := startServer(t, Handler{Launch: func() {
+			c := <-conn
+			set = time.Now()
+			ours().deadline(c, wait)
+			defer time.AfterFunc(never, release).Stop()
+			<-held
+		}})
+		r, err := send(path, Launch, time.Hour, caller)
+		at := time.Now()
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !errors.Is(err, errReplyLost) {
+			t.Fatalf("a daemon that doesn't answer: %q %v", r, err)
+		}
+		if d := at.Sub(set); d < wait {
+			t.Errorf("gave up on the daemon after %v, before its %v", d, wait)
+		}
+	})
 }

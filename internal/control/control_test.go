@@ -31,12 +31,25 @@ func sockDir(t *testing.T) string {
 func startServer(t *testing.T, h Handler) (*Server, string) {
 	t.Helper()
 	path := filepath.Join(sockDir(t), "pneu", "control")
-	s, err := Listen(path, h)
+	s, err := listen(path, h, patient())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
 	return s, path
+}
+
+// patient is an end that sets no deadline: a test that isn't about one
+// doesn't fail for being slow. TestRealDeadline and the clock's tests are.
+func patient() end {
+	as := ours()
+	as.deadline = func(net.Conn, time.Duration) {}
+	return as
+}
+
+// ask is Send with no deadline.
+func ask(path string, cmd Command) (string, error) {
+	return send(path, cmd, time.Hour, patient())
 }
 
 func TestSocketPath(t *testing.T) {
@@ -57,10 +70,10 @@ func TestLaunchAndStatus(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("dir: %v %v", fi.Mode(), err)
 	}
-	if r, err := Send(path, Launch, time.Second); err != nil || r != "ok" || launches.Load() != 1 {
+	if r, err := ask(path, Launch); err != nil || r != "ok" || launches.Load() != 1 {
 		t.Fatalf("launch: %q %v, %d launches", r, err, launches.Load())
 	}
-	r, err := Send(path, Status, time.Second)
+	r, err := ask(path, Status)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,13 +86,13 @@ func TestLaunchAndStatus(t *testing.T) {
 func TestUnknownCommand(t *testing.T) {
 	_, path := startServer(t, Handler{})
 	for _, cmd := range []Command{"launch now", "LAUNCH", "", "peers-reload", "PEERS-RELOAD 1 " + Command(strings.Repeat("a", 64))} {
-		if _, err := Send(path, cmd, time.Second); err == nil || !strings.Contains(err.Error(), "unknown command") {
+		if _, err := ask(path, cmd); err == nil || !strings.Contains(err.Error(), "unknown command") {
 			t.Errorf("%q: %v", cmd, err)
 		}
 	}
 }
 
-// raw sends b and returns whatever comes back.
+// raw sends b and returns whatever comes back until the daemon hangs up.
 func raw(t *testing.T, path string, b []byte) string {
 	t.Helper()
 	c, err := net.Dial("unix", path)
@@ -87,7 +100,6 @@ func raw(t *testing.T, path string, b []byte) string {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(3 * time.Second))
 	c.Write(b)
 	var out []byte
 	buf := make([]byte, 256)
@@ -231,7 +243,7 @@ func TestStaleSocket(t *testing.T) {
 	if _, err := Listen(path, Handler{}); err == nil || !strings.Contains(err.Error(), "another pneu") {
 		t.Fatalf("live socket: %v", err)
 	}
-	if r, err := Send(path, Launch, time.Second); err != nil || r != "ok" {
+	if r, err := ask(path, Launch); err != nil || r != "ok" {
 		t.Fatalf("first server after refusal: %q %v", r, err)
 	}
 	s.Close()
@@ -260,13 +272,13 @@ func TestPeerCred(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Send(path, Launch, time.Second); err == nil || launches.Load() != 0 {
+	if _, err := ask(path, Launch); err == nil || launches.Load() != 0 {
 		t.Fatalf("server answered a foreign uid: %v, %d launches", err, launches.Load())
 	}
 	s.Close()
 
 	_, path = startServer(t, Handler{Launch: func() { launches.Add(1) }})
-	if _, err := send(path, Launch, time.Second, stranger()); err == nil || !strings.Contains(err.Error(), "not us") || launches.Load() != 0 {
+	if _, err := send(path, Launch, time.Hour, stranger()); err == nil || !strings.Contains(err.Error(), "not us") || launches.Load() != 0 {
 		t.Fatalf("client used a foreign server: %v, %d launches", err, launches.Load())
 	}
 }
@@ -400,10 +412,10 @@ func TestPeersReloadAck(t *testing.T) {
 func TestClientMode(t *testing.T) {
 	var launches atomic.Int32
 	_, path := startServer(t, Handler{Launch: func() { launches.Add(1) }, Client: true})
-	if r, err := Send(path, Launch, time.Second); err != nil || r != "ok" || launches.Load() != 1 {
+	if r, err := ask(path, Launch); err != nil || r != "ok" || launches.Load() != 1 {
 		t.Fatalf("launch: %q %v", r, err)
 	}
-	if _, err := Send(path, Status, time.Second); err != nil {
+	if _, err := ask(path, Status); err != nil {
 		t.Fatal(err)
 	}
 	var unlinked atomic.Int32
@@ -411,11 +423,11 @@ func TestClientMode(t *testing.T) {
 	if err := SendUnlink(path2); err != nil || unlinked.Load() != 1 {
 		t.Fatalf("unlink: %v", err)
 	}
-	if _, err := Send(path, Unlink, time.Second); err == nil {
+	if _, err := ask(path, Unlink); err == nil {
 		t.Fatal("unlink without a handler acked")
 	}
 	_, srvPath := startServer(t, Handler{Unlink: func() error { return nil }})
-	if _, err := Send(srvPath, Unlink, time.Second); err == nil || !strings.Contains(err.Error(), "not a client") {
+	if _, err := ask(srvPath, Unlink); err == nil || !strings.Contains(err.Error(), "not a client") {
 		t.Fatalf("unlink on a server: %v", err)
 	}
 	if err := SendUnlink(filepath.Join(sockDir(t), "none")); !errors.Is(err, ErrNotRunning) {
@@ -432,16 +444,16 @@ func TestClientMode(t *testing.T) {
 func TestResetWindow(t *testing.T) {
 	var armed atomic.Int32
 	_, path := startServer(t, Handler{ResetWindow: func() { armed.Add(1) }})
-	if r, err := Send(path, ResetWindow, time.Second); err != nil || r != "ok" || armed.Load() != 1 {
+	if r, err := ask(path, ResetWindow); err != nil || r != "ok" || armed.Load() != 1 {
 		t.Fatalf("reset-window: %q %v, %d", r, err, armed.Load())
 	}
 	for _, cmd := range []Command{"reset-window now", "reset-window ", "RESET-WINDOW"} {
-		if _, err := Send(path, cmd, time.Second); err == nil || armed.Load() != 1 {
+		if _, err := ask(path, cmd); err == nil || armed.Load() != 1 {
 			t.Errorf("%q: %v", cmd, err)
 		}
 	}
 	_, none := startServer(t, Handler{})
-	if _, err := Send(none, ResetWindow, time.Second); err == nil || !strings.Contains(err.Error(), "unavailable") {
+	if _, err := ask(none, ResetWindow); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("without a handler: %v", err)
 	}
 }
@@ -599,14 +611,14 @@ func TestAskStatus(t *testing.T) {
 func TestUpdateChecked(t *testing.T) {
 	n := 0
 	_, path := startServer(t, Handler{Client: true, UpdateChecked: func() { n++ }})
-	if _, err := Send(path, UpdateChecked, time.Second); err != nil || n != 1 {
+	if _, err := ask(path, UpdateChecked); err != nil || n != 1 {
 		t.Fatalf("%v %d", err, n)
 	}
 	_, srv := startServer(t, Handler{UpdateChecked: func() { n++ }})
-	if _, err := Send(srv, UpdateChecked, time.Second); err == nil || n != 1 {
+	if _, err := ask(srv, UpdateChecked); err == nil || n != 1 {
 		t.Fatalf("a server took update-checked: %v", err)
 	}
-	if _, err := Send(path, UpdateChecked+" x", time.Second); err == nil {
+	if _, err := ask(path, UpdateChecked+" x"); err == nil {
 		t.Fatal("update-checked took an argument")
 	}
 }
