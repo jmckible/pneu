@@ -1,6 +1,7 @@
 package link
 
 import (
+	"context"
 	"net"
 
 	"github.com/jmckible/pneu/internal/wake"
@@ -10,6 +11,9 @@ import (
 func SetBeforePublish(l *Link, f func())     { l.beforePublish = f }
 func SetBeforeClose(l *Link, f func())       { l.beforeClose = f }
 func SetAfterDial(l *Link, f func(net.Conn)) { l.afterDial = f }
+func SetDial(l *Link, f func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	l.dialTCP = f
+}
 
 // Owned is how many sessions the link owns and how many connections they
 // hold open.

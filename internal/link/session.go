@@ -72,6 +72,7 @@ type session struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	afterDial func(net.Conn) // tests: between the TCP dial and registration
+	dialTCP   func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Transport limits.
@@ -118,7 +119,10 @@ func (l *Link) newSession(target netip.AddrPort) (*session, bool) {
 		DisableCompression:     true,           // identity only: the proxy passes no Content-Encoding
 		HTTP2:                  &http.HTTP2Config{SendPingTimeout: pingIdle, PingTimeout: pingTimeout},
 	}
-	s.beforeClose, s.afterDial = l.beforeClose, l.afterDial
+	s.beforeClose, s.afterDial, s.dialTCP = l.beforeClose, l.afterDial, l.dialTCP
+	if s.dialTCP == nil {
+		s.dialTCP = (&net.Dialer{Timeout: s.dialTO}).DialContext
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	l.owned[s] = struct{}{}
 	return s, true
@@ -143,8 +147,7 @@ func (s *session) dial(ctx context.Context, _, addr string) (net.Conn, error) {
 	s.mu.Unlock()
 	dctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(s.ctx, cancel) // close cancels a dial in progress
-	d := net.Dialer{Timeout: s.dialTO}
-	nc, err := d.DialContext(dctx, "tcp", s.host)
+	nc, err := s.dialTCP(dctx, "tcp", s.host)
 	stop()
 	cancel()
 	if err != nil {

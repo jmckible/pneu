@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/testpark"
 )
 
 // blockingConn's first Close blocks until release, the descriptor still
@@ -32,18 +34,16 @@ func TestTrackedConnCloseWaits(t *testing.T) {
 	s.conns[tc] = struct{}{}
 
 	go tc.Close() // the handshake failure's close, stuck mid-teardown
-	time.Sleep(50 * time.Millisecond)
+	for bc.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
 	second := make(chan struct{})
 	go func() { tc.Close(); close(second) }()
-	select {
-	case <-second:
-		t.Fatal("the second Close returned while the first was still closing")
-	case <-time.After(200 * time.Millisecond):
-	}
+	testpark.Wait(t, second, "link.(*trackedConn).Close(", "[sync.Mutex.Lock")
 	close(bc.release)
 	select {
 	case <-second:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the second Close never returned")
 	}
 	s.mu.Lock()

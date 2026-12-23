@@ -159,6 +159,7 @@ type Link struct {
 	// beforeClose inside each session's close before its connections go.
 	beforePublish, beforeClose func()
 	afterDial                  func(net.Conn)
+	dialTCP                    func(ctx context.Context, network, addr string) (net.Conn, error) // nil: a net.Dialer
 
 	// wake notices this machine slept (wake.go): every timer above
 	// stopped with it, so the session goes and an attempt follows.

@@ -158,6 +158,12 @@ func StartUpstream(t testing.TB, id peer.Identity, clientPin string, h http.Hand
 	if err != nil {
 		t.Fatal(err)
 	}
+	return StartUpstreamOn(t, ln, id, clientPin, h)
+}
+
+// StartUpstreamOn is StartUpstream on ln (testmem's, say).
+func StartUpstreamOn(t testing.TB, ln net.Listener, id peer.Identity, clientPin string, h http.Handler) *Upstream {
+	t.Helper()
 	u := &Upstream{Port: ln.Addr().(*net.TCPAddr).Port, ClientPin: clientPin, handler: h, hello: DefaultHello, ln: ln}
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
