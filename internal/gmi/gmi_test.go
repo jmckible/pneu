@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -29,6 +30,10 @@ type fixture struct {
 	log  string
 	gmi  string
 	root string
+	// The gates' FIFOs, open until every run has ended (start's cleanup,
+	// which comes before newFixture's): a run just let go may not have
+	// opened its end yet.
+	fifos []*os.File
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -39,6 +44,11 @@ func newFixture(t *testing.T) *fixture {
 	}
 	root := t.TempDir()
 	f := &fixture{t: t, log: filepath.Join(root, "gmi.log"), gmi: gmi, root: root}
+	t.Cleanup(func() {
+		for _, fh := range f.fifos {
+			fh.Close()
+		}
+	})
 	t.Setenv("FAKEGMI_LOG", f.log)
 	t.Setenv("FAKEGMI_SLEEP", "0")
 	t.Setenv("FAKEGMI_EXIT", "0")
@@ -69,7 +79,9 @@ func (f *fixture) account(name string) Account {
 }
 
 // An account that isn't initialized or authorized runs nothing, and says why.
-func TestOnboardingStatesSkipped(t *testing.T) {
+func TestOnboardingStatesSkipped(t *testing.T) { synctest.Test(t, testOnboardingStatesSkipped) }
+
+func testOnboardingStatesSkipped(t *testing.T) {
 	f := newFixture(t)
 	a := f.account("personal")
 	for _, c := range []struct {
@@ -249,12 +261,26 @@ func assertSerialized(t *testing.T, rs []run) {
 	}
 }
 
-func TestSyncEnvAndTicker(t *testing.T) {
+func TestSyncEnvAndTicker(t *testing.T) { synctest.Test(t, testSyncEnvAndTicker) }
+
+func testSyncEnvAndTicker(t *testing.T) {
 	f := newFixture(t)
 	a := f.account("personal")
-	e := mustNew(t, []Account{a}, f.opts(Options{Interval: 100 * time.Millisecond}))
+	var l runLog
+	const interval = 100 * time.Millisecond
+	e := mustNew(t, []Account{a}, f.opts(Options{Interval: interval, OnSynced: l.add}))
 	start(t, e)
-	waitFor(t, 3*time.Second, "4 syncs", func() bool { return f.count("sync") >= 4 })
+	time.Sleep(3 * interval)
+	settle()
+	rs := l.want(t, 4, "the first sync and three polls")
+	for i := range 3 {
+		if gap := rs[i+1].Started.Sub(rs[i].Started); gap != interval {
+			t.Errorf("poll gap %v, want %v", gap, interval)
+		}
+	}
+	if n := f.count("sync"); n != 4 {
+		t.Fatalf("gmi ran %d times for 4 syncs", n)
+	}
 
 	for _, en := range f.entries() {
 		if en.cwd != a.GmiDir || en.nmc != a.NotmuchConfig || en.args != "sync" {
@@ -270,11 +296,16 @@ func TestSyncEnvAndTicker(t *testing.T) {
 	}
 }
 
-func TestPushDebounceCollapses(t *testing.T) {
+func TestPushDebounceCollapses(t *testing.T) { synctest.Test(t, testPushDebounceCollapses) }
+
+func testPushDebounceCollapses(t *testing.T) {
 	f := newFixture(t)
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{PushDebounce: 150 * time.Millisecond}))
+	var l runLog
+	const debounce = 150 * time.Millisecond
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{PushDebounce: debounce, OnSynced: l.add}))
 	start(t, e)
-	waitFor(t, 2*time.Second, "initial sync", func() bool { st, _ := e.Status("personal"); return !st.LastSync.IsZero() })
+	settle()
+	l.want(t, 1, "the initial sync")
 
 	var last time.Time
 	for range 3 {
@@ -284,15 +315,13 @@ func TestPushDebounceCollapses(t *testing.T) {
 		}
 		time.Sleep(60 * time.Millisecond)
 	}
-	waitFor(t, 2*time.Second, "push", func() bool { return len(f.pushes()) >= 1 })
-	time.Sleep(400 * time.Millisecond)
-	if n := len(f.pushes()); n != 1 {
-		t.Fatalf("pushes = %d, want 1", n)
+	quiet()
+	push := l.want(t, 2, "one push for three requests")[1]
+	if n := len(f.pushes()); n != 1 || push.Op != OpPush {
+		t.Fatalf("%d pushes, the last run a %s; want 1 push", n, push.Op)
 	}
-	for _, r := range f.pushes() {
-		if r.start.Before(last.Add(150 * time.Millisecond)) {
-			t.Errorf("push at %v, before debounce after last request %v", r.start, last)
-		}
+	if d := push.Started.Sub(last); d != debounce {
+		t.Errorf("push %v after the last request, want %v", d, debounce)
 	}
 	if err := e.RequestPush("nope"); !errors.Is(err, ErrUnknownAccount) {
 		t.Errorf("unknown account: %v", err)
@@ -301,19 +330,29 @@ func TestPushDebounceCollapses(t *testing.T) {
 
 func TestPushWaitsForSync(t *testing.T) {
 	f := newFixture(t)
-	t.Setenv("FAKEGMI_SLEEP", "0.5")
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
+	g := f.gate(t)
+	synced := make(chan Result, 4)
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{OnSynced: func(_ string, r Result) { synced <- r }}))
+	a := e.accts["personal"]
 	start(t, e)
-	waitFor(t, 2*time.Second, "sync start", func() bool { return len(f.entries()) > 0 })
-	// Two requests while the sync runs, debounce expiring mid-sync: one push, after.
+	g.wait()
+	// Two requests while the sync runs, each one's debounce expiring
+	// mid-sync: one push, after. Real time: a run holds a bubble's clock
+	// still, and the debounce with it. The first expiry is taken off the
+	// channel, or the second couldn't be seen, and put back after it.
 	e.RequestPush("personal")
-	time.Sleep(60 * time.Millisecond)
+	<-a.pushDue
 	e.RequestPush("personal")
-	waitFor(t, 3*time.Second, "push end", func() bool {
-		ps := f.pushes()
-		return len(ps) > 0 && !ps[0].end.IsZero()
-	})
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, 10*time.Second, "the second debounce", func() bool { return len(a.pushDue) == 1 })
+	signal(a.pushDue)
+	g.open()
+	<-synced
+	<-synced
+	// The loop reports a run as its last act for it: with nothing queued
+	// now, both debounces spent and the poll an hour off, no run follows.
+	if len(a.pushDue)+len(a.syncReq)+len(a.touchDue)+len(a.nudge) != 0 {
+		t.Fatal("something is still queued after the push")
+	}
 	rs := f.runs()
 	if len(rs) != 2 || len(f.pushes()) != 1 {
 		t.Fatalf("runs = %+v, want sync then one push", rs)
@@ -323,9 +362,12 @@ func TestPushWaitsForSync(t *testing.T) {
 
 func TestAccountsRunInParallel(t *testing.T) {
 	f := newFixture(t)
-	t.Setenv("FAKEGMI_SLEEP", "0.5")
+	g := f.gate(t)
 	e := mustNew(t, []Account{f.account("personal"), f.account("work")}, f.opts(Options{}))
 	start(t, e)
+	g.wait()
+	g.wait() // both held at once
+	g.open()
 	waitFor(t, 3*time.Second, "both syncs", func() bool {
 		n := 0
 		for _, r := range f.runs() {
@@ -356,9 +398,10 @@ func TestWaitsForHeldFlock(t *testing.T) {
 	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
-	e := mustNew(t, []Account{a}, f.opts(Options{}))
+	synced := make(chan Result, 1)
+	e := mustNew(t, []Account{a}, f.opts(Options{OnSynced: func(_ string, r Result) { synced <- r }}))
 	start(t, e)
-	time.Sleep(300 * time.Millisecond)
+	waitForFlock(t, lf)
 	if n := len(f.entries()); n != 0 {
 		t.Fatalf("gmi ran while the flock was held (%d log lines)", n)
 	}
@@ -367,13 +410,14 @@ func TestWaitsForHeldFlock(t *testing.T) {
 	}
 	released := time.Now()
 	syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
-	waitFor(t, 2*time.Second, "sync after release", func() bool { return f.count("sync") == 1 })
-	if r := f.runs()[0]; r.start.Before(released) {
-		t.Errorf("sync started %v before release %v", r.start, released)
+	if r := <-synced; r.Err != nil || r.Started.Before(released) {
+		t.Errorf("sync after release at %v: started %v, %v", released, r.Started, r.Err)
 	}
 }
 
-func TestFailureBacksOffAndRecovers(t *testing.T) {
+func TestFailureBacksOffAndRecovers(t *testing.T) { synctest.Test(t, testFailureBacksOffAndRecovers) }
+
+func testFailureBacksOffAndRecovers(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("FAKEGMI_EXIT", "1")
 	var mu sync.Mutex
@@ -385,13 +429,18 @@ func TestFailureBacksOffAndRecovers(t *testing.T) {
 	}))
 	start(t, e)
 	// Starts at 0, +160, +320, +400(cap), +400 ...
-	waitFor(t, 3*time.Second, "5 failed syncs", func() bool { return f.count("sync") >= 5 })
-	rs := f.runs()
+	time.Sleep(1280 * time.Millisecond)
+	settle()
+	mu.Lock()
+	rs := append([]Result(nil), synced...)
+	mu.Unlock()
+	if len(rs) != 5 || f.count("sync") != 5 {
+		t.Fatalf("%d results of %d syncs, want 5", len(rs), f.count("sync"))
+	}
 	for i, want := range []time.Duration{160, 320, 400, 400} {
-		gap := rs[i+1].start.Sub(rs[i].end)
 		want *= time.Millisecond
-		if gap < want-20*time.Millisecond || gap > want+150*time.Millisecond {
-			t.Errorf("gap %d = %v, want ~%v", i, gap, want)
+		if gap := rs[i+1].Started.Sub(rs[i].Started.Add(rs[i].Duration)); gap != want {
+			t.Errorf("gap %d = %v, want %v", i, gap, want)
 		}
 	}
 	st, _ := e.Status("personal")
@@ -441,16 +490,20 @@ func TestFailureBacksOffAndRecovers(t *testing.T) {
 func TestHungGmiKilledAtTimeout(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("FAKEGMI_SLEEP", "30")
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{SyncTimeout: 300 * time.Millisecond}))
-	begin := time.Now()
+	var l runLog
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{SyncTimeout: 300 * time.Millisecond, OnSynced: l.add}))
 	start(t, e)
 	waitFor(t, 5*time.Second, "timeout failure", func() bool { st, _ := e.Status("personal"); return st.Failures == 1 })
-	if el := time.Since(begin); el > 3*time.Second {
-		t.Errorf("kill took %v", el)
-	}
 	st, _ := e.Status("personal")
 	if !errors.Is(st.LastErr, context.DeadlineExceeded) {
 		t.Errorf("LastErr = %v", st.LastErr)
+	}
+	settled := func() bool { l.mu.Lock(); defer l.mu.Unlock(); return len(l.rs) == 1 }
+	waitFor(t, 5*time.Second, "the result", settled)
+	// Killed, not waited for: gmi would have slept 30s, exited 0 and
+	// logged its end.
+	if r := l.want(t, 1, "the killed sync")[0]; r.ExitCode != -1 {
+		t.Errorf("exit code %d, want -1 for a kill", r.ExitCode)
 	}
 	if rs := f.runs(); len(rs) != 1 || !rs[0].end.IsZero() {
 		t.Errorf("runs %+v, want one killed run", rs)
@@ -496,7 +549,7 @@ func TestShutdownWhileWaitingOnLock(t *testing.T) {
 	syscall.Flock(int(lf.Fd()), syscall.LOCK_EX)
 	e := mustNew(t, []Account{a}, f.opts(Options{}))
 	cancel, done := start(t, e)
-	time.Sleep(100 * time.Millisecond)
+	waitForFlock(t, lf)
 	cancel()
 	select {
 	case <-done:
@@ -593,9 +646,11 @@ func TestSyncCleansTmp(t *testing.T) {
 
 // Queued holds from SyncNow until a sync starts, which answers every request
 // made before it; Syncing from then until it ends. A push sets neither.
-func TestQueuedAndSyncing(t *testing.T) {
+func TestQueuedAndSyncing(t *testing.T) { synctest.Test(t, testQueuedAndSyncing) }
+
+func testQueuedAndSyncing(t *testing.T) {
 	f := newFixture(t)
-	t.Setenv("FAKEGMI_SLEEP", "0.3")
+	g := f.gate(t)
 	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
 	status := func() Status { st, _ := e.Status("personal"); return st }
 
@@ -604,23 +659,29 @@ func TestQueuedAndSyncing(t *testing.T) {
 		t.Fatalf("after SyncNow: %+v", st)
 	}
 	start(t, e)
-	waitFor(t, 2*time.Second, "first sync", func() bool { st := status(); return st.Syncing && !st.Queued })
+	g.wait()
+	if st := status(); st.Queued || !st.Syncing {
+		t.Fatalf("during the first sync: %+v", st)
+	}
 	e.SyncNow("personal") // lands during the run: one more after it
 	if st := status(); !st.Queued || !st.Syncing {
 		t.Fatalf("SyncNow during a sync: %+v", st)
 	}
-	waitFor(t, 3*time.Second, "both syncs", func() bool {
-		st := status()
-		return len(f.runs()) == 2 && !f.runs()[1].end.IsZero() && !st.Queued && !st.Syncing
-	})
-	time.Sleep(100 * time.Millisecond)
+	g.open()
+	settle()
+	if st := status(); st.Queued || st.Syncing {
+		t.Fatalf("after both syncs: %+v", st)
+	}
+	quiet()
 	if n := f.count("sync"); n != 2 {
 		t.Fatalf("%d syncs, want 2", n)
 	}
 
+	g = f.gate(t)
 	e.RequestPush("personal")
-	waitFor(t, 2*time.Second, "push", func() bool { return status().Running })
-	if st := status(); st.Syncing || st.Queued {
+	time.Sleep(e.opts.PushDebounce)
+	g.wait()
+	if st := status(); !st.Running || st.Syncing || st.Queued {
 		t.Fatalf("a push reads as a sync: %+v", st)
 	}
 }

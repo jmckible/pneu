@@ -2,136 +2,145 @@ package gmi
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// spawnSlack allows for the fake recording its start a little after the
-// engine starts the run: the first spawn of a test is the slowest.
-const spawnSlack = 50 * time.Millisecond
-
-func shortGap(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := NudgeGap
-	NudgeGap = d
-	t.Cleanup(func() { NudgeGap = old })
-}
-
 // A nudge turns into one sync, no sooner than NudgeGap after the last one
 // started; nudges before it collapse into it.
-func TestNudge(t *testing.T) {
+func TestNudge(t *testing.T) { synctest.Test(t, testNudge) }
+
+func testNudge(t *testing.T) {
 	f := newFixture(t)
-	shortGap(t, 300*time.Millisecond)
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
+	var l runLog
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{OnSynced: l.add}))
 	if err := e.Nudge("nobody"); !errors.Is(err, ErrUnknownAccount) {
 		t.Fatal(err)
 	}
 	start(t, e)
-	waitFor(t, 3*time.Second, "the first sync", func() bool { return len(f.runs()) == 1 && !f.runs()[0].end.IsZero() })
-	first := f.runs()[0]
+	settle()
+	l.want(t, 1, "the first sync")
 	for range 20 {
 		if err := e.Nudge("personal"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	waitFor(t, 3*time.Second, "the nudged sync", func() bool { return f.count("sync") == 2 })
-	second := f.runs()[1]
-	if gap := second.start.Sub(first.start); gap < NudgeGap-spawnSlack {
-		t.Fatalf("nudged sync %v after the last start, under the %v gap", gap, NudgeGap)
-	}
-	time.Sleep(3 * NudgeGap)
-	if n := f.count("sync"); n != 2 {
-		t.Fatalf("%d syncs: nudges didn't collapse", n)
+	quiet()
+	rs := l.want(t, 2, "20 nudges collapse into one sync")
+	if gap := rs[1].Started.Sub(rs[0].Started); gap != NudgeGap {
+		t.Fatalf("nudged sync %v after the last start, want the %v gap", gap, NudgeGap)
 	}
 	// Long after the last sync, a nudge runs at once.
 	at := time.Now()
 	e.Nudge("personal")
-	waitFor(t, 3*time.Second, "an immediate nudged sync", func() bool { return f.count("sync") == 3 })
-	if d := f.runs()[2].start.Sub(at); d > 200*time.Millisecond {
+	settle()
+	if d := l.want(t, 3, "an immediate nudged sync")[2].Started.Sub(at); d != 0 {
 		t.Fatalf("eligible nudge waited %v", d)
+	}
+	if n := f.count("sync"); n != 3 {
+		t.Fatalf("gmi ran %d times for 3 syncs", n)
 	}
 }
 
 // A nudge made while a sync runs is kept: that sync may have missed the
 // mail, so another follows, NudgeGap after the first started.
-func TestNudgeDuringSync(t *testing.T) {
+func TestNudgeDuringSync(t *testing.T) { synctest.Test(t, testNudgeDuringSync) }
+
+func testNudgeDuringSync(t *testing.T) {
 	f := newFixture(t)
-	shortGap(t, 400*time.Millisecond)
-	t.Setenv("FAKEGMI_SLEEP", "0.2")
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
+	var l runLog
+	g := f.gate(t)
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{OnSynced: l.add}))
 	start(t, e)
-	waitFor(t, 3*time.Second, "a sync running", func() bool { return len(f.runs()) == 1 })
+	g.wait()
 	e.Nudge("personal")
-	waitFor(t, 3*time.Second, "the follow-up", func() bool { return f.count("sync") == 2 })
-	rs := f.runs()
-	if gap := rs[1].start.Sub(rs[0].start); gap < NudgeGap-spawnSlack {
-		t.Fatalf("follow-up %v after the first started", gap)
+	g.open()
+	quiet()
+	rs := l.want(t, 2, "the follow-up")
+	if gap := rs[1].Started.Sub(rs[0].Started); gap != NudgeGap {
+		t.Fatalf("follow-up %v after the first started, want %v", gap, NudgeGap)
 	}
-	assertSerialized(t, rs)
+	assertSerialized(t, f.runs())
 }
 
 // Any sync answers a pending nudge: SyncNow runs at once (it ignores the
 // gap) and leaves nothing for the nudge to run.
-func TestSyncClearsNudge(t *testing.T) {
+func TestSyncClearsNudge(t *testing.T) { synctest.Test(t, testSyncClearsNudge) }
+
+func testSyncClearsNudge(t *testing.T) {
 	f := newFixture(t)
-	shortGap(t, 300*time.Millisecond)
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
+	var l runLog
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{OnSynced: l.add}))
 	start(t, e)
-	waitFor(t, 3*time.Second, "the first sync", func() bool { return len(f.runs()) == 1 && !f.runs()[0].end.IsZero() })
+	settle()
+	at := time.Now()
 	e.Nudge("personal")
 	e.SyncNow("personal")
-	waitFor(t, 3*time.Second, "SyncNow's sync", func() bool { return f.count("sync") == 2 })
-	time.Sleep(3 * NudgeGap)
-	if n := f.count("sync"); n != 2 {
-		t.Fatalf("%d syncs: the nudge ran after a sync answered it", n)
+	settle()
+	if d := l.want(t, 2, "SyncNow's sync")[1].Started.Sub(at); d != 0 {
+		t.Fatalf("SyncNow waited %v", d)
 	}
+	quiet()
+	l.want(t, 2, "the nudge a sync answered")
 	// A push runs gmi sync, which pulls: it answers a nudge too. Nudge
 	// just after a sync starts, so the debounced push comes due before the
 	// nudge does.
 	e.SyncNow("personal")
-	waitFor(t, 3*time.Second, "another sync", func() bool { return f.count("sync") == 3 })
+	settle()
+	l.want(t, 3, "another sync")
 	e.Nudge("personal")
 	e.RequestPush("personal")
-	waitFor(t, 3*time.Second, "the push", func() bool { return f.count("sync") == 4 })
-	time.Sleep(3 * NudgeGap)
-	if n := f.count("sync"); n != 4 {
-		t.Fatalf("%d syncs after a push answered the nudge", n)
+	quiet()
+	if rs := l.want(t, 4, "the nudge a push answered"); rs[3].Op != OpPush {
+		t.Fatalf("the last run is a %s, want the push", rs[3].Op)
 	}
 }
 
 // Inside the failure backoff a nudge waits for it: push never makes a
 // failing account sync faster than the engine's own backoff allows.
-func TestNudgeRespectsBackoff(t *testing.T) {
+func TestNudgeRespectsBackoff(t *testing.T) { synctest.Test(t, testNudgeRespectsBackoff) }
+
+func testNudgeRespectsBackoff(t *testing.T) {
 	f := newFixture(t)
-	shortGap(t, 50*time.Millisecond)
 	t.Setenv("FAKEGMI_EXIT", "1")
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{Interval: 400 * time.Millisecond, MaxBackoff: time.Hour}))
+	var l runLog
+	// One failure: the delay is twice the interval, well past NudgeGap.
+	const backoff = 4 * NudgeGap
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{Interval: backoff / 2, MaxBackoff: time.Hour, OnSynced: l.add}))
 	start(t, e)
-	waitFor(t, 3*time.Second, "the failed sync", func() bool { return len(f.runs()) == 1 && !f.runs()[0].end.IsZero() })
-	first := f.runs()[0]
+	settle()
+	l.want(t, 1, "the failed sync")
 	e.Nudge("personal")
-	// One failure: delay is twice the interval.
-	waitFor(t, 5*time.Second, "the next sync", func() bool { return f.count("sync") == 2 })
-	if gap := f.runs()[1].start.Sub(first.end); gap < 750*time.Millisecond {
-		t.Fatalf("nudge ran %v after a failure, inside the %v backoff", gap, 800*time.Millisecond)
+	time.Sleep(backoff)
+	settle()
+	rs := l.want(t, 2, "the next sync")
+	if gap := rs[1].Started.Sub(rs[0].Started.Add(rs[0].Duration)); gap != backoff {
+		t.Fatalf("nudge ran %v after a failure, want the %v backoff", gap, backoff)
 	}
-	// The count moves as the run starts; its failure lands as it ends.
-	waitFor(t, 3*time.Second, "the second failure", func() bool { st, _ := e.Status("personal"); return st.Failures == 2 })
+	if st, _ := e.Status("personal"); st.Failures != 2 {
+		t.Fatalf("%d failures, want 2", st.Failures)
+	}
 }
 
 // The poll goes on as before around nudges.
-func TestNudgeKeepsPoll(t *testing.T) {
+func TestNudgeKeepsPoll(t *testing.T) { synctest.Test(t, testNudgeKeepsPoll) }
+
+func testNudgeKeepsPoll(t *testing.T) {
 	f := newFixture(t)
-	shortGap(t, 50*time.Millisecond)
-	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{Interval: 250 * time.Millisecond}))
+	var l runLog
+	const interval = 5 * NudgeGap
+	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{Interval: interval, OnSynced: l.add}))
 	start(t, e)
-	waitFor(t, 3*time.Second, "the first sync", func() bool { return f.count("sync") == 1 })
+	settle()
 	e.Nudge("personal")
-	waitFor(t, 3*time.Second, "polls after the nudge", func() bool { return f.count("sync") >= 5 })
-	rs := f.runs()
-	for i := 2; i < len(rs); i++ {
-		if gap := rs[i].start.Sub(rs[i-1].start); gap > 600*time.Millisecond {
-			t.Fatalf("poll gap %v after a nudge", gap)
+	time.Sleep(NudgeGap + 3*interval)
+	settle()
+	rs := l.want(t, 5, "the first sync, the nudge's and three polls")
+	for i, want := range []time.Duration{NudgeGap, interval, interval, interval} {
+		if gap := rs[i+1].Started.Sub(rs[i].Started); gap != want {
+			t.Fatalf("sync %d came %v after the one before, want %v", i+1, gap, want)
 		}
 	}
 }
@@ -139,26 +148,48 @@ func TestNudgeKeepsPoll(t *testing.T) {
 // NudgeGap counts from when gmi starts, not from when the sync began
 // waiting: a sync held up by the flock (a manual pneu gmi) and then run
 // briefly is followed by a nudge's sync only NudgeGap after that start.
-func TestNudgeGapFromGmiStart(t *testing.T) {
+func TestNudgeGapFromGmiStart(t *testing.T) { synctest.Test(t, testNudgeGapFromGmiStart) }
+
+func testNudgeGapFromGmiStart(t *testing.T) {
 	f := newFixture(t)
-	shortGap(t, 400*time.Millisecond)
-	t.Setenv("FAKEGMI_SLEEP", "0.1")
 	a := f.account("personal")
-	e := mustNew(t, []Account{a}, f.opts(Options{}))
+	var l runLog
+	o := f.opts(Options{OnSynced: l.add})
+	// The engine logs that it found the flock held just before it blocks
+	// on it. Blocked there it would hold the clock still, so it waits here
+	// while the time passes.
+	waiting, goOn := make(chan struct{}), make(chan struct{})
+	o.Logf = func(format string, args ...any) {
+		t.Logf(format, args...)
+		if strings.Contains(format, "waiting for") {
+			close(waiting)
+			<-goOn
+		}
+	}
+	e := mustNew(t, []Account{a}, o)
 	start(t, e)
-	waitFor(t, 3*time.Second, "the first sync", func() bool { return len(f.runs()) == 1 && !f.runs()[0].end.IsZero() })
+	settle()
+	l.want(t, 1, "the first sync")
 	release, err := Lock(DefaultLockPath(a.GmiDir), time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	g := f.gate(t)
+	asked := time.Now()
 	e.SyncNow("personal")
+	<-waiting
 	time.Sleep(2 * NudgeGap) // the sync waits on the flock past the gap
 	release()
-	waitFor(t, 3*time.Second, "the held sync to start", func() bool { return len(f.runs()) == 2 })
+	close(goOn)
+	g.wait()
 	e.Nudge("personal") // during that sync
-	waitFor(t, 3*time.Second, "the nudged sync", func() bool { return f.count("sync") == 3 })
-	rs := f.runs()
-	if gap := rs[2].start.Sub(rs[1].start); gap < NudgeGap-spawnSlack {
-		t.Fatalf("nudged sync %v after gmi started, under the gap", gap)
+	g.open()
+	quiet()
+	rs := l.want(t, 3, "the held sync and the nudged one")
+	if d := rs[1].Started.Sub(asked); d != 2*NudgeGap {
+		t.Fatalf("the held sync started %v after it was asked for, want %v", d, 2*NudgeGap)
+	}
+	if gap := rs[2].Started.Sub(rs[1].Started); gap != NudgeGap {
+		t.Fatalf("nudged sync %v after gmi started, want the %v gap", gap, NudgeGap)
 	}
 }

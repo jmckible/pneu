@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/testmail"
@@ -71,10 +72,9 @@ func changedSince(t *testing.T, a testmail.Account, rev int) []string {
 }
 
 // touchFixture is a fake-gmi engine over a real notmuch database.
-func touchFixture(t *testing.T, sleep string) (*fixture, testmail.Account, *Engine, *logSink) {
+func touchFixture(t *testing.T) (*fixture, testmail.Account, *Engine, *logSink) {
 	t.Helper()
 	f := newFixture(t)
-	t.Setenv("FAKEGMI_SLEEP", sleep)
 	env := testmail.Setup(t)
 	p := env.Account(t, "personal")
 	a := f.account("personal")
@@ -88,9 +88,14 @@ func touchFixture(t *testing.T, sleep string) (*fixture, testmail.Account, *Engi
 // A tag written while a sync runs sits below the lastmod a full pull stores
 // at its end; the engine must bump it (two batches) and push afterwards.
 func TestNoteWriteDuringSyncTouchesAndPushes(t *testing.T) {
-	f, p, e, logs := touchFixture(t, "0.6")
+	synctest.Test(t, testNoteWriteDuringSyncTouchesAndPushes)
+}
+
+func testNoteWriteDuringSyncTouchesAndPushes(t *testing.T) {
+	f, p, e, logs := touchFixture(t)
+	g := f.gate(t)
 	start(t, e)
-	waitFor(t, 2*time.Second, "sync start", func() bool { return f.count("sync") == 1 })
+	g.wait()
 
 	// The tag handler's write, then its NoteWrite, while gmi sync runs.
 	p.Notmuch(t, "tag", "-inbox", "--", testmail.QuoteID(touchKitchen1))
@@ -98,7 +103,8 @@ func TestNoteWriteDuringSyncTouchesAndPushes(t *testing.T) {
 	// lieer's full pull ends by storing the revision as of now.
 	stored := revision(t, p)
 
-	waitFor(t, 3*time.Second, "push after sync", func() bool { return len(f.pushes()) == 1 })
+	g.open()
+	quiet()
 	rs := f.runs()
 	if len(rs) != 2 || len(f.pushes()) != 1 || rs[1].start.Before(rs[0].end) {
 		t.Fatalf("runs = %+v, want sync then push", rs)
@@ -122,21 +128,20 @@ func TestNoteWriteDuringSyncTouchesAndPushes(t *testing.T) {
 }
 
 // Outside a sync a write is already above lastmod: no touch, no extra push.
-func TestNoteWriteOutsideSyncIgnored(t *testing.T) {
-	saved := noteGrace
-	noteGrace = 20 * time.Millisecond
-	t.Cleanup(func() { noteGrace = saved })
-	f, p, e, logs := touchFixture(t, "0")
+func TestNoteWriteOutsideSyncIgnored(t *testing.T) { synctest.Test(t, testNoteWriteOutsideSyncIgnored) }
+
+func testNoteWriteOutsideSyncIgnored(t *testing.T) {
+	f, p, e, logs := touchFixture(t)
 
 	// Before any sync has run.
 	e.NoteWrite("personal", []string{"-inbox"}, []string{touchKitchen2})
 	start(t, e)
-	waitFor(t, 2*time.Second, "initial sync", func() bool { st, _ := e.Status("personal"); return !st.LastSync.IsZero() })
-	time.Sleep(50 * time.Millisecond) // past the grace
+	settle()
+	time.Sleep(noteGrace)
 
 	before := revision(t, p)
 	e.NoteWrite("personal", []string{"-inbox"}, []string{touchKitchen1})
-	time.Sleep(200 * time.Millisecond)
+	quiet()
 	if rev := revision(t, p); rev != before {
 		t.Errorf("revision moved %d -> %d without a sync", before, rev)
 	}
@@ -151,12 +156,19 @@ func TestNoteWriteOutsideSyncIgnored(t *testing.T) {
 // A NoteWrite that lands just after gmi exited (the write finished inside
 // the sync, the call came after) is still re-marked, via the loop.
 func TestNoteWriteJustAfterSyncTouches(t *testing.T) {
-	f, p, e, logs := touchFixture(t, "0")
+	synctest.Test(t, testNoteWriteJustAfterSyncTouches)
+}
+
+func testNoteWriteJustAfterSyncTouches(t *testing.T) {
+	f, p, e, logs := touchFixture(t)
 	start(t, e)
-	waitFor(t, 2*time.Second, "initial sync", func() bool { st, _ := e.Status("personal"); return !st.LastSync.IsZero() })
+	settle()
 	before := revision(t, p)
 	e.NoteWrite("personal", []string{"-inbox"}, []string{touchKitchen2})
-	waitFor(t, 3*time.Second, "push", func() bool { return len(f.pushes()) == 1 })
+	quiet()
+	if n := len(f.pushes()); n != 1 {
+		t.Fatalf("%d pushes, want 1", n)
+	}
 	if got := changedSince(t, p, before); !slices.Equal(got, []string{touchKitchen2}) {
 		t.Errorf("changed since: %q", got)
 	}
@@ -178,16 +190,25 @@ func tagsOf(t *testing.T, a testmail.Account, id string) []string {
 // A sync's pull sets every message with Gmail history to its remote labels,
 // so a write made while it ran can be overwritten; the engine re-applies it.
 func TestNoteWriteDuringSyncOverwrittenIsReapplied(t *testing.T) {
-	f, p, e, logs := touchFixture(t, "0.6")
+	synctest.Test(t, testNoteWriteDuringSyncOverwrittenIsReapplied)
+}
+
+func testNoteWriteDuringSyncOverwrittenIsReapplied(t *testing.T) {
+	f, p, e, logs := touchFixture(t)
+	g := f.gate(t)
 	start(t, e)
-	waitFor(t, 2*time.Second, "sync start", func() bool { return f.count("sync") == 1 })
+	g.wait()
 
 	p.Notmuch(t, "tag", "+trash", "-inbox", "--", testmail.QuoteID(touchKitchen1))
 	e.NoteWrite("personal", []string{"+trash", "-inbox"}, []string{touchKitchen1})
 	// The pull puts Gmail's labels back.
 	p.Notmuch(t, "tag", "-trash", "+inbox", "--", testmail.QuoteID(touchKitchen1))
 
-	waitFor(t, 3*time.Second, "push after sync", func() bool { return len(f.pushes()) == 1 })
+	g.open()
+	quiet()
+	if n := len(f.pushes()); n != 1 {
+		t.Fatalf("%d pushes after the sync, want 1", n)
+	}
 	if tags := tagsOf(t, p, touchKitchen1); !slices.Contains(tags, "trash") || slices.Contains(tags, "inbox") {
 		t.Errorf("tags after the sync: %q, want the trash re-applied", tags)
 	}
@@ -201,34 +222,37 @@ func TestNoteWriteDuringSyncOverwrittenIsReapplied(t *testing.T) {
 // Every write that run carried is re-applied and pushed again; a write the
 // run carried without a refusal is settled.
 func TestRefusedPushReappliesCarriedWrites(t *testing.T) {
-	saved := noteGrace
-	noteGrace = 20 * time.Millisecond // writes here come after a run, not late for it
-	t.Cleanup(func() { noteGrace = saved })
-	f, p, e, logs := touchFixture(t, "0")
+	synctest.Test(t, testRefusedPushReappliesCarriedWrites)
+}
+
+func testRefusedPushReappliesCarriedWrites(t *testing.T) {
+	f, p, e, logs := touchFixture(t)
 	start(t, e)
-	waitFor(t, 2*time.Second, "initial sync", func() bool { st, _ := e.Status("personal"); return !st.LastSync.IsZero() })
-	time.Sleep(50 * time.Millisecond)
+	settle()
+	time.Sleep(noteGrace) // writes here come after a run, not late for it
 
 	// Read, pushed without trouble: settled.
 	p.Notmuch(t, "tag", "-unread", "--", testmail.QuoteID(touchKitchen2))
 	e.NoteWrite("personal", []string{"-unread"}, []string{touchKitchen2})
 	e.RequestPush("personal")
-	waitFor(t, 3*time.Second, "first push", func() bool { ps := f.pushes(); return len(ps) == 1 && !ps[0].end.IsZero() })
-	time.Sleep(50 * time.Millisecond)
+	quiet()
+	if n := len(f.pushes()); n != 1 {
+		t.Fatalf("%d pushes, want the first", n)
+	}
 
-	// Trash, refused; the fake "pull" reverts it while the run sleeps.
-	t.Setenv("FAKEGMI_SLEEP", "0.4")
+	// Trash, refused; the fake "pull" reverts it while the run is held.
+	g := f.gate(t)
 	t.Setenv("FAKEGMI_OUTPUT", "update: remote has changed, will not update: 19a7c3e0 (add: ['TRASH'], rem: ['INBOX']) (7001 > 7000)\n"+
 		"push: not all changes could be pushed, will re-try at next push.\npull: partial synchronization.. (hid: 7000)")
 	p.Notmuch(t, "tag", "+trash", "-inbox", "--", testmail.QuoteID(touchKitchen1))
 	e.NoteWrite("personal", []string{"+trash", "-inbox"}, []string{touchKitchen1})
 	e.RequestPush("personal")
-	waitFor(t, 3*time.Second, "refused push start", func() bool { return len(f.pushes()) == 2 })
+	time.Sleep(e.opts.PushDebounce)
+	g.wait()
 	p.Notmuch(t, "tag", "-trash", "+inbox", "--", testmail.QuoteID(touchKitchen1))
 	t.Setenv("FAKEGMI_OUTPUT", "")
-	t.Setenv("FAKEGMI_SLEEP", "0")
-
-	waitFor(t, 3*time.Second, "push of the re-applied write", func() bool { return len(f.pushes()) == 3 })
+	g.open()
+	quiet()
 	if tags := tagsOf(t, p, touchKitchen1); !slices.Contains(tags, "trash") || slices.Contains(tags, "inbox") {
 		t.Errorf("tags after the refused push: %q, want the trash re-applied", tags)
 	}
@@ -238,7 +262,6 @@ func TestRefusedPushReappliesCarriedWrites(t *testing.T) {
 	if l := logs.find("push [personal]: update: remote has changed, will not update: 19a7c3e0"); len(l) != 1 {
 		t.Errorf("refusal not logged: %q", logs.lines)
 	}
-	time.Sleep(200 * time.Millisecond)
 	if n := len(f.pushes()); n != 3 {
 		t.Errorf("%d pushes, want 3: the re-applied write's push settles it", n)
 	}
@@ -246,10 +269,10 @@ func TestRefusedPushReappliesCarriedWrites(t *testing.T) {
 
 func TestSendBusyIsDistinguishable(t *testing.T) {
 	f := newFixture(t)
-	t.Setenv("FAKEGMI_SLEEP", "0.4")
+	g := f.gate(t)
 	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
 	start(t, e)
-	waitFor(t, 2*time.Second, "sync start", func() bool { return len(f.entries()) > 0 })
+	g.wait()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	_, err := e.Send(ctx, "personal", strings.NewReader(rawMsg))

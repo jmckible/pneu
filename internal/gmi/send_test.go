@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -69,17 +70,24 @@ func TestSendFailure(t *testing.T) {
 
 // lieer's own .lock would make a send during a sync fail or stall inside
 // PushTimeout; the send must queue behind the sync on our lock instead.
-func TestSendWaitsForSync(t *testing.T) {
+func TestSendWaitsForSync(t *testing.T) { synctest.Test(t, testSendWaitsForSync) }
+
+func testSendWaitsForSync(t *testing.T) {
 	f := newFixture(t)
-	t.Setenv("FAKEGMI_SLEEP", "0.4")
+	g := f.gate(t)
 	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
 	start(t, e)
-	waitFor(t, 2*time.Second, "sync start", func() bool { return len(f.entries()) > 0 })
-	if _, err := e.Send(context.Background(), "personal", strings.NewReader(rawMsg)); err != nil {
+	g.wait()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := e.Send(context.Background(), "personal", strings.NewReader(rawMsg))
+		sent <- err
+	}()
+	g.open()
+	if err := <-sent; err != nil {
 		t.Fatal(err)
 	}
-	// The send queues a sync; wait for it so all three runs are logged.
-	waitFor(t, 3*time.Second, "sync after send", func() bool { return f.count("sync") == 2 && len(f.entries()) == 6 })
+	settle() // the send queues a sync
 	rs := f.runs()
 	if len(rs) != 3 || rs[0].op != "sync" || rs[1].op != "send -t" || rs[2].op != "sync" {
 		t.Fatalf("runs = %+v, want sync, send, sync", rs)
@@ -89,16 +97,22 @@ func TestSendWaitsForSync(t *testing.T) {
 
 func TestSendLockWaitHonoursContext(t *testing.T) {
 	f := newFixture(t)
-	t.Setenv("FAKEGMI_SLEEP", "0.5")
+	g := f.gate(t)
 	e := mustNew(t, []Account{f.account("personal")}, f.opts(Options{}))
 	start(t, e)
-	waitFor(t, 2*time.Second, "sync start", func() bool { return len(f.entries()) > 0 })
+	g.wait()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := e.Send(ctx, "personal", strings.NewReader(rawMsg)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
 	}
-	time.Sleep(700 * time.Millisecond)
+	// Send ran gmi in its own call, so the one way it could still run is
+	// a sync it queued: none is, once the sync it waited on has ended.
+	g.open()
+	waitFor(t, 10*time.Second, "the sync's end", func() bool { st, _ := e.Status("personal"); return !st.LastSync.IsZero() })
+	if len(e.accts["personal"].syncReq) != 0 {
+		t.Error("gave-up send queued a sync")
+	}
 	if n := f.count("send -t"); n != 0 {
 		t.Errorf("gave-up send still ran %d times", n)
 	}

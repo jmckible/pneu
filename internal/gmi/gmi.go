@@ -164,8 +164,8 @@ const TouchTag = "pneu-touch"
 
 // noteGrace is how long after a sync's gmi exits a NoteWrite still counts
 // as inside it: the tag write finished before gmi did, but its NoteWrite
-// call came after. A var so tests can shorten it.
-var noteGrace = 2 * time.Second
+// call came after.
+const noteGrace = 2 * time.Second
 
 const outputLimit = 8 << 10
 
@@ -503,8 +503,8 @@ func (e *Engine) SyncNow(account string) error {
 }
 
 // NudgeGap is the least time between the start of one sync and a sync a
-// Nudge asks for. A var so tests can shorten it.
-var NudgeGap = 5 * time.Second
+// Nudge asks for.
+const NudgeGap = 5 * time.Second
 
 // Nudge says the account's mailbox changed (a push notification, D5):
 // sync it soon. It sets the account's nudge flag and returns at once;
