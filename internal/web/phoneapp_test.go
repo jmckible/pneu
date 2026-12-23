@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // Mail on the phone (docs/phone.md, "As built: step 3b"): the app's pages,
@@ -293,95 +294,86 @@ func TestPhoneWrites(t *testing.T) {
 	}
 }
 
-// /events on the phone over HTTP/1.1 and HTTP/2, with the listener's write
-// timeout and the hub's WriteWait scaled down together: the stream lives
-// through several of them, since each write renews its own, and a write
-// the phone stops reading still ends it within one.
+// /events on the phone over HTTP/1.1 and HTTP/2, with the listener's own
+// limits and the hub's own heartbeat and WriteWait: the stream lives
+// through several write limits, a ping at each heartbeat, since each write
+// renews its own.
 func TestPhoneStreamWriteTimeout(t *testing.T) {
 	t.Parallel()
-	const wait = 200 * time.Millisecond
 	for _, h2 := range []bool{false, true} {
-		s := phoneServer(t)
-		s.Hub.Heartbeat = 40 * time.Millisecond
-		s.Hub.WriteWait = wait
-		ts := httptest.NewUnstartedServer(s.PhoneHandler(pairedPhone()))
-		ts.EnableHTTP2 = h2
-		ts.Config.WriteTimeout = wait
-		ts.Config.ReadTimeout = wait
-		ts.StartTLS()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+"/events", nil)
-		req.Host = phoneHost
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req.AddCookie(&http.Cookie{Name: PhoneCookie, Value: phoneToken})
-		resp, err := ts.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.StatusCode != 200 || (resp.ProtoMajor == 2) != h2 {
-			t.Fatalf("h2 %v: %d %s", h2, resp.StatusCode, resp.Proto)
-		}
-		rd := bufio.NewReader(resp.Body)
-		start, pings := time.Now(), 0
-		for time.Since(start) < 6*wait || pings == 0 {
-			line, err := rd.ReadString('\n')
+		testmem.Bubble(t, func(t *testing.T) {
+			s := phoneServer(t)
+			ts := memServer(t, s.PhoneHandler(pairedPhone()), h2, true)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+"/events", nil)
+			req.Host = phoneHost
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.AddCookie(&http.Cookie{Name: PhoneCookie, Value: phoneToken})
+			start := time.Now()
+			resp, err := ts.Client().Do(req)
 			if err != nil {
-				t.Fatalf("%s: the stream ended after %v, %d pings: %v", resp.Proto, time.Since(start), pings, err)
+				t.Fatal(err)
 			}
-			if line == ": ping\n" {
-				pings++
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 || (resp.ProtoMajor == 2) != h2 {
+				t.Fatalf("h2 %v: %d %s", h2, resp.StatusCode, resp.Proto)
 			}
-		}
-		cancel()
-		resp.Body.Close()
-		ts.Close()
+			rd := bufio.NewReader(resp.Body)
+			for pings := 0; time.Since(start) < 6*phoneLimit; {
+				line, err := rd.ReadString('\n')
+				if err != nil {
+					t.Fatalf("%s: the stream ended after %v, %d pings: %v", resp.Proto, time.Since(start), pings, err)
+				}
+				if line == ": ping\n" {
+					pings++
+					if at := time.Since(start); at != time.Duration(pings)*25*time.Second {
+						t.Fatalf("%s: ping %d came at %v", resp.Proto, pings, at)
+					}
+				}
+			}
+		})
 	}
 }
 
 // A phone that stops reading: the stream's write blocks, and its own
-// deadline ends it, with no listener WriteTimeout to fall back on: not
-// before the hub's WriteWait, and with the phone still reading nothing.
-// Over HTTP/2 the stream ends at the deadline. Over HTTP/1.1 net/http
-// closes the connection on the failed write, and crypto/tls's Close sends
-// close_notify under a fixed 5-second deadline of its own, which a full
-// socket waits out: the handler returns by then.
+// deadline ends it at the hub's WriteWait exactly, with no listener
+// WriteTimeout to fall back on, and the phone still reading nothing. The
+// request's context ends then, whatever net/http's close of the connection
+// goes on to wait for.
 func TestPhoneStreamStalls(t *testing.T) {
 	t.Parallel()
-	const wait = 200 * time.Millisecond
 	if d := NewHub(); d.WriteWait != PhoneWriteWait || PhoneWriteWait != 30*time.Second || d.Heartbeat != 25*time.Second {
 		t.Fatalf("the hub's defaults: write wait %v, heartbeat %v", d.WriteWait, d.Heartbeat)
 	}
 	for _, h2 := range []bool{false, true} {
-		hub := NewHub()
-		hub.WriteWait = wait
-		ended := make(chan time.Duration, 1)
-		ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r = r.WithContext(context.WithValue(r.Context(), phoneKey{}, phoneReq{origin: phoneOrigin}))
-			// More than any socket or HTTP/2 window holds unread.
-			first := bytes.Repeat([]byte(": stall\n"), 8<<20)
-			start := time.Now()
-			hub.Serve(w, r, hub.Subscribe(), first)
-			ended <- time.Since(start)
-		}))
-		ts.EnableHTTP2 = h2
-		ts.StartTLS()
-		resp, err := ts.Client().Get(ts.URL + "/")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if (resp.ProtoMajor == 2) != h2 {
-			t.Fatalf("h2 %v: %s", h2, resp.Proto)
-		}
-		select {
-		case d := <-ended:
-			if d < wait {
-				t.Errorf("%s: ended after %v, before the hub's %v", resp.Proto, d, wait)
+		testmem.Bubble(t, func(t *testing.T) {
+			hub := NewHub()
+			ended := make(chan time.Duration, 1)
+			ts := memServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				start := time.Now()
+				context.AfterFunc(r.Context(), func() { ended <- time.Since(start) })
+				r = r.WithContext(context.WithValue(r.Context(), phoneKey{}, phoneReq{origin: phoneOrigin}))
+				// More than the connection or an HTTP/2 window holds unread.
+				hub.Serve(w, r, hub.Subscribe(), bytes.Repeat([]byte(": stall\n"), 1<<20))
+			}), h2, false)
+			resp, err := ts.Client().Get(ts.URL + "/")
+			if err != nil {
+				t.Fatal(err)
 			}
-		case <-time.After(PhoneWriteWait): // the default, were the hub's own not what ends it
-			t.Errorf("%s: a stalled stream outlived its deadline", resp.Proto)
-		}
-		resp.Body.Close()
-		ts.Close()
+			defer resp.Body.Close()
+			if (resp.ProtoMajor == 2) != h2 {
+				t.Fatalf("h2 %v: %s", h2, resp.Proto)
+			}
+			select {
+			case d := <-ended:
+				if d != PhoneWriteWait {
+					t.Errorf("%s: ended after %v, want the hub's %v", resp.Proto, d, PhoneWriteWait)
+				}
+			case <-time.After(time.Hour):
+				t.Errorf("%s: a stalled stream outlived its deadline", resp.Proto)
+			}
+		})
 	}
 }
 

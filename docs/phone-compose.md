@@ -469,9 +469,10 @@ and `phonePageRoute` takes a `compose`-class HTML GET as a page.
   24 hours, and Prune: `TestSendLogDuplicateBlockers`; one of many at
   once: `TestSendLogDuplicateRace`; the desk's words, "at" and
   "yesterday at": `TestSendDuplicateWords`.
-- Section 6, over HTTP/1.1 and HTTP/2 with 300 ms limits (a trickled
-  upload, a trickled send, a send whose gmi outlasts the write limit,
-  and a trickled settle cut off): `TestPhoneLongRouteDeadlines`.
+- Section 6, over HTTP/1.1 and HTTP/2 with the listener's own limits on a
+  fake clock (an upload and a send that outlast them, a send whose gmi
+  outlasts the write limit, each cut off at its route's Wait, and a settle
+  cut off at the listener's): `TestPhoneLongRouteDeadlines`.
 - Section 7: `TestListenerRoutes` (the three sets, the exclusions),
   `TestPhoneNavigationAndHead` (the compose GETs are pages, the
   thumbnail takes no HEAD), `TestRouteTable` (JSON on a form's route is

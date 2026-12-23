@@ -18,13 +18,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // Writing from the phone, the server's half (docs/phone-compose.md,
@@ -964,87 +964,107 @@ func TestPhoneOutboxThumbnail(t *testing.T) {
 	}
 }
 
-// trickle is a body that arrives in pieces, gap apart.
-func trickle(body string, pieces int, gap time.Duration) io.Reader {
-	pr, pw := io.Pipe()
-	go func() {
-		step := (len(body) + pieces - 1) / pieces
-		for i := 0; i < len(body); i += step {
-			time.Sleep(gap)
-			if _, err := pw.Write([]byte(body[i:min(i+step, len(body))])); err != nil {
-				return
-			}
+// cutBody says when reading a request's body failed, before its end.
+type cutBody struct {
+	io.ReadCloser
+	at chan<- time.Time
+}
+
+func (b *cutBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		select {
+		case b.at <- time.Now():
+		default:
 		}
-		pw.Close()
-	}()
-	return pr
+	}
+	return n, err
 }
 
 // The phone listener's deadlines for its two long routes (section 6),
-// over HTTP/1.1 and HTTP/2 with the listener's limits shortened: a file
-// whose body takes longer than them goes up; a send whose body does, and
-// whose gmi then takes longer still, is answered. Another route keeps the
-// listener's limits.
+// over HTTP/1.1 and HTTP/2 with the listener's own limits: a file whose
+// body takes longer than them goes up; a send whose body does, and whose
+// gmi then takes longer still, is answered; and each is cut off at its
+// route's Wait. Another route is cut off at the listener's limit.
 func TestPhoneLongRouteDeadlines(t *testing.T) {
 	t.Parallel()
-	const limit = 300 * time.Millisecond
 	for _, h2 := range []bool{false, true} {
-		fx := newTagFixture(t)
-		ts := httptest.NewUnstartedServer(fx.s.PhoneHandler(pairedPhone()))
-		ts.EnableHTTP2 = h2
-		ts.Config.ReadTimeout = limit
-		ts.Config.WriteTimeout = limit
-		ts.StartTLS()
-		client := ts.Client()
-		post := func(target, ctype string, body io.Reader) (*http.Response, string, error) {
-			req, _ := http.NewRequest("POST", ts.URL+target, body)
-			req.Host = phoneHost
-			req.Header.Set("Sec-Fetch-Site", "same-origin")
-			req.Header.Set("Origin", phoneOrigin)
-			req.Header.Set("Content-Type", ctype)
-			req.Header.Set("Accept", "application/json")
-			req.AddCookie(&http.Cookie{Name: PhoneCookie, Value: phoneToken})
-			resp, err := client.Do(req)
-			if err != nil {
-				return nil, "", err
+		testmem.Bubble(t, func(t *testing.T) {
+			const past = phoneLimit + time.Millisecond
+			fx := newTagFixture(t)
+			h := fx.s.PhoneHandler(pairedPhone())
+			cuts := make(chan time.Time, 1)
+			ts := memServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Body = &cutBody{r.Body, cuts}
+				h.ServeHTTP(w, r)
+			}), h2, true)
+			// post is the answer, "" for none, and when it came, from the
+			// request's start.
+			post := func(target, ctype string, body io.Reader) (status int, answer string, took time.Duration) {
+				t.Helper()
+				req, _ := http.NewRequest("POST", ts.URL+target, body)
+				req.Host = phoneHost
+				req.Header.Set("Sec-Fetch-Site", "same-origin")
+				req.Header.Set("Origin", phoneOrigin)
+				req.Header.Set("Content-Type", ctype)
+				req.Header.Set("Accept", "application/json")
+				req.AddCookie(&http.Cookie{Name: PhoneCookie, Value: phoneToken})
+				start := time.Now()
+				resp, err := ts.Client().Do(req)
+				if err != nil {
+					return 0, "", time.Since(start)
+				}
+				defer resp.Body.Close()
+				if (resp.ProtoMajor == 2) != h2 {
+					t.Fatalf("h2 %v: %s", h2, resp.Proto)
+				}
+				b, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, string(b), time.Since(start)
 			}
-			defer resp.Body.Close()
-			b, err := io.ReadAll(resp.Body)
-			if (resp.ProtoMajor == 2) != h2 {
-				t.Fatalf("h2 %v: %s", h2, resp.Proto)
+			answered := func(what, want string, at time.Duration, status int, answer string, took time.Duration) {
+				t.Helper()
+				if status != 200 || !strings.Contains(answer, want) || took != at {
+					t.Errorf("h2 %v: %s: %d %q after %v, want an answer at %v", h2, what, status, answer, took, at)
+				}
 			}
-			return resp, string(b), err
-		}
+			// cut has the time from the server: over HTTP/1.1 a client whose
+			// connection closed still waits for its own body to end.
+			cut := func(what string, at time.Duration, target, ctype, body string, rest time.Duration) {
+				t.Helper()
+				start := time.Now()
+				status, answer, _ := post(target, ctype, late(body, rest))
+				select {
+				case end := <-cuts:
+					if took := end.Sub(start); status == 200 || took != at {
+						t.Errorf("h2 %v: %s: cut off at %v, want %v; answered %d %q", h2, what, took, at, status, answer)
+					}
+				default:
+					t.Errorf("h2 %v: %s: never cut off; answered %d %q", h2, what, status, answer)
+				}
+			}
+			const form = "application/x-www-form-urlencoded"
 
-		file := strings.Repeat("a file that takes its time\n", 200)
-		start := time.Now()
-		resp, body, err := post("/outbox/"+draftHex+"?name=slow.txt", "text/plain", trickle(file, 8, limit/2))
-		if err != nil || resp.StatusCode != 200 || !strings.Contains(body, shaHex([]byte(file))) || time.Since(start) < 2*limit {
-			t.Errorf("h2 %v: upload: %v %v %q after %v", h2, err, resp, body, time.Since(start))
-		}
+			file := strings.Repeat("a file that takes its time\n", 200)
+			status, answer, took := post("/outbox/"+draftHex+"?name=slow.txt", "text/plain", late(file, past))
+			answered("an upload", shaHex([]byte(file)), past, status, answer, took)
+			cut("an upload that never ends", 10*time.Minute, "/outbox/"+draftHex+"?name=never.txt", "text/plain", file, time.Hour)
 
-		var slept atomic.Bool
-		fx.sync.onSend = func() { time.Sleep(2 * limit); slept.Store(true) }
-		v := draftForm(t, fx.s, 1)
-		resp, body, err = post("/send", "application/x-www-form-urlencoded", trickle(v.Encode(), 4, limit/2))
-		if err != nil || resp.StatusCode != 200 || !strings.Contains(body, `"state":"sent"`) || !slept.Load() {
-			t.Errorf("h2 %v: send: %v %v %q", h2, err, resp, body)
-		}
-		// The body at once, and gmi past the write limit: the answer is
-		// still written.
-		slept.Store(false)
-		resp, body, err = post("/send", "application/x-www-form-urlencoded", strings.NewReader(draftForm(t, fx.s, 3).Encode()))
-		if err != nil || resp.StatusCode != 200 || !strings.Contains(body, `"state":"sent"`) || !slept.Load() {
-			t.Errorf("h2 %v: a slow send: %v %v %q", h2, err, resp, body)
-		}
-		fx.sync.onSend = nil
+			fx.sync.onSend = func() { time.Sleep(past) }
+			status, answer, took = post("/send", form, late(draftForm(t, fx.s, 1).Encode(), past))
+			answered("a send", `"state":"sent"`, 2*past, status, answer, took)
+			// The body at once, and gmi past the write limit: the answer is
+			// still written.
+			status, answer, took = post("/send", form, strings.NewReader(draftForm(t, fx.s, 3).Encode()))
+			answered("a slow send", `"state":"sent"`, past, status, answer, took)
+			fx.sync.onSend = nil
+			cut("a send that never ends", 5*time.Minute, "/send", form, draftForm(t, fx.s, 4).Encode(), time.Hour)
 
-		// The settle has the listener's own: its body is cut off.
-		resp, body, err = post("/send/settle", "application/x-www-form-urlencoded", trickle(draftForm(t, fx.s, 2).Encode(), 4, limit))
-		if err == nil && resp.StatusCode == 200 {
-			t.Errorf("h2 %v: a settle outlived the listener's read limit: %q", h2, body)
-		}
-		ts.Close()
+			// The settle has the listener's own.
+			settling := draftForm(t, fx.s, 2).Encode()
+			status, answer, took = post("/send/settle", form, late(settling, phoneLimit-time.Millisecond))
+			answered("a settle in time", `"state":`, phoneLimit-time.Millisecond, status, answer, took)
+			cut("a settle", phoneLimit, "/send/settle", form, settling, past)
+		})
 	}
 }
 
@@ -1154,45 +1174,44 @@ func TestPhoneDeadlines(t *testing.T) {
 // The deadlines are set only past the guard: a sessionless POST /send, and
 // a session's upload to a draft id that isn't one (refused unread), are
 // drained under the listener's own read limit, not the route's Wait. The
-// body never ends, so only a limit closes the connection, and a long
-// route's Wait is past PhoneWriteWait (TestPhoneDeadlines).
+// body never ends, so only a limit closes the connection.
 func TestPhoneDeadlinesAfterAdmission(t *testing.T) {
 	t.Parallel()
-	const limit = 300 * time.Millisecond
-	fx := newTagFixture(t)
-	ts := httptest.NewUnstartedServer(fx.s.PhoneHandler(pairedPhone()))
-	ts.Config.ReadTimeout = limit
-	ts.Config.WriteTimeout = limit
-	ts.StartTLS()
-	defer ts.Close()
-	for _, c := range []struct {
-		name, target, cookie string
-		status               int
-	}{
-		{"sessionless send", "/send", "", 403},
-		{"an upload to a bad draft", "/outbox/nothex?name=a.txt", PhoneCookie + "=" + phoneToken, 404},
-	} {
-		conn, err := tls.Dial("tcp", ts.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
-		if err != nil {
-			t.Fatal(err)
+	testmem.Bubble(t, func(t *testing.T) {
+		fx := newTagFixture(t)
+		ts := memServer(t, fx.s.PhoneHandler(pairedPhone()), false, true)
+		for _, c := range []struct {
+			name, target, cookie string
+			status               int
+		}{
+			{"sessionless send", "/send", "", 403},
+			{"an upload to a bad draft", "/outbox/nothex?name=a.txt", PhoneCookie + "=" + phoneToken, 404},
+		} {
+			nc, err := ts.Client().Transport.(*http.Transport).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn := tls.Client(nc, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+			head := "POST " + c.target + " HTTP/1.1\r\nHost: " + phoneHost + "\r\nSec-Fetch-Site: same-origin\r\nOrigin: " + phoneOrigin +
+				"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1280\r\n"
+			if c.cookie != "" {
+				head += "Cookie: " + c.cookie + "\r\n"
+			}
+			start := time.Now()
+			if _, err := io.WriteString(conn, head+"\r\n"+strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+			conn.SetReadDeadline(start.Add(time.Hour))
+			b, err := io.ReadAll(conn)
+			took := time.Since(start)
+			conn.Close()
+			// net/http drains the body before it writes the refusal, so the
+			// connection may close with no answer at all.
+			if len(b) > 0 && !strings.HasPrefix(string(b), fmt.Sprintf("HTTP/1.1 %d ", c.status)) || took != phoneLimit {
+				t.Errorf("%s: closed after %v (%v), want %v: %.40q", c.name, took, err, phoneLimit, b)
+			}
 		}
-		head := "POST " + c.target + " HTTP/1.1\r\nHost: " + phoneHost + "\r\nSec-Fetch-Site: same-origin\r\nOrigin: " + phoneOrigin +
-			"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1280\r\n"
-		if c.cookie != "" {
-			head += "Cookie: " + c.cookie + "\r\n"
-		}
-		if _, err := io.WriteString(conn, head+"\r\n"+strings.Repeat("a", 64)); err != nil {
-			t.Fatal(err)
-		}
-		conn.SetReadDeadline(time.Now().Add(PhoneWriteWait))
-		b, err := io.ReadAll(conn)
-		conn.Close()
-		// net/http drains the body before it writes the refusal, so the
-		// connection may close with no answer at all.
-		if len(b) > 0 && !strings.HasPrefix(string(b), fmt.Sprintf("HTTP/1.1 %d ", c.status)) || errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Errorf("%s: %v, %.40q", c.name, err, b)
-		}
-	}
+	})
 }
 
 // Origin, exactly the listener's, on every phone POST: missing, foreign

@@ -829,6 +829,16 @@ func httptestRequest() *http.Request {
 	return r
 }
 
+// The listener's limits, as numbers: internal/web's tests of its long
+// routes and its stream run under these (phoneLimit there), not under this
+// listener.
+func TestListenerLimits(t *testing.T) {
+	hs := New(Config{Handler: func(*Server) http.Handler { return http.NotFoundHandler() }}).hs
+	if hs.ReadHeaderTimeout != 10*time.Second || hs.ReadTimeout != 30*time.Second || hs.WriteTimeout != 30*time.Second || hs.IdleTimeout != time.Minute {
+		t.Errorf("headers %v, read %v, write %v, idle %v", hs.ReadHeaderTimeout, hs.ReadTimeout, hs.WriteTimeout, hs.IdleTimeout)
+	}
+}
+
 // /events on the real listener, over HTTP/1.1 and HTTP/2: the server's
 // hub, its hello first, alive through several of the listener's write
 // timeouts (300 of them, scaled down here with the hub's WriteWait), since each of its
