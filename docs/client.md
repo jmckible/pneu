@@ -2215,15 +2215,17 @@ command` and `Match exec` configs); Y3 was partial.
   or a lock wait on the server doesn't eat the user's consent time. Either
   running out closes the relay and stdin, kills ssh, and says which. The
   relay's goroutine selects on the callback, the session's end, a closing
-  event and both bounds. Tests: a server that sends the result and keeps
-  stdout open (the relay is gone at once, the command returns after the
-  linger); no consent URL (the start bound); a URL after 0.8s with a 1.5s
-  consent bound (it fires at 2.3s, not 1.5s).
+  event and both bounds. Tests, on a clock the test moves (`remoteEnv`
+  holds the bounds and where its timers come from): a server that sends
+  the result and keeps stdout open (the relay and stdin are gone with the
+  clock still, the command returns at the linger); no consent URL (the
+  start bound); a URL two minutes in (the consent bound runs out ten
+  minutes after it, not after the start).
 - **Z3: the relay's connections are bounded.** `ReadHeaderTimeout`,
   `ReadTimeout` and `WriteTimeout` 5s, 8 KiB of headers, and at most 16
   connections across both families (a stdlib-only limit listener; one
   past that is closed as soon as it's accepted). Test: 32 connections
-  whose headers never end (at least 16 closed at once, none held past the
+  whose headers never end (16 closed at once, 16 held for exactly the
   timeout), a POST whose body never comes, then the real callback still
   taken.
 - **Residuals, stated.** pneu prints the full consent URL, its `state`

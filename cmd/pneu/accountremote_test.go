@@ -12,12 +12,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
@@ -96,9 +98,11 @@ func (f acctSSH) callback() string {
 
 // testRemote is a remoteEnv on a fake ssh, its relay on a free port on
 // both loopbacks, recording every URL it would open; browse, when set,
-// runs (in its own goroutine) once the consent URL is "opened".
+// runs (in its own goroutine) once the consent URL is "opened". Its bounds
+// are production's, on a clock that stands still until a test moves it.
 type testRemote struct {
 	*remoteEnv
+	clock     handClock
 	out, errb bytes.Buffer
 	mu        sync.Mutex
 	opened    []string
@@ -131,8 +135,68 @@ func newTestRemote(t *testing.T, f acctSSH, target string) *testRemote {
 		},
 		stdout: &r.out, stderr: &r.errb,
 		linger: lingerWait, relayStart: relayStartWait, consent: consentWait,
-		afterFunc: realAfterFunc}
+		afterFunc: r.clock.afterFunc}
 	return r
+}
+
+// handClock runs its timers' functions as advance passes them, in
+// advance's own goroutine: nothing happens on it but what a test does.
+type handClock struct {
+	mu     sync.Mutex
+	now    time.Duration
+	timers []*handTimer
+}
+
+type handTimer struct {
+	at time.Duration
+	f  func()
+}
+
+func (c *handClock) afterFunc(d time.Duration, f func()) (stop func() bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tm := &handTimer{c.now + d, f}
+	c.timers = append(c.timers, tm)
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		i := slices.Index(c.timers, tm)
+		if i >= 0 {
+			c.timers = slices.Delete(c.timers, i, i+1)
+		}
+		return i >= 0
+	}
+}
+
+// advance moves the clock by d and reports how many timers that ran.
+func (c *handClock) advance(d time.Duration) int {
+	c.mu.Lock()
+	c.now += d
+	var due []*handTimer
+	c.timers = slices.DeleteFunc(c.timers, func(tm *handTimer) bool {
+		if tm.at > c.now {
+			return false
+		}
+		due = append(due, tm)
+		return true
+	})
+	c.mu.Unlock()
+	for _, tm := range due {
+		tm.f()
+	}
+	return len(due)
+}
+
+// left is what each timer still has to run, the shortest first.
+func (c *handClock) left() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var ds []time.Duration
+	for _, tm := range c.timers {
+		ds = append(ds, tm.at-c.now)
+	}
+	slices.Sort(ds)
+	return ds
 }
 
 func (r *testRemote) openedN() int {
@@ -555,89 +619,260 @@ func TestRelayOneShot(t *testing.T) {
 	}
 }
 
-// Z3: connections a page can open to the relay are bounded in number and
-// time; once they've gone, the real callback is still taken.
-func TestRelayBounded(t *testing.T) {
-	oldT := relayTimeout
-	relayTimeout = 500 * time.Millisecond
-	t.Cleanup(func() { relayTimeout = oldT })
-	lns, err := listenRelay(freeBothPort(t))
-	if err != nil {
-		t.Fatal(err)
+// pipeListener is a loopback listener as the relay sees one, its
+// connections net.Pipes: their deadlines are on a synctest bubble's clock.
+type pipeListener struct {
+	addr  net.TCPAddr
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newPipeListener(ip string) *pipeListener {
+	return &pipeListener{addr: net.TCPAddr{IP: net.ParseIP(ip), Port: gmi.AuthPort}, conns: make(chan net.Conn), done: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
 	}
-	rl := startRelay(lns)
-	defer rl.close()
-	addr := lns[0].Addr().String()
-	host := "localhost:" + strconv.Itoa(lns[0].Addr().(*net.TCPAddr).Port)
-	// How long until the server lets go of a connection that sent head.
-	held := func(head string) time.Duration {
-		c, err := net.Dial("tcp", addr)
+}
+
+func (l *pipeListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *pipeListener) Addr() net.Addr { return &l.addr }
+
+func (l *pipeListener) dial() net.Conn {
+	c, s := net.Pipe()
+	l.conns <- s
+	return c
+}
+
+// Z3: connections a page can open to the relay are bounded in number,
+// across both families, and in time; once they've gone, the real callback
+// is still taken.
+func TestRelayBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l4, l6 := newPipeListener("127.0.0.1"), newPipeListener("::1")
+		rl := startRelay([]net.Listener{l4, l6})
+		defer rl.close()
+		host := "localhost:" + strconv.Itoa(gmi.AuthPort)
+		// How long until the server lets go of a connection that sent
+		// head, and what it answered.
+		held := func(l *pipeListener, head string) (time.Duration, string) {
+			start := time.Now()
+			c := l.dial()
+			defer c.Close()
+			io.WriteString(c, head) // refused once the server has closed it
+			b, _ := io.ReadAll(c)
+			return time.Since(start), string(b)
+		}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		times := map[time.Duration]int{}
+		for i := range 32 {
+			wg.Go(func() {
+				d, _ := held([]*pipeListener{l4, l6}[i%2], "GET /?state=abc&code=c HTTP/1.1\r\nHost: "+host+"\r\n") // headers never end
+				mu.Lock()
+				times[d]++
+				mu.Unlock()
+			})
+		}
+		wg.Wait()
+		if len(times) != 2 || times[0] != 32-relayConns || times[relayTimeout] != relayConns {
+			t.Errorf("connections by how long they were held: %v; want %d at once and %d for %v", times, 32-relayConns, relayConns, relayTimeout)
+		}
+		// A body that never comes: ReadTimeout, and then the moment
+		// net/http leaves an answered connection open.
+		if d, _ := held(l4, "POST / HTTP/1.1\r\nHost: "+host+"\r\nContent-Length: 1\r\n\r\n"); d < relayTimeout || d >= 2*relayTimeout {
+			t.Errorf("slow body held for %v, with a timeout of %v", d, relayTimeout)
+		}
+		rl.arm("abc")
+		if _, answer := held(l4, "GET /?state=abc&code=c HTTP/1.1\r\nHost: "+host+"\r\n\r\n"); !strings.HasPrefix(answer, "HTTP/1.1 200 ") || !strings.HasSuffix(answer, relayDone) {
+			t.Fatalf("callback after: %q", answer)
+		}
+	})
+}
+
+// The bounds as production has them, which the tests here never wait out,
+// and that they run on the real clock.
+func TestRemoteBounds(t *testing.T) {
+	e := newRemoteEnv("server")
+	if e.linger != 5*time.Second || e.relayStart != 3*time.Minute || e.consent != 10*time.Minute {
+		t.Errorf("linger %v, start %v, consent %v", e.linger, e.relayStart, e.consent)
+	}
+	if relayTimeout != 5*time.Second || relayConns != 16 {
+		t.Errorf("relay: %v, %d connections", relayTimeout, relayConns)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		up, _ := e.timer(e.consent)
+		<-up
+		if d := time.Since(start); d != e.consent {
+			t.Errorf("a timer of %v took %v", e.consent, d)
+		}
+		up, stop := e.timer(time.Second)
+		if !stop() {
+			t.Error("a timer that hasn't run out couldn't be stopped")
+		}
+		time.Sleep(time.Minute)
+		select {
+		case <-up:
+			t.Error("a stopped timer ran out")
+		default:
+		}
+	})
+}
+
+// hangs is how long a step that nothing holds may take before the test
+// calls it hung. Only a failure waits it out.
+const hangs = 30 * time.Second
+
+// authSession is one auth run against an ssh stand-in that does only what
+// the test lets it: its body calls gate to wait for release, and say to
+// tell the test how far it is.
+type authSession struct {
+	t            *testing.T
+	r            *testRemote
+	dir          string
+	gates, saids *os.File
+	done         chan struct{}
+	err          error // once done
+}
+
+func startAuth(t *testing.T, body string) *authSession {
+	t.Helper()
+	dir := t.TempDir()
+	fifo := func(name string) *os.File {
+		p := filepath.Join(dir, name)
+		if err := syscall.Mkfifo(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Read-write: neither end's open waits for the other.
+		f, err := os.OpenFile(p, os.O_RDWR, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
-		start := time.Now()
-		c.Write([]byte(head))
-		c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		io.Copy(io.Discard, c)
-		return time.Since(start)
+		t.Cleanup(func() { f.Close() })
+		return f
 	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var times []time.Duration
-	for range 32 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			d := held("GET /?state=abc&code=c HTTP/1.1\r\nHost: " + host + "\r\n") // headers never end
-			mu.Lock()
-			times = append(times, d)
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-	quick := 0
-	for _, d := range times {
-		if d > 3*time.Second {
-			t.Errorf("a connection held for %v", d)
-		}
-		if d < 250*time.Millisecond {
-			quick++
-		}
-	}
-	if quick < 32-relayConns {
-		t.Errorf("only %d of 32 closed at once; at most %d may be held", quick, relayConns)
-	}
-	// A body that never comes.
-	if d := held("POST / HTTP/1.1\r\nHost: " + host + "\r\nContent-Length: 1\r\n\r\n"); d > 3*time.Second {
-		t.Errorf("slow body held for %v", d)
-	}
-	rl.arm("abc")
-	req, _ := http.NewRequest("GET", "http://"+addr+"/?state=abc&code=c", nil)
-	req.Host = host
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("callback after: %v %v", resp, err)
-	}
-	resp.Body.Close()
-}
-
-// scriptSSH is an ssh stand-in that checks verb's argv and then runs body.
-func scriptSSH(t *testing.T, verb, target, body string) acctSSH {
-	t.Helper()
-	dir := t.TempDir()
-	f := acctSSH{bin: filepath.Join(dir, "ssh"), dir: dir}
+	s := &authSession{t: t, dir: dir, gates: fifo("gate"), saids: fifo("said"), done: make(chan struct{})}
 	script := `#!/bin/sh
+d='` + dir + `'
+echo $$ > "$d/pid"
+gate() { read -r _ < "$d/gate"; }
+say() { echo "$1" > "$d/said"; }
 got=""
 for a in "$@"; do got="$got|$a"; done
 got="${got#|}"
-if [ "$got" != '` + wantArgv(verb, target) + `' ]; then echo "argv: $got" >&2; exit 99; fi
+if [ "$got" != '` + wantArgv("auth", "server") + `' ]; then echo "argv: $got" >&2; exit 99; fi
 IFS= read -r req
 ` + body + "\n"
-	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+	bin := filepath.Join(dir, "ssh")
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return f
+	s.r = newTestRemote(t, acctSSH{bin: bin, dir: dir}, "server")
+	go func() {
+		defer close(s.done)
+		s.err = s.r.run(remote.Auth, remote.AuthRequest{Name: "work", ConsentOpen: remote.ConsentPrint})
+	}()
+	t.Cleanup(func() {
+		if !s.running() {
+			return
+		}
+		// A failed test's stand-in is still held: end it.
+		b, _ := os.ReadFile(filepath.Join(dir, "pid"))
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+		<-s.done
+	})
+	return s
+}
+
+func play(evs ...remote.Event) string { return "printf '%s' '" + lines(evs...) + "'\n" }
+
+func (s *authSession) running() bool {
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// release lets the stand-in past one gate.
+func (s *authSession) release() {
+	s.t.Helper()
+	if _, err := s.gates.WriteString("\n"); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// said waits for the stand-in to say what.
+func (s *authSession) said(what string) {
+	s.t.Helper()
+	s.saids.SetReadDeadline(time.Now().Add(hangs))
+	b := make([]byte, len(what)+1)
+	if _, err := io.ReadFull(s.saids, b); err != nil || string(b) != what+"\n" {
+		s.t.Fatalf("waiting for ssh to say %q: %q, %v", what, b, err)
+	}
+}
+
+// timers returns once the session's timers have exactly left to run and,
+// with waiting, its relay is parked in its select, where only the clock,
+// the stand-in or a callback can move it.
+func (s *authSession) timers(waiting bool, left ...time.Duration) {
+	s.t.Helper()
+	for late := time.Now().Add(hangs); ; time.Sleep(time.Millisecond) {
+		// Parked first: a relay that is has set every timer it's going to.
+		parked := !waiting || relayParked()
+		got := s.r.clock.left()
+		if !s.running() {
+			s.t.Fatalf("the session ended (%v) with timers of %v due", s.err, left)
+		}
+		if parked && slices.Equal(got, left) {
+			return
+		}
+		if time.Now().After(late) {
+			s.t.Fatalf("timers with %v to run, want %v (relay parked: %v)", got, left, parked)
+		}
+	}
+}
+
+// relayParked reports whether run's relay goroutine waits in its select.
+func relayParked() bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		head, trace, _ := strings.Cut(g, "\n")
+		if strings.Contains(head, " [select") && strings.Contains(trace, ".(*remoteEnv).run.func") {
+			return true
+		}
+	}
+	return false
+}
+
+// advance moves the session's clock by d, which must run out n timers.
+func (s *authSession) advance(d time.Duration, n int) {
+	s.t.Helper()
+	if got := s.r.clock.advance(d); got != n {
+		s.t.Fatalf("%d timers ran out in the %v to %v, want %d", got, d, s.r.clock.now, n)
+	}
+}
+
+// end waits for the command to return.
+func (s *authSession) end() error {
+	s.t.Helper()
+	select {
+	case <-s.done:
+	case <-time.After(hangs):
+		s.t.Fatal("the command hung")
+	}
+	return s.err
 }
 
 func relayClosed(port int) bool {
@@ -651,55 +886,64 @@ func relayClosed(port int) bool {
 }
 
 // Z2: a closing event ends the session's use at once (the relay closed,
-// stdin closed), and a server that keeps its stdout open after it is cut
-// off after lingerWait.
+// stdin closed, ssh left to finish), and a server that keeps its stdout
+// open after it is cut off at lingerWait.
 func TestRemoteResultEndsSession(t *testing.T) {
-	evs := lines(remote.Event{Kind: remote.Consent, URL: consentURL}, remote.Event{Kind: remote.Result})
-	f := scriptSSH(t, "auth", "server", "printf '%s' '"+evs+"'\nexec sleep 30")
-	r := newTestRemote(t, f, "server")
-	r.linger = time.Second
-	done := make(chan error, 1)
-	start := time.Now()
-	go func() { done <- r.run(remote.Auth, remote.AuthRequest{Name: "work", ConsentOpen: remote.ConsentPrint}) }()
-	// The relay goes with the result, well before the linger is up.
-	for r.openedN() == 0 || !relayClosed(r.port) {
-		if time.Since(start) > 700*time.Millisecond {
-			t.Fatal("the relay outlived the result")
-		}
-		time.Sleep(10 * time.Millisecond)
+	s := startAuth(t, play(remote.Event{Kind: remote.Consent, URL: consentURL})+"gate\n"+
+		play(remote.Event{Kind: remote.Result})+"cat > /dev/null\nsay eof\ngate")
+	s.timers(true, consentWait)
+	if relayClosed(s.r.port) {
+		t.Fatal("the relay closed before the result")
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Errorf("%v", err)
-		}
-		if d := time.Since(start); d > 4*time.Second {
-			t.Errorf("took %v", d)
-		}
-	case <-time.After(6 * time.Second):
-		t.Fatal("the command hung on a server that kept its stdout open")
+	s.release()
+	// The clock stands still and ssh is held at its gate, so what ends
+	// here ends by the result and nothing else.
+	s.said("eof")
+	s.timers(false, lingerWait)
+	if !relayClosed(s.r.port) {
+		t.Error("the relay outlived the result")
+	}
+	s.advance(lingerWait-1, 0)
+	s.timers(false, 1)
+	s.advance(1, 1)
+	if err := s.end(); err != nil || !strings.Contains(s.r.errb.String(), "didn't end after the result") {
+		t.Errorf("%v, stderr %q", err, s.r.errb.String())
 	}
 }
 
-// Z2: no consent URL within relayStartWait ends it; the consent wait runs
-// from the URL's arrival, not from the start.
-func TestRemoteRelayTimers(t *testing.T) {
-	f := scriptSSH(t, "auth", "server", "exec sleep 30")
-	r := newTestRemote(t, f, "server")
-	r.relayStart = 300 * time.Millisecond
-	start := time.Now()
-	err := r.run(remote.Auth, remote.AuthRequest{Name: "work", ConsentOpen: remote.ConsentPrint})
-	if err == nil || !strings.Contains(err.Error(), "sent no consent URL within") || time.Since(start) > 3*time.Second || !relayClosed(r.port) {
-		t.Errorf("startup bound: %v after %v", err, time.Since(start))
+// Z2: no consent URL within relayStartWait ends it.
+func TestRemoteRelayStartBound(t *testing.T) {
+	s := startAuth(t, "gate")
+	s.timers(true, relayStartWait)
+	s.advance(relayStartWait-1, 0)
+	s.timers(true, 1)
+	if relayClosed(s.r.port) {
+		t.Error("the relay closed before its bound")
 	}
+	s.advance(1, 1)
+	if err := s.end(); err == nil || !strings.Contains(err.Error(), "sent no consent URL within 3m0s") || s.r.openedN() != 0 || !relayClosed(s.r.port) {
+		t.Errorf("%v, opened %d", err, s.r.openedN())
+	}
+}
 
-	f = scriptSSH(t, "auth", "server", "sleep 0.8\nprintf '%s' '"+lines(remote.Event{Kind: remote.Consent, URL: consentURL})+"'\nexec sleep 30")
-	r = newTestRemote(t, f, "server")
-	r.relayStart, r.consent = time.Second, 1500*time.Millisecond
-	start = time.Now()
-	err = r.run(remote.Auth, remote.AuthRequest{Name: "work", ConsentOpen: remote.ConsentPrint})
-	d := time.Since(start)
-	if err == nil || !strings.Contains(err.Error(), "didn't come within") || d < 2200*time.Millisecond || d > 5*time.Second || r.openedN() != 1 || !relayClosed(r.port) {
-		t.Errorf("consent bound: %v after %v", err, d)
+// Z2: the consent wait runs from the URL's arrival, not from the start,
+// and the start's bound is over once it has come.
+func TestRemoteRelayConsentBound(t *testing.T) {
+	const late = 2 * time.Minute // the URL's arrival, within relayStartWait
+	s := startAuth(t, "gate\n"+play(remote.Event{Kind: remote.Consent, URL: consentURL})+"gate")
+	s.timers(true, relayStartWait)
+	s.advance(late, 0)
+	s.release()
+	s.timers(true, consentWait)
+	s.advance(consentWait-late, 0) // consentWait from the start
+	s.timers(true, late)
+	s.advance(late-1, 0)
+	s.timers(true, 1)
+	if relayClosed(s.r.port) {
+		t.Error("the relay closed before its bound")
+	}
+	s.advance(1, 1)
+	if err := s.end(); err == nil || !strings.Contains(err.Error(), "didn't come within 10m0s") || s.r.openedN() != 1 || !relayClosed(s.r.port) {
+		t.Errorf("%v, opened %d", err, s.r.openedN())
 	}
 }
