@@ -136,6 +136,12 @@ for bin in openssl python3; do
   command -v "$bin" >/dev/null || { echo "run.sh: $bin not found" >&2; exit 77; }
 done
 
+# The WebKit run mounts a /dev/shm of its own, which would hide a temp dir
+# made there.
+if [[ -n ${PNEU_HOSTILE_NS:-} && $(realpath -m "${TMPDIR:-/tmp}")/ == "$(realpath -m /dev/shm)"/* ]]; then
+  echo "run.sh: TMPDIR is under /dev/shm, which the WebKit run replaces: set another" >&2
+  exit 2
+fi
 tmp=$(mktemp -d)
 servers=()
 # The Chromium running now, if any: its timeout's pid, which is its process
@@ -236,9 +242,15 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=remote.test \
 # which this server answers (logged as SHELL) with the bytes it names, so
 # the worker installs; the shell probe gets the https server's origin,
 # from $tmp/sport, which run.sh writes once that server is up.
-python3 -I -u - "$tmp/site" "$here/worker-headers.json" "$root/internal/web/templates/phone-worker.js" "$here/sw-probe.js" \
+RUN_SH_PID=$$ python3 -I -u - "$tmp/site" "$here/worker-headers.json" "$root/internal/web/templates/phone-worker.js" "$here/sw-probe.js" \
   "$root/internal/web/templates/shell-worker.js" "$here/sw-shell-probe.js" "$tmp/sport" >"$tmp/http.log" 2>&1 <<'PY' &
-import base64, functools, hashlib, http.server, json, re, sys, threading
+import base64, functools, hashlib, http.server, json, os, re, sys, threading, time
+# Tied to the shell that started it, whose EXIT trap a SIGKILL skips.
+def tied(shell=int(os.environ["RUN_SH_PID"])):
+    while os.getppid() == shell:
+        time.sleep(1)
+    os._exit(0)
+threading.Thread(target=tied, daemon=True).start()
 lock = threading.Lock()
 headers_json = json.load(open(sys.argv[2], encoding="utf-8"))
 worker, shell = headers_json["worker"], headers_json["shell"]
@@ -411,8 +423,14 @@ port_of() {
 }
 port=$(port_of "$tmp/http.log")
 
-python3 -I -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" "$port" "$here/harness-pixel.svg" "$here" >"$tmp/https.log" 2>&1 <<'PY' &
-import base64, functools, http.server, json, re, ssl, sys, threading
+RUN_SH_PID=$$ python3 -I -u - "$tmp/site" "$tmp/cert.pem" "$tmp/key.pem" "$port" "$here/harness-pixel.svg" "$here" >"$tmp/https.log" 2>&1 <<'PY' &
+import base64, functools, http.server, json, os, re, ssl, sys, threading, time
+# Tied to the shell that started it, whose EXIT trap a SIGKILL skips.
+def tied(shell=int(os.environ["RUN_SH_PID"])):
+    while os.getppid() == shell:
+        time.sleep(1)
+    os._exit(0)
+threading.Thread(target=tied, daemon=True).start()
 site, cert, key, port, pixel, corpus = sys.argv[1:7]
 lock = threading.Lock()
 def log(line):

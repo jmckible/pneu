@@ -49,8 +49,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 -I -u - "$root" "$tmp/port" >"$tmp/http.log" 2>&1 <<'PY' &
-import functools, http.server, sys
+RUN_SH_PID=$$ python3 -I -u - "$root" "$tmp/port" >"$tmp/http.log" 2>&1 <<'PY' &
+import functools, http.server, os, sys, threading, time
+# Tied to the shell that started it, whose EXIT trap a SIGKILL skips.
+def tied(shell=int(os.environ["RUN_SH_PID"])):
+    while os.getppid() == shell:
+        time.sleep(1)
+    os._exit(0)
+threading.Thread(target=tied, daemon=True).start()
 root, portfile = sys.argv[1:3]
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
