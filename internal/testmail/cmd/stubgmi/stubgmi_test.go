@@ -18,6 +18,7 @@ import (
 	"time"
 
 	engine "github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmail"
 	"github.com/jmckible/pneu/internal/testmail/testport"
 )
 
@@ -70,8 +71,9 @@ exclude_tags=spam;trash
 synchronize_flags=false
 `), 0o644))
 	must(t, os.WriteFile(r.secret, []byte(`{"installed":{"client_id":"1-x.apps.googleusercontent.com","client_secret":"s","auth_uri":"https://accounts.google.com/o/oauth2/auth"}}`), 0o600))
+	testmail.StubEnv(t)
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "STUBGMI_") && !strings.HasPrefix(kv, "NOTMUCH_") && !strings.HasPrefix(kv, "BROWSER=") {
+		if !strings.HasPrefix(kv, "NOTMUCH_") && !strings.HasPrefix(kv, "BROWSER=") {
 			r.baseEnv = append(r.baseEnv, kv)
 		}
 	}

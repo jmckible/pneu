@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 // entry is one line of the fake gmi's log.
@@ -49,10 +51,8 @@ func newFixture(t *testing.T) *fixture {
 			fh.Close()
 		}
 	})
+	testmail.StubEnv(t)
 	t.Setenv("FAKEGMI_LOG", f.log)
-	t.Setenv("FAKEGMI_SLEEP", "0")
-	t.Setenv("FAKEGMI_EXIT", "0")
-	t.Setenv("FAKEGMI_OUTPUT", "")
 	return f
 }
 

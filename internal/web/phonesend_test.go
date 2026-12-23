@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 // Writing from the phone, the server's half (docs/phone-compose.md,
@@ -77,9 +78,8 @@ func TestSendOutlivesItsRequest(t *testing.T) {
 	}
 	root := t.TempDir()
 	gmiLog := filepath.Join(root, "gmi.log")
+	testmail.StubEnv(t)
 	t.Setenv("FAKEGMI_LOG", gmiLog)
-	t.Setenv("FAKEGMI_EXIT", "0")
-	t.Setenv("FAKEGMI_OUTPUT", "")
 	t.Setenv("FAKEGMI_SLEEP", "0.5")
 	gdir := filepath.Join(root, "mail", "personal", "gmail")
 	if err := os.MkdirAll(gdir, 0o755); err != nil {

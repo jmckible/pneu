@@ -44,7 +44,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   fixed at localhost:8080 and binds without SO_REUSEADDR, so a connection
   still in TIME_WAIT fails it for a minute; `CheckAuthPort` binds the same
   way. No Go test binds 8080, whatever STUBGMI_ variables the suite is
-  started with: the fixtures clear them and make the stub's consent instant,
+  started with: every fixture that runs the stub or `testdata/fakegmi`
+  clears them (and FAKEGMI_) and makes the stub's consent instant,
   which binds nothing (`testmail.StubEnv`), and a test of the browser
   consent then gives the stub a port of its own (`testport.Port`, as
   `STUBGMI_AUTH_PORT`). Suites side by side can't be given the same port;
