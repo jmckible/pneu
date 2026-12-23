@@ -868,6 +868,41 @@ func (p *shellPhone) asked(paths ...string) []askedReq {
 	return slices.DeleteFunc(all, func(r askedReq) bool { return !slices.Contains(paths, r.Path) })
 }
 
+// noteTaking has the page note, in order, when a new controller takes it
+// ("taken"), a finger lifts ("lifted") and it begins to leave ("left"),
+// each as it happens and where the next document finds it: a navigation
+// is seen from its beginning, not when its load is over.
+func (p *shellPhone) noteTaking() {
+	p.t.Helper()
+	p.value(`(() => {
+  const key = 'test-taking', note = (what) => sessionStorage.setItem(key, JSON.stringify(JSON.parse(sessionStorage.getItem(key)).concat(what)));
+  sessionStorage.setItem(key, '[]');
+  let left = false;
+  const leave = () => { if (!left) { left = true; note('left'); } };
+  if (window.navigation) navigation.addEventListener('navigate', (e) => { if (!e.destination.sameDocument) leave(); });
+  addEventListener('beforeunload', leave);
+  addEventListener('touchend', () => note('lifted'), { capture: true, passive: true });
+  navigator.serviceWorker.addEventListener('controllerchange', () => note('taken'));
+  return 'ok';
+})()`)
+}
+
+const takingJS = `JSON.parse(sessionStorage.getItem('test-taking') || '[]')`
+
+// taken waits for a new controller to have taken the page, which hasn't
+// begun to leave, then or once it is past what it was about to do.
+func (p *shellPhone) taken(what string) {
+	p.t.Helper()
+	p.until("a new controller", takingJS, takeover, func(v string) bool { return v != "[]" })
+	if v := p.value(takingJS); v != `["taken"]` {
+		p.t.Fatalf("%s: %s", what, v)
+	}
+	p.past(0)
+	if v, n := p.value(takingJS), p.loads(); v != `["taken"]` || n != 1 {
+		p.t.Fatalf("%s: %s, %d loads", what, v, n)
+	}
+}
+
 func (p *shellPhone) value(js string) string {
 	p.t.Helper()
 	var v any
@@ -1705,6 +1740,40 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.registered("the shell's alone", shellReg)
 	})
 
+	check("a page the server answered keeps its document when its first worker takes it", func(t *testing.T, p *shellPhone) {
+		// No worker again, and no page of its scope to keep one alive.
+		p.openOnline("/")
+		if v := p.value(`navigator.serviceWorker.getRegistration('/phone/app/').then((r) => r.unregister()).then((gone) =>
+  caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k)))).then(() => gone))`); v != "true" {
+			t.Fatalf("unregister: %s", v)
+		}
+		p.registered("no registration")
+		release := p.rig.holdWorker()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		p.rig.take()
+		p.open(PhoneShellPath)
+		if l := p.settled(); l.Controlled || !online(l) || l.JS != js1 {
+			t.Fatalf("the launch: %+v", l)
+		}
+		p.saw("the worker script asked for", patience, func(r seenReq) bool { return r.Target == PhoneShellWorkerPath })
+		p.noteTaking()
+		p.value(`(window.__kept = true, 'ok')`)
+		release()
+		release = nil
+		p.taken("its first worker")
+		p.controlledBy(worker)
+		p.serving(v1)
+		p.idle(0)
+		if v, n := p.value(`[window.__kept === true, `+takingJS+`]`), p.loads(); v != `[true,["taken"]]` || n != 1 {
+			t.Fatalf("the document: %s, %d loads", v, n)
+		}
+		p.value(`sessionStorage.removeItem('test-taking')`)
+	})
+
 	check("requests the shell makes elsewhere, and other navigations, reach the server untouched", func(t *testing.T, p *shellPhone) {
 		p.open(PhoneShellPath)
 		p.settled()
@@ -1790,9 +1859,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("the launch: %+v", l)
 		}
 		p.saw("the worker script asked for", patience, func(r seenReq) bool { return r.Target == PhoneShellWorkerPath })
-		if v := p.value(`(window.__changed = false, navigator.serviceWorker.addEventListener('controllerchange', () => { window.__changed = true; }), 'ok')`); v != `"ok"` {
-			t.Fatal(v)
-		}
+		p.noteTaking()
 		_, err := p.d.do("touch", map[string]any{"phase": "start"})
 		touch := err == nil
 		if !touch {
@@ -1801,24 +1868,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		release()
 		release = nil
 		if touch {
-			for end := time.Now().Add(takeover); ; time.Sleep(150 * time.Millisecond) {
-				if p.loads() > 1 {
-					t.Fatal("reloaded under a finger")
-				}
-				var changed bool
-				if p.eval(`window.__changed`, &changed) == nil && changed {
-					break
-				}
-				if time.Now().After(end) {
-					t.Fatal("no new controller")
-				}
-			}
-			// The page's own listener has run, ahead of this one's: a
-			// reload it asked for is under way, and its line says so.
-			p.past(0)
-			if v, n := p.value(`document.getElementById('launch').textContent`), p.loads(); strings.HasPrefix(v, "Reloading") || n != 1 {
-				t.Fatalf("reloaded under a finger: %d loads, %s", n, v)
-			}
+			p.taken("a finger down")
 			p.do("touch", map[string]any{"phase": "end"})
 		}
 		p.until("the reload", `document.querySelector('script[src^="/phone/app/shell.js?"]').getAttribute('src')`, takeover,
@@ -1830,6 +1880,14 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if n := p.loads(); n != 2 || !l.Controlled || l.CSS != css2 || l.JS != js2 {
 			t.Fatalf("after: %d loads (the launch and one reload), %+v", n, l)
 		}
+		want := `["taken","lifted","left"]`
+		if !touch {
+			want = `["taken","left"]`
+		}
+		if v := p.value(takingJS); v != want {
+			t.Fatalf("the reload: %s, want %s", v, want)
+		}
+		p.value(`sessionStorage.removeItem('test-taking')`)
 		p.open(PhoneShellPath)
 		if l := p.settled(); !l.Controlled || l.CSS != css2 || l.JS != js2 || !online(l) {
 			t.Fatalf("the next launch: %+v", l)
