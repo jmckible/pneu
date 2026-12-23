@@ -185,8 +185,9 @@ type Server struct {
 	// another.
 	shell atomic.Pointer[shellSet]
 	// previewReads are the reads previews started; it may return before
-	// they end.
-	previewReads sync.WaitGroup
+	// they end. onPreviewRead runs as each begins; tests only.
+	previewReads  sync.WaitGroup
+	onPreviewRead func()
 }
 
 // New wires the route table (routes.go). host is the exact Host header to accept

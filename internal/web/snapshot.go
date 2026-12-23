@@ -461,6 +461,9 @@ func (s *Server) previews(ctx context.Context, items []listItem) map[string]stri
 		s.previewReads.Go(func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), previewRead)
 			defer cancel()
+			if s.onPreviewRead != nil {
+				s.onPreviewRead()
+			}
 			snips, _ := s.snippetsOf(ctx, its)
 			read <- snips
 		})
