@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/tailscale"
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 const (
@@ -31,8 +32,9 @@ type fakeAPI struct {
 	ips       []netip.Addr
 	statusErr error
 	// whois, when set, answers instead of the default.
-	whois  func(ctx context.Context, addr netip.AddrPort) (tailscale.WhoIs, error)
-	whoisN atomic.Int32
+	whois   func(ctx context.Context, addr netip.AddrPort) (tailscale.WhoIs, error)
+	whoisN  atomic.Int32
+	statusN atomic.Int32
 }
 
 func newFakeAPI() *fakeAPI {
@@ -40,6 +42,7 @@ func newFakeAPI() *fakeAPI {
 }
 
 func (f *fakeAPI) Status(context.Context) (tailscale.Status, error) {
+	f.statusN.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.statusErr != nil {
@@ -103,12 +106,31 @@ type harness struct {
 	s     *Server
 	api   *fakeAPI
 	store Store
-	id    Identity // the server's
+	id    Identity     // the server's
+	net   *testmem.Net // nil: real sockets
 }
+
+// hang is how long a test waits for what must happen: a guard against a
+// hang, never what is measured. A lease whose timer mustn't be what closes
+// a connection is longer.
+const hang = 30 * time.Second
 
 // newHarness starts a peer Server on loopback (the fake's "tailnet"
 // address), port 0, with short timings; h serves admitted requests.
 func newHarness(t *testing.T, h func(*Server) http.Handler, tune func(*Server)) *harness {
+	t.Helper()
+	return startHarness(t, nil, h, tune)
+}
+
+// memHarness is newHarness on a network in memory, for a synctest bubble:
+// leases, sweeps and whois timeouts end exactly when they say, and take no
+// real time.
+func memHarness(t *testing.T, h func(*Server) http.Handler, tune func(*Server)) *harness {
+	t.Helper()
+	return startHarness(t, testmem.New(), h, tune)
+}
+
+func startHarness(t *testing.T, n *testmem.Net, h func(*Server) http.Handler, tune func(*Server)) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	id, err := LoadOrCreateServer(filepath.Join(dir, "peer"), "server")
@@ -119,12 +141,15 @@ func newHarness(t *testing.T, h func(*Server) http.Handler, tune func(*Server)) 
 	store := Store{Dir: dir}
 	s := New(Config{API: api, Port: 0, Identity: id, Store: store, Handler: h})
 	s.reconcile = 50 * time.Millisecond
+	if n != nil {
+		s.listen = n.Listen
+	}
 	if tune != nil {
 		tune(s)
 	}
 	s.Start()
 	t.Cleanup(func() { s.Close() })
-	hs := &harness{t: t, s: s, api: api, store: store, id: id}
+	hs := &harness{t: t, s: s, api: api, store: store, id: id, net: n}
 	hs.waitListening(true)
 	return hs
 }
@@ -141,7 +166,7 @@ func (h *harness) addr() string {
 
 func (h *harness) waitListening(want bool) {
 	h.t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(hang)
 	for (h.addr() != "") != want {
 		if time.Now().After(deadline) {
 			h.t.Fatalf("listening never became %v", want)
@@ -218,8 +243,11 @@ func (h *harness) client(id *Identity, mod func(*tls.Config)) *http.Client {
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	tr := &http.Transport{TLSClientConfig: cfg, Protocols: protos, Proxy: nil, MaxIdleConnsPerHost: 1}
+	if h.net != nil {
+		tr.DialContext = h.net.Dial
+	}
 	h.t.Cleanup(tr.CloseIdleConnections)
-	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 2 * hang}
 }
 
 func (h *harness) url(path string) string { return "https://" + h.addr() + path }
@@ -231,9 +259,22 @@ func (h *harness) registered() int {
 	return len(h.s.conns)
 }
 
-func waitFor(t *testing.T, what string, d time.Duration, cond func() bool) {
+// live is how many peer connections are registered and not revoked.
+func (h *harness) live() int {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	n := 0
+	for c := range h.s.conns {
+		if !c.revoked {
+			n++
+		}
+	}
+	return n
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(d)
+	deadline := time.Now().Add(hang)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)

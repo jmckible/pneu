@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -14,9 +15,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/tailscale"
+	"github.com/jmckible/pneu/internal/testpark"
 )
 
 func get(t *testing.T, c *http.Client, url string) (*http.Response, string, error) {
@@ -135,6 +138,7 @@ type streamHandler struct {
 	sseOnce  sync.Once
 	bigOnce  sync.Once
 	requests atomic.Int32
+	events   atomic.Int64 // written to any /sse
 }
 
 func newStreamHandler() *streamHandler {
@@ -158,7 +162,7 @@ func (sh *streamHandler) build(s *Server) http.Handler {
 			defer sh.sseOnce.Do(func() { close(sh.sseDone) })
 			w.Header().Set("Content-Type", "text/event-stream")
 			for {
-				if _, err := io.WriteString(w, "data: x\n\n"); err != nil {
+				if _, err := fmt.Fprintf(w, "data: %d\n\n", sh.events.Add(1)); err != nil {
 					return
 				}
 				if rc.Flush() != nil {
@@ -200,6 +204,18 @@ func open(t *testing.T, c *http.Client, url string) io.ReadCloser {
 		t.Fatal(err)
 	}
 	return resp.Body
+}
+
+// cut fails the test unless body's stream breaks off, however long this
+// machine takes to see it.
+func cut(t *testing.T, body io.Reader, what string) {
+	t.Helper()
+	switch err := drainErr(body, hang); err {
+	case nil:
+		t.Fatalf("%s: the stream is still open", what)
+	case io.EOF:
+		t.Fatalf("%s: the stream ended cleanly", what)
+	}
 }
 
 // drainErr reads body until it fails, returning the error (nil if it just
@@ -276,12 +292,8 @@ func TestRemoveClosesConnections(t *testing.T) {
 			t.Fatalf("reload answered while the %s handler still ran", name)
 		}
 	}
-	if err := drainErr(sse, 2*time.Second); err == nil || err == io.EOF {
-		t.Fatalf("sse after removal: %v, want a broken stream", err)
-	}
-	if err := drainErr(big, 2*time.Second); err == nil || err == io.EOF {
-		t.Fatalf("download after removal: %v, want a broken stream", err)
-	}
+	cut(t, sse, "sse after removal")
+	cut(t, big, "download after removal")
 	// The per-request check refuses the old connection's requests too.
 	if _, _, ok := h.s.Identify(macReq); ok {
 		t.Fatal("Identify admitted a removed peer's connection")
@@ -294,8 +306,15 @@ func TestRemoveClosesConnections(t *testing.T) {
 	if n := h.registered(); n != 1 {
 		t.Fatalf("%d connections after removal, want the other peer's 1", n)
 	}
-	if err := drainErr(oc2, 200*time.Millisecond); err != nil {
-		t.Fatalf("other peer's stream: %v", err)
+	last := sh.events.Load() // written by its stream alone, from the removal on
+	for sc := bufio.NewScanner(oc2); ; {
+		if !sc.Scan() {
+			t.Fatalf("other peer's stream: %v", sc.Err())
+		}
+		var n int64
+		if fmt.Sscanf(sc.Text(), "data: %d", &n); n > last {
+			break
+		}
 	}
 	if resp, body, err := get(t, oc, h.url("/")); err != nil || body != "ok" || resp.StatusCode != 200 {
 		t.Fatalf("other peer after removal: %v %q", err, body)
@@ -335,19 +354,21 @@ func leaseTimes(s *Server) {
 // A good whois renews the lease whatever the connection carries: a stream
 // outlives many leases.
 func TestLeaseRenews(t *testing.T) {
-	sh := newStreamHandler()
-	h := newHarness(t, sh.build, leaseTimes)
-	mac := newIdentity(t)
-	h.pair("macbook", clientNode, mac)
-	sse := open(t, h.client(&mac, nil), h.url("/sse"))
-	defer sse.Close()
-	before := h.api.whoisN.Load()
-	if err := drainErr(sse, 1500*time.Millisecond); err != nil {
-		t.Fatalf("stream ended under renewals: %v", err)
-	}
-	if n := h.api.whoisN.Load() - before; n < 3 {
-		t.Fatalf("%d renewals in ~4 leases", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		sh := newStreamHandler()
+		h := memHarness(t, sh.build, leaseTimes)
+		mac := newIdentity(t)
+		h.pair("macbook", clientNode, mac)
+		sse := open(t, h.client(&mac, nil), h.url("/sse"))
+		defer sse.Close()
+		before := h.api.whoisN.Load()
+		if err := drainErr(sse, time.Minute); err != nil {
+			t.Fatalf("stream ended under renewals: %v", err)
+		}
+		if n := h.api.whoisN.Load() - before; n < 150 {
+			t.Fatalf("%d renewals in 150 leases", n)
+		}
+	})
 }
 
 // Without a renewal the lease runs out, and the connection closes with
@@ -364,62 +385,59 @@ func TestLeaseExpires(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			sh := newStreamHandler()
-			h := newHarness(t, sh.build, leaseTimes)
-			mac := newIdentity(t)
-			h.pair("macbook", clientNode, mac)
-			sse := open(t, h.client(&mac, nil), h.url("/sse"))
-			defer sse.Close()
-			// A second connection, idle after one request.
-			idle := h.client(&mac, nil)
-			if _, _, err := get(t, idle, h.url("/")); err != nil {
-				t.Fatal(err)
-			}
-			if h.registered() != 2 {
-				t.Fatalf("%d registered", h.registered())
-			}
-			h.api.setWhois(whois)
-			start := time.Now()
-			if err := drainErr(sse, 3*time.Second); err == nil || err == io.EOF {
-				t.Fatalf("stream after the lease: %v", err)
-			}
-			if d := time.Since(start); d > time.Second {
-				t.Fatalf("closed %v after renewals stopped; lease is 400ms", d)
-			}
-			waitFor(t, "every connection closed", time.Second, func() bool { return h.registered() == 0 })
-			select {
-			case <-sh.sseDone:
-			case <-time.After(time.Second):
-				t.Fatal("sse handler still running")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				sh := newStreamHandler()
+				h := memHarness(t, sh.build, leaseTimes)
+				mac := newIdentity(t)
+				h.pair("macbook", clientNode, mac)
+				sse := open(t, h.client(&mac, nil), h.url("/sse"))
+				defer sse.Close()
+				// A second connection, idle after one request.
+				idle := h.client(&mac, nil)
+				if _, _, err := get(t, idle, h.url("/")); err != nil {
+					t.Fatal(err)
+				}
+				if h.registered() != 2 {
+					t.Fatalf("%d registered", h.registered())
+				}
+				h.api.setWhois(whois)
+				start := time.Now()
+				cut(t, sse, "after the lease")
+				// Sweeps every 50ms had renewed what had under 200ms left.
+				if d := time.Since(start); d < 150*time.Millisecond || d > 400*time.Millisecond {
+					t.Fatalf("closed %v after renewals stopped; lease is 400ms", d)
+				}
+				waitFor(t, "every connection closed", func() bool { return h.registered() == 0 })
+				<-sh.sseDone
+			})
 		})
 	}
 }
 
 // A renewal whois that answers but refuses closes at once, not at expiry.
 func TestLeaseRefusalCloses(t *testing.T) {
-	sh := newStreamHandler()
-	h := newHarness(t, sh.build, func(s *Server) {
-		s.lease = 10 * time.Second
-		s.renewBelow = 10 * time.Second // every sweep renews
-		s.sweep = 50 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		sh := newStreamHandler()
+		h := memHarness(t, sh.build, func(s *Server) {
+			s.lease = 10 * time.Second
+			s.renewBelow = 10 * time.Second // every sweep renews
+			s.sweep = 50 * time.Millisecond
+		})
+		mac := newIdentity(t)
+		h.pair("macbook", clientNode, mac)
+		sse := open(t, h.client(&mac, nil), h.url("/sse"))
+		defer sse.Close()
+		h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+			w := goodWhoIs(a.Addr())
+			w.Node.Tags = []string{"tag:server"}
+			return w, nil
+		})
+		start := time.Now()
+		cut(t, sse, "after a refusing whois")
+		if d := time.Since(start); d > 50*time.Millisecond {
+			t.Fatalf("closed after %v, not at the next sweep", d)
+		}
 	})
-	mac := newIdentity(t)
-	h.pair("macbook", clientNode, mac)
-	sse := open(t, h.client(&mac, nil), h.url("/sse"))
-	defer sse.Close()
-	h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
-		w := goodWhoIs(a.Addr())
-		w.Node.Tags = []string{"tag:server"}
-		return w, nil
-	})
-	start := time.Now()
-	if err := drainErr(sse, 3*time.Second); err == nil || err == io.EOF {
-		t.Fatalf("stream after a refusing whois: %v", err)
-	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("closed after %v", d)
-	}
 }
 
 // Each clause of the predicate refuses on its own (R5).
@@ -458,47 +476,49 @@ func TestCheckWhoIs(t *testing.T) {
 // The predicate at the handshake: every failing whois refuses the
 // connection before any request.
 func TestHandshakeWhois(t *testing.T) {
-	var served atomic.Int32
-	h := newHarness(t, func(s *Server) http.Handler {
-		ok := okHandler(s)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served.Add(1); ok.ServeHTTP(w, r) })
-	}, nil)
-	mac := newIdentity(t)
-	h.pair("macbook", clientNode, mac)
-	mod := func(f func(*tailscale.WhoIs)) func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
-		return func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
-			w := goodWhoIs(a.Addr())
-			f(&w)
-			return w, nil
+	synctest.Test(t, func(t *testing.T) {
+		var served atomic.Int32
+		h := memHarness(t, func(s *Server) http.Handler {
+			ok := okHandler(s)
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served.Add(1); ok.ServeHTTP(w, r) })
+		}, nil)
+		mac := newIdentity(t)
+		h.pair("macbook", clientNode, mac)
+		mod := func(f func(*tailscale.WhoIs)) func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+			return func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+				w := goodWhoIs(a.Addr())
+				f(&w)
+				return w, nil
+			}
 		}
-	}
-	cases := map[string]func(context.Context, netip.AddrPort) (tailscale.WhoIs, error){
-		"tagged":     mod(func(w *tailscale.WhoIs) { w.Node.Tags = []string{"tag:x"} }),
-		"shared":     mod(func(w *tailscale.WhoIs) { w.Node.Sharer = 3 }),
-		"wrong user": mod(func(w *tailscale.WhoIs) { w.UserProfile.ID = 3 }),
-		"wrong node": mod(func(w *tailscale.WhoIs) { w.Node.StableID = "nELSE" }),
-		"not its ip": mod(func(w *tailscale.WhoIs) { w.Node.Addresses = []netip.Prefix{netip.MustParsePrefix("100.64.0.7/32")} }),
-		"no match": func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
-			return tailscale.WhoIs{}, tailscale.ErrNoMatch
-		},
-		"whois hangs": func(ctx context.Context, _ netip.AddrPort) (tailscale.WhoIs, error) {
-			<-ctx.Done()
-			return tailscale.WhoIs{}, ctx.Err()
-		},
-	}
-	for name, whois := range cases {
-		h.api.setWhois(whois)
-		if _, _, err := get(t, h.client(&mac, nil), h.url("/")); err == nil {
-			t.Errorf("%s: connected", name)
+		cases := map[string]func(context.Context, netip.AddrPort) (tailscale.WhoIs, error){
+			"tagged":     mod(func(w *tailscale.WhoIs) { w.Node.Tags = []string{"tag:x"} }),
+			"shared":     mod(func(w *tailscale.WhoIs) { w.Node.Sharer = 3 }),
+			"wrong user": mod(func(w *tailscale.WhoIs) { w.UserProfile.ID = 3 }),
+			"wrong node": mod(func(w *tailscale.WhoIs) { w.Node.StableID = "nELSE" }),
+			"not its ip": mod(func(w *tailscale.WhoIs) { w.Node.Addresses = []netip.Prefix{netip.MustParsePrefix("100.64.0.7/32")} }),
+			"no match": func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
+				return tailscale.WhoIs{}, tailscale.ErrNoMatch
+			},
+			"whois hangs": func(ctx context.Context, _ netip.AddrPort) (tailscale.WhoIs, error) {
+				<-ctx.Done()
+				return tailscale.WhoIs{}, ctx.Err()
+			},
 		}
-	}
-	if served.Load() != 0 || h.registered() != 0 {
-		t.Fatalf("%d requests served, %d registered", served.Load(), h.registered())
-	}
-	h.api.setWhois(nil)
-	if _, body, err := get(t, h.client(&mac, nil), h.url("/")); err != nil || !strings.HasPrefix(body, "ok macbook") {
-		t.Fatalf("good whois: %v %q", err, body)
-	}
+		for name, whois := range cases {
+			h.api.setWhois(whois)
+			if _, _, err := get(t, h.client(&mac, nil), h.url("/")); err == nil {
+				t.Errorf("%s: connected", name)
+			}
+		}
+		if served.Load() != 0 || h.registered() != 0 {
+			t.Fatalf("%d requests served, %d registered", served.Load(), h.registered())
+		}
+		h.api.setWhois(nil)
+		if _, body, err := get(t, h.client(&mac, nil), h.url("/")); err != nil || !strings.HasPrefix(body, "ok macbook") {
+			t.Fatalf("good whois: %v %q", err, body)
+		}
+	})
 }
 
 // recordingListen records every address bound.
@@ -537,14 +557,12 @@ func TestReconcile(t *testing.T) {
 
 	// The address moves; wildcards in the status are never bound.
 	h.api.set(tailscale.Running, "127.0.0.2", "0.0.0.0", "::")
-	waitFor(t, "the move", 3*time.Second, func() bool { return strings.HasPrefix(h.addr(), "127.0.0.2:") })
+	waitFor(t, "the move", func() bool { return strings.HasPrefix(h.addr(), "127.0.0.2:") })
 	if h.s.HostOK(first) {
 		t.Fatal("old address still accepted as Host")
 	}
-	if err := drainErr(sse, 2*time.Second); err == nil || err == io.EOF {
-		t.Fatalf("stream on a vanished address: %v", err)
-	}
-	waitFor(t, "connections closed", time.Second, func() bool { return h.registered() == 0 })
+	cut(t, sse, "on a vanished address")
+	waitFor(t, "connections closed", func() bool { return h.registered() == 0 })
 	if _, _, err := get(t, h.client(&mac, nil), "https://"+first+"/"); err == nil {
 		t.Fatal("old address still answers")
 	}
@@ -556,13 +574,13 @@ func TestReconcile(t *testing.T) {
 	sse = open(t, h.client(&mac, nil), h.url("/sse"))
 	h.api.set("Stopped")
 	h.waitListening(false)
-	if err := drainErr(sse, 2*time.Second); err == nil || err == io.EOF {
-		t.Fatalf("stream with tailscale stopped: %v", err)
-	}
+	cut(t, sse, "with tailscale stopped")
 	h.api.mu.Lock()
 	h.api.statusErr = errors.New("no tailscaled")
 	h.api.mu.Unlock()
-	time.Sleep(150 * time.Millisecond)
+	// The second ask from here comes after a whole reconcile without it.
+	asked := h.api.statusN.Load()
+	waitFor(t, "two more reconciles", func() bool { return h.api.statusN.Load() >= asked+2 })
 	if h.addr() != "" {
 		t.Fatal("listening without tailscaled")
 	}
@@ -705,7 +723,7 @@ func startBlocked(t *testing.T, h *harness, b *blockHandler, mac Identity) {
 	mu.Lock()
 	nc.Close()
 	mu.Unlock()
-	waitFor(t, "the server's serve loop to end", 3*time.Second, func() bool {
+	waitFor(t, "the server's serve loop to end", func() bool {
 		h.s.mu.Lock()
 		defer h.s.mu.Unlock()
 		for c := range h.s.conns {
@@ -722,25 +740,22 @@ func startBlocked(t *testing.T, h *harness, b *blockHandler, mac Identity) {
 // runs. The reload waits for it.
 func TestRemoveWaitsForClosedConnections(t *testing.T) {
 	b := newBlockHandler()
-	h := newHarness(t, b.build, func(s *Server) { s.closeWait = 3 * time.Second })
+	h := newHarness(t, b.build, func(s *Server) { s.closeWait = hang })
 	mac := newIdentity(t)
 	h.pair("macbook", clientNode, mac)
 	startBlocked(t, h, b, mac)
 
 	done := make(chan error, 1)
 	go func() { done <- h.unpair("macbook") }()
-	select {
-	case err := <-done:
-		t.Fatalf("reload answered (%v) while a handler of the removed peer still ran", err)
-	case <-time.After(300 * time.Millisecond):
-	}
+	// The removed peer's handler is still running.
+	testpark.Wait(t, done, "peer.(*Server).awaitFinished(", "[select")
 	close(b.release)
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(2 * hang):
 		t.Fatal("reload never answered")
 	}
 	select {
@@ -771,6 +786,7 @@ func TestReloadAfterTimeoutWaitsAgain(t *testing.T) {
 	if err := h.s.Reload(f.Generation, f.Hash); err == nil {
 		t.Fatal("second reload acknowledged with the handler still running")
 	}
+	h.s.closeWait = hang
 	close(b.release)
 	<-b.exited
 	if err := h.s.Reload(f.Generation, f.Hash); err != nil {
@@ -796,9 +812,11 @@ func TestLeaseFromWhois(t *testing.T) {
 	mac := newIdentity(t)
 	h.pair("macbook", clientNode, mac)
 	var failing atomic.Bool
+	var refused atomic.Int32
 	var whoisAt atomic.Int64 // the awake clock at the last good whois
 	h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
 		if failing.Load() {
+			refused.Add(1)
 			return tailscale.WhoIs{}, errors.New("tailscaled away")
 		}
 		whoisAt.Store(clk.mono.Load())
@@ -817,10 +835,10 @@ func TestLeaseFromWhois(t *testing.T) {
 	}()
 	at := func(d time.Duration) { clk.awake(time.Duration(whoisAt.Load()) + d - time.Duration(clk.mono.Load())) }
 	at(lease - 10*time.Millisecond) // the sweep tries to renew, and can't
-	select {
-	case err := <-ended:
-		t.Fatalf("closed before the lease ran out: %v", err)
-	case <-time.After(200 * time.Millisecond):
+	// The next sweep starts once the one that asked is done with the answer.
+	waitFor(t, "a renewal that got no answer, and the next", func() bool { return refused.Load() >= 2 })
+	if n := h.live(); n != 1 {
+		t.Fatalf("%d connections live before the lease ran out, want 1", n)
 	}
 	at(lease + 10*time.Millisecond) // a lease from registration would have 290ms left
 	select {
@@ -828,7 +846,7 @@ func TestLeaseFromWhois(t *testing.T) {
 		if err == io.EOF {
 			t.Fatalf("stream after the lease: %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(hang):
 		t.Fatal("still open after the lease from the whois ran out")
 	}
 }
