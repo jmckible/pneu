@@ -3,8 +3,9 @@ package attention
 import (
 	"context"
 	"os"
+	"runtime"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -399,16 +400,34 @@ func TestArrivalQuietFull(t *testing.T) {
 	}
 }
 
-// S3: Quiet is on the tag path, and never waits on the verdict store.
+// S3: Quiet is on the tag path, and never waits on the verdict store: with
+// the store's mutex held throughout, it is back with no time passed on a
+// bubble's clock. A Quiet that took the mutex outright would stop that
+// clock and never return, so a goroutine outside looks for one parked
+// there, and lets it go.
 func TestArrivalQuietNoWait(t *testing.T) {
 	f := newFixture(t)
 	e := f.engine(Options{})
 	a := e.accts["personal"]
-	// Held throughout: only a Quiet that takes the mutex outright, which no
-	// clock can end, is let go, by a real 20 seconds.
 	a.mu.Lock()
-	var stuck atomic.Bool
-	letGo := time.AfterFunc(20*time.Second, func() { stuck.Store(true); a.mu.Unlock() })
+	unlock := sync.OnceFunc(a.mu.Unlock)
+	defer unlock()
+	back, looked := make(chan struct{}), make(chan bool)
+	go func() {
+		for {
+			select {
+			case <-back:
+				looked <- false
+				return
+			case <-time.After(time.Millisecond):
+			}
+			if quietParked() {
+				unlock()
+				looked <- true
+				return
+			}
+		}
+	}()
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		e.Quiet("personal", []string{"n1@x"})
@@ -416,12 +435,23 @@ func TestArrivalQuietNoWait(t *testing.T) {
 			t.Errorf("Quiet waited %v on the bubble's clock", d)
 		}
 	})
-	if letGo.Stop() {
-		a.mu.Unlock()
+	close(back)
+	if <-looked {
+		t.Error("Quiet waited on a mutex, with the store's held")
 	}
-	if stuck.Load() {
-		t.Error("Quiet waited on the store's mutex")
+}
+
+// quietParked says whether a goroutine is parked on a mutex in Quiet, whose
+// own, the quiet list's, nothing else takes here.
+func quietParked() bool {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		if head, trace, _ := strings.Cut(g, "\n"); strings.Contains(head, "[sync.Mutex.Lock") && strings.Contains(trace, ".(*Engine).Quiet(") {
+			return true
+		}
 	}
+	return false
 }
 
 // R6, S2: before a commit that records an arrival, notmuch is asked
