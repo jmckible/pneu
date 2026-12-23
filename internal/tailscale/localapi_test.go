@@ -58,7 +58,6 @@ func fakeTailscaled(t *testing.T, h http.HandlerFunc) string {
 
 func TestLocal(t *testing.T) {
 	var gotHost, gotSec string
-	stalled := make(chan struct{})
 	path := fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) {
 		gotHost, gotSec = r.Host, r.Header.Get("Sec-Tailscale")
 		if r.Host != "local-tailscaled.sock" {
@@ -80,8 +79,7 @@ func TestLocal(t *testing.T) {
 			case "100.64.0.9:1":
 				http.Error(w, "no match for IP:port", http.StatusNotFound)
 			case "100.64.0.10:1":
-				close(stalled)
-				<-r.Context().Done()
+				<-r.Context().Done() // never answers
 			default:
 				t.Errorf("whois addr %q", r.URL.Query().Get("addr"))
 			}
@@ -117,16 +115,28 @@ func TestLocal(t *testing.T) {
 	if _, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.9:1")); !errors.Is(err, ErrNoMatch) {
 		t.Fatalf("unknown address: %v", err)
 	}
-	// A tailscaled that never answers is given up on at CallTimeout.
+	// A tailscaled that never answers is given up on at CallTimeout: the
+	// call asks for that bound, and what the constructor bounds calls with
+	// ends it, here a tenth of a second in.
+	bounded := l.within
 	var bound time.Duration
 	l.within = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 		bound = d
-		ctx, cancel := context.WithCancel(ctx)
-		go func() { <-stalled; cancel() }()
-		return ctx, cancel
+		return bounded(ctx, 100*time.Millisecond)
 	}
-	if _, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.10:1")); !errors.Is(err, context.Canceled) || bound != CallTimeout {
-		t.Fatalf("stalled whois: %v, bounded at %v", err, bound)
+	gaveUp := make(chan error, 1)
+	go func() {
+		_, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.10:1"))
+		gaveUp <- err
+	}()
+	select {
+	case err := <-gaveUp:
+		if !errors.Is(err, context.DeadlineExceeded) || bound != 2*time.Second {
+			t.Fatalf("stalled whois: %v, bounded at %v", err, bound)
+		}
+	case <-time.After(CallTimeout):
+		// The next bound there is, were the one it was given ignored.
+		t.Fatal("stalled whois: still waiting at CallTimeout")
 	}
 }
 
