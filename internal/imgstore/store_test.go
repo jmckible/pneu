@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmckible/pneu/internal/cputest"
 	"github.com/jmckible/pneu/internal/imgproxy"
 )
 
@@ -239,16 +240,26 @@ func TestOccurs(t *testing.T) {
 	per := "https://a.example/"
 	long := strings.Repeat(per, 100)
 	text := strings.Repeat(per, 200000)
-	start := time.Now()
-	if occurs(text, long) {
-		t.Error("an occurrence with no delimiter")
-	}
-	if !occurs(text+`"`+long+`"`, long) {
-		t.Error("the final occurrence, quoted, missed")
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("periodic text took %v", d)
-	}
+	late := strings.Repeat("a", 1800) + "b" // every start in a run of a's fails only at its end
+	cputest.Within(t, 2*time.Second, func() {
+		for _, c := range []struct {
+			text, u string
+			want    bool
+		}{
+			{text, long, false}, // no delimiter
+			{text + `"` + long + `"`, long, true},
+			{strings.Repeat("a", 1<<20) + late, late, false},
+		} {
+			ok, steps := occursSteps(c.text, c.u)
+			if ok != c.want {
+				t.Errorf("periodic text: %v, want %v", ok, c.want)
+			}
+			// Each step takes a byte or gives back a match of one.
+			if most := 2 * (len(c.text) + len(c.u)); steps > most {
+				t.Errorf("periodic text: %d steps, want at most %d", steps, most)
+			}
+		}
+	})
 }
 
 // The Load path's occurrence: as written or with entities decoded once,

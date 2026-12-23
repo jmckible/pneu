@@ -21,12 +21,21 @@ func decodeOnce(content string) string {
 // the sender could have written as an image. Linear in len(text)+len(u),
 // however the two overlap (KMP), so a message can't make it quadratic.
 func occurs(text, u string) bool {
+	ok, _ := occursSteps(text, u)
+	return ok
+}
+
+// occursSteps is occurs, and how many times its loops went round: a
+// count, so a test needn't time them.
+func occursSteps(text, u string) (ok bool, steps int) {
 	if u == "" || !strings.Contains(text, u) {
-		return false
+		return false, 0
 	}
 	fail := make([]int, len(u))
 	for i, k := 1, 0; i < len(u); i++ {
+		steps++
 		for k > 0 && u[i] != u[k] {
+			steps++
 			k = fail[k-1]
 		}
 		if u[i] == u[k] {
@@ -35,7 +44,9 @@ func occurs(text, u string) bool {
 		fail[i] = k
 	}
 	for i, k := 0, 0; i < len(text); i++ {
+		steps++
 		for k > 0 && text[i] != u[k] {
+			steps++
 			k = fail[k-1]
 		}
 		if text[i] == u[k] {
@@ -44,12 +55,12 @@ func occurs(text, u string) bool {
 		if k == len(u) {
 			at, end := i+1-len(u), i+1
 			if (at == 0 || opens(text[at-1])) && (end == len(text) || closes(text[end])) {
-				return true
+				return true, steps
 			}
 			k = fail[k-1]
 		}
 	}
-	return false
+	return false, steps
 }
 
 func space(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' }
