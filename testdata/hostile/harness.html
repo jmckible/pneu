@@ -1806,7 +1806,7 @@ body { margin: 0; font: 13px monospace; }
         const tags = () => W.__fetches.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
         const rows = () => [...D.querySelectorAll('main.list li.row:not(.leaving):not(.removing)')].map((li) => li.dataset.thread);
         if (layout === 'split') {
-          for (let i = 0; i < 60 && rows().length < 2; i++) await sleep(50);
+          await waitFor(() => rows().length >= 2);
           if (rows().length < 2) throw new Error('the list pane: ' + rows().join());
         }
         await fn({ W, D, press, tags, rows, fails });
@@ -1816,13 +1816,14 @@ body { margin: 0; font: 13px monospace; }
       results.push({ id: 'page-triage-' + id, pass: fails.length === 0, fails });
     };
     const status = (D) => (D.getElementById('status') || {}).textContent || '';
+    const stored = (W) => { try { return JSON.parse(W.sessionStorage.getItem('pneu:undo') || '[]'); } catch (e) { return null; } };
 
     // Typed in the thread pane: the pane's messages. Typed in the list:
     // the row's whole thread as it was rendered.
     for (const [key, action] of [['a', 'archive'], ['t', 'trash'], ['!', 'spam']]) {
       await run('split-pane-' + action, 'split', stale, async ({ D, press, tags, fails }) => {
         press(D.querySelector('main.thread'), key);
-        await sleep(1500);
+        await watch(fails, 'POST /tag', () => tags().length, 1500);
         const t = tags();
         if (t.length !== 1 || t[0].get('action') !== action || t[0].get('ids') !== pane || t[0].has('thread')) {
           fails.push(key + ' in the pane posted ' + t.map(String).join(' | '));
@@ -1833,7 +1834,7 @@ body { margin: 0; font: 13px monospace; }
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
       press(D.body, 'a');
-      await sleep(1500);
+      await watch(fails, 'POST /tag', () => tags().length, 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('ids') !== 'h1%40hostile.test h9%40hostile.test') fails.push('a in the list posted ' + t.map(String).join(' | '));
     });
@@ -1856,7 +1857,7 @@ body { margin: 0; font: 13px monospace; }
         const sel = D.querySelector('main.list li.row.selected');
         if (!sel || sel.dataset.thread !== '00000000000000a2') throw new Error('j selected ' + (sel && sel.dataset.thread));
         press(D.body, key);
-        await sleep(1200);
+        await watch(fails, 'refusal on the status line', () => status(D).includes(says), 1200);
         if (tags().length) fails.push(key + ' posted ' + tags().map((b) => b.get('ids').split(' ').length + ' ids').join());
         if (!rows().includes('00000000000000a2')) fails.push('the row was taken out');
         if (!status(D).includes(says)) fails.push('status: ' + status(D));
@@ -1867,7 +1868,7 @@ body { margin: 0; font: 13px monospace; }
     if (bigThread === pageHTML) throw new Error('triage: could not grow the thread page');
     await run('thread-5001', 'narrow', listHTML, async ({ D, press, tags, fails }) => {
       press(D.querySelector('main.thread'), 'a');
-      await sleep(1200);
+      await watch(fails, 'refusal on the status line', () => status(D).includes('5,000 is the most'), 1200);
       if (tags().length) fails.push('a on a 5,001-message thread posted');
       if (!status(D).includes('5,000 is the most')) fails.push('status: ' + status(D));
     }, { thread: bigThread });
@@ -1885,13 +1886,13 @@ body { margin: 0; font: 13px monospace; }
       const before = lists();
       W.__serverGen = 7; // the server's pages show whatever landed
       press(D.body, 'a');
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'word of the uncertain write', () => status(D) === 'Archive may have partly applied; the list is refreshed.', 1500);
       if (tags().length !== 1) fails.push('posts after an uncertain answer: ' + tags().length);
       if (lists() === before) fails.push('the list was not fetched again after an uncertain write');
       if (status(D) !== 'Archive may have partly applied; the list is refreshed.') fails.push('status: ' + status(D));
       press(D.body, 'z');
-      await sleep(1500);
+      await watch(fails, 'answer to z', () => status(D).includes('Nothing to undo'), 1500);
       if (tags().some((b) => b.get('action') === 'undo')) fails.push('z posted an undo for an uncertain write');
       if (!status(D).includes('Nothing to undo')) fails.push('z said: ' + status(D));
     }, { options: { answers: { '/tag': [{ status: 500, body: uncertain }] } } });
@@ -1905,15 +1906,15 @@ body { margin: 0; font: 13px monospace; }
       press(D.body, 'j');
       await sleep(300);
       press(D.body, 'a');
-      await sleep(1500);
+      await until(fails, 'archive answered', () => !rows().includes('00000000000000a2') && (stored(W) || []).length, 1500);
       if (rows().includes('00000000000000a2')) throw new Error('a left the row');
       // Trashed elsewhere since: the server's Inbox doesn't have it.
       W.__pages = Object.assign({}, W.__pages, { '/': listHTML.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML });
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
       const before = lists();
       press(D.body, 'z');
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'word of the spent undo', () => status(D) === 'Nothing left to undo there: that mail has changed since.', 1500);
       const undo = tags().find((b) => b.get('action') === 'undo');
       if (!undo || undo.get('id') !== 'ef56') fails.push('z posted ' + (undo && undo.toString()));
       if (status(D) !== 'Nothing left to undo there: that mail has changed since.') fails.push('status: ' + status(D));
@@ -1935,7 +1936,7 @@ body { margin: 0; font: 13px monospace; }
       const root = () => D.querySelector('main.thread');
       const gated = () => !!(W.__gates && W.__gates.slow);
       press(root(), 's'); // held at the server
-      for (const end = performance.now() + 3000; performance.now() < end && !gated();) await sleep(50);
+      await waitFor(() => gated());
       if (!gated()) throw new Error('s posted nothing');
       press(root(), 's');
       // Another window wrote the thread; its page now lists a reply.
@@ -1943,10 +1944,10 @@ body { margin: 0; font: 13px monospace; }
       W.__serverGen = 5;
       W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 5, threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
       const patched = () => /h4%40/.test(root() && root().dataset.msgids || '');
-      for (const end = performance.now() + 5000; performance.now() < end && !patched();) await sleep(50);
+      await waitFor(() => patched());
       if (!patched()) throw new Error('the refetch did not patch data-msgids: ' + root().dataset.msgids);
       W.__gates.slow();
-      for (const end = performance.now() + 5000; performance.now() < end && tags().length < 2;) await sleep(50);
+      await waitFor(() => tags().length >= 2);
       const t = tags();
       if (t.length !== 2 || t[1].get('action') !== 'unstar' || t[1].get('ids') !== pane) fails.push('s s posted ' + t.map(String).join(' | '));
     }, { options: { answers: { '/tag': [{ body: starOK, gate: 'slow' }, { body: unstarOK }] } } });
@@ -1958,8 +1959,8 @@ body { margin: 0; font: 13px monospace; }
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
       const before = lists();
       press(D.querySelector('main.thread'), 'a');
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'row the server still lists', () => rows().includes('00000000000000a1'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('ids') !== pane) fails.push('a posted ' + t.map(String).join(' | '));
       if (lists() === before) fails.push('the list was not fetched again');
@@ -1973,14 +1974,14 @@ body { margin: 0; font: 13px monospace; }
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
       let before = lists();
       press(D.querySelector('main.thread'), 'a');
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'row the server still lists', () => rows().includes('00000000000000a1') && (stored(W) || []).length, 1500);
       const a1 = () => rows().filter((t) => t === '00000000000000a1').length;
       if (a1() !== 1) throw new Error('the refetch should list a1 once: ' + rows().join());
       before = lists();
       press(D.querySelector('main.thread') || D.body, 'z');
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'undo answered, its row listed', () => tags().some((b) => b.get('action') === 'undo') && rows().includes('00000000000000a1'), 1500);
       if (!tags().some((b) => b.get('action') === 'undo')) fails.push('z posted no undo');
       if (a1() !== 1) fails.push('rows after z: ' + rows().join());
       if (lists() === before) fails.push('the list was not fetched again after z');
@@ -1999,8 +2000,8 @@ body { margin: 0; font: 13px monospace; }
       const before = lists();
       W.__pages = { '/': flaggedStale, srcdoc: flaggedPane, '/t/personal/00000000000000a1': flaggedPane };
       press(D.querySelector('main.thread'), 's');
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'unstar answered, its row starred', () => tags().length && row() && row().classList.contains('flagged'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'unstar' || t[0].get('ids') !== pane) fails.push('s posted ' + t.map(String).join(' | '));
       if (lists() === before) fails.push('the list was not fetched again');
@@ -2016,7 +2017,7 @@ body { margin: 0; font: 13px monospace; }
       press(D.body, 'j');
       await sleep(300);
       press(D.body, 't');
-      await sleep(1500);
+      await watch(fails, 'trash posted, its row gone', () => tags().length && !rows().includes('00000000000000a2'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'trash' || t[0].get('ids') !== 'h3%40hostile.test') fails.push('t posted ' + t.map(String).join(' | '));
       if (rows().includes('00000000000000a2')) fails.push('the row stayed on Spam');
@@ -2037,8 +2038,8 @@ body { margin: 0; font: 13px monospace; }
       W.__pages = Object.assign({}, W.__pages, { '/': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), '/starred': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML });
       press(D.body, 's');
       // Bounded by the clock: under virtual time a sleep here may run long.
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'unstar posted, its row gone', () => tags().length && !rows().includes('00000000000000a2'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'unstar' || t[0].get('ids') !== 'h3%40hostile.test') fails.push('s posted ' + t.map(String).join(' | '));
       if (lists() === before) fails.push('Starred was not fetched again after the unstar');
@@ -2046,7 +2047,7 @@ body { margin: 0; font: 13px monospace; }
     }, { options: { answers: { '/tag': [{ body: unstar }] } } });
 
     const gate = async (W, g) => {
-      for (const end = performance.now() + 5000; performance.now() < end && !(W.__gates && W.__gates[g]);) await sleep(50);
+      await waitFor(() => W.__gates && W.__gates[g]);
       if (!W.__gates || !W.__gates[g]) throw new Error('nothing held at ' + g + ': ' + (W.document.getElementById('status') || {}).textContent);
     };
     const rowOf = (html, thread) => html.match(new RegExp('<li [^>]*data-thread="' + thread + '"[\\s\\S]*?</li>\\n'))[0];
@@ -2069,10 +2070,10 @@ body { margin: 0; font: 13px monospace; }
       await gate(W, 'f');
       if (rows().includes('00000000000000a2')) throw new Error('a left the row');
       press(D.body, '>');
-      for (const end = performance.now() + 5000; performance.now() < end && rows().join() !== '00000000000000a5';) await sleep(50);
+      await waitFor(() => rows().join() === '00000000000000a5');
       if (rows().join() !== '00000000000000a5') throw new Error('> paged to ' + rows().join());
       W.__gates.f();
-      await sleep(3000);
+      await watch(fails, 'word of the failure', () => status(D).includes('Archive failed'), 3000);
       if (rows().join() !== '00000000000000a5') fails.push('page 2 after the failure: ' + rows().join());
       if (!status(D).includes('Archive failed')) fails.push('status: ' + status(D));
     }, { options: { answers: { '/tag': [{ status: 500, body: refused, gate: 'f' }] } } });
@@ -2088,7 +2089,6 @@ body { margin: 0; font: 13px monospace; }
     const sweptP = Object.assign({}, ok, { id: 'aa01', ids: pane.split(' ') });
     const sweptW = Object.assign({}, ok, { id: 'bb02', account: 'work', ids: ['h3%40hostile.test'], gen: 8 });
     const undoneP = { ok: true, action: 'undo', undid: 'archive', id: 'aa01', account: 'personal', ids: pane.split(' '), changes: ['+inbox'], epoch, gen: 9 };
-    const stored = (W) => { try { return JSON.parse(W.sessionStorage.getItem('pneu:undo') || '[]'); } catch (e) { return null; } };
     const parts = (st) => (st || []).map((e) => (e.sweep || []).map((p) => p.account + ':' + p.id).join('+')).join();
     const held = (W, D) => D.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'A', code: 'KeyA', shiftKey: true, repeat: true, bubbles: true, cancelable: true }));
     // One POST an account, the second only once the first has answered,
@@ -2104,7 +2104,7 @@ body { margin: 0; font: 13px monospace; }
       held(W, D);
       press(D.body, 'a');
       press(D.body, 'z');
-      await sleep(1200);
+      await watch(fails, 'word of the sweep', () => status(D).includes('Archiving all'), 1200);
       let t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('account') !== 'personal' || t[0].get('ids') !== pane || t[0].has('thread')) {
         fails.push('before the first answered: ' + t.map(String).join(' | '));
@@ -2118,7 +2118,7 @@ body { margin: 0; font: 13px monospace; }
       press(D.body, 'A');
       await sleep(600);
       W.__gates.w();
-      await sleep(1500);
+      await watch(fails, 'end of the sweep', () => status(D).includes('Archived 2 threads') && parts(stored(W)) === 'personal:aa01+work:bb02', 1500);
       t = tags();
       if (t.length !== 2 || t[1].get('action') !== 'archive' || t[1].get('account') !== 'work' || t[1].get('ids') !== 'h3%40hostile.test' || t[1].has('thread')) {
         fails.push('posted ' + t.map(String).join(' | '));
@@ -2147,11 +2147,11 @@ body { margin: 0; font: 13px monospace; }
       // The line, read as it is drawn: the frame's clock may run past its
       // time in any wait.
       const st = D.getElementById('status');
-      for (const end = performance.now() + 5000; performance.now() < end && !/not archived/.test(st.textContent);) await sleep(20);
+      await waitFor(() => /not archived/.test(st.textContent));
       const btn = st.querySelector('button.undo');
       if (!btn || st.firstChild !== btn || !st.classList.contains('wrap') || W.getComputedStyle(st).whiteSpace !== 'normal') fails.push('the line: ' + st.className + ', first ' + (st.firstChild && st.firstChild.nodeName));
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'list fetched again', () => rows().join() === '00000000000000a2', 1500);
       const said = status(D);
       if (!said.includes('Archived 1 thread in personal · not archived in work: notmuch failed')) fails.push('status: ' + said);
       if (lists() === before) fails.push('the list was not fetched again');
@@ -2162,7 +2162,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(1200);
       if (tags().length !== 2) fails.push('a held A swept again: ' + tags().map(String).join(' | '));
       press(D.body, 'z');
-      await sleep(1500);
+      await watch(fails, 'undo answered', () => status(D).includes('Undid archive all') && !(stored(W) || []).length, 1500);
       const undos = tags().filter((b) => b.get('action') === 'undo');
       if (undos.length !== 1 || undos[0].get('id') !== 'aa01') fails.push('z undid ' + undos.map(String).join(' | '));
       if (tags().length !== 3) fails.push('posted ' + tags().map(String).join(' | '));
@@ -2178,7 +2178,7 @@ body { margin: 0; font: 13px monospace; }
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
       press(D.body, 'A');
-      await sleep(1200);
+      await watch(fails, 'refusal on the status line', () => status(D).includes('5,001 in personal'), 1200);
       if (tags().length) fails.push('A posted ' + tags().length);
       if (!status(D).includes('5,001 in personal, and 5,000 an account is the most. Archive in smaller pieces.')) fails.push('status: ' + status(D));
       if (rows().length !== 2) fails.push('rows: ' + rows().join());
@@ -2215,6 +2215,7 @@ body { margin: 0; font: 13px monospace; }
       } : {}, bodies), opts(extra));
       try {
         if (P.error) throw new Error(P.error);
+        watchArming(P.W);
         const { W, D } = P;
         const key = (target, k, type, more) => {
           const code = /^\d$/.test(k) ? 'Digit' + k : k.length === 1 ? 'Key' + k.toUpperCase() : k;
@@ -2223,14 +2224,17 @@ body { margin: 0; font: 13px monospace; }
         const press = (target, k) => { key(target, k, 'keydown'); key(target, k, 'keyup'); };
         const dlg = () => D.getElementById('attn');
         const posts = (u) => W.__fetches.filter((f) => f.url === u && f.method === 'POST');
-        // m, then wait for the chooser to arm (drawn, m up). The frame's
-        // timers run about once a second here, and arming takes two frames.
-        const open = async (target) => {
+        // m, then wait for the chooser to arm (drawn, m up) with its
+        // preview read, or, for a check that holds the preview (held),
+        // while it is being read.
+        const armed = () => !!(dlg() && dlg().open && chooserArmed(W));
+        const ready = () => armed() && !dlg().querySelector('.reading');
+        const open = async (target, held) => {
           press(target || D.querySelector('main.thread'), 'm');
-          await sleep(2500);
+          await until(fails, 'armed chooser', held ? armed : ready, 2500);
           if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
         };
-        await fn({ W, D, P, key, press, dlg, posts, open, fails, skips });
+        await fn({ W, D, P, key, press, dlg, armed, ready, posts, open, fails, skips });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
       P.frame.remove();
@@ -2244,13 +2248,13 @@ body { margin: 0; font: 13px monospace; }
     else await run('frame-sender', 'narrow', {}, async ({ W, D, press, dlg, open, fails }) => {
       const pane = D.querySelector('main.thread');
       press(pane, 'p');
-      await sleep(1200);
+      await waitFor(() => pane.querySelector('article.message.selected[data-msgid="h1@hostile.test"]'));
       const sel = pane.querySelector('article.message.selected');
       if (!sel || sel.dataset.msgid !== 'h1@hostile.test') throw new Error('p left the cursor on ' + (sel && sel.dataset.msgid));
       const fr = D.querySelector('article.message[data-msgid="h2@hostile.test"] iframe.mail');
       await open(fr.contentDocument.body);
       press(dlg(), 's');
-      await sleep(1200);
+      await watch(fails, "preview's words", () => dlg() && dlg().textContent.includes('mail from notifications@github.com'), 1200);
       const got = W.__fetches.filter((f) => f.url.startsWith('/attention/personal/')).map((f) => f.url);
       if (got.join() !== '/attention/personal/h2%40hostile.test') fails.push('previewed ' + JSON.stringify(got));
       const text = dlg() ? dlg().textContent : '';
@@ -2293,7 +2297,7 @@ body { margin: 0; font: 13px monospace; }
       const on = d.querySelector('.scope button.on');
       if (!on || on.textContent !== 'This sender, always') fails.push('the scope starts at ' + (on && on.textContent));
       press(d, '3');
-      await sleep(1200);
+      await watch(fails, 'rule answered', () => posts('/attention/rule').length && D.getElementById('status').textContent.startsWith('Mail from this sender'), 1200);
       const r = posts('/attention/rule');
       const body = r[0] && new URLSearchParams(r[0].body);
       if (r.length !== 1 || body.get('token') !== 'd'.repeat(32) || body.get('level') !== 'later' || [...body.keys()].length !== 2) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
@@ -2309,11 +2313,11 @@ body { margin: 0; font: 13px monospace; }
     // domain carrying a right-to-left override is named once in the
     // verification line, drawn whole with its control as an escape, and
     // "(verified)" is the page's text after it.
-    await run('long-binding', 'narrow', { answers: { '/attention/rule': [{ body: ruled }] } }, async ({ W, D, P, dlg, posts, press, fails, skips }) => {
+    await run('long-binding', 'narrow', { answers: { '/attention/rule': [{ body: ruled }] } }, async ({ W, D, P, dlg, ready, posts, press, fails, skips }) => {
       P.frame.style.height = '320px';
       await sleep(600);
       press(D.querySelector('main.thread'), 'm');
-      await sleep(2500);
+      await until(fails, 'armed chooser', ready, 2500);
       const d = dlg();
       if (!d || !d.open) throw new Error('m opened no chooser');
       const signedLine = d.querySelector('.binding .signed');
@@ -2339,7 +2343,7 @@ body { margin: 0; font: 13px monospace; }
         }
       }
       press(d, '3');
-      await sleep(1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
       const r = posts('/attention/rule');
       if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'f'.repeat(32)) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
     }, longPv);
@@ -2349,8 +2353,8 @@ body { margin: 0; font: 13px monospace; }
     // thread, and 3 then sets it; the preview landing after leaves the
     // thread the user picked.
     const gated = (g) => ({ '/attention/personal/h1%40hostile.test': [{ body: signed, gate: g }], '/attention/personal/h2%40hostile.test': [{ body: signed, gate: g }] });
-    await run('slow-preview', 'narrow', { answers: Object.assign({ '/attention': [{ body: set }] }, gated('pv')) }, async ({ W, D, dlg, posts, open, press, fails }) => {
-      await open();
+    await run('slow-preview', 'narrow', { answers: Object.assign({ '/attention': [{ body: set }] }, gated('pv')) }, async ({ W, D, dlg, armed, ready, posts, open, press, fails }) => {
+      await open(undefined, true);
       if (!dlg().querySelector('.reading')) fails.push('no word that the sender is being read');
       if (dlg().querySelector('.binding')) fails.push('a binding drawn before the preview');
       press(dlg(), '3');
@@ -2358,16 +2362,16 @@ body { margin: 0; font: 13px monospace; }
       if (!dlg()) throw new Error('3 closed the chooser before the preview');
       if (posts('/attention').length || posts('/attention/rule').length) fails.push('3 wrote before the preview or a pick');
       press(dlg(), 's');
-      await sleep(1200);
+      await until(fails, 'thread scope armed', () => armed() && (dlg().querySelector('.scope button.on') || {}).textContent === 'Just this thread', 1200);
       const on = dlg().querySelector('.scope button.on');
       if (!on || on.textContent !== 'Just this thread') fails.push('s picked ' + (on && on.textContent));
       W.__gates.pv();
-      await sleep(1200);
+      await watch(fails, 'binding, armed', () => ready() && dlg().querySelector('.binding'), 1200);
       const still = dlg() && dlg().querySelector('.scope button.on');
       if (!still || still.textContent !== 'Just this thread') fails.push('the preview moved the scope to ' + (still && still.textContent));
       if (!dlg().querySelector('.binding')) fails.push('the binding not drawn once read');
       press(dlg(), '3');
-      await sleep(1200);
+      await watch(fails, 'thread answered', () => posts('/attention').length && D.getElementById('status').textContent.startsWith('This thread goes to'), 1200);
       if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length + ', rule ×' + posts('/attention/rule').length);
       const status = D.getElementById('status').textContent;
       if (!status.startsWith('This thread goes to the Later list')) fails.push('status: ' + status);
@@ -2381,7 +2385,7 @@ body { margin: 0; font: 13px monospace; }
       if (scopes.join() !== 'Just this thread') fails.push('scopes: ' + scopes.join());
       if (!dlg().textContent.includes('Couldn’t read the sender')) fails.push('the failure unsaid: ' + dlg().textContent);
       press(dlg(), '3');
-      await sleep(1200);
+      await watch(fails, 'POST /attention', () => posts('/attention').length, 1200);
       if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length);
     }, null);
 
@@ -2394,14 +2398,14 @@ body { margin: 0; font: 13px monospace; }
     const held = (answers) => ({ frames: false, heldFrames: true, answers });
     const twoFrames = async (W) => { W.__frame(); await sleep(50); W.__frame(); await sleep(50); };
     await run('arming', 'narrow', held(Object.assign({ '/attention': [{ body: set }], '/attention/rule': [{ body: ruled }] }, gated('pv'))),
-      async ({ W, D, dlg, posts, press, fails }) => {
+      async ({ W, D, dlg, armed, posts, press, fails }) => {
         const writes = () => posts('/attention').length + posts('/attention/rule').length;
         const level = () => dlg().querySelector('button[data-k="level-later"]');
         const clickWith = (el, detail) => el.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail, button: 0 }));
         const pointer = (type, el) => el.dispatchEvent(new W.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 3, pointerType: 'mouse',
           isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
         press(D.querySelector('main.thread'), 'm');
-        await sleep(1200);
+        await until(fails, 'open chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.pv, 1200);
         if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
         // Before the preview, unarmed and then armed.
         press(dlg(), '3');
@@ -2414,7 +2418,7 @@ body { margin: 0; font: 13px monospace; }
         if (writes()) fails.push('a level before the preview wrote ×' + writes());
         // The preview lands: drawn, not armed.
         W.__gates.pv();
-        await sleep(1200);
+        await until(fails, 'binding', () => dlg() && dlg().querySelector('.binding'), 1200);
         if (!dlg() || !dlg().querySelector('.binding')) throw new Error('the binding not drawn once read');
         const on = dlg().querySelector('.scope button.on');
         if (!on || on.textContent !== 'This sender, always') fails.push('the preview drew the scope ' + (on && on.textContent));
@@ -2432,7 +2436,7 @@ body { margin: 0; font: 13px monospace; }
         if (writes()) fails.push('a pointer down before arming acted on its click after ×' + writes());
         if (!dlg()) throw new Error('the chooser closed before it armed');
         press(dlg(), '3');
-        await sleep(1200);
+        await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
         const r = posts('/attention/rule');
         if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'd'.repeat(32) || posts('/attention').length) {
           fails.push('armed, 3 wrote: rule ' + r.map((x) => x.body).join(' | ') + ', thread ×' + posts('/attention').length);
@@ -2445,7 +2449,7 @@ body { margin: 0; font: 13px monospace; }
     await run('arming-thread', 'narrow', held(Object.assign({ '/attention': [{ body: set }], '/attention/rule': [{ body: ruled }] }, gated('pv'))),
       async ({ W, D, dlg, posts, press, fails }) => {
         press(D.querySelector('main.thread'), 'm');
-        await sleep(1200);
+        await until(fails, 'open chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.pv, 1200);
         if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
         await twoFrames(W);
         press(dlg(), 's');
@@ -2455,7 +2459,7 @@ body { margin: 0; font: 13px monospace; }
         if (posts('/attention').length || posts('/attention/rule').length) fails.push('3 wrote before the redraw for s armed');
         await twoFrames(W);
         press(dlg(), '3');
-        await sleep(1200);
+        await watch(fails, 'POST /attention', () => posts('/attention').length, 1200);
         if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length + ', rule ×' + posts('/attention/rule').length);
         const body = posts('/attention')[0] && new URLSearchParams(posts('/attention')[0].body);
         if (!body || body.get('level') !== 'later' || body.has('token')) fails.push('posted ' + (body && body.toString()));
@@ -2477,26 +2481,26 @@ body { margin: 0; font: 13px monospace; }
     async ({ W, D, dlg, posts, press, fails }) => {
       const pane = D.querySelector('main.thread');
       press(pane, 'm');
-      await sleep(1200);
+      await until(fails, 'open chooser', () => dlg() && dlg().open, 1200);
       if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
       await twoFrames(W);
       press(dlg(), 'Escape');
-      await sleep(300);
+      await until(fails, 'closed chooser', () => !dlg(), 300);
       if (dlg()) throw new Error('Escape left the chooser open');
       press(pane, 'm');
-      await sleep(1200);
+      await until(fails, 'second chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.a && W.__gates.b, 1200);
       if (!dlg() || !dlg().open) throw new Error('m opened no second chooser');
       const asked = W.__fetches.filter((f) => f.url.startsWith('/attention/personal/')).map((f) => f.url);
       if (asked.length !== 2 || asked[0] !== asked[1]) throw new Error('previews asked: ' + asked.join());
       W.__gates.b();
-      await sleep(1200);
+      await until(fails, "second open's binding", () => dlg() && dlg().querySelector('.binding'), 1200);
       W.__gates.a();
       await sleep(1200);
       const bind = dlg() && dlg().querySelector('.binding');
       if (!bind || !bind.textContent.includes('second@weekend.example') || bind.textContent.includes('first@')) fails.push('binding: ' + (bind && bind.textContent));
       await twoFrames(W);
       press(dlg(), '3');
-      await sleep(1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
       const r = posts('/attention/rule');
       if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'b'.repeat(32)) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
     }, null);
@@ -2511,7 +2515,7 @@ body { margin: 0; font: 13px monospace; }
         if (dlg()) fails.push('the chooser stayed open on 3');
         for (let i = 0; i < 4; i++) key(D.activeElement || D.body, '3', 'keydown', { repeat: true });
         key(D.activeElement || D.body, '3', 'keyup');
-        await sleep(1200);
+        await watch(fails, 'POST /attention', () => !W.__fetches || posts('/attention').length, 1200);
         if (!W.__fetches) { fails.push('the held 3 navigated the page'); return; }
         if (posts('/attention').length !== 1) fails.push('POST /attention ×' + posts('/attention').length);
         const sent = W.__fetches.filter((f) => f.url.startsWith('/sent'));
@@ -2529,14 +2533,14 @@ body { margin: 0; font: 13px monospace; }
     await run('repaint', 'narrow', {}, async ({ W, D, dlg, open, fails }) => {
       await open();
       W.__es.listeners.theme({ data: '{}' });
-      for (let i = 0; i < 40 && dlg(); i++) await sleep(50);
+      await waitFor(() => !dlg());
       if (dlg()) fails.push('the chooser outlived its frame\'s repaint');
     });
     await run('detached', 'narrow', {}, async ({ D, press, dlg, posts, open, fails }) => {
       await open();
       D.querySelector('main.thread').remove();
       press(dlg(), '3');
-      await sleep(1200);
+      await watch(fails, 'word that nothing changed', () => D.getElementById('status').textContent.includes('no longer open'), 1200);
       if (posts('/attention').length) fails.push('wrote for a thread no longer on the page');
       const status = D.getElementById('status').textContent;
       if (!status.includes('no longer open')) fails.push('status: ' + status);
@@ -2548,11 +2552,12 @@ body { margin: 0; font: 13px monospace; }
     await run('undo-refetch', 'split', { answers: { '/attention': [{ body: set }], '/tag': [{ body: undo }] } }, async ({ W, D, press, dlg, posts, open, fails }) => {
       // A row on its way out (its leaving motion never ends without frames) isn't on the list.
       const rows = () => [...D.querySelectorAll('main.list li.row:not(.leaving):not(.removing)')].map((li) => li.dataset.thread);
-      for (let i = 0; i < 40 && rows().length < 2; i++) await sleep(50);
+      await waitFor(() => rows().length >= 2);
       if (rows().join() !== thread + ',00000000000000a2') throw new Error('the list pane: ' + rows().join());
       await open();
       press(dlg(), '3');
-      await sleep(2500); // the row's leaving runs on the frame's slow timers
+      // The write answered: its undo entry is kept, for z to name.
+      await until(fails, 'correction answered, its row gone', () => !rows().includes(thread) && (W.sessionStorage.getItem('pneu:undo') || '').includes('cd34'), 2500);
       if (rows().includes(thread)) fails.push('the row stayed on Inbox at Later');
       // Archived meanwhile, elsewhere: the server's Inbox no longer has it.
       W.__pages = Object.assign({}, pages, { '/': listHTML.replace(/<li [^>]*data-thread="00000000000000a1"[\s\S]*?<\/li>/, '') });
@@ -2560,12 +2565,12 @@ body { margin: 0; font: 13px monospace; }
       const lists = () => W.__fetches.filter((f) => f.url === '/').length;
       const before = lists();
       press(D.querySelector('main.thread') || D.body, 'z');
-      await sleep(2500);
+      await watch(fails, 'POST of the undo', () => posts('/tag').some((f) => new URLSearchParams(f.body).get('action') === 'undo'), 2500);
       const undid = posts('/tag').find((f) => new URLSearchParams(f.body).get('action') === 'undo');
       if (!undid) throw new Error('z posted no undo');
       if (rows().includes(thread)) fails.push('the undo put the archived row back');
-      for (let i = 0; i < 80 && lists() === before; i++) await sleep(50);
-      await sleep(1200);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'list after the undo', () => rows().join() === '00000000000000a2', 1200);
       if (lists() === before) fails.push('the list was not fetched again after the undo');
       if (rows().join() !== '00000000000000a2') fails.push('the list after the undo: ' + rows().join());
     });
@@ -2579,7 +2584,7 @@ body { margin: 0; font: 13px monospace; }
     if (laterWhy === listHTML || laterYou === laterWhy) throw new Error('attention: could not make Later with a why-line');
     await run('later-why', 'split', { pages: Object.assign({}, pages, { '/': laterWhy }) }, async ({ W, D, press, dlg, posts, open, fails }) => {
       const why = () => { const w = D.querySelector('main.list li.row[data-thread="' + thread + '"] .why'); return w ? w.className + ': ' + w.textContent : ''; };
-      for (let i = 0; i < 60 && !why(); i++) await sleep(50);
+      await waitFor(() => why());
       if (why() !== 'why mine: your rule') throw new Error('the list pane: ' + why());
       D.querySelector('main.thread').dataset.attn = 'later';
       W.__pages = Object.assign({}, pages, { '/': laterYou });
@@ -2587,8 +2592,8 @@ body { margin: 0; font: 13px monospace; }
       const before = lists();
       await open();
       press(dlg(), '3');
-      for (const end = performance.now() + 8000; performance.now() < end && lists() === before;) await sleep(50);
-      await sleep(1500);
+      await waitFor(() => lists() !== before);
+      await watch(fails, 'correction answered, its why-line drawn', () => posts('/attention').length && why() === 'why: you', 1500);
       const p = posts('/attention');
       if (p.length !== 1 || new URLSearchParams(p[0].body).get('level') !== 'later') fails.push('posted ' + p.map((x) => x.body).join(' | '));
       if (lists() === before) fails.push('the list was not fetched again');
@@ -5409,6 +5414,15 @@ body { margin: 0; font: 13px monospace; }
     });
     return results;
   }
+
+  // watchArming keeps each arming a page's chooser makes from here on
+  // (dialog.js Arming), so chooserArmed can say whether the one its last
+  // draw made has armed: nothing the page draws does.
+  function watchArming(W) {
+    const Real = W.Pneu.dialog.Arming;
+    W.Pneu.dialog.Arming = function (init) { return (W.__arming = new Real(init)); };
+  }
+  function chooserArmed(W) { return !!W.__arming && W.__arming.armed(); }
 
   // phonePage loads a phone page into a same-origin frame a phone wide.
   // options.at: the page is the phone's thread page at that thread path
