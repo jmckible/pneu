@@ -670,16 +670,27 @@ every request any load made. The ledger run.sh records each browser's exit in mu
 exist at the verdict, and each of Chromium's two loads must leave a net log of its
 own, neither standing in for the other.
 
-What a check says must have happened is waited for as a state (`until`), 10 real
-seconds at most, and then fails the check by name ("no POST /tag within 10s"); a
-sleep in its place would be a bet on how late a loaded machine's page is. A check
-that something did not happen has a watch window, a sleep of fixed length, and
-where both are asked (one POST, and no second) the window runs in full from the
-state (`watch`). A new check waits the same way: never a longer sleep, never a
-shorter window. Chromium's virtual clock doesn't run on while a page has work to
-do, so machine load can't make a sleep there too short, and `until` and `watch`
-sleep first there: each look is one more timer, and one timer may step that clock
-a minute.
+What a check says must have happened is waited for as a state (harness.html's
+`until`): a sleep in its place would be a bet on how late a loaded machine's page
+is. The state is looked at every 50ms, and the time before the state: one that
+comes, or is first looked at, more than 10 seconds after the wait began didn't
+come, and the check fails by name ("no POST /tag within 10s"), whatever comes
+later. What the check does to bring the state about (a key, a tap, an answer let
+go) is handed to `until`, which looks first and fails the check if the state is
+already there; a wait with nothing to do has its baseline in the state it waits for
+(a count or an element taken before), or a page made new for the check.
+
+A check that something did NOT happen has a watch window, a sleep of fixed length
+that no state ends. Where both are asked (one POST, and no second) `watch` waits
+for the state and then sleeps the window whole. What a page's own timer does, where
+its length is part of the check, is `due`: the sleep from what sets the timer, by
+whose end it must have run, and a wait for what follows. A new check does the same:
+never a longer sleep, never a shorter window.
+
+Chromium's main load is on virtual time, whose clock stands while a page has work
+to do, so machine load can't make a sleep there too short; and one step of it may be
+a minute. There `watch` sleeps the window from the act and looks once, at its end,
+and `until` counts one step as 1.25 seconds at most of its ten.
 
 The mail frames' window. Before the split, the hostile frames stayed in the page
 for the whole six-minute load, so a request or `top.__pwned` a message managed

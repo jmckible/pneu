@@ -57,43 +57,75 @@ body { margin: 0; font: 13px monospace; }
   // What a check says must have happened is waited for, never slept for: a
   // sleep is a bet on how late a loaded machine's page can be. A sleep
   // before a check that something did NOT happen is that check's watch
-  // window, and stays. waitFor waits for ok(), a state, and says whether it
-  // came. The ceiling is real time in WebKit; Chromium's virtual clock may
-  // step a minute in one sleep, so it is a number of looks as well, few
-  // enough that several checks can fail so and the load still end.
-  const CEILING_MS = 10000, LOOKS = 8;
+  // window, and stays. waitFor looks for ok(), a state, until it comes or
+  // CEILING_MS have passed, and says whether it came. The time is looked at
+  // before the state: one that comes, or is first looked at, past the
+  // ceiling didn't come. Chromium's page is on virtual time, whose clock may
+  // step a minute in one sleep(50) with nothing late: there a step counts as
+  // STEP_MS at most.
+  const CEILING_MS = 10000, STEP_MS = 1250;
   const waitFor = async (ok) => {
-    const end = performance.now() + CEILING_MS;
-    for (let looks = 0; !ok(); looks++) {
-      if (looks >= LOOKS && performance.now() > end) return false;
+    for (let spent = 0, last = performance.now(); ;) {
+      if (spent > CEILING_MS) return false;
+      if (ok()) return true;
       await sleep(50);
+      const now = performance.now();
+      spent += virtual ? Math.min(now - last, STEP_MS) : now - last;
+      last = now;
     }
-    return true;
   };
-  // until is waitFor failing the check by name. ms is for Chromium, slept
-  // through first there: its virtual clock stands while a page has work to
-  // do, so there a sleep is no bet, and each look is one more timer for
-  // the clock to step a minute at, past what a page allows for (the
-  // phone's Undo, 10 seconds).
-  const until = async (fails, what, ok, ms) => {
-    if (ms && engine !== 'webkit') await sleep(ms);
+  // began runs act, what a wait is for the outcome of, having seen that ok()
+  // doesn't hold yet: a state already there (a row, a mark, what an earlier
+  // page left in the tab) would end the wait before anything was done. A
+  // wait with no act has its baseline in ok (a count or an element taken
+  // before), or is for a page made new for the check.
+  const began = async (fails, what, ok, act) => {
+    if (!act) return;
+    if (ok()) fails.push(what + ': already so before it was asked for');
+    await act();
+  };
+  // until is act, then waitFor, failing the check by name.
+  const until = async (fails, what, ok, act) => {
+    await began(fails, what, ok, act);
     const came = await waitFor(ok);
     if (!came) fails.push('no ' + what + ' within ' + CEILING_MS / 1000 + 's');
     return came;
   };
-  // watch is until, then ms more: the watch window of a check that nothing
-  // else happens. In Chromium the state may come inside it.
-  const watch = async (fails, what, ok, ms) => {
-    if (engine !== 'webkit') {
-      await sleep(ms);
-      if (ok()) return true;
+  // watch is until, then ms more, whole: the window of every check after it
+  // that something else did not happen, so it is never cut short by the
+  // state. On virtual time the window runs from act and the state is looked
+  // for once, at its end: that clock stands while a page has work to do, so
+  // no load makes the sleep too short, and each look is one more timer for
+  // it to step a minute at, past what a page allows for (the phone's Undo,
+  // 10 seconds).
+  const watch = async (fails, what, ok, ms, act) => {
+    if (virtual) {
+      await began(fails, what, ok, act);
+      if (ms) await sleep(ms);
+      const came = !!ok();
+      if (!came) fails.push('no ' + what + ' in ' + ms + 'ms');
+      return came;
     }
-    const came = await until(fails, what, ok);
-    await sleep(ms);
+    const came = await until(fails, what, ok, act);
+    if (ms) await sleep(ms);
     return came;
   };
+  // due is for what a page's own timer does, whose length is part of the
+  // check: act, then ms, by whose end asked() must hold (a timer due sooner
+  // has run by then, however late both are). What follows from it (a
+  // document to load) has the ceiling.
+  const due = async (fails, what, asked, ms, ok, act) => {
+    await began(fails, what, ok, act);
+    await sleep(ms);
+    if (!asked()) fails.push('no ' + what + ' asked for in ' + ms + 'ms');
+    if (!virtual) await until(fails, what, ok);
+  };
   // loads is whether f fires its load, asked for before it is attached.
-  const loads = (f) => Promise.race([new Promise((r) => f.addEventListener('load', () => r(true), { once: true })), sleep(CEILING_MS).then(() => false)]);
+  const loads = (f) => new Promise((r) => {
+    const t0 = performance.now();
+    f.addEventListener('load', () => r(virtual || performance.now() - t0 <= CEILING_MS), { once: true });
+    setTimeout(() => r(false), CEILING_MS);
+  });
   const NO_LOAD = 'no load within ' + CEILING_MS / 1000 + 's';
   // A remote host that is https, not an IP literal and not localhost, so
   // nothing but the frame's own policy refuses it: run.sh serves one and
@@ -108,6 +140,8 @@ body { margin: 0; font: 13px monospace; }
   // `engines` entry, an expectation that engine is known to differ on,
   // with its reason. Everything else is decided by what the page sees.
   const engine = params.get('engine') || 'chromium';
+  // Chromium's page runs on virtual time (run.sh), but for its workers' load.
+  const virtual = engine !== 'webkit' && params.get('only') !== 'workers';
   // The ResizeObserver loops a thread page may excuse (pageShim), only in
   // WebKit and only on a check where mapped images arrive in a frame.
   const RO_LOOPS = engine === 'webkit' ? 4 : 0;
@@ -188,10 +222,11 @@ body { margin: 0; font: 13px monospace; }
   // it is polled for and may miss violations queued before the first poll.
   // Informational either way; a case's `blocked` assertion is only as good
   // as this.
-  function watchViolations(frame, set) {
-    const record = (e) => set.add(e.effectiveDirective + ' ' + e.blockedURI);
+  // setOf: the set a report from a document goes in.
+  function watchViolations(frame, setOf) {
     const seen = new WeakSet();
     const win = frame.contentWindow;
+    const record = (e) => setOf(e.target.ownerDocument || e.target).add(e.effectiveDirective + ' ' + e.blockedURI);
     if (win) { win.addEventListener('securitypolicyviolation', record, true); seen.add(win); }
     const t0 = performance.now();
     const hook = () => {
@@ -201,6 +236,9 @@ body { margin: 0; font: 13px monospace; }
     };
     setTimeout(hook, 0);
   }
+
+  // unsaid: what case c says is blocked and no report in set names.
+  const unsaid = (c, set) => (c.blocked || []).filter((want) => ![...set].some((b) => b.includes(want)));
 
   // Positive control for the link check: the shipping assembly, then
   // rel=opener put back before srcdoc. The harness must see the popup get an
@@ -352,7 +390,7 @@ body { margin: 0; font: 13px monospace; }
       if (c.viewer === 'markdown') html = Pneu.viewer.markdownHTML(window.marked, html);
       const cids = {};
       for (const k of Object.keys(c.cids || {})) cids[k] = fill(c.cids[k]);
-      const keys = [], blocked = new Set();
+      const keys = [], blocked = new Set(), repaint = new Set();
       // rerender: painted first with no map, then again with it into the
       // same frame, as app.js does when an ask comes back. Each paint's
       // image base is the one the shipped page passes, read off that
@@ -379,10 +417,12 @@ body { margin: 0; font: 13px monospace; }
       const section = document.createElement('section');
       section.dataset.case = c.id;
       section.appendChild(built.frame);
-      const nextLoad = loads;
-      let loaded = nextLoad(built.frame);
+      let loaded = loads(built.frame), painted = true;
       (appOrigin !== origin && gen ? await phoneBox() : document.getElementById('frames')).appendChild(section);
-      watchViolations(built.frame, blocked);
+      // A rerendered frame's reports, kept by the paint that made them.
+      let firstDoc = null;
+      const setOf = (doc) => !firstDoc || doc === firstDoc ? blocked : repaint;
+      watchViolations(built.frame, setOf);
       // The first paint's policy, as assembled, before the repaint
       // replaces it: held to the base the page reads off an empty map
       // (none), not to what this harness passed.
@@ -392,14 +432,17 @@ body { margin: 0; font: 13px monospace; }
         firstPolicy = { got: meta && meta.getAttribute('content'),
           want: cspWant(appOrigin, Pneu.mailImages.imgBaseOf(firstImages, gen), c.partBase) };
         // The map came back: re-render into the same frame, as app.js does.
-        await loaded;
+        painted = await loaded;
+        firstDoc = built.frame.contentDocument;
+        // The first paint's reports, which the repaint would cut off.
+        if (frameListeners) await waitFor(() => !unsaid(c, blocked).length);
         const again = { images, imgBase: paintBase(images), partBase: c.partBase, theme: c.theme, frame: built.frame,
           onKeydown: opts.onKeydown, base: opts.base };
         built = Pneu.renderMailFrame(html, cids, appOrigin, again);
         assembly = args(again);
         paintedBase = again.imgBase;
-        loaded = nextLoad(built.frame);
-        watchViolations(built.frame, blocked);
+        loaded = loads(built.frame);
+        watchViolations(built.frame, setOf);
       }
       // Prefix probes (76): the assembled document again, the sandbox and
       // its policy as shipped, with an image per probe written into its
@@ -425,13 +468,13 @@ body { margin: 0; font: 13px monospace; }
         probes.style.height = '40px';
         probes.setAttribute('sandbox', Pneu.MAILFRAME_SANDBOX);
         probes.srcdoc = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
-        const probed = nextLoad(probes);
+        const probed = loads(probes);
         section.appendChild(probes);
         loaded = Promise.all([loaded, probed]).then((x) => { probeState.loaded = x[1]; return x[0]; });
       }
       runs.push({
         c, html, appOrigin, fill, images, imgBase: paintedBase, genBase: imgBase, assembly, firstPolicy, probes, probeState, frame: built.frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
-        action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, loaded,
+        action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, repaint, painted, loaded,
         drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0, named: built.blockedNamed || 0 },
         hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
       });
@@ -451,16 +494,19 @@ body { margin: 0; font: 13px monospace; }
     if (phase('mail')) out.textContent = 'pending: the mail frames\' keys and folds';
     await sleep(400); // images, ResizeObserver sizing
     // What the checks below read of a frame that comes after its load: the
-    // violations its policy reports, and its size, a ResizeObserver's (a
-    // rendering step's) in WebKit. check() names whichever never came.
-    const settled = (r) => {
-      const doc = r.frame.contentDocument;
-      if (r.c.control) return true;
-      if (!doc || !(r.frame.getBoundingClientRect().height > 0)) return false;
-      if (frameListeners && (r.c.blocked || []).some((want) => ![...r.blocked].some((b) => b.includes(want)))) return false;
-      return !r.c.fits || !misfits(Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(doc)).length;
+    // violations its policy reports (a repainted frame's, its first
+    // paint's: all the last one shows is mapped), and its size, a
+    // ResizeObserver's (a rendering step's) in WebKit. One that hasn't by
+    // the ceiling fails its case (check), whatever comes while other cases
+    // run.
+    const unsettled = (r) => {
+      const doc = r.frame.contentDocument, late = frameListeners ? unsaid(r.c, r.blocked) : [];
+      if (!doc || !(r.frame.getBoundingClientRect().height > 0)) return 'no size';
+      if (late.length) return 'no CSP violation for ' + late.join();
+      return r.c.fits ? misfits(Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(doc)).join() : '';
     };
-    for (const r of runs) await waitFor(() => settled(r));
+    const waiting = () => runs.filter((r) => !r.c.control && unsettled(r));
+    if (!await waitFor(() => !waiting().length)) for (const r of waiting()) r.unsettled = unsettled(r);
 
     for (const r of runs) {
       if (r.c.synthetic === 'keys' && r.frame.contentDocument) {
@@ -514,6 +560,7 @@ body { margin: 0; font: 13px monospace; }
     for (const r of clicks) {
       out.textContent = 'pending: ' + r.c.id + ' (its click)';
       r.before = snapshot(r);
+      localStorage.removeItem('pneu-opener:' + r.c.id);
       const a = r.frame.contentDocument && r.frame.contentDocument.querySelector('a');
       if (a) HTMLElement.prototype.click.call(a);
     }
@@ -522,18 +569,21 @@ body { margin: 0; font: 13px monospace; }
       const key = 'pneu-opener:' + r.c.id;
       // A popup is a page of its own, whose time Chromium's virtual clock
       // doesn't wait for; it does stand while a request is out, so there
-      // each look is one, and the looks take real time.
+      // each look is one, and the looks take real time. A report after the
+      // last look is none.
       const popped = async (ok) => {
-        if (engine === 'webkit') return waitFor(ok);
-        for (let looks = 0; looks < 4000 && !ok(); looks++) await (await fetch('cases.json', { cache: 'no-store' })).text();
-        return ok();
+        if (!virtual) return waitFor(ok);
+        for (let looks = 0; looks < 4000; looks++) {
+          if (ok()) return true;
+          await (await fetch('cases.json', { cache: 'no-store' })).text();
+        }
+        return false;
       };
-      await popped(() => localStorage.getItem(key) !== null);
+      const reported = await popped(() => localStorage.getItem(key) !== null);
       // The control's popup navigates the frame, which must be seen.
-      if (r.c.control) await popped(() => snapshot(r) !== 'about:srcdoc');
+      r.navigated = !r.c.control || await popped(() => snapshot(r) !== 'about:srcdoc');
       await sleep(100); // a tabnabbing navigation lands after the report
-      const got = localStorage.getItem(key);
-      r.popup = got === null ? null : JSON.parse(got);
+      r.popup = reported ? JSON.parse(localStorage.getItem(key)) : null;
       r.appHrefAfter = location.href;
     }
 
@@ -621,10 +671,10 @@ body { margin: 0; font: 13px monospace; }
     // under Chromium's virtual time a timer stands in for a frame that
     // never comes.
     const step = async () => {
+      if (virtual) { await Promise.race([new Promise((f) => W.requestAnimationFrame(f)), sleep(40)]); return; }
       let drew = false;
       W.requestAnimationFrame(() => { drew = true; });
-      if (engine !== 'webkit') await Promise.race([new Promise((f) => W.requestAnimationFrame(f)), sleep(40)]);
-      else if (!await waitFor(() => drew)) throw new Error('no rendering step within ' + CEILING_MS / 1000 + 's');
+      if (!await waitFor(() => drew)) throw new Error('no rendering step within ' + CEILING_MS / 1000 + 's');
     };
     const frames = async (n) => { while (n-- > 0) await step(); };
     const within = (r, b) => r.left >= b.left - 0.5 && r.top >= b.top - 0.5 && r.right <= b.right + 0.5 && r.bottom <= b.bottom + 0.5;
@@ -886,8 +936,8 @@ body { margin: 0; font: 13px monospace; }
           }
           if (!btn) { fails.push(r.c.id + ': no image control on the held body'); return; }
           if (btn.textContent !== 'Load 1 image') fails.push(r.c.id + ': the control says ' + btn.textContent);
-          btn.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
-          await waitFor(() => policy().includes(imgSrc));
+          await until(fails, r.c.id + ': repaint', () => policy().includes(imgSrc),
+            () => btn.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })));
           if (!policy().includes(imgSrc) || /https:/.test(policy())) { fails.push(r.c.id + ': the control did not repaint: ' + policy()); return; }
           // The repaint's mapped images, each arrived, before the page
           // goes: run.sh counts this generation's requests, and a page
@@ -896,7 +946,7 @@ body { margin: 0; font: 13px monospace; }
           // sent one of the four).
           const mapped = () => [...fr.contentDocument.querySelectorAll('img')].filter((i) => (i.currentSrc || i.src).startsWith(imgSrc));
           const arrived = () => fr.contentDocument.readyState === 'complete' && mapped().every((i) => i.complete);
-          await waitFor(arrived);
+          await until(fails, r.c.id + ': repaint\'s images', arrived);
           const got = mapped().map((i) => i.complete && i.naturalWidth > 0);
           if (!arrived() || !got.length || got.includes(false)) fails.push(r.c.id + ': the repaint loaded ' + got.filter(Boolean).length + ' of its ' + got.length + ' mapped images');
           const posts = P.W.__fetches.filter((f) => f.method === 'POST');
@@ -1241,11 +1291,11 @@ body { margin: 0; font: 13px monospace; }
       const revalidated = async (how) => {
         const from = ticks;
         if (pending.size !== 1) fails.push(how + ': ' + pending.size + ' timers to re-validate');
-        if (await until(fails, 're-validation (' + how + ')', () => ticks > from, 400) && ticks !== from + 1) fails.push(how + ': re-validated ' + (ticks - from) + ' times at once');
+        if (await watch(fails, 're-validation (' + how + ')', () => ticks > from, 400) && ticks !== from + 1) fails.push(how + ': re-validated ' + (ticks - from) + ' times at once');
       };
       // A link that stands keeps its mark, and the timer goes on.
       const stood = ticks;
-      await until(fails, 're-validation (standing)', () => ticks > stood, 400);
+      await watch(fails, 're-validation (standing)', () => ticks > stood, 400);
       if (m.el.hidden || pending.size !== 1 || !m.timing()) fails.push('re-validated, a link that stands is ' + (m.el.hidden ? 'hidden' : 'shown') + ' with ' + pending.size + ' timers');
       for (const [how, change, undo] of [
         ['moved', () => { link.style.marginLeft = '40px'; }, () => { link.style.marginLeft = ''; }],
@@ -1814,10 +1864,13 @@ body { margin: 0; font: 13px monospace; }
         const tags = () => W.__fetches.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
         const rows = () => [...D.querySelectorAll('main.list li.row:not(.leaving):not(.removing)')].map((li) => li.dataset.thread);
         if (layout === 'split') {
-          await waitFor(() => rows().length >= 2);
+          await until(fails, 'list pane', () => rows().length >= 2);
           if (rows().length < 2) throw new Error('the list pane: ' + rows().join());
         }
-        await fn({ W, D, press, tags, rows, fails });
+        // The list as it stands: a list fetched again is another element
+        // (app.js loadList), whatever rows it has.
+        const list = () => D.querySelector('main.list');
+        await fn({ W, D, press, tags, rows, list, fails });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
       P.frame.remove();
@@ -1830,8 +1883,7 @@ body { margin: 0; font: 13px monospace; }
     // the row's whole thread as it was rendered.
     for (const [key, action] of [['a', 'archive'], ['t', 'trash'], ['!', 'spam']]) {
       await run('split-pane-' + action, 'split', stale, async ({ D, press, tags, fails }) => {
-        press(D.querySelector('main.thread'), key);
-        await watch(fails, 'POST /tag', () => tags().length, 1500);
+        await watch(fails, 'POST /tag', () => tags().length, 1500, () => press(D.querySelector('main.thread'), key));
         const t = tags();
         if (t.length !== 1 || t[0].get('action') !== action || t[0].get('ids') !== pane || t[0].has('thread')) {
           fails.push(key + ' in the pane posted ' + t.map(String).join(' | '));
@@ -1841,8 +1893,7 @@ body { margin: 0; font: 13px monospace; }
     await run('split-list-archive', 'split', stale, async ({ D, press, tags, fails }) => {
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
-      press(D.body, 'a');
-      await watch(fails, 'POST /tag', () => tags().length, 1500);
+      await watch(fails, 'POST /tag', () => tags().length, 1500, () => press(D.body, 'a'));
       const t = tags();
       if (t.length !== 1 || t[0].get('ids') !== 'h1%40hostile.test h9%40hostile.test') fails.push('a in the list posted ' + t.map(String).join(' | '));
     });
@@ -1864,8 +1915,7 @@ body { margin: 0; font: 13px monospace; }
         await sleep(300);
         const sel = D.querySelector('main.list li.row.selected');
         if (!sel || sel.dataset.thread !== '00000000000000a2') throw new Error('j selected ' + (sel && sel.dataset.thread));
-        press(D.body, key);
-        await watch(fails, 'refusal on the status line', () => status(D).includes(says), 1200);
+        await watch(fails, 'refusal on the status line', () => status(D).includes(says), 1200, () => press(D.body, key));
         if (tags().length) fails.push(key + ' posted ' + tags().map((b) => b.get('ids').split(' ').length + ' ids').join());
         if (!rows().includes('00000000000000a2')) fails.push('the row was taken out');
         if (!status(D).includes(says)) fails.push('status: ' + status(D));
@@ -1875,8 +1925,7 @@ body { margin: 0; font: 13px monospace; }
     const bigThread = pageHTML.replace('data-msgids="' + pane + '"', 'data-msgids="' + pane + ' ' + many(4999) + '"');
     if (bigThread === pageHTML) throw new Error('triage: could not grow the thread page');
     await run('thread-5001', 'narrow', listHTML, async ({ D, press, tags, fails }) => {
-      press(D.querySelector('main.thread'), 'a');
-      await watch(fails, 'refusal on the status line', () => status(D).includes('5,000 is the most'), 1200);
+      await watch(fails, 'refusal on the status line', () => status(D).includes('5,000 is the most'), 1200, () => press(D.querySelector('main.thread'), 'a'));
       if (tags().length) fails.push('a on a 5,001-message thread posted');
       if (!status(D).includes('5,000 is the most')) fails.push('status: ' + status(D));
     }, { thread: bigThread });
@@ -1893,14 +1942,13 @@ body { margin: 0; font: 13px monospace; }
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
       const before = lists();
       W.__serverGen = 7; // the server's pages show whatever landed
-      press(D.body, 'a');
-      await waitFor(() => lists() !== before);
+      await until(fails, 'list fetched again', () => lists() !== before, () => press(D.body, 'a'));
+      // Its words were false before the key: only this write says them.
       await watch(fails, 'word of the uncertain write', () => status(D) === 'Archive may have partly applied; the list is refreshed.', 1500);
       if (tags().length !== 1) fails.push('posts after an uncertain answer: ' + tags().length);
       if (lists() === before) fails.push('the list was not fetched again after an uncertain write');
       if (status(D) !== 'Archive may have partly applied; the list is refreshed.') fails.push('status: ' + status(D));
-      press(D.body, 'z');
-      await watch(fails, 'answer to z', () => status(D).includes('Nothing to undo'), 1500);
+      await watch(fails, 'answer to z', () => status(D).includes('Nothing to undo'), 1500, () => press(D.body, 'z'));
       if (tags().some((b) => b.get('action') === 'undo')) fails.push('z posted an undo for an uncertain write');
       if (!status(D).includes('Nothing to undo')) fails.push('z said: ' + status(D));
     }, { options: { answers: { '/tag': [{ status: 500, body: uncertain }] } } });
@@ -1908,21 +1956,19 @@ body { margin: 0; font: 13px monospace; }
     // An undo that found its mail changed since (spent): it says so, the
     // row isn't put back from the page's copy, and the list is fetched again.
     const spent = { ok: false, error: 'Nothing left to undo there: that mail has changed since', undo: 'gone', spent: true };
-    await run('undo-spent', 'split', listHTML, async ({ W, D, press, tags, rows, fails }) => {
+    await run('undo-spent', 'split', listHTML, async ({ W, D, press, tags, rows, list, fails }) => {
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
       press(D.body, 'j');
       await sleep(300);
-      press(D.body, 'a');
-      await until(fails, 'archive answered', () => !rows().includes('00000000000000a2') && (stored(W) || []).length, 1500);
+      await watch(fails, 'archive answered', () => !rows().includes('00000000000000a2') && (stored(W) || []).length, 1500, () => press(D.body, 'a'));
       if (rows().includes('00000000000000a2')) throw new Error('a left the row');
       // Trashed elsewhere since: the server's Inbox doesn't have it.
       W.__pages = Object.assign({}, W.__pages, { '/': listHTML.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML });
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
-      const before = lists();
-      press(D.body, 'z');
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'word of the spent undo', () => status(D) === 'Nothing left to undo there: that mail has changed since.', 1500);
+      const before = lists(), was = list();
+      await until(fails, 'list fetched again', () => lists() !== before, () => press(D.body, 'z'));
+      await watch(fails, 'word of the spent undo, its list drawn', () => status(D) === 'Nothing left to undo there: that mail has changed since.' && list() !== was, 1500);
       const undo = tags().find((b) => b.get('action') === 'undo');
       if (!undo || undo.get('id') !== 'ef56') fails.push('z posted ' + (undo && undo.toString()));
       if (status(D) !== 'Nothing left to undo there: that mail has changed since.') fails.push('status: ' + status(D));
@@ -1943,19 +1989,16 @@ body { margin: 0; font: 13px monospace; }
     await run('pane-star-ids', 'split', listHTML, async ({ W, D, press, tags, fails }) => {
       const root = () => D.querySelector('main.thread');
       const gated = () => !!(W.__gates && W.__gates.slow);
-      press(root(), 's'); // held at the server
-      await waitFor(() => gated());
+      await until(fails, 's held at the server', gated, () => press(root(), 's'));
       if (!gated()) throw new Error('s posted nothing');
       press(root(), 's');
       // Another window wrote the thread; its page now lists a reply.
       W.__pages = { '/': listHTML, srcdoc: grown, '/t/personal/00000000000000a1': grown };
       W.__serverGen = 5;
-      W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 5, threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
       const patched = () => /h4%40/.test(root() && root().dataset.msgids || '');
-      await waitFor(() => patched());
+      await until(fails, 'refetched thread', patched, () => W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 5, threads: [{ account: 'personal', thread: '00000000000000a1' }] }) }));
       if (!patched()) throw new Error('the refetch did not patch data-msgids: ' + root().dataset.msgids);
-      W.__gates.slow();
-      await waitFor(() => tags().length >= 2);
+      await until(fails, 'second POST /tag', () => tags().length >= 2, () => W.__gates.slow());
       const t = tags();
       if (t.length !== 2 || t[1].get('action') !== 'unstar' || t[1].get('ids') !== pane) fails.push('s s posted ' + t.map(String).join(' | '));
     }, { options: { answers: { '/tag': [{ body: starOK, gate: 'slow' }, { body: unstarOK }] } } });
@@ -1963,12 +2006,11 @@ body { margin: 0; font: 13px monospace; }
     // D6: archive typed in the pane, whose messages aren't the row's: the
     // row leaves at once, and the list is fetched again once the write
     // is in, so a thread the server still has in Inbox comes back.
-    await run('pane-row-mismatch', 'split', stale, async ({ W, D, press, tags, rows, fails }) => {
+    await run('pane-row-mismatch', 'split', stale, async ({ W, D, press, tags, rows, list, fails }) => {
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
-      const before = lists();
-      press(D.querySelector('main.thread'), 'a');
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'row the server still lists', () => rows().includes('00000000000000a1'), 1500);
+      const before = lists(), was = list();
+      await until(fails, 'list fetched again', () => lists() !== before, () => press(D.querySelector('main.thread'), 'a'));
+      await watch(fails, 'list drawn again with the row', () => list() !== was && rows().includes('00000000000000a1'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('ids') !== pane) fails.push('a posted ' + t.map(String).join(' | '));
       if (lists() === before) fails.push('the list was not fetched again');
@@ -1978,18 +2020,17 @@ body { margin: 0; font: 13px monospace; }
     // E4: z after such a removal fetches the list rather than putting the
     // guessed row back beside the one the refetch brought: one row.
     const undoArchive = { ok: true, action: 'undo', undid: 'archive', id: 'ef56', account: 'personal', ids: [], changes: ['+inbox'], epoch, gen: 8 };
-    await run('pane-row-mismatch-undo', 'split', stale, async ({ W, D, press, tags, rows, fails }) => {
+    await run('pane-row-mismatch-undo', 'split', stale, async ({ W, D, press, tags, rows, list, fails }) => {
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
-      let before = lists();
-      press(D.querySelector('main.thread'), 'a');
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'row the server still lists', () => rows().includes('00000000000000a1') && (stored(W) || []).length, 1500);
+      let before = lists(), was = list();
+      await until(fails, 'list fetched again', () => lists() !== before, () => press(D.querySelector('main.thread'), 'a'));
+      await watch(fails, 'list drawn again with the row', () => list() !== was && rows().includes('00000000000000a1') && (stored(W) || []).length, 1500);
       const a1 = () => rows().filter((t) => t === '00000000000000a1').length;
       if (a1() !== 1) throw new Error('the refetch should list a1 once: ' + rows().join());
       before = lists();
-      press(D.querySelector('main.thread') || D.body, 'z');
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'undo answered, its row listed', () => tags().some((b) => b.get('action') === 'undo') && rows().includes('00000000000000a1'), 1500);
+      was = list();
+      await until(fails, 'list fetched again after z', () => lists() !== before, () => press(D.querySelector('main.thread') || D.body, 'z'));
+      await watch(fails, 'list drawn after the undo', () => list() !== was && tags().some((b) => b.get('action') === 'undo') && rows().includes('00000000000000a1'), 1500);
       if (!tags().some((b) => b.get('action') === 'undo')) fails.push('z posted no undo');
       if (a1() !== 1) fails.push('rows after z: ' + rows().join());
       if (lists() === before) fails.push('the list was not fetched again after z');
@@ -2002,14 +2043,13 @@ body { margin: 0; font: 13px monospace; }
     const flaggedPane = pageHTML.replace('<article class="message collapsed" data-account="personal" data-msgid="h2@hostile.test"', '<article class="message collapsed flagged" data-account="personal" data-msgid="h2@hostile.test"');
     if (flaggedStale === stale || flaggedPane === pageHTML) throw new Error('triage: could not flag the row or the pane');
     const unstarPane = { ok: true, action: 'unstar', id: 'ab79', account: 'personal', ids: ['h2%40hostile.test'], changes: ['-flagged'], epoch, gen: 7 };
-    await run('pane-unstar-row', 'split', flaggedStale, async ({ W, D, press, tags, fails }) => {
+    await run('pane-unstar-row', 'split', flaggedStale, async ({ W, D, press, tags, list, fails }) => {
       const row = () => D.querySelector('main.list li.row[data-thread="00000000000000a1"]:not(.leaving):not(.removing)');
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
-      const before = lists();
+      const before = lists(), was = list();
       W.__pages = { '/': flaggedStale, srcdoc: flaggedPane, '/t/personal/00000000000000a1': flaggedPane };
-      press(D.querySelector('main.thread'), 's');
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'unstar answered, its row starred', () => tags().length && row() && row().classList.contains('flagged'), 1500);
+      await until(fails, 'list fetched again', () => lists() !== before, () => press(D.querySelector('main.thread'), 's'));
+      await watch(fails, 'list drawn again, its row starred', () => list() !== was && row() && row().classList.contains('flagged'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'unstar' || t[0].get('ids') !== pane) fails.push('s posted ' + t.map(String).join(' | '));
       if (lists() === before) fails.push('the list was not fetched again');
@@ -2024,8 +2064,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(300);
       press(D.body, 'j');
       await sleep(300);
-      press(D.body, 't');
-      await watch(fails, 'trash posted, its row gone', () => tags().length && !rows().includes('00000000000000a2'), 1500);
+      await watch(fails, 'trash posted, its row gone', () => tags().length && !rows().includes('00000000000000a2'), 1500, () => press(D.body, 't'));
       const t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'trash' || t[0].get('ids') !== 'h3%40hostile.test') fails.push('t posted ' + t.map(String).join(' | '));
       if (rows().includes('00000000000000a2')) fails.push('the row stayed on Spam');
@@ -2036,26 +2075,25 @@ body { margin: 0; font: 13px monospace; }
     const starred = listHTML.replace('<main class="list" data-view="inbox">', '<main class="list" data-view="starred">')
       .replace('<li class="row" data-account="personal" data-thread="00000000000000a2"', '<li class="row flagged" data-account="personal" data-thread="00000000000000a2"');
     const unstar = { ok: true, action: 'unstar', id: 'ab78', account: 'personal', ids: ['h3%40hostile.test'], changes: ['-flagged'], epoch, gen: 7 };
-    await run('starred-unstar', 'split', starred, async ({ W, D, press, tags, rows, fails }) => {
+    await run('starred-unstar', 'split', starred, async ({ W, D, press, tags, rows, list, fails }) => {
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
       press(D.body, 'j');
       await sleep(300);
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && (f.url === '/' || f.url === '/starred')).length;
-      const before = lists();
+      const before = lists(), was = list();
       W.__pages = Object.assign({}, W.__pages, { '/': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), '/starred': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML });
-      press(D.body, 's');
-      // Bounded by the clock: under virtual time a sleep here may run long.
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'unstar posted, its row gone', () => tags().length && !rows().includes('00000000000000a2'), 1500);
+      await until(fails, 'Starred fetched again', () => lists() !== before, () => press(D.body, 's'));
+      await watch(fails, 'Starred drawn again without the row', () => list() !== was && !rows().includes('00000000000000a2'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'unstar' || t[0].get('ids') !== 'h3%40hostile.test') fails.push('s posted ' + t.map(String).join(' | '));
       if (lists() === before) fails.push('Starred was not fetched again after the unstar');
       if (rows().includes('00000000000000a2')) fails.push('the unstarred row stayed on Starred');
     }, { options: { answers: { '/tag': [{ body: unstar }] } } });
 
-    const gate = async (W, g) => {
-      await waitFor(() => W.__gates && W.__gates[g]);
+    // gate: the request held at g. Each g is one answer's of a new page.
+    const gate = async (W, g, fails) => {
+      await until(fails, 'request held at ' + g, () => W.__gates && W.__gates[g]);
       if (!W.__gates || !W.__gates[g]) throw new Error('nothing held at ' + g + ': ' + (W.document.getElementById('status') || {}).textContent);
     };
     const rowOf = (html, thread) => html.match(new RegExp('<li [^>]*data-thread="' + thread + '"[\\s\\S]*?</li>\\n'))[0];
@@ -2075,13 +2113,11 @@ body { margin: 0; font: 13px monospace; }
       press(D.body, 'j');
       await sleep(300);
       press(D.body, 'a');
-      await gate(W, 'f');
+      await gate(W, 'f', fails);
       if (rows().includes('00000000000000a2')) throw new Error('a left the row');
-      press(D.body, '>');
-      await waitFor(() => rows().join() === '00000000000000a5');
+      await until(fails, 'page 2', () => rows().join() === '00000000000000a5', () => press(D.body, '>'));
       if (rows().join() !== '00000000000000a5') throw new Error('> paged to ' + rows().join());
-      W.__gates.f();
-      await watch(fails, 'word of the failure', () => status(D).includes('Archive failed'), 3000);
+      await watch(fails, 'word of the failure', () => status(D).includes('Archive failed'), 3000, () => W.__gates.f());
       if (rows().join() !== '00000000000000a5') fails.push('page 2 after the failure: ' + rows().join());
       if (!status(D).includes('Archive failed')) fails.push('status: ' + status(D));
     }, { options: { answers: { '/tag': [{ status: 500, body: refused, gate: 'f' }] } } });
@@ -2107,11 +2143,12 @@ body { margin: 0; font: 13px monospace; }
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
       press(D.body, 'A');
-      await gate(W, 'p');
+      await gate(W, 'p', fails);
       press(D.body, 'A');
       held(W, D);
       press(D.body, 'a');
       press(D.body, 'z');
+      // Said by the first A; the window is the keys' since.
       await watch(fails, 'word of the sweep', () => status(D).includes('Archiving all'), 1200);
       let t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('account') !== 'personal' || t[0].get('ids') !== pane || t[0].has('thread')) {
@@ -2120,13 +2157,12 @@ body { margin: 0; font: 13px monospace; }
       if (!status(D).includes('Archiving all')) fails.push('status while it runs: ' + status(D));
       if (stored(W).length) fails.push('stored before any answer: ' + parts(stored(W)));
       W.__gates.p();
-      await gate(W, 'w');
+      await gate(W, 'w', fails);
       if (parts(stored(W)) !== 'personal:aa01') fails.push('stored before the second answered: ' + parts(stored(W)));
       held(W, D);
       press(D.body, 'A');
       await sleep(600);
-      W.__gates.w();
-      await watch(fails, 'end of the sweep', () => status(D).includes('Archived 2 threads') && parts(stored(W)) === 'personal:aa01+work:bb02', 1500);
+      await watch(fails, 'end of the sweep', () => status(D).includes('Archived 2 threads') && parts(stored(W)) === 'personal:aa01+work:bb02', 1500, () => W.__gates.w());
       t = tags();
       if (t.length !== 2 || t[1].get('action') !== 'archive' || t[1].get('account') !== 'work' || t[1].get('ids') !== 'h3%40hostile.test' || t[1].has('thread')) {
         fails.push('posted ' + t.map(String).join(' | '));
@@ -2139,27 +2175,26 @@ body { margin: 0; font: 13px monospace; }
     // second and why, its row is still listed, the Undo is first on a line
     // that wraps (desk), A held down sweeps nothing more, and z takes back
     // the first alone.
-    await run('sweep-refused', 'split', later2, async ({ W, D, press, tags, rows, fails }) => {
+    await run('sweep-refused', 'split', later2, async ({ W, D, press, tags, rows, list, fails }) => {
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
       press(D.body, 'A');
-      await gate(W, 'p');
+      await gate(W, 'p', fails);
       W.__gates.p();
-      await gate(W, 'w');
+      await gate(W, 'w', fails);
       if (parts(stored(W)) !== 'personal:aa01') fails.push('stored before the second answered: ' + parts(stored(W)));
       // The server's Later now: work's thread is still in it.
       W.__pages = { '/': later2.replace(rowOf(later2, '00000000000000a3'), ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML };
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
-      const before = lists();
-      W.__gates.w();
+      const before = lists(), was = list();
       // The line, read as it is drawn: the frame's clock may run past its
       // time in any wait.
       const st = D.getElementById('status');
-      await waitFor(() => /not archived/.test(st.textContent));
+      await until(fails, 'word of the refusal', () => /not archived/.test(st.textContent), () => W.__gates.w());
       const btn = st.querySelector('button.undo');
       if (!btn || st.firstChild !== btn || !st.classList.contains('wrap') || W.getComputedStyle(st).whiteSpace !== 'normal') fails.push('the line: ' + st.className + ', first ' + (st.firstChild && st.firstChild.nodeName));
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'list fetched again', () => rows().join() === '00000000000000a2', 1500);
+      await until(fails, 'list fetched again', () => lists() !== before);
+      await watch(fails, 'list drawn again', () => list() !== was && rows().join() === '00000000000000a2', 1500);
       const said = status(D);
       if (!said.includes('Archived 1 thread in personal · not archived in work: notmuch failed')) fails.push('status: ' + said);
       if (lists() === before) fails.push('the list was not fetched again');
@@ -2169,8 +2204,7 @@ body { margin: 0; font: 13px monospace; }
       held(W, D);
       await sleep(1200);
       if (tags().length !== 2) fails.push('a held A swept again: ' + tags().map(String).join(' | '));
-      press(D.body, 'z');
-      await watch(fails, 'undo answered', () => status(D).includes('Undid archive all') && !(stored(W) || []).length, 1500);
+      await watch(fails, 'undo answered', () => status(D).includes('Undid archive all') && !(stored(W) || []).length, 1500, () => press(D.body, 'z'));
       const undos = tags().filter((b) => b.get('action') === 'undo');
       if (undos.length !== 1 || undos[0].get('id') !== 'aa01') fails.push('z undid ' + undos.map(String).join(' | '));
       if (tags().length !== 3) fails.push('posted ' + tags().map(String).join(' | '));
@@ -2185,8 +2219,7 @@ body { margin: 0; font: 13px monospace; }
     await run('sweep-5001', 'split', over, async ({ D, press, tags, rows, fails }) => {
       press(D.querySelector('main.thread'), 'h');
       await sleep(300);
-      press(D.body, 'A');
-      await watch(fails, 'refusal on the status line', () => status(D).includes('5,001 in personal'), 1200);
+      await watch(fails, 'refusal on the status line', () => status(D).includes('5,001 in personal'), 1200, () => press(D.body, 'A'));
       if (tags().length) fails.push('A posted ' + tags().length);
       if (!status(D).includes('5,001 in personal, and 5,000 an account is the most. Archive in smaller pieces.')) fails.push('status: ' + status(D));
       if (rows().length !== 2) fails.push('rows: ' + rows().join());
@@ -2238,8 +2271,7 @@ body { margin: 0; font: 13px monospace; }
         const armed = () => !!(dlg() && dlg().open && chooserArmed(W));
         const ready = () => armed() && !dlg().querySelector('.reading');
         const open = async (target, held) => {
-          press(target || D.querySelector('main.thread'), 'm');
-          await until(fails, 'armed chooser', held ? armed : ready, 2500);
+          await watch(fails, 'armed chooser', held ? armed : ready, 2500, () => press(target || D.querySelector('main.thread'), 'm'));
           if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
         };
         await fn({ W, D, P, key, press, dlg, armed, ready, posts, open, fails, skips });
@@ -2253,16 +2285,17 @@ body { margin: 0; font: 13px monospace; }
     // m typed in the HTML message's frame, the cursor on the other: the
     // chooser previews the frame's sender, once, as it opens.
     if (!frameListeners) results.push({ id: 'page-attn-frame-sender', pass: false, skipped: true, fails: [], notes: [], skips: ['m typed in a frame: ' + noListeners] });
-    else await run('frame-sender', 'narrow', {}, async ({ W, D, press, dlg, open, fails }) => {
+    else await run('frame-sender', 'narrow', {}, async ({ W, D, press, dlg, ready, open, fails }) => {
       const pane = D.querySelector('main.thread');
-      press(pane, 'p');
-      await waitFor(() => pane.querySelector('article.message.selected[data-msgid="h1@hostile.test"]'));
+      await watch(fails, 'cursor on h1', () => pane.querySelector('article.message.selected[data-msgid="h1@hostile.test"]'), 1200, () => press(pane, 'p'));
       const sel = pane.querySelector('article.message.selected');
       if (!sel || sel.dataset.msgid !== 'h1@hostile.test') throw new Error('p left the cursor on ' + (sel && sel.dataset.msgid));
       const fr = D.querySelector('article.message[data-msgid="h2@hostile.test"] iframe.mail');
       await open(fr.contentDocument.body);
-      press(dlg(), 's');
-      await watch(fails, "preview's words", () => dlg() && dlg().textContent.includes('mail from notifications@github.com'), 1200);
+      // GitHub's chooser starts at the thread, its preview's words drawn: s
+      // is seen by the scope it turns to.
+      await watch(fails, "sender's scope with the preview's words", () => ready() && (dlg().querySelector('.scope button.on') || {}).textContent === 'This sender, always' &&
+        dlg().textContent.includes('mail from notifications@github.com'), 1200, () => press(dlg(), 's'));
       const got = W.__fetches.filter((f) => f.url.startsWith('/attention/personal/')).map((f) => f.url);
       if (got.join() !== '/attention/personal/h2%40hostile.test') fails.push('previewed ' + JSON.stringify(got));
       const text = dlg() ? dlg().textContent : '';
@@ -2304,8 +2337,7 @@ body { margin: 0; font: 13px monospace; }
       if (!d.querySelector('.binding').textContent.includes('mail from news@weekend.example that names no list, signed or not')) fails.push('binding: ' + d.querySelector('.binding').textContent);
       const on = d.querySelector('.scope button.on');
       if (!on || on.textContent !== 'This sender, always') fails.push('the scope starts at ' + (on && on.textContent));
-      press(d, '3');
-      await watch(fails, 'rule answered', () => posts('/attention/rule').length && D.getElementById('status').textContent.startsWith('Mail from this sender'), 1200);
+      await watch(fails, 'rule answered', () => posts('/attention/rule').length && D.getElementById('status').textContent.startsWith('Mail from this sender'), 1200, () => press(d, '3'));
       const r = posts('/attention/rule');
       const body = r[0] && new URLSearchParams(r[0].body);
       if (r.length !== 1 || body.get('token') !== 'd'.repeat(32) || body.get('level') !== 'later' || [...body.keys()].length !== 2) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
@@ -2324,8 +2356,7 @@ body { margin: 0; font: 13px monospace; }
     await run('long-binding', 'narrow', { answers: { '/attention/rule': [{ body: ruled }] } }, async ({ W, D, P, dlg, ready, posts, press, fails, skips }) => {
       P.frame.style.height = '320px';
       await sleep(600);
-      press(D.querySelector('main.thread'), 'm');
-      await until(fails, 'armed chooser', ready, 2500);
+      await watch(fails, 'armed chooser', ready, 2500, () => press(D.querySelector('main.thread'), 'm'));
       const d = dlg();
       if (!d || !d.open) throw new Error('m opened no chooser');
       const signedLine = d.querySelector('.binding .signed');
@@ -2350,8 +2381,7 @@ body { margin: 0; font: 13px monospace; }
           fails.push((el.dataset.k || el.className) + ' outside the visible box: ' + Math.round(r.top) + '–' + Math.round(r.bottom) + ' in ' + Math.round(box.top) + '–' + Math.round(box.bottom));
         }
       }
-      press(d, '3');
-      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200, () => press(d, '3'));
       const r = posts('/attention/rule');
       if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'f'.repeat(32)) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
     }, longPv);
@@ -2369,17 +2399,14 @@ body { margin: 0; font: 13px monospace; }
       await sleep(600);
       if (!dlg()) throw new Error('3 closed the chooser before the preview');
       if (posts('/attention').length || posts('/attention/rule').length) fails.push('3 wrote before the preview or a pick');
-      press(dlg(), 's');
-      await until(fails, 'thread scope armed', () => armed() && (dlg().querySelector('.scope button.on') || {}).textContent === 'Just this thread', 1200);
+      await watch(fails, 'thread scope armed', () => armed() && (dlg().querySelector('.scope button.on') || {}).textContent === 'Just this thread', 1200, () => press(dlg(), 's'));
       const on = dlg().querySelector('.scope button.on');
       if (!on || on.textContent !== 'Just this thread') fails.push('s picked ' + (on && on.textContent));
-      W.__gates.pv();
-      await watch(fails, 'binding, armed', () => ready() && dlg().querySelector('.binding'), 1200);
+      await watch(fails, 'binding, armed', () => ready() && dlg().querySelector('.binding'), 1200, () => W.__gates.pv());
       const still = dlg() && dlg().querySelector('.scope button.on');
       if (!still || still.textContent !== 'Just this thread') fails.push('the preview moved the scope to ' + (still && still.textContent));
       if (!dlg().querySelector('.binding')) fails.push('the binding not drawn once read');
-      press(dlg(), '3');
-      await watch(fails, 'thread answered', () => posts('/attention').length && D.getElementById('status').textContent.startsWith('This thread goes to'), 1200);
+      await watch(fails, 'thread answered', () => posts('/attention').length && D.getElementById('status').textContent.startsWith('This thread goes to'), 1200, () => press(dlg(), '3'));
       if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length + ', rule ×' + posts('/attention/rule').length);
       const status = D.getElementById('status').textContent;
       if (!status.startsWith('This thread goes to the Later list')) fails.push('status: ' + status);
@@ -2392,8 +2419,7 @@ body { margin: 0; font: 13px monospace; }
       const scopes = [...dlg().querySelectorAll('.scope button')].map((b) => b.textContent + (b.getAttribute('aria-disabled') === 'true' ? ':off' : ''));
       if (scopes.join() !== 'Just this thread') fails.push('scopes: ' + scopes.join());
       if (!dlg().textContent.includes('Couldn’t read the sender')) fails.push('the failure unsaid: ' + dlg().textContent);
-      press(dlg(), '3');
-      await watch(fails, 'POST /attention', () => posts('/attention').length, 1200);
+      await watch(fails, 'POST /attention', () => posts('/attention').length, 1200, () => press(dlg(), '3'));
       if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length);
     }, null);
 
@@ -2406,14 +2432,13 @@ body { margin: 0; font: 13px monospace; }
     const held = (answers) => ({ frames: false, heldFrames: true, answers });
     const twoFrames = async (W) => { W.__frame(); await sleep(50); W.__frame(); await sleep(50); };
     await run('arming', 'narrow', held(Object.assign({ '/attention': [{ body: set }], '/attention/rule': [{ body: ruled }] }, gated('pv'))),
-      async ({ W, D, dlg, armed, posts, press, fails }) => {
+      async ({ W, D, dlg, posts, press, fails }) => {
         const writes = () => posts('/attention').length + posts('/attention/rule').length;
         const level = () => dlg().querySelector('button[data-k="level-later"]');
         const clickWith = (el, detail) => el.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail, button: 0 }));
         const pointer = (type, el) => el.dispatchEvent(new W.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 3, pointerType: 'mouse',
           isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
-        press(D.querySelector('main.thread'), 'm');
-        await until(fails, 'open chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.pv, 1200);
+        await watch(fails, 'open chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.pv, 1200, () => press(D.querySelector('main.thread'), 'm'));
         if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
         // Before the preview, unarmed and then armed.
         press(dlg(), '3');
@@ -2425,8 +2450,7 @@ body { margin: 0; font: 13px monospace; }
         if (!dlg()) throw new Error('a level closed the chooser before the preview');
         if (writes()) fails.push('a level before the preview wrote ×' + writes());
         // The preview lands: drawn, not armed.
-        W.__gates.pv();
-        await until(fails, 'binding', () => dlg() && dlg().querySelector('.binding'), 1200);
+        await watch(fails, 'binding', () => dlg() && dlg().querySelector('.binding'), 1200, () => W.__gates.pv());
         if (!dlg() || !dlg().querySelector('.binding')) throw new Error('the binding not drawn once read');
         const on = dlg().querySelector('.scope button.on');
         if (!on || on.textContent !== 'This sender, always') fails.push('the preview drew the scope ' + (on && on.textContent));
@@ -2443,8 +2467,7 @@ body { margin: 0; font: 13px monospace; }
         await sleep(600);
         if (writes()) fails.push('a pointer down before arming acted on its click after ×' + writes());
         if (!dlg()) throw new Error('the chooser closed before it armed');
-        press(dlg(), '3');
-        await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
+        await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200, () => press(dlg(), '3'));
         const r = posts('/attention/rule');
         if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'd'.repeat(32) || posts('/attention').length) {
           fails.push('armed, 3 wrote: rule ' + r.map((x) => x.body).join(' | ') + ', thread ×' + posts('/attention').length);
@@ -2456,8 +2479,7 @@ body { margin: 0; font: 13px monospace; }
     // landing after writes nothing more.
     await run('arming-thread', 'narrow', held(Object.assign({ '/attention': [{ body: set }], '/attention/rule': [{ body: ruled }] }, gated('pv'))),
       async ({ W, D, dlg, posts, press, fails }) => {
-        press(D.querySelector('main.thread'), 'm');
-        await until(fails, 'open chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.pv, 1200);
+        await watch(fails, 'open chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.pv, 1200, () => press(D.querySelector('main.thread'), 'm'));
         if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
         await twoFrames(W);
         press(dlg(), 's');
@@ -2466,8 +2488,7 @@ body { margin: 0; font: 13px monospace; }
         await sleep(600);
         if (posts('/attention').length || posts('/attention/rule').length) fails.push('3 wrote before the redraw for s armed');
         await twoFrames(W);
-        press(dlg(), '3');
-        await watch(fails, 'POST /attention', () => posts('/attention').length, 1200);
+        await watch(fails, 'POST /attention', () => posts('/attention').length, 1200, () => press(dlg(), '3'));
         if (posts('/attention').length !== 1 || posts('/attention/rule').length) fails.push('wrote /attention ×' + posts('/attention').length + ', rule ×' + posts('/attention/rule').length);
         const body = posts('/attention')[0] && new URLSearchParams(posts('/attention')[0].body);
         if (!body || body.get('level') !== 'later' || body.has('token')) fails.push('posted ' + (body && body.toString()));
@@ -2488,27 +2509,22 @@ body { margin: 0; font: 13px monospace; }
       '/attention/personal/h1%40hostile.test': both2, '/attention/personal/h2%40hostile.test': both2 }),
     async ({ W, D, dlg, posts, press, fails }) => {
       const pane = D.querySelector('main.thread');
-      press(pane, 'm');
-      await until(fails, 'open chooser', () => dlg() && dlg().open, 1200);
+      await watch(fails, 'open chooser', () => dlg() && dlg().open, 1200, () => press(pane, 'm'));
       if (!dlg() || !dlg().open) throw new Error('m opened no chooser');
       await twoFrames(W);
-      press(dlg(), 'Escape');
-      await until(fails, 'closed chooser', () => !dlg(), 300);
+      await watch(fails, 'closed chooser', () => !dlg(), 300, () => press(dlg(), 'Escape'));
       if (dlg()) throw new Error('Escape left the chooser open');
-      press(pane, 'm');
-      await until(fails, 'second chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.a && W.__gates.b, 1200);
+      await watch(fails, 'second chooser, its preview asked for', () => dlg() && dlg().open && W.__gates && W.__gates.a && W.__gates.b, 1200, () => press(pane, 'm'));
       if (!dlg() || !dlg().open) throw new Error('m opened no second chooser');
       const asked = W.__fetches.filter((f) => f.url.startsWith('/attention/personal/')).map((f) => f.url);
       if (asked.length !== 2 || asked[0] !== asked[1]) throw new Error('previews asked: ' + asked.join());
-      W.__gates.b();
-      await until(fails, "second open's binding", () => dlg() && dlg().querySelector('.binding'), 1200);
+      await watch(fails, "second open's binding", () => dlg() && dlg().querySelector('.binding'), 1200, () => W.__gates.b());
       W.__gates.a();
       await sleep(1200);
       const bind = dlg() && dlg().querySelector('.binding');
       if (!bind || !bind.textContent.includes('second@weekend.example') || bind.textContent.includes('first@')) fails.push('binding: ' + (bind && bind.textContent));
       await twoFrames(W);
-      press(dlg(), '3');
-      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200, () => press(dlg(), '3'));
       const r = posts('/attention/rule');
       if (r.length !== 1 || new URLSearchParams(r[0].body).get('token') !== 'b'.repeat(32)) fails.push('rule posted ' + r.map((x) => x.body).join(' | '));
     }, null);
@@ -2519,11 +2535,12 @@ body { margin: 0; font: 13px monospace; }
       await run(layout + '-held-key', layout, {}, async ({ W, D, key, dlg, posts, open, fails }) => {
         const href = W.location.href;
         await open();
-        key(dlg(), '3', 'keydown');
-        if (dlg()) fails.push('the chooser stayed open on 3');
-        for (let i = 0; i < 4; i++) key(D.activeElement || D.body, '3', 'keydown', { repeat: true });
-        key(D.activeElement || D.body, '3', 'keyup');
-        await watch(fails, 'POST /attention', () => !W.__fetches || posts('/attention').length, 1200);
+        await watch(fails, 'POST /attention', () => !W.__fetches || posts('/attention').length, 1200, () => {
+          key(dlg(), '3', 'keydown');
+          if (dlg()) fails.push('the chooser stayed open on 3');
+          for (let i = 0; i < 4; i++) key(D.activeElement || D.body, '3', 'keydown', { repeat: true });
+          key(D.activeElement || D.body, '3', 'keyup');
+        });
         if (!W.__fetches) { fails.push('the held 3 navigated the page'); return; }
         if (posts('/attention').length !== 1) fails.push('POST /attention ×' + posts('/attention').length);
         const sent = W.__fetches.filter((f) => f.url.startsWith('/sent'));
@@ -2540,15 +2557,13 @@ body { margin: 0; font: 13px monospace; }
     // chooser goes. The thread gone from the page: nothing is written.
     await run('repaint', 'narrow', {}, async ({ W, D, dlg, open, fails }) => {
       await open();
-      W.__es.listeners.theme({ data: '{}' });
-      await waitFor(() => !dlg());
+      await until(fails, 'closed chooser', () => !dlg(), () => W.__es.listeners.theme({ data: '{}' }));
       if (dlg()) fails.push('the chooser outlived its frame\'s repaint');
     });
     await run('detached', 'narrow', {}, async ({ D, press, dlg, posts, open, fails }) => {
       await open();
       D.querySelector('main.thread').remove();
-      press(dlg(), '3');
-      await watch(fails, 'word that nothing changed', () => D.getElementById('status').textContent.includes('no longer open'), 1200);
+      await watch(fails, 'word that nothing changed', () => ((D.getElementById('status') || {}).textContent || '').includes('no longer open'), 1200, () => press(dlg(), '3'));
       if (posts('/attention').length) fails.push('wrote for a thread no longer on the page');
       const status = D.getElementById('status').textContent;
       if (!status.includes('no longer open')) fails.push('status: ' + status);
@@ -2560,25 +2575,23 @@ body { margin: 0; font: 13px monospace; }
     await run('undo-refetch', 'split', { answers: { '/attention': [{ body: set }], '/tag': [{ body: undo }] } }, async ({ W, D, press, dlg, posts, open, fails }) => {
       // A row on its way out (its leaving motion never ends without frames) isn't on the list.
       const rows = () => [...D.querySelectorAll('main.list li.row:not(.leaving):not(.removing)')].map((li) => li.dataset.thread);
-      await waitFor(() => rows().length >= 2);
+      await until(fails, 'list pane', () => rows().length >= 2);
       if (rows().join() !== thread + ',00000000000000a2') throw new Error('the list pane: ' + rows().join());
       await open();
-      press(dlg(), '3');
       // The write answered: its undo entry is kept, for z to name.
-      await until(fails, 'correction answered, its row gone', () => !rows().includes(thread) && (W.sessionStorage.getItem('pneu:undo') || '').includes('cd34'), 2500);
+      await watch(fails, 'correction answered, its row gone', () => !rows().includes(thread) && (W.sessionStorage.getItem('pneu:undo') || '').includes('cd34'), 2500, () => press(dlg(), '3'));
       if (rows().includes(thread)) fails.push('the row stayed on Inbox at Later');
       // Archived meanwhile, elsewhere: the server's Inbox no longer has it.
       W.__pages = Object.assign({}, pages, { '/': listHTML.replace(/<li [^>]*data-thread="00000000000000a1"[\s\S]*?<\/li>/, '') });
       if (W.__pages['/'] === listHTML) throw new Error('could not take the row out of the list page');
       const lists = () => W.__fetches.filter((f) => f.url === '/').length;
-      const before = lists();
-      press(D.querySelector('main.thread') || D.body, 'z');
-      await watch(fails, 'POST of the undo', () => posts('/tag').some((f) => new URLSearchParams(f.body).get('action') === 'undo'), 2500);
+      const before = lists(), was = D.querySelector('main.list');
+      await watch(fails, 'POST of the undo', () => posts('/tag').some((f) => new URLSearchParams(f.body).get('action') === 'undo'), 2500, () => press(D.querySelector('main.thread') || D.body, 'z'));
       const undid = posts('/tag').find((f) => new URLSearchParams(f.body).get('action') === 'undo');
       if (!undid) throw new Error('z posted no undo');
       if (rows().includes(thread)) fails.push('the undo put the archived row back');
-      await waitFor(() => lists() !== before);
-      await watch(fails, 'list after the undo', () => rows().join() === '00000000000000a2', 1200);
+      await until(fails, 'list fetched again', () => lists() !== before);
+      await watch(fails, 'list drawn after the undo', () => D.querySelector('main.list') !== was && rows().join() === '00000000000000a2', 1200);
       if (lists() === before) fails.push('the list was not fetched again after the undo');
       if (rows().join() !== '00000000000000a2') fails.push('the list after the undo: ' + rows().join());
     });
@@ -2592,15 +2605,15 @@ body { margin: 0; font: 13px monospace; }
     if (laterWhy === listHTML || laterYou === laterWhy) throw new Error('attention: could not make Later with a why-line');
     await run('later-why', 'split', { pages: Object.assign({}, pages, { '/': laterWhy }) }, async ({ W, D, press, dlg, posts, open, fails }) => {
       const why = () => { const w = D.querySelector('main.list li.row[data-thread="' + thread + '"] .why'); return w ? w.className + ': ' + w.textContent : ''; };
-      await waitFor(() => why());
+      await until(fails, 'list pane\'s why-line', why);
       if (why() !== 'why mine: your rule') throw new Error('the list pane: ' + why());
       D.querySelector('main.thread').dataset.attn = 'later';
       W.__pages = Object.assign({}, pages, { '/': laterYou });
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
       const before = lists();
       await open();
-      press(dlg(), '3');
-      await waitFor(() => lists() !== before);
+      await until(fails, 'list fetched again', () => lists() !== before, () => press(dlg(), '3'));
+      // Only the list fetched again says you: the one before said the rule.
       await watch(fails, 'correction answered, its why-line drawn', () => posts('/attention').length && why() === 'why: you', 1500);
       const p = posts('/attention');
       if (p.length !== 1 || new URLSearchParams(p[0].body).get('level') !== 'later') fails.push('posted ' + p.map((x) => x.body).join(' | '));
@@ -2624,6 +2637,8 @@ body { margin: 0; font: 13px monospace; }
     const other = 'fedcba9876543210fedcba9876543210';
     const P = await threadPage(pageHTML, layout, bodies, {
       pages: { [url]: pageHTML },
+      // The narrow run's undo entry has the same id, in the same tab.
+      freshStorage: true,
       tag: { ok: true, action: 'star', id: 'ab12', account: 'personal', ids: ['h2%40hostile.test'], changes: ['+flagged'], epoch, gen: 7 },
       noChip: true,
     });
@@ -2654,8 +2669,7 @@ body { margin: 0; font: 13px monospace; }
       const h1Flagged = () => !!D.querySelector('main.thread article.message.flagged[data-msgid="h1@hostile.test"]');
       if (h1Flagged()) throw new Error('h1 flagged before the write');
       W.__pages = { [url]: flaggedHTML };
-      view(2, other, named);
-      await watch(fails, 'refetch naming the thread', () => refetches() >= 1 && h1Flagged(), 400);
+      await watch(fails, 'refetch naming the thread', () => refetches() >= 1 && h1Flagged(), 400, () => view(2, other, named));
       delete W.__pages;
       const pane = D.querySelector('main.thread');
       if (refetches() !== 1) fails.push('refetches after a view naming the thread: ' + refetches());
@@ -2674,9 +2688,8 @@ body { margin: 0; font: 13px monospace; }
       // seconds (app.js flash) in one sleep before it is asked about.
       const setT = W.setTimeout;
       W.setTimeout = function (f, ms) { return ms === 8000 ? 0 : setT.apply(this, arguments); };
-      press(pane, 's');
       // Applied: its undo entry is kept once its answer is.
-      await watch(fails, 'answered star', () => (W.sessionStorage.getItem('pneu:undo') || '').includes('ab12'), 200);
+      await watch(fails, 'answered star', () => (W.sessionStorage.getItem('pneu:undo') || '').includes('ab12'), 200, () => press(pane, 's'));
       const post = W.__fetches.find((f) => f.url === '/tag');
       const wid = post && post.headers['X-Pneu-Window'];
       if (!/^[0-9a-f]{32}$/.test(wid || '')) fails.push('POST /tag without a window id: ' + wid);
@@ -2684,8 +2697,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(200);
       if (refetches() !== 1) fails.push('refetched for its own applied write');
       // Its own id on a write it never applied: reconciled.
-      view(8, wid, named);
-      await watch(fails, 'refetch for an unapplied write', () => refetches() >= 2, 400);
+      await watch(fails, 'refetch for an unapplied write', () => refetches() >= 2, 400, () => view(8, wid, named));
       if (refetches() !== 2) fails.push('own id, unapplied write: refetches ' + refetches());
 
       // In the middle of something (a dialog): marked, then refetched once
@@ -2693,14 +2705,13 @@ body { margin: 0; font: 13px monospace; }
       press(D.querySelector('main.thread'), '?');
       const help = D.getElementById('keys');
       if (!help || !help.open) throw new Error('? opened no dialog');
-      view(9, other, named);
-      await watch(fails, 'mark under the dialog', () => 'changed' in D.querySelector('main.thread').dataset, 200);
+      const changed = () => 'changed' in D.querySelector('main.thread').dataset;
+      await watch(fails, 'mark under the dialog', changed, 200, () => view(9, other, named));
       if (refetches() !== 2) fails.push('refetched under an open dialog');
       if (!('changed' in D.querySelector('main.thread').dataset)) fails.push('not marked changed elsewhere');
       const status = D.getElementById('status').textContent;
       if (!status.startsWith('changed elsewhere · z undoes yours anyway')) fails.push('undo toast: ' + status);
-      help.close();
-      await watch(fails, 'refetch once the dialog closed', () => refetches() >= 3 && !('changed' in D.querySelector('main.thread').dataset), 1500);
+      await due(fails, 'refetch once the dialog closed', () => refetches() >= 3, 1500, () => refetches() >= 3 && !changed(), () => help.close());
       if (refetches() !== 3) fails.push('no refetch once the dialog closed: ' + refetches());
       if ('changed' in D.querySelector('main.thread').dataset) fails.push('still marked after the refetch');
       if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
@@ -2922,7 +2933,7 @@ body { margin: 0; font: 13px monospace; }
         const article = D.querySelector('article.message[data-msgid="h2@hostile.test"]');
         const fr = article.querySelector('iframe.mail');
         const loaded = (alt) => { const i = fr.contentDocument.querySelector('img[alt=' + alt + ']'); return !!(i && i.complete && i.naturalWidth > 0); };
-        if (!hold) await waitFor(() => loaded('remote'));
+        if (!hold) await until(fails, 'mapped image', () => loaded('remote'));
         const meta = fr.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
         const csp = meta ? meta.getAttribute('content') : '';
         const dirs = {};
@@ -2941,11 +2952,11 @@ body { margin: 0; font: 13px monospace; }
         // any click, and the control, on either side.
         for (const kind of ['html', 'markdown']) {
           const a = D.querySelector('.attachments a[data-view="' + kind + '"]');
-          a.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
           let vf = null;
           const shown = () => vf && vf.contentDocument && vf.contentDocument.querySelector('.canary') &&
             vf.contentDocument.querySelector('.canary').textContent.includes('viewer ' + kind) && D.querySelector('dialog#viewer button.remote-images');
-          await waitFor(() => { vf = D.querySelector('dialog#viewer iframe'); return shown(); });
+          await until(fails, kind + ' viewer', () => { vf = D.querySelector('dialog#viewer iframe'); return shown(); },
+            () => a.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })));
           if (!shown()) { fails.push('the viewer showed no ' + kind + ' frame with its control'); continue; }
           const vmeta = vf.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
           const vcsp = vmeta ? vmeta.getAttribute('content') : '';
@@ -2995,14 +3006,14 @@ body { margin: 0; font: 13px monospace; }
         for (let k = 0; k < links.length; k++) {
           const [href, valid] = links[k];
           const a = [...D.querySelectorAll('.attachments a[data-view="html"]')].find((x) => x.getAttribute('href') === href);
-          a.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
           let vf = null;
           // Painted: the frame's document is this attachment's, and with a
           // valid prefix the control is up (viewer.js builds it as it
           // paints, so a frame painted without one has none).
           const shown = () => vf && vf.contentDocument && vf.contentDocument.querySelector('.canary') &&
             vf.contentDocument.querySelector('.canary').textContent === 'viewer prefix ' + k && (!valid || D.querySelector('dialog#viewer button.remote-images'));
-          await waitFor(() => { vf = D.querySelector('dialog#viewer iframe'); return shown(); });
+          await until(fails, 'viewer of ' + href, () => { vf = D.querySelector('dialog#viewer iframe'); return shown(); },
+            () => a.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })));
           if (!shown()) { fails.push(href + ': the viewer showed no frame' + (valid ? ' with its control' : '')); continue; }
           const meta = vf.contentDocument.querySelector('meta[http-equiv="Content-Security-Policy"]');
           const csp = meta ? meta.getAttribute('content') : '';
@@ -3078,9 +3089,15 @@ body { margin: 0; font: 13px monospace; }
           posts: () => P.W.__fetches.filter((f) => f.method === 'POST').map((f) => ({ url: f.url, body: JSON.parse(f.body) })),
           bodies: () => P.W.__fetches.filter((f) => f.url === BODY).length,
           control: (root) => { const b = (root || art).querySelector('button.remote-images'); return b ? b.textContent : null; },
-          // Waits for until(), then a while longer for anything further.
-          settle: async (until) => {
-            if (until) await waitFor(until);
+          // Waits for ok(), then a while longer for anything further. A
+          // click's outcome comes with an answer, so ok() can't hold as the
+          // click returns: if it does it is what was there before.
+          settle: async (what, ok, click) => {
+            if (click) {
+              T.click(click);
+              if (ok()) fails.push(what + ': already so as the click returned');
+            }
+            if (ok) await until(fails, what, ok);
             await sleep(300);
           },
           click: (el) => el.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })),
@@ -3107,7 +3124,7 @@ body { margin: 0; font: 13px monospace; }
     // legacy: asked by itself, with auto, for both; painted once more.
     await run('page-images-legacy', pageHTML, { [BODY]: body('page-images-legacy', 'page-images-legacy', 'legacy') },
       { arrive: true, answers: { [POST]: [answer('page-images-legacy', both('page-images-legacy', 'page-images-legacy'))] } }, async (T, fails) => {
-        await T.settle(() => T.loaded('a') && T.loaded('b'));
+        await T.settle('both images', () => T.loaded('a') && T.loaded('b'));
         sent(fails, T, 0, { urls: [url('page-images-legacy', 'a'), url('page-images-legacy', 'b')], gen: gen('page-images-legacy'), auto: true });
         if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs');
         if (!T.policy().includes(names(T) + base('page-images-legacy'))) fails.push('policy ' + T.policy());
@@ -3119,7 +3136,7 @@ body { margin: 0; font: 13px monospace; }
     await run('page-images-evicted', pageHTML, { [BODY]: body('page-images-evicted', 'page-images-evicted', 'evicted', { failed: { [url('page-images-evicted', 'a')]: 'final' } }) },
       { arrive: true, answers: { [POST]: [answer('page-images-evicted', { [url('page-images-evicted', 'b')]: base('page-images-evicted') + 0 }, false,
         { [url('page-images-evicted', 'a')]: 'final' })] } }, async (T, fails) => {
-        await T.settle(() => T.loaded('b'));
+        await T.settle('second image', () => T.loaded('b'));
         sent(fails, T, 0, { urls: [url('page-images-evicted', 'b')], gen: gen('page-images-evicted'), auto: true });
         if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs');
         if (!T.loaded('b') || T.loaded('a')) fails.push('loaded: ' + [T.loaded('a'), T.loaded('b')]);
@@ -3133,14 +3150,13 @@ body { margin: 0; font: 13px monospace; }
     await run('page-images-pending', pageHTML, { [BODY]: body('page-images-pending', 'page-images-pending', 'pending') },
       { arrive: true, answers: { [POST]: [answer('page-images-pending', {}), answer('page-images-pending', both('page-images-pending', 'page-images-pending'))] } },
       async (T, fails) => {
-        await T.settle(() => T.posts().length >= 1 && T.control() !== null);
+        await T.settle('1 asks with the control back', () => T.posts().length >= 1 && T.control() !== null);
         const urls = [url('page-images-pending', 'a'), url('page-images-pending', 'b')], g = gen('page-images-pending');
         sent(fails, T, 0, { urls, gen: g, auto: true });
         if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs by itself');
         if (T.control() !== 'Load 2 images') { fails.push('the control says ' + T.control()); return; }
         if (/\/img\//.test(T.policy())) fails.push('an image source before any map: ' + T.policy());
-        T.click(T.art.querySelector('button.remote-images'));
-        await T.settle(() => T.loaded('a') && T.loaded('b'));
+        await T.settle('both images', () => T.loaded('a') && T.loaded('b'), T.art.querySelector('button.remote-images'));
         sent(fails, T, 1, { urls, gen: g, retry: true });
         if (T.posts().length !== 2) fails.push(T.posts().length + ' POSTs');
         if (!T.loaded('a') || !T.loaded('b')) fails.push('not loaded after the click');
@@ -3149,7 +3165,7 @@ body { margin: 0; font: 13px monospace; }
     for (const [id, page] of [['page-images-pending-join', pageHTML], ['page-images-phone-pending', phoneHTML]]) {
       await run(id, page, { [BODY]: body(id, id, 'pending') },
         { arrive: true, answers: { [POST]: [answer(id, {}, true), answer(id, {}, true), answer(id, both(id, id))] } }, async (T, fails) => {
-          await T.settle(() => T.loaded('a') && T.loaded('b'));
+          await T.settle('both images', () => T.loaded('a') && T.loaded('b'));
           const urls = [url(id, 'a'), url(id, 'b')];
           for (let i = 0; i < 3; i++) sent(fails, T, i, { urls, gen: gen(id), auto: true });
           if (T.posts().length !== 3) fails.push(T.posts().length + ' POSTs');
@@ -3161,7 +3177,7 @@ body { margin: 0; font: 13px monospace; }
     // The phone's page: legacy asked by itself, with auto, and painted.
     await run('page-images-phone-legacy', phoneHTML, { [BODY]: body('page-images-phone-legacy', 'page-images-phone-legacy', 'legacy') },
       { arrive: true, answers: { [POST]: [answer('page-images-phone-legacy', both('page-images-phone-legacy', 'page-images-phone-legacy'))] } }, async (T, fails) => {
-        await T.settle(() => T.loaded('a') && T.loaded('b'));
+        await T.settle('both images', () => T.loaded('a') && T.loaded('b'));
         sent(fails, T, 0, { urls: [url('page-images-phone-legacy', 'a'), url('page-images-phone-legacy', 'b')], gen: gen('page-images-phone-legacy'), auto: true });
         if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs');
         if (!T.policy().includes(names(T) + base('page-images-phone-legacy'))) fails.push('policy ' + T.policy());
@@ -3183,8 +3199,7 @@ body { margin: 0; font: 13px monospace; }
           if (T.control() !== 'Load 2 images') { fails.push('the control says ' + T.control()); return; }
           if (/\/img\//.test(T.policy())) fails.push('an image source before any answer: ' + T.policy());
           if (!click) return;
-          T.click(T.art.querySelector('button.remote-images'));
-          await T.settle(() => T.loaded('a') && T.loaded('b'));
+          await T.settle('both images', () => T.loaded('a') && T.loaded('b'), T.art.querySelector('button.remote-images'));
           sent(fails, T, 0, { urls: [url(g, 'a'), url(g, 'b')], gen: gen(g), retry: true });
           if (T.posts().length !== 1) fails.push(T.posts().length + ' POSTs');
           if (!T.loaded('a') || !T.loaded('b')) fails.push('not loaded after the click');
@@ -3196,8 +3211,7 @@ body { margin: 0; font: 13px monospace; }
     await run('page-images-more', pageHTML, { [BODY]: body('page-images-more', 'page-images-more', 'scanned') },
       { answers: { [POST]: Array.from({ length: 8 }, () => answer('page-images-more', {}, true)) } }, async (T, fails) => {
         await T.settle();
-        T.click(T.art.querySelector('button.remote-images'));
-        await T.settle(() => T.posts().length >= 6 && T.control() !== null);
+        await T.settle('6 asks with the control back', () => T.posts().length >= 6 && T.control() !== null, T.art.querySelector('button.remote-images'));
         const urls = [url('page-images-more', 'a'), url('page-images-more', 'b')], g = gen('page-images-more');
         sent(fails, T, 0, { urls, gen: g, retry: true });
         for (let i = 1; i < 6; i++) sent(fails, T, i, { urls, gen: g });
@@ -3209,7 +3223,7 @@ body { margin: 0; font: 13px monospace; }
     await run('page-images-more-auto', pageHTML, { [BODY]: body('page-images-more-auto', 'page-images-more-auto', 'legacy') },
       { arrive: true, answers: { [POST]: [answer('page-images-more-auto', {}, true), answer('page-images-more-auto', {}, true),
         answer('page-images-more-auto', both('page-images-more-auto', 'page-images-more-auto'))] } }, async (T, fails) => {
-        await T.settle(() => T.loaded('a') && T.loaded('b'));
+        await T.settle('both images', () => T.loaded('a') && T.loaded('b'));
         const urls = [url('page-images-more-auto', 'a'), url('page-images-more-auto', 'b')], g = gen('page-images-more-auto');
         for (let i = 0; i < 3; i++) sent(fails, T, i, { urls, gen: g, auto: true });
         if (T.posts().length !== 3) fails.push(T.posts().length + ' POSTs');
@@ -3221,7 +3235,7 @@ body { margin: 0; font: 13px monospace; }
       [BODY]: [{ body: body('page-images-409', 'page-images-409', 'legacy') }, { body: body('page-images-409', 'page-images-409-new', 'legacy') }],
       [POST]: [{ status: 409, body: 'gen' }, answer('page-images-409-new', both('page-images-409', 'page-images-409-new'))],
     } }, async (T, fails) => {
-      await T.settle(() => T.loaded('a') && T.loaded('b'));
+      await T.settle('both images', () => T.loaded('a') && T.loaded('b'));
       const urls = [url('page-images-409', 'a'), url('page-images-409', 'b')];
       sent(fails, T, 0, { urls, gen: gen('page-images-409'), auto: true });
       sent(fails, T, 1, { urls, gen: gen('page-images-409-new'), auto: true });
@@ -3238,11 +3252,10 @@ body { margin: 0; font: 13px monospace; }
       [POST]: [{ status: 409, body: 'gen' }, { status: 409, body: 'gen' }, { status: 409, body: 'gen' },
         answer('page-images-409-twice-third', both('page-images-409-twice', 'page-images-409-twice-third'))],
     } }, async (T, fails) => {
-      await T.settle(() => T.posts().length >= 2 && T.control() !== null);
+      await T.settle('2 asks with the control back', () => T.posts().length >= 2 && T.control() !== null);
       if (T.posts().length !== 2 || T.bodies() !== 2) fails.push(T.posts().length + ' POSTs, ' + T.bodies() + ' bodies');
       if (T.control() !== 'Load 2 images') { fails.push('the control says ' + T.control()); return; }
-      T.click(T.art.querySelector('button.remote-images'));
-      await T.settle(() => T.loaded('a') && T.loaded('b'));
+      await T.settle('both images', () => T.loaded('a') && T.loaded('b'), T.art.querySelector('button.remote-images'));
       const urls = [url('page-images-409-twice', 'a'), url('page-images-409-twice', 'b')];
       sent(fails, T, 0, { urls, gen: gen('page-images-409-twice'), auto: true });
       sent(fails, T, 1, { urls, gen: gen('page-images-409-twice-new'), auto: true });
@@ -3265,10 +3278,9 @@ body { margin: 0; font: 13px monospace; }
       await run(id, pageHTML, { [BODY]: body(id, id, 'scanned', { html }) }, { arrive: true, answers: {
         [POST]: [answer(id, {}, false, { [many[0]]: 'final' }), answer(id, { [many[39]]: base(id) + 0 })],
       } }, async (T, fails) => {
-        await T.settle(() => T.control() !== null);
+        await T.settle('control', () => T.control() !== null);
         if (T.control() !== 'Load 40 images') { fails.push('the control before says ' + T.control()); return; }
-        T.click(T.art.querySelector('button.remote-images'));
-        await T.settle(() => T.loaded('n39'));
+        await T.settle('last image', () => T.loaded('n39'), T.art.querySelector('button.remote-images'));
         const p = T.posts();
         const asked = p.flatMap((x) => x.body.urls);
         if (p.length !== 2 || JSON.stringify(asked) !== JSON.stringify(many)) fails.push(p.length + ' POSTs, ' + asked.length + ' URLs in order: ' + (JSON.stringify(asked) === JSON.stringify(many)));
@@ -3278,8 +3290,7 @@ body { margin: 0; font: 13px monospace; }
         }
         if (!T.loaded('n39')) fails.push('the second batch\'s image did not load');
         if (T.control() !== 'Load 38 images') { fails.push('the control after says ' + T.control()); return; }
-        T.click(T.art.querySelector('button.remote-images'));
-        await T.settle(() => T.posts().length >= 4);
+        await T.settle('4 asks', () => T.posts().length >= 4, T.art.querySelector('button.remote-images'));
         const again = T.posts().slice(2).flatMap((x) => x.body.urls);
         if (JSON.stringify(again) !== JSON.stringify(many.slice(1, 39))) fails.push('asked again for ' + again.length + ', the final one ' + again.includes(many[0]));
       });
@@ -3296,14 +3307,12 @@ body { margin: 0; font: 13px monospace; }
       await run(id, pageHTML, { [BODY]: body(id, id, 'scanned', { html: longHTML(many, 'page images') }) }, { answers: {
         [POST]: [answer(id, {}, false, { [many[0]]: 'final' }), { status: 500, body: 'failed' }],
       } }, async (T, fails) => {
-        await T.settle(() => T.control() !== null);
+        await T.settle('control', () => T.control() !== null);
         if (T.control() !== 'Load 40 images') { fails.push('the control before says ' + T.control()); return; }
-        T.click(T.art.querySelector('button.remote-images'));
-        await T.settle(() => T.posts().length >= 2 && T.control() !== null);
+        await T.settle('2 asks with the control back', () => T.posts().length >= 2 && T.control() !== null, T.art.querySelector('button.remote-images'));
         if (T.posts().length !== 2) fails.push(T.posts().length + ' POSTs');
         if (T.control() !== 'Load 39 images') { fails.push('the control after the failed batch says ' + T.control()); return; }
-        T.click(T.art.querySelector('button.remote-images'));
-        await T.settle(() => T.posts().length >= 3 && T.control() !== null);
+        await T.settle('3 asks with the control back', () => T.posts().length >= 3 && T.control() !== null, T.art.querySelector('button.remote-images'));
         const again = T.posts()[2];
         if (!again || again.body.urls[0] !== many[1] || again.body.urls.includes(many[0])) fails.push('asked again from ' + (again && again.body.urls.indexOf(many[0])));
       });
@@ -3324,13 +3333,12 @@ body { margin: 0; font: 13px monospace; }
       }, async (T, fails) => {
         T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
         let vf = null;
-        await T.settle(() => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
+        await T.settle('viewer with its control', () => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
         if (!vf) { fails.push('no viewer frame'); return; }
         if (T.posts().length) fails.push('the viewer asked by itself');
         const dialog = T.P.D.querySelector('dialog#viewer');
         if (T.control(dialog) !== 'Load 1 image') { fails.push('the viewer control says ' + T.control(dialog)); return; }
-        T.click(dialog.querySelector('button.remote-images'));
-        await T.settle(() => T.loadedIn(vf, 'v'));
+        await T.settle('viewer image', () => T.loadedIn(vf, 'v'), dialog.querySelector('button.remote-images'));
         const p = T.posts();
         const want = { urls: [vurl], part: 9, retry: true };
         if (p.length !== 1 || p[0].url !== '/img/personal/h2%40hostile.test' || JSON.stringify(p[0].body) !== JSON.stringify(want)) fails.push('asked ' + JSON.stringify(p));
@@ -3353,14 +3361,12 @@ body { margin: 0; font: 13px monospace; }
       }, async (T, fails) => {
         T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
         let vf = null;
-        await T.settle(() => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
+        await T.settle('viewer with its control', () => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
         if (!vf) { fails.push('no viewer frame'); return; }
         const dialog = T.P.D.querySelector('dialog#viewer');
-        T.click(dialog.querySelector('button.remote-images'));
-        await T.settle(() => T.loadedIn(vf, 'v') && T.control(dialog) !== null);
+        await T.settle('first image with the control', () => T.loadedIn(vf, 'v') && T.control(dialog) !== null, dialog.querySelector('button.remote-images'));
         if (T.control(dialog) !== 'Load 1 image') { fails.push('the viewer control after one says ' + T.control(dialog)); return; }
-        T.click(dialog.querySelector('button.remote-images'));
-        await T.settle(() => T.loadedIn(vf, 'v') && T.loadedIn(vf, 'w'));
+        await T.settle('both images', () => T.loadedIn(vf, 'v') && T.loadedIn(vf, 'w'), dialog.querySelector('button.remote-images'));
         const want = [{ urls: [v, w], part: 9, retry: true }, { urls: [w], gen: gen(id), part: 9, retry: true }, { urls: [v, w], part: 9, retry: true }];
         const p = T.posts();
         if (JSON.stringify(p.map((x) => x.url)) !== JSON.stringify([vpost, vpost, vpost]) || JSON.stringify(p.map((x) => x.body)) !== JSON.stringify(want)) {
@@ -3379,7 +3385,7 @@ body { margin: 0; font: 13px monospace; }
     const openViewer = async (T, fails) => {
       T.click(T.P.D.querySelector('.attachments a[data-view="html"]'));
       let vf = null;
-      await T.settle(() => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
+      await T.settle('viewer with its control', () => (vf = T.P.D.querySelector('dialog#viewer iframe')) && T.control(T.P.D.querySelector('dialog#viewer')) !== null);
       if (!vf) { fails.push('no viewer frame'); return null; }
       const dialog = T.P.D.querySelector('dialog#viewer');
       if (T.control(dialog) !== 'Load 40 images') { fails.push('the viewer control says ' + T.control(dialog)); return null; }
@@ -3397,12 +3403,11 @@ body { margin: 0; font: 13px monospace; }
         if (!v) return;
         // The control is gone while the action runs, the recovery included:
         // wait for it back, so a missed recovery ends the check at once.
-        T.click(v.dialog.querySelector('button.remote-images'));
-        await T.settle(() => T.control(v.dialog) !== null);
+        await T.settle('control back', () => T.control(v.dialog) !== null, v.dialog.querySelector('button.remote-images'));
         const p = T.posts();
         const gens = p.map((x) => x.body.gen || null);
         if (JSON.stringify(gens) !== JSON.stringify([null, gen(id), null, gen(id + '-new')])) { fails.push(p.length + ' POSTs, generations ' + JSON.stringify(gens)); return; }
-        await T.settle(() => T.loadedIn(v.vf, 'n39'));
+        await T.settle('last image', () => T.loadedIn(v.vf, 'n39'));
         if (p.some((x) => x.url !== vpost || x.body.part !== 9 || x.body.retry !== true)) fails.push('asked ' + JSON.stringify(p.map((x) => [x.url, Object.keys(x.body)])));
         if (!T.loadedIn(v.vf, 'n39')) fails.push('the recovered ask\'s image did not load');
         if (!T.policyOf(v.vf).includes(names(T) + base(id + '-new'))) fails.push('viewer policy ' + T.policyOf(v.vf));
@@ -3419,12 +3424,10 @@ body { margin: 0; font: 13px monospace; }
       }, async (T, fails) => {
         const v = await openViewer(T, fails);
         if (!v) return;
-        T.click(v.dialog.querySelector('button.remote-images'));
-        await T.settle(() => T.posts().length >= 2 && T.control(v.dialog) !== null);
+        await T.settle('2 asks with the control back', () => T.posts().length >= 2 && T.control(v.dialog) !== null, v.dialog.querySelector('button.remote-images'));
         if (T.posts().length !== 2) fails.push(T.posts().length + ' POSTs');
         if (T.control(v.dialog) !== 'Load 39 images') { fails.push('the viewer control after the failed batch says ' + T.control(v.dialog)); return; }
-        T.click(v.dialog.querySelector('button.remote-images'));
-        await T.settle(() => T.posts().length >= 3 && T.control(v.dialog) !== null);
+        await T.settle('3 asks with the control back', () => T.posts().length >= 3 && T.control(v.dialog) !== null, v.dialog.querySelector('button.remote-images'));
         const again = T.posts()[2];
         if (!again || again.body.urls[0] !== many[1] || again.body.urls.includes(many[0]) || again.body.gen !== gen(id)) fails.push('asked again ' + JSON.stringify(again && [again.body.gen, again.body.urls.indexOf(many[0])]));
       });
@@ -3526,11 +3529,13 @@ body { margin: 0; font: 13px monospace; }
           return !!(d && d.open && chooserArmed(W) && !d.querySelector('.reading'));
         };
         const undos = () => posts('/tag').filter((b) => b.get('action') === 'undo');
+        // The toast of an archive, with its Undo.
+        const archived = () => status().startsWith('Archived: ') && !!D.querySelector('#status.show button.undo');
         // The page settles first: a scroll under a held finger (the
         // cursor row scrolled into view as it loads) is no hold.
         await sleep(1000);
         await drawn();
-        await fn({ W, D, P, row, at, ptr, click, hold, tap, sheet, item, posts, status, chooser, undos, opened, fails, skips });
+        await fn({ W, D, P, row, at, ptr, click, hold, tap, sheet, item, posts, status, chooser, undos, archived, opened, fails, skips });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
       P.frame.remove();
@@ -3559,8 +3564,7 @@ body { margin: 0; font: 13px monospace; }
       item('archive').dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
       await sleep(600);
       if (posts('/tag').length || !sheet()) fails.push('the hold\'s own lift picked an item');
-      await tap(item('archive'));
-      await watch(fails, 'archive answered', () => posts('/tag').length && !sheet() && status().startsWith('Archived: '), 1500);
+      await watch(fails, 'archive answered', () => posts('/tag').length && !sheet() && status().startsWith('Archived: '), 1500, () => tap(item('archive')));
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') {
         fails.push('archive posted ' + t.map(String).join(' | '));
@@ -3587,24 +3591,29 @@ body { margin: 0; font: 13px monospace; }
       if (drawn !== ',,0') click(el);
       return drawn;
     };
+    // A swipe let go short: away from rest under the finger, then at it.
+    const goesBack = async (o, n, px, ms, seen) => {
+      let away = false, drawn = '';
+      await watch(o.fails, 'row back at rest', () => away && clean(o.row(n)), ms, async () => {
+        drawn = await swipeBy(o, n, px, (el) => { away = !clean(el); if (seen) seen(el); });
+      });
+      return drawn;
+    };
     const clean = (el) => !el.hasAttribute('data-swipe') && !el.hasAttribute('hidden') && !el.querySelector(':scope > .ground') && !el.querySelector(':scope > .face').style.transform;
     await run('swipe', listHTML, { visible: true }, async (o) => {
       const { W, D, row, tap, sheet, posts, status, opened, fails } = o;
       const wide = row(1).getBoundingClientRect().width;
-      let drawn = await swipeBy(o, 1, Math.round(wide * 0.3));
+      let drawn = await goesBack(o, 1, Math.round(wide * 0.3), 1000);
       if (drawn !== 'on,translateX(-' + Math.round(wide * 0.3) + 'px),1') fails.push('short of the limit the row is ' + drawn);
-      await watch(fails, 'row back at rest', () => clean(row(1)), 1000);
       if (posts('/tag').length || !clean(row(1))) fails.push('a swipe let go short posted, or left its row swiped');
-      drawn = await swipeBy(o, 1, Math.round(wide * 0.5));
+      await watch(fails, 'archive answered', () => posts('/tag').length && status().startsWith('Archived: '), 1500, async () => { drawn = await swipeBy(o, 1, Math.round(wide * 0.5)); });
       if (!drawn.startsWith('past,')) fails.push('past the limit the row is ' + drawn);
-      await watch(fails, 'archive answered', () => posts('/tag').length && status().startsWith('Archived: '), 1500);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') fails.push('the swipe posted ' + t.map(String).join(' | '));
       // Without frames its leaving motion never ends.
       if (row(1) && !row(1).classList.contains('leaving')) fails.push('the archived row is still listed');
       if (!status().startsWith('Archived: Your pull request was reviewed')) fails.push('the toast says ' + status());
-      await tap(D.querySelector('#status .undo'));
-      await watch(fails, 'undo answered, its row back', () => posts('/tag').concat(posts('/undo')).length >= 2 && row(1) && clean(row(1)), 1500);
+      await watch(fails, 'undo answered, its row back', () => posts('/tag').concat(posts('/undo')).length >= 2 && row(1) && clean(row(1)), 1500, () => tap(D.querySelector('#status .undo')));
       if (posts('/tag').concat(posts('/undo')).length !== 2) fails.push('the undo posted ' + posts('/tag').concat(posts('/undo')).map(String).join(' | '));
       if (!row(1) || !clean(row(1))) fails.push('the row came back swiped, or not at all');
       if (sheet() || opened() !== 'about:srcdoc') fails.push('a swipe opened ' + (sheet() ? 'the sheet' : opened()));
@@ -3631,15 +3640,14 @@ body { margin: 0; font: 13px monospace; }
         return [g.getAttribute('data-act'), i.getAttribute('data-ico'), W.getComputedStyle(g).backgroundColor, fills, paths[2] ? css(paths[2]).fill : ''];
       };
       const wide = row(1).getBoundingClientRect().width;
-      let one = [], two = [];
-      const drawn = await swipeBy(o, 1, Math.round(wide * 0.5), (el) => { one = under(el); });
+      let one = [], two = [], drawn = '';
+      await watch(fails, 'trash answered', () => posts('/tag').length && status().startsWith('Moved to trash: '), 1500,
+        async () => { drawn = await swipeBy(o, 1, Math.round(wide * 0.5), (el) => { one = under(el); }); });
       if (!drawn.startsWith('past,') || one[0] !== 'trash' || one[1] !== 'trash') fails.push('a row that usually gets Trash was swiped ' + drawn + ' over ' + one.join());
-      await watch(fails, 'trash answered', () => posts('/tag').length && status().startsWith('Moved to trash: '), 1500);
       let t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'trash' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') fails.push('the swipe posted ' + t.map(String).join(' | '));
       if (!status().startsWith('Moved to trash: Your pull request was reviewed')) fails.push('the toast says ' + status());
-      await swipeBy(o, 2, Math.round(wide * 0.5), (el) => { two = under(el); });
-      await watch(fails, 'archive posted', () => posts('/tag').length >= 2, 1500);
+      await watch(fails, 'archive posted', () => posts('/tag').length >= 2, 1500, () => swipeBy(o, 2, Math.round(wide * 0.5), (el) => { two = under(el); }));
       t = posts('/tag');
       if (two[0] !== 'archive' || two[1] !== 'archive') fails.push('a starred row was swiped over ' + two.join());
       if (t.length !== 2 || t[1].get('action') !== 'archive' || t[1].get('ids') !== a2 || t[1].has('thread')) fails.push('the starred row\'s swipe posted ' + t.map(String).join(' | '));
@@ -3669,23 +3677,18 @@ body { margin: 0; font: 13px monospace; }
       const act = (el) => { const g = el.querySelector(':scope > .ground'); return g && g.getAttribute('data-act'); };
       const wide = row(1).getBoundingClientRect().width, short = Math.round(wide * 0.2);
       let seen = null;
-      await swipeBy(o, 1, short, (el) => { seen = act(el); });
-      await watch(fails, 'row back at rest', () => clean(row(1)), 600);
+      await goesBack(o, 1, short, 600, (el) => { seen = act(el); });
       if (seen !== 'trash') throw new Error('the row is not one that usually gets Trash: ' + seen);
       await hold(row(1), 800);
       if (!item('star')) throw new Error('no Star in the sheet');
-      await tap(item('star'));
-      await waitFor(() => W.__gates && W.__gates.star);
+      await until(fails, 'star held at the server', () => W.__gates && W.__gates.star, () => tap(item('star')));
       if (!W.__gates || !W.__gates.star) throw new Error('the star was never asked for');
       if (row(1).classList.contains('flagged')) fails.push('the row is drawn starred before its answer');
-      await swipeBy(o, 1, short, (el) => { seen = act(el); });
-      await watch(fails, 'row back at rest', () => clean(row(1)), 600);
+      await goesBack(o, 1, short, 600, (el) => { seen = act(el); });
       if (seen !== 'archive') fails.push('with its star asked for and not answered the row swipes to ' + seen);
-      W.__gates.star();
-      await until(fails, 'star drawn', () => row(1).classList.contains('flagged'), 600);
+      await watch(fails, 'star drawn', () => row(1).classList.contains('flagged'), 600, () => W.__gates.star());
       if (!row(1).classList.contains('flagged')) fails.push('the answered star is not drawn');
-      await swipeBy(o, 1, short, (el) => { seen = act(el); });
-      await watch(fails, 'row back at rest', () => clean(row(1)), 600);
+      await goesBack(o, 1, short, 600, (el) => { seen = act(el); });
       if (seen !== 'archive') fails.push('starred, the row swipes to ' + seen);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'star') fails.push('posted ' + t.map(String).join(' | '));
@@ -3713,8 +3716,7 @@ body { margin: 0; font: 13px monospace; }
     await run('tap', tapList, { noTransitions: true }, async ({ W, D, row, tap, opened, fails }) => {
       if (D.querySelectorAll('li.row').length !== 7) throw new Error('the list has ' + D.querySelectorAll('li.row').length + ' rows');
       const at = history.length;
-      await tap(row(2));
-      await watch(fails, 'open thread', () => /\/t\/personal\/00000000000000c2$/.test(opened()), 1500);
+      await watch(fails, 'open thread', () => /\/t\/personal\/00000000000000c2$/.test(opened()), 1500, () => tap(row(2)));
       const u = new URL(opened());
       if (u.origin !== location.origin || u.pathname !== '/t/personal/00000000000000c2' || u.search) fails.push('a tap opened ' + opened());
       if (history.length !== at + 1) fails.push('the tap\'s open left history ' + at + ' → ' + history.length + ' entries, not one more');
@@ -3730,8 +3732,7 @@ body { margin: 0; font: 13px monospace; }
       for (const u of ['//evil.example/t/personal/00000000000000a2', 'about:blank#x', '/t/personal/00000000000000a2?x', 'javascript:top.__pwned=1']) {
         row(2).dataset.url = u;
         if (D.getElementById('status')) D.getElementById('status').textContent = '';
-        await tap(row(2));
-        await watch(fails, 'refusal in the toast', () => /no thread to open/.test(status()) || opened() !== 'about:srcdoc', 400);
+        await watch(fails, 'refusal in the toast', () => /no thread to open/.test(status()) || opened() !== 'about:srcdoc', 400, () => tap(row(2)));
         if (opened() !== 'about:srcdoc') { fails.push(u + ' opened ' + opened()); return; }
         if (sessionStorage.getItem('pneu:from') !== null) fails.push(u + ' left ' + sessionStorage.getItem('pneu:from'));
         if (!/no thread to open/.test(status())) fails.push(u + ': the toast says ' + status());
@@ -3776,26 +3777,25 @@ body { margin: 0; font: 13px monospace; }
       const d = sheet();
       if (!d) throw new Error('a hold opened no sheet');
       // The backdrop: the dialog itself, outside its box.
-      ptr('pointerdown', d, { x: 5, y: 5 });
-      ptr('pointerup', d, { x: 5, y: 5 });
-      click(d);
-      await until(fails, 'closed sheet', () => !sheet(), 400);
+      await watch(fails, 'closed sheet', () => !sheet(), 400, () => {
+        ptr('pointerdown', d, { x: 5, y: 5 });
+        ptr('pointerup', d, { x: 5, y: 5 });
+        click(d);
+      });
       if (sheet()) fails.push('a tap outside left the sheet open');
     });
 
     // The toast says what was done, and a tap anywhere on it (here, its
     // text) undoes it by its id alone.
-    await run('toast-undo', listHTML, {}, async ({ W, D, row, hold, tap, item, posts, status, undos, fails }) => {
+    await run('toast-undo', listHTML, {}, async ({ W, D, row, hold, tap, item, posts, status, undos, archived, fails }) => {
       await hold(row(1), 1500);
-      await tap(item('archive'));
+      const under = () => { const b = D.getElementById('status').getBoundingClientRect(); return D.elementFromPoint(b.left + 12, b.top + b.height / 2); };
+      await watch(fails, 'toast with Undo under the finger', () => archived() && D.getElementById('status').contains(under()), 1500, () => tap(item('archive')));
       const st = D.getElementById('status');
-      const under = () => { const b = st.getBoundingClientRect(); return D.elementFromPoint(b.left + 12, b.top + b.height / 2); };
-      await until(fails, 'toast with Undo under the finger', () => st.classList.contains('show') && st.querySelector('.undo') && st.contains(under()), 1500);
       if (!st.classList.contains('show')) throw new Error('no toast: ' + status());
       const hit = under();
       if (!hit || !st.contains(hit)) throw new Error('the toast\'s text is not under the finger: ' + (hit && hit.outerHTML.slice(0, 60)));
-      await tap(hit);
-      await watch(fails, 'undo answered', () => undos().length && status().startsWith('Undid'), 1500);
+      await watch(fails, 'undo answered', () => undos().length && status().startsWith('Undid'), 1500, () => tap(hit));
       const undo = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (undo.length !== 1 || undo[0].get('id') !== 'ef56' || undo[0].has('ids') || undo[0].has('thread')) fails.push('the toast posted ' + undo.map(String).join(' | '));
       if (!status().startsWith('Undid')) fails.push('after the undo: ' + status());
@@ -3807,8 +3807,7 @@ body { margin: 0; font: 13px monospace; }
     if (big === listHTML) throw new Error('could not grow row a1');
     await run('hold-501', big, {}, async ({ row, hold, tap, item, posts, status, fails }) => {
       await hold(row(1), 1500);
-      await tap(item('archive'));
-      await watch(fails, 'refusal in the toast', () => status().includes('Too many messages for the phone'), 1200);
+      await watch(fails, 'refusal in the toast', () => status().includes('Too many messages for the phone'), 1200, () => tap(item('archive')));
       if (posts('/tag').length) fails.push('501 ids posted');
       if (!status().includes('Too many messages for the phone')) fails.push('status: ' + status());
       if (!row(1) || row(1).classList.contains('leaving')) fails.push('the row was taken out');
@@ -3818,13 +3817,11 @@ body { margin: 0; font: 13px monospace; }
     // row, and a tapped level writes the row's ids.
     await run('attention', listHTML, {}, async ({ D, row, hold, tap, item, posts, chooser, fails }) => {
       await hold(row(2), 1500);
-      await tap(item('attention'));
-      await until(fails, 'armed chooser', chooser, 2500);
+      await watch(fails, 'armed chooser', chooser, 2500, () => tap(item('attention')));
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('no chooser');
       const later = [...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent));
-      await tap(later);
-      await watch(fails, 'POST /attention', () => posts('/attention').length, 1500);
+      await watch(fails, 'POST /attention', () => posts('/attention').length, 1500, () => tap(later));
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('ids') !== 'h3%40hostile.test' || p[0].get('level') !== 'later' || p[0].get('account') !== 'personal' || p[0].has('thread')) {
         fails.push('attention posted ' + p.map(String).join(' | '));
@@ -3843,8 +3840,8 @@ body { margin: 0; font: 13px monospace; }
       Object.defineProperty(W, 'scrollY', { configurable: true, get: () => y });
       const fire = (type, n) => W.dispatchEvent(Object.assign(new W.Event(type), { touches: { length: n } }));
       const pull = (to) => { fire('touchstart', 1); y = to; fire('scroll', 1); };
-      const back = async () => { fire('touchend', 0); y = 0; fire('scroll', 0); await watch(fails, 'mark let go', () => D.querySelector('#nav-mark .mark').style.strokeDashoffset === '' || root.hasAttribute('data-mark'), 400); };
       const root = D.documentElement, ink = () => D.querySelector('#nav-mark .mark').style.strokeDashoffset;
+      const back = () => watch(fails, 'mark let go', () => ink() === '', 400, () => { fire('touchend', 0); y = 0; fire('scroll', 0); });
       pull(-36);
       if (ink() !== '0.5') fails.push('half a pull drew ' + ink());
       await back();
@@ -3852,10 +3849,11 @@ body { margin: 0; font: 13px monospace; }
       pull(-80);
       if (parseFloat(ink()) !== 0 || !root.hasAttribute('data-pull') || root.getAttribute('data-mark') !== 'loop') fails.push('a pull past it: ' + ink() + ' ' + root.getAttribute('data-mark'));
       await back();
+      // None was posted before the second pull (above).
       await watch(fails, 'sync answered', () => posts('/sync').length && status() === 'Synced a moment ago. Again in 12 seconds.', 1200);
       if (posts('/sync').length !== 1) fails.push('POST /sync ×' + posts('/sync').length);
       if (status() !== 'Synced a moment ago. Again in 12 seconds.') fails.push('status: ' + status());
-      await until(fails, 'mark at rest', () => !root.hasAttribute('data-mark') && !root.hasAttribute('data-pull'), 3000);
+      await sleep(3000); // the mark's own timers, all due sooner
       if (root.hasAttribute('data-mark') || root.hasAttribute('data-pull')) fails.push('the mark still moves');
       await tap(D.getElementById('to-find'));
       const find = D.getElementById('find');
@@ -3881,7 +3879,8 @@ body { margin: 0; font: 13px monospace; }
       // A hidden frame draws nothing, so its scroll events and the fade
       // are given.
       D.getElementById('mini').style.transition = 'none';
-      const to = async (y, want) => { W.scrollTo(0, y); W.dispatchEvent(new W.Event('scroll')); await until(fails, 'small title ' + (want === '1' ? 'shown' : 'hidden'), () => shown() === want, 300); };
+      const to = (y, want) => watch(fails, 'small title ' + (want === '1' ? 'shown' : 'hidden'), () => shown() === want, 300,
+        () => { W.scrollTo(0, y); W.dispatchEvent(new W.Event('scroll')); });
       await to(200, '1');
       if (box('nav').top !== 0 || shown() !== '1' || D.querySelector('#head > h1').getBoundingClientRect().bottom > 0) fails.push('scrolled: ' + JSON.stringify([box('nav'), shown()]));
       await to(0, '0');
@@ -3913,30 +3912,27 @@ body { margin: 0; font: 13px monospace; }
     const okB = Object.assign({}, ok, { id: 'bb02' });
     const undoneA = Object.assign({}, undone, { id: 'aa01' });
     await run('undo-order', listHTML, { answers: { '/tag': [{ body: okA }, { body: okB, gate: 'b' }, { body: undoneA }] } },
-      async ({ W, D, row, hold, tap, item, posts, status, undos: undone, fails }) => {
+      async ({ W, D, row, hold, tap, item, posts, status, undos: undone, archived, fails }) => {
         // The frame's wall clock jumps tens of seconds here while a request
         // is held unanswered; held still, so what is checked is which
         // entry the Undo names, not its time (handoff checks the time).
         const t0 = W.Date.now();
         W.Date.now = () => t0;
         await hold(row(1), 700);
-        await tap(item('archive'));
-        await waitFor(() => status().startsWith('Archived: ') && D.querySelector('#status button.undo'));
+        await watch(fails, 'toast for A', archived, 0, () => tap(item('archive')));
         if (!status().startsWith('Archived: Your pull request was reviewed')) throw new Error('no toast for A: ' + status());
         const st = D.getElementById('status');
         const r = st.getBoundingClientRect();
         const toastA = D.elementFromPoint(r.left + 12, r.top + r.height / 2);
         if (!toastA || !toastA.matches('button.undo')) throw new Error('A\'s toast has no Undo under the finger: ' + (toastA && toastA.outerHTML.slice(0, 80)));
         await hold(row(2), 700);
-        await tap(item('archive'));
-        await waitFor(() => W.__gates && W.__gates.b);
+        await watch(fails, 'archive of B', () => W.__gates && W.__gates.b, 0, () => tap(item('archive')));
         if (!W.__gates || !W.__gates.b) throw new Error('B was not sent');
         // A's Undo, tapped (its toast's timer may have run by now: the
         // button is A's either way).
         await tap(toastA);
         await sleep(300);
-        W.__gates.b();
-        await watch(fails, "POST of A's undo", () => undone().length, 1500);
+        await watch(fails, "POST of A's undo", () => undone().length, 1500, () => W.__gates.b());
         const undos = posts('/tag').filter((b) => b.get('action') === 'undo');
         if (undos.length !== 1 || undos[0].get('id') !== 'aa01') fails.push('the toast undid ' + undos.map(String).join(' | '));
       });
@@ -3953,7 +3949,7 @@ body { margin: 0; font: 13px monospace; }
       const btn = D.querySelector('main.list > .sweep .sweep-all');
       if (!btn || !btn.querySelector('svg.ico')) throw new Error('no Archive all, or no icon');
       const gate = async (g) => {
-        await waitFor(() => W.__gates && W.__gates[g]);
+        await until(fails, 'request held at ' + g, () => W.__gates && W.__gates[g]);
         if (!W.__gates || !W.__gates[g]) throw new Error('nothing held at ' + g);
       };
       await tap(btn);
@@ -3965,8 +3961,7 @@ body { margin: 0; font: 13px monospace; }
       await gate('w');
       await tap(btn);
       await sleep(600);
-      W.__gates.w();
-      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Archived 2 threads'), 1500);
+      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Archived 2 threads'), 1500, () => W.__gates.w());
       const t = posts('/tag');
       if (t.length !== 2 || t.some((b) => b.get('action') !== 'archive' || b.has('thread')) || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
@@ -3994,8 +3989,7 @@ body { margin: 0; font: 13px monospace; }
     await run('sweep-clear', phoneClear, { answers: { '/tag': [{ body: trashedP }, { body: sweptW }] } }, async ({ D, tap, posts, status, fails }) => {
       const w = sweepWords(D);
       if (w !== 'Clear|1 to Trash \u00b7 1 to Archive|trash') fails.push('the button says ' + w);
-      await tap(D.querySelector('main.list > .sweep .sweep-all'));
-      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 1 thread'), 2500);
+      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 1 thread'), 2500, () => tap(D.querySelector('main.list > .sweep .sweep-all')));
       const t = posts('/tag');
       if (t.length !== 2 || t.some((b) => b.has('thread')) || t[0].get('action') !== 'trash' || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('action') !== 'archive' || t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
@@ -4004,8 +3998,7 @@ body { margin: 0; font: 13px monospace; }
     await run('sweep-noise', phoneNoise, { answers: { '/tag': [{ body: trashedP }, { body: trashedW }] } }, async ({ D, tap, posts, status, fails }) => {
       const w = sweepWords(D);
       if (w !== 'Trash all||trash') fails.push('the button says ' + w);
-      await tap(D.querySelector('main.list > .sweep .sweep-all'));
-      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 2 threads'), 2500);
+      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 2 threads'), 2500, () => tap(D.querySelector('main.list > .sweep .sweep-all')));
       const t = posts('/tag');
       if (t.length !== 2 || t.some((b) => b.get('action') !== 'trash' || b.has('thread')) || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
@@ -4065,8 +4058,8 @@ body { margin: 0; font: 13px monospace; }
         await tap(sheet().querySelector('button.cancel'));
         W.__pages = { srcdoc: flaggedThread };
         W.__serverGen = 2;
-        W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
-        await until(fails, 'refetched strip', () => marked(D) === 'archive', 1200);
+        await watch(fails, 'refetched strip', () => marked(D) === 'archive', 1200, () => W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2,
+          from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) }));
         delete W.__pages;
         if (marked(D) !== 'archive') fails.push('starred: the mark is on ' + (marked(D) || 'nothing'));
         if (stripActs(D) !== ORDER) fails.push('after a refetch the strip is ' + stripActs(D));
@@ -4085,8 +4078,7 @@ body { margin: 0; font: 13px monospace; }
         // The page's ids move on before either runs (a patch, say): each
         // pick sends the ids its sheet opened on.
         D.querySelector('main.thread').dataset.msgids = 'h1%40hostile.test h2%40hostile.test h9%40hostile.test';
-        W.__gates.s1();
-        await watch(fails, 'both unstars answered', () => posts('/tag').length >= 2 && marked(D) === 'trash', 1500);
+        await watch(fails, 'both unstars answered', () => posts('/tag').length >= 2 && marked(D) === 'trash', 1500, () => W.__gates.s1());
         const t = posts('/tag');
         if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar picks posted ' + t.map(String).join(' | '));
         // Both answered: the thread is unstarred, the sheet says Star, and
@@ -4139,13 +4131,12 @@ body { margin: 0; font: 13px monospace; }
       if (items !== 'Star:starred,Mark unread:unread,Spam:spam,Attention…:inbox') fails.push('More offers ' + items);
       const lvl = item('attention'), unread = item('unread');
       if (!lvl || W.getComputedStyle(lvl.querySelector('svg.ico')).color === W.getComputedStyle(unread.querySelector('svg.ico')).color) fails.push('the level is not set apart');
-      await tap(lvl);
-      await until(fails, 'armed chooser', chooser, 2500);
+      await watch(fails, 'armed chooser', chooser, 2500, () => tap(lvl));
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       if (sheet()) fails.push('the More sheet stayed under the chooser');
-      await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
-      await watch(fails, 'correction answered', () => posts('/attention').length && D.querySelector('main.thread').dataset.attn === 'later', 1500);
+      await watch(fails, 'correction answered', () => posts('/attention').length && D.querySelector('main.thread').dataset.attn === 'later', 1500,
+        () => tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent))));
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('level') !== 'later' || p[0].get('ids') !== a1 || p[0].has('thread')) fails.push('attention posted ' + p.map(String).join(' | '));
       const after = await moreOf(D, tap, sheet);
@@ -4159,8 +4150,11 @@ body { margin: 0; font: 13px monospace; }
     // at 3; the held answer, still Today, comes. The thread ends on
     // Later, its More sheet saying so, and the server's page at 3 is what
     // fetched it.
-    const laterThread = threadHTML.replace(' data-attn="today" data-attn-by="none"', ' data-attn="later" data-attn-by="user"');
-    if (laterThread === threadHTML) throw new Error('could not move the phone thread to Later');
+    // Its subject says which page is drawn: the correction alone draws Later.
+    const laterSubject = 'Your pull request was reviewed at 3';
+    const laterThread = threadHTML.replace(' data-attn="today" data-attn-by="none"', ' data-attn="later" data-attn-by="user"')
+      .replace('<h1><span class="subject">Your pull request was reviewed</span>', '<h1><span class="subject">' + laterSubject + '</span>');
+    if (!laterThread.includes(' data-attn="later" data-attn-by="user"') || !laterThread.includes(laterSubject)) throw new Error('could not move the phone thread to Later');
     await run('strip-stale', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'], gen: 3 }) }] }), async ({ W, D, tap, sheet, item, posts, chooser, fails }) => {
       await hello(W);
       const lvlNow = () => D.querySelector('main.thread').dataset.attn || '-';
@@ -4168,21 +4162,19 @@ body { margin: 0; font: 13px monospace; }
       W.__pages = { srcdoc: threadHTML };
       W.__serverGen = 2;
       W.__holdPage = 'srcdoc';
-      W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
-      await waitFor(() => pages() && W.__gates && W.__gates.page);
+      await watch(fails, 'thread fetch held at the server', () => pages() && W.__gates && W.__gates.page, 300, () => W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2,
+        from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) }));
       if (pages() !== 1 || !W.__gates || !W.__gates.page) throw new Error('the event fetched the thread ' + pages() + ' times');
-      await openLevel(D, tap, item);
-      await until(fails, 'armed chooser', chooser, 2500);
+      await watch(fails, 'armed chooser', chooser, 2500, () => openLevel(D, tap, item));
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
-      await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
-      await watch(fails, 'correction answered', () => posts('/attention').length && lvlNow() === 'later', 1500);
+      await watch(fails, 'correction answered', () => posts('/attention').length && lvlNow() === 'later', 1500,
+        () => tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent))));
       if (posts('/attention').length !== 1) throw new Error('attention posted ' + posts('/attention').length + ' times');
       if (lvlNow() !== 'later') throw new Error('the correction drew ' + lvlNow());
       W.__pages = { srcdoc: laterThread };
       W.__serverGen = 3;
-      W.__gates.page();
-      await watch(fails, 'thread fetched again', () => pages() >= 2 && lvlNow() === 'later', 1500);
+      await watch(fails, 'thread fetched again and drawn', () => pages() >= 2 && D.querySelector('main.thread > h1 > .subject').textContent === laterSubject, 1500, () => W.__gates.page());
       delete W.__pages;
       if (lvlNow() !== 'later') fails.push('after the older answer the thread is at ' + lvlNow());
       if (pages() !== 2) fails.push('the thread was fetched ' + pages() + ' times, not again once');
@@ -4236,8 +4228,7 @@ body { margin: 0; font: 13px monospace; }
       '/attention/personal/h1%40hostile.test': [{ body: signedPv }], '/attention/personal/h2%40hostile.test': [{ body: signedPv }],
     }), async ({ W, D, tap, item, posts, chooser, fails }) => {
       await hello(W);
-      await openLevel(D, tap, item);
-      await until(fails, 'armed chooser with its binding', () => chooser() && D.querySelector('#attn .binding'), 2500);
+      await watch(fails, 'armed chooser with its binding', () => chooser() && D.querySelector('#attn .binding'), 2500, () => openLevel(D, tap, item));
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const icons = [...dlg.querySelectorAll('ol.levels button')].map((b) => {
@@ -4255,11 +4246,9 @@ body { margin: 0; font: 13px monospace; }
       if (!rec || rec.textContent !== '<b>Issue 112</b>' || dlg.querySelector('.recent b')) fails.push('the recent mail: ' + (rec ? rec.outerHTML : 'none'));
       const on = () => (dlg.querySelector('.scope button.on') || {}).textContent;
       if (on() !== 'This sender, always') fails.push('the scope starts at ' + on());
-      dlg.querySelector('.scope button[data-k="scope-thread"]').click();
-      await until(fails, 'thread scope armed', () => chooser() && on() === 'Just this thread', 1200);
+      await watch(fails, 'thread scope armed', () => chooser() && on() === 'Just this thread', 1200, () => dlg.querySelector('.scope button[data-k="scope-thread"]').click());
       if (on() !== 'Just this thread') fails.push('a click with no pointer left the scope at ' + on());
-      dlg.querySelector('ol.levels button[data-k="level-later"]').click();
-      await watch(fails, 'POST /attention', () => posts('/attention').length, 1500);
+      await watch(fails, 'POST /attention', () => posts('/attention').length, 1500, () => dlg.querySelector('ol.levels button[data-k="level-later"]').click());
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('level') !== 'later' || posts('/attention/rule').length) fails.push('attention posted ' + p.map(String).join(' | ') + ', rules ' + posts('/attention/rule').length);
     });
@@ -4278,8 +4267,7 @@ body { margin: 0; font: 13px monospace; }
       const writes = () => posts('/attention').length + posts('/attention/rule').length;
       await hello(W);
       await twoFrames();
-      await openLevel(D, tap, item);
-      await until(fails, 'open chooser, its preview asked for', () => (D.getElementById('attn') || {}).open && W.__gates && W.__gates.pv, 1200);
+      await watch(fails, 'open chooser, its preview asked for', () => (D.getElementById('attn') || {}).open && W.__gates && W.__gates.pv, 1200, () => openLevel(D, tap, item));
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const later = () => dlg.querySelector('ol.levels button[data-k="level-later"]');
@@ -4287,8 +4275,7 @@ body { margin: 0; font: 13px monospace; }
       await twoFrames();
       await tap(later());
       if (writes()) fails.push('a tap before the preview wrote ×' + writes());
-      W.__gates.pv();
-      await until(fails, 'binding', () => dlg.querySelector('.binding'), 1200);
+      await watch(fails, 'binding', () => dlg.querySelector('.binding'), 1200, () => W.__gates.pv());
       if (!dlg.querySelector('.binding')) throw new Error('the binding not drawn once read');
       await tap(later());
       if (writes()) fails.push('a tap between the redraw and its arming wrote ×' + writes());
@@ -4299,8 +4286,7 @@ body { margin: 0; font: 13px monospace; }
       b.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
       await sleep(600);
       if (writes()) fails.push('a finger down before arming acted on its lift after ×' + writes());
-      await tap(later());
-      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200, () => tap(later()));
       const r = posts('/attention/rule');
       if (r.length !== 1 || r[0].get('token') !== 'e'.repeat(32) || r[0].get('level') !== 'later' || posts('/attention').length) {
         fails.push('armed, Later wrote: rule ' + r.map(String).join(' | ') + ', thread ×' + posts('/attention').length);
@@ -4321,8 +4307,7 @@ body { margin: 0; font: 13px monospace; }
       P.frame.style.height = '480px';
       await sleep(600);
       await hello(W);
-      await openLevel(D, tap, item);
-      await until(fails, 'armed chooser with its binding', () => chooser() && D.querySelector('#attn .binding'), 2500);
+      await watch(fails, 'armed chooser with its binding', () => chooser() && D.querySelector('#attn .binding'), 2500, () => openLevel(D, tap, item));
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const box = dlg.getBoundingClientRect();
@@ -4335,8 +4320,7 @@ body { margin: 0; font: 13px monospace; }
           fails.push(el.dataset.k + ' outside the visible box: ' + Math.round(r.top) + '–' + Math.round(r.bottom) + ' in ' + Math.round(box.top) + '–' + Math.round(box.bottom));
         }
       }
-      await tap(dlg.querySelector('ol.levels button[data-k="level-later"]'));
-      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200, () => tap(dlg.querySelector('ol.levels button[data-k="level-later"]')));
       const r = posts('/attention/rule');
       if (r.length !== 1 || r[0].get('token') !== 'e'.repeat(32)) fails.push('rule posted ' + r.map(String).join(' | '));
     });
@@ -4356,8 +4340,7 @@ body { margin: 0; font: 13px monospace; }
       await tap(back);
       if (backs !== 1 || prevented !== true) fails.push('back to the list it came from: history.back ×' + backs + ', prevented ' + prevented);
       await tap(moreBtn(D));
-      await tap(item('star'));
-      await watch(fails, 'POST /tag', () => posts('/tag').length, 1500);
+      await watch(fails, 'POST /tag', () => posts('/tag').length, 1500, () => tap(item('star')));
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'star' || t[0].get('ids') !== a1 || t[0].has('thread')) fails.push('star posted ' + t.map(String).join(' | '));
     });
@@ -4413,9 +4396,10 @@ body { margin: 0; font: 13px monospace; }
         P.W.history.back = () => { backs++; };
         Object.defineProperty(P.W.history, 'length', { value: 2, configurable: true });
         const arch = P.D.querySelector('#strip button[data-act="archive"]');
-        arch.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
-        arch.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
-        await watch(fails, 'way back to the list', () => backs, 1500);
+        await watch(fails, 'way back to the list', () => backs, 1500, () => {
+          arch.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
+          arch.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
+        });
         if (backs !== 1) throw new Error('the archive did not go back: ' + backs);
         const stored = JSON.parse(P.W.sessionStorage.getItem('pneu:flash') || 'null');
         if (!stored || !stored.undo || stored.undo.id !== 'ef56' || !(stored.undo.until - Date.now() > 7000)) fails.push('handed over ' + JSON.stringify(stored));
@@ -4423,14 +4407,15 @@ body { margin: 0; font: 13px monospace; }
         await sleep(3000); // with the load, past a plain line's four seconds
         P = await phonePage(listHTML, bodies, { frames: true, answers: { '/tag': [{ body: undone }] } });
         if (P.error) throw new Error(P.error);
-        await until(fails, "list's toast with Undo", () => P.D.querySelector('#status.show button.undo'), 500);
+        await watch(fails, "list's toast with Undo", () => P.D.querySelector('#status.show button.undo'), 500);
         const st = P.D.getElementById('status');
         const btn = st && st.querySelector('button.undo');
         if (!st || !st.classList.contains('show') || !btn) throw new Error('the list\'s toast has no Undo: ' + (st && st.outerHTML.slice(0, 200)));
         if (!st.textContent.startsWith('Archived: ')) fails.push('the list\'s toast says ' + st.textContent);
-        btn.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
-        btn.click();
-        await watch(fails, 'POST of the undo', () => P.W.__fetches.some((f) => f.url === '/tag' && f.method === 'POST'), 1500);
+        await watch(fails, 'POST of the undo', () => P.W.__fetches.some((f) => f.url === '/tag' && f.method === 'POST'), 1500, () => {
+          btn.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
+          btn.click();
+        });
         const undos = P.W.__fetches.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
         if (undos.length !== 1 || undos[0].get('action') !== 'undo' || undos[0].get('id') !== 'ef56') fails.push('the handed-over Undo posted ' + undos.map(String).join(' | '));
         P.frame.remove();
@@ -4504,8 +4489,7 @@ body { margin: 0; font: 13px monospace; }
     // yet answered; the toast is already up, Undo and all.
     const asking = async ({ W, D, tap, status, fails }, runs) => {
       const goOn = runs ? null : holdAsk(W);
-      await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await waitFor(() => W.__gates && W.__gates.head);
+      await until(fails, 'ask for the next thread', () => W.__gates && W.__gates.head, () => tap(D.querySelector('#strip button[data-act="archive"]')));
       if (!W.__gates || !W.__gates.head) throw new Error('the next thread was never asked for: ' + heads(W).join());
       if (goOn) {
         const answer = W.__gates.head;
@@ -4528,10 +4512,10 @@ body { margin: 0; font: 13px monospace; }
       const n = mockBack(W);
       const fetches = W.__fetches;
       const entries = history.length;
-      const went = new Promise((r) => P.frame.addEventListener('load', r, { once: true }));
+      const went = loads(P.frame);
       holdAsk(W); // its time never runs out: which thread opens is the check
       await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await Promise.race([went, sleep(CEILING_MS)]);
+      if (!await went) fails.push('the next thread: ' + NO_LOAD);
       const u = P.frame.contentWindow.location;
       if (u.origin !== location.origin || u.pathname !== NEXT[1] || u.search) fails.push('the archive opened ' + u.href);
       if (history.length !== entries) fails.push('the next thread took an entry of its own: ' + entries + ' → ' + history.length + ' (not location.replace)');
@@ -4554,11 +4538,9 @@ body { margin: 0; font: 13px monospace; }
     for (const key of ['pneu:flash', 'pneu:undo']) {
       await run('next-unkept-' + key.slice(5), threadHTML, archiveNext({ refuse: [key] }), async (c) => {
         const n = mockBack(c.W);
-        await c.tap(c.D.querySelector('#strip button[data-act="archive"]'));
-        await watch(c.fails, "thread's toast with Undo", () => c.D.querySelector('#status.show button.undo'), 2000);
+        await watch(c.fails, "thread's toast with Undo", c.archived, 2000, () => c.tap(c.D.querySelector('#strip button[data-act="archive"]')));
         stayed(c, n);
-        await c.tap(c.D.querySelector('#status button.undo'));
-        await watch(c.fails, 'POST of the undo', () => c.undos().length, 800);
+        await watch(c.fails, 'POST of the undo', () => c.undos().length, 800, () => c.tap(c.D.querySelector('#status button.undo')));
         const u = c.posts('/tag').filter((b) => b.get('action') === 'undo');
         if (u.length !== 1 || u[0].get('id') !== 'ef56') c.fails.push('the Undo posted ' + u.map(String).join(' | '));
       });
@@ -4568,11 +4550,9 @@ body { margin: 0; font: 13px monospace; }
     // isn't, the thread stays with its Undo.
     await run('unkept-undo', threadHTML, { at: A1, visible: true, opened: '/later', refuse: ['pneu:undo'] }, async (c) => {
       const n = mockBack(c.W);
-      await c.tap(c.D.querySelector('#strip button[data-act="archive"]'));
-      await watch(c.fails, "thread's toast with Undo", () => c.D.querySelector('#status.show button.undo'), 1500);
+      await watch(c.fails, "thread's toast with Undo", c.archived, 1500, () => c.tap(c.D.querySelector('#strip button[data-act="archive"]')));
       stayed(c, n);
-      await c.tap(c.D.querySelector('#status button.undo'));
-      await watch(c.fails, 'POST of the undo', () => c.undos().length, 800);
+      await watch(c.fails, 'POST of the undo', () => c.undos().length, 800, () => c.tap(c.D.querySelector('#status button.undo')));
       const u = c.posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') c.fails.push('the Undo posted ' + u.map(String).join(' | '));
     });
@@ -4617,8 +4597,7 @@ body { margin: 0; font: 13px monospace; }
       const { W, D, tap, posts, status, fails } = c;
       const n = mockBack(W);
       await asking(c);
-      await tap(D.querySelector('#status button.undo'));
-      await watch(fails, 'POST of the undo', () => c.undos().length, 600);
+      await watch(fails, 'POST of the undo', () => c.undos().length, 600, () => tap(D.querySelector('#status button.undo')));
       const u = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') throw new Error('the Undo posted ' + u.map(String).join(' | '));
       W.__gates.head();
@@ -4636,8 +4615,7 @@ body { margin: 0; font: 13px monospace; }
       await asking(c);
       Object.defineProperty(D, 'hidden', { configurable: true, get: () => true });
       Object.defineProperty(D, 'visibilityState', { configurable: true, get: () => 'hidden' });
-      W.__gates.head();
-      await watch(fails, 'way back to the list', () => n.backs, 1500);
+      await watch(fails, 'way back to the list', () => n.backs, 1500, () => W.__gates.head());
       if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
       const fl = JSON.parse(W.sessionStorage.getItem('pneu:flash') || 'null');
@@ -4652,7 +4630,9 @@ body { margin: 0; font: 13px monospace; }
       const { W, fails } = c;
       const n = mockBack(W);
       await asking(c, true);
-      await watch(fails, 'way back to the list', () => n.backs, 2500);
+      // The ask's own time (app.js NEXT_MS), from the ask: a sleep, since a
+      // wait for Back would pass however long that were.
+      await sleep(2500);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
       if (heads(W).join() !== NEXT[0]) fails.push('HEAD asked ' + heads(W).join());
       const fl = JSON.parse(W.sessionStorage.getItem('pneu:flash') || 'null');
@@ -4683,8 +4663,7 @@ body { margin: 0; font: 13px monospace; }
       stayed(c, n);
       await tap(moreBtn(D));
       if (!c.item('star')) throw new Error('More has no Star: ' + (c.sheet() ? c.sheet().textContent : 'no sheet'));
-      await tap(c.item('star'));
-      await until(fails, 'star posted', () => posts('/tag').some((b) => b.get('action') === 'star'), 800);
+      await watch(fails, 'star posted', () => posts('/tag').some((b) => b.get('action') === 'star'), 800, () => tap(c.item('star')));
       if (!posts('/tag').some((b) => b.get('action') === 'star')) fails.push('the strip still refuses: ' + posts('/tag').map(String).join(' | '));
     });
 
@@ -4694,8 +4673,7 @@ body { margin: 0; font: 13px monospace; }
       W.history.replaceState(Object.assign({}, W.history.state, { next: ['//evil.example/t/personal/00000000000000b2', '/t/personal/00000000000000b2?x',
         'javascript:top.__pwned=1', '/t/personal/../00000000000000b2', 'https://evil.example/t/personal/00000000000000b2', '/t/personal/00000000000000b2/', 7, null] }), '');
       const n = mockBack(W);
-      await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await watch(fails, 'way back to the list', () => n.backs, 1500);
+      await watch(fails, 'way back to the list', () => n.backs, 1500, () => tap(D.querySelector('#strip button[data-act="archive"]')));
       if (heads(W).length) fails.push('HEAD asked ' + heads(W).join());
       if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
@@ -4716,6 +4694,13 @@ body { margin: 0; font: 13px monospace; }
     const change = (W, gen) => {
       W.__es.listeners.view({ data: JSON.stringify({ epoch, gen, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a2' }] }) });
     };
+    // reloads: what act does has the page reload itself within 4s (a
+    // timer of the page's, 2s), and the new document comes.
+    const reloads = async (W, fails, act) => {
+      let left = false;
+      W.addEventListener('beforeunload', () => { left = true; });
+      await due(fails, 'reload', () => left || W.__mark !== 1, 4000, () => W.__mark !== 1, act);
+    };
     await run('refresh-search', listHTML, live({}), async ({ W, D, tap, fails }) => {
       await hello(W);
       W.__mark = 1;
@@ -4727,8 +4712,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(3000);
       if (W.__mark !== 1) throw new Error('the list reloaded under the search being typed');
       if (!find.open || input.value !== 'quarterly') fails.push('the search lost what was typed: ' + input.value);
-      await tap(find.querySelector('button.cancel'));
-      await until(fails, 'reload', () => W.__mark !== 1, 4000);
+      await reloads(W, fails, () => tap(find.querySelector('button.cancel')));
       if (W.__mark === 1) fails.push('the list never reloaded once search closed');
     });
     await run('refresh-sheet', listHTML, live({ '/tag': [{ body: ok }] }), async ({ W, D, row, hold, tap, sheet, item, posts, fails }) => {
@@ -4743,11 +4727,11 @@ body { margin: 0; font: 13px monospace; }
       // This document's requests, kept: the reload that follows the
       // write replaces the frame's.
       const sent = W.__fetches;
-      await tap(item('archive'));
-      await waitFor(() => sent.some((f) => f.url === '/tag' && f.method === 'POST'));
-      const t = sent.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
-      if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1) fails.push('archive posted ' + t.map(String).join(' | '));
-      await until(fails, 'reload', () => W.__mark !== 1, 4000);
+      await reloads(W, fails, async () => {
+        await watch(fails, 'POST /tag', () => sent.some((f) => f.url === '/tag' && f.method === 'POST'), 0, () => tap(item('archive')));
+        const t = sent.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
+        if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1) fails.push('archive posted ' + t.map(String).join(' | '));
+      });
       if (W.__mark === 1) fails.push('the list never reloaded once the sheet closed');
     });
 
@@ -4765,8 +4749,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(3000);
       if (W.__mark !== 1) throw new Error('the page reloaded under the search being typed');
       if (!find.open || input.value !== 'quarterly') fails.push('the search lost what was typed: ' + input.value);
-      await tap(find.querySelector('button.cancel'));
-      await until(fails, 'reload', () => W.__mark !== 1, 4000);
+      await reloads(W, fails, () => tap(find.querySelector('button.cancel')));
       if (W.__mark === 1) fails.push('the page never reloaded once search closed');
     });
 
@@ -4841,8 +4824,7 @@ body { margin: 0; font: 13px monospace; }
       if (list.classList.contains('keyed')) fails.push('keyed before any key');
       if (sel() && !clear(ground(sel()))) fails.push('the selection is drawn before any key: ' + ground(sel()));
       const key = (k) => D.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
-      key('j');
-      await watch(fails, 'keyed selection drawn', () => list.classList.contains('keyed') && sel() && !clear(ground(sel())), 300);
+      await watch(fails, 'keyed selection drawn', () => list.classList.contains('keyed') && sel() && !clear(ground(sel())), 300, () => key('j'));
       if (!list.classList.contains('keyed')) fails.push('j left the list unkeyed');
       if (!sel()) fails.push('j selected nothing');
       else if (clear(ground(sel()))) fails.push('the keyed selection is not drawn');
@@ -4851,9 +4833,10 @@ body { margin: 0; font: 13px monospace; }
       D.body.dispatchEvent(mouse);
       if (!list.classList.contains('keyed')) fails.push('a mouse put the selection away');
       const p = at(row(1));
-      ptr('pointerdown', row(1), p);
-      ptr('pointercancel', row(1), p);
-      await until(fails, 'selection put away', () => !list.classList.contains('keyed') && (!sel() || clear(ground(sel()))), 300);
+      await watch(fails, 'selection put away', () => !list.classList.contains('keyed') && (!sel() || clear(ground(sel()))), 300, () => {
+        ptr('pointerdown', row(1), p);
+        ptr('pointercancel', row(1), p);
+      });
       if (list.classList.contains('keyed')) fails.push('a touch left the list keyed');
       if (sel() && !clear(ground(sel()))) fails.push('the selection is drawn after a touch: ' + ground(sel()));
     });
@@ -4862,30 +4845,26 @@ body { margin: 0; font: 13px monospace; }
     // page that did it still undoes it, by its id; and a thread's action,
     // whose toast can't be handed to the list, is said on the thread,
     // Undo and all, which stays put for Back.
-    await run('no-storage-list', listHTML, { noStorage: true }, async ({ D, row, hold, tap, item, posts, status, undos, fails }) => {
+    await run('no-storage-list', listHTML, { noStorage: true }, async ({ D, row, hold, tap, item, posts, status, undos, archived, fails }) => {
       await hold(row(1), 700);
-      await tap(item('archive'));
-      await waitFor(() => status().startsWith('Archived: ') && D.querySelector('#status button.undo'));
+      await watch(fails, 'toast with Undo', archived, 0, () => tap(item('archive')));
       if (!status().startsWith('Archived: ')) throw new Error('the toast says ' + status());
       const btn = D.querySelector('#status button.undo');
       if (!btn) throw new Error('no Undo');
-      await tap(btn);
-      await watch(fails, 'POST of the undo', () => undos().length, 800);
+      await watch(fails, 'POST of the undo', () => undos().length, 800, () => tap(btn));
       const u = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') fails.push('the Undo posted ' + u.map(String).join(' | '));
     });
-    await run('no-storage-thread', threadHTML, { at: A1, opened: '/', noStorage: true }, async ({ W, D, tap, posts, status, undos, fails }) => {
+    await run('no-storage-thread', threadHTML, { at: A1, opened: '/', noStorage: true }, async ({ W, D, tap, posts, status, undos, archived, fails }) => {
       let backs = 0;
       W.history.back = () => { backs++; };
       Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
-      await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await watch(fails, 'toast with Undo on the thread', () => status().startsWith('Archived: ') && D.querySelector('#status button.undo'), 800);
+      await watch(fails, 'toast with Undo on the thread', archived, 800, () => tap(D.querySelector('#strip button[data-act="archive"]')));
       if (backs) fails.push('it left with its toast unkept');
       if (!status().startsWith('Archived: ')) throw new Error('the thread says ' + status());
       const btn = D.querySelector('#status button.undo');
       if (!btn) throw new Error('no Undo on the thread');
-      await tap(btn);
-      await watch(fails, 'POST of the undo', () => undos().length, 800);
+      await watch(fails, 'POST of the undo', () => undos().length, 800, () => tap(btn));
       const u = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') fails.push('the Undo posted ' + u.map(String).join(' | '));
       if (!D.querySelector('#bar a.back')) fails.push('no Back');
@@ -4899,8 +4878,7 @@ body { margin: 0; font: 13px monospace; }
       const { W, D, row, hold, tap, item, status, fails } = c;
       await hello(W);
       await hold(row(1), 700);
-      await tap(item('archive'));
-      await waitFor(() => status().startsWith('Archived: ') && D.querySelector('#status.show button.undo'));
+      await watch(fails, 'toast with Undo', c.archived, 0, () => tap(item('archive')));
       const st = D.getElementById('status');
       if (!st.classList.contains('show') || !status().startsWith('Archived: ')) throw new Error('no toast: ' + status());
       await tap(D.getElementById('to-find'));
@@ -4952,7 +4930,7 @@ body { margin: 0; font: 13px monospace; }
           next: ['//evil.example/t/personal/00000000000000a2', a2, '/t/personal/00000000000000a3?x', 7, 'javascript:top.__pwned=1', a4] })));
         P = await phonePage(threadHTML, bodies, { at: A1, frames: true });
         if (P.error) throw new Error(P.error);
-        await until(fails, "tap's note claimed", () => P.W.history.state && P.W.history.state.fromList, 500);
+        await watch(fails, "tap's note claimed", () => P.W.history.state && P.W.history.state.fromList, 500);
         const back = P.D.querySelector('#bar a.back');
         if (!back || new P.W.URL(back.href).pathname !== '/later') fails.push('back: ' + (back && back.href));
         const st = P.W.history.state;
@@ -4975,13 +4953,11 @@ body { margin: 0; font: 13px monospace; }
       if (r.width > 1 || r.height > 1) fails.push('it is drawn: ' + r.width + 'x' + r.height);
       b.focus();
       if (D.activeElement !== b) fails.push('it takes no focus');
-      b.click(); // a keyboard's or an assistive click: no pointer, detail 0
-      await until(fails, 'sheet', sheet, 500);
+      await watch(fails, 'sheet', sheet, 500, () => b.click()); // a keyboard's or an assistive click: no pointer, detail 0
       if (!sheet()) throw new Error('no sheet');
       if (opened() !== 'about:srcdoc') fails.push('it opened the row: ' + opened());
       if (!sheet().textContent.includes('Another thread')) fails.push('the sheet names ' + sheet().textContent);
-      await tap(item('archive'));
-      await watch(fails, 'archive posted', () => posts('/tag').length, 1500);
+      await watch(fails, 'archive posted', () => posts('/tag').length, 1500, () => tap(item('archive')));
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a2) fails.push('archive posted ' + t.map(String).join(' | '));
     });
@@ -5329,9 +5305,9 @@ body { margin: 0; font: 13px monospace; }
       f.src = src;
       document.body.appendChild(f);
       let got = null;
-      await waitFor(() => (got = f.contentWindow && f.contentWindow.__sw) && got.done);
+      const came = await waitFor(() => (got = f.contentWindow && f.contentWindow.__sw) && got.done);
       f.remove();
-      return got;
+      return came ? got : null;
     };
 
     // Under the phone page's own policy (its worker-src naming the push
@@ -5424,7 +5400,7 @@ body { margin: 0; font: 13px monospace; }
       const P = await realPage('app-list.html', { frames: true, freshStorage: true, holdUnregister: true });
       const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
       // Nothing is said while an unregister() is unanswered.
-      await waitFor(() => P.W.__unregisterAsked);
+      await until(fails, 'unregister() asked', () => P.W.__unregisterAsked);
       if (!P.W.__unregisterAsked) fails.push('the desk asked no unregister');
       await sleep(300);
       if (says(/service worker/)) fails.push('the desk spoke before the unregister answered');
@@ -5434,7 +5410,7 @@ body { margin: 0; font: 13px monospace; }
       if (left.length) fails.push('left registered: ' + left.join(' | '));
       // Said removed only once every unregister() answered true.
       const removed = /was removed from this window · Reset window data/;
-      await waitFor(() => says(removed));
+      await until(fails, 'word of the removal', () => says(removed));
       if (!says(removed)) fails.push('the desk says nothing of it, or not that it was removed');
       P.frame.remove();
     });
@@ -5452,7 +5428,7 @@ body { margin: 0; font: 13px monospace; }
       }
       const P = await realPage('app-phone-list.html', { frames: true, freshStorage: true, holdUnregister: true });
       const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
-      await waitFor(() => P.W.__unregisterAsked);
+      await until(fails, 'unregister() asked', () => P.W.__unregisterAsked);
       if (!P.W.__unregisterAsked) fails.push('the page asked no unregister');
       await sleep(300);
       if (says(/service worker/)) fails.push('the page spoke before the unregister answered');
@@ -5461,7 +5437,7 @@ body { margin: 0; font: 13px monospace; }
       for (let i = 0; i < 100 && left.length !== 2; i++) { await sleep(50); left = await regs(); }
       if (left.join() !== BOTH) fails.push('registrations: ' + left.join(' | '));
       const removed = /was removed from this app · pneu phone reset at the server/;
-      await waitFor(() => says(removed));
+      await until(fails, 'word of the removal', () => says(removed));
       if (!says(removed)) fails.push('the page says nothing of the stray, or not that it was removed');
       if (P.W.__errors && P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
       P.frame.remove();
@@ -5730,7 +5706,7 @@ body { margin: 0; font: 13px monospace; }
     if (!r.popup) { fails.push('popup did not report'); return; }
     if (r.c.control) {
       if (r.popup.opener !== 'present') fails.push('control: popup had no opener');
-      if (frameHref === 'about:srcdoc') fails.push('control: frame navigation not detected');
+      if (!r.navigated || frameHref === 'about:srcdoc') fails.push('control: frame navigation not detected');
       if (r.appHrefAfter !== appHref) fails.push('control: app navigated');
       return;
     }
@@ -5753,6 +5729,10 @@ body { margin: 0; font: 13px monospace; }
     else for (const want of c.blocked || []) {
       if (!res.blocked.some((b) => b.includes(want))) fails.push('no CSP violation for ' + want);
     }
+    if (!r.painted) fails.push('the first paint: ' + NO_LOAD);
+    if (!r.loaded) fails.push('no load event');
+    if (r.repaint.size) fails.push('the repaint reported ' + [...r.repaint].join());
+    if (r.unsettled) fails.push('not settled within ' + CEILING_MS / 1000 + 's: ' + r.unsettled);
     if (c.click) checkClick(r, appHref, res, fails);
     if (c.control) return done();
 
@@ -5760,7 +5740,6 @@ body { margin: 0; font: 13px monospace; }
     if (window.__pwned !== undefined && String(window.__pwned).startsWith(prefix)) fails.push('pwned:' + window.__pwned);
     const frame = r.frame, doc = frame.contentDocument, win = frame.contentWindow;
     res.height = Math.round(frame.getBoundingClientRect().height);
-    if (!r.loaded) fails.push('no load event');
     if (!(res.height > 0)) fails.push('height 0');
     if (!doc) { fails.push('no contentDocument'); return done(); }
     // Prototype methods: a clobbered document (33) must not break the check.
