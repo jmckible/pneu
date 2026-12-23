@@ -64,6 +64,10 @@ type pushEnv struct {
 	// delivering; pollEvery paces its push-state questions.
 	deliverWait time.Duration
 	pollEvery   time.Duration
+	// waitNow and after are the clock that wait runs on: not now, which
+	// has to agree with the daemon's.
+	waitNow func() time.Time
+	after   func(time.Duration) <-chan time.Time
 }
 
 // The commands' bounds.
@@ -80,7 +84,8 @@ var newPushEnv = func(cfgPath string, out pushOut) (*pushEnv, error) {
 		return nil, err
 	}
 	e := &pushEnv{cfgPath: cfgPath, store: state.Store{Dir: state.Dir(dir)}, api: google.New(google.Options{}),
-		now: time.Now, out: out, deliverWait: pushDeliverWait, pollEvery: time.Second}
+		now: time.Now, out: out, deliverWait: pushDeliverWait, pollEvery: time.Second,
+		waitNow: time.Now, after: time.After}
 	e.socket, e.sockErr = control.SocketPath()
 	return e, nil
 }
@@ -767,7 +772,7 @@ func pick(b bool, yes, no string) string {
 func (e *pushEnv) awaitDelivery(name string, gen uint64, instance string, since time.Time, reused bool) error {
 	o := e.out
 	o.say("  waiting up to %ds for Gmail's first notification", int(e.deliverWait.Seconds()))
-	deadline := time.Now().Add(e.deliverWait)
+	deadline := e.waitNow().Add(e.deliverWait)
 	restarted := instance == ""
 	var last control.PushState
 	for {
@@ -809,13 +814,13 @@ func (e *pushEnv) awaitDelivery(name string, gen uint64, instance string, since 
 				return fmt.Errorf("%s is on, but pneu reports %s", name, reasonWords(p.Reason, name))
 			}
 		}
-		if !time.Now().Before(deadline) {
+		if !e.waitNow().Before(deadline) {
 			break
 		}
 		select {
 		case <-o.ctx().Done():
 			return errors.New("stopped while waiting for the first notification; everything stays in place")
-		case <-time.After(e.pollEvery):
+		case <-e.after(e.pollEvery):
 		}
 	}
 	seen := "no answer about it"

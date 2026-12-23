@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/config"
@@ -60,7 +61,7 @@ func testPhoneEnv(t *testing.T, input ...string) (*phoneEnv, *tailscaletest.Fake
 		cfg:   config.Config{Port: 7317, Phone: &config.Phone{Port: 7321}},
 		store: phone.Store{Dir: phone.Dir(t.TempDir())}, api: api,
 		socket: filepath.Join(sockBase, "pneu", "control"), now: time.Now,
-		lines: lines, stdout: &out, stderr: &out, poll: 10 * time.Millisecond, certWait: time.Second,
+		lines: lines, stdout: &out, stderr: &out, poll: 10 * time.Millisecond, certWait: time.Second, after: time.After,
 		daemonID: func() (string, error) { return control.Instance(), nil },
 	}, api, &out
 }
@@ -103,18 +104,40 @@ func (c *countingAPI) Status(ctx context.Context) (tailscale.Status, error) {
 }
 
 func TestPhoneListenerNeedsControlSocket(t *testing.T) {
-	api := &countingAPI{Fake: tailscaletest.New(tailscale.Self{StableID: "nSERVER1CNTRL", UserID: 1})}
-	phs := phone.New(phone.Config{API: api, Port: 7321, Store: phone.Store{Dir: t.TempDir()},
-		Handler: func(*phone.Server) http.Handler { return http.NotFoundHandler() }})
-	if startPhone(phs, nil) {
-		t.Fatal("started without the control socket")
-	}
-	time.Sleep(50 * time.Millisecond)
-	if n := api.status.Load(); n != 0 {
-		t.Fatalf("asked tailscaled %d times", n)
-	}
+	// Set up already, so a listener that did start would ask tailscaled.
+	store := phone.Store{Dir: phone.Dir(t.TempDir())}
+	consent(t, store)
+	synctest.Test(t, func(t *testing.T) {
+		api := &countingAPI{Fake: tailscaletest.New(tailscale.Self{StableID: "nSERVER1CNTRL", UserID: 1})}
+		phs := phone.New(phone.Config{API: api, Port: 7321, Store: store,
+			Handler: func(*phone.Server) http.Handler { return http.NotFoundHandler() }})
+		defer phs.Close()
+		if startPhone(phs, nil) {
+			t.Error("started without the control socket")
+		}
+		synctest.Wait()
+		if n := api.status.Load(); n != 0 {
+			t.Errorf("asked tailscaled %d times", n)
+		}
+	})
 	if startPhone(nil, nil) {
 		t.Fatal("started nothing")
+	}
+}
+
+// consent records init's yes for phDomain.
+func consent(t *testing.T, store phone.Store) {
+	t.Helper()
+	lock, err := store.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	if _, err := lock.Update(func(f *phone.File) error {
+		f.Consent = &phone.Consent{Domain: phDomain, At: time.Now().UTC().Truncate(time.Second)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -174,25 +197,22 @@ func TestPhoneInit(t *testing.T) {
 	})
 	t.Run("listening", func(t *testing.T) {
 		e, _, out := testPhoneEnv(t, "yes")
-		var state atomic.Value
-		state.Store(control.PhoneStarting)
+		var reloaded atomic.Bool
+		var looks atomic.Int32 // since the reload: starting at the first two
 		phoneDaemon(t, e, control.Handler{
-			PhonesReload: func(uint64, string) error {
-				go func() { time.Sleep(50 * time.Millisecond); state.Store(control.PhoneListening) }()
-				return nil
-			},
+			PhonesReload: func(uint64, string) error { reloaded.Store(true); return nil },
 			PhoneState: func() (string, string) {
-				if st := state.Load().(string); st == control.PhoneListening {
-					return st, phDomain
+				if reloaded.Load() && looks.Add(1) > 2 {
+					return control.PhoneListening, phDomain
 				}
-				return state.Load().(string), ""
+				return control.PhoneStarting, ""
 			},
 		})
 		if err := e.init(context.Background(), ""); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), "Listening on https://"+phDomain+":7321/") {
-			t.Fatalf("%s", out)
+		if n := looks.Load(); n != 3 || !strings.Contains(out.String(), "Listening on https://"+phDomain+":7321/") {
+			t.Fatalf("%d looks\n%s", n, out)
 		}
 		// Again: no second question, no second warning.
 		out.Reset()
@@ -210,19 +230,7 @@ func TestPhoneInit(t *testing.T) {
 }
 
 func TestPhoneAdd(t *testing.T) {
-	setup := func(t *testing.T, e *phoneEnv) {
-		lock, err := e.store.Lock(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := lock.Update(func(f *phone.File) error {
-			f.Consent = &phone.Consent{Domain: phDomain, At: time.Now().UTC().Truncate(time.Second)}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		lock.Unlock()
-	}
+	setup := func(t *testing.T, e *phoneEnv) { consent(t, e.store) }
 	t.Run("no daemon", func(t *testing.T) {
 		e, _, _ := testPhoneEnv(t, "1")
 		setup(t, e)
@@ -484,10 +492,16 @@ func TestPhoneInitListeningName(t *testing.T) {
 	})
 	t.Run("another name", func(t *testing.T) {
 		e, _, out := testPhoneEnv(t, "yes")
+		clock := &skipClock{now: time.Now()}
+		e.now, e.after, e.poll, e.certWait = clock.Now, clock.After, time.Second, 3*time.Minute
+		began := clock.now
 		phoneDaemon(t, e, control.Handler{PhonesReload: func(uint64, string) error { return nil },
 			PhoneState: listeningOn("old.tailnet-example.ts.net")})
 		if err := e.init(context.Background(), ""); err == nil || strings.Contains(out.String(), "Listening on") {
 			t.Fatalf("%v\n%s", err, out)
+		}
+		if waited := clock.now.Sub(began); waited != e.certWait {
+			t.Errorf("gave up after %v", waited)
 		}
 	})
 }

@@ -50,6 +50,8 @@ type phoneEnv struct {
 	// poll and certWait pace init's wait for the listener, and add's
 	// retries of its last acknowledgment.
 	poll, certWait time.Duration
+	// after is init's wait between two looks, on now's clock.
+	after func(time.Duration) <-chan time.Time
 	// daemonID names the running daemon (its control status's instance),
 	// so add can tell whether the process holding the pairing is still
 	// the one that answers.
@@ -78,7 +80,7 @@ func phoneCmd(args []string) error {
 	env := &phoneEnv{
 		cfg: cfg, store: phone.Store{Dir: phone.Dir(state)}, api: tailscale.NewLocal(), now: time.Now,
 		lines: readLines(os.Stdin), stdout: os.Stdout, stderr: os.Stderr,
-		poll: time.Second, certWait: 3 * time.Minute,
+		poll: time.Second, certWait: 3 * time.Minute, after: time.After,
 	}
 	env.socket, env.sockErr = control.SocketPath()
 	env.daemonID = func() (string, error) {
@@ -300,7 +302,7 @@ func (e *phoneEnv) awaitListening(ctx context.Context, name, applied string) err
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(e.poll):
+		case <-e.after(e.poll):
 		}
 	}
 	if st == control.PhoneCertFailed {

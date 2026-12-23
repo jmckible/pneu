@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,7 +105,8 @@ func newPushTest(t *testing.T, accounts ...string) *pushTest {
 	t.Cleanup(func() { os.RemoveAll(sock) })
 	pt := &pushTest{t: t, f: f, out: &lockedBuf{}, cfg: cfg, as: mailAddr, errs: make(chan error, 16)}
 	pt.e = &pushEnv{cfgPath: cfg, store: state.Store{Dir: state.Dir(filepath.Join(dir, "state", "pneu"))}, api: f.API(),
-		socket: filepath.Join(sock, "pneu", "control"), now: f.Clock.Now, deliverWait: 2 * time.Second, pollEvery: 20 * time.Millisecond}
+		socket: filepath.Join(sock, "pneu", "control"), now: f.Clock.Now, deliverWait: 2 * time.Second, pollEvery: 20 * time.Millisecond,
+		waitNow: time.Now, after: time.After}
 	pt.e.out = termPush{w: pt.out,
 		listen: func() ([]net.Listener, error) {
 			pt.port = freeBothPort(t)
@@ -741,6 +743,25 @@ func TestPushConsentPortBusy(t *testing.T) {
 	}
 }
 
+// awaitTimeWait waits until the kernel holds a connection from 127.0.0.1:port
+// in TIME_WAIT (state 06).
+func awaitTimeWait(t *testing.T, port int) {
+	t.Helper()
+	want := regexp.MustCompile(fmt.Sprintf(`(?m)^\s*\d+: 0100007F:%04X \S+ 06 `, port))
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		b, err := os.ReadFile("/proc/net/tcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want.Match(b) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("no TIME_WAIT on port %d", port)
+		}
+	}
+}
+
 // The consent listener binds over a TIME_WAIT left by the last consent's
 // redirect, but never over a socket listening there: neither one bound
 // Go's way (pneu's own) nor one bound lieer's way (no SO_REUSEADDR).
@@ -763,7 +784,7 @@ func TestListenLoopbackTimeWaitAndLive(t *testing.T) {
 	}
 	server.Close() // the server closes first, as an HTTP server does
 	client.Close()
-	time.Sleep(50 * time.Millisecond)
+	awaitTimeWait(t, port)
 	lns, err = listenLoopback(port)
 	if err != nil {
 		t.Fatalf("bind over TIME_WAIT: %v", err)
@@ -900,13 +921,28 @@ func TestPushHandOverNoAnswer(t *testing.T) {
 	}
 }
 
+// skipClock is a clock for one goroutine's wait: nothing else moves it, and
+// each wait on it is over at once.
+type skipClock struct{ now time.Time }
+
+func (c *skipClock) Now() time.Time { return c.now }
+
+func (c *skipClock) After(d time.Duration) <-chan time.Time {
+	c.now = c.now.Add(d)
+	ch := make(chan time.Time, 1)
+	ch <- c.now
+	return ch
+}
+
 // The wait for delivering: only this generation counts; reauth stops it
 // with the fix; nothing in time says what's unproven, and succeeds.
 func TestPushAwaitDelivery(t *testing.T) {
 	pt := newPushTest(t)
 	d := startStubDaemon(t, pt.e)
 	pt.firstInit()
-	calls := 0
+	clock := &skipClock{now: time.Now()}
+	pt.e.deliverWait, pt.e.pollEvery, pt.e.waitNow, pt.e.after = pushDeliverWait, time.Second, clock.Now, clock.After
+	began, calls := clock.now, 0
 	d.mu.Lock()
 	d.state = func(account string, gen uint64) control.PushState {
 		calls++
@@ -919,7 +955,13 @@ func TestPushAwaitDelivery(t *testing.T) {
 	if err := pt.e.on("personal", false); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(pt.out.String(), "Instant mail is set up for personal, but not proven: no notification reached pneu within 2s (it reports starting). Everything stays in place, and running pneu account push personal again is safe.") {
+	// Asked at once, then every second of the minute, its last included.
+	d.mu.Lock()
+	if waited := clock.now.Sub(began); waited != time.Minute || calls != 61 {
+		t.Errorf("gave up after %v and %d questions", waited, calls)
+	}
+	d.mu.Unlock()
+	if !strings.Contains(pt.out.String(), "Instant mail is set up for personal, but not proven: no notification reached pneu within 60s (it reports starting). Everything stays in place, and running pneu account push personal again is safe.") {
 		t.Errorf("timeout:\n%s", pt.out.String())
 	}
 	d.mu.Lock()
@@ -1095,23 +1137,17 @@ func TestPushOffHoldsLockThroughStop(t *testing.T) {
 	if err := pt.e.on("personal", false); err != nil {
 		t.Fatal(err)
 	}
-	locked := make(chan error, 1)
+	locked := make(chan bool, 1)
 	tp := pt.e.out.(termPush)
 	pt.e.out = sayHook{termPush: tp, hook: func(line string) {
 		if strings.Contains(line, "watch on me@example.com is stopped") {
-			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			defer cancel()
-			l, err := pt.e.store.Lock(ctx)
-			if err == nil {
-				l.Unlock()
-			}
-			locked <- err
+			locked <- pt.pushLockHeld()
 		}
 	}}
 	if err := pt.e.off("personal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-locked; err == nil {
+	if !<-locked {
 		t.Fatal("push.lock was free during users.stop")
 	}
 }

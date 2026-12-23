@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/google"
@@ -52,10 +51,11 @@ func (pt *pushTest) noSecrets(text string) {
 	}
 }
 
-// pushLockHeld is whether push.lock is held elsewhere now.
+// pushLockHeld is whether push.lock is held elsewhere now: Lock tries once
+// before it looks at its context.
 func (pt *pushTest) pushLockHeld() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 	l, err := pt.e.store.Lock(ctx)
 	if err != nil {
 		return true

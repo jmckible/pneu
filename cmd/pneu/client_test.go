@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -270,6 +272,42 @@ func TestClientPairPreflight(t *testing.T) {
 	}
 }
 
+// await polls until ok, which is a state the code under test stays in.
+func await(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("waited 20s for %s", what)
+		}
+	}
+}
+
+// inPairLock matches the stack of a goroutine asleep between two tries at
+// pair.lock: it found the lock held.
+const inPairLock = `^time\.Sleep\(.*\n.*\n\S*/internal/link\.PairLock\(`
+
+// parked reports whether some goroutine is blocked in state (as a stack
+// dump names it) with a stack, from its innermost frame, matching re.
+func parked(state, re string) bool {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	frames := regexp.MustCompile(re)
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		head, stack, _ := strings.Cut(g, "\n")
+		if strings.Contains(head, "["+state) && frames.MatchString(stack) {
+			return true
+		}
+	}
+	return false
+}
+
 // C3: unpair asks the running daemon to drop the link first. With it
 // running, the link's open stream is cut, a request after is not sent
 // (not-paired), and nothing reconnects; only then do the files go.
@@ -297,10 +335,14 @@ func TestClientUnpairRunning(t *testing.T) {
 			}
 		}
 	}))
+	const run = `^\S*/internal/link\.\(\*Link\)\.run\(`
+	if parked("chan receive", run) {
+		t.Fatal("another link's loop is parked already")
+	}
 	lk := link.New(linktest.NewAPI(), creds, u.Port)
 	lk.Start()
 	defer lk.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if !lk.WaitUp(ctx) {
 		t.Fatalf("link %+v", lk.State())
@@ -339,15 +381,17 @@ func TestClientUnpairRunning(t *testing.T) {
 		if err == nil {
 			t.Fatal("stream ended cleanly")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("stream still running after unlink")
 	}
 	var down *link.DownError
 	if _, err := lk.RoundTrip(req); !errors.As(err, &down) || down.Reason != link.NotPaired {
 		t.Fatalf("request after unlink: %v", err)
 	}
+	// Asked for on demand, the loop finds itself unlinked and waits only for
+	// Close: the one bare channel receive in run, past which it dials nothing.
 	lk.Retry()
-	time.Sleep(300 * time.Millisecond)
+	await(t, "the link's loop to stop attempting", func() bool { return parked("chan receive", run) })
 	if u.Conns.Load() != conns {
 		t.Fatalf("reconnected after unlink: %d -> %d", conns, u.Conns.Load())
 	}
@@ -471,10 +515,13 @@ func TestUnpairTransaction(t *testing.T) {
 			}
 			started <- err
 		}()
-		select {
-		case err := <-started:
+		await(t, "the daemon to wait for pair.lock", func() bool {
+			return len(started) > 0 || parked("sleep", inPairLock)
+		})
+		if len(started) > 0 {
+			err := <-started
 			t.Errorf("a daemon started inside the unpair transaction: %v", err)
-		case <-time.After(300 * time.Millisecond):
+			started <- err
 		}
 	}
 	if err := e.unpair(); err != nil {
@@ -485,7 +532,7 @@ func TestUnpairTransaction(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "pneu client pair") {
 			t.Fatalf("the restarted daemon: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the restarted daemon never got past the transaction")
 	}
 }
@@ -502,10 +549,11 @@ func TestPairTakesPairLock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- e.pair("server", "") }()
-	select {
-	case err := <-done:
-		t.Fatalf("pair ran while pair.lock was held: %v", err)
-	case <-time.After(300 * time.Millisecond):
+	await(t, "pair to wait for pair.lock", func() bool {
+		return len(done) > 0 || parked("sleep", inPairLock)
+	})
+	if len(done) > 0 {
+		t.Fatalf("pair ran while pair.lock was held: %v", <-done)
 	}
 	if link.Paired(e.credDir) {
 		t.Fatal("pair wrote its pin while pair.lock was held")
@@ -516,7 +564,7 @@ func TestPairTakesPairLock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("pair never finished after the lock was released")
 	}
 	if !link.Paired(e.credDir) {
