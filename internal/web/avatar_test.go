@@ -56,11 +56,12 @@ type avatarFixture struct {
 	gate atomic.Pointer[chan struct{}]
 	fail atomic.Bool
 	n    int
+	gen  uint64 // apply's generations
 }
 
 func newAvatarFixture(t *testing.T) *avatarFixture {
 	t.Helper()
-	f := &avatarFixture{t: t, env: testmail.Setup(t), root: filepath.Join(t.TempDir(), "contacts")}
+	f := &avatarFixture{t: t, env: fixtureMail(t), root: filepath.Join(t.TempDir(), "contacts")}
 	f.s = serverFor(t, f.env.Accounts)
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -177,19 +178,15 @@ func refuseNotmuch(t *testing.T, s *Server, sub string) string {
 	dir := t.TempDir()
 	refuse := filepath.Join(dir, "refuse")
 	script := filepath.Join(dir, "notmuch")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nif [ \"$1\" = "+sub+" ] && [ -e "+refuse+" ]; then echo refused >&2; exit 1; fi\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, script, "#!/bin/sh\nif [ \"$1\" = "+sub+" ] && [ -e "+refuse+" ]; then echo refused >&2; exit 1; fi\nexec "+real+" \"$@\"\n")
 	stubNotmuch(s, script)
 	return refuse
 }
 
-var avatarGen uint64
-
 func (f *avatarFixture) apply(accounts map[string]state.Contact) {
 	f.t.Helper()
-	avatarGen++
-	if err := f.book.Apply(state.ContactsSnapshot{Contacts: state.Contacts{Generation: avatarGen, Client: f.g.ClientID, Accounts: accounts}}, f.g.Credentials()); err != nil {
+	f.gen++
+	if err := f.book.Apply(state.ContactsSnapshot{Contacts: state.Contacts{Generation: f.gen, Client: f.g.ClientID, Accounts: accounts}}, f.g.Credentials()); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -941,7 +938,7 @@ func TestSenderMemo(t *testing.T) {
 	if len(m.verdicts) != m.max || len(m.order) != m.max {
 		t.Errorf("%d verdicts, %d in order", len(m.verdicts), len(m.order))
 	}
-	s := serverFor(t, testmail.Setup(t).Accounts)
+	s := serverFor(t, fixtureMail(t).Accounts)
 	if s.senders.max < avatarBackfill*len(s.Accounts) {
 		t.Errorf("the memo holds %d, less than %d accounts' backfill", s.senders.max, len(s.Accounts))
 	}
@@ -1030,6 +1027,7 @@ func TestAvatarFiles(t *testing.T) {
 
 // The card's markup: the photo over the initials, on the phone only.
 func TestAvatarCard(t *testing.T) {
+	parallel(t)
 	pages, err := parsePages()
 	if err != nil {
 		t.Fatal(err)

@@ -3,8 +3,6 @@ package web
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,7 +17,6 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/config"
-	"github.com/jmckible/pneu/internal/testmail"
 )
 
 // jsList is the shell-list.js line `var NAME = [...];` read as a JSON
@@ -533,7 +530,7 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 // heavy row.
 func fixtureSnapshots(t *testing.T) [][]byte {
 	var out [][]byte
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	for _, prep := range []func(*Server){
 		func(s *Server) { w, _ := whyFixture(t); s.Attention = w.Attention },
 		func(*Server) {},
@@ -550,12 +547,10 @@ func fixtureSnapshots(t *testing.T) [][]byte {
 	s := serverFor(t, accts)
 	w, _ := whyFixture(t)
 	s.Attention = w.Attention
-	log.SetOutput(io.Discard)
 	b, _ := getSnapshot(t, s)
-	log.SetOutput(os.Stderr)
 	out = append(out, b)
 
-	heavy := testmail.Setup(t)
+	heavy := fixtureMail(t)
 	msgs := map[string]string{}
 	var inbox []string
 	for i := range snapIDsMax + 1 {

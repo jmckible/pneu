@@ -197,9 +197,7 @@ if { [ "$1" = search ] || [ "$1" = show ]; } && [ -f "$d/blinded" ]; then
 fi
 exec "$real" "$@"
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, script, body)
 	stubNotmuch(s, script)
 	return dir
 }

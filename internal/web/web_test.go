@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,18 +23,50 @@ const (
 	token = "0123456789abcdef0123456789abcdef"
 )
 
+// decided is the top-level tests whose first fixture, or serial, has said
+// whether they run beside others.
+var decided sync.Map // *testing.T → struct{}
+
+// parallel lets t run beside other tests, once however many fixtures it
+// builds. A subtest runs in its parent's turn, which may share a server
+// with it.
+func parallel(t *testing.T) {
+	t.Helper()
+	if strings.Contains(t.Name(), "/") {
+		return
+	}
+	if _, ok := decided.LoadOrStore(t, struct{}{}); !ok {
+		t.Parallel()
+	}
+}
+
+// serial keeps t's fixtures from making it parallel: for a test that
+// writes or reads back what is the process's (its environment, its log,
+// time.Local). go test runs such a test with no other test running. Call
+// it before the first fixture.
+func serial(t *testing.T) { decided.Store(t, struct{}{}) }
+
+// fixtureMail is testmail.Setup for a test that runs beside others.
+func fixtureMail(t *testing.T) testmail.Env {
+	t.Helper()
+	parallel(t)
+	return testmail.Setup(t)
+}
+
 // newServer serves the two-account fixture in its own account order.
 func newServer(t *testing.T) *Server {
 	t.Helper()
-	return serverFor(t, testmail.Setup(t).Accounts)
+	return serverFor(t, fixtureMail(t).Accounts)
 }
 
 func serverFor(t *testing.T, fixture []testmail.Account) *Server {
 	t.Helper()
+	parallel(t)
 	return serverAt(t, fixture, host)
 }
 
-// serverAt is serverFor on a host of the test's own, for a real browser.
+// serverAt is serverFor on a host of the test's own, for a real browser,
+// which has the machine to itself: it leaves the test serial.
 func serverAt(t *testing.T, fixture []testmail.Account, host string) *Server {
 	t.Helper()
 	var accounts []notmuch.Account
@@ -49,6 +82,9 @@ func serverAt(t *testing.T, fixture []testmail.Account, host string) *Server {
 	}
 	sends := s.Sends
 	t.Cleanup(func() { sends.Close() })
+	// A list waits for its previews as long as their read may take: a test
+	// of the wait itself sets it.
+	s.previewWait = previewRead
 	if s.Outbox, err = OpenOutbox(filepath.Join(t.TempDir(), "outbox")); err != nil {
 		t.Fatal(err)
 	}

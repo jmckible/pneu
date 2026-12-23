@@ -115,7 +115,7 @@ var inboxOrder = []string{
 }
 
 func TestInbox(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts)
 	body := getOK(t, s, "/")
 	for _, want := range []string{

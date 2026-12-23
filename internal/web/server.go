@@ -150,6 +150,8 @@ type Server struct {
 	// unsubSlots bounds concurrent unsubscribe previews (DKIM is CPU work)
 	// server-wide.
 	unsubSlots chan struct{}
+	// onUnsubSlot runs as a preview goes to wait for a slot; tests only.
+	onUnsubSlot func()
 	// attnTokens binds attention's sender previews to the rule a POST
 	// makes from one (correct.go). attnSlots bound attention's previews as
 	// unsubSlots do unsubscribe's, apart so neither starves the other;

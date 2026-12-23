@@ -11,8 +11,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/jmckible/pneu/internal/testmail"
 )
 
 var updateCompose = flag.Bool("update-compose", false, "rewrite testdata/compose")
@@ -24,7 +22,7 @@ var updateCompose = flag.Bool("update-compose", false, "rewrite testdata/compose
 // Message-ID and the static files' versions blanked: those change on
 // every load and with every served file, the page's markup doesn't.
 func TestDeskComposeGolden(t *testing.T) {
-	s := serverFor(t, testmail.Setup(t).Accounts)
+	s := serverFor(t, fixtureMail(t).Accounts)
 	s.view.epoch = "00000000000000e1"
 	idRE := regexp.MustCompile(`&lt;[0-9a-f]{32}@pneu\.[A-Za-z0-9.-]+&gt;|<[0-9a-f]{32}@pneu\.[A-Za-z0-9.-]+>`)
 	verRE := regexp.MustCompile(`\?v=[0-9a-f]+`)

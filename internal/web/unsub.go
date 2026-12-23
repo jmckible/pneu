@@ -107,6 +107,9 @@ func (s *Server) unsubPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reading and verifying is CPU and I/O a page can ask for in a loop:
 	// at most unsubPreviews run at once; the rest wait within the deadline.
+	if s.onUnsubSlot != nil {
+		s.onUnsubSlot()
+	}
 	select {
 	case s.unsubSlots <- struct{}{}:
 	case <-ctx.Done():

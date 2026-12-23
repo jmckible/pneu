@@ -84,6 +84,7 @@ func TestPhonePreview(t *testing.T) {
 	if dir == "" {
 		t.Skip("PNEU_PHONE_PREVIEW not set")
 	}
+	serial(t) // a real browser is on the other end
 	s, _ := whyFixture(t)
 	// The status the server writes at its start, so a page's counts (Later's
 	// in the tube and the capsule) are the fixture's.

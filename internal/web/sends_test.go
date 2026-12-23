@@ -114,6 +114,7 @@ func TestSendCrashIsUnknown(t *testing.T) {
 // Which failures free the draft id for another try (with any content),
 // and which leave it unknown.
 func TestSendFailureOutcomes(t *testing.T) {
+	parallel(t)
 	http400 := `sending message, from: x..` + "\n" + `googleapiclient.errors.HttpError: <HttpError 400 when requesting https://gmail.googleapis.com/gmail/v1/users/me/messages/send?alt=json returned "Invalid To header">`
 	cases := []struct {
 		name   string

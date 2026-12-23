@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -180,7 +181,7 @@ type tagFixture struct {
 
 func newTagFixture(t *testing.T) tagFixture {
 	t.Helper()
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts)
 	f := &fakeSyncer{pushes: map[string]int{}}
 	s.Syncer = f
@@ -560,21 +561,21 @@ func holdLock(t *testing.T, a testmail.Account) func() {
 		t.Fatal(err)
 	}
 	fmt.Fprintln(w, "+holder -- "+testmail.QuoteID(kitchen1))
-	probe := notmuch.Account{Name: a.Name, ConfigPath: a.NotmuchConfig}
-	for i := 0; ; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		err := probe.Tag(ctx, []string{"+probe"}, []string{"none@example.com"})
-		cancel()
-		if errors.Is(err, notmuch.ErrLocked) {
-			break
-		}
-		if i > 50 {
-			w.Close()
-			cmd.Wait()
-			t.Fatal("holder never took the lock")
-		}
-		time.Sleep(20 * time.Millisecond)
+	// Asked of the lock file itself: a write that is merely slow says
+	// nothing of who holds the lock.
+	f, err := os.Open(filepath.Join(a.Root, ".notmuch", "xapian", "flintlock"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer f.Close()
+	wait(t, "the holder to take the lock", func() bool {
+		const ofdGetlk = 36 // F_OFD_GETLK, which syscall doesn't name
+		lk := syscall.Flock_t{Type: syscall.F_WRLCK}
+		if err := syscall.FcntlFlock(f.Fd(), ofdGetlk, &lk); err != nil {
+			t.Fatal(err)
+		}
+		return lk.Type != syscall.F_UNLCK
+	})
 	return func() {
 		w.Close()
 		if err := cmd.Wait(); err != nil {
@@ -585,12 +586,17 @@ func holdLock(t *testing.T, a testmail.Account) func() {
 
 func TestTagLocked(t *testing.T) {
 	f := newTagFixture(t)
-	f.s.TagTimeout = 300 * time.Millisecond
+	// Only the writes the lock stops have the short bound.
+	locked := func(v url.Values) *httptest.ResponseRecorder {
+		f.s.TagTimeout = 300 * time.Millisecond
+		defer func() { f.s.TagTimeout = 0 }()
+		return post(f.s, v)
+	}
 	p := f.env.Account(t, "personal")
 	archived := tagOK(t, f.s, form("account", "work", "ids", esc(ssoPR), "action", "archive"))
 
 	release := holdLock(t, p)
-	w := post(f.s, form("account", "personal", "ids", esc(kitchen1, kitchen2), "action", "archive"))
+	w := locked(form("account", "personal", "ids", esc(kitchen1, kitchen2), "action", "archive"))
 	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" ||
 		strings.TrimSpace(w.Body.String()) != `{"ok":false,"error":"locked"}` {
 		release()
@@ -612,7 +618,7 @@ func TestTagLocked(t *testing.T) {
 	v := f.env.Account(t, "work")
 	archived = tagOK(t, f.s, form("account", "work", "ids", esc(ssoPR), "action", "archive"))
 	release = holdLock(t, v)
-	w = post(f.s, form("action", "undo"))
+	w = locked(form("action", "undo"))
 	release()
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("locked undo: %d %s", w.Code, w.Body)
@@ -756,9 +762,7 @@ func countingNotmuch(t *testing.T, s *Server) func() int {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "log")
 	script := filepath.Join(dir, "notmuch")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$1\" >>"+log+"\nexec "+real+" \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, script, "#!/bin/sh\necho \"$1\" >>"+log+"\nexec "+real+" \"$@\"\n")
 	stubNotmuch(s, script)
 	return func() int {
 		b, _ := os.ReadFile(log)
@@ -766,27 +770,86 @@ func countingNotmuch(t *testing.T, s *Server) func() int {
 	}
 }
 
-// A thread of maxDeskIDs messages is one write from the desk: the ids the
-// page rendered, one notmuch run, one undo entry. A thread stands for
-// nothing: alone it is refused, and a reply that came after the render is
-// left as it is.
-func TestTagLargeThread(t *testing.T) {
-	f := newTagFixture(t)
+// largeThread is a tag fixture whose personal inbox has a thread of
+// maxDeskIDs messages: its row on the desk's Inbox, and a reply that came
+// after that render. count is countingNotmuch's, and inbox how many of the
+// thread's messages are in the inbox.
+func largeThread(t *testing.T) (f tagFixture, r listRow, ids []string, late string, count func() int, inbox func() string) {
+	t.Helper()
+	f = newTagFixture(t)
+	// No bound on a write's wait for the lock: nothing here holds it, and
+	// the bound takes in notmuch's own time over this many messages, which
+	// is the machine's.
+	f.s.TagTimeout = time.Hour
 	p := f.env.Account(t, "personal")
 	thread, ids := bigThread(t, p, maxDeskIDs)
-	r := find(t, rows(t, f.s, "/"), "big")
+	r = find(t, rows(t, f.s, "/"), "big")
 	if r.Thread != thread || len(r.ThreadIDs) != maxDeskIDs {
 		t.Fatalf("row %s with %d ids", r.Thread, len(r.ThreadIDs))
 	}
-	late := addReply(t, p, ids[0], "big-late@thread.example")
-	inbox := func() string {
+	late = addReply(t, p, ids[0], "big-late@thread.example")
+	inbox = func() string {
 		return strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "thread:"+thread+" and tag:inbox")))
 	}
-	count := countingNotmuch(t, f.s)
+	return f, r, ids, late, countingNotmuch(t, f.s), inbox
+}
+
+// A thread of maxDeskIDs messages is one write from the desk: the ids the
+// page rendered, one notmuch run, one undo entry; a reply that came after
+// the render is left as it is. A test an action, since each is seconds of
+// notmuch's own time.
+func TestTagLargeThreadArchive(t *testing.T) { tagLargeThread(t, "archive", "") }
+func TestTagLargeThreadSpam(t *testing.T)    { tagLargeThread(t, "spam", "spam") }
+func TestTagLargeThreadTrash(t *testing.T)   { tagLargeThread(t, "trash", "trash") }
+
+// tagLargeThread is action on a large thread and its undo; tag is what it
+// adds, "" for nothing.
+func tagLargeThread(t *testing.T, action, tag string) {
+	t.Helper()
+	f, r, _, late, count, inbox := largeThread(t)
+	p := f.env.Account(t, "personal")
+	before, ring := count(), len(f.s.undo.entries)
+	w := post(f.s, form("account", "personal", "ids", strings.Join(escapeIDs(r.ThreadIDs), " "), "action", action))
+	var resp tagResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.IDs) != maxDeskIDs || resp.ID == "" {
+		t.Fatalf("%s: %d, %d ids, undo id %q", action, w.Code, len(resp.IDs), resp.ID)
+	}
+	if n := count() - before; n != 1 {
+		t.Errorf("%s: %d notmuch tag runs, want 1", action, n)
+	}
+	if len(f.s.undo.entries) != ring+1 {
+		t.Errorf("%s: %d undo entries added", action, len(f.s.undo.entries)-ring)
+	}
+	// Only the late reply is still in the inbox.
+	if inbox() != "1" || !has(t, p, late, "inbox") || has(t, p, late, "spam") || has(t, p, late, "trash") {
+		t.Fatalf("%s: %s in the inbox, the late reply's tags %v", action, inbox(), tagsOf(t, p, late))
+	}
+	if tag != "" {
+		if n := strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and tag:"+tag))); n != fmt.Sprint(maxDeskIDs) {
+			t.Fatalf("%s reached %s", action, n)
+		}
+	}
+	before = count()
+	u := tagOK(t, f.s, form("action", "undo", "id", resp.ID))
+	if u.Undid != action || len(u.IDs) != maxDeskIDs || count()-before != 1 {
+		t.Fatalf("undo %s: %d ids, %d runs", action, len(u.IDs), count()-before)
+	}
+	if inbox() != fmt.Sprint(maxDeskIDs+1) || strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and (tag:spam or tag:trash)"))) != "0" {
+		t.Fatalf("undo %s left %s in the inbox", action, inbox())
+	}
+	if got := f.sync.noted("personal"); len(got) != 2*maxDeskIDs {
+		t.Fatalf("NoteWrite saw %d ids", len(got))
+	}
+}
+
+// A thread stands for nothing: alone it is refused, and so is a write of
+// more than maxDeskIDs ids or of a body past its bound, nothing written.
+func TestTagLargeThreadRefused(t *testing.T) {
+	f, r, ids, late, count, inbox := largeThread(t)
 
 	// A thread alone, for any action, writes nothing.
 	for action := range tagActions {
-		if w := post(f.s, form("account", "personal", "thread", thread, "action", action)); w.Code != http.StatusBadRequest ||
+		if w := post(f.s, form("account", "personal", "thread", r.Thread, "action", action)); w.Code != http.StatusBadRequest ||
 			strings.TrimSpace(w.Body.String()) != `{"ok":false,"error":"a write names messages, not a thread"}` {
 			t.Fatalf("%s by thread: %d %s", action, w.Code, w.Body)
 		}
@@ -797,41 +860,6 @@ func TestTagLargeThread(t *testing.T) {
 	}
 	if n := count(); n != 0 || inbox() != fmt.Sprint(maxDeskIDs+1) || len(f.sync.noted("personal")) != 0 {
 		t.Fatalf("a refused write wrote: %d runs, %s in the inbox", n, inbox())
-	}
-
-	for _, c := range []struct{ action, tag string }{{"archive", ""}, {"spam", "spam"}, {"trash", "trash"}} {
-		before, ring := count(), len(f.s.undo.entries)
-		w := post(f.s, form("account", "personal", "ids", strings.Join(escapeIDs(r.ThreadIDs), " "), "action", c.action))
-		var resp tagResponse
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.IDs) != maxDeskIDs || resp.ID == "" {
-			t.Fatalf("%s: %d, %d ids, undo id %q", c.action, w.Code, len(resp.IDs), resp.ID)
-		}
-		if n := count() - before; n != 1 {
-			t.Errorf("%s: %d notmuch tag runs, want 1", c.action, n)
-		}
-		if len(f.s.undo.entries) != ring+1 {
-			t.Errorf("%s: %d undo entries added", c.action, len(f.s.undo.entries)-ring)
-		}
-		// Only the late reply is still in the inbox.
-		if inbox() != "1" || !has(t, p, late, "inbox") || has(t, p, late, "spam") || has(t, p, late, "trash") {
-			t.Fatalf("%s: %s in the inbox, the late reply's tags %v", c.action, inbox(), tagsOf(t, p, late))
-		}
-		if c.tag != "" {
-			if n := strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and tag:"+c.tag))); n != fmt.Sprint(maxDeskIDs) {
-				t.Fatalf("%s reached %s", c.action, n)
-			}
-		}
-		before = count()
-		u := tagOK(t, f.s, form("action", "undo", "id", resp.ID))
-		if u.Undid != c.action || len(u.IDs) != maxDeskIDs || count()-before != 1 {
-			t.Fatalf("undo %s: %d ids, %d runs", c.action, len(u.IDs), count()-before)
-		}
-		if inbox() != fmt.Sprint(maxDeskIDs+1) || strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "subject:big and (tag:spam or tag:trash)"))) != "0" {
-			t.Fatalf("undo %s left %s in the inbox", c.action, inbox())
-		}
-	}
-	if got := f.sync.noted("personal"); len(got) != 6*maxDeskIDs {
-		t.Fatalf("NoteWrite saw %d ids", len(got))
 	}
 
 	// Past what a body holds: a plain refusal, nothing written.

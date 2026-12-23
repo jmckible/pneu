@@ -28,6 +28,7 @@ var updateLists = flag.Bool("update-lists", false, "rewrite testdata/lists")
 // edit to a static file leaves them alone (TestStaticPinned holds the
 // pins).
 func TestListPagesGolden(t *testing.T) {
+	serial(t) // sets time.Local and quiets the process's log
 	zone := time.FixedZone("golden", -7*3600)
 	saved := time.Local
 	time.Local = zone
@@ -36,7 +37,7 @@ func TestListPagesGolden(t *testing.T) {
 	log.SetOutput(io.Discard)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	failing := slices.Clone(env.Accounts)
 	failing[1].NotmuchConfig = filepath.Join(t.TempDir(), "gone", "notmuch-config")
 	sorted := func(s *Server) { w, _ := whyFixture(t); s.Attention = w.Attention }

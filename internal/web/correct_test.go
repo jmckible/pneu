@@ -41,7 +41,7 @@ type correctFixture struct {
 
 func newCorrectFixture(t *testing.T, prep ...func(dir string)) *correctFixture {
 	t.Helper()
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts)
 	sync := &fakeSyncer{pushes: map[string]int{}}
 	s.Syncer = sync
@@ -813,7 +813,7 @@ func TestAttnPreviewAdmission(t *testing.T) {
 	for range unsubPreviews {
 		s.unsubSlots <- struct{}{}
 	}
-	if w := do(s, "GET", "/attention/personal/"+url.PathEscape("u1@x"), short(2*time.Second)); w.Code != 200 {
+	if w := do(s, "GET", "/attention/personal/"+url.PathEscape("u1@x"), withCookie); w.Code != 200 {
 		t.Errorf("with unsubscribe's slots taken: %d %s", w.Code, w.Body)
 	}
 	for range unsubPreviews {

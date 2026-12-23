@@ -343,6 +343,7 @@ func TestPhoneStreamWriteTimeout(t *testing.T) {
 // crypto/tls's Close sends close_notify under a fixed 5-second deadline of
 // its own, which a full socket waits out: the handler returns by then.
 func TestPhoneStreamStalls(t *testing.T) {
+	parallel(t)
 	const wait = 200 * time.Millisecond
 	if d := NewHub(); d.WriteWait != PhoneWriteWait || PhoneWriteWait != 30*time.Second || d.Heartbeat != 25*time.Second {
 		t.Fatalf("the hub's defaults: write wait %v, heartbeat %v", d.WriteWait, d.Heartbeat)

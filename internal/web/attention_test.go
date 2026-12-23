@@ -21,7 +21,6 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/attention/model"
-	"github.com/jmckible/pneu/internal/testmail"
 	assets "github.com/jmckible/pneu/web"
 )
 
@@ -117,7 +116,7 @@ func (f *levelAttention) setHealth(a string, h attention.Health) {
 // two messages sit at different levels; the thread is at the higher.
 func attnFixture(t *testing.T) (*Server, *levelAttention) {
 	t.Helper()
-	s := serverFor(t, testmail.Setup(t).Accounts)
+	s := serverFor(t, fixtureMail(t).Accounts)
 	f := &levelAttention{on: map[string]bool{"personal": true}, levels: map[string]attention.Level{
 		"20260923151204.m4g1c@mail.quillmate.example":      attention.Now,
 		"0100019a7c3e-kitchen-1@delgadobuild.example":      attention.Now,
@@ -450,7 +449,7 @@ func reflectEqual(a, b listRow) bool {
 // With attention off on every account, Inbox is byte for byte what it
 // was, the tube has no Later or Noise, and those two are empty lists.
 func TestAttentionOffEverywhere(t *testing.T) {
-	s := serverFor(t, testmail.Setup(t).Accounts)
+	s := serverFor(t, fixtureMail(t).Accounts)
 	before := getOK(t, s, "/")
 	s.Attention = &levelAttention{on: map[string]bool{}}
 	if after := getOK(t, s, "/"); after != before {
@@ -1341,7 +1340,7 @@ func TestAttentionModelView(t *testing.T) {
 // generation moves with them. Its health reaching and leaving ok reaches
 // the pages through OnHealth, with no verdict changed.
 func TestAttentionRealEngine(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts)
 	p := s.byName["personal"]
 	dir := attention.Dir(t.TempDir())

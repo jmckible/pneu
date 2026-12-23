@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -26,6 +27,18 @@ import (
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/testmail"
 )
+
+// writeScript writes an executable. No child is forked while it is open for
+// writing: one that was would hold it so until its own exec, and running
+// the script meanwhile is ETXTBSY.
+func writeScript(t *testing.T, path, body string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // stubNotmuch has every notmuch command s runs from here on run bin.
 func stubNotmuch(s *Server, bin string) {
@@ -58,9 +71,7 @@ func notmuchScript(t *testing.T, body string, servers ...*Server) (runs func() [
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "runs")
 	script := filepath.Join(dir, "notmuch")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nLOG='"+logPath+"'\n"+body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, script, "#!/bin/sh\nLOG='"+logPath+"'\n"+body)
 	for _, s := range servers {
 		stubNotmuch(s, script)
 	}
@@ -309,7 +320,7 @@ func comparePage(t *testing.T, s *Server, page string, doc snapshotDoc) {
 // rows are the page's, in its order, with its ids, words, flags,
 // attention and sections, sorted or not, and with an account failing.
 func TestSnapshotIsThePage(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	for name, prep := range map[string]func(*Server){
 		"sorted":      func(s *Server) { w, _ := whyFixture(t); s.Attention = w.Attention },
 		"unsorted":    func(*Server) {},
@@ -385,7 +396,8 @@ func (h hostPhone) Host() string { return h.host }
 // same. The page made beside them differs, so the clock and the zones
 // reached what they could.
 func TestSnapshotDeterministic(t *testing.T) {
-	env := testmail.Setup(t)
+	serial(t) // sets time.Local and TZ
+	env := fixtureMail(t)
 	w, _ := whyFixture(t)
 	s1 := serverWith(t, env, w.Attention)
 	first, _ := getSnapshot(t, s1)
@@ -434,7 +446,7 @@ func TestSnapshotDeterministic(t *testing.T) {
 // The check-in's hash is the snapshot's, made by the same function; a
 // tag change moves both, and they still agree.
 func TestSnapshotCheckinAgree(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts)
 	w, _ := whyFixture(t)
 	s.Attention = w.Attention
@@ -465,7 +477,8 @@ func TestSnapshotCheckinAgree(t *testing.T) {
 // hash is of those bytes. What is logged names the account and nothing
 // of the query, the database's path or notmuch's own words.
 func TestSnapshotPartial(t *testing.T) {
-	env := testmail.Setup(t)
+	serial(t) // reads back the process's log
+	env := fixtureMail(t)
 	accts := slices.Clone(env.Accounts)
 	accts[1].NotmuchConfig = filepath.Join(t.TempDir(), "secret-path", "notmuch-config")
 	s := serverFor(t, accts)
@@ -602,6 +615,7 @@ func checkSnapshotLogs(t *testing.T, ask func(*testing.T, *Server)) {
 
 // The snapshot route's log, healthy and with each notmuch run failing.
 func TestSnapshotLogs(t *testing.T) {
+	serial(t) // reads back the process's log
 	checkSnapshotLogs(t, func(t *testing.T, s *Server) {
 		if w := phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath); w.Code != 200 {
 			t.Fatalf("snapshot: %d %q", w.Code, w.Body)
@@ -844,7 +858,7 @@ func mailMsg(id, date, subject, inReplyTo, headers, body string) string {
 // in one notmuch run an account, kept, and read again after a sync; and
 // reading it marks nothing read and writes nothing.
 func TestSnapshotSnippets(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	personal := env.Account(t, "personal")
 	const html = "MIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n"
 	deliverMail(t, personal, []string{"s1@x", "s2@x", "h1@x", "e1@x"}, map[string]string{
@@ -936,7 +950,7 @@ func serverWith(t *testing.T, env testmail.Env, a Attention) *Server {
 // A heavy row keeps its snippet, its newest matched message's, and its
 // msg.
 func TestSnapshotHeavySnippet(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	personal := env.Account(t, "personal")
 	msgs := map[string]string{}
 	var inbox []string
@@ -1005,7 +1019,8 @@ func TestSnippetCache(t *testing.T) {
 // a count with the account's name and nothing of the mail, and the
 // snapshot is otherwise whole.
 func TestSnapshotSnippetFails(t *testing.T) {
-	env := testmail.Setup(t)
+	serial(t) // reads back the process's log
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts)
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
@@ -1096,7 +1111,8 @@ func waitFile(t *testing.T, path string) {
 // hash, so the shell still learns a reset or a retire; the snapshot's
 // route answers 503. Neither waits for notmuch.
 func TestSnapshotDeadline(t *testing.T) {
-	env := testmail.Setup(t)
+	serial(t) // reads back the process's log
+	env := fixtureMail(t)
 	for name, prep := range map[string]func(*Server){
 		"unsorted": func(*Server) {},
 		// A sorted account's scan outlives the request; only work's
@@ -1140,7 +1156,8 @@ func TestSnapshotDeadline(t *testing.T) {
 // snapshot: an error, not a failed account nor missing snippets, nothing
 // logged as either, and nothing it read kept.
 func TestSnapshotCancelled(t *testing.T) {
-	env := testmail.Setup(t)
+	serial(t) // reads back the process's log
+	env := fixtureMail(t)
 	personal, work := env.Accounts[0].NotmuchConfig, env.Accounts[1].NotmuchConfig
 	for name, hold := range map[string]string{
 		"the list": `[ "$1" = search ]`,
@@ -1183,7 +1200,7 @@ func TestSnapshotCancelled(t *testing.T) {
 // 51 threads, and the snapshot carries the first 50 of them and says
 // there are more.
 func TestSnapshotPerPage(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	msgs := map[string]string{}
 	var inbox []string
 	for i := range 30 {
@@ -1213,7 +1230,7 @@ func TestSnapshotPerPage(t *testing.T) {
 // A fold's authors are cut at 300 code points like a row's, on a rune
 // boundary.
 func TestSnapshotFoldAuthorsCut(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	name := strings.Repeat("Ωx", 150) + "Ω"
 	m := strings.Replace(mailMsg("long@x", "Tue, 01 Dec 2026 09:00:00 +0000", "Long name", "", "", "Hi.\n"), "Sam Ortiz", name, 1)
 	deliverMail(t, env.Account(t, "personal"), []string{"long@x"}, map[string]string{"long": m})
@@ -1234,7 +1251,7 @@ func TestSnapshotFoldAuthorsCut(t *testing.T) {
 // written in; unsorted is the date sorting stopped at when an inbox is
 // over the bound, and 0 when none is.
 func TestSnapshotDates(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	personal := env.Account(t, "personal")
 	deliverMail(t, personal, []string{"when@x"}, map[string]string{"when": mailMsg("when@x", "Thu, 31 Dec 2026 23:30:00 -0800", "When", "", "", "Hi.\n")})
 	s := serverFor(t, env.Accounts)
@@ -1273,7 +1290,7 @@ func TestSnapshotDates(t *testing.T) {
 // syncs and a second build reads and keeps the new text, keeps nothing
 // when it is released; the next build has the new text, from the cache.
 func TestSnippetCacheAcrossASync(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	personal := env.Account(t, "personal")
 	deliverMail(t, personal, []string{"cache@x"}, map[string]string{"cache": mailMsg("cache@x", "Wed, 02 Dec 2026 09:00:00 +0000", "Cached", "", "", "Old text.\n")})
 	s := serverFor(t, env.Accounts)
@@ -1331,7 +1348,8 @@ exec '`+real+`' "$@"
 // rows have none, nothing of it is kept, and it is logged as a count. The
 // other account's are read.
 func TestSnapshotSnippetsOverTheirBound(t *testing.T) {
-	env := testmail.Setup(t)
+	serial(t) // reads back the process's log
+	env := fixtureMail(t)
 	personal := env.Account(t, "personal")
 	line := strings.Repeat("a", 299) + "\n"
 	big := "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n"

@@ -12,7 +12,6 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/notmuch"
-	"github.com/jmckible/pneu/internal/testmail"
 )
 
 // The inbox in sections (docs/inbox.md, 2).
@@ -222,7 +221,7 @@ func TestInboxFold(t *testing.T) {
 // An empty Inbox over full Later: the page is the empty mark alone, and
 // Later's count is in the tube once a status says it, every thread.
 func TestInboxFoldEmpty(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts[:1])
 	f := &levelAttention{on: map[string]bool{"personal": true}, levels: map[string]attention.Level{}}
 	ts, err := s.Accounts[0].Search(context.Background(), "tag:inbox", notmuch.SearchOpts{})

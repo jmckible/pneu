@@ -233,6 +233,7 @@ func zipOf(t *testing.T, n int, name func(int) string) []byte {
 func short(i int) string { return fmt.Sprintf("f%d", i) }
 
 func TestZipDirectory(t *testing.T) {
+	parallel(t)
 	check := func(label string, b []byte, entries uint64, tooMany bool) {
 		t.Helper()
 		d, err := zipDirectory(b)

@@ -100,6 +100,7 @@ func (f *fakePhone) ArmClearSite(PhoneID) {
 // phoneServer is a Server with no accounts behind the checker.
 func phoneServer(t *testing.T) *Server {
 	t.Helper()
+	parallel(t)
 	s, err := New(nil, host, token)
 	if err != nil {
 		t.Fatal(err)

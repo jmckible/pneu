@@ -288,6 +288,7 @@ func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
 // Names and paths never reach a log, whatever fails.
 func TestOutboxLogsNoName(t *testing.T) {
+	serial(t) // reads back the process's log
 	if os.Getuid() == 0 {
 		t.Skip("root writes anywhere")
 	}
@@ -997,6 +998,7 @@ func TestSendInlineNoImage(t *testing.T) {
 // fails on them is rejected with gmi never started, and the form comes
 // back with its manifest.
 func TestSendFileProblems(t *testing.T) {
+	parallel(t)
 	id := shaHex([]byte("x"))
 	cases := map[string]struct {
 		spoil  func(t *testing.T, s *Server, draft string)
@@ -1100,6 +1102,7 @@ func TestSendTooBig(t *testing.T) {
 // kept for any other. A repeat is answered from the record with the
 // directory gone.
 func TestSendOutcomesAndOutbox(t *testing.T) {
+	parallel(t)
 	for _, c := range []struct {
 		name, out string
 		err       error

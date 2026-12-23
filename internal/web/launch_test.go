@@ -179,6 +179,7 @@ func TestPhoneLaunch(t *testing.T) {
 // and the mark's colour in the middle, where the ring crosses the
 // centre line.
 func TestLaunchImages(t *testing.T) {
+	parallel(t)
 	inks := map[string]color.RGBA{}
 	for _, z := range launchSizes {
 		for _, sc := range launchSchemes {

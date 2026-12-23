@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jmckible/pneu/internal/testmail"
 )
 
 const testMark = "3f9a0c1e5b7d2468.2"
@@ -177,6 +175,7 @@ func TestPhoneCheckinWithoutSessionReadsNoMail(t *testing.T) {
 // A session's check-in logs nothing when the mail reads, and with each
 // notmuch run failing logs only account names, counts and fixed words.
 func TestPhoneCheckinLogs(t *testing.T) {
+	serial(t) // reads back the process's log
 	checkSnapshotLogs(t, func(t *testing.T, s *Server) {
 		paired := pairedPhone()
 		paired.id.Reset = testMark
@@ -190,7 +189,7 @@ func TestPhoneCheckinLogs(t *testing.T) {
 // on a server as cold as the snapshot's, and writes nothing: no tag, no
 // new, the database's revision and its unread mail as they were.
 func TestPhoneCheckinReadsWhatSnapshotReads(t *testing.T) {
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	before := mailState(t, env)
 	s1, s2 := serverFor(t, env.Accounts), serverFor(t, env.Accounts)
 	w, _ := whyFixture(t)

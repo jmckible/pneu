@@ -339,16 +339,17 @@ func TestUnsubscribeOneClickPort(t *testing.T) {
 	}
 }
 
-// Previews run at most unsubPreviews at once; one that can't get a slot
-// before its request's deadline answers busy.
+// Previews run at most unsubPreviews at once; one whose request ends
+// before it gets a slot answers busy.
 func TestUnsubscribePreviewBusy(t *testing.T) {
 	f := newUnsubFixture(t)
 	f.deliver(t, "busy1", newsMsg("busy1@news.example", "<mailto:leave@news.example>", ""))
 	for range unsubPreviews {
 		f.s.unsubSlots <- struct{}{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	f.s.onUnsubSlot = cancel // the request ends at the wait, its mail read
 	w := do(f.s, "GET", "/unsubscribe/personal/"+url.PathEscape("busy1@news.example"), func(r *http.Request) {
 		*r = *r.WithContext(ctx)
 		withCookie(r)
@@ -359,6 +360,7 @@ func TestUnsubscribePreviewBusy(t *testing.T) {
 		t.Errorf("busy: %d %q", w.Code, w.Body)
 	}
 	// A slot frees: the next preview runs.
+	f.s.onUnsubSlot = nil
 	<-f.s.unsubSlots
 	if _, p := preview(t, f.s, "personal", "busy1@news.example", ""); p.Method != "mailto" {
 		t.Errorf("after a slot freed: %+v", p)

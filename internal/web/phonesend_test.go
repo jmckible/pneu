@@ -70,6 +70,7 @@ func draftForm(t *testing.T, s *Server, n int) url.Values {
 // accepted; a request that goes away while waiting for the account lock
 // is ErrBusy, recorded rejected, and gmi never ran.
 func TestSendOutlivesItsRequest(t *testing.T) {
+	serial(t) // sets the environment its gmi child reads
 	fake, err := filepath.Abs("../../testdata/fakegmi/gmi")
 	if err != nil {
 		t.Fatal(err)
@@ -1051,6 +1052,7 @@ func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
 // listener's changes nothing; an upload's deadlines wait for a valid draft
 // id. A controller that refuses says which, in a fixed category.
 func TestPhoneDeadlines(t *testing.T) {
+	serial(t) // reads back the process's log
 	var long []string
 	for i := range Routes {
 		rt := &Routes[i]

@@ -80,7 +80,7 @@ type imgFixture struct {
 
 func newImgFixture(t *testing.T) imgFixture {
 	t.Helper()
-	env := testmail.Setup(t)
+	env := fixtureMail(t)
 	s := serverFor(t, env.Accounts)
 	f := &imgFetcher{fetched: map[string]int{}, result: map[string]imgproxy.Result{}}
 	dir := t.TempDir()
