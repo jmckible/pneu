@@ -202,6 +202,10 @@ The owner, 2026-12-22:
   two lines of the message, Now's cards, and a swipe left that archives.
   Built in docs/phone-local.md "As built: the online lists' rows and
   swipe".
+- **A swipe does what the mail usually gets**, Trash or Archive, by the
+  strip's rule: Today held GitHub's notices, which he reads and then
+  deletes, beside people's mail, which he archives, and the swipe
+  archived both. "The swipe, by the mail".
 
 ### What is whose
 
@@ -528,9 +532,70 @@ second from the left, was the one he reached for and missed.
   the messages the page showed then. The level chip under the subject
   stays.
 
-Not built: a held press on Archive to star and archive at once; the
-list's swipe following the same rule; one sheet joining attention,
-unsubscribe and spam.
+Not built: a held press on Archive to star and archive at once; one
+sheet joining attention, unsubscribe and spam.
+
+### The swipe, by the mail
+
+The owner's ruling, 2026-12-22. A level says when to look at a mail and
+its kind says what becomes of it after, so one list holds both ends:
+Today has a person's note, which is archived, beside a GitHub notice or
+a shipping update, which is read and deleted. A swipe that always
+archives is wrong for the second, and no rule by list or by level could
+be right for both. The row says which.
+
+- **One rule.** A swipe left is the row's sheet's Trash where the mail
+  usually gets Trash, and its Archive anywhere else: `usualOf`, the rule
+  behind the strip's mark and Later's Clear, unchanged. Trash only when
+  every inbox message of the thread is machine mail by its verdict
+  (transactional, notification, bulk, noise, or at Noise); Archive for a
+  person's, an unjudged one, one of no kind, and on an account attention
+  doesn't sort. Every verified GitHub mail is a notification, a person's
+  review request at Now included: the mail points at GitHub, where the
+  thing itself stays. A starred row is one he keeps, so Archive whatever
+  the server said (touch.js `swipeAct`, over `usual`).
+- **Where.** On the lists of inbox mail: the shell's inbox, and the
+  online Inbox, Later and Noise. Starred, Sent, All and a search archive
+  as before (their rows carry no word), and Trash and Spam have no swipe.
+- **Why a gesture may guess where the strip may not.** The strip's four
+  never trade places, because a control that moved by a guess would make
+  a misjudged mail a wrong tap. A swipe has one place, so here the guess
+  changes what the gesture does, and three things bound that. The row
+  says what it will do before it does it: Archive on the accent, Trash on
+  `--red` with the trash icon, from the first pixel, and nothing happens
+  short of the limit. The guess errs one way: one doubtful message makes
+  it Archive, which loses nothing. And a wrong Trash is the toast's Undo,
+  and after that Gmail's Trash for 30 days.
+- **What is shown is what is done.** Which of the two is asked once, as
+  the swipe begins, and the lift does that one: a row redrawn or a star
+  changed under the finger changes nothing.
+- **Only a row the page is sure of is trashed.** The star decides, and a
+  page can be behind on it: online a star is drawn when its write
+  answers, so a row with a star, a read or an Undo asked for and not yet
+  answered swipes to Archive until it is (app.js `stirring`). The shell
+  draws its own writes as marks over the server's bytes, and an Undo
+  gives a star back to a thread whose bytes were adopted without it with
+  no mark to say so; so there a row a write or an Undo was asked of
+  since its bytes came swipes to Archive until the next bytes are adopted
+  (shell-act.js `stirred`, the page's `unsettled`). Both are by thread,
+  so clearing one notice after another stays Trash. The Codex review
+  found both: a pending Star and an Undo could each trash a starred
+  thread.
+- **The other one** is the held row's sheet, as before. Two directions
+  with two fixed meanings would need no guess, and were turned down: a
+  choice at every row, where he asked for one easy default per mail, and
+  a swipe right begins where iOS's back does.
+- **The word's way.** The server says it as one of `usualOf`'s fixed
+  words: `data-usual` on the phone's Inbox rows (Later's and Noise's had
+  it for the sweep; the desk's Inbox is the bytes it was), and `usual` on
+  each row of the snapshot, `""` on an unsorted account's and on a row
+  with no ids of its own, which is heavy and can't be acted on. The snapshot
+  is still version 1 with exact keys, so a shell and a server of
+  different builds refuse each other's rows until the shell's worker
+  brings the new one, at the next launch: the copy from before is erased
+  as one that doesn't read, and fetched again.
+- **VoiceOver** hears no difference: the row's Actions button opens the
+  same sheet.
 
 ### Unwrapping plain text
 
@@ -733,7 +798,9 @@ search capsule and compose (Sync until 2026-12-20, "Ruled"), the page
 fading out under them and the toast over them (docs/phone-local.md "As
 built: 3b"). A swipe left on a row archives it: the row goes with the
 finger over the accent, whose archive icon fills where letting go takes
-the row (docs/phone-local.md "As built: 3c"). Pulled down past its top
+the row (docs/phone-local.md "As built: 3c"); since 2026-12-22 it
+trashes a row whose mail usually gets that, over red ("The swipe, by the
+mail"). Pulled down past its top
 the page draws the mark at the navigation row's right end (over the
 title until 2026-12-21, "Ruled"), whole where the pull is a Sync, the
 shell's only one.
@@ -787,4 +854,7 @@ sliding page; Archive opening the next thread, its Undo there, and Back
 from it; a wrapped plain-text mail reading as paragraphs; a sheet
 dragged down and let go, flicked, and dragged from an item, the views
 sheet scrolled when Text Size makes it taller than the screen. The launch
-image's ground, after the icon is deleted and added again.
+image's ground, after the icon is deleted and added again. The swipe by
+the mail: whether red against the accent is told apart at a glance in
+both appearances and in daylight, and how often the row's guess is the
+wrong one of the two.

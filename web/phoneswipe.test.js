@@ -21,11 +21,11 @@ function element(cls) {
   const attrs = new Map(cls ? [['class', cls]] : []);
   const e = {
     style: { transform: '' }, children: [], parent: null, dataset: {}, offsetWidth: 375, attrs,
-    classList: { add() {}, remove() {} },
+    classList: { add() {}, remove() {}, contains: (c) => (attrs.get('class') || '').split(' ').includes(c) },
     setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k), getAttribute: (k) => attrs.get(k) ?? null, hasAttribute: (k) => attrs.has(k),
     appendChild(c) { c.parent = e; e.children.push(c); },
     remove() { if (e.parent) e.parent.children = e.parent.children.filter((c) => c !== e); e.parent = null; },
-    cloneNode: () => element(cls),
+    cloneNode: () => { const c = element(cls); attrs.forEach((v, k) => c.setAttribute(k, v)); return c; },
     closest: () => e,
   };
   return e;
@@ -41,8 +41,7 @@ function page({ view = 'inbox', still = false, refuse = false } = {}) {
   const drop = (to) => (t, f) => { to[t] = (to[t] || []).filter((x) => x !== f); };
   const P = { now: 1e6, acted: [], released: [], dialog: false, pulled: false, opened: [], held: [], said: [],
     vars: { split: false, maxed: false, sweeping: false } };
-  const icons = [element('ico')];
-  icons[0].setAttribute('data-ico', 'archive');
+  const icons = ['archive', 'trash'].map((n) => { const i = element('ico'); i.setAttribute('data-ico', n); return i; });
   const document = { hidden: false, documentElement: { hasAttribute: (n) => n === 'data-shell' }, addEventListener: listen(docOn), removeEventListener: drop(docOn),
     getElementById: (n) => (n === 'icons' ? { content: { children: icons } } : null), createElement: () => element(), querySelector: (q) => (q === 'dialog[open]' && P.dialog ? {} : null) };
   const clock = { Date: { now: () => P.now }, setTimeout: (f, ms) => { timers.set(++id, { f, at: P.now + ms }); return id; }, clearTimeout: (t) => timers.delete(t) };
@@ -56,7 +55,8 @@ function page({ view = 'inbox', still = false, refuse = false } = {}) {
   });
   const L = { root: { dataset: { view } }, items: rows.slice() };
   const panes = { addEventListener: listen(boxOn), removeEventListener: drop(boxOn), contains: (e) => rows.includes(e) };
-  const rest = { document, window, touch: window.Pneu.touch, tri, L, panes, pulls: { pulled: () => P.pulled }, phone: true, select: (l, i) => { l.sel = i; }, flash: (t) => P.said.push(t),
+  P.stirring = Object.create(null);
+  const rest = { document, window, touch: window.Pneu.touch, tri, L, panes, stirring: P.stirring, rowId: (a, t) => a + ' ' + t, pulls: { pulled: () => P.pulled }, phone: true, select: (l, i) => { l.sel = i; }, flash: (t) => P.said.push(t),
     rowSheet: (li) => P.held.push(li), attnChoose() {}, listToggle() { assert.fail('a swipe toggled'); }, touchReleased: (own) => { P.released.push(own === true); }, setTimeout: clock.setTimeout,
     listRemove(act, args) {
       P.acted.push([act, args]);
@@ -88,6 +88,8 @@ function page({ view = 'inbox', still = false, refuse = false } = {}) {
     const li = rows[n], how = li.getAttribute('data-swipe'), t = li.children[0].style.transform, g = li.children.filter((c) => c.getAttribute('class') === 'ground').length;
     return how === null && !t && !g ? null : [how, t, g];
   };
+  // ground is what is under row n's face: [what it says a lift does, its icon].
+  P.ground = (n) => rows[n].children.filter((c) => c.getAttribute('class') === 'ground').map((g) => [g.getAttribute('data-act'), g.children.map((i) => i.getAttribute('data-ico')).join()]);
   P.pass = (ms) => {
     P.now += ms;
     for (const [k, t] of [...timers].filter(([, x]) => x.at <= P.now)) { timers.delete(k); t.f(); }
@@ -118,6 +120,69 @@ test('a row swiped past the limit is the sheet\'s Archive, by the ids it was dra
   P.swipes.restore(P.rows[1]);
   assert.equal(P.row(1), null);
   P.swipes.restore(P.rows[1]);
+});
+
+// docs/phone-native.md "The swipe, by the mail".
+test('a row whose mail usually gets Trash is the sheet\'s Trash, said under the finger, on the lists that carry the word', () => {
+  for (const view of ['inbox', 'later', 'noise']) {
+    const P = page({ view });
+    P.rows[1].dataset.usual = 'trash';
+    P.down(1);
+    P.move(1, 100);
+    assert.deepEqual(P.ground(1), [['trash', 'trash']], view);
+    // What the ground said as the swipe began is what the lift does.
+    P.rows[1].dataset.usual = 'archive';
+    P.move(1, 160);
+    P.lift(1, 160);
+    assert.deepEqual(P.row(1), ['gone', 'translateX(-100%)', 1], view);
+    assert.equal(P.acted.length, 1);
+    assert.equal(P.acted[0][0], 'trash');
+    assert.deepEqual({ ...P.acted[0][1] }, { ...tri.tagArgs('trash', { account: 'personal', threadIds: 'm2 r2', msgids: 'm2' }, 'row', true) });
+    // Its neighbours' swipes are their own.
+    P.swipe(0, 200);
+    assert.equal(P.acted[1][0], 'archive', view);
+  }
+});
+
+test('a swipe archives a row with no word, one that says Archive, one with a word of no meaning, and a starred one whatever it says', () => {
+  for (const [name, set] of [
+    ['no word', () => {}],
+    ['archive', (li) => { li.dataset.usual = 'archive'; }],
+    ['another word', (li) => { li.dataset.usual = 'spam'; }],
+    ['starred', (li) => { li.dataset.usual = 'trash'; li.setAttribute('class', 'row flagged'); }],
+  ]) {
+    const P = page();
+    set(P.rows[0]);
+    P.down(0);
+    P.move(0, 200);
+    assert.deepEqual(P.ground(0), [['archive', 'archive']], name);
+    P.lift(0, 200);
+    assert.deepEqual(P.acted.map((a) => a[0]), ['archive'], name);
+  }
+});
+
+test('a row with a star, a read or an undo asked for and not yet answered is archived, and trashed again once it is', () => {
+  const P = page();
+  P.rows[0].dataset.usual = 'trash';
+  P.rows[1].dataset.usual = 'trash';
+  P.stirring['personal a1'] = 1;
+  P.down(0);
+  P.move(0, 100);
+  assert.deepEqual(P.ground(0), [['archive', 'archive']]);
+  P.lift(0, 100);
+  P.pass(200);
+  // Its neighbour has nothing out.
+  P.down(1);
+  P.move(1, 100);
+  assert.deepEqual(P.ground(1), [['trash', 'trash']]);
+  P.lift(1, 100);
+  P.pass(200);
+  delete P.stirring['personal a1'];
+  P.down(0);
+  P.move(0, 100);
+  assert.deepEqual(P.ground(0), [['trash', 'trash']]);
+  P.lift(0, 100);
+  assert.deepEqual(P.acted, []);
 });
 
 test('one let go short goes back with nothing done, and holds the list until it is there', () => {

@@ -298,6 +298,21 @@ var pneuAct = (function () {
       });
     }
 
+    // stirred are the threads a write or an undo was asked for since the
+    // rows drawn were adopted from the server (the page's unsettled). What
+    // is drawn of one may not be the server's until then: an Undo gives a
+    // star back to a thread whose bytes were adopted without it, and no
+    // mark says so. A swipe on one is Archive, which loses nothing.
+    var stirred = Object.create(null);
+    function stir(account, thread) {
+      if (!page.state().unsettled) stirred = Object.create(null);
+      stirred[account + '/' + thread] = true;
+    }
+    function settled(row) {
+      if (!page.state().unsettled) stirred = Object.create(null);
+      return stirred[row.account + '/' + row.thread] !== true;
+    }
+
     // remember keeps what the server can undo; resp.id is absent when it
     // wrote nothing. The entry is app.js's, so either page undoes it.
     function remember(resp, row, prev, mark) {
@@ -316,6 +331,7 @@ var pneuAct = (function () {
     // or with none.
     function write(url, body, row, prev, mark, what, words) {
       var sentOn = page.was(row);
+      stir(row.account, row.thread);
       enqueue(function () {
         var r = sentOn(), before = r && prev(r);
         writing = { account: row.account, thread: url === '/attention/rule' ? null : row.thread };
@@ -336,6 +352,10 @@ var pneuAct = (function () {
 
     // undo takes back the entry id names and no other.
     function undo(id) {
+      // Whose it is is known at the tap: the stack's entry for id, or this
+      // page's own.
+      var mine = tri.take(loadStack(), id).entry || own[id] && own[id].entry;
+      if (mine && !mine.sweep) stir(mine.account, mine.thread);
       enqueue(function () {
         var had = own[id] || null, p = tri.take(loadStack(), id), e = p.entry || had && had.entry;
         if (!e || e.sweep) { flash('Nothing to undo'); return null; }
@@ -446,7 +466,11 @@ var pneuAct = (function () {
     // inSight: the list is one a gesture may be made on. An Erase ends that
     // for the load.
     function inSight() { return !dead && !page.state().erased && document.visibilityState === 'visible'; }
-    // The swipe is touch.js's (swiping), as the online lists'. It holds the
+    // The swipe is touch.js's (swiping), as the online lists'. It is the
+    // sheet's Archive, or its Trash where the row's mail usually gets that
+    // (touch.swipeAct of the snapshot's word and the row's star as drawn),
+    // and only on a row nothing was asked of since its bytes came
+    // (settled), through the same pick. It holds the
     // page until the row is back where it was. One that is taken is the
     // mark's from then on, and the rows drawn next are new ones: until
     // then it is out of sight, its gap closed by the mark, or at once
@@ -454,7 +478,8 @@ var pneuAct = (function () {
     var swipes = touch.swiping(page.els.rows, 'li.row', openOn, {
       standing: function (li) { return inSight() ? standing(li) : null; },
       began: unpull,
-      take: function (row, li) { return pick('archive', row, li); },
+      act: function (row) { return settled(row) ? touch.swipeAct(row.usual, row.flagged, 'inbox') : 'archive'; },
+      take: function (row, li, act) { return pick(act, row, li); },
       ended: page.ease,
     });
 

@@ -24,6 +24,10 @@ var pneuList = (function () {
   var INBOX_LEVELS = ['now', 'today'];
   var DECIDERS = ['user', 'rule', 'model', 'auto', 'none'];
   var WHY_KINDS = ['', 'person', 'transactional', 'notification', 'bulk', 'noise'];
+  // What a swipe left on a row does (read.go usualOf): only a sorted row
+  // has a word, and one that can be acted on always has (the server has
+  // none only for a row with no ids, which it sends heavy).
+  var USUALS = ['', 'archive', 'trash'];
   var WHY_BY = { user: 'you', rule: 'your rule', model: 'model', auto: 'rule' };
   var SECTIONS = ['now', 'today'];
   var SECTION_NAMES = { now: ['Now', 'now'], today: ['Today', 'inbox'] };
@@ -42,7 +46,7 @@ var pneuList = (function () {
 
   var DOC_KEYS = ['version', 'accounts', 'failed', 'sections', 'rows', 'fold', 'more', 'unsorted'];
   var ROW_KEYS = ['account', 'thread', 'url', 'ids', 'rest', 'heavy', 'authors', 'subject', 'total', 'unread', 'flagged', 'attach',
-    'ts', 'attn', 'by', 'msg', 'why', 'sec', 'snip'];
+    'ts', 'attn', 'by', 'msg', 'why', 'sec', 'snip', 'usual'];
   var WHY_KEYS = ['kind', 'by', 'mine'];
   var FOLD_KEYS = ['view', 'name', 'authors', 'count', 'more', 'href'];
   var RECORD_KEYS = ['text', 'proved', 'sum'];
@@ -125,12 +129,14 @@ var pneuList = (function () {
     if (!safe(r.total, 1) || !bool(r.unread) || !bool(r.flagged) || !bool(r.attach)) return false;
     if (!safe(r.ts, -TS_MAX) || r.ts > TS_MAX) return false;
     if (!str(r.attn) || !str(r.by) || !str(r.msg) || !str(r.sec)) return false;
+    if (typeof r.usual !== 'string' || USUALS.indexOf(r.usual) < 0) return false;
     if (r.attn === '') {
-      if (r.by !== '' || r.msg !== '' || r.why !== null) return false;
+      if (r.by !== '' || r.msg !== '' || r.why !== null || r.usual !== '') return false;
     } else {
       // Only a sectioned Inbox is sorted, and it holds Now and Today.
       if (!doc.sections || INBOX_LEVELS.indexOf(r.attn) < 0 || DECIDERS.indexOf(r.by) < 0 || bytes(r.msg) > MSG_BYTES) return false;
       if (!r.heavy && r.ids.indexOf(r.msg) < 0) return false;
+      if (!r.heavy && r.usual === '') return false;
       if (r.by === 'none' ? r.why !== null : !validWhy(r.why, r.by)) return false;
     }
     if (!doc.sections) return r.sec === '';

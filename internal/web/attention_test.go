@@ -311,7 +311,8 @@ func TestLaterNoiseWhy(t *testing.T) {
 		t.Error("the desk's Noise draws the sweep's button")
 	}
 	// Each Later and Noise row carries its usual, on the desk and the
-	// phone alike (usualOf: fixed words), and no other list's does.
+	// phone alike (usualOf: fixed words). Inbox's rows carry it on the
+	// phone alone, where a swipe reads it, and no other list's does.
 	for target, want := range map[string]map[string]string{
 		"/later": {
 			"Invitation: Dental cleaning @ Thu Oct 15, 2026 9am - 10am (PDT)": "trash",   // transactional
@@ -335,10 +336,24 @@ func TestLaterNoiseWhy(t *testing.T) {
 			t.Errorf("%s: the phone's and the desk's rows carry their usual differently", target)
 		}
 	}
-	for _, target := range []string{"/", "/all"} {
-		if strings.Contains(getOK(t, s, target), "data-usual") || strings.Contains(phoneGet(h, target).Body.String(), "data-usual") {
-			t.Errorf("%s: a row carries its usual", target)
+	if strings.Contains(getOK(t, s, "/"), "data-usual") || strings.Contains(getOK(t, s, "/all"), "data-usual") || strings.Contains(phoneGet(h, "/all").Body.String(), "data-usual") {
+		t.Error("a row of the desk's Inbox, or of All, carries a usual")
+	}
+	// The phone's Inbox: each row a level placed has one of the two words,
+	// and a row none placed has no word.
+	tags := regexp.MustCompile(`<li class="row[^>]*>`).FindAllString(phoneGet(h, "/").Body.String(), -1)
+	sorted := 0
+	for _, tag := range tags {
+		word := strings.Contains(tag, ` data-usual="archive"`) || strings.Contains(tag, ` data-usual="trash"`)
+		if strings.Contains(tag, ` data-attn="`) {
+			sorted++
 		}
+		if word != strings.Contains(tag, ` data-attn="`) || strings.Count(tag, " data-usual=") > 1 || !word && strings.Contains(tag, " data-usual=") {
+			t.Errorf("the phone's Inbox row %s", tag)
+		}
+	}
+	if sorted == 0 || sorted == len(tags) {
+		t.Errorf("the phone's Inbox: %d rows, %d sorted: want some of each", len(tags), sorted)
 	}
 	// An empty Noise has nothing to archive.
 	f.set("personal", "issue-112.a8c1f0@send.weekendreader.example", attention.Later)

@@ -91,6 +91,10 @@ func TestShellListWords(t *testing.T) {
 	if got := jsList(t, src, "WHY_KINDS"); !slices.Equal(sorted(got), sorted(kinds)) {
 		t.Errorf("WHY_KINDS %q, the server's %q", got, kinds)
 	}
+	// usualOf's words, and none for a row with nothing to file.
+	if got, want := jsList(t, src, "USUALS"), []string{"", usualArchive, usualTrash}; !slices.Equal(got, want) {
+		t.Errorf("USUALS %q, the server's %q", got, want)
+	}
 	// Each decider's word as whyOf writes it, and none for no verdict; the
 	// why is the user's own only for a rule's.
 	var by []string
@@ -270,6 +274,7 @@ func TestShellTextOnly(t *testing.T) {
 		"s.face.style.transform = '';",
 		"var ground = document.createElement('span');",
 		"ground.setAttribute('class', 'ground');",
+		"ground.setAttribute('data-act', act);",
 		"swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');",
 		"swiped.face.style.transform = 'translateX(' + far + 'px)';",
 		"s.li.setAttribute('data-swipe', 'gone');",
@@ -490,7 +495,13 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 	it := threadOf("decided", "a", []string{"m@x"}, []string{"r@x"})
 	it.Attn, it.AttnBy, it.msg, it.sec = attention.Now, byUser, "m@x", sectionNow
 	it.why = whyOf(byUser, "")
-	if r := own(snapRowOf(it, "")); r.Heavy || r.Msg != "m@x" {
+	// A sorted row with ids always has a usual (usualOf), and one sent
+	// without would be refused: it goes out heavy.
+	if r := snapRowOf(it, ""); !r.Heavy || len(r.IDs) != 0 || len(r.Rest) != 0 {
+		t.Errorf("a sorted row with no usual: %+v", r)
+	}
+	it.usual = usualTrash
+	if r := own(snapRowOf(it, "")); r.Heavy || r.Msg != "m@x" || r.Usual != usualTrash {
 		t.Errorf("a row its own message decided: %+v", r)
 	} else {
 		rows = append(rows, r)
@@ -508,8 +519,11 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 	// And one with a control character in an id.
 	ctl := plain[0]
 	ctl.Heavy, ctl.IDs = false, []string{"m\x01@x"}
-	got := shellTakes(t, [][]byte{doc(rows), doc([]snapRow{bare}), doc(plain), doc([]snapRow{ctl})})
-	if want := []string{"6 rows 0 failed 5 heavy", "refused", "7 rows 0 failed 7 heavy", "refused"}; !slices.Equal(got, want) {
+	// And the decided row with no usual.
+	blank := rows[len(rows)-1]
+	blank.Usual = ""
+	got := shellTakes(t, [][]byte{doc(rows), doc([]snapRow{bare}), doc(plain), doc([]snapRow{ctl}), doc([]snapRow{blank})})
+	if want := []string{"6 rows 0 failed 5 heavy", "refused", "7 rows 0 failed 7 heavy", "refused", "refused"}; !slices.Equal(got, want) {
 		t.Errorf("the shell: %q, want %q", got, want)
 	}
 }

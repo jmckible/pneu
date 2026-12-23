@@ -65,9 +65,11 @@ type row struct {
 	// Snip is the phone's preview of the message (previews); the desk's
 	// rows never have one.
 	Snip string
-	// Usual is what a Later or Noise row's thread usually gets (usualOf
-	// on its inbox messages: "archive", "trash" or ""), its part in Later's
-	// sweep; "" on every other list.
+	// Usual is what the row's thread usually gets (usualOf on its inbox
+	// messages: "archive", "trash" or ""): on Later and Noise its part in
+	// the sweep, and on the phone's Inbox, Later and Noise what a swipe
+	// left does (touch.js swipeAct); "" on every other row, the desk's
+	// Inbox rows among them.
 	Usual string
 	// Section, on a sectioned Inbox, is the header drawn above the first
 	// row of each section on the page: nil on every other row.
@@ -106,7 +108,8 @@ func whyOf(by string, kind attention.Kind) *rowWhy {
 
 // usualOf is which of Archive and Trash a thread whose inbox messages
 // are in usually gets: the phone strip's mark (docs/phone-native.md "The
-// strip, for the thumb") and a Later row's part in its sweep
+// strip, for the thumb"), what a swipe left on its row does on the phone
+// ("The swipe, by the mail") and a Later row's part in its sweep
 // (docs/inbox.md, 5). Nothing with none, since there is nothing to file;
 // Archive on an account attention doesn't sort, and wherever any message
 // is a person's, unjudged or of no kind, because it loses nothing; Trash
@@ -118,12 +121,12 @@ func (s *Server) usualOf(account string, in []string) string {
 		return ""
 	}
 	if !s.attnActive(account) {
-		return "archive"
+		return usualArchive
 	}
 	for _, id := range in {
 		v, ok := s.Attention.Verdict(account, id)
 		if !ok {
-			return "archive"
+			return usualArchive
 		}
 		if v.Attention == attention.Never {
 			continue
@@ -131,11 +134,17 @@ func (s *Server) usualOf(account string, in []string) string {
 		switch v.Kind {
 		case attention.KindTransactional, attention.KindNotification, attention.KindBulk, attention.KindNoise:
 		default:
-			return "archive"
+			return usualArchive
 		}
 	}
-	return "trash"
+	return usualTrash
 }
+
+// usualOf's two words; its third is "", nothing to file.
+const (
+	usualArchive = "archive"
+	usualTrash   = "trash"
+)
 
 // listSection is a sectioned Inbox's header (docs/inbox.md, 2): an <li>
 // that isn't a row, its icon (Icon, a station-ico name) and its name.
@@ -230,6 +239,7 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 					rw.Why, rw.Usual = it.why, it.usual
 				}
 				if data.Phone {
+					rw.Usual = it.usual
 					rw.Snip = snapText(snips[it.Account+"/"+it.Thread], snippetMax)
 					if it.sec == sectionNow {
 						rw.Why = it.why
@@ -321,8 +331,9 @@ type listItem struct {
 	// msg is the message that decided the thread's attention (attnBy),
 	// raw; "" when the row has none.
 	msg string
-	// why is the why-line of every row a verdict placed; the page draws
-	// it on Later and Noise alone, and usual with it.
+	// why is the why-line of every row a verdict placed, and usual what
+	// its thread usually gets; the page draws the why on Later and Noise
+	// alone, and carries usual there and on the phone's Inbox.
 	why   *rowWhy
 	usual string
 	// sec is the row's own section on a sectioned list; the page draws
@@ -352,9 +363,7 @@ func (s *Server) listData(ctx context.Context, view, query string, page int) lis
 			it.AttnBy, it.msg, kind = s.attnBy(t.Account, in, it.Attn)
 			it.AttnMsg = url.PathEscape(it.msg)
 			it.why = whyOf(it.AttnBy, kind)
-			if view == "later" || view == "noise" {
-				it.usual = s.usualOf(t.Account, in)
-			}
+			it.usual = s.usualOf(t.Account, in)
 		}
 		if d.sections {
 			it.sec = sectionToday

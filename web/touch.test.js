@@ -159,6 +159,17 @@ test('usual: the server\'s word, Archive on a starred thread, nothing else', () 
   }
 });
 
+test('swipeAct: Trash only for the server\'s trash, unstarred, where the sheet offers Trash; Archive for everything else', () => {
+  for (const view of ['inbox', 'later', 'noise', 'all', 'starred', 'sent', 'search']) {
+    assert.equal(T.swipeAct('trash', false, view), 'trash', view);
+    assert.equal(T.swipeAct('trash', true, view), 'archive', view + ', starred');
+    assert.equal(T.swipeAct('archive', false, view), 'archive', view);
+  }
+  for (const w of ['', undefined, null, 'spam', 'Trash', 'trash ', 1, {}]) assert.equal(T.swipeAct(w, false, 'inbox'), 'archive', String(w));
+  // Where the phone's page would refuse a Trash the swipe is never one.
+  for (const view of ['trash', 'spam']) assert.equal(T.swipeAct('trash', false, view), 'archive', view);
+});
+
 test('the toast says what was done, and to what', () => {
   assert.equal(T.doneText('Archived', 'Lunch Friday'), 'Archived: Lunch Friday');
   assert.equal(T.doneText('Archived', '  Lunch  '), 'Archived: Lunch');

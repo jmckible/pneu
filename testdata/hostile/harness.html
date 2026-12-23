@@ -3442,11 +3442,12 @@ body { margin: 0; font: 13px monospace; }
     // click never opens the row, and on Trash there is no swipe. The moves
     // are made at once: the frame's clock may step past the hold in any
     // wait. Where no swipe took the finger, no browser makes a click.
-    const swipeBy = async ({ row, at, ptr, click }, n, px) => {
+    const swipeBy = async ({ row, at, ptr, click }, n, px, seen) => {
       const el = row(n), p = at(el);
       ptr('pointerdown', el, p);
       for (const part of [0.3, 0.7, 1]) { ptr('pointermove', el, { x: p.x - px * part, y: p.y }); }
       const face = el.querySelector(':scope > .face'), drawn = [el.getAttribute('data-swipe'), face.style.transform, el.querySelectorAll(':scope > .ground').length].join();
+      if (seen) seen(el);
       await sleep(400); // at rest: no flick
       ptr('pointerup', el, { x: p.x - px, y: p.y });
       if (drawn !== ',,0') click(el);
@@ -3473,6 +3474,87 @@ body { margin: 0; font: 13px monospace; }
       if (posts('/tag').concat(posts('/undo')).length !== 2) fails.push('the undo posted ' + posts('/tag').concat(posts('/undo')).map(String).join(' | '));
       if (!row(1) || !clean(row(1))) fails.push('the row came back swiped, or not at all');
       if (sheet() || opened() !== 'about:srcdoc') fails.push('a swipe opened ' + (sheet() ? 'the sheet' : opened()));
+    });
+    // What a swipe does is what the row's mail usually gets, the server's
+    // word on the row (docs/phone-native.md "The swipe, by the mail"): a
+    // row that says Trash goes left over red with the trash icon, and let
+    // go past the limit is one Trash by its own ids; a starred row is one
+    // he keeps, so its swipe is Archive on the accent whatever it says.
+    const usualHTML = listHTML.replaceAll(' data-attn="today"', ' data-usual="trash" data-attn="today"');
+    const trashed = Object.assign({}, ok, { action: 'trash', changes: ['+trash', '-inbox'] });
+    await run('swipe-usual', usualHTML, { visible: true, answers: { '/tag': [{ body: trashed }, { body: ok }] } }, async (o) => {
+      const { W, row, posts, status, sheet, opened, fails } = o;
+      if (row(1).dataset.usual !== 'trash' || row(2).dataset.usual !== 'trash' || !row(2).classList.contains('flagged') || row(1).classList.contains('flagged')) throw new Error('the rows are not the case\'s');
+      // [what it says, its icon, its colour, the icon's paths' fills (the
+      // can's third) and the two lines' strokes, the can's own fill].
+      const under = (el) => {
+        const g = el.querySelector(':scope > .ground'), i = g && g.querySelector('svg.ico');
+        if (!g || !i) return [];
+        const paths = [...i.querySelectorAll('path')], css = (p) => W.getComputedStyle(p);
+        const fills = g.getAttribute('data-act') === 'trash' && paths.length === 5
+          ? [css(paths[0]).fill, css(paths[1]).fill, css(paths[2]).fill, css(paths[3]).stroke, css(paths[4]).stroke].join()
+          : paths.length ? css(paths[0]).fill : '';
+        return [g.getAttribute('data-act'), i.getAttribute('data-ico'), W.getComputedStyle(g).backgroundColor, fills, paths[2] ? css(paths[2]).fill : ''];
+      };
+      const wide = row(1).getBoundingClientRect().width;
+      let one = [], two = [];
+      const drawn = await swipeBy(o, 1, Math.round(wide * 0.5), (el) => { one = under(el); });
+      if (!drawn.startsWith('past,') || one[0] !== 'trash' || one[1] !== 'trash') fails.push('a row that usually gets Trash was swiped ' + drawn + ' over ' + one.join());
+      await sleep(1500);
+      let t = posts('/tag');
+      if (t.length !== 1 || t[0].get('action') !== 'trash' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') fails.push('the swipe posted ' + t.map(String).join(' | '));
+      if (!status().startsWith('Moved to trash: Your pull request was reviewed')) fails.push('the toast says ' + status());
+      await swipeBy(o, 2, Math.round(wide * 0.5), (el) => { two = under(el); });
+      await sleep(1500);
+      t = posts('/tag');
+      if (two[0] !== 'archive' || two[1] !== 'archive') fails.push('a starred row was swiped over ' + two.join());
+      if (t.length !== 2 || t[1].get('action') !== 'archive' || t[1].get('ids') !== a2 || t[1].has('thread')) fails.push('the starred row\'s swipe posted ' + t.map(String).join(' | '));
+      // Each ground is its token's colour, and past the limit its icon is
+      // filled: Trash's can, with its two lines cut out in the ground's red.
+      const token = (n) => {
+        const probe = o.D.createElement('span');
+        probe.setAttribute('style', 'background-color: var(' + n + ')');
+        o.D.body.appendChild(probe);
+        const c = W.getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return c;
+      };
+      const red = token('--red'), accent = token('--accent');
+      if (!red || !accent || red === accent || one[2] !== red || two[2] !== accent) fails.push('the grounds are ' + one[2] + ' and ' + two[2] + ', the tokens ' + red + ' and ' + accent);
+      if (one[3] !== 'none,none,' + one[4] + ',' + red + ',' + red || one[4] === 'none') fails.push('the trash icon past the limit is filled ' + one[3]);
+      if (two[3] === 'none' || !two[3]) fails.push('the archive icon past the limit is filled ' + two[3]);
+      if (sheet() || opened() !== 'about:srcdoc') fails.push('a swipe opened ' + (sheet() ? 'the sheet' : opened()));
+    });
+    // A row whose star is asked for and not yet answered is not drawn
+    // starred yet: its swipe is Archive until the answer, and after it for
+    // the star. Let go short of the limit each time: nothing but the star
+    // is posted.
+    const starred = { ok: true, action: 'star', id: 'aa01', account: 'personal', ids: [], changes: ['+flagged'], epoch, gen: 1 };
+    await run('swipe-stirred', usualHTML, { visible: true, answers: { '/tag': [{ body: starred, gate: 'star' }] } }, async (o) => {
+      const { W, row, hold, tap, item, posts, fails } = o;
+      const act = (el) => { const g = el.querySelector(':scope > .ground'); return g && g.getAttribute('data-act'); };
+      const wide = row(1).getBoundingClientRect().width, short = Math.round(wide * 0.2);
+      let seen = null;
+      await swipeBy(o, 1, short, (el) => { seen = act(el); });
+      await sleep(600);
+      if (seen !== 'trash') throw new Error('the row is not one that usually gets Trash: ' + seen);
+      await hold(row(1), 800);
+      if (!item('star')) throw new Error('no Star in the sheet');
+      await tap(item('star'));
+      for (const end = performance.now() + 5000; performance.now() < end && !(W.__gates && W.__gates.star);) await sleep(50);
+      if (!W.__gates || !W.__gates.star) throw new Error('the star was never asked for');
+      if (row(1).classList.contains('flagged')) fails.push('the row is drawn starred before its answer');
+      await swipeBy(o, 1, short, (el) => { seen = act(el); });
+      await sleep(600);
+      if (seen !== 'archive') fails.push('with its star asked for and not answered the row swipes to ' + seen);
+      W.__gates.star();
+      await sleep(600);
+      if (!row(1).classList.contains('flagged')) fails.push('the answered star is not drawn');
+      await swipeBy(o, 1, short, (el) => { seen = act(el); });
+      await sleep(600);
+      if (seen !== 'archive') fails.push('starred, the row swipes to ' + seen);
+      const t = posts('/tag');
+      if (t.length !== 1 || t[0].get('action') !== 'star') fails.push('posted ' + t.map(String).join(' | '));
     });
     await run('swipe-trash', listHTML.replace('data-view="inbox"', 'data-view="trash"'), { visible: true }, async (o) => {
       if (o.D.querySelector('main.list').dataset.view !== 'trash') throw new Error('the page is not Trash');

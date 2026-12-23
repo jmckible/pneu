@@ -2307,6 +2307,22 @@
   // empties.
   function whyShown() { return !!(L.root && tri.sweeps(L.root.dataset.view)); }
 
+  // stirring counts, by thread, the star, read and undo writes asked for
+  // and not yet answered. A row's star is drawn only when its write
+  // answers, so until then the row may not be as the server has it, and a
+  // swipe on it is Archive, which loses nothing (startSwipe). stir(account,
+  // thread) counts one and returns what ends it.
+  var stirring = Object.create(null);
+  function stir(account, thread) {
+    var k = rowId(account, thread), over = false;
+    stirring[k] = (stirring[k] || 0) + 1;
+    return function () {
+      if (over) return;
+      over = true;
+      if (--stirring[k] <= 0) delete stirring[k];
+    };
+  }
+
   // listToggle runs star/unstar or unread on the selected row. The action is
   // chosen when the request runs, so s s pressed fast stars then unstars.
   // A refetch replaces the list's rows, never patches them, so row's ids
@@ -2315,7 +2331,7 @@
     var row = cur(L);
     if (!row || sweepHolds()) return;
     if (unread) noRead[rowId(row.dataset.account, row.dataset.thread)] = true;
-    var action;
+    var action, settle = stir(row.dataset.account, row.dataset.thread);
     enqueue(function () {
       action = pick(row);
       var prev = classes(row);
@@ -2331,7 +2347,7 @@
       }, function (err) {
         failed(tri.verb(action), err);
       });
-    }).catch(function (err) { fail(tri.verb(action || 'star'), err); });
+    }).catch(function (err) { fail(tri.verb(action || 'star'), err); }).then(settle, settle);
   }
 
   // setFlag stars or unstars a row; a change pops the star (motion.js; the
@@ -2846,6 +2862,10 @@
   function undo(id) {
     if (sweepHolds()) return;
     var only = typeof id === 'string' ? id : null;
+    // Whose it is, as far as it is known at the ask (the phone's is by id,
+    // so it is): its row's star may come back with the answer (stirring).
+    var mine = only ? tri.take(loadStack(), only).entry || pageUndos[only] : tri.pop(loadStack()).entry;
+    var settle = mine && !mine.sweep ? stir(mine.account, mine.thread) : function () {};
     enqueue(function () {
       var p = only ? tri.take(loadStack(), only) : tri.pop(loadStack());
       var e = p.entry || (only && pageUndos[only]) || null;
@@ -2873,7 +2893,7 @@
         if (touch) pageUndo(e);
         fail('Undo', err);
       });
-    });
+    }).then(settle, settle);
   }
 
   // undoSweep takes a sweep back as one undo: each account's trash or
@@ -4755,9 +4775,12 @@
   }
 
   // startSwipe is the list's gestures (touch.js swiping): a row held opens
-  // its sheet, and one swiped left is that sheet's Archive, on a list whose
-  // sheets offer it, by rowAct with what the row held as the finger took it.
-  // A list Archive takes no row from (All) has it back where it was. None
+  // its sheet, and one swiped left is that sheet's Archive, or its Trash
+  // where the row's mail usually gets that (touch.swipeAct of the server's
+  // data-usual, which only Inbox's, Later's and Noise's rows carry), on a
+  // list whose sheets offer Archive, by rowAct with what the row held as
+  // the finger took it. A list the act takes no row from (All) has it back
+  // where it was. None
   // begins beside a thread, during a sweep, under a dialog or on a page
   // pulled down. #panes outlives every list drawn in it.
   function startSwipe() {
@@ -4767,8 +4790,12 @@
         if (pulls && pulls.pulled() || document.querySelector('dialog[open]')) return null;
         return touch.rowActions({}, L.root.dataset.view).some(function (a) { return a.id === 'archive'; }) ? heldRow(li) : null;
       },
-      take: function (held, li) {
-        rowAct('archive', held);
+      act: function (held, li) {
+        if (stirring[rowId(li.dataset.account, li.dataset.thread)]) return 'archive';
+        return touch.swipeAct(li.dataset.usual, li.classList.contains('flagged'), L.root.dataset.view);
+      },
+      take: function (held, li, act) {
+        rowAct(act, held);
         // A refresh the finger held off is due, once the swipe has let go.
         setTimeout(touchReleased, 0);
         return L.items.indexOf(li) < 0;

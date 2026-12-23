@@ -613,7 +613,10 @@ launch images' grounds; that doc's "As built" says what was taken and
 what the reviews changed. The list's look lands in the shell above.
 What it owes is the owner's trial on the iPhone (the doc's "Verify on
 the device"); waiting on the shell's list by his ruling: swipe to
-archive and pull to sync.
+archive and pull to sync. Since 2026-12-22 a swipe left is Trash on a
+row whose mail usually gets that (the strip's rule, a GitHub notice in
+Today) and Archive on any other, in the shell and on the online Inbox,
+Later and Noise: that doc's "The swipe, by the mail".
 
 **The inbox pass** (docs/inbox.md, decided 2026-12-13 after a day of
 living on the phone) is built, reviewed and running, all five pieces,

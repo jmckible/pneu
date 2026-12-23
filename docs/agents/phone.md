@@ -128,9 +128,21 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `phone-sheets.css` (`li.row > .face`); a row's preview is the
   snapshot's snippet, read only for the phone's pages, within
   `previewWait`, and never a reason for a page to fail. A swipe left is
-  the row's sheet's Archive, through the same `rowAct`, only where that
-  sheet offers it (app.js `startSwipe`, over touch.js `swiping`, which the
-  shell's stands on too), and holds the list until the row is back.
+  the row's sheet's Archive, or its Trash where the row's mail usually
+  gets that, through the same `rowAct`, only where that sheet offers
+  Archive (app.js `startSwipe`, over touch.js `swiping`, which the
+  shell's stands on too), and holds the list until the row is back. Which
+  of the two is touch.js `swipeAct` alone, of the server's word (the
+  row's `data-usual`, the snapshot's `usual`: `usualOf`'s, never a rule
+  of the page's own) and the row's star, asked once as the swipe begins:
+  the ground shows it (`data-act`, Trash on `--red`) and the lift does
+  what was shown, never another (docs/phone-native.md "The swipe, by the
+  mail"). Anything but the server's `trash` on an unstarred row is
+  Archive, and so is a row the page may be behind on: online, one with
+  a star, a read or an undo asked for and not yet answered (`stirring`);
+  in the shell, one a write or an undo was asked of since the rows drawn
+  were adopted (`stirred`). A new write that can change a row's star
+  joins them.
   The capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
   every list; its second half is Later on Inbox, only with attention on,
   and Inbox on every other view; its menu half is the views opener
@@ -402,7 +414,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   their bounds, never a part, an image, an address beyond the row's
   senders, or a clock, zone or request value. Each row carries up to 240
   code points of the newest matched message's plain text (`snip`), kept
-  on the phone for at most 7 days. The page reads the check-in's
+  on the phone for at most 7 days, and what a swipe does to it (`usual`:
+  one of `usualOf`'s two words on a sorted row that can be acted on, `""`
+  on an unsorted one, and on a heavy one either). The page reads the check-in's
   `snapshot` key, the hash of the bytes that route would answer now.
   Three things are separate, and the line under the title says each
   (and nothing, its place kept, while rows proved in the last five
@@ -476,7 +490,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   waits for a write out, an Erase and an open sheet and asks for the page
   with a HEAD first when the connection is in doubt; a second way out is
   a bug (docs/phone-local.md "As built: 3b"). A swipe left on a row is the
-  sheet's Archive, through the same `pick`, never a second way to
+  sheet's Archive, or its Trash by the row's `usual` (`swipeAct`, as the
+  online lists'), through the same `pick`, never a second way to
   `/tag`. touch.js's `Press` decides once what a finger on a row is (tap,
   hold, swipe or nothing), on the shell's rows and the online lists' alike:
   a gesture has one finger, alone

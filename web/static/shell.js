@@ -1527,7 +1527,7 @@
       rows: function () { return items; },
       stands: stillDrawn,
       state: function () {
-        return { erased: eraseState !== null, going: going ? going.line : '', vouched: vouched, checking: checking(),
+        return { erased: eraseState !== null, going: going ? going.line : '', vouched: vouched, checking: checking(), unsettled: unsettled,
           lacks: failed && failedBy === fronts && shown && shown.complete ? failed : null };
       },
       mark: mark, unmark: unmark, was: was, asked: wrote, telling: telling, ended: answered, ease: ease, checkIn: checkIn, visit: visit, write: write, reached: reached,

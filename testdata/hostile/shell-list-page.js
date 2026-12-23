@@ -28,6 +28,7 @@
       ids: ['m' + n + '@hostile.test'], rest: [], heavy: false, authors: '', subject: '', total: 1, unread: false,
       flagged: false, attach: false, ts: ts - n * 3600, attn: attn, by: by, msg: attn === '' ? '' : 'm' + n + '@hostile.test',
       why: why, sec: attn === '' ? 'today' : attn === 'now' ? 'now' : 'today', snip: '',
+      usual: attn === '' ? '' : 'archive',
     };
     for (var k in extra) r[k] = extra[k];
     return r;
@@ -96,7 +97,7 @@
   // unsectioned is d as an Inbox no account sorts, its fold kept.
   function unsectioned(d) {
     d.sections = false;
-    d.rows.forEach(function (r) { r.attn = ''; r.by = ''; r.msg = ''; r.why = null; r.sec = ''; });
+    d.rows.forEach(function (r) { r.attn = ''; r.by = ''; r.msg = ''; r.why = null; r.sec = ''; r.usual = ''; });
   }
 
   out.doc = doc;

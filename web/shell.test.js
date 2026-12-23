@@ -240,16 +240,16 @@ function goodDoc() {
     rows: [
       { account: 'personal', thread: '0000000000000a1b', url: '/t/personal/0000000000000a1b', ids: ['a1@x.example', 'a2@x.example'], rest: ['a0@x.example'],
         heavy: false, authors: 'Maya, me', subject: 'Dinner Friday?', total: 3, unread: true, flagged: true, attach: false, ts: 1797000000,
-        attn: 'now', by: 'model', msg: 'a2@x.example', why: { kind: 'person', by: 'model', mine: false }, sec: 'now', snip: 'Are we still on?' },
+        attn: 'now', by: 'model', msg: 'a2@x.example', why: { kind: 'person', by: 'model', mine: false }, sec: 'now', snip: 'Are we still on?', usual: 'archive' },
       { account: 'work', thread: '00000000000000ff', url: '/t/work/00000000000000ff', ids: ['w1@y.example'], rest: [], heavy: false,
         authors: 'GitHub', subject: '[pneu] build passed', total: 1, unread: false, flagged: false, attach: true, ts: 1796900000,
-        attn: 'today', by: 'auto', msg: 'w1@y.example', why: { kind: 'notification', by: 'rule', mine: false }, sec: 'today', snip: '' },
+        attn: 'today', by: 'auto', msg: 'w1@y.example', why: { kind: 'notification', by: 'rule', mine: false }, sec: 'today', snip: '', usual: 'trash' },
       { account: 'work', thread: '0000000000000100', url: '/t/work/0000000000000100', ids: [], rest: [], heavy: true,
         authors: 'A long thread', subject: 'Many', total: 600, unread: false, flagged: false, attach: false, ts: 1796800000,
-        attn: 'today', by: 'none', msg: '', why: null, sec: 'today', snip: 'the newest' },
+        attn: 'today', by: 'none', msg: '', why: null, sec: 'today', snip: 'the newest', usual: 'archive' },
       { account: 'personal', thread: '0000000000000101', url: '/t/personal/0000000000000101', ids: ['u1@z.example'], rest: [], heavy: false,
         authors: 'Unsorted', subject: 'Before sorting', total: 1, unread: false, flagged: false, attach: false, ts: 1796700000,
-        attn: '', by: '', msg: '', why: null, sec: 'today', snip: '' },
+        attn: '', by: '', msg: '', why: null, sec: 'today', snip: '', usual: '' },
     ],
     fold: [{ view: 'later', name: 'Later', authors: 'Dentist', count: '1,234', more: true, href: '/later' },
       { view: 'noise', name: 'Noise', authors: '', count: '2', more: false, href: '/noise' }],
@@ -284,7 +284,7 @@ test('a snapshot as the server writes it validates, Go\'s escapes and the bounds
     '50 rows': (d) => { while (d.rows.length < 50) d.rows.push(rowFor(d.rows[1], d.rows.length)); },
     'not sectioned': (d) => {
       d.sections = false;
-      d.rows.forEach((r) => { Object.assign(r, { attn: '', by: '', msg: '', why: null, sec: '' }); });
+      d.rows.forEach((r) => { Object.assign(r, { attn: '', by: '', msg: '', why: null, sec: '', usual: '' }); });
       d.fold = [];
     },
     'the widest dates a Date holds': (d) => { d.rows[0].ts = 8640000000000; d.rows[1].ts = -8640000000000; },
@@ -297,6 +297,8 @@ test('a snapshot as the server writes it validates, Go\'s escapes and the bounds
     'no rows': (d) => { d.rows = []; },
     'an account escaped in its url': (d) => { d.accounts.push('a.b_c-d'); d.rows[1].account = 'a.b_c-d'; d.rows[1].url = '/t/a.b_c-d/00000000000000ff'; },
     'a why with no kind': (d) => { d.rows[0].why.kind = ''; },
+    'a heavy sorted row with nothing to file': (d) => { d.rows[2].usual = ''; },
+    'a sorted row that usually gets Trash, starred': (d) => { d.rows[0].usual = 'trash'; },
     'a negative ts': (d) => { d.rows[0].ts = -1; },
     'unsorted set': (d) => { d.unsorted = 1796000000; },
   })) {
@@ -362,6 +364,11 @@ test('one bad field rejects the whole snapshot', () => {
     'a row: Never in Inbox': (d) => { d.rows[1].attn = 'never'; },
     'a row: sorted, not in sections': (d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; }); },
     'a row: by none with a why': (d) => { d.rows[2].why = { kind: '', by: 'model', mine: false }; },
+    'a row: no usual': row((r) => { delete r.usual; }),
+    'a row: a usual that is no word of the server\'s': row((r) => { r.usual = 'spam'; }),
+    'a row: usual null': row((r) => { r.usual = null; }),
+    'a row: an unsorted row with a usual': (d) => { d.rows[3].usual = 'archive'; },
+    'a row: sorted, with ids, and no usual': row((r) => { r.usual = ''; }),
     'a row: a decider without its why': row((r) => { r.why = null; }),
     'a row: a model\'s verdict said as your rule\'s': row((r) => { r.why.by = 'your rule'; }),
     'a row: a rule\'s verdict not mine': row((r) => { r.by = 'rule'; r.why = { kind: 'bulk', by: 'your rule', mine: false }; }),
@@ -391,7 +398,7 @@ test('one bad field rejects the whole snapshot', () => {
     'a fold: noise before later': (d) => { d.fold.reverse(); },
     'a fold: without sections': (d) => {
       d.sections = false;
-      d.rows.forEach((r) => { Object.assign(r, { attn: '', by: '', msg: '', why: null, sec: '' }); });
+      d.rows.forEach((r) => { Object.assign(r, { attn: '', by: '', msg: '', why: null, sec: '', usual: '' }); });
     },
     'a row: a level the server lacks': row((r) => { r.attn = 'urgent'; }),
     'a row: no level, a decider': row((r) => { r.attn = ''; r.msg = ''; r.why = null; }),
@@ -717,6 +724,7 @@ const ATTRS = {
   'data-empty': (v) => v === '',
   'data-leaving': (v) => v === '',
   'data-swipe': (v) => ['on', 'past', 'back', 'gone'].includes(v),
+  'data-act': (v) => ['archive', 'trash'].includes(v),
   type: (v) => v === 'button',
   'aria-label': (v) => v === 'Actions',
   'aria-hidden': (v) => v === 'true', // attn.js's, on an icon it cloned
@@ -6068,7 +6076,7 @@ test('the capsule says Later\'s count from the snapshot the rows came from: capp
     // With neither entry the snapshot can't say whether it was past the
     // bound: no count.
     ['empty: no fold', laterOf((f, d) => { d.fold = []; }), EMPTY_LATER, true],
-    ['no sections', goodText((d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; r.attn = ''; r.by = ''; r.msg = ''; r.why = null; }); }), EMPTY_LATER, false],
+    ['no sections', goodText((d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; r.attn = ''; r.by = ''; r.msg = ''; r.why = null; r.usual = ''; }); }), EMPTY_LATER, false],
   ]) {
     const st = phone({ snap: text, clock: NOW });
     const L = launch(st);
@@ -7399,6 +7407,131 @@ test('a row follows a finger that swipes it, fills at the limit, and let go past
   assert.deepEqual([L.toast(), L.subjects()], ['Undid archive', ALL]);
   rest(L, L.row(DINNER));
   assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER, '/tag action=undo&id=ab1']);
+});
+
+// What a swipe does is the row's usual (docs/phone-native.md "The swipe, by
+// the mail"): the ground says which before the lift.
+const TRASH_BUILD = 'action=trash&account=work&ids=w1%40y.example';
+const ground = (li) => li.children.filter((e) => e.getAttribute('class') === 'ground').map((g) => [g.getAttribute('data-act'), g.children.map((e) => e.getAttribute('data-ico')).join()]);
+
+test('a row whose mail usually gets Trash says so under the finger, and let go past the limit is the sheet\'s Trash', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(BUILD);
+  swipe(L, BUILD, 100);
+  assert.deepEqual(ground(li), [['trash', 'trash']]);
+  assert.deepEqual(tags(L), [], 'nothing is sent before the lift');
+  L.to(100, 100, 400);
+  const held = holdPost(st);
+  L.up();
+  assert.deepEqual(L.swiped(li), ['gone', 'translateX(-100%)', 1]);
+  await flush();
+  assert.deepEqual(tags(L), ['/tag ' + TRASH_BUILD]);
+  await advance(st, 200);
+  assert.deepEqual(L.subjects(), [DINNER, MANY, OLD]);
+  await held.go();
+  assert.equal(L.toast(), 'Moved to trash: [pneu] build passed | Undo');
+  L.undo();
+  await flush();
+  assert.deepEqual([L.toast(), L.subjects()], ['Undid trash', ALL]);
+  assert.deepEqual(tags(L), ['/tag ' + TRASH_BUILD, '/tag action=undo&id=ab1']);
+  // Short of the limit it goes back and nothing is trashed.
+  const again = L.row(BUILD);
+  swipe(L, BUILD, 150);
+  L.up();
+  await advance(st, 200);
+  rest(L, again);
+  assert.equal(tags(L).length, 2);
+});
+
+test('a swipe archives a row with no usual, one whose usual is Archive, and a starred one whatever the snapshot said', async () => {
+  // Dinner is starred in the snapshot, and the server's word is Trash all
+  // the same: a star is one he keeps.
+  let st = acting();
+  st.change((d) => { d.rows[0].usual = 'trash'; });
+  let L = await launched(st);
+  swipe(L, DINNER, 200);
+  assert.deepEqual(ground(L.row(DINNER)), [['archive', 'archive']]);
+  L.up();
+  await flush();
+  assert.deepEqual(tags(L), ['/tag ' + ARCHIVE_DINNER]);
+  // A star made on this page, not yet in the server's bytes, counts too.
+  st = acting();
+  L = await launched(st);
+  await L.act(BUILD, 'Star');
+  await advance(st, 200);
+  swipe(L, BUILD, 200);
+  assert.deepEqual(ground(L.row(BUILD)), [['archive', 'archive']]);
+  L.up();
+  await flush();
+  assert.deepEqual(tags(L), ['/tag action=star&account=work&ids=w1%40y.example', '/tag action=archive&account=work&ids=w1%40y.example']);
+  // An account attention doesn't sort has no word: Archive.
+  st = acting();
+  L = await launched(st);
+  swipe(L, OLD, 200);
+  assert.deepEqual(ground(L.row(OLD)), [['archive', 'archive']]);
+  L.up();
+  await flush();
+  assert.deepEqual(tags(L), ['/tag action=archive&account=personal&ids=u1%40z.example']);
+  // And a row with no star whose word is Archive.
+  st = acting();
+  st.change((d) => { d.rows[1].usual = 'archive'; });
+  L = await launched(st);
+  swipe(L, BUILD, 200);
+  assert.deepEqual(ground(L.row(BUILD)), [['archive', 'archive']]);
+  L.up();
+  await flush();
+  assert.deepEqual(tags(L), ['/tag action=archive&account=work&ids=w1%40y.example']);
+});
+
+// What is drawn of a row this page wrote to may not be the server's until
+// its bytes come again: its swipe is Archive until then, whatever is drawn.
+test('a row a write or an Undo was asked of since its bytes came is archived by a swipe, and its neighbours are as they were', async () => {
+  const UNSTAR = '/tag action=unstar&account=personal&ids=a1%40x.example a2%40x.example a0%40x.example';
+  const st = acting();
+  st.change((d) => { d.rows[0].usual = 'trash'; });
+  const L = await launched(st);
+  // Unstarred here: the star is gone from the row, and the bytes that say
+  // so haven't come.
+  await L.act(DINNER, 'Unstar');
+  swipe(L, DINNER, 100);
+  assert.deepEqual(ground(L.row(DINNER)), [['archive', 'archive']], 'unstarred, its bytes not yet adopted');
+  L.to(300);
+  L.up();
+  await advance(st, 200);
+  // The bytes come, and hold the unstar: now it is as any row that says Trash.
+  await advance(st, 1000);
+  await flush();
+  swipe(L, DINNER, 100);
+  assert.deepEqual(ground(L.row(DINNER)), [['trash', 'trash']], 'its bytes adopted');
+  L.to(300);
+  L.up();
+  await advance(st, 200);
+  // Undo gives the star back at the server; the row drawn has none until
+  // the next bytes, and no mark says otherwise.
+  L.undo();
+  await flush();
+  assert.equal(L.toast(), 'Undid unstar');
+  swipe(L, DINNER, 200);
+  assert.deepEqual(ground(L.row(DINNER)), [['archive', 'archive']], 'an Undo since its bytes came');
+  // Another row is its own.
+  L.to(300);
+  L.up();
+  await advance(st, 200);
+  swipe(L, BUILD, 200);
+  assert.deepEqual(ground(L.row(BUILD)), [['trash', 'trash']]);
+  L.to(300);
+  L.up();
+  await advance(st, 200);
+  assert.deepEqual(tags(L), [UNSTAR, '/tag action=undo&id=ab1'], 'nothing was trashed or archived');
+  // The next bytes say starred, and it stays Archive for that.
+  await advance(st, 1000);
+  await flush();
+  swipe(L, DINNER, 200);
+  assert.deepEqual(ground(L.row(DINNER)), [['archive', 'archive']]);
+  L.up();
+  await flush();
+  assert.deepEqual(tags(L).slice(2), ['/tag ' + ARCHIVE_DINNER]);
 });
 
 test('let go short of the limit the row goes back, and holds the page until it is', async () => {

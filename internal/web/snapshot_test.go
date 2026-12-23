@@ -317,28 +317,44 @@ func TestSnapshotIsThePage(t *testing.T) {
 		}
 	}
 	// The why-line is on every row a verdict placed, Now's included, and
-	// a row nothing judged has none.
+	// a row nothing judged has none. What a swipe does to a row (usual)
+	// is usualOf's word: Trash for machine mail though it is at Now,
+	// Archive for mail nothing judged, none on an account that isn't
+	// sorted; and it is the word the phone's own Inbox page gives the row.
 	s := serverFor(t, env.Accounts)
 	_, f := attnFixture(t)
 	s.Attention = verdictAttention{f, map[string]attention.Verdict{
 		"20260923151204.m4g1c@mail.quillmate.example": {Attention: attention.Now, Kind: attention.KindTransactional, By: attention.ByUser},
 	}}
 	_, doc := getSnapshot(t, s)
+	phonePage := phoneGet(s.PhoneHandler(pairedPhone()), "/").Body.String()
+	seen := map[string]int{}
 	for _, r := range doc.Rows {
 		switch {
 		case strings.HasPrefix(r.Subject, "Your Quillmate"):
-			if r.Why == nil || *r.Why != (snapWhy{Kind: "transactional", By: "you"}) || r.By != "user" || r.Sec != "now" {
+			if r.Why == nil || *r.Why != (snapWhy{Kind: "transactional", By: "you"}) || r.By != "user" || r.Sec != "now" || r.Usual != usualTrash {
 				t.Errorf("quillmate: %+v %+v", r, r.Why)
 			}
 		case r.Account == "work":
-			if r.Why != nil || r.Attn != "" || r.By != "" || r.Msg != "" || r.Sec != "today" {
+			if r.Why != nil || r.Attn != "" || r.By != "" || r.Msg != "" || r.Sec != "today" || r.Usual != "" {
 				t.Errorf("an unsorted account's row: %+v", r)
 			}
 		case r.Attn == "today":
-			if r.Why != nil || r.By != "none" || r.Msg == "" {
+			if r.Why != nil || r.By != "none" || r.Msg == "" || r.Usual != usualArchive {
 				t.Errorf("an unjudged row: %+v", r)
 			}
 		}
+		seen[r.Usual]++
+		tag := regexp.MustCompile(`<li class="row[^>]* data-account="` + r.Account + `" data-thread="` + r.Thread + `"[^>]*>`).FindString(phonePage)
+		if want := ` data-usual="` + r.Usual + `"`; tag == "" || strings.Contains(tag, " data-usual=") != (r.Usual != "") || r.Usual != "" && !strings.Contains(tag, want) {
+			t.Errorf("%s: the snapshot's usual %q, the phone's row %s", r.Subject, r.Usual, tag)
+		}
+	}
+	if seen[usualTrash] != 1 || seen[usualArchive] == 0 || seen[""] == 0 {
+		t.Errorf("the rows' usuals %v: want each of the three", seen)
+	}
+	if strings.Contains(getOK(t, s, "/"), "data-usual") {
+		t.Error("the desk's Inbox carries a usual")
 	}
 }
 
@@ -732,7 +748,7 @@ func TestSnapshotBounds(t *testing.T) {
 			}
 		}
 		it := threadOf("s", "a", c.matched, other)
-		it.Attn, it.AttnBy, it.msg = attention.Now, byUser, c.matched[0]
+		it.Attn, it.AttnBy, it.msg, it.usual = attention.Now, byUser, c.matched[0], usualArchive
 		r := snapRowOf(it, "the snippet")
 		if r.Heavy != c.heavy {
 			t.Errorf("%s: heavy %v", name, r.Heavy)
@@ -749,7 +765,7 @@ func TestSnapshotBounds(t *testing.T) {
 	for size, want := range map[int]bool{snapMsgMax: false, snapMsgMax + 1: true} {
 		id := strings.Repeat("m", size-2) + "@x"
 		it := threadOf("s", "a", []string{id}, nil)
-		it.Attn, it.AttnBy, it.msg = attention.Later, byModel, id
+		it.Attn, it.AttnBy, it.msg, it.usual = attention.Later, byModel, id, usualArchive
 		r := snapRowOf(it, "")
 		if r.Heavy != want || (r.Msg == "") != want {
 			t.Errorf("msg of %d bytes: heavy %v, msg %d bytes", size, r.Heavy, len(r.Msg))
@@ -757,11 +773,22 @@ func TestSnapshotBounds(t *testing.T) {
 	}
 	// No attention: no by, no msg, no why.
 	r = snapRowOf(threadOf("s", "a", []string{"a@x"}, nil), "")
-	if r.Attn != "" || r.By != "" || r.Msg != "" || r.Why != nil || r.Sec != "" {
+	if r.Attn != "" || r.By != "" || r.Msg != "" || r.Why != nil || r.Sec != "" || r.Usual != "" {
 		t.Errorf("unsorted row %+v", r)
 	}
+	// A sorted row carries the list's word, and one nothing sorted none,
+	// whatever the item held.
+	it = threadOf("s", "a", []string{"a@x"}, nil)
+	it.usual = usualTrash
+	if got := snapRowOf(it, "").Usual; got != "" {
+		t.Errorf("an unsorted row's usual %q", got)
+	}
+	it.Attn, it.AttnBy, it.msg = attention.Today, byModel, "a@x"
+	if got := snapRowOf(it, "").Usual; got != usualTrash {
+		t.Errorf("a sorted row's usual %q", got)
+	}
 	b, _ := json.Marshal(r)
-	if !bytes.Contains(b, []byte(`"ids":["a@x"],"rest":[],"heavy":false,`)) || !bytes.Contains(b, []byte(`"why":null,"sec":"","snip":""}`)) {
+	if !bytes.Contains(b, []byte(`"ids":["a@x"],"rest":[],"heavy":false,`)) || !bytes.Contains(b, []byte(`"why":null,"sec":"","snip":"","usual":""}`)) {
 		t.Errorf("row bytes %s", b)
 	}
 }

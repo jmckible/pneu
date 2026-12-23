@@ -2401,6 +2401,12 @@ the shell's.
 - **The star** on the phone is the set's icon, there or not. The desk's
   small pop isn't drawn there.
 
+Since the same day a swipe is the sheet's Trash on a row whose mail
+usually gets that, here and in the shell, and the snapshot's rows carry
+the word (`usual`): docs/phone-native.md "The swipe, by the mail".
+`page-phone-swipe-usual` swipes one of each in both engines, and
+`page-phone-swipe-stirred` one whose star is asked for and not yet answered.
+
 Tests. `web/phoneswipe.test.js` runs the swipe over `touch.js` whole, with
 its holds. `TestPhonePreviewIsTheSnapshots`, `TestPhonePreviewMessage` and
 `TestPhonePreviewFails` hold the preview to the snapshot, to the list's own

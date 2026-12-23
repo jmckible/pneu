@@ -12,6 +12,7 @@
 //
 // The rows also take a swipe left (docs/phone-local.md "Swipe (3c)"): the
 // same press, which is a tap, a hold, a swipe or nothing, decided once.
+// What it does is the row's usual, Archive or Trash (swipeAct).
 // swiping draws it, for the online pages and the local inbox both.
 //
 // The lists' one way to sync is a pull (Pull, pulling), the online pages'
@@ -403,6 +404,15 @@
     return flagged ? 'archive' : word;
   }
 
+  // swipeAct is what a swipe left does to a row (docs/phone-native.md "The
+  // swipe, by the mail"): Trash where this mail usually gets it, by the
+  // strip's own rule (usual, of the server's word and the row's star), on
+  // a list whose sheet offers Trash; Archive anywhere else, which loses
+  // nothing.
+  function swipeAct(word, flagged, view) {
+    return usual(word, flagged) === 'trash' && !tri.skip('trash', view, true) ? 'trash' : 'archive';
+  }
+
   // replyItems is the thread's Reply sheet: Reply, then Reply All, each
   // for the message the desk's r answers.
   function replyItems() { return [item('reply'), item('reply-all')]; }
@@ -584,7 +594,7 @@
 
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
-    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
+    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
@@ -848,13 +858,16 @@
 
   // swiping is hold with a swipe left that acts on the row, drawn one way
   // on every list: the row's face, its first child, goes with the finger
-  // over the accent with the archive icon on it (phone-sheets.css), then
-  // back, or on. o.standing(li) is what the row li is as it can be swiped
-  // now, null for one that can't; o.began(), a swipe is about to begin;
-  // o.take(what, li), a lift took it: true when the row leaves the list,
-  // which is then the caller's to close and out of sight until the rows
-  // are drawn again, or restore(li) puts it back; o.ended(), one that
-  // didn't is back where it was. Until then the swipe has the page (on).
+  // over a ground with the icon of what letting go will do
+  // (phone-sheets.css: Archive on the accent, Trash on red), then back, or
+  // on. o.standing(li) is what the row li is as it can be swiped now, null
+  // for one that can't; o.began(), a swipe is about to begin; o.act(what,
+  // li), which of the two this row's swipe is, asked once as it begins:
+  // what the ground shows is what the lift does; o.take(what, li, act), a
+  // lift took it: true when the row leaves the list, which is then the
+  // caller's to close and out of sight until the rows are drawn again, or
+  // restore(li) puts it back; o.ended(), one that didn't is back where it
+  // was. Until then the swipe has the page (on).
   function swiping(box, sel, onHold, o) {
     var swiped = null, taken = new WeakMap();
     function lay(s) {
@@ -877,10 +890,12 @@
         if (!what) return false;
         home();
         if (o.began) o.began();
+        var act = o.act(what, li) === 'trash' ? 'trash' : 'archive';
         var ground = document.createElement('span');
         ground.setAttribute('class', 'ground');
-        ground.appendChild(icon('archive'));
-        swiped = { what: what, li: li, face: li.children[0], ground: ground, timer: 0 };
+        ground.setAttribute('data-act', act);
+        ground.appendChild(icon(act));
+        swiped = { what: what, act: act, li: li, face: li.children[0], ground: ground, timer: 0 };
         li.appendChild(ground);
         return true;
       },
@@ -890,7 +905,7 @@
       },
       end: function (go) {
         var s = swiped, still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        if (go && o.take(s.what, s.li)) {
+        if (go && o.take(s.what, s.li, s.act)) {
           swiped = null;
           taken.set(s.li, s);
           s.li.setAttribute('data-swipe', 'gone');

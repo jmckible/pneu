@@ -80,6 +80,9 @@ type snapRow struct {
 	Why     *snapWhy `json:"why"`
 	Sec     string   `json:"sec"`
 	Snip    string   `json:"snip"`
+	// Usual is what a swipe left on the row does (usualOf): one of its two
+	// words on a sorted row that can be acted on, "" on an unsorted one.
+	Usual string `json:"usual"`
 }
 
 // snapFold is Later's or Noise's row under a sectioned Inbox.
@@ -183,6 +186,7 @@ func snapRowOf(it listItem, snip string) snapRow {
 		Snip:    snapText(snip, snippetMax),
 	}
 	if it.Attn != "" {
+		r.Usual = it.usual
 		r.By, r.Msg = it.AttnBy, string([]rune(it.msg))
 		if it.why != nil {
 			r.Why = &snapWhy{Kind: it.why.Kind, By: it.why.By, Mine: it.why.Mine}
@@ -195,6 +199,12 @@ func snapRowOf(it listItem, snip string) snapRow {
 		// snapshot.
 		if !usable || r.Msg == "" || len(r.Msg) > snapMsgMax || !slices.Contains(ids, r.Msg) {
 			r.Msg, r.Heavy = "", true
+		}
+		// Nor does the shell take a sorted row it can act on with no
+		// usual: usualOf has none only for a thread with no matched ids,
+		// which is heavy already, and this holds it so.
+		if r.Usual == "" {
+			r.Heavy = true
 		}
 	}
 	if r.Heavy {
