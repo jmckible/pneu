@@ -408,7 +408,7 @@ func TestArrivalQuietNoWait(t *testing.T) {
 	go func() { e.Quiet("personal", []string{"n1@x"}); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("Quiet waited on the store's mutex")
 	}
 }

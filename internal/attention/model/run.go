@@ -18,7 +18,7 @@ const Timeout = 60 * time.Second
 
 // grace is how long, once the group has been killed, the output pipes get
 // to close and the group to disappear.
-var grace = 2 * time.Second
+const grace = 2 * time.Second
 
 // proc is one child run: path and args fixed by the adapter, env from
 // Env, the message on stdin. prompt, if set, is written to a 0600 file in
@@ -32,6 +32,7 @@ type proc struct {
 	env     []string
 	stdin   []byte
 	timeout time.Duration
+	grace   time.Duration
 	maxOut  int
 	maxErr  int
 }
@@ -100,7 +101,7 @@ func (p proc) run(ctx context.Context) ([]byte, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Wait also waits for exec's stdin copy, which a descendant holding the
 	// pipe unread could block.
-	cmd.WaitDelay = grace
+	cmd.WaitDelay = p.grace
 	err = cmd.Start()
 	outW.Close()
 	errW.Close()
@@ -111,7 +112,7 @@ func (p proc) run(ctx context.Context) ([]byte, error) {
 		return nil, fail(CodeStart)
 	}
 	pgid := cmd.Process.Pid
-	defer reap(pgid)
+	defer reap(pgid, p.grace)
 
 	over := make(chan struct{}, 2)
 	outDone := make(chan readResult, 1)
@@ -140,8 +141,8 @@ func (p proc) run(ctx context.Context) ([]byte, error) {
 	if code != "" {
 		werr = <-exited
 	}
-	out, outOK := waitRead(outDone, outR)
-	errOut, errOK := waitRead(errDone, errR)
+	out, outOK := waitRead(outDone, outR, p.grace)
+	errOut, errOK := waitRead(errDone, errR, p.grace)
 	switch {
 	case code != "":
 		return out.b, fail(code)
@@ -183,7 +184,7 @@ func readBounded(r io.Reader, max int, over chan<- struct{}, done chan<- readRes
 
 // waitRead waits grace for a reader to finish; a pipe still open then is
 // held by something outside the killed group, and is closed under it.
-func waitRead(done <-chan readResult, f *os.File) (readResult, bool) {
+func waitRead(done <-chan readResult, f *os.File, grace time.Duration) (readResult, bool) {
 	select {
 	case r := <-done:
 		return r, true
@@ -196,7 +197,7 @@ func waitRead(done <-chan readResult, f *os.File) (readResult, bool) {
 // reap SIGKILLs the group and waits, at most grace, for it to be gone. Its
 // members are reparented once the leader is reaped, and their new parent
 // reaps them; a pgid with no members can't be signalled.
-func reap(pgid int) {
+func reap(pgid int, grace time.Duration) {
 	syscall.Kill(-pgid, syscall.SIGKILL)
 	deadline := time.Now().Add(grace)
 	for !errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) && time.Now().Before(deadline) {

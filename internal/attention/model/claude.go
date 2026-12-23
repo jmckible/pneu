@@ -94,6 +94,7 @@ type Claude struct {
 	notes   string
 	prompt  string
 	timeout time.Duration
+	grace   time.Duration
 }
 
 // NewClaude checks the CLI at path (FindClaude's, resolved) as trust.go
@@ -109,7 +110,7 @@ func NewClaude(path string, env []string, notes string) (*Claude, error) {
 	if notes != "" {
 		prompt += notesSection(notes)
 	}
-	return &Claude{bin: b, env: env, notes: notes, prompt: prompt, timeout: Timeout}, nil
+	return &Claude{bin: b, env: env, notes: notes, prompt: prompt, timeout: Timeout, grace: grace}, nil
 }
 
 // Prompt names what the ledger keys a call by: the backend and the
@@ -125,7 +126,7 @@ func (c *Claude) Classify(ctx context.Context, in Input) (Answer, error) {
 	}
 	in.Notes = "" // the prompt carries them
 	stdin := in.Encode()
-	out, err := proc{path: c.bin.path, args: claudeArgs, prompt: []byte(c.prompt), env: c.env, stdin: stdin, timeout: c.timeout,
+	out, err := proc{path: c.bin.path, args: claudeArgs, prompt: []byte(c.prompt), env: c.env, stdin: stdin, timeout: c.timeout, grace: c.grace,
 		maxOut: maxClaudeOut, maxErr: maxErr}.run(ctx)
 	// The notes are bytes sent too, in the prompt: the bound grows by them.
 	return checkEnvelope(out, len(stdin)+len(c.notes), err)

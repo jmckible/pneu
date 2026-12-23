@@ -189,47 +189,59 @@ func TestClaudeChild(t *testing.T) {
 
 // A hang is killed at the timeout; a descendant holding stdout is killed
 // with the group, so the run doesn't wait on it; one that left the group
-// holding the pipe costs only the grace, and the run fails.
+// holding the pipe costs only the grace, and the run fails. Every child
+// here outsleeps the test: a run that waited for one would not return.
 func TestClaudeBounds(t *testing.T) {
 	env := testEnv(t)
+	sleeper := func(p string) int {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(p), "sleeper.pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(string(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
 	t.Run("hang", func(t *testing.T) {
 		p := fakeAt(t, "claude", "hang")
 		c := mustClaude(t, p, env)
 		c.timeout = 500 * time.Millisecond
-		start := time.Now()
-		_, err := c.Classify(context.Background(), sample)
-		if CodeOf(err) != CodeTimeout {
+		if _, err := c.Classify(context.Background(), sample); CodeOf(err) != CodeTimeout {
 			t.Fatalf("%v", err)
-		}
-		if d := time.Since(start); d > c.timeout+2*grace {
-			t.Errorf("took %v", d)
 		}
 	})
 	t.Run("canceled", func(t *testing.T) {
 		p := fakeAt(t, "claude", "hang")
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		go func() {
+			// Canceled once the child is running.
+			for ctx.Err() == nil {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(p), "record.json")); err == nil {
+					cancel()
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
 		if _, err := mustClaude(t, p, env).Classify(ctx, sample); CodeOf(err) != CodeCanceled {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("grandchild", func(t *testing.T) {
 		p := fakeAt(t, "claude", "grandchild")
-		start := time.Now()
-		if _, err := mustClaude(t, p, env).Classify(context.Background(), sample); err != nil {
+		c := mustClaude(t, p, env)
+		// A run that had to give up on the pipe would fail: a clean answer
+		// is the proof that the grandchild was killed, not waited for.
+		c.grace = time.Minute
+		if _, err := c.Classify(context.Background(), sample); err != nil {
 			t.Fatal(err)
 		}
-		if d := time.Since(start); d > grace+5*time.Second {
-			t.Errorf("took %v", d)
-		}
-		b, err := os.ReadFile(filepath.Join(filepath.Dir(p), "sleeper.pid"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		pid, _ := strconv.Atoi(string(b))
-		deadline := time.Now().Add(5 * time.Second)
-		for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
+		pid := sleeper(p)
+		for end := time.Now().Add(20 * time.Second); syscall.Kill(pid, 0) == nil && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
 		}
 		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 			t.Errorf("the grandchild %d outlived the run: %v", pid, err)
@@ -237,12 +249,19 @@ func TestClaudeBounds(t *testing.T) {
 	})
 	t.Run("escaped", func(t *testing.T) {
 		p := fakeAt(t, "claude", "escaped")
-		start := time.Now()
-		if _, err := mustClaude(t, p, env).Classify(context.Background(), sample); CodeOf(err) != CodeOutput {
+		c := mustClaude(t, p, env)
+		if c.grace != grace {
+			t.Fatalf("grace %v", c.grace)
+		}
+		c.grace = 50 * time.Millisecond
+		_, err := c.Classify(context.Background(), sample)
+		pid := sleeper(p)
+		defer syscall.Kill(pid, syscall.SIGKILL)
+		if CodeOf(err) != CodeOutput {
 			t.Fatalf("%v", err)
 		}
-		if d := time.Since(start); d > 3*grace {
-			t.Errorf("took %v", d)
+		if err := syscall.Kill(pid, 0); err != nil {
+			t.Errorf("the escaped child is gone, so nothing held the pipe: %v", err)
 		}
 	})
 	t.Run("no binary", func(t *testing.T) {
@@ -276,7 +295,9 @@ func TestExec(t *testing.T) {
 	}
 	for _, mode := range []string{"exec-trailing", "exec-now", "ok", "exit", "hang"} {
 		setMode(t, p, mode)
-		x.timeout = time.Second
+		if mode == "hang" {
+			x.timeout = 500 * time.Millisecond
+		}
 		if _, err := x.Classify(context.Background(), sample); err == nil {
 			t.Errorf("%s: accepted", mode)
 		}

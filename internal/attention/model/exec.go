@@ -20,6 +20,7 @@ type Exec struct {
 	env     []string
 	notes   string
 	timeout time.Duration
+	grace   time.Duration
 }
 
 // NewExec takes the configured path, resolves it through symlinks once
@@ -38,7 +39,7 @@ func NewExec(path string, env []string, notes string) (*Exec, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Exec{bin: b, env: env, notes: notes, timeout: Timeout}, nil
+	return &Exec{bin: b, env: env, notes: notes, timeout: Timeout, grace: grace}, nil
 }
 
 // Prompt names what the ledger keys a call by: the input's effective
@@ -51,7 +52,7 @@ func (x *Exec) Classify(ctx context.Context, in Input) (Answer, error) {
 		return Answer{}, err
 	}
 	in.Notes = x.notes
-	out, err := proc{path: x.bin.path, env: x.env, stdin: in.Encode(), timeout: x.timeout,
+	out, err := proc{path: x.bin.path, env: x.env, stdin: in.Encode(), timeout: x.timeout, grace: x.grace,
 		maxOut: maxExecOut, maxErr: maxErr}.run(ctx)
 	if err != nil {
 		return Answer{}, err

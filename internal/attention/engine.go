@@ -115,8 +115,8 @@ const (
 
 // retryFloor keeps a due retry that a pass couldn't take (the account
 // read-only, its file unreadable) from spinning the worker, and is the
-// first wait after a pass that deferred. A variable for tests.
-var retryFloor = 30 * time.Second
+// first wait after a pass that deferred.
+const retryFloor = 30 * time.Second
 
 var (
 	// ErrOff: attention is off for the account, or there is no such account.

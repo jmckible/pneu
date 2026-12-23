@@ -66,7 +66,10 @@ var goodAnswer = map[string]string{"kind": "bulk", "attention": "later"}
 func fake() int {
 	dir := filepath.Dir(os.Args[0])
 	if len(os.Args) > 1 && os.Args[1] == "--sleeper" {
-		os.WriteFile(filepath.Join(dir, "sleeper.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		// Renamed into place: whoever sees the file reads a whole pid.
+		pid := filepath.Join(dir, "sleeper.pid")
+		os.WriteFile(pid+".new", []byte(strconv.Itoa(os.Getpid())), 0o600)
+		os.Rename(pid+".new", pid)
 		d, _ := time.ParseDuration(os.Args[2])
 		time.Sleep(d)
 		return 0
@@ -113,11 +116,11 @@ func fake() int {
 		cmd.Stdout = os.Stdout
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: setsid}
 		cmd.Start()
-		for i := 0; i < 200; i++ {
+		for { // the run's own timeout ends this
 			if _, err := os.Stat(filepath.Join(dir, "sleeper.pid")); err == nil {
 				break
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 	}
 	switch mode {
@@ -198,7 +201,7 @@ func fake() int {
 		sleeper("1h", false)
 		return say(lines...)
 	case "escaped":
-		sleeper("4s", true)
+		sleeper("10m", true)
 		return say(lines...)
 	case "exit":
 		say(lines...)

@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/attention/model"
@@ -428,40 +430,44 @@ func TestGitHubTextOneFile(t *testing.T) {
 	}
 }
 
-// A pass that deferred schedules another itself: the notice is decided
-// once its text reads, with no kick.
+// A pass that deferred schedules another itself, retryFloor later, then
+// twice that: the notice is decided once its text reads, with no kick.
 func TestGitHubDeferWakes(t *testing.T) {
-	defer func(d time.Duration) { retryFloor = d }(retryFloor)
-	retryFloor = 20 * time.Millisecond
 	f := newFixture(t)
 	f.deliver("w1", ev(1), f.gh(ev(1), tidyBot, "author", "Merged #12 into main.\n", false))
 	f.mail.breakMessage(ev(1), true)
-	reads := make(chan struct{}, 1)
-	f.mail.onMessage = func() { signal(reads) }
-	e := f.engine(Options{})
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() { e.Run(ctx); close(stopped) }()
-	defer func() { cancel(); <-stopped }()
-	e.Kick("personal")
-	// The kicked pass, then one it scheduled.
-	for i := range 2 {
-		select {
-		case <-reads:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("pass %d never read the notice", i+1)
-		}
-	}
-	f.mail.breakMessage(ev(1), false)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if v, ok := e.Verdict("personal", ev(1)); ok {
-			if v.Attention != Never {
-				t.Errorf("decided %+v", v)
+	// In a bubble time moves only once a pass, notmuch included, is over.
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		f.mail.onMessage = func() { reads.Add(1) }
+		e := f.engine(Options{})
+		ctx, cancel := context.WithCancel(context.Background())
+		stopped := make(chan struct{})
+		go func() { e.Run(ctx); close(stopped) }()
+		defer func() { cancel(); <-stopped }()
+		e.Kick("personal")
+		synctest.Wait()
+		for i, wait := range []time.Duration{retryFloor, 2 * retryFloor} {
+			n := reads.Load()
+			if n == 0 {
+				t.Fatal("the kicked pass never read the notice")
 			}
-			return
+			time.Sleep(wait - time.Nanosecond)
+			synctest.Wait()
+			if reads.Load() != n {
+				t.Fatalf("retry %d came before %v", i+1, wait)
+			}
+			if i == 1 {
+				f.mail.breakMessage(ev(1), false)
+			}
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			if reads.Load() == n {
+				t.Fatalf("retry %d never read the notice", i+1)
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("no pass after the text read again")
+		if v, ok := e.Verdict("personal", ev(1)); !ok || v.Attention != Never {
+			t.Errorf("once the text read again: %+v %v", v, ok)
 		}
-	}
+	})
 }
