@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // The fake: this test binary, run through a link named "claude" or "prog"
@@ -66,12 +65,13 @@ var goodAnswer = map[string]string{"kind": "bulk", "attention": "later"}
 func fake() int {
 	dir := filepath.Dir(os.Args[0])
 	if len(os.Args) > 1 && os.Args[1] == "--sleeper" {
-		// Renamed into place: whoever sees the file reads a whole pid.
-		pid := filepath.Join(dir, "sleeper.pid")
-		os.WriteFile(pid+".new", []byte(strconv.Itoa(os.Getpid())), 0o600)
-		os.Rename(pid+".new", pid)
-		d, _ := time.ParseDuration(os.Args[2])
-		time.Sleep(d)
+		alive, err := os.OpenFile(filepath.Join(dir, aliveName), os.O_WRONLY, 0)
+		if err != nil {
+			return 1
+		}
+		defer alive.Close()
+		os.NewFile(3, "up").Write([]byte("up"))
+		onLeash(dir)
 		return 0
 	}
 	modeB, _ := os.ReadFile(filepath.Join(dir, "mode"))
@@ -111,16 +111,18 @@ func fake() int {
 		}
 		return 0
 	}
-	sleeper := func(d string, setsid bool) {
-		cmd := exec.Command(os.Args[0], "--sleeper", d)
+	// sleeper is back once the sleeper is up, and says so in a file, or is
+	// gone without having been.
+	sleeper := func(setsid bool) {
+		r, w, _ := os.Pipe()
+		cmd := exec.Command(os.Args[0], "--sleeper")
 		cmd.Stdout = os.Stdout
+		cmd.ExtraFiles = []*os.File{w}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: setsid}
 		cmd.Start()
-		for { // the run's own timeout ends this
-			if _, err := os.Stat(filepath.Join(dir, "sleeper.pid")); err == nil {
-				break
-			}
-			time.Sleep(time.Millisecond)
+		w.Close()
+		if n, _ := r.Read(make([]byte, 2)); n > 0 {
+			os.WriteFile(filepath.Join(dir, "sleeper.up"), nil, 0o600)
 		}
 	}
 	switch mode {
@@ -168,7 +170,7 @@ func fake() int {
 		fmt.Fprint(os.Stderr, strings.Repeat("e", maxErr+1))
 		return say(lines...)
 	case "hang":
-		time.Sleep(time.Hour)
+		onLeash(dir)
 		return 0
 	// An init that shows tools, then the run goes wrong in another way:
 	// the isolation failure is still the outcome.
@@ -186,7 +188,7 @@ func fake() int {
 		return 0
 	case "tools-hang":
 		say(fakeInit([]string{"StructuredOutput", "Bash"}, []any{}, "none"))
-		time.Sleep(time.Hour)
+		onLeash(dir)
 		return 0
 	case "mcp-late":
 		return say(init, fakeThinking, fakeInit([]string{"StructuredOutput"}, []any{map[string]string{"name": "x"}}, "none"), result)
@@ -198,10 +200,10 @@ func fake() int {
 		os.Stdout.Write([]byte(strings.Repeat("\n", maxClaudeOut-len(init)-1)))
 		return 0
 	case "grandchild":
-		sleeper("1h", false)
+		sleeper(false)
 		return say(lines...)
 	case "escaped":
-		sleeper("10m", true)
+		sleeper(true)
 		return say(lines...)
 	case "exit":
 		say(lines...)
@@ -235,12 +237,63 @@ func fake() int {
 	return 2
 }
 
+// Two FIFOs beside the link stand for a fake's processes, whose pids a test
+// neither asks about nor signals: by the time it could, a pid may be
+// another process's. One that outstays its run is on the leash, reading it
+// until the test, which holds the other end, is over. The sleeper holds the
+// writing end of alive, which the kernel closes as it dies.
+const leashName, aliveName = "leash", "alive"
+
+// onLeash returns once the test has let go of the leash.
+func onLeash(dir string) {
+	if f, err := os.Open(filepath.Join(dir, leashName)); err == nil {
+		io.Copy(io.Discard, f)
+	}
+}
+
+// sleeperAlive says whether the sleeper p's fake started, which must have
+// come up, is alive at this moment.
+func sleeperAlive(t *testing.T, p string) bool {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(filepath.Dir(p), "sleeper.up")); err != nil {
+		t.Fatalf("the sleeper never came up: %v", err)
+	}
+	fd, err := syscall.Open(filepath.Join(filepath.Dir(p), aliveName), syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	// Nothing is ever written: EOF with no writer left, EAGAIN with one.
+	switch n, err := syscall.Read(fd, make([]byte, 1)); {
+	case n == 0 && err == nil:
+		return false
+	case err == syscall.EAGAIN:
+		return true
+	default:
+		t.Fatalf("reading %s: %d %v", aliveName, n, err)
+		return false
+	}
+}
+
 // fakeAt makes a directory holding this test binary, hard-linked (or
 // copied) under name (a backend runs no symlink), in the given mode, and
 // returns its path.
 func fakeAt(t *testing.T, name, mode string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
+	// Neither open waits for a far end. The leash's write end is this
+	// process's alone, so its death ends what is on it too.
+	for fifo, how := range map[string]int{leashName: os.O_RDWR, aliveName: os.O_RDONLY | syscall.O_NONBLOCK} {
+		at := filepath.Join(filepath.Dir(p), fifo)
+		if err := syscall.Mkfifo(at, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(at, how, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+	}
 	placeSelf(t, p)
 	setMode(t, p, mode)
 	return p

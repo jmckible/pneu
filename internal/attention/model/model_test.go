@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,11 +23,51 @@ import (
 
 func mustClaude(t *testing.T, p string, env []string) *Claude {
 	t.Helper()
-	c, err := NewClaude(p, env, "")
+	return patientClaude(t, p, env, "")
+}
+
+// never is a bound no test waits out: a run that met one would not be back
+// before the test had given up on it.
+const never = time.Hour
+
+// hangs is how long a run that nothing holds may take before the test says
+// it hung. No bound a run has ends it sooner, so it isn't a measure.
+const hangs = 30 * time.Second
+
+// patientClaude is NewClaude's with never for both its bounds: on a busy
+// machine a run may outlast the real ones and be right.
+// TestClaudeBounds and TestExec say what those are.
+func patientClaude(t *testing.T, p string, env []string, notes string) *Claude {
+	t.Helper()
+	c, err := NewClaude(p, env, notes)
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.timeout, c.grace = never, never
 	return c
+}
+
+// judge is c.Classify's answer to sample, which must come.
+func judge(t *testing.T, ctx context.Context, c interface {
+	Classify(context.Context, Input) (Answer, error)
+}) (Answer, error) {
+	t.Helper()
+	type answer struct {
+		a   Answer
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		a, err := c.Classify(ctx, sample)
+		done <- answer{a, err}
+	}()
+	select {
+	case got := <-done:
+		return got.a, got.err
+	case <-time.After(hangs):
+		t.Fatalf("the run isn't over after %v", hangs)
+		return Answer{}, nil
+	}
 }
 
 func testEnv(t *testing.T) []string {
@@ -86,16 +127,12 @@ func TestClaudeEnvelopes(t *testing.T) {
 		t.Run(c.mode, func(t *testing.T) {
 			t.Parallel()
 			p := fakeAt(t, "claude", c.mode)
-			start := time.Now()
-			a, err := mustClaude(t, p, env).Classify(context.Background(), sample)
+			a, err := judge(t, context.Background(), mustClaude(t, p, env))
 			if got := CodeOf(err); got != c.want {
 				t.Fatalf("code %q, want %q", got, c.want)
 			}
 			if c.want == "" && a != (Answer{"bulk", "later"}) {
 				t.Errorf("answer %+v", a)
-			}
-			if d := time.Since(start); d > 10*time.Second {
-				t.Errorf("took %v", d)
 			}
 			if c.want.Isolation() != slices.Contains([]Code{CodeTools, CodeMCP, CodeAPIKey, CodeTokens}, c.want) {
 				t.Errorf("%q: isolation %v", c.want, c.want.Isolation())
@@ -190,100 +227,95 @@ func TestClaudeChild(t *testing.T) {
 // A hang is killed at the timeout; a descendant holding stdout is killed
 // with the group, so the run doesn't wait on it; one that left the group
 // holding the pipe costs only the grace, and the run fails. Every child
-// here outsleeps the test: a run that waited for one would not return.
-//
-// The children are real, so the time is too. What a case gives up on is
-// short; next, set to 10 seconds, is the bound the run would meet next if
-// it didn't, so a run over in less met the short one. Ten seconds is far
-// over what starting two processes takes on a busy machine.
+// here outstays the test, and every bound but the one a case is about is
+// never: a run that waited for a child, or met another bound, would not
+// return. So nothing here is timed but that a bound isn't cut short.
 func TestClaudeBounds(t *testing.T) {
-	const next = 10 * time.Second
+	const short = 50 * time.Millisecond
 	env := testEnv(t)
-	if c := mustClaude(t, fakeAt(t, "claude", "ok"), env); c.timeout != 60*time.Second || c.grace != 2*time.Second {
-		t.Errorf("a run gets %v and a grace of %v", c.timeout, c.grace)
-	}
-	sleeper := func(p string) int {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join(filepath.Dir(p), "sleeper.pid"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		pid, err := strconv.Atoi(string(b))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return pid
+	if c, err := NewClaude(fakeAt(t, "claude", "ok"), env, ""); err != nil || c.timeout != 60*time.Second || c.grace != 2*time.Second {
+		t.Errorf("a run's bounds: %+v %v", c, err)
 	}
 	t.Run("hang", func(t *testing.T) {
-		p := fakeAt(t, "claude", "hang")
-		c := mustClaude(t, p, env)
-		c.timeout, c.grace = 500*time.Millisecond, next
+		c := mustClaude(t, fakeAt(t, "claude", "hang"), env)
+		c.timeout = short
 		start := time.Now()
-		if _, err := c.Classify(context.Background(), sample); CodeOf(err) != CodeTimeout {
+		if _, err := judge(t, context.Background(), c); CodeOf(err) != CodeTimeout {
 			t.Fatalf("%v", err)
 		}
-		// Once killed, no wait for it ran its grace out.
-		if d := time.Since(start); d < c.timeout || d >= c.timeout+next {
+		if d := time.Since(start); d < short {
 			t.Errorf("took %v", d)
 		}
 	})
-	// The caller's cancel and the caller's own deadline alike.
-	for _, why := range []error{context.Canceled, context.DeadlineExceeded} {
-		t.Run(why.Error(), func(t *testing.T) {
-			p := fakeAt(t, "claude", "hang")
-			ctx := &endedContext{Context: context.Background(), done: make(chan struct{}), why: why}
-			go func() {
-				// Ended once the child is running.
-				for {
-					if _, err := os.Stat(filepath.Join(filepath.Dir(p), "record.json")); err == nil {
-						break
-					}
-					time.Sleep(time.Millisecond)
+	// whenRunning runs f once p's child is, unless the test is over first.
+	whenRunning := func(t *testing.T, p string, f func()) {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for t.Context().Err() == nil {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(p), "record.json")); err == nil {
+					f()
+					return
 				}
-				close(ctx.done)
-			}()
-			if _, err := mustClaude(t, p, env).Classify(ctx, sample); CodeOf(err) != CodeCanceled {
-				t.Fatalf("%v", err)
+				time.Sleep(time.Millisecond)
 			}
 		})
+		t.Cleanup(wg.Wait)
 	}
+	t.Run("canceled", func(t *testing.T) {
+		p := fakeAt(t, "claude", "hang")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		whenRunning(t, p, cancel)
+		if _, err := judge(t, ctx, mustClaude(t, p, env)); CodeOf(err) != CodeCanceled {
+			t.Fatalf("%v", err)
+		}
+	})
+	// The caller's deadline is the caller's, not the run's timeout, whether
+	// the run hears of it by Done or could have read it off Deadline: here
+	// it is past well before the child is up, and Done waits for that.
+	t.Run("caller's deadline", func(t *testing.T) {
+		p := fakeAt(t, "claude", "hang")
+		ctx := &lateContext{Context: context.Background(), at: time.Now().Add(short), done: make(chan struct{})}
+		whenRunning(t, p, func() {
+			time.Sleep(time.Until(ctx.at.Add(short)))
+			close(ctx.done)
+		})
+		if _, err := judge(t, ctx, mustClaude(t, p, env)); CodeOf(err) != CodeCanceled {
+			t.Fatalf("%v", err)
+		}
+	})
+	// And the standard library's own, wherever in the run it falls.
+	t.Run("context.WithTimeout", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*short)
+		defer cancel()
+		if _, err := judge(t, ctx, mustClaude(t, fakeAt(t, "claude", "hang"), env)); CodeOf(err) != CodeCanceled {
+			t.Fatalf("%v", err)
+		}
+	})
 	t.Run("grandchild", func(t *testing.T) {
 		p := fakeAt(t, "claude", "grandchild")
-		c := mustClaude(t, p, env)
-		c.grace = next
-		start := time.Now()
-		_, err := c.Classify(context.Background(), sample)
-		d := time.Since(start)
-		pid := sleeper(p)
+		if _, err := judge(t, context.Background(), mustClaude(t, p, env)); err != nil {
+			t.Fatal(err)
+		}
 		// The run is over only once the group is gone, so there is nothing
 		// to wait for here.
-		if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
-			t.Errorf("the grandchild %d outlived the run: %v", pid, kerr)
-			syscall.Kill(pid, syscall.SIGKILL)
-		}
-		// A run that gave up on the pipe would fail, and one that gave up
-		// on the group would have taken the grace.
-		if err != nil || d >= next {
-			t.Errorf("%v after %v", err, d)
+		if sleeperAlive(t, p) {
+			t.Error("the grandchild outlived the run")
 		}
 	})
 	t.Run("escaped", func(t *testing.T) {
 		p := fakeAt(t, "claude", "escaped")
 		c := mustClaude(t, p, env)
-		c.timeout, c.grace = next, 50*time.Millisecond
+		c.grace = short
 		start := time.Now()
-		_, err := c.Classify(context.Background(), sample)
-		d := time.Since(start)
-		pid := sleeper(p)
-		defer syscall.Kill(pid, syscall.SIGKILL)
-		if CodeOf(err) != CodeOutput {
+		if _, err := judge(t, context.Background(), c); CodeOf(err) != CodeOutput {
 			t.Fatalf("%v", err)
 		}
-		if err := syscall.Kill(pid, 0); err != nil {
-			t.Errorf("the escaped child is gone, so nothing held the pipe: %v", err)
-		}
-		if d < c.grace || d >= next {
+		if d := time.Since(start); d < short {
 			t.Errorf("took %v", d)
+		}
+		if !sleeperAlive(t, p) {
+			t.Error("the escaped child is gone, so nothing held the pipe")
 		}
 	})
 	t.Run("no binary", func(t *testing.T) {
@@ -299,19 +331,22 @@ func TestClaudeBounds(t *testing.T) {
 	})
 }
 
-// endedContext ends when done closes, for the reason why says.
-type endedContext struct {
+// lateContext has a deadline, at, and says it has passed only once done
+// closes, as any context may.
+type lateContext struct {
 	context.Context
+	at   time.Time
 	done chan struct{}
-	why  error
 }
 
-func (c *endedContext) Done() <-chan struct{} { return c.done }
+func (c *lateContext) Deadline() (time.Time, bool) { return c.at, true }
 
-func (c *endedContext) Err() error {
+func (c *lateContext) Done() <-chan struct{} { return c.done }
+
+func (c *lateContext) Err() error {
 	select {
 	case <-c.done:
-		return c.why
+		return context.DeadlineExceeded
 	default:
 		return nil
 	}
@@ -325,6 +360,10 @@ func TestExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if x.timeout != 60*time.Second || x.grace != 2*time.Second {
+		t.Errorf("a run gets %v and a grace of %v", x.timeout, x.grace)
+	}
+	x.timeout, x.grace = never, never
 	a, err := x.Classify(context.Background(), sample)
 	if err != nil || a != (Answer{"person", "today"}) {
 		t.Fatalf("%+v %v", a, err)
@@ -339,17 +378,14 @@ func TestExec(t *testing.T) {
 			t.Errorf("%s: accepted", mode)
 		}
 	}
-	if x.timeout != 60*time.Second || x.grace != 2*time.Second {
-		t.Errorf("a run gets %v and a grace of %v", x.timeout, x.grace)
-	}
 	// As TestClaudeBounds' hang.
 	setMode(t, p, "hang")
-	x.timeout, x.grace = 500*time.Millisecond, 10*time.Second
+	x.timeout = 50 * time.Millisecond
 	start := time.Now()
-	if _, err := x.Classify(context.Background(), sample); CodeOf(err) != CodeTimeout {
+	if _, err := judge(t, context.Background(), x); CodeOf(err) != CodeTimeout {
 		t.Errorf("hang: %v", err)
 	}
-	if d := time.Since(start); d < x.timeout || d >= x.timeout+x.grace {
+	if d := time.Since(start); d < x.timeout {
 		t.Errorf("hang took %v", d)
 	}
 	for _, bad := range []string{"prog", "/no/such/prog", filepath.Dir(p), filepath.Dir(p) + "/../" + filepath.Base(filepath.Dir(p)) + "/prog"} {
@@ -711,10 +747,7 @@ func TestClaudeNotes(t *testing.T) {
 	notes := "Mail from schools is today.\nThe Weekly Widget is a newsletter I read: today."
 	p := fakeAt(t, "claude", "ok")
 	plain := mustClaude(t, p, env)
-	c, err := NewClaude(p, env, notes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := patientClaude(t, p, env, notes)
 	if plain.Prompt() != "claude/2" || !strings.HasPrefix(c.Prompt(), "claude/2-") || len(c.Prompt()) != len("claude/2-")+8 {
 		t.Errorf("prompts %q %q", plain.Prompt(), c.Prompt())
 	}
@@ -767,6 +800,7 @@ func TestExecNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	x.timeout, x.grace = never, never
 	if !strings.HasPrefix(x.Prompt(), "exec/2-") {
 		t.Errorf("prompt %q", x.Prompt())
 	}
