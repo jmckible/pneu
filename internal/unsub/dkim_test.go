@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/jmckible/pneu/internal/cputest"
 	"github.com/jmckible/pneu/internal/unsub/unsubtest"
 )
 
@@ -331,16 +332,15 @@ func TestHeaderDataSkipsOwnField(t *testing.T) {
 	}
 }
 
-// Header selection is linear and the work bounded: thousands of fields,
-// thousands of signatures and an oversized h= finish at once.
+// Header selection is linear and the work bounded: with thousands of
+// fields, hundreds of signatures and an oversized h=, the fields are
+// indexed once and a signature costs its own names, never a pass over
+// the fields. The steps are counted where selection reads the index, and
+// the whole (reading the header too) grows with the message (cputest).
 func TestDKIMHeaderCost(t *testing.T) {
 	k := newTestKeys(t)
 	signed := k.sign(t, newsletter, signOpts{algo: "ed25519-sha256", canon: "relaxed/relaxed",
 		headers: "from:list-unsubscribe:list-unsubscribe-post"})
-	var pad strings.Builder
-	for range 20000 {
-		pad.WriteString("X:1\r\n")
-	}
 	// Signatures that parse and then fail covers (Post not signed), each
 	// asking for a count of every field under the old code.
 	bad := "DKIM-Signature: v=1; a=ed25519-sha256; d=news.example; s=e1; h=from:list-unsubscribe; bh=" +
@@ -350,24 +350,52 @@ func TestDKIMHeaderCost(t *testing.T) {
 	// of every field.
 	_, rest, _ := strings.Cut(signed, "bh=")
 	bh, _, _ := strings.Cut(rest, ";")
-	huge := "DKIM-Signature: v=1; a=ed25519-sha256; c=relaxed/relaxed; d=news.example; s=e1; bh=" + bh +
-		"; b=QQ==; h=from:list-unsubscribe:list-unsubscribe-post" + strings.Repeat(":x", 10000) + "\r\n"
-	msg := strings.Repeat(bad, 600) + huge + pad.String() + signed
-	start := time.Now()
-	br := bufio.NewReader(strings.NewReader(msg))
-	h, err := ReadHeader(br)
-	if err != nil {
-		t.Fatal(err)
+	huge := func(names int) string {
+		return "DKIM-Signature: v=1; a=ed25519-sha256; c=relaxed/relaxed; d=news.example; s=e1; bh=" + bh +
+			"; b=QQ==; h=from:list-unsubscribe:list-unsubscribe-post" + strings.Repeat(":x", names) + "\r\n"
 	}
-	if d, err := k.verifier().Verify(context.Background(), h, br, need); err != nil || d != "news.example" {
-		t.Errorf("verify: %q %v", d, err)
-	}
-	if el := time.Since(start); el > 2*time.Second {
-		t.Errorf("took %v", el)
-	}
-	if _, err := parseSignature(huge[len("DKIM-Signature:") : len(huge)-2]); err == nil {
+	over := strings.TrimSuffix(strings.TrimPrefix(huge(10000), "DKIM-Signature:"), "\r\n")
+	if _, err := parseSignature(over); err == nil {
 		t.Error("h= past the cap parsed")
 	}
+	const sigs = 600
+	build := func(part int) string {
+		return strings.Repeat(bad, sigs/part) + huge(10000/part) + strings.Repeat("X:1\r\n", 20000/part) + signed
+	}
+	read := func(msg string) (*Header, *bufio.Reader) {
+		br := bufio.NewReader(strings.NewReader(msg))
+		h, err := ReadHeader(br)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, br
+	}
+
+	h, body := read(build(1))
+	indexes := map[*headerIndex]bool{}
+	got, err := k.verifier().verify(context.Background(), h, body, func(s signature, idx *headerIndex) bool {
+		indexes[idx] = true
+		return covers(s.headers, idx, need)
+	}, false)
+	if err != nil || len(got) != 1 || got[0].domain != "news.example" {
+		t.Errorf("verify: %+v %v", got, err)
+	}
+	steps := 0
+	for idx := range indexes {
+		steps += idx.steps
+	}
+	// covers reads the names signed and needed, for each bad signature and
+	// the good one; the good one's names are then selected.
+	if want := len(h.Fields) + sigs*(2+len(need)) + (3 + len(need)) + 3; steps != want {
+		t.Errorf("%d steps for %d fields and %d signatures, want %d", steps, len(h.Fields), sigs+2, want)
+	}
+
+	cputest.Linear(t, func(msg string) {
+		h, body := read(msg)
+		if d, err := k.verifier().Verify(context.Background(), h, body, need); err != nil || d != "news.example" {
+			t.Errorf("verify: %q %v", d, err)
+		}
+	}, build(16), build(1))
 }
 
 // A cancelled request stops verification, in the body hash too.

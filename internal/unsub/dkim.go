@@ -65,7 +65,7 @@ type signature struct {
 // MaxBody bytes) only when some signature could qualify. The work is
 // linear in the header and honors ctx.
 func (v *Verifier) Verify(ctx context.Context, h *Header, body io.Reader, need []string) (string, error) {
-	sigs, err := v.verify(ctx, h, body, func(s signature, idx headerIndex) bool { return covers(s.headers, idx, need) }, false)
+	sigs, err := v.verify(ctx, h, body, func(s signature, idx *headerIndex) bool { return covers(s.headers, idx, need) }, false)
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +97,7 @@ var ErrTemporary = errors.New("dkim: key lookup failed for now")
 // always (covers' rule). With none verified the error is ErrTemporary
 // when a key lookup failed for now, else a refusal.
 func (v *Verifier) VerifyEach(ctx context.Context, h *Header, body io.Reader, eligible func(Signature) bool) ([]Signature, error) {
-	sigs, err := v.verify(ctx, h, body, func(s signature, idx headerIndex) bool {
+	sigs, err := v.verify(ctx, h, body, func(s signature, idx *headerIndex) bool {
 		return covers(s.headers, idx, nil) && eligible(Signature{Domain: s.domain, Headers: s.headers})
 	}, true)
 	if err != nil {
@@ -110,10 +110,10 @@ func (v *Verifier) VerifyEach(ctx context.Context, h *Header, body io.Reader, el
 	return out, nil
 }
 
-func (v *Verifier) verify(ctx context.Context, h *Header, body io.Reader, eligible func(signature, headerIndex) bool, all bool) ([]signature, error) {
+func (v *Verifier) verify(ctx context.Context, h *Header, body io.Reader, eligible func(signature, *headerIndex) bool, all bool) ([]signature, error) {
 	idx := newHeaderIndex(h)
 	var sigs []signature
-	for _, i := range idx["dkim-signature"] {
+	for _, i := range idx.at["dkim-signature"] {
 		if len(sigs) == maxSignatures {
 			break
 		}
@@ -191,8 +191,9 @@ func isTemporary(err error) bool {
 // (466 of 491 in a 2026-09-29 sample of real mail), and the copy it would
 // guard against, one added after signing, is refused anyway: Choose offers
 // nothing unless each header occurs exactly once.
-func covers(signed []string, idx headerIndex, need []string) bool {
+func covers(signed []string, idx *headerIndex, need []string) bool {
 	count := map[string]int{}
+	idx.steps += len(signed) + len(need)
 	for _, n := range signed {
 		count[n]++
 	}
@@ -201,7 +202,7 @@ func covers(signed []string, idx headerIndex, need []string) bool {
 	}
 	for _, n := range need {
 		n = strings.ToLower(n)
-		if c := len(idx[n]); c == 0 || count[n] < c {
+		if c := len(idx.at[n]); c == 0 || count[n] < c {
 			return false
 		}
 	}
@@ -209,14 +210,18 @@ func covers(signed []string, idx headerIndex, need []string) bool {
 }
 
 // headerIndex maps each lowercased field name to its field indexes, in
-// header order.
-type headerIndex map[string][]int
+// header order. Selection reads fields only through it, and steps counts
+// the fields and names it has looked at, for the test of Verify's bound.
+type headerIndex struct {
+	at    map[string][]int
+	steps int
+}
 
-func newHeaderIndex(h *Header) headerIndex {
-	idx := headerIndex{}
+func newHeaderIndex(h *Header) *headerIndex {
+	idx := &headerIndex{at: map[string][]int{}, steps: len(h.Fields)}
 	for i, f := range h.Fields {
 		n := strings.ToLower(f.Name)
-		idx[n] = append(idx[n], i)
+		idx.at[n] = append(idx.at[n], i)
 	}
 	return idx
 }
@@ -464,20 +469,22 @@ func listHas(list, want string) bool {
 // trailing CRLF. The signature's own field never takes part in the h=
 // selection (RFC 6376 §3.7). One cursor per name walks idx upwards, so
 // the work is linear in h=.
-func headerData(h *Header, idx headerIndex, s signature) []byte {
-	next := map[string]int{} // per name: how many of idx[name] remain unused
+func headerData(h *Header, idx *headerIndex, s signature) []byte {
+	next := map[string]int{} // per name: how many of idx.at[name] remain unused
 	var b bytes.Buffer
 	for _, name := range s.headers {
+		idx.steps++
 		c, ok := next[name]
 		if !ok {
-			c = len(idx[name])
+			c = len(idx.at[name])
 		}
-		for c > 0 && idx[name][c-1] == s.field {
+		for c > 0 && idx.at[name][c-1] == s.field {
+			idx.steps++
 			c--
 		}
 		if c > 0 {
 			c--
-			b.Write(canonHeader(h.Fields[idx[name][c]].Raw, s.headerCanon))
+			b.Write(canonHeader(h.Fields[idx.at[name][c]].Raw, s.headerCanon))
 		}
 		next[name] = c
 	}
