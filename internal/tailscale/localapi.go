@@ -149,13 +149,15 @@ type Local struct {
 	path  string // SocketPath outside tests
 	owner int    // uid the socket must belong to: root outside tests
 	hc    *http.Client
+	// within bounds a call: context.WithTimeout outside tests.
+	within func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 // NewLocal is the LocalAPI client on the fixed socket.
 func NewLocal() *Local { return newLocal(SocketPath, 0) }
 
 func newLocal(path string, owner int) *Local {
-	l := &Local{path: path, owner: owner}
+	l := &Local{path: path, owner: owner, within: context.WithTimeout}
 	l.hc = &http.Client{
 		Transport: &http.Transport{
 			Proxy: nil,
@@ -246,7 +248,7 @@ func (l *Local) getMax(ctx context.Context, path string, v any, maxBody int) err
 // call GETs path within timeout and returns the body of a 200, at most
 // maxBody bytes.
 func (l *Local) call(ctx context.Context, timeout time.Duration, path string, maxBody int) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := l.within(ctx, timeout)
 	defer cancel()
 	// tailscaled refuses any other Host (DNS rebinding of its HTTP side).
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local-tailscaled.sock"+path, nil)

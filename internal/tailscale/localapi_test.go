@@ -58,6 +58,7 @@ func fakeTailscaled(t *testing.T, h http.HandlerFunc) string {
 
 func TestLocal(t *testing.T) {
 	var gotHost, gotSec string
+	stalled := make(chan struct{})
 	path := fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) {
 		gotHost, gotSec = r.Host, r.Header.Get("Sec-Tailscale")
 		if r.Host != "local-tailscaled.sock" {
@@ -79,7 +80,8 @@ func TestLocal(t *testing.T) {
 			case "100.64.0.9:1":
 				http.Error(w, "no match for IP:port", http.StatusNotFound)
 			case "100.64.0.10:1":
-				time.Sleep(3 * time.Second)
+				close(stalled)
+				<-r.Context().Done()
 			default:
 				t.Errorf("whois addr %q", r.URL.Query().Get("addr"))
 			}
@@ -115,9 +117,16 @@ func TestLocal(t *testing.T) {
 	if _, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.9:1")); !errors.Is(err, ErrNoMatch) {
 		t.Fatalf("unknown address: %v", err)
 	}
-	start := time.Now()
-	if _, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.10:1")); err == nil || time.Since(start) > CallTimeout+time.Second {
-		t.Fatalf("stalled whois: %v after %v", err, time.Since(start))
+	// A tailscaled that never answers is given up on at CallTimeout.
+	var bound time.Duration
+	l.within = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		bound = d
+		ctx, cancel := context.WithCancel(ctx)
+		go func() { <-stalled; cancel() }()
+		return ctx, cancel
+	}
+	if _, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.10:1")); !errors.Is(err, context.Canceled) || bound != CallTimeout {
+		t.Fatalf("stalled whois: %v, bounded at %v", err, bound)
 	}
 }
 
