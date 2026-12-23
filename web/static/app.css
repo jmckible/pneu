@@ -1931,21 +1931,6 @@ body[data-phone]:has(#bar .back) #accounts { position: static; margin: 0 12px 8p
 
 body[data-phone] main.thread { padding: 0 12px calc(var(--float) + var(--strip-h) + 33vh); margin: 0 auto; }
 body[data-phone] main.thread > h1 { margin: 8px 4px 12px; font-size: var(--t-title2); line-height: var(--lh-title2); font-weight: 700; color: var(--fg); }
-body[data-phone] main.thread > h1 > .attn {
-  float: none;
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  margin: 8px 0 0;
-  padding: 3px 10px;
-  font-size: var(--t-foot);
-  line-height: var(--lh-foot);
-  font-weight: 600;
-  color: var(--l2);
-  background: var(--fill);
-  border-radius: 999px;
-}
-body[data-phone] main.thread > h1 > .attn[data-level="now"] { color: var(--fg); }
 body[data-phone] main.thread[data-changed] > h1::before { float: none; display: block; margin: 0 0 4px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 400; color: var(--l2); }
 body[data-phone] main.thread > .day { justify-content: center; margin: 16px 0 8px; font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
 body[data-phone] main.thread > h1 + .day { margin-top: 4px; }

@@ -3000,10 +3000,12 @@
   }
 
   // attnMark shows the thread's attention at its title's end, quietly:
-  // "later · by you"; on the phone it draws the strip again too, whose
-  // mark and More sheet read the page.
+  // "later · by you". The phone draws no mark (docs/phone-native.md "The
+  // strip, for the thumb"): there it draws the strip again, whose own mark
+  // and More sheet read the page.
   function attnMark(root) {
     if (root && root === T.root) stripSync();
+    if (touch) return;
     var h1 = root && root.querySelector(':scope > h1');
     if (!h1 || !Pneu.attn) return;
     var m = h1.querySelector(':scope > .attn');

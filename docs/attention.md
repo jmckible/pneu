@@ -723,7 +723,8 @@ open or didn't meet the code, this is what was taken and why.
   reloads when you go back, as after any write.
 - **The thread's mark** is drawn by app.js from `data-attn` and
   `data-attn-by` at the title's right end, before `.here`, and follows a
-  refetch's patched attributes.
+  refetch's patched attributes. The desk's alone since 2026-12-23
+  (docs/phone-native.md "The strip, for the thumb").
 
 ### Review fixes (K1…)
 

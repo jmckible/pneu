@@ -302,9 +302,9 @@ What the stylesheets leave open:
   `aria-hidden`.
 - **A sender with no name** shows its address as the name on the phone,
   where the address isn't otherwise drawn.
-- **The level chip** under the subject is ink on `--fill` for now and
-  `--l2` on `--fill` otherwise. The sheet's Attention item is in the
-  accent.
+- **The level** isn't drawn under the subject (its chip came off,
+  2026-12-23; "The strip, for the thumb"). The sheet's Attention item is
+  in the accent.
 - **A star** is `--orange` where it marks a starred thread or message
   (the list's row, a message's header); a sheet's Unstar draws its star
   filled, in ink. Trash and Spam are `--red` in a sheet, ink on the
@@ -530,7 +530,10 @@ second from the left, was the one he reached for and missed.
   thread's level as its icon while the account is sorted. The sheet
   reads the page as it opens, and its Star does what its item said on
   the messages the page showed then. The level chip under the subject
-  stays.
+  came off on 2026-12-23: it did nothing, and Attention…'s icon and
+  the chooser say the level. Who decided it isn't drawn on the phone
+  (the chooser's words for it are in `.where`, hidden there). The desk
+  keeps its mark.
 
 Not built: a held press on Archive to star and archive at once; one
 sheet joining attention, unsubscribe and spam.
