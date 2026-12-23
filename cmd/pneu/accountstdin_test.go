@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -348,11 +349,11 @@ func consentWith(t *testing.T, line string) (error, string) {
 
 const callbackQuery = "state=abc&code=4%2F0Ad&scope=https%3A%2F%2Fmail.google.com%2F&authuser=0"
 
-// wantReplay fails unless lieer was asked once, for callbackQuery rebuilt
+// wantReplay fails unless lieer was asked once, for query rebuilt
 // from its allowlisted keys, with the Host the browser's redirect had.
-func (g *lieerGot) wantReplay(t *testing.T) {
+func (g *lieerGot) wantReplay(t *testing.T, query string) {
 	t.Helper()
-	q, _ := url.ParseQuery(callbackQuery)
+	q, _ := url.ParseQuery(query)
 	if uri, host := g.request(); g.requests() != 1 || uri != "/?"+q.Encode() || host != "localhost:8080" {
 		t.Errorf("lieer got %d requests, the last %q (Host %q)", g.requests(), uri, host)
 	}
@@ -366,7 +367,7 @@ func TestConsentReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	got.wantReplay(t)
+	got.wantReplay(t, callbackQuery)
 	if !strings.Contains(out, `"consent-url"`) {
 		t.Errorf("no consent URL event:\n%s", out)
 	}
@@ -394,37 +395,35 @@ func TestConsentReplayRefusals(t *testing.T) {
 }
 
 // A callback that came before the consent URL began to go out isn't this
-// consent's, even when the URL is out by the time it's looked at.
+// consent's, even when the URL is out by the time consent looks at it: the
+// line is read before gmi starts, and handed over once the URL is written.
 func TestConsentCallbackBeforeURL(t *testing.T) {
 	got := fakeLieer(t, fakeConsentGmi(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w := &goneAfter{keep: true}
-	o := &eventOut{w: w, c: ctx, cancel: cancel, callback: make(chan url.Values, 1)}
-	o.readCallback(bufio.NewReader(bytes.NewReader(remote.CallbackLine(callbackQuery)))) // whole, before gmi starts
+	gate := &urlGate{writing: make(chan struct{}), outcome: make(chan error, 1)}
+	gate.outcome <- nil
+	read := make(chan url.Values, 1)
+	o := &eventOut{w: gate, c: ctx, cancel: cancel, callback: read}
+	o.readCallback(bufio.NewReader(bytes.NewReader(remote.CallbackLine(callbackQuery))))
+	handed := make(chan url.Values, 1)
+	o.callback = handed
+	go func() {
+		select {
+		case <-gate.writing:
+		case <-ctx.Done():
+			return
+		}
+		o.mu.Lock() // the URL's write is over
+		o.mu.Unlock()
+		handed <- <-read
+	}()
 	if err := o.consent(t.TempDir(), "", nil, "auth", "-c", "x"); err == nil || !strings.Contains(err.Error(), "before the consent URL") {
-		t.Errorf("%v\n%s", err, w)
+		t.Errorf("err = %v", err)
 	}
 	if uri, _ := got.request(); uri != "" {
 		t.Errorf("relayed %q", uri)
 	}
-}
-
-// urlGate holds the consent URL's write: it closes writing when that write
-// begins, and the write returns what outcome gives it.
-type urlGate struct {
-	writing chan struct{}
-	outcome chan error
-}
-
-func (g *urlGate) Write(b []byte) (int, error) {
-	if bytes.Contains(b, []byte(`"consent-url"`)) {
-		close(g.writing)
-		if err := <-g.outcome; err != nil {
-			return 0, err
-		}
-	}
-	return len(b), nil
 }
 
 // A consent URL that is announced but queued behind another event's write
@@ -485,32 +484,87 @@ func waitURLQueued(t *testing.T) {
 	t.Fatal("the consent URL never came to wait for the output lock")
 }
 
+// urlGate holds the consent URL's write: it closes writing when that write
+// begins, and the write returns what outcome gives it.
+type urlGate struct {
+	writing chan struct{}
+	outcome chan error
+}
+
+func (g *urlGate) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte(`"consent-url"`)) {
+		close(g.writing)
+		if err := <-g.outcome; err != nil {
+			return 0, err
+		}
+	}
+	return len(b), nil
+}
+
+// lateDone is a context whose end a select can't see until something has
+// asked Err: of an end and another event both ready, the select took the
+// other, as it may. bound ends the wait of a consent that never asks.
+type lateDone struct {
+	context.Context
+	asked atomic.Bool
+	bound context.Context
+}
+
+func (c *lateDone) Done() <-chan struct{} {
+	if c.asked.Load() {
+		return c.Context.Done()
+	}
+	return c.bound.Done()
+}
+
+func (c *lateDone) Err() error {
+	c.asked.Store(true)
+	return c.Context.Err()
+}
+
 // A callback that comes while the consent URL's write is in flight waits
-// for its outcome, and is replayed only if the write succeeded.
+// for its outcome, and is replayed only if the write succeeded and the
+// client is still there.
 func TestConsentCallbackDuringURLWrite(t *testing.T) {
+	const laterQuery = "state=abc&code=later"
 	for _, c := range []struct {
-		name    string
+		name string
+		// again: a second callback (no client can send it) is handed over
+		// during the write. It's taken only once consent is done with the
+		// first, so by then a replay that didn't wait has reached lieer.
+		again   bool
 		outcome error
-		// lone: a failed write doesn't end the command's context as it does
-		// in emit, so nothing but its outcome holds the callback back.
-		lone bool
-		// gone: the client goes before the write ends.
-		gone bool
-		want string
+		// gone: the client goes before the write ends, and consent sees the
+		// write's success first (lateDone).
+		gone  bool
+		query string // replayed, once
+		want  string // the error, when nothing is
 	}{
-		{name: "written"},
-		{name: "failed", outcome: io.ErrClosedPipe, want: "the client went away"},
-		{name: "failed, by its outcome alone", outcome: io.ErrClosedPipe, lone: true, want: "the client went away"},
+		{name: "written", query: callbackQuery},
+		{name: "written, after a second callback", again: true, query: laterQuery},
+		// emit ends the command's context on a failed write; here it
+		// doesn't, so only the outcome holds the callback back.
+		{name: "failed", again: true, outcome: io.ErrClosedPipe, want: "the client went away"},
 		{name: "written, the client gone", gone: true, want: "the client went away"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := fakeLieer(t, fakeConsentGmi(t))
+			oldWait, oldContext := consentWait, consentContext
+			t.Cleanup(func() { consentWait, consentContext = oldWait, oldContext })
+			consentWait = 30 * time.Second // a callback that's lost fails the test, not the suite
+			if c.gone {
+				consentContext = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+					ctx, cancel := oldContext(ctx, d)
+					bound, stop := context.WithTimeout(context.Background(), d)
+					return &lateDone{Context: ctx, bound: bound}, func() { cancel(); stop() }
+				}
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			gate := &urlGate{writing: make(chan struct{}), outcome: make(chan error, 1)}
 			// Unbuffered: a send returns once consent has taken the callback.
 			o := &eventOut{w: gate, c: ctx, cancel: cancel, callback: make(chan url.Values)}
-			if c.lone {
+			if c.outcome != nil {
 				o.cancel = func() {}
 			}
 			ended := make(chan error, 1)
@@ -535,18 +589,17 @@ func TestConsentCallbackDuringURLWrite(t *testing.T) {
 				t.Fatalf("ended before the URL: %v", err)
 			}
 			o.readCallback(bufio.NewReader(bytes.NewReader(remote.CallbackLine(callbackQuery))))
-			// The callback is taken. A second one (no client can send it) is
-			// taken only once consent is done with the first, so by then a
-			// replay that didn't wait has reached lieer.
-			q, _ := url.ParseQuery(callbackQuery)
-			select {
-			case o.callback <- q:
-			case <-got.asked:
-			case err := <-ended:
-				ended <- err
-				t.Fatalf("ended with the URL's write in flight: %v", err)
-			case <-time.After(20 * time.Second): // consent can't end while the write holds emit
-				t.Fatal("consent stopped waiting with the URL's write in flight")
+			if c.again {
+				q, _ := url.ParseQuery(laterQuery)
+				select {
+				case o.callback <- q:
+				case <-got.asked:
+				case err := <-ended:
+					ended <- err
+					t.Fatalf("ended with the URL's write in flight: %v", err)
+				case <-time.After(20 * time.Second): // consent can't end while the write holds emit
+					t.Fatal("consent stopped waiting with the URL's write in flight")
+				}
 			}
 			if n := got.requests(); n != 0 {
 				t.Fatalf("replayed with the URL's write in flight")
@@ -559,7 +612,7 @@ func TestConsentCallbackDuringURLWrite(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got.wantReplay(t)
+				got.wantReplay(t, c.query)
 				return
 			}
 			if err == nil || err.Error() != c.want {

@@ -67,6 +67,10 @@ var (
 	heartbeat   = 15 * time.Second
 )
 
+// consentContext makes the context a consent waits under; a test decides
+// when its end is seen.
+var consentContext = context.WithTimeout
+
 // lieerCallback is where lieer's consent server listens on this machine:
 // run_local_server binds "localhost" with wsgiref's AF_INET server.
 var lieerCallback = "127.0.0.1:" + strconv.Itoa(gmi.AuthPort)
@@ -162,7 +166,7 @@ func (o *eventOut) consent(gmiDir, nmConfig string, env []string, args ...string
 	if err != nil {
 		return errors.New("gmi (lieer) not found on PATH")
 	}
-	ctx, cancel := context.WithTimeout(o.c, consentWait)
+	ctx, cancel := consentContext(o.c, consentWait)
 	defer cancel()
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = gmiDir
