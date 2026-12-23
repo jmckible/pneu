@@ -189,7 +189,9 @@ func TestAccountStdinClientGone(t *testing.T) {
 	os.Remove(filepath.Join(bin, "gmi"))
 	// lieer, and a descendant of it that ignores SIGINT (Z1).
 	kidFile := filepath.Join(home, "kid")
+	kin := newKin(t)
 	os.WriteFile(filepath.Join(bin, "gmi"), []byte(`#!/bin/sh
+`+kin.join()+`
 echo $$ >> '`+pids+`'
 sh -c 'trap "" INT; echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; exec sleep 60' '`+kidFile+`' &
 while [ ! -s '`+kidFile+`' ]; do sleep 0.01; done
@@ -221,13 +223,8 @@ while :; do sleep 0.05; done
 		if d := time.Since(start); d > 5*time.Second {
 			t.Errorf("%s: took %v", how, d)
 		}
-		b, _ := os.ReadFile(pids)
-		if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid == 0 || syscall.Kill(pid, 0) == nil {
-			t.Errorf("%s: lieer (pid %d) still running", how, pid)
-		}
-		b, _ = os.ReadFile(kidFile)
-		if kid, _ := strconv.Atoi(strings.TrimSpace(string(b))); kid == 0 || syscall.Kill(kid, 0) == nil {
-			t.Errorf("%s: lieer's descendant (pid %d) still running", how, kid)
+		if !ran(pids) || !ran(kidFile) || kin.alive() {
+			t.Errorf("%s: lieer ran %v, its descendant %v; still running %v", how, ran(pids), ran(kidFile), kin.alive())
 		}
 		os.Remove(kidFile)
 		release, err := gmi.Lock(gmi.DefaultLockPath(gmiDir), 100*time.Millisecond, nil)
@@ -237,6 +234,50 @@ while :; do sleep 0.05; done
 			release()
 		}
 	}
+}
+
+// kin is a stand-in and all it starts, which a test asks after without a
+// pid: by the time it asks, a pid may be another process's. Each holds a
+// FIFO open for writing, inherited from the first, and the kernel closes it
+// as the process dies.
+type kin struct {
+	t    *testing.T
+	fifo string
+}
+
+func newKin(t *testing.T) kin {
+	t.Helper()
+	k := kin{t, filepath.Join(t.TempDir(), "kin")}
+	if err := syscall.Mkfifo(k.fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// join is the shell line that makes a script, and what it then starts, kin.
+func (k kin) join() string { return "exec 9<>'" + k.fifo + "'" }
+
+// alive is whether any is, at this moment.
+func (k kin) alive() bool {
+	k.t.Helper()
+	fd, err := syscall.Open(k.fifo, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		k.t.Error(err)
+		return true
+	}
+	defer syscall.Close(fd)
+	// Nothing is ever written: EOF with no writer left, EAGAIN with one.
+	n, err := syscall.Read(fd, make([]byte, 1))
+	if err != nil && err != syscall.EAGAIN {
+		k.t.Error(err)
+	}
+	return n != 0 || err != nil
+}
+
+// ran is whether a stand-in wrote its pid to file: it did run.
+func ran(file string) bool {
+	b, _ := os.ReadFile(file)
+	return len(strings.TrimSpace(string(b))) > 0
 }
 
 // goneAfter takes writes until the consent URL's, then fails as a closed
@@ -656,7 +697,8 @@ func TestAccountStdinVerifyStalled(t *testing.T) {
 	if err := os.Remove(filepath.Join(bin, "gmi")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "gmi"), []byte("#!/bin/sh\necho $$ >> '"+pids+"'\nexec sleep 60\n"), 0o755); err != nil {
+	kin := newKin(t)
+	if err := os.WriteFile(filepath.Join(bin, "gmi"), []byte("#!/bin/sh\n"+kin.join()+"\necho $$ >> '"+pids+"'\nexec sleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	oldBeat, oldVerify := heartbeat, verifyWait
@@ -686,14 +728,11 @@ func TestAccountStdinVerifyStalled(t *testing.T) {
 		if !errors.As(err, new(reported)) || !strings.Contains(err.Error(), c.want) || time.Since(start) > 10*time.Second {
 			t.Errorf("%s: %v after %v\n%s", c.how, err, time.Since(start), fmt.Sprint(out.(fmt.Stringer)))
 		}
-		b, _ := os.ReadFile(pids)
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-		if pid == 0 {
+		if !ran(pids) {
 			t.Fatalf("%s: gmi never ran", c.how)
 		}
-		if syscall.Kill(pid, 0) == nil {
-			t.Errorf("%s: gmi pull -t (pid %d) still running", c.how, pid)
-			syscall.Kill(pid, syscall.SIGKILL)
+		if kin.alive() {
+			t.Errorf("%s: gmi pull -t still running", c.how)
 		}
 		release, err := gmi.Lock(gmi.DefaultLockPath(gmiDir), 100*time.Millisecond, nil)
 		if err != nil {
@@ -738,7 +777,9 @@ func TestGroupOutlivedByDescendant(t *testing.T) {
 	os.Remove(filepath.Join(bin, "gmi"))
 	// The leader exits on SIGINT; its background child ignores it (and a
 	// non-interactive sh starts it with SIGINT ignored anyway).
+	kin := newKin(t)
 	os.WriteFile(filepath.Join(bin, "gmi"), []byte(`#!/bin/sh
+`+kin.join()+`
 sh -c 'trap "" INT; echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; exec sleep 60' '`+kidFile+`' &
 trap 'exit 1' INT
 while :; do sleep 0.05; done
@@ -758,14 +799,12 @@ while :; do sleep 0.05; done
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		b, _ := os.ReadFile(kidFile)
-		kid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 		release, err := gmi.Lock(lockPath, 30*time.Second, nil)
 		if err != nil {
 			kidAlive <- true
 			return
 		}
-		kidAlive <- syscall.Kill(kid, 0) == nil
+		kidAlive <- kin.alive()
 		release()
 	}()
 	pr, pw := io.Pipe()
@@ -784,9 +823,7 @@ while :; do sleep 0.05; done
 	case <-time.After(10 * time.Second):
 		t.Fatal("the lock never came free")
 	}
-	b, _ := os.ReadFile(kidFile)
-	if kid, _ := strconv.Atoi(strings.TrimSpace(string(b))); kid == 0 || syscall.Kill(kid, 0) == nil {
-		t.Errorf("descendant %d still running", kid)
-		syscall.Kill(kid, syscall.SIGKILL)
+	if !ran(kidFile) || kin.alive() {
+		t.Errorf("the descendant ran %v; still running %v", ran(kidFile), kin.alive())
 	}
 }

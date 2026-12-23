@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/config"
@@ -24,6 +25,7 @@ import (
 	"github.com/jmckible/pneu/internal/link/linktest"
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/tailscale"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -283,30 +285,26 @@ func await(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// inPairLock matches the stack of a goroutine asleep between two tries at
-// pair.lock: it found the lock held.
-const inPairLock = `^time\.Sleep\(.*\n.*\n\S*/internal/link\.PairLock\(`
-
-// parked reports whether some goroutine is blocked in state (as a stack
-// dump names it) with a stack, from its innermost frame, matching re.
-func parked(state, re string) bool {
+// parked counts the goroutines blocked in state (as a stack dump names it)
+// with a stack, from its innermost frame, matching re.
+func parked(state, re string) int {
 	buf := make([]byte, 1<<20)
 	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
+		size := runtime.Stack(buf, true)
+		if size < len(buf) {
+			buf = buf[:size]
 			break
 		}
 		buf = make([]byte, 2*len(buf))
 	}
-	frames := regexp.MustCompile(re)
+	n, frames := 0, regexp.MustCompile(re)
 	for g := range strings.SplitSeq(string(buf), "\n\n") {
 		head, stack, _ := strings.Cut(g, "\n")
 		if strings.Contains(head, "["+state) && frames.MatchString(stack) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // connectedTo counts this process's open sockets connected to port on
@@ -315,13 +313,15 @@ func connectedTo(t *testing.T, port int) int {
 	t.Helper()
 	fds, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return -1
 	}
 	n := 0
 	for _, e := range fds {
 		fd, err := strconv.Atoi(e.Name())
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
+			return -1
 		}
 		// Anything but a connected socket is an error.
 		if sa, err := syscall.Getpeername(fd); err == nil {
@@ -361,7 +361,7 @@ func TestClientUnpairRunning(t *testing.T) {
 		}
 	}))
 	const run = `^\S*/internal/link\.\(\*Link\)\.run\(`
-	if parked("chan receive", run) {
+	if parked("chan receive", run) != 0 {
 		t.Fatal("another link's loop is parked already")
 	}
 	lk := link.New(linktest.NewAPI(), creds, u.Port)
@@ -393,7 +393,12 @@ func TestClientUnpairRunning(t *testing.T) {
 	}
 	ctl.Close()
 
-	ctl, err = control.Listen(e.socket, control.Handler{Client: true, Unlink: func() error { lk.Unpair(); return nil }})
+	open := -1 // connections to the server when Unpair returned, before the ack
+	ctl, err = control.Listen(e.socket, control.Handler{Client: true, Unlink: func() error {
+		lk.Unpair()
+		open = connectedTo(t, u.Port)
+		return nil
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,8 +412,9 @@ func TestClientUnpairRunning(t *testing.T) {
 	}
 	// The ack came after the connections closed, so the stream has nothing
 	// left to run on; its reader has only to notice.
-	if n := connectedTo(t, u.Port); n != 0 {
-		t.Fatalf("%d connections to the server still open after the ack", n)
+	ctl.Close() // the handler's done
+	if open != 0 {
+		t.Fatalf("%d connections to the server still open at the ack", open)
 	}
 	select {
 	case err := <-cut:
@@ -425,7 +431,7 @@ func TestClientUnpairRunning(t *testing.T) {
 	// Asked for on demand, the loop finds itself unlinked and waits only for
 	// Close: the one bare channel receive in run, past which it dials nothing.
 	lk.Retry()
-	await(t, "the link's loop to stop attempting", func() bool { return parked("chan receive", run) })
+	await(t, "the link's loop to stop attempting", func() bool { return parked("chan receive", run) == 1 })
 	if u.Conns.Load() != conns {
 		t.Fatalf("reconnected after unlink: %d -> %d", conns, u.Conns.Load())
 	}
@@ -540,42 +546,51 @@ func TestUnpairTransaction(t *testing.T) {
 	auth := web.NewAuth("pneu.localhost:7317", strings.Repeat("ab", 32))
 	sockBase, _ := os.MkdirTemp("", "pneutx")
 	defer os.RemoveAll(sockBase)
-	started := make(chan error, 1)
-	var asked time.Time
-	e.beforeDelete = func() {
-		asked = time.Now()
-		go func() {
-			c, err := startClient(cfg, e.credDir, filepath.Join(sockBase, "pneu", "control"), nil, linktest.NewAPI(), auth, "")
-			if c != nil {
-				c.close()
+	testmem.Bubble(t, func(t *testing.T) {
+		started := make(chan error, 1)
+		refused := func(when string) {
+			triesAtPairLock()
+			if len(started) > 0 {
+				err := <-started
+				t.Errorf("a daemon started inside the unpair transaction, %s: %v", when, err)
+				started <- err
 			}
-			started <- err
-		}()
-		await(t, "the daemon to wait for pair.lock", func() bool {
-			return len(started) > 0 || parked("sleep", inPairLock)
-		})
-		if len(started) > 0 {
-			err := <-started
-			t.Errorf("a daemon started inside the unpair transaction: %v", err)
-			started <- err
 		}
-	}
-	if err := e.unpair(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-started:
-		if err == nil || !strings.Contains(err.Error(), "pneu client pair") {
+		e.beforeDelete = func() {
+			go func() {
+				c, err := startClient(cfg, e.credDir, filepath.Join(sockBase, "pneu", "control"), nil, linktest.NewAPI(), auth, "")
+				if c != nil {
+					c.close()
+				}
+				started <- err
+			}()
+			refused("before the deletion")
+		}
+		e.midDelete = func() { refused("in the middle of it") }
+		if err := e.unpair(); err != nil {
+			t.Fatal(err)
+		}
+		released := time.Now()
+		if err := <-started; err == nil || !strings.Contains(err.Error(), "pneu client pair") {
 			t.Fatalf("the restarted daemon: %v", err)
 		}
-	case <-time.After(2 * link.PairWait):
-		t.Fatal("the restarted daemon never got past the transaction")
-	}
-	// In by a try soon after the release, not by the last one, which comes
-	// at PairWait's end whatever the tries before it did.
-	if d := time.Since(asked); d >= link.PairWait {
-		t.Errorf("the restarted daemon got in after %v", d)
-	}
+		if d := time.Since(released); d >= pairTry {
+			t.Errorf("the restarted daemon got in %v after the transaction, not at its next try", d)
+		}
+	})
+}
+
+// pairTry is the time between two tries at pair.lock (link.PairLock).
+const pairTry = 20 * time.Millisecond
+
+// triesAtPairLock lets whoever waits for pair.lock in a bubble try for a
+// second, and returns between two of its tries, far from the last one,
+// which link.PairWait's end allows whatever the others did. The bubble's
+// clock stands still beside a process or a socket, so what else a pairing
+// does takes no time on it, however long it really takes.
+func triesAtPairLock() {
+	time.Sleep(time.Second + pairTry/4) // twice over, still between two
+	synctest.Wait()
 }
 
 // pair runs inside the pairing transaction (F2): while another holds
@@ -588,31 +603,26 @@ func TestPairTakesPairLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	asked := time.Now()
-	go func() { done <- e.pair("server", "") }()
-	await(t, "pair to wait for pair.lock", func() bool {
-		return len(done) > 0 || parked("sleep", inPairLock)
-	})
-	if len(done) > 0 {
-		t.Fatalf("pair ran while pair.lock was held: %v", <-done)
-	}
-	if link.Paired(e.credDir) {
-		t.Fatal("pair wrote its pin while pair.lock was held")
-	}
-	held.Close()
-	select {
-	case err := <-done:
-		if err != nil {
+	defer held.Close()
+	testmem.Bubble(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		go func() { done <- e.pair("server", "") }()
+		triesAtPairLock()
+		if len(done) > 0 {
+			t.Fatalf("pair ran while pair.lock was held: %v", <-done)
+		}
+		if link.Paired(e.credDir) {
+			t.Error("pair wrote its pin while pair.lock was held")
+		}
+		held.Close()
+		released := time.Now()
+		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * link.PairWait):
-		t.Fatal("pair never finished after the lock was released")
-	}
-	// As in TestUnpairTransaction.
-	if d := time.Since(asked); d >= link.PairWait {
-		t.Errorf("pair got in after %v", d)
-	}
+		if d := time.Since(released); d >= pairTry {
+			t.Errorf("pair got in %v after the release, not at its next try", d)
+		}
+	})
 	if !link.Paired(e.credDir) {
 		t.Error("pair didn't commit")
 	}

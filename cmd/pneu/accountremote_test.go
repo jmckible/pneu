@@ -738,6 +738,7 @@ type authSession struct {
 	r            *testRemote
 	dir          string
 	gates, saids *os.File
+	ssh          *os.Process // the stand-in, by a handle no other process can come by
 	done         chan struct{}
 	err          error // once done
 }
@@ -761,9 +762,10 @@ func startAuth(t *testing.T, body string) *authSession {
 	s := &authSession{t: t, dir: dir, gates: fifo("gate"), saids: fifo("said"), done: make(chan struct{})}
 	script := `#!/bin/sh
 d='` + dir + `'
-echo $$ > "$d/pid"
 gate() { read -r _ < "$d/gate"; }
 say() { echo "$1" > "$d/said"; }
+say $$
+gate
 got=""
 for a in "$@"; do got="$got|$a"; done
 got="${got#|}"
@@ -784,12 +786,28 @@ IFS= read -r req
 			return
 		}
 		// A failed test's stand-in is still held: end it.
-		b, _ := os.ReadFile(filepath.Join(dir, "pid"))
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			syscall.Kill(pid, syscall.SIGKILL)
+		if s.ssh != nil {
+			s.ssh.Kill()
 		}
 		<-s.done
 	})
+	// Its pid is its own for as long as it waits at this gate, and a handle
+	// (a pidfd) taken meanwhile is its own for good.
+	s.saids.SetReadDeadline(time.Now().Add(hangs))
+	var said []byte
+	for b := make([]byte, 1); !bytes.HasSuffix(said, []byte("\n")); said = append(said, b[0]) {
+		if _, err := s.saids.Read(b); err != nil {
+			t.Fatalf("waiting for ssh to say its pid: %q, %v", said, err)
+		}
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(said)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ssh, err = os.FindProcess(pid); err != nil {
+		t.Fatal(err)
+	}
+	s.release()
 	return s
 }
 

@@ -136,13 +136,14 @@ func newPushTest(t *testing.T, accounts ...string) *pushTest {
 	return pt
 }
 
-// redirect plays Google sending the browser to the callback port.
+// redirect plays Google sending the browser to the callback port. It has no
+// time limit of its own: the consent's end closes the port, and that ends it.
 func redirect(port int, query string) (int, string) {
 	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/?"+query, nil)
 	req.Host = "localhost:" + strconv.Itoa(port)
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
 	req.Header.Set("Sec-Fetch-Dest", "document")
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, err.Error()
 	}

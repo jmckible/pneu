@@ -51,25 +51,47 @@ func (pt *pushTest) noSecrets(text string) {
 	}
 }
 
-// pushLockHeld is whether push.lock is held elsewhere now: Lock tries once
-// before it looks at its context. A Lock that stopped doing so would call
-// every lock held, so one nobody holds is asked about first.
+// pushLockHeld is whether push.lock is held elsewhere now.
 func (pt *pushTest) pushLockHeld() bool {
 	pt.t.Helper()
+	return lockHeld(pt.t, pt.e.store)
+}
+
+// lockHeld is whether s's lock is held now: Lock tries once before it looks
+// at its context.
+func lockHeld(t *testing.T, s state.Store) bool {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	held := func(s state.Store) bool {
-		l, err := s.Lock(ctx)
-		if err != nil {
-			return true
+	l, err := s.Lock(ctx)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("asking after push.lock: %v", err)
 		}
-		l.Unlock()
-		return false
+		return true
 	}
-	if held(state.Store{Dir: filepath.Join(pt.t.TempDir(), "push")}) {
-		pt.t.Error("a lock nobody holds can't be told from one held")
+	l.Unlock()
+	return false
+}
+
+// A Lock that looked at its context first would have lockHeld call every
+// lock held, and the tests that ask it see nothing.
+func TestLockHeld(t *testing.T) {
+	s := state.Store{Dir: filepath.Join(t.TempDir(), "push")}
+	if lockHeld(t, s) {
+		t.Error("held, with no holder")
 	}
-	return held(pt.e.store)
+	l, err := s.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lockHeld(t, s) {
+		t.Error("not held, with a holder")
+	}
+	l.Unlock()
+	if lockHeld(t, s) {
+		t.Error("held once let go")
+	}
 }
 
 func (pt *pushTest) contacts() state.ContactsSnapshot {
