@@ -191,8 +191,17 @@ func TestClaudeChild(t *testing.T) {
 // with the group, so the run doesn't wait on it; one that left the group
 // holding the pipe costs only the grace, and the run fails. Every child
 // here outsleeps the test: a run that waited for one would not return.
+//
+// The children are real, so the time is too. What a case gives up on is
+// short; next, set to 10 seconds, is the bound the run would meet next if
+// it didn't, so a run over in less met the short one. Ten seconds is far
+// over what starting two processes takes on a busy machine.
 func TestClaudeBounds(t *testing.T) {
+	const next = 10 * time.Second
 	env := testEnv(t)
+	if c := mustClaude(t, fakeAt(t, "claude", "ok"), env); c.timeout != 60*time.Second || c.grace != 2*time.Second {
+		t.Errorf("a run gets %v and a grace of %v", c.timeout, c.grace)
+	}
 	sleeper := func(p string) int {
 		t.Helper()
 		b, err := os.ReadFile(filepath.Join(filepath.Dir(p), "sleeper.pid"))
@@ -208,53 +217,63 @@ func TestClaudeBounds(t *testing.T) {
 	t.Run("hang", func(t *testing.T) {
 		p := fakeAt(t, "claude", "hang")
 		c := mustClaude(t, p, env)
-		c.timeout = 500 * time.Millisecond
+		c.timeout, c.grace = 500*time.Millisecond, next
+		start := time.Now()
 		if _, err := c.Classify(context.Background(), sample); CodeOf(err) != CodeTimeout {
 			t.Fatalf("%v", err)
 		}
-	})
-	t.Run("canceled", func(t *testing.T) {
-		p := fakeAt(t, "claude", "hang")
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go func() {
-			// Canceled once the child is running.
-			for ctx.Err() == nil {
-				if _, err := os.Stat(filepath.Join(filepath.Dir(p), "record.json")); err == nil {
-					cancel()
-				}
-				time.Sleep(time.Millisecond)
-			}
-		}()
-		if _, err := mustClaude(t, p, env).Classify(ctx, sample); CodeOf(err) != CodeCanceled {
-			t.Fatalf("%v", err)
+		// Once killed, no wait for it ran its grace out.
+		if d := time.Since(start); d < c.timeout || d >= c.timeout+next {
+			t.Errorf("took %v", d)
 		}
 	})
+	// The caller's cancel and the caller's own deadline alike.
+	for _, why := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(why.Error(), func(t *testing.T) {
+			p := fakeAt(t, "claude", "hang")
+			ctx := &endedContext{Context: context.Background(), done: make(chan struct{}), why: why}
+			go func() {
+				// Ended once the child is running.
+				for {
+					if _, err := os.Stat(filepath.Join(filepath.Dir(p), "record.json")); err == nil {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
+				close(ctx.done)
+			}()
+			if _, err := mustClaude(t, p, env).Classify(ctx, sample); CodeOf(err) != CodeCanceled {
+				t.Fatalf("%v", err)
+			}
+		})
+	}
 	t.Run("grandchild", func(t *testing.T) {
 		p := fakeAt(t, "claude", "grandchild")
 		c := mustClaude(t, p, env)
-		// A run that had to give up on the pipe would fail: a clean answer
-		// is the proof that the grandchild was killed, not waited for.
-		c.grace = time.Minute
-		if _, err := c.Classify(context.Background(), sample); err != nil {
-			t.Fatal(err)
-		}
+		c.grace = next
+		start := time.Now()
+		_, err := c.Classify(context.Background(), sample)
+		d := time.Since(start)
 		pid := sleeper(p)
-		for end := time.Now().Add(20 * time.Second); syscall.Kill(pid, 0) == nil && time.Now().Before(end); {
-			time.Sleep(time.Millisecond)
+		// The run is over only once the group is gone, so there is nothing
+		// to wait for here.
+		if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
+			t.Errorf("the grandchild %d outlived the run: %v", pid, kerr)
+			syscall.Kill(pid, syscall.SIGKILL)
 		}
-		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Errorf("the grandchild %d outlived the run: %v", pid, err)
+		// A run that gave up on the pipe would fail, and one that gave up
+		// on the group would have taken the grace.
+		if err != nil || d >= next {
+			t.Errorf("%v after %v", err, d)
 		}
 	})
 	t.Run("escaped", func(t *testing.T) {
 		p := fakeAt(t, "claude", "escaped")
 		c := mustClaude(t, p, env)
-		if c.grace != grace {
-			t.Fatalf("grace %v", c.grace)
-		}
-		c.grace = 50 * time.Millisecond
+		c.timeout, c.grace = next, 50*time.Millisecond
+		start := time.Now()
 		_, err := c.Classify(context.Background(), sample)
+		d := time.Since(start)
 		pid := sleeper(p)
 		defer syscall.Kill(pid, syscall.SIGKILL)
 		if CodeOf(err) != CodeOutput {
@@ -262,6 +281,9 @@ func TestClaudeBounds(t *testing.T) {
 		}
 		if err := syscall.Kill(pid, 0); err != nil {
 			t.Errorf("the escaped child is gone, so nothing held the pipe: %v", err)
+		}
+		if d < c.grace || d >= next {
+			t.Errorf("took %v", d)
 		}
 	})
 	t.Run("no binary", func(t *testing.T) {
@@ -275,6 +297,24 @@ func TestClaudeBounds(t *testing.T) {
 			t.Fatalf("%v", err)
 		}
 	})
+}
+
+// endedContext ends when done closes, for the reason why says.
+type endedContext struct {
+	context.Context
+	done chan struct{}
+	why  error
+}
+
+func (c *endedContext) Done() <-chan struct{} { return c.done }
+
+func (c *endedContext) Err() error {
+	select {
+	case <-c.done:
+		return c.why
+	default:
+		return nil
+	}
 }
 
 func TestExec(t *testing.T) {
@@ -293,14 +333,24 @@ func TestExec(t *testing.T) {
 	if len(r.Args) != 0 || len(r.Env) != 4 || r.Stdin != string(sample.Encode()) {
 		t.Errorf("%+v", r)
 	}
-	for _, mode := range []string{"exec-trailing", "exec-now", "ok", "exit", "hang"} {
+	for _, mode := range []string{"exec-trailing", "exec-now", "ok", "exit"} {
 		setMode(t, p, mode)
-		if mode == "hang" {
-			x.timeout = 500 * time.Millisecond
-		}
 		if _, err := x.Classify(context.Background(), sample); err == nil {
 			t.Errorf("%s: accepted", mode)
 		}
+	}
+	if x.timeout != 60*time.Second || x.grace != 2*time.Second {
+		t.Errorf("a run gets %v and a grace of %v", x.timeout, x.grace)
+	}
+	// As TestClaudeBounds' hang.
+	setMode(t, p, "hang")
+	x.timeout, x.grace = 500*time.Millisecond, 10*time.Second
+	start := time.Now()
+	if _, err := x.Classify(context.Background(), sample); CodeOf(err) != CodeTimeout {
+		t.Errorf("hang: %v", err)
+	}
+	if d := time.Since(start); d < x.timeout || d >= x.timeout+x.grace {
+		t.Errorf("hang took %v", d)
 	}
 	for _, bad := range []string{"prog", "/no/such/prog", filepath.Dir(p), filepath.Dir(p) + "/../" + filepath.Base(filepath.Dir(p)) + "/prog"} {
 		if _, err := NewExec(bad, env, ""); err == nil {

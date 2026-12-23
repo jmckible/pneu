@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/attention/model"
@@ -402,14 +404,23 @@ func TestArrivalQuietNoWait(t *testing.T) {
 	f := newFixture(t)
 	e := f.engine(Options{})
 	a := e.accts["personal"]
+	// Held throughout: only a Quiet that takes the mutex outright, which no
+	// clock can end, is let go, by a real 20 seconds.
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	done := make(chan struct{})
-	go func() { e.Quiet("personal", []string{"n1@x"}); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("Quiet waited on the store's mutex")
+	var stuck atomic.Bool
+	letGo := time.AfterFunc(20*time.Second, func() { stuck.Store(true); a.mu.Unlock() })
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		e.Quiet("personal", []string{"n1@x"})
+		if d := time.Since(start); d != 0 {
+			t.Errorf("Quiet waited %v on the bubble's clock", d)
+		}
+	})
+	if letGo.Stop() {
+		a.mu.Unlock()
+	}
+	if stuck.Load() {
+		t.Error("Quiet waited on the store's mutex")
 	}
 }
 

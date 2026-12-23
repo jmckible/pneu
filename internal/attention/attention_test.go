@@ -1053,15 +1053,23 @@ func TestSnapshotAndHealth(t *testing.T) {
 		hear := func(want bool) {
 			t.Helper()
 			synctest.Wait() // OnHealth has a goroutine of its own
-			select {
-			case a := <-heard:
-				if !want || a != "personal" {
-					t.Fatalf("OnHealth(%s), want none", a)
-				}
-			default:
-				if want {
+			if want {
+				select {
+				case a := <-heard:
+					if a != "personal" {
+						t.Fatalf("OnHealth(%s)", a)
+					}
+				default:
 					t.Fatal("no OnHealth")
 				}
+			}
+			// And no other, now or from a timer.
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			select {
+			case a := <-heard:
+				t.Fatalf("OnHealth(%s), want none", a)
+			default:
 			}
 		}
 		// The health New finds is where the account starts, not a change:
