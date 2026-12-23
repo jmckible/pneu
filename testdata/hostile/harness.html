@@ -1239,27 +1239,26 @@ body { margin: 0; font: 13px monospace; }
       if (!dest || dest.textContent !== 'https://login.evil.example') fails.push('destination ' + (dest && dest.textContent));
       const holder = article.querySelector('.body');
       // The app realm's 250ms timers (the mark's re-validation), counted:
-      // pending, and ticks, those that have run to their end.
-      let ticks = 0;
+      // set, run to their end, and pending.
+      const timers = { set: 0, ran: 0 };
       const pending = new Map(), realSet = W.setTimeout, realClear = W.clearTimeout;
       W.setTimeout = function (f, ms, ...rest) {
-        const id = realSet.call(W, function () { pending.delete(id); try { return f.apply(this, arguments); } finally { if (ms === 250) ticks++; } }, ms, ...rest);
-        if (ms === 250) pending.set(id, true);
+        const id = realSet.call(W, function () { pending.delete(id); try { return f.apply(this, arguments); } finally { if (ms === 250) timers.ran++; } }, ms, ...rest);
+        if (ms === 250) { timers.set++; pending.set(id, true); }
         return id;
       };
       W.clearTimeout = function (id) { pending.delete(id); return realClear.call(W, id); };
-      // The mark's ResizeObserver is the harness's to deliver. Its first
-      // delivery comes with the next rendering step, which on a loaded
-      // machine is after the link below has moved: the mark is then redrawn
-      // over the link where it now is, rightly, and never hides. And a
-      // delivery hides the mark of a removed link before its timer does.
-      // So it is delivered here, once, and what hides the mark below is
-      // the timer alone.
+      // The mark's own ResizeObserver, its deliveries counted: the engine's
+      // first comes with a rendering step, which on a loaded machine is
+      // after the link below has moved, and the mark is then redrawn over
+      // the link where it now is, rightly, and never hides. So no link
+      // moves until that one has come.
       const RealRO = W.ResizeObserver, observers = [];
-      W.ResizeObserver = function (cb) {
-        const ro = { cb, seen: [], observe(el) { this.seen.push(el); }, unobserve() {}, disconnect() { this.seen.length = 0; } };
-        observers.push(ro);
-        return ro;
+      let delivered = 0;
+      W.ResizeObserver = class extends RealRO {
+        constructor(cb) { super(function () { try { return cb.apply(this, arguments); } finally { delivered++; } }); this.seen = []; observers.push(this); }
+        observe(el, ...rest) { this.seen.push(el); return super.observe(el, ...rest); }
+        disconnect() { this.seen.length = 0; return super.disconnect(); }
       };
       let m;
       try { m = A.mark(holder, frame, g.action.guess.anchor, g.action.guess); } finally { W.ResizeObserver = RealRO; }
@@ -1268,9 +1267,10 @@ body { margin: 0; font: 13px monospace; }
       article.classList.add('selected');
       m.sync();
       if (pending.size !== 1 || !m.timing()) fails.push('no re-validation timer on the cursor message: ' + pending.size);
-      for (const ro of observers) ro.cb([], ro);
-      if (pending.size !== 1) fails.push('a resize of the frame left ' + pending.size + ' timers');
       await frames(1);
+      // No rendering step runs on virtual time, so there none is delivered.
+      if (!virtual) await until(fails, 'first delivery of the mark\'s ResizeObserver', () => delivered > 0);
+      if (pending.size !== 1) fails.push('a resize of the frame left ' + pending.size + ' timers');
       if (m.el.ownerDocument !== D || !holder.contains(m.el)) fails.push('the mark is not in the app document');
       const fr = frame.getBoundingClientRect();
       const clip = { left: fr.left + frame.clientLeft, top: fr.top + frame.clientTop, right: fr.left + frame.clientLeft + frame.clientWidth, bottom: fr.top + frame.clientTop + frame.clientHeight };
@@ -1286,33 +1286,36 @@ body { margin: 0; font: 13px monospace; }
       // shows, it hides when the link moves with nothing to follow, stops
       // showing, or goes; the next update (a resize) shows it again.
       const link = g.action.guess.anchor;
-      // The timer set before a change, run to its end after it: one tick
-      // from here, and no second timer beside it.
-      const revalidated = async (how) => {
-        const from = ticks;
+      // The one timer pending as act changes something, run to its end
+      // after it, and in the whole window no other set, run or pending.
+      const revalidated = async (how, act) => {
+        const { set, ran } = timers;
         if (pending.size !== 1) fails.push(how + ': ' + pending.size + ' timers to re-validate');
-        if (await watch(fails, 're-validation (' + how + ')', () => ticks > from, 400) && ticks !== from + 1) fails.push(how + ': re-validated ' + (ticks - from) + ' times at once');
+        await watch(fails, 're-validation (' + how + ')', () => timers.ran > ran, 400, act);
+        if (timers.set !== set || timers.ran !== ran + 1 || pending.size) {
+          fails.push(how + ': ' + (timers.set - set) + ' timers set after it, ' + (timers.ran - ran) + ' run, ' + pending.size + ' pending');
+        }
       };
-      // A link that stands keeps its mark, and the timer goes on.
-      const stood = ticks;
-      await watch(fails, 're-validation (standing)', () => ticks > stood, 400);
-      if (m.el.hidden || pending.size !== 1 || !m.timing()) fails.push('re-validated, a link that stands is ' + (m.el.hidden ? 'hidden' : 'shown') + ' with ' + pending.size + ' timers');
+      // A link that stands keeps its mark, and the timer goes on, one at a
+      // time.
+      const stood = Object.assign({}, timers);
+      await watch(fails, 're-validation (standing)', () => timers.ran > stood.ran, 400);
+      if (m.el.hidden || pending.size !== 1 || !m.timing() || timers.set - stood.set !== timers.ran - stood.ran) {
+        fails.push('re-validated, a link that stands is ' + (m.el.hidden ? 'hidden' : 'shown') + ' with ' + pending.size + ' timers, ' + (timers.set - stood.set) + ' set and ' + (timers.ran - stood.ran) + ' run');
+      }
       for (const [how, change, undo] of [
         ['moved', () => { link.style.marginLeft = '40px'; }, () => { link.style.marginLeft = ''; }],
         ['hidden', () => { link.style.visibility = 'hidden'; }, () => { link.style.visibility = ''; }],
       ]) {
-        change();
-        await revalidated(how);
+        await revalidated(how, change);
         if (!m.el.hidden) fails.push('the mark stayed on a ' + how + ' link');
         undo();
         m.update();
         if (m.el.hidden) fails.push('the mark did not come back after ' + how);
       }
       // A hidden mark schedules nothing.
-      link.style.marginLeft = '40px';
-      await revalidated('hidden');
-      if (!m.el.hidden) fails.push('the mark stayed on a moved link');
-      await sleep(400);
+      await revalidated('moved again', () => { link.style.marginLeft = '40px'; });
+      if (!m.el.hidden) fails.push('the mark stayed on a link moved again');
       if (pending.size || m.timing()) fails.push('a hidden mark kept its timer');
       link.style.marginLeft = '';
       m.update();
@@ -1327,22 +1330,25 @@ body { margin: 0; font: 13px monospace; }
       m.sync();
       if (m.el.hidden || pending.size !== 1) fails.push('sync did not re-validate and restart on the cursor: ' + pending.size);
       // Off the cursor with no sync, the timer stops by itself.
-      article.classList.remove('selected');
-      await watch(fails, 'last tick off the cursor', () => !pending.size, 400);
+      await revalidated('off the cursor', () => { article.classList.remove('selected'); });
       if (pending.size || m.timing()) fails.push('the timer kept running off the cursor without a sync');
       article.classList.add('selected');
       m.sync();
       // A throw while re-validating hides it and schedules nothing more.
       const realCS = W.getComputedStyle;
-      W.getComputedStyle = function (el) { if (el && el.ownerDocument !== D) throw new Error('forced'); return realCS.apply(W, arguments); };
-      await revalidated('a throw');
+      await revalidated('a throw', () => {
+        W.getComputedStyle = function (el) { if (el && el.ownerDocument !== D) throw new Error('forced'); return realCS.apply(W, arguments); };
+      });
       W.getComputedStyle = realCS;
       if (!m.el.hidden || pending.size || m.timing()) fails.push('a throw in re-validation left it ' + (m.el.hidden ? 'hidden' : 'shown') + ' with ' + pending.size + ' timers');
       m.update();
       if (m.el.hidden || pending.size !== 1) fails.push('the mark did not come back after the throw');
-      link.remove();
-      await revalidated('removed');
+      // Its going may resize the frame, whose observer then hides the mark
+      // before the timer does: either way no timer is set for it.
+      const kept = timers.set;
+      await watch(fails, 'hidden mark (removed)', () => m.el.hidden, 400, () => link.remove());
       if (!m.el.hidden) fails.push('the mark stayed on a removed link');
+      if (timers.set !== kept || pending.size) fails.push('removed: ' + (timers.set - kept) + ' timers set after it, ' + pending.size + ' pending');
       frame.contentDocument.body.appendChild(link);
       m.update();
       article.classList.remove('selected');

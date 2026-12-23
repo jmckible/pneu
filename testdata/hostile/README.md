@@ -266,11 +266,12 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   link, hidden off the cursor message, gone on `stop`; the frame's document
   untouched; re-validated while it shows, it hides at the one 250ms timer
   pending when the link moves, is hidden or is removed, comes back on the
-  next update, and isn't re-validated off the cursor message; the check
-  delivers the mark's `ResizeObserver` itself, once, before any of that: the
-  engine's own first delivery comes with a rendering step, which on a loaded
-  machine is after the link has moved, and redraws the mark where the link
-  now is; its 250ms timers, counted by
+  next update, and isn't re-validated off the cursor message; the mark's own
+  `ResizeObserver` has its deliveries counted, and in WebKit no link moves
+  before the first has come: it comes with a rendering step, which on a
+  loaded machine is after the link has moved, and redraws the mark where the
+  link now is (Chromium's virtual time has no rendering step, so none comes
+  there); its 250ms timers, set, run and pending, counted by
   wrapping the app realm's `setTimeout`/`clearTimeout`, run only while it
   shows: none off the cursor (after `sync()`, or by itself without one),
   none while hidden, none after a forced throw in re-validation, none
