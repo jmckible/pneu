@@ -261,8 +261,14 @@ func TestAccountAuthDoesNotWaitForBrowser(t *testing.T) {
 	// --force with a consent that fails (a redirect whose state doesn't
 	// match) keeps the working credentials.
 	os.WriteFile(browser, []byte("#!/bin/sh\ncurl -s 'http://localhost:"+port+"/?state=wrong&code=c' >/dev/null\n"), 0o755)
-	if _, err := capture(t, func() error { return account([]string{"auth", "personal", "--force"}) }); err == nil {
+	out, err := capture(t, func() error { return account([]string{"auth", "personal", "--force"}) })
+	if err == nil {
 		t.Fatal("auth --force succeeded without consent")
+	}
+	// The stub's words for a redirect it received: a consent that failed
+	// for another reason (its port taken) would keep the credentials too.
+	if !strings.Contains(out, "MismatchingStateError") {
+		t.Fatalf("auth --force failed, but not on the wrong state: %v\n%s", err, out)
 	}
 	if got, err := os.ReadFile(creds); err != nil || !bytes.Equal(got, good) {
 		t.Fatalf("credentials after a failed --force: %q, %v", got, err)
