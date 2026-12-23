@@ -25,8 +25,10 @@ func TestAt(t *testing.T) {
 	// Another goroutine at the same place isn't the one that was found.
 	c2, done2 := make(chan struct{}), make(chan struct{})
 	go func() { waitsHere(c2); close(done2) }()
-	for len(at("chan receive", "testpark.waitsHere(")) != 2 {
-		time.Sleep(time.Millisecond)
+	for late := time.Now().Add(30 * time.Second); len(at("chan receive", "testpark.waitsHere(")) != 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(late) {
+			t.Fatalf("%d goroutines parked, want both", len(at("chan receive", "testpark.waitsHere(")))
+		}
 	}
 	close(c)
 	<-done
