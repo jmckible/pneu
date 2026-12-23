@@ -137,8 +137,7 @@ func TestInboxPlainUnchanged(t *testing.T) {
 // and only the sorted account's rows carry data-attn.
 func TestInboxPagingMixed(t *testing.T) {
 	s, _ := attnFixture(t)
-	defer func(c int) { snapChunk = c }(snapChunk)
-	snapChunk = 1
+	s.scans.chunk = 1
 	want := attnInbox()
 	for per := 1; per <= len(want)+1; per++ {
 		s.PerPage = per
@@ -258,8 +257,7 @@ func TestInboxFoldEmpty(t *testing.T) {
 // included.
 func TestInboxFoldBound(t *testing.T) {
 	s, _ := attnFixture(t)
-	defer func(b, c int) { snapBound, snapChunk = b, c }(snapBound, snapChunk)
-	snapBound, snapChunk = 4, 3
+	s.scans.bound, s.scans.chunk = 4, 3
 	// personal's newest four end at the Weekend Reader: nothing at later,
 	// one at never.
 	want := []foldRow{{View: "noise", Name: "Noise", Href: "/noise", Authors: "The Weekend Reader", Count: "1", More: true}}

@@ -129,23 +129,20 @@ func TestPhonePreviewMessage(t *testing.T) {
 // there, and nothing of the mail is logged.
 func TestPhonePreviewFails(t *testing.T) {
 	env := testmail.Setup(t)
-	saved := previewWait
-	previewWait = time.Second
-	t.Cleanup(func() { previewWait = saved })
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("notmuch not on PATH")
 	}
-	want := phoneSnips(t, serverFor(t, env.Accounts), "/")
-	var last string
-	for _, a := range serverFor(t, env.Accounts).Accounts {
-		last = a.Name
-	}
+	healthy := serverFor(t, env.Accounts)
+	healthy.previewWait = previewRead // nothing on it is slow
+	want := phoneSnips(t, healthy, "/")
+	last := healthy.Accounts[len(healthy.Accounts)-1].Name
 	for name, body := range map[string]string{
 		"failing": `echo "Error: everything about id:secret@x" >&2; exit 1`,
 		"slow":    `exec sleep 20`,
 	} {
 		s := serverFor(t, env.Accounts)
+		s.previewWait = time.Second
 		notmuchScript(t, `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '`+env.Account(t, last).NotmuchConfig+`' ] && { `+body+`; }
 exec '`+real+`' "$@"
 `, s)
@@ -179,11 +176,9 @@ exec '`+real+`' "$@"
 // previews.
 func TestPhonePreviewLateIsKept(t *testing.T) {
 	env := testmail.Setup(t)
-	saved := previewWait
-	t.Cleanup(func() { previewWait = saved })
 	want := phoneSnips(t, serverFor(t, env.Accounts), "/")
 	s := serverFor(t, env.Accounts)
-	previewWait = 0
+	s.previewWait = 0
 	phoneSnips(t, s, "/")
 	kept := func() int {
 		s.snippets.mu.Lock()
@@ -193,7 +188,7 @@ func TestPhonePreviewLateIsKept(t *testing.T) {
 	for end := time.Now().Add(previewRead); kept() < len(want) && time.Now().Before(end); {
 		time.Sleep(10 * time.Millisecond)
 	}
-	previewWait = saved
+	s.previewWait = previewWait
 	runs := notmuchLog(t, s)
 	for k, got := range phoneSnips(t, s, "/") {
 		if got != want[k] {

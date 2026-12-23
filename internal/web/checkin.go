@@ -27,9 +27,8 @@ const oldestShell = 1
 // snapshotWait bounds building the snapshot for the check-in and for
 // PhoneSnapshotPath: a third of the phone listener's write deadline
 // (PhoneWriteWait), so either answers in time whatever mail does, and a
-// shell learns a reset or a retire while a scan is slow. A variable for
-// tests.
-var snapshotWait = PhoneWriteWait / 3
+// shell learns a reset or a retire while a scan is slow.
+const snapshotWait = PhoneWriteWait / 3
 
 // phoneCheckin answers whether the request carries this phone's session
 // and, if it does, the pairing's reset mark, the oldest shell and the
@@ -54,7 +53,7 @@ func (s *Server) phoneCheckin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "the reset mark isn't known", http.StatusServiceUnavailable)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), snapshotWait)
+		ctx, cancel := context.WithTimeout(r.Context(), s.snapshotWait)
 		defer cancel()
 		sum := ""
 		if snap, err := s.snapshotBytes(ctx); err != nil && ctx.Err() != nil {

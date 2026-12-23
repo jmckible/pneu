@@ -142,7 +142,11 @@ func (s *Server) currentShell() *shellSet {
 	if sh := s.shell.Load(); sh != nil {
 		return sh
 	}
-	sh, _ := embeddedShell()
+	embedded := embeddedShell
+	if s.embedded != nil {
+		embedded = s.embedded
+	}
+	sh, _ := embedded()
 	return sh
 }
 

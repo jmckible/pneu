@@ -36,8 +36,8 @@ const (
 	snapIDsBytes = 16 << 10
 )
 
-// snapshotMax bounds the whole body; a variable for tests.
-var snapshotMax = 1 << 20
+// snapshotMax bounds the whole body.
+const snapshotMax = 1 << 20
 
 // errSnapshotSize: the snapshot would pass snapshotMax. It is never cut
 // to fit: a shorter object would say the inbox is something it isn't.
@@ -152,7 +152,7 @@ func (s *Server) snapshotBytes(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > snapshotMax {
+	if len(b) > s.snapshotMax {
 		return nil, errSnapshotSize
 	}
 	return b, nil
@@ -265,7 +265,7 @@ func (s *Server) phoneSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), snapshotWait)
+	ctx, cancel := context.WithTimeout(r.Context(), s.snapshotWait)
 	defer cancel()
 	b, err := s.snapshotBytes(ctx)
 	if err != nil && ctx.Err() != nil {
@@ -294,9 +294,8 @@ func snapshotFailure(err error) string {
 
 // ---- snippets --------------------------------------------------------------
 
-// snippetKeep bounds the snippets kept, the oldest dropped first; a
-// variable for tests.
-var snippetKeep = 2048
+// snippetKeep bounds the snippets kept, the oldest dropped first.
+const snippetKeep = 2048
 
 type snippetKey struct{ account, id string }
 
@@ -309,6 +308,7 @@ type snippetCache struct {
 	m     map[snippetKey]string
 	order []snippetKey // oldest first
 	epoch map[string]uint64
+	max   int // snippetKeep; only a test sets another
 }
 
 func (c *snippetCache) get(account, id string) (string, bool) {
@@ -339,7 +339,7 @@ func (c *snippetCache) put(account string, epoch uint64, id, v string) {
 		c.order = append(c.order, k)
 	}
 	c.m[k] = v
-	for len(c.order) > snippetKeep {
+	for len(c.order) > c.max {
 		delete(c.m, c.order[0])
 		c.order = c.order[1:]
 	}
@@ -440,11 +440,11 @@ func (s *Server) snippetsOf(ctx context.Context, items []listItem) (map[string]s
 }
 
 // previewWait is the most the phone's list waits for its rows' snippets,
-// and previewRead the most a read it stopped waiting for goes on; the first
-// a variable for tests.
-var previewWait = 500 * time.Millisecond
-
-const previewRead = 10 * time.Second
+// and previewRead the most a read it stopped waiting for goes on.
+const (
+	previewWait = 500 * time.Millisecond
+	previewRead = 10 * time.Second
+)
 
 // previews is snippetsOf for a page of the phone's lists, each account
 // read on its own: those that answered within previewWait, the rest without
@@ -466,7 +466,7 @@ func (s *Server) previews(ctx context.Context, items []listItem) map[string]stri
 		}()
 	}
 	out := map[string]string{}
-	late := time.NewTimer(previewWait)
+	late := time.NewTimer(s.previewWait)
 	defer late.Stop()
 	for range byAccount {
 		select {

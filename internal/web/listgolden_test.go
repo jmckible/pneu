@@ -53,13 +53,11 @@ func TestListPagesGolden(t *testing.T) {
 		{"failing-unsorted", failing, func(*Server) {}, []string{"/"}},
 		{"paged", env.Accounts, func(s *Server) { sorted(s); s.PerPage = 4 }, []string{"/", "/?page=1", "/?page=4", "/later?page=1", "/all?page=2"}},
 		{"paged-unsorted", env.Accounts, func(s *Server) { s.PerPage = 4 }, []string{"/", "/?page=3", "/all?page=2"}},
-		// Last: an inbox over the bound, which stays set.
+		// An inbox over the bound.
 		{"bound", env.Accounts, func(s *Server) {
 			sorted(s)
 			s.PerPage = 3
-			b, c := snapBound, snapChunk
-			t.Cleanup(func() { snapBound, snapChunk = b, c })
-			snapBound, snapChunk = 4, 3
+			s.scans.bound, s.scans.chunk = 4, 3
 		}, []string{"/", "/?page=1", "/later", "/noise"}},
 	} {
 		s := serverFor(t, c.accounts)

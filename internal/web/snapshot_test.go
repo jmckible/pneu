@@ -674,9 +674,7 @@ func TestSnapshotRoute(t *testing.T) {
 func TestSnapshotTooLarge(t *testing.T) {
 	s := newServer(t)
 	b, _ := getSnapshot(t, s)
-	saved := snapshotMax
-	snapshotMax = len(b) - 1
-	t.Cleanup(func() { snapshotMax = saved })
+	s.snapshotMax = len(b) - 1
 	w := phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath)
 	if w.Code != 500 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || strings.Contains(w.Body.String(), "{") {
 		t.Errorf("%d %v %q", w.Code, w.Header(), w.Body)
@@ -684,7 +682,7 @@ func TestSnapshotTooLarge(t *testing.T) {
 	if sum := checkinSum(t, s); sum != "" {
 		t.Errorf("check-in %q", sum)
 	}
-	snapshotMax = len(b)
+	s.snapshotMax = len(b)
 	if sum := checkinSum(t, s); sum != hashHex(string(b)) {
 		t.Errorf("at the bound: %q", sum)
 	}
@@ -968,10 +966,7 @@ func TestSnapshotHeavySnippet(t *testing.T) {
 // The cache keeps snippetKeep, dropping the oldest; a drop forgets one
 // account's, and a read begun before it is never kept after it.
 func TestSnippetCache(t *testing.T) {
-	saved := snippetKeep
-	snippetKeep = 3
-	t.Cleanup(func() { snippetKeep = saved })
-	var c snippetCache
+	c := snippetCache{max: 3}
 	for i, id := range []string{"a", "b", "c", "d"} {
 		c.put("p", 0, id, strconv.Itoa(i))
 	}
@@ -1061,6 +1056,12 @@ func TestSnapshotProductionBounds(t *testing.T) {
 	if snapshotWait != PhoneWriteWait/3 {
 		t.Errorf("snapshotWait %v, PhoneWriteWait %v", snapshotWait, PhoneWriteWait)
 	}
+	// They are what a server runs with.
+	s := phoneServer(t)
+	if s.snapshotMax != snapshotMax || s.snippets.max != snippetKeep || s.snapshotWait != snapshotWait || s.previewWait != previewWait ||
+		s.statusReadTimeout != statusReadTimeout || s.scans.bound != snapBound || s.scans.chunk != snapChunk || s.scans.timeout != snapTimeout {
+		t.Error("New gave a server other bounds")
+	}
 }
 
 // holdNotmuch puts a stand-in notmuch in front of s's real one that,
@@ -1096,9 +1097,6 @@ func waitFile(t *testing.T, path string) {
 // route answers 503. Neither waits for notmuch.
 func TestSnapshotDeadline(t *testing.T) {
 	env := testmail.Setup(t)
-	saved := snapshotWait
-	snapshotWait = 300 * time.Millisecond
-	t.Cleanup(func() { snapshotWait = saved })
 	for name, prep := range map[string]func(*Server){
 		"unsorted": func(*Server) {},
 		// A sorted account's scan outlives the request; only work's
@@ -1106,6 +1104,7 @@ func TestSnapshotDeadline(t *testing.T) {
 		"sorted": func(s *Server) { w, _ := whyFixture(t); s.Attention = w.Attention },
 	} {
 		s := serverFor(t, env.Accounts)
+		s.snapshotWait = 300 * time.Millisecond
 		prep(s)
 		held, _ := holdNotmuch(t, s, `[ "$1" = search ] && [ "$NOTMUCH_CONFIG" = '`+env.Accounts[1].NotmuchConfig+`' ]`)
 		var logged bytes.Buffer
@@ -1254,8 +1253,7 @@ func TestSnapshotDates(t *testing.T) {
 	if !found || doc.Unsorted != 0 {
 		t.Fatalf("found %v, unsorted %d", found, doc.Unsorted)
 	}
-	defer func(b, c int) { snapBound, snapChunk = b, c }(snapBound, snapChunk)
-	snapBound, snapChunk = 4, 3
+	s.scans.bound, s.scans.chunk = 4, 3
 	var newest []notmuch.ThreadSummary
 	if err := json.Unmarshal(personal.Notmuch(t, "search", "--format=json", "--output=summary", "--sort=newest-first", "--exclude=all", "--limit=4", "tag:inbox"), &newest); err != nil || len(newest) != 4 {
 		t.Fatalf("%d threads: %v", len(newest), err)

@@ -822,10 +822,8 @@ func TestPhoneOldIconMark(t *testing.T) {
 		t.Error("the desk's / is marked")
 	}
 	// With no shell to go on to, never marked: an old icon stays on /.
-	built := embeddedShell
-	embeddedShell = func() (*shellSet, error) { return nil, errors.New("no shell") }
-	cur := s.shell.Swap(nil)
-	defer func() { embeddedShell = built; s.shell.Store(cur) }()
+	s.embedded = func() (*shellSet, error) { return nil, errors.New("no shell") }
+	s.shell.Store(nil)
 	if s.currentShell() != nil {
 		t.Fatal("a shell after all")
 	}

@@ -173,10 +173,16 @@ type Server struct {
 	checkTime time.Duration
 	// onLabel runs right after a page reads its label; tests only.
 	onLabel func()
+	// statusReadTimeout (statusfile.go), snapshotWait (checkin.go),
+	// snapshotMax and previewWait (snapshot.go) are the constants of those
+	// names. Only a test sets others, on its own server.
+	statusReadTimeout, snapshotWait, previewWait time.Duration
+	snapshotMax                                  int
 	// shell is the local inbox's shell the phone listener serves
 	// (shell.go): the embedded one, stored by New. Only a test stores
-	// another.
-	shell atomic.Pointer[shellSet]
+	// another, or sets embedded, which stands in for embeddedShell.
+	shell    atomic.Pointer[shellSet]
+	embedded func() (*shellSet, error)
 }
 
 // New wires the route table (routes.go). host is the exact Host header to accept
@@ -214,6 +220,13 @@ func New(accounts []notmuch.Account, host, token string) (*Server, error) {
 		view:       viewGen{epoch: newEpoch()},
 		passes:     senderPasses{wake: make(chan struct{}, 1)},
 		checkTime:  avatarCheckTime,
+		scans:      scans{bound: snapBound, chunk: snapChunk, timeout: snapTimeout},
+		snippets:   snippetCache{max: snippetKeep},
+
+		statusReadTimeout: statusReadTimeout,
+		snapshotWait:      snapshotWait,
+		previewWait:       previewWait,
+		snapshotMax:       snapshotMax,
 	}
 	s.shell.Store(shell)
 	for i, a := range accounts {

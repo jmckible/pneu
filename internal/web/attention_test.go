@@ -538,8 +538,7 @@ func listPages(t *testing.T, s *Server, path string, each func(target, body stri
 func TestAttentionPaging(t *testing.T) {
 	s, f := attnFixture(t)
 	f.on["work"] = true
-	defer func(c int) { snapChunk = c }(snapChunk)
-	snapChunk = 1
+	s.scans.chunk = 1
 	inbox, later, noise := sortedBoth()
 	cafe := slices.Index(inbox, "personal: Café à Montréal — dimanche ?")
 	if inbox[cafe+1] != "work: Übersetzungen für die Oberfläche — Polnisch fertig" {
@@ -570,8 +569,7 @@ func TestAttentionPaging(t *testing.T) {
 // to keep a frontier), and their last page says what isn't sorted.
 func TestAttentionBound(t *testing.T) {
 	s, f := attnFixture(t)
-	defer func(b, c int) { snapBound, snapChunk = b, c }(snapBound, snapChunk)
-	snapBound, snapChunk = 4, 3
+	s.scans.bound, s.scans.chunk = 4, 3
 	unsortedRE := regexp.MustCompile(`<p class="note unsorted">Mail before ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) isn't sorted here · <a href="/all">All</a> has it</p>`)
 	// personal's newest four end at the Weekend Reader; Dental and Maya,
 	// its later threads, are past it.
@@ -613,7 +611,7 @@ func TestAttentionBound(t *testing.T) {
 		t.Errorf("noise, both over: %q", got)
 	}
 	// Under the bound, no line (a write, so the snapshot is read again).
-	snapBound = 20000
+	s.scans.bound = snapBound
 	f.set("personal", "maya40-invite-8d2f@example.net", attention.Later)
 	f.set("work", "deploy-summary-20260918@ci.northwind.example", attention.Never)
 	if b := getOK(t, s, "/later"); strings.Contains(b, "unsorted") {
@@ -854,8 +852,7 @@ func TestAttentionScanPerAccount(t *testing.T) {
 // again, X included.
 func TestAttentionScanEnds(t *testing.T) {
 	s, _ := attnFixture(t)
-	defer func(b, c int, d time.Duration) { snapBound, snapChunk, snapTimeout = b, c, d }(snapBound, snapChunk, snapTimeout)
-	snapBound, snapChunk, snapTimeout = 4, 3, 5*time.Second
+	s.scans.bound, s.scans.chunk, s.scans.timeout = 4, 3, 5*time.Second
 	dir := t.TempDir()
 	line := func(name string, ts int) string {
 		return fmt.Sprintf(`{"thread":"00000000000000%s%s","timestamp":%d,"date_relative":"","matched":1,"total":1,"authors":"%s","subject":"%s","query":["id:\"%s@x\"",null],"tags":["inbox"]}`,
@@ -1008,9 +1005,7 @@ func settle(t *testing.T, s *Server) {
 // is late.
 func TestAttentionTallyLate(t *testing.T) {
 	s, f := attnFixture(t)
-	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
-	full := statusReadTimeout
-	statusReadTimeout = time.Second
+	s.statusReadTimeout = time.Second
 	release := make(chan struct{})
 	s.scans.afterRead = func(scanKey) { <-release }
 	doc := s.statusSnapshot(true)
@@ -1018,8 +1013,8 @@ func TestAttentionTallyLate(t *testing.T) {
 	if doc.Attention != nil || doc.NowSenders != nil || doc.Accounts[0].Attention != nil || doc.Unread != 14 || doc.Accounts[0].Unread != 9 || doc.LaterThreads != nil || doc.LaterMore {
 		t.Fatalf("late: %+v %q %+v %v", doc.Attention, doc.NowSenders, doc.Accounts[0], doc.LaterThreads)
 	}
-	settle(t, s) // the flight, released, finishes on its own
-	statusReadTimeout = full // read by the tally, whose flight settle saw end
+	settle(t, s)                            // the flight, released, finishes on its own
+	s.statusReadTimeout = statusReadTimeout // read by the tally, whose flight settle saw end
 	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 1 || doc.LaterThreads == nil || *doc.LaterThreads != 2 {
 		t.Errorf("after: %+v %v", doc.Attention, doc.LaterThreads)
 	}
@@ -1159,8 +1154,7 @@ func (h *snapHook) Snapshot(a string) attention.Snapshot {
 // count and the snapshot's fold.
 func TestAttentionBoundUndated(t *testing.T) {
 	s, f := attnFixture(t)
-	defer func(b, c int) { snapBound, snapChunk = b, c }(snapBound, snapChunk)
-	snapBound, snapChunk = 4, 3
+	s.scans.bound, s.scans.chunk = 4, 3
 	dir := t.TempDir()
 	var lines []string
 	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {

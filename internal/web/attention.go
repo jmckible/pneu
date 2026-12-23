@@ -68,8 +68,7 @@ func (s *Server) AttentionHealth(account string) {
 // its level, and the lists slice it; its unread inbox the same way for the
 // bar. Each scan is cached against the database's revision and the
 // account's verdict generation, and concurrent requests share one scan.
-// Variables for tests.
-var (
+const (
 	// snapBound bounds an inbox snapshot: past it the oldest threads
 	// aren't sorted, and the lists say so (inboxSnap.cut).
 	snapBound = 20000
@@ -117,6 +116,10 @@ type scans struct {
 	done   map[scanKey]scanned
 	flying map[scanKey]*flight
 	runs   atomic.Int64 // scans run, for tests
+	// bound, chunk and timeout are snapBound, snapChunk and snapTimeout.
+	// Only a test sets others, on its own server.
+	bound, chunk int
+	timeout      time.Duration
 	// afterRead runs after each scan's read, before its check; joined,
 	// when a request joins a flight it didn't start. Tests only.
 	afterRead func(scanKey)
@@ -176,7 +179,7 @@ func (s *Server) scan(ctx context.Context, a notmuch.Account, kind scanKind) (an
 
 func (s *Server) fly(a notmuch.Account, kind scanKind, f *flight) {
 	key := scanKey{a.Name, kind}
-	ctx, cancel := context.WithTimeout(context.Background(), snapTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), s.scans.timeout)
 	defer cancel()
 	for range snapTries {
 		snap := s.Attention.Snapshot(a.Name)
@@ -240,7 +243,7 @@ type inboxSnap struct {
 }
 
 func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attention.Snapshot) (*inboxSnap, error) {
-	out := &inboxSnap{}
+	out, bound := &inboxSnap{}, s.scans.bound
 	seen := map[string]bool{}
 	// Mail arriving between chunks shifts the list, so a chunk can repeat
 	// threads and the offset reach the bound with fewer threads than it.
@@ -248,9 +251,9 @@ func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attentio
 	// again), and never asks for a limit of zero, which notmuch reads as
 	// none.
 scan:
-	for offset := 0; offset <= snapBound; {
+	for offset := 0; offset <= bound; {
 		// One past the bound says whether there is more.
-		n := min(snapChunk, snapBound+1-offset)
+		n := min(s.scans.chunk, bound+1-offset)
 		ts, err := a.Search(ctx, "tag:inbox", notmuch.SearchOpts{Limit: n, Offset: offset})
 		if err != nil {
 			return nil, err
@@ -263,10 +266,10 @@ scan:
 			}
 		}
 		offset += len(ts)
-		if len(out.threads) > snapBound {
-			out.threads, out.levels = out.threads[:snapBound], out.levels[:snapBound]
-			out.over, out.cut = true, out.threads[snapBound-1].Timestamp
-			log.Printf("attention %s: the inbox is over %d threads; older ones aren't sorted", a.Name, snapBound)
+		if len(out.threads) > bound {
+			out.threads, out.levels = out.threads[:bound], out.levels[:bound]
+			out.over, out.cut = true, out.threads[bound-1].Timestamp
+			log.Printf("attention %s: the inbox is over %d threads; older ones aren't sorted", a.Name, bound)
 			break scan
 		}
 		if len(ts) < n {

@@ -30,9 +30,8 @@ const (
 	StatusHeartbeat = 5 * time.Minute
 )
 
-// statusReadTimeout bounds each account's reads behind one rewrite. A
-// variable for tests.
-var statusReadTimeout = 10 * time.Second
+// statusReadTimeout bounds each account's reads behind one rewrite.
+const statusReadTimeout = 10 * time.Second
 
 // laterGrace is how long a rewrite waits for Later's count once it has
 // everything else: the unread counts are never held for it longer.
@@ -266,7 +265,7 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 		// theirs: a late tally leaves them their time.
 		counted := false
 		if s.attnActive(a.Name) {
-			tctx, tcancel := context.WithTimeout(context.Background(), statusReadTimeout)
+			tctx, tcancel := context.WithTimeout(context.Background(), s.statusReadTimeout)
 			v, stable, err := s.scan(tctx, a, scanUnread)
 			tcancel()
 			switch {
@@ -282,7 +281,7 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 				attn = nil
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), statusReadTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), s.statusReadTimeout)
 		if !counted {
 			if n, err := a.Count(ctx, unreadQuery, true); err != nil {
 				log.Printf("status file: %v", err)
@@ -377,7 +376,7 @@ type laterTally struct {
 func (s *Server) tallyLater(a notmuch.Account) *laterTally {
 	t := &laterTally{done: make(chan struct{})}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), statusReadTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), s.statusReadTimeout)
 		defer cancel()
 		v, stable, err := s.scan(ctx, a, scanInbox)
 		switch {
