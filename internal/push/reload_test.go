@@ -2,10 +2,9 @@ package push
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,9 +58,9 @@ func TestReloadOffJoins(t *testing.T) {
 	e.until("delivering", func() bool {
 		return e.state("personal").State == control.PushDelivering && e.state("work").State == control.PushDelivering
 	})
-	e.m.mu.Lock()
-	work := e.m.workers["work"]
-	e.m.mu.Unlock()
+	e.idle() // no request in flight that Google could log after the ack
+	work := e.worker("work")
+	asked := e.requests("personal")
 	snap := e.commit(func(f *state.File) {
 		a := f.Accounts["personal"]
 		a.State = state.OffPending
@@ -79,15 +78,13 @@ func TestReloadOffJoins(t *testing.T) {
 	if n != 0 {
 		t.Fatal("acked with a worker still draining")
 	}
-	// Joined, so nothing of personal's can call again. The fake logs a
-	// request when its handler runs, and one sent before the ack can land
-	// after it: at most one per loop, as each has one request out at a
-	// time. A worker that outlived the join would pull on every step.
-	pulls, watches := e.subCalls(google.OpPull, "personal"), e.watchCalls("personal")
-	e.advance(WatchEvery+time.Hour, 10*time.Minute)
-	if e.subCalls(google.OpPull, "personal") > pulls+Pulls || e.watchCalls("personal") > watches+1 {
-		t.Fatalf("called Google for an off account after the ack: pulls %d -> %d, watches %d -> %d",
-			pulls, e.subCalls(google.OpPull, "personal"), watches, e.watchCalls("personal"))
+	// Joined, so nothing of personal's can call again. A worker that
+	// outlived the join would pull on every step: short ones first, for one
+	// that outlives it by minutes.
+	e.advance(10*time.Minute, time.Minute)
+	e.advance(WatchEvery+time.Hour-10*time.Minute, 10*time.Minute)
+	if n := e.requests("personal"); n != asked {
+		t.Fatalf("called Google %d times for an off account after the ack", n-asked)
 	}
 	e.m.mu.Lock()
 	same := e.m.workers["work"] == work
@@ -290,28 +287,30 @@ func TestLockedRunsUnderDaemonLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waiting, ran := make(chan string, 1), make(chan bool, 1)
-	var released atomic.Bool
-	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, LockRetry: lockRetry,
-		Logf: func(format string, args ...any) { waiting <- fmt.Sprintf(format, args...) },
-		Locked: func() {
-			running, _ := e.store.DaemonRunning()
-			ran <- released.Load() && running
-		}})
+	ran := make(chan bool, 1)
+	// letGo and the lock change together under mu, so Locked never sees
+	// the test's own hold as the manager's.
+	var mu sync.Mutex
+	letGo := false
+	m := e.newManager()
+	m.o.Locked = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		running, _ := e.store.DaemonRunning()
+		ran <- letGo && running
+	}
 	m.Start()
 	t.Cleanup(m.Stop)
+	e.lockRefused()
 	select {
 	case <-ran:
 		t.Fatal("Locked ran while another process held daemon.lock")
-	case l := <-waiting: // tried, and refused
-		if !strings.Contains(l, "held by another process") {
-			t.Fatal(l)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("daemon.lock never tried")
+	default:
 	}
-	released.Store(true)
+	mu.Lock()
 	held.Unlock()
+	letGo = true
+	mu.Unlock()
 	select {
 	case running := <-ran:
 		if !running {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -71,11 +72,13 @@ type env struct {
 	ownerR string            // the owner's refresh token
 	mbx    map[string]string // account -> its mailbox's refresh token
 	addr   map[string]string // account -> address
-	settle time.Duration     // Options.Settle
 
 	mu      sync.Mutex
-	armed   map[loop]armed    // each loop's last wait
-	calls   map[google.Op]int // calls the manager has had back
+	armed   map[loop]armed            // each loop's last wait
+	calls   map[google.Op]int         // calls the manager has had back
+	onCall  func(google.Op)           // runs as each comes back, before its answer is looked at
+	seen    map[*worker]struct{}      // every worker the manager has run
+	ended   map[*worker]chan struct{} // closed once a cancelled worker's loops have returned
 	logs    []string
 	changes []string
 
@@ -95,7 +98,8 @@ func newEnv(t *testing.T, accounts ...string) *env {
 	e := &env{t: t, f: f, clock: testClock{wall: f.Clock, mono: googletest.NewClock(googletest.Epoch)},
 		store:  state.Store{Dir: state.Dir(filepath.Join(t.TempDir(), "pneu"))},
 		nudges: &nudger{n: map[string]int{}, unknown: map[string]bool{}},
-		mbx:    map[string]string{}, addr: map[string]string{}, settle: 15 * time.Second, armed: map[loop]armed{}, calls: map[google.Op]int{}}
+		mbx:    map[string]string{}, addr: map[string]string{}, armed: map[loop]armed{}, calls: map[google.Op]int{},
+		seen: map[*worker]struct{}{}, ended: map[*worker]chan struct{}{}}
 	e.api = f.NewAPI(google.Options{PullTimeout: 2 * f.PullHold, Timeout: 5 * time.Second})
 	e.owner = f.AddUser("owner@example.com")
 	ownerTok := e.consent(google.Owner, e.owner.Email)
@@ -194,7 +198,7 @@ func (e *env) start() *Manager {
 }
 
 func (e *env) newManager() *Manager {
-	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, Settle: e.settle, LockRetry: lockRetry,
+	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, Settle: 15 * time.Second, LockRetry: lockRetry,
 		OnChange: func(a string) {
 			e.mu.Lock()
 			e.changes = append(e.changes, a)
@@ -213,7 +217,11 @@ func (e *env) newManager() *Manager {
 	m.testAfter = func(op google.Op) {
 		e.mu.Lock()
 		e.calls[op]++
+		fn := e.onCall
 		e.mu.Unlock()
+		if fn != nil {
+			fn(op)
+		}
 	}
 	return m
 }
@@ -221,6 +229,7 @@ func (e *env) newManager() *Manager {
 // reload is the CLI's push-reload of snap.
 func (e *env) reload(snap state.Snapshot) control.Reload {
 	e.t.Helper()
+	e.workers() // seen, before the reload can drop them
 	r, err := e.m.Reload(snap.Generation, snap.Hash)
 	if err != nil {
 		e.t.Fatalf("reload %d: %v", snap.Generation, err)
@@ -257,20 +266,57 @@ func (e *env) worker(account string) *worker {
 	return e.m.workers[account]
 }
 
-// busy names something a running worker is still doing, "" for nothing:
-// each watch loop is waiting on the clock, and each pull loop on the
-// clock or on a pull Google holds. Then only the test (the clock, a
+// workers is every worker the manager has run, the ones it has dropped
+// too: a removal that leaves one running is something to wait for and
+// count, not to overlook.
+func (e *env) workers() []*worker {
+	e.m.mu.Lock()
+	now := slices.Collect(maps.Values(e.m.workers))
+	e.m.mu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, w := range now {
+		e.seen[w] = struct{}{}
+	}
+	return slices.Collect(maps.Keys(e.seen))
+}
+
+// over reports whether the loops of w, cancelled, have all returned.
+func (e *env) over(w *worker) bool {
+	e.mu.Lock()
+	c := e.ended[w]
+	if c == nil {
+		c = make(chan struct{})
+		e.ended[w] = c
+		go func() { w.wg.Wait(); close(c) }()
+	}
+	e.mu.Unlock()
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// busy names something a worker is still doing, "" for nothing: a
+// cancelled worker's loops have returned, and of any other each watch loop
+// is waiting on the clock, and each pull loop on the clock or on a pull
+// Google holds. Then only the test (the clock, a
 // message, a wake, a reload) can make anything happen, and every answer
 // so far has been acted on.
 func (e *env) busy() string {
 	e.m.mu.Lock()
-	ready, ws := e.m.ready, slices.Collect(maps.Values(e.m.workers))
+	ready := e.m.ready
 	e.m.mu.Unlock()
 	if !ready {
 		return "the manager is starting"
 	}
-	for _, w := range ws {
+	for _, w := range e.workers() {
 		if w.ctx.Err() != nil {
+			if !e.over(w) {
+				return w.name + "'s cancelled loops are still running"
+			}
 			continue
 		}
 		if _, _, ok := e.waiting(loop{w, 0}); !ok {
@@ -289,7 +335,7 @@ func (e *env) busy() string {
 	return ""
 }
 
-// idle waits (real time) until no running worker is busy.
+// idle waits (real time) until no worker is busy.
 func (e *env) idle() {
 	e.t.Helper()
 	why := ""
@@ -327,16 +373,13 @@ func (e *env) settling() {
 // joined waits for w's loops to have returned: none can act again.
 func (e *env) joined(w *worker) {
 	e.t.Helper()
-	done := make(chan struct{})
-	go func() { w.wg.Wait(); close(done) }()
-	e.eventually(w.name+"'s loops returned", func() bool {
-		select {
-		case <-done:
-			return true
-		default:
-			return false
-		}
-	})
+	e.eventually(w.name+"'s loops returned", func() bool { return w.ctx.Err() != nil && e.over(w) })
+}
+
+// step moves both clocks by d at once, whatever the workers are doing.
+func (e *env) step(d time.Duration) {
+	e.clock.wall.Advance(d)
+	e.clock.mono.Advance(d)
 }
 
 // advance moves both clocks by d in steps, each taken only once the
@@ -347,8 +390,7 @@ func (e *env) advance(d, step time.Duration) {
 	e.idle()
 	for d > 0 {
 		s := min(step, d)
-		e.clock.wall.Advance(s)
-		e.clock.mono.Advance(s)
+		e.step(s)
 		d -= s
 		e.idle()
 	}
@@ -402,8 +444,7 @@ func (e *env) pump(what string, step, limit time.Duration, cond func() bool) {
 		case moved > limit:
 			e.t.Fatalf("no %s in %v of fake time", what, moved)
 		}
-		e.clock.wall.Advance(step)
-		e.clock.mono.Advance(step)
+		e.step(step)
 	}
 }
 
@@ -453,19 +494,59 @@ func (e *env) subCalls(op google.Op, account string) int {
 	return n
 }
 
-// returned counts the calls the manager has had back, of ops or of any.
-// Unlike the fake's log it is exact once a worker is joined: a request
-// cut short by the stop can still reach the fake after it.
-func (e *env) returned(ops ...google.Op) int {
+// returned counts the calls of op the manager has had back.
+func (e *env) returned(op google.Op) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	n := 0
-	for op, c := range e.calls {
-		if len(ops) == 0 || slices.Contains(ops, op) {
-			n += c
+	return e.calls[op]
+}
+
+// requests counts everything Google was asked for account alone: its
+// pulls and acks, its watches and its mailbox's token. It is exact once
+// the worker is stopped only if nothing was in flight at the stop: a
+// request cut short can still reach the fake later.
+func (e *env) requests(account string) int {
+	return e.subCalls(google.OpPull, account) + e.subCalls(google.OpAck, account) +
+		e.watchCalls(account) + e.refreshes(e.mbx[account])
+}
+
+// onReturn has fn run as each Google call comes back, before its answer is
+// looked at; nil for nothing.
+func (e *env) onReturn(fn func(google.Op)) {
+	e.mu.Lock()
+	e.onCall = fn
+	e.mu.Unlock()
+}
+
+// lockRefused waits until the manager has tried daemon.lock, held by the
+// test, several times and been refused each time. Only a change of reason
+// is logged, so the test changes it between tries: a directory of the
+// wrong mode, then the lock again.
+func (e *env) lockRefused() {
+	e.t.Helper()
+	logged := func(prefix string) int {
+		n := 0
+		for _, l := range e.logged() {
+			if strings.HasPrefix(l, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	held := "push: waiting for " + state.DaemonLockFile + ", held by another process"
+	other := "push: no push sync until " + state.DaemonLockFile + " can be taken: "
+	mode := func(m os.FileMode) {
+		if err := os.Chmod(e.store.Dir, m); err != nil {
+			e.t.Fatal(err)
 		}
 	}
-	return n
+	for n := 1; n <= 3; n++ {
+		e.eventually("daemon.lock tried and found held", func() bool { return logged(held) == n })
+		mode(0o755)
+		e.eventually("daemon.lock tried and refused for the mode", func() bool { return logged(other) == n })
+		mode(0o700)
+	}
+	e.eventually("daemon.lock tried and found held", func() bool { return logged(held) == 4 })
 }
 
 // watchCalls counts users.watch calls by account's mailbox: each one's
