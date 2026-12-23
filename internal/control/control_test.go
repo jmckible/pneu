@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // sockDir is a fresh parent for a socket directory. t.TempDir's paths run
@@ -121,7 +123,7 @@ func TestOversizedLine(t *testing.T) {
 		defer c.Close()
 		io.WriteString(c, "launch")
 		if quiet {
-			<-clock.set
+			allRead(t, c.(*net.UnixConn))
 			if n := clock.advance(Timeout - time.Millisecond); n != 0 {
 				t.Fatal("hung up on before Timeout")
 			}
@@ -134,6 +136,32 @@ func TestOversizedLine(t *testing.T) {
 		// The daemon may hang up with the bytes unread: a reset, not an EOF.
 		if got, _ := io.ReadAll(c); len(got) != 0 || launches.Load() != 0 {
 			t.Fatalf("unterminated (quiet %v): %q, %d launches", quiet, got, launches.Load())
+		}
+	}
+}
+
+// allRead returns once the other end has read all that was written to c:
+// what the kernel still holds of it is SIOCOUTQ's answer.
+func allRead(t *testing.T, c *net.UnixConn) {
+	t.Helper()
+	raw, err := c.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		var held int32
+		var errno syscall.Errno
+		raw.Control(func(fd uintptr) {
+			_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCOUTQ, uintptr(unsafe.Pointer(&held)))
+		})
+		if errno != 0 {
+			t.Fatal(errno)
+		}
+		if held == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d bytes never read", held)
 		}
 	}
 }
