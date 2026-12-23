@@ -319,11 +319,17 @@ func TestStall(t *testing.T) {
 	out := &syncBuf{}
 	c.Stdout, c.Stderr = out, out
 	must(t, c.Start())
+	// It stalls at half the mailbox, 100 messages at a dot for each ten.
+	const stalled = "receiving content (200) ..." + ".........."
 	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(out.String(), "receiving content (200) ") && time.Now().Before(deadline) {
+	for !strings.HasSuffix(out.String(), stalled) {
+		if time.Now().After(deadline) {
+			c.Process.Kill()
+			c.Wait()
+			t.Fatalf("never reached the stall:\n%s", out.String())
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	time.Sleep(300 * time.Millisecond)
 	before := out.String()
 	time.Sleep(500 * time.Millisecond)
 	if out.String() != before {

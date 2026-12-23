@@ -542,12 +542,17 @@ func TestCleanTmpRespectsLieerLock(t *testing.T) {
 	cmd.Env = append(os.Environ(), "STUBGMI_FAIL=stall", "STUBGMI_FAIL_REPEAT=1", "STUBGMI_COUNT=100")
 	must(t, cmd.Start())
 	defer func() { cmd.Process.Signal(syscall.SIGINT); cmd.Wait() }()
+	// Asked with F_GETLK: taking the lock to see whether it's free
+	// (lockLieer) can make the gmi waited for find it taken and exit.
 	held := func() bool {
-		unlock, ok := lockLieer(a.GmiDir)
-		if ok {
-			unlock()
+		f, err := os.Open(filepath.Join(a.GmiDir, ".lock"))
+		if err != nil {
+			return false
 		}
-		return !ok
+		defer f.Close()
+		lk := syscall.Flock_t{Type: syscall.F_WRLCK}
+		must(t, syscall.FcntlFlock(f.Fd(), syscall.F_GETLK, &lk))
+		return lk.Type != syscall.F_UNLCK
 	}
 	waitFor(t, 10*time.Second, "the bare gmi to lock", held)
 
