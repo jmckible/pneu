@@ -561,7 +561,8 @@ func TestTagReadOnOpen(t *testing.T) {
 }
 
 // holdLock keeps a `notmuch tag --batch` open (it holds the Xapian write lock
-// while its stdin is open), as notmuch's TestTagLocked does.
+// while its stdin is open), as notmuch's TestTagLocked does, until the
+// func it returns is called or the test ends.
 func holdLock(t *testing.T, a testmail.Account) func() {
 	t.Helper()
 	cmd := exec.Command("notmuch", "tag", "--batch")
@@ -573,6 +574,13 @@ func holdLock(t *testing.T, a testmail.Account) func() {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	release := sync.OnceFunc(func() {
+		w.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("holder: %v", err)
+		}
+	})
+	t.Cleanup(release)
 	fmt.Fprintln(w, "+holder -- "+testmail.QuoteID(kitchen1))
 	// Asked of the lock file itself: a write that is merely slow says
 	// nothing of who holds the lock.
@@ -589,11 +597,51 @@ func holdLock(t *testing.T, a testmail.Account) func() {
 		}
 		return lk.Type != syscall.F_UNLCK
 	})
-	return func() {
-		w.Close()
-		if err := cmd.Wait(); err != nil {
-			t.Errorf("holder: %v", err)
-		}
+	return release
+}
+
+// A write that outlasts TagTimeout answers locked, having written nothing;
+// one that ends inside it succeeds, however long notmuch was over it. New
+// leaves the bound to notmuch.TagTimeout, whose value and effect
+// notmuch's TestTagDefaultDeadline holds.
+func TestTagDeadline(t *testing.T) {
+	t.Parallel()
+	f := newTagFixture(t)
+	p := f.env.Account(t, "personal")
+	if f.s.TagTimeout != 0 {
+		t.Errorf("New set a TagTimeout of %v", f.s.TagTimeout)
+	}
+	archive := form("account", "personal", "ids", esc(kitchen1), "action", "archive")
+
+	holdNotmuch(t, f.s, `[ "$1" = tag ]`)
+	f.s.TagTimeout = 300 * time.Millisecond
+	start := time.Now()
+	w := post(f.s, archive)
+	took := time.Since(start)
+	if w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != `{"ok":false,"error":"locked"}` {
+		t.Fatalf("a write past its deadline: %d %s", w.Code, w.Body)
+	}
+	// Ended by this deadline: no sooner, and not by notmuch's own.
+	if took < f.s.TagTimeout || took >= notmuch.TagTimeout {
+		t.Errorf("a deadline of %v answered after %v", f.s.TagTimeout, took)
+	}
+	if !has(t, p, kitchen1, "inbox") || len(f.s.undo.entries) != 0 || f.sync.count("personal") != 0 {
+		t.Error("a write past its deadline wrote, or left an undo or a push")
+	}
+
+	held, open, _ := holdNotmuch(t, f.s, `[ "$1" = tag ]`)
+	f.s.TagTimeout = time.Minute
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- post(f.s, archive) }()
+	waitFile(t, held)
+	select {
+	case w := <-answered:
+		t.Fatalf("answered %d with its write still running", w.Code)
+	default:
+	}
+	open()
+	if w := <-answered; w.Code != http.StatusOK || has(t, p, kitchen1, "inbox") || len(f.s.undo.entries) != 1 {
+		t.Errorf("a write inside its deadline: %d %s, tags %v", w.Code, w.Body, tagsOf(t, p, kitchen1))
 	}
 }
 
@@ -795,9 +843,9 @@ func largeThread(t *testing.T) (f tagFixture, r listRow, ids []string, late stri
 	t.Helper()
 	bin, count := countingNotmuch(t)
 	f = tagFixtureOn(t, bin)
-	// No bound on a write's wait for the lock: nothing here holds it, and
-	// the bound takes in notmuch's own time over this many messages, which
-	// is the machine's.
+	// No bound on a write: it would take in notmuch's own time over this
+	// many messages, which is the machine's. What these hold is that an
+	// action is one run; TestTagDeadline has the bound.
 	f.s.TagTimeout = time.Hour
 	p := f.env.Account(t, "personal")
 	thread, ids := bigThread(t, p, maxDeskIDs)

@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -323,7 +326,8 @@ func TestTag(t *testing.T) {
 }
 
 // holdLock keeps a `notmuch tag --batch` open (it holds the Xapian write lock
-// for as long as its stdin is open) and returns the release func.
+// for as long as its stdin is open) and returns the release func, which the
+// test's end calls too.
 func holdLock(t *testing.T, a Account) func() {
 	t.Helper()
 	cmd := exec.Command("notmuch", "tag", "--batch")
@@ -337,27 +341,36 @@ func holdLock(t *testing.T, a Account) func() {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintln(w, "+holder -- "+idQuery("a1@example.com"))
-	// Wait until the holder has the database open for writing.
-	for i := 0; ; i++ {
-		probe := Account{Name: a.Name, ConfigPath: a.ConfigPath}
-		c, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		_, err := probe.run(c, strings.NewReader("+probe -- id:none\n"), "tag", "--batch")
-		cancel()
-		if err != nil {
-			break
-		}
-		if i > 50 {
-			t.Fatal("holder never took the lock")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return func() {
+	release := sync.OnceFunc(func() {
 		w.Close()
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("holder: %v: %s", err, stderr.String())
 		}
+	})
+	t.Cleanup(release)
+	fmt.Fprintln(w, "+holder -- "+idQuery("a1@example.com"))
+	// Asked of the lock file itself: a write that is merely slow says
+	// nothing of who holds the lock.
+	f, err := os.Open(filepath.Join(filepath.Dir(a.ConfigPath), "mail", ".notmuch", "xapian", "flintlock"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer f.Close()
+	for i := 0; ; i++ {
+		const ofdGetlk = 36 // F_OFD_GETLK, which syscall doesn't name
+		lk := syscall.Flock_t{Type: syscall.F_WRLCK}
+		if err := syscall.FcntlFlock(f.Fd(), ofdGetlk, &lk); err != nil {
+			t.Fatal(err)
+		}
+		if lk.Type != syscall.F_UNLCK {
+			break
+		}
+		if i > 500 {
+			t.Fatal("holder never took the lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return release
 }
 
 func TestTagLocked(t *testing.T) {
@@ -374,16 +387,41 @@ func TestTagLocked(t *testing.T) {
 	t.Logf("locked error: %v", err)
 
 	// Released mid-wait: Tag succeeds once the writer goes away.
-	time.AfterFunc(300*time.Millisecond, release)
-	start := time.Now()
+	var released atomic.Bool
+	time.AfterFunc(300*time.Millisecond, func() { released.Store(true); release() })
 	if err := a.Tag(context.Background(), []string{"+late"}, []string{"a2@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(start) < 200*time.Millisecond {
+	if !released.Load() {
 		t.Fatal("Tag did not wait for the lock")
 	}
 	if n, _ := a.Count(context.Background(), "tag:late", false); n != 1 {
 		t.Fatal("tag not applied")
+	}
+}
+
+// A write given no deadline has TagTimeout's: one that never ends, for the
+// lock or anything else, is ErrLocked once it has passed.
+func TestTagDefaultDeadline(t *testing.T) {
+	if TagTimeout != 10*time.Second {
+		t.Errorf("TagTimeout %v", TagTimeout)
+	}
+	a := setup(t)
+	dir := t.TempDir()
+	opened := filepath.Join(dir, "opened")
+	a.Binary = filepath.Join(dir, "notmuch")
+	if err := os.WriteFile(a.Binary, []byte("#!/bin/sh\nwhile [ ! -e '"+opened+"' ]; do sleep 0.02; done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Opened only for a write that nothing ended, so the test does.
+	guard := time.AfterFunc(time.Minute, func() { os.WriteFile(opened, nil, 0o600) })
+	defer guard.Stop()
+	defer func(d time.Duration) { TagTimeout = d }(TagTimeout)
+	TagTimeout = 300 * time.Millisecond
+	start := time.Now()
+	err := a.Tag(context.Background(), []string{"+late"}, []string{"a2@example.com"})
+	if took := time.Since(start); !errors.Is(err, ErrLocked) || took < TagTimeout {
+		t.Errorf("a write that never ends: %v after %v", err, took)
 	}
 }
 
