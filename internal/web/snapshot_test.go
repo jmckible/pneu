@@ -1120,7 +1120,7 @@ func holdNotmuch(t *testing.T, s *Server, hold string) (held string, open func()
 	open = func() { os.WriteFile(release, nil, 0o600) }
 	t.Cleanup(open)
 	return held, open, notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
-if `+hold+`; then touch '`+held+`'; `+teststand.Loop("[ -e '"+held+"' ] && [ ! -e '"+release+"' ]")+`; fi
+if `+hold+`; then touch '`+held+`'; `+teststand.Loop("[ -e "+teststand.Quote(held)+" ] && [ ! -e "+teststand.Quote(release)+" ]")+`; fi
 exec '`+real+`' "$@"
 `, s)
 }
@@ -1202,7 +1202,7 @@ func TestSnapshotCancelled(t *testing.T) {
 		"the snippets": `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '` + work + `' ]`,
 	} {
 		s := serverFor(t, env.Accounts)
-		held, _, runs := holdNotmuch(t, s, hold)
+		held, open, runs := holdNotmuch(t, s, hold)
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
 			for range 500 {
@@ -1215,7 +1215,12 @@ func TestSnapshotCancelled(t *testing.T) {
 		}()
 		var logged bytes.Buffer
 		log.SetOutput(&logged)
-		b, err := s.snapshotBytes(ctx)
+		var b []byte
+		var err error
+		// With notmuch still held, so by the cancel and nothing else: a read
+		// that went on without it would end too, once let go, and the
+		// context's error be returned all the same.
+		whileShut(t, name+": the cancelled build", open, func() { b, err = s.snapshotBytes(ctx) })
 		log.SetOutput(os.Stderr)
 		cancel()
 		if b != nil || !errors.Is(err, context.Canceled) {

@@ -195,7 +195,7 @@ func TestAccountStdinClientGone(t *testing.T) {
 `+kin.join()+`
 echo $$ >> '`+pids+`'
 sh -c 'trap "" INT; echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; exec sleep 60' '`+kidFile+`' &
-`+teststand.Loop("[ ! -s '"+kidFile+"' ]")+`
+`+teststand.Loop("[ ! -s "+teststand.Quote(kidFile)+" ]")+`
 echo "Please visit this URL to authorize this application: https://accounts.google.com/o/oauth2/auth?state=abc"
 trap 'exit 1' INT
 `+teststand.Idle()+`

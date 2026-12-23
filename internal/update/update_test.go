@@ -1417,8 +1417,11 @@ func TestFetchHelperDoesNotHoldLock(t *testing.T) {
 	// The helper lives while held is there, and never past the test
 	// (teststand): one that waited for a file to appear used to miss it
 	// between its writing and the directory's removal, and spin for good.
-	held := filepath.Join(t.TempDir(), "held")
-	os.WriteFile(held, nil, 0o644)
+	dir := t.TempDir()
+	held, pids := filepath.Join(dir, "held"), filepath.Join(dir, "pids")
+	if err := os.WriteFile(held, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { os.Remove(held) })
 	wrapper := filepath.Join(r.scripts, "git")
 	real, _ := exec.LookPath("git")
@@ -1426,6 +1429,7 @@ func TestFetchHelperDoesNotHoldLock(t *testing.T) {
 for a in "$@"; do
 	if [ "$a" = fetch ]; then
 		( `+teststand.While(held)+` ) </dev/null >/dev/null 2>&1 &
+		echo $! >>`+teststand.Quote(pids)+`
 		break
 	fi
 done
@@ -1438,6 +1442,16 @@ exec "`+real+`" "$@"
 	f, err := Lock(r.env.LockDir)
 	if err != nil {
 		t.Fatalf("the fetch's helper holds the lock: %v", err)
+	}
+	// It lived as the lock was taken, being alive still: the wrapper's
+	// subshell, by its pid and its command line.
+	b, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := strings.TrimSpace(string(b))
+	if cmdline, err := os.ReadFile(filepath.Join("/proc", pid, "cmdline")); err != nil || !strings.Contains(string(cmdline), wrapper) {
+		t.Fatalf("the lock was free with no helper alive to hold it: pid %q, %q, %v", pid, cmdline, err)
 	}
 	f.Close()
 	r.out.Reset()
