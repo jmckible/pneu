@@ -24,6 +24,7 @@ html[data-loading] body[data-phone] main { visibility: hidden; }
    page starts below the status bar (docs/phone.md "The status bar and
    the safe areas"). */
 body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
+html[data-edge] body[data-phone] #edge { background-color: color-mix(in srgb, var(--bg) 99%, var(--fg)); }
 body[data-phone] main { padding: env(safe-area-inset-top) 0 var(--under); }
 body[data-phone] #sync { display: flex; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
 /* A line with nothing to say keeps its place, so the rows never move. */

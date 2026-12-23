@@ -592,12 +592,38 @@
     this.far = 0;
   };
 
+  // nudging answers a return to the app with the top edge in another
+  // ground for NUDGE_MS, then the page's own again (app.css and shell.css,
+  // the root's data-edge). iOS's blur over the top came back on a Home
+  // Screen app brought to the front, though the page's edge was what it
+  // was at launch (docs/phone.md "The status bar and the safe areas"): the
+  // blur is hidden while WebKit's colour strip over the status bar shows,
+  // and a strip taken away and put back inside its own 100ms fade never
+  // says it is back. An edge of another colour is what a page can send
+  // that has WebKit decide again, so a return sends two: one at once, and
+  // one after whatever the return was still doing. io: set(on) marks the
+  // root or clears it, later(f, ms) and cancel(handle) are the timer. A
+  // return inside another's NUDGE_MS keeps the mark for a whole one more.
+  var NUDGE_MS = 600;
+  function nudging(io) {
+    var due = null;
+    return function () {
+      if (due !== null) io.cancel(due);
+      io.set(true);
+      due = io.later(function () {
+        due = null;
+        io.set(false);
+      }, NUDGE_MS);
+    };
+  }
+
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
+    nudging: nudging, NUDGE_MS: NUDGE_MS,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = T;
@@ -605,6 +631,16 @@
   }
   var Pneu = (root.Pneu = root.Pneu || {});
   Pneu.touch = T;
+
+  // The top edge's nudge, on every phone page and the shell (start).
+  var nudge = nudging({
+    set: function (on) {
+      if (on) document.documentElement.setAttribute('data-edge', '');
+      else document.documentElement.removeAttribute('data-edge');
+    },
+    later: function (f, ms) { return setTimeout(f, ms); },
+    cancel: function (h) { clearTimeout(h); },
+  });
 
   // The page's view transition, typed before its first frame: this script
   // is in <head>, where pagereveal can't be missed (a deferred one can run
@@ -624,6 +660,9 @@
     painted = listed || null;
     try { landed = root.sessionStorage.getItem(FROM_KEY); } catch (err) { /* no storage: no type */ }
     root.addEventListener('pagereveal', reveal);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') nudge();
+    });
   }
   function reveal(e) {
     var from = null, pop = null;

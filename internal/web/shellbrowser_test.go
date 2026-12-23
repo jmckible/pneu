@@ -2876,6 +2876,16 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			scrolled := strings.NewReplacer(`"mini":"0"`, `"mini":"1"`, `"title":0`, `"title":-400`, `"y":0`, `"y":400`).Replace(want)
 			p.until(fmt.Sprintf("inset %d: the small title", top), rowJS, patience, func(v string) bool { return v == scrolled })
 			p.value(`(window.scrollTo(0, 0), 'ok')`)
+			// A return to the app (touch.js nudging): the edge in a ground
+			// that isn't the page's, still painting nothing, and then the
+			// page's own again. WebKit takes each as a new edge and decides
+			// about iOS's blur again; no engine here draws that.
+			const edgeJS = `(() => { const e = getComputedStyle(document.getElementById('edge'));
+  return [document.documentElement.hasAttribute('data-edge'), e.backgroundColor === getComputedStyle(document.body).backgroundColor, e.webkitBackgroundClip, e.height]; })()`
+			if v := p.value(`(document.dispatchEvent(new Event('visibilitychange')), ` + edgeJS + `)`); v != `[true,false,"text","12px"]` {
+				t.Fatalf("inset %d, on a return: the edge %s", top, v)
+			}
+			p.until(fmt.Sprintf("inset %d: the edge's own ground again", top), edgeJS, patience, func(v string) bool { return v == `[false,true,"text","12px"]` })
 		}
 		noMail(p)
 	})

@@ -289,11 +289,11 @@ test('on the shell\'s document it waits to be started: no storage read, no pager
     const did = [];
     const win = { Pneu: { triage: require('./static/triage.js') }, sessionStorage: { getItem: (k) => { did.push('read ' + k); return null; } },
       addEventListener: (type) => did.push('on ' + type) };
-    const document = { documentElement: { hasAttribute: (n) => shell && n === 'data-shell' } };
+    const document = { documentElement: { hasAttribute: (n) => shell && n === 'data-shell' }, addEventListener: (type) => did.push('document on ' + type) };
     vm.runInNewContext('(function () {\n' + fs.readFileSync(path.join(__dirname, 'static', 'touch.js'), 'utf8') + '\n}).call(win)', { win, document });
     return { T: win.Pneu.touch, did };
   };
-  const want = ['read ' + T.FROM_KEY, 'on pagereveal'];
+  const want = ['read ' + T.FROM_KEY, 'on pagereveal', 'document on visibilitychange'];
   const page = load(false);
   assert.deepEqual(page.did, want, 'the online page, as it loads');
   const shell = load(true);
@@ -733,4 +733,29 @@ test('laterWords: the capsule caps at 999+, the sheet never does, more is a +, a
   assert.deepEqual(w(999, true), ['999+', '999+', 'Later, 999+ threads']);
   assert.deepEqual(w(1000, false), ['999+', '1000', 'Later, 1000 threads']);
   assert.deepEqual(w(123456, true), ['999+', '123456+', 'Later, 123456+ threads']);
+});
+
+test('a return puts the top edge in another ground at once and gives the page\'s back after NUDGE_MS, a whole one after the last return', () => {
+  assert.equal(T.NUDGE_MS, 600);
+  const said = [], timers = new Map();
+  let next = 0;
+  const nudge = T.nudging({
+    set: (on) => said.push(on),
+    later: (f, ms) => { timers.set(++next, [f, ms]); return next; },
+    cancel: (h) => timers.delete(h),
+  });
+  const fire = () => { const [h, [f]] = [...timers][0]; timers.delete(h); f(); };
+  assert.deepEqual([said, timers.size], [[], 0], 'nothing before a return');
+  nudge();
+  assert.deepEqual([said, [...timers.values()].map((t) => t[1])], [[true], [T.NUDGE_MS]]);
+  fire();
+  assert.deepEqual([said, timers.size], [[true, false], 0]);
+  // A second return while the first is still out: one timer, the later one.
+  nudge();
+  nudge();
+  assert.deepEqual([said, [...timers.keys()]], [[true, false, true, true], [3]]);
+  fire();
+  assert.deepEqual([said, timers.size], [[true, false, true, true, false], 0]);
+  nudge();
+  assert.deepEqual([said.length, timers.size], [6, 1], 'and the next return starts again');
 });

@@ -746,6 +746,7 @@ const ROOT_ATTRS = {
   'data-mark': (v) => ['loop', 'big', 'fade', 'new', 'done', 'draw'].includes(v),
   'data-pull': (v) => v === '',
   'data-browser': (v) => v === '',
+  'data-edge': (v) => v === '', // touch.js nudging, on a return
 };
 
 // The copy's database as IndexedDB runs one, shared by the documents of

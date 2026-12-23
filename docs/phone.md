@@ -1735,6 +1735,30 @@ been an edge by the rules above; why it wasn't isn't known. They carry
 or `--group` on a thread. The owner's iPhone showed the blur gone there
 too (2026-12-22).
 
+The blur came back on a return (2026-12-23): the Home Screen app brought
+to the front again showed it over the title, and a force close and a
+launch cleared it. The page is the same either way (`#edge` is the top
+box on every phone page, at rest and scrolled, at either inset), so what
+differs is WebKit's UI process. Read in its main, 2026-12-23: the blur
+is hidden only while WebKit's colour strip over the status bar shows
+(`_shouldHideTopScrollPocket`, `_hasVisibleColorExtensionView`); the
+strip is taken away whenever the top obscured inset is 0
+(`_updateFixedColorExtensionViews`, which a change of insets runs by
+itself); and a strip put back inside its own 100ms fade never says it
+appeared (`WKColorExtensionView _updateColor:visible:` calls
+`colorExtensionViewDidAppear` only for a view already hidden), so the
+blur stays on over a strip that shows. That a return does this on the
+iPhone is inferred from that, not seen. An edge of another colour is the
+one thing a page can send that has WebKit decide again
+(`_updateFixedContainerEdges:` ends in `_updateHiddenScrollPocketEdges`,
+and returns early for the same edges; a repaint of a fixed layer is what
+has the edge read again), so on each return touch.js (`nudging`) marks
+the root `data-edge` for 600ms: `#edge` takes a ground 1% off the
+page's, then its own. Two changes, since the first may arrive before
+the return's own layout has finished. Not its alpha: that is clamped to
+1 before the edges are compared. The owner's iPhone showed no blur on
+its first returns with it (2026-12-23).
+
 None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
 bar or its glass. Chromium's inset emulation
 (`Emulation.setSafeAreaInsetsOverride`, 59px top, 34px bottom, what

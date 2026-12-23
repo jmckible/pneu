@@ -1747,6 +1747,8 @@ body[data-phone]:not(.split) .empty-mark { position: absolute; z-index: -1; inse
    nothing, for WebKit to leave iOS's blur out. */
 body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
 body[data-phone]:has(#bar .back) #edge { background-color: var(--group); }
+html[data-edge] body[data-phone] #edge { background-color: color-mix(in srgb, var(--bg) 99%, var(--fg)); }
+html[data-edge] body[data-phone]:has(#bar .back) #edge { background-color: color-mix(in srgb, var(--group) 99%, var(--fg)); }
 /* The large title's rows (base.html phone-head), scrolling away under the
    row: phone-sheets.css has the title. A search's query is under it, and
    is what the small title says. The sync line is quiet, as the shell's:
