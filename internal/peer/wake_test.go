@@ -6,18 +6,19 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jmckible/pneu/internal/tailscale"
-	"github.com/jmckible/pneu/internal/testpark"
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // testClock is a Clock only the test moves; real time doesn't. jump
 // moves the wall clock alone: forward, as a suspend does (the monotonic
 // clock stopped meanwhile), or backward, as a step does. awake moves
-// both, as time awake does. Real timers still run on real time.
+// both, as time awake does. Timers run on real time, or a bubble's.
 type testClock struct {
 	base       time.Time
 	wall, mono atomic.Int64
@@ -67,79 +68,109 @@ func TestLeaseLapsedAcrossJump(t *testing.T) {
 }
 
 // A renewal whose whois answers yes after the lease ran out (the machine
-// slept while it was asked) closes the connection, never extends it.
+// slept while it was asked) closes the connection, never extends it: not
+// even when the lease that answer grants, which runs from the asking, has
+// time left.
 func TestRenewalAfterJumpCloses(t *testing.T) {
-	sh := newStreamHandler()
-	clk := newTestClock()
-	h := newHarness(t, sh.build, func(s *Server) {
-		s.clock = clk.clock()
-		s.lease = time.Hour
-		s.renewBelow = 2 * time.Hour // every sweep renews
-		s.sweep = 50 * time.Millisecond
-	})
-	mac := newIdentity(t)
-	h.pair("macbook", clientNode, mac)
-	sse := open(t, h.client(&mac, nil), h.url("/sse"))
-	defer sse.Close()
-	var jumped atomic.Bool
-	h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
-		if !jumped.Swap(true) {
-			clk.jump(2 * time.Hour)
-		}
-		return goodWhoIs(a.Addr()), nil
-	})
-	cut(t, sse, "after a renewal answered past the lease")
-	waitFor(t, "the connection finished", func() bool { return h.registered() == 0 })
+	for name, slept := range map[string]time.Duration{
+		"past the old lease alone": 15 * time.Second, // at 65s; the renewed one would run to 110s
+		"past the renewed one too": 2 * time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testmem.Bubble(t, func(t *testing.T) {
+				sh := newStreamHandler()
+				clk := newTestClock()
+				h := memHarness(t, sh.build, func(s *Server) {
+					s.clock = clk.clock()
+					s.lease = time.Minute
+					s.renewBelow = 20 * time.Second
+					s.sweep = time.Hour // sweepOnce by hand
+				})
+				mac := newIdentity(t)
+				h.pair("macbook", clientNode, mac)
+				sse := open(t, h.client(&mac, nil), h.url("/sse"))
+				defer sse.Close()
+				clk.awake(50 * time.Second)
+				var asked atomic.Int32
+				h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+					asked.Add(1)
+					clk.jump(slept)
+					return goodWhoIs(a.Addr()), nil
+				})
+				at := time.Now()
+				h.s.sweepOnce()
+				if n := asked.Load(); n != 1 {
+					t.Fatalf("whois asked %d times", n)
+				}
+				if n := h.live(); n != 0 {
+					t.Fatal("a renewal answered after the lease ran out extended it")
+				}
+				closedAt(t, h.last(), at, "after a renewal answered past the lease")
+				cut(t, sse, "after a renewal answered past the lease")
+				waitFor(t, "the connection finished", func() bool { return h.registered() == 0 })
+			})
+		})
+	}
 }
 
 // Woke closes a live connection with its streams, and a handshake whose
 // whois came before it doesn't register; the client's next dial does.
 func TestWoke(t *testing.T) {
-	t.Run("live", func(t *testing.T) {
-		sh := newStreamHandler()
-		h := newHarness(t, sh.build, nil)
-		mac := newIdentity(t)
-		h.pair("macbook", clientNode, mac)
-		c := h.client(&mac, nil)
-		sse := open(t, c, h.url("/sse"))
-		defer sse.Close()
-		h.s.Woke()
-		cut(t, sse, "after a wake")
-		waitFor(t, "the connection finished", func() bool { return h.registered() == 0 })
-		if resp, body, err := get(t, h.client(&mac, nil), h.url("/")); err != nil || resp.StatusCode != 200 || body != "ok" {
-			t.Fatalf("redial after the wake: %v %q", err, body)
-		}
-	})
-	t.Run("handshaking", func(t *testing.T) {
-		var h *harness
-		var woke atomic.Bool
-		h = newHarness(t, okHandler, func(s *Server) {
-			s.beforeRegister = func() {
-				if woke.CompareAndSwap(false, true) {
-					h.s.Woke() // between the handshake's whois and its registration
-				}
+	t.Run("live", func(t *testing.T) { testmem.Bubble(t, testWokeLive) })
+	t.Run("handshaking", testWokeHandshaking)
+}
+
+func testWokeLive(t *testing.T) {
+	sh := newStreamHandler()
+	h := memHarness(t, sh.build, nil)
+	mac := newIdentity(t)
+	h.pair("macbook", clientNode, mac)
+	c := h.client(&mac, nil)
+	sse := open(t, c, h.url("/sse"))
+	defer sse.Close()
+	conn, at := h.last(), time.Now()
+	h.s.Woke()
+	closedAt(t, conn, at, "after a wake")
+	cut(t, sse, "after a wake")
+	waitFor(t, "the connection finished", func() bool { return h.registered() == 0 })
+	if resp, body, err := get(t, h.client(&mac, nil), h.url("/")); err != nil || resp.StatusCode != 200 || body != "ok" {
+		t.Fatalf("redial after the wake: %v %q", err, body)
+	}
+}
+
+func testWokeHandshaking(t *testing.T) {
+	var h *harness
+	var woke atomic.Bool
+	h = newHarness(t, okHandler, func(s *Server) {
+		s.beforeRegister = func() {
+			if woke.CompareAndSwap(false, true) {
+				h.s.Woke() // between the handshake's whois and its registration
 			}
-		})
-		mac := newIdentity(t)
-		h.pair("macbook", clientNode, mac)
-		if _, _, err := get(t, h.client(&mac, nil), h.url("/")); err == nil {
-			t.Fatal("a handshake whose whois came before the wake registered")
-		}
-		if !woke.Load() || h.registered() != 0 {
-			t.Fatalf("woke %v, %d registered", woke.Load(), h.registered())
-		}
-		if resp, body, err := get(t, h.client(&mac, nil), h.url("/")); err != nil || resp.StatusCode != 200 {
-			t.Fatalf("redial after the wake: %v %q", err, body)
 		}
 	})
+	mac := newIdentity(t)
+	h.pair("macbook", clientNode, mac)
+	if _, _, err := get(t, h.client(&mac, nil), h.url("/")); err == nil {
+		t.Fatal("a handshake whose whois came before the wake registered")
+	}
+	if !woke.Load() || h.registered() != 0 {
+		t.Fatalf("woke %v, %d registered", woke.Load(), h.registered())
+	}
+	if resp, body, err := get(t, h.client(&mac, nil), h.url("/")); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("redial after the wake: %v %q", err, body)
+	}
 }
 
 // A removal pending across a wake still acknowledges only once the
 // removed peer's handlers have returned, and then does.
-func TestRemovalAcrossWake(t *testing.T) {
+func TestRemovalAcrossWake(t *testing.T) { testmem.Bubble(t, testRemovalAcrossWake) }
+
+func testRemovalAcrossWake(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	h := newHarness(t, func(s *Server) http.Handler {
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the handler for good, and the bubble with it
+	h := memHarness(t, func(s *Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if _, _, ok := s.Identify(r); !ok {
 				http.Error(w, "refused", http.StatusForbidden)
@@ -160,28 +191,23 @@ func TestRemovalAcrossWake(t *testing.T) {
 	<-entered
 	acked := make(chan error, 1)
 	go func() { acked <- h.unpair("macbook") }()
-	testpark.Wait(t, acked, "peer.(*Server).awaitFinished(", "[select")
+	unanswered(t, acked, "while the removed peer's handler ran")
 	h.s.Woke()
-	// The wake is over, and the removal still waits on the handler.
-	testpark.Wait(t, acked, "peer.(*Server).awaitFinished(", "[select")
-	close(release)
-	select {
-	case err := <-acked:
-		if err != nil {
-			t.Fatalf("removal: %v", err)
-		}
-	case <-time.After(2 * hang):
-		t.Fatal("the removal hung after its handler returned")
-	}
+	unanswered(t, acked, "on the wake, with the handler still running")
+	at := time.Now()
+	let()
+	answered(t, acked, at)
 }
 
 // The sweep closes a connection whose lease ran out on the wall clock,
 // though its timer (monotonic) is far from firing and whois doesn't
 // answer.
-func TestSweepClosesLapsed(t *testing.T) {
+func TestSweepClosesLapsed(t *testing.T) { testmem.Bubble(t, testSweepClosesLapsed) }
+
+func testSweepClosesLapsed(t *testing.T) {
 	sh := newStreamHandler()
 	clk := newTestClock()
-	h := newHarness(t, sh.build, func(s *Server) {
+	h := memHarness(t, sh.build, func(s *Server) {
 		s.clock = clk.clock()
 		s.lease = time.Hour
 		s.renewBelow = time.Millisecond // no renewal before the jump
@@ -194,17 +220,21 @@ func TestSweepClosesLapsed(t *testing.T) {
 	h.api.setWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
 		return tailscale.WhoIs{}, errors.New("tailscaled: connection refused")
 	})
+	conn, next := h.last(), h.nextTick(h.s.sweep)
 	clk.jump(2 * time.Hour)
+	closedAt(t, conn, next, "after its lease lapsed across a jump")
 	cut(t, sse, "after its lease lapsed across a jump")
 }
 
 // W1: a wall clock stepped back doesn't stretch a lease: once the awake
 // monotonic clock passes it, Identify refuses while the lease's real
 // timer is still pending, and the sweep closes the connection.
-func TestBackwardStep(t *testing.T) {
+func TestBackwardStep(t *testing.T) { testmem.Bubble(t, testBackwardStep) }
+
+func testBackwardStep(t *testing.T) {
 	sh := newStreamHandler()
 	clk := newTestClock()
-	h := newHarness(t, sh.build, func(s *Server) {
+	h := memHarness(t, sh.build, func(s *Server) {
 		s.clock = clk.clock()
 		s.lease = 10 * time.Minute     // the real timer won't fire in the test
 		s.renewBelow = time.Nanosecond // never due before it lapses
@@ -230,7 +260,9 @@ func TestBackwardStep(t *testing.T) {
 	if _, _, ok := h.s.Identify(r); ok {
 		t.Fatal("a lease stretched by a backward step admitted a request")
 	}
+	at := time.Now()
 	h.s.sweepOnce()
+	closedAt(t, h.last(), at, "after its lease's awake time")
 	cut(t, sse, "after its lease's awake time")
 }
 
@@ -299,12 +331,16 @@ func TestRenewalRunsFromAsking(t *testing.T) {
 // W3: the sweep's scan closes a lapsed connection at once, without
 // starting a renewal or waiting on a whois it doesn't need.
 func TestSweepClosesLapsedWithoutWhois(t *testing.T) {
+	testmem.Bubble(t, testSweepClosesLapsedWithoutWhois)
+}
+
+func testSweepClosesLapsedWithoutWhois(t *testing.T) {
 	sh := newStreamHandler()
 	clk := newTestClock()
 	release := make(chan struct{})
 	defer close(release)
 	var renewals atomic.Int32
-	h := newHarness(t, sh.build, func(s *Server) {
+	h := memHarness(t, sh.build, func(s *Server) {
 		s.clock = clk.clock()
 		s.lease = time.Hour
 		s.renewBelow = time.Nanosecond
@@ -327,7 +363,9 @@ func TestSweepClosesLapsedWithoutWhois(t *testing.T) {
 		}
 		return tailscale.WhoIs{}, errors.New("tailscaled: no answer")
 	})
+	conn, next := h.last(), h.nextTick(h.s.sweep)
 	clk.jump(2 * time.Hour)
+	closedAt(t, conn, next, "on a lapsed lease while whois hung")
 	cut(t, sse, "on a lapsed lease kept going while whois hung")
 	if n := asked.Load(); n != 0 {
 		t.Fatalf("whois asked %d times for a lapsed lease", n)
@@ -339,11 +377,13 @@ func TestSweepClosesLapsedWithoutWhois(t *testing.T) {
 
 // X3: a renewal whose connection lapsed after the sweep's scan closes it
 // without asking whois.
-func TestRenewalLapsedBeforeAsking(t *testing.T) {
+func TestRenewalLapsedBeforeAsking(t *testing.T) { testmem.Bubble(t, testRenewalLapsedBeforeAsking) }
+
+func testRenewalLapsedBeforeAsking(t *testing.T) {
 	sh := newStreamHandler()
 	clk := newTestClock()
 	var once atomic.Bool
-	h := newHarness(t, sh.build, func(s *Server) {
+	h := memHarness(t, sh.build, func(s *Server) {
 		s.clock = clk.clock()
 		s.lease = time.Hour
 		s.renewBelow = 2 * time.Hour // due at once
@@ -363,20 +403,26 @@ func TestRenewalLapsedBeforeAsking(t *testing.T) {
 		asked.Add(1)
 		return goodWhoIs(a.Addr()), nil
 	})
+	at := time.Now()
 	h.s.sweepOnce()
 	if n := asked.Load(); n != 0 {
 		t.Fatalf("whois asked %d times for a lapsed lease", n)
 	}
+	closedAt(t, h.last(), at, "on a lapsed lease")
 	cut(t, sse, "on a lapsed lease")
 }
 
 // W5: the other order. A wake first, its connection's handler still
 // running; then a removal: it acknowledges only once that handler has
 // returned.
-func TestWakeThenRemoval(t *testing.T) {
+func TestWakeThenRemoval(t *testing.T) { testmem.Bubble(t, testWakeThenRemoval) }
+
+func testWakeThenRemoval(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	h := newHarness(t, func(s *Server) http.Handler {
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the handler for good, and the bubble with it
+	h := memHarness(t, func(s *Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if _, _, ok := s.Identify(r); !ok {
 				http.Error(w, "refused", http.StatusForbidden)
@@ -398,14 +444,8 @@ func TestWakeThenRemoval(t *testing.T) {
 	h.s.Woke()
 	acked := make(chan error, 1)
 	go func() { acked <- h.unpair("macbook") }()
-	testpark.Wait(t, acked, "peer.(*Server).awaitFinished(", "[select")
-	close(release)
-	select {
-	case err := <-acked:
-		if err != nil {
-			t.Fatalf("removal: %v", err)
-		}
-	case <-time.After(2 * hang):
-		t.Fatal("the removal hung after its handler returned")
-	}
+	unanswered(t, acked, "while the handler ran")
+	at := time.Now()
+	let()
+	answered(t, acked, at)
 }

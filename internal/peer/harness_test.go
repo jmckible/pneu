@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"path/filepath"
@@ -108,6 +110,10 @@ type harness struct {
 	store Store
 	id    Identity     // the server's
 	net   *testmem.Net // nil: real sockets
+
+	began time.Time // when its loops' tickers started
+	mu    sync.Mutex
+	conns []*testmem.Watched // each dialed on net, oldest first
 }
 
 // hang is how long a test waits for what must happen: a guard against a
@@ -147,9 +153,9 @@ func startHarness(t *testing.T, n *testmem.Net, h func(*Server) http.Handler, tu
 	if tune != nil {
 		tune(s)
 	}
+	hs := &harness{t: t, s: s, api: api, store: store, id: id, net: n, began: time.Now()}
 	s.Start()
 	t.Cleanup(func() { s.Close() })
-	hs := &harness{t: t, s: s, api: api, store: store, id: id, net: n}
 	hs.waitListening(true)
 	return hs
 }
@@ -243,11 +249,58 @@ func (h *harness) client(id *Identity, mod func(*tls.Config)) *http.Client {
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	tr := &http.Transport{TLSClientConfig: cfg, Protocols: protos, Proxy: nil, MaxIdleConnsPerHost: 1}
+	timeout := 2 * hang
 	if h.net != nil {
-		tr.DialContext = h.net.Dial
+		tr.DialContext = h.dial
+		// No test in a bubble watches a stream for as long: the client's own
+		// deadline never ends one that the server should.
+		timeout = 24 * time.Hour
 	}
 	h.t.Cleanup(tr.CloseIdleConnections)
-	return &http.Client{Transport: tr, Timeout: 2 * hang}
+	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+// dial is the client's on the network in memory.
+func (h *harness) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	nc, err := h.net.Dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	w := testmem.Watch(nc)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.conns = append(h.conns, w)
+	return w, nil
+}
+
+// last is the connection dialed last.
+func (h *harness) last() *testmem.Watched {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[len(h.conns)-1]
+}
+
+// nextTick waits, in a bubble, for the middle of a turn of a loop that runs
+// every d, so that a change made on return is seen by exactly the turn
+// after, and is when that turn comes.
+func (h *harness) nextTick(d time.Duration) time.Time {
+	next := h.began.Add(time.Since(h.began).Truncate(d) + 2*d)
+	time.Sleep(time.Until(next.Add(-d / 2)))
+	return next
+}
+
+// closedAt fails the test unless the server closes c, at want exactly
+// (nothing in a bubble takes time but what waits on its clock).
+func closedAt(t *testing.T, c *testmem.Watched, want time.Time, what string) {
+	t.Helper()
+	select {
+	case <-c.Ended():
+	case <-time.After(time.Until(want) + hang):
+		t.Fatalf("%s: the connection is still open", what)
+	}
+	if at, err := c.End(); err != io.EOF || !at.Equal(want) {
+		t.Fatalf("%s: the connection ended with %v, %v from when the server should have closed it", what, err, at.Sub(want))
+	}
 }
 
 func (h *harness) url(path string) string { return "https://" + h.addr() + path }
