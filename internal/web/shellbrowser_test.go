@@ -1047,27 +1047,25 @@ func (p *shellPhone) registered(what string, want ...string) {
 	p.until(what, registrations, patience, func(v string) bool { return v == string(b) })
 }
 
-// activeShell is true once the shell's registration has an activated
-// worker and nothing installing or waiting. A page WebKitGTK told of the
-// worker activating it sometimes never tells of the end (a new document
-// sees it activated), so there the worker in control of the page will do:
-// claiming its pages is the last thing its activation does
-// (shell-worker.js).
-const activeShell = `navigator.serviceWorker.getRegistration('/phone/app/').then(r => !!r && !!r.active && !r.installing && !r.waiting &&
-  (r.active.state === 'activated' || r.active.state === 'activating' && r.active === navigator.serviceWorker.controller))`
-
-// serving waits for sh's version to be the active one: the
-// registration's worker activated, nothing installing or waiting, and
-// the one shell cache sh's.
+// serving waits for sh's version to be the active one: nothing installing
+// or waiting, the one shell cache sh's, and the registration's worker
+// activated. A page WebKitGTK told of the worker activating it sometimes
+// never tells of the end (a new document sees it activated), so an
+// activating one in control of the page will do, but only with that cache
+// alone: a page the last version controlled is the new one's before its
+// activation has begun (the engine's own doing), and one with no controller
+// is claimed at its end. What activation does is delete the other versions'
+// caches, then claim (shell-worker.js).
 func (p *shellPhone) serving(sh *shellSet) {
 	p.t.Helper()
 	m, err := sh.manifest(p.rig.origin)
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	p.until("the version active", activeShell, takeover, func(v string) bool { return v == "true" })
-	p.until("its cache alone", `caches.keys()`, takeover, func(v string) bool { return v == `["pneu-shell-`+m.Version+`"]` })
-	p.until("the version active", activeShell, takeover, func(v string) bool { return v == "true" })
+	p.until("the version active, its cache alone", `Promise.all([navigator.serviceWorker.getRegistration('/phone/app/'), caches.keys()]).then(([r, names]) => [
+  names, !!r && !!r.active && !r.installing && !r.waiting &&
+    (r.active.state === 'activated' || r.active.state === 'activating' && r.active === navigator.serviceWorker.controller)])`, takeover,
+		func(v string) bool { return v == `[["pneu-shell-`+m.Version+`"],true]` })
 }
 
 // controlledBy waits for the page's controller to be the shell's worker.
