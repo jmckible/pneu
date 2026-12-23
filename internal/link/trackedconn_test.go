@@ -39,7 +39,7 @@ func TestTrackedConnCloseWaits(t *testing.T) {
 	}
 	second := make(chan struct{})
 	go func() { tc.Close(); close(second) }()
-	testpark.Wait(t, second, "link.(*trackedConn).Close(", "[sync.Mutex.Lock")
+	testpark.Wait(t, second, "sync.Mutex.Lock", "link.(*trackedConn).Close(")
 	close(bc.release)
 	select {
 	case <-second:

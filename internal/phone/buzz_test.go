@@ -934,7 +934,7 @@ func TestBuzzOffDuringBuild(t *testing.T) {
 				}()
 			}
 			waitFor(t, "the send cancelled", func() bool { return j.ctx.Err() != nil })
-			testpark.Wait(t, done, "phone.(*Server).joinJobs(", "[select")
+			testpark.Wait(t, done, "select", "phone.(*Server).joinJobs(")
 			close(release)
 			if n := <-done; n != 0 {
 				t.Fatalf("answered with %d sends still registered", n)

@@ -142,7 +142,7 @@ func TestReloadSeesPendingAdmission(t *testing.T) {
 	acked := make(chan error, 1)
 	go func() { acked <- h.s.Reload(snap.Generation, snap.Hash) }()
 	// The admission is still in flight.
-	testpark.Wait(t, acked, "phone.(*Server).awaitFinished(", "[select")
+	testpark.Wait(t, acked, "select", "phone.(*Server).awaitFinished(")
 	close(release)
 	if err := <-acked; err != nil {
 		t.Fatalf("after the admission ended: %v", err)

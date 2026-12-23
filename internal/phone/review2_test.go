@@ -258,7 +258,7 @@ func TestCloseJoins(t *testing.T) {
 		closed := make(chan error, 1)
 		go func() { closed <- h.s.Close() }()
 		// Everything else is over, and the handler still runs.
-		testpark.Wait(t, closed, "phone.(*Server).join(", "[sleep")
+		testpark.Wait(t, closed, "sleep", "phone.(*Server).join(")
 		close(release)
 		if err := <-closed; err != nil {
 			t.Fatal(err)
@@ -282,7 +282,7 @@ func TestCloseJoins(t *testing.T) {
 		<-inHook
 		second := make(chan struct{})
 		go func() { h.s.Close(); close(second) }()
-		testpark.Wait(t, second, "phone.(*Server).Close(", "[sync.Mutex.Lock")
+		testpark.Wait(t, second, "sync.Mutex.Lock", "phone.(*Server).Close(")
 		close(gate)
 		<-first
 		<-second

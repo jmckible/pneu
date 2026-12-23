@@ -744,7 +744,7 @@ func TestUnpairRacesSetDown(t *testing.T) {
 	g.armed.Store(false)
 	done := unpairAsync(l)
 	// The session is still closing: its close is held at the gate.
-	testpark.Wait(t, done, "link.(*Link).Unpair(", "link.(*session).close(", "[sync.Mutex.Lock")
+	testpark.Wait(t, done, "sync.Mutex.Lock", "link.(*Link).Unpair(", "link.(*session).close(")
 	close(g.release)
 	if !returns(done) {
 		t.Fatal("Unpair never returned")
@@ -771,7 +771,7 @@ func TestConcurrentUnpairs(t *testing.T) {
 	g.armed.Store(false)
 	b := unpairAsync(l)
 	// a's close is held at the gate; b waits for that close.
-	testpark.Wait(t, b, "link.(*Link).Unpair(", "link.(*session).close(", "[sync.Mutex.Lock")
+	testpark.Wait(t, b, "sync.Mutex.Lock", "link.(*Link).Unpair(", "link.(*session).close(")
 	if returned(a) {
 		t.Fatal("an Unpair returned while the session was still closing")
 	}
@@ -807,7 +807,7 @@ func TestUnpairWaitsForDial(t *testing.T) {
 	nc := <-dialed // the attempt's dial: established, not registered
 	done := unpairAsync(l)
 	// The dial's socket is still open.
-	testpark.Wait(t, done, "link.(*Link).Unpair(", "link.(*session).doClose(", "sync.(*WaitGroup).Wait(")
+	testpark.Wait(t, done, "sync.WaitGroup.Wait", "link.(*Link).Unpair(", "link.(*session).doClose(")
 	close(release)
 	if !returns(done) {
 		t.Fatal("Unpair never returned")
