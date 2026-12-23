@@ -602,7 +602,7 @@ function held(swipe) {
   };
 }
 
-test('only a list with a swipe counts the page\'s fingers: the online ones listen for no touch', () => {
+test('only a press that can be a swipe counts the page\'s fingers', () => {
   const plain = held(false), swiping = held(true);
   for (const h of [plain, swiping]) {
     h.pointer('pointerdown', 300, 1000);

@@ -22,7 +22,7 @@ function page({ empty = false, still = false } = {}) {
   const on = {}, docOn = {}, timers = new Map(), attrs = new Map();
   const mark = { style: { strokeDashoffset: '' } }, ink = { style: { strokeDashoffset: '' } };
   const P = { now: 1e6, attrs, mark, ink, empty, out: false, synced: 0, released: 0, dialog: false, tall: 2000,
-    vars: { primary: 'list', split: false, maxed: false, sweeping: false } };
+    vars: { primary: 'list', split: false, maxed: false, sweeping: false, swipes: null } };
   const root = {
     setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k),
     toggleAttribute: (k, v) => { if (v) attrs.set(k, ''); else attrs.delete(k); }, get scrollHeight() { return P.tall; },
@@ -42,7 +42,7 @@ function page({ empty = false, still = false } = {}) {
   const pulls = vm.runInThisContext('(function (v, document, window, touch, L, still, syncOut, syncNow, touchReleased, Date, setTimeout, clearTimeout) { with (v) {\n' +
     limits + '\n' + m[0][0] + '\nreturn startPull(); } })')(P.vars, document, window, touch, { root: { querySelector: () => ink }, get items() { return P.empty ? [] : [{}]; } }, () => still,
     () => P.out, () => { P.synced++; P.out = true; pulls.tend(); }, () => { P.released++; }, clock.Date, clock.setTimeout, clock.clearTimeout);
-  assert.equal(names.length, 4);
+  assert.equal(names.length, 5);
   P.pulls = pulls;
   P.fire = (t, e = {}) => (on[t] || []).forEach((f) => f(e));
   P.hide = () => { document.hidden = true; (docOn.visibilitychange || []).forEach((f) => f()); };
@@ -126,6 +126,7 @@ test('nothing pulls from a bounce, with two fingers, below the top, or while som
     ['the split', (P) => { P.vars.split = true; }],
     ['a thread', (P) => { P.vars.primary = 'thread'; }],
     ['a sweep', (P) => { P.vars.sweeping = true; }],
+    ['a swiped row', (P) => { P.vars.swipes = { on: () => true }; }],
   ]) {
     const P = page();
     set(P);

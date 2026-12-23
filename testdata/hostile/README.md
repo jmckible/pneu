@@ -409,7 +409,7 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   "Script error." with no source; only that, right after an observer's
   delivery, is excused, at most four a page, and the check notes how
   many. Anywhere else, and in Chromium, it is a page error.
-- `page-phone-hold`, `-scroll`, `-toast-undo`, `-hold-501`, `-attention`,
+- `page-phone-hold`, `-scroll`, `-swipe`, `-swipe-trash`, `-toast-undo`, `-hold-501`, `-attention`,
   `-sync`, `-callout`, `-undo-order`, `-strip-star`, `-strip-icons`,
   `-strip-unsorted`, `-strip-stale`, `-strip-unmarked`, `-strip-unknown`,
   `-strip-in-trash`, `-back`, `-back-direct`,
@@ -424,7 +424,9 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   and asks the server nothing. A hold opens the row's sheet and never the
   row, the hold's own lift picks nothing, and Archive posts the row's whole
   thread by id, never `thread`; a moving finger or a scroll under a still one
-  opens nothing; the point under the toast's text undoes by id alone; past 500
+  opens nothing; a row taken left goes back when let go short of the limit,
+  and past it is archived by its own ids with a toast whose Undo draws it as
+  it was, and in Trash no row is swiped; the point under the toast's text undoes by id alone; past 500
   ids nothing is posted; the attention chooser opens from the sheet and writes
   the row's ids; Sync posts once and says the held-off sentence, and search's
   field is 16px; Back follows history only when the list opened the thread.

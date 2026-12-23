@@ -497,7 +497,7 @@ var pneuList = (function () {
     var li = el('li', 'row' + (r.unread ? ' unread' : '') + (r.flagged ? ' flagged' : '') + (r.attach ? ' attach' : ''));
     if (r.attn !== '') li.setAttribute('data-attn', r.attn);
     if (r.sec !== '') li.setAttribute('data-sec', r.sec);
-    var a = add(li, el('a'));
+    var a = add(li, el('a', 'face'));
     a.setAttribute('href', r.url);
     add(a, el('span', 'authors', r.authors));
     if (r.total > 1) add(a, el('span', 'count', String(r.total)));

@@ -13,7 +13,7 @@
   var GLIDE = 'cubic-bezier(.2,.7,.3,1)';  // the cursor between rows
   var LEAVE = 'cubic-bezier(.3,.6,.2,1)';  // a removed row
   var OUT = 'cubic-bezier(.2,.8,.2,1)';    // arrivals: new rows, the star's width
-  var GLIDE_MS = 110, LEAVE_MS = 280, ENTER_MS = 240, OPEN_MS = 240;
+  var GLIDE_MS = 110, LEAVE_MS = 280, ENTER_MS = 240, OPEN_MS = 240, SWIPED_MS = 200;
   var WASH_MS = OPEN_MS + 1600;
   // More new rows than this at once is a bulk change (a first pull filling
   // the list, a filter), not mail landing: it renders still.
@@ -76,10 +76,10 @@
   // box: a row's vertical box, for the keyframes that open or close it.
   function box(el) {
     var cs = root.getComputedStyle(el);
-    return { h: el.getBoundingClientRect().height, pt: cs.paddingTop, pb: cs.paddingBottom, bb: cs.borderBottomWidth };
+    return { h: el.getBoundingClientRect().height, mt: cs.marginTop, pt: cs.paddingTop, pb: cs.paddingBottom, bb: cs.borderBottomWidth };
   }
-  function shut() { return { height: '0px', paddingTop: '0px', paddingBottom: '0px', borderBottomWidth: '0px' }; }
-  function open(b) { return { height: px(b.h), paddingTop: b.pt, paddingBottom: b.pb, borderBottomWidth: b.bb }; }
+  function shut() { return { height: '0px', marginTop: '0px', paddingTop: '0px', paddingBottom: '0px', borderBottomWidth: '0px' }; }
+  function open(b) { return { height: px(b.h), marginTop: b.mt, paddingTop: b.pt, paddingBottom: b.pb, borderBottomWidth: b.bb }; }
   function frame(a, extra) {
     var f = {};
     Object.keys(a).forEach(function (k) { f[k] = a[k]; });
@@ -173,11 +173,14 @@
   // (rows below move up), and removes it. cursor: what to do with the
   // highlight, {row, stay} (the next row moves into it: it stays put) or
   // {row} (it was the last row: the highlight moves up in step), or null
-  // (the list is empty now).
+  // (the list is empty now). A row a swipe took (touch.js swiping) is on its
+  // way out to the left already, so only its gap closes, as in the local
+  // inbox (shell.js mark).
   function leave(el, cursor, next) {
     var b = box(el), slot = measure(el).top;
     el.classList.add('leaving');
-    var a = el.animate([
+    var a = el.hasAttribute('data-swipe') ? el.animate([frame(open(b), { opacity: 1 }), frame(shut(), { opacity: 0 })],
+      { duration: SWIPED_MS, easing: 'ease-in-out', fill: 'forwards' }) : el.animate([
       frame(open(b), { opacity: 1, transform: 'none' }),
       frame(open(b), { opacity: 0, transform: 'translateX(28px)', offset: 0.5 }),
       frame(shut(), { opacity: 0, transform: 'translateX(28px)' }),

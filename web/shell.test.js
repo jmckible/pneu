@@ -704,7 +704,7 @@ const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 
 // on an element (shell-list.js's rows and folds, shell.js's own
 // elements) and on the root. A class is made of the list's names alone.
 const CLASSES = ['row', 'unread', 'flagged', 'attach', 'sec', 'nm', 'authors', 'count', 'date', 'subject', 'snip', 'why', 'mine', 'who', 'n', 'sr-only',
-  'acts', 'pressing', 'ground'];
+  'acts', 'pressing', 'ground', 'face'];
 const ATTRS = {
   class: (v) => v.split(' ').every((c) => CLASSES.includes(c)) || ['', 'show', 'show error', 'msg', 'undo'].includes(v),
   'data-sec': (v) => ['now', 'today'].includes(v),
@@ -5531,7 +5531,7 @@ test('the pick looks again at whether the row may act', () => {
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
   globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: { ...touchJS, pulling: () => ({ end() {}, far: () => 0, popped: () => false }),
-    hold(_, sel, f) { hold = f; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
+    swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });

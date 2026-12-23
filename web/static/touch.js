@@ -1,8 +1,7 @@
 // touch.js — the phone's touch controls (docs/phone.md, "As built: step
 // 3c"). Only the phone's pages load it (base.html); the desk never does.
 //
-// A list row's actions are a sheet a press and hold opens: not swipes,
-// which fight the scroll and the edge's back gesture. The press is
+// A list row's actions are a sheet a press and hold opens. The press is
 // pointer events: a finger that moves past the slop, or that the browser
 // takes for a scroll (pointercancel, a scroll of the page), is not a
 // hold, and the click a hold's lift may still produce is swallowed, so a
@@ -11,9 +10,9 @@
 // opened: the finger still down from the hold lifts over it, and that
 // lift must neither pick an item nor count as a tap outside.
 //
-// The local inbox's rows also take a swipe left (docs/phone-local.md
-// "Swipe (3c)"): the same press, which is a tap, a hold, a swipe or
-// nothing, decided once. A list that gives hold no swipe has none.
+// The rows also take a swipe left (docs/phone-local.md "Swipe (3c)"): the
+// same press, which is a tap, a hold, a swipe or nothing, decided once.
+// swiping draws it, for the online pages and the local inbox both.
 //
 // The lists' one way to sync is a pull (Pull, pulling), the online pages'
 // and the local inbox's.
@@ -54,6 +53,8 @@
   // ms) or more, over the whole of the last FLICK_MS.
   var ACROSS = 1.5, EDGE_PX = 24;
   var LET_PART = 0.4, FLICK_PX = 64, FLICK_SPEED = 0.5, FLICK_MS = 100;
+  // How long a swiped row takes to go back, phone-sheets.css's transition.
+  var BACK_MS = 200;
 
   function swipes(dx, dy) { return dx < 0 && -dx >= ACROSS * Math.abs(dy); }
   // letsGo: a row of width, far to the left (px, negative) with the finger
@@ -845,6 +846,80 @@
     return { cancel: end, away: away };
   }
 
+  // swiping is hold with a swipe left that acts on the row, drawn one way
+  // on every list: the row's face, its first child, goes with the finger
+  // over the accent with the archive icon on it (phone-sheets.css), then
+  // back, or on. o.standing(li) is what the row li is as it can be swiped
+  // now, null for one that can't; o.began(), a swipe is about to begin;
+  // o.take(what, li), a lift took it: true when the row leaves the list,
+  // which is then the caller's to close and out of sight until the rows
+  // are drawn again, or restore(li) puts it back; o.ended(), one that
+  // didn't is back where it was. Until then the swipe has the page (on).
+  function swiping(box, sel, onHold, o) {
+    var swiped = null, taken = new WeakMap();
+    function lay(s) {
+      s.ground.remove();
+      s.li.removeAttribute('data-swipe');
+      s.face.style.transform = '';
+    }
+    function home() {
+      var s = swiped;
+      if (!s) return;
+      swiped = null;
+      clearTimeout(s.timer);
+      lay(s);
+      o.ended();
+    }
+    var press = hold(box, sel, onHold, {
+      room: function (li) { return { page: window.innerWidth, row: o.standing(li) ? li.offsetWidth : 0 }; },
+      start: function (li) {
+        var what = o.standing(li);
+        if (!what) return false;
+        home();
+        if (o.began) o.began();
+        var ground = document.createElement('span');
+        ground.setAttribute('class', 'ground');
+        ground.appendChild(icon('archive'));
+        swiped = { what: what, li: li, face: li.children[0], ground: ground, timer: 0 };
+        li.appendChild(ground);
+        return true;
+      },
+      move: function (far, past) {
+        swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');
+        swiped.face.style.transform = 'translateX(' + far + 'px)';
+      },
+      end: function (go) {
+        var s = swiped, still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (go && o.take(s.what, s.li)) {
+          swiped = null;
+          taken.set(s.li, s);
+          s.li.setAttribute('data-swipe', 'gone');
+          s.face.style.transform = 'translateX(-100%)';
+          if (still) s.li.setAttribute('hidden', '');
+          return;
+        }
+        s.li.setAttribute('data-swipe', 'back');
+        s.face.style.transform = 'translateX(0)';
+        if (still) home();
+        else s.timer = setTimeout(home, BACK_MS);
+      },
+    });
+    return {
+      on: function () { return !!swiped; },
+      // cancel ends a press or a swipe as nothing, the row back at once.
+      cancel: function () { press.cancel(); home(); },
+      // away: the page is hidden, and no lift has a click to come.
+      away: press.away,
+      restore: function (li) {
+        var s = taken.get(li);
+        if (!s) return;
+        taken.delete(li);
+        lay(s);
+        li.removeAttribute('hidden');
+      },
+    };
+  }
+
   // armed wires dialog d's taps: act(e) runs for a click whose press went
   // down on d after it opened (a key's click, detail 0, has none and
   // always counts); a tap on the backdrop closes it. The backdrop is
@@ -1088,6 +1163,7 @@
   T.icon = icon;
   T.setIcon = setIcon;
   T.hold = hold;
+  T.swiping = swiping;
   T.pulling = pulling;
   T.armed = armed;
   T.sheet = sheet;

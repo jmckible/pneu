@@ -198,6 +198,10 @@ The owner, 2026-12-22:
   A pull is the one way to sync there by touch, and as in the shell
   VoiceOver has no way to pull. Built in docs/phone-local.md "As built:
   the online lists' top".
+- **Their rows and swipe are the shell's too**: the subject on one line,
+  two lines of the message, Now's cards, and a swipe left that archives.
+  Built in docs/phone-local.md "As built: the online lists' rows and
+  swipe".
 
 ### What is whose
 
@@ -206,9 +210,7 @@ at `/`) keeps its markup and its two-line rows until the shell draws the
 phone's list: it takes the new type and colour, and none of the list's
 new shapes (large title, scrolled title, floating bottom controls, Now's
 cards, snippet). Those are the shell's stylesheet's. Since 2026-12-22
-the large title, the scrolled title and the floating controls are the
-online lists' too, in `phone-sheets.css` ("Ruled"); their rows are as
-they were.
+all of them are the online lists' too, in `phone-sheets.css` ("Ruled").
 
 ### The tokens
 
@@ -656,7 +658,8 @@ What differs from "The build", and what the reviews changed:
   file by `TestLaunchColours`. An icon already on a Home Screen keeps
   the image iOS read when it was added (docs/phone.md "As built:
   launch").
-- **The online list** has the new type and colour and nothing else: two
+- **The online list** (until 2026-12-22, "Ruled") has the new type and
+  colour and nothing else: two
   lines a row, weight for unread, read mail not dimmed, Now's senders
   in the accent. A hardware keyboard's selection is drawn while a key
   moves it (`keyed`), since `j` then `t` on an invisible row would trash
@@ -741,9 +744,8 @@ shell's only one.
   (docs/phone-local.md "The row's fields"), not also in `app.css`. Its
   rows keep `list.html`'s names, so `native.css`'s list rules carry over,
   and its snapshot carries the snippet, the why on every sorted row and
-  its own time. Until that shell is the phone's list, `list.html` has no
-  snippet and no why on a Now row; whether the online list is restyled in
-  the meantime is to settle with that build.
+  its own time. Since 2026-12-22 the online lists draw the same rows, from
+  the same rules in `phone-sheets.css` ("Ruled").
 - **The sheet, the toast and the chooser** are `phone-sheets.css`, which
   the phone's pages and the shell both link.
 - **Everything else** is the phone's own: `app.css`'s phone block,

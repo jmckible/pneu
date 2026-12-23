@@ -124,6 +124,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   way to sync by touch (app.js `startPull`, over touch.js `pulling`, which
   the shell's stands on too), and holds the list as a finger does
   (`touchHolds`; docs/phone-local.md "As built: the online lists' top").
+  A list's rows are the shell's, from the same rules in
+  `phone-sheets.css` (`li.row > .face`); a row's preview is the
+  snapshot's snippet, read only for the phone's pages, within
+  `previewWait`, and never a reason for a page to fail. A swipe left is
+  the row's sheet's Archive, through the same `rowAct`, only where that
+  sheet offers it (app.js `startSwipe`, over touch.js `swiping`, which the
+  shell's stands on too), and holds the list until the row is back.
   The capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
   every list; its second half is Later on Inbox, only with attention on,
   and Inbox on every other view; its menu half is the views opener
@@ -461,7 +468,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   rows are drawn and the snapshot's `more` says Inbox holds more. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
   `document.write` in any of its own scripts, no URL set as a property, no style but a
   swiped row's `transform` and a pulled mark's `stroke-dashoffset` (in
-  hundredths, unset at rest), each by a pinned statement,
+  hundredths, unset at rest), both touch.js's, each by a pinned statement,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
   list asks for no thread, body or part. Every way off the page (a row,
@@ -471,8 +478,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a bug (docs/phone-local.md "As built: 3b"). A swipe left on a row is the
   sheet's Archive, through the same `pick`, never a second way to
   `/tag`. touch.js's `Press` decides once what a finger on a row is (tap,
-  hold, swipe or nothing); only the shell gives `hold` a swipe, and only
-  there does it count the page's touches: a gesture has one finger, alone
+  hold, swipe or nothing), on the shell's rows and the online lists' alike:
+  a gesture has one finger, alone
   from its down to its lift, always ends within 100ms of the last finger's
   being off, and swallows its own click alone: a click answers one lift on
   its own row, a tap's too, and a swallowed one does nothing else. A swipe

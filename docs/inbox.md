@@ -162,8 +162,9 @@ markup and cloned by `touch.js`, in the stations' own stroke. Phone
 only: under `{{if .Phone}}` and `body[data-phone]`
 (docs/agents/phone.md).
 
-Swiping a row to archive is not in this pass. iOS gives a Home Screen
-app's edge swipes to Back; it wants a trial on the device first.
+Swiping a row to archive was not in this pass. It is built since, in the
+local inbox and on the online lists (docs/phone-local.md "As built: the
+online lists' rows and swipe").
 
 ## 4. Correction leads with the sender
 
@@ -236,7 +237,8 @@ the marks in 5 are for that case. A sender who really is mixed gets
   are the ones nothing else will ever look at again. This is how Noise
   earns trust or loses it. A verdict that changes only in who decided
   (automatic to the user's rule, same level) must still count as a
-  visible change, which `Verdict.same` doesn't today.
+  visible change, which `Verdict.same` doesn't today. On the phone
+  Inbox's Now rows carry the line too, online as in the local inbox.
 - **The sweep** is the one PLAN.md names: one press files every thread
   the page drew, with one undo. On the desk `A`, only on Later and Noise.
   On Noise it is **Trash all**. On Later it is **Clear**: each row goes

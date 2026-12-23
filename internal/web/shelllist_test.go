@@ -197,21 +197,11 @@ func TestShellTextOnly(t *testing.T) {
 			"b.setAttribute('type', 'button')",
 			"b.setAttribute('class', 'undo')",
 			"page.els.status.setAttribute('class', kind === 'error' ? 'show error' : 'show')",
-			"ground.setAttribute('class', 'ground')",
-			"swiped.li.setAttribute('data-swipe', past ? 'past' : 'on')",
-			"s.li.setAttribute('data-swipe', 'gone')",
-			"s.li.setAttribute('hidden', '')",
-			"s.li.setAttribute('data-swipe', 'back')",
 			"b.setAttribute('type', 'button')",
 			"b.setAttribute('class', 'acts')",
 			"b.setAttribute('aria-label', 'Actions')",
 		},
 	}
-	// The one style these scripts set: where a swiped row's link is, by a
-	// number of px from the finger or a literal. How much of the mark a
-	// pull has drawn is touch.js's, below.
-	moves := []string{"s.link.style.transform = '';", "swiped.link.style.transform = 'translateX(' + far + 'px)';",
-		"s.link.style.transform = 'translateX(-100%)';", "s.link.style.transform = 'translateX(0)';"}
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
 	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty",
@@ -235,14 +225,6 @@ func TestShellTextOnly(t *testing.T) {
 				// An undo entry's action, read; a form's would be written,
 				// which propWrite finds.
 				said = strings.NewReplacer("resp.action,", "", "e.action", "").Replace(src)
-			}
-			if name == "shell-act.js" && sink == "style" {
-				for _, m := range moves {
-					if strings.Count(said, m) != 1 {
-						t.Errorf("shell-act.js says %q %d times", m, strings.Count(said, m))
-					}
-					said = strings.Replace(said, m, "", 1)
-				}
 			}
 			if strings.Contains(said, sink) {
 				t.Errorf("%s says %q", name, sink)
@@ -273,16 +255,39 @@ func TestShellTextOnly(t *testing.T) {
 			t.Errorf("%s sets\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	// touch.js draws the mark by a number of hundredths, in one place.
+	// touch.js draws the mark by a number of hundredths, in one place, and
+	// a swiped row (swiping) by a number of px from the finger or a
+	// literal: its face's transform and the literal attributes here.
 	raw, _ := webStatic("touch.js")
+	swipe := regexp.MustCompile(`(?ms)^  function swiping\(.*?^  \}$`).FindString(string(raw))
+	var draws []string
+	for _, l := range strings.Split(swipe, "\n") {
+		if strings.Contains(l, "setAttribute(") || strings.Contains(l, ".style") || strings.Contains(l, "createElement(") {
+			draws = append(draws, strings.TrimSpace(l))
+		}
+	}
+	if want := []string{
+		"s.face.style.transform = '';",
+		"var ground = document.createElement('span');",
+		"ground.setAttribute('class', 'ground');",
+		"swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');",
+		"swiped.face.style.transform = 'translateX(' + far + 'px)';",
+		"s.li.setAttribute('data-swipe', 'gone');",
+		"s.face.style.transform = 'translateX(-100%)';",
+		"if (still) s.li.setAttribute('hidden', '');",
+		"s.li.setAttribute('data-swipe', 'back');",
+		"s.face.style.transform = 'translateX(0)';",
+	}; !slices.Equal(draws, want) {
+		t.Errorf("touch.js draws a swipe by\n%s\nwant\n%s", strings.Join(draws, "\n"), strings.Join(want, "\n"))
+	}
 	if strings.Count(string(raw), "strokeDashoffset") != 1 || !strings.Contains(string(raw), "el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);") {
 		t.Error("touch.js draws the mark another way")
 	}
-	// shell-act.js makes two spans and two buttons of its own, and its
+	// shell-act.js makes a span and two buttons of its own, and its
 	// words go in as text.
 	raw, _ = webStatic("shell-act.js")
 	src := string(raw)
-	if strings.Count(src, "createElement(") != 4 || strings.Count(src, "createElement('span')") != 2 || strings.Count(src, "createElement('button')") != 2 ||
+	if strings.Count(src, "createElement(") != 3 || strings.Count(src, "createElement('span')") != 1 || strings.Count(src, "createElement('button')") != 2 ||
 		strings.Count(src, ".textContent = ") != 2 {
 		t.Error("shell-act.js makes other elements")
 	}
@@ -306,7 +311,7 @@ func TestShellTextOnly(t *testing.T) {
 	if strings.Count(src, "createElement(") != 1 || !strings.Contains(src, "var e = document.createElement(tag);") {
 		t.Error("shell-list.js makes elements other than through el")
 	}
-	classes := []string{"", "null", "'sec'", "'nm'", "'authors'", "'count'", "'date'", "'subject'", "'snip'", "'who'", "'n'", "'sr-only'",
+	classes := []string{"", "null", "'sec'", "'face'", "'nm'", "'authors'", "'count'", "'date'", "'subject'", "'snip'", "'who'", "'n'", "'sr-only'",
 		"'row' + (r.unread ? ' unread' : '') + (r.flagged ? ' flagged' : '') + (r.attach ? ' attach' : '')",
 		"'why' + (r.why.mine ? ' mine' : '')"}
 	n := 0
@@ -729,16 +734,20 @@ func TestShellControls(t *testing.T) {
 	}
 }
 
-// TestShellGestures: what shell.css has the swipe and the pull stand on.
+// TestShellGestures: what shell.css, and phone-sheets.css for the online
+// lists too, have the swipe and the pull stand on.
 // The navigation row, with the mark a pull draws, hidden in the document
 // (TestPhoneShell), shows only on an admitted launch; a row leaves the browser the way up and down
 // alone; and what a swipe bares takes no touch.
 func TestShellGestures(t *testing.T) {
-	b, err := webStatic("shell.css")
-	if err != nil {
-		t.Fatal(err)
+	var css string
+	for _, name := range []string{"phone-sheets.css", "shell.css"} {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		css += regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
 	}
-	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
 	var shown, ways []string
 	for _, r := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
 		sel := strings.TrimSpace(r[1])

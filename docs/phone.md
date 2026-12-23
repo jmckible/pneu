@@ -1617,8 +1617,9 @@ Go addition is `Page.Here`, the view the bar names.
   Search is a sheet (`#find`) with a GET form to `/search`, its field
   16px so iOS doesn't zoom. `/` with a hardware keyboard opens it too.
   The key bar's keys are hidden; its status line is the toast.
-- **Rows** are two lines: the senders, the count and the date, then the
-  subject, wrapping to two lines before it is cut; 44px at least, star,
+- **Rows** (the shell's since 2026-12-22, docs/phone-local.md "As built:
+  the online lists' rows and swipe") were two lines: the senders, the count and the date, then the
+  subject, wrapping to two lines before it was cut; 44px at least, star,
   unread weight and the attention accent as on the desk. A tap opens the
   thread as a click did.
 - **Press and hold** (`touch.js` `hold`, `Press`): pointer events, a 500ms

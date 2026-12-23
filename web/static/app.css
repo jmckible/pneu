@@ -1782,14 +1782,6 @@ body[data-phone] #accounts { position: sticky; top: var(--top); z-index: 3; back
 body[data-phone] #accounts button { min-height: 44px; margin: 4px 8px 4px 0; padding: 0 12px; font: inherit; }
 body[data-phone] #accounts .meter { width: 64px; }
 
-/* The list: a row is two lines, the senders, the count and the date,
-   then the subject, which wraps to two lines before it is cut. The
-   sender leads at body size; unread is weight alone, and read mail is
-   regular, not dimmed (grey text is disabled text on iOS). No cursor is
-   drawn (app.js gives the phone's list none); the selected row takes the
-   selection's ground only while a keyboard drives the list (app.js
-   setKeyed: a key on the list puts .keyed on, a touch takes it off), as
-   a pressed row does. Hairlines are inset to the text. */
 body[data-phone] main.list > .pager { top: calc(var(--top) + var(--acc-h)); }
 body[data-phone] main.list > .pager[aria-hidden] { display: none; }
 body[data-phone] main.list > .pager { --pager-h: 44px; font-size: var(--t-foot); line-height: var(--lh-foot); background: var(--bg); border-bottom: 0.5px solid var(--sep); }
@@ -1803,61 +1795,36 @@ body[data-phone] .pager .tl { flex-shrink: 100; min-width: min-content; }
 body[data-phone] .pager .ptrack { min-width: 16px; }
 body[data-phone] .pager .pmid { overflow: hidden; }
 html:has(body[data-phone] main.list > nav.pager) { scroll-padding-top: calc(var(--nav) + env(safe-area-inset-top) + var(--acc-h) + 44px); }
+/* The rows and the sections are phone-sheets.css's, as the shell's. Here
+   is what the desk's say that those don't, taken back at a weight between
+   the two; the grid is the row's .face's, so nothing of the desk's or the
+   split's columns reaches it. No cursor is drawn (app.js gives the phone's
+   list none); the selected row takes the selection's ground only while a
+   keyboard drives the list (app.js setKeyed: a key on the list puts .keyed
+   on, a touch takes it off), as a pressed row does. */
 body[data-phone] .row {
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas: "authors count date" "subject subject subject";
-  align-items: baseline;
-  gap: 2px 8px;
-  min-height: 44px;
-  max-height: 8em;
-  padding: 10px 16px 11px;
+  display: block;
+  max-height: none;
+  padding: 0;
   white-space: normal;
   background: transparent;
   border: 0;
-  -webkit-touch-callout: none;
-  -webkit-user-select: none;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
 }
-body[data-phone] .row::before { content: ""; position: absolute; left: 16px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
 body[data-phone] .row.selected { background: transparent; }
 body[data-phone] main.list.keyed .row.selected { background: var(--selection); }
-body[data-phone] .row .authors { grid-area: authors; white-space: nowrap; color: var(--fg); font-weight: 400; }
-body[data-phone] .row .date { grid-area: date; font-size: var(--t-sub); line-height: var(--lh-sub); white-space: nowrap; color: var(--l2); }
-body[data-phone] .row .subject {
-  grid-area: subject;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  font-size: var(--t-sub);
-  line-height: var(--lh-sub);
-  color: var(--fg);
-}
-body[data-phone] .row.unread .authors { color: var(--fg); font-weight: 600; }
+body[data-phone] .row .authors,
 body[data-phone] .row.unread .subject { color: var(--fg); font-weight: 400; }
-body[data-phone] .row[data-attn="now"] .authors { color: var(--accent); }
-body[data-phone] .row.flagged .subject::before { color: var(--orange); }
-/* The count, a pill, the same read or unread. */
 body[data-phone] .row .count,
-body[data-phone] .row.unread .count {
-  grid-area: count;
-  align-self: center;
-  min-width: 22px;
-  padding: 1px 7px;
-  font-size: var(--t-foot);
-  line-height: var(--lh-foot);
-  text-align: center;
-  color: var(--l2);
-  background: var(--fill);
-  border: 0;
-  border-radius: 10px;
+body[data-phone] .row.unread .count { border: 0; }
+body[data-phone] .row .why { max-width: none; }
+body[data-phone] .row .subject::before,
+body[data-phone] .row .date::before { content: none; }
+/* New mail's wash (motion.js arrive) is under the row's words: its ::after
+   is the hairline. */
+body[data-phone] .row.fresh::after { background: none; opacity: 1; animation: none; }
+@media (prefers-reduced-motion: no-preference) {
+  body[data-phone] .row.fresh::before { content: ""; position: absolute; inset: 0; background: color-mix(in oklab, var(--accent) 20%, transparent); opacity: 0; animation: row-wash 1600ms ease-out 240ms backwards; pointer-events: none; }
 }
-body[data-phone] .row:has(> .why) { grid-template-areas: "authors count date" "subject subject subject" "why why why"; }
-body[data-phone] .row .why { grid-area: why; max-width: none; margin-top: 2px; font-size: var(--t-foot); line-height: var(--lh-foot); white-space: nowrap; color: var(--l2); }
-body[data-phone] .row .why.mine { color: var(--accent); }
 /* The sweep, on Later and Noise above the rows (docs/inbox.md, 5): Trash
    all, Archive all, or Clear with its split under it. */
 body[data-phone] main.list > .sweep { display: flex; justify-content: flex-end; padding: 8px 16px; border-bottom: 0.5px solid var(--sep); }
@@ -1879,25 +1846,7 @@ body[data-phone] .sweep-all:disabled { color: var(--l3); }
 body[data-phone] .sweep-all .ico { flex: none; width: 22px; height: 22px; }
 body[data-phone] .sweep-all .words { display: flex; flex-direction: column; align-items: flex-start; padding: 4px 0; }
 body[data-phone] .sweep-all .split { font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
-body[data-phone] .row.pressing { background: var(--selection); }
-/* A section: its name as a sentence, not in capitals. */
-body[data-phone] main.list li.sec {
-  gap: 6px;
-  padding: 22px 16px 6px;
-  font-size: var(--t-foot);
-  line-height: var(--lh-foot);
-  font-weight: 600;
-  text-transform: none;
-  color: var(--l2);
-  border-bottom: 0.5px solid var(--sep);
-}
-body[data-phone] main.list li.sec::first-letter { text-transform: uppercase; }
-body[data-phone] main.list li.sec[data-sec=now] { color: var(--accent); }
-body[data-phone] main.list ol > li.sec:first-child { padding-top: 14px; }
-body[data-phone] main.list li.sec .ico { width: 14px; height: 14px; }
-@media (hover: none) {
-  body[data-phone] .row:hover { background: transparent; }
-}
+body[data-phone] main.list li.sec { color: var(--fg); text-transform: none; border-bottom: 0; }
 
 /* The thread (docs/phone-native.md, "A thread" and "The thread, the
    sheets, the toast, the dialogs"): Back alone, round, floating at the
@@ -2374,21 +2323,6 @@ body[data-phone] dialog#viewer .said:empty { display: none; }
 body[data-phone] dialog#viewer > .actions { justify-content: space-between; gap: 4px; margin: 0; padding: 4px 8px; border-top: 0.5px solid var(--sep); }
 body[data-phone] dialog#viewer > .actions button { min-width: 44px; min-height: 44px; padding: 0 8px; font-size: var(--t-body); color: var(--accent); border: 0; }
 body[data-phone] dialog#viewer > .actions button:active { opacity: 0.4; }
-/* A row's Actions: the sheet a hold opens, for whoever can only click
-   (VoiceOver, a keyboard). Never drawn; the row shows its focus. */
-body[data-phone] .row { position: relative; }
-body[data-phone] .row > .acts {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-body[data-phone] .row:has(> .acts:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
-
 /* Page transitions (docs/phone-native.md "Page transitions"): a thread
    pushed from its list, or the list popped back, slides as iOS's
    navigation does; touch.js types each one from what the pages left in

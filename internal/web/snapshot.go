@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // The local inbox's snapshot (docs/phone-local.md, "The snapshot" and "As
@@ -425,4 +427,47 @@ func (s *Server) snippetsOf(ctx context.Context, items []listItem) (map[string]s
 		s.snippets.put(k.account, k.epoch, k.id, k.v)
 	}
 	return out, nil
+}
+
+// previewWait is the most the phone's list waits for its rows' snippets,
+// and previewRead the most a read it stopped waiting for goes on; the first
+// a variable for tests.
+var previewWait = 500 * time.Millisecond
+
+const previewRead = 10 * time.Second
+
+// previews is snippetsOf for a page of the phone's lists, each account
+// read on its own: those that answered within previewWait, the rest without
+// one, so a preview never fails the page nor holds it for longer. A slower
+// read goes on without the page and is kept, or an account that always took
+// longer would never have a preview.
+func (s *Server) previews(ctx context.Context, items []listItem) map[string]string {
+	byAccount := map[string][]listItem{}
+	for _, it := range items {
+		byAccount[it.Account] = append(byAccount[it.Account], it)
+	}
+	read := make(chan map[string]string, len(byAccount))
+	for _, its := range byAccount {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), previewRead)
+			defer cancel()
+			snips, _ := s.snippetsOf(ctx, its)
+			read <- snips
+		}()
+	}
+	out := map[string]string{}
+	late := time.NewTimer(previewWait)
+	defer late.Stop()
+	for range byAccount {
+		select {
+		case snips := <-read:
+			maps.Copy(out, snips)
+		case <-late.C:
+			log.Print("list: the previews weren't read in time")
+			return out
+		case <-ctx.Done():
+			return out
+		}
+	}
+	return out
 }

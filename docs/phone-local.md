@@ -2320,8 +2320,8 @@ iOS's glass: the owner's iPhone showed the top sharp.
 ## As built: the online lists' top
 
 The owner, 2026-12-22 (docs/phone-native.md "Ruled"): the online lists
-take the shell's top, its floating controls and its pull. Their rows and a
-swipe on them are a later piece.
+take the shell's top, its floating controls and its pull. Their rows and
+the swipe came next ("As built: the online lists' rows and swipe").
 
 - **What is shared.** `phone-sheets.css` has the navigation row, the large
   title, the mark's motion and the floating controls, moved out of
@@ -2359,3 +2359,50 @@ title's rule; `TestPhonePiles` each list's top and controls;
 the geometry in both engines. No engine here draws a bounce, so how the
 pull feels, and whether the row stays still under it, only the iPhone can
 say.
+
+## As built: the online lists' rows and swipe
+
+The same ruling, 2026-12-22: a row of the online lists looks and swipes as
+the shell's.
+
+- **One set of rules.** `phone-sheets.css` has the rows, the swipe, the
+  sections and Now's cards, moved out of `shell.css`. What a row shows is
+  its `.face`: the shell's link, a `<div>` in `list.html`'s `phone-row`.
+  The rules name `li.row > .face`, and a card is the row whose `data-attn`
+  is `now` on a page with `data-sections`. `app.css` only takes back what
+  the desk's row rules say. The row is a block and the grid is the face's,
+  so the split's columns reach neither.
+- **The preview** is the snapshot's snippet: `previews` (snapshot.go) is
+  `snippetsOf` over the page's rows, from the same cache, cut at the same
+  length. It is of the newest message that matched the list: what was sent
+  in Sent, what was thrown away in Trash. It costs one `notmuch show` an
+  account the first time and nothing after, until that account syncs. The
+  page waits half a second for it at the most (`previewWait`). Each account
+  is read on its own, and a slower read goes on without the page and is
+  kept, so the next page has it. A row whose text didn't come has no
+  preview, and the log says how many or that time ran out. The desk's and a client's lists read nothing and are the same
+  bytes as before.
+- **The why-line** is on Inbox's Now rows too, as in the shell.
+- **The swipe** is `touch.js`'s `swiping`, moved out of `shell-act.js`:
+  the drawing, the way back and Reduce Motion. The shell and `app.js`
+  (`startSwipe`) each say which row may be swiped and what taking it does.
+  Online that is the row's sheet's Archive (`rowAct`), by the ids the row
+  held when the finger took it, so the toast and Undo are the same. A list
+  whose sheet has no Archive has no swipe (Trash, Spam). Where Archive
+  takes no row off the list (Starred, Sent, All, a search) the row goes
+  back and the toast says what was done.
+- **The holds.** None begins in the split, during Clear, under a dialog or
+  on a page pulled down, and no pull begins on a swiped row. `touchHolds`
+  is true until the row is back, so nothing redraws under it. A list drawn
+  anew, or the page hidden, ends one as nothing.
+- **A taken row** closes its gap as the shell's does, with no second slide
+  (motion.js `leave`). An Undo, or a refused write, draws it again as it
+  was (`restore`).
+- **The star** on the phone is the set's icon, there or not. The desk's
+  small pop isn't drawn there.
+
+Tests. `web/phoneswipe.test.js` runs the swipe over `touch.js` whole, with
+its holds. `TestPhonePreviewIsTheSnapshots`, `TestPhonePreviewMessage` and
+`TestPhonePreviewFails` hold the preview to the snapshot, to the list's own
+message and to its bound. `page-phone-swipe` and `page-phone-swipe-trash`
+in the hostile corpus swipe a row in both engines.

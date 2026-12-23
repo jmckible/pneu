@@ -47,6 +47,8 @@ type row struct {
 	AllAuthors string // the whole list, for the tooltip
 	Subject    string
 	Total      int
+	Flagged    bool // Class's word again, for the phone's icons, as Attach
+	Attach     bool
 	Date       string
 	ISO        string
 	Title      string // absolute local date, for the tooltip
@@ -57,8 +59,12 @@ type row struct {
 	Attn    attention.Level
 	AttnBy  string
 	AttnMsg string
-	// Why is a Later or Noise row's why-line; nil on every other list.
+	// Why is a Later or Noise row's why-line, and on the phone a Now row's
+	// on a sectioned Inbox; nil on every other row.
 	Why *rowWhy
+	// Snip is the phone's preview of the message (previews); the desk's
+	// rows never have one.
+	Snip string
 	// Usual is what a Later or Noise row's thread usually gets (usualOf
 	// on its inbox messages: "archive", "trash" or ""), its part in Later's
 	// sweep; "" on every other list.
@@ -214,10 +220,20 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 				}
 			}
 			data.Sections = d.sections
+			var snips map[string]string
+			if data.Phone {
+				snips = s.previews(r.Context(), d.rows)
+			}
 			for i, it := range d.rows {
 				rw := it.row
 				if view == "later" || view == "noise" {
 					rw.Why, rw.Usual = it.why, it.usual
+				}
+				if data.Phone {
+					rw.Snip = snapText(snips[it.Account+"/"+it.Thread], snippetMax)
+					if it.sec == sectionNow {
+						rw.Why = it.why
+					}
 				}
 				if i == 0 || d.rows[i-1].sec != it.sec {
 					rw.Section = it.sec
@@ -481,15 +497,17 @@ func (s *Server) merged(ctx context.Context, query string, page int, levels []at
 func (s *Server) row(t notmuch.ThreadSummary, me self) row {
 	matched := escapeIDs(matchedIDs(t.Query[0]))
 	thread := append(slices.Clone(matched), escapeIDs(matchedIDs(t.Query[1]))...)
+	// attachment is notmuch's own index-time tag, on any message of the
+	// thread.
+	flagged, attach := slices.Contains(t.Tags, "flagged"), slices.Contains(t.Tags, "attachment")
 	class := "row"
 	if slices.Contains(t.Tags, "unread") {
 		class += " unread"
 	}
-	if slices.Contains(t.Tags, "flagged") {
+	if flagged {
 		class += " flagged"
 	}
-	// notmuch's own index-time tag, on any message of the thread.
-	if slices.Contains(t.Tags, "attachment") {
+	if attach {
 		class += " attach"
 	}
 	subject := t.Subject
@@ -510,6 +528,8 @@ func (s *Server) row(t notmuch.ThreadSummary, me self) row {
 		AllAuthors: all,
 		Subject:    subject,
 		Total:      t.Total,
+		Flagged:    flagged,
+		Attach:     attach,
 		Date:       shortDate(when, s.now()),
 		ISO:        when.Format(time.RFC3339),
 		Title:      longDate(when),

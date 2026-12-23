@@ -35,8 +35,6 @@ var pneuAct = (function () {
   // How long a Sync asked for is said to be checking with no word of its
   // end.
   var SYNC_MS = 60000;
-  // How long a swiped row takes to go back, shell.css's transition.
-  var BACK_MS = 200;
   // The mark's answer to a Sync: the most it waits for the list after the
   // sync has ended, and how long the line says there is no new mail. Its
   // retrace and its end are touch.js's (LOOP_MS, ENDING_MS).
@@ -445,64 +443,20 @@ var pneuAct = (function () {
       });
     }
 
-    // swiped is the row a finger is taking left, or one on its way back:
-    // {row, li, link, ground (what it uncovers), timer}. It holds the page
-    // until it is back where it was (home). One that is taken is the
-    // mark's from then on, and the rows drawn next are new ones: until
-    // then it is out of sight, its gap closed by the mark, or at once
-    // under Reduce Motion.
-    var swiped = null;
-    function home() {
-      var s = swiped;
-      if (!s) return;
-      swiped = null;
-      clearTimeout(s.timer);
-      s.ground.remove();
-      s.li.removeAttribute('data-swipe');
-      s.link.style.transform = '';
-      page.ease();
-    }
     // inSight: the list is one a gesture may be made on. An Erase ends that
     // for the load.
     function inSight() { return !dead && !page.state().erased && document.visibilityState === 'visible'; }
-    var press = touch.hold(page.els.rows, 'li.row', openOn, {
-      room: function (li) { return { page: window.innerWidth, row: inSight() && standing(li) ? li.offsetWidth : 0 }; },
-      start: function (li) {
-        var row = standing(li);
-        if (!row || !inSight()) return false;
-        home();
-        unpull();
-        var ground = document.createElement('span');
-        ground.setAttribute('class', 'ground');
-        ground.appendChild(touch.icon('archive'));
-        swiped = { row: row, li: li, link: li.children[0], ground: ground, timer: 0 };
-        li.appendChild(ground);
-        return true;
-      },
-      move: function (far, past) {
-        swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');
-        swiped.link.style.transform = 'translateX(' + far + 'px)';
-      },
-      end: function (go) {
-        var s = swiped, still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        if (go && pick('archive', s.row, s.li)) {
-          swiped = null;
-          s.li.setAttribute('data-swipe', 'gone');
-          s.link.style.transform = 'translateX(-100%)';
-          if (still) s.li.setAttribute('hidden', '');
-          return;
-        }
-        s.li.setAttribute('data-swipe', 'back');
-        s.link.style.transform = 'translateX(0)';
-        if (still) home();
-        else s.timer = setTimeout(home, BACK_MS);
-      },
+    // The swipe is touch.js's (swiping), as the online lists'. It holds the
+    // page until the row is back where it was. One that is taken is the
+    // mark's from then on, and the rows drawn next are new ones: until
+    // then it is out of sight, its gap closed by the mark, or at once
+    // under Reduce Motion.
+    var swipes = touch.swiping(page.els.rows, 'li.row', openOn, {
+      standing: function (li) { return inSight() ? standing(li) : null; },
+      began: unpull,
+      take: function (row, li) { return pick('archive', row, li); },
+      ended: page.ease,
     });
-    // letGo ends a press or a swipe as nothing, the row back at once.
-    function letGo() {
-      press.cancel();
-      home();
-    }
 
     // ---- the pull --------------------------------------------------------------------
 
@@ -512,7 +466,7 @@ var pneuAct = (function () {
     // once it has crossed) and nothing covers the list.
     var pull = touch.pulling({
       mark: function () { return page.rows().length > 0 ? page.els.navMark.children[0] : page.els.ink; },
-      may: function (crossed) { return inSight() && !page.state().going && (!asking || crossed) && !swiped && !covered(); },
+      may: function (crossed) { return inSight() && !page.state().going && (!asking || crossed) && !swipes.on() && !covered(); },
       sync: function () { resync(); },
       // A pull on the row's mark as it fades draws at once, not under the
       // fade.
@@ -819,7 +773,7 @@ var pneuAct = (function () {
 
     // covered: a sheet is over the list, whatever opened it.
     function covered() { return !!sheet || touch.active() || attn.active() || views.open || find.open; }
-    function holding() { return covered() || !!swiped || pull.far() > 0; }
+    function holding() { return covered() || swipes.on() || pull.far() > 0; }
 
     // stream is resume.js's, made once the page has been shown.
     var stream = null;
@@ -851,7 +805,7 @@ var pneuAct = (function () {
       // hold's sheet opens from for whoever can only click (VoiceOver, a
       // keyboard), never drawn, as the online rows do.
       drawn: function () {
-        letGo();
+        swipes.cancel();
         if (tide && !tide.fresh) {
           var before = tide.before;
           tide.fresh = threadKeys().some(function (k) { return before.indexOf(k) < 0; });
@@ -879,8 +833,8 @@ var pneuAct = (function () {
         stream.start();
       },
       away: function () {
-        press.away();
-        letGo();
+        swipes.away();
+        swipes.cancel();
         unpull();
         dropTide();
         page.said();
@@ -908,7 +862,7 @@ var pneuAct = (function () {
       // chooser close, and no row acts from here on (cannot).
       erased: function () {
         muted = true;
-        letGo();
+        swipes.cancel();
         unpull();
         if (sheet) sheet.open.close();
         attn.cancel();

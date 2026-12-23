@@ -3366,11 +3366,17 @@ body { margin: 0; font: 13px monospace; }
         const ptr = (type, el, p) => el.dispatchEvent(new W.PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7,
           pointerType: 'touch', isPrimary: true, clientX: p.x, clientY: p.y, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }));
         const click = (el) => el.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
-        // A finger held still on el for ms, then lifted, and the click the lift makes.
+        // A finger held still on el for ms, then lifted, and the click the
+        // lift makes. The engine may keep a hidden frame's timers to one
+        // wake a second, and then this page's own for ms can run before the
+        // frame's shorter one: the lift of a hold waits for a timer of the
+        // frame's set after the page's own (touch.js HOLD_MS).
         const hold = async (el, ms) => {
           const p = at(el);
           ptr('pointerdown', el, p);
+          const due = ms > 500 ? new Promise((r) => W.setTimeout(r, 500)) : null;
           await sleep(ms);
+          if (due) await Promise.race([due, sleep(5000)]);
           ptr('pointerup', el, p);
           click(el);
           await sleep(300);
@@ -3428,6 +3434,52 @@ body { margin: 0; font: 13px monospace; }
       if (sheet()) fails.push('the sheet stayed open');
       if (!status().startsWith('Archived: Your pull request was reviewed')) fails.push('the toast says ' + status());
       if (/z to undo/.test(status())) fails.push('the phone\'s toast names a key');
+    });
+
+    // A row taken left is its sheet's Archive: let go short of the limit
+    // it goes back and nothing is posted; past it, one post by the row's
+    // own ids, the toast and its Undo, which draws the row as it was. Its
+    // click never opens the row, and on Trash there is no swipe. The moves
+    // are made at once: the frame's clock may step past the hold in any
+    // wait. Where no swipe took the finger, no browser makes a click.
+    const swipeBy = async ({ row, at, ptr, click }, n, px) => {
+      const el = row(n), p = at(el);
+      ptr('pointerdown', el, p);
+      for (const part of [0.3, 0.7, 1]) { ptr('pointermove', el, { x: p.x - px * part, y: p.y }); }
+      const face = el.querySelector(':scope > .face'), drawn = [el.getAttribute('data-swipe'), face.style.transform, el.querySelectorAll(':scope > .ground').length].join();
+      await sleep(400); // at rest: no flick
+      ptr('pointerup', el, { x: p.x - px, y: p.y });
+      if (drawn !== ',,0') click(el);
+      return drawn;
+    };
+    const clean = (el) => !el.hasAttribute('data-swipe') && !el.hasAttribute('hidden') && !el.querySelector(':scope > .ground') && !el.querySelector(':scope > .face').style.transform;
+    await run('swipe', listHTML, { visible: true }, async (o) => {
+      const { W, D, row, tap, sheet, posts, status, opened, fails } = o;
+      const wide = row(1).getBoundingClientRect().width;
+      let drawn = await swipeBy(o, 1, Math.round(wide * 0.3));
+      if (drawn !== 'on,translateX(-' + Math.round(wide * 0.3) + 'px),1') fails.push('short of the limit the row is ' + drawn);
+      await sleep(1000);
+      if (posts('/tag').length || !clean(row(1))) fails.push('a swipe let go short posted, or left its row swiped');
+      drawn = await swipeBy(o, 1, Math.round(wide * 0.5));
+      if (!drawn.startsWith('past,')) fails.push('past the limit the row is ' + drawn);
+      await sleep(1500);
+      const t = posts('/tag');
+      if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') fails.push('the swipe posted ' + t.map(String).join(' | '));
+      // Without frames its leaving motion never ends.
+      if (row(1) && !row(1).classList.contains('leaving')) fails.push('the archived row is still listed');
+      if (!status().startsWith('Archived: Your pull request was reviewed')) fails.push('the toast says ' + status());
+      await tap(D.querySelector('#status .undo'));
+      await sleep(1500);
+      if (posts('/tag').concat(posts('/undo')).length !== 2) fails.push('the undo posted ' + posts('/tag').concat(posts('/undo')).map(String).join(' | '));
+      if (!row(1) || !clean(row(1))) fails.push('the row came back swiped, or not at all');
+      if (sheet() || opened() !== 'about:srcdoc') fails.push('a swipe opened ' + (sheet() ? 'the sheet' : opened()));
+    });
+    await run('swipe-trash', listHTML.replace('data-view="inbox"', 'data-view="trash"'), { visible: true }, async (o) => {
+      if (o.D.querySelector('main.list').dataset.view !== 'trash') throw new Error('the page is not Trash');
+      const drawn = await swipeBy(o, 1, 200);
+      await sleep(1000);
+      if (drawn !== ',,0' || o.posts('/tag').length || !clean(o.row(1))) o.fails.push('a row in Trash was swiped: ' + drawn);
+      if (o.opened() !== 'about:srcdoc') o.fails.push('the swipe opened ' + o.opened());
     });
 
     // A press lifted before the hold is a tap: it opens the row, by its
@@ -4738,7 +4790,7 @@ body { margin: 0; font: 13px monospace; }
       // icon that is the template's, whole.
       const icons = {};
       for (const c of D.getElementById('icons').content.children) icons[c.getAttribute('data-ico')] = c.outerHTML;
-      const ATTRS = { LI: ['class', 'data-attn', 'data-sec'], A: ['href'], SPAN: ['class'], TIME: ['datetime'] };
+      const ATTRS = { LI: ['class', 'data-attn', 'data-sec'], A: ['class', 'href'], SPAN: ['class'], TIME: ['datetime'] };
       let drawn = 0;
       const walk = (n) => {
         for (const e of n.children) {

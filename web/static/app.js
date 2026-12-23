@@ -358,6 +358,7 @@
   // this list last had in this tab comes back.
   function initList(root, want, scroll) {
     if (Pneu.attn && L.root) Pneu.attn.cancelFor(L.root);
+    if (swipes) swipes.cancel();
     L.root = root;
     L.render++;
     L.items = Array.prototype.slice.call(root.querySelectorAll('li.row'));
@@ -390,6 +391,7 @@
       }
       var row = e.target.closest('li.row');
       if (!row || e.target.closest('a')) return;
+      if (touch && L.items.indexOf(row) < 0) return; // leaving: out of sight
       // The phone's row's own Actions button: the sheet a hold opens, for
       // whoever can only click (VoiceOver, a keyboard, Switch Control).
       if (touch && e.target.closest('button.acts')) { rowSheet(row); return; }
@@ -397,7 +399,6 @@
       select(L, L.items.indexOf(row), false, 'glide');
       openRow(); // a click is an open, as Enter is
     });
-    if (touch) touch.hold(root, 'li.row', rowSheet);
     var sw = touch && root.querySelector(':scope > .sweep .sweep-all');
     if (sw) {
       sweepButton();
@@ -2190,6 +2191,7 @@
     if (L.cursor) L.cursor.settle(); // a leave still running ends first
     var i = Math.min(h.index, L.items.length);
     h.el.classList.remove('removing', 'leaving');
+    if (swipes) swipes.restore(h.el);
     var before = L.items[i] || null;
     var ol = L.root.querySelector('ol');
     if (sectioned()) before = tri.homeBefore(before, h.el.dataset.attn);
@@ -2332,12 +2334,14 @@
     }).catch(function (err) { fail(tri.verb(action || 'star'), err); });
   }
 
-  // setFlag stars or unstars a row; a change pops the star (motion.js),
-  // and on Later moves the row's part in the sweep (a starred one is kept).
+  // setFlag stars or unstars a row; a change pops the star (motion.js; the
+  // phone's is the set's icon, there or not, as in the local inbox), and on
+  // Later moves the row's part in the sweep (a starred one is kept).
   function setFlag(row, on) {
     if (row.classList.contains('flagged') === on) return;
     row.classList.toggle('flagged', on);
-    if (mo) mo.star(row, on);
+    if (touch) touch.setIcon(row.querySelector('.subject'), on ? 'starred' : '');
+    else if (mo) mo.star(row, on);
     sweepButton();
   }
 
@@ -3671,7 +3675,8 @@
 
   // touchHolds: on the phone, something a finger is in the middle of (a
   // finger down anywhere on the page, a search being typed, the views, a
-  // row's sheet, the attention chooser, a pull and the mark it moves)
+  // row's sheet, the attention chooser, a swiped row on its way back, a
+  // pull and the mark it moves)
   // that the list drawn again would take away. A reload or a refresh
   // waits for it to close (touchReleased), and then for the write that
   // close may have started, as after a key.
@@ -3679,11 +3684,11 @@
   var fingers = { ids: Object.create(null), n: 0 }; // below
   function touchHolds() {
     if (!touch) return false;
-    if (fingers.n > 0 || touch.active() || (pulls && pulls.holds())) return true;
+    if (fingers.n > 0 || touch.active() || (swipes && swipes.on()) || (pulls && pulls.holds())) return true;
     return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open], dialog#notify[open]');
   }
-  // own: what ended was the mark's motion or a pull's way back, not a
-  // touch a write may follow, so nothing more is waited for.
+  // own: what ended was the mark's motion, or a pull's or a row's way back,
+  // not a touch a write may follow, so nothing more is waited for.
   function touchReleased(own) {
     if (touchHolds() || !(touchDeferred || reloadWanted || sectionsWanted())) return;
     if (sectionsWanted()) touchDeferred = true;
@@ -4710,9 +4715,9 @@
 
   // ---- the phone's touch controls (touch.js; docs/phone.md "As built:
   // step 3c") ---------------------------------------------------------------
-  // A row held opens its sheet; the floating controls open the views,
-  // search and the card; a pull asks for a sync; a thread has its strip
-  // and its way back. Every write
+  // A row held opens its sheet, and one swiped left is archived; the
+  // floating controls open the views, search and the card; a pull asks for
+  // a sync; a thread has its strip and its way back. Every write
   // goes through the same functions the keys call, so the phone sends
   // exactly what its keys would: the ids the page rendered, one action one
   // request, nothing past the cap.
@@ -4733,7 +4738,7 @@
   function rowSheet(row) {
     if (!L.root || L.items.indexOf(row) < 0 || sweepHolds()) return;
     select(L, L.items.indexOf(row), false);
-    var held = { el: row, data: { account: row.dataset.account, threadIds: row.dataset.threadIds, msgids: row.dataset.msgids } };
+    var held = heldRow(row);
     touch.sheet({
       label: 'Actions',
       title: subjectOf(row),
@@ -4744,6 +4749,38 @@
       closed: touchReleased,
     });
   }
+
+  function heldRow(row) {
+    return { el: row, data: { account: row.dataset.account, threadIds: row.dataset.threadIds, msgids: row.dataset.msgids } };
+  }
+
+  // startSwipe is the list's gestures (touch.js swiping): a row held opens
+  // its sheet, and one swiped left is that sheet's Archive, on a list whose
+  // sheets offer it, by rowAct with what the row held as the finger took it.
+  // A list Archive takes no row from (All) has it back where it was. None
+  // begins beside a thread, during a sweep, under a dialog or on a page
+  // pulled down. #panes outlives every list drawn in it.
+  function startSwipe() {
+    var s = touch.swiping(panes, 'main.list li.row', rowSheet, {
+      standing: function (li) {
+        if (split || maxed || sweeping || document.hidden || !L.root || L.items.indexOf(li) < 0) return null;
+        if (pulls && pulls.pulled() || document.querySelector('dialog[open]')) return null;
+        return touch.rowActions({}, L.root.dataset.view).some(function (a) { return a.id === 'archive'; }) ? heldRow(li) : null;
+      },
+      take: function (held, li) {
+        rowAct('archive', held);
+        // A refresh the finger held off is due, once the swipe has let go.
+        setTimeout(touchReleased, 0);
+        return L.items.indexOf(li) < 0;
+      },
+      ended: function () { touchReleased(true); },
+    });
+    function leave() { s.away(); s.cancel(); }
+    document.addEventListener('visibilitychange', function () { if (document.hidden) leave(); });
+    window.addEventListener('pagehide', leave);
+    return s;
+  }
+  var swipes = touch && panes ? startSwipe() : null;
 
   function rowAct(act, held) {
     var row = held.el, i = L.items.indexOf(row);
@@ -4945,7 +4982,7 @@
     var pull = touch.pulling({
       mark: function () { return ink() || rowMark; },
       may: function (crossed) {
-        return primary === 'list' && !split && !maxed && !document.hidden && !sweeping &&
+        return primary === 'list' && !split && !maxed && !document.hidden && !sweeping && !(swipes && swipes.on()) &&
           (crossed || (!tide && !syncOut())) && !document.querySelector('dialog[open]');
       },
       sync: function () {
@@ -4976,6 +5013,7 @@
     window.addEventListener('scroll', titled, { passive: true });
     titled();
     return {
+      pulled: function () { return pull.far() > 0; },
       holds: function () { return pull.far() > 0 || (!!(tide || ending) && Date.now() < heldTill); },
       tend: tend,
     };

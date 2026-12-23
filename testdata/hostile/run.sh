@@ -725,7 +725,8 @@ PINNED = {
     page-images-more page-images-more-auto page-images-409 page-images-409-twice
     page-images-final-batches page-images-final-failed page-images-viewer page-images-phone-viewer
     page-images-viewer-409 page-images-viewer-409-batch page-images-viewer-final-failed page-phone-hold
-    page-phone-tap page-phone-tap-hostile page-phone-scroll page-phone-toast-undo page-phone-hold-501
+    page-phone-tap page-phone-tap-hostile page-phone-scroll
+    page-phone-swipe page-phone-swipe-trash page-phone-toast-undo page-phone-hold-501
     page-phone-attention page-phone-sync page-phone-top page-phone-callout page-phone-undo-order page-phone-sweep
     page-phone-sweep-clear page-phone-sweep-noise page-phone-strip-star page-phone-strip-icons
     page-phone-strip-stale page-phone-strip-unsorted page-phone-strip-unmarked page-phone-strip-unknown
