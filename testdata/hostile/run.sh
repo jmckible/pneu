@@ -558,7 +558,10 @@ if [[ $engine == chromium ]]; then
   # chooser's arming cases (held previews) past 2400s, and by the phone's
   # Later count the run stood near 4600s of 4800s. A run past the budget
   # is dumped before its results are written, so it loses every case, not
-  # one: the budget is kept at about twice what the run spends.
+  # one: the budget is kept at about twice what the run spends. The popup
+  # the link checks open hides the page, and one run in ten on a loaded
+  # machine then has its timers held to one a minute from the start, not
+  # from its fifth minute: those spend near 14000s, the others 4900s.
   # Every other name resolves to nothing: case 38 names real receipt-tracker
   # hosts, and a leak must show up in the net log without reaching them.
   # --enable-logging=stderr puts the page's console in the log, and with
@@ -569,7 +572,7 @@ if [[ $engine == chromium ]]; then
     --disable-component-update --disable-sync --disable-default-apps \
     --host-resolver-rules="MAP remote.test 127.0.0.1, MAP phone.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" --ignore-certificate-errors \
     --disable-popup-blocking \
-    --virtual-time-budget=9600000 --log-net-log="$tmp/net.json" \
+    --virtual-time-budget=28000000 --log-net-log="$tmp/net.json" \
     --dump-dom "$url" >"$tmp/dom.html" 2>"$tmp/chromium.log"
   # The service worker checks: a load of their own, in real time (the
   # worker process isn't on the page's virtual clock), dumped at its load

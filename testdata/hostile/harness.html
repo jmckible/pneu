@@ -520,9 +520,17 @@ body { margin: 0; font: 13px monospace; }
     for (const r of clicks) {
       out.textContent = 'pending: ' + r.c.id + ' (its popup\'s report)';
       const key = 'pneu-opener:' + r.c.id;
-      await waitFor(() => localStorage.getItem(key) !== null);
+      // A popup is a page of its own, whose time Chromium's virtual clock
+      // doesn't wait for; it does stand while a request is out, so there
+      // each look is one, and the looks take real time.
+      const popped = async (ok) => {
+        if (engine === 'webkit') return waitFor(ok);
+        for (let looks = 0; looks < 4000 && !ok(); looks++) await (await fetch('cases.json', { cache: 'no-store' })).text();
+        return ok();
+      };
+      await popped(() => localStorage.getItem(key) !== null);
       // The control's popup navigates the frame, which must be seen.
-      if (r.c.control) await waitFor(() => snapshot(r) !== 'about:srcdoc');
+      if (r.c.control) await popped(() => snapshot(r) !== 'about:srcdoc');
       await sleep(100); // a tabnabbing navigation lands after the report
       const got = localStorage.getItem(key);
       r.popup = got === null ? null : JSON.parse(got);
@@ -2662,6 +2670,10 @@ body { margin: 0; font: 13px monospace; }
 
       // This window's own write, applied from its answer: skipped. The
       // write carried the window id.
+      // Its toast is kept up: Chromium's virtual clock may pass its 8
+      // seconds (app.js flash) in one sleep before it is asked about.
+      const setT = W.setTimeout;
+      W.setTimeout = function (f, ms) { return ms === 8000 ? 0 : setT.apply(this, arguments); };
       press(pane, 's');
       // Applied: its undo entry is kept once its answer is.
       await watch(fails, 'answered star', () => (W.sessionStorage.getItem('pneu:undo') || '').includes('ab12'), 200);
