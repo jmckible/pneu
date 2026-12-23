@@ -235,8 +235,17 @@ func TestAccountAuthDoesNotWaitForBrowser(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "rehearse"), "../../internal/testmail/cmd/rehearse").CombinedOutput(); err != nil {
 		t.Fatal(string(out))
 	}
+	// A browser that stays open until the test lets it go, however long
+	// auth takes: auth returning while it is still open is the fact, and
+	// no bound on auth's own time stands in for it. It is open while the
+	// file held is there, which goes with the test's directory at the
+	// latest.
 	browser := filepath.Join(bin, "xdg-open")
-	os.WriteFile(browser, []byte("#!/bin/sh\nrehearse grant \"$1\" >/dev/null 2>&1 &\nexec sleep 20\n"), 0o755)
+	gate := t.TempDir()
+	opened, held := filepath.Join(gate, "opened"), filepath.Join(gate, "held")
+	os.WriteFile(held, nil, 0o644)
+	os.WriteFile(browser, []byte("#!/bin/sh\nrehearse grant \"$1\" >/dev/null 2>&1 &\n: > '"+opened+"'\nwhile [ -e '"+held+"' ]; do sleep 0.1; done\n"), 0o755)
+	t.Cleanup(func() { os.Remove(held) })
 	t.Setenv("BROWSER", browser)
 	t.Setenv("STUBGMI_AUTH", "browser")
 	port := strconv.Itoa(testport.Port(t))
@@ -246,12 +255,22 @@ func TestAccountAuthDoesNotWaitForBrowser(t *testing.T) {
 	if err := account([]string{"add", "personal", "me@example.com", "--client-secret", secret}); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	if _, err := capture(t, func() error { return account([]string{"auth", "personal"}) }); err != nil {
-		t.Fatal(err)
+	authed := make(chan error, 1)
+	go func() {
+		_, err := capture(t, func() error { return account([]string{"auth", "personal"}) })
+		authed <- err
+	}()
+	select {
+	case err := <-authed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Minute):
+		t.Fatal("auth didn't return with its browser still open: it waits for the browser")
 	}
-	if d := time.Since(start); d > 10*time.Second {
-		t.Fatalf("auth took %v: it waited for the browser", d)
+	there := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	if !there(opened) || !there(held) {
+		t.Fatalf("auth returned with the browser opened %v, still held %v", there(opened), there(held))
 	}
 	creds := filepath.Join(home, "mail", "personal", "gmail", gmi.CredentialsFile)
 	good, err := os.ReadFile(creds)
