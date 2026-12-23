@@ -418,12 +418,18 @@ func (d *seamDaemon) ackCount() int {
 // workerGoroutines counts goroutines running a push worker's loops (a
 // watch loop and push.Pulls pull loops per worker). A joined worker's
 // loops have all returned.
-func workerGoroutines() int {
+func workerGoroutines() int { return goroutinesIn("internal/push.(*worker).") }
+
+// joining reports whether a reload is in the manager's join, waiting for
+// the workers it cancelled.
+func joining() bool { return goroutinesIn("internal/push.(*Manager).join(") > 0 }
+
+func goroutinesIn(fn string) int {
 	buf := make([]byte, 4<<20)
 	buf = buf[:runtime.Stack(buf, true)]
 	n := 0
 	for _, g := range strings.Split(string(buf), "\n\n") {
-		if strings.Contains(g, "internal/push.(*worker).") {
+		if strings.Contains(g, fn) {
 			n++
 		}
 	}
@@ -526,12 +532,15 @@ func (s *seam) checkLogs() {
 	}
 }
 
-// waitNudges waits for account's nudges to reach n, then holds that no
-// more come for a moment.
+// waitNudges waits for account's nudges to reach n and its worker to be done
+// with every message there is: all acked, both pulls held again. Then only
+// another message can bring another nudge, and the count is exact.
 func (s *seam) waitNudges(account string, n int) {
 	s.t.Helper()
-	s.eventually(fmt.Sprintf("%d nudges for %s", n, account), func() bool { return s.engine.nudges(account) >= n })
-	time.Sleep(50 * time.Millisecond)
+	res, _ := google.Resource(account)
+	s.eventually(fmt.Sprintf("%d nudges for %s, acked", n, account), func() bool {
+		return s.engine.nudges(account) >= n && s.f.Queued(res) == 0 && s.f.Outstanding(res) == 0 && s.f.Holding(res) == push.Pulls
+	})
 	if got := s.engine.nudges(account); got != n {
 		s.t.Fatalf("%s nudged %d times, want %d", account, got, n)
 	}
@@ -652,9 +661,12 @@ func TestPushSeamOff(t *testing.T) {
 	defer release()
 	s.f.Notify(mailAddr)
 	s.eventually("a nudge under way", s.engine.nudging)
-	// Let the nudge go a moment after off-pending's reload arrives, well
-	// inside JoinWait: the ack has to wait for it.
+	// Let the nudge go once off-pending's reload is waiting for the worker
+	// in it: the ack has to have waited. A reload that never waits is acked
+	// with the worker still running.
 	var heldAtReload bool
+	over := make(chan struct{})
+	defer close(over)
 	d.mu.Lock()
 	d.entered = func(gen uint64) {
 		if gen == 3 {
@@ -662,7 +674,16 @@ func TestPushSeamOff(t *testing.T) {
 			d.mu.Lock()
 			heldAtReload = held
 			d.mu.Unlock()
-			time.AfterFunc(300*time.Millisecond, release)
+			go func() {
+				for !joining() {
+					select {
+					case <-over:
+						return
+					case <-time.After(time.Millisecond):
+					}
+				}
+				release()
+			}()
 		}
 	}
 	d.mu.Unlock()
@@ -702,16 +723,22 @@ func TestPushSeamOff(t *testing.T) {
 	if p := s.pushState("personal"); p.State != control.PushOff || p.Generation != 4 {
 		t.Fatalf("after off: %+v", p)
 	}
-	// Nothing on the subscription or watch since the ack, a while later.
-	time.Sleep(1500 * time.Millisecond)
+	// Nothing is left that could call Google for it, and nothing on the
+	// subscription or watch has since the ack.
+	if n := workerGoroutines(); n != 0 {
+		t.Fatalf("%d worker goroutines after off", n)
+	}
 	if at := s.subRequests("personal"); len(at) > 0 && at[len(at)-1] >= pending.reqs {
 		t.Fatalf("request %d on personal's subscription after off-pending's ack at %d", at[len(at)-1], pending.reqs)
 	}
 	if s.f.Notify(mailAddr) {
 		t.Fatal("the watch outlived users.stop")
 	}
-	s.f.Publish("pneu-personal", 1) // a stray message: nobody pulls it
-	time.Sleep(200 * time.Millisecond)
+	// A stray message: no pull is there to take it.
+	if n := s.f.Holding("pneu-personal"); n != 0 {
+		t.Fatalf("%d pulls held after off", n)
+	}
+	s.f.Publish("pneu-personal", 1)
 	if s.engine.nudges("personal") != 2 || s.f.Queued("pneu-personal") != 1 {
 		t.Fatalf("nudges %d, queued %d after off", s.engine.nudges("personal"), s.f.Queued("pneu-personal"))
 	}
@@ -1038,6 +1065,7 @@ func TestPushSeamOwnerReauth(t *testing.T) {
 	if err := s.on("personal", mailAddr); err != nil {
 		t.Fatalf("on personal: %v\n%s", err, s.out.String())
 	}
+	s.waitNudges("personal", 1)
 	tp := s.e.out.(termPush)
 	s.e.out = sayHook{termPush: tp, hook: func(line string) {
 		if strings.HasPrefix(line, "  committed: work is on") {
