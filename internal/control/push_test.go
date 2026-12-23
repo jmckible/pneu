@@ -2,9 +2,9 @@ package control
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -106,23 +106,16 @@ func TestPushReload(t *testing.T) {
 
 func TestPushReloadAck(t *testing.T) {
 	// The handler may take past the plain deadline, up to ReloadTimeout.
-	release := make(chan struct{})
-	_, path := startServer(t, Handler{PushReload: func(uint64, string) (Reload, error) { <-release; return ReloadApplied, nil }})
-	go func() { time.Sleep(Timeout + 500*time.Millisecond); close(release) }()
-	if r, err := ReloadPush(path, 3, hashP); err != nil || r != ReloadApplied {
-		t.Fatalf("slow ack: %v %v", r, err)
-	}
-
-	// No ack within ReloadTimeout: an error, not ErrNotRunning (pending).
-	_, path = startServer(t, Handler{PushReload: func(uint64, string) (Reload, error) {
-		time.Sleep(ReloadTimeout + time.Second)
-		return ReloadApplied, nil
-	}})
-	start := time.Now()
-	_, err := ReloadPush(path, 3, hashP)
-	if err == nil || errors.Is(err, ErrNotRunning) || time.Since(start) < ReloadTimeout-100*time.Millisecond {
-		t.Fatalf("stalled daemon: %v after %v", err, time.Since(start))
-	}
+	// No ack within it: an error, not ErrNotRunning (pending).
+	reloadDeadlines(t, func(h func()) Handler {
+		return Handler{PushReload: func(uint64, string) (Reload, error) { h(); return ReloadApplied, nil }}
+	}, func(path string, as end) error {
+		r, err := reloadPush(path, 3, hashP, as)
+		if err == nil && r != ReloadApplied {
+			return fmt.Errorf("outcome %v", r)
+		}
+		return err
+	})
 
 	// Nothing on the socket.
 	dir := sockDir(t)
@@ -130,7 +123,7 @@ func TestPushReloadAck(t *testing.T) {
 		t.Fatalf("missing socket: %v", err)
 	}
 	// No push handler, or a client's daemon: push off.
-	_, path = startServer(t, Handler{})
+	_, path := startServer(t, Handler{})
 	if _, err := ReloadPush(path, 3, hashP); !errors.Is(err, ErrPushOff) {
 		t.Fatalf("push off: %v", err)
 	}
@@ -168,7 +161,7 @@ func TestPushReloadAck(t *testing.T) {
 	// A socket answered by another uid is refused before sending.
 	ran.Store(false)
 	_, path = startServer(t, Handler{PushReload: func(uint64, string) (Reload, error) { ran.Store(true); return ReloadApplied, nil }})
-	if _, err := reloadPush(path, 3, hashP, os.Getuid()+1); err == nil || !strings.Contains(err.Error(), "not us") || ran.Load() {
+	if _, err := reloadPush(path, 3, hashP, stranger()); err == nil || !strings.Contains(err.Error(), "not us") || ran.Load() {
 		t.Fatalf("foreign uid: %v", err)
 	}
 }

@@ -239,22 +239,34 @@ type Handler struct {
 	PhonesOff func() bool
 }
 
+// end is one end of a connection, the daemon's or a caller's: ours()
+// outside tests.
+type end struct {
+	uid int // the only peer uid it talks to
+	// deadline ends the connection's I/O d from now.
+	deadline func(c net.Conn, d time.Duration)
+}
+
+func ours() end {
+	return end{uid: os.Getuid(), deadline: func(c net.Conn, d time.Duration) { c.SetDeadline(time.Now().Add(d)) }}
+}
+
 // Server accepts commands on the socket until Close.
 type Server struct {
-	h   Handler
-	ln  *net.UnixListener
-	uid int // the only peer uid answered; os.Getuid() outside tests
-	wg  sync.WaitGroup
+	h  Handler
+	ln *net.UnixListener
+	as end
+	wg sync.WaitGroup
 }
 
 // Listen checks the socket's directory, clears a stale socket of ours, and
 // starts serving. It refuses (and serves nothing) when the directory isn't
 // a 0700 directory of ours, or the path holds anything but our own socket.
 func Listen(path string, h Handler) (*Server, error) {
-	return listen(path, h, os.Getuid())
+	return listen(path, h, ours())
 }
 
-func listen(path string, h Handler, uid int) (*Server, error) {
+func listen(path string, h Handler, as end) (*Server, error) {
 	if err := prepareDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
@@ -265,7 +277,7 @@ func listen(path string, h Handler, uid int) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("control: %w", err)
 	}
-	s := &Server{h: h, ln: ln, uid: uid}
+	s := &Server{h: h, ln: ln, as: as}
 	s.wg.Go(s.serve)
 	return s, nil
 }
@@ -349,9 +361,9 @@ func (s *Server) serve() {
 
 func (s *Server) handle(c *net.UnixConn) {
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(Timeout))
+	s.as.deadline(c, Timeout)
 	uid, err := peerUID(c)
-	if err != nil || uid != s.uid {
+	if err != nil || uid != s.as.uid {
 		log.Printf("control: refused a connection from uid %d (%v)", uid, err)
 		return
 	}
@@ -365,10 +377,10 @@ func (s *Server) handle(c *net.UnixConn) {
 	default:
 		if strings.HasPrefix(line, string(PeersReload)+" ") || strings.HasPrefix(line, string(PushReload)+" ") ||
 			strings.HasPrefix(line, string(PhonesReload)+" ") || strings.HasPrefix(line, string(ContactsReload)+" ") {
-			c.SetDeadline(time.Now().Add(ReloadTimeout))
+			s.as.deadline(c, ReloadTimeout)
 		}
 		if strings.HasPrefix(line, string(PhoneNotifyTest)+" ") {
-			c.SetDeadline(time.Now().Add(NotifyTimeout))
+			s.as.deadline(c, NotifyTimeout)
 		}
 		reply = s.answer(Command(line))
 	}
@@ -672,10 +684,10 @@ func oneLine(s string) string {
 // daemon runs no peer listener; any other error means the outcome is
 // unknown: pending, never done.
 func ReloadPeers(path string, gen uint64, hash string) error {
-	return reloadPeers(path, gen, hash, os.Getuid())
+	return reloadPeers(path, gen, hash, ours())
 }
 
-func reloadPeers(path string, gen uint64, hash string, uid int) error {
+func reloadPeers(path string, gen uint64, hash string, as end) error {
 	if gen == 0 || !ValidHash(hash) {
 		return errors.New("control: bad generation or hash")
 	}
@@ -688,12 +700,12 @@ func reloadPeers(path string, gen uint64, hash string, uid int) error {
 	}
 	defer c.Close()
 	uc := c.(*net.UnixConn)
-	uc.SetDeadline(time.Now().Add(ReloadTimeout))
+	as.deadline(uc, ReloadTimeout)
 	peer, err := peerUID(uc)
 	if err != nil {
 		return fmt.Errorf("control: %w", err)
 	}
-	if peer != uid {
+	if peer != as.uid {
 		return fmt.Errorf("control: %s is answered by uid %d, not us", path, peer)
 	}
 	if _, err := fmt.Fprintf(uc, "%s %d %s\n", PeersReload, gen, hash); err != nil {
@@ -847,11 +859,11 @@ func SendUnlink(path string) error {
 // socket answered by another uid, and turns an `error …` reply into an
 // error. timeout bounds the whole exchange, capped at Timeout.
 func Send(path string, cmd Command, timeout time.Duration) (string, error) {
-	return send(path, cmd, min(timeout, Timeout), os.Getuid())
+	return send(path, cmd, min(timeout, Timeout), ours())
 }
 
-func send(path string, cmd Command, timeout time.Duration, uid int) (string, error) {
-	reply, err := sendLine(path, string(cmd), timeout, uid)
+func send(path string, cmd Command, timeout time.Duration, as end) (string, error) {
+	reply, err := sendLine(path, string(cmd), timeout, as)
 	if err != nil {
 		return "", err
 	}
@@ -861,23 +873,21 @@ func send(path string, cmd Command, timeout time.Duration, uid int) (string, err
 	return reply, nil
 }
 
-func uidSelf() int { return os.Getuid() }
-
 // sendLine sends line and returns the reply line as it came, within
 // timeout, refusing a socket answered by another uid.
-func sendLine(path, line string, timeout time.Duration, uid int) (string, error) {
+func sendLine(path, line string, timeout time.Duration, as end) (string, error) {
 	c, err := net.DialTimeout("unix", path, timeout)
 	if err != nil {
 		return "", err
 	}
 	defer c.Close()
 	uc := c.(*net.UnixConn)
-	uc.SetDeadline(time.Now().Add(timeout))
+	as.deadline(uc, timeout)
 	peer, err := peerUID(uc)
 	if err != nil {
 		return "", fmt.Errorf("control: %w", err)
 	}
-	if peer != uid {
+	if peer != as.uid {
 		return "", fmt.Errorf("control: %s is answered by uid %d, not us", path, peer)
 	}
 	if _, err := io.WriteString(uc, line+"\n"); err != nil {

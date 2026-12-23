@@ -369,14 +369,14 @@ func phoneError(cmd Command, reply string) error {
 // runs no phone listener; any other error leaves the outcome unknown:
 // pending, never done.
 func ReloadPhones(path string, gen uint64, hash string) error {
-	return reloadPhones(path, gen, hash, uidSelf())
+	return reloadPhones(path, gen, hash, ours())
 }
 
-func reloadPhones(path string, gen uint64, hash string, uid int) error {
+func reloadPhones(path string, gen uint64, hash string, as end) error {
 	if gen == 0 || !ValidHash(hash) {
 		return errors.New("control: bad generation or hash")
 	}
-	reply, err := exchange(path, fmt.Sprintf("%s %d %s", PhonesReload, gen, hash), ReloadTimeout, uid)
+	reply, err := exchange(path, fmt.Sprintf("%s %d %s", PhonesReload, gen, hash), ReloadTimeout, as)
 	if err != nil {
 		return err
 	}
@@ -398,14 +398,14 @@ func reloadPhones(path string, gen uint64, hash string, uid int) error {
 // session's hash on the right number, ErrWrongNumber (with the tries left)
 // on a wrong one.
 func ConfirmPhone(path, name, number string) (Confirmed, error) {
-	return confirmPhone(path, name, number, uidSelf())
+	return confirmPhone(path, name, number, ours())
 }
 
-func confirmPhone(path, name, number string, uid int) (Confirmed, error) {
+func confirmPhone(path, name, number string, as end) (Confirmed, error) {
 	if !ValidPhoneName(name) || !ValidPhoneNumber(number) {
 		return Confirmed{}, errors.New("control: bad phone name or number")
 	}
-	reply, err := exchange(path, string(PhoneConfirm)+" "+name+" "+number, Timeout, uid)
+	reply, err := exchange(path, string(PhoneConfirm)+" "+name+" "+number, Timeout, as)
 	if err != nil {
 		return Confirmed{}, err
 	}
@@ -431,11 +431,11 @@ func confirmPhone(path, name, number string, uid int) (Confirmed, error) {
 // one of PhoneStates, and with PhoneListening the name it serves (a
 // listener is installed for it; review Q10).
 func AskPhoneState(path string) (state, domain string, err error) {
-	return askPhoneState(path, uidSelf())
+	return askPhoneState(path, ours())
 }
 
-func askPhoneState(path string, uid int) (string, string, error) {
-	reply, err := exchange(path, string(PhoneStateCmd), Timeout, uid)
+func askPhoneState(path string, as end) (string, string, error) {
+	reply, err := exchange(path, string(PhoneStateCmd), Timeout, as)
 	if err != nil {
 		return "", "", err
 	}
@@ -471,14 +471,14 @@ func validDomain(d string) bool { return len(d) <= 253 && phoneDomainRE.MatchStr
 // line, is ErrOutcomeUnknown: the count may have been written. Only an
 // error line is a refusal.
 func ResetPhone(path, name string) error {
-	return resetPhone(path, name, uidSelf())
+	return resetPhone(path, name, ours())
 }
 
-func resetPhone(path, name string, uid int) error {
+func resetPhone(path, name string, as end) error {
 	if !ValidPhoneName(name) {
 		return errors.New("control: bad phone name")
 	}
-	reply, err := exchange(path, string(PhoneReset)+" "+name, Timeout, uid)
+	reply, err := exchange(path, string(PhoneReset)+" "+name, Timeout, as)
 	if errors.Is(err, errReplyLost) {
 		return fmt.Errorf("%w (%v)", ErrOutcomeUnknown, err)
 	}
@@ -498,14 +498,14 @@ func resetPhone(path, name string, uid int) error {
 
 // PendingNotify asks what a number would confirm for name.
 func PendingNotify(path, name string) (NotifyPending, error) {
-	return pendingNotify(path, name, uidSelf())
+	return pendingNotify(path, name, ours())
 }
 
-func pendingNotify(path, name string, uid int) (NotifyPending, error) {
+func pendingNotify(path, name string, as end) (NotifyPending, error) {
 	if !ValidPhoneName(name) {
 		return NotifyPending{}, errors.New("control: bad phone name")
 	}
-	reply, err := exchange(path, string(PhoneNotifyPending)+" "+name, Timeout, uid)
+	reply, err := exchange(path, string(PhoneNotifyPending)+" "+name, Timeout, as)
 	if err != nil {
 		return NotifyPending{}, err
 	}
@@ -520,14 +520,14 @@ func pendingNotify(path, name string, uid int) (NotifyPending, error) {
 // ErrWrongNumber carries the tries left (0: the pending subscription is
 // discarded).
 func ConfirmNotify(path, name string, version uint64, number string) (left int, err error) {
-	return confirmNotify(path, name, version, number, uidSelf())
+	return confirmNotify(path, name, version, number, ours())
 }
 
-func confirmNotify(path, name string, version uint64, number string, uid int) (int, error) {
+func confirmNotify(path, name string, version uint64, number string, as end) (int, error) {
 	if !ValidPhoneName(name) || !ValidPhoneNumber(number) || version == 0 || version > maxNotifyVersion {
 		return 0, errors.New("control: bad phone name, version or number")
 	}
-	reply, err := exchange(path, string(PhoneNotifyConfirm)+" "+name+" "+strconv.FormatUint(version, 10)+" "+number, Timeout, uid)
+	reply, err := exchange(path, string(PhoneNotifyConfirm)+" "+name+" "+strconv.FormatUint(version, 10)+" "+number, Timeout, as)
 	if errors.Is(err, errReplyLost) {
 		return 0, fmt.Errorf("%w (%v)", ErrOutcomeUnknown, err)
 	}
@@ -555,14 +555,14 @@ func confirmNotify(path, name string, version uint64, number string, uid int) (i
 // SendTestNotification asks the daemon to send name's active subscription one
 // fixed-text notification, and waits up to NotifyTimeout for the outcome.
 func SendTestNotification(path, name string) error {
-	return sendTestNotification(path, name, uidSelf())
+	return sendTestNotification(path, name, ours())
 }
 
-func sendTestNotification(path, name string, uid int) error {
+func sendTestNotification(path, name string, as end) error {
 	if !ValidPhoneName(name) {
 		return errors.New("control: bad phone name")
 	}
-	reply, err := exchange(path, string(PhoneNotifyTest)+" "+name, NotifyTimeout, uid)
+	reply, err := exchange(path, string(PhoneNotifyTest)+" "+name, NotifyTimeout, as)
 	if err != nil {
 		return err
 	}

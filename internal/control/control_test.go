@@ -109,9 +109,32 @@ func TestOversizedLine(t *testing.T) {
 	if got := raw(t, path, []byte(strings.Repeat("x", MaxLine-1)+"\n")); got != "error unknown command\n" {
 		t.Fatalf("at the limit: %q", got)
 	}
-	// No newline before the peer goes quiet: no command, no reply.
-	if got := raw(t, path, []byte("launch")); got != "" || launches.Load() != 0 {
-		t.Fatalf("unterminated: %q, %d launches", got, launches.Load())
+	// No newline before the peer is done, or goes quiet for Timeout: no
+	// command, no reply.
+	for _, quiet := range []bool{false, true} {
+		clock := newClock()
+		_, path := clock.server(t, Handler{Launch: func() { launches.Add(1) }})
+		c, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		io.WriteString(c, "launch")
+		if quiet {
+			<-clock.set
+			if n := clock.advance(Timeout - time.Millisecond); n != 0 {
+				t.Fatal("hung up on before Timeout")
+			}
+			if n := clock.advance(time.Millisecond); n != 1 {
+				t.Fatal("not hung up on at Timeout")
+			}
+		} else {
+			c.(*net.UnixConn).CloseWrite()
+		}
+		// The daemon may hang up with the bytes unread: a reset, not an EOF.
+		if got, _ := io.ReadAll(c); len(got) != 0 || launches.Load() != 0 {
+			t.Fatalf("unterminated (quiet %v): %q, %d launches", quiet, got, launches.Load())
+		}
 	}
 }
 
@@ -205,7 +228,7 @@ func TestStaleSocket(t *testing.T) {
 func TestPeerCred(t *testing.T) {
 	var launches atomic.Int32
 	path := filepath.Join(sockDir(t), "pneu", "control")
-	s, err := listen(path, Handler{Launch: func() { launches.Add(1) }}, os.Getuid()+1)
+	s, err := listen(path, Handler{Launch: func() { launches.Add(1) }}, stranger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +238,7 @@ func TestPeerCred(t *testing.T) {
 	s.Close()
 
 	_, path = startServer(t, Handler{Launch: func() { launches.Add(1) }})
-	if _, err := send(path, Launch, time.Second, os.Getuid()+1); err == nil || !strings.Contains(err.Error(), "not us") || launches.Load() != 0 {
+	if _, err := send(path, Launch, time.Second, stranger()); err == nil || !strings.Contains(err.Error(), "not us") || launches.Load() != 0 {
 		t.Fatalf("client used a foreign server: %v, %d launches", err, launches.Load())
 	}
 }
@@ -281,7 +304,7 @@ func TestPeersReload(t *testing.T) {
 		t.Fatalf("handler error: %v", err)
 	}
 	<-calls
-	if err := reloadPeers(path, 0, hashA, os.Getuid()); err == nil {
+	if err := reloadPeers(path, 0, hashA, ours()); err == nil {
 		t.Fatal("gen 0 sent")
 	}
 }
@@ -289,20 +312,9 @@ func TestPeersReload(t *testing.T) {
 func TestPeersReloadAck(t *testing.T) {
 	// The ack must name both generation and hash; the daemon's may run up
 	// to ReloadTimeout, past the plain command deadline.
-	release := make(chan struct{})
-	_, path := startServer(t, Handler{PeersReload: func(uint64, string) error { <-release; return nil }})
-	go func() { time.Sleep(Timeout + 500*time.Millisecond); close(release) }()
-	if err := ReloadPeers(path, 3, hashA); err != nil {
-		t.Fatalf("slow ack: %v", err)
-	}
-
-	// A daemon that never answers is pending, after ReloadTimeout.
-	_, path = startServer(t, Handler{PeersReload: func(uint64, string) error { time.Sleep(ReloadTimeout + time.Second); return nil }})
-	start := time.Now()
-	err := ReloadPeers(path, 3, hashA)
-	if err == nil || errors.Is(err, ErrNotRunning) || time.Since(start) < ReloadTimeout-100*time.Millisecond {
-		t.Fatalf("stalled daemon: %v after %v", err, time.Since(start))
-	}
+	reloadDeadlines(t, func(h func()) Handler {
+		return Handler{PeersReload: func(uint64, string) error { h(); return nil }}
+	}, func(path string, as end) error { return reloadPeers(path, 3, hashA, as) })
 
 	// No listener, a stale socket: not running.
 	dir := sockDir(t)
@@ -318,7 +330,7 @@ func TestPeersReloadAck(t *testing.T) {
 	}
 
 	// A daemon without a peer listener.
-	_, path = startServer(t, Handler{})
+	_, path := startServer(t, Handler{})
 	if err := ReloadPeers(path, 3, hashA); !errors.Is(err, ErrPeersOff) {
 		t.Fatalf("peers off: %v", err)
 	}
@@ -350,7 +362,7 @@ func TestPeersReloadAck(t *testing.T) {
 	// The CLI refuses a socket answered by another uid, before sending.
 	var ran atomic.Bool
 	_, path = startServer(t, Handler{PeersReload: func(uint64, string) error { ran.Store(true); return nil }})
-	if err := reloadPeers(path, 3, hashA, os.Getuid()+1); err == nil || !strings.Contains(err.Error(), "not us") || ran.Load() {
+	if err := reloadPeers(path, 3, hashA, stranger()); err == nil || !strings.Contains(err.Error(), "not us") || ran.Load() {
 		t.Fatalf("foreign uid: %v", err)
 	}
 }

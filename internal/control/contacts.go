@@ -164,7 +164,7 @@ func parseContactsReload(args string) (uint64, string, bool) {
 // (its hash the hash of no bytes). ErrContactsOff when the daemon runs
 // no contacts; ErrContactsUnknown when it's older than contacts.
 func ReloadContacts(path string, gen uint64, hash string) (Reload, error) {
-	return reloadGen(path, ContactsReload, gen, hash, uidSelf(), contactsOff, ErrContactsOff, ErrContactsUnknown)
+	return reloadGen(path, ContactsReload, gen, hash, ours(), contactsOff, ErrContactsOff, ErrContactsUnknown)
 }
 
 // AskContactsState asks the daemon at path for account's contacts
@@ -172,14 +172,14 @@ func ReloadContacts(path string, gen uint64, hash string) (Reload, error) {
 // ErrContactsOff when the daemon runs no contacts; ErrContactsUnknown
 // when it's older than contacts.
 func AskContactsState(path, account string) (ContactsState, error) {
-	return askContactsState(path, account, uidSelf())
+	return askContactsState(path, account, ours())
 }
 
-func askContactsState(path, account string, uid int) (ContactsState, error) {
+func askContactsState(path, account string, as end) (ContactsState, error) {
 	if !config.ValidName(account) {
 		return ContactsState{}, errors.New("control: bad account name")
 	}
-	reply, err := exchange(path, string(ContactsStateCmd)+" "+account, Timeout, uid)
+	reply, err := exchange(path, string(ContactsStateCmd)+" "+account, Timeout, as)
 	if err != nil {
 		return ContactsState{}, err
 	}

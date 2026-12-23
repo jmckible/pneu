@@ -272,11 +272,11 @@ func (s *Server) answerReload(cmd Command, gen uint64, hash string, ok bool, bad
 // the daemon runs no push. Any other error leaves the outcome unknown:
 // pending, never done.
 func ReloadPush(path string, gen uint64, hash string) (Reload, error) {
-	return reloadPush(path, gen, hash, uidSelf())
+	return reloadPush(path, gen, hash, ours())
 }
 
-func reloadPush(path string, gen uint64, hash string, uid int) (Reload, error) {
-	return reloadGen(path, PushReload, gen, hash, uid, pushOff, ErrPushOff, nil)
+func reloadPush(path string, gen uint64, hash string, as end) (Reload, error) {
+	return reloadGen(path, PushReload, gen, hash, as, pushOff, ErrPushOff, nil)
 }
 
 // reloadGen sends "<cmd> <gen> <hash>" and reads the ack, push-reload's
@@ -284,11 +284,11 @@ func reloadPush(path string, gen uint64, hash string, uid int) (Reload, error) {
 // generation; offErr for the daemon's "error <off>"; unknown, when not
 // nil, for a daemon that doesn't know cmd (older than it). Generation 0
 // is contacts-reload's alone (a missing contacts.json).
-func reloadGen(path string, cmd Command, gen uint64, hash string, uid int, off string, offErr, unknown error) (Reload, error) {
+func reloadGen(path string, cmd Command, gen uint64, hash string, as end, off string, offErr, unknown error) (Reload, error) {
 	if (gen == 0 && cmd != ContactsReload) || gen > maxPushGen || !ValidHash(hash) {
 		return 0, errors.New("control: bad generation or hash")
 	}
-	reply, err := exchange(path, fmt.Sprintf("%s %d %s", cmd, gen, hash), ReloadTimeout, uid)
+	reply, err := exchange(path, fmt.Sprintf("%s %d %s", cmd, gen, hash), ReloadTimeout, as)
 	if err != nil {
 		return 0, err
 	}
@@ -315,14 +315,14 @@ func reloadGen(path string, cmd Command, gen uint64, hash string, uid int, off s
 // strictly (ParsePushState). ErrNotRunning when nothing answers;
 // ErrPushOff when the daemon runs no push.
 func AskPushState(path, account string) (PushState, error) {
-	return askPushState(path, account, uidSelf())
+	return askPushState(path, account, ours())
 }
 
-func askPushState(path, account string, uid int) (PushState, error) {
+func askPushState(path, account string, as end) (PushState, error) {
 	if !config.ValidName(account) {
 		return PushState{}, errors.New("control: bad account name")
 	}
-	reply, err := exchange(path, string(PushStateCmd)+" "+account, Timeout, uid)
+	reply, err := exchange(path, string(PushStateCmd)+" "+account, Timeout, as)
 	if err != nil {
 		return PushState{}, err
 	}
@@ -342,8 +342,8 @@ func askPushState(path, account string, uid int) (PushState, error) {
 // exchange sends one line and returns the reply line as sent (an "error
 // …" reply included), within timeout, refusing a socket another uid
 // answers. A missing or refusing socket is ErrNotRunning.
-func exchange(path, line string, timeout time.Duration, uid int) (string, error) {
-	reply, err := sendLine(path, line, timeout, uid)
+func exchange(path, line string, timeout time.Duration, as end) (string, error) {
+	reply, err := sendLine(path, line, timeout, as)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 		return "", fmt.Errorf("%w (%v)", ErrNotRunning, err)
 	}
