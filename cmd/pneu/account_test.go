@@ -15,6 +15,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmail"
 	"github.com/jmckible/pneu/internal/testmail/testport"
 )
 
@@ -45,9 +46,7 @@ func sandbox(t *testing.T) string {
 	// these tests.
 	checkAuthPort = func(context.Context, time.Duration, func()) error { return nil }
 	t.Cleanup(func() { checkAuthPort = gmi.WaitAuthPort })
-	for _, k := range []string{"STUBGMI_FAIL", "STUBGMI_AUTH", "STUBGMI_DURATION"} {
-		t.Setenv(k, "")
-	}
+	testmail.StubEnv(t)
 	return home
 }
 

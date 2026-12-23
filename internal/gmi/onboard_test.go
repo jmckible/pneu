@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmckible/pneu/internal/testmail"
 	"github.com/jmckible/pneu/internal/testmail/testport"
 )
 
@@ -52,7 +53,8 @@ func stubgmi(t *testing.T) string {
 }
 
 // stubAccount lays out an account as `pneu account add` would and runs
-// stubgmi's init and auth in it. The first pull is left to the engine.
+// stubgmi's init and auth in it. The first pull is left to the engine. It
+// clears the stub's settings (testmail.StubEnv), so a test sets its own after.
 func stubAccount(t *testing.T, name string) Account {
 	t.Helper()
 	bin := stubgmi(t)
@@ -71,6 +73,7 @@ func stubAccount(t *testing.T, name string) Account {
 	must(t, os.WriteFile(filepath.Join(filepath.Dir(a.NotmuchConfig), "client_secret.json"),
 		[]byte(testClient), 0o600))
 	t.Setenv("NOTMUCH_CONFIG", a.NotmuchConfig)
+	testmail.StubEnv(t)
 	runIn(t, "", "notmuch", "new", "--quiet")
 	runIn(t, a.GmiDir, bin, "init", "--no-auth", "--replace-slash-with-dot", name+"@example.com")
 	runIn(t, a.GmiDir, bin, "auth", "-c", filepath.Join(filepath.Dir(a.NotmuchConfig), "client_secret.json"))
