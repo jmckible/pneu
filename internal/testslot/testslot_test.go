@@ -67,6 +67,9 @@ func startHolder(t *testing.T, p pool, weight int) *holder {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d %d %s", holdEnv, p.k, weight, p.dir))
+	// A group, which its child is in: a holder that says nothing leaves
+	// no child whose pid is known.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +82,12 @@ func startHolder(t *testing.T, p pool, weight int) *holder {
 		t.Fatal(err)
 	}
 	h := &holder{t, cmd, in, bufio.NewScanner(out)}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil { // not waited for: the pid is its own
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			cmd.Wait()
+		}
+	})
 	return h
 }
 
