@@ -17,6 +17,7 @@ import (
 // failing. A push change alone rewrites the status file and sends
 // `account`; it never makes an account sick.
 func TestPushSurfaces(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	var mu sync.Mutex
 	push := map[string]control.PushState{
@@ -125,6 +126,7 @@ func TestPushSurfaces(t *testing.T) {
 // so the sync details' polling note reads the real one: the period,
 // longer while an account fails. status.json doesn't carry it.
 func TestPollEvery(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	_, body := get(t, f.s, "/")
 	m := regexp.MustCompile(`<div id="accounts" data-accounts="([^"]*)"`).FindStringSubmatch(body)

@@ -15,6 +15,7 @@ import (
 )
 
 func TestFirstName(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"Ada Lovelace, Charles Babbage| Me": "Ada",
 		`"Grace Hopper"| Ada`:               "Grace",
@@ -64,6 +65,7 @@ func waitStatus(t *testing.T, path, what string, ok func(StatusDoc) bool) Status
 }
 
 func TestStatusSnapshot(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	f.s.now = func() time.Time { return time.Date(2026, 9, 25, 9, 30, 0, 0, time.UTC) }
 	doc := f.s.statusSnapshot(true)
@@ -113,6 +115,7 @@ func TestStatusSnapshot(t *testing.T) {
 // The file's lifecycle: written at start, rewritten after a tag write, and
 // left with running false at shutdown. Private, and never the token or nonce.
 func TestRunStatus(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "status.json")
@@ -159,6 +162,7 @@ func TestRunStatus(t *testing.T) {
 // Every rewrite of the file is also SSE `status` with the same doc, and a
 // stream's hello carries the last one.
 func TestStatusBroadcast(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	path := filepath.Join(t.TempDir(), "status.json")
 	c, h := f.s.subscribe()
@@ -212,6 +216,7 @@ func nextEvent(t *testing.T, c chan []byte, name string) []byte {
 // No stream carries a `status` older than its hello's: each subscription
 // races status rewrites, whose docs carry an increasing clock.
 func TestHelloOrderedAgainstStatus(t *testing.T) {
+	t.Parallel()
 	s := serverFor(t, nil)
 	var mu sync.Mutex
 	tick := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
@@ -267,6 +272,7 @@ func TestHelloOrderedAgainstStatus(t *testing.T) {
 
 // Sick is the widget's failing: re-auth, not set up, or a failed sync.
 func TestSick(t *testing.T) {
+	t.Parallel()
 	e, empty := "x", ""
 	for _, c := range []struct {
 		a    StatusAccount

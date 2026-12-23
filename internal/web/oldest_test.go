@@ -47,6 +47,7 @@ func oldestOf(t *testing.T, s *Server, query string) int64 {
 // page; an unpaged one never asks. A write that changes what lists show (a
 // new generation) is seen by the next page.
 func TestListOldest(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	// One page: nothing asked, nothing cached.
 	getOK(t, s, "/")
@@ -86,6 +87,7 @@ func TestListOldest(t *testing.T) {
 // Search results carry the search query's oldest; searches are cached by
 // query, at most oldestSearches of them, the fixed views always kept.
 func TestSearchOldest(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	s.PerPage = 1
 	if got, want := oldestAt(t, s, "/search?q=from%3Aowen"), oldestOf(t, s, "from:owen"); got != want || want == 0 {
@@ -114,6 +116,7 @@ func TestSearchOldest(t *testing.T) {
 // A failing account makes the date unknown, and unknown isn't kept: the
 // track hides, and the next render asks again.
 func TestOldestUnknown(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	at := s.viewLabel()
 	if n := s.viewOldest(context.Background(), at, "date:notadate", true); n != 0 {
@@ -134,6 +137,7 @@ func TestOldestUnknown(t *testing.T) {
 // A request from an older generation that finishes late never replaces
 // a newer generation's entries.
 func TestOldestKeepsNewer(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	ctx := context.Background()
 	old := s.viewLabel()

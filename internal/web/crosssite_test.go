@@ -47,6 +47,7 @@ const crossSiteRefusal = "cross-site request refused\n"
 // (GET or HEAD) goes on to the cookie and nonce checks, where it has no
 // cookie; Sec-Fetch-Site none, same-origin or absent is judged as before.
 func TestCrossSiteRefused(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	refused := []func(*http.Request){
 		fetchFrom("cross-site", "no-cors", "image"),
@@ -117,6 +118,7 @@ func TestCrossSiteRefused(t *testing.T) {
 // subresource for it, or a same-site navigation, is refused and leaves
 // the nonce unspent.
 func TestOpenCrossSite(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		mod  func(*http.Request)

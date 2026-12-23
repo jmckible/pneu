@@ -56,6 +56,7 @@ func sw(r *http.Request) {
 // gets it, under phone-worker (default-src 'none') and no-store, with no
 // Service-Worker-Allowed; the session is needed as for any route.
 func TestPhoneWorkerRoute(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	w := doPhone(h, "GET", PhoneWorkerPath, "", withSession, sw)
@@ -84,6 +85,7 @@ func TestPhoneWorkerRoute(t *testing.T) {
 // from: it gets either script with the session, and leaving Sec-Fetch-Site
 // out gets nothing else anything.
 func TestPhoneWorkerCheck(t *testing.T) {
+	t.Parallel()
 	h := phoneServer(t).PhoneHandler(pairedPhone())
 	// The request as the phone sends it: the cookie, Service-Worker, and
 	// no Sec-Fetch field.
@@ -148,6 +150,7 @@ func TestPhoneWorkerCheck(t *testing.T) {
 // every listener: a page's script can make itself a worker only from a
 // URL that answers one (docs/phone.md, "The service worker").
 func TestServiceWorkerRefused(t *testing.T) {
+	t.Parallel()
 	// Every route of the table, its handler a stub: a Service-Worker
 	// request reaches only the worker's, and that one nothing else.
 	for _, rt := range Routes {
@@ -303,6 +306,7 @@ func TestServiceWorkerRefused(t *testing.T) {
 // request carrying Service-Worker reaches the worker only as its one
 // exact spelling, and on no other listener at all.
 func TestWorkerGate(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	ph := s.PhoneHandler(pairedPhone())
 	twice := func(r *http.Request) { r.Header.Add("Service-Worker", "script") }
@@ -383,6 +387,7 @@ func phoneReqTo(target string) *http.Request {
 // payload bounded and plain, its click opening only "/" or the thread
 // route on its own origin.
 func TestPhoneWorkerScript(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("templates/phone-worker.js")
 	if err != nil {
 		t.Fatal(err)
@@ -429,6 +434,7 @@ func stripComments(s string) string {
 // The page's three calls: the session needed, the subscription posted
 // exactly as five fields each once, the view as JSON, never an endpoint.
 func TestPhoneNotifyRoutes(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	n := &notifyPhone{fakePhone: pairedPhone(), state: NotifyOff}
 	h := s.PhoneHandler(n)
@@ -494,6 +500,7 @@ func TestPhoneNotifyRoutes(t *testing.T) {
 // PhoneAppCSP names the worker URL it is given and nothing else; with
 // none it is AppCSP itself.
 func TestPhoneAppCSP(t *testing.T) {
+	t.Parallel()
 	if PhoneAppCSP("") != AppCSP {
 		t.Fatal("no worker URL, yet not AppCSP")
 	}
@@ -518,6 +525,7 @@ func (d *discard) WriteHeader(int)             {}
 // each worker-src naming the harness's own origin in place of {origin}).
 // Rewritten with -update-harness.
 func TestHarnessWorkerHeaders(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	keep := func(hd http.Header, origin string) map[string]string {

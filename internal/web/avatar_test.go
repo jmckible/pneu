@@ -61,7 +61,7 @@ type avatarFixture struct {
 
 func newAvatarFixture(t *testing.T) *avatarFixture {
 	t.Helper()
-	f := &avatarFixture{t: t, env: fixtureMail(t), root: filepath.Join(t.TempDir(), "contacts")}
+	f := &avatarFixture{t: t, env: testmail.Setup(t), root: filepath.Join(t.TempDir(), "contacts")}
 	f.s = serverFor(t, f.env.Accounts)
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -306,6 +306,7 @@ func avatarReq(r *http.Request) {
 // GET /avatar serves a photo the named account's index names, as /img
 // serves an image, and answers anything else with the one 404.
 func TestAvatarRoute(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := f.photo("personal", "ada@signed.example")
 	cy := f.photo("work", "cy@signed.example")
@@ -387,6 +388,7 @@ func TestAvatarRoute(t *testing.T) {
 // its domain (the domain or a parent short of a public suffix) covering
 // it, every copy agreeing. Nothing Gmail wrote counts.
 func TestAvatarVerified(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	cy := "/avatar/work/" + f.photo("work", "cy@signed.example")
@@ -443,6 +445,7 @@ func TestAvatarVerified(t *testing.T) {
 // check and draws no photo without a verdict; the desk reads no verdict
 // at all. Only a pass checks.
 func TestAvatarRenderNeverChecks(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	var reads atomic.Int32
@@ -501,6 +504,7 @@ func TestAvatarRenderNeverChecks(t *testing.T) {
 // sender when. The backfill takes the inbox and the last 30 days, and is
 // what a contacts index change runs.
 func TestAvatarPasses(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	acct := f.env.Account(t, "personal")
@@ -576,6 +580,7 @@ func TestAvatarPasses(t *testing.T) {
 // A check that fails is no verdict, and the next pass tries it again; a
 // verdict is remembered, and a pass checks no message twice.
 func TestAvatarRetry(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	path := f.deliver("retry@x", f.sign(f.msg("retry@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
@@ -619,6 +624,7 @@ func TestAvatarRetry(t *testing.T) {
 // be forged, and mail from the user's other account isn't this account's
 // sent mail: both are checked as any sender is (docs/contacts.md C6).
 func TestAvatarOwnMail(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	robin := "/avatar/personal/" + f.photo("personal", "robin@hale.example")
 	work := "/avatar/personal/" + f.photo("personal", "robin@northwind.example")
@@ -676,6 +682,7 @@ func TestAvatarOwnMail(t *testing.T) {
 // archive on it, or a label pulled, makes no check, which would tell its
 // sender when (docs/contacts.md C7).
 func TestAvatarTagWriteNoCheck(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	acct := f.env.Account(t, "personal")
 	f.deliver("tagged@x", f.sign(f.msg("tagged@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
@@ -701,6 +708,7 @@ func TestAvatarTagWriteNoCheck(t *testing.T) {
 // Spam and trash are listed as any mail is: mail in spam at arrival is
 // checked then, and taking it out of spam later makes no check.
 func TestAvatarSpamArrival(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	acct := f.env.Account(t, "personal")
@@ -727,6 +735,7 @@ func TestAvatarSpamArrival(t *testing.T) {
 // started too, stays the backfill's: the reader's tag writes on it later
 // make no check.
 func TestAvatarStartBackfillFails(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	refuse := refuseNotmuch(t, f.s, "show")
 	acct := f.env.Account(t, "personal")
@@ -753,6 +762,7 @@ func TestAvatarStartBackfillFails(t *testing.T) {
 // retries are spent, the reader's star on it makes no check: nothing a
 // pass forgets can make it new again.
 func TestAvatarManyLaterNoCheck(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	acct := f.env.Account(t, "personal")
 	f.deliver("before@x", f.sign(f.msg("before@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
@@ -781,6 +791,7 @@ func TestAvatarManyLaterNoCheck(t *testing.T) {
 // After a restart, a recent message past the backfill's cap (2,000 newer
 // by Date) is checked by no pass, and archiving it makes no check.
 func TestAvatarRestartPastCap(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	acct := f.env.Account(t, "personal")
 	cur := filepath.Join(acct.Root, "gmail", "mail", "cur")
@@ -810,6 +821,7 @@ func TestAvatarRestartPastCap(t *testing.T) {
 // no retry: once the file holds still, the retry verifies it. A star
 // after makes no check.
 func TestAvatarMovedKeepsRetries(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	acct := f.env.Account(t, "personal")
@@ -857,6 +869,7 @@ func TestAvatarMovedKeepsRetries(t *testing.T) {
 // that message is listed by every pass after; quiet passes check it
 // once and retry it avatarRetries times, no more.
 func TestAvatarQuietPasses(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	f.deliver("newest@x", f.sign(f.msg("newest@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
 	f.fail.Store(true)
@@ -871,6 +884,7 @@ func TestAvatarQuietPasses(t *testing.T) {
 // A pass whose listing fails looks nothing up, and a retry it was given
 // keeps its tries.
 func TestAvatarListingFailure(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	refuse := refuseNotmuch(t, f.s, "show")
 	f.deliver("listing@x", f.sign(f.msg("listing@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
@@ -902,6 +916,7 @@ func TestAvatarListingFailure(t *testing.T) {
 // A verdict is its account's, its message's and its address's: one that
 // differs in any of them is another.
 func TestSenderKey(t *testing.T) {
+	t.Parallel()
 	var m senderMemo
 	m.max = 10
 	files := []string{"cur/a:2,S"}
@@ -924,6 +939,7 @@ func TestSenderKey(t *testing.T) {
 // The memo keeps verdicts only, at most its bound, the oldest going
 // first; the server's bound covers every account's backfill.
 func TestSenderMemo(t *testing.T) {
+	t.Parallel()
 	var m senderMemo
 	m.max = 100
 	for i := range m.max + 1 {
@@ -938,7 +954,7 @@ func TestSenderMemo(t *testing.T) {
 	if len(m.verdicts) != m.max || len(m.order) != m.max {
 		t.Errorf("%d verdicts, %d in order", len(m.verdicts), len(m.order))
 	}
-	s := serverFor(t, fixtureMail(t).Accounts)
+	s := serverFor(t, testmail.Setup(t).Accounts)
 	if s.senders.max < avatarBackfill*len(s.Accounts) {
 		t.Errorf("the memo holds %d, less than %d accounts' backfill", s.senders.max, len(s.Accounts))
 	}
@@ -946,6 +962,7 @@ func TestSenderMemo(t *testing.T) {
 
 // Checks run at most avatarChecks at once, each within avatarCheckTime.
 func TestAvatarCheckBounds(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	gate := make(chan struct{})
 	f.gate.Store(&gate)
@@ -995,6 +1012,7 @@ func TestAvatarCheckBounds(t *testing.T) {
 // /avatar serves only a JPEG, and only a file the index names: a file in
 // photos/ it doesn't name, or one that isn't a JPEG, is the one 404.
 func TestAvatarFiles(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := f.photo("personal", "ada@signed.example")
 	photos := filepath.Join(f.root, "personal", "photos")
@@ -1027,7 +1045,7 @@ func TestAvatarFiles(t *testing.T) {
 
 // The card's markup: the photo over the initials, on the phone only.
 func TestAvatarCard(t *testing.T) {
-	parallel(t)
+	t.Parallel()
 	pages, err := parsePages()
 	if err != nil {
 		t.Fatal(err)
@@ -1146,6 +1164,7 @@ func (f *avatarFixture) lookupsAre(what string, want int32) {
 // a tag write on it later never takes it again, and one dated further
 // back is not an arrival.
 func TestAvatarArrivalSlack(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	acct := f.env.Account(t, "personal")
 	// Started an hour ago, so the slack, not the start, bounds the passes.
@@ -1197,6 +1216,7 @@ func TestAvatarArrivalSlack(t *testing.T) {
 // dated five minutes before it makes no check, on the first pass or any
 // after.
 func TestAvatarRestartNoSlack(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	acct := f.env.Account(t, "personal")
 	// Dated long ago and out of the inbox, so no backfill lists it.
@@ -1216,6 +1236,7 @@ func TestAvatarRestartNoSlack(t *testing.T) {
 // arrival pass, so mail it pulled, received while pneu was down and so
 // dated before start, is checked then. Later syncs ask for none.
 func TestAvatarFirstSyncBackfill(t *testing.T) {
+	t.Parallel()
 	f := newAvatarFixture(t)
 	ada := "/avatar/personal/" + f.photo("personal", "ada@signed.example")
 	drain := func() []senderJob {

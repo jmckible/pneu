@@ -177,15 +177,22 @@ type tagFixture struct {
 	env  testmail.Env
 	s    *Server
 	sync *fakeSyncer
+	fake string // fakeNotmuch's directory (tagFixtureFake)
 }
 
 func newTagFixture(t *testing.T) tagFixture {
 	t.Helper()
-	env := fixtureMail(t)
-	s := serverFor(t, env.Accounts)
+	return tagFixtureOn(t, "")
+}
+
+// tagFixtureOn is newTagFixture with bin in place of notmuch.
+func tagFixtureOn(t *testing.T, bin string) tagFixture {
+	t.Helper()
+	env := testmail.Setup(t)
+	s := serverOn(t, env.Accounts, host, bin)
 	f := &fakeSyncer{pushes: map[string]int{}}
 	s.Syncer = f
-	return tagFixture{env, s, f}
+	return tagFixture{env: env, s: s, sync: f}
 }
 
 // post sends form exactly as the browser will: urlencoded, same-origin, cookie.
@@ -265,6 +272,7 @@ func inInbox(t *testing.T, s http.Handler, subject string) bool {
 }
 
 func TestTagArchiveUndo(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	k := find(t, rows(t, f.s, "/"), "Kitchen quote")
@@ -317,6 +325,7 @@ func TestTagArchiveUndo(t *testing.T) {
 }
 
 func TestTagTrashUndo(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	v := f.env.Account(t, "work")
 	sso := find(t, rows(t, f.s, "/"), "[northwind/app] SSO")
@@ -355,6 +364,7 @@ func TestTagTrashUndo(t *testing.T) {
 }
 
 func TestTagSpamUndo(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	v := f.env.Account(t, "work")
 	sso := find(t, rows(t, f.s, "/"), "[northwind/app] SSO")
@@ -386,6 +396,7 @@ func TestTagSpamUndo(t *testing.T) {
 }
 
 func TestTagStar(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	cabin := find(t, rows(t, f.s, "/"), "Cabin weekend")
@@ -421,6 +432,7 @@ func TestTagStar(t *testing.T) {
 }
 
 func TestTagUnstar(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	p.Notmuch(t, "tag", "+flagged", "--", testmail.QuoteID(kitchen1))
@@ -485,6 +497,7 @@ func addReply(t *testing.T, a testmail.Account, parent, id string, tags ...strin
 var unreadAttrRE = regexp.MustCompile(`<main class="thread" data-account="([^"]*)" data-thread="([^"]*)" data-msgids="([^"]*)" data-unread-ids="([^"]*)"[^>]*>`)
 
 func TestTagReadOnOpen(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	k := find(t, rows(t, f.s, "/"), "Kitchen quote")
@@ -585,6 +598,7 @@ func holdLock(t *testing.T, a testmail.Account) func() {
 }
 
 func TestTagLocked(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	// Only the writes the lock stops have the short bound.
 	locked := func(v url.Values) *httptest.ResponseRecorder {
@@ -629,6 +643,7 @@ func TestTagLocked(t *testing.T) {
 }
 
 func TestTagAuth(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	ok := form("account", "personal", "ids", esc(kitchen1), "action", "archive")
@@ -647,6 +662,7 @@ func TestTagAuth(t *testing.T) {
 }
 
 func TestTagBadRequests(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	many := make([]string, maxDeskIDs+1)
 	for i := range many {
@@ -688,6 +704,7 @@ func TestTagBadRequests(t *testing.T) {
 }
 
 func TestChunkIDs(t *testing.T) {
+	t.Parallel()
 	ids := make([]string, 300)
 	for i := range ids {
 		ids[i] = strings.Repeat("x", 990) + fmt.Sprint(i)
@@ -704,6 +721,7 @@ func TestChunkIDs(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	w := do(f.s, "GET", "/status", withCookie)
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" {
@@ -752,8 +770,8 @@ func bigThread(t *testing.T, a testmail.Account, n int) (string, []string) {
 	return strings.TrimPrefix(threads[0], "thread:"), ids
 }
 
-// countingNotmuch wraps s's notmuch and counts `tag` invocations.
-func countingNotmuch(t *testing.T, s *Server) func() int {
+// countingNotmuch is a notmuch that counts its `tag` runs.
+func countingNotmuch(t *testing.T) (bin string, count func() int) {
 	t.Helper()
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
@@ -763,8 +781,7 @@ func countingNotmuch(t *testing.T, s *Server) func() int {
 	log := filepath.Join(dir, "log")
 	script := filepath.Join(dir, "notmuch")
 	writeScript(t, script, "#!/bin/sh\necho \"$1\" >>"+log+"\nexec "+real+" \"$@\"\n")
-	stubNotmuch(s, script)
-	return func() int {
+	return script, func() int {
 		b, _ := os.ReadFile(log)
 		return strings.Count(string(b), "tag\n")
 	}
@@ -776,7 +793,8 @@ func countingNotmuch(t *testing.T, s *Server) func() int {
 // thread's messages are in the inbox.
 func largeThread(t *testing.T) (f tagFixture, r listRow, ids []string, late string, count func() int, inbox func() string) {
 	t.Helper()
-	f = newTagFixture(t)
+	bin, count := countingNotmuch(t)
+	f = tagFixtureOn(t, bin)
 	// No bound on a write's wait for the lock: nothing here holds it, and
 	// the bound takes in notmuch's own time over this many messages, which
 	// is the machine's.
@@ -791,16 +809,27 @@ func largeThread(t *testing.T) (f tagFixture, r listRow, ids []string, late stri
 	inbox = func() string {
 		return strings.TrimSpace(string(p.Notmuch(t, "count", "--exclude=false", "--", "thread:"+thread+" and tag:inbox")))
 	}
-	return f, r, ids, late, countingNotmuch(t, f.s), inbox
+	return f, r, ids, late, count, inbox
 }
 
 // A thread of maxDeskIDs messages is one write from the desk: the ids the
 // page rendered, one notmuch run, one undo entry; a reply that came after
 // the render is left as it is. A test an action, since each is seconds of
 // notmuch's own time.
-func TestTagLargeThreadArchive(t *testing.T) { tagLargeThread(t, "archive", "") }
-func TestTagLargeThreadSpam(t *testing.T)    { tagLargeThread(t, "spam", "spam") }
-func TestTagLargeThreadTrash(t *testing.T)   { tagLargeThread(t, "trash", "trash") }
+func TestTagLargeThreadArchive(t *testing.T) {
+	t.Parallel()
+	tagLargeThread(t, "archive", "")
+}
+
+func TestTagLargeThreadSpam(t *testing.T) {
+	t.Parallel()
+	tagLargeThread(t, "spam", "spam")
+}
+
+func TestTagLargeThreadTrash(t *testing.T) {
+	t.Parallel()
+	tagLargeThread(t, "trash", "trash")
+}
 
 // tagLargeThread is action on a large thread and its undo; tag is what it
 // adds, "" for nothing.
@@ -845,6 +874,7 @@ func tagLargeThread(t *testing.T, action, tag string) {
 // A thread stands for nothing: alone it is refused, and so is a write of
 // more than maxDeskIDs ids or of a body past its bound, nothing written.
 func TestTagLargeThreadRefused(t *testing.T) {
+	t.Parallel()
 	f, r, ids, late, count, inbox := largeThread(t)
 
 	// A thread alone, for any action, writes nothing.
@@ -886,6 +916,7 @@ func TestTagLargeThreadRefused(t *testing.T) {
 // A Starred row's matched ids are only the flagged messages; archive and
 // trash must still act on the whole thread (data-thread-ids).
 func TestListArchiveActsOnWholeThread(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	cabin2 := "CAJm4kR9-cabin-2@mail.gmail.com"

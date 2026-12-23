@@ -115,7 +115,8 @@ var inboxOrder = []string{
 }
 
 func TestInbox(t *testing.T) {
-	env := fixtureMail(t)
+	t.Parallel()
+	env := testmail.Setup(t)
 	s := serverFor(t, env.Accounts)
 	body := getOK(t, s, "/")
 	for _, want := range []string{
@@ -213,6 +214,7 @@ func TestInbox(t *testing.T) {
 }
 
 func TestPagination(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	s.PerPage = 5
 	var all []string
@@ -268,6 +270,7 @@ func TestPagination(t *testing.T) {
 }
 
 func TestStarredAndSearch(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	starred := rows(t, s, "/starred")
 	want := []string{
@@ -341,6 +344,7 @@ func TestStarredAndSearch(t *testing.T) {
 // A thread opened from Spam or Trash shows its messages (not a 404) and
 // says where it is, for app.js's trash no-op.
 func TestSpamTrashAll(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	for _, c := range []struct{ path, view, key string }{{"/sent", "sent", "5"}, {"/spam", "spam", "7"}, {"/trash", "trash", "8"}, {"/all", "all", "6"}} {
 		body := getOK(t, s, c.path)
@@ -386,6 +390,7 @@ func threadURL(t *testing.T, s http.Handler, target, subject string) string {
 }
 
 func TestThread(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	body := getOK(t, s, threadURL(t, s, "/", "Cabin weekend"))
 	if !strings.Contains(body, `<main class="thread" data-account="personal" data-thread="`) || !strings.Contains(body, `<h1><span class="subject">Cabin weekend in October?</span>`) {
@@ -468,6 +473,7 @@ func TestThread(t *testing.T) {
 }
 
 func TestBody(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	w := do(s, "GET", "/body/personal/5f2e9a10-trip-photos@fastmail.example", withCookie)
 	if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Cache-Control") != "no-store" {
@@ -505,6 +511,7 @@ func TestBody(t *testing.T) {
 }
 
 func TestPart(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	const photos = "/part/personal/5f2e9a10-trip-photos@fastmail.example/"
 	check := func(target, ctype, disp string, prefix string) {
@@ -543,6 +550,7 @@ func TestPart(t *testing.T) {
 }
 
 func TestPartHeaders(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in, name, ct string
 		inline       bool
@@ -583,6 +591,7 @@ func TestPartHeaders(t *testing.T) {
 }
 
 func TestGmailRedirect(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	r := find(t, rows(t, s, "/"), "Photos from the trip")
 	if r.Gmail != "/gmail/personal/"+r.Thread {
@@ -611,6 +620,7 @@ func TestGmailRedirect(t *testing.T) {
 }
 
 func TestAttachmentInline(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	m := &notmuch.Message{ID: "a@b", Body: []notmuch.Part{{
 		ID: 1, ContentType: "multipart/mixed", Children: []notmuch.Part{
@@ -637,6 +647,7 @@ func TestAttachmentInline(t *testing.T) {
 // thread page never shows those today (excluded), so the view is built
 // directly.
 func TestHoldImages(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	acct := s.Accounts[0]
 	for _, c := range []struct {
@@ -682,6 +693,7 @@ func TestHoldImages(t *testing.T) {
 // Sent names each thread's recipients (the newest sent message's To), and
 // every list shows the account's own name as "me", once.
 func TestSentAndMe(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	for path, want := range map[string][]string{
 		"/sent": {
@@ -709,6 +721,7 @@ func TestSentAndMe(t *testing.T) {
 }
 
 func TestAuthorsAndRecipients(t *testing.T) {
+	t.Parallel()
 	me := self{"Robin Hale", "robin@hale.example"}
 	for in, want := range map[string]string{
 		"Robin Hale, Sam| Robin Hale, Priya": "me, Sam, Priya",
@@ -734,6 +747,7 @@ func TestAuthorsAndRecipients(t *testing.T) {
 // data-unsub marks a message with a List-Unsubscribe header, the key bar's
 // cue for X; mail without one has no mark.
 func TestThreadUnsubMark(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	if body := getOK(t, s, threadURL(t, s, "/", "The Weekend Reader")); !strings.Contains(body, ` data-unsub>`) {
 		t.Errorf("newsletter thread: no data-unsub")

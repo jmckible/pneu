@@ -13,6 +13,7 @@ import (
 )
 
 func TestRenderTextEscaping(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ in, want string }{
 		{`<script>alert(1)</script> & "q" 'a'`, "&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#34;q&#34; &#39;a&#39;\n"},
 		{`</pre><img src=x onerror=alert(1)>`, "&lt;/pre&gt;&lt;img src=x onerror=alert(1)&gt;\n"},
@@ -28,6 +29,7 @@ func TestRenderTextEscaping(t *testing.T) {
 }
 
 func TestRenderTextLinks(t *testing.T) {
+	t.Parallel()
 	a := func(u string) string { return `<a href="` + u + `" target="_blank" rel="noopener">` + u + `</a>` }
 	cases := []struct{ in, want string }{
 		{"see https://example.com/x.", "see " + a("https://example.com/x") + ".\n"},
@@ -67,6 +69,7 @@ func TestRenderTextLinks(t *testing.T) {
 }
 
 func TestRenderTextQuotes(t *testing.T) {
+	t.Parallel()
 	in := "Top\n> one\n> > two <b>\n>> two again\n> back\nend\n"
 	want := "Top\n" +
 		`<blockquote class="q">one` + "\n" +
@@ -87,6 +90,7 @@ func TestRenderTextQuotes(t *testing.T) {
 }
 
 func TestRenderTextFlowed(t *testing.T) {
+	t.Parallel()
 	in := "This is a soft \nwrapped line.\n>quoted soft \n>continues\n>> deeper\n-- \nsig \nline\n \nx"
 	want := "This is a soft wrapped line.\n" +
 		`<blockquote class="q">quoted soft continues` + "\n" +
@@ -107,6 +111,7 @@ func TestRenderTextFlowed(t *testing.T) {
 }
 
 func TestMatchedIDs(t *testing.T) {
+	t.Parallel()
 	s := func(v string) *string { return &v }
 	cases := []struct {
 		in   *string
@@ -127,6 +132,7 @@ func TestMatchedIDs(t *testing.T) {
 }
 
 func TestGmailURL(t *testing.T) {
+	t.Parallel()
 	got := gmailURL("robin@hale.example", []string{"/mail/personal/gmail/mail/cur/19c8698f3401dced:2,S"})
 	if got != "https://mail.google.com/mail/?authuser=robin%40hale.example#all/19c8698f3401dced" {
 		t.Error(got)
@@ -141,6 +147,7 @@ func TestGmailURL(t *testing.T) {
 }
 
 func TestAnalyzeMultipartText(t *testing.T) {
+	t.Parallel()
 	// mixed(text/plain body, inline text/plain footer, image without cid) -> footer folded, image attached.
 	m := &notmuch.Message{Body: []notmuch.Part{{
 		ID: 1, ContentType: "multipart/mixed", Children: []notmuch.Part{
@@ -173,6 +180,7 @@ func TestAnalyzeMultipartText(t *testing.T) {
 }
 
 func TestRenderTextFold(t *testing.T) {
+	t.Parallel()
 	const open = `<details class="qfold"><summary title="Show quoted text">···</summary>`
 	cases := []struct {
 		name, in, want string
@@ -253,6 +261,7 @@ const (
 // a body hard-wrapped at a column is joined back into paragraphs, and every
 // shape a reader set line by line stays exactly as it came.
 func TestRenderTextUnwrap(t *testing.T) {
+	t.Parallel()
 	lodge, weather := wrapAt(lodgePara, 72), wrapAt(weatherPara, 72)
 	if !strings.Contains(lodge, "\n") || !strings.Contains(weather, "\n") {
 		t.Fatal("the fixtures aren't wrapped")
@@ -339,6 +348,7 @@ func TestRenderTextUnwrap(t *testing.T) {
 
 // Unwrapped text reaches the page only through linkify's escaping.
 func TestRenderTextUnwrapEscaping(t *testing.T) {
+	t.Parallel()
 	para := `The <script>alert(1)</script> tag & its friends, "quoted" and 'single', should never close an attribute or open an element in the page, whatever the line.`
 	in := wrapAt(para, 70)
 	if !strings.Contains(in, "\n") {
@@ -355,6 +365,7 @@ func TestRenderTextUnwrapEscaping(t *testing.T) {
 // starts at the same logical line, only what is above it is unwrapped,
 // and nothing from it on is joined.
 func TestRenderTextUnwrapFold(t *testing.T) {
+	t.Parallel()
 	const open = `<details class="qfold"><summary title="Show quoted text">···</summary>`
 	lodge, weather := wrapAt(lodgePara, 72), wrapAt(weatherPara, 72)
 	for _, c := range []struct{ name, in, before, after string }{
@@ -385,6 +396,7 @@ func TestRenderTextUnwrapFold(t *testing.T) {
 // unwraps: an inline text part, a forwarded message's text, a multipart
 // message's body (its format unknown) and a flowed body don't.
 func TestAnalyzeUnwrap(t *testing.T) {
+	t.Parallel()
 	lodge, weather := wrapAt(lodgePara, 72), wrapAt(weatherPara, 72)
 	// file is a message file whose header is a From: field and then h.
 	file := func(h string) []string {
@@ -441,6 +453,7 @@ func TestAnalyzeUnwrap(t *testing.T) {
 // The fixture's hard-wrapped message joins on the phone's thread page and
 // is exactly as it came on the desk's, its fold the same on both.
 func TestThreadUnwrap(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	thread := threadURL(t, s, "/", "November offsite venue")
 	desk := getOK(t, s, thread)
@@ -480,6 +493,7 @@ func TestThreadUnwrap(t *testing.T) {
 // no Content-Type or exactly one, valid and nonempty; flowed and delsp are
 // what they always were, from the first Content-Type.
 func TestFlowedParamsKnown(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, raw            string
 		flowed, delsp, known bool
@@ -519,6 +533,7 @@ func fill(n int) string {
 // The unwrapping's rules one at a time, each beside a paragraph that sets
 // W at 72 and joins.
 func TestRenderTextUnwrapRules(t *testing.T) {
+	t.Parallel()
 	set, setJoined := fill(72)+"\n"+fill(70)+"\nend", fill(72)+" "+fill(70)+" end"
 	feff, nbsp, emsp, one := string(rune(0xfeff)), string(rune(0xa0)), string(rune(0x2003)), string(rune(0x661))
 	link := "https://larchlodge.example/contracts/2026/november-offsite/sign?ref=kai&n="

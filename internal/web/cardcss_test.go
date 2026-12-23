@@ -21,6 +21,7 @@ import (
 // list's foot clears the button: #panes keeps the room the floating
 // controls take.
 func TestCardCSS(t *testing.T) {
+	t.Parallel()
 	var rules []cssRule
 	for _, f := range []string{"static/app.css", "static/phone-sheets.css"} {
 		b, err := assets.Static.ReadFile(f)

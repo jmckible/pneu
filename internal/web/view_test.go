@@ -50,6 +50,7 @@ func fromWindow(id string) func(*http.Request) {
 // Every successful write bumps the generation exactly once and says so to
 // every stream and to the writer; a write that wrote nothing doesn't.
 func TestViewGenTagWrites(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	c := f.s.Hub.Subscribe()
 	defer f.s.Hub.unsubscribe(c)
@@ -112,6 +113,7 @@ func TestViewGenTagWrites(t *testing.T) {
 }
 
 func TestWindowFrom(t *testing.T) {
+	t.Parallel()
 	for v, want := range map[string]string{
 		window:                         window,
 		"":                             "",
@@ -133,6 +135,7 @@ func TestWindowFrom(t *testing.T) {
 }
 
 func TestViewGenSend(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
 	fx.sync.sendErr = errors.New("gmi send [personal]: exit 1: HttpError 400")
@@ -157,6 +160,7 @@ func TestViewGenSend(t *testing.T) {
 // hello is the first event on a stream and carries the generation and the
 // account views as of subscribing.
 func TestHelloSnapshot(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen2), "action", "read"))
 	f.s.Launch() // every account queued
@@ -178,6 +182,7 @@ func TestHelloSnapshot(t *testing.T) {
 // No stream ever carries a `view` its hello already counted, or skips one:
 // each subscription races a writer bumping the generation.
 func TestHelloOrderedAgainstBumps(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	const bumps, subs = 2000, 200
 	var wg sync.WaitGroup
@@ -226,6 +231,7 @@ func TestHelloOrderedAgainstBumps(t *testing.T) {
 // A page's label is read before its query: a write landing between the two
 // shows in the page, which says it is older than that write.
 func TestPageLabelBeforeQuery(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	thread := strings.TrimPrefix(strings.TrimSpace(string(p.Notmuch(t, "search", "--output=threads", "--", "id:"+kitchen1))), "thread:")

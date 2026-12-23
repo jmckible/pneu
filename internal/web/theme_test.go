@@ -11,6 +11,7 @@ import (
 )
 
 func TestThemeCSS(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	s.ThemePath = filepath.Join(t.TempDir(), "absent.css") // never the real ~/.config file
 	w := do(s, "GET", "/theme.css", withCookie)
@@ -40,6 +41,7 @@ func themeEvent(c chan []byte, wait time.Duration) string {
 }
 
 func TestWatchThemeBroadcasts(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	dir := t.TempDir()
 	p := filepath.Join(dir, "theme.css")

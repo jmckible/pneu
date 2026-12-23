@@ -21,6 +21,7 @@ func postSync(s http.Handler, mods ...func(*http.Request)) *httptest.ResponseRec
 }
 
 func TestSyncNowQueuesEveryAccount(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	w := postSync(f.s)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
@@ -32,6 +33,7 @@ func TestSyncNowQueuesEveryAccount(t *testing.T) {
 }
 
 func TestSyncNowChecksOriginAndHost(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	for name, mod := range map[string]func(*http.Request){
 		"cross-site origin": func(r *http.Request) { r.Header.Set("Origin", "http://evil.example") },
@@ -51,6 +53,7 @@ func TestSyncNowChecksOriginAndHost(t *testing.T) {
 }
 
 func TestSyncNowWithoutSyncer(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	f.s.Syncer = nil
 	if w := postSync(f.s); w.Code != http.StatusServiceUnavailable {
@@ -63,6 +66,7 @@ func TestSyncNowWithoutSyncer(t *testing.T) {
 // every account and tells open pages before it returns, and a page rendered
 // after it says so from its first paint.
 func TestLaunchQueuesEveryAccount(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	_, open := startLaunch(t, f.s)
 	for _, u := range []string{open, "/open?nonce=spent"} {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/config"
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 // jsList is the shell-list.js line `var NAME = [...];` read as a JSON
@@ -62,6 +63,7 @@ func jsonKeys(t reflect.Type) []string {
 // every snapshot carrying it, and one the shell has that the server never
 // writes would let a value through that nothing means.
 func TestShellListWords(t *testing.T) {
+	t.Parallel()
 	raw, err := webStatic("shell-list.js")
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +180,7 @@ func TestShellListWords(t *testing.T) {
 // pairs below, the only URLs a row's url and a fold's href, which the
 // validator built and compared before, and the only classes literals.
 func TestShellTextOnly(t *testing.T) {
+	t.Parallel()
 	sinks := []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "createContextualFragment",
 		"setHTMLUnsafe", "parseHTMLUnsafe", "srcdoc", "eval(", "Function(", ".src", "'src'", "style", "javascript:", "location.href", "location.assign",
 		"window.open", "postMessage", "importScripts", "import(", ".action", ".formAction", ".ping", ".title",
@@ -426,6 +429,7 @@ for (const f of process.argv.slice(2)) {
 // from the fixture: sorted, unsorted, a failed account's partial one and
 // a heavy row's, as the bytes the route sends.
 func TestShellListTakesSnapshots(t *testing.T) {
+	t.Parallel()
 	lines := shellTakes(t, fixtureSnapshots(t))
 	var failed, heavy bool
 	for i, l := range lines {
@@ -446,6 +450,7 @@ func TestShellListTakesSnapshots(t *testing.T) {
 // takes the snapshot and can't act on that row; a row the shell would
 // refuse, sent as it was, would refuse the whole snapshot.
 func TestSnapshotRowsTheShellTakes(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("m", snapMsgMax) + "@x"
 	var rows, plain []snapRow
 	// Each row its own thread: a snapshot names a thread once.
@@ -530,7 +535,7 @@ func TestSnapshotRowsTheShellTakes(t *testing.T) {
 // heavy row.
 func fixtureSnapshots(t *testing.T) [][]byte {
 	var out [][]byte
-	env := fixtureMail(t)
+	env := testmail.Setup(t)
 	for _, prep := range []func(*Server){
 		func(s *Server) { w, _ := whyFixture(t); s.Attention = w.Attention },
 		func(*Server) {},
@@ -550,7 +555,7 @@ func fixtureSnapshots(t *testing.T) [][]byte {
 	b, _ := getSnapshot(t, s)
 	out = append(out, b)
 
-	heavy := fixtureMail(t)
+	heavy := testmail.Setup(t)
 	msgs := map[string]string{}
 	var inbox []string
 	for i := range snapIDsMax + 1 {
@@ -576,6 +581,7 @@ func fixtureSnapshots(t *testing.T) [][]byte {
 // in one place, and it holds three keys: copy, erase and reset. Nothing
 // else of the phone's storage is named (TestWorkerPairsAgree).
 func TestShellListStore(t *testing.T) {
+	t.Parallel()
 	raw, err := webStatic("shell-list.js")
 	if err != nil {
 		t.Fatal(err)
@@ -615,6 +621,7 @@ func TestShellListStore(t *testing.T) {
 // icons: the copy is the template the shell document serves, or the
 // corpus would pass on icons the shell no longer has.
 func TestShellListCorpusIcons(t *testing.T) {
+	t.Parallel()
 	sh, err := embeddedShell()
 	if err != nil {
 		t.Fatal(err)
@@ -639,6 +646,7 @@ func TestShellListCorpusIcons(t *testing.T) {
 // The shell's page transitions are app.css's phone ones, rule for rule:
 // either page may be the one that slides.
 func TestShellTransitions(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := webStatic(name)
 		if err != nil {
@@ -703,6 +711,7 @@ func TestShellTransitions(t *testing.T) {
 // them for the shell and the online lists both; shell.css and app.css add
 // no ground.
 func TestShellControls(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := webStatic(name)
 		if err != nil {
@@ -749,6 +758,7 @@ func TestShellControls(t *testing.T) {
 // (TestPhoneShell), shows only on an admitted launch; a row leaves the browser the way up and down
 // alone; and what a swipe bares takes no touch.
 func TestShellGestures(t *testing.T) {
+	t.Parallel()
 	var css string
 	for _, name := range []string{"phone-sheets.css", "shell.css"} {
 		b, err := webStatic(name)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 var snipSpanRE = regexp.MustCompile(`<span class="snip">(.*?)</span>`)
@@ -47,7 +49,8 @@ func phoneSnips(t *testing.T, s *Server, path string) map[string]string {
 // The phone's rows carry the snapshot's own snippets, sorted or not, and
 // the two share one cache; the desk's list reads no message and says none.
 func TestPhonePreviewIsTheSnapshots(t *testing.T) {
-	env := fixtureMail(t)
+	t.Parallel()
+	env := testmail.Setup(t)
 	for _, sorted := range []bool{false, true} {
 		s := serverFor(t, env.Accounts)
 		if sorted {
@@ -88,7 +91,8 @@ func TestPhonePreviewIsTheSnapshots(t *testing.T) {
 // list holds: Sent's what was sent, Trash's what was thrown away. It is
 // text, whatever it says.
 func TestPhonePreviewMessage(t *testing.T) {
-	env := fixtureMail(t)
+	t.Parallel()
+	env := testmail.Setup(t)
 	personal := env.Account(t, "personal")
 	deliverMail(t, personal, []string{"p1@x", "p3@x"}, map[string]string{
 		"p1": mailMsg("p1@x", "Tue, 01 Dec 2026 09:00:00 +0000", "Previews", "", "", "The first one asks.\n"),
@@ -126,8 +130,8 @@ func TestPhonePreviewMessage(t *testing.T) {
 // is slow is not waited for past previewWait: the other account's are
 // there, and nothing of the mail is logged.
 func TestPhonePreviewFails(t *testing.T) {
-	serial(t) // reads back the process's log
-	env := fixtureMail(t)
+	// Serial: reads back the process's log.
+	env := testmail.Setup(t)
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("notmuch not on PATH")
@@ -173,7 +177,8 @@ exec '`+real+`' "$@"
 // A read the page didn't wait for is kept, so the next page has its
 // previews.
 func TestPhonePreviewLateIsKept(t *testing.T) {
-	env := fixtureMail(t)
+	t.Parallel()
+	env := testmail.Setup(t)
 	want := phoneSnips(t, serverFor(t, env.Accounts), "/")
 	s := serverFor(t, env.Accounts)
 	s.previewWait = 0

@@ -182,9 +182,8 @@ type Server struct {
 	snapshotMax                                  int
 	// shell is the local inbox's shell the phone listener serves
 	// (shell.go): the embedded one, stored by New. Only a test stores
-	// another, or sets embedded, which stands in for embeddedShell.
-	shell    atomic.Pointer[shellSet]
-	embedded func() (*shellSet, error)
+	// another.
+	shell atomic.Pointer[shellSet]
 }
 
 // New wires the route table (routes.go). host is the exact Host header to accept

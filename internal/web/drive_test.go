@@ -37,6 +37,7 @@ func refKeys(refs []driveRef) []string {
 }
 
 func TestDriveRefs(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		m    *notmuch.Message
@@ -98,6 +99,7 @@ func TestDriveRefs(t *testing.T) {
 
 // The link is rebuilt from kind and id; nothing of the sender's URL survives.
 func TestDriveViews(t *testing.T) {
+	t.Parallel()
 	m := textMsg("https://docs.google.com/document/u/0/d/" + docID + "/edit?usp=sharing&evil=1#x " +
 		"https://docs.google.com/spreadsheets/d/" + sheetID + " https://docs.google.com/presentation/d/" + docID +
 		" https://docs.google.com/forms/d/" + docID + " https://docs.google.com/forms/d/e/" + sheetID + "/viewform?x=1" +
@@ -130,6 +132,7 @@ func TestDriveViews(t *testing.T) {
 }
 
 func TestMergeDrive(t *testing.T) {
+	t.Parallel()
 	a := driveViews([]driveRef{{Kind: kindDoc, ID: docID}, {Kind: kindSheet, ID: sheetID}}, "")
 	b := driveViews([]driveRef{{Kind: kindSheet, ID: sheetID, Title: "Budget"}, {Kind: kindFile, ID: fileID}, {Kind: kindDoc, ID: docID}}, "")
 	got := mergeDrive(mergeDrive(nil, a), b)
@@ -148,6 +151,7 @@ var driveChipRE = regexp.MustCompile(`<a href="([^"]*)" target="_blank" rel="noo
 // The thread's files, the shared Doc and the Sheet the reply adds, show
 // once each on the newest message (the reply), none on the folded share.
 func TestThreadDriveChips(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	body := getOK(t, s, threadURL(t, s, "/all", `Document shared with you: "SSO rollout plan"`))
 	articles := strings.Split(body, "<article ")[1:]

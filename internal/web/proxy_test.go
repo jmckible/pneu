@@ -10,6 +10,7 @@ import (
 // Admit passes only the allowlist, rebuilt; the rest of the boundary is
 // covered end to end in internal/client.
 func TestAdmit(t *testing.T) {
+	t.Parallel()
 	c := Checker{Origin: "http://pneu.localhost:7317", Email: func(string) (string, bool) { return "me@example.com", true }}
 	part := routeFor(t, "GET", "/part/{account}/{msgid}/{n}")
 	status := routeFor(t, "GET", "/status")
@@ -75,6 +76,7 @@ func routeFor(t *testing.T, method, pattern string) *Route {
 // C1 on the server's own writer: a body never goes out without a type
 // net/http could sniff, and only Fetch's redirect statuses redirect.
 func TestUntypedResponses(t *testing.T) {
+	t.Parallel()
 	c := Checker{Origin: "http://pneu.localhost:7317"}
 	gmail := routeFor(t, "GET", "/gmail/{account}/{thread}")
 	req := httptest.NewRequest("GET", "/gmail/a/t", nil)

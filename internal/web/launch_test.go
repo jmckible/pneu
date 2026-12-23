@@ -22,6 +22,7 @@ import (
 // site but another site's, at the path as written, and only for the
 // closed query.
 func TestPhoneLaunch(t *testing.T) {
+	t.Parallel()
 	f := pairingPhone()
 	s := phoneServer(t)
 	h := s.PhoneHandler(f)
@@ -179,7 +180,7 @@ func TestPhoneLaunch(t *testing.T) {
 // and the mark's colour in the middle, where the ring crosses the
 // centre line.
 func TestLaunchImages(t *testing.T) {
-	parallel(t)
+	t.Parallel()
 	inks := map[string]color.RGBA{}
 	for _, z := range launchSizes {
 		for _, sc := range launchSchemes {
@@ -234,6 +235,7 @@ func TestLaunchImages(t *testing.T) {
 // The shell's empty mark, in shell.css, is drawn at the same size and
 // colour.
 func TestLaunchColours(t *testing.T) {
+	t.Parallel()
 	read := func(name string) []cssRule {
 		b, err := assets.Static.ReadFile("static/" + name)
 		if err != nil {
@@ -400,6 +402,7 @@ func cssRules(css string) ([]cssRule, error) {
 // The mark is read as M, L, V and Z in absolute coordinates inside its
 // box; anything else fails the image rather than drawing a guess.
 func TestMarkPaths(t *testing.T) {
+	t.Parallel()
 	segs, err := markSegments()
 	if err != nil || len(segs) < 100 {
 		t.Fatalf("%d segments, %v", len(segs), err)
@@ -418,6 +421,7 @@ func TestMarkPaths(t *testing.T) {
 // phone-tokens.css sets --screen-h for each size launchSizes draws (by
 // width and height, at any scale), and nowhere else.
 func TestLaunchScreens(t *testing.T) {
+	t.Parallel()
 	b, err := assets.Static.ReadFile("static/phone-tokens.css")
 	if err != nil {
 		t.Fatal(err)

@@ -71,6 +71,7 @@ func wait(t *testing.T, what string, ok func() bool) {
 // scanned with its images mapped: the image and the background, never the
 // declared pixel or the link.
 func TestPrefetchArrival(t *testing.T) {
+	t.Parallel()
 	fx := newImgFixture(t)
 	// The fixture's mail came before the start, the arrival after it.
 	start := time.Now().Add(time.Hour)
@@ -112,6 +113,7 @@ func TestPrefetchArrival(t *testing.T) {
 // through /tag before any pass saw it is claimed by the write, and a pass
 // never fetches for it: pending, a click.
 func TestUnheldByTagNeverFetched(t *testing.T) {
+	t.Parallel()
 	fx := newImgFixture(t)
 	start := time.Now().Add(time.Hour)
 	if err := fx.store.SetStart("personal", start); err != nil {
@@ -139,6 +141,7 @@ func TestUnheldByTagNeverFetched(t *testing.T) {
 // unholding: a group that takes mail out of spam or trash and into
 // neither.
 func TestUnholding(t *testing.T) {
+	t.Parallel()
 	op := tagOp{Account: "personal"}
 	for _, tc := range []struct {
 		changes []string

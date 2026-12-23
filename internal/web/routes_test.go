@@ -89,6 +89,7 @@ func wantHeaders(p Policy, c CacheRule) map[string]string {
 // here is a change to what the browser enforces: it goes through the
 // hostile corpus (AGENTS.md).
 func TestPolicyHeaderSets(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	s := fx.s
 	thread := threadURL(t, s, "/", "Cabin weekend")
@@ -182,6 +183,7 @@ func TestPolicyHeaderSets(t *testing.T) {
 
 // A flush before any write still sends the class.
 func TestPolicyFlushFirst(t *testing.T) {
+	t.Parallel()
 	a := NewAuth(host, token)
 	h := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NewResponseController(w).Flush()
@@ -196,6 +198,7 @@ func TestPolicyFlushFirst(t *testing.T) {
 // the one the class is chosen at. Over a real connection: a recorder
 // doesn't send 1xx the way net/http does.
 func TestPolicyInformational(t *testing.T) {
+	t.Parallel()
 	for _, code := range []int{http.StatusContinue, http.StatusEarlyHints} {
 		a := NewAuth(host, token)
 		srv := httptest.NewServer(a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +231,7 @@ func TestPolicyInformational(t *testing.T) {
 // Static files revalidate against a content ETag when their URL names no
 // hash (TestStaticPinned); no directory listings.
 func TestStaticRevalidates(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	w := do(s, "GET", "/static/app.js", withCookie)
 	tag := w.Header().Get("ETag")
@@ -261,6 +265,7 @@ func samplePath(pattern string) string {
 // The table is the mux: every entry matches as itself, nothing else
 // matches, and nothing registers a route any other way.
 func TestRouteTable(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	mux := s.serveRoutes()
 	seen := map[string]bool{}
@@ -421,6 +426,7 @@ func TestRouteTable(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
+	t.Parallel()
 	c := Checker{Origin: "http://" + host, Email: func(a string) (string, bool) {
 		return "robin@hale.example", a == "personal"
 	}}
@@ -624,6 +630,7 @@ func TestCheck(t *testing.T) {
 }
 
 func TestValidGmailURL(t *testing.T) {
+	t.Parallel()
 	const email = "robin+pneu@hale.example"
 	good := gmailURL(email, []string{"/m/cur/19c8698f3401dced:2,S"})
 	if !validGmailURL(good, email) {
@@ -664,6 +671,7 @@ func TestValidGmailURL(t *testing.T) {
 }
 
 func TestLocalLocation(t *testing.T) {
+	t.Parallel()
 	base, _ := url.Parse("http://" + host + "/send")
 	for loc, want := range map[string]string{
 		"/":                     "http://" + host + "/",
@@ -699,6 +707,7 @@ func TestLocalLocation(t *testing.T) {
 // site's navigation and a failed nonce all leave it armed; a good nonce
 // takes it. A handler can't set it.
 func TestClearSiteData(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	navNoCookie := func(r *http.Request) {
 		r.Header.Set("Sec-Fetch-Mode", "navigate")

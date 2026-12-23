@@ -128,6 +128,7 @@ func replyForm(t *testing.T, s http.Handler, account, id string, all bool) compo
 }
 
 func TestReplyTextOriginal(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	f := replyForm(t, fx.s, "personal", cabin3, false)
 	v := f.values
@@ -173,6 +174,7 @@ func TestReplyTextOriginal(t *testing.T) {
 // The personal database holds a message the owner sent from the work
 // address. notmuch reply answers as work; the page must send as personal.
 func TestReplyFromIsTheAccount(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	for _, c := range []struct{ account, email string }{{"personal", "robin@hale.example"}, {"work", "robin@northwind.example"}} {
 		f := replyForm(t, fx.s, c.account, crossAcct, false)
@@ -195,6 +197,7 @@ func TestReplyFromIsTheAccount(t *testing.T) {
 }
 
 func TestReplyAll(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	f := replyForm(t, fx.s, "personal", cabin1, true)
 	if f.values.Get("to") != "Sam Ortega <sam@ortega.example>" || f.values.Get("cc") != "Priya Natarajan <priya.n@fastmail.example>" {
@@ -207,6 +210,7 @@ func TestReplyAll(t *testing.T) {
 }
 
 func TestReplyHTMLOnly(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	f := replyForm(t, fx.s, "personal", weekender, false)
 	if f.quote != "/body/personal/"+url.PathEscape(weekender) {
@@ -224,6 +228,7 @@ func TestReplyHTMLOnly(t *testing.T) {
 }
 
 func TestReplyNotFound(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	for _, target := range []string{
 		"/reply/personal/" + url.PathEscape("nope@nowhere.example"),
@@ -237,6 +242,7 @@ func TestReplyNotFound(t *testing.T) {
 }
 
 func TestComposePage(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	for q, want := range map[string]string{"": "personal", "?account=work": "work", "?account=bogus": "personal"} {
 		code, body := get(t, fx.s, "/compose"+q)
@@ -265,6 +271,7 @@ func TestComposePage(t *testing.T) {
 // A failed send's form keeps the draft key it was opened under, whatever
 // From says now; a key that isn't one of ours is derived again.
 func TestSendKeepsDraftKey(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	setSend(fx, "Traceback", errors.New("exit 1"))
 	compose := func() url.Values {
@@ -346,6 +353,7 @@ func indexOf(xs []string, x string) int {
 }
 
 func TestSendBuildsMessage(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	f := replyForm(t, fx.s, "personal", cabin3, false)
 	v := f.values
@@ -473,6 +481,7 @@ func TestSendBuildsMessage(t *testing.T) {
 }
 
 func TestSendRejects(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	base := replyForm(t, fx.s, "personal", cabin3, false).values
 	typed := "my carefully typed reply <b>& stuff</b>\n\n" + base.Get("body")
@@ -523,6 +532,7 @@ func TestSendRejects(t *testing.T) {
 }
 
 func TestSendGmiFailure(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, true).values
 	typed := "Don't lose me.\n\n" + v.Get("body")
@@ -549,6 +559,7 @@ func TestSendGmiFailure(t *testing.T) {
 }
 
 func TestAddresses(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	lookup := func(q string) []string {
 		t.Helper()
@@ -626,6 +637,7 @@ func TestAddresses(t *testing.T) {
 // before the query filters, rank after every address written to, and name
 // only what the sent mail left unnamed.
 func TestAddressesSaved(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	first, second := fx.s.Accounts[0], fx.s.Accounts[1]
 	lookup := func(q string) []string {
@@ -735,6 +747,7 @@ func TestAddressesSaved(t *testing.T) {
 }
 
 func TestEncodeBodyLongLine(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("abcdéfghij", 150) // 1650 octets
 	body, cte := encodeBody("short\n" + long + "\n")
 	if cte != "quoted-printable" {
@@ -752,6 +765,7 @@ func TestEncodeBodyLongLine(t *testing.T) {
 }
 
 func TestFoldHeader(t *testing.T) {
+	t.Parallel()
 	refs := strings.Repeat("<0123456789abcdef@mail.example> ", 8)
 	got := foldHeader("References", strings.TrimSpace(refs))
 	for line := range strings.SplitSeq(strings.TrimSuffix(got, "\r\n"), "\r\n") {
@@ -765,6 +779,7 @@ func TestFoldHeader(t *testing.T) {
 }
 
 func TestComposeReferrerPolicy(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	w := do(s, "GET", "/compose", withCookie)
 	if w.Code != http.StatusOK || w.Header().Get("Referrer-Policy") != "same-origin" {
@@ -777,6 +792,7 @@ func TestComposeReferrerPolicy(t *testing.T) {
 }
 
 func TestReplyRefs(t *testing.T) {
+	t.Parallel()
 	var many []string
 	for i := range 25 {
 		many = append(many, fmt.Sprintf("<r%02d@x>", i))
@@ -802,6 +818,7 @@ func TestReplyRefs(t *testing.T) {
 // A real reply to a message whose References header is malformed: the page
 // renders sendable ids and the send goes through.
 func TestReplyMalformedReferences(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	p := fx.env.Account(t, "personal")
 	msg := "From: Sam <sam@ortega.example>\nTo: robin@hale.example\nSubject: refs\nDate: Mon, 1 Jun 2026 10:00:00 +0000\n" +
@@ -827,6 +844,7 @@ func TestReplyMalformedReferences(t *testing.T) {
 }
 
 func TestHeaderAddrQuotedLocalPart(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, local string }{
 		{`"x>, evil@attacker.com, <y"@example.com`, `x>, evil@attacker.com, <y`},
 		{`"john smith"@example.com`, `john smith`},
@@ -860,6 +878,7 @@ func TestHeaderAddrQuotedLocalPart(t *testing.T) {
 }
 
 func TestSendBusy(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	fx.s.SendWait = 3 * time.Second
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
@@ -888,6 +907,7 @@ func TestSendBusy(t *testing.T) {
 }
 
 func TestSendAcceptedButNoLocalCopy(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
 	fx.sync.sendOut = "sending message, from: Robin Hale <robin@hale.example>..\nreceiving content: 0%|          | 0/1\nnotmuch2._errors.XapianError: lock"
@@ -921,6 +941,7 @@ func TestSendAcceptedButNoLocalCopy(t *testing.T) {
 }
 
 func TestDropPhoneNotes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, want string }{
 		// Gmail's text part, after two round trips through a pneu quote.
 		{"Direct: 651-379-2240 <(651)%20379-2240> <(651)%20379-2240>", "Direct: 651-379-2240"},
@@ -938,6 +959,7 @@ func TestDropPhoneNotes(t *testing.T) {
 }
 
 func TestQuoteHTML(t *testing.T) {
+	t.Parallel()
 	bq := `<blockquote class="gmail_quote" style="` + quoteStyle + `">`
 	for _, c := range []struct{ in, want string }{
 		// A quote with no attribution (a forward pasted in) still folds.

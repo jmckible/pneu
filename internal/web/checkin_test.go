@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 const testMark = "3f9a0c1e5b7d2468.2"
@@ -21,6 +23,7 @@ const emptySnapshot = `{"version":1,"accounts":[],"failed":[],"sections":false,"
 // only that it has no session. Either way a 200 of data,
 // application/json, no-store.
 func TestPhoneCheckin(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	var rt *Route
 	for i := range Routes {
@@ -147,6 +150,7 @@ func TestPhoneCheckin(t *testing.T) {
 // a session's mark that isn't known stops it before any: on a server with
 // accounts, no notmuch command runs.
 func TestPhoneCheckinWithoutSessionReadsNoMail(t *testing.T) {
+	t.Parallel()
 	s, _ := whyFixture(t)
 	runs := notmuchLog(t, s)
 	unknown := pairedPhone()
@@ -175,7 +179,7 @@ func TestPhoneCheckinWithoutSessionReadsNoMail(t *testing.T) {
 // A session's check-in logs nothing when the mail reads, and with each
 // notmuch run failing logs only account names, counts and fixed words.
 func TestPhoneCheckinLogs(t *testing.T) {
-	serial(t) // reads back the process's log
+	// Serial: reads back the process's log.
 	checkSnapshotLogs(t, func(t *testing.T, s *Server) {
 		paired := pairedPhone()
 		paired.id.Reset = testMark
@@ -189,7 +193,8 @@ func TestPhoneCheckinLogs(t *testing.T) {
 // on a server as cold as the snapshot's, and writes nothing: no tag, no
 // new, the database's revision and its unread mail as they were.
 func TestPhoneCheckinReadsWhatSnapshotReads(t *testing.T) {
-	env := fixtureMail(t)
+	t.Parallel()
+	env := testmail.Setup(t)
 	before := mailState(t, env)
 	s1, s2 := serverFor(t, env.Accounts), serverFor(t, env.Accounts)
 	w, _ := whyFixture(t)
@@ -223,6 +228,7 @@ func TestPhoneCheckinReadsWhatSnapshotReads(t *testing.T) {
 // The shell carries its number on one line, and the server never calls
 // its own shell too old: oldestShell <= SHELL_NUMBER, both at least 1.
 func TestShellNumber(t *testing.T) {
+	t.Parallel()
 	b, err := webStatic("shell.js")
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +249,7 @@ func TestShellNumber(t *testing.T) {
 // first set and arms nothing, so it never clears what the new pairing
 // made since. No answer of pairing carries the header itself.
 func TestPairingArmsClearSite(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairedPhone()
 	h := s.PhoneHandler(f)
@@ -303,6 +310,7 @@ func TestPairingArmsClearSite(t *testing.T) {
 // An armed clearing never goes out on a Pairing route, navigation or not:
 // it stays armed for the next page navigation.
 func TestClearSiteNotOnPairingRoutes(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairedPhone()
 	f.id.Reset = testMark

@@ -15,6 +15,7 @@ import (
 // count as touch.js laterWords does (web/touch.test.js holds the same
 // table), from the last published status.
 func TestPhonePiles(t *testing.T) {
+	t.Parallel()
 	tpl, err := parseTemplate("base.html")
 	if err != nil {
 		t.Fatal(err)

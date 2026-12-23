@@ -27,6 +27,7 @@ import (
 // rewrites the status file and sends `account`; it never makes an
 // account sick. ContactsChanged sends every account's view.
 func TestContactsSurfaces(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	var mu sync.Mutex
 	health := map[string]string{"personal": control.ContactsOK, "work": control.ContactsOff}
@@ -134,6 +135,7 @@ func TestContactsSurfaces(t *testing.T) {
 // personal, an account that isn't otherwise sick, failing, and still not
 // sick.
 func TestContactsWired(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	g := googletest.New(t)
 	email := f.env.Accounts[0].Email

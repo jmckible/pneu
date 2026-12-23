@@ -39,6 +39,7 @@ func postTo(s http.Handler, target string, f url.Values, mods ...func(*http.Requ
 // undo, mark-read and send are all refused or withheld. The other account
 // works as usual.
 func TestReadOnlyWhilePulling(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	f.sync.setStatus("personal", pulling(10, 100))
 	k := find(t, rows(t, f.s, "/"), "Kitchen quote")
@@ -96,6 +97,7 @@ func TestReadOnlyWhilePulling(t *testing.T) {
 // The account's state reaches the page (data-accounts), GET /status and
 // the status file, progress included.
 func TestAccountStateSurfaces(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	f.sync.setStatus("personal", pulling(250, 1000))
 	f.sync.setStatus("work", gmi.Status{State: gmi.StateReauth, Pulled: true, Failures: 3,
@@ -132,6 +134,7 @@ func TestAccountStateSurfaces(t *testing.T) {
 
 // Re-auth and retry are POSTs behind the app's auth: same-origin only.
 func TestAccountEndpoints(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	f.sync.reURL = "https://accounts.google.com/o/oauth2/auth?state=x"
 
@@ -182,6 +185,7 @@ func TestAccountEndpoints(t *testing.T) {
 // AccountChanged broadcasts every report but rewrites the status file only
 // when the bar would show something new.
 func TestAccountChangedThrottlesStatus(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	drain := func() bool {
 		select {
@@ -212,6 +216,7 @@ func TestAccountChangedThrottlesStatus(t *testing.T) {
 // The status line's first paint: each account's last sync, queued and
 // running (a sync, not a push) in data-accounts, and the sync period.
 func TestAccountSyncStateSurfaces(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	f.s.SyncInterval = 2 * time.Minute
 	at := time.Date(2026, 9, 30, 9, 15, 0, 0, time.UTC)

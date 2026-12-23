@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,55 +22,36 @@ const (
 	token = "0123456789abcdef0123456789abcdef"
 )
 
-// decided is the top-level tests whose first fixture, or serial, has said
-// whether they run beside others.
-var decided sync.Map // *testing.T → struct{}
-
-// parallel lets t run beside other tests, once however many fixtures it
-// builds. A subtest runs in its parent's turn, which may share a server
-// with it.
-func parallel(t *testing.T) {
-	t.Helper()
-	if strings.Contains(t.Name(), "/") {
-		return
-	}
-	if _, ok := decided.LoadOrStore(t, struct{}{}); !ok {
-		t.Parallel()
-	}
-}
-
-// serial keeps t's fixtures from making it parallel: for a test that
-// writes or reads back what is the process's (its environment, its log,
-// time.Local). go test runs such a test with no other test running. Call
-// it before the first fixture.
-func serial(t *testing.T) { decided.Store(t, struct{}{}) }
-
-// fixtureMail is testmail.Setup for a test that runs beside others.
-func fixtureMail(t *testing.T) testmail.Env {
-	t.Helper()
-	parallel(t)
-	return testmail.Setup(t)
+// The zone pages write their dates in is the goldens', wherever the tests
+// run; TZ is the same one for the programs they start.
+func init() {
+	time.Local = time.FixedZone("tests", -7*3600)
+	os.Setenv("TZ", "Etc/GMT+7")
 }
 
 // newServer serves the two-account fixture in its own account order.
 func newServer(t *testing.T) *Server {
 	t.Helper()
-	return serverFor(t, fixtureMail(t).Accounts)
+	return serverFor(t, testmail.Setup(t).Accounts)
 }
 
 func serverFor(t *testing.T, fixture []testmail.Account) *Server {
 	t.Helper()
-	parallel(t)
 	return serverAt(t, fixture, host)
 }
 
-// serverAt is serverFor on a host of the test's own, for a real browser,
-// which has the machine to itself: it leaves the test serial.
+// serverAt is serverFor on a host of the test's own, for a real browser.
 func serverAt(t *testing.T, fixture []testmail.Account, host string) *Server {
+	t.Helper()
+	return serverOn(t, fixture, host, "")
+}
+
+// serverOn is serverAt with bin in place of notmuch ("" is PATH's).
+func serverOn(t *testing.T, fixture []testmail.Account, host, bin string) *Server {
 	t.Helper()
 	var accounts []notmuch.Account
 	for _, a := range fixture {
-		accounts = append(accounts, notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig, Maildir: filepath.Join(a.Root, "gmail", "mail")})
+		accounts = append(accounts, notmuch.Account{Name: a.Name, Email: a.Email, ConfigPath: a.NotmuchConfig, Maildir: filepath.Join(a.Root, "gmail", "mail"), Binary: bin})
 	}
 	s, err := New(accounts, host, token)
 	if err != nil {
@@ -152,6 +132,7 @@ func do(s http.Handler, method, target string, mod func(*http.Request)) *httptes
 func withCookie(r *http.Request) { r.AddCookie(&http.Cookie{Name: CookieName, Value: token}) }
 
 func TestHostMismatch(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	for _, h := range []string{"127.0.0.1:7317", "localhost:7317", "pneu.localhost", "evil.example:7317", ""} {
 		w := do(s, "GET", "/", func(r *http.Request) { r.Host = h; withCookie(r) })
@@ -162,6 +143,7 @@ func TestHostMismatch(t *testing.T) {
 }
 
 func TestOrigin(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	cases := map[string]int{
 		"":                            http.StatusForbidden,
@@ -205,6 +187,7 @@ func startLaunch(t *testing.T, s *Server) (string, string) {
 }
 
 func TestCookieFlow(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	// Before StartLaunch nothing opens, not even an empty nonce.
 	for _, target := range []string{"/open", "/open?nonce=", "/open?nonce=x", "/open?nonce=" + token} {
@@ -255,6 +238,7 @@ func TestCookieFlow(t *testing.T) {
 }
 
 func TestLaunchNonceSingleUse(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	p, open := startLaunch(t, s)
 	fi, err := os.Stat(p)
@@ -312,6 +296,7 @@ func TestLaunchURL(t *testing.T) {
 // Cookie tossing: a page on another port of pneu.localhost can plant its
 // own "pneu" cookie with a longer Path, which the browser sends first.
 func TestCookieTossing(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	w := do(s, "GET", "/", func(r *http.Request) {
 		r.Header.Add("Cookie", CookieName+"=planted-by-another-port")
@@ -329,6 +314,7 @@ func TestCookieTossing(t *testing.T) {
 }
 
 func TestSecurityHeaders(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	thread := threadURL(t, s, "/", "Cabin weekend")
 	for _, tc := range []struct {
@@ -373,6 +359,7 @@ func TestSecurityHeaders(t *testing.T) {
 }
 
 func TestRoutes(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	// Every read route refuses without the cookie.
 	for _, target := range []string{"/", "/starred", "/search?q=x", "/t/personal/0000000000000001",
@@ -393,6 +380,7 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestSSE(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	s.Hub.Heartbeat = 50 * time.Millisecond
 	ts := httptest.NewServer(s)
@@ -499,6 +487,7 @@ func TestToken(t *testing.T) {
 }
 
 func TestCleanFilename(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"invoice\u202Egpj.exe":          "invoicegpj.exe", // RIGHT-TO-LEFT OVERRIDE
 		"a\u200Bb\u200Dc\u2066d\u2069e": "abcde",          // zero-width space/joiner, isolates
@@ -514,6 +503,7 @@ func TestCleanFilename(t *testing.T) {
 }
 
 func TestOpenWithSessionGoesHome(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	p, open := startLaunch(t, s)
 	live, _ := os.ReadFile(p)
@@ -532,6 +522,7 @@ func TestOpenWithSessionGoesHome(t *testing.T) {
 }
 
 func TestEmptyListShowsMark(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	w := do(s, "GET", "/search?q=subject:no-such-message-anywhere", withCookie)
 	if w.Code != http.StatusOK {

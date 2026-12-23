@@ -23,6 +23,7 @@ import (
 // the messages they changed; an id the account doesn't hold is neither
 // written nor undone, so it is untouched when it turns up later.
 func TestTagUndoRestoresWhatChanged(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	p.Notmuch(t, "tag", "-inbox", "--", testmail.QuoteID(kitchen1)) // archived before, or sent
@@ -100,6 +101,7 @@ func TestTagUndoRestoresWhatChanged(t *testing.T) {
 // likewise. A spam on mail another writer trashed since the page rendered
 // still leaves one mailbox.
 func TestTagMailboxMoves(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	p.Notmuch(t, "tag", "+spam", "-inbox", "--", testmail.QuoteID(kitchen1))
@@ -133,6 +135,7 @@ func TestTagMailboxMoves(t *testing.T) {
 // Star and unstar reach the messages a page rendered in Spam and Trash:
 // lookups on the page's own ids leave nothing out for exclude_tags.
 func TestTagStarInTrash(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	for _, id := range []string{kitchen1, kitchen2} {
@@ -154,7 +157,7 @@ func TestTagStarInTrash(t *testing.T) {
 	}
 }
 
-// fakeNotmuch puts a wrapper in front of s's notmuch. With dir/before, the
+// fakeNotmuch is a wrapper around notmuch. With dir/before, the
 // next `tag --batch` lets another writer's `notmuch tag` (its args in the
 // file) land first; with dir/revert, the next one succeeds and then
 // another writer's (its args in the file) lands right after it, and with
@@ -163,13 +166,13 @@ func TestTagStarInTrash(t *testing.T) {
 // dir/after landing before it fails); with dir/blind present as well,
 // every read (search, show) after that failure fails too, until
 // dir/blinded is removed.
-func fakeNotmuch(t *testing.T, s *Server) string {
+func fakeNotmuch(t *testing.T) (bin, dir string) {
 	t.Helper()
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("no notmuch")
 	}
-	dir := t.TempDir()
+	dir = t.TempDir()
 	script := filepath.Join(dir, "notmuch")
 	body := `#!/bin/sh
 d=` + dir + `
@@ -198,8 +201,7 @@ fi
 exec "$real" "$@"
 `
 	writeScript(t, script, body)
-	stubNotmuch(s, script)
-	return dir
+	return script, dir
 }
 
 // failedTag posts f and decodes the failure.
@@ -216,8 +218,9 @@ func failedTag(t *testing.T, s http.Handler, f url.Values) (int, tagError) {
 // tagFixtureFake is a tag fixture behind fakeNotmuch, with set writing
 // its control files and c the view events.
 func tagFixtureFake(t *testing.T) (tagFixture, func(name, v string), chan []byte) {
-	f := newTagFixture(t)
-	d := fakeNotmuch(t, f.s)
+	bin, d := fakeNotmuch(t)
+	f := tagFixtureOn(t, bin)
+	f.fake = d
 	set := func(name, v string) {
 		if err := os.WriteFile(filepath.Join(d, name), []byte(v), 0o644); err != nil {
 			t.Fatal(err)
@@ -234,6 +237,7 @@ func tagFixtureFake(t *testing.T) (tagFixture, func(name, v string), chan []byte
 // an unnamed view, a push, and an answer that is never "locked"; a later
 // z does nothing for it.
 func TestTagFailedWriteUncertain(t *testing.T) {
+	t.Parallel()
 	f, set, c := tagFixtureFake(t)
 	p := f.env.Account(t, "personal")
 	ids := esc(kitchen1, kitchen2)
@@ -278,6 +282,7 @@ func TestTagFailedWriteUncertain(t *testing.T) {
 // again finds nothing: a message restored by the failed run and archived
 // again since is not restored twice.
 func TestUndoFailed(t *testing.T) {
+	t.Parallel()
 	f, set, c := tagFixtureFake(t)
 	p := f.env.Account(t, "personal")
 	ids := esc(kitchen1, kitchen2)
@@ -311,6 +316,7 @@ func TestUndoFailed(t *testing.T) {
 // D4: neither a failed write nor an undo retried later can resurrect or
 // re-restore mail another writer moved meanwhile.
 func TestTagNoResurrection(t *testing.T) {
+	t.Parallel()
 	f, set, _ := tagFixtureFake(t)
 	p := f.env.Account(t, "personal")
 	ids := esc(kitchen1, kitchen2)
@@ -383,6 +389,7 @@ func TestTagNoResurrection(t *testing.T) {
 // puts Gmail's state back before the read that decides the answer: the
 // answer says nothing was left, but the replay still carries the undo.
 func TestUndoNotedBeforeReadBack(t *testing.T) {
+	t.Parallel()
 	f, set, c := tagFixtureFake(t)
 	p := f.env.Account(t, "personal")
 	whole := tagOK(t, f.s, form("account", "personal", "ids", esc(kitchen1, kitchen2), "action", "archive"))
@@ -415,8 +422,8 @@ func TestUndoNotedBeforeReadBack(t *testing.T) {
 	set("revert", "+unrelated -- id:nobody@example.org")
 	set("blind", "")
 	u := tagOK(t, f.s, form("action", "undo", "id", whole.ID))
-	os.Remove(filepath.Join(filepath.Dir(f.s.byName["personal"].Binary), "blinded"))
-	os.Remove(filepath.Join(filepath.Dir(f.s.byName["personal"].Binary), "blind"))
+	os.Remove(filepath.Join(f.fake, "blinded"))
+	os.Remove(filepath.Join(f.fake, "blind"))
 	if !slices.Equal(u.IDs, strings.Fields(esc(kitchen1, kitchen2))) || !slices.Equal(f.sync.noted("personal")[notes:], []string{kitchen1, kitchen2}) {
 		t.Fatalf("undo read blind %+v, noted %q", u, f.sync.noted("personal")[notes:])
 	}
@@ -431,6 +438,7 @@ func TestUndoNotedBeforeReadBack(t *testing.T) {
 // E2: unstar writes and notes only what the read found flagged, so its
 // replay can't clear a star a pull brings in on another message.
 func TestUnstarNotesFlaggedOnly(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	if has(t, p, kitchen1, "flagged") || !has(t, p, kitchen2, "flagged") {
@@ -448,6 +456,7 @@ func TestUnstarNotesFlaggedOnly(t *testing.T) {
 // E3: the desk's body cap holds maxDeskIDs of the longest ids parseIDs
 // takes, every byte in its worst encoding; a byte more is refused.
 func TestDeskBodyCap(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	const alphabet = "+@!#$&" // each escaped by QueryEscape, so %25XX on the wire
 	ids := make([]string, maxDeskIDs)
@@ -484,6 +493,7 @@ func TestDeskBodyCap(t *testing.T) {
 // On the phone a thread is refused before an undo is dispatched, and the
 // entry the undo named is still there.
 func TestPhoneUndoWithThread(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	h := f.s.PhoneHandler(pairedPhone())
 	k := find(t, rows(t, f.s, "/"), "Kitchen quote")
@@ -502,6 +512,7 @@ func TestPhoneUndoWithThread(t *testing.T) {
 // A view names at most MaxViewThreads threads in at most MaxViewData
 // bytes; past either it names none.
 func TestViewThreads(t *testing.T) {
+	t.Parallel()
 	refs := func(n int, account string) []ThreadRef {
 		out := make([]ThreadRef, n)
 		for i := range out {
@@ -527,6 +538,7 @@ func TestViewThreads(t *testing.T) {
 // An undo's view names the threads its messages are in when it runs:
 // mail that arrived since may have merged the threads of the write.
 func TestUndoViewAfterMerge(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	p := f.env.Account(t, "personal")
 	renee := "renee-cafe-20260714@francois.example"

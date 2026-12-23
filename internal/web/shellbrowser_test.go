@@ -387,7 +387,6 @@ type shellRig struct {
 }
 
 func newShellRig(t *testing.T) *shellRig {
-	serial(t) // a real browser is on the other end
 	s, _ := whyFixture(t)
 	syncer := &fakeSyncer{pushes: map[string]int{}}
 	s.Syncer = syncer

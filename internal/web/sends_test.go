@@ -51,6 +51,7 @@ func setSend(fx tagFixture, out string, err error) {
 
 // The reservation is on disk, durably, before gmi is handed the message.
 func TestSendReservesFirst(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
 	var during sendRecord
@@ -87,6 +88,7 @@ func TestSendReservesFirst(t *testing.T) {
 // A reservation with no result (the server stopped mid-send) is unknown
 // after a restart: never sent again, and said so.
 func TestSendCrashIsUnknown(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
 	fx.sync.onSend = func() { panic(http.ErrAbortHandler) } // the process dies inside gmi send
@@ -114,7 +116,7 @@ func TestSendCrashIsUnknown(t *testing.T) {
 // Which failures free the draft id for another try (with any content),
 // and which leave it unknown.
 func TestSendFailureOutcomes(t *testing.T) {
-	parallel(t)
+	t.Parallel()
 	http400 := `sending message, from: x..` + "\n" + `googleapiclient.errors.HttpError: <HttpError 400 when requesting https://gmail.googleapis.com/gmail/v1/users/me/messages/send?alt=json returned "Invalid To header">`
 	cases := []struct {
 		name   string
@@ -164,6 +166,7 @@ func TestSendFailureOutcomes(t *testing.T) {
 
 // A second submit while the first is still in gmi is refused at once.
 func TestSendInFlight(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
 	started, release := make(chan struct{}), make(chan struct{})
@@ -186,6 +189,7 @@ func TestSendInFlight(t *testing.T) {
 
 // No send log, no send: never a send nothing can deduplicate.
 func TestSendNeedsLog(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	fx.s.Sends = nil
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
@@ -195,6 +199,7 @@ func TestSendNeedsLog(t *testing.T) {
 }
 
 func TestSendLogFiles(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "sends")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -238,6 +243,7 @@ func TestSendLogFiles(t *testing.T) {
 }
 
 func TestSendLogPrune(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	l, err := OpenSendLog(dir)
 	if err != nil {
@@ -289,6 +295,7 @@ func TestSendLogPrune(t *testing.T) {
 // Prune's check and removal hold the files lock: a reserve that replaces
 // an expired record in between waits, and its fresh reservation survives.
 func TestSendLogPruneRace(t *testing.T) {
+	t.Parallel()
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -328,6 +335,7 @@ func TestSendLogPruneRace(t *testing.T) {
 
 // Retention runs on the last submit: a replay refreshes it on disk.
 func TestSendLogReplayRefreshes(t *testing.T) {
+	t.Parallel()
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -353,6 +361,7 @@ func TestSendLogReplayRefreshes(t *testing.T) {
 // A replay whose refresh can't be written still answers from the record,
 // and Prune keeps the record and retries the refresh until it lands.
 func TestSendLogRefreshFailure(t *testing.T) {
+	t.Parallel()
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -392,6 +401,7 @@ func TestSendLogRefreshFailure(t *testing.T) {
 // A refresh that failed after its rename is visible but not durable: the
 // retry must write it again rather than take the visible time as done.
 func TestSendLogRefreshSyncFailure(t *testing.T) {
+	t.Parallel()
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -438,6 +448,7 @@ func testID(n int) string { return fmt.Sprintf("<%032x@pneu.test>", n) }
 // and blocks nothing), across a reopen of the log; past A's 24 hours both
 // go. A refused id stays free: edited, it may go.
 func TestSendLogDuplicates(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	l, err := OpenSendLog(dir)
 	if err != nil {
@@ -510,6 +521,7 @@ func TestSendLogDuplicates(t *testing.T) {
 // with no result, does; an A past 24 hours doesn't; Prune takes out only
 // the ids it deletes.
 func TestSendLogDuplicateBlockers(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		result string        // "" leaves the reservation; "closed" settles a rejected one
@@ -618,6 +630,7 @@ func TestSendLogDuplicateBlockers(t *testing.T) {
 // then at the check or queued for it) and finds files held: a write apart
 // from the check would let another through.
 func TestSendLogDuplicateRace(t *testing.T) {
+	t.Parallel()
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -682,6 +695,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // (no record, or a rejected one) is written closed, which reserve then
 // treats as a found record, never free.
 func TestSendLogSettle(t *testing.T) {
+	t.Parallel()
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -871,6 +885,7 @@ func TestSendLogSettle(t *testing.T) {
 // the index, a second open is refused and touches nothing, and Close lets
 // the next one in. A symlink where the lock goes is refused.
 func TestSendLogLock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	l, err := OpenSendLog(dir)
 	if err != nil {
@@ -939,7 +954,7 @@ func TestSendLogLock(t *testing.T) {
 // file and a fixed category, never the error's words. A record from
 // before content (none) is read as it always was.
 func TestSendLogUnsure(t *testing.T) {
-	serial(t) // reads back the process's log
+	// Serial: reads back the process's log.
 	for _, c := range []struct {
 		name, why string
 		plant     func(t *testing.T, path string)
@@ -1072,6 +1087,7 @@ func plantRecord(id, fields string) func(t *testing.T, path string) {
 // never landed blocks nothing; a rejection whose sync failed frees the
 // content, one that never landed doesn't.
 func TestSendLogWriteLanding(t *testing.T) {
+	t.Parallel()
 	fail := errors.New("input/output error")
 	for _, c := range []struct {
 		name   string
@@ -1141,7 +1157,7 @@ func TestSendLogWriteLanding(t *testing.T) {
 // can't read, whoever holds it: an unreadable one is kept and the log is
 // unsure from then on, so a reopen finds it too.
 func TestSendLogPruneProtected(t *testing.T) {
-	serial(t) // reads back the process's log
+	// Serial: reads back the process's log.
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -1198,6 +1214,7 @@ func TestSendLogPruneProtected(t *testing.T) {
 // the removal rechecks holding mu, so the reserve that took it, waiting
 // for files, finds the old record and answers from it, never fresh.
 func TestSendLogPruneRecheck(t *testing.T) {
+	t.Parallel()
 	for _, taker := range []string{"reserve", "settle"} {
 		t.Run(taker, func(t *testing.T) {
 			l, err := OpenSendLog(t.TempDir())

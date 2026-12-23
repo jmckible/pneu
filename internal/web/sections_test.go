@@ -12,6 +12,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/notmuch"
+	"github.com/jmckible/pneu/internal/testmail"
 )
 
 // The inbox in sections (docs/inbox.md, 2).
@@ -56,6 +57,7 @@ func items(t *testing.T, body string) []string {
 // header is an <li> that isn't a row, on a page that has rows of its
 // section, and the rows are as they were.
 func TestInboxSections(t *testing.T) {
+	t.Parallel()
 	s, _ := attnFixture(t)
 	body := getOK(t, s, "/")
 	want := append(append(append([]string{"now"}, nowOrder...), "today"), attnInbox()[len(nowOrder):]...)
@@ -92,6 +94,7 @@ func TestInboxSections(t *testing.T) {
 // alone, personal's first two would be Quillmate and a today thread, and
 // Kitchen (July) would wait for a later page.
 func TestInboxNowBeforePrefix(t *testing.T) {
+	t.Parallel()
 	s, _ := attnFixture(t)
 	s.PerPage = 2
 	if got := keys(rows(t, s, "/")); !slices.Equal(got, nowOrder) {
@@ -110,6 +113,7 @@ func TestInboxNowBeforePrefix(t *testing.T) {
 // renders it, checked in before them and still current
 // (TestHarnessThreadPage).
 func TestInboxPlainUnchanged(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	s.Attention = nil
 	plain := mainRE.FindString(getOK(t, s, "/"))
@@ -135,6 +139,7 @@ func TestInboxPlainUnchanged(t *testing.T) {
 // size, reads every thread exactly once, in the order of the whole list,
 // and only the sorted account's rows carry data-attn.
 func TestInboxPagingMixed(t *testing.T) {
+	t.Parallel()
 	s, _ := attnFixture(t)
 	s.scans.chunk = 1
 	want := attnInbox()
@@ -168,6 +173,7 @@ func TestInboxPagingMixed(t *testing.T) {
 // each with its name, the first authors of its newest three threads and
 // every thread it holds, read or not. No page draws it, desk or phone.
 func TestInboxFold(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	fold := func() []foldRow { return s.listData(context.Background(), "inbox", inboxQuery, 0).fold }
 	want := []foldRow{
@@ -221,7 +227,8 @@ func TestInboxFold(t *testing.T) {
 // An empty Inbox over full Later: the page is the empty mark alone, and
 // Later's count is in the tube once a status says it, every thread.
 func TestInboxFoldEmpty(t *testing.T) {
-	env := fixtureMail(t)
+	t.Parallel()
+	env := testmail.Setup(t)
 	s := serverFor(t, env.Accounts[:1])
 	f := &levelAttention{on: map[string]bool{"personal": true}, levels: map[string]attention.Level{}}
 	ts, err := s.Accounts[0].Search(context.Background(), "tag:inbox", notmuch.SearchOpts{})
@@ -255,6 +262,7 @@ func TestInboxFoldEmpty(t *testing.T) {
 // says it is at least that: the snapshot's fold and the tube alike, `0+`
 // included.
 func TestInboxFoldBound(t *testing.T) {
+	t.Parallel()
 	s, _ := attnFixture(t)
 	s.scans.bound, s.scans.chunk = 4, 3
 	// personal's newest four end at the Weekend Reader: nothing at later,

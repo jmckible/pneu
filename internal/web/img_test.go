@@ -80,7 +80,7 @@ type imgFixture struct {
 
 func newImgFixture(t *testing.T) imgFixture {
 	t.Helper()
-	env := fixtureMail(t)
+	env := testmail.Setup(t)
 	s := serverFor(t, env.Accounts)
 	f := &imgFetcher{fetched: map[string]int{}, result: map[string]imgproxy.Result{}}
 	dir := t.TempDir()
@@ -179,6 +179,7 @@ func imageReq(r *http.Request) { withCookie(r); r.Header.Set("Sec-Fetch-Dest", "
 
 // A server with no store: both routes 404, /body as it was.
 func TestImgNoStore(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	if w := do(s, "GET", "/img/personal/"+strings.Repeat("a", 64)+"/0", imageReq); w.Code != 404 {
 		t.Errorf("GET: %d", w.Code)
@@ -193,6 +194,7 @@ func TestImgNoStore(t *testing.T) {
 }
 
 func TestImgLoadAndServe(t *testing.T) {
+	t.Parallel()
 	fx := newImgFixture(t)
 	s := fx.s
 	b := getBody(t, s, "personal", reader)
@@ -296,6 +298,7 @@ func TestImgLoadAndServe(t *testing.T) {
 // desk's four fields. Every answer here goes through Checker with Phone
 // and through Admit (checkResponses).
 func TestImgPhone(t *testing.T) {
+	t.Parallel()
 	fx := newImgFixture(t)
 	s := fx.s
 	h := s.PhoneHandler(pairedPhone())
@@ -413,6 +416,7 @@ func TestImgPhone(t *testing.T) {
 }
 
 func TestImgPostRefusals(t *testing.T) {
+	t.Parallel()
 	fx := newImgFixture(t)
 	s := fx.s
 	gen := getBody(t, s, "personal", reader).Gen
@@ -493,6 +497,7 @@ func TestImgPostRefusals(t *testing.T) {
 // more while a fetch is in flight, which asking again joins; the state
 // rules for auto; retry the only thing that restarts a retry failure.
 func TestImgPostFlow(t *testing.T) {
+	t.Parallel()
 	fx := newImgFixture(t)
 	s, f := fx.s, fx.f
 	gen := getBody(t, s, "personal", reader).Gen
@@ -653,6 +658,7 @@ func TestImgPostFlow(t *testing.T) {
 // the prefetch pass's fetch for the URL is in flight it joins it, more
 // until that returns, and then the map. The handler is 4c's, unchanged.
 func TestImgAutoPendingJoins(t *testing.T) {
+	t.Parallel()
 	fx := newImgFixture(t)
 	s, f := fx.s, fx.f
 	share := "sso-plan-share-7Hq2@docs-share.google.com"

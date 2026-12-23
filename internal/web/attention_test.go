@@ -21,6 +21,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/attention/model"
+	"github.com/jmckible/pneu/internal/testmail"
 	assets "github.com/jmckible/pneu/web"
 )
 
@@ -116,7 +117,7 @@ func (f *levelAttention) setHealth(a string, h attention.Health) {
 // two messages sit at different levels; the thread is at the higher.
 func attnFixture(t *testing.T) (*Server, *levelAttention) {
 	t.Helper()
-	s := serverFor(t, fixtureMail(t).Accounts)
+	s := serverFor(t, testmail.Setup(t).Accounts)
 	f := &levelAttention{on: map[string]bool{"personal": true}, levels: map[string]attention.Level{
 		"20260923151204.m4g1c@mail.quillmate.example":      attention.Now,
 		"0100019a7c3e-kitchen-1@delgadobuild.example":      attention.Now,
@@ -171,6 +172,7 @@ func attnInbox() []string {
 }
 
 func TestAttentionLists(t *testing.T) {
+	t.Parallel()
 	s, _ := attnFixture(t)
 	inbox, later, noise := rows(t, s, "/"), rows(t, s, "/later"), rows(t, s, "/noise")
 	if got := keys(inbox); !slices.Equal(got, attnInbox()) {
@@ -266,6 +268,7 @@ func whyFixture(t *testing.T) (*Server, *levelAttention) {
 // all while they have rows; the desk's is a key, and no other list has
 // it.
 func TestLaterNoiseWhy(t *testing.T) {
+	t.Parallel()
 	s, f := whyFixture(t)
 	for target, want := range map[string]map[string]string{
 		"/later": {
@@ -369,6 +372,7 @@ func TestLaterNoiseWhy(t *testing.T) {
 // attention doesn't sort; nothing on a thread with no inbox message. The
 // desk's page never carries it.
 func TestThreadUsual(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	verdicts := map[string]attention.Verdict{}
 	s.Attention = verdictAttention{f, verdicts}
@@ -449,7 +453,8 @@ func reflectEqual(a, b listRow) bool {
 // With attention off on every account, Inbox is byte for byte what it
 // was, the tube has no Later or Noise, and those two are empty lists.
 func TestAttentionOffEverywhere(t *testing.T) {
-	s := serverFor(t, fixtureMail(t).Accounts)
+	t.Parallel()
+	s := serverFor(t, testmail.Setup(t).Accounts)
 	before := getOK(t, s, "/")
 	s.Attention = &levelAttention{on: map[string]bool{}}
 	if after := getOK(t, s, "/"); after != before {
@@ -474,6 +479,7 @@ func TestAttentionOffEverywhere(t *testing.T) {
 
 // An account whose verdicts can't be trusted sends everything to Inbox.
 func TestAttentionUnhealthy(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	for _, h := range []attention.Health{attention.HealthStore, attention.HealthWrite, attention.HealthMail, attention.HealthFull, attention.HealthLocked} {
 		f.setHealth("personal", h)
@@ -535,6 +541,7 @@ func listPages(t *testing.T, s *Server, path string, each func(target, body stri
 // threads with the same date in both accounts (Café, Übersetzungen) keep
 // their order across a boundary between them.
 func TestAttentionPaging(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	f.on["work"] = true
 	s.scans.chunk = 1
@@ -567,6 +574,7 @@ func TestAttentionPaging(t *testing.T) {
 // was read, every other account's mail in full (nothing found is dropped
 // to keep a frontier), and their last page says what isn't sorted.
 func TestAttentionBound(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	s.scans.bound, s.scans.chunk = 4, 3
 	unsortedRE := regexp.MustCompile(`<p class="note unsorted">Mail before ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) isn't sorted here · <a href="/all">All</a> has it</p>`)
@@ -621,6 +629,7 @@ func TestAttentionBound(t *testing.T) {
 // A page past maxListPage, or past an int, is past the end: empty, a way
 // back, no next, and nothing searched.
 func TestListPageBound(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	for _, path := range []string{"/", "/later", "/all", "/search?q=tag:inbox"} {
 		for _, page := range []string{"10001", "1000000000000", "9223372036854775807", "99999999999999999999999"} {
@@ -650,6 +659,7 @@ func TestListPageBound(t *testing.T) {
 // with nothing in Later, or with a doc that has no laterThreads. The SSE
 // status event keeps it after (tube.js).
 func TestAttentionLaterCount(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	if body := getOK(t, s, "/"); strings.Contains(body, `class="ct"`) {
 		t.Error("a count before any status doc")
@@ -728,6 +738,7 @@ var stationRE = regexp.MustCompile(`data-station="([0-9q])"`)
 // The tube: 2 Later and 3 Noise under Inbox, only while some account has
 // attention on (even unhealthy: the stations stay).
 func TestAttentionTube(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	f.health = map[string]attention.Health{"personal": attention.HealthStore}
 	body := getOK(t, s, "/later")
@@ -766,6 +777,7 @@ func TestAttentionTube(t *testing.T) {
 }
 
 func TestAttentionStatus(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	doc := s.statusSnapshot(true)
 	// Kitchen's unread message is at later, so the bar counts it there,
@@ -826,6 +838,7 @@ func TestAttentionStatus(t *testing.T) {
 // Each account's caches are its own: a verdict written on one doesn't
 // rescan the other.
 func TestAttentionScanPerAccount(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	f.on["work"] = true
 	var mu sync.Mutex
@@ -850,6 +863,7 @@ func TestAttentionScanPerAccount(t *testing.T) {
 // there, never asks for a limit of none, and the revision check reads it
 // again, X included.
 func TestAttentionScanEnds(t *testing.T) {
+	t.Parallel()
 	s, _ := attnFixture(t)
 	s.scans.bound, s.scans.chunk, s.scans.timeout = 4, 3, 5*time.Second
 	dir := t.TempDir()
@@ -910,6 +924,7 @@ printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
 // reads the unread tally and, beside it, the inbox snapshot (Later's
 // count), one scan each when nothing moves.
 func TestAttentionScanMoves(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	acct := s.byName["personal"]
 	moves := []func(){
@@ -1003,6 +1018,7 @@ func settle(t *testing.T, s *Server) {
 // over a notmuch read. The rest have the real deadline, and only a stall
 // is late.
 func TestAttentionTallyLate(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	s.statusReadTimeout = time.Second
 	release := make(chan struct{})
@@ -1038,6 +1054,7 @@ func TestAttentionTallyLate(t *testing.T) {
 // account. A count that lands after asks for another rewrite, which has
 // it.
 func TestAttentionLaterGrace(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	f.on["work"] = true
 	release := make(chan struct{})
@@ -1095,6 +1112,7 @@ func TestAttentionLaterGrace(t *testing.T) {
 // correction written as the flight checked) is asked again, never handed
 // back as current.
 func TestAttentionScanJoinedLate(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	a := s.byName["personal"]
 	hook := &snapHook{levelAttention: f}
@@ -1152,6 +1170,7 @@ func (h *snapHook) Snapshot(a string) attention.Snapshot {
 // kept: one with none (a timestamp of 0) still says more, in Later's
 // count and the snapshot's fold.
 func TestAttentionBoundUndated(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	s.scans.bound, s.scans.chunk = 4, 3
 	dir := t.TempDir()
@@ -1194,6 +1213,7 @@ printf '[%s]\n' "$(printf '%s\n' "$rows" | paste -sd, -)"
 
 // Requests at once share one scan; one leaving doesn't cancel it.
 func TestAttentionScanShared(t *testing.T) {
+	t.Parallel()
 	s, _ := attnFixture(t)
 	release := make(chan struct{})
 	s.scans.afterRead = func(scanKey) { <-release }
@@ -1231,6 +1251,7 @@ func TestAttentionScanShared(t *testing.T) {
 // A change of an account's effective sorting reaches every page: its
 // account line, every list, the bar. So does a pass that changed verdicts.
 func TestAttentionEvents(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	s.Syncer = &fakeSyncer{pushes: map[string]int{}}
 	c := s.Hub.Subscribe()
@@ -1261,6 +1282,7 @@ func TestAttentionEvents(t *testing.T) {
 }
 
 func TestAttentionAccountView(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	f.model = map[string]string{"personal": "claude"}
 	if v := s.attentionView("personal"); v == nil || v.Mode != "claude" || v.Health != "" || v.Model != nil || v.Notes == nil || *v.Notes != (NotesView{}) {
@@ -1294,6 +1316,7 @@ func (m modelAttention) Notes(string) attention.Notes             { return m.not
 
 // The model's state reaches the view only as enums, and only with a model.
 func TestAttentionModelView(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	f.model = map[string]string{"personal": "exec"}
 	for _, c := range []struct {
@@ -1340,7 +1363,8 @@ func TestAttentionModelView(t *testing.T) {
 // generation moves with them. Its health reaching and leaving ok reaches
 // the pages through OnHealth, with no verdict changed.
 func TestAttentionRealEngine(t *testing.T) {
-	env := fixtureMail(t)
+	t.Parallel()
+	env := testmail.Setup(t)
 	s := serverFor(t, env.Accounts)
 	p := s.byName["personal"]
 	dir := attention.Dir(t.TempDir())
@@ -1397,6 +1421,7 @@ func TestAttentionRealEngine(t *testing.T) {
 // Everything that mirrors the tube agrees with navViews: tube.js PATHS
 // and STATIONS, app.js VIEWS, triage.js LIST_PATHS, and the route table.
 func TestTubeMirrors(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		b, err := fs.ReadFile(assets.Static, "static/"+name)
 		if err != nil {
@@ -1451,6 +1476,7 @@ func TestTubeMirrors(t *testing.T) {
 // The help overlay's Views are the tube's, in its order: each row a key
 // and its station's name first.
 func TestHelpViews(t *testing.T) {
+	t.Parallel()
 	b, err := fs.ReadFile(assets.Static, "static/app.js")
 	if err != nil {
 		t.Fatal(err)

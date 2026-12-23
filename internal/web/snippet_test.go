@@ -13,6 +13,7 @@ func plainMessage(body string) *notmuch.Message {
 }
 
 func TestSnippet(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, body, want string }{
 		{"greeting and sign-off go",
 			"Hi all,\n\nShip it on Friday.\nThe notes are in the doc.\n\nThanks,\nOwen\n",
@@ -93,6 +94,7 @@ func TestSnippet(t *testing.T) {
 }
 
 func TestContextDates(t *testing.T) {
+	t.Parallel()
 	loc := time.FixedZone("PDT", -7*3600)
 	now := time.Date(2026, 10, 13, 9, 0, 0, 0, loc)
 	at := func(m time.Month, d, h int) time.Time { return time.Date(2026, m, d, h, 0, 0, 0, loc) }
@@ -133,6 +135,7 @@ func TestContextDates(t *testing.T) {
 }
 
 func TestShortNames(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"Sam Ortega":                          "Sam Ortega",
 		"Sam Ortega, me, Priya Natarajan":     "Sam, me, Priya",
@@ -158,6 +161,7 @@ func TestShortNames(t *testing.T) {
 // The fixture's eight-message thread: a divider per day naming the silence
 // before the last day, times alone, snippets on the folded rows.
 func TestThreadStack(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	s.now = func() time.Time { return time.Date(2026, 10, 13, 12, 0, 0, 0, time.Local) }
 	body := getOK(t, s, threadURL(t, s, "/", "November offsite venue"))

@@ -12,6 +12,7 @@ import (
 )
 
 func TestViewKind(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ declared, name, kind string }{
 		{"image/png", "a.png", "image"},
 		{"image/jpg", "a.jpg", "image"},
@@ -71,6 +72,7 @@ const (
 )
 
 func TestAttachmentViews(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	body := getOK(t, s, threadURL(t, s, "/all", "Survey files for lot 14"))
 	for _, want := range []string{
@@ -94,6 +96,7 @@ func TestAttachmentViews(t *testing.T) {
 }
 
 func TestPartViewer(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	get := func(target string, hdr map[string]string) (int, http.Header, string) {
 		t.Helper()
@@ -163,6 +166,7 @@ func TestPartViewer(t *testing.T) {
 }
 
 func TestPartZip(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	w := do(s, "GET", survey2+"5/zip", withCookie)
 	var got struct {
@@ -233,7 +237,7 @@ func zipOf(t *testing.T, n int, name func(int) string) []byte {
 func short(i int) string { return fmt.Sprintf("f%d", i) }
 
 func TestZipDirectory(t *testing.T) {
-	parallel(t)
+	t.Parallel()
 	check := func(label string, b []byte, entries uint64, tooMany bool) {
 		t.Helper()
 		d, err := zipDirectory(b)
@@ -315,6 +319,7 @@ func TestZipDirectory(t *testing.T) {
 }
 
 func TestZipListing(t *testing.T) {
+	t.Parallel()
 	read := func(b []byte) []*zip.File {
 		zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 		if err != nil {

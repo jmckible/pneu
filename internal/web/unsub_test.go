@@ -139,6 +139,7 @@ func execute(t *testing.T, s http.Handler, token string, mods ...func(*http.Requ
 }
 
 func TestUnsubscribeMailto(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	f.deliver(t, "mailto1", newsMsg("m1@news.example", "<mailto:leave+robin@news.example?subject=stop%20please&body=bye%0D%0Anow>, <https://news.example/u>", ""))
 
@@ -231,6 +232,7 @@ func TestUnsubscribeMailto(t *testing.T) {
 // gmi failing after its send line: maybe sent, and never again, from any
 // preview, across a restart.
 func TestUnsubscribeMaybeSent(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	f.deliver(t, "mailto3", newsMsg("m3@news.example", "<mailto:leave@news.example>", ""))
 	_, p := preview(t, f.s, "personal", "m3@news.example", "")
@@ -252,6 +254,7 @@ func TestUnsubscribeMaybeSent(t *testing.T) {
 }
 
 func TestUnsubscribeReadOnly(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	f.deliver(t, "ro1", newsMsg("ro1@news.example", "<mailto:leave@news.example>", ""))
 	f.sync.setStatus("personal", pulling(10, 100))
@@ -269,6 +272,7 @@ func TestUnsubscribeReadOnly(t *testing.T) {
 }
 
 func TestUnsubscribeOneClick(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	msg := newsMsg("oc1@news.example", "<https://example.com/u/abc>, <mailto:leave@news.example>", "List-Unsubscribe=One-Click")
 	f.deliver(t, "oc1", unsubtest.Sign(msg, f.key, "news.example", "k1", unsubSigned))
@@ -324,6 +328,7 @@ func TestUnsubscribeOneClick(t *testing.T) {
 // and refused when it runs: a security refusal, no fallback, nothing sent.
 // Never quietly offered as open-in-tab.
 func TestUnsubscribeOneClickPort(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	msg := newsMsg("port1@news.example", "<https://example.com:8443/u/abc>, <mailto:leave@news.example>", "List-Unsubscribe=One-Click")
 	f.deliver(t, "port1", unsubtest.Sign(msg, f.key, "news.example", "k1", unsubSigned))
@@ -342,6 +347,7 @@ func TestUnsubscribeOneClickPort(t *testing.T) {
 // Previews run at most unsubPreviews at once; one whose request ends
 // before it gets a slot answers busy.
 func TestUnsubscribePreviewBusy(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	f.deliver(t, "busy1", newsMsg("busy1@news.example", "<mailto:leave@news.example>", ""))
 	for range unsubPreviews {
@@ -371,6 +377,7 @@ func TestUnsubscribePreviewBusy(t *testing.T) {
 }
 
 func TestUnsubscribePreviewErrors(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	if code, p := preview(t, f.s, "personal", "no-such@news.example", ""); code != http.StatusNotFound || p.Method != "none" {
 		t.Errorf("unknown message: %d %+v", code, p)
@@ -394,6 +401,7 @@ func TestUnsubscribePreviewErrors(t *testing.T) {
 // A message file that is a symlink out of the maildir is never read, even
 // though notmuch indexed it.
 func TestUnsubscribeSymlinkEscape(t *testing.T) {
+	t.Parallel()
 	f := newUnsubFixture(t)
 	outside := filepath.Join(t.TempDir(), "outside")
 	os.WriteFile(outside, []byte(newsMsg("esc1@news.example", "<mailto:leave@news.example>", "")), 0o644)
@@ -412,6 +420,7 @@ func TestUnsubscribeSymlinkEscape(t *testing.T) {
 }
 
 func TestBuildUnsubMessage(t *testing.T) {
+	t.Parallel()
 	from := mail.Address{Name: "Robin Hale", Address: "robin@hale.example"}
 	id := newMessageID()
 	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
@@ -435,6 +444,7 @@ func TestBuildUnsubMessage(t *testing.T) {
 // Whatever the subject, a MIME decoder reading the built message gets
 // exactly the text the confirmation showed.
 func TestUnsubSubjectRoundTrip(t *testing.T) {
+	t.Parallel()
 	from := mail.Address{Name: "Robin Hale", Address: "robin@hale.example"}
 	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
 	for _, subj := range []string{

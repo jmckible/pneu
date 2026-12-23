@@ -139,6 +139,7 @@ func tempFiles(t *testing.T, o *Outbox) []string {
 // An upload lands whole under its draft and its sha256, private, and the
 // routes answer for it.
 func TestOutboxRoutes(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	e := uploaded(t, s, draftHex, `C:\tmp\../café "1".pdf`, "application/pdf", []byte("%PDF-1"))
 	if e.Name != `café "1".pdf` || e.Type != "application/pdf" {
@@ -209,6 +210,7 @@ func TestOutboxRoutes(t *testing.T) {
 // A draft is exactly 32 lowercase hex digits and an id 64: nothing else
 // reaches the filesystem.
 func TestOutboxPaths(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	e := uploaded(t, s, draftHex, "a.png", "", pngFile)
 	outside := filepath.Join(filepath.Dir(s.Outbox.dir), "keep")
@@ -249,6 +251,7 @@ func TestOutboxPaths(t *testing.T) {
 // A body past the limit, said or found out, and one cut short store
 // nothing; neither does a server without an outbox.
 func TestOutboxRefusesUpload(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	big := make([]byte, maxFilesBytes+1)
 	for name, mod := range map[string]func(*http.Request){
@@ -288,7 +291,7 @@ func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
 // Names and paths never reach a log, whatever fails.
 func TestOutboxLogsNoName(t *testing.T) {
-	serial(t) // reads back the process's log
+	// Serial: reads back the process's log.
 	if os.Getuid() == 0 {
 		t.Skip("root writes anywhere")
 	}
@@ -322,6 +325,7 @@ func TestOutboxLogsNoName(t *testing.T) {
 // An upload that lands after its draft was discarded makes the directory
 // again; until then it is only a temp file.
 func TestOutboxUploadAfterDiscard(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	uploaded(t, s, draftHex, "first", "", []byte("first"))
 	pr, pw := io.Pipe()
@@ -345,6 +349,7 @@ func TestOutboxUploadAfterDiscard(t *testing.T) {
 // The sweep takes a draft SendKeep after its last use: an upload, a check
 // or a send.
 func TestOutboxSweep(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	o := s.Outbox
 	now := time.Now()
@@ -397,6 +402,7 @@ func TestOutboxSweep(t *testing.T) {
 }
 
 func TestParseManifest(t *testing.T) {
+	t.Parallel()
 	id := strings.Repeat("ab", 32)
 	entry := func(id, name, typ, size, inline string) string {
 		return fmt.Sprintf(`{"id":%s,"name":%s,"type":%s,"size":%s,"inline":%s}`, id, name, typ, size, inline)
@@ -446,6 +452,7 @@ func TestParseManifest(t *testing.T) {
 }
 
 func TestFileNameAndType(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"a.pdf": "a.pdf", "/etc/passwd": "passwd", `C:\x\y.txt`: "y.txt", "a\r\nb\x00\u0085.txt": "ab.txt", "": "file", "..\u202egnp.exe": "..gnp.exe",
 		"dir/": "file", " a ": "a", "a\xffb": "ab", "naïve.txt": "naïve.txt", "a\u2028b": "ab",
@@ -472,6 +479,7 @@ func TestFileNameAndType(t *testing.T) {
 
 // compose.js refuses a pick by the same two limits.
 func TestOutboxPageLimits(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("../../web/static/compose.js")
 	if err != nil {
 		t.Fatal(err)
@@ -489,6 +497,7 @@ func TestOutboxPageLimits(t *testing.T) {
 // A message with files is multipart/mixed: what it was without them, then
 // each file, whole.
 func TestSendFiles(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
 	draft := draftOf(v.Get("message_id"))
@@ -605,6 +614,7 @@ func decode64(t *testing.T, b []byte) []byte {
 // The hash of a message without files is what it was before there were
 // any: the literal was computed by the build before this one.
 func TestHashWithoutFiles(t *testing.T) {
+	t.Parallel()
 	page := composePage{To: "Sam Ortega <sam@ortega.example>", Cc: "priya.n@fastmail.example", Bcc: "robin@northwind.example",
 		Subject: "Café", Body: "Hello\r\n\r\n> quoted\r\n", InReplyTo: "<a@b.example>", References: "<z@b.example> <a@b.example>",
 		MessageID: "<0123456789abcdef0123456789abcdef@pneu.host>"}
@@ -648,6 +658,7 @@ func TestHashWithoutFiles(t *testing.T) {
 // sent, and its record still matches: both literals are that build's. One
 // of them has the name a marker in the text gives.
 func TestAttachedAsBefore(t *testing.T) {
+	t.Parallel()
 	o, err := prepareMessage(composePage{To: "Sam Ortega <sam@ortega.example>", Subject: "Plans",
 		Body:      "Here.\r\n[image: shot.png]\r\n\r\nOn Monday Sam wrote:\r\n> [image: shot.png]\r\n",
 		InReplyTo: "<a@b.example>", References: "<a@b.example>", MessageID: "<" + draftHex + "@pneu.host>",
@@ -729,6 +740,7 @@ bm90ZXM=
 
 // compose.js's half of these cases is in web/compose.test.js.
 func TestInlineCases(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("../../testdata/compose/inline.json")
 	if err != nil {
 		t.Fatal(err)
@@ -791,6 +803,7 @@ func TestInlineCases(t *testing.T) {
 
 // An inline image the text doesn't place is no part of the message.
 func TestHashWithoutUnplaced(t *testing.T) {
+	t.Parallel()
 	a := fileEntry{ID: strings.Repeat("ab", 32), Name: "a.png", Type: "image/png", Size: 1, Inline: true}
 	b := fileEntry{ID: strings.Repeat("cd", 32), Name: "b.png", Type: "image/png", Size: 1, Inline: true}
 	hash := func(body string, files ...fileEntry) string {
@@ -871,6 +884,7 @@ func shape(parts []notmuch.Part) string {
 // layers, each image once and under the Content-ID the HTML names, at its
 // width up to the cap, and nothing of an image taken out.
 func TestSendInline(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v := replyForm(t, fx.s, "personal", cabin3, false).values
 	draft := draftOf(v.Get("message_id"))
@@ -953,6 +967,7 @@ func TestSendInline(t *testing.T) {
 // Images alone need no mixed, and a twin though nothing is quoted; taken out
 // of the text, not even that.
 func TestSendInlineAlone(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]string{
 		"[image: a.png]": "related[alternative[text/plain, text/html], image/png inline a.png]",
 		"no image":       "text/plain",
@@ -974,6 +989,7 @@ func TestSendInlineAlone(t *testing.T) {
 
 // The bytes are still the type the manifest says when they go.
 func TestSendInlineNoImage(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v, draft := filesForm(t, fx, nil)
 	e := uploaded(t, fx.s, draft, "a.png", "", []byte("GIF89a"))
@@ -998,7 +1014,7 @@ func TestSendInlineNoImage(t *testing.T) {
 // fails on them is rejected with gmi never started, and the form comes
 // back with its manifest.
 func TestSendFileProblems(t *testing.T) {
-	parallel(t)
+	t.Parallel()
 	id := shaHex([]byte("x"))
 	cases := map[string]struct {
 		spoil  func(t *testing.T, s *Server, draft string)
@@ -1051,6 +1067,7 @@ func TestSendFileProblems(t *testing.T) {
 
 // A manifest that isn't one is the form's fault, before any reservation.
 func TestSendBadManifest(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	v, _ := filesForm(t, fx, map[string][]byte{"a.txt": []byte("x")})
 	v.Set("files", strings.Replace(v.Get("files"), `"inline":false`, `"inline":true`, 1))
@@ -1065,6 +1082,7 @@ func TestSendBadManifest(t *testing.T) {
 
 // The rendered message's own length is the rule, before gmi starts.
 func TestSendTooBig(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	big := bytes.Repeat([]byte("0123456789abcdef"), maxFilesBytes/16)
 	// Each fits an upload; as base64 the pair is past the limit, the one isn't.
@@ -1102,7 +1120,7 @@ func TestSendTooBig(t *testing.T) {
 // kept for any other. A repeat is answered from the record with the
 // directory gone.
 func TestSendOutcomesAndOutbox(t *testing.T) {
-	parallel(t)
+	t.Parallel()
 	for _, c := range []struct {
 		name, out string
 		err       error
@@ -1169,6 +1187,7 @@ func TestSendOutcomesAndOutbox(t *testing.T) {
 // anything is reserved. Without the field the box is the id's own: the
 // desk's form, TestSendOutcomesAndOutbox.
 func TestSendBox(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, out string
 		err       error

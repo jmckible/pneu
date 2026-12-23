@@ -41,7 +41,7 @@ type correctFixture struct {
 
 func newCorrectFixture(t *testing.T, prep ...func(dir string)) *correctFixture {
 	t.Helper()
-	env := fixtureMail(t)
+	env := testmail.Setup(t)
 	s := serverFor(t, env.Accounts)
 	sync := &fakeSyncer{pushes: map[string]int{}}
 	s.Syncer = sync
@@ -163,6 +163,7 @@ const kitchen = "personal: Kitchen quote - revised"
 // row moves to the list its level says, the view and the bar hear of it,
 // and z puts it back.
 func TestAttnSet(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	k := find(t, rows(t, s, "/"), "Kitchen quote")
@@ -230,6 +231,7 @@ func attrEsc(s string) string { return strings.ReplaceAll(s, "+", "&#43;") }
 
 // Every refusal answers as a tag action's would, and writes nothing.
 func TestAttnSetRefused(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	k := find(t, rows(t, s, "/"), "Kitchen quote")
@@ -293,6 +295,7 @@ func TestAttnSetRefused(t *testing.T) {
 // The ring holds tag and attention inverses together; z takes them newest
 // first, each through its own kind.
 func TestUndoRingInterleaved(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	rs := rows(t, s, "/")
@@ -334,6 +337,7 @@ func TestUndoRingInterleaved(t *testing.T) {
 // An undo after a newer correction of the same messages leaves the newer
 // one and says so; undoing the newer restores the older.
 func TestUndoAfterNewer(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	cabin := find(t, rows(t, s, "/"), "Cabin weekend")
@@ -367,6 +371,7 @@ func TestUndoAfterNewer(t *testing.T) {
 // This sender: the preview says what a rule would bind and whether the
 // sender is verified; the rule is made from its token alone, once.
 func TestAttnRule(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	f.deliver("v1", "v1@x", f.sign(f.msg("v1@x", "From: News <news@signed.example>")))
@@ -471,6 +476,7 @@ func TestAttnRule(t *testing.T) {
 // A message with no single sender binds nothing: no token, only the
 // thread's own correction.
 func TestAttnPreviewNoSender(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	f.deliver("two", "two@x", f.sign(f.msg("two@x", "From: a@signed.example", "From: b@signed.example")))
@@ -523,6 +529,7 @@ func (noRecent) Recent(context.Context, string, string) ([]attention.RecentMail,
 // bounded, the sender's subjects as data. GitHub's mail and a bot's are
 // the server's to say. A lookup that fails leaves the preview whole.
 func TestAttnPreviewRecent(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	now := time.Now()
@@ -611,6 +618,7 @@ func TestAttnPreviewRecent(t *testing.T) {
 
 // The same acts through the peer listener: no cookie, no Origin.
 func TestAttnPeer(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	f.deliver("u1", "u1@x", f.msg("u1@x", "From: shop@unsigned.example"))
@@ -644,6 +652,7 @@ func undoOutcome(w *httptest.ResponseRecorder) string {
 // K1: a Message-ID that itself begins with "id:" is corrected as itself,
 // never as the message its unprefixed form names (here outside the inbox).
 func TestAttnSetPrefixedID(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	f.deliver("p1", "id:notice@x", f.msg("id:notice@x", "From: a@unsigned.example"))
 	f.deliver("p2", "notice@x", f.msg("notice@x", "From: a@unsigned.example"))
@@ -667,6 +676,7 @@ func TestAttnSetPrefixedID(t *testing.T) {
 // K8: a failed undo says what became of its entry, and only a blocked
 // one stays on the ring.
 func TestUndoOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	if w := post(s, form("action", "undo", "id", "00000000deadbeef")); undoOutcome(w) != undoGone {
@@ -720,6 +730,7 @@ func TestUndoOutcomes(t *testing.T) {
 // K9: an undo names the threads its messages are in now, not those the
 // correction saw: notmuch may have merged them since.
 func TestUndoNamesThreadsNow(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	f.deliver("ta", "ta@x", f.msg("ta@x", "From: a@unsigned.example"))
@@ -747,6 +758,7 @@ func TestUndoNamesThreadsNow(t *testing.T) {
 // K10: a correction at the cap that evicts another message's automatic
 // verdict says so with a view no window skips, the writer's included.
 func TestAttnSetEvicts(t *testing.T) {
+	t.Parallel()
 	const maya, mayaRow = "maya40-invite-8d2f@example.net", "personal: 🎉 You're invited: Maya turns 40"
 	f := newCorrectFixture(t, func(dir string) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -798,6 +810,7 @@ func TestAttnSetEvicts(t *testing.T) {
 // previews have their own slots, and past a bounded queue it is busy at
 // once.
 func TestAttnPreviewAdmission(t *testing.T) {
+	t.Parallel()
 	f := newCorrectFixture(t)
 	s := f.s
 	f.deliver("u1", "u1@x", f.msg("u1@x", "From: shop@unsigned.example"))

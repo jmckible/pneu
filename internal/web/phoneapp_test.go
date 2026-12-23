@@ -28,6 +28,7 @@ var withSession = withPhoneCookie(phoneToken)
 // navigation the user started. same-site and cross-site are refused
 // whatever they are, before anyone asks who sent them.
 func TestPhoneSite(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairedPhone()
 	h := s.PhoneHandler(f)
@@ -96,6 +97,7 @@ func TestPhoneSite(t *testing.T) {
 // (the desk's one image policy, docs/trackers.md 4d); no desk theme; the return through resume.js; the phone's twin class. The
 // desk's pages say none of it.
 func TestPhoneAppPages(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	thread := threadURL(t, s, "/all", "Survey files for lot 14")
@@ -148,6 +150,7 @@ func TestPhoneAppPages(t *testing.T) {
 // phone's checker with the listener's origin, and what the handoff's
 // lands on, with the session, is the shell.
 func TestPhoneContinueLandsOnShell(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairedPhone()
 	f.cont = PairContinue{Outcome: ContinueSet, Handoff: phoneHandoffToken}
@@ -178,6 +181,7 @@ func phonePost(h http.Handler, target string, f url.Values, mods ...func(*http.R
 // phone's stream; an account still in its first pull refuses them on the
 // phone as on the desk.
 func TestPhoneWrites(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	h := f.s.PhoneHandler(pairedPhone())
 	desk := f.s.Hub.Subscribe()
@@ -294,6 +298,7 @@ func TestPhoneWrites(t *testing.T) {
 // through several of them, since each write renews its own, and a write
 // the phone stops reading still ends it within one.
 func TestPhoneStreamWriteTimeout(t *testing.T) {
+	t.Parallel()
 	const wait = 200 * time.Millisecond
 	for _, h2 := range []bool{false, true} {
 		s := phoneServer(t)
@@ -343,7 +348,7 @@ func TestPhoneStreamWriteTimeout(t *testing.T) {
 // crypto/tls's Close sends close_notify under a fixed 5-second deadline of
 // its own, which a full socket waits out: the handler returns by then.
 func TestPhoneStreamStalls(t *testing.T) {
-	parallel(t)
+	t.Parallel()
 	const wait = 200 * time.Millisecond
 	if d := NewHub(); d.WriteWait != PhoneWriteWait || PhoneWriteWait != 30*time.Second || d.Heartbeat != 25*time.Second {
 		t.Fatalf("the hub's defaults: write wait %v, heartbeat %v", d.WriteWait, d.Heartbeat)
@@ -392,6 +397,7 @@ func TestPhoneStreamStalls(t *testing.T) {
 // names its write (without one the server would take the newest on the
 // ring, which may be the desk's). The desk's own forms are as they were.
 func TestPhoneTagNamesMessages(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	h := f.s.PhoneHandler(pairedPhone())
 	k := find(t, rows(t, f.s, "/"), "Kitchen quote")
@@ -447,6 +453,7 @@ func TestPhoneTagNamesMessages(t *testing.T) {
 // how many seconds one may be. The desk's are not spaced, and its answers
 // are as they were.
 func TestPhoneSyncSpacing(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	h := f.s.PhoneHandler(pairedPhone())
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -519,6 +526,7 @@ func TestPhoneSyncSpacing(t *testing.T) {
 // system reads them itself (TestPhoneIcon, TestPhoneLaunch). The shell's
 // page is a page, its files static ones (TestPhoneShell).
 func TestPhoneNavigationAndHead(t *testing.T) {
+	t.Parallel()
 	// The two compose forms are pages (docs/phone-compose.md, section 7);
 	// the outbox's thumbnail is neither.
 	pages := []string{"GET /{$}", "GET /later", "GET /noise", "GET /starred", "GET /sent", "GET /spam", "GET /trash", "GET /all", "GET /search", "GET /t/{account}/{thread}",

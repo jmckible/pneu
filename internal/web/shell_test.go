@@ -25,6 +25,7 @@ import (
 // build, carrying nothing of the request, the session, the origin, the
 // view or the accounts, under phone-shell and no-store.
 func TestPhoneShell(t *testing.T) {
+	t.Parallel()
 	mail := newServer(t) // two accounts, its own epoch
 	empty := phoneServer(t)
 	other := pairedPhone()
@@ -185,6 +186,7 @@ func TestPhoneShell(t *testing.T) {
 // manifest from the page the icon is added from, and the icon opens the
 // shell whichever page that was.
 func TestPhoneShellGate(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	const link = `<link rel="manifest" href="/phone/app/app.webmanifest">`
 	for name, f := range map[string]*fakePhone{"pairing": pairingPhone(), "paired, no cookie": pairedPhone()} {
@@ -225,6 +227,7 @@ func TestPhoneShellGate(t *testing.T) {
 // Never under /static/, but the shared ones, which the online pages link
 // there too: the same bytes at both.
 func TestPhoneShellAssets(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	sh, err := embeddedShell()
@@ -326,6 +329,7 @@ func TestPhoneShellAssets(t *testing.T) {
 // the same name. And app.css keeps no phone rule for the names that
 // moved, so each is in one place.
 func TestPhoneSheets(t *testing.T) {
+	t.Parallel()
 	read := func(name string) (string, []cssRule) {
 		b, err := webStatic(name)
 		if err != nil {
@@ -399,6 +403,7 @@ func webStatic(name string) ([]byte, error) {
 // exemption: a request that doesn't say it is the page's own is refused
 // as on any other route (iOS sends it same-origin).
 func TestPhoneManifest(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	var m map[string]string
 	if err := json.Unmarshal([]byte(phoneManifest), &m); err != nil ||
@@ -450,6 +455,7 @@ func TestPhoneManifest(t *testing.T) {
 // phone-shell-worker and no-store, never Service-Worker-Allowed; the
 // script with this listener's manifest in it.
 func TestPhoneShellWorker(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	want, err := s.currentShell().workerScript(phoneOrigin)
@@ -512,6 +518,7 @@ func workerManifest(t *testing.T, script string) shellManifest {
 // the empty list's ink over its faint copy, which is the mark as the
 // launch image draws it. The line under the title has none.
 func TestShellMarkTraced(t *testing.T) {
+	t.Parallel()
 	mark, err := markSource()
 	if err != nil {
 		t.Fatal(err)
@@ -551,6 +558,7 @@ func TestShellMarkTraced(t *testing.T) {
 // pull draws its mark by its distance alone, and nothing retraces, pops,
 // fades or draws itself.
 func TestShellMarkMotion(t *testing.T) {
+	t.Parallel()
 	var rules []cssRule
 	for _, name := range []string{"phone-sheets.css", "shell.css"} {
 		b, err := webStatic(name)
@@ -589,6 +597,7 @@ func TestShellMarkMotion(t *testing.T) {
 }
 
 func TestShellWorkerManifest(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	script := doPhone(h, "GET", PhoneShellWorkerPath, "", withSession, sw).Body.String()
@@ -727,6 +736,7 @@ func TestShellWorkerManifest(t *testing.T) {
 // headers; a fetch only of a listed URL or of the launch as it came. And
 // the script as served parses.
 func TestShellWorkerScript(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("templates/shell-worker.js")
 	if err != nil {
 		t.Fatal(err)
@@ -808,6 +818,7 @@ func TestShellWorkerScript(t *testing.T) {
 // the shell's script reads nothing of its URL, draws only text and
 // registers only the shell's pair.
 func TestWorkerPairsAgree(t *testing.T) {
+	t.Parallel()
 	want := "[['" + PhoneWorkerPath + "', '" + PhoneWorkerScope + "'], ['" + PhoneShellWorkerPath + "', '" + PhoneShellPath + "']]"
 	line := regexp.MustCompile(`(?m)^\s*var WORKER_PAIRS = (.*);$`)
 	for _, name := range []string{"notify.js", "app.js", "shell.js"} {
@@ -971,6 +982,7 @@ func TestWorkerPairsAgree(t *testing.T) {
 // WorkerGate answers Service-Worker for exactly its two paths: the flag
 // on a third route, in a test's table, gates nothing in.
 func TestShellWorkerGate(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		target string
 		ok     bool
@@ -1029,6 +1041,7 @@ func TestShellWorkerGate(t *testing.T) {
 // The shell's routes are the phone's alone: loopback, the peer listener and
 // a client daemon's matcher answer none of them.
 func TestPhoneShellOnlyOnPhone(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	sh, err := embeddedShell()
 	if err != nil {
@@ -1063,6 +1076,7 @@ func TestPhoneShellOnlyOnPhone(t *testing.T) {
 // or a query on the shell, is a 404 to a session, never the document or a
 // pinned answer.
 func TestPhoneShellOneURL(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	sh, err := embeddedShell()
@@ -1088,6 +1102,7 @@ func TestPhoneShellOneURL(t *testing.T) {
 // The checker holds phone-shell to the shell's route on the phone, and
 // refuses it everywhere else.
 func TestPhoneShellClassOnlyOnItsRoute(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	w := doPhone(s.PhoneHandler(pairedPhone()), "GET", PhoneShellPath, "", withSession)
 	if w.Code != 200 || w.Header().Get(PolicyHeader) != string(PolicyPhoneShell) {

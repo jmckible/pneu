@@ -39,6 +39,7 @@ func staticBytes(t *testing.T, name string) []byte {
 // any other query, a range, a missing file and the SVG keep the route's
 // rule.
 func TestStaticPinned(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	app := pinnedURL(t, "app.js")
 	if !regexp.MustCompile(`^/static/app\.js\?v=[0-9a-f]{16}$`).MatchString(app) {
@@ -111,6 +112,7 @@ func TestStaticPinned(t *testing.T) {
 // Every /static/ URL a page names is pinned but the favicon, and answers
 // pinned: the desk's list and thread, and the phone's.
 func TestPagesNamePinnedStatic(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	thread := threadURL(t, s, "/", "Cabin weekend")
 	ph := s.PhoneHandler(pairedPhone())
@@ -150,6 +152,7 @@ func TestPagesNamePinnedStatic(t *testing.T) {
 // own ETag; every answer for a file with a gzip form varies on
 // Accept-Encoding.
 func TestStaticGzip(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	app := pinnedURL(t, "app.js")
 	raw := staticBytes(t, "app.js")
@@ -225,6 +228,7 @@ func TestStaticGzip(t *testing.T) {
 }
 
 func TestAcceptsGzip(t *testing.T) {
+	t.Parallel()
 	for v, want := range map[string]bool{
 		"":                     false,
 		"gzip":                 true,

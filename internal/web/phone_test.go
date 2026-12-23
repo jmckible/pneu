@@ -100,7 +100,6 @@ func (f *fakePhone) ArmClearSite(PhoneID) {
 // phoneServer is a Server with no accounts behind the checker.
 func phoneServer(t *testing.T) *Server {
 	t.Helper()
-	parallel(t)
 	s, err := New(nil, host, token)
 	if err != nil {
 		t.Fatal(err)
@@ -203,6 +202,7 @@ func served(mux *http.ServeMux) []string {
 // serves, and what a phone serves. A route is on the phone only by its
 // own flag.
 func TestListenerRoutes(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	for name, c := range map[string]struct{ got, want []string }{
 		"loopback": {served(s.serveRoutes()), loopbackServes},
@@ -296,6 +296,7 @@ func TestListenerRoutes(t *testing.T) {
 // A route added to the table tomorrow without Phone doesn't exist on the
 // phone listener; with it, it does.
 func TestPhoneAffirmative(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	hit := 0
 	tomorrow := Route{Method: "GET", Pattern: "/tomorrow", Types: jsonTypes, Cache: CacheNoStore,
@@ -312,6 +313,7 @@ func TestPhoneAffirmative(t *testing.T) {
 }
 
 func TestPhoneGuard(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairedPhone()
 	h := s.PhoneHandler(f)
@@ -425,6 +427,7 @@ func TestPhoneGuard(t *testing.T) {
 }
 
 func TestPhonePairing(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairingPhone()
 	h := s.PhoneHandler(f)
@@ -531,6 +534,7 @@ func withHandoff(v string) func(*http.Request) {
 // expired and a 303 to the shell, and anything else with one fixed
 // refusal. A session in hand gets the 303 alone.
 func TestPhoneHandoff(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairedPhone()
 	h := s.PhoneHandler(f)
@@ -661,6 +665,7 @@ func isSignin(body string) bool {
 // holds words alone, and pair.css sets no display that could show a
 // hidden block (docs/agents/phone.md, the handoff page).
 func TestPhonePairBlocks(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	for _, k := range []phonePage{{Kind: "handoff"}, {Kind: "signin", Message: "m"}} {
 		w := httptest.NewRecorder()
@@ -729,6 +734,7 @@ func TestPhonePairBlocks(t *testing.T) {
 // comment names, in both schemes (pair.css can't link the tokens: its
 // pages are served without a session).
 func TestPairColours(t *testing.T) {
+	t.Parallel()
 	read := func(b []byte, err error) []cssRule {
 		t.Helper()
 		if err != nil {
@@ -768,6 +774,7 @@ func TestPairColours(t *testing.T) {
 // Every request with the session tells the guard it was seen, Pairing
 // routes included; one without it never does.
 func TestPhoneSessionSeen(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	f := pairedPhone()
 	h := s.PhoneHandler(f)
@@ -787,6 +794,7 @@ func TestPhoneSessionSeen(t *testing.T) {
 // Every phone.html page links the manifest, so an icon added from any of
 // them opens the shell.
 func TestPhonePagesLinkManifest(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	for _, k := range []phonePage{{Kind: "pair"}, {Kind: "number", Number: "123456", Attempt: "a"}, {Kind: "handoff"}, {Kind: "signin"}, {Kind: "message", Message: "m"}} {
 		w := httptest.NewRecorder()
@@ -801,6 +809,7 @@ func TestPhonePagesLinkManifest(t *testing.T) {
 // for resume.js's old-icon forward; a same-origin navigation, another
 // page, a query and the desk never are.
 func TestPhoneOldIconMark(t *testing.T) {
+	// Serial: replaces embeddedShell.
 	s := phoneServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	same := []func(*http.Request){withSession, header("Sec-Fetch-Mode", "navigate"), header("Sec-Fetch-Dest", "document")}
@@ -823,7 +832,9 @@ func TestPhoneOldIconMark(t *testing.T) {
 		t.Error("the desk's / is marked")
 	}
 	// With no shell to go on to, never marked: an old icon stays on /.
-	s.embedded = func() (*shellSet, error) { return nil, errors.New("no shell") }
+	embedded := embeddedShell
+	t.Cleanup(func() { embeddedShell = embedded })
+	embeddedShell = func() (*shellSet, error) { return nil, errors.New("no shell") }
 	s.shell.Store(nil)
 	if s.currentShell() != nil {
 		t.Fatal("a shell after all")
@@ -834,6 +845,7 @@ func TestPhoneOldIconMark(t *testing.T) {
 }
 
 func TestPhoneOrigin(t *testing.T) {
+	t.Parallel()
 	s := phoneServer(t)
 	r := httptest.NewRequest("GET", "/", nil)
 	r = r.WithContext(context.WithValue(r.Context(), phoneKey{}, phoneReq{origin: phoneOrigin}))
@@ -848,6 +860,7 @@ func TestPhoneOrigin(t *testing.T) {
 // images share that (TestPhoneLaunch), and the pages name the icon by
 // the file's hash.
 func TestPhoneIcon(t *testing.T) {
+	t.Parallel()
 	f := pairingPhone()
 	s := phoneServer(t)
 	h := s.PhoneHandler(f)

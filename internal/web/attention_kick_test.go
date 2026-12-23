@@ -43,6 +43,7 @@ func (f *fakeAttention) Kick(account string) {
 // and the push that follows may report nothing changed: the write itself
 // kicks a pass. Taking mail out of the inbox doesn't.
 func TestTagKicksAttention(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	att := &fakeAttention{}
 	f.s.Attention = att
@@ -61,6 +62,7 @@ func TestTagKicksAttention(t *testing.T) {
 // out of the inbox (no arrival can be recorded for it); taking mail out
 // doesn't.
 func TestTagQuietsAttention(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	att := &fakeAttention{}
 	f.s.Attention = att

@@ -27,6 +27,7 @@ func header(k, v string) func(*http.Request) { return func(r *http.Request) { r.
 // unchanged. A phone writer that doesn't know its origin names no
 // worker at all.
 func TestPhoneWriterClasses(t *testing.T) {
+	t.Parallel()
 	onPhoneRoute := &Route{Method: "GET", Pattern: "/t/{account}/{thread}", Phone: true}
 	write := func(phone bool, p Policy, ctype string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
@@ -96,6 +97,7 @@ func TestPhoneWriterClasses(t *testing.T) {
 // answer as their twins and part-pdf never answers; off it the twins and
 // the pairing class never do.
 func TestCheckerPhoneClasses(t *testing.T) {
+	t.Parallel()
 	var thread, part, pair *Route
 	for i := range Routes {
 		switch rt := &Routes[i]; rt.Method + " " + rt.Pattern {
@@ -152,6 +154,7 @@ func TestCheckerPhoneClasses(t *testing.T) {
 // attachment under the part sandbox, fetched, ranged, navigated to or
 // framed. On the desk it is still the one frameable answer.
 func TestPhonePart(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	pdf := survey1 + "5"
@@ -209,6 +212,7 @@ var attachLinkRE = regexp.MustCompile(`<a href="(/part/[^"]+)"( target="_blank" 
 // answer is, never the PDF viewer, never part-pdf. The desk's and a
 // peer's pages are unchanged.
 func TestPhoneThreadAttachments(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	thread := threadURL(t, s, "/all", "Survey files for lot 14")
@@ -265,6 +269,7 @@ func TestPhoneThreadAttachments(t *testing.T) {
 // the viewer knows, on both sides: a PDF is the only difference, and what
 // has no viewer is a file to share on the phone, a download on the desk.
 func TestPartViewPhone(t *testing.T) {
+	t.Parallel()
 	for mt := range viewByType {
 		for _, phone := range []bool{false, true} {
 			_, inline := partHeaders(mt, "x", phone)
@@ -290,6 +295,7 @@ func TestPartViewPhone(t *testing.T) {
 // monogram: the first letters of the name's first two words, upper-cased;
 // the address's when there is no name; "?" with neither.
 func TestMonogram(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, addr, want string }{
 		{"Owen Pryce", "owen@northwind.example", "OP"},
 		{"Kai", "kai@larchlodge.example", "K"},
@@ -324,6 +330,7 @@ func TestMonogram(t *testing.T) {
 // with no name shown by its address. The desk's bytes for that sender
 // are what they were: an empty name, the address beside it, no monogram.
 func TestPhoneThreadCard(t *testing.T) {
+	t.Parallel()
 	pages, err := parsePages()
 	if err != nil {
 		t.Fatal(err)
@@ -391,6 +398,7 @@ func TestPhoneThreadCard(t *testing.T) {
 // (app.js nextThread; docs/phone-native.md "Archive opens the next
 // thread").
 func TestPhoneThreadHead(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	h := s.PhoneHandler(pairedPhone())
 	thread := threadURL(t, s, "/", "Kitchen quote")

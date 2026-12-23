@@ -48,6 +48,7 @@ func (b *buzzAttention) Snapshot(account string) attention.Snapshot {
 // threads at now; and only while the message is unread, in the inbox, its
 // account sorted and its verdict one that buzzes.
 func TestBuzz(t *testing.T) {
+	t.Parallel()
 	s, f := attnFixture(t)
 	const id = "20260923151204.m4g1c@mail.quillmate.example"
 	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
@@ -128,6 +129,7 @@ func TestBuzz(t *testing.T) {
 
 // What a notification shows of a header: plain, one line, bounded.
 func TestBuzzText(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		in   string
 		max  int

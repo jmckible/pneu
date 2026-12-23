@@ -49,6 +49,7 @@ func unpinned(b []byte) []byte {
 }
 
 func TestHarnessThreadPage(t *testing.T) {
+	t.Parallel()
 	pages, err := parsePages()
 	if err != nil {
 		t.Fatal(err)

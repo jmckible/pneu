@@ -70,7 +70,7 @@ func draftForm(t *testing.T, s *Server, n int) url.Values {
 // accepted; a request that goes away while waiting for the account lock
 // is ErrBusy, recorded rejected, and gmi never ran.
 func TestSendOutlivesItsRequest(t *testing.T) {
-	serial(t) // sets the environment its gmi child reads
+	// Serial: sets the environment its gmi child reads.
 	fake, err := filepath.Abs("../../testdata/fakegmi/gmi")
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +167,7 @@ func TestSendOutlivesItsRequest(t *testing.T) {
 // POST /send's answers on the phone, every row of section 3's table: JSON
 // only on the phone listener and only with Accept application/json.
 func TestPhoneSendJSON(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	n := 0
@@ -383,6 +384,7 @@ func TestPhoneSendJSON(t *testing.T) {
 // The desk's words for a duplicate, in the server's zone: "at" the same
 // day, "yesterday at" past midnight. The refused id stays the page's.
 func TestSendDuplicateWords(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	at := func(day, hour, minute int) func() time.Time {
 		return func() time.Time { return time.Date(2026, 12, day, hour, minute, 0, 0, time.Local) }
@@ -417,6 +419,7 @@ func TestSendDuplicateWords(t *testing.T) {
 // listener: it never sends and never loads the outbox, and an id it
 // closes is refused to a POST that comes after it.
 func TestPhoneSettle(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	n := 0
@@ -602,6 +605,7 @@ func TestPhoneSettle(t *testing.T) {
 // on to its end: recorded accepted, its files dropped, the view bumped.
 // The desk waits, as it always has.
 func TestPhoneSendApart(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	handled := make(chan struct{})
 	h := fx.s.PhoneHandler(pairedPhone())
@@ -681,6 +685,7 @@ func TestPhoneSendApart(t *testing.T) {
 // the log closes and sends.lock goes. One past the wait finds the log
 // closed: its reservation stands, unknown.
 func TestSendsStop(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	sent := draftForm(t, fx.s, 1)
@@ -738,6 +743,7 @@ func TestSendsStop(t *testing.T) {
 // A send that outlasts CloseSends' wait finds the log closed: its result
 // isn't written, and its reservation reads unknown.
 func TestSendsStopPastWait(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	v := draftForm(t, fx.s, 1)
@@ -766,6 +772,7 @@ func TestSendsStopPastWait(t *testing.T) {
 // page settles. Before the rename and after it (the directory's sync). The
 // desk's answer is as before.
 func TestPhoneSendUnrecorded(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	gone := `[{"id":"` + strings.Repeat("0b", 32) + `","name":"gone.txt","type":"text/plain","size":3,"inline":false}]`
@@ -812,6 +819,7 @@ func TestPhoneSendUnrecorded(t *testing.T) {
 // send and every settle that would close an id, with words that say so,
 // and answers a repeat from its record.
 func TestPhoneSendUnsure(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	sent := draftForm(t, fx.s, 1)
@@ -846,6 +854,7 @@ func mustRecord(t *testing.T, s *Server, v url.Values) sendRecord {
 // The compose forms are pages on the phone (section 7): a session's GET
 // gets them under phone-compose, a Home Screen launch reaches them.
 func TestPhoneComposePages(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	for _, target := range []string{"/compose?account=personal", "/reply/personal/" + url.PathEscape(cabin3), "/reply/personal/" + url.PathEscape(cabin3) + "?all=1"} {
@@ -909,6 +918,7 @@ func card(t *testing.T, target, body string) {
 // the thumbnail an image load only (section 7): to any other destination,
 // to a HEAD and to a launch, refused.
 func TestPhoneOutboxThumbnail(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	w := doPhone(h, "POST", "/outbox/"+draftHex+"?name=shot.png", string(pngFile), withPhoneCookie(phoneToken), header("Content-Type", "image/png"))
@@ -963,6 +973,7 @@ func trickle(body string, pieces int, gap time.Duration) io.Reader {
 // whose gmi then takes longer still, is answered. Another route keeps the
 // listener's limits.
 func TestPhoneLongRouteDeadlines(t *testing.T) {
+	t.Parallel()
 	const limit = 300 * time.Millisecond
 	for _, h2 := range []bool{false, true} {
 		fx := newTagFixture(t)
@@ -1052,7 +1063,7 @@ func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
 // listener's changes nothing; an upload's deadlines wait for a valid draft
 // id. A controller that refuses says which, in a fixed category.
 func TestPhoneDeadlines(t *testing.T) {
-	serial(t) // reads back the process's log
+	// Serial: reads back the process's log.
 	var long []string
 	for i := range Routes {
 		rt := &Routes[i]
@@ -1132,6 +1143,7 @@ func TestPhoneDeadlines(t *testing.T) {
 // drained under the listener's own read limit, not the route's Wait. The
 // body takes ten times that limit; the connection closes long before.
 func TestPhoneDeadlinesAfterAdmission(t *testing.T) {
+	t.Parallel()
 	const limit = 300 * time.Millisecond
 	fx := newTagFixture(t)
 	ts := httptest.NewUnstartedServer(fx.s.PhoneHandler(pairedPhone()))
@@ -1183,6 +1195,7 @@ func TestPhoneDeadlinesAfterAdmission(t *testing.T) {
 // Origin, exactly the listener's, on every phone POST: missing, foreign
 // and null are refused before the phone is looked up.
 func TestPhonePostOrigin(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	f := pairedPhone()
 	h := fx.s.PhoneHandler(f)
@@ -1215,6 +1228,7 @@ func TestPhonePostOrigin(t *testing.T) {
 // The session on every phone route but the Pairing ones: a same-origin
 // request without it, not a navigation, is refused.
 func TestPhoneSessionRoutes(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
 	n := 0
@@ -1238,6 +1252,7 @@ func TestPhoneSessionRoutes(t *testing.T) {
 // a client daemon's Admit runs on every upstream answer, refuses a phone's
 // JSON answer to POST /send; the phone's takes it.
 func TestFormRouteJSON(t *testing.T) {
+	t.Parallel()
 	fx := newTagFixture(t)
 	w := phoneSend(fx.s.PhoneHandler(pairedPhone()), "/send", draftForm(t, fx.s, 1))
 	if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" {

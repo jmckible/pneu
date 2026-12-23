@@ -47,6 +47,7 @@ func doPeer(h http.Handler, method, target, body string, mod func(*http.Request)
 }
 
 func TestPeerHandler(t *testing.T) {
+	t.Parallel()
 	f := newTagFixture(t)
 	s := f.s
 	g := newGuard()
@@ -149,6 +150,7 @@ func TestPeerHandler(t *testing.T) {
 // The peer mux is the table: Local routes absent unless Upstream, PeerOnly
 // routes only there.
 func TestPeerRoutes(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	loop, peer := s.serveRoutes(), s.peerRoutes()
 	for _, rt := range Routes {
