@@ -84,6 +84,10 @@ type eventOut struct {
 	// why one was refused.
 	callback chan url.Values
 	cbErr    error
+	// urlBegan: lieer's consent URL has begun to go out. early: the
+	// callback line had come before that; set before callback delivers it.
+	urlBegan atomic.Bool
+	early    bool
 }
 
 func (o *eventOut) ctx() context.Context { return o.c }
@@ -97,6 +101,9 @@ func (o *eventOut) emit(e remote.Event) error {
 		return errors.New("the client is gone")
 	}
 	if o.n >= remote.MaxEvents-1 && e.Kind != remote.Result && e.Kind != remote.Error {
+		if e.Kind == remote.Consent {
+			return errors.New("no room left for the consent URL") // nil would say it went
+		}
 		return nil // keep room for the last word
 	}
 	o.n++
@@ -132,9 +139,11 @@ func (o *eventOut) fail(err error) {
 
 // consent runs `gmi auth` with the consent URL sent as an event (never
 // opened here: consentOpen "print") and lieer's other lines as progress.
-// The client's callback, when it comes after the URL, is replayed to
-// lieer. The wait's end, a client gone, or a callback refused interrupts
-// lieer's whole process group.
+// The client's callback is replayed to lieer once the URL's write has
+// succeeded. The client can answer before that write returns, so a callback
+// that comes during it waits for its outcome; one that came before it began
+// is refused. The wait's end, a client gone, or a callback refused
+// interrupts lieer's whole process group.
 func (o *eventOut) consent(gmiDir, nmConfig string, env []string, args ...string) error {
 	bin, err := exec.LookPath("gmi")
 	if err != nil {
@@ -145,13 +154,14 @@ func (o *eventOut) consent(gmiDir, nmConfig string, env []string, args ...string
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = gmiDir
 	cmd.Env = gmiEnvFor(nmConfig, env)
-	var sent atomic.Bool // the consent URL is going out: a callback may follow
+	wrote := make(chan error, 1) // the consent URL's write, its outcome
 	w := &consentOpener{
 		lines: func(l string) { o.emit(remote.Event{Kind: remote.Progress, Text: l}) },
 		open: func(u string) error {
-			// Before the write: the client can answer before it returns.
-			sent.Store(true)
-			return o.emit(remote.Event{Kind: remote.Consent, URL: u})
+			o.urlBegan.Store(true)
+			err := o.emit(remote.Event{Kind: remote.Consent, URL: u})
+			wrote <- err
+			return err
 		},
 	}
 	cmd.Stdout, cmd.Stderr = w, w
@@ -160,6 +170,8 @@ func (o *eventOut) consent(gmiDir, nmConfig string, env []string, args ...string
 		return err
 	}
 	var relayErr error
+	var sent, unsent bool
+	var answer url.Values // the callback, until it's replayed
 wait:
 	for {
 		select {
@@ -168,16 +180,26 @@ wait:
 		case <-ctx.Done():
 			err = g.stop()
 			break wait
-		case q := <-o.callback:
-			if !sent.Load() {
+		case werr := <-wrote:
+			if werr != nil {
+				unsent = true
+				cancel()
+				continue
+			}
+			sent = true
+		case answer = <-o.callback:
+			if o.early {
 				relayErr = errors.New("a callback came before the consent URL")
 				cancel()
 				continue
 			}
-			if rerr := replayCallback(ctx, q); rerr != nil {
+		}
+		if sent && answer != nil && ctx.Err() == nil {
+			if rerr := replayCallback(ctx, answer); rerr != nil {
 				relayErr = fmt.Errorf("passing Google's answer to lieer: %w", rerr)
 				cancel()
 			}
+			answer = nil
 		}
 	}
 	// The lock is the caller's until the whole group is gone.
@@ -197,7 +219,7 @@ wait:
 		return cbErr
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fmt.Errorf("consent wasn't given within %v", consentWait)
-	case o.c.Err() != nil:
+	case unsent || o.c.Err() != nil:
 		return errors.New("the client went away")
 	}
 	return err
@@ -454,6 +476,7 @@ func (o *eventOut) pushConsent(c *google.Consent) (url.Values, error) {
 // ends the command.
 func (o *eventOut) readCallback(in *bufio.Reader) {
 	line, err := remote.ReadLine(in, remote.MaxCallback+64)
+	o.early = !o.urlBegan.Load()
 	if err == nil {
 		var q url.Values
 		if q, err = remote.ParseCallbackLine(line); err == nil {

@@ -2078,7 +2078,9 @@ and reauth from the UI on a client.
   and `status` then need the end of input. `auth`'s stays open for at
   most one more line, the callback, read by token (exactly `callback`,
   then `ParseCallback` again on the server); the server takes it only once
-  it has sent the consent URL, and replays it as `GET /?<query rebuilt
+  it has sent the consent URL (one that comes while the URL's write is in
+  flight waits, and goes on only if the write succeeds; after a failed
+  write nothing does), and replays it as `GET /?<query rebuilt
   from the parsed keys>` to `127.0.0.1:8080` (where lieer's AF_INET
   wsgiref server listens) with Host `localhost:8080`, no proxy, no
   redirects, 10s. A line that isn't a callback, or one before the URL,
