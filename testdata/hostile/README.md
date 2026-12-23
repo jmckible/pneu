@@ -264,9 +264,13 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   the text and its destination the href's host; the highlight is in the app
   document, a layer exactly the frame's box that clips, its box over the
   link, hidden off the cursor message, gone on `stop`; the frame's document
-  untouched; re-validated while it shows, it hides within 250ms of the link
-  moving, being hidden or being removed, comes back on the next update, and
-  isn't re-validated off the cursor message; its 250ms timers, counted by
+  untouched; re-validated while it shows, it hides at the one 250ms timer
+  pending when the link moves, is hidden or is removed, comes back on the
+  next update, and isn't re-validated off the cursor message; the check
+  delivers the mark's `ResizeObserver` itself, once, before any of that: the
+  engine's own first delivery comes with a rendering step, which on a loaded
+  machine is after the link has moved, and redraws the mark where the link
+  now is; its 250ms timers, counted by
   wrapping the app realm's `setTimeout`/`clearTimeout`, run only while it
   shows: none off the cursor (after `sync()`, or by itself without one),
   none while hidden, none after a forced throw in re-validation, none

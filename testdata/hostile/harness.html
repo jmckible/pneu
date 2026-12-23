@@ -54,6 +54,46 @@ body { margin: 0; font: 13px monospace; }
   const FORBIDDEN = 'script, iframe, frame, frameset, object, embed, portal, form, input, button, ' +
     'textarea, select, link, noscript, template, isindex, marquee[onstart]';
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // What a check says must have happened is waited for, never slept for: a
+  // sleep is a bet on how late a loaded machine's page can be. A sleep
+  // before a check that something did NOT happen is that check's watch
+  // window, and stays. waitFor waits for ok(), a state, and says whether it
+  // came. The ceiling is real time in WebKit; Chromium's virtual clock may
+  // step a minute in one sleep, so it is a number of looks as well.
+  const CEILING_MS = 10000;
+  const waitFor = async (ok) => {
+    const end = performance.now() + CEILING_MS;
+    for (let looks = 0; !ok(); looks++) {
+      if (looks >= 20 && performance.now() > end) return false;
+      await sleep(50);
+    }
+    return true;
+  };
+  // until is waitFor failing the check by name. ms is for Chromium, slept
+  // through first there: its virtual clock stands while a page has work to
+  // do, so there a sleep is no bet, and each look is one more timer for
+  // the clock to step a minute at, past what a page allows for (the
+  // phone's Undo, 10 seconds).
+  const until = async (fails, what, ok, ms) => {
+    if (ms && engine !== 'webkit') await sleep(ms);
+    const came = await waitFor(ok);
+    if (!came) fails.push('no ' + what + ' within ' + CEILING_MS / 1000 + 's');
+    return came;
+  };
+  // watch is until, then ms more: the watch window of a check that nothing
+  // else happens. In Chromium the state may come inside it.
+  const watch = async (fails, what, ok, ms) => {
+    if (engine !== 'webkit') {
+      await sleep(ms);
+      if (ok()) return true;
+    }
+    const came = await until(fails, what, ok);
+    await sleep(ms);
+    return came;
+  };
+  // loads is whether f fires its load, asked for before it is attached.
+  const loads = (f) => Promise.race([new Promise((r) => f.addEventListener('load', () => r(true), { once: true })), sleep(CEILING_MS).then(() => false)]);
+  const NO_LOAD = 'no load within ' + CEILING_MS / 1000 + 's';
   // A remote host that is https, not an IP literal and not localhost, so
   // nothing but the frame's own policy refuses it: run.sh serves one and
   // maps remote.test to it (--host-resolver-rules). The same server under
@@ -1122,19 +1162,38 @@ body { margin: 0; font: 13px monospace; }
       if (!name || name.textContent !== 'Log in to paypal.com') fails.push('name ' + (name && name.textContent));
       if (!dest || dest.textContent !== 'https://login.evil.example') fails.push('destination ' + (dest && dest.textContent));
       const holder = article.querySelector('.body');
-      // The app realm's 250ms timers (the mark's re-validation), counted.
+      // The app realm's 250ms timers (the mark's re-validation), counted:
+      // pending, and ticks, those that have run to their end.
+      let ticks = 0;
       const pending = new Map(), realSet = W.setTimeout, realClear = W.clearTimeout;
       W.setTimeout = function (f, ms, ...rest) {
-        const id = realSet.call(W, function () { pending.delete(id); return f.apply(this, arguments); }, ms, ...rest);
+        const id = realSet.call(W, function () { pending.delete(id); try { return f.apply(this, arguments); } finally { if (ms === 250) ticks++; } }, ms, ...rest);
         if (ms === 250) pending.set(id, true);
         return id;
       };
       W.clearTimeout = function (id) { pending.delete(id); return realClear.call(W, id); };
-      const m = A.mark(holder, frame, g.action.guess.anchor, g.action.guess);
+      // The mark's ResizeObserver is the harness's to deliver. Its first
+      // delivery comes with the next rendering step, which on a loaded
+      // machine is after the link below has moved: the mark is then redrawn
+      // over the link where it now is, rightly, and never hides. And a
+      // delivery hides the mark of a removed link before its timer does.
+      // So it is delivered here, once, and what hides the mark below is
+      // the timer alone.
+      const RealRO = W.ResizeObserver, observers = [];
+      W.ResizeObserver = function (cb) {
+        const ro = { cb, seen: [], observe(el) { this.seen.push(el); }, unobserve() {}, disconnect() { this.seen.length = 0; } };
+        observers.push(ro);
+        return ro;
+      };
+      let m;
+      try { m = A.mark(holder, frame, g.action.guess.anchor, g.action.guess); } finally { W.ResizeObserver = RealRO; }
+      if (observers.length !== 1 || observers[0].seen.length !== 1 || observers[0].seen[0] !== frame) fails.push('the mark does not watch its frame\'s size: ' + observers.length + ' observers');
       if (pending.size) fails.push('a timer runs for a mark off the cursor message');
       article.classList.add('selected');
       m.sync();
       if (pending.size !== 1 || !m.timing()) fails.push('no re-validation timer on the cursor message: ' + pending.size);
+      for (const ro of observers) ro.cb([], ro);
+      if (pending.size !== 1) fails.push('a resize of the frame left ' + pending.size + ' timers');
       await frames(1);
       if (m.el.ownerDocument !== D || !holder.contains(m.el)) fails.push('the mark is not in the app document');
       const fr = frame.getBoundingClientRect();
@@ -1151,12 +1210,23 @@ body { margin: 0; font: 13px monospace; }
       // shows, it hides when the link moves with nothing to follow, stops
       // showing, or goes; the next update (a resize) shows it again.
       const link = g.action.guess.anchor;
+      // The timer set before a change, run to its end after it: one tick
+      // from here, and no second timer beside it.
+      const revalidated = async (how) => {
+        const from = ticks;
+        if (pending.size !== 1) fails.push(how + ': ' + pending.size + ' timers to re-validate');
+        if (await until(fails, 're-validation (' + how + ')', () => ticks > from, 400) && ticks !== from + 1) fails.push(how + ': re-validated ' + (ticks - from) + ' times at once');
+      };
+      // A link that stands keeps its mark, and the timer goes on.
+      const stood = ticks;
+      await until(fails, 're-validation (standing)', () => ticks > stood, 400);
+      if (m.el.hidden || pending.size !== 1 || !m.timing()) fails.push('re-validated, a link that stands is ' + (m.el.hidden ? 'hidden' : 'shown') + ' with ' + pending.size + ' timers');
       for (const [how, change, undo] of [
         ['moved', () => { link.style.marginLeft = '40px'; }, () => { link.style.marginLeft = ''; }],
         ['hidden', () => { link.style.visibility = 'hidden'; }, () => { link.style.visibility = ''; }],
       ]) {
         change();
-        await sleep(400);
+        await revalidated(how);
         if (!m.el.hidden) fails.push('the mark stayed on a ' + how + ' link');
         undo();
         m.update();
@@ -1164,6 +1234,8 @@ body { margin: 0; font: 13px monospace; }
       }
       // A hidden mark schedules nothing.
       link.style.marginLeft = '40px';
+      await revalidated('hidden');
+      if (!m.el.hidden) fails.push('the mark stayed on a moved link');
       await sleep(400);
       if (pending.size || m.timing()) fails.push('a hidden mark kept its timer');
       link.style.marginLeft = '';
@@ -1180,20 +1252,20 @@ body { margin: 0; font: 13px monospace; }
       if (m.el.hidden || pending.size !== 1) fails.push('sync did not re-validate and restart on the cursor: ' + pending.size);
       // Off the cursor with no sync, the timer stops by itself.
       article.classList.remove('selected');
-      await sleep(400);
+      await watch(fails, 'last tick off the cursor', () => !pending.size, 400);
       if (pending.size || m.timing()) fails.push('the timer kept running off the cursor without a sync');
       article.classList.add('selected');
       m.sync();
       // A throw while re-validating hides it and schedules nothing more.
       const realCS = W.getComputedStyle;
       W.getComputedStyle = function (el) { if (el && el.ownerDocument !== D) throw new Error('forced'); return realCS.apply(W, arguments); };
-      await sleep(400);
+      await revalidated('a throw');
       W.getComputedStyle = realCS;
       if (!m.el.hidden || pending.size || m.timing()) fails.push('a throw in re-validation left it ' + (m.el.hidden ? 'hidden' : 'shown') + ' with ' + pending.size + ' timers');
       m.update();
       if (m.el.hidden || pending.size !== 1) fails.push('the mark did not come back after the throw');
       link.remove();
-      await sleep(400);
+      await revalidated('removed');
       if (!m.el.hidden) fails.push('the mark stayed on a removed link');
       frame.contentDocument.body.appendChild(link);
       m.update();
@@ -1201,6 +1273,7 @@ body { margin: 0; font: 13px monospace; }
       if (W.getComputedStyle(m.el).display !== 'none') fails.push('the mark shows off the cursor message');
       m.stop();
       if (pending.size) fails.push('a timer outlived stop');
+      if (observers.some((ro) => ro.seen.length)) fails.push('the mark still watches its frame after stop');
       W.setTimeout = realSet;
       W.clearTimeout = realClear;
       if (holder.querySelector('.cta-mark')) fails.push('the mark stayed after stop');
