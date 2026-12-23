@@ -837,8 +837,9 @@ func TestAttnPreviewAdmission(t *testing.T) {
 	for range attnPreviews {
 		s.attnSlots <- struct{}{}
 	}
-	if w := do(s, "GET", "/attention/personal/"+url.PathEscape("nobody@nowhere.example"), short(150*time.Millisecond)); w.Code != 503 {
-		t.Errorf("no slot: %d %s, want busy before any lookup", w.Code, w.Body)
+	start := time.Now()
+	if w := do(s, "GET", "/attention/personal/"+url.PathEscape("nobody@nowhere.example"), short(150*time.Millisecond)); w.Code != 503 || time.Since(start) < 150*time.Millisecond {
+		t.Errorf("no slot: %d %s after %v, want busy at its deadline, before any lookup", w.Code, w.Body, time.Since(start))
 	}
 	if len(s.attnQueue) != 0 {
 		t.Errorf("the queue kept %d places", len(s.attnQueue))
@@ -847,8 +848,10 @@ func TestAttnPreviewAdmission(t *testing.T) {
 	for range attnQueued {
 		s.attnQueue <- struct{}{}
 	}
-	start := time.Now()
-	if w := do(s, "GET", "/attention/personal/"+url.PathEscape("u1@x"), short(10*time.Second)); w.Code != 503 || time.Since(start) > time.Second {
+	// One that waited for a place or a slot, none of which comes free, would
+	// have been here until its deadline.
+	start = time.Now()
+	if w := do(s, "GET", "/attention/personal/"+url.PathEscape("u1@x"), withCookie); w.Code != 503 || time.Since(start) >= unsubPreviewWait {
 		t.Errorf("queue full: %d after %v", w.Code, time.Since(start))
 	}
 	for range attnQueued {

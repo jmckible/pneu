@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -344,8 +345,26 @@ func TestUnsubscribeOneClickPort(t *testing.T) {
 	}
 }
 
+// waitsIn reports whether a goroutine is blocked in a select of the
+// server's method fn itself.
+func waitsIn(fn string) bool {
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	for ; n == len(buf); n = runtime.Stack(buf, true) {
+		buf = make([]byte, 2*len(buf))
+	}
+	for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+		head, frames, _ := strings.Cut(g, "\n")
+		top, _, _ := strings.Cut(frames, "\n")
+		if strings.Contains(head, "[select") && strings.Contains(top, ".(*Server)."+fn+"(") {
+			return true
+		}
+	}
+	return false
+}
+
 // Previews run at most unsubPreviews at once; one whose request ends
-// before it gets a slot answers busy.
+// while it waits for a slot answers busy.
 func TestUnsubscribePreviewBusy(t *testing.T) {
 	t.Parallel()
 	f := newUnsubFixture(t)
@@ -355,11 +374,33 @@ func TestUnsubscribePreviewBusy(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	f.s.onUnsubSlot = cancel // the request ends at the wait, its mail read
-	w := do(f.s, "GET", "/unsubscribe/personal/"+url.PathEscape("busy1@news.example"), func(r *http.Request) {
-		*r = *r.WithContext(ctx)
-		withCookie(r)
-	})
+	read := make(chan struct{})
+	f.s.onUnsubSlot = func() { close(read) }
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- do(f.s, "GET", "/unsubscribe/personal/"+url.PathEscape("busy1@news.example"), func(r *http.Request) {
+			*r = *r.WithContext(ctx)
+			withCookie(r)
+		})
+	}()
+	select {
+	case <-read:
+	case w := <-answered:
+		t.Fatalf("answered before it went for a slot: %d %s", w.Code, w.Body)
+	}
+	wait(t, "the preview to wait for a slot", func() bool { return waitsIn("unsubPreview") })
+	select {
+	case w := <-answered:
+		t.Fatalf("answered with no slot free and its request there: %d %s", w.Code, w.Body)
+	default:
+	}
+	cancel()
+	var w *httptest.ResponseRecorder
+	select {
+	case w = <-answered:
+	case <-time.After(unsubPreviewWait / 2): // its own deadline would answer busy too
+		t.Fatal("the preview outlasted its request")
+	}
 	var p previewJSON
 	json.Unmarshal(w.Body.Bytes(), &p)
 	if w.Code != http.StatusServiceUnavailable || p.Method != "none" || p.Reason != "busy" {
