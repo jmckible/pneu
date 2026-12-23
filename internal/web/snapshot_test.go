@@ -26,6 +26,7 @@ import (
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/teststand"
 )
 
 // writeScript writes an executable. No child is forked while it is open for
@@ -1119,7 +1120,7 @@ func holdNotmuch(t *testing.T, s *Server, hold string) (held string, open func()
 	open = func() { os.WriteFile(release, nil, 0o600) }
 	t.Cleanup(open)
 	return held, open, notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
-if `+hold+`; then touch '`+held+`'; while [ -e '`+held+`' ] && [ ! -e '`+release+`' ]; do sleep 0.02; done; fi
+if `+hold+`; then touch '`+held+`'; `+teststand.Loop("[ -e '"+held+"' ] && [ ! -e '"+release+"' ]")+`; fi
 exec '`+real+`' "$@"
 `, s)
 }
@@ -1347,7 +1348,7 @@ printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
 if [ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '`+personal.NotmuchConfig+`' ] && mv "$D/arm" "$D/held" 2>/dev/null; then
   out=$('`+real+`' "$@") || exit 1
   touch "$D/read"
-  while [ -e "$D/held" ]; do sleep 0.02; done
+  `+teststand.Loop(`[ -e "$D/held" ]`)+`
   printf '%s\n' "$out"
   exit 0
 fi

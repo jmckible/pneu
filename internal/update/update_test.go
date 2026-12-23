@@ -22,6 +22,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/control"
+	"github.com/jmckible/pneu/internal/teststand"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -1413,14 +1414,18 @@ func TestCheckoutReading(t *testing.T) {
 func TestFetchHelperDoesNotHoldLock(t *testing.T) {
 	r := newRig(t)
 	target := r.commit("second")
-	release := filepath.Join(t.TempDir(), "release")
-	t.Cleanup(func() { os.WriteFile(release, nil, 0o644) })
+	// The helper lives while held is there, and never past the test
+	// (teststand): one that waited for a file to appear used to miss it
+	// between its writing and the directory's removal, and spin for good.
+	held := filepath.Join(t.TempDir(), "held")
+	os.WriteFile(held, nil, 0o644)
+	t.Cleanup(func() { os.Remove(held) })
 	wrapper := filepath.Join(r.scripts, "git")
 	real, _ := exec.LookPath("git")
 	os.WriteFile(wrapper, []byte(`#!/bin/bash
 for a in "$@"; do
 	if [ "$a" = fetch ]; then
-		( while [ ! -e "`+release+`" ]; do sleep 0.05; done ) </dev/null >/dev/null 2>&1 &
+		( `+teststand.While(held)+` ) </dev/null >/dev/null 2>&1 &
 		break
 	fi
 done

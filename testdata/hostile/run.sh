@@ -164,6 +164,11 @@ if [[ -n ${PNEU_HOSTILE_NS:-} ]]; then
       private+=("$(realpath -m "$d")")
     fi
   done
+  # /dev/shm is this run's own as well: broadwayd leaves its segments
+  # there (bdw-*, 3 MB a window) when it is stopped, and a night of runs
+  # left 12 GB of them, which filled the machine's swap. A tmpfs mounted
+  # here goes with the namespace.
+  mount -t tmpfs tmpfs /dev/shm
   printf 'nameserver 127.0.0.1\n' >"$tmp/resolv.conf"
   # resolv.conf, as the resolver will find it: bound over where it is, or
   # (resolved's stub, hidden by the tmpfs above) written inside one of

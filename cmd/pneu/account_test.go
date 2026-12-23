@@ -18,6 +18,7 @@ import (
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/testmail"
 	"github.com/jmckible/pneu/internal/testmail/testport"
+	"github.com/jmckible/pneu/internal/teststand"
 )
 
 // sandbox gives the test a fresh HOME with stubgmi on PATH as gmi, so
@@ -244,7 +245,7 @@ func TestAccountAuthDoesNotWaitForBrowser(t *testing.T) {
 	gate := t.TempDir()
 	opened, held := filepath.Join(gate, "opened"), filepath.Join(gate, "held")
 	os.WriteFile(held, nil, 0o644)
-	os.WriteFile(browser, []byte("#!/bin/sh\nrehearse grant \"$1\" >/dev/null 2>&1 &\n: > '"+opened+"'\nwhile [ -e '"+held+"' ]; do sleep 0.1; done\n"), 0o755)
+	os.WriteFile(browser, []byte("#!/bin/sh\nrehearse grant \"$1\" >/dev/null 2>&1 &\n: > '"+opened+"'\n"+teststand.While(held)+"\n"), 0o755)
 	t.Cleanup(func() { os.Remove(held) })
 	t.Setenv("BROWSER", browser)
 	t.Setenv("STUBGMI_AUTH", "browser")

@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/teststand"
 )
 
 const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -410,7 +412,7 @@ func TestTagDefaultDeadline(t *testing.T) {
 	dir := t.TempDir()
 	opened := filepath.Join(dir, "opened")
 	a.Binary = filepath.Join(dir, "notmuch")
-	if err := os.WriteFile(a.Binary, []byte("#!/bin/sh\nwhile [ ! -e '"+opened+"' ]; do sleep 0.02; done\n"), 0o755); err != nil {
+	if err := os.WriteFile(a.Binary, []byte("#!/bin/sh\n"+teststand.Until(opened)+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// Opened only for a write that nothing ended, so the test does.

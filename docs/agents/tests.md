@@ -3,7 +3,8 @@
 Part of the working contract: AGENTS.md is the index and the rules that hold
 everywhere, and this file is its detail for every `_test.go`, the JS suites,
 `scripts/test` and the test helpers (`internal/testslot`, `testmem`,
-`testpark`, `cputest`, `testmail` and its `testport`, `testdata/fakegmi`).
+`testpark`, `teststand`, `cputest`, `testmail` and its `testport`,
+`testdata/fakegmi`).
 Read it whole before the first edit to a test. Its rules bind as AGENTS.md's do.
 
 The suite's contract is that `scripts/test` and `scripts/test --full` pass
@@ -11,6 +12,30 @@ every time: alone, while other worktrees run them too, and with every core
 busy. Several sessions share this machine, so a loaded run is the ordinary
 one.
 
+- A run leaves nothing behind: no process, and no file outside the
+  test's own directory (shared memory in /dev/shm included). A test that
+  passes and leaks fails no assertion, so `scripts/test` ends each run by
+  naming whatever still carries the run's mark (`PNEU_TEST_RUN`, in the
+  environment of all that go test and node started), failing the run and
+  stopping it. It can't see a child given an environment of its own, so
+  the rule is the test's to keep:
+  - a stand-in written as a shell script waits only through
+    `internal/teststand` (`Until`, `While`, `Idle`, `Loop`), whose waits
+    also end when the test's process is gone and after ten minutes. Never
+    a loop that waits for a file to appear: `t.Cleanup` doesn't run when
+    go test times a test out or it is killed, and when it does run, the
+    test's directory is removed right after it, before the loop looks.
+    545 such helpers of one test, each forking a sleep twenty times a
+    second, once took this machine to a load of 290 unnoticed;
+  - `stubgmi` ends itself after ten minutes whatever it was told;
+  - a browser run that needs a display server or shared memory has its
+    own in its namespaces (run.sh and `insideNamespace` mount a tmpfs on
+    /dev/shm: broadwayd leaves its segments behind);
+  - after proving a test by repetition (`-count`, `--repeat`, a loaded
+    run), count what is left (`pgrep -fc /tmp/Test`, `ls /dev/shm`): a
+    leak of one a run is hundreds by then. And when asked what is loading
+    the machine, count processes by where they came from; a list sorted
+    by CPU shows the few large ones and none of the many small.
 - A failure that a rerun makes go away is a fault in the test or in the
   code, and the work is to say which, by the test's name and the cause.
   Never a retry, a skip, a wider tolerance or a longer sleep. Keep the

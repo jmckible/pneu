@@ -4080,6 +4080,11 @@ func insideNamespace(t *testing.T) {
 			}
 		}
 	}
+	// /dev/shm too, as run.sh: broadwayd leaves its segments behind, and
+	// this one goes with the namespace.
+	if err := syscall.Mount("tmpfs", "/dev/shm", "tmpfs", 0, ""); err != nil {
+		t.Fatalf("a /dev/shm of its own: %v", err)
+	}
 	tmp := t.TempDir()
 	run := filepath.Join(tmp, "run")
 	home := filepath.Join(tmp, "home")

@@ -24,6 +24,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/remote"
+	"github.com/jmckible/pneu/internal/teststand"
 )
 
 // stdinRun runs `pneu account <verb> --stdin` on req and parses every
@@ -194,10 +195,10 @@ func TestAccountStdinClientGone(t *testing.T) {
 `+kin.join()+`
 echo $$ >> '`+pids+`'
 sh -c 'trap "" INT; echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; exec sleep 60' '`+kidFile+`' &
-while [ ! -s '`+kidFile+`' ]; do sleep 0.01; done
+`+teststand.Loop("[ ! -s '"+kidFile+"' ]")+`
 echo "Please visit this URL to authorize this application: https://accounts.google.com/o/oauth2/auth?state=abc"
 trap 'exit 1' INT
-while :; do sleep 0.05; done
+`+teststand.Idle()+`
 `), 0o755)
 	oldBeat, oldWait, oldGrace := heartbeat, consentWait, groupGrace
 	// The wait's own limit is far off, so only the client's going ends it.
@@ -319,7 +320,7 @@ func fakeConsentGmi(t *testing.T) (done string) {
 	done = filepath.Join(t.TempDir(), "done")
 	os.WriteFile(filepath.Join(bin, "gmi"), []byte(`#!/bin/sh
 echo "Please visit this URL to authorize this application: https://accounts.google.com/o/oauth2/auth?state=abc&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2F"
-while [ ! -e '`+done+`' ]; do sleep 0.02; done
+`+teststand.Until(done)+`
 `), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return done
@@ -796,7 +797,7 @@ func TestGroupOutlivedByDescendant(t *testing.T) {
 `+kin.join()+`
 sh -c 'trap "" INT; echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; exec sleep 60' '`+kidFile+`' &
 trap 'exit 1' INT
-while :; do sleep 0.05; done
+`+teststand.Idle()+`
 `), 0o755)
 	oldBeat, oldGrace := heartbeat, groupGrace
 	heartbeat, groupGrace = 50*time.Millisecond, 300*time.Millisecond

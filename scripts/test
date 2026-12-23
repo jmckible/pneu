@@ -78,11 +78,11 @@ fi
 # Building and vetting report on stderr or as events of their own.
 go_test() {
 	if [[ -z $slow ]]; then
-		go test "${flags[@]}" "${pkgs[@]}" >"$out/go" 2>&1
+		PNEU_TEST_RUN=$mark go test "${flags[@]}" "${pkgs[@]}" >"$out/go" 2>&1
 		return
 	fi
 	local status=0
-	go test -json "${flags[@]}" "${pkgs[@]}" >"$out/go.json" 2>"$out/go" || status=$?
+	PNEU_TEST_RUN=$mark go test -json "${flags[@]}" "${pkgs[@]}" >"$out/go.json" 2>"$out/go" || status=$?
 	jq -Rrj '. as $line | (fromjson? // {Output: ($line + "\n")}) | .Output // empty' "$out/go.json" >"$out/go.all"
 	jq -Rnrj '
 		[inputs | . as $line | (fromjson? // {Output: ($line + "\n")})] as $events
@@ -138,14 +138,42 @@ seeds() {
 		/^FAIL\t/ && seed != "" { print "shuffled: " $2 " -shuffle=" seed; seed = "" }' "$out/go"
 }
 
+# survivors fails a run that left a process behind: whatever still has
+# the run's mark in its environment once go test and node have ended (all
+# they started has it, but a child given an environment of its own, and
+# what ran in a pid namespace that has gone). A stand-in that outlives its
+# test fails no assertion and costs the machine from then on: 545 of one
+# test's, each forking a sleep twenty times a second, once went unseen for
+# a night. What is left is named, counted as a failure, and stopped, being
+# this run's by its mark.
+survivors() {
+	local pids=() p tries
+	for ((tries = 0; tries < 40; tries++)); do
+		mapfile -t pids < <(grep -lszx "PNEU_TEST_RUN=$mark" /proc/[0-9]*/environ | cut -d/ -f3)
+		((${#pids[@]})) || return 0
+		sleep 0.25
+	done
+	echo "left running:"
+	for p in "${pids[@]}"; do
+		[[ -r /proc/$p/cmdline ]] || continue
+		printf '  %s %s\n' "$p" "$(tr '\0' ' ' <"/proc/$p/cmdline" | cut -c1-200)"
+		echo "left running: $(tr '\0' ' ' <"/proc/$p/cmdline" | cut -c1-120)" >>"$out/failed"
+	done
+	kill "${pids[@]}" 2>/dev/null
+	sleep 1
+	kill -9 "${pids[@]}" 2>/dev/null
+	return 1
+}
+
 # suite runs the selection once: its report on stdout, the failing tests'
 # names in $out/failed. Its arguments are a command to run between the two
 # halves' reports.
 suite() {
 	local status=0 jspid= start
+	mark=$$.$SECONDS.$RANDOM
 	: >"$out/failed"
 	if [[ -n $js ]]; then
-		node --test --test-reporter=dot "${jsfiles[@]}" >"$out/js" 2>&1 &
+		PNEU_TEST_RUN=$mark node --test --test-reporter=dot "${jsfiles[@]}" >"$out/js" 2>&1 &
 		jspid=$!
 	fi
 	if [[ -n $go ]]; then
@@ -174,6 +202,7 @@ suite() {
 			js_failures >>"$out/failed"
 		fi
 	fi
+	survivors || status=1
 	return $status
 }
 

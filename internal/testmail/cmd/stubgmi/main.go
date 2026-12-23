@@ -92,7 +92,13 @@ var (
 	sigint      = make(chan struct{})
 )
 
+// lifetime is the longest a stub lives, whatever it was told to do (stall,
+// wait at a gate, wait for a consent): go test's own limit. A test that
+// died without stopping its stub would otherwise leave it for good.
+const lifetime = 10 * time.Minute
+
 func main() {
+	time.AfterFunc(lifetime, func() { os.Exit(3) })
 	logInvocation("start")
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT)
