@@ -243,13 +243,13 @@ func TestResetWriteFails(t *testing.T) {
 func TestResetPanics(t *testing.T) {
 	t.Run("before the write", func(t *testing.T) {
 		h := newHarness(t, nil)
-		h.start()
-		h.pairPhone("iphone", token)
-		h.s.inject = func(at string) {
+		h.s.inject = func(at string) { // before start: its loops read it
 			if at == "reset" {
 				panic("before the write")
 			}
 		}
+		h.start()
+		h.pairPhone("iphone", token)
 		err := h.s.Reset("iphone")
 		if !errors.Is(err, errInternal) || errors.Is(err, control.ErrOutcomeUnknown) {
 			t.Fatalf("%v", err)

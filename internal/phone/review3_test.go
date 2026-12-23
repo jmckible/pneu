@@ -9,12 +9,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/tailscale"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -107,8 +107,10 @@ func TestClockJump(t *testing.T) {
 
 // U1: a wake closes every connection admitted before it and ends every
 // pairing in progress, on disk too.
-func TestWoke(t *testing.T) {
-	h := newHarness(t, nil)
+func TestWoke(t *testing.T) { testmem.Bubble(t, testWoke) }
+
+func testWoke(t *testing.T) {
+	h := memHarness(t, nil)
 	h.start()
 	code, _ := NewCode()
 	snap := h.reload(func(f *File) error {
@@ -125,9 +127,10 @@ func TestWoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tc.Close()
-	h.waitConns(1)
+	h.waitRegistered(1)
+	conn, at := h.last(), time.Now()
 	h.s.Woke(3 * time.Hour)
-	waitGone(t, tc)
+	goneAt(t, tc, conn, at, "after a wake")
 	id := web.PhoneID{Name: "ipad", Node: otherNode, Pairing: snap.Lookup("ipad").Code}
 	if e := h.s.EnterCode(id, code); e.Outcome != web.PairEnded {
 		t.Fatalf("a pairing across a wake: %+v", e)
@@ -202,32 +205,32 @@ func TestUnreadableAtStart(t *testing.T) {
 // and Close gives up on it within the bound, keeping daemon.lock).
 func TestCloseBound(t *testing.T) {
 	t.Run("certificate request", func(t *testing.T) {
-		h := newHarness(t, nil)
-		var asked atomic.Int32
-		var cancelled atomic.Bool
-		h.api.SetCert(func(ctx context.Context, _ string, _ time.Duration) ([]byte, error) {
-			asked.Add(1)
-			<-ctx.Done()
-			cancelled.Store(true)
-			return nil, ctx.Err()
+		testmem.Bubble(t, func(t *testing.T) {
+			h := memHarness(t, nil)
+			var asked atomic.Int32
+			var cancelled atomic.Bool
+			h.api.SetCert(func(ctx context.Context, _ string, _ time.Duration) ([]byte, error) {
+				asked.Add(1)
+				<-ctx.Done()
+				cancelled.Store(true)
+				return nil, ctx.Err()
+			})
+			h.s.joinWait = hang // under the request's own limit, tailscale.CertTimeout
+			h.start()
+			waitFor(t, "the request", func() bool { return asked.Load() != 0 })
+			at := time.Now()
+			err := h.s.Close()
+			if d := time.Since(at); !cancelled.Load() || err != nil || d != 0 {
+				t.Fatalf("cancelled %v, Close after %v: %v", cancelled.Load(), d, err)
+			}
+			waitLockFree(t, h.store)
 		})
-		h.s.joinWait = hang // under the request's own limit, tailscale.CertTimeout
-		h.start()
-		for asked.Load() == 0 {
-			time.Sleep(5 * time.Millisecond)
-		}
-		// ErrCloseTimeout, had it waited the request out.
-		err := h.s.Close()
-		if !cancelled.Load() || err != nil {
-			t.Fatalf("cancelled %v, Close %v", cancelled.Load(), err)
-		}
-		waitLockFree(t, h.store)
 	})
 	t.Run("stalled confirm", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		testmem.Bubble(t, func(t *testing.T) {
 			h := memHarness(t, nil)
 			h.s.joinWait = 300 * time.Millisecond
-			h.s.sweep = time.Hour // a sweep blocked on the pairing file's lock would stop the bubble's clock
+			h.s.sweep = time.Hour // a sweep blocked on the pairing file's lock would stop the bubble's clock, as anything else that came to would: Bubble's watchdog ends that
 			h.start()
 			code, _ := NewCode()
 			snap := h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))

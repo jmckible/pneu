@@ -121,7 +121,8 @@ type Server struct {
 	// between whois and the handshake, beforeRegister between the
 	// handshake and registration, afterFetch after each certificate ask,
 	// afterClose before Close releases daemon.lock; inject at the named
-	// points (inside locked sections), where a test panics.
+	// points (inside locked sections, but for "close"), where a test panics
+	// or stalls.
 	afterLock, afterWhois, beforeRegister, afterFetch, afterClose func()
 	inject                                                        func(where string)
 	// tickets turns session tickets on: tests only, to show the ticket
@@ -673,6 +674,7 @@ func (s *Server) shutdown() error {
 // stalled holder of mu or pmu: shutdown bounds it, and only its true
 // lets daemon.lock go.
 func (s *Server) closeAll(deadline time.Time) bool {
+	s.at("close")
 	drop := s.beginClose()
 	close(s.stop)
 	for _, c := range drop {

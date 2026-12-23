@@ -21,6 +21,7 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/testpark"
 	"github.com/jmckible/pneu/internal/web"
 )
@@ -36,20 +37,18 @@ func restartOn(h *harness) *Server {
 	return s
 }
 
-// waitGone waits for the connection to be closed by the server.
+// waitGone waits for the connection to be closed by the server, which has
+// nothing to say on it first.
 func waitGone(t *testing.T, c net.Conn) {
 	t.Helper()
 	c.SetReadDeadline(time.Now().Add(hang))
-	for {
-		_, err := c.Read(make([]byte, 64))
-		if err == nil {
-			continue
-		}
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			t.Fatal("the socket is still open")
-		}
-		return
+	n, err := c.Read(make([]byte, 64))
+	var ne net.Error
+	switch {
+	case n != 0:
+		t.Fatalf("%d bytes on a connection that should have closed", n)
+	case errors.As(err, &ne) && ne.Timeout():
+		t.Fatal("the socket is still open")
 	}
 }
 
@@ -141,10 +140,14 @@ func TestLedgerUnread(t *testing.T) {
 
 // T2: a rename whose old connection's handler outlasts the wait isn't
 // acknowledged by a retry of the same generation while it still runs.
-func TestRenameRetryWaits(t *testing.T) {
+func TestRenameRetryWaits(t *testing.T) { testmem.Bubble(t, testRenameRetryWaits) }
+
+func testRenameRetryWaits(t *testing.T) {
 	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the handler for good
 	entered := make(chan struct{}, 1)
-	h := newHarness(t, func(s *Server) http.Handler {
+	h := memHarness(t, func(s *Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if _, ok := s.Identify(r); !ok {
 				http.Error(w, "no", 403)
@@ -169,16 +172,21 @@ func TestRenameRetryWaits(t *testing.T) {
 		f.Consent = &Consent{Domain: "other.tailnet-example.ts.net", At: time.Now().UTC().Truncate(time.Second)}
 		return nil
 	})
+	at := time.Now()
 	if err := h.s.Reload(snap.Generation, snap.Hash); err == nil {
 		t.Fatal("acknowledged with the old name's handler running")
 	}
 	if err := h.s.Reload(snap.Generation, snap.Hash); err == nil {
 		t.Fatal("the retry acknowledged with the old name's handler running")
 	}
-	close(release)
+	if d := time.Since(at); d != 2*h.s.closeWait {
+		t.Fatalf("two reloads gave up after %v, want twice %v", d, h.s.closeWait)
+	}
 	h.s.closeWait = hang
-	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
-		t.Fatalf("after the handler returned: %v", err)
+	at = time.Now()
+	let()
+	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil || !time.Now().Equal(at) {
+		t.Fatalf("%v after the handler returned: %v", time.Since(at), err)
 	}
 }
 
@@ -187,107 +195,133 @@ func TestRenameRetryWaits(t *testing.T) {
 // that wakes later writes nothing. Every Close caller waits for the same
 // completion.
 func TestCloseJoins(t *testing.T) {
-	t.Run("stalled writer", func(t *testing.T) {
-		release := make(chan struct{})
-		entered := make(chan struct{}, 1)
-		outcome := make(chan web.PairOutcome, 1)
-		h := newHarness(t, func(s *Server) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				id, ok := s.Identify(r)
-				if !ok {
-					http.Error(w, "no", 403)
-					return
-				}
-				entered <- struct{}{}
-				<-release
-				outcome <- s.EnterCode(id, "ZZZZ-ZZZZ").Outcome
-			})
-		})
-		h.s.joinWait = 300 * time.Millisecond
-		h.start()
-		code, _ := NewCode()
-		h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))
-		h.waitState(control.PhoneListening)
-		go func() {
-			if resp, err := h.client(false).Do(req("GET", "/", "")); err == nil {
-				resp.Body.Close()
+	t.Run("stalled writer", func(t *testing.T) { testmem.Bubble(t, testCloseStalledWriter) })
+	t.Run("joined", func(t *testing.T) { testmem.Bubble(t, testCloseJoined) })
+	t.Run("every caller waits", testCloseEveryCaller)
+}
+
+func testCloseStalledWriter(t *testing.T) {
+	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the handler for good
+	entered := make(chan struct{}, 1)
+	outcome := make(chan web.PairOutcome, 1)
+	h := memHarness(t, func(s *Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id, ok := s.Identify(r)
+			if !ok {
+				http.Error(w, "no", 403)
+				return
 			}
-		}()
-		<-entered
-		before, err := os.ReadFile(h.store.path(PairingFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.s.Close()
-		if running, err := h.store.DaemonRunning(); err != nil || !running {
-			t.Fatalf("daemon.lock released with a handler still running (%v %v)", running, err)
-		}
-		close(release)
-		if o := <-outcome; o != web.PairFailed {
-			t.Fatalf("a try after Close: %v", o)
-		}
-		after, _ := os.ReadFile(h.store.path(PairingFile))
-		if !bytes.Equal(before, after) {
-			t.Fatal("the pairing file was written after Close")
-		}
-	})
-	t.Run("joined", func(t *testing.T) {
-		release := make(chan struct{})
-		entered := make(chan struct{}, 1)
-		h := newHarness(t, func(s *Server) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				entered <- struct{}{}
-				<-release
-			})
+			entered <- struct{}{}
+			<-release
+			outcome <- s.EnterCode(id, "ZZZZ-ZZZZ").Outcome
 		})
-		h.s.joinWait = hang
-		h.start()
-		h.pairPhone("iphone", token)
-		h.waitState(control.PhoneListening)
-		go func() {
-			if resp, err := h.client(false).Do(req("GET", "/", "")); err == nil {
-				resp.Body.Close()
-			}
-		}()
-		<-entered
-		var heldAtEnd atomic.Bool
-		h.s.afterClose = func() {
-			running, _ := h.store.DaemonRunning()
-			heldAtEnd.Store(running)
-		}
-		closed := make(chan error, 1)
-		go func() { closed <- h.s.Close() }()
-		// Everything else is over, and the handler still runs.
-		testpark.Wait(t, closed, "sleep", "phone.(*Server).join(")
-		close(release)
-		if err := <-closed; err != nil {
-			t.Fatal(err)
-		}
-		if !heldAtEnd.Load() {
-			t.Fatal("daemon.lock free before the join ended")
-		}
-		waitLockFree(t, h.store)
 	})
-	t.Run("every caller waits", func(t *testing.T) {
-		h := newHarness(t, nil)
-		h.start()
-		gate := make(chan struct{})
-		inHook := make(chan struct{})
-		h.s.afterClose = func() {
-			close(inHook)
-			<-gate
+	h.s.joinWait = 300 * time.Millisecond
+	h.start()
+	code, _ := NewCode()
+	h.pairingPhone("iphone", code, time.Now().Add(CodeTTL))
+	h.waitState(control.PhoneListening)
+	go func() {
+		if resp, err := h.client(false).Do(req("GET", "/", "")); err == nil {
+			resp.Body.Close()
 		}
-		first := make(chan struct{})
-		go func() { h.s.Close(); close(first) }()
-		<-inHook
-		second := make(chan struct{})
-		go func() { h.s.Close(); close(second) }()
-		testpark.Wait(t, second, "sync.Mutex.Lock", "phone.(*Server).Close(")
-		close(gate)
-		<-first
-		<-second
-		waitLockFree(t, h.store)
+	}()
+	<-entered
+	before, err := os.ReadFile(h.store.path(PairingFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	if err := h.s.Close(); !errors.Is(err, ErrCloseTimeout) || time.Since(at) != h.s.joinWait {
+		t.Fatalf("Close after %v: %v", time.Since(at), err)
+	}
+	if running, err := h.store.DaemonRunning(); err != nil || !running {
+		t.Fatalf("daemon.lock released with a handler still running (%v %v)", running, err)
+	}
+	let()
+	if o := <-outcome; o != web.PairFailed {
+		t.Fatalf("a try after Close: %v", o)
+	}
+	after, _ := os.ReadFile(h.store.path(PairingFile))
+	if !bytes.Equal(before, after) {
+		t.Fatal("the pairing file was written after Close")
+	}
+}
+
+func testCloseJoined(t *testing.T) {
+	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the handler for good
+	entered := make(chan struct{}, 1)
+	h := memHarness(t, func(s *Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-release
+		})
 	})
+	h.s.joinWait = hang
+	h.start()
+	h.pairPhone("iphone", token)
+	h.waitState(control.PhoneListening)
+	go func() {
+		if resp, err := h.client(false).Do(req("GET", "/", "")); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-entered
+	var heldAtEnd atomic.Bool
+	h.s.afterClose = func() {
+		running, _ := h.store.DaemonRunning()
+		heldAtEnd.Store(running)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- h.s.Close() }()
+	// Everything else is over, and the handler still runs.
+	unanswered(t, closed, "with the handler still running")
+	at := time.Now()
+	let()
+	err := <-closed
+	if d := time.Since(at); err != nil || d > 5*time.Millisecond { // join looks every 5ms
+		t.Fatalf("Close %v after the handler returned: %v", d, err)
+	}
+	if !heldAtEnd.Load() {
+		t.Fatal("daemon.lock free before the join ended")
+	}
+	waitLockFree(t, h.store)
+}
+
+func testCloseEveryCaller(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	gate := make(chan struct{})
+	var hookOver atomic.Bool
+	let := sync.OnceFunc(func() { close(gate) })
+	defer let() // or a failure leaves every Close waiting
+	inHook := make(chan struct{})
+	h.s.afterClose = func() {
+		close(inHook)
+		<-gate
+		hookOver.Store(true)
+	}
+	first := make(chan struct{})
+	go func() { h.s.Close(); close(first) }()
+	<-inHook
+	second := make(chan bool, 1)
+	go func() { h.s.Close(); second <- hookOver.Load() }()
+	p := testpark.Wait(t, second, "sync.Mutex.Lock", "phone.(*Server).Close(")
+	// A control call refused meanwhile lets no one go.
+	if err := h.s.Reset("iphone"); !errors.Is(err, errClosing) {
+		t.Fatalf("a control call while closing: %v", err)
+	}
+	testpark.Still(t, p, second)
+	let()
+	<-first
+	if !<-second {
+		t.Fatal("the second Close returned before the first was over")
+	}
+	waitLockFree(t, h.store)
 }
 
 // T4: a panic inside a locked section, or before an admission hands its

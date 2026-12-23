@@ -13,12 +13,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/testmem"
-	"github.com/jmckible/pneu/internal/testpark"
 	"github.com/jmckible/pneu/internal/web"
 	"github.com/jmckible/pneu/internal/webpush"
 	"github.com/jmckible/pneu/internal/webpush/webpushtest"
@@ -422,8 +420,10 @@ func TestBuzzOutcomes(t *testing.T) {
 		{"503 twice", webpushtest.Failure{Status: 503, Times: 2}, OutAccepted, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h, fm, _ := buzzHarnessOn(t, testmem.New(), nil)
+			testmem.Bubble(t, func(t *testing.T) {
+				g := &gateSender{}
+				h, fm, _ := buzzHarnessOn(t, testmem.New(), g)
+				before := g.count()
 				fm.set("work", "m1@x", ada())
 				h.push.Fail(c.fail)
 				h.s.Arrived("work", []string{"m1@x"})
@@ -435,6 +435,14 @@ func TestBuzzOutcomes(t *testing.T) {
 				f := h.file(t)["iphone"]
 				if (f.Active != nil) != c.active || c.active && f.Active.Broken != c.broken {
 					t.Fatalf("subscription %+v", f.Active)
+				}
+				if c.fail.RetryAfter == "1" {
+					g.mu.Lock()
+					times := g.times[before:]
+					g.mu.Unlock()
+					if len(times) != 2 || times[1].Sub(times[0]) != time.Second {
+						t.Fatalf("sends at %v", times)
+					}
 				}
 			})
 		})
@@ -450,7 +458,7 @@ func TestBuzzCancelled(t *testing.T) {
 			h, fm, _ := buzzHarness(t, g)
 			fm.set("work", "m1@x", ada())
 			n := g.count()
-			h.push.Fail(webpushtest.Failure{Stall: true, Times: -1})
+			g.holding(true)
 			h.s.Arrived("work", []string{"m1@x"})
 			waitFor(t, "the send", func() bool { return g.count() == n+1 })
 			switch how {
@@ -467,8 +475,11 @@ func TestBuzzCancelled(t *testing.T) {
 				}
 			}
 			// Each joins what it cancelled before it returns.
-			if n := h.jobs(); n != 0 {
-				t.Fatalf("%d sends still registered", n)
+			if left := h.jobs(); left != 0 {
+				t.Fatalf("%d sends still registered", left)
+			}
+			if g.count() != n+1 {
+				t.Fatalf("%d sends", g.count()-n)
 			}
 			if es := h.buzzed(t); len(es) != 1 || es[0].Out == OutAccepted {
 				t.Fatalf("ledger %+v", es)
@@ -716,7 +727,7 @@ func TestSickFailingClock(t *testing.T) {
 // An account that recovers before its notification goes sends nothing:
 // the transition is checked at each transmission.
 func TestSickRecovered(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		h, _, _ := buzzHarnessOn(t, testmem.New(), nil)
 		from := len(h.push.Requests())
 		h.push.Fail(webpushtest.Failure{Status: 503, RetryAfter: "1", Times: 1})
@@ -890,62 +901,67 @@ func (h *notifyHarness) mailJob() *sendJob {
 func TestBuzzOffDuringBuild(t *testing.T) {
 	for _, how := range []string{"off", "replaced"} {
 		t.Run(how, func(t *testing.T) {
-			h, fm, _ := buzzHarness(t, nil)
-			fm.set("work", "m1@x", ada())
-			var next *webpushtest.Sub
-			if how == "replaced" {
-				h.s.nmu.Lock()
-				h.s.nsubs["iphone"].Last = time.Time{}
-				h.s.nmu.Unlock()
-				next = h.push.SubscribeUnder(t, h.key.PublicKey())
-			}
-			entered, release := fm.barrier()
-			from := len(h.push.Requests())
-			h.s.Arrived("work", []string{"m1@x"})
-			<-entered
-			j := h.mailJob()
-			done := make(chan int, 1)
-			switch how {
-			case "off":
-				go func() {
-					h.s.Unsubscribe(h.id)
-					done <- h.jobs()
-				}()
-			case "replaced":
-				if _, err := h.sub(next, false); err != nil {
-					t.Fatal(err)
+			testmem.Bubble(t, func(t *testing.T) {
+				h, fm, _ := buzzHarnessOn(t, testmem.New(), nil)
+				fm.set("work", "m1@x", ada())
+				var next *webpushtest.Sub
+				if how == "replaced" {
+					h.s.nmu.Lock()
+					h.s.nsubs["iphone"].Last = time.Time{}
+					h.s.nmu.Unlock()
+					next = h.push.SubscribeUnder(t, h.key.PublicKey())
 				}
-				var number string
-				waitFor(t, "the confirmation's push", func() bool {
-					for _, r := range h.push.Requests()[from:] {
-						if m := confirmRE.FindSubmatch(r.Plaintext); r.Status == 201 && m != nil {
-							number = string(m[1])
+				entered, release := fm.barrier()
+				let := sync.OnceFunc(func() { close(release) })
+				defer let() // or a failure leaves the build for good
+				from := len(h.push.Requests())
+				h.s.Arrived("work", []string{"m1@x"})
+				<-entered
+				j := h.mailJob()
+				done := make(chan int, 1)
+				switch how {
+				case "off":
+					go func() {
+						h.s.Unsubscribe(h.id)
+						done <- h.jobs()
+					}()
+				case "replaced":
+					if _, err := h.sub(next, false); err != nil {
+						t.Fatal(err)
+					}
+					var number string
+					waitFor(t, "the confirmation's push", func() bool {
+						for _, r := range h.push.Requests()[from:] {
+							if m := confirmRE.FindSubmatch(r.Plaintext); r.Status == 201 && m != nil {
+								number = string(m[1])
+							}
 						}
-					}
-					return number != ""
-				})
-				go func() {
-					confirmPending(h.s, "iphone", number)
-					n := 0
-					if h.mailJob() != nil {
-						n = 1
-					}
-					done <- n
-				}()
-			}
-			waitFor(t, "the send cancelled", func() bool { return j.ctx.Err() != nil })
-			testpark.Wait(t, done, "select", "phone.(*Server).joinJobs(")
-			close(release)
-			if n := <-done; n != 0 {
-				t.Fatalf("answered with %d sends still registered", n)
-			}
-			h.settled(t)
-			if sent := h.mailSent(from); len(sent) != 0 {
-				t.Fatalf("sent %+v", sent)
-			}
-			if es := h.buzzed(t); len(es) != 1 || es[0].Out != OutUnsent {
-				t.Fatalf("ledger %+v", es)
-			}
+						return number != ""
+					})
+					go func() {
+						confirmPending(h.s, "iphone", number)
+						n := 0
+						if h.mailJob() != nil {
+							n = 1
+						}
+						done <- n
+					}()
+				}
+				waitFor(t, "the send cancelled", func() bool { return j.ctx.Err() != nil })
+				unanswered(t, done, "with the notification still being built")
+				at := time.Now()
+				let()
+				if n := <-done; n != 0 || !time.Now().Equal(at) {
+					t.Fatalf("answered %v after the build ended, with %d sends still registered", time.Since(at), n)
+				}
+				h.settled(t)
+				if sent := h.mailSent(from); len(sent) != 0 {
+					t.Fatalf("sent %+v", sent)
+				}
+				if es := h.buzzed(t); len(es) != 1 || es[0].Out != OutUnsent {
+					t.Fatalf("ledger %+v", es)
+				}
+			})
 		})
 	}
 }

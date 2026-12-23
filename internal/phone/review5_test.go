@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jmckible/pneu/internal/peer"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // The peer listener's lease review, where the phone listener shares the
@@ -19,7 +21,7 @@ import (
 
 // leaseClock is a lease clock only the test moves; real time doesn't.
 // jump moves the wall clock alone (a suspend forward, a step backward);
-// awake moves both. Real timers still run on real time.
+// awake moves both. Timers run on real time, or a bubble's.
 type leaseClock struct {
 	base       time.Time
 	wall, mono atomic.Int64
@@ -163,8 +165,10 @@ func TestPhoneRenewalRunsFromAsking(t *testing.T) {
 
 // W3: the sweep closes lapsed connections in its scan, so none waits
 // behind a renewal whose whois has stalled.
-func TestPhoneSweepClosesLapsed(t *testing.T) {
-	h := newHarness(t, nil)
+func TestPhoneSweepClosesLapsed(t *testing.T) { testmem.Bubble(t, testPhoneSweepClosesLapsed) }
+
+func testPhoneSweepClosesLapsed(t *testing.T) {
+	h := memHarness(t, nil)
 	clk := newLeaseClock()
 	h.s.clock = clk.clock()
 	h.s.lease = 10 * time.Minute
@@ -175,13 +179,14 @@ func TestPhoneSweepClosesLapsed(t *testing.T) {
 	h.pairPhone("iphone", token)
 	h.waitState(control.PhoneListening)
 	var old []net.Conn
+	var watched []*testmem.Watched
 	for range 3 {
 		tc, err := h.dialTLS()
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tc.Close()
-		old = append(old, tc)
+		old, watched = append(old, tc), append(watched, h.last())
 	}
 	h.waitRegistered(3)
 	clk.awake(6 * time.Minute)
@@ -193,6 +198,8 @@ func TestPhoneSweepClosesLapsed(t *testing.T) {
 	h.waitRegistered(4)
 	clk.awake(5 * time.Minute) // the three lapsed; the fresh one due
 	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the renewal for good
 	var asked atomic.Int32
 	h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
 		asked.Add(1)
@@ -200,11 +207,12 @@ func TestPhoneSweepClosesLapsed(t *testing.T) {
 		return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
 	})
 	done := make(chan struct{})
+	at := time.Now()
 	go func() { h.s.sweepOnce(); close(done) }()
-	for _, tc := range old {
-		waitGone(t, tc) // behind a renewal that is still stalled
+	for i, tc := range old {
+		goneAt(t, tc, watched[i], at, "lapsed, behind a renewal still stalled")
 	}
-	close(release)
+	let()
 	<-done
 	if n := asked.Load(); n != 1 {
 		t.Fatalf("whois asked %d times; only the fresh lease was due", n)

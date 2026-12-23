@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
@@ -352,13 +351,14 @@ func TestNotifyTriesAndExpiry(t *testing.T) {
 // pneu phone remove: the reload deletes the phone's subscriptions, and
 // cancels and joins a send in flight, before it acknowledges.
 func TestNotifyRemoval(t *testing.T) {
-	h := newNotifyHarness(t)
+	g := &gateSender{}
+	h := gated(t, g, nil)
 	a := h.push.SubscribeUnder(t, h.key.PublicKey())
-	h.push.Fail(webpushtest.Failure{Stall: true, Times: 100})
+	g.holding(true)
 	if _, err := h.sub(a, true); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "a send in flight", func() bool { return len(h.push.Requests()) > 0 || len(h.push.Dials()) > 0 })
+	waitFor(t, "a send in flight", func() bool { return g.count() == 1 })
 	job := h.job()
 	if job == nil {
 		t.Fatal("no send in flight")
@@ -369,11 +369,14 @@ func TestNotifyRemoval(t *testing.T) {
 	default:
 		t.Fatal("the reload acknowledged with the send still running")
 	}
+	if n := g.count(); n != 1 {
+		t.Fatalf("%d sends", n)
+	}
 	if b, err := os.ReadFile(h.store.path(SubsFile)); err != nil || strings.Contains(string(b), "iphone") {
 		t.Fatalf("the removed phone's subscriptions are still on disk: %v\n%s", err, b)
 	}
 	// And a phone paired again (another session) starts with none.
-	h.push.ClearFailures()
+	g.holding(false)
 	h.pairPhone("iphone", tok)
 	if _, err := h.sub(a, true); err != nil {
 		t.Fatal(err)
@@ -712,17 +715,32 @@ type gateSender struct {
 	before func(n int)
 	// fail, if set and it returns an error for the n'th call, is that
 	// call's answer, and nothing is sent.
-	fail  func(n int) error
+	fail func(n int) error
+	// hold, while set, keeps every Send until its context is cancelled:
+	// with no limit of its own, so one that ends was cancelled.
+	hold  bool
 	times []time.Time
 	ttls  []time.Duration
+	ctxs  []context.Context
+}
+
+func (g *gateSender) holding(on bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hold = on
 }
 
 func (g *gateSender) Send(ctx context.Context, s webpush.Subscription, m webpush.Message) error {
 	g.mu.Lock()
 	g.times = append(g.times, time.Now())
 	g.ttls = append(g.ttls, m.TTL)
-	n, before, fail := len(g.times), g.before, g.fail
+	g.ctxs = append(g.ctxs, ctx)
+	n, before, fail, hold := len(g.times), g.before, g.fail, g.hold
 	g.mu.Unlock()
+	if hold {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if before != nil {
 		before(n)
 	}
@@ -893,52 +911,67 @@ func TestNotifyDailyCap(t *testing.T) {
 func TestNotifyRevocationJoins(t *testing.T) {
 	for _, test := range []bool{false, true} {
 		t.Run(map[bool]string{false: "confirmation", true: "test"}[test], func(t *testing.T) {
-			release := make(chan struct{})
-			g := &gateSender{}
-			h := gated(t, g, func(h *harness) { h.s.closeWait = 100 * time.Millisecond })
-			a := h.push.SubscribeUnder(t, h.key.PublicKey())
-			first := 1
-			if test {
-				h.confirmed(t, a)
-				first = 2
-			}
-			// A send that outlives its cancellation.
-			g.mu.Lock()
-			g.before = func(n int) {
-				if n == first {
-					<-release
+			testmem.Bubble(t, func(t *testing.T) {
+				release := make(chan struct{})
+				let := sync.OnceFunc(func() { close(release) })
+				g := &gateSender{}
+				h := gatedOn(t, testmem.New(), g, func(h *harness) { h.s.closeWait = 100 * time.Millisecond })
+				defer let() // before the harness's cleanup, which waits for the send
+				a := h.push.SubscribeUnder(t, h.key.PublicKey())
+				first := 1
+				if test {
+					h.confirmed(t, a)
+					first = 2
 				}
-			}
-			g.mu.Unlock()
-			tested := make(chan error, 1)
-			if test {
-				go func() { tested <- h.s.NotifyTest("iphone") }()
-			} else if _, err := h.sub(a, true); err != nil {
-				t.Fatal(err)
-			}
-			waitFor(t, "the send", func() bool { return g.count() == first })
-			snap := h.update(func(f *File) error { f.Phones = nil; return nil })
-			for i := range 2 {
-				if err := h.s.Reload(snap.Generation, snap.Hash); err == nil {
-					t.Fatalf("reload %d acknowledged with the send running", i)
+				// A send that outlives its cancellation.
+				g.mu.Lock()
+				g.before = func(n int) {
+					if n == first {
+						<-release
+					}
 				}
-			}
-			h.s.closeWait = hang
-			close(release)
-			if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
-				t.Fatal(err)
-			}
-			if n := h.jobs(); n != 0 {
-				t.Fatalf("%d sends after the ack", n)
-			}
-			if test {
-				if err := <-tested; err == nil {
-					t.Fatal("the test send succeeded past its removal")
+				g.mu.Unlock()
+				tested := make(chan error, 1)
+				if test {
+					go func() { tested <- h.s.NotifyTest("iphone") }()
+				} else if _, err := h.sub(a, true); err != nil {
+					t.Fatal(err)
 				}
-			}
-			if g.count() != first {
-				t.Fatalf("%d sends", g.count())
-			}
+				waitFor(t, "the send", func() bool { return g.count() == first })
+				snap := h.update(func(f *File) error { f.Phones = nil; return nil })
+				g.mu.Lock()
+				ctx := g.ctxs[first-1]
+				g.mu.Unlock()
+				if ctx.Err() != nil {
+					t.Fatal("cancelled before the removal")
+				}
+				for i := range 2 {
+					at := time.Now()
+					if err := h.s.Reload(snap.Generation, snap.Hash); err == nil || time.Since(at) != h.s.closeWait {
+						t.Fatalf("reload %d answered %v after %v, with the send running", i, err, time.Since(at))
+					}
+					if ctx.Err() == nil {
+						t.Fatalf("reload %d left the send uncancelled", i)
+					}
+				}
+				h.s.closeWait = hang
+				at := time.Now()
+				let()
+				if err := h.s.Reload(snap.Generation, snap.Hash); err != nil || !time.Now().Equal(at) {
+					t.Fatalf("%v after the send ended: %v", time.Since(at), err)
+				}
+				if n := h.jobs(); n != 0 {
+					t.Fatalf("%d sends after the ack", n)
+				}
+				if test {
+					if err := <-tested; err == nil {
+						t.Fatal("the test send succeeded past its removal")
+					}
+				}
+				if g.count() != first {
+					t.Fatalf("%d sends", g.count())
+				}
+			})
 		})
 	}
 }
@@ -1151,7 +1184,7 @@ func TestNotifyRechecks(t *testing.T) {
 // service said, not the local backoff; one that reaches past the ten
 // minutes ends the send without another.
 func TestNotifyRetryAfter(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		g := &gateSender{}
 		h := gatedOn(t, testmem.New(), g, nil)
 		h.push.Fail(webpushtest.Failure{Status: 429, RetryAfter: "1", Times: 1})
@@ -1313,7 +1346,8 @@ func TestNotifyConfirmClosing(t *testing.T) {
 // the suspend) and discards every pending subscription, its number with
 // it, as it ends pairings; the active subscription stays.
 func TestNotifyWake(t *testing.T) {
-	h := newNotifyHarness(t)
+	g := &gateSender{}
+	h := gated(t, g, nil)
 	if _, err := h.sub(h.push.SubscribeUnder(t, h.key.PublicKey()), true); err != nil {
 		t.Fatal(err)
 	}
@@ -1323,20 +1357,20 @@ func TestNotifyWake(t *testing.T) {
 	h.s.nmu.Lock()
 	h.s.nsubs["iphone"].Last = time.Time{}
 	h.s.nmu.Unlock()
-	h.push.Fail(webpushtest.Failure{Stall: true, Times: 100})
-	dials := len(h.push.Dials())
+	g.holding(true)
+	sends := g.count()
 	if _, err := h.sub(h.push.SubscribeUnder(t, h.key.PublicKey()), true); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "a send in flight", func() bool { return len(h.push.Dials()) > dials })
+	waitFor(t, "a send in flight", func() bool { return g.count() > sends })
 	job := h.job()
 	if job == nil {
 		t.Fatal("no send in flight")
 	}
 	h.s.Woke(time.Hour)
 	select {
-	case <-job.done:
-	case <-time.After(hang):
+	case <-job.done: // the wake cancelled it and joined it
+	default:
 		t.Fatal("the send outlived the wake")
 	}
 	f := h.file(t)["iphone"]
@@ -1354,7 +1388,7 @@ func TestNotifyWake(t *testing.T) {
 	}
 
 	// A wake whose discard can't be written still ends the number.
-	h.push.ClearFailures()
+	g.holding(false)
 	h.s.nmu.Lock()
 	h.s.nsubs["iphone"].Last = time.Time{}
 	h.s.nmu.Unlock()

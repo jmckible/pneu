@@ -22,6 +22,7 @@ import (
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -389,10 +390,14 @@ func TestNumberTries(t *testing.T) {
 // A removal is acknowledged only once the phone's connections are closed
 // and their handlers have returned; one still running past closeWait is
 // an error, never an ack.
-func TestRemoveAck(t *testing.T) {
+func TestRemoveAck(t *testing.T) { testmem.Bubble(t, testRemoveAck) }
+
+func testRemoveAck(t *testing.T) {
 	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the handler for good
 	entered := make(chan struct{}, 4)
-	h := newHarness(t, func(s *Server) http.Handler {
+	h := memHarness(t, func(s *Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if _, ok := s.Identify(r); !ok {
 				http.Error(w, "no", 403)
@@ -418,16 +423,19 @@ func TestRemoveAck(t *testing.T) {
 	<-entered
 	h.s.closeWait = 200 * time.Millisecond
 	snap := h.update(func(f *File) error { f.Phones = nil; return nil })
-	if err := h.s.Reload(snap.Generation, snap.Hash); err == nil {
-		t.Fatal("acknowledged with a handler running")
+	conn, at := h.last(), time.Now()
+	if err := h.s.Reload(snap.Generation, snap.Hash); err == nil || time.Since(at) != h.s.closeWait {
+		t.Fatalf("answered %v after %v, with a handler running", err, time.Since(at))
 	}
+	closedAt(t, conn, at, "after the removal")
 	if <-done == nil {
 		t.Fatal("the request finished on a removed phone's connection")
 	}
-	close(release)
 	h.s.closeWait = hang
-	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil {
-		t.Fatalf("after the handler returned: %v", err)
+	at = time.Now()
+	let()
+	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil || !time.Now().Equal(at) {
+		t.Fatalf("%v after the handler returned: %v", time.Since(at), err)
 	}
 	h.s.mu.Lock()
 	n := len(h.s.conns)
@@ -450,7 +458,7 @@ func TestRemoveAck(t *testing.T) {
 func TestLeaseLapse(t *testing.T) {
 	for _, mode := range []string{"refused", "silent"} {
 		t.Run(mode, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			testmem.Bubble(t, func(t *testing.T) {
 				var streams atomic.Int32
 				h := memHarness(t, func(s *Server) http.Handler {
 					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -494,29 +502,36 @@ func TestLeaseLapse(t *testing.T) {
 						t.Fatalf("stream ended while whois agreed: %v", err)
 					}
 				}
+				conn, ends := h.last(), time.Time{}
 				if mode == "refused" {
+					// At the first whois that refuses, asked by the first sweep
+					// to find under 200ms left.
+					refused := make(chan time.Time, 1)
 					h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+						select {
+						case refused <- time.Now():
+						default:
+						}
 						return tailscaletest.WhoIsFor(otherNode, ourUser, a.Addr()), nil
 					})
+					start := time.Now()
+					ends = <-refused
+					if d := ends.Sub(start); d > 170*time.Millisecond {
+						t.Fatalf("whois next asked after %v", d)
+					}
 				} else {
+					// At the end of what the last answer granted.
 					h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
 						return tailscale.WhoIs{}, errors.New("tailscaled: timeout")
 					})
+					ends = time.Unix(0, agreed.Load()).Add(h.s.lease)
 				}
-				start := time.Now()
-				_, err = io.Copy(io.Discard, resp.Body)
-				if err == nil {
+				closedAt(t, conn, ends, mode)
+				if _, err := io.Copy(io.Discard, resp.Body); err == nil {
 					t.Fatal("the stream ended cleanly; the connection should have closed")
 				}
-				// Silence ends it when what the last answer granted has run
-				// out; a refusal, once a sweep asks again, which it does of
-				// what has under 200ms left.
-				if mode == "silent" {
-					if left := time.Since(time.Unix(0, agreed.Load())); left != h.s.lease {
-						t.Fatalf("closed %v after the last whois that agreed, not its lease of %v", left, h.s.lease)
-					}
-				} else if took := time.Since(start); took > 170*time.Millisecond {
-					t.Fatalf("closed %v after whois began to refuse", took)
+				if !time.Now().Equal(ends) {
+					t.Fatalf("the stream ended %v after its connection", time.Since(ends))
 				}
 			})
 		})
@@ -526,7 +541,7 @@ func TestLeaseLapse(t *testing.T) {
 // A write to a phone that stopped reading fails within the write timeout,
 // not when the lease next comes up.
 func TestWriteDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
 		failed := make(chan time.Duration, 1)
 		h := memHarness(t, func(s *Server) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -571,7 +586,7 @@ func TestWriteDeadline(t *testing.T) {
 // expiry, or the name leaving CertDomains, stops the listener.
 func TestCertificate(t *testing.T) {
 	t.Run("no consent", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		testmem.Bubble(t, func(t *testing.T) {
 			h := memHarness(t, nil)
 			h.update(func(f *File) error { f.Consent = nil; return nil })
 			h.start()
@@ -647,8 +662,19 @@ func TestCertificate(t *testing.T) {
 		}
 	})
 	t.Run("expiry", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			h := memHarness(t, nil)
+		testmem.Bubble(t, func(t *testing.T) {
+			h := memHarness(t, func(*Server) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					rc := http.NewResponseController(w)
+					for r.Context().Err() == nil {
+						if _, err := w.Write([]byte("tick\n")); err != nil || rc.Flush() != nil {
+							return
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+				})
+			})
+			h.s.hs.WriteTimeout = 0 // a stream; the certificate's end is what ends it
 			var calls atomic.Int32
 			ca := h.ca
 			notAfter := time.Now().Add(3 * time.Second).Truncate(time.Second)
@@ -666,16 +692,32 @@ func TestCertificate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp.Body.Close()
+			defer resp.Body.Close()
+			go io.Copy(io.Discard, resp.Body)
 			// A failed refresh keeps the still-valid pair...
 			time.Sleep(time.Until(notAfter) - time.Millisecond)
 			if st, _ := h.s.State(); calls.Load() < 2 || st != control.PhoneListening {
 				t.Fatalf("calls %d state %s", calls.Load(), st)
 			}
+			select {
+			case <-h.last().Ended():
+				t.Fatal("the stream ended before the certificate did")
+			default:
+			}
 			// ...until it expires, as the next reconcile sees.
 			h.waitState(control.PhoneCertExpired)
 			if late := time.Since(notAfter); late > h.s.reconcile+10*time.Millisecond { // waitState looks every 10ms
 				t.Fatalf("listening %v past the expiry", late)
+			}
+			// The stream it carried went at that same reconcile.
+			synctest.Wait()
+			select {
+			case <-h.last().Ended():
+			default:
+				t.Fatal("an open stream outlived the certificate")
+			}
+			if at, err := h.last().End(); err != io.EOF || at.Before(notAfter) || at.Sub(notAfter) > h.s.reconcile {
+				t.Fatalf("the stream's connection ended with %v, %v after the expiry", err, at.Sub(notAfter))
 			}
 		})
 	})
@@ -794,7 +836,7 @@ func TestEventsOutliveWriteTimeout(t *testing.T) {
 	const wait = 200 * time.Millisecond
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "http1", true: "h2"}[h2], func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			testmem.Bubble(t, func(t *testing.T) {
 				ws, err := web.New(nil, "pneu.localhost:7317", "0123456789abcdef0123456789abcdef")
 				if err != nil {
 					t.Fatal(err)

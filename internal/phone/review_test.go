@@ -14,13 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
-	"github.com/jmckible/pneu/internal/testpark"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -115,13 +114,17 @@ func TestDaemonLock(t *testing.T) {
 
 // Q2: a connection past whois but still in its handshake is seen by a
 // reload: closed (it never gets the certificate) and waited for.
-func TestReloadSeesPendingAdmission(t *testing.T) {
-	h := newHarness(t, nil)
+func TestReloadSeesPendingAdmission(t *testing.T) { testmem.Bubble(t, testReloadSeesPendingAdmission) }
+
+func testReloadSeesPendingAdmission(t *testing.T) {
+	h := memHarness(t, nil)
 	h.start()
 	h.pairPhone("iphone", token)
 	h.waitState(control.PhoneListening)
 	inWhois := make(chan struct{})
 	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	defer let() // or a failure leaves the admission for good
 	h.s.afterWhois = func() {
 		close(inWhois)
 		<-release
@@ -141,11 +144,11 @@ func TestReloadSeesPendingAdmission(t *testing.T) {
 	snap := h.update(func(f *File) error { f.Phones = nil; return nil })
 	acked := make(chan error, 1)
 	go func() { acked <- h.s.Reload(snap.Generation, snap.Hash) }()
-	// The admission is still in flight.
-	testpark.Wait(t, acked, "select", "phone.(*Server).awaitFinished(")
-	close(release)
-	if err := <-acked; err != nil {
-		t.Fatalf("after the admission ended: %v", err)
+	unanswered(t, acked, "with the admission still in flight")
+	at := time.Now()
+	let()
+	if err := <-acked; err != nil || !time.Now().Equal(at) {
+		t.Fatalf("%v after the admission ended: %v", time.Since(at), err)
 	}
 	if err := <-errc; err == nil {
 		t.Fatal("a removed phone's handshake completed")
@@ -264,7 +267,7 @@ func TestConnectionBounds(t *testing.T) {
 		})
 	}
 	t.Run("renewals", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
+		testmem.Bubble(t, func(t *testing.T) {
 			h := memHarness(t, nil)
 			h.s.maxRenewals = 2
 			h.s.lease = 2 * time.Second
@@ -300,9 +303,7 @@ func TestConnectionBounds(t *testing.T) {
 				time.Sleep(30 * time.Millisecond)
 				return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
 			})
-			for calls.Load() < 12 {
-				time.Sleep(10 * time.Millisecond)
-			}
+			waitFor(t, "two rounds of renewals", func() bool { return calls.Load() >= 12 })
 			if p := peak.Load(); p != 2 {
 				t.Fatalf("%d renewals at once with 6 due, bound 2", p)
 			}
@@ -313,8 +314,10 @@ func TestConnectionBounds(t *testing.T) {
 // Q6: a new consented name stops the old one at once: before the reload
 // is acknowledged, Host and the state no longer name it and its
 // connections are closed and waited for.
-func TestRenameClosesOldName(t *testing.T) {
-	h := newHarness(t, nil)
+func TestRenameClosesOldName(t *testing.T) { testmem.Bubble(t, testRenameClosesOldName) }
+
+func testRenameClosesOldName(t *testing.T) {
+	h := memHarness(t, nil)
 	h.start()
 	h.pairPhone("iphone", token)
 	h.waitState(control.PhoneListening)
@@ -323,7 +326,8 @@ func TestRenameClosesOldName(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tc.Close()
-	h.waitConns(1)
+	h.waitRegistered(1)
+	conn, at := h.last(), time.Now()
 	h.api.SetDomains(domain, "other.tailnet-example.ts.net")
 	snap := h.update(func(f *File) error {
 		f.Consent = &Consent{Domain: "other.tailnet-example.ts.net", At: time.Now().UTC().Truncate(time.Second)}
@@ -343,9 +347,9 @@ func TestRenameClosesOldName(t *testing.T) {
 	if _, c := h.counts(); c != 0 {
 		t.Fatalf("%d connections after the rename's ack", c)
 	}
-	waitGone(t, tc)
+	goneAt(t, tc, conn, at, "after the rename")
 	// A handshake for the old name is refused.
-	nc, err := net.Dial("tcp", h.addr())
+	nc, err := h.dial(context.Background(), "tcp", h.addr())
 	if err == nil {
 		old := tls.Client(nc, &tls.Config{RootCAs: h.ca.Pool(), ServerName: domain})
 		old.SetDeadline(time.Now().Add(hang))
@@ -362,7 +366,7 @@ func TestRenameClosesOldName(t *testing.T) {
 func TestDefinitiveNegativeRevokes(t *testing.T) {
 	for _, mode := range []string{"refused", "no match", "silent"} {
 		t.Run(mode, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+			testmem.Bubble(t, func(t *testing.T) {
 				h := memHarness(t, nil)
 				h.s.lease = 1500 * time.Millisecond
 				h.s.renewBelow = 1500 * time.Millisecond

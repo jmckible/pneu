@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
@@ -39,6 +40,9 @@ type harness struct {
 	ca    *tailscaletest.CA
 	store Store
 	net   *testmem.Net // nil: real sockets
+
+	mu    sync.Mutex
+	conns []*testmem.Watched // each dialed on net, oldest first
 }
 
 // hang is how long a test waits for what must happen: a guard against a
@@ -211,11 +215,62 @@ func (h *harness) addr() string {
 }
 
 func (h *harness) dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	if h.net != nil {
-		return h.net.Dial(ctx, network, addr)
+	if h.net == nil {
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, addr)
+	nc, err := h.net.Dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	w := testmem.Watch(nc)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.conns = append(h.conns, w)
+	return w, nil
+}
+
+// last is the connection dialed last on net.
+func (h *harness) last() *testmem.Watched {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[len(h.conns)-1]
+}
+
+// closedAt fails the test unless the server closes c, at want exactly
+// (nothing in a bubble takes time but what waits on its clock). Something
+// must be reading c.
+func closedAt(t *testing.T, c *testmem.Watched, want time.Time, what string) {
+	t.Helper()
+	select {
+	case <-c.Ended():
+	case <-time.After(time.Until(want) + hang):
+		t.Fatalf("%s: the connection is still open", what)
+	}
+	if at, err := c.End(); err != io.EOF || !at.Equal(want) {
+		t.Fatalf("%s: the connection ended with %v, %v from when the server should have closed it", what, err, at.Sub(want))
+	}
+}
+
+// goneAt is closedAt for a connection only the test reads, and on which
+// the server sends nothing first.
+func goneAt(t *testing.T, c net.Conn, w *testmem.Watched, want time.Time, what string) {
+	t.Helper()
+	waitGone(t, c)
+	closedAt(t, w, want, what)
+}
+
+// unanswered fails the test if a call has answered: with a while gone by
+// in the bubble, and nothing in it left to do.
+func unanswered[T any](t *testing.T, answer <-chan T, when string) {
+	t.Helper()
+	time.Sleep(time.Second)
+	synctest.Wait()
+	select {
+	case v := <-answer:
+		t.Fatalf("answered (%v) %s", v, when)
+	default:
+	}
 }
 
 // client is a browser on the phone: it trusts the test CA, names the

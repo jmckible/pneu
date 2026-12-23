@@ -5,42 +5,63 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
 	"github.com/jmckible/pneu/internal/tailscale"
 	"github.com/jmckible/pneu/internal/tailscale/tailscaletest"
+	"github.com/jmckible/pneu/internal/testmem"
+	"github.com/jmckible/pneu/internal/testpark"
 	"github.com/jmckible/pneu/internal/web"
 )
 
 // The final review's findings (docs/phone.md, "Review fixes", V1–V6).
 
 // V1: whois answers yes, but the lease ran out (the machine slept) while
-// it was asked: the connection is closed, never renewed.
+// it was asked: the connection is closed, never renewed, not even when the
+// lease that answer grants, which runs from the asking, has time left.
 func TestRenewalAfterLapse(t *testing.T) {
-	h := newHarness(t, nil)
-	var clk jumpClock
-	h.s.now, h.s.clock = clk.now, clk.lease()
-	h.s.renewBelow = 2 * h.s.lease // every sweep renews
-	h.start()
-	h.pairPhone("iphone", token)
-	h.waitState(control.PhoneListening)
-	tc, err := h.dialTLS()
-	if err != nil {
-		t.Fatal(err)
+	for name, slept := range map[string]time.Duration{
+		"past the old lease alone": 15 * time.Second, // at 65s; the renewed one would run to 110s
+		"past the renewed one too": 2 * time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testmem.Bubble(t, func(t *testing.T) {
+				h := memHarness(t, nil)
+				clk := newLeaseClock()
+				h.s.clock = clk.clock()
+				h.s.lease, h.s.renewBelow = time.Minute, 20*time.Second
+				h.s.sweep = time.Hour // sweepOnce by hand
+				h.start()
+				h.pairPhone("iphone", token)
+				h.waitState(control.PhoneListening)
+				tc, err := h.dialTLS()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tc.Close()
+				h.waitRegistered(1)
+				clk.awake(50 * time.Second)
+				var asked atomic.Int32
+				h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
+					asked.Add(1)
+					clk.jump(slept)
+					return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
+				})
+				at := time.Now()
+				h.s.sweepOnce()
+				if n := asked.Load(); n != 1 {
+					t.Fatalf("whois asked %d times", n)
+				}
+				goneAt(t, tc, h.last(), at, "after a renewal answered past the lease")
+				h.waitRegistered(0)
+			})
+		})
 	}
-	defer tc.Close()
-	h.waitConns(1)
-	var jumped atomic.Bool
-	h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
-		if !jumped.Swap(true) {
-			clk.jump(2 * time.Hour) // asleep while whois was asked
-		}
-		return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
-	})
-	waitGone(t, tc)
 }
 
 // confirmed runs a pairing up to a confirmed number and returns the
@@ -151,7 +172,8 @@ func TestWakeWriteRetried(t *testing.T) {
 
 // V4: a reload stalled while holding mu: Close signals first, so control
 // calls answer "shutting down" at once, and Close returns ErrCloseTimeout
-// all the same, keeping daemon.lock (its bound exactly: TestCloseBound).
+// all the same, keeping daemon.lock. When it returns is
+// TestCloseBoundBehindMu's: here Close's own work waits on mu.
 func TestCloseBehindStalledReload(t *testing.T) {
 	h := newHarness(t, nil)
 	h.s.joinWait = 300 * time.Millisecond
@@ -188,7 +210,7 @@ func TestCloseBehindStalledReload(t *testing.T) {
 	// once it is let go.
 	reset := make(chan error, 1)
 	go func() { reset <- h.s.Reset("iphone") }()
-	waitFor(t, "the reset to be admitted", func() bool { return running("phone.(*Server).reset(") })
+	testpark.Wait(t, reset, "sync.Mutex.Lock", "phone.(*Server).reset(")
 	closed := make(chan error, 1)
 	go func() { closed <- h.s.Close() }()
 	<-h.s.ctx.Done() // Close has begun
@@ -229,6 +251,55 @@ func TestCloseBehindStalledReload(t *testing.T) {
 	if running, _ := h.store.DaemonRunning(); !running {
 		t.Fatal("daemon.lock let go with the reload still stalled")
 	}
+}
+
+// V4's bound, exactly: with mu held by a stalled reload, nothing in Close
+// takes longer than joinWait. Its work is held at its first step, as mu
+// would hold it, because a goroutine waiting on a mutex stops a bubble's
+// clock; so would anything else here that came to wait on mu.
+func TestCloseBoundBehindMu(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
+		h := memHarness(t, nil)
+		h.s.joinWait = 300 * time.Millisecond
+		h.s.sweep, h.s.reconcile = time.Hour, time.Hour // both take mu
+		var armed atomic.Bool
+		entered, stall := make(chan struct{}, 1), make(chan struct{})
+		let := sync.OnceFunc(func() { close(stall) })
+		h.s.inject = func(where string) {
+			switch {
+			case where == "close":
+				<-stall
+			case where == "apply" && armed.Load():
+				entered <- struct{}{}
+				<-stall
+			}
+		}
+		h.start()
+		defer let() // before start's cleanup, which waits for both
+		h.pairPhone("iphone", token)
+		h.waitState(control.PhoneListening)
+		snap := h.update(func(f *File) error { return nil })
+		synctest.Wait()
+		armed.Store(true)
+		reloaded := make(chan error, 1)
+		go func() { reloaded <- h.s.Reload(snap.Generation, snap.Hash) }()
+		<-entered // the reload holds mu
+		at := time.Now()
+		closed := make(chan error, 1)
+		go func() { closed <- h.s.Close() }()
+		if err := <-reloaded; !errors.Is(err, errClosing) || !time.Now().Equal(at) {
+			t.Fatalf("the stalled reload's caller, after %v: %v", time.Since(at), err)
+		}
+		if err := h.s.Reset("iphone"); !errors.Is(err, errClosing) || !time.Now().Equal(at) {
+			t.Fatalf("a control call while closing, after %v: %v", time.Since(at), err)
+		}
+		if err := <-closed; !errors.Is(err, ErrCloseTimeout) || time.Since(at) != h.s.joinWait {
+			t.Fatalf("Close after %v: %v", time.Since(at), err)
+		}
+		if running, _ := h.store.DaemonRunning(); !running {
+			t.Fatal("daemon.lock let go with the reload still stalled")
+		}
+	})
 }
 
 // V5: a failed start leaves the Server off.
