@@ -55,9 +55,14 @@ func (n *Net) Listen(network, addr string) (net.Listener, error) {
 	return l, nil
 }
 
-// Dial connects from 127.0.0.1; ctx matters only before it, as nothing here
-// takes time.
+// Dial is DialFrom 127.0.0.1.
 func (n *Net) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	return n.DialFrom(ctx, netip.MustParseAddr("127.0.0.1"), network, addr)
+}
+
+// DialFrom connects from a port of src; ctx matters only before it, as
+// nothing here takes time.
+func (n *Net) DialFrom(ctx context.Context, src netip.Addr, network, addr string) (net.Conn, error) {
 	ap, err := netip.ParseAddrPort(addr)
 	if err != nil {
 		return nil, err
@@ -72,7 +77,7 @@ func (n *Net) Dial(ctx context.Context, network, addr string) (net.Conn, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	from := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), n.nextPort())
+	from := netip.AddrPortFrom(src, n.nextPort())
 	up, down := newHalf(), newHalf()
 	select {
 	case l.conns <- &conn{r: up, w: down, local: ap, remote: from}:
@@ -236,9 +241,12 @@ func (c *conn) Write(b []byte) (int, error) {
 }
 
 // Close ends both directions; the far side still reads what was written.
+// Writing ends first: whoever this side's failed read wakes finds, as on a
+// socket, nothing more to be said (TLS would say goodbye, and the far side
+// would never see the EOF).
 func (c *conn) Close() error {
-	c.r.update(func() { c.r.rgone, c.r.buf = true, nil })
 	c.w.update(func() { c.w.wgone = true })
+	c.r.update(func() { c.r.rgone, c.r.buf = true, nil })
 	return nil
 }
 
