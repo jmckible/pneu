@@ -347,19 +347,15 @@ func TestRetrySooner(t *testing.T) {
 	}
 }
 
-// holdFetches counts r.b's photo downloads running at once, the most of
-// them returned. None ends until PhotoFetches run and asking have come for
-// a place: one let past the limit would be counted with them.
-func (r *rig) holdFetches(asking int32) *atomic.Int32 {
-	var asked, now, most atomic.Int32
+// holdFetches holds r.b's photo downloads and counts the most running at
+// once. release lets them go once asking have come for a place and every
+// goroutine of a pass is blocked, in a download or short of one: one let
+// past the limit has been counted by then.
+func (r *rig) holdFetches(asking int32) (most *atomic.Int32, release func()) {
+	most = new(atomic.Int32)
+	var asked, now atomic.Int32
 	full := make(chan struct{})
-	var once sync.Once
-	check := func() {
-		if asked.Load() >= asking && most.Load() >= PhotoFetches {
-			once.Do(func() { close(full) })
-		}
-	}
-	r.b.placing = func() { asked.Add(1); check() }
+	r.b.placing = func() { asked.Add(1) }
 	fetch := r.b.fetch
 	r.b.fetch = func(ctx context.Context, u string) ([]byte, error) {
 		n := now.Add(1)
@@ -370,14 +366,50 @@ func (r *rig) holdFetches(asking int32) *atomic.Int32 {
 				break
 			}
 		}
-		check()
 		select {
 		case <-full:
 		case <-ctx.Done():
 		}
 		return fetch(ctx, u)
 	}
-	return &most
+	return most, func() {
+		r.t.Helper()
+		waitFor(r.t, "every download held or waiting for a place", func() bool {
+			if asked.Load() < asking {
+				return false
+			}
+			for _, state := range workerStates() {
+				if !strings.HasPrefix(state, "select") && !strings.HasPrefix(state, "chan receive") && !strings.HasPrefix(state, "sync.WaitGroup.Wait") {
+					return false
+				}
+			}
+			return true
+		})
+		close(full)
+	}
+}
+
+// workerStates are the states, as a stack dump names them, of the
+// goroutines running a worker's code or started by it. The dump stops
+// them all, so it is one moment.
+func workerStates() []string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	var states []string
+	for g := range strings.SplitSeq(string(buf), "\n\n") {
+		head, stack, _ := strings.Cut(g, "\n")
+		if _, state, ok := strings.Cut(head, "["); ok && strings.Contains(stack, "/internal/contacts.(*worker).") {
+			states = append(states, state)
+		}
+	}
+	return states
 }
 
 // Photos: at most 4 at once.
@@ -389,8 +421,9 @@ func TestPhotoConcurrency(t *testing.T) {
 		people = append(people, r.person("P", fmt.Sprintf("p%d@example.com", i), fmt.Sprintf("/p%d", i), googletest.JPEGPhoto(8, 8)))
 	}
 	r.f.SetConnections("me@example.com", people...)
-	most := r.holdFetches(PhotoFetches)
+	most, release := r.holdFetches(PhotoFetches)
 	r.apply(r.b, map[string]state.Contact{"personal": c})
+	release()
 	r.waitPass("personal")
 	if m := most.Load(); m != 4 {
 		t.Fatalf("%d at once", m)
@@ -687,6 +720,9 @@ func TestApplyJoins(t *testing.T) {
 	for _, op := range []google.Op{google.OpConnections, google.OpPhoto} {
 		t.Run(string(op), func(t *testing.T) {
 			r := newRig(t)
+			// The book's own bound, within which a cancelled worker is
+			// promised to end: this Apply is what holds it to that.
+			r.b.joinWait = JoinWait
 			c := r.grant("me@example.com")
 			r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
 			r.f.Fail(op, googletest.Failure{Stall: true, Times: -1})
@@ -701,10 +737,13 @@ func TestApplyJoins(t *testing.T) {
 			w := r.worker("personal")
 			r.apply(r.b, nil)
 			select {
-			case <-w.done: // so nothing is written from here on
+			case <-w.done:
 			default:
 				t.Fatal("the worker outlived Apply")
 			}
+			// Nor did anything it started, which could write yet: what it
+			// left behind has had its say before the cache is looked for.
+			waitFor(t, "nothing of the worker running", func() bool { return len(workerStates()) == 0 })
 			if n := r.inPass.Load(); n != 0 {
 				t.Fatalf("%d passes running after Apply", n)
 			}
@@ -970,11 +1009,16 @@ func TestListCommittedBeforePhotos(t *testing.T) {
 	}
 }
 
-// The spec's bounds, as numbers: 64 MiB a cache, 4 downloads at once.
+// The spec's bounds, as numbers: 64 MiB a cache, 4 downloads at once, 2
+// seconds for cancelled workers, inside the reload's own deadline.
 func TestSpecBounds(t *testing.T) {
 	b := NewBook(BookOptions{})
 	if b.maxCache != 64<<20 || cap(b.slots) != 4 {
 		t.Fatal(b.maxCache, cap(b.slots))
+	}
+	// The other tests' books wait longer for a worker than a real one does.
+	if b.joinWait != 2*time.Second || b.joinWait >= control.ReloadTimeout {
+		t.Fatalf("a reload waits %v for its workers, and its caller %v for it", b.joinWait, control.ReloadTimeout)
 	}
 }
 
@@ -991,8 +1035,9 @@ func TestPhotoConcurrencyAcrossAccounts(t *testing.T) {
 		}
 		r.f.SetConnections(email, people...)
 	}
-	most := r.holdFetches(2 * PhotoFetches)
+	most, release := r.holdFetches(2 * PhotoFetches)
 	r.apply(r.b, grants)
+	release()
 	r.waitPass("personal")
 	r.waitPass("work")
 	if m := most.Load(); m != 4 {
