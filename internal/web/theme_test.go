@@ -52,8 +52,9 @@ func TestWatchThemeBroadcasts(t *testing.T) {
 	c := s.Hub.Subscribe()
 	defer s.Hub.unsubscribe(c)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go s.WatchTheme(ctx, 10*time.Millisecond)
+	done := make(chan struct{})
+	go func() { s.WatchTheme(ctx, 10*time.Millisecond); close(done) }()
+	defer func() { cancel(); <-done }()
 
 	if m := themeEvent(c, 100*time.Millisecond); m != "" {
 		t.Fatalf("event with no change: %q", m)

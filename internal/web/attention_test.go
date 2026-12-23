@@ -1035,16 +1035,26 @@ func TestAttentionTallyLate(t *testing.T) {
 	}
 
 	// The inbox alone late: the unread counts are published as ever.
-	release = make(chan struct{})
-	defer close(release)
+	stalled := make(chan struct{})
+	free := sync.OnceFunc(func() { close(stalled) })
+	defer free()
 	s.scans.afterRead = func(k scanKey) {
 		if k.kind == scanInbox {
-			<-release
+			<-stalled
 		}
 	}
 	f.set("personal", "CAH7x2Lq-nosubject@mail.ortega.example", attention.Now)
 	if doc = s.statusSnapshot(true); doc.Attention == nil || doc.Attention.Now != 2 || doc.NowSenders == nil || doc.LaterThreads != nil {
 		t.Errorf("the inbox late: %+v %q %v", doc.Attention, doc.NowSenders, doc.LaterThreads)
+	}
+	// The scan ends before its fixture goes, and the tally that waited on
+	// it too: asking for the next rewrite is the last thing it does.
+	free()
+	settle(t, s)
+	select {
+	case <-s.statusTags:
+	case <-time.After(time.Minute):
+		t.Error("the late count asked for no rewrite")
 	}
 }
 
@@ -1057,19 +1067,22 @@ func TestAttentionLaterGrace(t *testing.T) {
 	t.Parallel()
 	s, f := attnFixture(t)
 	f.on["work"] = true
+	// Past any wait here, so a rewrite that held out for a scan's own
+	// deadline is still waiting when whileShut looks.
+	s.statusReadTimeout = time.Hour
 	release := make(chan struct{})
-	var once sync.Once
-	defer once.Do(func() { close(release) })
+	free := sync.OnceFunc(func() { close(release) })
+	defer free()
 	s.scans.afterRead = func(k scanKey) {
 		if k.kind == scanInbox {
 			<-release
 		}
 	}
+	var doc StatusDoc
 	start := time.Now()
-	doc := s.statusSnapshot(true)
-	took := time.Since(start)
-	if took < laterGrace || took > laterGrace+2*time.Second {
-		t.Errorf("the rewrite took %v with both inboxes stalled; the grace is %v and a scan's deadline %v", took, laterGrace, statusReadTimeout)
+	whileShut(t, "the rewrite", free, func() { doc = s.statusSnapshot(true) })
+	if took := time.Since(start); took < laterGrace {
+		t.Errorf("the rewrite took %v with both inboxes stalled; the grace is %v", took, laterGrace)
 	}
 	if doc.Attention == nil || doc.Attention.Now != 1 || doc.Accounts[0].Attention == nil || doc.Accounts[1].Attention == nil || doc.LaterThreads != nil || doc.LaterMore {
 		t.Fatalf("stalled: %+v %+v %v", doc.Attention, doc.Accounts, doc.LaterThreads)
@@ -1079,23 +1092,21 @@ func TestAttentionLaterGrace(t *testing.T) {
 		t.Fatal("a rewrite asked for before any count landed")
 	default:
 	}
-	once.Do(func() { close(release) })
+	free()
 	select {
 	case <-s.statusTags:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the counts landed and asked for no rewrite")
 	}
+	settle(t, s) // both landed: the first alone may have asked
 	if doc = s.statusSnapshot(true); doc.LaterThreads == nil || *doc.LaterThreads != 2 || doc.LaterMore {
 		t.Errorf("the next rewrite: %v %v", doc.LaterThreads, doc.LaterMore)
 	}
-	// Landed in time, nothing more is asked for. (The other account's
-	// late count may have asked once more: drained first.)
-	f.set("personal", "maya40-invite-8d2f@example.net", attention.Later)
-	settle(t, s)
-	time.Sleep(100 * time.Millisecond)
-	select {
-	case <-s.statusTags:
-	default:
+	// Landed in time, nothing more is asked for: a server of its own, which
+	// no late count of the last one's can ask, its inbox read beforehand.
+	s, _ = attnFixture(t)
+	if _, stable, err := s.scan(context.Background(), s.byName["personal"], scanInbox); err != nil || !stable {
+		t.Fatalf("the inbox: %v, %v", stable, err)
 	}
 	if doc = s.statusSnapshot(true); doc.LaterThreads == nil || *doc.LaterThreads != 2 {
 		t.Errorf("in time: %v", doc.LaterThreads)
