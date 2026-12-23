@@ -382,6 +382,9 @@ type shellRig struct {
 	// holds keeps every request for a path waiting until its channel is
 	// closed.
 	holds map[string]chan struct{}
+	// waiting counts, by path, the requests held now: one the browser gave
+	// up is out of it.
+	waiting map[string]int
 	// guard is the stand-in guard; phone the handler over its table.
 	guard *rigPhone
 	phone atomic.Pointer[http.Handler]
@@ -402,7 +405,7 @@ func newShellRig(t *testing.T) *shellRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &shellRig{t: t, s: s, sync: syncer, addr: addr, origin: "https://" + addr, holds: map[string]chan struct{}{}}
+	rig := &shellRig{t: t, s: s, sync: syncer, addr: addr, origin: "https://" + addr, holds: map[string]chan struct{}{}, waiting: map[string]int{}}
 	guard := pairedPhone()
 	guard.id = rigPaired()
 	rig.guard = &rigPhone{previewPhone: previewPhone{guard, addr, &previewNotify{}}}
@@ -424,11 +427,21 @@ func newShellRig(t *testing.T) *shellRig {
 			}
 		}
 		refuse, answer, hold := rig.refuse, rig.answer, rig.holds[r.URL.Path]
+		if hold != nil {
+			rig.waiting[r.URL.Path]++
+		}
 		rig.mu.Unlock()
 		if hold != nil {
+			gone := false
 			select {
 			case <-hold:
 			case <-r.Context().Done():
+				gone = true
+			}
+			rig.mu.Lock()
+			rig.waiting[r.URL.Path]--
+			rig.mu.Unlock()
+			if gone {
 				return
 			}
 		}
@@ -568,6 +581,13 @@ func (rig *shellRig) hold(path string) func() {
 		rig.mu.Unlock()
 		close(ch)
 	}
+}
+
+// held is how many requests for path are being held now.
+func (rig *shellRig) held(path string) int {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return rig.waiting[path]
 }
 
 // takeCleared is each answer with Clear-Site-Data since the last
@@ -784,21 +804,68 @@ func (p *shellPhone) until(what, js string, wait time.Duration, ok func(string) 
 	return ""
 }
 
-// past returns once this document is past whatever it was about to do, so
+// still returns once this document is past whatever it was about to do, so
 // that a check that nothing happened can look: any timer it had due within
 // d has fired (one of d set now fires after them, however slow the
-// machine), two frames have been drawn, each with the tasks behind it (the
-// shell's first check-in is one, shell.js afterFrame), and a request it
-// makes now has been answered, so what it sent before has reached the rig.
-// It fails if the document has gone.
-func (p *shellPhone) past(d time.Duration) {
+// machine), and two frames have been drawn, each with the tasks behind it
+// (the shell's first check-in is one, shell.js afterFrame). It fails if the
+// document has gone.
+func (p *shellPhone) still(d time.Duration) {
 	p.t.Helper()
 	p.value(fmt.Sprintf(`(async () => {
   const task = (ms) => new Promise((r) => setTimeout(r, ms));
   await task(%d);
   for (let i = 0; i < 2; i++) { await new Promise((r) => requestAnimationFrame(r)); await task(0); }
-  await fetch('/phone/notify/state', { cache: 'no-store', headers: { 'X-Pneu-Probe': 'past' } }).catch(() => {});
 })()`, d.Milliseconds()))
+}
+
+// probePath is what past asks for.
+const probePath = "/phone/notify/state"
+
+// past is still, and then a request the page makes answered: it can still
+// ask, and the server answer. That says nothing of when a request the page
+// sent before reaches the rig: whether the shell asked for something is
+// asked's to say.
+func (p *shellPhone) past(d time.Duration) {
+	p.t.Helper()
+	p.still(d)
+	if v := p.value(`fetch('` + probePath + `', { cache: 'no-store', headers: { 'X-Pneu-Probe': 'past' } }).then(() => 'answered', (e) => String(e))`); v != `"answered"` {
+		p.t.Fatalf("the page's own request: %s", v)
+	}
+}
+
+// idle is past, and then the shell's store and digest work over with all
+// that followed from it at once: a refresh reads the store, and digests
+// what it holds, before its check-in goes out, so one begun before idle has
+// asked by its end.
+func (p *shellPhone) idle(d time.Duration) {
+	p.t.Helper()
+	p.past(d)
+	p.until("the store and the digest at rest", `window.__work()`, patience, func(v string) bool { return v == "0" })
+}
+
+// askedReq is one fetch the shell's page made, as scripts/swcalls.js
+// records it at the call. Out: not answered yet; Over: made while another
+// for the same path was. Bytes and Whole are what the page has read of a
+// snapshot.
+type askedReq struct {
+	Path             string
+	Out, Over, Whole bool
+	Status, Bytes    int
+}
+
+// asked is every fetch this document has made, or those for the paths
+// given, in order.
+func (p *shellPhone) asked(paths ...string) []askedReq {
+	p.t.Helper()
+	var all []askedReq
+	if err := p.eval(`window.__asked`, &all); err != nil {
+		p.t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		return all
+	}
+	return slices.DeleteFunc(all, func(r askedReq) bool { return !slices.Contains(paths, r.Path) })
 }
 
 func (p *shellPhone) value(js string) string {
@@ -999,6 +1066,9 @@ func (p *shellPhone) refused() launch {
 		return v == `["`+PhoneShellPath+`","complete"]`
 	})
 	p.past(0)
+	if got := p.asked(); len(got) != 1 || got[0].Path != probePath {
+		p.t.Fatalf("a launch not admitted asked for %+v", got)
+	}
 	l := p.launch()
 	if !l.Fallback || l.Shown || l.Admitted || l.Line != "" || len(l.Calls) != 0 || l.Path != PhoneShellPath {
 		p.t.Fatalf("a launch not admitted: %+v", l)
@@ -2010,25 +2080,37 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 				release()
 			}
 		}()
-		p.value(`(document.dispatchEvent(new Event('visibilitychange')), 'ok')`)
+		// had is what the launch asked for; since, each check-in after it.
+		var had int
+		if err := p.eval(`(() => { const n = window.__asked.filter((r) => r.path === '`+PhoneCheckinPath+`').length;
+  document.dispatchEvent(new Event('visibilitychange')); return n; })()`, &had); err != nil {
+			t.Fatal(err)
+		}
+		since := func() []askedReq { return p.asked(PhoneCheckinPath)[had:] }
 		p.saw("a check-in on a return", patience, toCheckin)
 		p.value(`(window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), document.dispatchEvent(new Event('visibilitychange')),
   document.dispatchEvent(new Event('visibilitychange')), 'ok')`)
-		// A refresh reads the store before it checks in: past a read of it
-		// asked for later, one those had started would have.
-		copyNow(p)
-		p.past(0)
+		// A refresh those had started would have asked by now.
+		p.idle(0)
+		if got := since(); len(got) != 1 || !got[0].Out {
+			t.Fatalf("check-ins with one in flight: %+v", got)
+		}
 		p.sawNone("a second check-in with one in flight", toCheckin)
 		release()
 		release = nil
 		p.saw("the one asked for meanwhile", patience, toCheckin)
 		p.current()
 		p.settled()
-		p.past(quiet)
+		p.idle(quiet)
+		if got := since(); len(got) != 2 || got[0].Over || got[1].Over {
+			t.Fatalf("the return's check-in and the one asked for meanwhile, one at a time: %+v", got)
+		}
 		p.sawNone("a third", toCheckin)
 		p.value(`(window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false })), 'ok')`)
-		copyNow(p)
-		p.past(0)
+		p.idle(0)
+		if got := since(); len(got) != 2 {
+			t.Fatalf("a check-in on a pageshow that isn't a return: %+v", got)
+		}
 		p.sawNone("a check-in on a pageshow that isn't a return", toCheckin)
 		p.current()
 	})
@@ -2140,7 +2222,11 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			}
 			// The answer is judged: a retire it began would have kept
 			// settled waiting to its end.
-			p.past(0)
+			if c.stopped {
+				p.still(0)
+			} else {
+				p.past(0)
+			}
 			k := p.kept()
 			undo()
 			if k.Path != PhoneShellPath || k.Checkin != "" || !slices.Equal(k.Caches, before.Caches) || !slices.Equal(k.Regs, before.Regs) || k.Recorded != before.Recorded {
@@ -3209,57 +3295,95 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if c := copyNow(p); c != was {
 			t.Fatalf("a failed erase changed the store: %+v, was %+v", c, was)
 		}
-		// Again, the store held a moment: the rows stay while the erase
-		// waits, and go once it is done.
-		block()
-		press()
-		p.past(0)
-		if l := p.launch(); l.Line != "Erasing this phone's copy…" || !slices.Equal(l.Subjects, before.Subjects) || l.Copy != before.Copy {
-			t.Fatalf("erasing, a moment later: %+v", l)
+		// waited is a tap on Erase with the store held a moment: the rows
+		// stay while the erase waits, and go once it is done.
+		waited := func() {
+			t.Helper()
+			block()
+			press()
+			p.past(0)
+			if l := p.launch(); l.Line != "Erasing this phone's copy…" || !slices.Equal(l.Subjects, before.Subjects) || l.Copy != before.Copy {
+				t.Fatalf("erasing, a moment later: %+v", l)
+			}
+			unblock()
+			p.until("the erase done", shellState, patience, func(v string) bool {
+				var l launch
+				return json.Unmarshal([]byte(v), &l) == nil && l.Line == "Nothing is saved on this phone." && bare(l) && l.Copy == "" && !l.Erase
+			})
+			if c := copyNow(p); c.Sum != "" || c.Erase != was.Erase+1 {
+				t.Fatalf("erased: the store %+v, was %+v", c, was)
+			}
 		}
-		unblock()
-		p.until("the erase done", shellState, patience, func(v string) bool {
-			var l launch
-			return json.Unmarshal([]byte(v), &l) == nil && l.Line == "Nothing is saved on this phone." && bare(l) && l.Copy == "" && !l.Erase
-		})
-		if c := copyNow(p); c.Sum != "" || c.Erase != was.Erase+1 {
-			t.Fatalf("erased: the store %+v, was %+v", c, was)
-		}
-		// The snapshot answers after it: nothing is brought back.
-		release()
-		release = nil
-		p.settled() // the refresh that asked for it is over
-		p.past(0)
-		if l, c := p.launch(), copyNow(p); !bare(l) || c.Sum != "" || l.Line != "Nothing is saved on this phone." {
-			t.Fatalf("after the late snapshot: %+v, the copy %+v", l, c)
-		}
-		// Over the whole launch: the rows stayed while erasing, went once it
-		// was done, and never came back.
-		h := p.history()
-		gone, erasing := -1, 0
-		for i, e := range h {
-			if strings.HasPrefix(e.Line, "Erasing") {
-				erasing++
-				if !slices.Equal(e.Rows, before.Rows) {
-					t.Fatalf("state %d: the rows changed while erasing: %+v", i, h)
+		// over is once the snapshot held has been let go: nothing is brought
+		// back, and over the whole launch the rows stayed while erasing, went
+		// once it was done, and never came back.
+		over := func() {
+			t.Helper()
+			p.settled() // the refresh that asked for it is over
+			p.idle(0)
+			if l, c := p.launch(), copyNow(p); !bare(l) || c.Sum != "" || l.Line != "Nothing is saved on this phone." {
+				t.Fatalf("after the snapshot let go: %+v, the copy %+v", l, c)
+			}
+			h := p.history()
+			gone, erasing := -1, 0
+			for i, e := range h {
+				if strings.HasPrefix(e.Line, "Erasing") {
+					erasing++
+					if !slices.Equal(e.Rows, before.Rows) {
+						t.Fatalf("state %d: the rows changed while erasing: %+v", i, h)
+					}
+				}
+				if gone < 0 && e.Line == "Nothing is saved on this phone." {
+					gone = i
+				}
+				if gone >= 0 && (len(e.Rows) > 0 || e.Copy != "") {
+					t.Fatalf("state %d: rows after the erase: %+v", i, h)
 				}
 			}
-			if gone < 0 && e.Line == "Nothing is saved on this phone." {
-				gone = i
-			}
-			if gone >= 0 && (len(e.Rows) > 0 || e.Copy != "") {
-				t.Fatalf("state %d: rows after the erase: %+v", i, h)
+			if gone < 0 || erasing == 0 {
+				t.Fatalf("never erasing, or never erased: %+v", h)
 			}
 		}
-		if gone < 0 || erasing == 0 {
-			t.Fatalf("never erasing, or never erased: %+v", h)
+		// Again, in the same document.
+		waited()
+		release()
+		release = nil
+		over()
+
+		// The snapshot answering after the erase, in a launch that erases
+		// once: the failed erase above takes 5 of the 20 seconds the shell
+		// gives a fetch, and one it gave up brings nothing back whatever the
+		// shell does with an answer.
+		seed(p, string(b0), true)
+		late, _ := p.rig.snapshot()
+		release = p.rig.hold(PhoneSnapshotPath)
+		p.rig.take()
+		p.open(PhoneShellPath)
+		p.saw("the snapshot asked for again", patience, func(r seenReq) bool { return r.Target == PhoneSnapshotPath })
+		if before = p.drawn(); before.Copy != "stored" || len(before.Subjects) == 0 || !before.Erase || before.Ask {
+			t.Fatalf("before the late snapshot: %+v", before)
+		}
+		was = copyNow(p)
+		waited()
+		if got, n := p.asked(PhoneSnapshotPath), p.rig.held(PhoneSnapshotPath); len(got) != 1 || !got[0].Out || n != 1 {
+			t.Fatalf("the snapshot held isn't out any more: %+v, %d at the server", got, n)
+		}
+		release()
+		release = nil
+		p.until("the late snapshot answered", `window.__asked.some((r) => r.path === '`+PhoneSnapshotPath+`' && !r.out)`, patience, func(v string) bool { return v == "true" })
+		over()
+		if got, want := p.asked(PhoneSnapshotPath), (askedReq{Path: PhoneSnapshotPath, Whole: true, Status: 200, Bytes: len(late)}); len(got) != 1 || got[0] != want {
+			t.Fatalf("the late snapshot as the page read it: %+v, want %+v", got, want)
 		}
 		// A return still checks in, and fetches and stores nothing.
 		p.rig.take()
 		returns(p)
 		p.current()
 		p.settled()
-		p.past(0)
+		p.idle(0)
+		if got := p.asked(PhoneSnapshotPath); len(got) != 1 {
+			t.Fatalf("a return after Erase asked for the snapshot: %+v", got)
+		}
 		var checked, fetched bool
 		for _, r := range p.rig.take() {
 			checked = checked || toCheckin(r)
@@ -3710,7 +3834,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 		p.open("/")
 		tab("the handoff page in a tab", "Tap Share, then Add to Home Screen, and open pneu from the new icon.")
-		p.past(0)
+		p.still(0) // the page's policy may let it ask for nothing
 		if n := p.rig.guard.handed.Load(); n != handed {
 			t.Fatalf("a tab exchanged the handoff (%d)", n-handed)
 		}
