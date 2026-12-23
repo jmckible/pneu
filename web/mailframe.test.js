@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const M = require('./static/mailframe.js');
+const { linear } = require('./linear.js');
 
 const desk = 'http://pneu.localhost:7317';
 const phone = 'https://host.tailnet-example.ts.net:7321';
@@ -262,14 +263,18 @@ test('cssImageStrings: random token strings against a reference', () => {
 });
 
 test('cssImageStrings: linear in runs of parentheses, names, quotes and escapes', () => {
-  const n = 300000;
-  for (const v of ['('.repeat(n), 'a('.repeat(n / 2), 'url('.repeat(n / 4), 'a'.repeat(n) + '(', ')'.repeat(n),
-    '"'.repeat(n), '\\'.repeat(n), 'url("' + '\\"'.repeat(n / 2), 'image-set(' + '"a" 1x,'.repeat(n / 8) + ')']) {
-    const t = process.hrtime.bigint();
-    M.cssImageStrings(v);
-    const ms = Number(process.hrtime.bigint() - t) / 1e6;
-    assert.ok(ms < 500, v.slice(0, 20) + ': ' + ms + 'ms');
-  }
+  const runs = {
+    'opening parentheses': (n) => '('.repeat(n),
+    'one-letter functions': (n) => 'a('.repeat(n / 2),
+    'url(': (n) => 'url('.repeat(n / 4),
+    'a long name': (n) => 'a'.repeat(n) + '(',
+    'closing parentheses': (n) => ')'.repeat(n),
+    'quotes': (n) => '"'.repeat(n),
+    'escapes': (n) => '\\'.repeat(n),
+    'escaped quotes': (n) => 'url("' + '\\"'.repeat(n / 2),
+    'image-set strings': (n) => 'image-set(' + '"a" 1x,'.repeat(n / 8) + ')',
+  };
+  for (const [name, v] of Object.entries(runs)) linear(name, (n) => M.cssImageStrings(v(n)));
 });
 
 // Every spelling of the app's own origin is the app; anything else isn't.
@@ -420,26 +425,17 @@ test('cleanLink: the recheck, and inputs that are no link', () => {
 });
 
 // A sender's href is cleaned synchronously in the app document: each step
-// is linear in its length. A quadratic scan of 300,000 characters takes
-// tens of seconds; the bound is far under that and far over a linear one.
+// is linear in its length.
 test('cleanLink: linear in the href, a long run of spaces or dots inside included', () => {
-  const n = 300000, bound = 2000;
-  const timed = (raw, ok) => {
-    const t = Date.now();
-    const got = clean(raw, ok);
-    const ms = Date.now() - t;
-    assert.ok(ms < bound, ms + 'ms for ' + raw.length + ' characters');
-    return got;
-  };
+  const N = 300000;
   // Spaces inside: the trim must not retry at each one; then refused.
-  const spaced = 'https://shop.example/a' + ' '.repeat(n) + 'b?utm_source=x';
-  assert.equal(timed(spaced).url, spaced);
-  assert.equal(timed(' '.repeat(n) + spaced + ' '.repeat(n)).url, ' '.repeat(n) + spaced + ' '.repeat(n));
+  const spaced = (n) => 'https://shop.example/a' + ' '.repeat(n) + 'b?utm_source=x';
+  assert.equal(linear('spaces inside', (n) => clean(spaced(n))).url, spaced(N));
+  const around = (n) => ' '.repeat(n) + spaced(n) + ' '.repeat(n);
+  assert.equal(linear('spaces around', (n) => clean(around(n))).url, around(N));
   // A host of empty labels reaches unwrap's matcher and appLink.
-  const dotted = 'https://a' + '.'.repeat(n) + 'b/p?utm_source=x&k=1';
-  assert.equal(timed(dotted).url, 'https://a' + '.'.repeat(n) + 'b/p?k=1');
-  const trailing = 'https://shop.example' + '.'.repeat(n) + '/p?utm_source=x';
-  assert.equal(timed(trailing).url, 'https://shop.example' + '.'.repeat(n) + '/p');
+  assert.equal(linear('dots inside', (n) => clean('https://a' + '.'.repeat(n) + 'b/p?utm_source=x&k=1')).url, 'https://a' + '.'.repeat(N) + 'b/p?k=1');
+  assert.equal(linear('dots after', (n) => clean('https://shop.example' + '.'.repeat(n) + '/p?utm_source=x')).url, 'https://shop.example' + '.'.repeat(N) + '/p');
 });
 
 // actions.js ldURL refuses U+0080 to U+009F; the frame's cleaning must
@@ -477,15 +473,8 @@ function strings(alphabet, count, max, seed) {
 }
 const SPACES = [' ', '\t', '\n', '\f', '\r', '\v', ' ', ' ', '　', '﻿'];
 
-// Bound each at 300,000 characters: a quadratic scan of that takes tens of
-// seconds; the bound is far under that and far over a linear one.
-function linear(name, f) {
-  const t = Date.now();
-  const got = f();
-  const ms = Date.now() - t;
-  assert.ok(ms < 2000, name + ': ' + ms + 'ms');
-  return got;
-}
+// What linear runs each scan at: a quadratic one of that takes tens of
+// seconds.
 const N = 300000;
 
 test('attrLength: the language and number of the old LEN_ATTR', () => {
@@ -506,10 +495,10 @@ test('attrLength: the language and number of the old LEN_ATTR', () => {
 });
 
 test('attrLength: linear in a long run of digits or spaces', () => {
-  assert.equal(linear('digits', () => M.attrLength('1'.repeat(N) + 'x')), null);
-  assert.equal(linear('digits after a dot', () => M.attrLength('.' + '1'.repeat(N) + 'x')), null);
-  assert.equal(linear('spaces before px', () => M.attrLength('1' + ' '.repeat(N) + 'x')), null);
-  assert.equal(linear('spaces around', () => M.attrLength(' '.repeat(N) + '1' + ' '.repeat(N) + 'px' + ' '.repeat(N))), 1);
+  assert.equal(linear('digits', (n) => M.attrLength('1'.repeat(n) + 'x')), null);
+  assert.equal(linear('digits after a dot', (n) => M.attrLength('.' + '1'.repeat(n) + 'x')), null);
+  assert.equal(linear('spaces before px', (n) => M.attrLength('1' + ' '.repeat(n) + 'x')), null);
+  assert.equal(linear('spaces around', (n) => M.attrLength(' '.repeat(n) + '1' + ' '.repeat(n) + 'px' + ' '.repeat(n))), 1);
 });
 
 test('htmlTrim: what the old ASCII-whitespace replace left', () => {
@@ -518,8 +507,8 @@ test('htmlTrim: what the old ASCII-whitespace replace left', () => {
   for (const s of table) assert.equal(M.htmlTrim(s), old(s), JSON.stringify(s));
   for (const s of strings(['a', ' ', '\t', '\n', '\f', '\r', '\v', ' '], 20000, 8, 2))
     assert.equal(M.htmlTrim(s), old(s), JSON.stringify(s));
-  const spaced = 'application/' + ' '.repeat(N) + 'ld+json';
-  assert.equal(linear('inner spaces', () => M.htmlTrim(spaced)), spaced);
+  const spaced = (n) => 'application/' + ' '.repeat(n) + 'ld+json';
+  assert.equal(linear('inner spaces', (n) => M.htmlTrim(spaced(n))), spaced(N));
 });
 
 test('cidTarget: what the old regex took, and linear', () => {
@@ -537,8 +526,8 @@ test('cidTarget: what the old regex took, and linear', () => {
   for (const s of table) assert.equal(M.cidTarget(s, cids), old(s), JSON.stringify(s));
   for (const s of strings(['cid:', 'CiD:', 'a', '<', '>', '%', 'b', ...SPACES], 50000, 7, 3))
     assert.equal(M.cidTarget(s, cids), old(s), JSON.stringify(s));
-  assert.equal(linear('spaces then junk', () => M.cidTarget('cid:' + ' '.repeat(N) + 'x y', cids)), undefined);
-  assert.equal(linear('spaces', () => M.cidTarget(' '.repeat(N) + 'cid:' + ' '.repeat(N) + 'a' + ' '.repeat(N), cids)), '/part/a');
+  assert.equal(linear('spaces then junk', (n) => M.cidTarget('cid:' + ' '.repeat(n) + 'x y', cids)), undefined);
+  assert.equal(linear('spaces', (n) => M.cidTarget(' '.repeat(n) + 'cid:' + ' '.repeat(n) + 'a' + ' '.repeat(n), cids)), '/part/a');
 });
 
 test('parseSrcset: the old tokenizer, and linear in a run of commas', () => {
@@ -567,8 +556,8 @@ test('parseSrcset: the old tokenizer, and linear in a run of commas', () => {
   for (const s of table) assert.deepEqual(M.parseSrcset(s), old(s), JSON.stringify(s));
   for (const s of strings(['a', ',', ' ', '\t', '1x', ' '], 20000, 10, 4))
     assert.deepEqual(M.parseSrcset(s), old(s), JSON.stringify(s));
-  assert.deepEqual(linear('commas inside', () => M.parseSrcset('a' + ','.repeat(N) + 'b 1x')), [{ url: 'a' + ','.repeat(N) + 'b', desc: '1x' }]);
-  assert.deepEqual(linear('commas at the end', () => M.parseSrcset('a' + ','.repeat(N))), [{ url: 'a', desc: '' }]);
+  assert.deepEqual(linear('commas inside', (n) => M.parseSrcset('a' + ','.repeat(n) + 'b 1x')), [{ url: 'a' + ','.repeat(N) + 'b', desc: '1x' }]);
+  assert.deepEqual(linear('commas at the end', (n) => M.parseSrcset('a' + ','.repeat(n))), [{ url: 'a', desc: '' }]);
 });
 
 test('rewriteCssCids: what the old global replace did, and linear', () => {
@@ -583,12 +572,12 @@ test('rewriteCssCids: what the old global replace did, and linear', () => {
   for (const s of table) assert.equal(M.rewriteCssCids(s, ctx), old(s), JSON.stringify(s));
   for (const s of strings(['url(', 'URL(', 'cid:', 'CiD:', 'a', 'x', '(', ')', '"', "'", ' ', '\t', ' ', ';'], 100000, 9, 5))
     assert.equal(M.rewriteCssCids(s, ctx), old(s), JSON.stringify(s));
-  const repeated = 'url(cid:'.repeat(N / 8);
-  assert.equal(linear('url(cid: repeated', () => M.rewriteCssCids(repeated, ctx)), repeated);
-  const quoted = 'url("cid:' + 'url(cid:'.repeat(N / 8) + ' '.repeat(N) + 'x';
-  assert.equal(linear('url(cid: repeated, then spaces', () => M.rewriteCssCids(quoted, ctx)), quoted);
-  const spaced = 'url(' + ' '.repeat(N) + 'x) url(cid:x' + ' '.repeat(N) + 'y)';
-  assert.equal(linear('spaces', () => M.rewriteCssCids(spaced, ctx)), spaced);
+  const repeated = (n) => 'url(cid:'.repeat(n / 8);
+  assert.equal(linear('url(cid: repeated', (n) => M.rewriteCssCids(repeated(n), ctx)), repeated(N));
+  const quoted = (n) => 'url("cid:' + 'url(cid:'.repeat(n / 8) + ' '.repeat(n) + 'x';
+  assert.equal(linear('url(cid: repeated, then spaces', (n) => M.rewriteCssCids(quoted(n), ctx)), quoted(N));
+  const spaced = (n) => 'url(' + ' '.repeat(n) + 'x) url(cid:x' + ' '.repeat(n) + 'y)';
+  assert.equal(linear('spaces', (n) => M.rewriteCssCids(spaced(n), ctx)), spaced(N));
 });
 
 test('cssLength: the language and number of the old LEN_CSS', () => {
@@ -605,10 +594,10 @@ test('cssLength: the language and number of the old LEN_CSS', () => {
 // characters: a width of many digits before a var() took it quadratic
 // time. Bound at 300,000 digits, which it takes tens of seconds over.
 test('cssLength: linear in a long run of digits', () => {
-  assert.equal(linear('digits', () => M.cssLength('1'.repeat(N) + 'x')), null);
-  assert.equal(linear('digits after a dot', () => M.cssLength('.' + '1'.repeat(N) + 'x')), null);
-  assert.equal(linear('digits, a dot, digits', () => M.cssLength('1'.repeat(N) + '.' + '1'.repeat(N) + 'p')), null);
-  assert.equal(linear('digits then px', () => M.cssLength('1'.repeat(N) + 'px')), parseFloat('1'.repeat(N)));
+  assert.equal(linear('digits', (n) => M.cssLength('1'.repeat(n) + 'x')), null);
+  assert.equal(linear('digits after a dot', (n) => M.cssLength('.' + '1'.repeat(n) + 'x')), null);
+  assert.equal(linear('digits, a dot, digits', (n) => M.cssLength('1'.repeat(n) + '.' + '1'.repeat(n) + 'p')), null);
+  assert.equal(linear('digits then px', (n) => M.cssLength('1'.repeat(n) + 'px')), parseFloat('1'.repeat(N)));
 });
 
 test('attribution: the language of the old ATTRIBUTION', () => {
@@ -626,9 +615,9 @@ test('attribution: the language of the old ATTRIBUTION', () => {
 // schrieb's [^:]* and \s* both took the whitespace after it, at every
 // start: cubic, 1.6s at 6,400 characters. Bound at 600,000 and more.
 test('attribution: linear in runs of the words and of whitespace', () => {
-  assert.equal(linear('schrieb repeated, then spaces', () => M.attribution('schrieb'.repeat(N / 7) + ' '.repeat(N) + 'x')), false);
-  assert.equal(linear('schrieb repeated, then spaces and a colon', () => M.attribution('schrieb'.repeat(N / 7) + ' '.repeat(N) + ':')), true);
-  assert.equal(linear('wrote repeated, then spaces', () => M.attribution('wrote '.repeat(N / 6) + ' '.repeat(N) + 'x:')), false);
-  assert.equal(linear('spaces, then wrote', () => M.attribution(' '.repeat(N) + 'wrote' + ' '.repeat(N) + ':')), true);
-  assert.equal(linear('colons', () => M.attribution(':'.repeat(N))), false);
+  assert.equal(linear('schrieb repeated, then spaces', (n) => M.attribution('schrieb'.repeat(n / 7) + ' '.repeat(n) + 'x')), false);
+  assert.equal(linear('schrieb repeated, then spaces and a colon', (n) => M.attribution('schrieb'.repeat(n / 7) + ' '.repeat(n) + ':')), true);
+  assert.equal(linear('wrote repeated, then spaces', (n) => M.attribution('wrote '.repeat(n / 6) + ' '.repeat(n) + 'x:')), false);
+  assert.equal(linear('spaces, then wrote', (n) => M.attribution(' '.repeat(n) + 'wrote' + ' '.repeat(n) + ':')), true);
+  assert.equal(linear('colons', (n) => M.attribution(':'.repeat(n))), false);
 });

@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const A = require('./static/actions.js');
+const { linear } = require('./linear.js');
 
 const APP = ['http://pneu.localhost:8025', 'http://127.0.0.1:8025'];
 
@@ -64,16 +65,11 @@ test('browserCheck: refusals', () => {
 });
 
 // The hints check a frame href of any length: a host of many empty labels
-// is linear to check. A quadratic scan of 300,000 dots takes tens of
-// seconds.
+// is linear to check.
 test('browserCheck: linear in a host of many dots', () => {
-  const n = 300000;
-  for (const [raw, ok] of [['https://a' + '.'.repeat(n) + 'b.example/', true], ['https://shop.example' + '.'.repeat(n) + '/', true],
-    ['https://intranet' + '.'.repeat(n) + '/', false]]) {
-    const t = Date.now();
-    assert.equal(A.browserCheck(raw, APP).ok, ok, raw.slice(0, 30));
-    assert.ok(Date.now() - t < 2000, (Date.now() - t) + 'ms');
-  }
+  for (const [name, raw, ok] of [['inside', (n) => 'https://a' + '.'.repeat(n) + 'b.example/', true],
+    ['after', (n) => 'https://shop.example' + '.'.repeat(n) + '/', true], ['after, refused', (n) => 'https://intranet' + '.'.repeat(n) + '/', false]])
+    assert.equal(linear('dots ' + name, (n) => A.browserCheck(raw(n), APP)).ok, ok, name);
 });
 
 test('destination: scheme, host, port unless default', () => {
