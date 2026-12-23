@@ -19,6 +19,7 @@ import (
 	"github.com/jmckible/pneu/internal/google/googletest"
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/remote"
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // rig is a book on the fake Google, its clock and a temp cache, with a
@@ -350,7 +351,9 @@ func TestRetrySooner(t *testing.T) {
 // holdFetches holds r.b's photo downloads and counts the most running at
 // once. release lets them go once asking have come for a place and every
 // goroutine of a pass is blocked, in a download or short of one: one let
-// past the limit has been counted by then.
+// past the limit has been counted by then. asking is every fetcher there
+// is, PhotoFetches a worker, and with each worker's own goroutine they are
+// the least that can be blocked.
 func (r *rig) holdFetches(asking int32) (most *atomic.Int32, release func()) {
 	most = new(atomic.Int32)
 	var asked, now atomic.Int32
@@ -378,7 +381,11 @@ func (r *rig) holdFetches(asking int32) (most *atomic.Int32, release func()) {
 			if asked.Load() < asking {
 				return false
 			}
-			for _, state := range workerStates() {
+			states := workerStates()
+			if len(states) < int(asking)+int(asking)/PhotoFetches {
+				return false
+			}
+			for _, state := range states {
 				if !strings.HasPrefix(state, "select") && !strings.HasPrefix(state, "chan receive") && !strings.HasPrefix(state, "sync.WaitGroup.Wait") {
 					return false
 				}
@@ -716,43 +723,50 @@ func (r *rig) grant2(c state.Contact) state.Contact {
 // Apply cancels and joins a removed account's worker before it returns:
 // no pass is running after it, whether the worker was listing or
 // fetching photos, and nothing is written after.
+//
+// In a bubble with the fake's own server, whose real sockets stop the
+// bubble's clock while it is up: so neither a call's own timeout nor any
+// wait of the worker's can end it, only its cancel, and however busy the
+// machine, JoinWait doesn't run out on it.
 func TestApplyJoins(t *testing.T) {
 	for _, op := range []google.Op{google.OpConnections, google.OpPhoto} {
 		t.Run(string(op), func(t *testing.T) {
-			r := newRig(t)
-			// The book's own bound, within which a cancelled worker is
-			// promised to end: this Apply is what holds it to that.
-			r.b.joinWait = JoinWait
-			c := r.grant("me@example.com")
-			r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
-			r.f.Fail(op, googletest.Failure{Stall: true, Times: -1})
-			r.apply(r.b, map[string]state.Contact{"personal": c})
-			deadline := time.Now().Add(10 * time.Second)
-			for r.f.Calls(op) == 0 {
-				if time.Now().After(deadline) {
-					t.Fatal("never called")
+			testmem.Bubble(t, func(t *testing.T) {
+				r := newRig(t)
+				r.b.joinWait = JoinWait
+				c := r.grant("me@example.com")
+				r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
+				r.f.Fail(op, googletest.Failure{Stall: true, Times: -1})
+				r.apply(r.b, map[string]state.Contact{"personal": c})
+				for r.f.Calls(op) == 0 {
+					pause()
 				}
-				time.Sleep(time.Millisecond)
-			}
-			w := r.worker("personal")
-			r.apply(r.b, nil)
-			select {
-			case <-w.done:
-			default:
-				t.Fatal("the worker outlived Apply")
-			}
-			// Nor did anything it started, which could write yet: what it
-			// left behind has had its say before the cache is looked for.
-			waitFor(t, "nothing of the worker running", func() bool { return len(workerStates()) == 0 })
-			if n := r.inPass.Load(); n != 0 {
-				t.Fatalf("%d passes running after Apply", n)
-			}
-			if _, err := os.Lstat(filepath.Join(r.root, "personal")); !os.IsNotExist(err) {
-				t.Fatal("cache kept")
-			}
-			if r.b.Health("personal") != control.ContactsOff {
-				t.Fatal("health")
-			}
+				w := r.worker("personal")
+				gone := func(when string) {
+					t.Helper()
+					if n := r.inPass.Load(); n != 0 {
+						t.Fatalf("%d passes running %s", n, when)
+					}
+					if _, err := os.Lstat(filepath.Join(r.root, "personal")); !os.IsNotExist(err) {
+						t.Fatalf("cache there %s", when)
+					}
+				}
+				r.apply(r.b, nil)
+				select {
+				case <-w.done:
+				default:
+					t.Fatal("the worker outlived Apply")
+				}
+				gone("after Apply")
+				if r.b.Health("personal") != control.ContactsOff {
+					t.Fatal("health")
+				}
+				// Nor does anything it left behind write later: with the
+				// sockets closed the clock runs, once all there is waits.
+				r.f.Close()
+				time.Sleep(time.Hour)
+				gone("an hour after Apply")
+			})
 		})
 	}
 }
@@ -931,6 +945,12 @@ func TestRefusedDeletesCache(t *testing.T) {
 }
 
 // --- the review's rulings ---------------------------------------------------
+
+// pause is a millisecond of the real clock, in a bubble too.
+func pause() {
+	ts := syscall.NsecToTimespec(int64(time.Millisecond))
+	syscall.Nanosleep(&ts, nil)
+}
 
 // waitFor polls cond for up to ten seconds.
 func waitFor(t *testing.T, what string, cond func() bool) {
