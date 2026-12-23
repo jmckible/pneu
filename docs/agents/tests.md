@@ -17,17 +17,32 @@ one.
   passes and leaks fails no assertion, so `scripts/test` ends each run by
   naming whatever still carries the run's mark (`PNEU_TEST_RUN`, in the
   environment of all that go test and node started), failing the run and
-  stopping it. It can't see a child given an environment of its own, so
-  the rule is the test's to keep:
+  stopping it; interrupted or terminated, it stops them too. It can't see
+  a child given an environment of its own, so the rule is the test's to
+  keep:
   - a stand-in written as a shell script waits only through
     `internal/teststand` (`Until`, `While`, `Idle`, `Loop`), whose waits
-    also end when the test's process is gone and after ten minutes. Never
-    a loop that waits for a file to appear: `t.Cleanup` doesn't run when
-    go test times a test out or it is killed, and when it does run, the
-    test's directory is removed right after it, before the loop looks.
-    545 such helpers of one test, each forking a sleep twenty times a
-    second, once took this machine to a load of 290 unnoticed;
-  - `stubgmi` ends itself after ten minutes whatever it was told;
+    also give up when the test's process is gone, exiting the script with
+    status 97 and never going on as if let go. (Their limit, forty
+    minutes of looks, is for a reused pid: longer than any `-timeout`, so
+    that go test ends a hung test first.) Never a loop that waits for a
+    file to appear: `t.Cleanup` doesn't run when go test times a test out
+    or it is killed, and when it does run, the test's directory is
+    removed right after it, before the loop looks. 545 such helpers of
+    one test, each forking a sleep twenty times a second, once took this
+    machine to a load of 290 unnoticed;
+  - a stand-in opens a FIFO so that the open can't wait for a test that
+    has gone: to write, `1<>fifo`; to read and see the test's end,
+    `exec 3<>fifo 4<fifo 3<&-` with the test holding the write end from
+    before the stand-in starts; in Go, `O_NONBLOCK`;
+  - a plain `sleep` where a test needs one that isn't tied to it (a
+    descendant that outlives its parent) is at most a minute, which is
+    then the longest it can outlive a killed test;
+  - `stubgmi` ends itself after forty minutes and its `STUBGMI_DURATION`,
+    whatever it was told;
+  - a server or a browser that a script or a driver starts ends without
+    that one's cleanup: the corpus's servers watch for their shell, and a
+    driver of a browser is a process group, killed whole;
   - a browser run that needs a display server or shared memory has its
     own in its namespaces (run.sh and `insideNamespace` mount a tmpfs on
     /dev/shm: broadwayd leaves its segments behind);
