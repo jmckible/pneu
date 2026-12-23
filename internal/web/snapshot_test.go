@@ -1095,6 +1095,7 @@ func TestSnapshotProductionBounds(t *testing.T) {
 		{"scans.bound", s.scans.bound, 20000},
 		{"scans.chunk", s.scans.chunk, 2000},
 		{"scans.timeout", s.scans.timeout, time.Minute},
+		{"laterGrace", laterGrace, time.Second},
 	} {
 		if b.got != b.want {
 			t.Errorf("%s is %v, want %v", b.name, b.got, b.want)
