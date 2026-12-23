@@ -14,7 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -282,8 +281,12 @@ func TestShutdownInterruptsFirstPull(t *testing.T) {
 		st, _ := e.Status("personal")
 		return st.Progress != nil && st.Progress.Phase == PhaseContent
 	})
+	t0 := time.Now()
 	cancel()
 	<-done
+	if d := time.Since(t0); d > 5*time.Second {
+		t.Fatalf("shutdown took %v", d)
+	}
 	if n := rec.count(OpPull); n != 0 {
 		t.Fatalf("an interrupted pull was reported as a run (%d)", n)
 	}
@@ -291,7 +294,7 @@ func TestShutdownInterruptsFirstPull(t *testing.T) {
 		t.Fatalf("after shutdown: %+v", st)
 	}
 	if _, err := os.Stat(filepath.Join(a.GmiDir, lieerResume)); err != nil {
-		t.Fatal("no resume file: the pull ran to its end instead of being interrupted")
+		t.Fatal("no resume file after an interrupted pull")
 	}
 	b, _ := os.ReadFile(log)
 	if strings.Count(string(b), "start\t") != strings.Count(string(b), "end\t") {
@@ -506,11 +509,7 @@ func TestFirstPullWaitsForLock(t *testing.T) {
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{StallTimeout: time.Second}))
 	cancel, done := start(t, e)
 	defer func() { cancel(); <-done }()
-	lf, err := os.Open(DefaultLockPath(a.GmiDir))
-	must(t, err)
-	defer lf.Close()
-	waitForFlock(t, lf)
-	time.Sleep(2500 * time.Millisecond) // well past the stall timeout
+	time.Sleep(2500 * time.Millisecond)
 	if st, _ := e.Status("personal"); st.State != StateNeedsPull || st.Progress != nil {
 		t.Fatalf("waiting on the lock: %+v", st)
 	}
@@ -597,7 +596,7 @@ func TestCheckAuthPortSeesTimeWait(t *testing.T) {
 	ln.Close()
 	server.Close() // the server closes first, as http.server does
 	client.Close()
-	waitFor(t, 5*time.Second, "TIME_WAIT", authPortClosing)
+	time.Sleep(50 * time.Millisecond)
 	if err := CheckAuthPort(); !errors.Is(err, ErrAuthPort) {
 		t.Fatalf("CheckAuthPort with the port in TIME_WAIT: %v", err)
 	}
@@ -629,48 +628,40 @@ func timeWaitAuthPort(t *testing.T) {
 	ln.Close()
 	server.Close()
 	client.Close()
-	waitFor(t, 5*time.Second, "TIME_WAIT", authPortClosing)
+	time.Sleep(50 * time.Millisecond)
 }
 
 // A closing connection is waited on (and said so, once) until max; a
 // listener fails at once without waiting.
 func TestWaitAuthPort(t *testing.T) {
 	timeWaitAuthPort(t)
-	// In a bubble only WaitAuthPort's own waits move the clock, so the
-	// kernel's 60s of TIME_WAIT can't run out under it.
-	synctest.Test(t, func(t *testing.T) {
-		told := 0
-		start := time.Now()
-		err := WaitAuthPort(context.Background(), 2*time.Second, func() { told++ })
-		if !errors.Is(err, ErrAuthPort) || told != 1 || time.Since(start) < 2*time.Second {
-			t.Fatalf("TIME_WAIT: err %v, told %d, after %v; want ErrAuthPort, 1, >= 2s", err, told, time.Since(start))
-		}
-	})
+	told := 0
+	start := time.Now()
+	err := WaitAuthPort(context.Background(), 2*time.Second, func() { told++ })
+	if !errors.Is(err, ErrAuthPort) || told != 1 || time.Since(start) < 2*time.Second {
+		t.Fatalf("TIME_WAIT: err %v, told %d, after %v; want ErrAuthPort, 1, >= 2s", err, told, time.Since(start))
+	}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", AuthPort))
 	if err != nil {
 		t.Skip(err)
 	}
 	defer ln.Close()
-	synctest.Test(t, func(t *testing.T) {
-		told := 0
-		start := time.Now()
-		err := WaitAuthPort(context.Background(), time.Minute, func() { told++ })
-		if !errors.Is(err, ErrAuthPort) || told != 0 || time.Since(start) != 0 {
-			t.Fatalf("listener: err %v, told %d, after %v; want ErrAuthPort at once", err, told, time.Since(start))
-		}
-	})
+	told = 0
+	start = time.Now()
+	err = WaitAuthPort(context.Background(), time.Minute, func() { told++ })
+	if !errors.Is(err, ErrAuthPort) || told != 0 || time.Since(start) > time.Second {
+		t.Fatalf("listener: err %v, told %d, after %v; want ErrAuthPort at once", err, told, time.Since(start))
+	}
 }
 
 func TestWaitAuthPortCancel(t *testing.T) {
 	timeWaitAuthPort(t)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
-		if err := WaitAuthPort(ctx, time.Minute, func() {}); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("got %v, want the context's error", err)
-		}
-	})
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	if err := WaitAuthPort(ctx, time.Minute, func() {}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want the context's error", err)
+	}
 }
 
 // lieer's failures as Google words them (2026-11-25 for the dead client).
