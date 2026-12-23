@@ -391,6 +391,11 @@ func (g *gmi) consent(clientID, authURI string, frames []frame) error {
 			return err
 		}
 		req, rerr := http.ReadRequest(bufio.NewReader(conn))
+		target := ""
+		if rerr == nil {
+			target = req.RequestURI
+		}
+		logLine("request", target)
 		conn.Write([]byte("HTTP/1.0 200 OK\r\nContent-type: text/plain; charset=utf-8\r\n\r\nThe authentication flow has completed. You may close this window."))
 		conn.Close()
 		fetch := frame{oauth, 478, "run_local_server", "self.fetch_token("}

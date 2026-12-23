@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -261,12 +262,25 @@ func TestAccountAuthDoesNotWaitForBrowser(t *testing.T) {
 	// --force with a consent that fails (a redirect whose state doesn't
 	// match) keeps the working credentials.
 	os.WriteFile(browser, []byte("#!/bin/sh\ncurl -s 'http://localhost:"+port+"/?state=wrong&code=c' >/dev/null\n"), 0o755)
+	log := filepath.Join(t.TempDir(), "stub.log")
+	t.Setenv("STUBGMI_LOG", log)
 	out, err := capture(t, func() error { return account([]string{"auth", "personal", "--force"}) })
 	if err == nil {
 		t.Fatal("auth --force succeeded without consent")
 	}
-	// The stub's words for a redirect it received: a consent that failed
-	// for another reason (its port taken) would keep the credentials too.
+	// It failed on that redirect: a consent that failed for another reason
+	// (its port taken) would keep the credentials too, and lieer's error is
+	// the same for a request that isn't one.
+	b, _ := os.ReadFile(log)
+	var asked []string
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Split(line, "\t"); f[0] == "request" {
+			asked = append(asked, f[2])
+		}
+	}
+	if !slices.Equal(asked, []string{"/?state=wrong&code=c"}) {
+		t.Fatalf("the consent was asked for %q, want the wrong state's redirect\n%s", asked, out)
+	}
 	if !strings.Contains(out, "MismatchingStateError") {
 		t.Fatalf("auth --force failed, but not on the wrong state: %v\n%s", err, out)
 	}

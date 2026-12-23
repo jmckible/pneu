@@ -45,7 +45,9 @@
 //	STUBGMI_SLOW_BATCH=3s  the first content batch takes this long, printing
 //	                       nothing but reading all the while, as a batch of
 //	                       big messages over a slow link does
-//	STUBGMI_LOG=path       append start/end lines per invocation, like fakegmi
+//	STUBGMI_LOG=path       append start/end lines per invocation, like fakegmi,
+//	                       and a request line with the target the browser
+//	                       consent was asked for (none if it wasn't HTTP)
 //
 // A command that needs credentials and has none would start lieer's consent
 // flow; under STUBGMI_AUTH=instant the stub prints the URL and exits 1 instead
@@ -126,7 +128,9 @@ type usageErr struct{ msg string }
 
 func (e usageErr) Error() string { return e.msg }
 
-func logInvocation(what string) {
+func logInvocation(what string) { logLine(what, strings.Join(os.Args[1:], " ")) }
+
+func logLine(what, detail string) {
 	p := os.Getenv("STUBGMI_LOG")
 	if p == "" {
 		return
@@ -137,7 +141,7 @@ func logInvocation(what string) {
 	}
 	defer f.Close()
 	wd, _ := os.Getwd()
-	fmt.Fprintf(f, "%s\t%d\t%s\t%s\t%s\n", what, time.Now().UnixNano(), strings.Join(os.Args[1:], " "), wd, os.Getenv("NOTMUCH_CONFIG"))
+	fmt.Fprintf(f, "%s\t%d\t%s\t%s\t%s\n", what, time.Now().UnixNano(), detail, wd, os.Getenv("NOTMUCH_CONFIG"))
 }
 
 // option specs per subcommand, from gmailieer.py:Gmailieer.main. The value
