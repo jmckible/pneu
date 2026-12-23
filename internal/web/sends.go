@@ -147,7 +147,10 @@ func (l *SendLog) Close() error {
 	if l.lock == nil {
 		return nil
 	}
-	err := l.lock.Close() // closing the only descriptor releases the flock
+	// Unlocked by name: a child another goroutine has forked and that hasn't
+	// exec'd yet holds a copy of the descriptor, and so the flock, past the
+	// close.
+	err := errors.Join(syscall.Flock(int(l.lock.Fd()), syscall.LOCK_UN), l.lock.Close())
 	l.lock = nil
 	return err
 }

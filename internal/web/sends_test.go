@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -888,6 +889,13 @@ func TestSendLogLock(t *testing.T) {
 	if !exists(stale) {
 		t.Error("a refused open pruned")
 	}
+	// A copy of the descriptor, as a child forked and not yet exec'd has,
+	// doesn't keep the lock past Close.
+	child, err := syscall.Dup(int(l.lock.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(child)
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -930,6 +938,7 @@ func TestSendLogLock(t *testing.T) {
 // file and a fixed category, never the error's words. A record from
 // before content (none) is read as it always was.
 func TestSendLogUnsure(t *testing.T) {
+	serial(t) // reads back the process's log
 	for _, c := range []struct {
 		name, why string
 		plant     func(t *testing.T, path string)
@@ -1131,6 +1140,7 @@ func TestSendLogWriteLanding(t *testing.T) {
 // can't read, whoever holds it: an unreadable one is kept and the log is
 // unsure from then on, so a reopen finds it too.
 func TestSendLogPruneProtected(t *testing.T) {
+	serial(t) // reads back the process's log
 	l, err := OpenSendLog(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
