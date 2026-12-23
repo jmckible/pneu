@@ -286,7 +286,10 @@ func TestPrefetchStopped(t *testing.T) {
 		f.hold(u)
 		a := ask(page(u), u)
 		go func() {
-			synctest.Wait() // the fetch is held
+			synctest.Wait()
+			if n := f.count(u); n != 1 {
+				t.Errorf("stopped with %d fetches held, want 1", n)
+			}
 			stop()
 		}()
 		if err := prefetch(t, s, a); !errors.Is(err, ErrStopped) || recordedInFile(t, s, a.Gen) {

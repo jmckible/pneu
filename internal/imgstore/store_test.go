@@ -383,6 +383,46 @@ func TestLoadRecordsAndServes(t *testing.T) {
 	}
 }
 
+// What the store does with an answer it has takes no time: a load whose
+// fetches have all returned is answered then, and its generation let go,
+// with nothing slept or waited out on the way. The other tests' loads and
+// idle have ceilings only against a hang; this is what holds them to it.
+func TestNoTimePasses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		s := open(t, newDirs(t), f)
+		ok, final, retry := "https://cdn.example.com/1.png", "https://cdn.example.com/2.png", "https://cdn.example.com/3.png"
+		f.set(final, imgproxy.Result{Cat: imgproxy.CatRefusedAddress})
+		f.set(retry, imgproxy.Result{Cat: imgproxy.CatBusy})
+		start := time.Now()
+		at := func(what string) {
+			t.Helper()
+			synctest.Wait()
+			s.mu.Lock()
+			held := len(s.gens)
+			s.mu.Unlock()
+			if d := time.Since(start); d != 0 || held != 0 {
+				t.Errorf("%s: %v passed, %d generations held", what, d, held)
+			}
+		}
+		a := ask(page(ok, final, retry), ok, final, retry)
+		if ans := load(t, s, a); ans.More || len(ans.Images) != 1 || ans.Failed[final] != Final || ans.Failed[retry] != Retry {
+			t.Errorf("%+v", ans)
+		}
+		at("a load")
+		if ans := load(t, s, Ask{Account: acct, Gen: a.Gen, URLs: []string{ok, final}}); ans.More || len(ans.Images) != 1 {
+			t.Errorf("again: %+v", ans)
+		}
+		at("a load of what is held")
+		b := ask(page(ok), ok)
+		b.Gen = Gen("other@example.com", "body", []byte(b.Content))
+		if err := s.Prefetch(context.Background(), acct, b.Gen, b.Content, b.URLs); err != nil {
+			t.Error(err)
+		}
+		at("a prefetch")
+	})
+}
+
 // The same URL asked twice while in flight is one fetch; the first answer
 // says more, and the index holds the reservation while it runs.
 func TestCoalesceAndReserve(t *testing.T) {
@@ -1016,11 +1056,12 @@ func TestMeasureOrdered(t *testing.T) {
 			return grown || waitsForLock("run")
 		})
 	}
-	load(t, s, a)
-	for range 100 {
-		if ans := load(t, s, Ask{Account: acct, Gen: a.Gen, URLs: a.URLs}); !ans.More {
-			break
-		}
+	// Answered by the fetches, not by the wait for them running out.
+	if ans := load(t, s, a); ans.More {
+		t.Errorf("the fetches never finished: %+v", ans)
+	}
+	if ans := load(t, s, Ask{Account: acct, Gen: a.Gen, URLs: a.URLs}); ans.More {
+		t.Errorf("a finished generation says more: %+v", ans)
 	}
 	want, _ := measure(dir)
 	s.mu.Lock()
@@ -1221,6 +1262,9 @@ func TestReservationCountsOnce(t *testing.T) {
 		// Every fetch has its budget (read before Fetch, which the fake's
 		// lock orders before this).
 		synctest.Wait()
+		if n := f.total(); n != 4 {
+			t.Fatalf("%d fetches entered, want 4", n)
+		}
 		s.mu.Lock()
 		g := s.gens[acct+"/"+a.Gen]
 		s.mu.Unlock()
