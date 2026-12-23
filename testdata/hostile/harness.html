@@ -5003,12 +5003,8 @@ body { margin: 0; font: 13px monospace; }
       if (!await loaded) fails.push('the page never loaded');
       const W = f.contentWindow, D = f.contentDocument;
       let got = null;
-      for (let i = 0; i < 100; i++) {
-        got = W.__list;
-        if (got && got.done) break;
-        await sleep(50);
-      }
-      if (!got || !got.done) throw new Error('the page never drew' + (got ? ': ' + JSON.stringify(got.errors) : ''));
+      const drew = () => !!(got = W.__list) && got.done;
+      if (!await waitFor(drew)) throw new Error('the page never drew' + (got ? ': ' + JSON.stringify(got.errors) : ''));
       // Anything the drawn strings could load has its chance to.
       await sleep(1500);
       const policy = (await fetch(src, { cache: 'no-store' })).headers.get('Content-Security-Policy') || '';
@@ -5179,15 +5175,12 @@ body { margin: 0; font: 13px monospace; }
       window.__pageShimBodies = {};
       const f = document.createElement('iframe');
       f.style.cssText = 'position:fixed;left:0;top:0;z-index:20;border:0;background:#fff;width:390px;height:700px';
-      const loaded = new Promise((r) => { f.addEventListener('load', r, { once: true }); setTimeout(r, 5000); });
+      const loaded = loads(f);
       f.src = '/testdata/hostile/page/' + file;
       document.body.appendChild(f);
-      await loaded;
+      if (!await loaded) return { frame: f, error: 'the page: ' + NO_LOAD };
       const W = f.contentWindow, D = f.contentDocument;
-      for (let i = 0; i < 100; i++) {
-        if (W.Pneu && W.Pneu.keys && D.querySelector('main')) return { frame: f, W, D };
-        await sleep(50);
-      }
+      if (await waitFor(() => W.Pneu && W.Pneu.keys && D.querySelector('main'))) return { frame: f, W, D };
       return { frame: f, W, D, error: 'the page never ran its scripts' + (W.__errors ? ': ' + W.__errors.join(' | ') : '') };
     };
     if (S) await clear().catch(() => {});
@@ -5324,11 +5317,7 @@ body { margin: 0; font: 13px monospace; }
       f.src = src;
       document.body.appendChild(f);
       let got = null;
-      for (let i = 0; i < 200; i++) {
-        got = f.contentWindow && f.contentWindow.__sw;
-        if (got && got.done) break;
-        await sleep(50);
-      }
+      await waitFor(() => (got = f.contentWindow && f.contentWindow.__sw) && got.done);
       f.remove();
       return got;
     };
@@ -5393,9 +5382,9 @@ body { margin: 0; font: 13px monospace; }
       raw.setAttribute('sandbox', Pneu.MAILFRAME_SANDBOX);
       raw.srcdoc = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
       const frames = [built.frame, raw];
-      const loads = frames.map((f) => new Promise((r) => { f.addEventListener('load', () => r(true), { once: true }); setTimeout(() => r(false), 5000); }));
+      const loading = frames.map(loads);
       for (const f of frames) document.body.appendChild(f);
-      const loaded = await Promise.all(loads);
+      const loaded = await Promise.all(loading);
       if (!loaded.every(Boolean)) fails.push('a frame never loaded: ' + loaded.join());
       await sleep(2000);
       if (window.__pwned !== undefined) fails.push('a script ran: ' + window.__pwned);
@@ -5423,7 +5412,7 @@ body { margin: 0; font: 13px monospace; }
       const P = await realPage('app-list.html', { frames: true, freshStorage: true, holdUnregister: true });
       const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
       // Nothing is said while an unregister() is unanswered.
-      for (let i = 0; i < 100 && !P.W.__unregisterAsked; i++) await sleep(50);
+      await waitFor(() => P.W.__unregisterAsked);
       if (!P.W.__unregisterAsked) fails.push('the desk asked no unregister');
       await sleep(300);
       if (says(/service worker/)) fails.push('the desk spoke before the unregister answered');
@@ -5433,7 +5422,7 @@ body { margin: 0; font: 13px monospace; }
       if (left.length) fails.push('left registered: ' + left.join(' | '));
       // Said removed only once every unregister() answered true.
       const removed = /was removed from this window · Reset window data/;
-      for (let i = 0; i < 100 && !says(removed); i++) await sleep(50);
+      await waitFor(() => says(removed));
       if (!says(removed)) fails.push('the desk says nothing of it, or not that it was removed');
       P.frame.remove();
     });
@@ -5451,7 +5440,7 @@ body { margin: 0; font: 13px monospace; }
       }
       const P = await realPage('app-phone-list.html', { frames: true, freshStorage: true, holdUnregister: true });
       const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
-      for (let i = 0; i < 100 && !P.W.__unregisterAsked; i++) await sleep(50);
+      await waitFor(() => P.W.__unregisterAsked);
       if (!P.W.__unregisterAsked) fails.push('the page asked no unregister');
       await sleep(300);
       if (says(/service worker/)) fails.push('the page spoke before the unregister answered');
@@ -5460,7 +5449,7 @@ body { margin: 0; font: 13px monospace; }
       for (let i = 0; i < 100 && left.length !== 2; i++) { await sleep(50); left = await regs(); }
       if (left.join() !== BOTH) fails.push('registrations: ' + left.join(' | '));
       const removed = /was removed from this app · pneu phone reset at the server/;
-      for (let i = 0; i < 100 && !says(removed); i++) await sleep(50);
+      await waitFor(() => says(removed));
       if (!says(removed)) fails.push('the page says nothing of the stray, or not that it was removed');
       if (P.W.__errors && P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
       P.frame.remove();
