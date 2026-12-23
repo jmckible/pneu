@@ -73,7 +73,8 @@ const goWrapper = `#!/bin/bash
 echo "$*" >>"$FAKEGO_LOG"
 if [ -n "$FAKEGO_FAIL" ]; then echo "fake go: build failed" >&2; exit 1; fi
 if [ -n "$FAKEGO_BLOCK" ]; then
-	( read -r _ <"$FAKEGO_BLOCK.gate"; exec 3>&-; echo over 1<>"$FAKEGO_BLOCK.says" ) &
+	# Opened by way of a read-write open, which waits for no writer.
+	( exec 8<>"$FAKEGO_BLOCK.gate" 9<"$FAKEGO_BLOCK.gate" 8<&-; read -r _ <&9; exec 3>&-; echo over 1<>"$FAKEGO_BLOCK.says" ) &
 	exec 3>&-
 	echo started 1<>"$FAKEGO_BLOCK.says"
 	wait

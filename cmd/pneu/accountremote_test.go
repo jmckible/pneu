@@ -762,8 +762,11 @@ func startAuth(t *testing.T, body string) *authSession {
 	s := &authSession{t: t, dir: dir, gates: fifo("gate"), saids: fifo("said"), done: make(chan struct{})}
 	script := `#!/bin/sh
 d='` + dir + `'
-gate() { read -r _ < "$d/gate"; }
-say() { echo "$1" > "$d/said"; }
+# Opened by way of a read-write open, which waits for no other end: if the
+# test has gone, a read finds no writer and the script ends.
+exec 3<>"$d/gate" 4<"$d/gate" 3<&-
+gate() { read -r _ <&4 || exit 97; }
+say() { echo "$1" 1<>"$d/said"; }
 say $$
 gate
 got=""

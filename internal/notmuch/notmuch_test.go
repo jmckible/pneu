@@ -673,7 +673,8 @@ func TestTagKilledCommitsNothing(t *testing.T) {
 fifo=` + dir + `/fifo
 rm -f "$fifo"; mkfifo "$fifo"
 exec 3<&0
-( head -n 300 <&3; exec sleep 30 </dev/null 3<&- ) >"$fifo" 2>/dev/null &
+# Read-write, so that the open doesn't wait for a notmuch that never comes.
+( head -n 300 <&3; exec sleep 30 </dev/null 3<&- ) 1<>"$fifo" 2>/dev/null &
 echo $! >` + dir + `/feeder
 exec "` + real + `" "$@" <"$fifo" 3<&-
 `

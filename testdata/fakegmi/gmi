@@ -15,8 +15,12 @@ fi
 rec start
 if [ -n "$FAKEGMI_OUTPUT" ]; then printf '%s\n' "$FAKEGMI_OUTPUT"; else echo "fakegmi: $ARGS"; fi
 if [ -n "$FAKEGMI_GATE" ]; then
-	echo >"$FAKEGMI_GATE.started"
-	read -r _ <"$FAKEGMI_GATE.release"
+	# Neither open waits for the other end (the read's goes by way of a
+	# read-write one), so a run whose test has gone ends here.
+	echo 1<>"$FAKEGMI_GATE.started"
+	exec 3<>"$FAKEGMI_GATE.release" 4<"$FAKEGMI_GATE.release" 3<&-
+	read -r _ <&4 || exit 97
+	exec 4<&-
 fi
 sleep "${FAKEGMI_SLEEP:-0}"
 code=${FAKEGMI_EXIT:-0}

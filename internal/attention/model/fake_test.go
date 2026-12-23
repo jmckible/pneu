@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The fake: this test binary, run through a link named "claude" or "prog"
@@ -65,7 +66,8 @@ var goodAnswer = map[string]string{"kind": "bulk", "attention": "later"}
 func fake() int {
 	dir := filepath.Dir(os.Args[0])
 	if len(os.Args) > 1 && os.Args[1] == "--sleeper" {
-		alive, err := os.OpenFile(filepath.Join(dir, aliveName), os.O_WRONLY, 0)
+		// Refused at once if the test, its reader, has gone.
+		alive, err := os.OpenFile(filepath.Join(dir, aliveName), os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return 1
 		}
@@ -244,9 +246,10 @@ func fake() int {
 // writing end of alive, which the kernel closes as it dies.
 const leashName, aliveName = "leash", "alive"
 
-// onLeash returns once the test has let go of the leash.
+// onLeash returns once the test has let go of the leash, or at once if it
+// already has: a plain open would wait for good for a test that has gone.
 func onLeash(dir string) {
-	if f, err := os.Open(filepath.Join(dir, leashName)); err == nil {
+	if f, err := os.OpenFile(filepath.Join(dir, leashName), os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
 		io.Copy(io.Discard, f)
 	}
 }
@@ -337,4 +340,31 @@ func recorded(t *testing.T, p string) record {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// A fake whose test has gone ends, wherever it was: here the FIFOs are
+// there and nobody holds their other ends. Its environment is the code
+// under test's, so scripts/test can't see one that doesn't.
+func TestFakeEndsWithoutItsTest(t *testing.T) {
+	for _, args := range [][]string{nil, {"--sleeper"}} {
+		p := fakeAt(t, "prog", "hang")
+		for _, name := range []string{leashName, aliveName} {
+			at := filepath.Join(filepath.Dir(p), name)
+			if err := os.Remove(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(at, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(p, args...)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		hung := time.AfterFunc(30*time.Second, func() { cmd.Process.Kill() })
+		cmd.Wait()
+		if !hung.Stop() {
+			t.Errorf("a fake (%q) with no test still ran after 30s", args)
+		}
+	}
 }
