@@ -62,13 +62,14 @@ func main() {
 // goWrapper runs the real go (logging each run to FAKEGO_LOG), except: FAKEGO_FAIL fails the build;
 // FAKEGO_BLOCK=<path> leaves a grandchild holding its inherited fds until
 // <path>.release exists (what a compiler would be when its updater dies),
-// then touches <path>.started, for the updater is killed at that, and
-// waits for it.
+// writes its own pid and the grandchild's to <path>.pids, then touches
+// <path>.started, for the updater is killed at that, and waits for it.
 const goWrapper = `#!/bin/bash
 echo "$*" >>"$FAKEGO_LOG"
 if [ -n "$FAKEGO_FAIL" ]; then echo "fake go: build failed" >&2; exit 1; fi
 if [ -n "$FAKEGO_BLOCK" ]; then
 	( while [ ! -e "$FAKEGO_BLOCK.release" ]; do sleep 0.05; done ) &
+	echo "$$ $!" >"$FAKEGO_BLOCK.pids"
 	touch "$FAKEGO_BLOCK.started"
 	wait
 fi
@@ -549,6 +550,9 @@ func TestUpdateReadiness(t *testing.T) {
 		}
 	})
 	t.Run("listening at the last moment", func(t *testing.T) {
+		if ReadyWait != 20*time.Second || readyPoll != 250*time.Millisecond {
+			t.Errorf("waits %v, asking every %v", ReadyWait, readyPoll)
+		}
 		r := newRig(t)
 		target := r.commit("second")
 		r.notListen = true
@@ -1156,16 +1160,28 @@ func TestUpdateKilledMidBuild(t *testing.T) {
 	litter := filepath.Join(r.bin, newPrefix+"ffffffffffffffff")
 	os.WriteFile(litter, []byte("x"), 0o755)
 	os.WriteFile(block+".release", nil, 0o644)
-	// Released, the orphan first finishes its build, a real one.
-	for end := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
-		f, err := Lock(r.env.LockDir)
-		if err == nil {
-			f.Close()
-			break
+	// The lock is the build's alone: free as soon as its processes are gone,
+	// with nothing else to wait out. A minute for them to go, as one the
+	// updater's death didn't kill does a real go build first.
+	pids, err := os.ReadFile(block + ".pids")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range strings.Fields(string(pids)) {
+		pid, err := strconv.Atoi(s)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(end) {
-			t.Fatal("the orphan never let go")
+		for end := time.Now().Add(time.Minute); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("the build's process %d never went", pid)
+			}
 		}
+	}
+	if f, err := Lock(r.env.LockDir); err != nil {
+		t.Fatalf("the build is over and the lock still held: %v", err)
+	} else {
+		f.Close()
 	}
 	if err := r.env.Run(); err != nil {
 		t.Fatalf("%v\n%s", err, r.out)
