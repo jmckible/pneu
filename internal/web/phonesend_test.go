@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
@@ -1033,6 +1034,7 @@ func TestPhoneLongRouteDeadlines(t *testing.T) {
 				t.Helper()
 				start := time.Now()
 				status, answer, _ := post(target, ctype, late(body, rest))
+				synctest.Wait() // the client can hear of it, at the same instant, first
 				select {
 				case end := <-cuts:
 					if took := end.Sub(start); status == 200 || took != at {
