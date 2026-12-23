@@ -84,7 +84,7 @@ type Fake struct {
 	// Project, ClientID and Secret are what it accepts; set before use.
 	Project, ClientID, Secret string
 	// PullHold is how long (real time) a pull with nothing to deliver is
-	// held before an empty answer; default 50ms.
+	// held before an empty answer; default 50ms, 0 not at all.
 	PullHold time.Duration
 
 	srv    *httptest.Server
@@ -145,6 +145,7 @@ type sub struct {
 	queue       []message
 	outstanding map[string]message // ackId -> message
 	acked       int
+	holding     int           // pulls waiting for the queue to grow
 	wake        chan struct{} // closed and replaced when the queue grows
 }
 
@@ -627,6 +628,20 @@ func (f *Fake) Outstanding(id string) int {
 	return f.subCount(id, func(s *sub) int { return len(s.outstanding) })
 }
 func (f *Fake) Acked(id string) int { return f.subCount(id, func(s *sub) int { return s.acked }) }
+
+// Holding counts subscription id's pulls held with nothing to deliver:
+// each has read the queue and found it empty. None while a message is
+// queued, since one of them is about to take it. A pull is answered empty
+// once PullHold (real time) runs out, so a test that reads this makes
+// PullHold outlast it, or 0.
+func (f *Fake) Holding(id string) int {
+	return f.subCount(id, func(s *sub) int {
+		if len(s.queue) > 0 {
+			return 0
+		}
+		return s.holding
+	})
+}
 
 func (f *Fake) subCount(id string, n func(*sub) int) int {
 	f.mu.Lock()
@@ -1156,8 +1171,21 @@ func (f *Fake) servePull(w http.ResponseWriter, r *http.Request, path string, bo
 	}
 	hold := time.NewTimer(f.PullHold)
 	defer hold.Stop()
+	var held *sub
+	release := func() { // with f.mu held
+		if held != nil {
+			held.holding--
+			held = nil
+		}
+	}
+	defer func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		release()
+	}()
 	for {
 		f.mu.Lock()
+		release()
 		s := f.subs[f.subName(id)]
 		if parts[1] != f.Project || s == nil {
 			f.mu.Unlock()
@@ -1179,11 +1207,21 @@ func (f *Fake) servePull(w http.ResponseWriter, r *http.Request, path string, bo
 			jsonAnswer(w, 200, map[string]any{"receivedMessages": out})
 			return
 		}
+		if f.PullHold <= 0 { // never held, not even for a moment: Holding says so
+			f.mu.Unlock()
+			jsonAnswer(w, 200, map[string]any{})
+			return
+		}
 		wake := s.wake
+		held = s
+		s.holding++
 		f.mu.Unlock()
 		select {
 		case <-wake:
 		case <-hold.C:
+			f.mu.Lock()
+			release()
+			f.mu.Unlock()
 			jsonAnswer(w, 200, map[string]any{})
 			return
 		case <-r.Context().Done():

@@ -31,8 +31,8 @@ import (
 	"github.com/jmckible/pneu/internal/push/state"
 )
 
-// Timings (D5). Vars so tests can shorten the ones measured in real time.
-var (
+// Timings (D5).
+const (
 	// JoinWait bounds how long a reload waits for cancelled workers to
 	// finish: their requests end on cancellation, so this is slack, and
 	// it keeps the ack inside control.ReloadTimeout.
@@ -40,9 +40,6 @@ var (
 	// LockRetry is how often the manager tries daemon.lock while someone
 	// else holds it (a CLI acting on "no daemon" holds it for a moment).
 	LockRetry = time.Second
-)
-
-const (
 	// HealthTick is how often time-based health transitions are looked
 	// at (starting or quiet to failing, delivering to quiet).
 	HealthTick = 5 * time.Second
@@ -85,6 +82,8 @@ type Options struct {
 	// or renews: the same delay main.go gives its wake sync, for the
 	// network to come back.
 	Settle time.Duration
+	// LockRetry defaults to the constant.
+	LockRetry time.Duration
 	// OnChange is told an account's push health changed (state or
 	// reason, or the account went off or on). Called without any of the
 	// manager's locks; it may call State.
@@ -149,6 +148,25 @@ type Manager struct {
 	// testAfter runs as each Google call returns, before its answer is
 	// looked at; tests only.
 	testAfter func(google.Op)
+	// testArmed runs once a worker's loop has armed the timer it is about
+	// to wait on; tests only.
+	testArmed func(armed)
+}
+
+// loop names one of a worker's loops: 0 is its watch loop, 1 to Pulls its
+// pull loops.
+type loop struct {
+	w *worker
+	n int
+}
+
+// armed is a loop's wait: c is the timer, ep the epoch it was armed in,
+// settle whether it waits out a wake rather than its own schedule.
+type armed struct {
+	loop
+	ep     uint64
+	settle bool
+	c      <-chan time.Time
 }
 
 // New makes a manager; Start runs it.
@@ -160,6 +178,9 @@ func New(o Options) *Manager {
 	}
 	if m.logf == nil {
 		m.logf = log.Printf
+	}
+	if m.o.LockRetry <= 0 {
+		m.o.LockRetry = LockRetry
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	m.epochCtx, m.epochCancel = context.WithCancel(m.ctx)
@@ -247,7 +268,7 @@ func (m *Manager) loop() {
 		select {
 		case <-m.ctx.Done():
 			return
-		case <-time.After(LockRetry):
+		case <-time.After(m.o.LockRetry):
 		}
 	}
 	m.reloadMu.Lock()
@@ -498,6 +519,15 @@ func (m *Manager) after(op google.Op) {
 	}
 }
 
+// arm is a timer for l's wait of d in epoch ep.
+func (m *Manager) arm(l loop, ep uint64, settle bool, d time.Duration) <-chan time.Time {
+	c := m.clock.After(d)
+	if m.testArmed != nil {
+		m.testArmed(armed{l, ep, settle, c})
+	}
+	return c
+}
+
 func (m *Manager) epochNow() uint64 { return m.epoch.Load() }
 
 // inEpoch runs fn if no wake has come since epoch ep, with none able to
@@ -512,27 +542,27 @@ func (m *Manager) inEpoch(ep uint64, fn func()) bool {
 	return true
 }
 
-// admit waits out a wake's settle and then gives a context for one
-// request: it ends with parent or at the next wake. ep is the epoch it
+// admit waits out a wake's settle for l and then gives a context for one
+// request: it ends with l's worker or at the next wake. ep is the epoch it
 // was made in, ectx that epoch's context. The settle check and the epoch
 // are read together, so a wake after the check can't hand out its own
-// epoch before its settle has passed. ok false when parent ended.
-func (m *Manager) admit(parent context.Context) (ctx context.Context, done func(), ep uint64, ectx context.Context, ok bool) {
+// epoch before its settle has passed. ok false when the worker ended.
+func (m *Manager) admit(l loop) (ctx context.Context, done func(), ep uint64, ectx context.Context, ok bool) {
 	for {
 		m.mu.Lock()
 		until, wake := m.settleUntil, m.wakeCh
+		ep, ectx = m.epoch.Load(), m.epochCtx
 		d := until.Sub(m.clock.Now())
 		if d <= 0 {
-			ep, ectx = m.epoch.Load(), m.epochCtx
 			m.mu.Unlock()
-			ctx, done = ctxIn(parent, ectx)
+			ctx, done = ctxIn(l.w.ctx, ectx)
 			return ctx, done, ep, ectx, true
 		}
 		m.mu.Unlock()
 		select {
-		case <-parent.Done():
+		case <-l.w.ctx.Done():
 			return nil, nil, 0, nil, false
-		case <-m.clock.After(min(d, m.o.Settle)):
+		case <-m.arm(l, ep, true, min(d, m.o.Settle)):
 		case <-wake:
 		}
 	}
@@ -549,20 +579,20 @@ func ctxIn(parent, ectx context.Context) (context.Context, func()) {
 	return ctx, func() { stop(); cancel() }
 }
 
-// sleep waits d, or less if a wake comes, or none if one has come since
+// sleep has l wait d, or less if a wake comes, or none if one has come since
 // epoch ep (the epoch the caller last looked at: a wake in between isn't
-// lost); false when ctx ended.
-func (m *Manager) sleep(ctx context.Context, d time.Duration, ep uint64) bool {
+// lost); false when l's worker ended.
+func (m *Manager) sleep(l loop, d time.Duration, ep uint64) bool {
 	m.mu.Lock()
 	wake, moved := m.wakeCh, m.epoch.Load() != ep
 	m.mu.Unlock()
 	if moved {
-		return ctx.Err() == nil
+		return l.w.ctx.Err() == nil
 	}
 	select {
-	case <-ctx.Done():
+	case <-l.w.ctx.Done():
 		return false
-	case <-m.clock.After(d):
+	case <-m.arm(l, ep, false, d):
 	case <-wake:
 	}
 	return true

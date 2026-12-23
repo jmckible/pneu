@@ -12,6 +12,9 @@ func TestClock(t *testing.T) {
 	if c.Waiters() != 2 {
 		t.Fatal(c.Waiters())
 	}
+	if at, ok := c.Pending(a); !ok || !at.Equal(Epoch.Add(time.Minute)) {
+		t.Fatal(at, ok)
+	}
 	c.Advance(59 * time.Second)
 	select {
 	case <-a:
@@ -21,6 +24,9 @@ func TestClock(t *testing.T) {
 	c.Advance(time.Second)
 	if got := <-a; !got.Equal(Epoch.Add(time.Minute)) {
 		t.Fatal(got)
+	}
+	if _, ok := c.Pending(a); ok {
+		t.Fatal("pending after it fired")
 	}
 	if c.Waiters() != 1 {
 		t.Fatal(c.Waiters())

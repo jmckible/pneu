@@ -2,8 +2,10 @@ package push
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,9 +82,9 @@ func TestReloadOffJoins(t *testing.T) {
 	// Joined, so nothing of personal's can call again. The fake logs a
 	// request when its handler runs, and one sent before the ack can land
 	// after it: at most one per loop, as each has one request out at a
-	// time. A worker that outlived the join would pull every fake second.
+	// time. A worker that outlived the join would pull on every step.
 	pulls, watches := e.subCalls(google.OpPull, "personal"), e.watchCalls("personal")
-	e.advance(WatchEvery+time.Hour, time.Minute)
+	e.advance(WatchEvery+time.Hour, 10*time.Minute)
 	if e.subCalls(google.OpPull, "personal") > pulls+Pulls || e.watchCalls("personal") > watches+1 {
 		t.Fatalf("called Google for an off account after the ack: pulls %d -> %d, watches %d -> %d",
 			pulls, e.subCalls(google.OpPull, "personal"), watches, e.watchCalls("personal"))
@@ -288,24 +290,32 @@ func TestLockedRunsUnderDaemonLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ran := make(chan bool, 1)
-	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, Logf: func(string, ...any) {},
+	waiting, ran := make(chan string, 1), make(chan bool, 1)
+	var released atomic.Bool
+	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, LockRetry: lockRetry,
+		Logf: func(format string, args ...any) { waiting <- fmt.Sprintf(format, args...) },
 		Locked: func() {
 			running, _ := e.store.DaemonRunning()
-			ran <- running
+			ran <- released.Load() && running
 		}})
 	m.Start()
 	t.Cleanup(m.Stop)
 	select {
 	case <-ran:
 		t.Fatal("Locked ran while another process held daemon.lock")
-	case <-time.After(100 * time.Millisecond):
+	case l := <-waiting: // tried, and refused
+		if !strings.Contains(l, "held by another process") {
+			t.Fatal(l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon.lock never tried")
 	}
+	released.Store(true)
 	held.Unlock()
 	select {
 	case running := <-ran:
 		if !running {
-			t.Fatal("Locked ran without daemon.lock held")
+			t.Fatal("Locked ran without daemon.lock held, or before the other process let it go")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Locked never ran")

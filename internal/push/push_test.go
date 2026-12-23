@@ -37,7 +37,7 @@ func TestDeliversAndAccountsAreIndependent(t *testing.T) {
 	}
 	e.f.Notify(e.addr["work"])
 	e.until("work's second nudge", func() bool { return e.nudges.count("work") == 2 })
-	time.Sleep(50 * time.Millisecond)
+	e.idle() // nothing of personal's is queued or in hand
 	if n := e.nudges.count("personal"); n != 1 {
 		t.Fatalf("personal nudged by work's mail: %d", n)
 	}
@@ -60,29 +60,32 @@ func TestTwoPullsAndTheEmptyFloor(t *testing.T) {
 	e := newEnv(t, "personal")
 	e.start()
 	e.until("delivering", e.is("personal", control.PushDelivering, ""))
-	time.Sleep(100 * time.Millisecond)
-	if n := e.subCalls(google.OpPull, "personal"); n < Pulls+1 || n > Pulls+2 {
+	e.idle()
+	if n := e.subCalls(google.OpPull, "personal"); n != Pulls+1 {
 		t.Fatalf("%d pulls with one message and Google holding: want %d outstanding plus the one that delivered", n, Pulls)
 	}
 
-	// Every empty pull answered at once: with no fake time passing, no
-	// pull loop re-pulls.
+	// Every empty pull answered at once: each loop waits a second from
+	// its last pull before the next.
 	e2 := newEnv(t, "personal")
 	e2.f.PullHold = 0
 	e2.start()
 	e2.until("delivering", e2.is("personal", control.PushDelivering, ""))
-	time.Sleep(100 * time.Millisecond)
+	e2.idle()
 	base := e2.subCalls(google.OpPull, "personal")
-	time.Sleep(200 * time.Millisecond)
+	for n := 1; n <= Pulls; n++ {
+		if d := e2.due("personal", n); d != PullFloor {
+			t.Fatalf("pull loop %d re-pulls %v after an empty answer, want %v", n, d, PullFloor)
+		}
+	}
+	e2.advance(PullFloor-time.Millisecond, PullFloor)
 	if n := e2.subCalls(google.OpPull, "personal"); n != base {
 		t.Fatalf("early empty pulls re-pulled without a second passing: %d -> %d", base, n)
 	}
-	for range 5 {
-		e2.advance(PullFloor, PullFloor)
-		time.Sleep(50 * time.Millisecond)
-	}
-	if n := e2.subCalls(google.OpPull, "personal") - base; n > 5*Pulls || n < Pulls {
-		t.Fatalf("%d pulls in 5 empty seconds with %d pulls: want at most one a second each", n, Pulls)
+	e2.advance(time.Millisecond, PullFloor)
+	e2.advance(4*PullFloor, PullFloor)
+	if n := e2.subCalls(google.OpPull, "personal") - base; n != 5*Pulls {
+		t.Fatalf("%d pulls in 5 empty seconds with %d pulls: want one a second each", n, Pulls)
 	}
 }
 
@@ -115,6 +118,7 @@ func TestAckFailuresHoldTheRate(t *testing.T) {
 	e.start()
 	res, _ := google.Resource("personal")
 	e.until("first delivery", func() bool { return e.nudges.count("personal") >= 1 })
+	e.idle()
 	base := e.subCalls(google.OpPull, "personal")
 	for range 60 { // a message a second for a minute, each redelivered too
 		e.f.Publish(res, 1)
@@ -143,7 +147,7 @@ func TestAckFailuresHoldTheRate(t *testing.T) {
 // FailAfter the account is failing/network even with its watch renewed.
 func TestStalledPullsFail(t *testing.T) {
 	e := newEnv(t, "personal")
-	e.api = e.f.NewAPI(google.Options{PullTimeout: 50 * time.Millisecond, Timeout: time.Second})
+	e.api = e.f.NewAPI(google.Options{PullTimeout: 50 * time.Millisecond, Timeout: 5 * time.Second})
 	e.f.Fail(google.OpPull, googletest.Failure{Stall: true, Times: -1})
 	e.start()
 	e.eventually("watched", func() bool { return e.watchCalls("personal") == 1 })
@@ -177,40 +181,49 @@ func TestRenewOKPullFailing(t *testing.T) {
 // renewal backs off from 30s.
 func TestWatchSchedule(t *testing.T) {
 	e := newEnv(t, "personal")
+	res, _ := google.Resource("personal")
 	e.start()
-	e.eventually("watched", func() bool { return e.watchCalls("personal") == 1 })
-	time.Sleep(30 * time.Millisecond) // the loop schedules its next renewal
+	e.idle()
+	if n, d := e.watchCalls("personal"), e.due("personal", 0); n != 1 || d != WatchEvery {
+		t.Fatalf("%d renewals, the next in %v: want 1 and %v", n, d, WatchEvery)
+	}
 	_, exp, _ := e.f.Watch(e.addr["personal"])
 	if !exp.Equal(googletest.Epoch.Add(googletest.WatchLife)) {
 		t.Fatalf("watch expiry %v", exp)
 	}
 	e.advance(WatchEvery-time.Minute, time.Hour)
-	time.Sleep(50 * time.Millisecond)
 	if n := e.watchCalls("personal"); n != 1 {
 		t.Fatalf("renewed early: %d", n)
 	}
 	e.f.FailCode(google.OpWatch, google.CodeUnavailable, 2)
 	e.advance(time.Minute, time.Minute)
-	e.eventually("renewal tried", func() bool { return e.watchCalls("personal") == 2 })
-	time.Sleep(30 * time.Millisecond) // the loop schedules its next renewal
+	if n := e.watchCalls("personal"); n != 2 {
+		t.Fatalf("%d renewals at %v, want 2", n, WatchEvery)
+	}
 	e.advance(29*time.Second, time.Second)
-	time.Sleep(50 * time.Millisecond)
 	if n := e.watchCalls("personal"); n != 2 {
 		t.Fatalf("retried before 30s: %d", n)
 	}
 	e.advance(time.Second, time.Second)
-	e.eventually("retry at 30s", func() bool { return e.watchCalls("personal") == 3 })
-	time.Sleep(30 * time.Millisecond) // the loop schedules its next renewal
+	if n := e.watchCalls("personal"); n != 3 {
+		t.Fatalf("%d renewals, want a retry at 30s", n)
+	}
+	// Pulls work on, so only the failed renewals could say failing.
+	e.f.Publish(res, 1)
+	e.idle()
+	if p := e.state("personal"); p.State != control.PushDelivering {
+		t.Fatalf("a failed renewal with the watch alive: %+v", p)
+	}
 	e.advance(59*time.Second, time.Second)
-	time.Sleep(50 * time.Millisecond)
 	if n := e.watchCalls("personal"); n != 3 {
 		t.Fatalf("second retry before 60s: %d", n)
 	}
 	e.advance(time.Second, time.Second)
-	e.eventually("retry at 60s", func() bool { return e.watchCalls("personal") == 4 })
-	time.Sleep(30 * time.Millisecond) // the loop schedules its next renewal
+	if n := e.watchCalls("personal"); n != 4 {
+		t.Fatalf("%d renewals, want a second retry at 60s", n)
+	}
 	if p := e.state("personal"); p.State == control.PushFailing {
-		t.Fatalf("a failed renewal with the watch alive: %+v", p)
+		t.Fatalf("after the renewal: %+v", p)
 	}
 }
 
@@ -224,17 +237,16 @@ func TestWakePastWatchExpiry(t *testing.T) {
 	e.until("delivering, watched", func() bool {
 		return e.is("personal", control.PushDelivering, "")() && e.watched("personal")
 	})
+	e.idle() // no request in flight that Google could log after the wake
 	refreshes := e.f.Calls(google.OpRefresh)
 	e.clock.wall.Advance(8 * 24 * time.Hour) // suspended: Go's timers didn't move
 	e.m.Woke()
 	if p := e.state("personal"); p.State != control.PushFailing || p.Reason != control.ReasonWatchExpired {
 		t.Fatalf("woke past the watch: %+v", p)
 	}
-	time.Sleep(100 * time.Millisecond)
+	e.settling()
 	calls := len(e.f.Requests())
-	time.Sleep(100 * time.Millisecond)
 	e.advance(14*time.Second, time.Second)
-	time.Sleep(50 * time.Millisecond)
 	if n := len(e.f.Requests()); n != calls {
 		t.Fatalf("%d requests during the settle", n-calls)
 	}
@@ -251,13 +263,13 @@ func TestWakePastWatchExpiry(t *testing.T) {
 // at once, and new ones follow the settle.
 func TestWakeCancelsInFlight(t *testing.T) {
 	e := newEnv(t, "personal")
-	e.f.PullHold = time.Minute
 	e.f.Fail(google.OpWatch, googletest.Failure{Stall: true, Times: 1})
 	e.start()
 	e.eventually("stalled watch and held pulls", func() bool {
 		return e.watchCalls("personal") == 1 && e.subCalls(google.OpPull, "personal") == Pulls
 	})
 	e.m.Woke()
+	e.settling()
 	e.advance(15*time.Second, time.Second)
 	e.eventually("a new renewal and new pulls", func() bool {
 		return e.watchCalls("personal") == 2 && e.subCalls(google.OpPull, "personal") >= 2*Pulls
@@ -288,10 +300,9 @@ func TestOldEpochDiscarded(t *testing.T) {
 	t.Cleanup(m.Stop)
 	res, _ := google.Resource("personal")
 	e.eventually("the watch answered", func() bool { return e.watchCalls("personal") == 1 })
-	// The health tick, and the watch and each pull in admit: every answer
-	// from before the wake has been looked at, and no pull cut by it can
-	// return after the next one is armed.
-	e.eventually("waiting out the settle", func() bool { return e.clock.mono.Waiters() == Pulls+2 })
+	// Every answer from before the wake has been looked at, and no pull
+	// cut by it can return after the next one is armed.
+	e.settling()
 	if p := e.state("personal"); p.State != control.PushStarting {
 		t.Fatalf("a renewal from before the wake counted: %+v", p)
 	}
@@ -300,7 +311,7 @@ func TestOldEpochDiscarded(t *testing.T) {
 	// and a wake cuts that pull.
 	wakeOn.Store(google.OpPull)
 	e.pump("a pull answered across the wake", time.Second, time.Minute, func() bool { return wakeOn.Load().(google.Op) == "" })
-	time.Sleep(50 * time.Millisecond)
+	e.settling()
 	if e.nudges.count("personal") != 0 || e.f.Acked(res) != 0 {
 		t.Fatalf("a pull from before the wake was acted on: %d nudges, %d acked", e.nudges.count("personal"), e.f.Acked(res))
 	}
@@ -308,6 +319,7 @@ func TestOldEpochDiscarded(t *testing.T) {
 	wakeOn.Store(google.OpRefresh)
 	m.owner.forget()
 	e.pump("refresh across a wake", time.Second, time.Minute, func() bool { return wakeOn.Load().(google.Op) == "" })
+	e.settling()
 	e.advance(15*time.Second, time.Second)
 	e.until("delivered after the settle", func() bool { return e.nudges.count("personal") >= 1 && e.f.Acked(res) >= 1 })
 	e.until("watched", func() bool { return e.state("personal").State == control.PushDelivering })
@@ -319,14 +331,19 @@ func TestUnauthenticatedRefreshes(t *testing.T) {
 	e.f.PullHold = 0
 	e.start()
 	e.until("delivering", e.is("personal", control.PushDelivering, ""))
+	e.idle()
 	refreshes := e.f.Calls(google.OpRefresh)
 	e.f.FailCode(google.OpPull, google.CodeUnauthenticated, 1)
 	e.advance(time.Second, time.Second)
-	e.until("refreshed", func() bool { return e.f.Calls(google.OpRefresh) == refreshes+1 })
+	if n := e.f.Calls(google.OpRefresh); n != refreshes+1 {
+		t.Fatalf("%d refreshes after a 401, want 1", n-refreshes)
+	}
 	res, _ := google.Resource("personal")
 	e.f.Publish(res, 1)
 	e.advance(time.Second, time.Second)
-	e.until("delivered with no backoff", func() bool { return e.nudges.count("personal") == 2 })
+	if n := e.nudges.count("personal"); n != 2 {
+		t.Fatalf("%d nudges a second later, want 2: a backoff after the 401", n)
+	}
 }
 
 // The owner's token is refreshed once (for every pull of every account)
@@ -351,18 +368,12 @@ func TestOwnerRefreshAheadAndScopes(t *testing.T) {
 	if n := ownerRefreshes(); n != 1 {
 		t.Fatalf("%d owner refreshes for 4 pulls: want one shared", n)
 	}
-	// The token was fetched between Epoch and now: the wait for delivering
-	// moves the clock, by more than a few seconds on a loaded machine. So
-	// the margins are taken from those bounds, not from now.
-	got := e.clock.Now()
-	e.advance(googletest.Epoch.Add(googletest.TokenLife-RefreshAhead-10*time.Second).Sub(got), time.Minute)
-	time.Sleep(50 * time.Millisecond)
+	// Fetched at Epoch: the clock stood still until the workers were idle.
+	e.advance(googletest.Epoch.Add(googletest.TokenLife-RefreshAhead-time.Second).Sub(e.clock.Now()), time.Minute)
 	if n := ownerRefreshes(); n != 1 {
 		t.Fatalf("refreshed with more than 5 minutes left: %d", n)
 	}
-	e.advance(got.Add(googletest.TokenLife-RefreshAhead+10*time.Second).Sub(e.clock.Now()), time.Second)
-	e.eventually("refreshed ahead", func() bool { return ownerRefreshes() == 2 })
-	time.Sleep(50 * time.Millisecond)
+	e.advance(time.Second, time.Second)
 	if n := ownerRefreshes(); n != 2 {
 		t.Fatalf("%d owner refreshes: want one more, shared", n)
 	}
@@ -392,21 +403,12 @@ func TestOwnerInvalidGrantStopsAll(t *testing.T) {
 	for _, a := range []string{"personal", "work"} {
 		e.until(a+" reauth", e.is(a, control.PushReauth, control.ReasonOwnerReauth))
 	}
-	e.eventually("workers stopped", func() bool {
-		e.m.mu.Lock()
-		defer e.m.mu.Unlock()
-		for _, w := range e.m.workers {
-			if w.ctx.Err() == nil {
-				return false
-			}
-		}
-		return true
-	})
-	time.Sleep(50 * time.Millisecond)
-	n := len(e.f.Requests())
+	for _, a := range []string{"personal", "work"} {
+		e.joined(e.worker(a))
+	}
+	n := e.returned()
 	e.advance(WatchEvery+time.Hour, time.Hour)
-	time.Sleep(100 * time.Millisecond)
-	if got := len(e.f.Requests()); got != n {
+	if got := e.returned(); got != n {
 		t.Fatalf("%d requests after the owner's grant died", got-n)
 	}
 	// A new owner consent, committed and reloaded, starts them again.
@@ -421,30 +423,32 @@ func TestOwnerInvalidGrantStopsAll(t *testing.T) {
 	}
 }
 
-// invalid_grant on a mailbox's refresh stops that worker alone.
+// invalid_grant on a mailbox's refresh stops that worker alone. A wake
+// with no settle asks for the token at once; TestWatchSchedule has the
+// renewal's timing.
 func TestMailboxInvalidGrantStopsOne(t *testing.T) {
 	e := newEnv(t, "personal", "work")
 	e.f.PullHold = 0
+	e.settle = 0
 	e.start()
-	e.until("watched", func() bool { return e.watchCalls("personal") == 1 && e.watchCalls("work") == 1 })
+	e.until("watched", func() bool { return e.watched("personal") && e.watched("work") })
+	e.idle()
 	e.f.Revoke(e.addr["personal"])
-	// Steps well inside a token's hour: a step of an hour between a token
-	// and its use or its ID token's check kills it, and every pull fails.
-	// Once the renewal has asked for a token, its invalid_grant needs no
-	// more fake time, only real.
-	e.pump("personal's renewal asks for a token", 10*time.Minute, WatchEvery+2*time.Hour, func() bool {
-		return e.refreshes(e.mbx["personal"]) == 2
-	})
+	e.m.Woke()
 	e.eventually("personal reauth", e.is("personal", control.PushReauth, control.ReasonMailboxReauth))
-	time.Sleep(50 * time.Millisecond)
-	pulls := e.subCalls(google.OpPull, "personal")
+	if n := e.refreshes(e.mbx["personal"]); n != 2 {
+		t.Fatalf("%d refreshes of personal's token, want 2", n)
+	}
+	e.joined(e.worker("personal"))
+	e.idle()
+	pulls := e.returned(google.OpPull)
 	workPulls := e.subCalls(google.OpPull, "work")
 	e.advance(10*time.Second, time.Second)
-	time.Sleep(50 * time.Millisecond)
-	if n := e.subCalls(google.OpPull, "personal"); n != pulls {
-		t.Fatalf("personal still pulling: %d", n-pulls)
+	worked := e.subCalls(google.OpPull, "work") - workPulls
+	if n := e.returned(google.OpPull) - pulls; n != worked {
+		t.Fatalf("personal still pulling: %d pulls, %d of them work's", n, worked)
 	}
-	if e.subCalls(google.OpPull, "work") == workPulls || e.state("work").State == control.PushReauth {
+	if worked < 10*Pulls || e.state("work").State == control.PushReauth {
 		t.Fatalf("work stopped with personal: %+v", e.state("work"))
 	}
 	if !slices.Contains(e.logged(), "push personal: mailbox: invalid-grant: a new consent is needed (pneu account push personal)") {
@@ -459,20 +463,19 @@ func TestHealthTimer(t *testing.T) {
 	e.f.PullHold = 0 // pulls keep up with the fake clock
 	e.start()
 	e.until("delivering", e.is("personal", control.PushDelivering, ""))
+	e.idle()
 	before := e.changed("personal")
 	// Renewals fail (the watch lives on): a renewal publishes a message.
 	e.f.FailCode(google.OpWatch, google.CodeUnavailable, -1)
 	e.advance(DeliveringFor+HealthTick, time.Hour)
 	e.until("quiet", e.is("personal", control.PushQuiet, ""))
-	if e.changed("personal") == before {
-		t.Fatal("quiet without OnChange")
-	}
+	e.until("OnChange told of quiet", func() bool { return e.changed("personal") > before })
 
 	e2 := newEnv(t, "personal")
 	e2.f.FailCode(google.OpPull, google.CodeAPIDisabled, -1)
 	e2.f.FailCode(google.OpWatch, google.CodeAPIDisabled, -1)
 	e2.start()
-	time.Sleep(50 * time.Millisecond)
+	e2.idle() // every loop has failed once and is backing off
 	if p := e2.state("personal"); p.State != control.PushStarting {
 		t.Fatalf("%+v", p)
 	}
@@ -504,7 +507,6 @@ func TestNudgeUnknownAccount(t *testing.T) {
 // goroutine of the manager's is gone, and daemon.lock is released.
 func TestShutdownLeaksNothing(t *testing.T) {
 	e := newEnv(t, "personal", "work")
-	e.f.PullHold = time.Minute
 	e.f.Fail(google.OpWatch, googletest.Failure{Stall: true, Times: -1})
 	e.f.Fail(google.OpRefresh, googletest.Failure{Stall: true, Times: -1})
 	e.start()
@@ -526,7 +528,6 @@ func TestShutdownLeaksNothing(t *testing.T) {
 	}
 
 	e2 := newEnv(t, "personal")
-	e2.f.PullHold = time.Minute
 	e2.start()
 	e2.eventually("pulls held", func() bool { return e2.subCalls(google.OpPull, "personal") >= Pulls+1 })
 	e2.m.Stop()
@@ -544,7 +545,9 @@ func TestWaitsForDaemonLock(t *testing.T) {
 	e.m = e.newManager()
 	e.m.Start()
 	t.Cleanup(e.m.Stop)
-	time.Sleep(100 * time.Millisecond)
+	e.eventually("the lock found held", func() bool {
+		return slices.Contains(e.logged(), "push: waiting for "+state.DaemonLockFile+", held by another process")
+	})
 	snap, _ := e.store.Load()
 	if _, err := e.m.Reload(snap.Generation, snap.Hash); err == nil {
 		t.Fatal("reload answered without daemon.lock")
@@ -612,7 +615,7 @@ func TestShortLivedToken(t *testing.T) {
 	e.f.MutateNextToken(func(a map[string]any) { a["expires_in"] = 60 })
 	e.start()
 	e.until("delivering", e.is("personal", control.PushDelivering, ""))
-	time.Sleep(100 * time.Millisecond)
+	e.idle()
 	if n := e.f.Calls(google.OpRefresh); n > 2 {
 		t.Fatalf("%d refreshes in a moment", n)
 	}
@@ -625,9 +628,13 @@ func TestWakeCutsAck(t *testing.T) {
 	e.f.Fail(google.OpAck, googletest.Failure{Stall: true, Times: 1})
 	e.start()
 	res, _ := google.Resource("personal")
-	e.eventually("ack stalled", func() bool { return e.subCalls(google.OpAck, "personal") == 1 })
+	// The other pull is Google's by the wake: one still on its way could
+	// take the redelivery and lose it with its cut connection.
+	e.eventually("ack stalled, the other pull held", func() bool {
+		return e.subCalls(google.OpAck, "personal") == 1 && e.f.Holding(res) == Pulls-1
+	})
 	e.m.Woke()
-	time.Sleep(100 * time.Millisecond)
+	e.settling()
 	if n := e.subCalls(google.OpAck, "personal"); n != 1 {
 		t.Fatalf("%d acks during the settle", n)
 	}
@@ -644,10 +651,11 @@ func TestWakeRenewsWatch(t *testing.T) {
 	e.until("delivering, watched", func() bool {
 		return e.is("personal", control.PushDelivering, "")() && e.watched("personal")
 	})
+	e.idle()
 	e.clock.wall.Advance(time.Hour) // a short suspend
 	e.m.Woke()
+	e.settling()
 	e.advance(14*time.Second, time.Second)
-	time.Sleep(50 * time.Millisecond)
 	if n := e.watchCalls("personal"); n != 1 {
 		t.Fatalf("renewed during the settle: %d", n)
 	}

@@ -68,6 +68,18 @@ func (c *Clock) After(d time.Duration) <-chan time.Time {
 	return ch
 }
 
+// Pending is when the timer c, an After's, will fire; false once it has.
+func (c *Clock) Pending(timer <-chan time.Time) (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, w := range c.waiters {
+		if w.c == timer {
+			return w.at, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // Waiters counts Afters not yet fired: a test advances once code under
 // test is waiting.
 func (c *Clock) Waiters() int {

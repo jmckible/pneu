@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"runtime"
@@ -19,7 +20,11 @@ import (
 	"github.com/jmckible/pneu/internal/remote"
 )
 
-const install = "0123456789abcdef"
+const (
+	install = "0123456789abcdef"
+	// lockRetry is LockRetry here: that wait is on the real clock.
+	lockRetry = 10 * time.Millisecond
+)
 
 // testClock is the manager's clock in tests: Now is the fake's wall clock
 // (which Google's fake reads too); After runs on a separate monotonic
@@ -66,8 +71,11 @@ type env struct {
 	ownerR string            // the owner's refresh token
 	mbx    map[string]string // account -> its mailbox's refresh token
 	addr   map[string]string // account -> address
+	settle time.Duration     // Options.Settle
 
 	mu      sync.Mutex
+	armed   map[loop]armed    // each loop's last wait
+	calls   map[google.Op]int // calls the manager has had back
 	logs    []string
 	changes []string
 
@@ -81,12 +89,14 @@ type env struct {
 func newEnv(t *testing.T, accounts ...string) *env {
 	t.Helper()
 	f := googletest.New(t)
-	f.PullHold = 2 * time.Second
+	// A pull with nothing to deliver is held for as long as the test
+	// runs: only a message, a wake or a stop ends it.
+	f.PullHold = time.Hour
 	e := &env{t: t, f: f, clock: testClock{wall: f.Clock, mono: googletest.NewClock(googletest.Epoch)},
 		store:  state.Store{Dir: state.Dir(filepath.Join(t.TempDir(), "pneu"))},
 		nudges: &nudger{n: map[string]int{}, unknown: map[string]bool{}},
-		mbx:    map[string]string{}, addr: map[string]string{}}
-	e.api = f.NewAPI(google.Options{PullTimeout: 5 * time.Second, Timeout: 5 * time.Second})
+		mbx:    map[string]string{}, addr: map[string]string{}, settle: 15 * time.Second, armed: map[loop]armed{}, calls: map[google.Op]int{}}
+	e.api = f.NewAPI(google.Options{PullTimeout: 2 * f.PullHold, Timeout: 5 * time.Second})
 	e.owner = f.AddUser("owner@example.com")
 	ownerTok := e.consent(google.Owner, e.owner.Email)
 	e.ownerR = ownerTok.Refresh
@@ -125,7 +135,6 @@ func newEnv(t *testing.T, accounts ...string) *env {
 			sf.Accounts[a] = state.Account{State: state.On, Address: e.addr[a], Refresh: e.mbx[a], Granted: googletest.Epoch}
 		}
 	})
-	LockRetry = 10 * time.Millisecond
 	t.Cleanup(e.checkLogs)
 	return e
 }
@@ -185,7 +194,7 @@ func (e *env) start() *Manager {
 }
 
 func (e *env) newManager() *Manager {
-	return New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, Settle: 15 * time.Second,
+	m := New(Options{Store: e.store, API: e.api, Engine: e.nudges, Clock: e.clock, Settle: e.settle, LockRetry: lockRetry,
 		OnChange: func(a string) {
 			e.mu.Lock()
 			e.changes = append(e.changes, a)
@@ -196,6 +205,17 @@ func (e *env) newManager() *Manager {
 			e.logs = append(e.logs, fmt.Sprintf(format, args...))
 			e.mu.Unlock()
 		}})
+	m.testArmed = func(a armed) {
+		e.mu.Lock()
+		e.armed[a.loop] = a
+		e.mu.Unlock()
+	}
+	m.testAfter = func(op google.Op) {
+		e.mu.Lock()
+		e.calls[op]++
+		e.mu.Unlock()
+	}
+	return m
 }
 
 // reload is the CLI's push-reload of snap.
@@ -208,27 +228,149 @@ func (e *env) reload(snap state.Snapshot) control.Reload {
 	return r
 }
 
-// advance moves both clocks by d in steps, giving the workers a moment
-// after each.
+// waiting is the wait l's loop is in now: armed in this epoch and not yet
+// fired. at is when it fires, on the monotonic clock.
+func (e *env) waiting(l loop) (a armed, at time.Time, ok bool) {
+	e.mu.Lock()
+	a, ok = e.armed[l]
+	e.mu.Unlock()
+	if !ok || a.ep != e.m.epochNow() {
+		return a, at, false
+	}
+	at, ok = e.clock.mono.Pending(a.c)
+	return a, at, ok
+}
+
+// due is how long account's loop n still has to wait.
+func (e *env) due(account string, n int) time.Duration {
+	e.t.Helper()
+	_, at, ok := e.waiting(loop{e.worker(account), n})
+	if !ok {
+		e.t.Fatalf("%s: loop %d isn't waiting on the clock", account, n)
+	}
+	return at.Sub(e.clock.mono.Now())
+}
+
+func (e *env) worker(account string) *worker {
+	e.m.mu.Lock()
+	defer e.m.mu.Unlock()
+	return e.m.workers[account]
+}
+
+// busy names something a running worker is still doing, "" for nothing:
+// each watch loop is waiting on the clock, and each pull loop on the
+// clock or on a pull Google holds. Then only the test (the clock, a
+// message, a wake, a reload) can make anything happen, and every answer
+// so far has been acted on.
+func (e *env) busy() string {
+	e.m.mu.Lock()
+	ready, ws := e.m.ready, slices.Collect(maps.Values(e.m.workers))
+	e.m.mu.Unlock()
+	if !ready {
+		return "the manager is starting"
+	}
+	for _, w := range ws {
+		if w.ctx.Err() != nil {
+			continue
+		}
+		if _, _, ok := e.waiting(loop{w, 0}); !ok {
+			return w.name + "'s watch loop is at work"
+		}
+		waiting := 0
+		for n := 1; n <= Pulls; n++ {
+			if _, _, ok := e.waiting(loop{w, n}); ok {
+				waiting++
+			}
+		}
+		if held := e.f.Holding(w.res); waiting+held != Pulls {
+			return fmt.Sprintf("%s's pull loops are at work (%d waiting, %d held)", w.name, waiting, held)
+		}
+	}
+	return ""
+}
+
+// idle waits (real time) until no running worker is busy.
+func (e *env) idle() {
+	e.t.Helper()
+	why := ""
+	if !within(func() bool { why = e.busy(); return why == "" }) {
+		e.t.Fatalf("never idle: %s", why)
+	}
+}
+
+// settling waits until every loop of every running worker is waiting out
+// the last wake's settle: each has seen the wake and is done with
+// whatever it had in flight, and Google with the pulls it held.
+func (e *env) settling() {
+	e.t.Helper()
+	e.eventually("every loop waiting out the settle", func() bool {
+		e.m.mu.Lock()
+		ws := slices.Collect(maps.Values(e.m.workers))
+		e.m.mu.Unlock()
+		for _, w := range ws {
+			if w.ctx.Err() != nil {
+				continue
+			}
+			for n := range Pulls + 1 {
+				if a, _, ok := e.waiting(loop{w, n}); !ok || !a.settle {
+					return false
+				}
+			}
+			if e.f.Holding(w.res) != 0 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// joined waits for w's loops to have returned: none can act again.
+func (e *env) joined(w *worker) {
+	e.t.Helper()
+	done := make(chan struct{})
+	go func() { w.wg.Wait(); close(done) }()
+	e.eventually(w.name+"'s loops returned", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+// advance moves both clocks by d in steps, each taken only once the
+// workers are idle, and returns with them idle again: whatever d made
+// due has been done, and what hasn't been done wasn't due.
 func (e *env) advance(d, step time.Duration) {
+	e.t.Helper()
+	e.idle()
 	for d > 0 {
 		s := min(step, d)
 		e.clock.wall.Advance(s)
 		e.clock.mono.Advance(s)
 		d -= s
-		time.Sleep(2 * time.Millisecond)
+		e.idle()
 	}
 }
 
-// eventually waits (real time) for cond.
-func (e *env) eventually(what string, cond func() bool) {
-	e.t.Helper()
+// within polls cond in real time, up to the ceiling on any one wait.
+func within(cond func() bool) bool {
 	deadline := time.Now().Add(10 * time.Second)
 	for !cond() {
 		if time.Now().After(deadline) {
-			e.t.Fatalf("timed out waiting for %s", what)
+			return false
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(time.Millisecond)
+	}
+	return true
+}
+
+// eventually waits (real time) for cond, for what needs no fake time.
+func (e *env) eventually(what string, cond func() bool) {
+	e.t.Helper()
+	if !within(cond) {
+		e.t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
@@ -239,22 +381,29 @@ func (e *env) until(what string, cond func() bool) {
 	e.pump(what, time.Second, 10*time.Minute, cond)
 }
 
-// pump advances both clocks by step until cond, giving up after limit
-// of fake time. Wait with it, not eventually, for anything past a
-// deadline: code reads Now and then arms After, and a step taken between
-// the two arms it a step late, so time must go on moving as it would.
+// pump advances both clocks by step until cond, giving up after limit of
+// fake time. A step is taken only when the workers are idle and cond is
+// still false, so the clock never outruns them: they read Now and then
+// arm After, and a step between the two would arm it a step late.
 func (e *env) pump(what string, step, limit time.Duration, cond func() bool) {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	moved := time.Duration(0)
-	for !cond() {
-		if time.Now().After(deadline) || moved > limit {
-			e.t.Fatalf("timed out waiting for %s (fake time %v)", what, moved)
+	for moved := time.Duration(0); ; moved += step {
+		met, why := false, ""
+		ok := within(func() bool {
+			why = e.busy() // before cond: idle and then unmet needs time
+			met = cond()
+			return met || why == ""
+		})
+		switch {
+		case met:
+			return
+		case !ok:
+			e.t.Fatalf("timed out waiting for %s (fake time %v): %s", what, moved, why)
+		case moved > limit:
+			e.t.Fatalf("no %s in %v of fake time", what, moved)
 		}
 		e.clock.wall.Advance(step)
 		e.clock.mono.Advance(step)
-		moved += step
-		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -272,9 +421,7 @@ func (e *env) is(account, st, reason string) func() bool {
 // the answer, so a pull can deliver that message first: delivering
 // doesn't imply watched.
 func (e *env) watched(account string) bool {
-	e.m.mu.Lock()
-	w := e.m.workers[account]
-	e.m.mu.Unlock()
+	w := e.worker(account)
 	if w == nil {
 		return false
 	}
@@ -301,6 +448,21 @@ func (e *env) subCalls(op google.Op, account string) int {
 	for _, r := range e.f.Requests() {
 		if r.Op == op && strings.Contains(r.Path, "/subscriptions/"+res+":") {
 			n++
+		}
+	}
+	return n
+}
+
+// returned counts the calls the manager has had back, of ops or of any.
+// Unlike the fake's log it is exact once a worker is joined: a request
+// cut short by the stop can still reach the fake after it.
+func (e *env) returned(ops ...google.Op) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for op, c := range e.calls {
+		if len(ops) == 0 || slices.Contains(ops, op) {
+			n += c
 		}
 	}
 	return n

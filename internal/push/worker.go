@@ -122,8 +122,8 @@ func (w *worker) start() {
 		w.cancel()
 	} else {
 		w.wg.Go(w.watchLoop)
-		for range Pulls {
-			w.wg.Go(w.pullLoop)
+		for n := range Pulls {
+			w.wg.Go(func() { w.pullLoop(loop{w, n + 1}) })
 		}
 	}
 	st, reason := w.f.health(w.m.clock.Now())
@@ -240,7 +240,7 @@ func opOf(err error, dflt google.Op) google.Op {
 // ack; an empty answer re-pulls, at most once per PullFloor; an error
 // backs off. A 401 drops the token and retries once at once. An answer is
 // acted on (health, nudge, ack) only with no wake since its request.
-func (w *worker) pullLoop() {
+func (w *worker) pullLoop(l loop) {
 	m := w.m
 	b := pullBackoff
 	var lastStart time.Time
@@ -250,13 +250,13 @@ func (w *worker) pullLoop() {
 		if empty && m.epochNow() == lastEp { // a wake since: straight to admit's settle
 			// Capped, so a wall clock stepped back can't stretch it.
 			if d := min(lastStart.Add(PullFloor).Sub(m.clock.Now()), PullFloor); d > 0 {
-				if !m.sleep(w.ctx, d, lastEp) {
+				if !m.sleep(l, d, lastEp) {
 					return
 				}
 				continue
 			}
 		}
-		ctx, done, ep, ectx, ok := m.admit(w.ctx)
+		ctx, done, ep, ectx, ok := m.admit(l)
 		if !ok {
 			return
 		}
@@ -308,7 +308,7 @@ func (w *worker) pullLoop() {
 				continue
 			}
 		}
-		if !m.sleep(w.ctx, b.fail(m.clock.Now()), ep) {
+		if !m.sleep(l, b.fail(m.clock.Now()), ep) {
 			return
 		}
 	}
@@ -351,7 +351,7 @@ func (w *worker) ack(tok string, ids []string, ep uint64, ectx context.Context) 
 // refresh stops the worker as reauth/mailbox. An answer counts only with
 // no wake since its request.
 func (w *worker) watchLoop() {
-	m := w.m
+	m, l := w.m, loop{w: w}
 	b := watchBackoff
 	var next time.Time
 	retried := false
@@ -361,12 +361,12 @@ func (w *worker) watchLoop() {
 			seen, next = ep, time.Time{} // renewed after every wake's settle
 		}
 		if d := next.Sub(m.clock.Now()); d > 0 {
-			if !m.sleep(w.ctx, d, seen) {
+			if !m.sleep(l, d, seen) {
 				return
 			}
 			continue // a wake cuts the wait short: look again by the wall clock
 		}
-		ctx, done, ep, _, ok := m.admit(w.ctx)
+		ctx, done, ep, _, ok := m.admit(l)
 		if !ok {
 			return
 		}
