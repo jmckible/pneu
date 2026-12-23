@@ -92,13 +92,15 @@ var (
 	sigint      = make(chan struct{})
 )
 
-// lifetime is the longest a stub lives, whatever it was told to do (stall,
-// wait at a gate, wait for a consent): go test's own limit. A test that
-// died without stopping its stub would otherwise leave it for good.
-const lifetime = 10 * time.Minute
+// lifetime is the longest a stub lives beyond the STUBGMI_DURATION it was
+// asked to take, whatever else it was told to do (stall, wait at a gate,
+// wait for a consent). A test that died without stopping its stub would
+// otherwise leave it for good. It is internal/teststand's limit, past any
+// -timeout go test runs under here.
+const lifetime = 40 * time.Minute
 
 func main() {
-	time.AfterFunc(lifetime, func() { os.Exit(3) })
+	time.AfterFunc(lifetime+envDur("STUBGMI_DURATION"), func() { os.Exit(3) })
 	logInvocation("start")
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT)
