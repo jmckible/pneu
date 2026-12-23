@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/tailscale"
@@ -262,7 +263,11 @@ func (h *harness) client(id *Identity, mod func(*tls.Config)) *http.Client {
 
 // dial is the client's on the network in memory.
 func (h *harness) dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	nc, err := h.net.Dial(ctx, network, addr)
+	return h.dialFrom(ctx, netip.MustParseAddr("127.0.0.1"), network, addr)
+}
+
+func (h *harness) dialFrom(ctx context.Context, src netip.Addr, network, addr string) (net.Conn, error) {
+	nc, err := h.net.DialFrom(ctx, src, network, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -310,6 +315,28 @@ func (h *harness) registered() int {
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	return len(h.s.conns)
+}
+
+// noneLeft fails the test, in a bubble, unless every connection has finished
+// (its handlers returned) by at, the instant they were closed.
+func (h *harness) noneLeft(at time.Time, what string) {
+	h.t.Helper()
+	synctest.Wait()
+	if n, late := h.registered(), time.Since(at); n != 0 || late != 0 {
+		h.t.Fatalf("%s: %d connections registered, %v after they were closed", what, n, late)
+	}
+}
+
+// paired reports whether the live generation has a peer called name.
+func (h *harness) paired(name string) bool {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	for _, r := range h.s.peers.Peers {
+		if r.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // live is how many peer connections are registered and not revoked.

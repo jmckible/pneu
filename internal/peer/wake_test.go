@@ -88,8 +88,8 @@ func TestRenewalAfterJumpCloses(t *testing.T) {
 				})
 				mac := newIdentity(t)
 				h.pair("macbook", clientNode, mac)
-				sse := open(t, h.client(&mac, nil), h.url("/sse"))
-				defer sse.Close()
+				sse := follow(t, h.client(&mac, nil), h.url("/sse"))
+				time.Sleep(aWhile)
 				clk.awake(50 * time.Second)
 				var asked atomic.Int32
 				h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
@@ -106,8 +106,8 @@ func TestRenewalAfterJumpCloses(t *testing.T) {
 					t.Fatal("a renewal answered after the lease ran out extended it")
 				}
 				closedAt(t, h.last(), at, "after a renewal answered past the lease")
-				cut(t, sse, "after a renewal answered past the lease")
-				waitFor(t, "the connection finished", func() bool { return h.registered() == 0 })
+				sse.CutAt(t, at, tick, "after a renewal answered past the lease")
+				h.noneLeft(at, "after a renewal answered past the lease")
 			})
 		})
 	}
@@ -126,13 +126,13 @@ func testWokeLive(t *testing.T) {
 	mac := newIdentity(t)
 	h.pair("macbook", clientNode, mac)
 	c := h.client(&mac, nil)
-	sse := open(t, c, h.url("/sse"))
-	defer sse.Close()
+	sse := follow(t, c, h.url("/sse"))
+	time.Sleep(aWhile)
 	conn, at := h.last(), time.Now()
 	h.s.Woke()
 	closedAt(t, conn, at, "after a wake")
-	cut(t, sse, "after a wake")
-	waitFor(t, "the connection finished", func() bool { return h.registered() == 0 })
+	sse.CutAt(t, at, tick, "after a wake")
+	h.noneLeft(at, "after a wake")
 	if resp, body, err := get(t, h.client(&mac, nil), h.url("/")); err != nil || resp.StatusCode != 200 || body != "ok" {
 		t.Fatalf("redial after the wake: %v %q", err, body)
 	}
@@ -192,6 +192,9 @@ func testRemovalAcrossWake(t *testing.T) {
 	acked := make(chan error, 1)
 	go func() { acked <- h.unpair("macbook") }()
 	unanswered(t, acked, "while the removed peer's handler ran")
+	if h.paired("macbook") {
+		t.Fatal("the removal hasn't been applied: the wake would come first")
+	}
 	h.s.Woke()
 	unanswered(t, acked, "on the wake, with the handler still running")
 	at := time.Now()
@@ -215,15 +218,14 @@ func testSweepClosesLapsed(t *testing.T) {
 	})
 	mac := newIdentity(t)
 	h.pair("macbook", clientNode, mac)
-	sse := open(t, h.client(&mac, nil), h.url("/sse"))
-	defer sse.Close()
+	sse := follow(t, h.client(&mac, nil), h.url("/sse"))
 	h.api.setWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
 		return tailscale.WhoIs{}, errors.New("tailscaled: connection refused")
 	})
 	conn, next := h.last(), h.nextTick(h.s.sweep)
 	clk.jump(2 * time.Hour)
 	closedAt(t, conn, next, "after its lease lapsed across a jump")
-	cut(t, sse, "after its lease lapsed across a jump")
+	sse.CutAt(t, next, tick, "after its lease lapsed across a jump")
 }
 
 // W1: a wall clock stepped back doesn't stretch a lease: once the awake
@@ -249,8 +251,8 @@ func testBackwardStep(t *testing.T) {
 	sh.mu.Lock()
 	r := sh.lastReq
 	sh.mu.Unlock()
-	sse := open(t, c, h.url("/sse"))
-	defer sse.Close()
+	sse := follow(t, c, h.url("/sse"))
+	time.Sleep(aWhile)
 	clk.jump(-time.Hour)
 	clk.awake(9 * time.Minute)
 	if _, _, ok := h.s.Identify(r); !ok {
@@ -263,7 +265,7 @@ func testBackwardStep(t *testing.T) {
 	at := time.Now()
 	h.s.sweepOnce()
 	closedAt(t, h.last(), at, "after its lease's awake time")
-	cut(t, sse, "after its lease's awake time")
+	sse.CutAt(t, at, tick, "after its lease's awake time")
 }
 
 // W2: a suspend while admission's whois is asked comes out of the lease:
@@ -352,8 +354,7 @@ func testSweepClosesLapsedWithoutWhois(t *testing.T) {
 	})
 	mac := newIdentity(t)
 	h.pair("macbook", clientNode, mac)
-	sse := open(t, h.client(&mac, nil), h.url("/sse"))
-	defer sse.Close()
+	sse := follow(t, h.client(&mac, nil), h.url("/sse"))
 	var asked atomic.Int32
 	h.api.setWhois(func(ctx context.Context, _ netip.AddrPort) (tailscale.WhoIs, error) {
 		asked.Add(1)
@@ -366,7 +367,7 @@ func testSweepClosesLapsedWithoutWhois(t *testing.T) {
 	conn, next := h.last(), h.nextTick(h.s.sweep)
 	clk.jump(2 * time.Hour)
 	closedAt(t, conn, next, "on a lapsed lease while whois hung")
-	cut(t, sse, "on a lapsed lease kept going while whois hung")
+	sse.CutAt(t, next, tick, "on a lapsed lease while whois hung")
 	if n := asked.Load(); n != 0 {
 		t.Fatalf("whois asked %d times for a lapsed lease", n)
 	}
@@ -396,20 +397,20 @@ func testRenewalLapsedBeforeAsking(t *testing.T) {
 	})
 	mac := newIdentity(t)
 	h.pair("macbook", clientNode, mac)
-	sse := open(t, h.client(&mac, nil), h.url("/sse"))
-	defer sse.Close()
+	sse := follow(t, h.client(&mac, nil), h.url("/sse"))
 	var asked atomic.Int32
 	h.api.setWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
 		asked.Add(1)
 		return goodWhoIs(a.Addr()), nil
 	})
+	time.Sleep(aWhile)
 	at := time.Now()
 	h.s.sweepOnce()
 	if n := asked.Load(); n != 0 {
 		t.Fatalf("whois asked %d times for a lapsed lease", n)
 	}
 	closedAt(t, h.last(), at, "on a lapsed lease")
-	cut(t, sse, "on a lapsed lease")
+	sse.CutAt(t, at, tick, "on a lapsed lease")
 }
 
 // W5: the other order. A wake first, its connection's handler still
@@ -445,6 +446,9 @@ func testWakeThenRemoval(t *testing.T) {
 	acked := make(chan error, 1)
 	go func() { acked <- h.unpair("macbook") }()
 	unanswered(t, acked, "while the handler ran")
+	if h.paired("macbook") {
+		t.Fatal("the removal hasn't been applied: nothing has waited for the handler")
+	}
 	at := time.Now()
 	let()
 	answered(t, acked, at)
