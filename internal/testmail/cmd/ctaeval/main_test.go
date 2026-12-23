@@ -367,8 +367,10 @@ func scriptSignal(t *testing.T, name string) {
 }
 
 // stubNotmuch puts a notmuch on PATH that says it started (a file in dir)
-// and then sleeps as `sleep <marker>`: in place of itself (exec), or as a
-// child of the shell. It returns the PATH and the marker.
+// and then sleeps as `sleep <marker>`: in place of itself (exec), or under
+// a child of its own, which writes started's twin "termed" when a SIGTERM
+// reaches it: a child, since the extractor kills the stub itself as the
+// signal comes. It returns the PATH, the marker and started.
 func stubNotmuch(t *testing.T, execSleep bool) (string, string, string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -378,7 +380,7 @@ func stubNotmuch(t *testing.T, execSleep bool) (string, string, string) {
 	if execSleep {
 		body += "exec sleep " + marker + "\n"
 	} else {
-		body += "sleep " + marker + " &\nwait\n"
+		body += "(trap ': >" + filepath.Join(bin, "termed") + "; exit 143' TERM\nsleep " + marker + " &\nwait) &\nwait\n"
 	}
 	if err := os.WriteFile(filepath.Join(bin, "notmuch"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
@@ -508,6 +510,10 @@ func scriptSignalDuringExtraction(t *testing.T, name string) {
 	err := waitExit(t, cmd, 30*time.Second)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 {
 		t.Errorf("exit: %v", err)
+	}
+	// By the signal passed on, not the SIGKILL the script falls back on.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(started), "termed")); err != nil {
+		t.Errorf("no SIGTERM reached what notmuch started: %v", err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(tmp, name+".*")); len(left) > 0 {
 		t.Errorf("temp dir left behind: %v", left)
