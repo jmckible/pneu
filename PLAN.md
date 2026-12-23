@@ -699,8 +699,6 @@ The owner's to decide:
 
 Loose ends, none blocking:
 
-- `client.TestEventsEndToEnd` failed once under heavy load and was not
-  investigated.
 - The phone's page refuses Trash from Spam and Spam from Trash.
 - A phone-listener page wide enough for the split opens a thread in
   place with no strip: the list's document has none. Ordinary phone

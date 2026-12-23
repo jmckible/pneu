@@ -101,9 +101,9 @@ func TestPushOverTheWire(t *testing.T) {
 	hello := block("hello", `{"epoch":"abcd","gen":3,"accounts":[`+acct(good, "30")+`],"status":`+
 		`{"version":1,"updated":"x","running":true,"unread":1,"senders":[],"accounts":[{"name":"personal","unread":1,"state":"ready",`+good+`}]}}`)
 	release := make(chan struct{})
-	r, _, _ := scriptRig(t, newScript(release,
+	r, _, s := scriptRig(t, newScript(release,
 		hello,
-		sleep(1500*time.Millisecond), // hello's status written before the next
+		pause, // until hello's status is written
 		block("account", acct(`"push":"<script>alert(1)</script>"`, `"<b>"`)),
 		block("account", acct(`"push":{"state":"failing","reason":"<b>Google's words</b>"}`, `1e9`)),
 		block("account", acct(`"push":{"state":"reauth","reason":"mailbox-reauth"}`, `120`)),
@@ -120,6 +120,7 @@ func TestPushOverTheWire(t *testing.T) {
 	if p := doc.Accounts[0].Push; p == nil || p.State != "failing" || p.Reason != "network" || *p.LastDelivery != "2026-10-03T11:58:00Z" {
 		t.Fatalf("status.json from hello: %+v", doc.Accounts[0])
 	}
+	s.next(t)
 
 	for i, want := range []string{"", "", `"push":{"state":"reauth","reason":"mailbox-reauth"}`} {
 		ev := p.until("account", ownLinkUp)
@@ -176,14 +177,15 @@ func TestPushPerAccount(t *testing.T) {
 		return statusBlock(unread, `[]`, `[{"name":"personal","unread":1,"state":"ready","push":`+pPush+`},{"name":"work","unread":0,"state":"ready","push":`+wPush+`}]`)
 	}
 	keys := linktest.NewKeys(t)
-	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, newScript(nil,
+	s := newScript(nil,
 		block("hello", `{"epoch":"abcd","gen":3,"accounts":[`+view("personal", bad)+`,`+view("work", good)+`],"status":null}`),
 		status(1, bad, good),
-		sleep(1500*time.Millisecond),
+		pause, // until that status is written
 		block("account", view("work", bad)),
 		block("account", view("personal", good)),
 		status(2, good, `"delivering"`),
-	))
+	)
+	u := linktest.StartUpstream(t, keys.Server, keys.Creds.Identity.SPKI, s)
 	u.SetHello(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(web.ProtocolHeader, strconv.Itoa(web.Protocol))
 		w.Header().Set("Content-Type", "application/json")
@@ -201,6 +203,7 @@ func TestPushPerAccount(t *testing.T) {
 	if len(doc.Accounts) != 2 || doc.Accounts[0].Push != nil || doc.Accounts[1].Push == nil || *doc.Accounts[1].Push.LastDelivery != "2026-10-03T11:58:00Z" {
 		t.Fatalf("status.json: %+v", doc.Accounts)
 	}
+	s.next(t)
 	for _, want := range []struct {
 		name string
 		push bool

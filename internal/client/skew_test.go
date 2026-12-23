@@ -32,6 +32,11 @@ func TestUpdateNudge(t *testing.T) {
 		d.self = func() control.Info { return self }
 	})
 	d := r.d
+	setSelf := func(in control.Info) { // read under d.mu, by status.json's writer too
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		self = in
+	}
 	view := func() *update.View {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -85,23 +90,23 @@ func TestUpdateNudge(t *testing.T) {
 	}
 
 	// A dirty build here: the cache doesn't apply, whatever it says.
-	self = control.Info{Revision: other, Modified: true}
+	setSelf(control.Info{Revision: other, Modified: true})
 	if v := view(); v.State != update.Different {
 		t.Fatalf("modified: %+v", v)
 	}
 	// The same revision, clean: no nudge at all.
-	self = control.Info{Revision: linktestRev}
+	setSelf(control.Info{Revision: linktestRev})
 	if v := view(); v != nil {
 		t.Fatalf("same build: %+v", v)
 	}
 	// No revision stamp here: different, shown as unknown.
-	self = control.Info{}
+	setSelf(control.Info{})
 	if v := view(); v == nil || v.State != update.Different || v.Client != "unknown" {
 		t.Fatalf("unstamped: %+v", v)
 	}
 
 	// An unusable cache (wrong mode) is no answer.
-	self = control.Info{Revision: other}
+	setSelf(control.Info{Revision: other})
 	os.Chmod(skew, 0o644)
 	d.UpdateChecked()
 	if v := view(); v.State != update.Different {

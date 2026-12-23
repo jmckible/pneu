@@ -57,6 +57,7 @@ func newRig(t *testing.T, keys linktest.Keys, port int, api *linktest.API, opts 
 	status := filepath.Join(dir, "status.json")
 	d := New(Config{Auth: auth, Link: l, Server: "server", ThemePath: theme, StatusPath: status})
 	d.themePoll = 20 * time.Millisecond
+	d.statusGap = 10 * time.Millisecond // TestStatusFileV2 has the real one
 	for _, f := range opts {
 		f(d)
 	}

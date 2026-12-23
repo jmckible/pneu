@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jmckible/pneu/internal/web"
 )
@@ -71,16 +70,16 @@ func TestContactsOverTheWire(t *testing.T) {
 	hello := block("hello", `{"epoch":"abcd","gen":3,"accounts":[`+acct(`"consent"`)+`],"status":`+
 		`{"version":1,"updated":"x","running":true,"unread":1,"senders":[],"accounts":`+stat(1, `"full"`)+`}}`)
 	release := make(chan struct{})
-	r, _, _ := scriptRig(t, newScript(release,
+	r, _, s := scriptRig(t, newScript(release,
 		hello,
-		sleep(1500*time.Millisecond), // hello's status written before the next
+		pause, // until hello's status is written
 		block("account", acct(`"<b>Google's words</b>"`)),
 		block("account", acct(`{"state":"ok"}`)),
 		block("account", acct(`"api-disabled"`)),
 		statusBlock(2, `[]`, stat(2, `{"state":"ok"}`)),
-		sleep(1500*time.Millisecond),
+		pause,
 		statusBlock(3, `[]`, stat(3, `"sync-me"`)),
-		sleep(1500*time.Millisecond),
+		pause,
 		statusBlock(4, `[]`, stat(4, `"too-many"`)),
 	))
 	p := r.page()
@@ -97,6 +96,7 @@ func TestContactsOverTheWire(t *testing.T) {
 	}
 	doc.Accounts[0].Contacts = ""
 	same("status.json from hello", doc.Accounts[0], wantStat(1))
+	s.next(t)
 
 	for i, want := range []string{"", "", "api-disabled"} {
 		ev := p.until("account", ownLinkUp)
@@ -121,6 +121,7 @@ func TestContactsOverTheWire(t *testing.T) {
 			t.Fatalf("status.json kept an unknown contacts health: %v", raw)
 		}
 		same(fmt.Sprintf("status %d", unread), doc.Accounts[0], wantStat(unread))
+		s.next(t)
 	}
 	doc = waitV2(t, r.status, "the last status", func(d StatusV2) bool { return d.Unread == 4 })
 	if doc.Accounts[0].Contacts != "too-many" {

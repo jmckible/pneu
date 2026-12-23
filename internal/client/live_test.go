@@ -91,15 +91,14 @@ func (p *page) until(name string, skip func(sseEvent) bool) sseEvent {
 	}
 }
 
-// quiet: nothing more arrives for a moment.
-func (p *page) quiet(d time.Duration) {
+// drained: of what r's daemon has taken from upstream so far, the page has
+// nothing left but what skip allows. The daemon says something of its own,
+// a theme change, and that comes next: a page's events keep their order.
+func (p *page) drained(r *rig, skip func(sseEvent) bool) {
 	p.t.Helper()
-	select {
-	case ev, ok := <-p.evs:
-		if ok {
-			p.t.Fatalf("unexpected %s %s", ev.name, ev.data)
-		}
-	case <-time.After(d):
+	r.d.themeChanged()
+	if ev := p.until("theme", skip); string(ev.data) == `{"at":1}` {
+		p.t.Fatal("upstream's theme reached the page")
 	}
 }
 
@@ -144,22 +143,36 @@ type script struct {
 	blocks  []string
 	release chan struct{}
 	opened  atomic.Int32
+	step    chan struct{} // what a pause block waits for (next)
 	// perOpen, when set, is the blocks for the nth open (from 1); a block
-	// sleep(d) pauses, endless writes bytes with no line end until the
+	// sleep(d) sleeps, pause waits for next, endless writes bytes with no line end until the
 	// stream goes. at is when each open came.
 	perOpen func(n int) []string
 	at      []time.Time
 }
 
-const endless = "\x00endless"
+const (
+	endless = "\x00endless"
+	pause   = "\x00pause"
+)
 
 func sleep(d time.Duration) string { return "\x00sleep:" + d.String() }
 
 func (s *script) set(release chan struct{}, blocks ...string) *script {
 	s.mu.Lock()
-	s.blocks, s.release = blocks, release
+	s.blocks, s.release, s.step = blocks, release, make(chan struct{})
 	s.mu.Unlock()
 	return s
+}
+
+// next lets the stream past the pause it is at, or comes to.
+func (s *script) next(t *testing.T) {
+	t.Helper()
+	select {
+	case s.step <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream never came to a pause")
+	}
 }
 
 func newScript(release chan struct{}, blocks ...string) *script {
@@ -173,7 +186,7 @@ func (s *script) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	n := int(s.opened.Add(1))
 	s.mu.Lock()
-	blocks, release := s.blocks, s.release
+	blocks, release, step := s.blocks, s.release, s.step
 	if s.perOpen != nil {
 		blocks = s.perOpen(n)
 	}
@@ -203,6 +216,13 @@ func (s *script) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				rc.Flush()
 			}
 			return
+		case b == pause:
+			select {
+			case <-step:
+			case <-r.Context().Done():
+				return
+			}
+			continue
 		case strings.HasPrefix(b, "\x00sleep:"):
 			d, _ := time.ParseDuration(strings.TrimPrefix(b, "\x00sleep:"))
 			time.Sleep(d)
@@ -329,7 +349,7 @@ func TestUpstreamAllowlist(t *testing.T) {
 	if ev := p.until("syncing", ownLinkUp); string(ev.data) != `{"account":"personal"}` {
 		t.Fatalf("syncing %s", ev.data)
 	}
-	p.quiet(200 * time.Millisecond)
+	p.drained(r, nil) // that was upstream's last
 
 	// A page that subscribes now gets the daemon's state: gen 4, and
 	// personal running with the `syncing` applied.
@@ -352,7 +372,8 @@ func TestUpstreamHelloFirst(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, _, s := scriptRig(t, newScript(nil, first, helloBlock(""), block("syncing", `{"account":"personal"}`)))
+			r, _, s := scriptRig(t, newScript(nil, first, helloBlock(""), block("syncing", `{"account":"personal"}`)),
+				func(d *Daemon) { d.streamMin = 20 * time.Millisecond })
 			p := r.page()
 			p.until("hello", ownLinkUp)
 			deadline := time.Now().Add(5 * time.Second)
@@ -362,17 +383,7 @@ func TestUpstreamHelloFirst(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			for {
-				select {
-				case ev := <-p.evs:
-					if !ownLinkUp(ev) {
-						t.Fatalf("%s reached the page: %s", ev.name, ev.data)
-					}
-					continue
-				case <-time.After(100 * time.Millisecond):
-				}
-				break
-			}
+			p.drained(r, ownLinkUp) // reopened: the daemon is done with the first
 			r.d.mu.Lock()
 			epoch := r.d.live.epoch
 			r.d.mu.Unlock()
@@ -501,15 +512,32 @@ func TestLinkEvents(t *testing.T) {
 // `theme` comes from this desk's file only: an upstream one never passes
 // (TestUpstreamAllowlist), and a change here reaches every page.
 func TestThemeEvents(t *testing.T) {
-	r, _, _ := scriptRig(t, newScript(nil, helloBlock(""), block("theme", `{"at":1}`)))
+	release := make(chan struct{})
+	r, _, _ := scriptRig(t, newScript(release, helloBlock(""), block("theme", `{"at":1}`), block("syncing", `{"account":"personal"}`)))
 	p := r.page()
+	close(release)
 	p.handshaken()
-	p.quiet(150 * time.Millisecond)
-	if err := os.WriteFile(r.theme+".new", []byte(":root { --bg: #000000; }"), 0o600); err != nil {
-		t.Fatal(err)
+	p.until("syncing", ownLinkUp) // past upstream's theme
+	// Written until a page hears of it: the watcher compares with what it
+	// saw first, and a write before its goroutine has run is that.
+	var ev sseEvent
+	for deadline := time.Now().Add(5 * time.Second); ev.name == ""; {
+		if time.Now().After(deadline) {
+			t.Fatal("no theme event")
+		}
+		if err := os.WriteFile(r.theme+".new", []byte(":root { --bg: #000000; }"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		os.Rename(r.theme+".new", r.theme)
+		select {
+		case got, ok := <-p.evs:
+			if !ok || got.name != "theme" {
+				t.Fatalf("got %s %s waiting for theme", got.name, got.data)
+			}
+			ev = got
+		case <-time.After(5 * r.d.themePoll):
+		}
 	}
-	os.Rename(r.theme+".new", r.theme)
-	ev := p.until("theme", func(ev sseEvent) bool { return ev.name == "hello" || ownLinkUp(ev) })
 	if !regexp.MustCompile(`^\{"at":\d{10}\}$`).Match(ev.data) {
 		t.Fatalf("theme %s", ev.data)
 	}

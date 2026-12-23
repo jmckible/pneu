@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -25,11 +26,15 @@ func TestSettle(t *testing.T) {
 	u.SetHello(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-gate:
-		case <-time.After(5 * time.Second):
+			linktest.DefaultHello(w, r)
+		case <-r.Context().Done():
 		}
-		linktest.DefaultHello(w, r)
 	})
-	r := newRig(t, keys, u.Port, nil, func(d *Daemon) { d.settleWait = 200 * time.Millisecond })
+	waiting := make(chan struct{}, 2)
+	r := newRig(t, keys, u.Port, nil, func(d *Daemon) {
+		d.settleWait = 200 * time.Millisecond
+		d.up = settling{d.up.(*link.Link), waiting}
+	})
 	if st := r.link.State(); st.Reason != link.Starting {
 		t.Fatalf("link %+v before its first hello", st)
 	}
@@ -39,15 +44,30 @@ func TestSettle(t *testing.T) {
 		t.Fatalf("past SettleWait: %d %v\n%s", resp.StatusCode, resp.Header, body)
 	}
 
+	select {
+	case <-waiting:
+	default:
+		t.Fatal("answered without waiting for the link")
+	}
 	r.d.settleWait = 5 * time.Second
-	time.AfterFunc(300*time.Millisecond, func() { close(gate) })
-	start := time.Now()
+	go func() { <-waiting; close(gate) }() // the link comes up only for a request that waits
 	if resp, body := r.get("/", navigate); resp.StatusCode != 200 || body != "<!doctype html><p>inbox" {
 		t.Fatalf("within SettleWait: %d %q", resp.StatusCode, body)
 	}
-	if time.Since(start) < 200*time.Millisecond {
-		t.Fatal("answered before the link was up")
+}
+
+// settling says when a request (or a launch) starts to wait for the link:
+// its wait has a deadline, the event stream's none.
+type settling struct {
+	*link.Link
+	waiting chan struct{}
+}
+
+func (s settling) WaitUp(ctx context.Context) bool {
+	if _, ok := ctx.Deadline(); ok {
+		s.waiting <- struct{}{}
 	}
+	return s.Link.WaitUp(ctx)
 }
 
 // A safe request that dies on a live session (a connection the server

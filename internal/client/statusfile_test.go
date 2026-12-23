@@ -74,6 +74,7 @@ func TestStatusFileV2(t *testing.T) {
 	var mu sync.Mutex
 	var writes []time.Time
 	r, u, _ := scriptRig(t, newScript(release, blocks...), func(d *Daemon) {
+		d.statusGap = StatusGap
 		// Valid events faster than a second's writes, within the stream's
 		// budget (TestStreamBudget floods past it).
 		d.budget.EventsBurst = 1000
@@ -97,29 +98,41 @@ func TestStatusFileV2(t *testing.T) {
 		got.Server.StatusAt == nil || len(got.Senders) != 1 || got.Senders[0] != "Cy" {
 		t.Fatalf("after the flood: %+v", got)
 	}
-	time.Sleep(1200 * time.Millisecond) // anything still pending lands
-	if doc, _ := readV2(t, r.status); doc.Unread != 399 {
-		t.Fatalf("a status past its limits was written: %+v", doc)
+	// The script's last block applied: every status before it was taken or
+	// dropped, so a write from here on shows what became of them.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		r.d.mu.Lock()
+		running := len(r.d.live.accounts) == 1 && r.d.live.accounts[0].Running
+		r.d.mu.Unlock()
+		if running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stream's last event never came")
+		}
+	}
+
+	// statusAt is when the last valid status arrived; updated keeps
+	// moving without one.
+	before, _ := readV2(t, r.status)
+	r.d.wakeStatus()
+	after := waitV2(t, r.status, "a later updated", func(d StatusV2) bool { return d.Updated != before.Updated })
+	if after.Unread != 399 {
+		t.Fatalf("a status past its limits was written: %+v", after)
+	}
+	if *after.Server.StatusAt != *before.Server.StatusAt || after.Updated <= *after.Server.StatusAt {
+		t.Fatalf("statusAt %s updated %s", *after.Server.StatusAt, after.Updated)
 	}
 	mu.Lock()
 	ws := append([]time.Time{}, writes...)
 	mu.Unlock()
 	for i := 1; i < len(ws); i++ {
-		if gap := ws[i].Sub(ws[i-1]); gap < StatusGap-50*time.Millisecond {
+		if gap := ws[i].Sub(ws[i-1]); gap < StatusGap {
 			t.Fatalf("writes %v apart (%d writes)", gap, len(ws))
 		}
 	}
 	if len(ws) > 6 {
 		t.Fatalf("%d writes for a flood of 300", len(ws))
-	}
-
-	// statusAt is when the last valid status arrived; updated keeps
-	// moving without one.
-	before := got
-	r.d.wakeStatus()
-	after := waitV2(t, r.status, "a later updated", func(d StatusV2) bool { return d.Updated != before.Updated })
-	if *after.Server.StatusAt != *before.Server.StatusAt || after.Updated <= *after.Server.StatusAt {
-		t.Fatalf("statusAt %s updated %s", *after.Server.StatusAt, after.Updated)
 	}
 
 	// The link going down: local codes, the counts kept as last known.

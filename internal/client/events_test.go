@@ -183,24 +183,23 @@ func TestStreamBudgetEvents(t *testing.T) {
 			t.Fatalf("reopened %v after stream %d, before its %v wait", gap, i, w)
 		}
 	}
-	// What reached a page is bounded by the budget per stream: its burst,
-	// plus what refills while it lasts (well under a second each).
+	// What reached a page is bounded by the budget: each stream's burst,
+	// plus what refills as time passes. The page has it all once it hears
+	// the daemon's own theme change, or was dropped as too slow.
+	r.d.themeChanged()
 	n := 0
-	deadline := time.After(time.Second)
-drain:
-	for {
-		select {
-		case ev := <-p.evs:
-			if ev.name == "syncing" {
-				n++
-			}
-		case <-deadline:
-			break drain
+	for ev := range p.evs {
+		if ev.name == "theme" {
+			break
+		}
+		if ev.name == "syncing" {
+			n++
 		}
 	}
-	streams := len(s.opens())
-	if n == 0 || n > streams*int(DefaultBudget.EventsBurst+DefaultBudget.EventsPerSec) {
-		t.Fatalf("%d syncing relayed over %d streams", n, streams)
+	at = s.opens()
+	most := float64(len(at))*DefaultBudget.EventsBurst + time.Since(at[0]).Seconds()*DefaultBudget.EventsPerSec
+	if n == 0 || float64(n) > most {
+		t.Fatalf("%d syncing relayed over %d streams, want at most %.0f", n, len(at), most)
 	}
 }
 
@@ -217,22 +216,31 @@ func TestStreamBudgetBytes(t *testing.T) {
 // The backoff resets only after a stream that lasted Healthy: three
 // streams that hello and then flood back off further each time; one that
 // stays quiet past Healthy before its flood is reopened at the minimum.
+// Healthy is an hour for the first three and less than the fourth's quiet
+// for it, so neither depends on how long a flood takes to read.
 func TestStreamBackoffResets(t *testing.T) {
 	s := &script{perOpen: func(n int) []string {
 		if n == 4 {
-			return append([]string{helloBlock(""), sleep(700 * time.Millisecond)}, flood(5000)[1:]...)
+			return append([]string{helloBlock(""), sleep(60 * time.Millisecond)}, flood(5000)[1:]...)
 		}
 		return flood(5000)
 	}}
-	scriptRig(t, s, func(d *Daemon) {
-		d.streamMin, d.streamMax, d.healthy = 100*time.Millisecond, 5*time.Second, 500*time.Millisecond
+	const least = 20 * time.Millisecond
+	var b backoffs
+	scriptRig(t, s, b.hook, func(d *Daemon) {
+		d.streamMin, d.streamMax, d.healthy = least, 5*time.Second, time.Hour
+		record, n := d.onBackoff, 0
+		d.onBackoff = func(err error, delay time.Duration) {
+			record(err, delay)
+			if n++; n == 3 {
+				d.healthy = 50 * time.Millisecond // runUpstream's own goroutine
+			}
+		}
 	})
-	at := waitOpens(t, s, 5, 10*time.Second)
-	g2, g3, g5 := at[2].Sub(at[1]), at[3].Sub(at[2]), at[4].Sub(at[3])
-	// 2→3 waited 200ms, 3→4 400ms; 4 lasted ~700ms, then only the minimum
-	// (100ms), where without the reset it would wait 800ms.
-	if g3 < g2*3/2 || g5 > 1300*time.Millisecond {
-		t.Fatalf("gaps %v %v %v", g2, g3, g5)
+	waitOpens(t, s, 5, 10*time.Second)
+	_, waits := b.get()
+	if want := []time.Duration{least, 2 * least, 4 * least, least}; !slices.Equal(waits[:4], want) {
+		t.Fatalf("waited %v, want %v", waits[:4], want)
 	}
 }
 

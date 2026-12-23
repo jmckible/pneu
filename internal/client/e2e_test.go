@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"path/filepath"
@@ -323,7 +324,7 @@ func TestMutationOutcome(t *testing.T) {
 		r := newRig(t, keys, u.Port, nil)
 		r.waitUp()
 		u.Close() // the link's connection dies; the port refuses
-		time.Sleep(200 * time.Millisecond)
+		waitDropped(t, r.link)
 		assertNotSent(t, r)
 	})
 	t.Run("upstream reset after reading", func(t *testing.T) {
@@ -366,6 +367,28 @@ func assertNotSent(t *testing.T, r *rig) {
 	}
 }
 
+// waitDropped waits until l's transport has noticed its connection die: a
+// request is no longer handed it.
+func waitDropped(t *testing.T, l *link.Link) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		handed := false
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { handed = true }})
+		req, _ := http.NewRequestWithContext(ctx, "GET", "https://server/", nil)
+		resp, err := l.RoundTrip(req)
+		if err == nil {
+			resp.Body.Close()
+		} else if !handed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the dead connection is still in use: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func waitState(t *testing.T, l *link.Link, want link.Reason) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -388,11 +411,19 @@ func TestLaunch(t *testing.T) {
 		}
 		answer(w, "data", "application/json", 200, `{"ok":true}`)
 	}))
-	r := newRig(t, keys, u.Port, nil)
-	start := time.Now()
-	r.d.Launch()
-	if time.Since(start) > 50*time.Millisecond {
-		t.Fatal("launch waited")
+	waiting := make(chan struct{}) // a wait for the link goes no further until this is read
+	r := newRig(t, keys, u.Port, nil, func(d *Daemon) { d.up = settling{d.up.(*link.Link), waiting} })
+	returned := make(chan struct{})
+	go func() { r.d.Launch(); close(returned) }()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("launch waited for the link")
+	}
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing waited for the link")
 	}
 	select {
 	case q := <-syncs:
@@ -471,7 +502,12 @@ func TestEventsEndToEnd(t *testing.T) {
 	if h2.Gen != v.Gen || h2.Status == nil || h2.Status.Unread != st.Unread {
 		t.Fatalf("later hello %+v", h2)
 	}
-	p.quiet(100 * time.Millisecond)
+	// Nothing else came down to the first page: the next thing the server
+	// says is the next thing it hears.
+	srv.ViewChanged()
+	if ev := p.until("view", nil); json.Unmarshal(ev.data, &v) != nil || v.Gen != h.Gen+2 {
+		t.Fatalf("second view %s", ev.data)
+	}
 }
 
 // A composer's file goes up, is asked after, shown and discarded over the
