@@ -46,9 +46,10 @@ func Linear[T any](t testing.TB, run func(T), small, large T) {
 }
 
 // Within fails t if f takes more than limit of CPU: a guard against a
-// hang, beside a bound that counts.
+// hang, beside a bound that counts. A race build gets raceSlow times it.
 func Within(t testing.TB, limit time.Duration, f func()) {
 	t.Helper()
+	limit *= raceSlow
 	if d := spent(t, f); d > limit {
 		t.Errorf("%v of CPU, over %v", d, limit)
 	}
