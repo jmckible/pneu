@@ -1,6 +1,7 @@
 package gmi
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/testmail"
@@ -150,6 +152,18 @@ func (r *recorder) count(op Op) int {
 	return n
 }
 
+// wait returns the nth result of op. Nothing but what the test did can
+// bring it: the interval is an hour, and so is any backoff.
+func (r *recorder) wait(t *testing.T, op Op, n int, what string) Result {
+	t.Helper()
+	eventually(t, what, func() bool { return r.count(op) >= n })
+	if got := r.count(op); got != n {
+		t.Fatalf("%s: %d %s runs, want %d", what, got, op, n)
+	}
+	res, _ := r.last(op)
+	return res
+}
+
 func (r *recorder) logged(sub string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -161,51 +175,92 @@ func (r *recorder) logged(sub string) bool {
 	return false
 }
 
+// awaitContent waits until the engine has parsed the content phase's
+// progress up to done messages: the stub printed it before the step it is
+// held at, but the engine reads the pipe in its own time.
+func awaitContent(t *testing.T, e *Engine, done int) Status {
+	t.Helper()
+	var st Status
+	eventually(t, fmt.Sprintf("content progress of %d", done), func() bool {
+		st, _ = e.Status("personal")
+		return st.Progress != nil && st.Progress.Phase == PhaseContent && st.Progress.Done == done
+	})
+	return st
+}
+
 // The first pull starts by itself, reports progress with the exact total
 // and a frontier, flips the account to ready, and a sync follows at once.
-func TestFirstPullAutomatic(t *testing.T) {
+func TestFirstPullAutomatic(t *testing.T) { synctest.Test(t, testFirstPullAutomatic) }
+
+func testFirstPullAutomatic(t *testing.T) {
 	a := stubAccount(t, "personal")
 	t.Setenv("STUBGMI_COUNT", "300")
-	t.Setenv("STUBGMI_DURATION", "3s")
+	g := newStubGate(t)
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
+	clock := newHandClock(t)
+	e.clock = clock.clock()
 	if st, _ := e.Status("personal"); st.State != StateNeedsPull {
 		t.Fatalf("before Run: %+v", st)
 	}
-	cancel, done := start(t, e)
-	defer func() { cancel(); <-done }()
+	began := time.Now()
+	start(t, e)
 
-	waitFor(t, 5*time.Second, "pulling state", func() bool {
-		st, _ := e.Status("personal")
-		return st.State == StatePulling && st.Progress != nil && st.Progress.Phase == PhaseContent
-	})
-	if st, _ := e.Status("personal"); st.Pulled || st.Progress.Total != 300 {
+	g.wait("batch 1")
+	st := awaitContent(t, e, 50)
+	if st.State != StatePulling || st.Pulled || st.Progress.Total != 300 {
 		t.Fatalf("while pulling: %+v %+v", st, st.Progress)
 	}
-	waitFor(t, 15*time.Second, "a sync after the first pull", func() bool { return rec.count(OpSync) > 0 })
+	clock.watching()
+	report := func(n int) Progress {
+		t.Helper()
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		if len(rec.progress) != n {
+			t.Fatalf("%d progress reports, want %d: %+v", len(rec.progress), n, rec.progress)
+		}
+		return rec.progress[n-1]
+	}
+	clock.advance(time.Second)
+	first := report(1)
+	if first.Phase != PhaseContent || first.Done != 50 || first.Total != 300 || first.Frontier.IsZero() {
+		t.Fatalf("progress a second in: %+v", first)
+	}
+	// The frontier moves back with the mail, but is read every 30 seconds.
+	g.step()
+	g.wait("batch 2")
+	awaitContent(t, e, 100)
+	clock.advance(29 * time.Second)
+	if p := report(2); p.Done != 100 || !p.Frontier.Equal(first.Frontier) {
+		t.Fatalf("29s after the frontier was read: %+v, first %+v", p, first)
+	}
+	clock.advance(time.Second)
+	if p := report(3); !p.Frontier.Before(first.Frontier) {
+		t.Fatalf("30s after the frontier was read: %+v, first %+v", p, first)
+	}
+
+	g.open()
+	settle()
 	pull, _ := rec.last(OpPull)
-	if pull.Err != nil || !pull.Changed {
+	if rec.count(OpPull) != 1 || pull.Err != nil || !pull.Changed {
 		t.Fatalf("first pull: %+v", pull)
+	}
+	// The engine's clock never moved: no poll came due, so the pull's end
+	// is what started the sync.
+	if n, d := rec.count(OpSync), time.Since(began); n != 1 || d != 0 {
+		t.Fatalf("%d syncs %v after Run, want one at once", n, d)
 	}
 	if st, _ := e.Status("personal"); st.State != StateReady || !st.Pulled || st.Progress != nil || st.LastErr != nil {
 		t.Fatalf("after: %+v", st)
-	}
-	rec.mu.Lock()
-	var sawFrontier, sawTotal bool
-	for _, p := range rec.progress {
-		sawFrontier = sawFrontier || !p.Frontier.IsZero()
-		sawTotal = sawTotal || (p.Phase == PhaseContent && p.Total == 300 && p.Done > 0 && p.Done < 300)
-	}
-	rec.mu.Unlock()
-	if !sawFrontier || !sawTotal {
-		t.Errorf("progress reports: frontier %v, partial content %v", sawFrontier, sawTotal)
 	}
 }
 
 // A pull killed between lieer's tmp write and its rename leaves a file in
 // mail/tmp that would fail every later pull; the retry clears it first and
 // resumes.
-func TestFirstPullKillRecovers(t *testing.T) {
+func TestFirstPullKillRecovers(t *testing.T) { synctest.Test(t, testFirstPullKillRecovers) }
+
+func testFirstPullKillRecovers(t *testing.T) {
 	a := stubAccount(t, "personal")
 	t.Setenv("STUBGMI_COUNT", "200")
 	t.Setenv("STUBGMI_FAIL", "kill")
@@ -213,12 +268,12 @@ func TestFirstPullKillRecovers(t *testing.T) {
 	t.Setenv("STUBGMI_LOG", log)
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
-	cancel, done := start(t, e)
-	defer func() { cancel(); <-done }()
+	began := time.Now()
+	start(t, e)
 
-	waitFor(t, 10*time.Second, "the killed pull", func() bool { return rec.count(OpPull) == 1 })
-	if r, _ := rec.last(OpPull); r.Err == nil {
-		t.Fatal("killed pull reported success")
+	settle()
+	if r, _ := rec.last(OpPull); rec.count(OpPull) != 1 || r.Err == nil {
+		t.Fatalf("the killed pull: %d results, the last %+v", rec.count(OpPull), r)
 	}
 	tmp, _ := filepath.Glob(filepath.Join(a.GmiDir, "mail", "tmp", "*"))
 	if len(tmp) != 1 {
@@ -228,9 +283,12 @@ func TestFirstPullKillRecovers(t *testing.T) {
 		t.Fatalf("after the kill: %+v", st)
 	}
 	e.SyncNow("personal") // the app's Retry
-	waitFor(t, 10*time.Second, "the retried pull", func() bool { return rec.count(OpPull) == 2 })
-	if r, _ := rec.last(OpPull); r.Err != nil {
-		t.Fatalf("retried pull: %v\n%s", r.Err, r.Output)
+	settle()
+	if r, _ := rec.last(OpPull); rec.count(OpPull) != 2 || r.Err != nil {
+		t.Fatalf("the retried pull: %d results, the last %v\n%s", rec.count(OpPull), r.Err, r.Output)
+	}
+	if d := time.Since(began); d != 0 {
+		t.Fatalf("retried by the backoff, %v on, not by the request", d)
 	}
 	if !rec.logged("left in mail/tmp") {
 		t.Error("the orphan's removal wasn't logged")
@@ -244,24 +302,54 @@ func TestFirstPullKillRecovers(t *testing.T) {
 	}
 }
 
-// A pull that goes silent is stopped by the watchdog and retried.
+// A pull that goes silent is stopped by the watchdog, at its first tick
+// past StallTimeout and none before, and retried.
 func TestFirstPullStallWatchdog(t *testing.T) {
 	a := stubAccount(t, "personal")
 	t.Setenv("STUBGMI_COUNT", "200")
-	t.Setenv("STUBGMI_FAIL", "stall")
+	g := newStubGate(t)
 	var rec recorder
-	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{StallTimeout: time.Second}))
-	cancel, done := start(t, e)
-	defer func() { cancel(); <-done }()
+	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
+	clock := newHandClock(t)
+	e.clock = clock.clock()
+	start(t, e)
 
-	waitFor(t, 10*time.Second, "the stalled pull to be stopped", func() bool { return rec.count(OpPull) == 1 })
-	if r, _ := rec.last(OpPull); !errors.Is(r.Err, ErrStalled) {
+	g.wait("batch 1")
+	awaitContent(t, e, 50)
+	clock.watching()
+	clock.advance(0) // silent from here
+	clock.advance(10 * time.Minute)
+	clock.alive("silent for StallTimeout, not longer")
+	clock.advance(time.Second)
+	// The gate is closed: only the watchdog can have ended it.
+	if r := rec.wait(t, OpPull, 1, "the stalled pull stopped"); !errors.Is(r.Err, ErrStalled) || !strings.Contains(r.Err.Error(), "no output for 10m0s") {
 		t.Fatalf("stalled pull: %v", r.Err)
 	}
+	g.open()
 	e.SyncNow("personal")
-	waitFor(t, 10*time.Second, "the retried pull", func() bool { return rec.count(OpPull) == 2 })
-	if r, _ := rec.last(OpPull); r.Err != nil {
+	if r := rec.wait(t, OpPull, 2, "the retried pull"); r.Err != nil {
 		t.Fatalf("retried pull: %v", r.Err)
+	}
+}
+
+// The watchdog's own rules on the system's clock, which a bubble can move
+// with no gmi running: output puts the stop off, and the clock New gives an
+// engine is what times it. The group has no process, so no reads.
+func TestWatchStallCountsFromOutput(t *testing.T) { synctest.Test(t, testWatchStallCountsFromOutput) }
+
+func testWatchStallCountsFromOutput(t *testing.T) {
+	e := mustNew(t, []Account{{Name: "a", GmiDir: t.TempDir()}}, Options{})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	began := time.Now()
+	pw := newProgressWriter(e.clock.now)
+	go watchStall(ctx, cancel, e.clock, pw, 4*time.Second, 1<<30)
+	time.Sleep(2500 * time.Millisecond)
+	pw.Write([]byte("."))
+	<-ctx.Done()
+	// Silent since 2.5s, so for longer than 4s at the tick at 7s.
+	if d := time.Since(began); d != 7*time.Second || !errors.Is(context.Cause(ctx), errStalled) {
+		t.Fatalf("stopped after %v (%v), want 7s: output at 2.5s and 4s of silence", d, context.Cause(ctx))
 	}
 }
 
@@ -270,22 +358,26 @@ func TestFirstPullStallWatchdog(t *testing.T) {
 func TestShutdownInterruptsFirstPull(t *testing.T) {
 	a := stubAccount(t, "personal")
 	t.Setenv("STUBGMI_COUNT", "500")
-	t.Setenv("STUBGMI_DURATION", "20s")
 	log := filepath.Join(t.TempDir(), "stub.log")
 	t.Setenv("STUBGMI_LOG", log)
+	g := newStubGate(t)
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
 	cancel, done := start(t, e)
-	waitFor(t, 10*time.Second, "content phase", func() bool {
-		st, _ := e.Status("personal")
-		return st.Progress != nil && st.Progress.Phase == PhaseContent
-	})
-	t0 := time.Now()
+	g.wait("batch 1")
+	awaitContent(t, e, 50)
 	cancel()
-	<-done
-	if d := time.Since(t0); d > 5*time.Second {
-		t.Fatalf("shutdown took %v", d)
-	}
+	// The gate is still closed, so the pull's own end can't be what lets
+	// Run return; nor is it the SIGKILL that follows an unheeded SIGINT,
+	// which leaves the stub's log with no end line (below).
+	eventually(t, "shutdown with a first pull held", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
 	if n := rec.count(OpPull); n != 0 {
 		t.Fatalf("an interrupted pull was reported as a run (%d)", n)
 	}
@@ -296,17 +388,15 @@ func TestShutdownInterruptsFirstPull(t *testing.T) {
 		t.Fatal("no resume file after an interrupted pull")
 	}
 	b, _ := os.ReadFile(log)
-	if strings.Count(string(b), "start\t") != strings.Count(string(b), "end\t") {
-		t.Fatalf("gmi still running after shutdown:\n%s", b)
+	if strings.Count(string(b), "start\t") != 1 || strings.Count(string(b), "end\t") != 1 {
+		t.Fatalf("gmi didn't unwind from a SIGINT by the end of shutdown:\n%s", b)
 	}
 
-	t.Setenv("STUBGMI_DURATION", "")
+	g.open()
 	var rec2 recorder
 	e2 := mustNew(t, []Account{a}, rec2.opts(stubgmi(t), Options{}))
-	cancel2, done2 := start(t, e2)
-	defer func() { cancel2(); <-done2 }()
-	waitFor(t, 10*time.Second, "the resumed pull", func() bool { return rec2.count(OpPull) == 1 })
-	if r, _ := rec2.last(OpPull); r.Err != nil || !strings.Contains(r.Output, "pull: attempting to resume previous pull..") {
+	start(t, e2)
+	if r := rec2.wait(t, OpPull, 1, "the resumed pull"); r.Err != nil || !strings.Contains(r.Output, "pull: attempting to resume previous pull..") {
 		t.Fatalf("resumed pull: %v\n%s", r.Err, r.Output)
 	}
 }
@@ -352,12 +442,14 @@ func TestReauth(t *testing.T) {
 	privateAuthPort(t)
 	t.Setenv("STUBGMI_FAIL", "token")
 	t.Setenv("STUBGMI_AUTH", "browser")
+	log := filepath.Join(t.TempDir(), "stub.log")
+	t.Setenv("STUBGMI_LOG", log)
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
 	cancel, done := start(t, e)
 	defer func() { cancel(); <-done }()
 
-	waitFor(t, 10*time.Second, "the failed sync after the pull", func() bool { return rec.count(OpSync) == 1 })
+	rec.wait(t, OpSync, 1, "the failed sync after the pull")
 	st, _ := e.Status("personal")
 	if st.State != StateReauth || !errors.Is(st.LastErr, ErrReauth) {
 		t.Fatalf("after invalid_grant: %+v", st)
@@ -379,7 +471,12 @@ func TestReauth(t *testing.T) {
 		t.Fatalf("second re-auth while one waits: %v", err)
 	}
 	e.CancelReauth("personal")
-	waitFor(t, 10*time.Second, "the cancelled re-auth", func() bool { return rec.authCount() == 1 })
+	// Nobody consents, so the cancel is all that ends it before AuthTimeout's
+	// ten minutes; by SIGINT, since a killed stub logs no end.
+	eventually(t, "the cancelled re-auth's end", func() bool { return rec.authCount() == 1 })
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "\nend\t") || strings.Count(string(b), "start\t") != strings.Count(string(b), "end\t") {
+		t.Fatalf("the cancelled gmi auth didn't unwind from a SIGINT:\n%s", b)
+	}
 	if st, _ := e.Status("personal"); st.State != StateReauth || st.Authing || !st.Pulled {
 		t.Fatalf("after cancel: %+v", st)
 	}
@@ -389,17 +486,16 @@ func TestReauth(t *testing.T) {
 		t.Fatal(err)
 	}
 	grant(t, u)
-	waitFor(t, 10*time.Second, "the re-auth", func() bool { return rec.authCount() == 2 })
+	eventually(t, "the re-auth's end, once granted", func() bool { return rec.authCount() == 2 })
 	rec.mu.Lock()
 	authErr := rec.auths[1]
 	rec.mu.Unlock()
 	if authErr != nil {
 		t.Fatal(authErr)
 	}
-	waitFor(t, 10*time.Second, "a good sync", func() bool {
-		r, _ := rec.last(OpSync)
-		return rec.count(OpSync) >= 2 && r.Err == nil
-	})
+	if r := rec.wait(t, OpSync, 2, "the sync after the re-auth"); r.Err != nil {
+		t.Fatalf("sync after the re-auth: %v", r.Err)
+	}
 	if st, _ := e.Status("personal"); st.State != StateReady || st.LastErr != nil {
 		t.Fatalf("after re-auth: %+v", st)
 	}
@@ -421,7 +517,7 @@ func TestReauthAlreadyConnected(t *testing.T) {
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
 	cancel, done := start(t, e)
 	defer func() { cancel(); <-done }()
-	waitFor(t, 10*time.Second, "the failed sync", func() bool { return rec.count(OpSync) == 1 })
+	rec.wait(t, OpSync, 1, "the failed sync after the pull")
 
 	secret := filepath.Join(filepath.Dir(a.NotmuchConfig), "client_secret.json")
 	runIn(t, a.GmiDir, stubgmi(t), "auth", "-f", "-c", secret) // `pneu account auth --force`
@@ -452,7 +548,7 @@ func TestReauthRejectsBadClient(t *testing.T) {
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
 	cancel, done := start(t, e)
 	defer func() { cancel(); <-done }()
-	waitFor(t, 10*time.Second, "the failed sync", func() bool { return rec.count(OpSync) == 1 })
+	rec.wait(t, OpSync, 1, "the failed sync after the pull")
 	bad := strings.TrimSuffix(testClient, "}") + `,"web":{"client_id":"1-t.apps.googleusercontent.com","client_secret":"s","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://evil.example/token"}}`
 	must(t, os.WriteFile(filepath.Join(filepath.Dir(a.NotmuchConfig), "client_secret.json"), []byte(bad), 0o600))
 	if _, err := e.Reauth(context.Background(), "personal"); err == nil || !strings.Contains(err.Error(), `unexpected top-level key "web"`) {
@@ -475,7 +571,7 @@ func TestRunWaitsForReauth(t *testing.T) {
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
 	cancel, done := start(t, e)
-	waitFor(t, 10*time.Second, "the failed sync", func() bool { return rec.count(OpSync) == 1 })
+	rec.wait(t, OpSync, 1, "the failed sync after the pull")
 	if _, err := e.Reauth(context.Background(), "personal"); err != nil {
 		t.Fatal(err)
 	}
@@ -490,17 +586,37 @@ func TestRunWaitsForReauth(t *testing.T) {
 }
 
 // A batch that streams in silently for longer than the stall timeout is
-// alive: it's reading. Only silence without reads is a stall.
+// alive: it's reading. Only silence without reads is a stall
+// (TestFirstPullStallWatchdog).
 func TestFirstPullSilentButReading(t *testing.T) {
 	a := stubAccount(t, "personal")
 	t.Setenv("STUBGMI_COUNT", "100")
-	t.Setenv("STUBGMI_SLOW_BATCH", "3s")
+	t.Setenv("STUBGMI_SLOW_READS", "4")
+	g := newStubGate(t)
 	var rec recorder
-	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{StallTimeout: time.Second}))
-	cancel, done := start(t, e)
-	defer func() { cancel(); <-done }()
-	waitFor(t, 15*time.Second, "the pull", func() bool { return rec.count(OpPull) == 1 })
-	if r, _ := rec.last(OpPull); r.Err != nil {
+	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
+	clock := newHandClock(t)
+	e.clock = clock.clock()
+	start(t, e)
+
+	g.wait("read 1")
+	awaitContent(t, e, 0)
+	clock.watching()
+	clock.advance(0)
+	spoke := clock.now()
+	for i := 2; i <= 4; i++ {
+		clock.advance(10 * time.Minute)
+		clock.alive("reading, silent for StallTimeout")
+		g.step()
+		g.wait(fmt.Sprintf("read %d", i))
+		clock.advance(time.Second)
+		clock.alive(fmt.Sprintf("read %d, a second past StallTimeout", i))
+	}
+	if st, _ := e.Status("personal"); !st.Progress.Updated.Equal(spoke) {
+		t.Fatalf("output at %v, want none since %v", st.Progress.Updated, spoke)
+	}
+	g.open()
+	if r := rec.wait(t, OpPull, 1, "the pull"); r.Err != nil {
 		t.Fatalf("a reading pull was stopped: %v", r.Err)
 	}
 }
@@ -510,19 +626,37 @@ func TestFirstPullSilentButReading(t *testing.T) {
 func TestFirstPullWaitsForLock(t *testing.T) {
 	a := stubAccount(t, "personal")
 	t.Setenv("STUBGMI_COUNT", "100")
-	release, err := Lock(DefaultLockPath(a.GmiDir), time.Second, nil)
+	lf, err := os.OpenFile(DefaultLockPath(a.GmiDir), os.O_RDWR|os.O_CREATE, 0o644)
 	must(t, err)
+	defer lf.Close()
+	must(t, syscall.Flock(int(lf.Fd()), syscall.LOCK_EX))
+	g := newStubGate(t)
 	var rec recorder
-	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{StallTimeout: time.Second}))
-	cancel, done := start(t, e)
-	defer func() { cancel(); <-done }()
-	time.Sleep(2500 * time.Millisecond)
-	if st, _ := e.Status("personal"); st.State != StateNeedsPull || st.Progress != nil {
+	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
+	clock := newHandClock(t)
+	e.clock = clock.clock()
+	start(t, e)
+
+	waitForFlock(t, lf)
+	clock.advance(20 * time.Minute) // twice StallTimeout
+	if st, _ := e.Status("personal"); st.State != StateNeedsPull || st.Progress != nil || !st.Running {
 		t.Fatalf("waiting on the lock: %+v", st)
 	}
-	release()
-	waitFor(t, 10*time.Second, "the pull", func() bool { return rec.count(OpPull) == 1 })
-	if r, _ := rec.last(OpPull); r.Err != nil {
+	if n := len(clock.running()); n != 0 {
+		t.Fatalf("%d of a pull's watchers run while it waits on the lock", n)
+	}
+	must(t, syscall.Flock(int(lf.Fd()), syscall.LOCK_UN))
+	g.wait("batch 1")
+	st := awaitContent(t, e, 50)
+	if !st.Progress.Started.Equal(clock.now()) {
+		t.Fatalf("the pull counts from %v, %v before it had the lock", st.Progress.Started, clock.now().Sub(st.Progress.Started))
+	}
+	clock.watching()
+	clock.advance(0)
+	clock.advance(10 * time.Minute)
+	clock.alive("StallTimeout after the lock")
+	g.open()
+	if r := rec.wait(t, OpPull, 1, "the pull once it has the lock"); r.Err != nil {
 		t.Fatalf("pull after the wait: %v", r.Err)
 	}
 }
@@ -550,7 +684,7 @@ func TestCleanTmpRespectsLieerLock(t *testing.T) {
 		must(t, syscall.FcntlFlock(f.Fd(), syscall.F_GETLK, &lk))
 		return lk.Type != syscall.F_UNLCK
 	}
-	waitFor(t, 10*time.Second, "the bare gmi to lock", held)
+	eventually(t, "the bare gmi to take lieer's lock, which it keeps until SIGINT", held)
 
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
@@ -571,16 +705,26 @@ func TestCleanTmpRespectsLieerLock(t *testing.T) {
 	runIn(t, a.GmiDir, stubgmi(t), "set")
 }
 
-// groupRead sees reads by every process in the group, children included.
+// groupRead sees reads by every process in the group, children included:
+// the shell that leads it is only waiting for the one that read.
 func TestGroupRead(t *testing.T) {
-	cmd := exec.Command("sh", "-c", "head -c 5000000 /dev/zero >/dev/null; sleep 5")
+	cmd := exec.Command("sh", "-c", "(head -c 5000000 /dev/zero >/dev/null; echo read; read -r _) <&3 & wait")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	hold, release, err := os.Pipe()
+	must(t, err)
+	defer hold.Close()
+	defer release.Close()
+	cmd.ExtraFiles = []*os.File{hold}
+	out, err := cmd.StdoutPipe()
+	must(t, err)
 	must(t, cmd.Start())
 	defer func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cmd.Wait() }()
-	waitFor(t, 5*time.Second, "5MB read in the group", func() bool {
-		n, ok := groupRead(cmd.Process.Pid)
-		return ok && n >= 5000000
-	})
+	if l, err := bufio.NewReader(out).ReadString('\n'); l != "read\n" {
+		t.Fatalf("the child: %q, %v", l, err)
+	}
+	if n, ok := groupRead(cmd.Process.Pid); !ok || n < 5000000 {
+		t.Errorf("%d bytes read in the group (found %v), want the child's 5000000", n, ok)
+	}
 	if _, ok := groupRead(1 << 30); ok {
 		t.Error("found an empty group")
 	}
@@ -616,40 +760,60 @@ func timeWaitAuthPort(t *testing.T) {
 	ln.Close()
 	server.Close() // the server closes first, as http.server does
 	client.Close()
-	time.Sleep(50 * time.Millisecond)
+	local := fmt.Sprintf(":%04X", authPort)
+	eventually(t, "the server's side in TIME_WAIT", func() bool {
+		for _, p := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+			b, _ := os.ReadFile(p)
+			for l := range strings.Lines(string(b)) {
+				// 0: 0100007F:1F90 0100007F:D2F4 06 ...
+				w := strings.Fields(l)
+				if len(w) > 3 && strings.HasSuffix(w[1], local) && w[3] == "06" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+// Linux keeps a connection in TIME_WAIT for 60 seconds, so a wait that is
+// to outlast it is longer.
+func TestAuthPortWaitOutlastsTimeWait(t *testing.T) {
+	if AuthPortWait != 75*time.Second {
+		t.Fatalf("AuthPortWait %v, want 75s (over TIME_WAIT's 60s)", AuthPortWait)
+	}
 }
 
 // A closing connection is waited on (and said so, once) until max; a
-// listener fails at once without waiting.
+// listener fails at once without waiting. The waits are a bubble's; the
+// port and its TIME_WAIT, from outside it, are real.
 func TestWaitAuthPort(t *testing.T) {
 	timeWaitAuthPort(t)
-	told := 0
-	start := time.Now()
-	err := WaitAuthPort(context.Background(), 2*time.Second, func() { told++ })
-	if !errors.Is(err, ErrAuthPort) || told != 1 || time.Since(start) < 2*time.Second {
-		t.Fatalf("TIME_WAIT: err %v, told %d, after %v; want ErrAuthPort, 1, >= 2s", err, told, time.Since(start))
+	wait := func(ctx context.Context, max time.Duration) (err error, told int, took time.Duration) {
+		start := time.Now()
+		err = WaitAuthPort(ctx, max, func() { told++ })
+		return err, told, time.Since(start)
 	}
+	synctest.Test(t, func(t *testing.T) {
+		// A look every second, the last the first one past max.
+		if err, told, took := wait(context.Background(), 2*time.Second); !errors.Is(err, ErrAuthPort) || told != 1 || took != 3*time.Second {
+			t.Errorf("TIME_WAIT: err %v, told %d, after %v; want ErrAuthPort, 1, 3s", err, told, took)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		if err, _, took := wait(ctx, time.Minute); !errors.Is(err, context.DeadlineExceeded) || took != 1500*time.Millisecond {
+			t.Errorf("cancelled at 1.5s: %v after %v, want the context's error then", err, took)
+		}
+	})
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", authPort))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer ln.Close()
-	told = 0
-	start = time.Now()
-	err = WaitAuthPort(context.Background(), time.Minute, func() { told++ })
-	if !errors.Is(err, ErrAuthPort) || told != 0 || time.Since(start) > time.Second {
-		t.Fatalf("listener: err %v, told %d, after %v; want ErrAuthPort at once", err, told, time.Since(start))
-	}
-}
-
-func TestWaitAuthPortCancel(t *testing.T) {
-	timeWaitAuthPort(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	if err := WaitAuthPort(ctx, time.Minute, func() {}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("got %v, want the context's error", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if err, told, took := wait(context.Background(), time.Minute); !errors.Is(err, ErrAuthPort) || told != 0 || took != 0 {
+			t.Errorf("listener: err %v, told %d, after %v; want ErrAuthPort at once", err, told, took)
+		}
+	})
 }
 
 // lieer's failures as Google words them (2026-11-25 for the dead client).

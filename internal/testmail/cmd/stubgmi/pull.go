@@ -229,7 +229,7 @@ func (g *gmi) getContent(listed []*rmsg, perBatch time.Duration) (map[string]boo
 		}
 		noise(n)
 		if n == 0 {
-			if err := slowBatch(envDur("STUBGMI_SLOW_BATCH")); err != nil {
+			if err := slowBatch(envInt("STUBGMI_SLOW_READS", 0)); err != nil {
 				return nil, err
 			}
 		}
@@ -258,6 +258,9 @@ func (g *gmi) getContent(listed []*rmsg, perBatch time.Duration) (map[string]boo
 		if err := g.local.index(stored); err != nil {
 			return nil, err
 		}
+		if err := hold(fmt.Sprintf("batch %d", n+1)); err != nil {
+			return nil, err
+		}
 		if interrupted.Load() {
 			return nil, errInterrupt
 		}
@@ -266,12 +269,12 @@ func (g *gmi) getContent(listed []*rmsg, perBatch time.Duration) (map[string]boo
 	return updated, nil
 }
 
-// slowBatch spends d silently reading, as lieer does while one batch
-// request's response streams in (remote.py:Remote.get_messages sends 50
-// messages.get in one HTTP batch and stores them only when it's complete).
-// The reads show in /proc/<pid>/io, not on stdout.
-func slowBatch(d time.Duration) error {
-	if d <= 0 {
+// slowBatch reads n times silently, as lieer does while one batch request's
+// response streams in (remote.py:Remote.get_messages sends 50 messages.get
+// in one HTTP batch and stores them only when it's complete). The reads
+// show in /proc/<pid>/io, not on stdout.
+func slowBatch(n int) error {
+	if n <= 0 {
 		return nil
 	}
 	f, err := os.Open("/dev/zero")
@@ -280,11 +283,11 @@ func slowBatch(d time.Duration) error {
 	}
 	defer f.Close()
 	buf := make([]byte, 4096)
-	for end := time.Now().Add(d); time.Now().Before(end); {
+	for i := range n {
 		if _, err := f.Read(buf); err != nil {
 			return err
 		}
-		if err := sleep(50 * time.Millisecond); err != nil {
+		if err := hold(fmt.Sprintf("read %d", i+1)); err != nil {
 			return err
 		}
 	}

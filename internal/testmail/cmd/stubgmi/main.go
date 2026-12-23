@@ -42,9 +42,14 @@
 //	                       (http://localhost:8080/?state=S&code=C)
 //	STUBGMI_AUTH_PORT=8080 the port of that redirect_uri and that bind. lieer's
 //	                       is fixed; a test gives its stub one of its own
-//	STUBGMI_SLOW_BATCH=3s  the first content batch takes this long, printing
-//	                       nothing but reading all the while, as a batch of
-//	                       big messages over a slow link does
+//	STUBGMI_SLOW_READS=N   the first content batch arrives in N reads, with
+//	                       nothing printed, as a batch of big messages over
+//	                       a slow link does (paced by STUBGMI_GATE)
+//	STUBGMI_GATE=path      hold a full pull after each of those reads and
+//	                       after each content batch is stored: a line naming
+//	                       the step ("read 1", "batch 1") goes into the FIFO
+//	                       path.started, and a byte out of path.release (or
+//	                       SIGINT) lets it go on. Held, it reads nothing
 //	STUBGMI_LOG=path       append start/end lines per invocation, like fakegmi,
 //	                       and a request line with the target the browser
 //	                       consent was asked for (none if it wasn't HTTP)
@@ -81,13 +86,17 @@ type gmi struct {
 
 // interrupted is set by SIGINT; lieer gets KeyboardInterrupt, which unwinds
 // its `with notmuch2.Database()` blocks, so the stub finishes the batch in hand.
-var interrupted atomic.Bool
+// sigint is closed after it, for a wait that can't poll.
+var (
+	interrupted atomic.Bool
+	sigint      = make(chan struct{})
+)
 
 func main() {
 	logInvocation("start")
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT)
-	go func() { <-sig; interrupted.Store(true) }()
+	go func() { <-sig; interrupted.Store(true); close(sigint) }()
 
 	g := &gmi{}
 	err := g.run(os.Args[1:])
@@ -344,6 +353,46 @@ func sleep(d time.Duration) error {
 			return nil
 		}
 		time.Sleep(min(left, 50*time.Millisecond))
+	}
+}
+
+// hold waits at STUBGMI_GATE, if set, until the test lets the pull go on.
+func hold(step string) error {
+	gate := os.Getenv("STUBGMI_GATE")
+	if gate == "" {
+		return nil
+	}
+	started, err := os.OpenFile(gate+".started", os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer started.Close()
+	// Plain system calls: the runtime's poller reads when it is woken, and
+	// a held pull has to be silent in /proc/<pid>/io too.
+	fd, err := syscall.Open(gate+".release", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := started.WriteString(step + "\n"); err != nil {
+		return err
+	}
+	released := make(chan error, 1)
+	go func() {
+		n, err := syscall.Read(fd, make([]byte, 1))
+		for err == syscall.EINTR {
+			n, err = syscall.Read(fd, make([]byte, 1))
+		}
+		if err == nil && n == 0 {
+			err = errors.New("STUBGMI_GATE closed")
+		}
+		syscall.Close(fd)
+		released <- err
+	}()
+	select {
+	case err := <-released:
+		return err
+	case <-sigint:
+		return errInterrupt
 	}
 }
 
