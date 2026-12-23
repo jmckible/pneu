@@ -145,13 +145,13 @@ func (o *eventOut) consent(gmiDir, nmConfig string, env []string, args ...string
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = gmiDir
 	cmd.Env = gmiEnvFor(nmConfig, env)
-	var sent atomic.Bool // the consent URL is out: a callback may follow
+	var sent atomic.Bool // the consent URL is going out: a callback may follow
 	w := &consentOpener{
 		lines: func(l string) { o.emit(remote.Event{Kind: remote.Progress, Text: l}) },
 		open: func(u string) error {
-			err := o.emit(remote.Event{Kind: remote.Consent, URL: u})
+			// Before the write: the client can answer before it returns.
 			sent.Store(true)
-			return err
+			return o.emit(remote.Event{Kind: remote.Consent, URL: u})
 		},
 	}
 	cmd.Stdout, cmd.Stderr = w, w
