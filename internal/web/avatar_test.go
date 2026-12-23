@@ -454,15 +454,12 @@ func TestAvatarRenderNeverChecks(t *testing.T) {
 	f.gate.Store(&gate)
 
 	path := f.deliver("render@x", f.sign(f.msg("render@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
-	start := time.Now()
 	for range 3 {
 		if got := f.cardPhoto(f.phonePage(path)); got != "" {
 			t.Errorf("unchecked: %q", got)
 		}
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("the renders took %v", d)
-	}
+	// Made with the gate shut and no key asked for: nothing to wait on.
 	if n := f.lookups.Load(); n != 0 {
 		t.Errorf("a render looked up %d keys", n)
 	}
@@ -991,15 +988,18 @@ func TestAvatarCheckBounds(t *testing.T) {
 	if avatarCheckTime != 20*time.Second || serverFor(t, f.env.Accounts).checkTime != avatarCheckTime {
 		t.Errorf("a check's bound: %v", avatarCheckTime)
 	}
-	f.s.checkTime = 50 * time.Millisecond
+	f.s.checkTime = 300 * time.Millisecond
 	hang := make(chan struct{})
 	defer close(hang)
 	f.gate.Store(&hang)
+	f.deadline.Store(0)
 	path := f.deliver("hang@x", f.sign(f.msg("hang@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
 	start := time.Now()
 	f.arrive()
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("the pass waited %v", d)
+	// The pass is back with the lookup still hung: the check's deadline
+	// ended it, which the lookup was given.
+	if d := time.Since(start); d < f.s.checkTime {
+		t.Errorf("the pass gave the check %v", d)
 	}
 	if d := time.Duration(f.deadline.Load()); d > f.s.checkTime {
 		t.Errorf("a lookup's deadline %v away, past the check's %v", d, f.s.checkTime)

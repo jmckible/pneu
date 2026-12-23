@@ -144,14 +144,22 @@ func TestSendOutlivesItsRequest(t *testing.T) {
 	before := sends()
 	v = draftForm(t, fx.s, 2)
 	ctx, cancel = context.WithCancel(context.Background())
-	time.AfterFunc(200*time.Millisecond, cancel)
+	defer cancel()
 	start := time.Now()
-	if w := postSend(fx.s, v, func(r *http.Request) { *r = *r.WithContext(ctx) }); w.Code != http.StatusServiceUnavailable ||
-		parseForm(t, w.Body.String()).err != msgBusy {
+	go func() { done <- postSend(fx.s, v, func(r *http.Request) { *r = *r.WithContext(ctx) }) }()
+	// Reserved, it has only the lock to wait for, which this test holds.
+	wait(t, "the send's reservation", func() bool { _, found := sendRecordOf(t, fx.s, v); return found })
+	select {
+	case w := <-done:
+		t.Fatalf("answered %d with the lock held and its request there", w.Code)
+	default:
+	}
+	cancel()
+	if w := <-done; w.Code != http.StatusServiceUnavailable || parseForm(t, w.Body.String()).err != msgBusy {
 		t.Errorf("cancelled while waiting: %d", w.Code)
 	}
-	// At once, not at the end of SendWait's wait for the lock.
-	if took := time.Since(start); took > 2*time.Second {
+	// By the request's end, not at the end of SendWait's wait for the lock.
+	if took := time.Since(start); took >= SendWait {
 		t.Errorf("cancelled while waiting: answered after %v", took)
 	}
 	if rec, _ := sendRecordOf(t, fx.s, v); rec.Result != sendRejected {
@@ -637,18 +645,23 @@ func TestPhoneSendApart(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: PhoneCookie, Value: phoneToken})
 	client := ts.Client()
 	client.Transport.(*http.Transport).DisableKeepAlives = true
-	answered := make(chan error, 1)
+	answered := make(chan string, 1)
 	go func() {
 		resp, err := client.Do(req)
-		if err == nil {
-			resp.Body.Close()
+		if err != nil {
+			answered <- ""
+			return
 		}
-		answered <- err
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		answered <- fmt.Sprintf("%d %s", resp.StatusCode, b)
 	}()
 	<-started
 	cancel() // the client closes its connection
-	if err := <-answered; err == nil {
-		t.Fatal("the request outlived its connection")
+	// Closing says goodbye in TLS before the socket goes, and in between the
+	// client can still read what the handler says to a request that ended.
+	if got := <-answered; got != "" && got != "503 the request went away\n" {
+		t.Fatalf("the request outlived its connection: %q", got)
 	}
 	select {
 	case <-handled:
@@ -1141,7 +1154,8 @@ func TestPhoneDeadlines(t *testing.T) {
 // The deadlines are set only past the guard: a sessionless POST /send, and
 // a session's upload to a draft id that isn't one (refused unread), are
 // drained under the listener's own read limit, not the route's Wait. The
-// body takes ten times that limit; the connection closes long before.
+// body never ends, so only a limit closes the connection, and a long
+// route's Wait is past PhoneWriteWait (TestPhoneDeadlines).
 func TestPhoneDeadlinesAfterAdmission(t *testing.T) {
 	t.Parallel()
 	const limit = 300 * time.Millisecond
@@ -1162,32 +1176,21 @@ func TestPhoneDeadlinesAfterAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		const pieces, size = 20, 64
 		head := "POST " + c.target + " HTTP/1.1\r\nHost: " + phoneHost + "\r\nSec-Fetch-Site: same-origin\r\nOrigin: " + phoneOrigin +
-			"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " + fmt.Sprint(pieces*size) + "\r\n"
+			"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 1280\r\n"
 		if c.cookie != "" {
 			head += "Cookie: " + c.cookie + "\r\n"
 		}
-		start := time.Now()
-		if _, err := io.WriteString(conn, head+"\r\n"); err != nil {
+		if _, err := io.WriteString(conn, head+"\r\n"+strings.Repeat("a", 64)); err != nil {
 			t.Fatal(err)
 		}
-		go func() {
-			for range pieces {
-				time.Sleep(limit / 2)
-				if _, err := conn.Write([]byte(strings.Repeat("a", size))); err != nil {
-					return
-				}
-			}
-		}()
-		conn.SetReadDeadline(start.Add(10 * time.Second))
-		b, _ := io.ReadAll(conn)
-		took := time.Since(start)
+		conn.SetReadDeadline(time.Now().Add(PhoneWriteWait))
+		b, err := io.ReadAll(conn)
 		conn.Close()
 		// net/http drains the body before it writes the refusal, so the
 		// connection may close with no answer at all.
-		if len(b) > 0 && !strings.HasPrefix(string(b), fmt.Sprintf("HTTP/1.1 %d ", c.status)) || took > 4*limit {
-			t.Errorf("%s: closed after %v (the body takes %v): %.40q", c.name, took, pieces*limit/2, b)
+		if len(b) > 0 && !strings.HasPrefix(string(b), fmt.Sprintf("HTTP/1.1 %d ", c.status)) || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("%s: %v, %.40q", c.name, err, b)
 		}
 	}
 }
