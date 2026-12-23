@@ -31,7 +31,7 @@ func restartOn(h *harness) *Server {
 	s := New(Config{API: h.api, Port: port, Store: h.store, Handler: func(*Server) http.Handler { return http.NotFoundHandler() }})
 	s.listen = h.s.listen
 	s.reconcile, s.sweep = 50*time.Millisecond, 50*time.Millisecond
-	h.t.Cleanup(func() { s.Close() })
+	h.t.Cleanup(func() { finish(h.t, s) })
 	return s
 }
 
@@ -253,10 +253,15 @@ func TestCloseJoins(t *testing.T) {
 			running, _ := h.store.DaemonRunning()
 			heldAtEnd.Store(running)
 		}
-		go func() { time.Sleep(200 * time.Millisecond); close(release) }()
-		start := time.Now()
+		var released atomic.Bool
+		go func() {
+			<-h.s.ctx.Done()                   // Close has begun
+			time.Sleep(200 * time.Millisecond) // time for it to return early, were it to
+			released.Store(true)
+			close(release)
+		}()
 		h.s.Close()
-		if time.Since(start) < 150*time.Millisecond {
+		if !released.Load() {
 			t.Fatal("Close returned before the handler did")
 		}
 		if !heldAtEnd.Load() {
@@ -363,7 +368,9 @@ func TestSourceBoundBeforeWhois(t *testing.T) {
 	h.pairPhone("iphone", token)
 	h.waitState(control.PhoneListening)
 	stranger := netip.MustParseAddr("127.0.0.2")
-	var now, peak atomic.Int32
+	var now, peak, ended atomic.Int32
+	hold := make(chan struct{})
+	defer close(hold)
 	h.api.SetWhois(func(ctx context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
 		if a.Addr() != stranger {
 			return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
@@ -373,9 +380,10 @@ func TestSourceBoundBeforeWhois(t *testing.T) {
 		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
 		}
 		select {
-		case <-time.After(1500 * time.Millisecond):
+		case <-hold:
 		case <-ctx.Done():
 		}
+		ended.Add(1)
 		return tailscale.WhoIs{}, tailscale.ErrNoMatch
 	})
 	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IP(stranger.AsSlice())}}
@@ -392,16 +400,16 @@ func TestSourceBoundBeforeWhois(t *testing.T) {
 		}
 		strangers = append(strangers, c)
 	}
-	time.Sleep(100 * time.Millisecond)
-	start := time.Now()
+	waitFor(t, "the source's lookups, at its bound", func() bool { return now.Load() == 4 })
 	tc, err := h.dialTLS()
 	if err != nil {
 		t.Fatalf("the phone, beside a source at its bound: %v", err)
 	}
 	tc.Close()
-	if took := time.Since(start); took > 700*time.Millisecond {
-		t.Fatalf("the phone waited %v behind another source's lookups", took)
+	if n := ended.Load(); n != 0 {
+		t.Fatalf("the phone was admitted only once %d of another source's lookups had ended", n)
 	}
+	// Accepted in order, so all 40 were counted before the phone was.
 	if p := peak.Load(); p > 4 {
 		t.Fatalf("%d lookups at once for one source, bound 4", p)
 	}

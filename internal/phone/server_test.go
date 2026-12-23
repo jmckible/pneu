@@ -348,7 +348,7 @@ func TestCodeTries(t *testing.T) {
 	h3 := New(Config{API: h.api, Port: port, Store: h.store, Handler: func(*Server) http.Handler { return http.NotFoundHandler() }})
 	h3.listen = h.s.listen
 	h3.Start()
-	defer h3.Close()
+	defer finish(t, h3)
 	if e := h3.EnterCode(web.PhoneID{Name: "ipad", Node: phoneNode, Pairing: snap.Lookup("ipad").Code}, code2); e.Outcome != web.PairEnded {
 		t.Fatalf("after a bad pairing file: %+v", e)
 	}

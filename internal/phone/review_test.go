@@ -381,7 +381,8 @@ func TestDefinitiveNegativeRevokes(t *testing.T) {
 			}
 			defer tc.Close()
 			h.waitConns(1)
-			time.Sleep(150 * time.Millisecond) // renewed a few times
+			asked := h.api.WhoisCalls.Load()
+			waitFor(t, "a few renewals", func() bool { return h.api.WhoisCalls.Load() >= asked+3 })
 			switch mode {
 			case "refused":
 				h.api.SetWhois(func(_ context.Context, a netip.AddrPort) (tailscale.WhoIs, error) {
@@ -499,7 +500,7 @@ func TestTriesSurviveWriteFailure(t *testing.T) {
 		if err := s.Start(); err != nil {
 			h.t.Fatal(err)
 		}
-		h.t.Cleanup(func() { s.Close() })
+		h.t.Cleanup(func() { finish(h.t, s) })
 		return s
 	}
 	for _, fail := range []string{"reservation", "outcome"} {

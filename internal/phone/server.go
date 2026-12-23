@@ -208,6 +208,10 @@ type Server struct {
 	closeOnce sync.Once
 	closeDone chan struct{}
 	closeErr  error
+	// closeWork is closed when closeAll has returned: past Close's bound,
+	// later than closeDone. Only the tests wait on it, before they remove
+	// the state directory.
+	closeWork chan struct{}
 
 	// Notifications (notify.go): nmu orders subs.json (nsubs, read at
 	// Start: nread; unreadable: nbroken, and then never written), the
@@ -293,6 +297,7 @@ func New(cfg Config) *Server {
 		ckick:       make(chan struct{}, 1),
 		stop:        make(chan struct{}),
 		closeDone:   make(chan struct{}),
+		closeWork:   make(chan struct{}),
 		nsubs:       subsMap{},
 		nsends:      map[*sendJob]struct{}{},
 		writeSubs:   writeAtomic,
@@ -642,6 +647,7 @@ func (s *Server) shutdown() error {
 	s.cancel()
 	joined := make(chan bool, 1)
 	go func() {
+		defer close(s.closeWork)
 		defer s.contain("close")
 		joined <- s.closeAll(deadline)
 	}()

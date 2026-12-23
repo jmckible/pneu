@@ -165,19 +165,18 @@ func TestCloseBehindStalledReload(t *testing.T) {
 		}
 	}
 	h.start()
-	// Released at the end; the stalled reload then finishes and Close's
-	// work goes on to the fence, which the temp dir's removal waits for.
+	// Released at the end: the stalled reload and the reset behind it
+	// finish, writes and all, and Close's work goes on to the fences.
 	t.Cleanup(func() {
 		close(stall)
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-			h.s.pmu.Lock()
-			fenced := h.s.ledgerOff
-			h.s.pmu.Unlock()
-			if fenced {
-				return
-			}
+		finish(t, h.s)
+		h.s.pmu.Lock()
+		defer h.s.pmu.Unlock()
+		h.s.rmu.Lock()
+		defer h.s.rmu.Unlock()
+		if !h.s.ledgerOff || !h.s.roff {
+			t.Errorf("after the stall: pairing file fenced %v, resets.json %v", h.s.ledgerOff, h.s.roff)
 		}
-		t.Error("never fenced after the stall")
 	})
 	h.pairPhone("iphone", token)
 	snap := h.update(func(f *File) error { return nil })
@@ -185,9 +184,15 @@ func TestCloseBehindStalledReload(t *testing.T) {
 	reloaded := make(chan error, 1)
 	go func() { reloaded <- h.s.Reload(snap.Generation, snap.Hash) }()
 	<-entered // the reload holds mu
+	// A reset admitted before Close waits behind it, to write resets.json
+	// once it is let go.
+	reset := make(chan error, 1)
+	go func() { reset <- h.s.Reset("iphone") }()
+	waitFor(t, "the reset to be admitted", func() bool { return running("phone.(*Server).reset(") })
 	start := time.Now()
 	closed := make(chan error, 1)
 	go func() { closed <- h.s.Close() }()
+	<-h.s.ctx.Done() // Close has begun
 	for _, call := range []func() error{
 		func() error { return h.s.Reset("iphone") },
 		func() error { _, err := h.s.Confirm("iphone", "123456"); return err },
@@ -204,13 +209,15 @@ func TestCloseBehindStalledReload(t *testing.T) {
 			t.Fatal("a control call waited on the stalled reload")
 		}
 	}
-	select {
-	case err := <-reloaded:
-		if !errors.Is(err, errClosing) {
-			t.Fatalf("the stalled reload: %v", err)
+	for what, answer := range map[string]chan error{"reload": reloaded, "reset": reset} {
+		select {
+		case err := <-answer:
+			if !errors.Is(err, errClosing) {
+				t.Fatalf("the stalled %s: %v", what, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("the stalled %s's caller waited on it", what)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("the stalled reload's caller waited on it")
 	}
 	select {
 	case err := <-closed:

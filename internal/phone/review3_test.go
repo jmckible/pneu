@@ -238,7 +238,9 @@ func TestCloseBound(t *testing.T) {
 		}
 		stall := make(chan struct{})
 		defer close(stall)
+		writing := make(chan struct{}, 1)
 		h.s.writeFile = func(string, []byte) error {
+			writing <- struct{}{}
 			<-stall
 			return errors.New("disk gone")
 		}
@@ -247,7 +249,7 @@ func TestCloseBound(t *testing.T) {
 			_, err := h.s.Confirm("iphone", e.Number)
 			returned <- err
 		}()
-		time.Sleep(50 * time.Millisecond) // the confirm is in its write
+		<-writing
 		start := time.Now()
 		closed := make(chan error, 1)
 		go func() { closed <- h.s.Close() }()

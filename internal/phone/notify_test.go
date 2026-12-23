@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -488,17 +489,26 @@ func TestNotifySendOutcomes(t *testing.T) {
 func TestNotifyNodeCheck(t *testing.T) {
 	h := newNotifyHarness(t)
 	a := h.push.SubscribeUnder(t, h.key.PublicKey())
+	// A try that finds the node in doubt logs that it will be tried again:
+	// of two more, the second began after the node was as it is now.
+	buf := captureLog(t)
+	tries := func() int { return strings.Count(buf.String(), "will be tried again") }
+	twoMore := func() {
+		t.Helper()
+		n := tries()
+		waitFor(t, "two more tries", func() bool { return tries() >= n+2 })
+	}
 	past := time.Now().Add(-time.Hour)
 	h.api.AddNode("nodekey:phone", loop, tailscaletest.WhoIsFor(phoneNode, ourUser, loop), tailscale.PeerStatus{HostName: "iphone", OS: "iOS", UserID: ourUser, KeyExpiry: &past})
 	if _, err := h.sub(a, true); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	twoMore()
 	if n := len(h.push.Requests()); n != 0 {
 		t.Fatalf("sent to an expired node: %d", n)
 	}
 	h.api.AddNode("nodekey:phone", loop, tailscaletest.WhoIsFor(phoneNode, ourUser+1, loop), tailscale.PeerStatus{HostName: "iphone", OS: "iOS", UserID: ourUser})
-	time.Sleep(200 * time.Millisecond)
+	twoMore()
 	if n := len(h.push.Requests()); n != 0 {
 		t.Fatalf("sent to another user's node: %d", n)
 	}
@@ -1205,6 +1215,13 @@ func TestSubsFileCap(t *testing.T) {
 	}
 }
 
+// running reports whether any goroutine is in the function call names, as
+// a stack trace writes it.
+func running(call string) bool {
+	stacks := make([]byte, 1<<20)
+	return bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte(call))
+}
+
 // confirmPending is phone-notify-confirm for the pending version on
 // file (1 when there is none).
 func confirmPending(s *Server, name, number string) (int, error) {
@@ -1251,10 +1268,12 @@ func TestNotifyConfirmClosing(t *testing.T) {
 	<-entered
 	closed := make(chan error, 1)
 	go func() { closed <- h.s.Close() }()
-	// Released with nothing ordering it after the caller's return, so
-	// -race sees any value the two share.
+	// Released once the caller has returned, or it could be answered by
+	// the finished call; but with nothing ordering the two for -race,
+	// which then sees any value they share. A channel, a lock or an atomic
+	// would order them; reading the goroutines' stacks doesn't.
 	<-h.s.ctx.Done()
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, "the caller to return", func() bool { return !running("phone.confirmPending(") })
 	close(release)
 	a := <-got
 	if !errors.Is(a.err, errConfirmClosing) || a.left != 0 {

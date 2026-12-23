@@ -81,7 +81,33 @@ func (h *harness) start() {
 	if err := h.s.Start(); err != nil {
 		h.t.Fatal(err)
 	}
-	h.t.Cleanup(func() { h.s.Close() })
+	h.t.Cleanup(func() { finish(h.t, h.s) })
+}
+
+// finish closes s and waits for the end of everything it started, which
+// Close itself gives up on at its bound when a test has stalled something:
+// a control call admitted before Close still writes its file once let go,
+// so nothing may remove the state directory sooner. The stall has to be
+// released by then (a cleanup registered after start runs before it).
+func finish(t *testing.T, s *Server) {
+	t.Helper()
+	s.Close()
+	ended := make(chan struct{})
+	go func() {
+		<-s.closeWork
+		s.wg.Wait()
+		s.nwg.Wait()
+		close(ended)
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	select {
+	case <-ended:
+	case <-time.After(time.Until(deadline)):
+		t.Error("the server's goroutines never ended")
+	}
+	if !s.join(deadline) {
+		t.Error("an admission, a control call or a connection never ended")
+	}
 }
 
 // update writes the next generation, as the CLI does.
