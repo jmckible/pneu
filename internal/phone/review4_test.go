@@ -58,7 +58,7 @@ func TestRenewalAfterLapse(t *testing.T) {
 					t.Fatalf("whois asked %d times", n)
 				}
 				goneAt(t, tc, h.last(), at, "after a renewal answered past the lease")
-				h.waitRegistered(0)
+				h.noneLeft(at, "after a renewal answered past the lease")
 			})
 		})
 	}
@@ -172,8 +172,8 @@ func TestWakeWriteRetried(t *testing.T) {
 
 // V4: a reload stalled while holding mu: Close signals first, so control
 // calls answer "shutting down" at once, and Close returns ErrCloseTimeout
-// all the same, keeping daemon.lock. When it returns is
-// TestCloseBoundBehindMu's: here Close's own work waits on mu.
+// all the same, keeping daemon.lock. When it and they return is
+// TestCloseBoundBehindMu's: here Close's own work, and a reset, wait on mu.
 func TestCloseBehindStalledReload(t *testing.T) {
 	h := newHarness(t, nil)
 	h.s.joinWait = 300 * time.Millisecond
@@ -253,10 +253,12 @@ func TestCloseBehindStalledReload(t *testing.T) {
 	}
 }
 
-// V4's bound, exactly: with mu held by a stalled reload, nothing in Close
-// takes longer than joinWait. Its work is held at its first step, as mu
-// would hold it, because a goroutine waiting on a mutex stops a bubble's
-// clock; so would anything else here that came to wait on mu.
+// V4's bounds, exactly: with mu held by a stalled reload, nothing in Close
+// takes longer than joinWait, and every control call, admitted before it or
+// asked for after, answers the moment it begins. Close's work and the
+// admitted reset are held at their first steps, as mu would hold them,
+// because a goroutine waiting on a mutex stops a bubble's clock; so would
+// anything else here that came to wait on mu.
 func TestCloseBoundBehindMu(t *testing.T) {
 	testmem.Bubble(t, func(t *testing.T) {
 		h := memHarness(t, nil)
@@ -269,7 +271,7 @@ func TestCloseBoundBehindMu(t *testing.T) {
 			switch {
 			case where == "close":
 				<-stall
-			case where == "apply" && armed.Load():
+			case (where == "reset" || where == "apply") && armed.Load():
 				entered <- struct{}{}
 				<-stall
 			}
@@ -281,17 +283,29 @@ func TestCloseBoundBehindMu(t *testing.T) {
 		snap := h.update(func(f *File) error { return nil })
 		synctest.Wait()
 		armed.Store(true)
+		reset := make(chan error, 1)
+		go func() { reset <- h.s.Reset("iphone") }()
+		<-entered // admitted, and stalled before it takes mu
 		reloaded := make(chan error, 1)
 		go func() { reloaded <- h.s.Reload(snap.Generation, snap.Hash) }()
 		<-entered // the reload holds mu
 		at := time.Now()
 		closed := make(chan error, 1)
 		go func() { closed <- h.s.Close() }()
-		if err := <-reloaded; !errors.Is(err, errClosing) || !time.Now().Equal(at) {
-			t.Fatalf("the stalled reload's caller, after %v: %v", time.Since(at), err)
-		}
-		if err := h.s.Reset("iphone"); !errors.Is(err, errClosing) || !time.Now().Equal(at) {
-			t.Fatalf("a control call while closing, after %v: %v", time.Since(at), err)
+		<-h.s.ctx.Done() // Close has begun
+		for _, c := range []struct {
+			what string
+			call func() error
+		}{
+			{"the stalled reload", func() error { return <-reloaded }},
+			{"the stalled reset", func() error { return <-reset }},
+			{"a reset while closing", func() error { return h.s.Reset("iphone") }},
+			{"a confirm while closing", func() error { _, err := h.s.Confirm("iphone", "123456"); return err }},
+			{"a reload while closing", func() error { return h.s.Reload(snap.Generation, snap.Hash) }},
+		} {
+			if err := c.call(); !errors.Is(err, errClosing) || !time.Now().Equal(at) {
+				t.Fatalf("%s answered after %v: %v", c.what, time.Since(at), err)
+			}
 		}
 		if err := <-closed; !errors.Is(err, ErrCloseTimeout) || time.Since(at) != h.s.joinWait {
 			t.Fatalf("Close after %v: %v", time.Since(at), err)

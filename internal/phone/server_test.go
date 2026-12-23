@@ -456,6 +456,7 @@ func testRemoveAck(t *testing.T) {
 // A lease that lapses (whois refuses, or stops answering) closes the
 // connection and every stream on it; renewal keeps it while whois agrees.
 func TestLeaseLapse(t *testing.T) {
+	const tick = 20 * time.Millisecond
 	for _, mode := range []string{"refused", "silent"} {
 		t.Run(mode, func(t *testing.T) {
 			testmem.Bubble(t, func(t *testing.T) {
@@ -472,7 +473,7 @@ func TestLeaseLapse(t *testing.T) {
 							select {
 							case <-r.Context().Done():
 								return
-							case <-time.After(20 * time.Millisecond):
+							case <-time.After(tick):
 							}
 						}
 					})
@@ -494,13 +495,15 @@ func TestLeaseLapse(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer resp.Body.Close()
+				stream := testmem.Follow(resp.Body)
 				// Renewed past several leases while whois agrees.
-				buf := make([]byte, 64)
-				until := time.Now().Add(time.Minute)
-				for time.Now().Before(until) {
-					if _, err := resp.Body.Read(buf); err != nil {
-						t.Fatalf("stream ended while whois agreed: %v", err)
-					}
+				select {
+				case <-stream.Ended():
+					t.Fatal("the stream ended while whois agreed")
+				case <-time.After(time.Minute):
+				}
+				if n, _ := stream.Got(); n < int(time.Minute/tick)-1 {
+					t.Fatalf("%d ticks in a minute", n)
 				}
 				conn, ends := h.last(), time.Time{}
 				if mode == "refused" {
@@ -524,15 +527,13 @@ func TestLeaseLapse(t *testing.T) {
 					h.api.SetWhois(func(context.Context, netip.AddrPort) (tailscale.WhoIs, error) {
 						return tailscale.WhoIs{}, errors.New("tailscaled: timeout")
 					})
+					// A renewal that took the old answer at this instant has it
+					// by now.
+					synctest.Wait()
 					ends = time.Unix(0, agreed.Load()).Add(h.s.lease)
 				}
 				closedAt(t, conn, ends, mode)
-				if _, err := io.Copy(io.Discard, resp.Body); err == nil {
-					t.Fatal("the stream ended cleanly; the connection should have closed")
-				}
-				if !time.Now().Equal(ends) {
-					t.Fatalf("the stream ended %v after its connection", time.Since(ends))
-				}
+				stream.CutAt(t, ends, tick, mode)
 			})
 		})
 	}

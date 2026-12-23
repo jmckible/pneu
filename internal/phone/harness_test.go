@@ -260,6 +260,16 @@ func goneAt(t *testing.T, c net.Conn, w *testmem.Watched, want time.Time, what s
 	closedAt(t, w, want, what)
 }
 
+// noneLeft fails the test, in a bubble, unless every connection has finished
+// (its handlers returned) by at, the instant they were closed.
+func (h *harness) noneLeft(at time.Time, what string) {
+	h.t.Helper()
+	synctest.Wait()
+	if p, c := h.counts(); p != 0 || c != 0 || !time.Now().Equal(at) {
+		h.t.Fatalf("%s: %d pending and %d registered, %v after they were closed", what, p, c, time.Since(at))
+	}
+}
+
 // unanswered fails the test if a call has answered: with a while gone by
 // in the bubble, and nothing in it left to do.
 func unanswered[T any](t *testing.T, answer <-chan T, when string) {

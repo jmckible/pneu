@@ -62,8 +62,10 @@ func (h *harness) waitRegistered(n int) {
 // W1: a wall clock stepped back doesn't stretch a lease: once the awake
 // monotonic clock passes it, a request is refused while the lease's real
 // timer is still pending, and the sweep closes the connection.
-func TestPhoneBackwardStep(t *testing.T) {
-	h := newHarness(t, nil)
+func TestPhoneBackwardStep(t *testing.T) { testmem.Bubble(t, testPhoneBackwardStep) }
+
+func testPhoneBackwardStep(t *testing.T) {
+	h := memHarness(t, nil)
 	clk := newLeaseClock()
 	h.s.clock = clk.clock()
 	h.s.lease = 10 * time.Minute // the real timer won't fire in the test
@@ -89,8 +91,12 @@ func TestPhoneBackwardStep(t *testing.T) {
 			t.Fatal("a lease stretched by a backward step admitted a request")
 		}
 	}
+	time.Sleep(time.Second)
+	h.waitRegistered(1) // refused, not yet closed
+	at := time.Now()
 	h.s.sweepOnce()
-	h.waitRegistered(0)
+	closedAt(t, h.last(), at, "after its lease's awake time")
+	h.noneLeft(at, "after its lease's awake time")
 }
 
 // W2, X2: a suspend while the accept's whois is asked comes out of the
@@ -222,7 +228,11 @@ func testPhoneSweepClosesLapsed(t *testing.T) {
 // X3: a renewal queued behind another's whois, its lease lapsed while it
 // waited, closes its connection without asking whois.
 func TestPhoneRenewalLapsedWhileQueued(t *testing.T) {
-	h := newHarness(t, nil)
+	testmem.Bubble(t, testPhoneRenewalLapsedWhileQueued)
+}
+
+func testPhoneRenewalLapsedWhileQueued(t *testing.T) {
+	h := memHarness(t, nil)
 	clk := newLeaseClock()
 	h.s.clock = clk.clock()
 	h.s.lease = time.Hour
@@ -247,9 +257,10 @@ func TestPhoneRenewalLapsedWhileQueued(t *testing.T) {
 		}
 		return tailscaletest.WhoIsFor(phoneNode, ourUser, a.Addr()), nil
 	})
+	at := time.Now()
 	h.s.sweepOnce()
 	if n := asked.Load(); n != 1 {
 		t.Fatalf("whois asked %d times; the queued renewal's lease had lapsed", n)
 	}
-	h.waitRegistered(0)
+	h.noneLeft(at, "their leases lapsed")
 }

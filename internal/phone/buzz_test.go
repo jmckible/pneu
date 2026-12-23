@@ -454,36 +454,36 @@ func TestBuzzOutcomes(t *testing.T) {
 func TestBuzzCancelled(t *testing.T) {
 	for _, how := range []string{"remove", "wake", "close"} {
 		t.Run(how, func(t *testing.T) {
-			g := &gateSender{}
-			h, fm, _ := buzzHarness(t, g)
-			fm.set("work", "m1@x", ada())
-			n := g.count()
-			g.holding(true)
-			h.s.Arrived("work", []string{"m1@x"})
-			waitFor(t, "the send", func() bool { return g.count() == n+1 })
-			switch how {
-			case "remove":
-				h.reload(func(f *File) error {
-					f.Phones = nil
-					return nil
-				})
-			case "wake":
-				h.s.Woke(time.Hour)
-			case "close":
-				if err := h.s.Close(); err != nil {
-					t.Fatal(err)
+			testmem.Bubble(t, func(t *testing.T) {
+				g := &gateSender{}
+				h, fm, _ := buzzHarnessOn(t, testmem.New(), g)
+				fm.set("work", "m1@x", ada())
+				n := g.count()
+				let := g.lingering()
+				defer let() // or a failure leaves the send for good
+				h.s.Arrived("work", []string{"m1@x"})
+				waitFor(t, "the send", func() bool { return g.count() == n+1 })
+				done := make(chan error, 1)
+				switch how {
+				case "remove":
+					snap := h.update(func(f *File) error { f.Phones = nil; return nil })
+					go func() { done <- h.s.Reload(snap.Generation, snap.Hash) }()
+				case "wake":
+					go func() { h.s.Woke(time.Hour); done <- nil }()
+				case "close":
+					go func() { done <- h.s.Close() }()
 				}
-			}
-			// Each joins what it cancelled before it returns.
-			if left := h.jobs(); left != 0 {
-				t.Fatalf("%d sends still registered", left)
-			}
-			if g.count() != n+1 {
-				t.Fatalf("%d sends", g.count()-n)
-			}
-			if es := h.buzzed(t); len(es) != 1 || es[0].Out == OutAccepted {
-				t.Fatalf("ledger %+v", es)
-			}
+				g.joined(t, done, let)
+				if left := h.jobs(); left != 0 {
+					t.Fatalf("%d sends still registered", left)
+				}
+				if g.count() != n+1 {
+					t.Fatalf("%d sends", g.count()-n)
+				}
+				if es := h.buzzed(t); len(es) != 1 || es[0].Out == OutAccepted {
+					t.Fatalf("ledger %+v", es)
+				}
+			})
 		})
 	}
 }

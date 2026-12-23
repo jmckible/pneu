@@ -173,17 +173,13 @@ func testRenameRetryWaits(t *testing.T) {
 		return nil
 	})
 	at := time.Now()
-	if err := h.s.Reload(snap.Generation, snap.Hash); err == nil {
-		t.Fatal("acknowledged with the old name's handler running")
-	}
-	if err := h.s.Reload(snap.Generation, snap.Hash); err == nil {
-		t.Fatal("the retry acknowledged with the old name's handler running")
-	}
-	if d := time.Since(at); d != 2*h.s.closeWait {
-		t.Fatalf("two reloads gave up after %v, want twice %v", d, h.s.closeWait)
+	for _, what := range []string{"the reload", "its retry"} {
+		if err := h.s.Reload(snap.Generation, snap.Hash); err == nil || time.Since(at) != h.s.closeWait {
+			t.Fatalf("%s answered %v after %v, with the old name's handler running", what, err, time.Since(at))
+		}
+		at = time.Now()
 	}
 	h.s.closeWait = hang
-	at = time.Now()
 	let()
 	if err := h.s.Reload(snap.Generation, snap.Hash); err != nil || !time.Now().Equal(at) {
 		t.Fatalf("%v after the handler returned: %v", time.Since(at), err)

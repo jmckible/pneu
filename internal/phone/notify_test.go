@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/control"
@@ -718,10 +719,13 @@ type gateSender struct {
 	fail func(n int) error
 	// hold, while set, keeps every Send until its context is cancelled:
 	// with no limit of its own, so one that ends was cancelled.
-	hold  bool
-	times []time.Time
-	ttls  []time.Duration
-	ctxs  []context.Context
+	hold bool
+	// linger, if set, keeps a held Send cancelled but not yet returned until
+	// it is closed: whoever cancelled it and joins it waits for that.
+	linger chan struct{}
+	times  []time.Time
+	ttls   []time.Duration
+	ctxs   []context.Context
 }
 
 func (g *gateSender) holding(on bool) {
@@ -735,10 +739,13 @@ func (g *gateSender) Send(ctx context.Context, s webpush.Subscription, m webpush
 	g.times = append(g.times, time.Now())
 	g.ttls = append(g.ttls, m.TTL)
 	g.ctxs = append(g.ctxs, ctx)
-	n, before, fail, hold := len(g.times), g.before, g.fail, g.hold
+	n, before, fail, hold, linger := len(g.times), g.before, g.fail, g.hold, g.linger
 	g.mu.Unlock()
 	if hold {
 		<-ctx.Done()
+		if linger != nil {
+			<-linger
+		}
 		return ctx.Err()
 	}
 	if before != nil {
@@ -750,6 +757,35 @@ func (g *gateSender) Send(ctx context.Context, s webpush.Subscription, m webpush
 		}
 	}
 	return g.Sender.Send(ctx, s, m)
+}
+
+// lingering is holding, each send running on past its cancellation until let
+// is called.
+func (g *gateSender) lingering() (let func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	linger := make(chan struct{})
+	g.hold, g.linger = true, linger
+	return sync.OnceFunc(func() { close(linger) })
+}
+
+// joined fails the test unless what done answers for cancels the latest
+// send at once, waits for it to return, and answers at the instant let has it do so.
+func (g *gateSender) joined(t *testing.T, done <-chan error, let func()) {
+	t.Helper()
+	synctest.Wait() // no time goes by
+	g.mu.Lock()
+	ctx := g.ctxs[len(g.ctxs)-1]
+	g.mu.Unlock()
+	if ctx.Err() == nil {
+		t.Fatal("the send wasn't cancelled at once")
+	}
+	unanswered(t, done, "with a send it cancelled still running")
+	at := time.Now()
+	let()
+	if err := <-done; err != nil || !time.Now().Equal(at) {
+		t.Fatalf("%v after the send returned: %v", time.Since(at), err)
+	}
 }
 
 func (g *gateSender) count() int {
@@ -1345,19 +1381,17 @@ func TestNotifyConfirmClosing(t *testing.T) {
 // N4: a wake ends every send in flight (its TTL was worked out before
 // the suspend) and discards every pending subscription, its number with
 // it, as it ends pairings; the active subscription stays.
-func TestNotifyWake(t *testing.T) {
+func TestNotifyWake(t *testing.T) { testmem.Bubble(t, testNotifyWake) }
+
+func testNotifyWake(t *testing.T) {
 	g := &gateSender{}
-	h := gated(t, g, nil)
-	if _, err := h.sub(h.push.SubscribeUnder(t, h.key.PublicKey()), true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := confirmPending(h.s, "iphone", h.number(t)); err != nil {
-		t.Fatal(err)
-	}
+	h := gatedOn(t, testmem.New(), g, nil)
+	h.confirmed(t, h.push.SubscribeUnder(t, h.key.PublicKey()))
 	h.s.nmu.Lock()
 	h.s.nsubs["iphone"].Last = time.Time{}
 	h.s.nmu.Unlock()
-	g.holding(true)
+	let := g.lingering()
+	defer let() // or a failure leaves the send for good
 	sends := g.count()
 	if _, err := h.sub(h.push.SubscribeUnder(t, h.key.PublicKey()), true); err != nil {
 		t.Fatal(err)
@@ -1367,9 +1401,11 @@ func TestNotifyWake(t *testing.T) {
 	if job == nil {
 		t.Fatal("no send in flight")
 	}
-	h.s.Woke(time.Hour)
+	woke := make(chan error, 1)
+	go func() { h.s.Woke(time.Hour); woke <- nil }()
+	g.joined(t, woke, let)
 	select {
-	case <-job.done: // the wake cancelled it and joined it
+	case <-job.done:
 	default:
 		t.Fatal("the send outlived the wake")
 	}
