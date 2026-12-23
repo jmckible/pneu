@@ -57,6 +57,7 @@ func (r *rig) book(jitter time.Duration) *Book {
 			r.logs = append(r.logs, fmt.Sprintf(f, a...))
 		},
 	})
+	b.joinWait = time.Minute // only a worker held on purpose is still finishing
 	b.beforePass = func(string) { r.inPass.Add(1) }
 	b.afterPass = func(a string) { r.inPass.Add(-1); r.passes <- a }
 	r.t.Cleanup(b.Stop)
@@ -346,6 +347,39 @@ func TestRetrySooner(t *testing.T) {
 	}
 }
 
+// holdFetches counts r.b's photo downloads running at once, the most of
+// them returned. None ends until PhotoFetches run and asking have come for
+// a place: one let past the limit would be counted with them.
+func (r *rig) holdFetches(asking int32) *atomic.Int32 {
+	var asked, now, most atomic.Int32
+	full := make(chan struct{})
+	var once sync.Once
+	check := func() {
+		if asked.Load() >= asking && most.Load() >= PhotoFetches {
+			once.Do(func() { close(full) })
+		}
+	}
+	r.b.placing = func() { asked.Add(1); check() }
+	fetch := r.b.fetch
+	r.b.fetch = func(ctx context.Context, u string) ([]byte, error) {
+		n := now.Add(1)
+		defer now.Add(-1)
+		for {
+			m := most.Load()
+			if n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		check()
+		select {
+		case <-full:
+		case <-ctx.Done():
+		}
+		return fetch(ctx, u)
+	}
+	return &most
+}
+
 // Photos: at most 4 at once.
 func TestPhotoConcurrency(t *testing.T) {
 	r := newRig(t)
@@ -355,23 +389,10 @@ func TestPhotoConcurrency(t *testing.T) {
 		people = append(people, r.person("P", fmt.Sprintf("p%d@example.com", i), fmt.Sprintf("/p%d", i), googletest.JPEGPhoto(8, 8)))
 	}
 	r.f.SetConnections("me@example.com", people...)
-	var now, most atomic.Int32
-	fetch := r.b.fetch
-	r.b.fetch = func(ctx context.Context, u string) ([]byte, error) {
-		n := now.Add(1)
-		for {
-			m := most.Load()
-			if n <= m || most.CompareAndSwap(m, n) {
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-		defer now.Add(-1)
-		return fetch(ctx, u)
-	}
+	most := r.holdFetches(PhotoFetches)
 	r.apply(r.b, map[string]state.Contact{"personal": c})
 	r.waitPass("personal")
-	if m := most.Load(); m > 4 || m < 2 {
+	if m := most.Load(); m != 4 {
 		t.Fatalf("%d at once", m)
 	}
 	if r.f.Calls(google.OpPhoto) != 20 {
@@ -677,7 +698,13 @@ func TestApplyJoins(t *testing.T) {
 				}
 				time.Sleep(time.Millisecond)
 			}
+			w := r.worker("personal")
 			r.apply(r.b, nil)
+			select {
+			case <-w.done: // so nothing is written from here on
+			default:
+				t.Fatal("the worker outlived Apply")
+			}
 			if n := r.inPass.Load(); n != 0 {
 				t.Fatalf("%d passes running after Apply", n)
 			}
@@ -686,10 +713,6 @@ func TestApplyJoins(t *testing.T) {
 			}
 			if r.b.Health("personal") != control.ContactsOff {
 				t.Fatal("health")
-			}
-			time.Sleep(20 * time.Millisecond)
-			if _, err := os.Lstat(filepath.Join(r.root, "personal")); !os.IsNotExist(err) {
-				t.Fatal("written after Apply")
 			}
 		})
 	}
@@ -968,24 +991,11 @@ func TestPhotoConcurrencyAcrossAccounts(t *testing.T) {
 		}
 		r.f.SetConnections(email, people...)
 	}
-	var now, most atomic.Int32
-	fetch := r.b.fetch
-	r.b.fetch = func(ctx context.Context, u string) ([]byte, error) {
-		n := now.Add(1)
-		for {
-			m := most.Load()
-			if n <= m || most.CompareAndSwap(m, n) {
-				break
-			}
-		}
-		time.Sleep(20 * time.Millisecond)
-		defer now.Add(-1)
-		return fetch(ctx, u)
-	}
+	most := r.holdFetches(2 * PhotoFetches)
 	r.apply(r.b, grants)
 	r.waitPass("personal")
 	r.waitPass("work")
-	if m := most.Load(); m > 4 || m < 2 {
+	if m := most.Load(); m != 4 {
 		t.Fatalf("%d at once", m)
 	}
 }
@@ -1096,10 +1106,8 @@ func TestClientRefused(t *testing.T) {
 // account gets no second worker beside it, repeated applies wait on no
 // extra goroutine, and the next apply once it has finished completes it.
 func TestApplyPendingUntilJoined(t *testing.T) {
-	was := JoinWait
-	JoinWait = 50 * time.Millisecond
-	t.Cleanup(func() { JoinWait = was })
 	r := newRig(t)
+	r.b.joinWait = time.Millisecond
 	c := r.grant("me@example.com")
 	r.f.SetConnections("me@example.com", r.person("Ada", "ada@example.com", "/ada", googletest.JPEGPhoto(30, 30)))
 	r.apply(r.b, map[string]state.Contact{"personal": c})
@@ -1331,10 +1339,20 @@ func TestCacheFullSkipsOne(t *testing.T) {
 		t.Fatal("the big photo fits")
 	}
 	r.f.SetConnections("me@example.com", people...)
+	// The big one is turned away first: as many small ones as download at
+	// once wait for each other, and the last of them has its place.
+	var smalls atomic.Int32
+	turned := make(chan struct{})
 	fetch := r.b.fetch
 	r.b.fetch = func(ctx context.Context, u string) ([]byte, error) {
 		if !strings.Contains(u, "/a-big") {
-			time.Sleep(30 * time.Millisecond) // the big one's answer first
+			if smalls.Add(1) == PhotoFetches {
+				close(turned)
+			}
+			select {
+			case <-turned:
+			case <-ctx.Done():
+			}
 		}
 		return fetch(ctx, u)
 	}

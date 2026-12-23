@@ -49,8 +49,8 @@ const (
 
 // JoinWait bounds how long Apply waits for cancelled workers: everything
 // a worker blocks on ends on cancellation, so this is slack inside
-// control.ReloadTimeout. A var so tests can shorten it.
-var JoinWait = 2 * time.Second
+// control.ReloadTimeout.
+const JoinWait = 2 * time.Second
 
 // ErrPending: Apply couldn't finish what the generation asks: a cancelled
 // worker was still finishing when JoinWait ran out, or a cache couldn't
@@ -118,9 +118,12 @@ type Book struct {
 	// account, so a cache it can't see may be on disk.
 	named bool
 
-	// Tests only: the cache cap, the photo fetch, hooks around a pass,
-	// and one between index.json's rename and its publication.
+	// Tests only: JoinWait, the cache cap, the photo fetch, hooks around a
+	// pass, one before a photo waits for its place, and one between
+	// index.json's rename and its publication.
+	joinWait   time.Duration
 	maxCache   int64
+	placing    func()
 	fetch      func(ctx context.Context, url string) ([]byte, error)
 	beforePass func(account string)
 	afterPass  func(account string)
@@ -137,7 +140,7 @@ type account struct {
 
 // NewBook makes a book; the holder's Apply starts its workers.
 func NewBook(o BookOptions) *Book {
-	b := &Book{o: o, clock: o.Clock, logf: o.Logf, accounts: map[string]*account{}, maxCache: MaxCache,
+	b := &Book{o: o, clock: o.Clock, logf: o.Logf, accounts: map[string]*account{}, joinWait: JoinWait, maxCache: MaxCache,
 		slots: make(chan struct{}, PhotoFetches)}
 	if b.clock == nil {
 		b.clock = wallClock{}
@@ -208,7 +211,7 @@ func (b *Book) Apply(snap state.ContactsSnapshot, creds google.Credentials) erro
 	}
 	b.mu.Unlock()
 
-	busy := b.join(JoinWait)
+	busy := b.join(b.joinWait)
 	var pending []string
 	if len(busy) > 0 {
 		pending = append(pending, fmt.Sprintf("%d stopped worker(s) still finishing", len(busy)))

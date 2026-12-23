@@ -246,6 +246,9 @@ type due struct {
 // fetchPhoto fetches u once one of the book's PhotoFetches places is
 // free, every account's downloads counted together.
 func (w *worker) fetchPhoto(u string) ([]byte, error) {
+	if w.b.placing != nil {
+		w.b.placing()
+	}
 	select {
 	case w.b.slots <- struct{}{}:
 	case <-w.ctx.Done():
