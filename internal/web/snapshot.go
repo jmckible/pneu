@@ -458,12 +458,12 @@ func (s *Server) previews(ctx context.Context, items []listItem) map[string]stri
 	}
 	read := make(chan map[string]string, len(byAccount))
 	for _, its := range byAccount {
-		go func() {
+		s.previewReads.Go(func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), previewRead)
 			defer cancel()
 			snips, _ := s.snippetsOf(ctx, its)
 			read <- snips
-		}()
+		})
 	}
 	out := map[string]string{}
 	late := time.NewTimer(s.previewWait)

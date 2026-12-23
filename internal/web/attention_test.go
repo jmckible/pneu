@@ -995,16 +995,16 @@ func TestAttentionScanMoves(t *testing.T) {
 // settle waits for every scan in flight to end.
 func settle(t *testing.T, s *Server) {
 	t.Helper()
-	for range 250 {
-		s.scans.mu.Lock()
-		n := len(s.scans.flying)
-		s.scans.mu.Unlock()
-		if n == 0 {
-			return
+	s.scans.mu.Lock()
+	flying := slices.Collect(maps.Values(s.scans.flying))
+	s.scans.mu.Unlock()
+	for _, f := range flying {
+		select {
+		case <-f.done:
+		case <-time.After(time.Minute):
+			t.Fatal("a scan never ended")
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("a scan never ended")
 }
 
 // A tally that misses the rewrite's deadline leaves attention out, so the

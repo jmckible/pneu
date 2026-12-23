@@ -46,7 +46,8 @@ func serverAt(t *testing.T, fixture []testmail.Account, host string) *Server {
 	return serverOn(t, fixture, host, "")
 }
 
-// serverOn is serverAt with bin in place of notmuch ("" is PATH's).
+// serverOn is serverAt with bin in place of notmuch ("" is PATH's). What
+// the server reads in the background ends before the test does.
 func serverOn(t *testing.T, fixture []testmail.Account, host, bin string) *Server {
 	t.Helper()
 	var accounts []notmuch.Account
@@ -69,6 +70,10 @@ func serverOn(t *testing.T, fixture []testmail.Account, host, bin string) *Serve
 		t.Fatal(err)
 	}
 	checkResponses(t, s)
+	t.Cleanup(func() {
+		settle(t, s)
+		s.previewReads.Wait()
+	})
 	return s
 }
 

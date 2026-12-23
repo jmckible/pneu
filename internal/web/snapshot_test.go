@@ -1090,16 +1090,18 @@ func TestSnapshotProductionBounds(t *testing.T) {
 
 // holdNotmuch puts a stand-in notmuch in front of s's real one that,
 // when hold (a shell condition) is true, touches the file it returns and
-// sleeps in notmuch's place until it is killed.
+// waits: until it is killed, or the test ends and it runs the real one.
 func holdNotmuch(t *testing.T, s *Server, hold string) (held string, runs func() []string) {
 	t.Helper()
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
 		t.Skip("notmuch not on PATH")
 	}
-	held = filepath.Join(t.TempDir(), "held")
+	dir := t.TempDir()
+	held, release := filepath.Join(dir, "held"), filepath.Join(dir, "release")
+	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
 	return held, notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
-if `+hold+`; then touch '`+held+`'; exec sleep 5; fi
+if `+hold+`; then touch '`+held+`'; while [ ! -e '`+release+`' ]; do sleep 0.02; done; fi
 exec '`+real+`' "$@"
 `, s)
 }

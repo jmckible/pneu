@@ -184,6 +184,9 @@ type Server struct {
 	// (shell.go): the embedded one, stored by New. Only a test stores
 	// another.
 	shell atomic.Pointer[shellSet]
+	// previewReads are the reads previews started; it may return before
+	// they end.
+	previewReads sync.WaitGroup
 }
 
 // New wires the route table (routes.go). host is the exact Host header to accept

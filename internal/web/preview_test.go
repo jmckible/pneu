@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -139,9 +140,10 @@ func TestPhonePreviewFails(t *testing.T) {
 	healthy := serverFor(t, env.Accounts)
 	want := phoneSnips(t, healthy, "/")
 	last := healthy.Accounts[len(healthy.Accounts)-1].Name
+	release := filepath.Join(t.TempDir(), "release")
 	for name, body := range map[string]string{
 		"failing": `echo "Error: everything about id:secret@x" >&2; exit 1`,
-		"slow":    `exec sleep 20`,
+		"slow":    `while [ ! -e '` + release + `' ]; do sleep 0.02; done`,
 	} {
 		s := serverFor(t, env.Accounts)
 		s.previewWait = time.Second
@@ -154,6 +156,12 @@ exec '`+real+`' "$@"
 		got := phoneSnips(t, s, "/")
 		took := time.Since(start)
 		log.SetOutput(os.Stderr)
+		// The page is made: the read it left behind may end.
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s.previewReads.Wait()
+		os.Remove(release)
 		if took > 10*time.Second {
 			t.Errorf("%s: the page took %v", name, took)
 		}
