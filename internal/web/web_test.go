@@ -134,6 +134,18 @@ func do(s http.Handler, method, target string, mod func(*http.Request)) *httptes
 	return w
 }
 
+// whileShut runs f, which must return with the gate that open opens still
+// shut. The gate opens after a minute, so an f that waits for it fails the
+// test and doesn't hang it.
+func whileShut(t *testing.T, what string, open, f func()) {
+	t.Helper()
+	guard := time.AfterFunc(time.Minute, open)
+	f()
+	if !guard.Stop() {
+		t.Errorf("%s waited for what was held", what)
+	}
+}
+
 func withCookie(r *http.Request) { r.AddCookie(&http.Cookie{Name: CookieName, Value: token}) }
 
 func TestHostMismatch(t *testing.T) {

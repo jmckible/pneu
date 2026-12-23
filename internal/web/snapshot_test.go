@@ -1070,28 +1070,44 @@ exec '`+real+`' "$@"
 // The bounds as built.
 func TestSnapshotProductionBounds(t *testing.T) {
 	t.Parallel()
-	if snapshotMax != 1<<20 || snippetKeep != 2048 || PerPage != 50 || snapTextMax != 300 || snippetMax != 240 || snapMsgMax != 1<<10 ||
+	if PerPage != 50 || snapTextMax != 300 || snippetMax != 240 || snapMsgMax != 1<<10 ||
 		snapIDsMax != 500 || snapIDsBytes != 16<<10 || notmuch.TextsMax != 8<<20 {
-		t.Errorf("snapshotMax %d, snippetKeep %d, PerPage %d, text %d, snippet %d, msg %d, ids %d and %d, Texts %d",
-			snapshotMax, snippetKeep, PerPage, snapTextMax, snippetMax, snapMsgMax, snapIDsMax, snapIDsBytes, notmuch.TextsMax)
+		t.Errorf("PerPage %d, text %d, snippet %d, msg %d, ids %d and %d, Texts %d",
+			PerPage, snapTextMax, snippetMax, snapMsgMax, snapIDsMax, snapIDsBytes, notmuch.TextsMax)
 	}
 	// A third of the phone listener's write deadline (internal/phone
 	// WriteTimeout is PhoneWriteWait).
 	if snapshotWait != PhoneWriteWait/3 {
 		t.Errorf("snapshotWait %v, PhoneWriteWait %v", snapshotWait, PhoneWriteWait)
 	}
-	// They are what a server runs with.
+	// What New gives a server that a test may set otherwise on its own, as
+	// numbers: against their constants they would follow any change.
 	s := phoneServer(t)
-	if s.snapshotMax != snapshotMax || s.snippets.max != snippetKeep || s.snapshotWait != snapshotWait || s.previewWait != previewWait ||
-		s.statusReadTimeout != statusReadTimeout || s.scans.bound != snapBound || s.scans.chunk != snapChunk || s.scans.timeout != snapTimeout {
-		t.Error("New gave a server other bounds")
+	for _, b := range []struct {
+		name      string
+		got, want any
+	}{
+		{"snapshotMax", s.snapshotMax, 1 << 20},
+		{"snapshotWait", s.snapshotWait, 10 * time.Second},
+		{"snippets.max", s.snippets.max, 2048},
+		{"previewWait", s.previewWait, 500 * time.Millisecond},
+		{"statusReadTimeout", s.statusReadTimeout, 10 * time.Second},
+		{"scans.bound", s.scans.bound, 20000},
+		{"scans.chunk", s.scans.chunk, 2000},
+		{"scans.timeout", s.scans.timeout, time.Minute},
+	} {
+		if b.got != b.want {
+			t.Errorf("%s is %v, want %v", b.name, b.got, b.want)
+		}
 	}
 }
 
 // holdNotmuch puts a stand-in notmuch in front of s's real one that,
-// when hold (a shell condition) is true, touches the file it returns and
-// waits: until it is killed, or the test ends and it runs the real one.
-func holdNotmuch(t *testing.T, s *Server, hold string) (held string, runs func() []string) {
+// when hold (a shell condition) is true, touches the file held and waits:
+// until it is killed, or open is called or the test ends, and it runs the
+// real one. held goes with the test's directory, so a run nothing joined
+// doesn't wait for good.
+func holdNotmuch(t *testing.T, s *Server, hold string) (held string, open func(), runs func() []string) {
 	t.Helper()
 	real, err := exec.LookPath("notmuch")
 	if err != nil {
@@ -1099,9 +1115,10 @@ func holdNotmuch(t *testing.T, s *Server, hold string) (held string, runs func()
 	}
 	dir := t.TempDir()
 	held, release := filepath.Join(dir, "held"), filepath.Join(dir, "release")
-	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
-	return held, notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
-if `+hold+`; then touch '`+held+`'; while [ ! -e '`+release+`' ]; do sleep 0.02; done; fi
+	open = func() { os.WriteFile(release, nil, 0o600) }
+	t.Cleanup(open)
+	return held, open, notmuchScript(t, `printf '%s %s\n' "$NOTMUCH_CONFIG" "$*" >> "$LOG"
+if `+hold+`; then touch '`+held+`'; while [ -e '`+held+`' ] && [ ! -e '`+release+`' ]; do sleep 0.02; done; fi
 exec '`+real+`' "$@"
 `, s)
 }
@@ -1133,25 +1150,25 @@ func TestSnapshotDeadline(t *testing.T) {
 		s := serverFor(t, env.Accounts)
 		s.snapshotWait = 300 * time.Millisecond
 		prep(s)
-		held, _ := holdNotmuch(t, s, `[ "$1" = search ] && [ "$NOTMUCH_CONFIG" = '`+env.Accounts[1].NotmuchConfig+`' ]`)
+		_, open, _ := holdNotmuch(t, s, `[ "$1" = search ] && [ "$NOTMUCH_CONFIG" = '`+env.Accounts[1].NotmuchConfig+`' ]`)
 		var logged bytes.Buffer
 		log.SetOutput(&logged)
 		t.Cleanup(func() { log.SetOutput(os.Stderr) })
 		f := pairedPhone()
 		f.id.Reset = testMark
+		var w *httptest.ResponseRecorder
 		start := time.Now()
-		w := doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", withSession)
-		if d := time.Since(start); d > 3*time.Second {
-			t.Errorf("%s: the check-in took %v", name, d)
+		whileShut(t, name+": the check-in", open, func() { w = doPhone(s.PhoneHandler(f), "GET", PhoneCheckinPath, "", withSession) })
+		if d := time.Since(start); d < s.snapshotWait {
+			t.Errorf("%s: the check-in gave up after %v", name, d)
 		}
 		if want := `{"version":1,"session":true,"reset":"` + testMark + `","oldest":1,"snapshot":""}`; w.Code != 200 || w.Body.String() != want {
 			t.Errorf("%s: check-in %d %q", name, w.Code, w.Body)
 		}
-		waitFile(t, held)
 		start = time.Now()
-		w = phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath)
-		if d := time.Since(start); d > 3*time.Second {
-			t.Errorf("%s: the snapshot took %v", name, d)
+		whileShut(t, name+": the snapshot", open, func() { w = phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath) })
+		if d := time.Since(start); d < s.snapshotWait {
+			t.Errorf("%s: the snapshot gave up after %v", name, d)
 		}
 		if w.Code != http.StatusServiceUnavailable || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || strings.Contains(w.Body.String(), "{") {
 			t.Errorf("%s: snapshot %d %v %q", name, w.Code, w.Header(), w.Body)
@@ -1159,6 +1176,13 @@ func TestSnapshotDeadline(t *testing.T) {
 		log.SetOutput(os.Stderr)
 		if strings.Contains(logged.String(), "didn't read") || !strings.Contains(logged.String(), "in time") {
 			t.Errorf("%s: log %s", name, logged.String())
+		}
+		// The hold was all that stood in the way. What was held ends here.
+		open()
+		settle(t, s)
+		s.snapshotWait = snapshotWait
+		if w := phoneGet(s.PhoneHandler(pairedPhone()), PhoneSnapshotPath); w.Code != http.StatusOK {
+			t.Errorf("%s: with notmuch let go, the snapshot is %d %q", name, w.Code, w.Body)
 		}
 	}
 }
@@ -1176,7 +1200,7 @@ func TestSnapshotCancelled(t *testing.T) {
 		"the snippets": `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '` + work + `' ]`,
 	} {
 		s := serverFor(t, env.Accounts)
-		held, runs := holdNotmuch(t, s, hold)
+		held, _, runs := holdNotmuch(t, s, hold)
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
 			for range 500 {

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -127,6 +126,34 @@ func TestPhonePreviewMessage(t *testing.T) {
 	}
 }
 
+// realSnips is the phone's Inbox's previews as a page that waits for them
+// has them, on a server of its own.
+func realSnips(t *testing.T, env testmail.Env) map[string]string {
+	t.Helper()
+	want := phoneSnips(t, serverFor(t, env.Accounts), "/")
+	for _, snip := range want {
+		if snip != "" {
+			return want
+		}
+	}
+	t.Fatal("a page that waits for its previews has none")
+	return nil
+}
+
+// keptSnips is how many of account's snippets s keeps, "" for every
+// account's.
+func keptSnips(s *Server, account string) int {
+	s.snippets.mu.Lock()
+	defer s.snippets.mu.Unlock()
+	n := 0
+	for k := range s.snippets.m {
+		if account == "" || k.account == account {
+			n++
+		}
+	}
+	return n
+}
+
 // A preview that can't be read leaves its row without one, and one that
 // is slow is not waited for past previewWait: the other account's are
 // there, and nothing of the mail is logged.
@@ -137,41 +164,27 @@ func TestPhonePreviewFails(t *testing.T) {
 	if err != nil {
 		t.Skip("notmuch not on PATH")
 	}
-	healthy := serverFor(t, env.Accounts)
-	want := phoneSnips(t, healthy, "/")
-	last := healthy.Accounts[len(healthy.Accounts)-1].Name
-	release := filepath.Join(t.TempDir(), "release")
-	for name, body := range map[string]string{
-		"failing": `echo "Error: everything about id:secret@x" >&2; exit 1`,
-		"slow":    `while [ ! -e '` + release + `' ]; do sleep 0.02; done`,
-	} {
-		s := serverFor(t, env.Accounts)
-		s.previewWait = time.Second
-		notmuchScript(t, `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '`+env.Account(t, last).NotmuchConfig+`' ] && { `+body+`; }
-exec '`+real+`' "$@"
-`, s)
+	want := realSnips(t, env)
+	last := env.Accounts[len(env.Accounts)-1].Name
+	others := 0
+	for k := range want {
+		if strings.HasPrefix(k, last+"/") {
+			want[k] = ""
+		} else {
+			others++
+		}
+	}
+	held := `[ "$1" = show ] && [ "$NOTMUCH_CONFIG" = '` + env.Account(t, last).NotmuchConfig + `' ]`
+	check := func(name string, s *Server) {
+		t.Helper()
 		var logged bytes.Buffer
 		log.SetOutput(&logged)
-		start := time.Now()
+		defer log.SetOutput(os.Stderr)
 		got := phoneSnips(t, s, "/")
-		took := time.Since(start)
-		log.SetOutput(os.Stderr)
-		// The page is made: the read it left behind may end.
-		if err := os.WriteFile(release, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		s.previewReads.Wait()
-		os.Remove(release)
-		if took > 10*time.Second {
-			t.Errorf("%s: the page took %v", name, took)
-		}
 		if len(got) != len(want) {
 			t.Errorf("%s: %d rows, want %d", name, len(got), len(want))
 		}
 		for k, w := range want {
-			if strings.HasPrefix(k, last+"/") {
-				w = ""
-			}
 			if got[k] != w {
 				t.Errorf("%s: %s previews %q, want %q", name, k, got[k], w)
 			}
@@ -180,25 +193,120 @@ exec '`+real+`' "$@"
 			t.Errorf("%s: log %q", name, l)
 		}
 	}
+
+	failing := serverFor(t, env.Accounts)
+	notmuchScript(t, held+` && { echo "Error: everything about id:secret@x" >&2; exit 1; }
+exec '`+real+`' "$@"
+`, failing)
+	check("failing", failing)
+
+	// The others' are read already, by a page that waited for none: that
+	// they are in time is then not notmuch's speed.
+	slow := serverFor(t, env.Accounts)
+	_, open, _ := holdNotmuch(t, slow, held)
+	slow.previewWait = 0
+	phoneSnips(t, slow, "/")
+	wait(t, "the other account's previews", func() bool { return keptSnips(slow, "") >= others })
+	slow.previewWait = previewWait
+	check("slow", slow)
+	if n := keptSnips(slow, last); n != 0 {
+		t.Errorf("%d of the held account's previews were read", n)
+	}
+	open()
 }
 
-// A read the page didn't wait for is kept, so the next page has its
+// The page waits for its previews as long as production does and no
+// longer: with notmuch held it is made once previewWait has passed, with
+// no preview, the reads it left still going. They are kept, so the next
+// page has them within the same wait and reads nothing.
+func TestPhonePreviewWait(t *testing.T) {
+	t.Parallel()
+	env := testmail.Setup(t)
+	want := realSnips(t, env)
+	s := serverFor(t, env.Accounts)
+	s.previewWait = previewWait // New's, which TestSnapshotProductionBounds holds at 500ms
+	_, open, runs := holdNotmuch(t, s, `[ "$1" = show ]`)
+	start := time.Now()
+	got := phoneSnips(t, s, "/")
+	if took := time.Since(start); took < previewWait {
+		t.Errorf("the page gave its previews %v", took)
+	}
+	if len(got) != len(want) {
+		t.Errorf("%d rows, want %d", len(got), len(want))
+	}
+	for k, snip := range got {
+		if snip != "" {
+			t.Errorf("%s previews %q with notmuch held", k, snip)
+		}
+	}
+	// A page that waited for its reads would find them ended here, killed
+	// at previewRead with nothing kept.
+	open()
+	s.previewReads.Wait()
+	if n := keptSnips(s, ""); n < len(want) {
+		t.Fatalf("the reads the page left kept %d previews of %d", n, len(want))
+	}
+	before := len(runs())
+	for k, snip := range phoneSnips(t, s, "/") {
+		if snip != want[k] {
+			t.Errorf("the next page: %s previews %q, want %q", k, snip, want[k])
+		}
+	}
+	if n := shows(runs()[before:]); len(n) != 0 {
+		t.Errorf("the next page read again: %v", n)
+	}
+}
+
+// A read that ends inside the wait is on the page: notmuch is let go only
+// once a read has begun, so the page has to have waited for it.
+func TestPhonePreviewInTime(t *testing.T) {
+	t.Parallel()
+	env := testmail.Setup(t)
+	want := realSnips(t, env)
+	s := serverFor(t, env.Accounts) // it waits as long as a read may take
+	held, open, _ := holdNotmuch(t, s, `[ "$1" = show ]`)
+	made := make(chan struct{})
+	opened := make(chan struct{})
+	go func() {
+		defer close(opened)
+		for {
+			if _, err := os.Stat(held); err == nil {
+				open()
+				return
+			}
+			select {
+			case <-made:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	got := phoneSnips(t, s, "/")
+	close(made)
+	<-opened
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s previews %q, want %q", k, got[k], w)
+		}
+	}
+}
+
+// A read the page didn't wait for at all is kept, so the next page has its
 // previews.
 func TestPhonePreviewLateIsKept(t *testing.T) {
 	t.Parallel()
 	env := testmail.Setup(t)
-	want := phoneSnips(t, serverFor(t, env.Accounts), "/")
+	want := realSnips(t, env)
 	s := serverFor(t, env.Accounts)
 	s.previewWait = 0
 	phoneSnips(t, s, "/")
-	kept := func() int {
-		s.snippets.mu.Lock()
-		defer s.snippets.mu.Unlock()
-		return len(s.snippets.m)
+	s.previewReads.Wait()
+	if n := keptSnips(s, ""); n < len(want) {
+		t.Fatalf("%d previews kept, want %d", n, len(want))
 	}
-	for end := time.Now().Add(previewRead); kept() < len(want) && time.Now().Before(end); {
-		time.Sleep(10 * time.Millisecond)
-	}
+	// This page may wait as long as a read takes, so it would have its
+	// previews either way: that it runs no notmuch show is what says they
+	// were kept. TestPhonePreviewWait has the next page at production's wait.
 	s.previewWait = previewRead
 	runs := notmuchLog(t, s)
 	for k, got := range phoneSnips(t, s, "/") {
