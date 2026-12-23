@@ -130,12 +130,7 @@ func TestComposeBrowser(t *testing.T) {
 		p.js(`window.kept = true`)
 		p.follow("/compose?account=personal&again=1") // the same URL would replace the entry
 		stall.Store(false)
-		for i := 0; aborted.Load() == 0 && i < 100; i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if aborted.Load() != 1 {
-			t.Error("the upload outlived its page")
-		}
+		p.until("the upload given up with its page", func() bool { return aborted.Load() == 1 })
 		p.want(`chips()`, "half.txt|4 B|didn’t finish: attach it again")
 		p.js(`document.querySelector('ul.files .remove').click()`)
 		p.attach("new.txt", "new file")
@@ -162,8 +157,10 @@ func TestComposeBrowser(t *testing.T) {
 		p.follow("/")
 		p.back()
 		p.wait(`window.kept === true && location.pathname`, "/compose")
-		time.Sleep(200 * time.Millisecond) // long enough to have left
-		p.want(`location.pathname`, "/compose")
+		// Its only leaving is follow's, and it has done what it does on a
+		// return.
+		p.past(0)
+		p.want(`window.went + location.pathname`, "1/compose")
 	})
 
 	check("From changed, and the send failed", func(t *testing.T) {
@@ -193,9 +190,7 @@ func TestComposeBrowser(t *testing.T) {
 		loseAnswer.Store(true)
 		p.send()
 		p.wait(`stored('compose:personal').sent`, "true")
-		for i := 0; fx.sync.sends() == before && i < 100; i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
+		p.until("the send", func() bool { return fx.sync.sends() > before })
 		p.open("/compose?account=personal")
 		p.wait(`chips()`, `plan.txt|8 B|no longer here`)
 		p.send()
@@ -224,8 +219,8 @@ func TestComposeBrowser(t *testing.T) {
 				p.wait(`(document.getElementById('status') || {}).textContent.startsWith('Not sent again: ')`, "true")
 				p.want(`field('body').form.inert`, "false")
 			}
-			for i := 0; c.goes && fx.sync.sends() == before && i < 100; i++ {
-				time.Sleep(50 * time.Millisecond)
+			if c.goes {
+				p.until("the send", func() bool { return fx.sync.sends() > before })
 			}
 			if got := fx.sync.sends() - before; (got == 1) != c.goes {
 				t.Errorf("%d hours: sent %d times", c.hours, got)
@@ -237,7 +232,7 @@ func TestComposeBrowser(t *testing.T) {
 	check("a file the browser's storage won't keep", func(t *testing.T) {
 		p.js(`Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); }`)
 		p.set("subject", "typed")
-		time.Sleep(400 * time.Millisecond) // past a keystroke's save
+		p.past(autosave)
 		p.want(`document.body.textContent.includes('This draft isn’t saved')`, "false")
 		p.attach("plan.txt", "the plan")
 		p.wait(`document.body.textContent.includes('This draft isn’t saved')`, "true")
@@ -410,9 +405,7 @@ func TestComposeBrowser(t *testing.T) {
 		p.wait(`chips()`, "shot.gif|6 B|in the text plan.txt|8 B|") // uploaded again
 		p.redo()
 		p.want(`chips()`, "plan.txt|8 B|")
-		for i := 0; aborted.Load() == gaveUp && i < 100; i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
+		p.until("the uploads given up", func() bool { return aborted.Load() > gaveUp })
 		before := fx.sync.sends()
 		p.js(`window.leaving = true`)
 		p.send()
@@ -479,8 +472,8 @@ func TestComposeBrowser(t *testing.T) {
 	})
 
 	// hold keeps the first bytes of what is dropped from the page until
-	// release.
-	const hold = `window.held = []; const read = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { return new Promise((done) => held.push(() => done(read.call(this)))) }`
+	// release, after which past waits for their reads.
+	const hold = `window.held = []; window.reads = []; const read = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { return new Promise((done) => held.push(() => { const r = read.call(this); reads.push(r); done(r) })) }`
 	const release = `held.splice(0).forEach((go) => go())`
 
 	check("a drop read after the page moved on", func(t *testing.T) {
@@ -512,7 +505,7 @@ func TestComposeBrowser(t *testing.T) {
 		p.want(`field('subject').value`, "Elsewhere")
 		p.want(`held.length`, "2")
 		p.js(release)
-		time.Sleep(200 * time.Millisecond)
+		p.past(0)
 		p.want(value+` + chips()`, "hi")
 		p.js(`field('body').form.addEventListener('submit', (e) => e.preventDefault())`)
 		p.send() // nothing is being read
@@ -524,7 +517,7 @@ func TestComposeBrowser(t *testing.T) {
 		p.drop(body, gifFile("gone.gif"))
 		p.js(`history.back = () => {}; document.querySelector('main.compose button.discard').click()`)
 		p.js(release)
-		time.Sleep(200 * time.Millisecond)
+		p.past(0)
 		p.want(value+` + chips()`, "hi")
 	})
 
@@ -532,6 +525,7 @@ func TestComposeBrowser(t *testing.T) {
 	const modal, closeHelp = `!!document.querySelector('dialog:modal')`, `document.querySelector('dialog:modal').close()`
 
 	check("under a dialog", func(t *testing.T) {
+		p.js(hold)
 		p.js(openHelp)
 		p.want(modal, "true")
 		for _, at := range []string{body, `document.body`, `document.querySelector('dialog:modal')`} {
@@ -539,18 +533,18 @@ func TestComposeBrowser(t *testing.T) {
 			p.want(`field('body').form.dataset.drop`, "undefined")
 			p.drop(at, gifFile("a.gif"))
 		}
-		time.Sleep(200 * time.Millisecond)
+		p.want(`held.length`, "0") // nothing dropped is even read
 		p.js(closeHelp)
+		p.past(0)
 		p.want(value+` + chips()`, "")
 
 		// Opened while a drop was being read.
-		p.js(hold)
 		p.js(body + `.focus()`)
 		p.typed("hi")
 		p.drop(body, gifFile("a.gif"))
 		p.js(openHelp)
 		p.js(release)
-		time.Sleep(200 * time.Millisecond)
+		p.past(0)
 		p.want(value, "hi")
 		p.js(closeHelp)
 		p.wait(value, "hi\n[image: a.gif]\n")
@@ -569,7 +563,7 @@ func TestComposeBrowser(t *testing.T) {
 		p.js(`window.told = []; const flash = Pneu.flash; Pneu.flash = (text, kind) => (told.push(text), flash(text, kind)); Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError') }`)
 		later := func(what, want string) {
 			t.Helper()
-			time.Sleep(400 * time.Millisecond) // past the save
+			p.past(autosave)
 			if got := p.js(`told.filter((text) => text.includes('This draft isn’t saved')).length + ' ' + told.length`); got != want {
 				t.Fatalf("%s: told %s, want %s", what, got, want)
 			}
@@ -740,7 +734,8 @@ func TestComposeBrowser(t *testing.T) {
 			case <-time.After(15 * time.Second):
 				t.Fatal("the page never asked for the original")
 			}
-			time.Sleep(300 * time.Millisecond)
+			p.wait(`performance.getEntriesByType('resource').some((e) => e.name.includes('/body/') && e.responseEnd > 0)`, "true")
+			p.past(0)
 			p.want(value, was)
 			p.js(closeHelp)
 			p.wait(value+`.includes('\n> ')`, "true")
@@ -772,7 +767,7 @@ func TestComposeBrowser(t *testing.T) {
 		late()
 		slowBody.Store(false)
 		p.want(`document.activeElement.name + field('body').selectionStart`, "body0")
-		time.Sleep(400 * time.Millisecond)
+		p.past(autosave)
 		p.want(`localStorage.length`, "0")
 	})
 }
@@ -865,6 +860,36 @@ func (p *composeBrowser) wait(js, want string) {
 	p.t.Fatalf("%s: %q (%v), want %q", js, got, err, want)
 }
 
+// autosave is how long after an edit compose.js saves the draft (saveSoon).
+const autosave = 300 * time.Millisecond
+
+// past returns once the page is past whatever it was about to do, so that a
+// check that nothing happened can look (shellPhone.past): what hold kept
+// from it has been read, any timer it had due within d has fired, and two
+// frames have been drawn, each with the tasks behind it.
+func (p *composeBrowser) past(d time.Duration) {
+	p.t.Helper()
+	js := fmt.Sprintf(`(async () => {
+	const task = (ms) => new Promise((r) => setTimeout(r, ms));
+	await Promise.all(window.reads || []);
+	await task(%d);
+	for (let i = 0; i < 2; i++) { await new Promise((r) => requestAnimationFrame(r)); await task(0); }
+})()`, d.Milliseconds())
+	if _, err := p.d.do("eval", map[string]any{"js": js}); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// until waits for what the server's side of a check says.
+func (p *composeBrowser) until(what string, ok func() bool) {
+	p.t.Helper()
+	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(25 * time.Millisecond) {
+		if time.Now().After(end) {
+			p.t.Fatalf("never: %s", what)
+		}
+	}
+}
+
 func (p *composeBrowser) open(path string) {
 	p.t.Helper()
 	p.js(`window.leaving = true`)
@@ -876,6 +901,8 @@ func (p *composeBrowser) open(path string) {
 		path = "/"
 	}
 	p.arrived(path)
+	// went counts the times the page asks to leave, as it asks.
+	p.js(`window.went = 0; navigation.addEventListener('navigate', () => { window.went++ })`)
 }
 
 func (p *composeBrowser) arrived(path string) {

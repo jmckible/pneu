@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/testmail"
@@ -80,8 +79,8 @@ func TestTubeKeysBrowser(t *testing.T) {
 			if key == "2" || key == "3" {
 				p.want(`!!document.querySelector('#tube a[data-station="`+key+`"]')`, "false")
 				p.key(key, false, false)
-				time.Sleep(300 * time.Millisecond) // long enough to have left
-				p.want(`(!!window.here) + location.pathname + location.search`, "true"+path)
+				p.past(0)
+				p.want(`(!!window.here) + ' ' + window.went + ' ' + location.pathname + location.search`, "true 0 "+path)
 				continue
 			}
 			p.key(key, false, false)
