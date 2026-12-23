@@ -1602,7 +1602,9 @@ and `scripts/screenshot` at 1400x900 and 700x900 gives the same pixels
 before and after. No route, policy, CSP or server rule changed; the one
 Go addition is `Page.Here`, the view the bar names.
 
-- **The bar** (`#bar`, topmost): on a list, the view's station icon and
+- **The bar** (`#bar`, topmost; a list's went on 2026-12-22 for the
+  shell's navigation row, floating controls and pull,
+  docs/phone-local.md "As built: the online lists' top"): on a list, the view's station icon and
   name, which opens the views; on a thread, Back. Then the sync line
   (what the tube's foot says on the desk: Checking…, stale, a failing
   account; nothing while fresh; a tap opens the sync details), Search
@@ -1681,7 +1683,9 @@ The band behind the status bar is opaque, the bar's own background,
 rather than letting the list scroll under it. Under iOS 26's glass the
 status bar blurs and distorts whatever is beneath it, and text scrolled
 there is unreadable; an opaque band costs nothing, since the bar is there
-anyway, and the clock always sits on one colour. The bar is sticky, so
+anyway, and the clock always sits on one colour. (A list's bar has been
+the shell's navigation row since 2026-12-22, the band a box of its own
+over it.) The bar is sticky, so
 scrolled content passes under the bar and its band, never under the
 glass alone.
 
@@ -1727,7 +1731,8 @@ The online pages had no such strip, and the owner's iPhone showed the
 blur on Later (2026-12-22), whose sticky, opaque `#bar` ought to have
 been an edge by the rules above; why it wasn't isn't known. They carry
 `#edge` too (base.html, app.css), in the ground each page has: `--bg`,
-or `--group` on a thread. The iPhone hasn't judged them yet.
+or `--group` on a thread. The owner's iPhone showed the blur gone there
+too (2026-12-22).
 
 None of this is seen in Chromium or WebKitGTK: neither draws iOS's status
 bar or its glass. Chromium's inset emulation

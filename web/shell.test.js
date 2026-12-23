@@ -3316,6 +3316,7 @@ test('a URL set as a property, or an attribute the list doesn\'t name, fails the
 // ---- the row's actions (shell-act.js, docs/phone-local.md "As built: 3a") ---------
 
 const A = require('./static/shell-act.js');
+const touchJS = require('./static/touch.js');
 const T_DINNER = '/t/personal/0000000000000a1b';
 const tagBody = (o) => answer(o.status || (o.ok ? 200 : 500), 'application/json', JSON.stringify(Object.assign({}, o, { status: undefined })));
 
@@ -5529,7 +5530,7 @@ test('the pick looks again at whether the row may act', () => {
   const status = { setAttribute() {}, replaceChildren(msg) { words = msg.textContent; } };
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
-  globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: {
+  globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: { ...touchJS, pulling: () => ({ end() {}, far: () => 0, popped: () => false }),
     hold(_, sel, f) { hold = f; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
@@ -8034,14 +8035,14 @@ test('no gesture is taken on an erased shell, nor on a page not in sight', async
 test('a pull is one finger that came down with the page at its top and at rest, and crosses once', () => {
   const T0 = 1e6;
   const down = (n, y, rest, free = true) => {
-    const p = new A.Pull();
+    const p = new touchJS.Pull();
     p.scroll(0, T0 - rest);
     p.down(n, y, T0, free);
     return p;
   };
   for (const [name, p, crosses] of [
     ['at the top, at rest', down(1, 0, 100), true],
-    ['never scrolled', (() => { const q = new A.Pull(); q.down(1, 0, T0, true); return q; })(), true],
+    ['never scrolled', (() => { const q = new touchJS.Pull(); q.down(1, 0, T0, true); return q; })(), true],
     ['a moment after a scroll', down(1, 0, 99), false],
     ['below the top', down(1, 1, 5000), false],
     ['on a bounce', down(1, -20, 5000), false],

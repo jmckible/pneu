@@ -665,7 +665,7 @@ exported top (`parsePending`, `answer`, `terminal`, `refusal`,
 `splitAddress`, `Settler`) and the card's wiring
 in `init`. app.js calls `Pneu.compose.settleAll` from resume.js's
 `hello`, with `flash` for a toast on a list or a thread, opens the card
-through `Pneu.compose.openCard`, draws the list's `#write` and the
+through `Pneu.compose.openCard`, draws the list's `#to-compose` and the
 strip's Reply, whose sheet is `touch.sheet` with `replyItems`. The
 shell's `#to-compose` is shell.js's `write()`, a `go` to `/compose`.
 The icons (attach, compose, reply, reply-all, send) joined the one set,

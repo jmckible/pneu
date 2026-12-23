@@ -115,13 +115,19 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   hidden it closes any stream, opens one, and refreshes or syncs nothing
   before that stream's hello, and a refresh armed while it was hidden
   waits for that hello too. Its controls are touch, not keys (`touch.js`,
-  the bar, the views and search sheets, a held row's sheet, the thread's
-  strip; docs/phone.md "As built: step 3c"): every phone-only rule is
+  the floating controls, the views and search sheets, a pull, a held
+  row's sheet, the thread's strip; docs/phone.md "As built: step 3c"): every phone-only rule is
   under `{{if .Phone}}` and `body[data-phone]`, and each control calls
-  the function its key calls, so it sends what the key sends. The
-  capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
-  Inbox, Later and Noise alone, and only with attention on; its menu
-  half is the bar's views opener, and Later's count in it and in the
+  the function its key calls, so it sends what the key sends. A list's
+  top is the shell's (`#nav`, `#head`), from the same CSS
+  (`phone-sheets.css`); `#bar` is a thread's alone. A pull is a list's one
+  way to sync by touch (app.js `startPull`, over touch.js `pulling`, which
+  the shell's stands on too), and holds the list as a finger does
+  (`touchHolds`; docs/phone-local.md "As built: the online lists' top").
+  The capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
+  every list; its second half is Later on Inbox, only with attention on,
+  and Inbox on every other view; its menu half is the views opener
+  (`openViews`), and Later's count in it and in the
   views sheet is the tube's, set by app.js `setLater` from hello and
   `status` and by nothing else. The
   strip's four (More, Archive, Trash, Reply) keep their order on every

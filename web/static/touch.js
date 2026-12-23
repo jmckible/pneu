@@ -15,9 +15,11 @@
 // "Swipe (3c)"): the same press, which is a tap, a hold, a swipe or
 // nothing, decided once. A list that gives hold no swipe has none.
 //
-// The pure half (Press, rowActions, threadMore, usual, levelIcon,
-// doneText, laterWords)
-// runs under node (web/touch.test.js); app.js wires the rest to the
+// The lists' one way to sync is a pull (Pull, pulling), the online pages'
+// and the local inbox's.
+//
+// The pure half (Press, Pull, rowActions, threadMore, usual, levelIcon,
+// doneText, laterWords) runs under node (web/touch.test.js); app.js wires the rest to the
 // page, as it does attn.js's chooser.
 //
 // The strip's buttons and the sheets' items show icons cloned from the
@@ -515,11 +517,76 @@
     return { cap: c.n > LATER_CAP ? LATER_CAP + '+' : full, full: full, label: 'Later, ' + full + (c.n === 1 && !c.more ? ' thread' : ' threads') };
   }
 
+  // ---- the pull (docs/phone-local.md "Pull (3c)") -------------------------
+
+  // A pull: how far past its top the page is for a Sync, how long after
+  // its last scroll it is at rest, and the most it has to come back in
+  // once the finger is up.
+  var PULL_PX = 72, REST_MS = 100, BOUNCE_MS = 1000;
+  // One retrace of the mark while a Sync is out, and how long its end
+  // shows (phone-sheets.css mark-retrace and mark-fade).
+  var LOOP_MS = 1500, ENDING_MS = 800;
+  // How far the page has scrolled when the small title takes over.
+  var TITLE_PX = 40;
+
+  // whole is when a retrace begun at at is next whole, one cycle at least.
+  function whole(at, now) { return at + Math.max(1, Math.ceil((now - at) / LOOP_MS)) * LOOP_MS; }
+
+  // pastTitle: the large title has scrolled away, the page at y, page tall on
+  // a screen screen tall. Only what the page can scroll counts: WebKit's
+  // bounce takes scrollY past the end, and on a page shorter than the
+  // screen that would show the small title over the large one until the
+  // page settles.
+  function pastTitle(y, page, screen) { return Math.min(y, page - screen) > TITLE_PX; }
+
+  // Pull is the finger that pulls the page down past its top, where the
+  // engine lets it (WebKit: scrollY is then negative; an engine that never
+  // says so has no pull): one that came down alone, with the page at its
+  // top and at rest, so not one laid on a bounce. far is how far past it
+  // has the page, until the page is back; back, that it is on its way
+  // there with the finger up. Times are ms, distances px.
+  function Pull() {
+    this.on = false;
+    this.back = false;
+    this.far = 0;
+    this.crossed = false;
+    this.moved = -Infinity; // when the page last scrolled
+  }
+  // down is a touch that starts, n fingers down with it, the page at y;
+  // free, that a pull may begin.
+  Pull.prototype.down = function (n, y, at, free) {
+    this.end();
+    this.on = free && n === 1 && y === 0 && at - this.moved >= REST_MS;
+  };
+  // scroll is the page come to y, look the page found there: true once in
+  // a gesture, as it crosses PULL_PX.
+  Pull.prototype.scroll = function (y, at) {
+    this.moved = at;
+    return this.look(y);
+  };
+  Pull.prototype.look = function (y) {
+    if (!this.on && !this.back) return false;
+    this.far = Math.max(0, -y);
+    if (this.far === 0) this.back = false;
+    if (!this.on || this.crossed || this.far < PULL_PX) return false;
+    this.crossed = true;
+    return true;
+  };
+  Pull.prototype.up = function () {
+    this.back = this.on && this.far > 0;
+    this.on = false;
+  };
+  Pull.prototype.end = function () {
+    this.on = this.back = this.crossed = false;
+    this.far = 0;
+  };
+
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords,
+    Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = T;
@@ -802,6 +869,71 @@
     });
   }
 
+  // pulling watches the page for a pull (Pull) and draws a mark with it:
+  // o.mark() is the one, whose walls are drawn along the stroke from the
+  // stem's foot by the distance (base.html mark-traced: their pathLength
+  // is 1, so an offset of 1 is none of the mark and 0 all of it), whole
+  // where the pull is a Sync (o.sync). Nothing here stops or makes a
+  // scroll. o.may(crossed) says whether one may begin or go on; o.unfade()
+  // ends a mark's fade for a pull that draws under it, and says whether it
+  // did; o.popped, popped() or that fade has changed; o.ended, the page is
+  // let go. Once the finger is up it has the page (far) until that is back.
+  function pulling(o) {
+    var pull = new Pull(), drew = null, lacks = 100, popped = false, bounce = 0;
+    function dash(el, now) {
+      el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);
+    }
+    function draw() {
+      var at = o.mark();
+      var now = 100 - Math.round(Math.min(1, pull.far / PULL_PX) * 100);
+      if (at !== drew) {
+        if (drew && lacks !== 100) dash(drew, 100);
+        drew = at;
+        lacks = 100;
+      }
+      if (now !== lacks) {
+        lacks = now;
+        dash(at, now);
+      }
+      var unfaded = pull.far > 0 && o.unfade();
+      if (unfaded || pull.crossed !== popped) {
+        popped = pull.crossed;
+        o.popped();
+      }
+    }
+    function end() {
+      pull.end();
+      draw();
+      o.ended();
+    }
+    // pulled looks at the page, by look: whether the pull has crossed.
+    function pulled(look) {
+      var back = pull.back;
+      if ((pull.on || back) && !o.may(pull.crossed)) end();
+      if (look()) o.sync();
+      if (back && !pull.back) end();
+      else draw();
+    }
+    var watched = { capture: true, passive: true };
+    root.addEventListener('touchstart', function (e) {
+      clearTimeout(bounce);
+      pull.end(); // and with it that the one before had crossed
+      pull.down(e.touches.length, root.scrollY, Date.now(), o.may(false));
+      draw();
+    }, watched);
+    root.addEventListener('scroll', function () {
+      pulled(function () { return pull.scroll(root.scrollY, Date.now()); });
+    }, watched);
+    // The last of the way can come with no scroll before the lift.
+    root.addEventListener('touchend', function () {
+      pulled(function () { return pull.look(root.scrollY); });
+      pull.up();
+      if (pull.back) bounce = setTimeout(end, BOUNCE_MS);
+    }, watched);
+    root.addEventListener('touchcancel', end, watched);
+    return { end: end, far: function () { return pull.far; }, popped: function () { return popped; } };
+  }
+
   // SETTLE_MS is how long a sheet takes to spring back or to leave:
   // phone-sheets.css's transition, whose end is waited for no longer.
   var SETTLE_MS = 250;
@@ -956,6 +1088,7 @@
   T.icon = icon;
   T.setIcon = setIcon;
   T.hold = hold;
+  T.pulling = pulling;
   T.armed = armed;
   T.sheet = sheet;
   T.active = function () { return !!open; };

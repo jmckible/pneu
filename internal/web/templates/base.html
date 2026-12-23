@@ -34,7 +34,7 @@
 {{end}}<script src="{{static "app.js"}}" defer></script>
 </head>
 <body data-origin="{{.Origin}}" data-epoch="{{.Label.Epoch}}" data-gen="{{.Label.Gen}}"{{if .Phone}} data-worker="/phone/push/worker.js" data-worker-scope="/phone/push/" data-phone{{end}}>
-{{if .Phone}}<div id="edge" aria-hidden="true"></div>{{end}}{{if and .Phone (not .Compose)}}{{template "phone-bar" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
+{{if .Phone}}<div id="edge" aria-hidden="true"></div>{{end}}{{if and .Phone (not .Compose)}}{{template "phone-bar" .}}{{end}}{{if and .Phone .View}}{{template "phone-head" .}}{{end}}<div id="accounts" {{.Accounts}} aria-live="polite"></div>
 <nav id="tube" aria-label="Views">
 <button id="mark" type="button" aria-label="pneu"><svg class="mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg></button>
 <div class="line"><span class="main">
@@ -44,7 +44,7 @@
 <div class="foot"><button id="sync" type="button" title="Sync details" aria-haspopup="dialog" hidden{{if .SyncEvery}} data-every="{{.SyncEvery}}"{{end}}><span class="sico" aria-hidden="true"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" pathLength="1"/><path d="M4.6 7.2 6.3 8.8 9.5 5.4" pathLength="1"/></svg></span><span class="text"></span><span class="nudge"></span></button></div>
 <span id="sync-live" class="sr-only" role="status" aria-live="polite"></span>
 </nav>
-<div id="panes">{{block "content" .}}{{end}}</div>
+<div id="panes">{{block "content" .}}{{end}}</div>{{if and .Phone .View}}</div>{{end}}
 <footer id="keybar">
 <p class="keys" data-for="list"><span class="h" data-learn="j k"><kbd>j/k</kbd>move</span><span class="h" data-learn="Enter o"><kbd>⏎</kbd>open</span><span class="h" data-learn="a"><kbd>a</kbd>archive</span><span class="h" data-learn="t #"><kbd>t</kbd>trash</span><span class="h" data-learn="s"><kbd>s</kbd>star</span><span class="h" data-ctx="m" data-learn="m" hidden><kbd>m</kbd>attention</span><span class="h" data-learn="w c"><kbd>w</kbd>write</span><span class="h" data-learn="/"><kbd>/</kbd>search</span><span class="h"><kbd>?</kbd>all keys</span></p>
 <p class="keys" data-for="thread"><span class="h" data-learn="j k"><kbd>j/k</kbd>scroll</span><span class="h" data-learn="n p"><kbd>n/p</kbd>message</span><span class="h" data-learn="a"><kbd>a</kbd>archive</span><span class="h" data-learn="t #"><kbd>t</kbd>trash</span><span class="h" data-learn="r"><kbd>r</kbd>reply all</span><span class="h" data-learn="v"><kbd>v</kbd>gmail</span><span class="h" data-ctx="o" data-learn="o" hidden><kbd>o</kbd>link</span><span class="h" data-ctx="f" data-learn="f" hidden><kbd>f</kbd>files</span><span class="h" data-ctx="X" data-learn="X" hidden><kbd>X</kbd>unsubscribe</span><span class="h" data-ctx="m" data-learn="m" hidden><kbd>m</kbd>attention</span><span class="h"><kbd>?</kbd>all keys</span></p>
@@ -54,21 +54,25 @@
 {{if .Phone}}{{template "phone-sheets" .}}{{end}}</body>
 </html>
 {{end}}
-{{/* The phone's bar (docs/phone.md "As built: step 3c"): on a list, the
-   view it shows, which opens the views; on a thread, the way back. Then
-   the sync line, search and sync. The tube and the key bar aren't shown
-   on the phone (app.css). */}}
-{{define "phone-bar"}}<header id="bar">
-{{- if .View}}<button class="views" type="button" aria-haspopup="dialog" aria-controls="views">{{with .Here}}<svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{if eq .View "search"}}{{template "search-ico"}}{{else}}{{template "station-ico" .View}}{{end}}</svg><span class="nm">{{.Name}}</span>{{end}}<span class="sr-only">, views</span></button>
-{{- else}}<a class="back" href="/"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><path d="M8.8 2.5 4.3 7l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="sr-only">Back</span></a>{{end}}
-<button class="line" type="button" aria-label="Sync details"></button>
-<button class="find" type="button" aria-haspopup="dialog" aria-controls="find" aria-label="Search"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "search-ico"}}</svg></button>
-<button class="resync" type="button" aria-label="Sync now"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "sync-ico"}}</svg></button>
-</header>
+{{/* The phone's bar: on a thread, the way back (docs/phone.md "As built:
+   step 3c"); on a list, the navigation row the local inbox's shell has
+   (phone-nav-mark is both's): the small title, shown once the large one
+   has scrolled away, and the mark a pull draws, never pressable. The tube
+   and the key bar aren't shown on the phone (app.css). */}}
+{{define "phone-bar"}}
+{{- if .View}}<div id="nav" aria-hidden="true"><p id="mini"><span class="nm">{{.Here.Name}}</span></p>{{template "phone-nav-mark"}}</div>
+{{- else}}<header id="bar"><a class="back" href="/"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><path d="M8.8 2.5 4.3 7l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="sr-only">Back</span></a></header>{{end}}
+{{end}}
+{{define "phone-nav-mark"}}<div id="nav-mark"><svg class="mark" viewBox="0 0 15 15">{{template "mark-traced"}}</svg></div>{{end}}
+{{/* A list's page under that row, which base.html closes after #panes: the
+   large title, a search's query, and the sync line (app.js renderLine),
+   all scrolling with the rows. They are outside main.list, which app.js
+   replaces. */}}
+{{define "phone-head"}}<div id="page"><div id="head"><h1>{{if eq .View "search"}}Search{{else}}{{.Here.Name}}{{end}}</h1>{{if .Searching}}<p class="query">{{.Query}}</p>{{end}}<button class="line" type="button" aria-label="Sync details"></button></div>
 {{end}}
 {{/* The phone's dialogs: the views (the tube's stations, by touch, and
    below them Notifications), the search field, notifications (notify.js
-   fills in its state and its one button), on a list the compose button
+   fills in its state and its one button), on a list the floating controls
    and on a thread the action strip (docs/phone-compose.md, section 9);
    compose's card has neither. app.js opens them. */}}
 {{/* The stations as the views sheet lists them, and the search sheet: the
@@ -81,11 +85,12 @@
 {{- range .MainLine}}{{if and $.Attention (eq .View "starred")}}<hr>{{end}}{{template "phone-station" .}}{{end}}<hr>{{range .Bins}}{{template "phone-station" .}}{{end -}}
 </nav>{{end}}
 {{define "phone-find"}}<dialog id="find" class="sheet top" aria-label="Search mail"><form class="box" action="/search" method="get" role="search"><input type="search" name="q" value="{{.Query}}" placeholder="Search mail" aria-label="Search mail" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"><button class="item cancel" type="button">Cancel</button></form></dialog>{{end}}
-{{define "sync-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7a5 5 0 0 1-8.9 3.1"/><path d="M2 7a5 5 0 0 1 8.9-3.1"/><path d="M11.2 1.2v2.9H8.3"/><path d="M2.8 12.8V9.9h2.9"/></g>{{end}}
 {{define "phone-sheets"}}<dialog id="views" class="sheet" aria-label="Views"><div class="box">{{template "phone-stations" .}}<hr><button class="item station notify-open" type="button" aria-haspopup="dialog" aria-controls="notify"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 10V6.4a3.6 3.6 0 0 1 7.2 0V10l1.2 1.4H2.2z"/><path d="M5.8 12.9h2.4"/></g></svg><span class="nm">Notifications</span><span class="nstate"></span></button><button class="item cancel" type="button">Close</button></div></dialog>
 <dialog id="notify" class="sheet" aria-label="Notifications"><div class="box"><p class="title">Notifications</p><p class="ntext" role="status"></p><p class="ncmd" hidden><code></code></p><button class="item nact" type="button" hidden></button><button class="item cancel" type="button">Close</button></div></dialog>
 {{template "phone-find" .}}
-{{if .View}}{{if and .Attention (or (eq .View "inbox") (eq .View "later") (eq .View "noise"))}}{{template "phone-piles" .}}{{end}}<button id="write" type="button" aria-label="New message">{{template "phone-ico" "compose"}}</button>
+{{if .View}}<div id="controls">
+{{template "phone-controls" .}}
+</div>
 {{else if not .Compose}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="reply" aria-label="Reply" aria-haspopup="dialog"></button></nav>
 {{end}}{{template "phone-icons"}}{{end}}
 {{/* The phone's one icon set (docs/inbox.md "As built: 3"): touch.js
@@ -97,13 +102,18 @@
 {{- template "phone-ico" "archive"}}{{template "phone-ico" "trash"}}{{template "phone-ico" "starred"}}{{template "phone-ico" "unread"}}{{template "phone-ico" "read"}}{{template "phone-ico" "spam"}}{{template "phone-ico" "more"}}
 {{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}
 {{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "send"}}{{end}}
-{{/* The capsule at the bottom left of Inbox, Later and Noise (docs/inbox.md,
-   6 "The phone"): the views, then on Inbox Later with its count, 999+ past
-   999, and on Later and Noise the way home (app.js sets homeURL). The
-   shell's is Inbox's with no count: shell.js writes it from the snapshot,
-   and app.js writes the online pages' again from each status. */}}
+{{/* The floating controls of every list, the online pages' and the
+   shell's: the capsule at the bottom left, search, and compose at the
+   bottom right (docs/phone-compose.md, section 9). */}}
+{{define "phone-controls"}}{{template "phone-piles" .}}<button type="button" id="to-find" aria-label="Search" aria-haspopup="dialog" aria-controls="find"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "search-ico"}}</svg><span class="word">Search</span></button>
+<button type="button" id="to-compose" aria-label="New message"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "compose"}}</svg></button>{{end}}
+{{/* The capsule (docs/inbox.md, 6 "The phone"): the views, then on Inbox
+   Later with its count, 999+ past 999, while attention is on, and on
+   every other view the way home (app.js sets homeURL). The shell's is
+   Inbox's with no count: shell.js writes it from the snapshot, and app.js
+   writes the online pages' again from each status. */}}
 {{define "phone-piles"}}<div id="piles"><button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "menu"}}</svg></button>
-{{- if eq .View "inbox"}}<a id="to-later" href="/later"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "later"}}</svg><span id="later-n" aria-hidden="true">{{if gt .LaterThreads 999}}999+{{else if or .LaterThreads .LaterMore}}{{.LaterThreads}}{{if .LaterMore}}+{{end}}{{end}}</span><span id="later-say" class="sr-only">Later{{if or .LaterThreads .LaterMore}}, {{.LaterThreads}}{{if .LaterMore}}+{{end}} {{if and (eq .LaterThreads 1) (not .LaterMore)}}thread{{else}}threads{{end}}{{end}}</span></a>
+{{- if eq .View "inbox"}}{{if .Attention}}<a id="to-later" href="/later"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "later"}}</svg><span id="later-n" aria-hidden="true">{{if gt .LaterThreads 999}}999+{{else if or .LaterThreads .LaterMore}}{{.LaterThreads}}{{if .LaterMore}}+{{end}}{{end}}</span><span id="later-say" class="sr-only">Later{{if or .LaterThreads .LaterMore}}, {{.LaterThreads}}{{if .LaterMore}}+{{end}} {{if and (eq .LaterThreads 1) (not .LaterMore)}}thread{{else}}threads{{end}}{{end}}</span></a>{{end}}
 {{- else}}<a id="to-home" href="/"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "inbox"}}</svg><span class="sr-only">Inbox</span></a>{{end -}}
 </div>
 {{end}}
@@ -152,7 +162,7 @@
 {{end}}{{end}}
 {{/* pneu's mark, the drawn cut (brand/mark.svg): stroked in currentColor. */}}
 {{define "mark"}}<g fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><path d="M1.5 15V6.5L1.507 5.850L1.529 5.393L1.564 4.991L1.614 4.623L1.678 4.279L1.757 3.956L1.849 3.650L1.955 3.361L2.076 3.087L2.210 2.827L2.358 2.581L2.519 2.349L2.694 2.131L2.883 1.926L3.085 1.734L3.300 1.556L3.529 1.392L3.772 1.241L4.029 1.104L4.300 0.981L4.586 0.871L4.887 0.776L5.207 0.694L5.545 0.627L5.908 0.574L6.302 0.535L6.743 0.511L7.298 0.500L8.038 0.504L8.513 0.523L8.924 0.555L9.299 0.602L9.648 0.663L9.975 0.738L10.284 0.828L10.577 0.931L10.854 1.048L11.117 1.179L11.366 1.324L11.601 1.483L11.823 1.655L12.031 1.840L12.225 2.039L12.406 2.252L12.573 2.478L12.727 2.718L12.867 2.971L12.994 3.239L13.106 3.522L13.205 3.820L13.289 4.135L13.359 4.469L13.416 4.826L13.458 5.212L13.485 5.641L13.499 6.156L13.498 6.918L13.483 7.416L13.453 7.838L13.409 8.220L13.351 8.573L13.279 8.905L13.193 9.218L13.093 9.514L12.979 9.795L12.851 10.061L12.709 10.313L12.553 10.551L12.384 10.775L12.202 10.986L12.005 11.184L11.796 11.368L11.573 11.538L11.336 11.695L11.085 11.838L10.821 11.967L10.541 12.083L10.247 12.184L9.935 12.272L9.605 12.345L9.254 12.405L8.875 12.450L8.458 12.480L7.970 12.497L7.214 12.499L6.684 12.487L6.250 12.461L5.861 12.420L5.502 12.365L5.166 12.296L4.849 12.213L4.549 12.116L4.265 12.005L3.996 11.880L3.741 11.741L3.500 11.588V15"/><path d="M11.500 6.500L11.491 7.065L11.462 7.460L11.415 7.806L11.349 8.121L11.264 8.411L11.160 8.679L11.038 8.928L10.898 9.158L10.740 9.370L10.564 9.564L10.370 9.740L10.158 9.898L9.928 10.038L9.679 10.160L9.411 10.264L9.121 10.349L8.806 10.415L8.460 10.462L8.065 10.491L7.500 10.500L6.935 10.491L6.540 10.462L6.194 10.415L5.879 10.349L5.589 10.264L5.321 10.160L5.072 10.038L4.842 9.898L4.630 9.740L4.436 9.564L4.260 9.370L4.102 9.158L3.962 8.928L3.840 8.679L3.736 8.411L3.651 8.121L3.585 7.806L3.538 7.460L3.509 7.065L3.500 6.500L3.509 5.935L3.538 5.540L3.585 5.194L3.651 4.879L3.736 4.589L3.840 4.321L3.962 4.072L4.102 3.842L4.260 3.630L4.436 3.436L4.630 3.260L4.842 3.102L5.072 2.962L5.321 2.840L5.589 2.736L5.879 2.651L6.194 2.585L6.540 2.538L6.935 2.509L7.500 2.500L8.065 2.509L8.460 2.538L8.806 2.585L9.121 2.651L9.411 2.736L9.679 2.840L9.928 2.962L10.158 3.102L10.370 3.260L10.564 3.436L10.740 3.630L10.898 3.842L11.038 4.072L11.160 4.321L11.264 4.589L11.349 4.879L11.415 5.194L11.462 5.540L11.491 5.935Z"/></g>{{end}}
-{{/* The same, each path's length 1, for a mark the shell draws along its
-   stroke (shell.css, shell-act.js drawPull): TestShellMarkTraced holds it
-   to "mark". */}}
+{{/* The same, each path's length 1, for a mark a pull draws along its
+   stroke (phone-sheets.css, touch.js pulling): TestShellMarkTraced holds
+   it to "mark". */}}
 {{define "mark-traced"}}<g fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><path pathLength="1" d="M1.5 15V6.5L1.507 5.850L1.529 5.393L1.564 4.991L1.614 4.623L1.678 4.279L1.757 3.956L1.849 3.650L1.955 3.361L2.076 3.087L2.210 2.827L2.358 2.581L2.519 2.349L2.694 2.131L2.883 1.926L3.085 1.734L3.300 1.556L3.529 1.392L3.772 1.241L4.029 1.104L4.300 0.981L4.586 0.871L4.887 0.776L5.207 0.694L5.545 0.627L5.908 0.574L6.302 0.535L6.743 0.511L7.298 0.500L8.038 0.504L8.513 0.523L8.924 0.555L9.299 0.602L9.648 0.663L9.975 0.738L10.284 0.828L10.577 0.931L10.854 1.048L11.117 1.179L11.366 1.324L11.601 1.483L11.823 1.655L12.031 1.840L12.225 2.039L12.406 2.252L12.573 2.478L12.727 2.718L12.867 2.971L12.994 3.239L13.106 3.522L13.205 3.820L13.289 4.135L13.359 4.469L13.416 4.826L13.458 5.212L13.485 5.641L13.499 6.156L13.498 6.918L13.483 7.416L13.453 7.838L13.409 8.220L13.351 8.573L13.279 8.905L13.193 9.218L13.093 9.514L12.979 9.795L12.851 10.061L12.709 10.313L12.553 10.551L12.384 10.775L12.202 10.986L12.005 11.184L11.796 11.368L11.573 11.538L11.336 11.695L11.085 11.838L10.821 11.967L10.541 12.083L10.247 12.184L9.935 12.272L9.605 12.345L9.254 12.405L8.875 12.450L8.458 12.480L7.970 12.497L7.214 12.499L6.684 12.487L6.250 12.461L5.861 12.420L5.502 12.365L5.166 12.296L4.849 12.213L4.549 12.116L4.265 12.005L3.996 11.880L3.741 11.741L3.500 11.588V15"/><path pathLength="1" d="M11.500 6.500L11.491 7.065L11.462 7.460L11.415 7.806L11.349 8.121L11.264 8.411L11.160 8.679L11.038 8.928L10.898 9.158L10.740 9.370L10.564 9.564L10.370 9.740L10.158 9.898L9.928 10.038L9.679 10.160L9.411 10.264L9.121 10.349L8.806 10.415L8.460 10.462L8.065 10.491L7.500 10.500L6.935 10.491L6.540 10.462L6.194 10.415L5.879 10.349L5.589 10.264L5.321 10.160L5.072 10.038L4.842 9.898L4.630 9.740L4.436 9.564L4.260 9.370L4.102 9.158L3.962 8.928L3.840 8.679L3.736 8.411L3.651 8.121L3.585 7.806L3.538 7.460L3.509 7.065L3.500 6.500L3.509 5.935L3.538 5.540L3.585 5.194L3.651 4.879L3.736 4.589L3.840 4.321L3.962 4.072L4.102 3.842L4.260 3.630L4.436 3.436L4.630 3.260L4.842 3.102L5.072 2.962L5.321 2.840L5.589 2.736L5.879 2.651L6.194 2.585L6.540 2.538L6.935 2.509L7.500 2.500L8.065 2.509L8.460 2.538L8.806 2.585L9.121 2.651L9.411 2.736L9.679 2.840L9.928 2.962L10.158 3.102L10.370 3.260L10.564 3.436L10.740 3.630L10.898 3.842L11.038 4.072L11.160 4.321L11.264 4.589L11.349 4.879L11.415 5.194L11.462 5.540L11.491 5.935Z"/></g>{{end}}

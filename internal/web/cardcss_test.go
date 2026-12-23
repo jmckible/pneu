@@ -82,7 +82,7 @@ func TestCardCSS(t *testing.T) {
 			continue
 		}
 		n++
-		if strings.Contains(r.sel, "main.card") || strings.Contains(r.sel, "#write") {
+		if strings.Contains(r.sel, "main.card") || strings.Contains(r.sel, "#to-compose") {
 			cards++
 			if !strings.HasPrefix(r.sel, "body[data-phone]") && !strings.HasPrefix(r.sel, ":root[data-phone]") {
 				t.Errorf("%q isn't the phone's", r.sel)
@@ -131,7 +131,7 @@ func TestCardCSS(t *testing.T) {
 				t.Errorf("%q %s: %q isn't a type token", r.sel, k, v)
 			}
 		}
-		if r.sel == "body[data-phone]:has(#write) #panes" && r.last("padding-bottom") == "calc(var(--float) + var(--write) + 16px)" {
+		if r.sel == "body[data-phone]:has(#controls) #panes" && r.last("padding-bottom") == "var(--under)" {
 			panes = true
 		}
 	}

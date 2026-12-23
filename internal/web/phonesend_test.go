@@ -893,7 +893,7 @@ func card(t *testing.T, target, body string) {
 			t.Errorf("%s: the card lacks %s", target, want)
 		}
 	}
-	for _, not := range []string{`id="bar"`, `id="strip"`, `id="write"`, `id="mini"`, `type="submit"`, `accept=`, `class="discard"`, `class="actions"`, `data-act=`} {
+	for _, not := range []string{`id="bar"`, `id="strip"`, `id="controls"`, `id="nav"`, `id="page"`, `type="submit"`, `accept=`, `class="discard"`, `class="actions"`, `data-act=`} {
 		if strings.Contains(body, not) {
 			t.Errorf("%s: the card has %s", target, not)
 		}

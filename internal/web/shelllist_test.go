@@ -207,12 +207,11 @@ func TestShellTextOnly(t *testing.T) {
 			"b.setAttribute('aria-label', 'Actions')",
 		},
 	}
-	// The two styles a script sets: where a swiped row's link is, by a
-	// number of px from the finger or a literal, and how much of the mark
-	// a pull has drawn, by a number of hundredths.
+	// The one style these scripts set: where a swiped row's link is, by a
+	// number of px from the finger or a literal. How much of the mark a
+	// pull has drawn is touch.js's, below.
 	moves := []string{"s.link.style.transform = '';", "swiped.link.style.transform = 'translateX(' + far + 'px)';",
-		"s.link.style.transform = 'translateX(-100%)';", "s.link.style.transform = 'translateX(0)';",
-		"el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);"}
+		"s.link.style.transform = 'translateX(-100%)';", "s.link.style.transform = 'translateX(0)';"}
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
 	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty",
@@ -274,9 +273,14 @@ func TestShellTextOnly(t *testing.T) {
 			t.Errorf("%s sets\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
+	// touch.js draws the mark by a number of hundredths, in one place.
+	raw, _ := webStatic("touch.js")
+	if strings.Count(string(raw), "strokeDashoffset") != 1 || !strings.Contains(string(raw), "el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);") {
+		t.Error("touch.js draws the mark another way")
+	}
 	// shell-act.js makes two spans and two buttons of its own, and its
 	// words go in as text.
-	raw, _ := webStatic("shell-act.js")
+	raw, _ = webStatic("shell-act.js")
 	src := string(raw)
 	if strings.Count(src, "createElement(") != 4 || strings.Count(src, "createElement('span')") != 2 || strings.Count(src, "createElement('button')") != 2 ||
 		strings.Count(src, ".textContent = ") != 2 {
@@ -669,8 +673,8 @@ func TestShellTransitions(t *testing.T) {
 	}
 	wantShell := map[string]string{":root": "none", ":root[data-phone] main": "page", ":root[data-phone] #nav": "bar", ":root[data-phone] #to-find": "strip",
 		":root[data-phone] #piles": "views", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast"}
-	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root[data-phone] #panes > main:only-of-type": "page", ":root[data-phone] #bar": "bar",
-		":root[data-phone] #strip": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #write": "compose", ":root[data-phone] #piles": "views"}
+	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root[data-phone] body:not(.split) #page,\n:root[data-phone] body:not(:has(#page)) #panes > main:only-of-type": "page",
+		":root[data-phone] :is(#bar, #nav)": "bar", ":root[data-phone] :is(#strip, #to-find)": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #piles": "views"}
 	if got := names("shell.css", shell); !maps.Equal(got, wantShell) {
 		t.Errorf("shell.css names %v, want %v", got, wantShell)
 	}
@@ -681,20 +685,28 @@ func TestShellTransitions(t *testing.T) {
 
 // TestShellControls: the floating controls' ground is the tokens' glass,
 // which phone-tokens.css makes solid under Reduce Transparency and
-// Increase Contrast, and nothing in shell.css overrides by force.
+// Increase Contrast, and nothing overrides by force. phone-sheets.css has
+// them for the shell and the online lists both; shell.css and app.css add
+// no ground.
 func TestShellControls(t *testing.T) {
-	b, err := webStatic("shell.css")
-	if err != nil {
-		t.Fatal(err)
+	read := func(name string) string {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
 	}
-	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
+	css := read("phone-sheets.css")
 	glass := "  background: var(--glass);\n  -webkit-backdrop-filter: var(--blur);\n  backdrop-filter: var(--blur);\n"
 	// The capsule (docs/inbox.md, 6) is one surface: its glass is the
 	// round buttons' rule, and its two halves have no ground of their own
 	// (background: none, in their one rule and nowhere else). No later
 	// rule touches a control's ground.
 	var grounds, sels []string
-	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|piles|to-views|to-later|to-find|to-compose)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+	for _, r := range regexp.MustCompile(`([^{}]*#(?:controls|piles|to-views|to-later|to-home|later-n|to-find|to-compose)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css+read("shell.css")+read("app.css"), -1) {
+		if strings.Contains(r[1], "::after") {
+			continue // the page fading out under them
+		}
 		sel, body := strings.TrimSpace(r[1]), r[2]
 		if sel == "body[data-phone] #piles > :is(button, a)" && strings.Count(body, "  background: none;\n") == 1 {
 			body = strings.Replace(body, "  background: none;\n", "", 1)
@@ -710,27 +722,7 @@ func TestShellControls(t *testing.T) {
 	if !slices.Equal(sels, []string{"body[data-phone] #controls > :is(#piles, button)"}) {
 		t.Errorf("the glass is on %q", sels)
 	}
-	// app.css's capsule is the same: its own glass, its halves none.
-	ab, err := webStatic("app.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(ab), "")
-	grounds, sels = nil, nil
-	for _, r := range regexp.MustCompile(`([^{}]*#(?:piles|to-views|to-later|to-home|later-n)\b[^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(app, -1) {
-		sel, body := strings.TrimSpace(r[1]), r[2]
-		if sel == "body[data-phone] #piles > :is(button, a)" && strings.Count(body, "  background: none;\n") == 1 {
-			body = strings.Replace(body, "  background: none;\n", "", 1)
-		}
-		if strings.Contains(body, "background") || strings.Contains(body, "backdrop-filter") || strings.Contains(body, "box-shadow") {
-			grounds = append(grounds, r[2])
-			sels = append(sels, sel)
-		}
-	}
-	if len(grounds) != 1 || !strings.Contains(grounds[0], glass) || !strings.Contains(grounds[0], "  box-shadow: var(--float-shadow);\n") || !slices.Equal(sels, []string{"body[data-phone] #piles"}) {
-		t.Errorf("app.css's capsule's ground is on %q: %q", sels, grounds)
-	}
-	// The row's question (shell.css's container query) is asked in
+	// The row's question (its container query) is asked in
 	// --control's own number: a query can't read a property.
 	if !strings.Contains(css, "--control: 48px;") || !strings.Contains(css, "@container controls (width < 48px) {") {
 		t.Error("the row's container query and --control disagree")

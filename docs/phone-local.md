@@ -2299,8 +2299,8 @@ geometry.
 - Reduce Motion, the holds, and the pinned style statements carry over
   from "As built: 3c": every rule keyed by `data-mark` or `data-pull` is
   under `prefers-reduced-motion: no-preference` (`fade` included). The
-  online pages share none of this markup or CSS: the shell's
-  `shell.html` and `shell.css` only.
+  online lists have the same row, from the same CSS, since 2026-12-22
+  ("As built: the online lists' top").
 
 Tests. `web/shell.test.js` has the row's mark drawn by a pull (the empty
 mark at rest), the retrace ending whole and fading, new mail among rows
@@ -2316,3 +2316,46 @@ under no finger, the small title shown only once scrolled with the mark
 where it was. Chromium does it at a 59px top inset as well (the driver's
 `screen` takes `top` now); WebKitGTK sets no insets. Neither engine draws
 iOS's glass: the owner's iPhone showed the top sharp.
+
+## As built: the online lists' top
+
+The owner, 2026-12-22 (docs/phone-native.md "Ruled"): the online lists
+take the shell's top, its floating controls and its pull. Their rows and a
+swipe on them are a later piece.
+
+- **What is shared.** `phone-sheets.css` has the navigation row, the large
+  title, the mark's motion and the floating controls, moved out of
+  `shell.css`. `base.html` has `phone-nav-mark` and `phone-controls`, which
+  `shell.html` uses too. `touch.js` has `Pull`, `pulling` (the listeners
+  and the drawing), `whole` and `pastTitle`, moved out of `shell-act.js`
+  and `shell.js`. What a pull may do, and what ends its mark, stay each
+  page's own.
+- **The markup.** On a list `phone-bar` is `#nav`, as the shell's, and
+  `#bar` is a thread's alone. `#page` wraps `#head` (the title, a search's
+  query, the sync line), `#accounts` and `#panes`, and is what a page
+  transition moves. `#head` is outside `main.list`, which a refresh
+  replaces.
+- **A search** is titled Search, its query under the title. Scrolled, the
+  small title is the query.
+- **The sync line** says what the bar's did, in the same words. It keeps
+  its place when empty, and a tap opens the sync details.
+- **The pull** calls `syncNow`, as `R` does, so a spaced sync is worded as
+  it was. The mark (app.js `startPull`) retraces until the asked syncs have
+  ended, then ends whole and fades. An empty list's own big mark is drawn
+  instead of the row's. No pull begins in the split, over an open dialog,
+  while Clear runs, or while a sync asked for is out.
+- **The holds.** `touchHolds` is true while the page is pulled down and
+  while the mark moves, for 10 seconds from the crossing at the most, so a
+  slow sync never keeps mail off the page.
+- **The capsule** is on every list: Later on Inbox while attention is on,
+  Inbox on every other view. With attention off, Inbox's is the views
+  alone.
+- **The split** (wider than any iPhone) keeps the row opaque with its small
+  title, has no large title and no pull.
+
+Tests. `web/phonepull.test.js` runs the pull, its holds and the small
+title's rule; `TestPhonePiles` each list's top and controls;
+`page-phone-sync` and `page-phone-top` in the hostile corpus a pull and
+the geometry in both engines. No engine here draws a bounce, so how the
+pull feels, and whether the row stays still under it, only the iPhone can
+say.

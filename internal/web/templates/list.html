@@ -22,7 +22,7 @@
 <p class="note unsorted">Mail before {{.}} isn't sorted here · <a href="/all">All</a> has it</p>
 {{- end}}
 {{- if .Empty}}
-<svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg>
+<svg class="empty-mark" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}{{if .Phone}}<g id="ink">{{template "mark-traced"}}</g>{{end}}</svg>
 {{- end}}
 </main>
 {{end}}

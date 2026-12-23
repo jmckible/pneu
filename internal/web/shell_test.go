@@ -360,8 +360,12 @@ func TestPhoneSheets(t *testing.T) {
 	for _, r := range sheets {
 		sel, again := strings.CutPrefix(r.sel, base)
 		if !again {
-			if !strings.HasPrefix(r.sel, "body[data-phone]") {
-				t.Errorf("%q isn't under body[data-phone]", r.sel)
+			// The lists' motion is keyed on the root too, which carries
+			// data-phone as the body does.
+			for _, one := range regexp.MustCompile(`, (?:html|body|:root)`).Split(r.sel, -1) {
+				if !strings.Contains(one, "[data-phone]") && !strings.HasPrefix(r.at, "@keyframes") {
+					t.Errorf("%q isn't under body[data-phone]", r.sel)
+				}
 			}
 			continue
 		}
@@ -547,13 +551,17 @@ func TestShellMarkTraced(t *testing.T) {
 // pull draws its mark by its distance alone, and nothing retraces, pops,
 // fades or draws itself.
 func TestShellMarkMotion(t *testing.T) {
-	b, err := webStatic("shell.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rules, err := cssRules(string(b))
-	if err != nil {
-		t.Fatal(err)
+	var rules []cssRule
+	for _, name := range []string{"phone-sheets.css", "shell.css"} {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		more, err := cssRules(string(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, more...)
 	}
 	const moving = "@media (prefers-reduced-motion: no-preference)"
 	keyed, animated := 0, 0

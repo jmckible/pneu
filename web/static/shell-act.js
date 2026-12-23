@@ -37,14 +37,10 @@ var pneuAct = (function () {
   var SYNC_MS = 60000;
   // How long a swiped row takes to go back, shell.css's transition.
   var BACK_MS = 200;
-  // A pull: how far past its top the page is for a Sync, how long after
-  // its last scroll it is at rest, and the most it has to come back in
-  // once the finger is up.
-  var PULL_PX = 72, REST_MS = 100, BOUNCE_MS = 1000;
-  // The mark's answer to a Sync: one retrace (shell.css mark-retrace),
-  // the most it waits for the list after the sync has ended, how long its
-  // end shows, and how long the line says there is no new mail.
-  var LOOP_MS = 1500, ANSWER_MS = 4000, ENDING_MS = 800, NONE_MS = 2000;
+  // The mark's answer to a Sync: the most it waits for the list after the
+  // sync has ended, and how long the line says there is no new mail. Its
+  // retrace and its end are touch.js's (LOOP_MS, ENDING_MS).
+  var ANSWER_MS = 4000, NONE_MS = 2000;
 
   var CHANGED = 'The list changed: nothing done';
   var ERASED = "This phone's copy was erased: reopen pneu to act on mail.";
@@ -99,48 +95,6 @@ var pneuAct = (function () {
     }
     return now - v.at < SAID_MS ? { text: v.text, kind: kind, undo: null, ms: 0 } : null;
   }
-
-  // Pull is the finger that pulls the page down past its top, where the
-  // engine lets it (WebKit: scrollY is then negative; an engine that never
-  // says so has no pull): one that came down alone, with the page at its
-  // top and at rest, so not one laid on a bounce. far is how far past it
-  // has the page, until the page is back; back, that it is on its way
-  // there with the finger up. Times are ms, distances px.
-  function Pull() {
-    this.on = false;
-    this.back = false;
-    this.far = 0;
-    this.crossed = false;
-    this.moved = -Infinity; // when the page last scrolled
-  }
-  // down is a touch that starts, n fingers down with it, the page at y;
-  // free, that a pull may begin.
-  Pull.prototype.down = function (n, y, at, free) {
-    this.end();
-    this.on = free && n === 1 && y === 0 && at - this.moved >= REST_MS;
-  };
-  // scroll is the page come to y, look the page found there: true once in
-  // a gesture, as it crosses PULL_PX.
-  Pull.prototype.scroll = function (y, at) {
-    this.moved = at;
-    return this.look(y);
-  };
-  Pull.prototype.look = function (y) {
-    if (!this.on && !this.back) return false;
-    this.far = Math.max(0, -y);
-    if (this.far === 0) this.back = false;
-    if (!this.on || this.crossed || this.far < PULL_PX) return false;
-    this.crossed = true;
-    return true;
-  };
-  Pull.prototype.up = function () {
-    this.back = this.on && this.far > 0;
-    this.on = false;
-  };
-  Pull.prototype.end = function () {
-    this.on = this.back = this.crossed = false;
-    this.far = 0;
-  };
 
   function encoded(ids) { return ids.map(encodeURIComponent).join(' '); }
 
@@ -552,74 +506,26 @@ var pneuAct = (function () {
 
     // ---- the pull --------------------------------------------------------------------
 
-    // A pull draws pneu's mark as the page goes: the navigation row's,
-    // or with no rows the empty list's own, whose ink traces over its
-    // faint copy. Its walls are drawn along the stroke from the stem's
-    // foot by the distance (their pathLength is 1, so an offset of 1 is
-    // none of the mark and 0 all of it), whole where the pull is a Sync,
-    // which pops it (data-pull, shell.js say). Nothing here stops or makes
-    // a scroll. Once the finger is up it holds the page until it is back.
-    // It begins and goes on only while a Sync would be taken (its own is
-    // out once it has crossed) and nothing covers the list (pulls).
-    var pull = new Pull(), drew = null, lacks = 100, popped = false, bounce = 0;
-    function dash(el, now) {
-      el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);
-    }
-    function drawPull() {
-      var at = page.rows().length > 0 ? page.els.navMark.children[0] : page.els.ink;
-      var now = 100 - Math.round(Math.min(1, pull.far / PULL_PX) * 100);
-      if (at !== drew) {
-        if (drew && lacks !== 100) dash(drew, 100);
-        drew = at;
-        lacks = 100;
-      }
-      if (now !== lacks) {
-        lacks = now;
-        dash(at, now);
-      }
+    // The pull is touch.js's (pulling), as the online lists'. It draws the
+    // navigation row's mark, or with no rows the empty list's own ink, and
+    // begins and goes on only while a Sync would be taken (its own is out
+    // once it has crossed) and nothing covers the list.
+    var pull = touch.pulling({
+      mark: function () { return page.rows().length > 0 ? page.els.navMark.children[0] : page.els.ink; },
+      may: function (crossed) { return inSight() && !page.state().going && (!asking || crossed) && !swiped && !covered(); },
+      sync: function () { resync(); },
       // A pull on the row's mark as it fades draws at once, not under the
       // fade.
-      var fading = pull.far > 0 && ending === 'fade';
-      if (fading) {
+      unfade: function () {
+        if (ending !== 'fade') return false;
         clearTimeout(endTimer);
         ending = null;
-      }
-      if (fading || pull.crossed !== popped) {
-        popped = pull.crossed;
-        page.said();
-      }
-    }
-    function unpull() {
-      pull.end();
-      drawPull();
-      page.ease();
-    }
-    function pulls() { return inSight() && !page.state().going && (!asking || pull.crossed) && !swiped && !covered(); }
-    // pulled looks at the page, by look: whether the pull has crossed.
-    function pulled(look) {
-      var back = pull.back;
-      if ((pull.on || back) && !pulls()) unpull();
-      if (look()) resync();
-      if (back && !pull.back) unpull();
-      else drawPull();
-    }
-    var watched = { capture: true, passive: true };
-    window.addEventListener('touchstart', function (e) {
-      clearTimeout(bounce);
-      pull.end(); // and with it that the one before had crossed
-      pull.down(e.touches.length, window.scrollY, Date.now(), pulls());
-      drawPull();
-    }, watched);
-    window.addEventListener('scroll', function () {
-      pulled(function () { return pull.scroll(window.scrollY, Date.now()); });
-    }, watched);
-    // The last of the way can come with no scroll before the lift.
-    window.addEventListener('touchend', function () {
-      pulled(function () { return pull.look(window.scrollY); });
-      pull.up();
-      if (pull.back) bounce = setTimeout(unpull, BOUNCE_MS);
-    }, watched);
-    window.addEventListener('touchcancel', unpull, watched);
+        return true;
+      },
+      popped: page.said,
+      ended: page.ease,
+    });
+    function unpull() { pull.end(); }
 
     // ---- the floating controls ------------------------------------------------------
 
@@ -727,7 +633,7 @@ var pneuAct = (function () {
 
     // tide is a Sync's mark from its ask until its answer is drawn, null
     // when there is none: at, when it began, and with it the retrace (each
-    // LOOP_MS from then is the mark whole again); big, the list was empty,
+    // touch.LOOP_MS from then is the mark whole again); big, the list was empty,
     // so the empty mark is what moves; before, the threads drawn then;
     // fresh, a thread not among them has been drawn since; failed, the
     // sync was refused, had no answer, timed out, or a check-in after it
@@ -779,7 +685,7 @@ var pneuAct = (function () {
           later(tide.quiet + ANSWER_MS - now);
           return;
         }
-        tide.end = moving() ? tide.at + Math.max(1, Math.ceil((now - tide.at) / LOOP_MS)) * LOOP_MS : now;
+        tide.end = moving() ? touch.whole(tide.at, now) : now;
       }
       if (now < tide.end) {
         later(tide.end - now);
@@ -806,7 +712,7 @@ var pneuAct = (function () {
       endTimer = setTimeout(function () {
         ending = null;
         if (!dead) page.said();
-      }, ENDING_MS);
+      }, touch.ENDING_MS);
       if (!t.fresh && t.checked && !t.failed) {
         noneUntil = now + NONE_MS;
         noneTimer = setTimeout(function () { if (!dead) page.said(); }, NONE_MS);
@@ -913,7 +819,7 @@ var pneuAct = (function () {
 
     // covered: a sheet is over the list, whatever opened it.
     function covered() { return !!sheet || touch.active() || attn.active() || views.open || find.open; }
-    function holding() { return covered() || !!swiped || pull.far > 0; }
+    function holding() { return covered() || !!swiped || pull.far() > 0; }
 
     // stream is resume.js's, made once the page has been shown.
     var stream = null;
@@ -929,7 +835,7 @@ var pneuAct = (function () {
       // into a Sync, and none, the line is to say there is no new mail.
       look: function () {
         tend();
-        return { mark: tide ? (tide.big ? 'big' : 'loop') : ending, pull: popped, none: Date.now() < noneUntil };
+        return { mark: tide ? (tide.big ? 'big' : 'loop') : ending, pull: pull.popped(), none: Date.now() < noneUntil };
       },
       // checked: a check-in, the id'th begun (page.begun), has ended, how:
       // ok (the list drawn is the server's), held (what it brought waits
@@ -1034,7 +940,7 @@ var pneuAct = (function () {
     };
   }
 
-  return Object.freeze({ outcome: outcome, cannot: cannot, markOf: markOf, handed: handed, Pull: Pull, start: start,
+  return Object.freeze({ outcome: outcome, cannot: cannot, markOf: markOf, handed: handed, start: start,
     WRITE_MS: WRITE_MS, UNDO_MS: UNDO_MS, VIEW_MS: VIEW_MS, VIEW_MOST_MS: VIEW_MOST_MS });
 })();
 if (typeof module === 'object' && module.exports) module.exports = pneuAct;

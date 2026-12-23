@@ -3486,13 +3486,13 @@ body { margin: 0; font: 13px monospace; }
       ptr('pointercancel', row(1), p);
       await sleep(1500);
       if (sheet()) fails.push('a cancelled finger opened the sheet');
-      // A second finger, on the bar, while one holds a row: no hold.
+      // A second finger, on the capsule, while one holds a row: no hold.
       ptr('pointerdown', row(1), p);
-      const bar = D.querySelector('#bar .views');
+      const bar = D.getElementById('to-views');
       bar.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, cancelable: true, composed: true, pointerId: 8,
         pointerType: 'touch', isPrimary: false, clientX: 20, clientY: 20, button: 0, buttons: 1 }));
       await sleep(1500);
-      if (sheet()) fails.push('a second finger on the bar left the hold to fire');
+      if (sheet()) fails.push('a second finger on the capsule left the hold to fire');
       bar.dispatchEvent(new W.PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, pointerId: 8,
         pointerType: 'touch', isPrimary: false, clientX: 20, clientY: 20, button: 0, buttons: 0 }));
       ptr('pointerup', row(1), p);
@@ -3562,19 +3562,61 @@ body { margin: 0; font: 13px monospace; }
       }
     });
 
-    // The bar's Sync: one POST /sync, and the phone's answer said; Search
-    // opens its field at 16px at least (iOS zooms in on a smaller one; it
-    // is the body's size above that, docs/phone-native.md "The tokens").
-    await run('sync', listHTML, { answers: { '/sync': [{ body: { ok: true, queued: [], wait: 12 } }] } }, async ({ W, D, tap, posts, status, fails }) => {
-      await tap(D.querySelector('#bar button.resync'));
+    // A pull is the one way to sync by touch: short of the distance it
+    // asks for nothing, past it for one POST /sync, whose answer is said,
+    // and the mark it drew moves until the sync is answered. Neither
+    // engine here gives a page's top a bounce, so the page is said to be
+    // past it. Search opens its field at 16px at least (iOS zooms in on a
+    // smaller one; it is the body's size above that, docs/phone-native.md
+    // "The tokens").
+    await run('sync', listHTML, { visible: true, answers: { '/sync': [{ body: { ok: true, queued: [], wait: 12 } }] } }, async ({ W, D, tap, posts, status, fails }) => {
+      let y = 0;
+      Object.defineProperty(W, 'scrollY', { configurable: true, get: () => y });
+      const fire = (type, n) => W.dispatchEvent(Object.assign(new W.Event(type), { touches: { length: n } }));
+      const pull = (to) => { fire('touchstart', 1); y = to; fire('scroll', 1); };
+      const back = async () => { fire('touchend', 0); y = 0; fire('scroll', 0); await sleep(400); };
+      const root = D.documentElement, ink = () => D.querySelector('#nav-mark .mark').style.strokeDashoffset;
+      pull(-36);
+      if (ink() !== '0.5') fails.push('half a pull drew ' + ink());
+      await back();
+      if (posts('/sync').length || ink() !== '') fails.push('half a pull posted ' + posts('/sync').length + ', and left ' + ink());
+      pull(-80);
+      if (parseFloat(ink()) !== 0 || !root.hasAttribute('data-pull') || root.getAttribute('data-mark') !== 'loop') fails.push('a pull past it: ' + ink() + ' ' + root.getAttribute('data-mark'));
+      await back();
       await sleep(1200);
       if (posts('/sync').length !== 1) fails.push('POST /sync ×' + posts('/sync').length);
       if (status() !== 'Synced a moment ago. Again in 12 seconds.') fails.push('status: ' + status());
-      await tap(D.querySelector('#bar button.find'));
+      await sleep(3000);
+      if (root.hasAttribute('data-mark') || root.hasAttribute('data-pull')) fails.push('the mark still moves');
+      await tap(D.getElementById('to-find'));
       const find = D.getElementById('find');
       const input = find && find.querySelector('input[name=q]');
       if (!find || !find.open || D.activeElement !== input) fails.push('search did not open on its field');
       else if (!(parseFloat(W.getComputedStyle(input).fontSize) >= 16)) fails.push('the field is ' + W.getComputedStyle(input).fontSize);
+    });
+
+    // The list's top is the local inbox's: the large title in the
+    // navigation row, which is clear until it has scrolled away, then
+    // opaque with the small one; the controls float at the foot, each a
+    // target of 44px.
+    const rowB = /<li class="[^"]*" data-account="personal" data-thread="00000000000000a2"[^]*?<\/li>/.exec(listHTML);
+    await run('top', listHTML.replace(rowB[0], rowB[0] + rowB[0].repeat(40)), {}, async ({ W, D, fails }) => {
+      const box = (id) => D.getElementById(id).getBoundingClientRect(), shown = () => W.getComputedStyle(D.getElementById('mini')).opacity;
+      const h1 = D.querySelector('#head > h1').getBoundingClientRect(), nav = box('nav');
+      if (nav.top !== 0 || nav.height !== 44 || h1.top !== 0 || h1.bottom > 60 || shown() !== '0') fails.push('at rest: ' + JSON.stringify([nav, h1, shown()]));
+      for (const id of ['to-views', 'to-later', 'to-find', 'to-compose']) {
+        const r = box(id);
+        const hit = D.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (r.width < 44 || r.height < 44 || W.innerHeight - r.bottom > 60 || !hit || !D.getElementById(id).contains(hit)) fails.push(id + ': ' + JSON.stringify(r) + (hit && hit.id));
+      }
+      // A hidden frame draws nothing, so its scroll events and the fade
+      // are given.
+      D.getElementById('mini').style.transition = 'none';
+      const to = async (y) => { W.scrollTo(0, y); W.dispatchEvent(new W.Event('scroll')); await sleep(300); };
+      await to(200);
+      if (box('nav').top !== 0 || shown() !== '1' || D.querySelector('#head > h1').getBoundingClientRect().bottom > 0) fails.push('scrolled: ' + JSON.stringify([box('nav'), shown()]));
+      await to(0);
+      if (shown() !== '0') fails.push('back at the top the small title is still shown');
     });
 
     // iOS's own long-press callout on a row: off. Only an engine that
@@ -4375,7 +4417,7 @@ body { margin: 0; font: 13px monospace; }
     await run('refresh-search', listHTML, live({}), async ({ W, D, tap, fails }) => {
       await hello(W);
       W.__mark = 1;
-      await tap(D.querySelector('#bar button.find'));
+      await tap(D.getElementById('to-find'));
       const find = D.getElementById('find');
       const input = find.querySelector('input[name=q]');
       input.value = 'quarterly';
@@ -4412,7 +4454,7 @@ body { margin: 0; font: 13px monospace; }
     await run('hello-stations', listHTML, live({}), async ({ W, D, tap, fails }) => {
       await hello(W);
       W.__mark = 1;
-      await tap(D.querySelector('#bar button.find'));
+      await tap(D.getElementById('to-find'));
       const find = D.getElementById('find');
       const input = find.querySelector('input[name=q]');
       input.value = 'quarterly';
@@ -4556,7 +4598,7 @@ body { margin: 0; font: 13px monospace; }
       await tap(item('archive'));
       const st = D.getElementById('status');
       if (!st.classList.contains('show') || !status().startsWith('Archived: ')) throw new Error('no toast: ' + status());
-      await tap(D.querySelector('#bar button.find'));
+      await tap(D.getElementById('to-find'));
       const t0 = W.Date.now();
       W.Date.now = () => t0 + after;
       // The timers the page sets from here on, by length: the frame's

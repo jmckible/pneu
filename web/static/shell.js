@@ -552,7 +552,7 @@
     if (acts) acts.changed();
   }
 
-  // moved puts the marks' motion on the root for shell.css: data-mark,
+  // moved puts the marks' motion on the root for phone-sheets.css: data-mark,
   // what moves (shell-act.js look, ahead of the empty mark drawing itself
   // as a write here clears the last row), and data-pull, a pull has
   // crossed into a Sync. drawing ends with any of acts' motion, or rows.
@@ -1540,11 +1540,7 @@
     document.addEventListener('click', tapped);
     window.addEventListener('scroll', function () {
       if (steered) resting = null;
-      // Only what the page can scroll counts: WebKit's bounce takes scrollY
-      // past the end, and on a page shorter than the screen that would show
-      // the small title over the large one until the page settles.
-      var most = document.documentElement.scrollHeight - window.innerHeight;
-      if (Math.min(window.scrollY, most) > 40) root.setAttribute('data-scrolled', '');
+      if (shared.touch.pastTitle(window.scrollY, document.documentElement.scrollHeight, window.innerHeight)) root.setAttribute('data-scrolled', '');
       else root.removeAttribute('data-scrolled');
     }, { passive: true });
     swap({ rows: [], of: [] }, null);

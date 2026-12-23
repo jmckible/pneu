@@ -8,9 +8,10 @@ import (
 	"testing"
 )
 
-// The phone's capsule (docs/inbox.md, 6 "The phone"): on Inbox, Later and
-// Noise of the phone's online pages while attention is on, and on no other
-// view or page; its Later half and the views sheet's Later row say the
+// The phone's capsule (docs/inbox.md, 6 "The phone"): on every list of the
+// phone's online pages, and on no other page; its second half is Later on
+// Inbox, while attention is on, and the way home on every other view. Its
+// Later half and the views sheet's Later row say the
 // count as touch.js laterWords does (web/touch.test.js holds the same
 // table), from the last published status.
 func TestPhonePiles(t *testing.T) {
@@ -53,9 +54,10 @@ func TestPhonePiles(t *testing.T) {
 			t.Errorf("%d %v: the sheet's count %q", c.n, c.more, ct)
 		}
 	}
-	// Later and Noise go home; nothing else of the capsule changes.
-	for _, view := range []string{"later", "noise"} {
-		got := render("phone-piles", Page{Phone: true, View: view, Attention: true, LaterThreads: 34})
+	// Every other view goes home, attention on or off; nothing else of the
+	// capsule changes.
+	for _, view := range []string{"later", "noise", "starred", "trash", "search"} {
+		got := render("phone-piles", Page{Phone: true, View: view, Attention: view != "starred", LaterThreads: 34})
 		if !strings.Contains(got, `<a id="to-home" href="/"><svg`) || !strings.Contains(got, `<span class="sr-only">Inbox</span></a>`) ||
 			strings.Contains(got, "to-later") || strings.Contains(got, "34") || !strings.HasPrefix(got, `<div id="piles"><button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views">`) {
 			t.Errorf("%s: %s", view, got)
@@ -70,9 +72,8 @@ func TestPhonePiles(t *testing.T) {
 		t.Errorf("the groups:\n%s\n%s", on, off)
 	}
 
-	// The pages: the three views on the phone with attention on, empty
-	// lists included; no other view, no thread, no desk page, and nothing
-	// with attention off.
+	// The pages: every list on the phone, empty ones included, under the
+	// local inbox's own top; no thread and no desk page.
 	s, _ := whyFixture(t)
 	n := 7
 	s.pubStatus.last = &StatusDoc{LaterThreads: &n}
@@ -81,21 +82,35 @@ func TestPhonePiles(t *testing.T) {
 		r.Header.Set("Sec-Fetch-Mode", "navigate")
 		r.Header.Set("Sec-Fetch-Dest", "document")
 	}
-	for target, want := range map[string]string{
-		"/": `<a id="to-later" href="/later">`, "/later": `<a id="to-home" href="/">`, "/noise": `<a id="to-home" href="/">`,
-		"/search?q=nothing-matches-this": "",
-		"/starred":                       "", "/sent": "", "/all": "", "/spam": "", "/trash": "", "/search?q=tag%3Ainbox": "",
+	const home = `<a id="to-home" href="/">`
+	for target, want := range map[string]struct{ half, title, small string }{
+		"/":        {`<a id="to-later" href="/later">`, "Inbox", "Inbox"},
+		"/?page=2": {`<a id="to-later" href="/later">`, "Inbox", "Inbox"},
+		"/later":   {home, "Later", "Later"}, "/noise": {home, "Noise", "Noise"}, "/starred": {home, "Starred", "Starred"}, "/sent": {home, "Sent", "Sent"},
+		"/all": {home, "All", "All"}, "/spam": {home, "Spam", "Spam"}, "/trash": {home, "Trash", "Trash"},
+		"/search":                        {home, "Search", "Search"},
+		"/search?q=nothing-matches-this": {home, `Search</h1><p class="query">nothing-matches-this</p>`, "nothing-matches-this"},
+		"/search?q=tag%3Ainbox":          {home, `Search</h1><p class="query">tag:inbox</p>`, "tag:inbox"},
 	} {
 		w := doPhone(phone, "GET", target, "", withSession, nav)
 		body := w.Body.String()
-		if w.Code != 200 || strings.Contains(body, `id="piles"`) != (want != "") || want != "" && !strings.Contains(body, want) {
+		if w.Code != 200 || !strings.Contains(body, want.half) || strings.Count(body, `id="to-later"`)+strings.Count(body, `id="to-home"`) != 1 {
 			t.Errorf("phone %s: %d, piles %v", target, w.Code, strings.Contains(body, `id="piles"`))
+		}
+		for _, one := range []string{`<div id="page"><div id="head"><h1>` + want.title, `<p id="mini"><span class="nm">` + want.small + `</span></p><div id="nav-mark">`,
+			`<button class="line" type="button" aria-label="Sync details"></button></div>`, `<button type="button" id="to-find"`, `<button type="button" id="to-compose"`} {
+			if strings.Count(body, one) != 1 {
+				t.Errorf("phone %s lacks %s", target, one)
+			}
+		}
+		if strings.Contains(body, `id="bar"`) || strings.Contains(body, "Sync now") {
+			t.Errorf("phone %s has a bar", target)
 		}
 		if target == "/" && !strings.Contains(body, `<span id="later-n" aria-hidden="true">7</span><span id="later-say" class="sr-only">Later, 7 threads</span>`) {
 			t.Errorf("the Inbox's Later says no 7")
 		}
-		if d := do(s, "GET", target, withCookie); strings.Contains(d.Body.String(), "piles") || strings.Contains(d.Body.String(), "later-ct") {
-			t.Errorf("desk %s draws the capsule", target)
+		if d := do(s, "GET", target, withCookie); regexp.MustCompile(`id="(?:piles|controls|nav|page|head|ink)"|later-ct`).MatchString(d.Body.String()) {
+			t.Errorf("desk %s draws the phone's", target)
 		}
 	}
 	// Later and Noise with nothing in them keep it.
@@ -108,7 +123,8 @@ func TestPhonePiles(t *testing.T) {
 		}
 	}
 	s.Attention = nil
-	if w := doPhone(phone, "GET", "/", "", withSession, nav); w.Code != 200 || strings.Contains(w.Body.String(), `id="piles"`) {
+	// With attention off Inbox's is the views alone.
+	if w := doPhone(phone, "GET", "/", "", withSession, nav); w.Code != 200 || !strings.Contains(w.Body.String(), `id="to-views"`) || strings.Contains(w.Body.String(), "to-later") || strings.Contains(w.Body.String(), "to-home") {
 		t.Errorf("attention off: %d, piles %v", w.Code, strings.Contains(w.Body.String(), `id="piles"`))
 	}
 }

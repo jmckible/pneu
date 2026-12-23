@@ -1,4 +1,5 @@
-/* phone-sheets.css — the phone's toast, sheets and attention chooser
+/* phone-sheets.css — the phone's toast, sheets and attention chooser, and
+   its lists' top, floating controls and the mark's motion
    (docs/phone-native.md "The thread, the sheets, the toast, the
    dialogs"), on their own names: the one file the phone's pages link,
    after app.css and the tokens, and the local inbox's shell links at its
@@ -93,7 +94,7 @@ body[data-phone] #status {
   box-shadow: var(--float-shadow);
 }
 body[data-phone]:has(#strip) #status { bottom: calc(var(--float) + var(--strip-h) + 10px); }
-body[data-phone]:has(#write) #status { bottom: calc(var(--float) + var(--write) + 10px); }
+body[data-phone]:has(#controls) #status { bottom: calc(var(--float) + var(--control) + 10px); }
 body[data-phone] #status > .msg {
   min-width: 0;
   display: -webkit-box;
@@ -390,3 +391,183 @@ body[data-phone] dialog:not(.sheet):modal {
   bottom: env(safe-area-inset-bottom);
   max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px);
 }
+
+/* A list's top, the shell's and the online lists' (base.html phone-bar,
+   phone-head). The band under the status bar stays opaque (docs/phone.md
+   "The status bar and the safe areas"). Under it is the navigation row,
+   iOS's navigation bar (docs/phone-native.md "Ruled", 2026-12-21): clear
+   at rest, the large title in it; once that has scrolled away, the small
+   title on an opaque ground with its hairline. The row is fixed, so a
+   pull doesn't move it or its mark. */
+:root[data-phone] { --nav: 44px; }
+body[data-phone]:has(#nav)::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); pointer-events: none; }
+body[data-phone] #nav { position: fixed; z-index: 5; top: 0; left: 0; right: 0; box-sizing: content-box; height: var(--nav); padding-top: env(safe-area-inset-top); pointer-events: none; }
+body[data-phone] #mini {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) 16px 0;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  font-weight: 600;
+  background: var(--bg);
+  border-bottom: 0.5px solid var(--sep);
+  opacity: 0;
+  transition: opacity 160ms;
+}
+html[data-scrolled] body[data-phone] #mini { opacity: 1; }
+body[data-phone] :is(#list, #head) > h1 { margin: 0; padding: 4px 16px 0; font-size: var(--t-large); line-height: var(--lh-large); font-weight: 700; }
+
+/* The row's one mark, where iOS puts a bar button: at its right end,
+   inset by the margin, a bar glyph's size, centred in the row, in the
+   accent. While there are rows it is what a pull draws (touch.js
+   pulling) and what a Sync retraces (motion below); its walls are drawn
+   along the stroke from the stem's foot ("mark-traced": each path's
+   length is 1), none of them at rest, so at rest it is nothing to press. */
+body[data-phone] #nav-mark { position: absolute; right: calc(16px + env(safe-area-inset-right)); bottom: calc((var(--nav) - 22px) / 2); width: 22px; height: 22px; color: var(--accent); }
+body[data-phone] #nav-mark .mark { display: block; width: 100%; height: 100%; overflow: visible; stroke-dasharray: 1; stroke-dashoffset: 1; }
+
+/* The empty mark's ink, an accent copy over it that a pull draws, none of
+   it at rest. */
+body[data-phone] #ink { color: color-mix(in srgb, var(--accent) 60%, var(--bg)); stroke-dasharray: 1; stroke-dashoffset: 1; }
+
+/* The marks' motion (docs/phone-local.md "As built: 3c"), none of it
+   under Reduce Motion, where a pull still draws by its distance and the
+   line's words say the rest. One mark moves at a time: the row's while
+   there are rows, the empty mark with none. A pull crossing into a Sync
+   pops the mark it drew (data-pull). While the Sync is out the row's
+   mark (data-mark loop), or with no rows the empty mark's ink (big),
+   retraces: erasing from the foot, then drawing again, each cycle ending
+   whole where the script ends it. Then the row's fades, whole (fade).
+   New mail pops the empty mark once and it fades as the rows arrive
+   (new); anything else fades its ink (done).
+   The last row cleared by a write in the shell has the mark draw itself,
+   as the desk's (app.css .empty-mark.draw). */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-pull] body[data-phone] #nav-mark,
+  html[data-pull] body[data-phone] .empty-mark { animation: mark-pop 320ms cubic-bezier(.2, .8, .2, 1); }
+  html[data-mark=loop] body[data-phone] #nav-mark .mark,
+  html[data-mark=big] body[data-phone] #ink { stroke-dasharray: 1 1; animation: mark-retrace 1500ms cubic-bezier(.45, 0, .55, 1) infinite; }
+  html:is([data-mark=big], [data-mark=new], [data-mark=draw]) body[data-phone] .empty-mark { display: block; }
+  html[data-mark=new] body[data-phone] .empty-mark { animation: mark-pop 420ms cubic-bezier(.2, .8, .2, 1), mark-fade 500ms 250ms ease-out forwards; }
+  html:is([data-mark=new], [data-mark=done]) body[data-phone] #ink { stroke-dashoffset: 0; }
+  html[data-mark=done] body[data-phone] #ink { animation: mark-fade 600ms ease-out forwards; }
+  html[data-mark=fade] body[data-phone] #nav-mark .mark { stroke-dashoffset: 0; animation: mark-fade 600ms ease-out forwards; }
+  html[data-mark=draw] body[data-phone] .empty-mark > g:first-child { visibility: hidden; }
+  html[data-mark=draw] body[data-phone] #ink { color: color-mix(in srgb, var(--fg) 22%, var(--bg)); animation: mark-draw 1300ms cubic-bezier(.45, 0, .2, 1) both; }
+}
+@keyframes mark-pop { 50% { transform: scale(1.08); } }
+@keyframes mark-retrace { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -2; } }
+@keyframes mark-fade { to { opacity: 0; } }
+@keyframes mark-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+/* The floating controls of every list (base.html phone-controls): the
+   capsule, search and compose over the home indicator (compose at the
+   bottom right, docs/phone-compose.md section 9), the page fading out
+   under them, but beside a thread in the split, whose panes scroll on
+   their own. The list's last row ends above the fade, and the toast above
+   the controls. A sheet open over the page has them gone. */
+:root[data-phone] { --control: 48px; --under: calc(var(--float) + var(--control) + 36px); }
+:root[data-phone]:has(#controls) { scroll-padding-bottom: var(--under); }
+html:is([data-admitted], :not([data-shell])) body[data-phone]:has(#controls):not(.split)::after { content: ""; position: fixed; z-index: 4; left: 0; right: 0; bottom: 0; height: var(--under); background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 86%, transparent) 55%, var(--bg)); pointer-events: none; }
+body[data-phone] #controls > :is(#piles, button) {
+  position: fixed;
+  z-index: 5;
+  bottom: var(--float);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: var(--control);
+  height: var(--control);
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border: 0;
+  border-radius: calc(var(--control) / 2);
+  box-shadow: var(--float-shadow);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
+body[data-phone] #controls #to-compose { right: calc(16px + env(safe-area-inset-right)); }
+/* The capsule (docs/inbox.md, 6 "The phone"): the views, then on Inbox
+   Later, its clock and count in the accent while it holds anything, the
+   clock in --l3 when empty, and on any other view the way home. One
+   width, sized for 999+ at the type's size, whatever it says; with no
+   second half it is the views alone. Each half a target of its own. */
+body[data-phone] { --piles-whole: calc(var(--control) + 50px + 2.5 * var(--t-body)); --piles: var(--piles-whole); }
+body[data-phone]:not(:has(#piles > a)) { --piles: var(--control); }
+/* Where the row can't hold the whole capsule beside a search of at least
+   a control, at this Text Size and between these insets, the capsule
+   gives up its number first: Later is its clock alone, still in the
+   accent and still named with its count, and the capsule its two
+   targets. #controls is the question: a container lying along the
+   screen's foot whose content box is the room search would have beside
+   the whole capsule, so the answer follows the real width and type, and
+   the controls in it sit where they would without it. A query can't
+   read a property: 48px is --control. */
+body[data-phone] #controls {
+  position: fixed;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0;
+  padding: 0 calc(26px + var(--control) + env(safe-area-inset-right)) 0 calc(26px + var(--piles-whole) + env(safe-area-inset-left));
+  container: controls / inline-size;
+}
+@container controls (width < 48px) {
+  body[data-phone]:where(:has(#piles > a)) #controls > * { --piles: calc(2 * var(--control)); }
+  body[data-phone] #later-n { display: none; }
+}
+body[data-phone] #controls #piles { left: calc(16px + env(safe-area-inset-left)); justify-content: flex-start; width: var(--piles); }
+body[data-phone] #piles > :is(button, a) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  text-decoration: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+body[data-phone] #to-views { width: var(--control); }
+body[data-phone] #piles > a { position: relative; flex: 1 1 0; min-width: 0; gap: 6px; padding: 0 12px; }
+body[data-phone] #piles > a::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 0; border-left: 1px solid var(--sep); }
+body[data-phone] #piles > #to-later { color: var(--accent); }
+body[data-phone] #piles > #to-later:has(#later-n:empty) { color: var(--l3); }
+body[data-phone] #later-n { font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+body[data-phone] #later-n:empty { display: none; }
+/* Search's left edge follows the capsule; where that leaves it too
+   narrow for its word whole, it is the magnifier alone, still named. */
+body[data-phone] #controls #to-find {
+  left: calc(26px + var(--piles) + env(safe-area-inset-left));
+  right: calc(26px + var(--control) + env(safe-area-inset-right));
+  justify-content: flex-start;
+  gap: 8px;
+  width: auto;
+  padding: 0 16px;
+  color: var(--l2);
+  container-type: inline-size;
+}
+@container (width < 7em) {
+  body[data-phone] #to-find .word { display: none; }
+  body[data-phone] #to-find .ico { margin: 0 auto; }
+}
+body[data-phone] #controls :is(button, a):active > * { opacity: 0.4; }
+body[data-phone] #controls :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }

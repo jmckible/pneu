@@ -1121,7 +1121,9 @@ last look (Later is still mail to look at, so its total is the number).
   shell's sheet becomes "none in the document; Later's, from the
   snapshot, as text at run time". `buildShell`'s page has `Phone` false,
   so the shell's markup can't sit under a shared `{{if .Phone}}`.
-- **The online pages** (their chrome is still the top bar) get the same
+- **The online pages** (their chrome was still the top bar; since
+  2026-12-22 every list has the shell's controls, docs/phone-local.md "As
+  built: the online lists' top") get the same
   capsule in the same place on three views, chosen by the page's view
   and drawn on an empty list too. On Inbox: the menu glyph and Later
   with its count, so the online Inbox is one tap from Later as the
@@ -1320,8 +1322,9 @@ didn't meet the code, this is what was taken and why.
 
 - **One template, two documents.** The capsule is one template for the
   shell and the online pages, chosen by the page's view: Inbox's has
-  Later's half, Later's and Noise's the Inbox tray (`homeURL()`, set by
-  app.js). The shell renders it with its Page's view as Inbox and no
+  Later's half while attention is on, every other view's the Inbox tray
+  (`homeURL()`, set by app.js). Since 2026-12-22 every online list has it,
+  not Inbox, Later and Noise alone. The shell renders it with its Page's view as Inbox and no
   count, so its bytes stay the same for every phone.
 - **The count's words.** `laterWords` (touch.js, shared by both) makes
   the capsule's text (`999+`, `N+`, empty), the sheet's (uncapped, `N+`)
@@ -1371,10 +1374,9 @@ didn't meet the code, this is what was taken and why.
   to the screen's foot edge to edge, so the controls sit where they did
   whether or not an engine makes it their containing block. On a real
   phone that means 320 pt always gives up the number, 375 pt never, and
-  in between the Text Size decides. The online pages' capsule shares its
-  row only with `#write`: at 320 pt and the largest Text Size the two
-  take 16 + 155.5 + 48 + 16 pt with 84.5 pt between, so it keeps its
-  number there.
+  in between the Text Size decides. The online pages' controls
+  are the same three in the same CSS since 2026-12-22, so the same
+  question decides for them.
 - **Colours.** The accent is on Later's clock and number only, `--l3`
   for the empty clock; the menu glyph and the online Inbox tray are
   `--fg`. Each half is a target of the row's height; the capsule has the
@@ -1384,7 +1386,7 @@ didn't meet the code, this is what was taken and why.
   glass. A tap from the shell to Later is a fresh navigation with no
   handoff, which touch.js types as nothing, so it cuts, as
   docs/phone-native.md has every such navigation do.
-- **The online menu half** is the bar's views opener (`openViews`:
+- **The online menu half** is the views opener (`openViews`:
   `showModal` and the current view's focus), shared, not copied.
 - **Tests.** web/shell.test.js covers the count's cases (`0+` from
   Noise's `more` included), its life with Erase, a retire, a failed

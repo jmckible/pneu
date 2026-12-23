@@ -15,55 +15,21 @@ html[data-browser] #in-browser { display: block; }
 html[data-admitted] :is(main, #controls, #nav)[hidden] { display: block; }
 html[data-loading] body[data-phone] main { visibility: hidden; }
 
-/* The band under the status bar stays opaque (docs/phone.md "The status
-   bar and the safe areas"). Under it is the navigation row, iOS's
-   navigation bar (docs/phone-native.md "Ruled", 2026-12-21): clear at
-   rest, the large title in it; once that has scrolled away, the small
-   title on an opaque ground with its hairline. The row is fixed, so a
-   pull doesn't move it or its mark. #edge, over both, declares the page's ground and paints
+/* The navigation row, the large title, the marks' motion and the floating
+   controls are phone-sheets.css's, the online lists' too. #edge, over the
+   row and the band above it, declares the page's ground and paints
    nothing (clipped to text, and it is empty): WebKit leaves iOS's blur
    out only over a fixed, full-width box at the top edge with a
    background colour, over 10px tall, and the band is 0px tall where the
    page starts below the status bar (docs/phone.md "The status bar and
    the safe areas"). */
-:root[data-phone] { --nav: 44px; }
-body[data-phone]::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--bg); pointer-events: none; }
 body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
 body[data-phone] main { padding: env(safe-area-inset-top) 0 var(--under); }
-body[data-phone] #nav { position: fixed; z-index: 5; top: 0; left: 0; right: 0; box-sizing: content-box; height: var(--nav); padding-top: env(safe-area-inset-top); pointer-events: none; }
-body[data-phone] #mini {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  padding: env(safe-area-inset-top) 16px 0;
-  font-size: var(--t-body);
-  line-height: var(--lh-body);
-  font-weight: 600;
-  background: var(--bg);
-  border-bottom: 0.5px solid var(--sep);
-  opacity: 0;
-  transition: opacity 160ms;
-}
-html[data-scrolled] body[data-phone] #mini { opacity: 1; }
-body[data-phone] main > h1 { margin: 0; padding: 4px 16px 0; font-size: var(--t-large); line-height: var(--lh-large); font-weight: 700; }
 body[data-phone] #sync { display: flex; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
 /* A line with nothing to say keeps its place, so the rows never move. */
 body[data-phone] #sync:has(#launch:empty) { visibility: hidden; }
 body[data-phone] #launch { min-height: calc(var(--t-sub) * var(--lh-sub)); }
 body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 600; color: var(--fg); }
-
-/* The row's one mark, where iOS puts a bar button: at its right end,
-   inset by the margin, a bar glyph's size, centred in the row, in the
-   accent. While there are rows it is what a pull draws (shell-act.js
-   drawPull) and what a Sync retraces (motion below); its walls are drawn
-   along the stroke from the stem's foot ("mark-traced": each path's
-   length is 1), none of them at rest, so at rest it is nothing to press. */
-body[data-phone] #nav-mark { position: absolute; right: calc(16px + env(safe-area-inset-right)); bottom: calc((var(--nav) - 22px) / 2); width: 22px; height: 22px; color: var(--accent); }
-body[data-phone] #nav-mark .mark { display: block; width: 100%; height: 100%; overflow: visible; stroke-dasharray: 1; stroke-dashoffset: 1; }
 
 /* Rows: senders, count and date; the subject on one line; two lines of
    the message, and none drawn for a row without one. Unread is a
@@ -169,41 +135,9 @@ body[data-phone] .sr-only { position: absolute; width: 1px; height: 1px; overflo
    open into an empty inbox doesn't move it. 80px is half its side. It
    is placed on the page, not the screen: the empty page doesn't scroll,
    so at rest that is the same place, and a pull takes it down with
-   everything else. Over it is its ink, an
-   accent copy a pull draws (shell-act.js), none of it at rest. */
+   everything else. Over it is its ink (phone-sheets.css). */
 body[data-phone] .empty-mark { display: none; position: absolute; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; width: 160px; height: 160px; overflow: visible; color: color-mix(in srgb, var(--fg) 9%, var(--bg)); pointer-events: none; }
 body[data-phone] main[data-empty] .empty-mark { display: block; }
-body[data-phone] #ink { color: color-mix(in srgb, var(--accent) 60%, var(--bg)); stroke-dasharray: 1; stroke-dashoffset: 1; }
-
-/* The marks' motion (docs/phone-local.md "As built: 3c"), none of it
-   under Reduce Motion, where a pull still draws by its distance and the
-   line's words say the rest. One mark moves at a time: the row's while
-   there are rows, the empty mark with none. A pull crossing into a Sync
-   pops the mark it drew (data-pull). While the Sync is out the row's
-   mark (data-mark loop), or with no rows the empty mark's ink (big),
-   retraces: erasing from the foot, then drawing again, each cycle ending
-   whole where shell-act.js ends it. Then the row's fades, whole (fade).
-   New mail pops the empty mark once and it fades as the rows arrive
-   (new); anything else fades its ink (done).
-   The last row cleared by a write here has the mark draw itself, as the
-   desk's (app.css .empty-mark.draw). */
-@media (prefers-reduced-motion: no-preference) {
-  html[data-pull] body[data-phone] #nav-mark,
-  html[data-pull] body[data-phone] main[data-empty] .empty-mark { animation: mark-pop 320ms cubic-bezier(.2, .8, .2, 1); }
-  html[data-mark=loop] body[data-phone] #nav-mark .mark,
-  html[data-mark=big] body[data-phone] #ink { stroke-dasharray: 1 1; animation: mark-retrace 1500ms cubic-bezier(.45, 0, .55, 1) infinite; }
-  html:is([data-mark=big], [data-mark=new], [data-mark=draw]) body[data-phone] .empty-mark { display: block; }
-  html[data-mark=new] body[data-phone] .empty-mark { animation: mark-pop 420ms cubic-bezier(.2, .8, .2, 1), mark-fade 500ms 250ms ease-out forwards; }
-  html:is([data-mark=new], [data-mark=done]) body[data-phone] #ink { stroke-dashoffset: 0; }
-  html[data-mark=done] body[data-phone] #ink { animation: mark-fade 600ms ease-out forwards; }
-  html[data-mark=fade] body[data-phone] #nav-mark .mark { stroke-dashoffset: 0; animation: mark-fade 600ms ease-out forwards; }
-  html[data-mark=draw] body[data-phone] .empty-mark > g:first-child { visibility: hidden; }
-  html[data-mark=draw] body[data-phone] #ink { color: color-mix(in srgb, var(--fg) 22%, var(--bg)); animation: mark-draw 1300ms cubic-bezier(.45, 0, .2, 1) both; }
-}
-@keyframes mark-pop { 50% { transform: scale(1.08); } }
-@keyframes mark-retrace { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -2; } }
-@keyframes mark-fade { to { opacity: 0; } }
-@keyframes mark-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
 /* More in the inbox: the list's last row while Inbox holds more than the
    snapshot does, a row of the list's own with its word in the accent,
@@ -229,112 +163,11 @@ body[data-phone] #views #erase-yes { color: var(--red); border-left: 0.5px solid
 body[data-phone] #views #ask button:active { background: var(--fill); }
 body[data-phone] #views #ask button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* The floating controls: the capsule, search, Sync and compose over the
-   home indicator (compose at the bottom right, docs/phone-compose.md
-   section 9), the page fading out under them. The list's last row ends
-   above the fade, and the toast above the controls. A sheet open over the page
-   has them gone, and they wait for the list while the store is read. */
-:root[data-phone] { --control: 48px; --under: calc(var(--float) + var(--control) + 36px); scroll-padding-bottom: var(--under); }
+/* The controls wait for the list while the store is read. With no
+   sections there is no Later in the capsule, and it is the views alone. */
 html[data-loading] body[data-phone] #controls { visibility: hidden; }
-html[data-admitted] body[data-phone]::after { content: ""; position: fixed; z-index: 4; left: 0; right: 0; bottom: 0; height: var(--under); background: linear-gradient(transparent, color-mix(in srgb, var(--bg) 86%, transparent) 55%, var(--bg)); pointer-events: none; }
-body[data-phone] #controls > :is(#piles, button) {
-  position: fixed;
-  z-index: 5;
-  bottom: var(--float);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  width: var(--control);
-  height: var(--control);
-  padding: 0;
-  font: inherit;
-  color: var(--fg);
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--blur);
-  backdrop-filter: var(--blur);
-  border: 0;
-  border-radius: calc(var(--control) / 2);
-  box-shadow: var(--float-shadow);
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
-body[data-phone] #controls #to-compose { right: calc(16px + env(safe-area-inset-right)); }
-/* The capsule (docs/inbox.md, 6 "The phone"): the views, and Later, its
-   clock and count in the accent while it holds anything, the clock in
-   --l3 when empty. One width, sized for 999+ at the type's size, whatever
-   the count says; with no sections there is no Later and it is the views
-   alone. Each half a target of its own. */
-body[data-phone] { --piles-whole: calc(var(--control) + 50px + 2.5 * var(--t-body)); --piles: var(--piles-whole); }
-body[data-phone]:not(:has(main[data-sections])) { --piles: var(--control); }
-/* Where the row can't hold the whole capsule beside a search of at least
-   a control, at this Text Size and between these insets, the capsule
-   gives up its number first: Later is its clock alone, still in the
-   accent and still named with its count, and the capsule its two
-   targets. #controls is the question: a container lying along the
-   screen's foot whose content box is the room search would have beside
-   the whole capsule, so the answer follows the real width and type, and
-   the controls in it sit where they would without it. A query can't
-   read a property: 48px is --control. */
-body[data-phone] #controls {
-  position: fixed;
-  z-index: 5;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 0;
-  padding: 0 calc(26px + var(--control) + env(safe-area-inset-right)) 0 calc(26px + var(--piles-whole) + env(safe-area-inset-left));
-  container: controls / inline-size;
-}
-@container controls (width < 48px) {
-  body[data-phone] main[data-sections] ~ #controls > * { --piles: calc(2 * var(--control)); }
-  body[data-phone] #later-n { display: none; }
-}
+body[data-phone]:not(:has(main[data-sections])) #controls > * { --piles: var(--control); }
 body[data-phone]:not(:has(main[data-sections])) #to-later { display: none; }
-body[data-phone] #controls #piles { left: calc(16px + env(safe-area-inset-left)); justify-content: flex-start; width: var(--piles); }
-body[data-phone] #piles > :is(button, a) {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  height: 100%;
-  padding: 0;
-  font: inherit;
-  color: var(--fg);
-  background: none;
-  border: 0;
-  text-decoration: none;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-body[data-phone] #to-views { width: var(--control); }
-body[data-phone] #piles > a { position: relative; flex: 1 1 0; min-width: 0; gap: 6px; padding: 0 12px; color: var(--accent); }
-body[data-phone] #piles > a::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 0; border-left: 1px solid var(--sep); }
-body[data-phone] #to-later:has(#later-n:empty) { color: var(--l3); }
-body[data-phone] #later-n { font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-body[data-phone] #later-n:empty { display: none; }
-/* Search's left edge follows the capsule; where that leaves it too
-   narrow for its word whole, it is the magnifier alone, still named. */
-body[data-phone] #controls #to-find {
-  left: calc(26px + var(--piles) + env(safe-area-inset-left));
-  right: calc(26px + var(--control) + env(safe-area-inset-right));
-  justify-content: flex-start;
-  gap: 8px;
-  width: auto;
-  padding: 0 16px;
-  color: var(--l2);
-  container-type: inline-size;
-}
-@container (width < 7em) {
-  body[data-phone] #to-find .word { display: none; }
-  body[data-phone] #to-find .ico { margin: 0 auto; }
-}
-body[data-phone] #controls :is(button, a):active > * { opacity: 0.4; }
-body[data-phone] #controls :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }
-body[data-phone]:has(#controls) #status { bottom: calc(var(--float) + var(--control) + 10px); }
 
 /* Later and Noise are views only while some account sorts its mail, as
    the online sheet has it, and then a group with Inbox, a break before

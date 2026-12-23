@@ -3671,7 +3671,7 @@
 
   // touchHolds: on the phone, something a finger is in the middle of (a
   // finger down anywhere on the page, a search being typed, the views, a
-  // row's sheet, the attention chooser)
+  // row's sheet, the attention chooser, a pull and the mark it moves)
   // that the list drawn again would take away. A reload or a refresh
   // waits for it to close (touchReleased), and then for the write that
   // close may have started, as after a key.
@@ -3679,13 +3679,15 @@
   var fingers = { ids: Object.create(null), n: 0 }; // below
   function touchHolds() {
     if (!touch) return false;
-    if (fingers.n > 0 || touch.active()) return true;
+    if (fingers.n > 0 || touch.active() || (pulls && pulls.holds())) return true;
     return !!document.querySelector('dialog#find[open], dialog#views[open], dialog#attn[open], dialog#notify[open]');
   }
-  function touchReleased() {
+  // own: what ended was the mark's motion or a pull's way back, not a
+  // touch a write may follow, so nothing more is waited for.
+  function touchReleased(own) {
     if (touchHolds() || !(touchDeferred || reloadWanted || sectionsWanted())) return;
     if (sectionsWanted()) touchDeferred = true;
-    lastKey = Date.now();
+    if (own !== true) lastKey = Date.now();
     if (touchDeferred) {
       touchDeferred = false;
       setTimeout(function () { if (split || maxed || sectionsWanted()) refreshList(); else reloadWhenQuiet(); }, 0);
@@ -4266,7 +4268,7 @@
   var lineNudge = lineEl && lineEl.querySelector('.nudge');
   var markEl = document.getElementById('mark');
   var lineLive = document.getElementById('sync-live');
-  var barLine = phone ? document.querySelector('#bar .line') : null;
+  var barLine = phone ? document.querySelector('#head > .line') : null;
   var syncEvery = (Number(lineEl && lineEl.dataset.every) || 120) * 1000;
   var busySince = Object.create(null); // account -> when it last said queued or running
   var askedAt = 0;    // an R the server hasn't answered with news
@@ -4335,6 +4337,11 @@
     return Math.floor(m / (24 * 60)) + 'd ago';
   }
 
+  // syncOut: a sync R asked for is still out.
+  function syncOut() {
+    return !!askedAt || readyAccounts().some(function (a) { return asked[a.name] === 'busy' && busy(a); });
+  }
+
   // lineState is the line's state: { state, text }, state one of worker (a
   // service worker was found: first, since nothing on the page can be
   // trusted then), link (a client's link down: nothing else on the line is
@@ -4346,7 +4353,7 @@
     var down = lk && lk.lineState(linkInfo);
     if (down) return down;
     var accts = readyAccounts();
-    if (askedAt || accts.some(function (a) { return asked[a.name] === 'busy' && busy(a); })) return { state: 'checking', text: 'Checking…' };
+    if (syncOut()) return { state: 'checking', text: 'Checking…' };
     var sick = accts.filter(function (a) { return (a.failures || 0) >= SICK_FAILURES; });
     if (sick.length) return { state: 'error', text: sick[0].name + ': sync failing' + (sick.length > 1 ? ' +' + (sick.length - 1) : '') };
     // The view is only as fresh as its stalest account.
@@ -4367,7 +4374,7 @@
     var st = lineState();
     lineEl.dataset.state = st.state;
     lineText.textContent = st.text;
-    // The phone's bar says nothing while fresh, as the desk's foot
+    // The phone's line says nothing while fresh, as the desk's foot
     // doesn't: only checking and a problem are news there.
     if (barLine) {
       var barText = st.state === 'fresh' ? '' : st.text;
@@ -4375,6 +4382,7 @@
       barLine.textContent = barText;
       barLine.setAttribute('aria-label', (barText || 'Sync') + ' · details');
     }
+    if (pulls) pulls.tend();
     // A client's version nudge, a muted tail (link.js; none on a server).
     var nudge = lk ? lk.nudge(linkInfo) : '';
     if (lineNudge) lineNudge.textContent = nudge;
@@ -4702,8 +4710,9 @@
 
   // ---- the phone's touch controls (touch.js; docs/phone.md "As built:
   // step 3c") ---------------------------------------------------------------
-  // A row held opens its sheet; the bar opens the views and search and
-  // asks for a sync; a thread has its strip and its way back. Every write
+  // A row held opens its sheet; the floating controls open the views,
+  // search and the card; a pull asks for a sync; a thread has its strip
+  // and its way back. Every write
   // goes through the same functions the keys call, so the phone sends
   // exactly what its keys would: the ids the page rendered, one action one
   // request, nothing past the cap.
@@ -4804,13 +4813,10 @@
 
   // A list's compose button (docs/phone-compose.md, section 9): what c
   // does, the card rising from the list.
-  var writeEl = touch ? document.getElementById('write') : null;
-  if (writeEl) {
-    touch.setIcon(writeEl, 'compose');
-    writeEl.addEventListener('click', compose);
-  }
+  var toCompose = touch ? document.getElementById('to-compose') : null;
+  if (toCompose) toCompose.addEventListener('click', compose);
 
-  // The bar's sheets: the views (stations, by touch) and search. A tap on
+  // The controls' sheets: the views (stations, by touch) and search. A tap on
   // the backdrop closes either; touch.armed holds off the finger that
   // opened it.
   var viewsEl = touch ? document.getElementById('views') : null;
@@ -4877,8 +4883,8 @@
   var toHome = touch ? document.getElementById('to-home') : null;
   if (toHome) toHome.href = homeURL();
 
-  // The views sheet, from the bar's button or the capsule's (base.html
-  // phone-piles), with the view it is on in focus.
+  // The views sheet, from the capsule's button (base.html phone-piles),
+  // with the view it is on in focus.
   function openViews() {
     if (!viewsEl || viewsEl.open) return;
     viewsEl.showModal();
@@ -4887,18 +4893,94 @@
   }
   var toViews = touch ? document.getElementById('to-views') : null;
   if (toViews) toViews.addEventListener('click', openViews);
+  var toFind = touch ? document.getElementById('to-find') : null;
+  if (toFind) toFind.addEventListener('click', openFind);
 
   if (findEl) findEl.querySelector('form').addEventListener('submit', function (e) {
     if (!findEl.querySelector('input').value.trim()) { e.preventDefault(); findEl.close(); }
   });
 
-  if (barEl) barEl.addEventListener('click', function (e) {
-    var b = e.target.closest('button');
-    if (!b) return;
-    if (b.classList.contains('views')) openViews();
-    else if (b.classList.contains('find')) openFind();
-    else if (b.classList.contains('resync')) syncNow();
-  });
+  // startPull is a list's pull (touch.js pulling), the phone's one way to
+  // sync by touch: what R does, asked by the hand. It moves one mark, the
+  // navigation row's, or an empty list's own ink, as the local inbox's
+  // does (phone-sheets.css data-pull and data-mark): drawn by the pull,
+  // it retraces while the sync is out (tide), ends whole and fades
+  // (ending). holds: the list can't be drawn again now, for PULL_HOLD at
+  // the most once a pull has crossed, so a slow sync hides no mail.
+  var PULL_HOLD = 10000, PULL_LONGEST = 60000;
+  function startPull() {
+    var root = document.documentElement, rowMark = document.querySelector('#nav-mark .mark');
+    if (!rowMark) return null;
+    var tide = null, ending = null, timer = 0, heldTill = 0;
+    // An empty list's ink: the page has it with rows too, not shown.
+    function ink() { return L.root && !L.items.length ? L.root.querySelector('#ink') : null; }
+    function mark(name, value) {
+      if (value === null) root.removeAttribute(name);
+      else root.setAttribute(name, value);
+    }
+    function say() {
+      mark('data-mark', tide ? (tide.big ? 'big' : 'loop') : ending);
+      mark('data-pull', pull.popped() ? '' : null);
+    }
+    function tend() {
+      if (!tide) return;
+      clearTimeout(timer);
+      var now = Date.now();
+      if (!tide.end) {
+        if (syncOut() && now < tide.till) { timer = setTimeout(tend, tide.till - now); return; }
+        tide.end = still() ? now : touch.whole(tide.at, now);
+      }
+      if (now < tide.end) { timer = setTimeout(tend, tide.end - now); return; }
+      ending = !tide.big ? 'fade' : ink() ? 'done' : null;
+      tide = null;
+      say();
+      timer = setTimeout(rest, touch.ENDING_MS);
+    }
+    function rest() {
+      clearTimeout(timer);
+      tide = ending = null;
+      say();
+      touchReleased(true);
+    }
+    var pull = touch.pulling({
+      mark: function () { return ink() || rowMark; },
+      may: function (crossed) {
+        return primary === 'list' && !split && !maxed && !document.hidden && !sweeping &&
+          (crossed || (!tide && !syncOut())) && !document.querySelector('dialog[open]');
+      },
+      sync: function () {
+        var now = Date.now();
+        clearTimeout(timer);
+        tide = { at: now, till: now + PULL_LONGEST, big: !!ink(), end: 0 };
+        ending = null;
+        heldTill = now + PULL_HOLD;
+        setTimeout(function () { touchReleased(true); }, PULL_HOLD);
+        say();
+        syncNow();
+      },
+      unfade: function () {
+        if (!ending) return false;
+        clearTimeout(timer);
+        ending = null;
+        return true;
+      },
+      popped: say,
+      ended: function () { touchReleased(true); },
+    });
+    function leave() { pull.end(); if (tide || ending) rest(); }
+    document.addEventListener('visibilitychange', function () { if (document.hidden) leave(); });
+    window.addEventListener('pagehide', leave);
+    function titled() {
+      root.toggleAttribute('data-scrolled', touch.pastTitle(window.scrollY, root.scrollHeight, window.innerHeight));
+    }
+    window.addEventListener('scroll', titled, { passive: true });
+    titled();
+    return {
+      holds: function () { return pull.far() > 0 || (!!(tide || ending) && Date.now() < heldTill); },
+      tend: tend,
+    };
+  }
+  var pulls = touch ? startPull() : null;
 
   // Back: to the list this thread was opened from, as it was left (the
   // history entry before this one, so its scroll comes back), else a link

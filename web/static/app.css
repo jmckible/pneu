@@ -1705,20 +1705,20 @@ body.split #panes[data-focus=thread] main.list ol.cursored > .cursor { border-le
 /* Nothing here applies on the desk: every rule is under data-phone, which
    only the phone listener's pages carry. The page runs edge to edge
    (viewport-fit=cover, base.html), so whatever is topmost or bottommost
-   pads itself by iOS's safe areas: the bar takes the status bar's band,
-   opaque, so nothing of the page ever scrolls under the status bar; the
-   strip, the toast and the sheets clear the home indicator. --top is
-   where the page's content starts under the bar. No tube and no key bar:
-   the bar names the view and opens the views as a sheet, and a held row
-   opens its actions (touch.js). Controls are at least 44px, and inputs
-   16px, under which iOS zooms in on focus. Colours, type sizes and
+   pads itself by iOS's safe areas: a list's navigation row and an opaque
+   band over it (phone-sheets.css), so nothing of the page ever scrolls
+   under the status bar; the floating controls, the strip, the toast and
+   the sheets clear the home indicator. --top is what sticks under the
+   row. No tube and no key bar: the title names the view, the capsule
+   opens the views as a sheet, and a held row opens its actions
+   (touch.js). Controls are at least 44px, and inputs 16px, under
+   which iOS zooms in on focus. Colours, type sizes and
    shapes are phone-tokens.css's (docs/phone-native.md "The tokens"):
    text takes a --t-* size and its --lh-* line height, never a px size,
    so it follows the phone's Text Size; controls keep px boxes. */
 body[data-phone] {
-  --bar-h: 44px;
   --strip-h: 52px;
-  --top: calc(var(--bar-h) + env(safe-area-inset-top));
+  --top: calc(var(--nav) + env(safe-area-inset-top));
   display: block;
   min-height: 100dvh;
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -1727,7 +1727,7 @@ body[data-phone] {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
-html:has(body[data-phone]) { scroll-padding-top: calc(var(--bar-h) + env(safe-area-inset-top)); }
+html:has(body[data-phone]) { scroll-padding-top: calc(var(--nav) + env(safe-area-inset-top)); }
 body[data-phone] :is(a, button, summary, input, .row) { touch-action: manipulation; }
 body[data-phone] #tube,
 body[data-phone] #keybar .keys[data-for] { display: none; }
@@ -1735,69 +1735,48 @@ body[data-phone] #panes { --tube-at: 0px; }
 /* The empty list's mark sits where the launch image drew it, at the
    screen's middle (launch.go; --screen-h, phone-tokens.css), so the page
    takes over from the image without the mark moving; on a screen with no
-   launch image, at the page's. It lies under whatever else the page
+   launch image, at the page's. It is placed on the page, so a pull takes
+   it down with everything else, its ink (phone-sheets.css) drawn over it
+   by the pull. It lies under whatever else the page
    shows there, and takes no tap. Its size and colour
    are the desk's (TestLaunchColours): 80px is half its side. */
-body[data-phone]:not(.split) .empty-mark { position: fixed; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; pointer-events: none; }
+body[data-phone]:not(.split) .empty-mark { position: absolute; z-index: -1; inset: auto 0 calc(var(--screen-h, 100%) / 2 - 80px); margin: 0 auto; pointer-events: none; }
 
 /* The shell's #edge (shell.css; docs/phone.md "The status bar and the
    safe areas"): it declares the page's ground at the top edge and paints
    nothing, for WebKit to leave iOS's blur out. */
 body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0; height: 12px; background-color: var(--bg); -webkit-background-clip: text; background-clip: text; pointer-events: none; }
 body[data-phone]:has(#bar .back) #edge { background-color: var(--group); }
-body[data-phone] #bar {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 0;
-  height: var(--top);
-  /* The status bar's band is this bar's own top padding: opaque. */
-  padding: env(safe-area-inset-top) 8px 0;
-  margin: 0 calc(-1 * env(safe-area-inset-right)) 0 calc(-1 * env(safe-area-inset-left));
-  padding-left: calc(8px + env(safe-area-inset-left));
-  padding-right: calc(8px + env(safe-area-inset-right));
-  background: var(--bar);
-  border-bottom: 0.5px solid var(--sep);
-}
-body[data-phone] #bar :is(button, a) {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 44px;
-  height: 44px;
-  padding: 0 8px;
-  font: inherit;
-  color: var(--fg);
-  background: transparent;
+/* The large title's rows (base.html phone-head), scrolling away under the
+   row: phone-sheets.css has the title. A search's query is under it, and
+   is what the small title says. The sync line is quiet, as the shell's:
+   it keeps its place with nothing to say, so the rows never move, and is
+   a button over its details, its target reaching up over the title. */
+body[data-phone] #head { padding-top: env(safe-area-inset-top); }
+body[data-phone] #head > .query { margin: 0; padding: 0 16px; overflow-wrap: anywhere; font-size: var(--t-body); line-height: var(--lh-body); }
+body[data-phone] #head > .line {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: calc(var(--t-sub) * var(--lh-sub) + 10px);
+  padding: 2px 16px 8px;
+  overflow: visible;
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+  text-align: left;
+  color: var(--l2);
+  background: none;
   border: 0;
-  border-radius: 10px;
-  text-decoration: none;
-  white-space: nowrap;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-body[data-phone] #bar :is(button, a):active { background: var(--fill); }
-body[data-phone] #bar .ico { flex: none; width: 22px; height: 22px; }
-body[data-phone] #bar :is(.find, .resync) { justify-content: center; padding: 0; color: var(--accent); }
-body[data-phone] #bar .views { min-width: 0; flex: 0 1 auto; font-weight: 600; }
-body[data-phone] #bar .views .nm { overflow: hidden; text-overflow: ellipsis; }
-/* The sync line, quiet, between: what the tube's foot says on the desk. */
-body[data-phone] #bar .line {
-  flex: 1 1 0;
-  min-width: 0;
-  display: block;
-  padding: 0 6px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: var(--t-foot);
-  line-height: var(--lh-foot);
-  color: var(--muted);
-  text-align: right;
-}
-body[data-phone] #bar .line:empty { visibility: hidden; }
-body[data-phone] #bar .line:is([data-state=error], [data-state=stale], [data-state=link], [data-state=worker]) { color: var(--accent-hot); }
+body[data-phone] #head > .line::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 44px; }
+body[data-phone] #head > .line:empty { visibility: hidden; }
+body[data-phone] #head > .line:active { opacity: 0.4; }
+body[data-phone] #head > .line:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+body[data-phone] #head > .line:is([data-state=error], [data-state=stale], [data-state=link], [data-state=worker]) { color: var(--accent-hot); }
+/* The small title clears the mark at its end, however long a query is. */
+body[data-phone] #mini > .nm { min-width: 0; margin: 0 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 body[data-phone] #accounts { position: sticky; top: var(--top); z-index: 3; background: var(--bg); padding: 6px 16px; font-size: var(--t-sub); line-height: var(--lh-sub); border-bottom: 0.5px solid var(--sep); }
 body[data-phone] #accounts button { min-height: 44px; margin: 4px 8px 4px 0; padding: 0 12px; font: inherit; }
@@ -1823,7 +1802,7 @@ body[data-phone] .pager .pspan { flex: 0 1 auto; min-width: 0; overflow: hidden;
 body[data-phone] .pager .tl { flex-shrink: 100; min-width: min-content; }
 body[data-phone] .pager .ptrack { min-width: 16px; }
 body[data-phone] .pager .pmid { overflow: hidden; }
-html:has(body[data-phone] main.list > nav.pager) { scroll-padding-top: calc(var(--bar-h) + env(safe-area-inset-top) + var(--acc-h) + 44px); }
+html:has(body[data-phone] main.list > nav.pager) { scroll-padding-top: calc(var(--nav) + env(safe-area-inset-top) + var(--acc-h) + 44px); }
 body[data-phone] .row {
   grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas: "authors count date" "subject subject subject";
@@ -1934,7 +1913,7 @@ body[data-phone] main.list li.sec .ico { width: 14px; height: 14px; }
    off-white sheet, inset in the card.
    The floating chrome, the grouped ground and the fades key on the bar
    holding Back, not on a thread being on the page: a list document wide
-   enough to open a thread in a pane beside it keeps its own bar, and
+   enough to open a thread in a pane beside it keeps its own row, and
    only that pane takes the ground (the split rules below). */
 body[data-phone]:has(main.thread) {
   /* The monogram's grey, as iOS's contacts draw one with no photo. */
@@ -1949,23 +1928,26 @@ body[data-phone]:has(#bar .back) {
 :root[data-phone]:has(#bar .back) { scroll-padding-top: calc(env(safe-area-inset-top) + 58px); background: var(--group); }
 body[data-phone].split #panes > main.list { background: var(--bg); }
 body[data-phone].split #panes > main.thread { background: var(--group); }
-body[data-phone]:has(#bar .back) #bar {
+body[data-phone] #bar {
   position: fixed;
+  top: 0;
   left: 0;
   right: 0;
   z-index: 5;
-  height: auto;
-  margin: 0;
+  display: flex;
+  align-items: center;
   padding: calc(env(safe-area-inset-top) + 6px) calc(12px + env(safe-area-inset-right)) 0 calc(12px + env(safe-area-inset-left));
-  background: none;
-  border: 0;
   pointer-events: none;
 }
-body[data-phone] #bar:has(.back) :is(.line, .find, .resync) { display: none; }
 body[data-phone] #bar .back {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
   width: 44px;
-  padding: 0;
+  height: 44px;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   color: var(--fg);
   background: var(--glass);
   -webkit-backdrop-filter: var(--blur);
@@ -1975,7 +1957,7 @@ body[data-phone] #bar .back {
   pointer-events: auto;
 }
 body[data-phone] #bar .back:active { background: var(--selection); }
-body[data-phone] #bar .back .ico { width: 24px; height: 24px; }
+body[data-phone] #bar .back .ico { flex: none; width: 24px; height: 24px; }
 body[data-phone]:has(#bar .back)::before,
 body[data-phone]:has(#bar .back)::after {
   content: "";
@@ -2133,86 +2115,19 @@ body[data-phone] #strip .ico { flex: none; width: 24px; height: 24px; }
 body[data-phone] #strip button[data-usual] .ico { box-sizing: content-box; padding: 10px; background: var(--fill); border-radius: 50%; }
 body[data-phone] #strip button:active { opacity: 0.4; }
 
-/* A list's compose button (docs/phone-compose.md, section 9): glass, at
-   the bottom right over the home indicator, as the local inbox's
-   floating controls are; the list's last row and the toast clear it. */
-body[data-phone]:has(#write) { --write: 48px; }
-body[data-phone]:has(#write) #panes { padding-bottom: calc(var(--float) + var(--write) + 16px); }
-body[data-phone] #write {
-  position: fixed;
-  right: calc(16px + env(safe-area-inset-right));
-  bottom: var(--float);
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--write);
-  height: var(--write);
-  padding: 0;
-  color: var(--fg);
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--blur);
-  backdrop-filter: var(--blur);
-  border: 0;
-  border-radius: 50%;
-  box-shadow: var(--float-shadow);
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-body[data-phone] #write .ico { flex: none; width: 22px; height: 22px; }
-body[data-phone] #write:active > * { opacity: 0.4; }
-body[data-phone] #write:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-body[data-phone]:has(dialog[open]) #write { visibility: hidden; }
-/* The capsule on Inbox, Later and Noise (docs/inbox.md, 6 "The phone"),
-   where the local inbox's views button floats: the views, then Later
-   (its clock and count in the accent while it holds anything, the clock
-   in --l3 when empty) or the way home. One width whatever it says, sized
-   for 999+ at the type's size, as the shell's; each half a target of its
-   own. The list's last row and the toast clear it as they clear #write. */
-body[data-phone] #piles {
-  --piles: calc(var(--write) + 50px + 2.5 * var(--t-body));
-  position: fixed;
-  left: calc(16px + env(safe-area-inset-left));
-  bottom: var(--float);
-  z-index: 5;
-  display: flex;
-  box-sizing: border-box;
-  width: var(--piles);
-  height: var(--write);
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--blur);
-  backdrop-filter: var(--blur);
-  border-radius: calc(var(--write) / 2);
-  box-shadow: var(--float-shadow);
-}
-body[data-phone] #piles > :is(button, a) {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  height: 100%;
-  padding: 0;
-  font: inherit;
-  color: var(--fg);
-  background: none;
-  border: 0;
-  text-decoration: none;
-  cursor: pointer;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-body[data-phone] #piles #to-views { width: var(--write); }
-body[data-phone] #piles > a { position: relative; flex: 1 1 0; min-width: 0; gap: 6px; padding: 0 12px; }
-body[data-phone] #piles > a::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 0; border-left: 1px solid var(--sep); }
-body[data-phone] #piles .ico { flex: none; width: 20px; height: 20px; }
-body[data-phone] #piles #to-later { color: var(--accent); }
-body[data-phone] #piles #to-later:has(#later-n:empty) { color: var(--l3); }
-body[data-phone] #later-n { font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-body[data-phone] #later-n:empty { display: none; }
-body[data-phone] #piles > :is(button, a):active > * { opacity: 0.4; }
-body[data-phone] #piles > :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-body[data-phone]:has(dialog[open]) #piles { visibility: hidden; }
+/* The floating controls (phone-sheets.css): the list's last row ends above
+   the fade under them. */
+body[data-phone]:has(#controls) #panes { padding-bottom: var(--under); }
+/* Beside a thread (the split) each pane scrolls on its own and the window
+   never does: the row stands opaque over both with its small title, there
+   is no large one, and no pull. */
+body[data-phone].split #page { display: flex; flex-direction: column; height: 100vh; }
+body[data-phone].split #page > #panes { flex: 1 1 0; }
+body[data-phone].split #page > #accounts,
+body[data-phone].split main.list > .pager { top: 0; }
+body[data-phone].split #mini { opacity: 1; }
+body[data-phone].split #head { flex: none; padding-top: var(--top); }
+body[data-phone].split #head > :is(h1, .query) { display: none; }
 
 /* The card (docs/phone-compose.md, section 8): iOS Mail's compose sheet
    as a page of its own. A top bar of Cancel, the title, the paperclip and
@@ -2477,20 +2392,22 @@ body[data-phone] .row:has(> .acts:focus-visible) { outline: 2px solid var(--acce
 /* Page transitions (docs/phone-native.md "Page transitions"): a thread
    pushed from its list, or the list popped back, slides as iOS's
    navigation does; touch.js types each one from what the pages left in
-   the tab, and skips the rest. Only main moves, and only on a page with
-   one; the bar, the strip and the toast cut (below). The two images slide over
-   each other, not blended. Reduce Motion turns navigation transitions
-   off altogether (@view-transition, above). */
-:root[data-phone] #panes > main:only-of-type { view-transition-name: page; }
+   the tab, and skips the rest. Only main moves, on a list with its large
+   title (#page), and only on a page with one; the bar, the strip and the
+   toast cut (below). The two images slide over each other, not blended.
+   Reduce Motion turns navigation transitions off altogether
+   (@view-transition, above). */
+:root[data-phone] body:not(.split) #page,
+:root[data-phone] body:not(:has(#page)) #panes > main:only-of-type { view-transition-name: page; }
 /* The bar, the strip and the toast are each a part of its own that
    doesn't move, above the page's: the old one gone at once and the new
    one shown at once, so a page sliding in or out never passes over them.
-   The local inbox's search capsule is its strip; the capsule at the
-   bottom left is views on both. */
-:root[data-phone] #bar { view-transition-name: bar; }
-:root[data-phone] #strip { view-transition-name: strip; }
+   A list's navigation row is its bar and its search capsule its strip;
+   the capsule at the bottom left is views. */
+:root[data-phone] :is(#bar, #nav) { view-transition-name: bar; }
+:root[data-phone] :is(#strip, #to-find) { view-transition-name: strip; }
 :root[data-phone] #status { view-transition-name: toast; }
-:root[data-phone] #write { view-transition-name: compose; }
+:root[data-phone] #to-compose { view-transition-name: compose; }
 :root[data-phone] #piles { view-transition-name: views; }
 :root[data-phone]::view-transition-group(bar),
 :root[data-phone]::view-transition-group(strip),

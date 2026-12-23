@@ -138,8 +138,8 @@ The owner, 2026-12-20:
   The button came with the chosen list (the three floating controls,
   above) and the pull after it, as a way to tap it; asked why both, he
   had it out. VoiceOver can't pull, and that is accepted: no hidden
-  button stands in for it. The online list at `/` keeps its Sync in the
-  bar, since it has no pull.
+  button stands in for it. The online list at `/` kept its Sync in the
+  bar, since it had no pull (reversed 2026-12-22, below).
 - **The pull's motion is pneu's mark alone.** Asked for something in
   the spirit of the desk's last-message-cleared draw, he saw two motion
   prototypes and chose "the mark alone": only the lettermark moves. The
@@ -188,14 +188,27 @@ The owner, 2026-12-21, his iPhone on the shell for the first time:
   undrawn there. Built in docs/phone-local.md "As built: the navigation
   row".
 
+The owner, 2026-12-22:
+
+- **The online lists are made consistent with the shell.** Every list
+  (Inbox, Later, Noise, Starred, Sent, All, Spam, Trash, a search) has the
+  shell's navigation row and large title, its three floating controls and
+  its pull. The bar with its views, search and Sync buttons is gone, and
+  with it 2026-12-20's "the online list at `/` keeps its Sync in the bar".
+  A pull is the one way to sync there by touch, and as in the shell
+  VoiceOver has no way to pull. Built in docs/phone-local.md "As built:
+  the online lists' top".
+
 ### What is whose
 
 Settled with `pwa-assessment`, 2026-12-14. The online list (`list.html`
 at `/`) keeps its markup and its two-line rows until the shell draws the
 phone's list: it takes the new type and colour, and none of the list's
 new shapes (large title, scrolled title, floating bottom controls, Now's
-cards, snippet). Those are the shell's stylesheet's. The
-bar on a list stays a bar across the top, in the new type.
+cards, snippet). Those are the shell's stylesheet's. Since 2026-12-22
+the large title, the scrolled title and the floating controls are the
+online lists' too, in `phone-sheets.css` ("Ruled"); their rows are as
+they were.
 
 ### The tokens
 
