@@ -369,6 +369,7 @@ type shellRig struct {
 	origin string
 	mu     sync.Mutex
 	srv    *httptest.Server
+	ln     *net.TCPListener // srv's, under its TLS
 	seen   []seenReq
 	// refuse, when set, answers a request it gives a status for with that
 	// status in place of the server: a session gone, a file a later build
@@ -395,11 +396,11 @@ func newShellRig(t *testing.T) *shellRig {
 	s, _ := whyFixture(t)
 	syncer := &fakeSyncer{pushes: map[string]int{}}
 	s.Syncer = syncer
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	addr := holdPort(t)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
 	rig := &shellRig{t: t, s: s, sync: syncer, addr: addr, origin: "https://" + addr, holds: map[string]chan struct{}{}}
 	guard := pairedPhone()
 	guard.id = rigPaired()
@@ -455,6 +456,32 @@ func newShellRig(t *testing.T) *shellRig {
 	return rig
 }
 
+// holdPort is a loopback address that is this test's until it ends: a
+// socket bound to it that never listens. SO_REUSEADDR, which net.Listen
+// sets too, lets the two share the port while this one doesn't listen. So
+// the rig's listener comes and goes on it, a connection made meanwhile is
+// refused as a stopped server's is, and the kernel gives the port to no
+// one else who asks for any.
+func holdPort(t *testing.T) string {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(fd) })
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(sa.(*syscall.SockaddrInet4).Port))
+}
+
 func (rig *shellRig) serve(ln net.Listener) {
 	srv := httptest.NewUnstartedServer(rig.h)
 	srv.Listener.Close()
@@ -462,17 +489,23 @@ func (rig *shellRig) serve(ln net.Listener) {
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	rig.mu.Lock()
-	rig.srv = srv
+	rig.srv, rig.ln = srv, ln.(*net.TCPListener)
 	rig.mu.Unlock()
 }
 
 // stop closes the listener and every connection: the server is gone.
 func (rig *shellRig) stop() {
 	rig.mu.Lock()
-	srv := rig.srv
-	rig.srv = nil
+	srv, ln := rig.srv, rig.ln
+	rig.srv, rig.ln = nil, nil
 	rig.mu.Unlock()
 	if srv != nil {
+		// Closed alone, the listener would go on taking connections, and
+		// hold the port, for as long as a child another test is forking
+		// has a copy of it.
+		if c, err := ln.SyscallConn(); err == nil {
+			c.Control(func(fd uintptr) { syscall.Shutdown(int(fd), syscall.SHUT_RDWR) })
+		}
 		srv.CloseClientConnections()
 		srv.Close()
 	}
@@ -480,14 +513,7 @@ func (rig *shellRig) stop() {
 
 // start serves again on the same port.
 func (rig *shellRig) start() {
-	var ln net.Listener
-	var err error
-	for range 50 {
-		if ln, err = net.Listen("tcp", rig.addr); err == nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	ln, err := net.Listen("tcp", rig.addr)
 	if err != nil {
 		rig.t.Fatalf("listen again on %s: %v", rig.addr, err)
 	}
