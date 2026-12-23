@@ -94,14 +94,25 @@ func FileState(gmiDir string) State {
 // with, the stall watchdog and the frontier's re-reads. It is the system's
 // but in this package's tests (Engine.clock), which move their own: a
 // synctest clock stands still while a gmi runs.
+//
+// A ticker's next waits for its next tick, false if ctx ends first. It is a
+// call, not a channel, so a test's clock sees a watcher come back to it,
+// done with the last tick, and moves only then.
 type pullClock struct {
 	now    func() time.Time
-	ticker func(time.Duration) (c <-chan time.Time, stop func())
+	ticker func(time.Duration) (next func(context.Context) bool, stop func())
 }
 
-var systemClock = pullClock{now: time.Now, ticker: func(d time.Duration) (<-chan time.Time, func()) {
+var systemClock = pullClock{now: time.Now, ticker: func(d time.Duration) (func(context.Context) bool, func()) {
 	t := time.NewTicker(d)
-	return t.C, t.Stop
+	return func(ctx context.Context) bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		}
+	}, t.Stop
 }}
 
 // firstPull runs `gmi pull` for an account lieer has never completed a pull
@@ -205,16 +216,11 @@ func lockLieer(gmiDir string) (unlock func(), ok bool) {
 // their dots only when the whole response is in, which for big messages
 // over a slow link can take longer than d.
 func watchStall(ctx context.Context, cancel context.CancelCauseFunc, clock pullClock, pw *progressWriter, d time.Duration, pgid int) {
-	tick, stop := clock.ticker(min(d/4, time.Second))
+	next, stop := clock.ticker(min(d/4, time.Second))
 	defer stop()
 	lastIO, _ := groupRead(pgid)
 	ioAt := clock.now()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick:
-		}
+	for next(ctx) {
 		if n, ok := groupRead(pgid); ok && n != lastIO {
 			lastIO, ioAt = n, clock.now()
 		}
@@ -274,16 +280,11 @@ const frontierEvery = 30 * time.Second
 // and keeps the frontier: the oldest message stored so far, which is how
 // far back the mail is complete because lieer stores newest first.
 func (e *Engine) watchPull(ctx context.Context, a *account, pw *progressWriter) {
-	tick, stop := e.clock.ticker(time.Second)
+	next, stop := e.clock.ticker(time.Second)
 	defer stop()
 	var last Progress
 	var lastFrontier time.Time
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick:
-		}
+	for next(ctx) {
 		p := pw.snapshot()
 		if p.Phase == PhaseContent && e.clock.now().Sub(lastFrontier) >= frontierEvery {
 			lastFrontier = e.clock.now()
