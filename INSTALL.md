@@ -345,11 +345,9 @@ the repo root.
 9. **Tests pass.** *After step 1:* `go vet ./... && go test ./...` and
    `node --test web/*.test.js shell/*.test.js`. Some tests skip;
    `go test -v ./... | grep -B1 -- '--- SKIP'` shows why. One always does
-   (`TestUpdateKilledMidBuild`'s subprocess helper), and one may (it needs
-   `localhost:8080` free, and another package's test may just have used
-   it). On a client, which has no notmuch, every test that needs it
-   skips with "notmuch not on PATH"; report those as unverified there.
-   Any other reason is worth reporting.
+   (`TestUpdateKilledMidBuild`'s subprocess helper). On a client, which has
+   no notmuch, every test that needs it skips with "notmuch not on PATH";
+   report those as unverified there. Any other reason is worth reporting.
 10. **lieer is what it claims to be.** *After step 1's fetch, before its
     install:* lieer comes from the AUR, and the fetch leaves exactly the
     files that get built in `~/.cache/pneu/lieer`. Read `PKGBUILD`: its

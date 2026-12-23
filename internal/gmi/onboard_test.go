@@ -10,11 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/testmail/testport"
 )
 
 // These tests run the engine against stubgmi, the lieer simulator
@@ -330,13 +333,27 @@ func (r *recorder) authCount() int {
 	return len(r.auths)
 }
 
+// privateAuthPort gives this test's consent flow, the engine's check and the
+// stub's bind alike, a port no other test or program has.
+func privateAuthPort(t *testing.T) {
+	t.Helper()
+	authPort = testport.Port(t)
+	t.Cleanup(func() { authPort = AuthPort })
+	t.Setenv("STUBGMI_AUTH_PORT", strconv.Itoa(authPort))
+}
+
+// lieer's port is 8080 and the check's is lieer's: only a test's is another.
+func TestAuthPortIsLieers(t *testing.T) {
+	if authPort != 8080 || !strings.Contains(ErrAuthPort.Error(), "localhost:8080 ") {
+		t.Fatalf("checks port %d: %v", authPort, ErrAuthPort)
+	}
+}
+
 // A dead token turns a working account to reauth; the in-app consent
 // brings it back and it syncs again. One re-auth at a time.
 func TestReauth(t *testing.T) {
 	a := stubAccount(t, "personal")
-	if err := CheckAuthPort(); err != nil {
-		t.Skip(err)
-	}
+	privateAuthPort(t)
 	t.Setenv("STUBGMI_FAIL", "token")
 	t.Setenv("STUBGMI_AUTH", "browser")
 	var rec recorder
@@ -402,9 +419,7 @@ func TestReauth(t *testing.T) {
 // finds the credentials working and leaves them alone.
 func TestReauthAlreadyConnected(t *testing.T) {
 	a := stubAccount(t, "personal")
-	if err := CheckAuthPort(); err != nil {
-		t.Skip(err)
-	}
+	privateAuthPort(t)
 	t.Setenv("STUBGMI_FAIL", "token")
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
@@ -435,9 +450,7 @@ func TestReauthAlreadyConnected(t *testing.T) {
 // stops the re-auth before anything is deleted.
 func TestReauthRejectsBadClient(t *testing.T) {
 	a := stubAccount(t, "personal")
-	if err := CheckAuthPort(); err != nil {
-		t.Skip(err)
-	}
+	privateAuthPort(t)
 	t.Setenv("STUBGMI_FAIL", "token")
 	var rec recorder
 	e := mustNew(t, []Account{a}, rec.opts(stubgmi(t), Options{}))
@@ -457,12 +470,10 @@ func TestReauthRejectsBadClient(t *testing.T) {
 	}
 }
 
-// Run doesn't return while a re-auth's gmi still holds localhost:8080.
+// Run doesn't return while a re-auth's gmi still holds the consent port.
 func TestRunWaitsForReauth(t *testing.T) {
 	a := stubAccount(t, "personal")
-	if err := CheckAuthPort(); err != nil {
-		t.Skip(err)
-	}
+	privateAuthPort(t)
 	t.Setenv("STUBGMI_FAIL", "token")
 	t.Setenv("STUBGMI_AUTH", "browser")
 	var rec recorder
@@ -578,12 +589,20 @@ func TestGroupRead(t *testing.T) {
 // TIME_WAIT on the server side. lieer's bind (no SO_REUSEADDR) fails on
 // it for a minute, so the check must too.
 func TestCheckAuthPortSeesTimeWait(t *testing.T) {
-	if err := CheckAuthPort(); err != nil {
-		t.Skip(err)
+	timeWaitAuthPort(t)
+	if err := CheckAuthPort(); !errors.Is(err, ErrAuthPort) {
+		t.Fatalf("CheckAuthPort with the port in TIME_WAIT: %v", err)
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", AuthPort))
+}
+
+// timeWaitAuthPort is privateAuthPort with the port's server side in
+// TIME_WAIT, as a consent's redirect leaves it.
+func timeWaitAuthPort(t *testing.T) {
+	t.Helper()
+	privateAuthPort(t)
+	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", authPort))
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	client, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
@@ -595,38 +614,6 @@ func TestCheckAuthPortSeesTimeWait(t *testing.T) {
 	}
 	ln.Close()
 	server.Close() // the server closes first, as http.server does
-	client.Close()
-	time.Sleep(50 * time.Millisecond)
-	if err := CheckAuthPort(); !errors.Is(err, ErrAuthPort) {
-		t.Fatalf("CheckAuthPort with the port in TIME_WAIT: %v", err)
-	}
-}
-
-// timeWaitAuthPort leaves AuthPort's server side in TIME_WAIT, as a
-// consent's redirect does (or finds it so already, from an earlier test),
-// or skips if something listens there.
-func timeWaitAuthPort(t *testing.T) {
-	t.Helper()
-	if err := CheckAuthPort(); err != nil {
-		if authPortClosing() {
-			return
-		}
-		t.Skip(err)
-	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", AuthPort))
-	if err != nil {
-		t.Skip(err)
-	}
-	client, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	server, err := ln.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln.Close()
-	server.Close()
 	client.Close()
 	time.Sleep(50 * time.Millisecond)
 }
@@ -642,9 +629,9 @@ func TestWaitAuthPort(t *testing.T) {
 		t.Fatalf("TIME_WAIT: err %v, told %d, after %v; want ErrAuthPort, 1, >= 2s", err, told, time.Since(start))
 	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", AuthPort))
+	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", authPort))
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	defer ln.Close()
 	told = 0

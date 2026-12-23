@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	engine "github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmail/testport"
 )
 
 // repo is one simulated account in a temp dir, laid out as INSTALL.md lays
@@ -354,33 +356,26 @@ func TestTokenRevoked(t *testing.T) {
 		}
 	}
 	out := r.ok(env, "auth", "-f", "-c", r.secret)
-	if !strings.Contains(out, "reauthorizing..\n") {
+	if !strings.Contains(out, "reauthorizing..\n") || !strings.Contains(out, "&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2F&") {
 		t.Errorf("auth -f printed:\n%s", out)
 	}
 	r.ok(env, "sync")
 }
 
-// portTaken is the stub's lieer traceback for a localhost:8080 that
-// something else holds: another package's test, a suite running beside
-// this one, or a real consent (INSTALL.md, Audit item 9).
-const portTaken = "OSError: [Errno 98] Address already in use\n"
-
-// STUBGMI_AUTH=browser: lieer's run_local_server on localhost:8080. It
-// needs the port free, and skips when the stub finds it taken.
+// STUBGMI_AUTH=browser: lieer's run_local_server, on a port of this
+// test's own.
 func TestBrowserAuth(t *testing.T) {
 	r := newRepo(t)
 	r.ok(nil, "init", "--no-auth", "a@example.com")
+	port := "STUBGMI_AUTH_PORT=" + strconv.Itoa(testport.Port(t))
 	// No browser at all: webbrowser.Error before any URL is printed.
-	out, code := r.gmi([]string{"STUBGMI_AUTH=browser", "DISPLAY=", "WAYLAND_DISPLAY="}, "auth", "-c", r.secret)
-	if code == 1 && strings.HasSuffix(out, portTaken) {
-		t.Skip("localhost:8080 is taken")
-	}
+	out, code := r.gmi([]string{"STUBGMI_AUTH=browser", port, "DISPLAY=", "WAYLAND_DISPLAY="}, "auth", "-c", r.secret)
 	if code != 1 || strings.Contains(out, "Please visit") || !strings.HasSuffix(out, "webbrowser.Error: could not locate runnable browser\n") {
 		t.Fatalf("auth with no browser: exit %d\n%s", code, out)
 	}
 	// Unbuffered, as pneu runs gmi (gmi.PythonEnv): on a pipe the stub
 	// holds the prompt until it exits, as Python would.
-	c := r.cmd([]string{"STUBGMI_AUTH=browser", "BROWSER=true", "PYTHONUNBUFFERED=1"}, "auth", "-c", r.secret)
+	c := r.cmd([]string{"STUBGMI_AUTH=browser", port, "BROWSER=true", "PYTHONUNBUFFERED=1"}, "auth", "-c", r.secret)
 	buf := &syncBuf{}
 	c.Stdout, c.Stderr = buf, buf
 	must(t, c.Start())
@@ -389,9 +384,6 @@ func TestBrowserAuth(t *testing.T) {
 	for deadline := time.Now().Add(10 * time.Second); u == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if m := re.FindStringSubmatch(buf.String()); m != nil {
 			u = m[1]
-		} else if strings.HasSuffix(buf.String(), portTaken) {
-			c.Wait()
-			t.Skip("localhost:8080 is taken")
 		}
 	}
 	if u == "" {

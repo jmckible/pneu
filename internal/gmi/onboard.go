@@ -331,6 +331,10 @@ func ValidConsentURL(u string) bool {
 // lieer calls run_local_server() with no arguments, so port 8080, fixed.
 const AuthPort = 8080
 
+// authPort is AuthPort but in this package's tests, which each give their
+// stub lieer a port of its own (privateAuthPort). Nothing else sets it.
+var authPort = AuthPort
+
 // ErrAuthPort means lieer couldn't bind AuthPort now: something listens
 // there, or a recent connection to it is still closing.
 var ErrAuthPort = fmt.Errorf("gmi: localhost:%d is in use or still closing (a consent just ran?); the consent flow needs it for Google's redirect, so try again in a minute", AuthPort)
@@ -350,7 +354,7 @@ func CheckAuthPort() error {
 		}
 		return serr
 	}}
-	ln, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("localhost:%d", AuthPort))
+	ln, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("localhost:%d", authPort))
 	if err != nil {
 		return ErrAuthPort
 	}
@@ -364,7 +368,7 @@ func authPortClosing() bool {
 	if CheckAuthPort() == nil {
 		return false
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", AuthPort))
+	ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", authPort))
 	if err != nil {
 		return false
 	}

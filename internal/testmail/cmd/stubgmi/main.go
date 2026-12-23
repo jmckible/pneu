@@ -40,6 +40,8 @@
 //	                       is the redirect Google would send, a GET of its
 //	                       redirect_uri with its state and any code
 //	                       (http://localhost:8080/?state=S&code=C)
+//	STUBGMI_AUTH_PORT=8080 the port of that redirect_uri and that bind. lieer's
+//	                       is fixed; a test gives its stub one of its own
 //	STUBGMI_SLOW_BATCH=3s  the first content batch takes this long, printing
 //	                       nothing but reading all the while, as a batch of
 //	                       big messages over a slow link does

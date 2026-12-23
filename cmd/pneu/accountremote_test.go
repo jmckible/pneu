@@ -16,11 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/remote"
+	"github.com/jmckible/pneu/internal/testmail/testport"
 )
 
 const consentURL = "https://accounts.google.com/o/oauth2/auth?client_id=1-x.apps.googleusercontent.com&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2F&response_type=code&state=abc"
@@ -137,27 +139,19 @@ func (r *testRemote) openedN() int {
 	return len(r.opened)
 }
 
-// freeBothPort is a port free on 127.0.0.1 and ::1 (skips without IPv6).
+// freeBothPort is a port of the test's own on 127.0.0.1 and ::1 (skips
+// without IPv6: listenLoopback binds both or neither).
 func freeBothPort(t *testing.T) int {
 	t.Helper()
-	for range 50 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := ln.Addr().(*net.TCPAddr).Port
-		ln.Close()
-		l6, err := net.Listen("tcp", net.JoinHostPort("::1", strconv.Itoa(port)))
-		if err == nil {
-			l6.Close()
-			return port
-		}
-		if strings.Contains(err.Error(), "cannot assign") {
-			t.Skip("no IPv6 loopback here")
-		}
+	l6, err := net.Listen("tcp", "[::1]:0")
+	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
+		t.Skip("no IPv6 loopback here")
 	}
-	t.Fatal("no port free on both loopbacks")
-	return 0
+	if err != nil {
+		t.Fatal(err)
+	}
+	l6.Close()
+	return testport.Port(t)
 }
 
 func lines(evs ...remote.Event) string {

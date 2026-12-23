@@ -333,11 +333,13 @@ func randHex(n int) string {
 const consentPrompt = "Please visit this URL to authorize this application: "
 
 // consent is InstalledAppFlow.run_local_server() as lieer calls it: no
-// arguments, so localhost:8080, open_browser=True, no timeout.
+// arguments, so localhost:8080 (STUBGMI_AUTH_PORT here), open_browser=True,
+// no timeout.
 func (g *gmi) consent(clientID, authURI string, frames []frame) error {
 	state := randHex(15)
+	addr := "localhost:" + strconv.Itoa(envInt("STUBGMI_AUTH_PORT", 8080))
 	q := url.Values{
-		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {"http://localhost:8080/"},
+		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {"http://" + addr + "/"},
 		"scope": {strings.Join(scopes, " ")}, "state": {state}, "code_challenge": {randHex(21)},
 		"code_challenge_method": {"S256"}, "access_type": {"offline"},
 	}
@@ -355,7 +357,7 @@ func (g *gmi) consent(clientID, authURI string, frames []frame) error {
 		fmt.Fprintln(os.Stderr, "stubgmi: this run has no credentials, so real lieer would now wait for the browser consent above; run `gmi auth` first")
 		return errNoConsent
 	}
-	ln, err := net.Listen("tcp", "localhost:8080")
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return raise("OSError: [Errno 98] Address already in use",
 			append(frames, frame{oauth, 439, "run_local_server", "local_server = wsgiref.simple_server.make_server("})...)

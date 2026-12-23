@@ -4,18 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jmckible/pneu/internal/config"
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testmail/testport"
 )
 
 // sandbox gives the test a fresh HOME with stubgmi on PATH as gmi, so
@@ -40,9 +40,9 @@ func sandbox(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// The stub's instant consent never binds localhost:8080, so a real
-	// consent, or a browser test's redirect still in TIME_WAIT, mustn't
-	// fail these tests.
+	// The stub's consent is instant, or on a port of the test's own
+	// (STUBGMI_AUTH_PORT): a real consent on localhost:8080 mustn't fail
+	// these tests.
 	checkAuthPort = func(context.Context, time.Duration, func()) error { return nil }
 	t.Cleanup(func() { checkAuthPort = gmi.WaitAuthPort })
 	for _, k := range []string{"STUBGMI_FAIL", "STUBGMI_AUTH", "STUBGMI_DURATION"} {
@@ -239,11 +239,8 @@ func TestAccountAuthDoesNotWaitForBrowser(t *testing.T) {
 	os.WriteFile(browser, []byte("#!/bin/sh\nrehearse grant \"$1\" >/dev/null 2>&1 &\nexec sleep 20\n"), 0o755)
 	t.Setenv("BROWSER", browser)
 	t.Setenv("STUBGMI_AUTH", "browser")
-	if ln, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", gmi.AuthPort)); err != nil {
-		t.Skip(err) // something listens there: a real consent in progress
-	} else {
-		ln.Close()
-	}
+	port := strconv.Itoa(testport.Port(t))
+	t.Setenv("STUBGMI_AUTH_PORT", port)
 	secret := filepath.Join(t.TempDir(), "client.json")
 	os.WriteFile(secret, []byte(clientJSON), 0o644)
 	if err := account([]string{"add", "personal", "me@example.com", "--client-secret", secret}); err != nil {
@@ -264,7 +261,7 @@ func TestAccountAuthDoesNotWaitForBrowser(t *testing.T) {
 
 	// --force with a consent that fails (a redirect whose state doesn't
 	// match) keeps the working credentials.
-	os.WriteFile(browser, []byte("#!/bin/sh\ncurl -s 'http://localhost:8080/?state=wrong&code=c' >/dev/null\n"), 0o755)
+	os.WriteFile(browser, []byte("#!/bin/sh\ncurl -s 'http://localhost:"+port+"/?state=wrong&code=c' >/dev/null\n"), 0o755)
 	if _, err := capture(t, func() error { return account([]string{"auth", "personal", "--force"}) }); err == nil {
 		t.Fatal("auth --force succeeded without consent")
 	}

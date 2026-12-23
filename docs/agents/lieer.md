@@ -43,9 +43,10 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   consent URL, which must be Google's, to the page. lieer's consent server is
   fixed at localhost:8080 and binds without SO_REUSEADDR, so a connection
   still in TIME_WAIT fails it for a minute; `CheckAuthPort` binds the same
-  way. The test suite binds 8080 too: never run it while a real consent
-  (an install's step 5, a Reconnect) is waiting. Every gmi run pneu starts
-  sets `PYTHONUNBUFFERED=1`: its output is a pipe, and lines pneu acts on
+  way. No test binds 8080: each consent test has a port of its own
+  (`testport.Port`, handed to the stub as `STUBGMI_AUTH_PORT`), so suites
+  run side by side, or beside a real consent, don't meet.
+  Every gmi run pneu starts sets `PYTHONUNBUFFERED=1`: its output is a pipe, and lines pneu acts on
   (the consent URL, progress) must arrive while gmi runs. It also sets
   `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1` over any inherited values
   (`gmi.PythonEnv`), so the ASCII markers pneu matches read as written.
