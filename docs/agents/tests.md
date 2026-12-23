@@ -1,0 +1,98 @@
+# Tests: working notes for agents
+
+Part of the working contract: AGENTS.md is the index and the rules that hold
+everywhere, and this file is its detail for every `_test.go`, the JS suites,
+`scripts/test` and the test helpers (`internal/testslot`, `testmem`,
+`testpark`, `cputest`, `testmail` and its `testport`, `testdata/fakegmi`).
+Read it whole before the first edit to a test. Its rules bind as AGENTS.md's do.
+
+The suite's contract is that `scripts/test` and `scripts/test --full` pass
+every time: alone, while other worktrees run them too, and with every core
+busy. Several sessions share this machine, so a loaded run is the ordinary
+one.
+
+- A failure that a rerun makes go away is a fault in the test or in the
+  code, and the work is to say which, by the test's name and the cause.
+  Never a retry, a skip, a wider tolerance or a longer sleep. Keep the
+  failing run's output (`scripts/test` does) before running again.
+- A test waits for the state it means, never for time to pass: no
+  `time.Sleep` (nor `await sleep`) before an act or an assertion. The
+  means, the first that fits:
+  - what the code already tells (a channel, an event, a status, a file);
+  - a gate in the stand-in: `FAKEGMI_GATE` and `STUBGMI_GATE` hold a gmi
+    at a named step until the test lets it go, `holdNotmuch`
+    (internal/web) does the same for notmuch;
+  - a `testing/synctest` bubble where the behaviour under test is time
+    itself (a lease, a backoff, a timeout), with `internal/testmem` for
+    its sockets: a loopback socket stops a bubble's clock, testmem's
+    don't. Intervals are then exact: assert the instant, not a range;
+  - a clock the test steps, where a real child process or a real socket
+    rules a bubble out (`internal/gmi`'s `pullClock`, `internal/push`'s
+    `testArmed`, `cmd/pneu`'s `remoteEnv.afterFunc`). The test moves it
+    only once it has seen the workers back at their wait;
+  - `testpark.Wait` for a goroutine that must be seen waiting on a mutex
+    or a lock, which none of the above can show.
+- A bound is replaced by what it stood for. "X within a second" nearly
+  always meant "X came by mechanism M (a cancel, the lease's end, a
+  SIGINT) and not by a slower N that would get there anyway (the fake's
+  own cleanup, another timeout, the pull's own end)". A long ceiling in
+  its place lets N pass the test. Keep what N acts on closed for the whole
+  test (a gate still shut when the assertion runs), take N out of the
+  fake, or observe M itself. A ceiling that remains is a hang guard: it
+  fails by name ("no X within 30s") and nothing slower than the thing
+  tested can satisfy it.
+- "Nothing happens" is asserted on a clock the test moved past the moment
+  it would have happened. On real time (the browser tests, the corpus) a
+  watch window is right, since it can't fail correct code; wait first for
+  the state the negative depends on, and never shorten one.
+- A production constant that no test waits out any more is pinned by its
+  literal value in a test (`TestSnapshotProductionBounds` is the pattern),
+  with any relation between constants the design depends on (the control
+  socket's `Timeout` under its `ReloadTimeout`). Compared against the
+  constant itself, a test follows any change.
+- A rewritten test is shown to catch its fault: one mutation of the code
+  under test that fails it every time, made and reverted outside the
+  commit. A test moved off real time can go vacuous without a sign.
+- Seams are per instance: an unexported field with production's value set
+  where production constructs the thing, which nothing in production sets
+  otherwise, in a commit of its own that says so. Never a package-level
+  variable a test overwrites: it rules out `t.Parallel` and leaks into the
+  next test. The same for the environment, the working directory, the
+  default logger and `time.Local`.
+- `internal/web`: a test's first statement is `t.Parallel()`. One that
+  can't be (it reads back the process's log, sets the environment or
+  `time.Local`, replaces `embeddedShell`) says so in a comment that begins
+  `Serial:`. Each test builds its own server and fixture; none shares a
+  directory, a port or a notmuch binary (`notmuch.Account.Binary`).
+- Ports: `127.0.0.1:0` when the test holds the listener;
+  `testport.Port(t)` when code must be told a number. Never a fixed one,
+  and never 8080, lieer's own: a real `gmi auth` on this machine may hold
+  it.
+- Every fixture that runs `stubgmi` or `testdata/fakegmi` calls
+  `testmail.StubEnv(t)` first, so no `STUBGMI_` or `FAKEGMI_` variable of
+  the outer environment reaches one, and the stub's consent is instant: it
+  binds no port and opens no browser. A test that wants the browser
+  consent sets `STUBGMI_AUTH` with a `STUBGMI_AUTH_PORT` of its own.
+  Nothing a test runs may reach the real `xdg-open`, the real port 8080,
+  the real tailscaled or a real push service.
+- A test that starts a browser calls `testslot.Browser(t, 1)` after
+  `t.Parallel` and its skips, before any timer of its own: a machine-wide
+  limit (two fifths of the CPUs, at least 4; `PNEU_TEST_BROWSERS`
+  overrides) whichever worktree the run is in. Only in the process
+  `go test` started, never in a test's re-run of itself.
+- How work grows is bounded in steps where the code can count them
+  (`internal/attention`'s htmltext, `internal/imgstore`'s occurrences,
+  `internal/unsub`'s DKIM header index), and in the thread's CPU time
+  (`cputest.Linear`, `cputest.Within`; `web/linear.js` for the JS) where
+  it is a library's. Never a ratio of wall-clock times.
+- The hostile corpus has its own rules on top (AGENTS.md, "Code rules";
+  testdata/hostile/README.md): `cases.json`, run.sh's comparison and every
+  pinned count and skip inventory stay as they are, and a count that
+  varies is a race in the harness to be found.
+- `scripts/test [--full] [--go|--js] [--repeat N] [--shuffle] [--slow N]
+  [packages]`. `--repeat` runs fresh processes and stops at the first
+  failure, keeping its output; `--shuffle` prints the seed to replay;
+  `--slow` lists the slowest tests. A change to a test's timing is proved
+  by the package at `-count=30` alone and at `-count=15` under
+  `taskset -c 0-1` (few cores is how a loaded machine is reproduced
+  without starving the other sessions), and `-race` once.

@@ -21,6 +21,7 @@ here does, and a new area rule goes there, not here.
 | `internal/attention` and its `model`, `internal/web/correct.go`, `attn.js` | `docs/agents/attention.md` | Only `internal/attention/model` starts a classifier; inventing an arrival is the failure to avoid. |
 | `internal/update`, `internal/callout`, `pneu update`, `pneu agent` | `docs/agents/update.md` | Which build is older is only `git merge-base` in the recorded checkout; a prompt carries only local values. |
 | `internal/gmi`, the sync engine, the first pull, Reconnect, `/send` and its outbox, `pneu gmi` | `docs/agents/lieer.md` | Never `gmi -f`; a send that may have gone out is never resent. |
+| any `_test.go`, the JS suites, `scripts/test`, `internal/testslot`, `testmem`, `testpark`, `cputest`, `internal/testmail` | `docs/agents/tests.md` | A test waits for the state it means, never for time to pass; a bound is replaced by what it stood for, not by a longer one; a failure a rerun cures is still a fault to find. |
 | `shell/`, `manifest.json`, `install/`, `brand/`, whatever writes status.json | `docs/agents/shell.md` | Nothing from status.json reaches a command; `omarchy plugin validate .` must pass, and it refuses a symlink anywhere in the repo. |
 
 ## Shape
@@ -189,7 +190,8 @@ here does, and a new area rule goes there, not here.
   live in `~/.config/pneu/<account>/notmuch-config`; INSTALL.md is the
   operator doc. `scripts/test` runs Go and the JS suites together and
   prints only failures: quick (`-short`, no browser) by default, `--full`
-  for the browser tests and the hostile corpus. Tests never touch those
+  for the browser tests and the hostile corpus, `--repeat N` to prove a
+  test steady (docs/agents/tests.md). Tests never touch those
   configs: `internal/testmail` builds fixtures in
   a temp dir from `testdata/`. Tests that need lieer's behaviour run
   `internal/testmail/cmd/stubgmi`, a lieer simulator (its output format, files,
