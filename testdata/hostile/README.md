@@ -238,7 +238,10 @@ case's or one check's own (run.sh fails a shared one). It also carries harness-o
   (app-thread.html) held, as spam and trash are: no image source and no
   ask; 38's "Load 1 image" clicked, one POST with `retry` and its
   generation, its map answered: the frame repaints with the generation's
-  image source and no scheme (only 38's page, where an image arrives,
+  image source and no scheme, and every mapped image of the repaint has
+  loaded before the page is removed, since run.sh counts the generation's
+  requests and a page removed with one still on its way never sends it
+  (only 38's page, where an image arrives,
   has WebKit's ResizeObserver allowance below; every page's errors are
   checked whichever way its checks end), and the header holds a chip serialized
   exactly as the one it held before, and another node (the first is

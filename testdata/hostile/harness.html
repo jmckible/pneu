@@ -823,6 +823,16 @@ body { margin: 0; font: 13px monospace; }
           btn.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
           for (let i = 0; i < 60 && !policy().includes(imgSrc); i++) await sleep(50);
           if (!policy().includes(imgSrc) || /https:/.test(policy())) { fails.push(r.c.id + ': the control did not repaint: ' + policy()); return; }
+          // The repaint's mapped images, each arrived, before the page
+          // goes: run.sh counts this generation's requests, and a page
+          // removed with an image still on its way cancels the request
+          // before it is sent (WebKit, which asks once an element, had
+          // sent one of the four).
+          const mapped = () => [...fr.contentDocument.querySelectorAll('img')].filter((i) => (i.currentSrc || i.src).startsWith(imgSrc));
+          const arrived = () => fr.contentDocument.readyState === 'complete' && mapped().every((i) => i.complete);
+          for (const end = performance.now() + 10000; performance.now() < end && !arrived();) await sleep(50);
+          const got = mapped().map((i) => i.complete && i.naturalWidth > 0);
+          if (!arrived() || !got.length || got.includes(false)) fails.push(r.c.id + ': the repaint loaded ' + got.filter(Boolean).length + ' of its ' + got.length + ' mapped images');
           const posts = P.W.__fetches.filter((f) => f.method === 'POST');
           const sent = posts.length === 1 && posts[0].url === post ? JSON.parse(posts[0].body) : null;
           if (!sent || sent.gen !== gen || sent.retry !== true || 'auto' in sent || !sent.urls.length) fails.push(r.c.id + ': asked ' + JSON.stringify(posts.map((f) => [f.url, f.body])));
