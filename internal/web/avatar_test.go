@@ -29,6 +29,7 @@ import (
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/remote"
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testslot"
 	"github.com/jmckible/pneu/internal/unsub"
 	"github.com/jmckible/pneu/internal/unsub/unsubtest"
 )
@@ -1089,6 +1090,7 @@ func TestAvatarCard(t *testing.T) {
 func TestAvatarBrowser(t *testing.T) {
 	t.Parallel()
 	bin := chromium(t)
+	testslot.Browser(t, 1)
 	f := newAvatarFixture(t)
 	path := f.deliver("browser@x", f.sign(f.msg("browser@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
 	f.arrive()

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testslot"
 )
 
 // TestComposeBrowser drives the compose page in headless Chromium, through
@@ -28,6 +29,7 @@ import (
 func TestComposeBrowser(t *testing.T) {
 	t.Parallel()
 	bin := chromium(t)
+	testslot.Browser(t, 1)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

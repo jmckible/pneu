@@ -10,6 +10,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/attention"
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testslot"
 )
 
 // TestTubeKeysBrowser presses 1 to 8 in headless Chromium, through
@@ -20,6 +21,7 @@ import (
 func TestTubeKeysBrowser(t *testing.T) {
 	t.Parallel()
 	bin := chromium(t)
+	testslot.Browser(t, 1)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

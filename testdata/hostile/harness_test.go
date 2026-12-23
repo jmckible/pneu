@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/jmckible/pneu/internal/testslot"
 )
 
 // served reads every file run.sh serves, runs or hands its servers: the
@@ -45,6 +47,8 @@ func run(t *testing.T, engine string) {
 	if testing.Short() {
 		t.Skip("launches a headless browser")
 	}
+	// One for WebKit too: its four processes take about half a core.
+	testslot.Browser(t, 1)
 	cmd := exec.Command("./run.sh")
 	cmd.Env = append(os.Environ(), "ENGINE="+engine)
 	out, err := cmd.CombinedOutput()

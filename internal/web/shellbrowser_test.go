@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jmckible/pneu/internal/gmi"
+	"github.com/jmckible/pneu/internal/testslot"
 )
 
 // TestShellWorkerBrowser drives the shell's worker through its life in a
@@ -75,6 +76,7 @@ func TestShellWorkerBrowser(t *testing.T) {
 				if _, err := exec.LookPath("node"); err != nil {
 					t.Skip("node not installed")
 				}
+				testslot.Browser(t, 1)
 				shellChecks(t, "chromium", func(origin, spki string) (shellDriver, error) { return startChromium(t, bin, origin, spki) })
 			case "webkit":
 				webkitInNamespace(t)
@@ -3753,6 +3755,7 @@ func webkitInNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	testslot.Browser(t, 1) // for the run inside, which takes none
 	cmd := exec.Command("unshare", append(ns, self, "-test.run", "^TestShellWorkerBrowser$", "-test.count", "1", "-test.v", "-test.timeout", "10m")...)
 	cmd.Env = append(os.Environ(), "PNEU_SHELL_BROWSER=webkit", shellNSEnv+"=1")
 	out, err := cmd.CombinedOutput()

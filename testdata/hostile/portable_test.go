@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/jmckible/pneu/internal/testslot"
 )
 
 // portable runs portable/run.sh on page, a path under the repo root,
@@ -14,6 +16,7 @@ func portable(t *testing.T, page string) (string, int) {
 	if testing.Short() {
 		t.Skip("launches a headless browser")
 	}
+	testslot.Browser(t, 1)
 	out, err := exec.Command("./portable/run.sh", page).CombinedOutput()
 	code := 0
 	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {

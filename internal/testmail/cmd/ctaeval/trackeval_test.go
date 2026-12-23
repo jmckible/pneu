@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testslot"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -126,6 +127,7 @@ func TestTrackevalBrowserHalf(t *testing.T) {
 <a href="https://links.shared.example/c?utm_source=VALUE-utm-b&amp;u=https://dest.example/SECRET-PATH-5">three</a></p>`,
 		`<p><a href="https://links.shared.example/d?b_only=VALUE-b1">four</a></p>`,
 	}
+	testslot.Browser(t, 1)
 	cmd := exec.Command("node", "../../../../scripts/trackeval.mjs", writeBodies(t, domains, html))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -188,6 +190,7 @@ func TestTrackevalScript(t *testing.T) {
 	for _, ta := range env.Accounts {
 		t.Run(ta.Name, func(t *testing.T) {
 			tmp := t.TempDir()
+			testslot.Browser(t, 1)
 			cmd := exec.Command("../../../../scripts/trackeval", ta.Name, "50")
 			cmd.Env = append(os.Environ(), "TRACKEVAL_CONFIG="+fixtureConfig(t, ta), "TMPDIR="+tmp)
 			var stderr bytes.Buffer

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jmckible/pneu/internal/notmuch"
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testslot"
 	"github.com/jmckible/pneu/internal/web"
 )
 
@@ -226,6 +227,7 @@ func TestScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := t.TempDir()
+	testslot.Browser(t, 1)
 	cmd := exec.Command("../../../../scripts/ctaeval", "personal", "50")
 	cmd.Env = append(os.Environ(), "CTAEVAL_CONFIG="+cfgPath, "TMPDIR="+tmp)
 	var stderr bytes.Buffer
@@ -331,6 +333,7 @@ func scriptSignal(t *testing.T, name string) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(cfgPath, b, 0o600)
 	tmp := t.TempDir()
+	testslot.Browser(t, 1)
 	cmd := exec.Command("../../../../scripts/"+name, "personal", "50")
 	cmd.Env = append(os.Environ(), strings.ToUpper(name)+"_CONFIG="+cfgPath, "TMPDIR="+tmp)
 	if err := cmd.Start(); err != nil {
