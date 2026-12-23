@@ -94,7 +94,8 @@ def user_script(src):
 
 content.add_script(user_script(SWCALLS))
 content.add_script(user_script(CUTS))
-state = {"loads": 0, "nav": None, "failed": None, "timer": 0}
+state = {"loads": 0, "nav": None, "failed": None, "timer": 0, "next": None}
+evals = set()  # asked, and not answered
 
 
 def out(m):
@@ -110,7 +111,17 @@ def answer(rid, value=None, error=None):
 
 
 def load_changed(v, event):
+    if event == WebKit2.LoadEvent.COMMITTED:
+        # What was asked of the document before has no answer now; the
+        # engine says so only when it next collects garbage.
+        for rid in list(evals):
+            evals.discard(rid)
+            answer(rid, error="eval: the document went away")
     if event != WebKit2.LoadEvent.FINISHED:
+        return
+    if state["next"]:
+        GLib.idle_add(begin, state["next"])
+        state["next"] = None
         return
     state["loads"] += 1
     rid = state["nav"]
@@ -122,6 +133,14 @@ def load_changed(v, event):
 
 def load_failed(v, event, uri, error):
     state["failed"] = error.message
+    # Handled: the engine's own error page would be a load of its own, to
+    # finish as the next navigate's or be cancelled by it.
+    return True
+
+
+def begin(url):
+    state["loads"], state["failed"] = 0, None
+    view.load_uri(url)
     return False
 
 
@@ -140,6 +159,9 @@ def nav_timeout(rid):
 
 
 def evaluated(v, res, rid):
+    if rid not in evals:
+        return
+    evals.discard(rid)
     try:
         got = v.call_async_javascript_function_finish(res)
     except GLib.Error as e:
@@ -190,10 +212,17 @@ def handle(req):
             content.add_script(user_script(STANDALONE))
         answer(rid)
     elif op == "navigate":
-        state["loads"], state["failed"], state["nav"] = 0, None, rid
+        state["nav"] = rid
         state["timer"] = GLib.timeout_add_seconds(20, nav_timeout, rid)
-        view.load_uri(req["url"])
+        # A load the page itself began and hasn't finished is ended first,
+        # or its end would be taken for this one's.
+        if view.is_loading():
+            state["next"] = req["url"]
+            view.stop_loading()
+        else:
+            begin(req["url"])
     elif op == "eval":
+        evals.add(rid)
         view.call_async_javascript_function("return (" + req["js"] + ");", -1, None, None, None, None, evaluated, rid)
     elif op == "loads":
         answer(rid, state["loads"])
