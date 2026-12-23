@@ -9,10 +9,12 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 var snipSpanRE = regexp.MustCompile(`<span class="snip">(.*?)</span>`)
@@ -216,45 +218,57 @@ exec '`+real+`' "$@"
 }
 
 // The page waits for its previews as long as production does and no
-// longer: with notmuch held it is made once previewWait has passed, with
-// no preview, the reads it left still going. They are kept, so the next
-// page has them within the same wait and reads nothing.
+// longer: with its reads held it is made at previewWait exactly, with no
+// preview, the reads it left still going. They are kept, so the next page
+// has them at once and reads nothing.
+//
+// The reads are held before their notmuch, not in it: a child process
+// stops a bubble's clock.
 func TestPhonePreviewWait(t *testing.T) {
 	t.Parallel()
-	env := testmail.Setup(t)
-	want := realSnips(t, env)
-	s := serverFor(t, env.Accounts)
-	s.previewWait = previewWait // New's, which TestSnapshotProductionBounds holds at 500ms
-	_, open, runs := holdNotmuch(t, s, `[ "$1" = show ]`)
-	start := time.Now()
-	got := phoneSnips(t, s, "/")
-	if took := time.Since(start); took < previewWait {
-		t.Errorf("the page gave its previews %v", took)
-	}
-	if len(got) != len(want) {
-		t.Errorf("%d rows, want %d", len(got), len(want))
-	}
-	for k, snip := range got {
-		if snip != "" {
-			t.Errorf("%s previews %q with notmuch held", k, snip)
+	testmem.Bubble(t, func(t *testing.T) {
+		env := testmail.Setup(t)
+		want := realSnips(t, env)
+		s := serverFor(t, env.Accounts)
+		s.previewWait = previewWait // New's, which TestSnapshotProductionBounds holds at 500ms
+		runs := notmuchLog(t, s)
+		held := make(chan struct{})
+		free := sync.OnceFunc(func() { close(held) })
+		defer free()
+		s.onPreviewRead = func() { <-held }
+		start := time.Now()
+		got := phoneSnips(t, s, "/")
+		if took := time.Since(start); took != previewWait {
+			t.Errorf("the page gave its previews %v, want %v", took, previewWait)
 		}
-	}
-	// A page that waited for its reads would find them ended here, killed
-	// at previewRead with nothing kept.
-	open()
-	s.previewReads.Wait()
-	if n := keptSnips(s, ""); n < len(want) {
-		t.Fatalf("the reads the page left kept %d previews of %d", n, len(want))
-	}
-	before := len(runs())
-	for k, snip := range phoneSnips(t, s, "/") {
-		if snip != want[k] {
-			t.Errorf("the next page: %s previews %q, want %q", k, snip, want[k])
+		if len(got) != len(want) {
+			t.Errorf("%d rows, want %d", len(got), len(want))
 		}
-	}
-	if n := shows(runs()[before:]); len(n) != 0 {
-		t.Errorf("the next page read again: %v", n)
-	}
+		for k, snip := range got {
+			if snip != "" {
+				t.Errorf("%s previews %q with its read held", k, snip)
+			}
+		}
+		// A read that ended with the page would keep nothing now.
+		free()
+		s.previewReads.Wait()
+		if n := keptSnips(s, ""); n < len(want) {
+			t.Fatalf("the reads the page left kept %d previews of %d", n, len(want))
+		}
+		before := len(runs())
+		start = time.Now()
+		for k, snip := range phoneSnips(t, s, "/") {
+			if snip != want[k] {
+				t.Errorf("the next page: %s previews %q, want %q", k, snip, want[k])
+			}
+		}
+		if took := time.Since(start); took != 0 {
+			t.Errorf("the next page waited %v", took)
+		}
+		if n := shows(runs()[before:]); len(n) != 0 {
+			t.Errorf("the next page read again: %v", n)
+		}
+	})
 }
 
 // A read that ends inside the wait is on the page: notmuch is let go only

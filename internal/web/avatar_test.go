@@ -18,8 +18,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jmckible/pneu/internal/contacts"
@@ -29,6 +31,7 @@ import (
 	"github.com/jmckible/pneu/internal/push/state"
 	"github.com/jmckible/pneu/internal/remote"
 	"github.com/jmckible/pneu/internal/testmail"
+	"github.com/jmckible/pneu/internal/testmem"
 	"github.com/jmckible/pneu/internal/testslot"
 	"github.com/jmckible/pneu/internal/unsub"
 	"github.com/jmckible/pneu/internal/unsub/unsubtest"
@@ -50,8 +53,6 @@ type avatarFixture struct {
 	lookups atomic.Int32
 	// inFlight is the lookups running now, most the most there were at once.
 	inFlight, most atomic.Int32
-	// deadline is the last lookup's context's, less when it began.
-	deadline atomic.Int64
 	// gate, when set, holds every lookup until it is closed; fail, when
 	// set, answers every lookup with a timeout.
 	gate atomic.Pointer[chan struct{}]
@@ -72,11 +73,6 @@ func newAvatarFixture(t *testing.T) *avatarFixture {
 	record := unsubtest.KeyRecord(key.Public().(ed25519.PublicKey))
 	f.s.unsubDKIM = &unsub.Verifier{LookupTXT: func(ctx context.Context, name string) ([]string, error) {
 		f.lookups.Add(1)
-		if dl, ok := ctx.Deadline(); ok {
-			f.deadline.Store(int64(time.Until(dl)))
-		} else {
-			f.deadline.Store(0)
-		}
 		n := f.inFlight.Add(1)
 		defer f.inFlight.Add(-1)
 		for m := f.most.Load(); n > m && !f.most.CompareAndSwap(m, n); m = f.most.Load() {
@@ -959,52 +955,59 @@ func TestSenderMemo(t *testing.T) {
 }
 
 // Checks run at most avatarChecks at once, each within avatarCheckTime.
+// The passes run in bubbles and the fixture outside them: its fake Google
+// is on real sockets, which stop a bubble's clock.
 func TestAvatarCheckBounds(t *testing.T) {
 	t.Parallel()
+	if avatarChecks != 4 || avatarCheckTime != 20*time.Second {
+		t.Errorf("%d checks at once, each within %v", avatarChecks, avatarCheckTime)
+	}
 	f := newAvatarFixture(t)
-	gate := make(chan struct{})
-	f.gate.Store(&gate)
+	if f.s.checkTime != avatarCheckTime {
+		t.Errorf("a check's bound: %v", f.s.checkTime)
+	}
 	for i := range 2*avatarChecks + 1 {
 		id := fmt.Sprintf("many%d@x", i)
 		f.deliver(id, f.sign(f.msg(id, "From: Ada Example <ada@signed.example>"), "signed.example"))
 	}
-	done := make(chan struct{})
-	go func() { f.arrive(); close(done) }()
-	eventually(t, "the first checks", func() bool { return f.inFlight.Load() == avatarChecks })
-	time.Sleep(200 * time.Millisecond) // room for one too many to start
-	if n := f.most.Load(); n != avatarChecks {
-		t.Errorf("%d at once", n)
-	}
-	close(gate)
-	<-done
-	if n := f.most.Load(); n != avatarChecks {
-		t.Errorf("%d at once", n)
-	}
-	if n := f.lookups.Load(); n != 2*avatarChecks+1 {
-		t.Errorf("%d lookups", n)
-	}
+	testmem.Bubble(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		free := sync.OnceFunc(func() { close(gate) })
+		defer free()
+		f.gate.Store(&gate)
+		done := make(chan struct{})
+		go func() { f.arrive(); close(done) }()
+		synctest.Wait() // every check that will start before one ends has
+		if n, most := f.inFlight.Load(), f.most.Load(); n != avatarChecks || most != avatarChecks {
+			t.Errorf("%d at once, %d at most", n, most)
+		}
+		free()
+		<-done
+		if n := f.most.Load(); n != avatarChecks {
+			t.Errorf("%d at once", n)
+		}
+		if n := f.lookups.Load(); n != 2*avatarChecks+1 {
+			t.Errorf("%d lookups", n)
+		}
+	})
 
-	// A check that never ends ends at the bound (the verifier's own, 5s a
-	// lookup, is shorter than a check's): no verdict.
-	if avatarCheckTime != 20*time.Second || serverFor(t, f.env.Accounts).checkTime != avatarCheckTime {
-		t.Errorf("a check's bound: %v", avatarCheckTime)
+	// A check whose lookups never answer ends at its bound: no verdict. The
+	// verifier gives each lookup 5s and tries five signatures, so by itself
+	// it would go on for 25.
+	hang := f.msg("hang@x", "From: Ada Example <ada@signed.example>")
+	for range 5 {
+		hang = f.sign(hang, "signed.example")
 	}
-	f.s.checkTime = 300 * time.Millisecond
-	hang := make(chan struct{})
-	defer close(hang)
-	f.gate.Store(&hang)
-	f.deadline.Store(0)
-	path := f.deliver("hang@x", f.sign(f.msg("hang@x", "From: Ada Example <ada@signed.example>"), "signed.example"))
-	start := time.Now()
-	f.arrive()
-	// The pass is back with the lookup still hung: the check's deadline
-	// ended it, which the lookup was given.
-	if d := time.Since(start); d < f.s.checkTime {
-		t.Errorf("the pass gave the check %v", d)
-	}
-	if d := time.Duration(f.deadline.Load()); d > f.s.checkTime {
-		t.Errorf("a lookup's deadline %v away, past the check's %v", d, f.s.checkTime)
-	}
+	path := f.deliver("hang@x", hang)
+	testmem.Bubble(t, func(t *testing.T) {
+		never := make(chan struct{})
+		f.gate.Store(&never)
+		start := time.Now()
+		f.arrive()
+		if took := time.Since(start); took != avatarCheckTime {
+			t.Errorf("the pass gave the check %v, want %v", took, avatarCheckTime)
+		}
+	})
 	if got := f.cardPhoto(f.phonePage(path)); got != "" {
 		t.Errorf("timed out: %q", got)
 	}
