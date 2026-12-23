@@ -26,6 +26,7 @@ import (
 // server is the desk's, on the fixture mail and a loopback port of its own;
 // its syncer sends nothing.
 func TestComposeBrowser(t *testing.T) {
+	t.Parallel()
 	bin := chromium(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

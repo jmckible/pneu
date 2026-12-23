@@ -31,6 +31,7 @@ func portable(t *testing.T, page string) (string, int) {
 // pneu's own frame behind the checks any renderer can be held to
 // (README.md, "Another renderer").
 func TestPortableChecksPassPneu(t *testing.T) {
+	t.Parallel()
 	if _, code := portable(t, "testdata/hostile/portable/pneu.html"); code != 0 {
 		t.Fatalf("portable/run.sh exited %d", code)
 	}
@@ -40,6 +41,7 @@ func TestPortableChecksPassPneu(t *testing.T) {
 // scripts. The portable checks must fail it on each count, or they
 // would pass anything.
 func TestPortableChecksFailTheControl(t *testing.T) {
+	t.Parallel()
 	out, code := portable(t, "testdata/hostile/portable/raw.html")
 	if code != 1 {
 		t.Fatalf("portable/run.sh exited %d on the control, want 1", code)

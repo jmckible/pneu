@@ -18,6 +18,7 @@ import (
 // says (docs/inbox.md, 6), and with attention off everywhere 2 and 3 do
 // nothing while the rest still go.
 func TestTubeKeysBrowser(t *testing.T) {
+	t.Parallel()
 	bin := chromium(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

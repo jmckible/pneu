@@ -1087,6 +1087,7 @@ func TestAvatarCard(t *testing.T) {
 // In headless Chromium, on the phone's handler over TLS on a loopback
 // port of its own (as TestShellWorkerBrowser's rig).
 func TestAvatarBrowser(t *testing.T) {
+	t.Parallel()
 	bin := chromium(t)
 	f := newAvatarFixture(t)
 	path := f.deliver("browser@x", f.sign(f.msg("browser@x", "From: Ada Example <ada@signed.example>"), "signed.example"))

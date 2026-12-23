@@ -40,7 +40,8 @@ import (
 // The server is the phone listener's handler behind a stand-in guard, on
 // the fixture mail, over TLS on a loopback port of its own (as
 // TestPhonePreview), at https://127.0.0.1:<port>; never the real
-// listener. Each check is a subtest, in order: each leaves the worker and
+// listener. The engines run beside each other, each on a rig, a server and
+// a fixture of its own. Within one, each check is a subtest, in order: each leaves the worker and
 // its registrations as the next one needs them, and each that depends on
 // the copy's store seeds the store itself. The test decides every step;
 // the drivers (scripts/shellworker.mjs, scripts/shellworker.py) only do
@@ -61,8 +62,10 @@ func TestShellWorkerBrowser(t *testing.T) {
 		insideNamespace(t)
 		return
 	}
+	t.Parallel()
 	for _, engine := range strings.Split(engines, ",") {
 		t.Run(engine, func(t *testing.T) {
+			t.Parallel()
 			switch engine {
 			case "chromium":
 				bin, err := exec.LookPath(cmp.Or(os.Getenv("CHROMIUM"), "chromium"))

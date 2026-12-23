@@ -37,7 +37,9 @@ func served(t *testing.T) {
 }
 
 // run runs run.sh with engine, skipping when it says the engine or a
-// tool it needs is absent (exit 77).
+// tool it needs is absent (exit 77). Runs share nothing (run.sh has a temp
+// dir, ports and, for WebKit, namespaces of its own), so the tests here run
+// beside each other.
 func run(t *testing.T, engine string) {
 	served(t)
 	if testing.Short() {
@@ -55,8 +57,14 @@ func run(t *testing.T, engine string) {
 	}
 }
 
-func TestHostileCorpusInChromium(t *testing.T) { run(t, "chromium") }
+func TestHostileCorpusInChromium(t *testing.T) {
+	t.Parallel()
+	run(t, "chromium")
+}
 
 // WebKit is the phone's engine (docs/phone.md, "As built: step 3a"). It
 // runs headless in namespaces of its own, reaching only its loopback.
-func TestHostileCorpusInWebKit(t *testing.T) { run(t, "webkit") }
+func TestHostileCorpusInWebKit(t *testing.T) {
+	t.Parallel()
+	run(t, "webkit")
+}
