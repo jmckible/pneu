@@ -3447,6 +3447,16 @@ body { margin: 0; font: 13px monospace; }
     // The thread page's own path (run.sh serves it there): a page that
     // claims a list's tap is at a thread path (options.at).
     const A1 = '/t/personal/00000000000000a1';
+    // drawn: what the page asked of its next rendering step (a scroll's
+    // event) has come, in WebKit; under Chromium's virtual time there is
+    // none.
+    const drawn = async () => {
+      for (let n = engine === 'webkit' ? 2 : 0; n > 0; n--) {
+        let drew = false;
+        window.requestAnimationFrame(() => { drew = true; });
+        if (!await waitFor(() => drew)) throw new Error('no rendering step within ' + CEILING_MS / 1000 + 's');
+      }
+    };
     const run = async (id, html, extra, fn) => {
       if (!mine()) return;
       const fails = [], skips = [];
@@ -3455,6 +3465,7 @@ body { margin: 0; font: 13px monospace; }
         answers: { '/tag': [{ body: ok }, { body: undone }], '/attention': [{ body: set }] } }, extra));
       try {
         if (P.error) throw new Error(P.error);
+        watchArming(P.W);
         const { W, D } = P;
         // A row opens a thread path of its own, under c where the
         // fixture's is under a: nothing the server answers but a 404, and
@@ -3497,10 +3508,17 @@ body { margin: 0; font: 13px monospace; }
         const item = (act) => sheet() && sheet().querySelector('button[data-act="' + act + '"]');
         const posts = (u) => W.__fetches.filter((f) => f.url === u && f.method === 'POST').map((f) => new URLSearchParams(f.body));
         const status = () => (D.getElementById('status') || {}).textContent || '';
+        // The chooser open and armed, what it reads of the sender read.
+        const chooser = () => {
+          const d = D.getElementById('attn');
+          return !!(d && d.open && chooserArmed(W) && !d.querySelector('.reading'));
+        };
+        const undos = () => posts('/tag').filter((b) => b.get('action') === 'undo');
         // The page settles first: a scroll under a held finger (the
         // cursor row scrolled into view as it loads) is no hold.
         await sleep(1000);
-        await fn({ W, D, P, row, at, ptr, click, hold, tap, sheet, item, posts, status, opened, fails, skips });
+        await drawn();
+        await fn({ W, D, P, row, at, ptr, click, hold, tap, sheet, item, posts, status, chooser, undos, opened, fails, skips });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
       } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
       P.frame.remove();
@@ -3530,7 +3548,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(600);
       if (posts('/tag').length || !sheet()) fails.push('the hold\'s own lift picked an item');
       await tap(item('archive'));
-      await sleep(1500);
+      await watch(fails, 'archive answered', () => posts('/tag').length && !sheet() && status().startsWith('Archived: '), 1500);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') {
         fails.push('archive posted ' + t.map(String).join(' | '));
@@ -3563,18 +3581,18 @@ body { margin: 0; font: 13px monospace; }
       const wide = row(1).getBoundingClientRect().width;
       let drawn = await swipeBy(o, 1, Math.round(wide * 0.3));
       if (drawn !== 'on,translateX(-' + Math.round(wide * 0.3) + 'px),1') fails.push('short of the limit the row is ' + drawn);
-      await sleep(1000);
+      await watch(fails, 'row back at rest', () => clean(row(1)), 1000);
       if (posts('/tag').length || !clean(row(1))) fails.push('a swipe let go short posted, or left its row swiped');
       drawn = await swipeBy(o, 1, Math.round(wide * 0.5));
       if (!drawn.startsWith('past,')) fails.push('past the limit the row is ' + drawn);
-      await sleep(1500);
+      await watch(fails, 'archive answered', () => posts('/tag').length && status().startsWith('Archived: '), 1500);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') fails.push('the swipe posted ' + t.map(String).join(' | '));
       // Without frames its leaving motion never ends.
       if (row(1) && !row(1).classList.contains('leaving')) fails.push('the archived row is still listed');
       if (!status().startsWith('Archived: Your pull request was reviewed')) fails.push('the toast says ' + status());
       await tap(D.querySelector('#status .undo'));
-      await sleep(1500);
+      await watch(fails, 'undo answered, its row back', () => posts('/tag').concat(posts('/undo')).length >= 2 && row(1) && clean(row(1)), 1500);
       if (posts('/tag').concat(posts('/undo')).length !== 2) fails.push('the undo posted ' + posts('/tag').concat(posts('/undo')).map(String).join(' | '));
       if (!row(1) || !clean(row(1))) fails.push('the row came back swiped, or not at all');
       if (sheet() || opened() !== 'about:srcdoc') fails.push('a swipe opened ' + (sheet() ? 'the sheet' : opened()));
@@ -3604,12 +3622,12 @@ body { margin: 0; font: 13px monospace; }
       let one = [], two = [];
       const drawn = await swipeBy(o, 1, Math.round(wide * 0.5), (el) => { one = under(el); });
       if (!drawn.startsWith('past,') || one[0] !== 'trash' || one[1] !== 'trash') fails.push('a row that usually gets Trash was swiped ' + drawn + ' over ' + one.join());
-      await sleep(1500);
+      await watch(fails, 'trash answered', () => posts('/tag').length && status().startsWith('Moved to trash: '), 1500);
       let t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'trash' || t[0].get('ids') !== a1 || t[0].has('thread') || t[0].get('account') !== 'personal') fails.push('the swipe posted ' + t.map(String).join(' | '));
       if (!status().startsWith('Moved to trash: Your pull request was reviewed')) fails.push('the toast says ' + status());
       await swipeBy(o, 2, Math.round(wide * 0.5), (el) => { two = under(el); });
-      await sleep(1500);
+      await watch(fails, 'archive posted', () => posts('/tag').length >= 2, 1500);
       t = posts('/tag');
       if (two[0] !== 'archive' || two[1] !== 'archive') fails.push('a starred row was swiped over ' + two.join());
       if (t.length !== 2 || t[1].get('action') !== 'archive' || t[1].get('ids') !== a2 || t[1].has('thread')) fails.push('the starred row\'s swipe posted ' + t.map(String).join(' | '));
@@ -3640,22 +3658,22 @@ body { margin: 0; font: 13px monospace; }
       const wide = row(1).getBoundingClientRect().width, short = Math.round(wide * 0.2);
       let seen = null;
       await swipeBy(o, 1, short, (el) => { seen = act(el); });
-      await sleep(600);
+      await watch(fails, 'row back at rest', () => clean(row(1)), 600);
       if (seen !== 'trash') throw new Error('the row is not one that usually gets Trash: ' + seen);
       await hold(row(1), 800);
       if (!item('star')) throw new Error('no Star in the sheet');
       await tap(item('star'));
-      for (const end = performance.now() + 5000; performance.now() < end && !(W.__gates && W.__gates.star);) await sleep(50);
+      await waitFor(() => W.__gates && W.__gates.star);
       if (!W.__gates || !W.__gates.star) throw new Error('the star was never asked for');
       if (row(1).classList.contains('flagged')) fails.push('the row is drawn starred before its answer');
       await swipeBy(o, 1, short, (el) => { seen = act(el); });
-      await sleep(600);
+      await watch(fails, 'row back at rest', () => clean(row(1)), 600);
       if (seen !== 'archive') fails.push('with its star asked for and not answered the row swipes to ' + seen);
       W.__gates.star();
-      await sleep(600);
+      await until(fails, 'star drawn', () => row(1).classList.contains('flagged'), 600);
       if (!row(1).classList.contains('flagged')) fails.push('the answered star is not drawn');
       await swipeBy(o, 1, short, (el) => { seen = act(el); });
-      await sleep(600);
+      await watch(fails, 'row back at rest', () => clean(row(1)), 600);
       if (seen !== 'archive') fails.push('starred, the row swipes to ' + seen);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'star') fails.push('posted ' + t.map(String).join(' | '));
@@ -3684,7 +3702,7 @@ body { margin: 0; font: 13px monospace; }
       if (D.querySelectorAll('li.row').length !== 7) throw new Error('the list has ' + D.querySelectorAll('li.row').length + ' rows');
       const at = history.length;
       await tap(row(2));
-      await sleep(1500);
+      await watch(fails, 'open thread', () => /\/t\/personal\/00000000000000c2$/.test(opened()), 1500);
       const u = new URL(opened());
       if (u.origin !== location.origin || u.pathname !== '/t/personal/00000000000000c2' || u.search) fails.push('a tap opened ' + opened());
       if (history.length !== at + 1) fails.push('the tap\'s open left history ' + at + ' → ' + history.length + ' entries, not one more');
@@ -3699,8 +3717,9 @@ body { margin: 0; font: 13px monospace; }
     await run('tap-hostile', listHTML, {}, async ({ W, D, row, tap, opened, status, fails }) => {
       for (const u of ['//evil.example/t/personal/00000000000000a2', 'about:blank#x', '/t/personal/00000000000000a2?x', 'javascript:top.__pwned=1']) {
         row(2).dataset.url = u;
+        if (D.getElementById('status')) D.getElementById('status').textContent = '';
         await tap(row(2));
-        await sleep(400);
+        await watch(fails, 'refusal in the toast', () => /no thread to open/.test(status()) || opened() !== 'about:srcdoc', 400);
         if (opened() !== 'about:srcdoc') { fails.push(u + ' opened ' + opened()); return; }
         if (sessionStorage.getItem('pneu:from') !== null) fails.push(u + ' left ' + sessionStorage.getItem('pneu:from'));
         if (!/no thread to open/.test(status())) fails.push(u + ': the toast says ' + status());
@@ -3748,23 +3767,23 @@ body { margin: 0; font: 13px monospace; }
       ptr('pointerdown', d, { x: 5, y: 5 });
       ptr('pointerup', d, { x: 5, y: 5 });
       click(d);
-      await sleep(400);
+      await until(fails, 'closed sheet', () => !sheet(), 400);
       if (sheet()) fails.push('a tap outside left the sheet open');
     });
 
     // The toast says what was done, and a tap anywhere on it (here, its
     // text) undoes it by its id alone.
-    await run('toast-undo', listHTML, {}, async ({ W, D, row, hold, tap, item, posts, status, fails }) => {
+    await run('toast-undo', listHTML, {}, async ({ W, D, row, hold, tap, item, posts, status, undos, fails }) => {
       await hold(row(1), 1500);
       await tap(item('archive'));
-      await sleep(1500);
       const st = D.getElementById('status');
+      const under = () => { const b = st.getBoundingClientRect(); return D.elementFromPoint(b.left + 12, b.top + b.height / 2); };
+      await until(fails, 'toast with Undo under the finger', () => st.classList.contains('show') && st.querySelector('.undo') && st.contains(under()), 1500);
       if (!st.classList.contains('show')) throw new Error('no toast: ' + status());
-      const r = st.getBoundingClientRect();
-      const hit = D.elementFromPoint(r.left + 12, r.top + r.height / 2);
+      const hit = under();
       if (!hit || !st.contains(hit)) throw new Error('the toast\'s text is not under the finger: ' + (hit && hit.outerHTML.slice(0, 60)));
       await tap(hit);
-      await sleep(1500);
+      await watch(fails, 'undo answered', () => undos().length && status().startsWith('Undid'), 1500);
       const undo = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (undo.length !== 1 || undo[0].get('id') !== 'ef56' || undo[0].has('ids') || undo[0].has('thread')) fails.push('the toast posted ' + undo.map(String).join(' | '));
       if (!status().startsWith('Undid')) fails.push('after the undo: ' + status());
@@ -3777,7 +3796,7 @@ body { margin: 0; font: 13px monospace; }
     await run('hold-501', big, {}, async ({ row, hold, tap, item, posts, status, fails }) => {
       await hold(row(1), 1500);
       await tap(item('archive'));
-      await sleep(1200);
+      await watch(fails, 'refusal in the toast', () => status().includes('Too many messages for the phone'), 1200);
       if (posts('/tag').length) fails.push('501 ids posted');
       if (!status().includes('Too many messages for the phone')) fails.push('status: ' + status());
       if (!row(1) || row(1).classList.contains('leaving')) fails.push('the row was taken out');
@@ -3785,15 +3804,15 @@ body { margin: 0; font: 13px monospace; }
 
     // The attention correction from the sheet: the chooser opens on the
     // row, and a tapped level writes the row's ids.
-    await run('attention', listHTML, {}, async ({ D, row, hold, tap, item, posts, fails }) => {
+    await run('attention', listHTML, {}, async ({ D, row, hold, tap, item, posts, chooser, fails }) => {
       await hold(row(2), 1500);
       await tap(item('attention'));
-      await sleep(2500); // the chooser arms once drawn
+      await until(fails, 'armed chooser', chooser, 2500);
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('no chooser');
       const later = [...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent));
       await tap(later);
-      await sleep(1500);
+      await watch(fails, 'POST /attention', () => posts('/attention').length, 1500);
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('ids') !== 'h3%40hostile.test' || p[0].get('level') !== 'later' || p[0].get('account') !== 'personal' || p[0].has('thread')) {
         fails.push('attention posted ' + p.map(String).join(' | '));
@@ -3812,7 +3831,7 @@ body { margin: 0; font: 13px monospace; }
       Object.defineProperty(W, 'scrollY', { configurable: true, get: () => y });
       const fire = (type, n) => W.dispatchEvent(Object.assign(new W.Event(type), { touches: { length: n } }));
       const pull = (to) => { fire('touchstart', 1); y = to; fire('scroll', 1); };
-      const back = async () => { fire('touchend', 0); y = 0; fire('scroll', 0); await sleep(400); };
+      const back = async () => { fire('touchend', 0); y = 0; fire('scroll', 0); await watch(fails, 'mark let go', () => D.querySelector('#nav-mark .mark').style.strokeDashoffset === '' || root.hasAttribute('data-mark'), 400); };
       const root = D.documentElement, ink = () => D.querySelector('#nav-mark .mark').style.strokeDashoffset;
       pull(-36);
       if (ink() !== '0.5') fails.push('half a pull drew ' + ink());
@@ -3821,10 +3840,10 @@ body { margin: 0; font: 13px monospace; }
       pull(-80);
       if (parseFloat(ink()) !== 0 || !root.hasAttribute('data-pull') || root.getAttribute('data-mark') !== 'loop') fails.push('a pull past it: ' + ink() + ' ' + root.getAttribute('data-mark'));
       await back();
-      await sleep(1200);
+      await watch(fails, 'sync answered', () => posts('/sync').length && status() === 'Synced a moment ago. Again in 12 seconds.', 1200);
       if (posts('/sync').length !== 1) fails.push('POST /sync ×' + posts('/sync').length);
       if (status() !== 'Synced a moment ago. Again in 12 seconds.') fails.push('status: ' + status());
-      await sleep(3000);
+      await until(fails, 'mark at rest', () => !root.hasAttribute('data-mark') && !root.hasAttribute('data-pull'), 3000);
       if (root.hasAttribute('data-mark') || root.hasAttribute('data-pull')) fails.push('the mark still moves');
       await tap(D.getElementById('to-find'));
       const find = D.getElementById('find');
@@ -3850,10 +3869,10 @@ body { margin: 0; font: 13px monospace; }
       // A hidden frame draws nothing, so its scroll events and the fade
       // are given.
       D.getElementById('mini').style.transition = 'none';
-      const to = async (y) => { W.scrollTo(0, y); W.dispatchEvent(new W.Event('scroll')); await sleep(300); };
-      await to(200);
+      const to = async (y, want) => { W.scrollTo(0, y); W.dispatchEvent(new W.Event('scroll')); await until(fails, 'small title ' + (want === '1' ? 'shown' : 'hidden'), () => shown() === want, 300); };
+      await to(200, '1');
       if (box('nav').top !== 0 || shown() !== '1' || D.querySelector('#head > h1').getBoundingClientRect().bottom > 0) fails.push('scrolled: ' + JSON.stringify([box('nav'), shown()]));
-      await to(0);
+      await to(0, '0');
       if (shown() !== '0') fails.push('back at the top the small title is still shown');
     });
 
@@ -3882,7 +3901,7 @@ body { margin: 0; font: 13px monospace; }
     const okB = Object.assign({}, ok, { id: 'bb02' });
     const undoneA = Object.assign({}, undone, { id: 'aa01' });
     await run('undo-order', listHTML, { answers: { '/tag': [{ body: okA }, { body: okB, gate: 'b' }, { body: undoneA }] } },
-      async ({ W, D, row, hold, tap, item, posts, status, fails }) => {
+      async ({ W, D, row, hold, tap, item, posts, status, undos: undone, fails }) => {
         // The frame's wall clock jumps tens of seconds here while a request
         // is held unanswered; held still, so what is checked is which
         // entry the Undo names, not its time (handoff checks the time).
@@ -3890,6 +3909,7 @@ body { margin: 0; font: 13px monospace; }
         W.Date.now = () => t0;
         await hold(row(1), 700);
         await tap(item('archive'));
+        await waitFor(() => status().startsWith('Archived: ') && D.querySelector('#status button.undo'));
         if (!status().startsWith('Archived: Your pull request was reviewed')) throw new Error('no toast for A: ' + status());
         const st = D.getElementById('status');
         const r = st.getBoundingClientRect();
@@ -3897,13 +3917,14 @@ body { margin: 0; font: 13px monospace; }
         if (!toastA || !toastA.matches('button.undo')) throw new Error('A\'s toast has no Undo under the finger: ' + (toastA && toastA.outerHTML.slice(0, 80)));
         await hold(row(2), 700);
         await tap(item('archive'));
+        await waitFor(() => W.__gates && W.__gates.b);
         if (!W.__gates || !W.__gates.b) throw new Error('B was not sent');
         // A's Undo, tapped (its toast's timer may have run by now: the
         // button is A's either way).
         await tap(toastA);
         await sleep(300);
         W.__gates.b();
-        await sleep(1500);
+        await watch(fails, "POST of A's undo", () => undone().length, 1500);
         const undos = posts('/tag').filter((b) => b.get('action') === 'undo');
         if (undos.length !== 1 || undos[0].get('id') !== 'aa01') fails.push('the toast undid ' + undos.map(String).join(' | '));
       });
@@ -3920,7 +3941,7 @@ body { margin: 0; font: 13px monospace; }
       const btn = D.querySelector('main.list > .sweep .sweep-all');
       if (!btn || !btn.querySelector('svg.ico')) throw new Error('no Archive all, or no icon');
       const gate = async (g) => {
-        for (const end = performance.now() + 5000; performance.now() < end && !(W.__gates && W.__gates[g]);) await sleep(50);
+        await waitFor(() => W.__gates && W.__gates[g]);
         if (!W.__gates || !W.__gates[g]) throw new Error('nothing held at ' + g);
       };
       await tap(btn);
@@ -3933,7 +3954,7 @@ body { margin: 0; font: 13px monospace; }
       await tap(btn);
       await sleep(600);
       W.__gates.w();
-      await sleep(1500);
+      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Archived 2 threads'), 1500);
       const t = posts('/tag');
       if (t.length !== 2 || t.some((b) => b.get('action') !== 'archive' || b.has('thread')) || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
@@ -3962,7 +3983,7 @@ body { margin: 0; font: 13px monospace; }
       const w = sweepWords(D);
       if (w !== 'Clear|1 to Trash \u00b7 1 to Archive|trash') fails.push('the button says ' + w);
       await tap(D.querySelector('main.list > .sweep .sweep-all'));
-      await sleep(2500);
+      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 1 thread'), 2500);
       const t = posts('/tag');
       if (t.length !== 2 || t.some((b) => b.has('thread')) || t[0].get('action') !== 'trash' || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('action') !== 'archive' || t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
@@ -3972,7 +3993,7 @@ body { margin: 0; font: 13px monospace; }
       const w = sweepWords(D);
       if (w !== 'Trash all||trash') fails.push('the button says ' + w);
       await tap(D.querySelector('main.list > .sweep .sweep-all'));
-      await sleep(2500);
+      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 2 threads'), 2500);
       const t = posts('/tag');
       if (t.length !== 2 || t.some((b) => b.get('action') !== 'trash' || b.has('thread')) || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
@@ -4033,7 +4054,7 @@ body { margin: 0; font: 13px monospace; }
         W.__pages = { srcdoc: flaggedThread };
         W.__serverGen = 2;
         W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
-        await sleep(1200);
+        await until(fails, 'refetched strip', () => marked(D) === 'archive', 1200);
         delete W.__pages;
         if (marked(D) !== 'archive') fails.push('starred: the mark is on ' + (marked(D) || 'nothing'));
         if (stripActs(D) !== ORDER) fails.push('after a refetch the strip is ' + stripActs(D));
@@ -4053,7 +4074,7 @@ body { margin: 0; font: 13px monospace; }
         // pick sends the ids its sheet opened on.
         D.querySelector('main.thread').dataset.msgids = 'h1%40hostile.test h2%40hostile.test h9%40hostile.test';
         W.__gates.s1();
-        await sleep(1500);
+        await watch(fails, 'both unstars answered', () => posts('/tag').length >= 2 && marked(D) === 'trash', 1500);
         const t = posts('/tag');
         if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar picks posted ' + t.map(String).join(' | '));
         // Both answered: the thread is unstarred, the sheet says Star, and
@@ -4070,7 +4091,7 @@ body { margin: 0; font: 13px monospace; }
     // Mark unread, Spam, then Attention… with the thread's level as its
     // list's icon, in the accent; its tap opens the chooser, and a level
     // chosen there is the sheet's once the write answers.
-    await run('strip-icons', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }] }), async ({ W, D, tap, sheet, item, posts, fails }) => {
+    await run('strip-icons', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }] }), async ({ W, D, tap, sheet, item, posts, chooser, fails }) => {
       await hello(W);
       const stripOf = [...D.querySelectorAll('#strip button[data-act]')].filter((b) => !b.hidden)
         .map((b) => b.getAttribute('aria-label') + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
@@ -4107,12 +4128,12 @@ body { margin: 0; font: 13px monospace; }
       const lvl = item('attention'), unread = item('unread');
       if (!lvl || W.getComputedStyle(lvl.querySelector('svg.ico')).color === W.getComputedStyle(unread.querySelector('svg.ico')).color) fails.push('the level is not set apart');
       await tap(lvl);
-      await sleep(2500);
+      await until(fails, 'armed chooser', chooser, 2500);
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       if (sheet()) fails.push('the More sheet stayed under the chooser');
       await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
-      await sleep(1500);
+      await watch(fails, 'correction answered', () => posts('/attention').length && D.querySelector('main.thread').dataset.attn === 'later', 1500);
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('level') !== 'later' || p[0].get('ids') !== a1 || p[0].has('thread')) fails.push('attention posted ' + p.map(String).join(' | '));
       const after = await moreOf(D, tap, sheet);
@@ -4128,7 +4149,7 @@ body { margin: 0; font: 13px monospace; }
     // fetched it.
     const laterThread = threadHTML.replace(' data-attn="today" data-attn-by="none"', ' data-attn="later" data-attn-by="user"');
     if (laterThread === threadHTML) throw new Error('could not move the phone thread to Later');
-    await run('strip-stale', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'], gen: 3 }) }] }), async ({ W, D, tap, sheet, item, posts, fails }) => {
+    await run('strip-stale', threadHTML, live({ '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'], gen: 3 }) }] }), async ({ W, D, tap, sheet, item, posts, chooser, fails }) => {
       await hello(W);
       const lvlNow = () => D.querySelector('main.thread').dataset.attn || '-';
       const pages = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === 'srcdoc').length;
@@ -4136,20 +4157,20 @@ body { margin: 0; font: 13px monospace; }
       W.__serverGen = 2;
       W.__holdPage = 'srcdoc';
       W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
-      await sleep(300);
+      await waitFor(() => pages() && W.__gates && W.__gates.page);
       if (pages() !== 1 || !W.__gates || !W.__gates.page) throw new Error('the event fetched the thread ' + pages() + ' times');
       await openLevel(D, tap, item);
-      await sleep(2500);
+      await until(fails, 'armed chooser', chooser, 2500);
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       await tap([...dlg.querySelectorAll('ol.levels button')].find((b) => /Later/.test(b.textContent)));
-      await sleep(1500);
+      await watch(fails, 'correction answered', () => posts('/attention').length && lvlNow() === 'later', 1500);
       if (posts('/attention').length !== 1) throw new Error('attention posted ' + posts('/attention').length + ' times');
       if (lvlNow() !== 'later') throw new Error('the correction drew ' + lvlNow());
       W.__pages = { srcdoc: laterThread };
       W.__serverGen = 3;
       W.__gates.page();
-      await sleep(1500);
+      await watch(fails, 'thread fetched again', () => pages() >= 2 && lvlNow() === 'later', 1500);
       delete W.__pages;
       if (lvlNow() !== 'later') fails.push('after the older answer the thread is at ' + lvlNow());
       if (pages() !== 2) fails.push('the thread was fetched ' + pages() + ' times, not again once');
@@ -4201,10 +4222,10 @@ body { margin: 0; font: 13px monospace; }
     await run('chooser', threadHTML, live({
       '/attention': [{ body: Object.assign({}, set, { ids: ['h1%40hostile.test', 'h2%40hostile.test'] }) }],
       '/attention/personal/h1%40hostile.test': [{ body: signedPv }], '/attention/personal/h2%40hostile.test': [{ body: signedPv }],
-    }), async ({ W, D, tap, item, posts, fails }) => {
+    }), async ({ W, D, tap, item, posts, chooser, fails }) => {
       await hello(W);
       await openLevel(D, tap, item);
-      await sleep(2500);
+      await until(fails, 'armed chooser with its binding', () => chooser() && D.querySelector('#attn .binding'), 2500);
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const icons = [...dlg.querySelectorAll('ol.levels button')].map((b) => {
@@ -4223,10 +4244,10 @@ body { margin: 0; font: 13px monospace; }
       const on = () => (dlg.querySelector('.scope button.on') || {}).textContent;
       if (on() !== 'This sender, always') fails.push('the scope starts at ' + on());
       dlg.querySelector('.scope button[data-k="scope-thread"]').click();
-      await sleep(1200);
+      await until(fails, 'thread scope armed', () => chooser() && on() === 'Just this thread', 1200);
       if (on() !== 'Just this thread') fails.push('a click with no pointer left the scope at ' + on());
       dlg.querySelector('ol.levels button[data-k="level-later"]').click();
-      await sleep(1500);
+      await watch(fails, 'POST /attention', () => posts('/attention').length, 1500);
       const p = posts('/attention');
       if (p.length !== 1 || p[0].get('level') !== 'later' || posts('/attention/rule').length) fails.push('attention posted ' + p.map(String).join(' | ') + ', rules ' + posts('/attention/rule').length);
     });
@@ -4246,7 +4267,7 @@ body { margin: 0; font: 13px monospace; }
       await hello(W);
       await twoFrames();
       await openLevel(D, tap, item);
-      await sleep(1200);
+      await until(fails, 'open chooser, its preview asked for', () => (D.getElementById('attn') || {}).open && W.__gates && W.__gates.pv, 1200);
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const later = () => dlg.querySelector('ol.levels button[data-k="level-later"]');
@@ -4255,7 +4276,7 @@ body { margin: 0; font: 13px monospace; }
       await tap(later());
       if (writes()) fails.push('a tap before the preview wrote ×' + writes());
       W.__gates.pv();
-      await sleep(1200);
+      await until(fails, 'binding', () => dlg.querySelector('.binding'), 1200);
       if (!dlg.querySelector('.binding')) throw new Error('the binding not drawn once read');
       await tap(later());
       if (writes()) fails.push('a tap between the redraw and its arming wrote ×' + writes());
@@ -4267,7 +4288,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(600);
       if (writes()) fails.push('a finger down before arming acted on its lift after ×' + writes());
       await tap(later());
-      await sleep(1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
       const r = posts('/attention/rule');
       if (r.length !== 1 || r[0].get('token') !== 'e'.repeat(32) || r[0].get('level') !== 'later' || posts('/attention').length) {
         fails.push('armed, Later wrote: rule ' + r.map(String).join(' | ') + ', thread ×' + posts('/attention').length);
@@ -4284,12 +4305,12 @@ body { margin: 0; font: 13px monospace; }
     };
     await run('chooser-short', threadHTML, live({ '/attention/rule': [{ body: rule }],
       '/attention/personal/h1%40hostile.test': [{ body: longPhone }], '/attention/personal/h2%40hostile.test': [{ body: longPhone }] }),
-    async ({ W, D, P, tap, item, posts, fails, skips }) => {
+    async ({ W, D, P, tap, item, posts, chooser, fails, skips }) => {
       P.frame.style.height = '480px';
       await sleep(600);
       await hello(W);
       await openLevel(D, tap, item);
-      await sleep(2500);
+      await until(fails, 'armed chooser with its binding', () => chooser() && D.querySelector('#attn .binding'), 2500);
       const dlg = D.getElementById('attn');
       if (!dlg || !dlg.open) throw new Error('Attention… opened no chooser');
       const box = dlg.getBoundingClientRect();
@@ -4303,7 +4324,7 @@ body { margin: 0; font: 13px monospace; }
         }
       }
       await tap(dlg.querySelector('ol.levels button[data-k="level-later"]'));
-      await sleep(1200);
+      await watch(fails, 'POST of the rule', () => posts('/attention/rule').length, 1200);
       const r = posts('/attention/rule');
       if (r.length !== 1 || r[0].get('token') !== 'e'.repeat(32)) fails.push('rule posted ' + r.map(String).join(' | '));
     });
@@ -4324,7 +4345,7 @@ body { margin: 0; font: 13px monospace; }
       if (backs !== 1 || prevented !== true) fails.push('back to the list it came from: history.back ×' + backs + ', prevented ' + prevented);
       await tap(moreBtn(D));
       await tap(item('star'));
-      await sleep(1500);
+      await watch(fails, 'POST /tag', () => posts('/tag').length, 1500);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'star' || t[0].get('ids') !== a1 || t[0].has('thread')) fails.push('star posted ' + t.map(String).join(' | '));
     });
@@ -4375,13 +4396,14 @@ body { margin: 0; font: 13px monospace; }
       try {
         if (P.error) throw new Error(P.error);
         await sleep(1000);
+        await drawn();
         let backs = 0;
         P.W.history.back = () => { backs++; };
         Object.defineProperty(P.W.history, 'length', { value: 2, configurable: true });
         const arch = P.D.querySelector('#strip button[data-act="archive"]');
         arch.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
         arch.dispatchEvent(new P.W.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0 }));
-        await sleep(1500);
+        await watch(fails, 'way back to the list', () => backs, 1500);
         if (backs !== 1) throw new Error('the archive did not go back: ' + backs);
         const stored = JSON.parse(P.W.sessionStorage.getItem('pneu:flash') || 'null');
         if (!stored || !stored.undo || stored.undo.id !== 'ef56' || !(stored.undo.until - Date.now() > 7000)) fails.push('handed over ' + JSON.stringify(stored));
@@ -4389,14 +4411,14 @@ body { margin: 0; font: 13px monospace; }
         await sleep(3000); // with the load, past a plain line's four seconds
         P = await phonePage(listHTML, bodies, { frames: true, answers: { '/tag': [{ body: undone }] } });
         if (P.error) throw new Error(P.error);
-        await sleep(500);
+        await until(fails, "list's toast with Undo", () => P.D.querySelector('#status.show button.undo'), 500);
         const st = P.D.getElementById('status');
         const btn = st && st.querySelector('button.undo');
         if (!st || !st.classList.contains('show') || !btn) throw new Error('the list\'s toast has no Undo: ' + (st && st.outerHTML.slice(0, 200)));
         if (!st.textContent.startsWith('Archived: ')) fails.push('the list\'s toast says ' + st.textContent);
         btn.dispatchEvent(new P.W.PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', isPrimary: true }));
         btn.click();
-        await sleep(1500);
+        await watch(fails, 'POST of the undo', () => P.W.__fetches.some((f) => f.url === '/tag' && f.method === 'POST'), 1500);
         const undos = P.W.__fetches.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
         if (undos.length !== 1 || undos[0].get('action') !== 'undo' || undos[0].get('id') !== 'ef56') fails.push('the handed-over Undo posted ' + undos.map(String).join(' | '));
         P.frame.remove();
@@ -4438,12 +4460,45 @@ body { margin: 0; font: 13px monospace; }
       Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
       return n;
     };
+    // holdAsk holds the time an advance gives its next thread (app.js
+    // NEXT_MS) while the harness acts in the middle of it: the page's
+    // clock stands, and a timer of that length starts only with the
+    // answer, so the ask has all its time left then, however slow the
+    // machine, and only what the check is about can keep the page. What
+    // it returns lets both go on.
+    const holdAsk = (W) => {
+      const now = W.Date.now.bind(W.Date), set = W.setTimeout, clear = W.clearTimeout, t0 = now(), kept = new Map();
+      let on = true, behind = 0;
+      W.Date.now = () => (on ? t0 : now() - behind);
+      W.setTimeout = function (f, ms) {
+        if (!on || ms !== 2000) return set.apply(this, arguments);
+        const id = -1 - kept.size;
+        kept.set(id, { f, real: 0, off: false });
+        return id;
+      };
+      W.clearTimeout = function (id) {
+        const k = kept.get(id);
+        if (!k) return clear.call(this, id);
+        k.off = true;
+        clear.call(W, k.real);
+      };
+      return () => {
+        on = false;
+        behind = now() - t0;
+        for (const k of kept.values()) if (!k.off) k.real = set.call(W, k.f, 2000);
+      };
+    };
     // asking: the archive tapped, the first next thread asked for and not
     // yet answered; the toast is already up, Undo and all.
-    const asking = async ({ W, D, tap, status, fails }) => {
+    const asking = async ({ W, D, tap, status, fails }, runs) => {
+      const goOn = runs ? null : holdAsk(W);
       await tap(D.querySelector('#strip button[data-act="archive"]'));
-      for (let i = 0; i < 50 && !(W.__gates && W.__gates.head); i++) await sleep(20);
+      await waitFor(() => W.__gates && W.__gates.head);
       if (!W.__gates || !W.__gates.head) throw new Error('the next thread was never asked for: ' + heads(W).join());
+      if (goOn) {
+        const answer = W.__gates.head;
+        W.__gates.head = () => { goOn(); return answer(); };
+      }
       const st = D.getElementById('status');
       if (!st || !st.classList.contains('show') || !st.querySelector('button.undo') || !/^Archived/.test(status())) fails.push('while asking, the toast: ' + (st && st.outerHTML.slice(0, 200)));
     };
@@ -4462,8 +4517,9 @@ body { margin: 0; font: 13px monospace; }
       const fetches = W.__fetches;
       const entries = history.length;
       const went = new Promise((r) => P.frame.addEventListener('load', r, { once: true }));
+      holdAsk(W); // its time never runs out: which thread opens is the check
       await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await Promise.race([went, sleep(6000)]);
+      await Promise.race([went, sleep(CEILING_MS)]);
       const u = P.frame.contentWindow.location;
       if (u.origin !== location.origin || u.pathname !== NEXT[1] || u.search) fails.push('the archive opened ' + u.href);
       if (history.length !== entries) fails.push('the next thread took an entry of its own: ' + entries + ' → ' + history.length + ' (not location.replace)');
@@ -4487,10 +4543,10 @@ body { margin: 0; font: 13px monospace; }
       await run('next-unkept-' + key.slice(5), threadHTML, archiveNext({ refuse: [key] }), async (c) => {
         const n = mockBack(c.W);
         await c.tap(c.D.querySelector('#strip button[data-act="archive"]'));
-        await sleep(2000);
+        await watch(c.fails, "thread's toast with Undo", () => c.D.querySelector('#status.show button.undo'), 2000);
         stayed(c, n);
         await c.tap(c.D.querySelector('#status button.undo'));
-        await sleep(800);
+        await watch(c.fails, 'POST of the undo', () => c.undos().length, 800);
         const u = c.posts('/tag').filter((b) => b.get('action') === 'undo');
         if (u.length !== 1 || u[0].get('id') !== 'ef56') c.fails.push('the Undo posted ' + u.map(String).join(' | '));
       });
@@ -4501,10 +4557,10 @@ body { margin: 0; font: 13px monospace; }
     await run('unkept-undo', threadHTML, { at: A1, visible: true, opened: '/later', refuse: ['pneu:undo'] }, async (c) => {
       const n = mockBack(c.W);
       await c.tap(c.D.querySelector('#strip button[data-act="archive"]'));
-      await sleep(1500);
+      await watch(c.fails, "thread's toast with Undo", () => c.D.querySelector('#status.show button.undo'), 1500);
       stayed(c, n);
       await c.tap(c.D.querySelector('#status button.undo'));
-      await sleep(800);
+      await watch(c.fails, 'POST of the undo', () => c.undos().length, 800);
       const u = c.posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') c.fails.push('the Undo posted ' + u.map(String).join(' | '));
     });
@@ -4515,12 +4571,8 @@ body { margin: 0; font: 13px monospace; }
       const { W, D, tap, sheet, fails } = c;
       const n = mockBack(W);
       await asking(c);
-      const t0 = Date.now();
       await tap(D.querySelector('#strip button[data-act="more"]'));
       if (!sheet()) throw new Error('More opened no sheet');
-      // Answered well inside the ask's time (app.js NEXT_MS), so only the
-      // sheet can be what keeps the page where it is.
-      if (Date.now() - t0 > 1200) throw new Error('the harness answered the HEAD too late to test anything: ' + (Date.now() - t0) + 'ms');
       W.__gates.head();
       await sleep(1500);
       stayed(c, n);
@@ -4554,7 +4606,7 @@ body { margin: 0; font: 13px monospace; }
       const n = mockBack(W);
       await asking(c);
       await tap(D.querySelector('#status button.undo'));
-      await sleep(600);
+      await watch(fails, 'POST of the undo', () => c.undos().length, 600);
       const u = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') throw new Error('the Undo posted ' + u.map(String).join(' | '));
       W.__gates.head();
@@ -4573,7 +4625,7 @@ body { margin: 0; font: 13px monospace; }
       Object.defineProperty(D, 'hidden', { configurable: true, get: () => true });
       Object.defineProperty(D, 'visibilityState', { configurable: true, get: () => 'hidden' });
       W.__gates.head();
-      await sleep(1500);
+      await watch(fails, 'way back to the list', () => n.backs, 1500);
       if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
       const fl = JSON.parse(W.sessionStorage.getItem('pneu:flash') || 'null');
@@ -4587,8 +4639,8 @@ body { margin: 0; font: 13px monospace; }
     await run('next-late', threadHTML, held200({}), async (c) => {
       const { W, fails } = c;
       const n = mockBack(W);
-      await asking(c);
-      await sleep(2500);
+      await asking(c, true);
+      await watch(fails, 'way back to the list', () => n.backs, 2500);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
       if (heads(W).join() !== NEXT[0]) fails.push('HEAD asked ' + heads(W).join());
       const fl = JSON.parse(W.sessionStorage.getItem('pneu:flash') || 'null');
@@ -4620,7 +4672,7 @@ body { margin: 0; font: 13px monospace; }
       await tap(moreBtn(D));
       if (!c.item('star')) throw new Error('More has no Star: ' + (c.sheet() ? c.sheet().textContent : 'no sheet'));
       await tap(c.item('star'));
-      await sleep(800);
+      await until(fails, 'star posted', () => posts('/tag').some((b) => b.get('action') === 'star'), 800);
       if (!posts('/tag').some((b) => b.get('action') === 'star')) fails.push('the strip still refuses: ' + posts('/tag').map(String).join(' | '));
     });
 
@@ -4631,7 +4683,7 @@ body { margin: 0; font: 13px monospace; }
         'javascript:top.__pwned=1', '/t/personal/../00000000000000b2', 'https://evil.example/t/personal/00000000000000b2', '/t/personal/00000000000000b2/', 7, null] }), '');
       const n = mockBack(W);
       await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await sleep(1500);
+      await watch(fails, 'way back to the list', () => n.backs, 1500);
       if (heads(W).length) fails.push('HEAD asked ' + heads(W).join());
       if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
@@ -4664,7 +4716,7 @@ body { margin: 0; font: 13px monospace; }
       if (W.__mark !== 1) throw new Error('the list reloaded under the search being typed');
       if (!find.open || input.value !== 'quarterly') fails.push('the search lost what was typed: ' + input.value);
       await tap(find.querySelector('button.cancel'));
-      await sleep(4000);
+      await until(fails, 'reload', () => W.__mark !== 1, 4000);
       if (W.__mark === 1) fails.push('the list never reloaded once search closed');
     });
     await run('refresh-sheet', listHTML, live({ '/tag': [{ body: ok }] }), async ({ W, D, row, hold, tap, sheet, item, posts, fails }) => {
@@ -4680,9 +4732,10 @@ body { margin: 0; font: 13px monospace; }
       // write replaces the frame's.
       const sent = W.__fetches;
       await tap(item('archive'));
+      await waitFor(() => sent.some((f) => f.url === '/tag' && f.method === 'POST'));
       const t = sent.filter((f) => f.url === '/tag' && f.method === 'POST').map((f) => new URLSearchParams(f.body));
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a1) fails.push('archive posted ' + t.map(String).join(' | '));
-      await sleep(4000);
+      await until(fails, 'reload', () => W.__mark !== 1, 4000);
       if (W.__mark === 1) fails.push('the list never reloaded once the sheet closed');
     });
 
@@ -4701,7 +4754,7 @@ body { margin: 0; font: 13px monospace; }
       if (W.__mark !== 1) throw new Error('the page reloaded under the search being typed');
       if (!find.open || input.value !== 'quarterly') fails.push('the search lost what was typed: ' + input.value);
       await tap(find.querySelector('button.cancel'));
-      await sleep(4000);
+      await until(fails, 'reload', () => W.__mark !== 1, 4000);
       if (W.__mark === 1) fails.push('the page never reloaded once search closed');
     });
 
@@ -4777,7 +4830,7 @@ body { margin: 0; font: 13px monospace; }
       if (sel() && !clear(ground(sel()))) fails.push('the selection is drawn before any key: ' + ground(sel()));
       const key = (k) => D.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
       key('j');
-      await sleep(300);
+      await watch(fails, 'keyed selection drawn', () => list.classList.contains('keyed') && sel() && !clear(ground(sel())), 300);
       if (!list.classList.contains('keyed')) fails.push('j left the list unkeyed');
       if (!sel()) fails.push('j selected nothing');
       else if (clear(ground(sel()))) fails.push('the keyed selection is not drawn');
@@ -4788,7 +4841,7 @@ body { margin: 0; font: 13px monospace; }
       const p = at(row(1));
       ptr('pointerdown', row(1), p);
       ptr('pointercancel', row(1), p);
-      await sleep(300);
+      await until(fails, 'selection put away', () => !list.classList.contains('keyed') && (!sel() || clear(ground(sel()))), 300);
       if (list.classList.contains('keyed')) fails.push('a touch left the list keyed');
       if (sel() && !clear(ground(sel()))) fails.push('the selection is drawn after a touch: ' + ground(sel()));
     });
@@ -4797,29 +4850,30 @@ body { margin: 0; font: 13px monospace; }
     // page that did it still undoes it, by its id; and a thread's action,
     // whose toast can't be handed to the list, is said on the thread,
     // Undo and all, which stays put for Back.
-    await run('no-storage-list', listHTML, { noStorage: true }, async ({ D, row, hold, tap, item, posts, status, fails }) => {
+    await run('no-storage-list', listHTML, { noStorage: true }, async ({ D, row, hold, tap, item, posts, status, undos, fails }) => {
       await hold(row(1), 700);
       await tap(item('archive'));
+      await waitFor(() => status().startsWith('Archived: ') && D.querySelector('#status button.undo'));
       if (!status().startsWith('Archived: ')) throw new Error('the toast says ' + status());
       const btn = D.querySelector('#status button.undo');
       if (!btn) throw new Error('no Undo');
       await tap(btn);
-      await sleep(800);
+      await watch(fails, 'POST of the undo', () => undos().length, 800);
       const u = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') fails.push('the Undo posted ' + u.map(String).join(' | '));
     });
-    await run('no-storage-thread', threadHTML, { at: A1, opened: '/', noStorage: true }, async ({ W, D, tap, posts, status, fails }) => {
+    await run('no-storage-thread', threadHTML, { at: A1, opened: '/', noStorage: true }, async ({ W, D, tap, posts, status, undos, fails }) => {
       let backs = 0;
       W.history.back = () => { backs++; };
       Object.defineProperty(W.history, 'length', { value: 2, configurable: true });
       await tap(D.querySelector('#strip button[data-act="archive"]'));
-      await sleep(800);
+      await watch(fails, 'toast with Undo on the thread', () => status().startsWith('Archived: ') && D.querySelector('#status button.undo'), 800);
       if (backs) fails.push('it left with its toast unkept');
       if (!status().startsWith('Archived: ')) throw new Error('the thread says ' + status());
       const btn = D.querySelector('#status button.undo');
       if (!btn) throw new Error('no Undo on the thread');
       await tap(btn);
-      await sleep(800);
+      await watch(fails, 'POST of the undo', () => undos().length, 800);
       const u = posts('/tag').filter((b) => b.get('action') === 'undo');
       if (u.length !== 1 || u[0].get('id') !== 'ef56') fails.push('the Undo posted ' + u.map(String).join(' | '));
       if (!D.querySelector('#bar a.back')) fails.push('no Back');
@@ -4834,6 +4888,7 @@ body { margin: 0; font: 13px monospace; }
       await hello(W);
       await hold(row(1), 700);
       await tap(item('archive'));
+      await waitFor(() => status().startsWith('Archived: ') && D.querySelector('#status.show button.undo'));
       const st = D.getElementById('status');
       if (!st.classList.contains('show') || !status().startsWith('Archived: ')) throw new Error('no toast: ' + status());
       await tap(D.getElementById('to-find'));
@@ -4869,6 +4924,7 @@ body { margin: 0; font: 13px monospace; }
       try {
         if (P.error) throw new Error(P.error);
         await sleep(1000);
+        await drawn();
         const li = P.D.querySelector('li.row[data-thread="00000000000000a1"]');
         if (li.dataset.url !== A1) throw new Error('row a1 opens ' + li.dataset.url);
         const r = li.getBoundingClientRect(), p = { clientX: r.left + 20, clientY: r.top + r.height / 2 };
@@ -4884,7 +4940,7 @@ body { margin: 0; font: 13px monospace; }
           next: ['//evil.example/t/personal/00000000000000a2', a2, '/t/personal/00000000000000a3?x', 7, 'javascript:top.__pwned=1', a4] })));
         P = await phonePage(threadHTML, bodies, { at: A1, frames: true });
         if (P.error) throw new Error(P.error);
-        await sleep(500);
+        await until(fails, "tap's note claimed", () => P.W.history.state && P.W.history.state.fromList, 500);
         const back = P.D.querySelector('#bar a.back');
         if (!back || new P.W.URL(back.href).pathname !== '/later') fails.push('back: ' + (back && back.href));
         const st = P.W.history.state;
@@ -4908,12 +4964,12 @@ body { margin: 0; font: 13px monospace; }
       b.focus();
       if (D.activeElement !== b) fails.push('it takes no focus');
       b.click(); // a keyboard's or an assistive click: no pointer, detail 0
-      await sleep(500);
+      await until(fails, 'sheet', sheet, 500);
       if (!sheet()) throw new Error('no sheet');
       if (opened() !== 'about:srcdoc') fails.push('it opened the row: ' + opened());
       if (!sheet().textContent.includes('Another thread')) fails.push('the sheet names ' + sheet().textContent);
       await tap(item('archive'));
-      await sleep(1500);
+      await watch(fails, 'archive posted', () => posts('/tag').length, 1500);
       const t = posts('/tag');
       if (t.length !== 1 || t[0].get('action') !== 'archive' || t[0].get('ids') !== a2) fails.push('archive posted ' + t.map(String).join(' | '));
     });
