@@ -124,6 +124,8 @@ func startLineDriver(t *testing.T, cmd *exec.Cmd) (*lineDriver, error) {
 	}
 	logs := &strings.Builder{}
 	cmd.Stderr = &lockedWriter{w: logs}
+	// A group of its own, the browser it starts in it: close.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -216,7 +218,10 @@ func (d *lineDriver) close() {
 	select {
 	case <-done:
 	case <-time.After(patience):
-		d.cmd.Process.Kill()
+		// The driver's own shutdown ends its browser; one that is stuck
+		// never gets there, so both go. Its pid is still its own, not
+		// having been waited for.
+		syscall.Kill(-d.cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 	}
 }
@@ -4094,6 +4099,9 @@ func insideNamespace(t *testing.T) {
 	// this one goes with the namespace.
 	if err := syscall.Mount("tmpfs", "/dev/shm", "tmpfs", 0, ""); err != nil {
 		t.Fatalf("a /dev/shm of its own: %v", err)
+	}
+	if _, err := os.Stat(os.TempDir()); err != nil {
+		t.Fatalf("TMPDIR is under /dev/shm, which the WebKit run replaces: set another (%v)", err)
 	}
 	tmp := t.TempDir()
 	run := filepath.Join(tmp, "run")
