@@ -106,6 +106,11 @@ func (o *eventOut) ctx() context.Context { return o.c }
 // (the client would refuse it).
 func (o *eventOut) emit(e remote.Event) error { return o.emitFrom(e, nil) }
 
+// errNoRoom is a consent URL that came once the stream's events were all
+// but spent: it isn't sent, and the command says so, since its client is
+// still there.
+var errNoRoom = errors.New("no room left for the consent URL")
+
 // emitFrom is emit; began, if any, runs with mu held just before the
 // event's write, and not at all if nothing is to be written.
 func (o *eventOut) emitFrom(e remote.Event, began func()) error {
@@ -116,7 +121,7 @@ func (o *eventOut) emitFrom(e remote.Event, began func()) error {
 	}
 	if o.n >= remote.MaxEvents-1 && e.Kind != remote.Result && e.Kind != remote.Error {
 		if e.Kind == remote.Consent {
-			return errors.New("no room left for the consent URL") // nil would say it went
+			return errNoRoom // nil would say it went
 		}
 		return nil // keep room for the last word
 	}
@@ -199,6 +204,9 @@ wait:
 		case werr := <-wrote:
 			if werr != nil {
 				unsent = true
+				if errors.Is(werr, errNoRoom) {
+					relayErr = werr
+				}
 				cancel()
 				continue
 			}
@@ -466,6 +474,9 @@ func (o *eventOut) pushConsent(c *google.Consent) (url.Values, error) {
 		return nil, errors.New("the consent URL isn't Google's; not sending it")
 	}
 	if err := o.emit(remote.Event{Kind: remote.Consent, URL: u}); err != nil {
+		if errors.Is(err, errNoRoom) {
+			return nil, err
+		}
 		return nil, errors.New("the client went away")
 	}
 	t := time.NewTimer(consentWait)

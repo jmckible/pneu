@@ -671,8 +671,22 @@ func TestConsentCallbackDuringURLWrite(t *testing.T) {
 func TestConsentURLPastBounds(t *testing.T) {
 	var out bytes.Buffer
 	o := &eventOut{w: &out, cancel: func() {}, n: remote.MaxEvents - 1}
-	if err := o.emit(remote.Event{Kind: remote.Consent, URL: consentURL}); err == nil || out.Len() != 0 {
+	if err := o.emit(remote.Event{Kind: remote.Consent, URL: consentURL}); !errors.Is(err, errNoRoom) || out.Len() != 0 {
 		t.Errorf("err = %v, wrote %q", err, out.String())
+	}
+}
+
+// And the consent ends saying so, not that its client went away: the
+// client is there, and never asked lieer anything.
+func TestConsentURLPastBoundsEnds(t *testing.T) {
+	got := fakeLieer(t, fakeConsentGmi(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	o := &eventOut{w: &out, c: ctx, cancel: cancel, callback: make(chan url.Values, 1), n: remote.MaxEvents - 1}
+	err := o.consent(t.TempDir(), "", nil, "auth", "-c", "x")
+	if !errors.Is(err, errNoRoom) || out.Len() != 0 || got.requests() != 0 {
+		t.Errorf("err = %v, wrote %q, lieer asked %d times", err, out.String(), got.requests())
 	}
 }
 

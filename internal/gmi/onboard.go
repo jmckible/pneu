@@ -224,8 +224,9 @@ func watchStall(ctx context.Context, cancel context.CancelCauseFunc, clock pullC
 		if n, ok := groupRead(pgid); ok && n != lastIO {
 			lastIO, ioAt = n, clock.now()
 		}
+		updated := pw.snapshot().Updated // before the clock: a wait for it is idle time too
 		now := clock.now()
-		idle := min(now.Sub(pw.snapshot().Updated), now.Sub(ioAt))
+		idle := min(now.Sub(updated), now.Sub(ioAt))
 		if idle > d {
 			cancel(errStalled)
 			return
