@@ -8,8 +8,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/testmem"
 )
 
 // Shapes as tailscale 1.102.4 answers them (trimmed; real field names and
@@ -56,6 +59,16 @@ func fakeTailscaled(t *testing.T, h http.HandlerFunc) string {
 	return path
 }
 
+// testLocal is newLocal's, its calls given no time limit: a test that isn't
+// about the limit doesn't fail for being slow. TestLocalStalled is.
+func testLocal(path string, owner int) *Local {
+	l := newLocal(path, owner)
+	l.within = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithCancel(ctx)
+	}
+	return l
+}
+
 func TestLocal(t *testing.T) {
 	var gotHost, gotSec string
 	path := fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) {
@@ -78,14 +91,12 @@ func TestLocal(t *testing.T) {
 				w.Write([]byte(taggedJSON))
 			case "100.64.0.9:1":
 				http.Error(w, "no match for IP:port", http.StatusNotFound)
-			case "100.64.0.10:1":
-				<-r.Context().Done() // never answers
 			default:
 				t.Errorf("whois addr %q", r.URL.Query().Get("addr"))
 			}
 		}
 	})
-	l := newLocal(path, os.Getuid())
+	l := testLocal(path, os.Getuid())
 	ctx := context.Background()
 
 	st, err := l.Status(ctx)
@@ -115,35 +126,40 @@ func TestLocal(t *testing.T) {
 	if _, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.9:1")); !errors.Is(err, ErrNoMatch) {
 		t.Fatalf("unknown address: %v", err)
 	}
-	// A tailscaled that never answers is given up on at CallTimeout: the
-	// call asks for that bound, and what the constructor bounds calls with
-	// ends it, here a tenth of a second in.
-	bounded := l.within
-	var bound time.Duration
-	l.within = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-		bound = d
-		return bounded(ctx, 100*time.Millisecond)
-	}
-	gaveUp := make(chan error, 1)
-	go func() {
-		_, err := l.WhoIs(ctx, netip.MustParseAddrPort("100.64.0.10:1"))
-		gaveUp <- err
-	}()
-	select {
-	case err := <-gaveUp:
-		if !errors.Is(err, context.DeadlineExceeded) || bound != 2*time.Second {
-			t.Fatalf("stalled whois: %v, bounded at %v", err, bound)
+}
+
+// A tailscaled that takes a call and never answers is given up on at the 2
+// seconds that call has (docs/agents/client.md), on a bubble's clock.
+func TestLocalStalled(t *testing.T) {
+	testmem.Bubble(t, func(t *testing.T) {
+		mem := testmem.New()
+		ln, err := mem.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(CallTimeout):
-		// The next bound there is, were the one it was given ignored.
-		t.Fatal("stalled whois: still waiting at CallTimeout")
-	}
+		var stalled atomic.Int32
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			stalled.Add(1)
+			<-r.Context().Done()
+		})}
+		go srv.Serve(ln)
+		defer srv.Close()
+		l := newLocal("", os.Getuid())
+		l.hc.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return mem.Dial(ctx, "tcp", ln.Addr().String())
+		}
+		start := time.Now()
+		_, err = l.WhoIs(context.Background(), netip.MustParseAddrPort("100.64.0.10:1"))
+		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d != 2*time.Second || stalled.Load() != 1 {
+			t.Fatalf("%v after %v, %d requests stalled; want given up on at 2s", err, d, stalled.Load())
+		}
+	})
 }
 
 func TestLocalSocketChecks(t *testing.T) {
 	path := fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(statusJSON)) })
 	// Another owner: refused before any request.
-	if _, err := newLocal(path, os.Getuid()+1).Status(context.Background()); !errors.Is(err, ErrNoSocket) {
+	if _, err := testLocal(path, os.Getuid()+1).Status(context.Background()); !errors.Is(err, ErrNoSocket) {
 		t.Fatalf("wrong owner: %v", err)
 	}
 	// A symlink to the socket is not the socket.
@@ -151,14 +167,14 @@ func TestLocalSocketChecks(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newLocal(link, os.Getuid()).Status(context.Background()); !errors.Is(err, ErrNoSocket) {
+	if _, err := testLocal(link, os.Getuid()).Status(context.Background()); !errors.Is(err, ErrNoSocket) {
 		t.Fatalf("symlink: %v", err)
 	}
 	// A regular file isn't one either; nor is nothing.
 	file := filepath.Join(filepath.Dir(path), "file")
 	os.WriteFile(file, nil, 0o600)
 	for _, p := range []string{file, filepath.Join(filepath.Dir(path), "missing")} {
-		if _, err := newLocal(p, os.Getuid()).Status(context.Background()); !errors.Is(err, ErrNoSocket) {
+		if _, err := testLocal(p, os.Getuid()).Status(context.Background()); !errors.Is(err, ErrNoSocket) {
 			t.Fatalf("%s: %v", p, err)
 		}
 	}
@@ -172,7 +188,7 @@ func TestLocalOversize(t *testing.T) {
 		w.Write([]byte(`{"BackendState":"`))
 		w.Write(make([]byte, maxBody))
 	})
-	if _, err := newLocal(path, os.Getuid()).Status(context.Background()); err == nil {
+	if _, err := testLocal(path, os.Getuid()).Status(context.Background()); err == nil {
 		t.Fatal("oversize answer accepted")
 	}
 }
@@ -198,7 +214,7 @@ func TestLocalStatusPeers(t *testing.T) {
 		}
 		w.Write([]byte(peersJSON))
 	})
-	st, err := newLocal(path, os.Getuid()).StatusPeers(context.Background())
+	st, err := testLocal(path, os.Getuid()).StatusPeers(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +237,7 @@ const certStatusJSON = `{
 
 func TestLocalCertDomainsAndExpiry(t *testing.T) {
 	path := fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(certStatusJSON)) })
-	st, err := newLocal(path, os.Getuid()).Status(context.Background())
+	st, err := testLocal(path, os.Getuid()).Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +246,7 @@ func TestLocalCertDomainsAndExpiry(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	path = fakeTailscaled(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(statusJSON)) })
-	if st, err := newLocal(path, os.Getuid()).Status(context.Background()); err != nil || st.CertDomains != nil || st.Self.KeyExpiry != nil {
+	if st, err := testLocal(path, os.Getuid()).Status(context.Background()); err != nil || st.CertDomains != nil || st.Self.KeyExpiry != nil {
 		t.Fatalf("no names, no expiry: %+v %v", st, err)
 	}
 }
@@ -257,7 +273,7 @@ func TestLocalCert(t *testing.T) {
 			http.Error(w, "boom", http.StatusInternalServerError)
 		}
 	})
-	l := newLocal(path, os.Getuid())
+	l := testLocal(path, os.Getuid())
 	ctx := context.Background()
 	b, err := l.Cert(ctx, "host.tailnet-example.ts.net", 14*24*time.Hour)
 	if err != nil || string(b) != pair {
