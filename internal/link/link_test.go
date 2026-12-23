@@ -66,6 +66,36 @@ type rig struct {
 
 	mu    sync.Mutex
 	conns []*testmem.Watched // the links', oldest first
+	seq   []string           // each socket closed and state reported, in order
+}
+
+// noted is a connection that notes its close, once its socket is closed.
+type noted struct {
+	net.Conn
+	closed func()
+}
+
+func (c noted) Close() error {
+	err := c.Conn.Close()
+	c.closed()
+	return err
+}
+
+func (r *rig) note(what string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq = append(r.seq, what)
+}
+
+// inOrder fails the test unless what was closed and reported so far is
+// want: two things at one instant of a bubble's clock still have an order.
+func (r *rig) inOrder(t *testing.T, want ...string) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Equal(r.seq, want) {
+		t.Fatalf("%q, want %q", r.seq, want)
+	}
 }
 
 func (r *rig) dial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -73,7 +103,7 @@ func (r *rig) dial(ctx context.Context, network, addr string) (net.Conn, error) 
 	if err != nil {
 		return nil, err
 	}
-	w := testmem.Watch(nc)
+	w := testmem.Watch(noted{nc, func() { r.note("closed") }})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.conns = append(r.conns, w)
@@ -108,9 +138,10 @@ type change struct {
 }
 
 // changes is what l reports from here on.
-func changes(l *link.Link) <-chan change {
+func (r *rig) changes(l *link.Link) <-chan change {
 	c := make(chan change, 16)
 	l.OnChange = func(st link.State) {
+		r.note(string(st.Reason))
 		select {
 		case c <- change{st, time.Now()}:
 		default:
@@ -420,7 +451,7 @@ func TestLeaseRefusalClosesStreams(t *testing.T) {
 		l := r.start(t, api, r.Port, func(l *link.Link) {
 			// Every sweep renews.
 			l.Timing.Lease, l.Timing.RenewBelow, l.Timing.Sweep = 2*time.Second, 3*time.Second, 50*time.Millisecond
-			seen = changes(l)
+			seen = r.changes(l)
 		})
 		waitReason(t, l, link.Up)
 		body, conn := openStream(t, l), r.last()
@@ -444,11 +475,12 @@ func TestLeaseRefusalClosesStreams(t *testing.T) {
 		// At that answer, not at the lease's end (nor by a reconnect's
 		// pre-dial check after it).
 		closedAt(t, conn, at, "refused")
-		streamDied(t, body, at)
+		body.CutAt(t, at, tick, "refused")
 		down := nextDown(t, seen)
 		if down.Reason != link.NodeMismatch || !strings.Contains(down.Detail, "tagged") || !down.Since.Equal(at) || !down.at.Equal(at) {
 			t.Fatalf("%+v, reported %v after the refusal", down.State, down.at.Sub(at))
 		}
+		r.inOrder(t, "up", "closed", "node-mismatch")
 	})
 }
 
@@ -482,19 +514,20 @@ func TestLeaseExpiry(t *testing.T) {
 		var seen <-chan change
 		l := r.start(t, api, r.Port, func(l *link.Link) {
 			l.Timing.Lease, l.Timing.RenewBelow, l.Timing.Sweep = 400*time.Millisecond, 300*time.Millisecond, 50*time.Millisecond
-			seen = changes(l)
+			seen = r.changes(l)
 		})
 		waitReason(t, l, link.Up)
 		body, conn := openStream(t, l), r.last()
-		// Renewals keep it up while whois answers.
+		// Reported outside the lock, after the state says so.
 		select {
-		case st := <-seen: // up
+		case st := <-seen:
 			if st.Reason != link.Up {
 				t.Fatalf("%+v", st)
 			}
-		default:
+		case <-time.After(hang):
 			t.Fatal("up, unreported")
 		}
+		// Renewals keep it up while whois answers.
 		select {
 		case st := <-seen:
 			t.Fatalf("renewed lease lapsed: %+v", st)
@@ -503,13 +536,16 @@ func TestLeaseExpiry(t *testing.T) {
 		api.Set(func(a *linktest.API) {
 			a.WhoIsFn = func(netip.AddrPort) (tailscale.WhoIs, error) { return tailscale.WhoIs{}, errors.New("timeout") }
 		})
+		// A renewal that took the old answer at this instant has it by now.
+		synctest.Wait()
 		ends := granted.Load().Add(l.Timing.Lease)
 		closedAt(t, conn, ends, "whois quiet")
-		streamDied(t, body, ends)
+		body.CutAt(t, ends, tick, "whois quiet")
 		down := nextDown(t, seen)
 		if down.Reason != link.TailscaleDown || !strings.Contains(down.Detail, "lease") || !down.Since.Equal(ends) || !down.at.Equal(ends) {
 			t.Fatalf("%+v, reported %v after the lease", down.State, down.at.Sub(ends))
 		}
+		r.inOrder(t, "up", "closed", "tailscale-down")
 	})
 }
 
@@ -534,7 +570,10 @@ func TestProbe(t *testing.T) {
 	}
 }
 
-// stream answers with a byte every 20ms until the client goes.
+// tick is how often stream writes.
+const tick = 20 * time.Millisecond
+
+// stream answers with a byte every tick until the client goes.
 func stream(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	for {
@@ -545,41 +584,19 @@ func stream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(tick):
 		}
 	}
 }
 
-func openStream(t *testing.T, l *link.Link) io.ReadCloser {
+func openStream(t *testing.T, l *link.Link) *testmem.Stream {
 	t.Helper()
 	resp, err := get(t, l, "/stream")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { resp.Body.Close() })
-	return resp.Body
-}
-
-// streamDied fails the test unless body's stream was cut at want, the
-// instant its connection closed.
-func streamDied(t *testing.T, body io.Reader, want time.Time) {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, body)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("stream ended cleanly; want it cut")
-		}
-		if late := time.Since(want); late != 0 {
-			t.Fatalf("stream cut %v after its connection should have closed", late)
-		}
-	case <-time.After(hang):
-		t.Fatal("stream still running after the link went down")
-	}
+	return testmem.Follow(resp.Body)
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -691,7 +708,7 @@ func TestLeaseFromWhoisNotHello(t *testing.T) {
 				start := time.Now() // and the whois's
 				l := r.start(t, api, r.Port, func(l *link.Link) {
 					l.Timing.Lease, l.Timing.RenewBelow, l.Timing.Sweep = 600*time.Millisecond, 100*time.Millisecond, 50*time.Millisecond
-					seen = changes(l)
+					seen = r.changes(l)
 				})
 				first := <-seen
 				if c.hello > 600*time.Millisecond {
@@ -699,6 +716,7 @@ func TestLeaseFromWhoisNotHello(t *testing.T) {
 						t.Fatalf("published a lapsed session: %+v", first)
 					}
 					closedAt(t, r.last(), start.Add(c.hello), "a hello past the lease")
+					r.inOrder(t, "closed", "tailscale-down")
 					return
 				}
 				if first.Reason != link.Up {
@@ -711,6 +729,7 @@ func TestLeaseFromWhoisNotHello(t *testing.T) {
 				if down := <-seen; down.Reason != link.TailscaleDown || !down.Since.Equal(ends) || !down.at.Equal(ends) {
 					t.Fatalf("down %+v, reported %v after the lease", down.State, down.at.Sub(ends))
 				}
+				r.inOrder(t, "up", "closed", "tailscale-down")
 			})
 		})
 	}
@@ -723,7 +742,9 @@ func TestUnpair(t *testing.T) {
 	bubble(t, http.HandlerFunc(stream), func(t *testing.T, r *rig) {
 		l := r.start(t, linktest.NewAPI(), r.Port, nil)
 		waitReason(t, l, link.Up)
-		body, conn, at := openStream(t, l), r.last(), time.Now()
+		body, conn := openStream(t, l), r.last()
+		time.Sleep(10*tick + tick/2) // busy
+		at := time.Now()
 		l.Unpair()
 		if d := time.Since(at); d != 0 {
 			t.Fatalf("Unpair took %v", d)
@@ -732,7 +753,7 @@ func TestUnpair(t *testing.T) {
 			t.Fatalf("%+v", st)
 		}
 		closedAt(t, conn, at, "unpaired")
-		streamDied(t, body, at)
+		body.CutAt(t, at, tick, "unpaired")
 		var down *link.DownError
 		if _, err := get(t, l, "/x"); !errors.As(err, &down) || down.Reason != link.NotPaired {
 			t.Fatalf("request after unpair: %v", err)
