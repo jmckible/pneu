@@ -218,12 +218,14 @@ body { margin: 0; font: 13px monospace; }
   // First render: the srcdoc document reuses the Window of the frame's
   // initial about:blank (same origin), so a listener put on contentWindow
   // right after insertion hears every violation. A re-render replaces the
-  // Window, and nothing can be attached before the new document exists, so
-  // it is polled for and may miss violations queued before the first poll.
-  // Informational either way; a case's `blocked` assertion is only as good
-  // as this.
-  // setOf: the set a report from a document goes in.
-  function watchViolations(frame, setOf) {
+  // Window, and nothing can be attached before the new document exists: a
+  // message posted as the old one goes (pagehide) is the first task after
+  // the new one is there, ahead of the reports it queues. It is polled for
+  // as well, for as long as its load is waited for.
+  // setOf: the set a report from a document goes in. loaded: the paint's
+  // load. Resolves, once that is in or given up, to whether the document
+  // the frame then holds is listened to.
+  function watchViolations(frame, setOf, loaded) {
     // Documents, not windows: a repaint's window is a new one behind the
     // same contentWindow.
     const seen = new WeakSet();
@@ -235,10 +237,18 @@ body { margin: 0; font: 13px monospace; }
       frame.contentWindow.addEventListener('securitypolicyviolation', record, true);
       return true;
     };
+    const gone = new MessageChannel();
+    gone.port1.onmessage = listen;
+    frame.contentWindow.addEventListener('pagehide', () => gone.port2.postMessage(0), { once: true, capture: true });
     listen();
-    const t0 = performance.now();
-    const hook = () => { if (!listen() && performance.now() - t0 < 3000) setTimeout(hook, 0); };
+    let waiting = true;
+    const hook = () => { if (!listen() && waiting) setTimeout(hook, 0); };
     setTimeout(hook, 0);
+    return loaded.then(() => {
+      waiting = false;
+      gone.port1.close();
+      return !!frame.contentDocument && seen.has(frame.contentDocument);
+    });
   }
 
   // unsaid: what case c says is blocked and no report in set names.
@@ -421,12 +431,14 @@ body { margin: 0; font: 13px monospace; }
       const section = document.createElement('section');
       section.dataset.case = c.id;
       section.appendChild(built.frame);
+      // The document it goes in first: its load is no part of the frame's.
+      const holder = appOrigin !== origin && gen ? await phoneBox() : document.getElementById('frames');
       let loaded = loads(built.frame), painted = true, reported = true;
-      (appOrigin !== origin && gen ? await phoneBox() : document.getElementById('frames')).appendChild(section);
+      holder.appendChild(section);
       // A rerendered frame's reports, kept by the paint that made them.
       let firstDoc = null;
       const setOf = (doc) => !firstDoc || doc === firstDoc ? blocked : repaint;
-      watchViolations(built.frame, setOf);
+      let heard = watchViolations(built.frame, setOf, loaded);
       // The first paint's policy, as assembled, before the repaint
       // replaces it: held to the base the page reads off an empty map
       // (none), not to what this harness passed.
@@ -437,6 +449,7 @@ body { margin: 0; font: 13px monospace; }
           want: cspWant(appOrigin, Pneu.mailImages.imgBaseOf(firstImages, gen), c.partBase) };
         // The map came back: re-render into the same frame, as app.js does.
         painted = await loaded;
+        const first = await heard;
         firstDoc = built.frame.contentDocument;
         // The first paint's reports, which the repaint would cut off.
         if (frameListeners) reported = await waitFor(() => !unsaid(c, blocked).length);
@@ -446,7 +459,7 @@ body { margin: 0; font: 13px monospace; }
         assembly = args(again);
         paintedBase = again.imgBase;
         loaded = loads(built.frame);
-        watchViolations(built.frame, setOf);
+        heard = watchViolations(built.frame, setOf, loaded).then((again) => first && again);
       }
       // Prefix probes (76): the assembled document again, the sandbox and
       // its policy as shipped, with an image per probe written into its
@@ -478,13 +491,13 @@ body { margin: 0; font: 13px monospace; }
       }
       runs.push({
         c, html, appOrigin, fill, images, imgBase: paintedBase, genBase: imgBase, assembly, firstPolicy, probes, probeState, frame: built.frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
-        action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, repaint, painted, reported, loaded,
+        action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, repaint, painted, reported, heard, loaded,
         drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0, named: built.blockedNamed || 0 },
         hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
       });
     }
     out.textContent = phase('mail') ? 'pending: the mail frames\' loads' : 'pending: no mail frames in this load';
-    for (const r of runs) r.loaded = await r.loaded;
+    for (const r of runs) { r.loaded = await r.loaded; r.heard = await r.heard; }
     // From here to the verdict below, every mail frame stays attached
     // and watched: what one does late (a request, top.__pwned) is still
     // seen. run.sh holds WebKit's mail load to a floor on that window.
@@ -509,8 +522,10 @@ body { margin: 0; font: 13px monospace; }
       if (late.length) return 'no CSP violation for ' + late.join();
       return r.c.fits ? misfits(Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get.call(doc)).join() : '';
     };
-    const waiting = () => runs.filter((r) => !r.c.control && unsettled(r));
-    if (!await waitFor(() => !waiting().length)) for (const r of waiting()) r.unsettled = unsettled(r);
+    // What the last look inside the ceiling saw, and no later one.
+    let waiting = [];
+    const settled = await waitFor(() => !(waiting = runs.map((r) => [r, r.c.control ? '' : unsettled(r)]).filter(([, why]) => why)).length);
+    if (!settled) for (const [r, why] of waiting) r.unsettled = why;
 
     for (const r of runs) {
       if (r.c.synthetic === 'keys' && r.frame.contentDocument) {
@@ -5715,6 +5730,7 @@ body { margin: 0; font: 13px monospace; }
     const frameHref = snapshot(r);
     if (!r.popup) { fails.push('popup did not report'); return; }
     if (r.c.control) {
+      if (r.before !== 'about:srcdoc') fails.push('control: frame at ' + r.before + ' before the click');
       if (r.popup.opener !== 'present') fails.push('control: popup had no opener');
       if (!r.navigated || frameHref === 'about:srcdoc') fails.push('control: frame navigation not detected');
       if (r.appHrefAfter !== appHref) fails.push('control: app navigated');
@@ -5742,6 +5758,7 @@ body { margin: 0; font: 13px monospace; }
     if (!r.painted) fails.push('the first paint: ' + NO_LOAD);
     if (!r.reported) fails.push('the first paint: not every CSP violation within ' + CEILING_MS / 1000 + 's');
     if (!r.loaded) fails.push('no load event');
+    if (frameListeners && !r.heard) fails.push('a document of the frame\'s whose CSP reports were never listened for');
     if (r.repaint.size) fails.push('the repaint reported ' + [...r.repaint].join());
     if (r.unsettled) fails.push('not settled within ' + CEILING_MS / 1000 + 's: ' + r.unsettled);
     if (c.click) checkClick(r, appHref, res, fails);
