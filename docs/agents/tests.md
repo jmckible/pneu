@@ -17,9 +17,11 @@ one.
   passes and leaks fails no assertion, so `scripts/test` ends each run by
   naming whatever still carries the run's mark (`PNEU_TEST_RUN`, in the
   environment of all that go test and node started), failing the run and
-  stopping it; interrupted or terminated, it stops them too. It can't see
-  a child given an environment of its own, so the rule is the test's to
-  keep:
+  stopping it; interrupted or terminated, it stops them too. That check
+  is a net, not a proof: it can't see a child given an environment of its
+  own, nor tell one whose environment can't be read from a stranger, and
+  a pid can be reused between its look and its signal. So the rule is the
+  test's to keep:
   - a stand-in written as a shell script waits only through
     `internal/teststand` (`Until`, `While`, `Idle`, `Loop`), whose waits
     also give up when the test's process is gone, exiting the script with
@@ -32,17 +34,27 @@ one.
     one test, each forking a sleep twenty times a second, once took this
     machine to a load of 290 unnoticed;
   - a stand-in opens a FIFO so that the open can't wait for a test that
-    has gone: to write, `1<>fifo`; to read and see the test's end,
+    has gone: to write a line, `1<>fifo`; to read and see the test's end,
     `exec 3<>fifo 4<fifo 3<&-` with the test holding the write end from
-    before the stand-in starts; in Go, `O_NONBLOCK`;
+    before the stand-in starts; in Go, `O_NONBLOCK`. One that writes more
+    than a FIFO may hold (a page, under pressure) has no reading end of
+    its own, or its write waits for good once the reader has gone
+    (`TestTagKilledCommitsNothing`). stubgmi's opens at `STUBGMI_GATE` do
+    wait, and only its lifetime, below, bounds them;
   - a plain `sleep` where a test needs one that isn't tied to it (a
     descendant that outlives its parent) is at most a minute, which is
     then the longest it can outlive a killed test;
+  - a process the test didn't start itself is signalled and probed through
+    a handle (`teststand.Find`) taken as its pid is said, never by a bare
+    pid, which may be another's by then, nor by a pattern. A group is
+    killed only while its leader, the test's own child, is not yet waited
+    for: until then nothing else can have its id;
   - `stubgmi` ends itself after forty minutes and its `STUBGMI_DURATION`,
-    whatever it was told;
+    if that is more than none, whatever it was told;
   - a server or a browser that a script or a driver starts ends without
-    that one's cleanup: the corpus's servers watch for their shell, and a
-    driver of a browser is a process group, killed whole;
+    that one's cleanup: the corpus's servers watch for their shell, and
+    the driver of a browser in `internal/web` is a process group that its
+    `close` kills whole, whether the driver quit, died or is stuck;
   - a browser run that needs a display server or shared memory has its
     own in its namespaces (run.sh and `insideNamespace` mount a tmpfs on
     /dev/shm: broadwayd leaves its segments behind);
