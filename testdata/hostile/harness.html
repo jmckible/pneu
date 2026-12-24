@@ -110,6 +110,23 @@ body { margin: 0; font: 13px monospace; }
     if (ms) await sleep(ms);
     return came;
   };
+  // after is ms by a timer of page W's own. One page's timers run in the
+  // order they are due, however late the machine has them all, so what a
+  // shorter one of W's does is done by then, and what a longer one does
+  // isn't: until would wait for that too.
+  const after = (W, ms) => new Promise((r) => W.setTimeout(r, ms));
+  // timed is watch for a state that a short timer of W's own brings: it
+  // must have come ms after act (after, above), and is then watched for ms
+  // more.
+  const timed = async (W, fails, what, ok, ms, act) => {
+    if (virtual) return watch(fails, what, ok, ms, act);
+    await began(fails, what, ok, act);
+    await after(W, ms);
+    const came = !!ok();
+    if (!came) fails.push('no ' + what + ' in ' + ms + 'ms');
+    await sleep(ms);
+    return came;
+  };
   // due is for what a page's own timer does, whose length is part of the
   // check: act, then ms, by whose end asked() must hold (a timer due sooner
   // has run by then, however late both are). What follows from it (a
@@ -2694,7 +2711,9 @@ body { margin: 0; font: 13px monospace; }
       const h1Flagged = () => !!D.querySelector('main.thread article.message.flagged[data-msgid="h1@hostile.test"]');
       if (h1Flagged()) throw new Error('h1 flagged before the write');
       W.__pages = { [url]: flaggedHTML };
-      await watch(fails, 'refetch naming the thread', () => refetches() >= 1 && h1Flagged(), 400, () => view(2, other, named));
+      // Asked for as the event comes, not by a later timer of the page's.
+      const asks = (n, act) => () => { act(); if (refetches() !== n) fails.push('the event left the thread fetched ' + refetches() + ' times, not ' + n); };
+      await watch(fails, 'refetch naming the thread', () => refetches() >= 1 && h1Flagged(), 400, asks(1, () => view(2, other, named)));
       delete W.__pages;
       const pane = D.querySelector('main.thread');
       if (refetches() !== 1) fails.push('refetches after a view naming the thread: ' + refetches());
@@ -2722,7 +2741,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(200);
       if (refetches() !== 1) fails.push('refetched for its own applied write');
       // Its own id on a write it never applied: reconciled.
-      await watch(fails, 'refetch for an unapplied write', () => refetches() >= 2, 400, () => view(8, wid, named));
+      await watch(fails, 'refetch for an unapplied write', () => refetches() >= 2, 400, asks(2, () => view(8, wid, named)));
       if (refetches() !== 2) fails.push('own id, unapplied write: refetches ' + refetches());
 
       // In the middle of something (a dialog): marked, then refetched once
@@ -3619,7 +3638,7 @@ body { margin: 0; font: 13px monospace; }
     // A swipe let go short: away from rest under the finger, then at it.
     const goesBack = async (o, n, px, ms, seen) => {
       let away = false, drawn = '';
-      await watch(o.fails, 'row back at rest', () => away && clean(o.row(n)), ms, async () => {
+      await timed(o.W, o.fails, 'row back at rest', () => away && clean(o.row(n)), ms, async () => {
         drawn = await swipeBy(o, n, px, (el) => { away = !clean(el); if (seen) seen(el); });
       });
       return drawn;
@@ -3802,7 +3821,7 @@ body { margin: 0; font: 13px monospace; }
       const d = sheet();
       if (!d) throw new Error('a hold opened no sheet');
       // The backdrop: the dialog itself, outside its box.
-      await watch(fails, 'closed sheet', () => !sheet(), 400, () => {
+      await timed(W, fails, 'closed sheet', () => !sheet(), 400, () => {
         ptr('pointerdown', d, { x: 5, y: 5 });
         ptr('pointerup', d, { x: 5, y: 5 });
         click(d);
@@ -3866,6 +3885,11 @@ body { margin: 0; font: 13px monospace; }
       const fire = (type, n) => W.dispatchEvent(Object.assign(new W.Event(type), { touches: { length: n } }));
       const pull = (to) => { fire('touchstart', 1); y = to; fire('scroll', 1); };
       const root = D.documentElement, ink = () => D.querySelector('#nav-mark .mark').style.strokeDashoffset;
+      // The page's fallback for a scroll back that never comes (touch.js
+      // BOUNCE_MS) is never run: it would let the mark go too.
+      const setT = W.setTimeout;
+      let fallbacks = 0;
+      W.setTimeout = function (f, ms) { if (ms === 1000) { fallbacks++; return 0; } return setT.apply(this, arguments); };
       const back = () => watch(fails, 'mark let go', () => ink() === '', 400, () => { fire('touchend', 0); y = 0; fire('scroll', 0); });
       pull(-36);
       if (ink() !== '0.5') fails.push('half a pull drew ' + ink());
@@ -3878,8 +3902,11 @@ body { margin: 0; font: 13px monospace; }
       await watch(fails, 'sync answered', () => posts('/sync').length && status() === 'Synced a moment ago. Again in 12 seconds.', 1200);
       if (posts('/sync').length !== 1) fails.push('POST /sync ×' + posts('/sync').length);
       if (status() !== 'Synced a moment ago. Again in 12 seconds.') fails.push('status: ' + status());
+      if (fallbacks !== 2) fails.push('two pulls let go set ' + fallbacks + ' fallbacks of 1000ms');
       await sleep(3000); // the mark's own timers, all due sooner
       if (root.hasAttribute('data-mark') || root.hasAttribute('data-pull')) fails.push('the mark still moves');
+      await sleep(3000); // and at rest it stays
+      if (root.hasAttribute('data-mark') || root.hasAttribute('data-pull')) fails.push('the mark moves again');
       await tap(D.getElementById('to-find'));
       const find = D.getElementById('find');
       const input = find && find.querySelector('input[name=q]');
@@ -4487,7 +4514,8 @@ body { margin: 0; font: 13px monospace; }
     // clock stands, and a timer of that length starts only with the
     // answer, so the ask has all its time left then, however slow the
     // machine, and only what the check is about can keep the page. What
-    // it returns lets both go on.
+    // it returns lets both go on; never called, the ask has no end but its
+    // answer.
     const holdAsk = (W) => {
       const now = W.Date.now.bind(W.Date), set = W.setTimeout, clear = W.clearTimeout, t0 = now(), kept = new Map();
       let on = true, behind = 0;
@@ -4511,12 +4539,13 @@ body { margin: 0; font: 13px monospace; }
       };
     };
     // asking: the archive tapped, the first next thread asked for and not
-    // yet answered; the toast is already up, Undo and all.
-    const asking = async ({ W, D, tap, status, fails }, runs) => {
-      const goOn = runs ? null : holdAsk(W);
+    // yet answered; the toast is already up, Undo and all. time: 'held'
+    // until the answer (holdAsk), 'endless', or the page's own, 'running'.
+    const asking = async ({ W, D, tap, status, fails }, time = 'held') => {
+      const goOn = time === 'running' ? null : holdAsk(W);
       await until(fails, 'ask for the next thread', () => W.__gates && W.__gates.head, () => tap(D.querySelector('#strip button[data-act="archive"]')));
       if (!W.__gates || !W.__gates.head) throw new Error('the next thread was never asked for: ' + heads(W).join());
-      if (goOn) {
+      if (time === 'held') {
         const answer = W.__gates.head;
         W.__gates.head = () => { goOn(); return answer(); };
       }
@@ -4637,7 +4666,8 @@ body { margin: 0; font: 13px monospace; }
     await run('next-hidden', threadHTML, held200({}), async (c) => {
       const { W, D, P, fails } = c;
       const n = mockBack(W);
-      await asking(c);
+      // Its time running out would go back to the list as well.
+      await asking(c, 'endless');
       Object.defineProperty(D, 'hidden', { configurable: true, get: () => true });
       Object.defineProperty(D, 'visibilityState', { configurable: true, get: () => 'hidden' });
       await watch(fails, 'way back to the list', () => n.backs, 1500, () => W.__gates.head());
@@ -4654,9 +4684,16 @@ body { margin: 0; font: 13px monospace; }
     await run('next-late', threadHTML, held200({}), async (c) => {
       const { W, fails } = c;
       const n = mockBack(W);
-      await asking(c, true);
-      // The ask's own time (app.js NEXT_MS), from the ask: a sleep, since a
-      // wait for Back would pass however long that were.
+      // The ask's own time (app.js NEXT_MS) is over by 2500ms from the ask,
+      // whenever this page sees that it was made.
+      const ask = W.fetch;
+      let late = null;
+      W.fetch = function (u, init) {
+        if (!late && init && init.method === 'HEAD') late = after(W, 2500).then(() => n.backs);
+        return ask.apply(this, arguments);
+      };
+      await asking(c, 'running');
+      if (await late !== 1) fails.push('the ask had not run out in 2500ms');
       await sleep(2500);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
       if (heads(W).join() !== NEXT[0]) fails.push('HEAD asked ' + heads(W).join());
@@ -4719,12 +4756,15 @@ body { margin: 0; font: 13px monospace; }
     const change = (W, gen) => {
       W.__es.listeners.view({ data: JSON.stringify({ epoch, gen, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a2' }] }) });
     };
-    // reloads: what act does has the page reload itself within 4s (a
-    // timer of the page's, 2s), and the new document comes.
+    // reloads: what act does has the page reload itself once it has been
+    // quiet (app.js, 2s from the finger's lift, half a second more if a
+    // write is out), and the new document comes. The time is from before
+    // act, whose first step is the lift, so twice the quiet is too late.
     const reloads = async (W, fails, act) => {
-      let left = false;
-      W.addEventListener('beforeunload', () => { left = true; });
-      await due(fails, 'reload', () => left || W.__mark !== 1, 4000, () => W.__mark !== 1, act);
+      const asked = Promise.race([new Promise((r) => W.addEventListener('beforeunload', () => r(true))), after(W, 3500).then(() => false)]);
+      await act();
+      if (!await asked) fails.push('no reload asked for in 3500ms');
+      await until(fails, 'reloaded page', () => W.__mark !== 1);
     };
     await run('refresh-search', listHTML, live({}), async ({ W, D, tap, fails }) => {
       await hello(W);
