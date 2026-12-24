@@ -135,14 +135,23 @@ func do(s http.Handler, method, target string, mod func(*http.Request)) *httptes
 }
 
 // whileShut runs f, which must return with the gate that open opens still
-// shut. The gate opens after a minute, so an f that waits for it fails the
-// test and doesn't hang it.
+// shut. After a minute the gate opens and the test fails, whether f then
+// returns or not. f is on a goroutine of its own, so it has no use of t.
 func whileShut(t *testing.T, what string, open, f func()) {
 	t.Helper()
-	guard := time.AfterFunc(time.Minute, open)
-	f()
-	if !guard.Stop() {
-		t.Errorf("%s waited for what was held", what)
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+		return
+	case <-time.After(time.Minute):
+	}
+	open()
+	select {
+	case <-done:
+		t.Fatalf("%s waited for what was held", what)
+	case <-time.After(patience):
+		t.Fatalf("%s never returned, even with what was held let go", what)
 	}
 }
 

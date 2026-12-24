@@ -1222,6 +1222,7 @@ func TestSnapshotCancelled(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		var logged bytes.Buffer
 		log.SetOutput(&logged)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
 		var b []byte
 		var err error
 		built := make(chan struct{})
@@ -1231,9 +1232,12 @@ func TestSnapshotCancelled(t *testing.T) {
 		if !comes(held, built) {
 			open()
 			cancel()
-			<-built
-			log.SetOutput(os.Stderr)
-			t.Fatalf("%s: the read was never held (%d bytes, %v)", name, len(b), err)
+			select {
+			case <-built:
+				t.Fatalf("%s: the read was never held (%d bytes, %v)", name, len(b), err)
+			case <-time.After(patience):
+				t.Fatalf("%s: the read was never held, and the build never returned", name)
+			}
 		}
 		cancel()
 		// With notmuch still held, so by the cancel and nothing else: a read
