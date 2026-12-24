@@ -75,6 +75,12 @@ one.
   code, and the work is to say which, by the test's name and the cause.
   Never a retry, a skip, a wider tolerance or a longer sleep. Keep the
   failing run's output (`scripts/test` does) before running again.
+  One cause is the machine's and not ours: `omarchy-update` ends by
+  stopping every browser the user has (`omarchy-restart-browser`, a
+  SIGTERM to each `chromium` by name), a test's among them, which then
+  fails with `chromium exited (0)` in the middle of a wait. The journal
+  says so (`journalctl --since … | grep -i prewarm`, and pacman's log
+  for the update's time): look there before looking for a fault.
 - A test waits for the state it means, never for time to pass: no
   `time.Sleep` (nor `await sleep`) before an act or an assertion. The
   means, the first that fits:
