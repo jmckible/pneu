@@ -5340,13 +5340,32 @@ body { margin: 0; font: 13px monospace; }
     // the listener's no session): never a page in its place.
     await check('worker-cookieless', async (fails, notes) => {
       await clear();
+      // A write to document.cookie is in the engine's own store some time
+      // after the setter returns, and a worker's script is fetched by the
+      // browser from that store: on a loaded machine the next check's
+      // fetch went ahead of the cookie's return and was refused (403).
+      // cookieStore answers from the store, so each write is waited for
+      // there, and an engine without it is said to be unwatched.
+      const stored = async (what, want) => {
+        if (!window.cookieStore) { notes.push(what + ': no cookieStore to see it by'); return; }
+        let is = false, asked = false;
+        const ask = async () => {
+          asked = true;
+          const c = await cookieStore.get('pneu-harness');
+          is = (c ? c.value : null) === want;
+          asked = false;
+        };
+        await until(fails, what, () => { if (!is && !asked) ask(); return is; });
+      };
       document.cookie = 'pneu-harness=; SameSite=Strict; path=/; max-age=0';
       const got = [];
       try {
+        await stored('the cookie gone from the store', null);
         got.push(await tryRegister('/phone/push/worker.js', '/phone/push/'));
         got.push(await tryRegister('/phone/app/worker.js', '/phone/app/'));
       } finally {
         document.cookie = 'pneu-harness=1; SameSite=Strict; path=/';
+        await stored('the cookie back in the store', '1');
       }
       for (const r of got) {
         if (typeof r !== 'string') { fails.push(r.scope + ' registered without the cookie'); await r.unregister(); }
