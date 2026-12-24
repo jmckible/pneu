@@ -691,8 +691,9 @@ a wait would pass however long the timer were: `due` is the sleep from what sets
 timer, by whose end it must have run, and a wait for what follows; `timed` and `after`
 measure the bound by a timer of the page's own, which runs in its turn among the
 page's others however late they all are. Where a page has a slower way to the same
-state (a fallback, a timeout), the check holds that one back. A new check does the
-same: never a longer sleep, never a shorter window.
+state (a fallback, a timeout), the check holds that one back until the state has come,
+then lets it run its time inside the window: one the page should have called off is
+still seen. A new check does the same: never a longer sleep, never a shorter window.
 
 Chromium's main load is on virtual time, whose clock stands while a page has work
 to do, so machine load can't make a sleep there too short; and one step of it may be

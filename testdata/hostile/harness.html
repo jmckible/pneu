@@ -3898,10 +3898,10 @@ body { margin: 0; font: 13px monospace; }
       const pull = (to) => { fire('touchstart', 1); y = to; fire('scroll', 1); };
       const root = D.documentElement, ink = () => D.querySelector('#nav-mark .mark').style.strokeDashoffset;
       // The page's fallback for a scroll back that never comes (touch.js
-      // BOUNCE_MS) is never run: it would let the mark go too.
-      const setT = W.setTimeout;
-      let fallbacks = 0;
-      W.setTimeout = function (f, ms) { if (ms === 1000) { fallbacks++; return 0; } return setT.apply(this, arguments); };
+      // BOUNCE_MS) is held: it would let the mark go too. The first pull's
+      // the second takes back; the second's runs once the mark is let go.
+      const setT = W.setTimeout, fallbacks = [];
+      W.setTimeout = function (f, ms) { if (ms === 1000) { fallbacks.push(f); return 0; } return setT.apply(this, arguments); };
       const back = () => watch(fails, 'mark let go', () => ink() === '', 400, () => { fire('touchend', 0); y = 0; fire('scroll', 0); });
       pull(-36);
       if (ink() !== '0.5') fails.push('half a pull drew ' + ink());
@@ -3910,11 +3910,12 @@ body { margin: 0; font: 13px monospace; }
       pull(-80);
       if (parseFloat(ink()) !== 0 || !root.hasAttribute('data-pull') || root.getAttribute('data-mark') !== 'loop') fails.push('a pull past it: ' + ink() + ' ' + root.getAttribute('data-mark'));
       await back();
+      if (fallbacks.length !== 2) throw new Error('two pulls let go set ' + fallbacks.length + ' fallbacks of 1000ms');
+      setT.call(W, fallbacks[1], 1000);
       // None was posted before the second pull (above).
       await watch(fails, 'sync answered', () => posts('/sync').length && status() === 'Synced a moment ago. Again in 12 seconds.', 1200);
       if (posts('/sync').length !== 1) fails.push('POST /sync ×' + posts('/sync').length);
       if (status() !== 'Synced a moment ago. Again in 12 seconds.') fails.push('status: ' + status());
-      if (fallbacks !== 2) fails.push('two pulls let go set ' + fallbacks + ' fallbacks of 1000ms');
       await sleep(3000); // the mark's own timers, all due sooner
       if (root.hasAttribute('data-mark') || root.hasAttribute('data-pull')) fails.push('the mark still moves');
       await sleep(3000); // and at rest it stays
@@ -4529,7 +4530,9 @@ body { margin: 0; font: 13px monospace; }
     // answer, so the ask has all its time left then, however slow the
     // machine, and only what the check is about can keep the page. What
     // it returns lets both go on; never called, the ask has no end but its
-    // answer.
+    // answer. A check that nothing more comes of the ask lets them go on
+    // and watches past the time they then take (ASK_WATCH).
+    const ASK_WATCH = 2500;
     const holdAsk = (W) => {
       const now = W.Date.now.bind(W.Date), set = W.setTimeout, clear = W.clearTimeout, t0 = now(), kept = new Map();
       let on = true, behind = 0;
@@ -4554,7 +4557,8 @@ body { margin: 0; font: 13px monospace; }
     };
     // asking: the archive tapped, the first next thread asked for and not
     // yet answered; the toast is already up, Undo and all. time: 'held'
-    // until the answer (holdAsk), 'endless', or the page's own, 'running'.
+    // until the answer (holdAsk), 'endless', until the check calls what
+    // this returns, or the page's own, 'running'.
     const asking = async ({ W, D, tap, status, fails }, time = 'held') => {
       const goOn = time === 'running' ? null : holdAsk(W);
       await until(fails, 'ask for the next thread', () => W.__gates && W.__gates.head, () => tap(D.querySelector('#strip button[data-act="archive"]')));
@@ -4565,6 +4569,7 @@ body { margin: 0; font: 13px monospace; }
       }
       const st = D.getElementById('status');
       if (!st || !st.classList.contains('show') || !st.querySelector('button.undo') || !/^Archived/.test(status())) fails.push('while asking, the toast: ' + (st && st.outerHTML.slice(0, 200)));
+      return goOn;
     };
     // stayed: the thread still open here, its toast's Undo on it, nothing
     // handed on.
@@ -4634,7 +4639,7 @@ body { margin: 0; font: 13px monospace; }
       await tap(D.querySelector('#strip button[data-act="more"]'));
       if (!sheet()) throw new Error('More opened no sheet');
       W.__gates.head();
-      await sleep(1500);
+      await sleep(ASK_WATCH);
       stayed(c, n);
       if (!sheet()) fails.push('the sheet was closed');
     });
@@ -4672,6 +4677,8 @@ body { margin: 0; font: 13px monospace; }
       await sleep(1500);
       stayed(c, n, /^Undid archive/);
       if (/Archived/.test(status())) fails.push('the toast says ' + status());
+      await sleep(ASK_WATCH - 1500); // past that toast's own time
+      if (n.backs || c.P.frame.contentWindow.location.pathname !== A1) fails.push('once the ask\'s time was up: history.back ×' + n.backs + ', at ' + c.P.frame.contentWindow.location.href);
     });
 
     // The page hidden (the app put away) when the next thread answers:
@@ -4680,11 +4687,14 @@ body { margin: 0; font: 13px monospace; }
     await run('next-hidden', threadHTML, held200({}), async (c) => {
       const { W, D, P, fails } = c;
       const n = mockBack(W);
-      // Its time running out would go back to the list as well.
-      await asking(c, 'endless');
+      // Its time running out would go back to the list as well: held until
+      // the answer has, and then no second way back.
+      const goOn = await asking(c, 'endless');
       Object.defineProperty(D, 'hidden', { configurable: true, get: () => true });
       Object.defineProperty(D, 'visibilityState', { configurable: true, get: () => 'hidden' });
       await watch(fails, 'way back to the list', () => n.backs, 1500, () => W.__gates.head());
+      goOn();
+      await sleep(ASK_WATCH);
       if (P.frame.contentWindow.location.pathname !== A1) fails.push('the page went to ' + P.frame.contentWindow.location.href);
       if (n.backs !== 1) fails.push('back to the list: history.back ×' + n.backs);
       const fl = JSON.parse(W.sessionStorage.getItem('pneu:flash') || 'null');
@@ -4734,7 +4744,7 @@ body { margin: 0; font: 13px monospace; }
       }
       if (!unresolving()) throw new Error('the base URL resolves a path: ' + D.baseURI);
       W.__gates.head();
-      await sleep(1500);
+      await sleep(ASK_WATCH);
       base.remove();
       stayed(c, n);
       await tap(moreBtn(D));
