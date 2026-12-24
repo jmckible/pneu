@@ -24,7 +24,7 @@ func TestFind(t *testing.T) {
 			cmd.Wait()
 		}
 	})
-	if _, err := Find(cmd.Process.Pid, "another"); err == nil {
+	if _, err := find(cmd.Process.Pid, "another", 0); err == nil {
 		t.Error("a handle to a process of another command line")
 	}
 	p, err := Find(cmd.Process.Pid, "sleep")

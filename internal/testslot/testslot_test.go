@@ -189,11 +189,12 @@ func TestKilledHolder(t *testing.T) {
 	}
 	h.cmd.Process.Kill()
 	h.cmd.Wait()
-	if !teststand.Alive(child) {
-		t.Fatal("the holder's child ended with it")
-	}
 	if !p.free(t, 1) {
 		t.Fatal("the slot outlived its holder")
+	}
+	// It lived as the slot was found free, being alive still.
+	if !teststand.Alive(child) {
+		t.Fatal("the holder's child ended with it")
 	}
 }
 
