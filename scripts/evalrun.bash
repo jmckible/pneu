@@ -27,31 +27,49 @@ trap cleanup EXIT
 
 # run starts a step as a background job in its own process group (job
 # control, set -m) and waits for it, so a signal reaches the trap at once
-# (bash defers traps while a foreground child runs) and is forwarded to
-# the whole group: the step and whatever it started (notmuch, the
-# compiler), which are waited for before exit; SIGKILL after ten seconds.
+# (bash defers traps while a foreground child runs). The trap has the whole
+# group told to end, the step and whatever it started (notmuch, the
+# compiler), and waits for it before exit; SIGKILL after ten seconds.
+#
+# The group is signalled only from inside, as group 0, by the shell that
+# leads it (lead). This script can't do it by the group's number: bash reaps
+# a job the moment it ends, and from then on the number may be another's.
+# So it asks, by a line on a FIFO, which nobody reads once the leader has
+# gone.
 set -m
+mkfifo "$dir/ask"
+exec {ask}<>"$dir/ask"
 child=
 run() {
-	"$@" &
+	lead "$@" &
 	child=$!
 	wait "$child"
 	child=
 }
+lead() {
+	local step asked ended= status=0
+	trap : TERM # lives through its own, below; the step has the default
+	"$@" <&0 {ask}>&- &
+	step=$!
+	read -r _ <&"$ask" &
+	asked=$!
+	wait -n -p ended "$step" "$asked" || status=$?
+	if [[ $ended == "$step" ]]; then
+		echo >&"$ask" # the read's end
+		wait "$asked"
+		exit "$status"
+	fi
+	kill -TERM 0
+	for _ in $(seq 100); do
+		[[ $(exec pgrep -g 0) != "$BASHPID" ]] || exit 143
+		sleep 0.1
+	done
+	kill -KILL 0
+}
 forward() {
 	if [[ -n $child ]]; then
-		kill -TERM -- "-$child" 2>/dev/null || true
-		# The step gets ten seconds to go; then the group is killed.
-		{ sleep 10; kill -KILL -- "-$child" 2>/dev/null; } &
-		local dog=$!
+		echo >&"$ask"
 		wait "$child" 2>/dev/null || true
-		kill -- "-$dog" 2>/dev/null || true
-		# Whatever else was in the group (reparented once the step went).
-		for _ in $(seq 50); do
-			kill -0 -- "-$child" 2>/dev/null || break
-			sleep 0.1
-		done
-		kill -KILL -- "-$child" 2>/dev/null || true
 	fi
 	exit 130
 }

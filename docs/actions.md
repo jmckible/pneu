@@ -499,10 +499,11 @@ never presents it as a fallback for a security refusal.
      SIGINT/SIGTERM/SIGHUP and on an error. The processes are supervised
      so nothing outlives it: the bash wrapper runs each step (the build,
      the extractor, node) as a background job in its own process group
-     (`set -m`) and waits for it; its trap sends SIGTERM to the whole
-     group (the step and whatever it started: notmuch, the compiler),
-     waits for the step (SIGKILL to the group after ten seconds), then
-     for anything left in the group, before removing the dir. The
+     (`set -m`) and waits for it; its trap has the group's leader, a
+     shell that outlives the step, send SIGTERM to the whole group (the
+     step and whatever it started: notmuch, the compiler) and wait until
+     nothing else is left in it (SIGKILL to the group after ten seconds),
+     before removing the dir. The
      extractor's notmuch runs take a context cancelled by SIGINT, SIGTERM
      or SIGHUP (`signal.NotifyContext`), so a signal to it alone kills and
      reaps the run it is waiting on; it then prints `ctaeval:
