@@ -186,7 +186,8 @@ carries() {
 scan() {
 	local said self p
 	found=()
-	said=$(env -i PATH="$PATH" PNEU_TEST_RUN="$mark" bash --norc --noprofile -c "$(declare -f carries)"'
+	# By its path: an exported function can be named env, but bash imports none with a slash.
+	said=$(/usr/bin/env -i PATH="$PATH" PNEU_TEST_RUN="$mark" bash --norc --noprofile -c "$(declare -f carries)"'
 		echo $$
 		for d in /proc/[0-9]*; do carries "${d#/proc/}" "$PNEU_TEST_RUN" && echo "${d#/proc/}"; done
 		echo end' 2>/dev/null)
