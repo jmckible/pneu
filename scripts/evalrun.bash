@@ -47,7 +47,14 @@ run() {
 	child=
 }
 lead() {
-	local step asked ended= status=0
+	local step asked ended= status=0 stat
+	# Group 0 is signalled below, so this shell must lead a group of its
+	# own: without one (no job control) that would be the caller's.
+	stat=$(<"/proc/$BASHPID/stat") && read -r -a stat <<<"${stat##*) }"
+	if [[ ${stat[2]-} != "$BASHPID" ]]; then
+		echo "$name: a step has no process group of its own" >&2
+		exit 70
+	fi
 	trap : TERM # lives through its own, below; the step has the default
 	"$@" <&0 {ask}>&- &
 	step=$!
