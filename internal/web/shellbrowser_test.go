@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/jmckible/pneu/internal/gmi"
 	"github.com/jmckible/pneu/internal/testslot"
@@ -107,13 +108,36 @@ type shellDriver interface {
 // their stdin, one answer a line on their stdout.
 type lineDriver struct {
 	cmd  *exec.Cmd
-	in   io.WriteCloser
+	in   *os.File
+	from *os.File // its stdout, which out reads
 	out  *bufio.Scanner
 	id   int
 	logs *strings.Builder
+	// answers bounds a request and its answer, quits the driver's own end.
+	answers, quits time.Duration
 }
 
 func startLineDriver(t *testing.T, cmd *exec.Cmd) (*lineDriver, error) {
+	d, err := newLineDriver(cmd)
+	if err != nil {
+		return nil, err
+	}
+	var m struct {
+		Ready bool
+		Error string
+	}
+	line, err := d.line(time.Now().Add(d.answers))
+	if err == nil && (json.Unmarshal(line, &m) != nil || !m.Ready) {
+		err = fmt.Errorf("the driver: %s %s", line, m.Error)
+	}
+	if err != nil {
+		d.close()
+		return nil, fmt.Errorf("the driver was never ready: %w\n%s", err, d.logs)
+	}
+	return d, nil
+}
+
+func newLineDriver(cmd *exec.Cmd) (*lineDriver, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -126,36 +150,12 @@ func startLineDriver(t *testing.T, cmd *exec.Cmd) (*lineDriver, error) {
 	cmd.Stderr = &lockedWriter{w: logs}
 	// A group of its own, the browser it starts in it: close.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Pipes, which take a deadline.
+	d := &lineDriver{cmd: cmd, in: in.(*os.File), from: out.(*os.File), out: bufio.NewScanner(out), logs: logs,
+		answers: patience + patience/2, quits: patience}
+	d.out.Buffer(make([]byte, 1<<20), 1<<20)
 	if err := cmd.Start(); err != nil {
 		return nil, err
-	}
-	d := &lineDriver{cmd: cmd, in: in, out: bufio.NewScanner(out), logs: logs}
-	d.out.Buffer(make([]byte, 1<<20), 1<<20)
-	ready := make(chan error, 1)
-	go func() {
-		if !d.out.Scan() {
-			ready <- errors.New("the driver ended before it was ready")
-			return
-		}
-		var m struct {
-			Ready bool
-			Error string
-		}
-		if err := json.Unmarshal(d.out.Bytes(), &m); err != nil || !m.Ready {
-			ready <- fmt.Errorf("the driver: %s %s", d.out.Bytes(), m.Error)
-			return
-		}
-		ready <- nil
-	}()
-	select {
-	case err := <-ready:
-		if err != nil {
-			d.close()
-			return nil, fmt.Errorf("%w\n%s", err, logs)
-		}
-	case <-time.After(patience + patience/2):
-		d.close()
-		return nil, fmt.Errorf("the driver was never ready\n%s", logs)
 	}
 	return d, nil
 }
@@ -171,35 +171,45 @@ func (l *lockedWriter) Write(b []byte) (int, error) {
 	return l.w.Write(b)
 }
 
+// line is the driver's next line, come by end. Once one hasn't, none does.
+func (d *lineDriver) line(end time.Time) ([]byte, error) {
+	d.from.SetReadDeadline(end)
+	ok := d.out.Scan()
+	switch err := d.out.Err(); {
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return nil, errors.New("no answer")
+	case err != nil:
+		return nil, err
+	case !ok:
+		return nil, errors.New("the driver ended")
+	}
+	return d.out.Bytes(), nil
+}
+
 func (d *lineDriver) do(op string, args map[string]any) (json.RawMessage, error) {
 	d.id++
 	req := map[string]any{"id": d.id, "op": op}
 	maps.Copy(req, args)
 	b, _ := json.Marshal(req)
+	// One end for both: a driver that has stopped reads nothing, and a
+	// request larger than the pipe waits for it as an answer does.
+	end := time.Now().Add(d.answers)
+	d.in.SetWriteDeadline(end)
 	if _, err := d.in.Write(append(b, '\n')); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", op, err)
 	}
-	got := make(chan error, 1)
+	line, err := d.line(end)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
 	var ans struct {
 		ID    int
 		OK    bool
 		Value json.RawMessage
 		Error string
 	}
-	go func() {
-		if !d.out.Scan() {
-			got <- errors.New("the driver ended")
-			return
-		}
-		got <- json.Unmarshal(d.out.Bytes(), &ans)
-	}()
-	select {
-	case err := <-got:
-		if err != nil {
-			return nil, err
-		}
-	case <-time.After(patience + patience/2):
-		return nil, fmt.Errorf("%s: no answer", op)
+	if err := json.Unmarshal(line, &ans); err != nil {
+		return nil, err
 	}
 	if ans.ID != d.id {
 		return nil, fmt.Errorf("%s: answer %d to request %d", op, ans.ID, d.id)
@@ -210,19 +220,46 @@ func (d *lineDriver) do(op string, args map[string]any) (json.RawMessage, error)
 	return ans.Value, nil
 }
 
+// close ends the driver and all it started. Its own shutdown ends its
+// browser, but one that is stuck never gets there, and one that died never
+// did: so its group is killed whichever way it went.
 func (d *lineDriver) close() {
 	d.do("quit", nil)
 	d.in.Close()
-	done := make(chan struct{})
-	go func() { d.cmd.Wait(); close(done) }()
+	pid := d.cmd.Process.Pid
+	exited := make(chan struct{})
+	var err error
+	go func() { err = waitUnreaped(pid); close(exited) }()
 	select {
-	case <-done:
-	case <-time.After(patience):
-		// The driver's own shutdown ends its browser; one that is stuck
-		// never gets there, so both go. Its pid is still its own, not
-		// having been waited for.
-		syscall.Kill(-d.cmd.Process.Pid, syscall.SIGKILL)
-		<-done
+	case <-exited:
+		if err != nil { // so not known to be a zombie: Kill has a handle
+			d.cmd.Process.Kill()
+			d.cmd.Wait()
+			return
+		}
+	case <-time.After(d.quits):
+	}
+	// The group is the driver's own: Start made it (Setpgid) and gave a
+	// child's pid, never 0 or 1, and until the one Wait, below, that pid is
+	// the driver's, a zombie's if it has ended, so no other group can have it.
+	syscall.Kill(-pid, syscall.SIGKILL)
+	<-exited
+	d.cmd.Wait()
+}
+
+// waitUnreaped waits for this process's child pid to exit, and leaves it a
+// zombie: cmd.Wait reaps, and the pid may be another's from then on.
+func waitUnreaped(pid int) error {
+	const pPID = 1      // P_PID, which syscall doesn't name
+	var info [16]uint64 // a siginfo_t, unread
+	for {
+		_, _, e := syscall.Syscall6(syscall.SYS_WAITID, pPID, uintptr(pid), uintptr(unsafe.Pointer(&info)), syscall.WEXITED|syscall.WNOWAIT, 0, 0)
+		if e == 0 {
+			return nil
+		}
+		if e != syscall.EINTR {
+			return os.NewSyscallError("waitid", e)
+		}
 	}
 }
 
