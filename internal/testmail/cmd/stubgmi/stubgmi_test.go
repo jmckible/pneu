@@ -148,6 +148,14 @@ func (r *repo) state() (hid, lastmod int64) {
 }
 
 // The files lieer writes, in json.dump's format and lieer's modes.
+func TestLifespan(t *testing.T) {
+	for d, want := range map[time.Duration]time.Duration{0: 40 * time.Minute, 11 * time.Minute: 51 * time.Minute, -40 * time.Minute: 40 * time.Minute} {
+		if got := lifespan(d); got != want {
+			t.Errorf("asked to take %v, it lives %v, want %v", d, got, want)
+		}
+	}
+}
+
 func TestInitAuthSet(t *testing.T) {
 	r := newRepo(t)
 	out := r.ok(nil, "init", "--no-auth", "--replace-slash-with-dot", "a@example.com")

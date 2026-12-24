@@ -99,8 +99,12 @@ var (
 // -timeout go test runs under here.
 const lifetime = 40 * time.Minute
 
+// lifespan is lifetime past duration, which paces nothing when negative
+// and so takes nothing off.
+func lifespan(duration time.Duration) time.Duration { return lifetime + max(0, duration) }
+
 func main() {
-	time.AfterFunc(lifetime+envDur("STUBGMI_DURATION"), func() { os.Exit(3) })
+	time.AfterFunc(lifespan(envDur("STUBGMI_DURATION")), func() { os.Exit(3) })
 	logInvocation("start")
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT)
