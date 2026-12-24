@@ -1136,6 +1136,22 @@ func waitFile(t *testing.T, path string) {
 	t.Fatalf("%s never came", path)
 }
 
+// comes is whether the file at path is there before over closes, or a
+// hang guard's time is up.
+func comes(path string, over <-chan struct{}) bool {
+	for end := time.Now().Add(2 * patience); time.Now().Before(end); {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		select {
+		case <-over:
+			return false
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return false
+}
+
 // A check-in answers in time whatever mail does: with notmuch held past
 // snapshotWait it answers the mark and the oldest shell with an empty
 // hash, so the shell still learns a reset or a retire; the snapshot's
@@ -1204,25 +1220,27 @@ func TestSnapshotCancelled(t *testing.T) {
 		s := serverFor(t, env.Accounts)
 		held, open, runs := holdNotmuch(t, s, hold)
 		ctx, cancel := context.WithCancel(context.Background())
-		go func() {
-			for range 500 {
-				if _, err := os.Stat(held); err == nil {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			cancel()
-		}()
 		var logged bytes.Buffer
 		log.SetOutput(&logged)
 		var b []byte
 		var err error
+		built := make(chan struct{})
+		go func() { defer close(built); b, err = s.snapshotBytes(ctx) }()
+		// Cancelled once the read is held and not before: a cancel during
+		// what comes ahead of it asks nothing of the read.
+		if !comes(held, built) {
+			open()
+			cancel()
+			<-built
+			log.SetOutput(os.Stderr)
+			t.Fatalf("%s: the read was never held (%d bytes, %v)", name, len(b), err)
+		}
+		cancel()
 		// With notmuch still held, so by the cancel and nothing else: a read
 		// that went on without it would end too, once let go, and the
 		// context's error be returned all the same.
-		whileShut(t, name+": the cancelled build", open, func() { b, err = s.snapshotBytes(ctx) })
+		whileShut(t, name+": the cancelled build", open, func() { <-built })
 		log.SetOutput(os.Stderr)
-		cancel()
 		if b != nil || !errors.Is(err, context.Canceled) {
 			t.Errorf("%s: %d bytes, %v", name, len(b), err)
 		}
