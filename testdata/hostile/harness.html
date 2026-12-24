@@ -417,7 +417,7 @@ body { margin: 0; font: 13px monospace; }
       const section = document.createElement('section');
       section.dataset.case = c.id;
       section.appendChild(built.frame);
-      let loaded = loads(built.frame), painted = true;
+      let loaded = loads(built.frame), painted = true, reported = true;
       (appOrigin !== origin && gen ? await phoneBox() : document.getElementById('frames')).appendChild(section);
       // A rerendered frame's reports, kept by the paint that made them.
       let firstDoc = null;
@@ -435,7 +435,7 @@ body { margin: 0; font: 13px monospace; }
         painted = await loaded;
         firstDoc = built.frame.contentDocument;
         // The first paint's reports, which the repaint would cut off.
-        if (frameListeners) await waitFor(() => !unsaid(c, blocked).length);
+        if (frameListeners) reported = await waitFor(() => !unsaid(c, blocked).length);
         const again = { images, imgBase: paintBase(images), partBase: c.partBase, theme: c.theme, frame: built.frame,
           onKeydown: opts.onKeydown, base: opts.base };
         built = Pneu.renderMailFrame(html, cids, appOrigin, again);
@@ -474,7 +474,7 @@ body { margin: 0; font: 13px monospace; }
       }
       runs.push({
         c, html, appOrigin, fill, images, imgBase: paintedBase, genBase: imgBase, assembly, firstPolicy, probes, probeState, frame: built.frame, unmapped: built.unmapped, colors: built.colors, sheet: built.sheet,
-        action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, repaint, painted, loaded,
+        action: built.action, ldBlocks: built.ldBlocks, folded: built.folded, keys, blocked, repaint, painted, reported, loaded,
         drops: { list: built.blocked || [], more: built.blockedMore || 0, images: built.blockedImages || 0, named: built.blockedNamed || 0 },
         hrefs: (c.hrefs || []).map(([sel, name, want]) => [sel, name, want === null ? null : fill(want)]),
       });
@@ -5736,6 +5736,7 @@ body { margin: 0; font: 13px monospace; }
       if (!res.blocked.some((b) => b.includes(want))) fails.push('no CSP violation for ' + want);
     }
     if (!r.painted) fails.push('the first paint: ' + NO_LOAD);
+    if (!r.reported) fails.push('the first paint: not every CSP violation within ' + CEILING_MS / 1000 + 's');
     if (!r.loaded) fails.push('no load event');
     if (r.repaint.size) fails.push('the repaint reported ' + [...r.repaint].join());
     if (r.unsettled) fails.push('not settled within ' + CEILING_MS / 1000 + 's: ' + r.unsettled);
