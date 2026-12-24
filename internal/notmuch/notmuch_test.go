@@ -643,11 +643,31 @@ func TestMessageTags(t *testing.T) {
 	}
 }
 
+// deadlineOnCue is a context whose deadline passes when done is closed.
+type deadlineOnCue struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c deadlineOnCue) Deadline() (time.Time, bool) { return time.Now().Add(time.Hour), true }
+func (c deadlineOnCue) Done() <-chan struct{}       { return c.done }
+func (c deadlineOnCue) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // A tag write killed on its deadline commits nothing, even under an
 // inherited XAPIAN_FLUSH_THRESHOLD that would have Xapian commit every
 // 100 changes: the write sets its own. The wrapper hands notmuch the
-// first 300 lines and then holds its stdin open, so the deadline's
-// SIGKILL lands mid-batch.
+// first 300 lines and holds its stdin open, and the deadline comes once
+// notmuch is past those lines, so that its SIGKILL lands mid-batch and
+// after every commit they would have made. notmuch being past them shows
+// in the blank lines that follow, which it skips: twice what the FIFO
+// holds, so the last is written only once notmuch has read on.
 func TestTagKilledCommitsNothing(t *testing.T) {
 	a := setup(t)
 	dir := t.TempDir()
@@ -669,7 +689,7 @@ func TestTagKilledCommitsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "notmuch")
-	feeding := filepath.Join(dir, "feeding")
+	feeding, past := filepath.Join(dir, "feeding"), filepath.Join(dir, "past")
 	if err := os.WriteFile(feeding, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +701,7 @@ func TestTagKilledCommitsNothing(t *testing.T) {
 fifo=` + dir + `/fifo
 rm -f "$fifo"; mkfifo "$fifo"
 exec 3<&0 4<>"$fifo" 5<"$fifo" 6>"$fifo" 4<&-
-( head -n 300; exec </dev/null; ` + teststand.While(feeding) + ` ) <&3 >&6 2>/dev/null 3<&- 5<&- 6>&- &
+( head -n 300; exec </dev/null; head -c 131072 /dev/zero | tr '\0' '\n' && : >` + teststand.Quote(past) + `; ` + teststand.While(feeding) + ` ) <&3 >&6 2>/dev/null 3<&- 5<&- 6>&- &
 exec "` + real + `" "$@" <&5 3<&- 5<&- 6>&-
 `
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
@@ -691,10 +711,20 @@ exec "` + real + `" "$@" <&5 3<&- 5<&- 6>&-
 	t.Setenv("XAPIAN_FLUSH_THRESHOLD", "100")
 	slow := a
 	slow.Binary = script
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err = slow.Tag(ctx, []string{"+killed"}, ids)
-	cancel()
-	if !errors.Is(err, ErrLocked) {
+	ctx := deadlineOnCue{context.Background(), make(chan struct{})}
+	tagged := make(chan error, 1)
+	go func() { tagged <- slow.Tag(ctx, []string{"+killed"}, ids) }()
+	for guard := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(past); err == nil {
+			break
+		}
+		if len(tagged) > 0 || time.Now().After(guard) {
+			close(ctx.done)
+			t.Fatalf("notmuch never got past the lines it was given (%v)", <-tagged)
+		}
+	}
+	close(ctx.done)
+	if err := <-tagged; !errors.Is(err, ErrLocked) {
 		t.Fatalf("want the deadline's ErrLocked, got %v", err)
 	}
 	if n, err := a.Count(context.Background(), "tag:killed", false); err != nil || n != 0 {
