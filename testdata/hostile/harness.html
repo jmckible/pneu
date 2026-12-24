@@ -3911,7 +3911,8 @@ body { margin: 0; font: 13px monospace; }
       if (parseFloat(ink()) !== 0 || !root.hasAttribute('data-pull') || root.getAttribute('data-mark') !== 'loop') fails.push('a pull past it: ' + ink() + ' ' + root.getAttribute('data-mark'));
       await back();
       if (fallbacks.length !== 2) throw new Error('two pulls let go set ' + fallbacks.length + ' fallbacks of 1000ms');
-      setT.call(W, fallbacks[1], 1000);
+      W.setTimeout = setT;
+      W.setTimeout(fallbacks[1], 1000);
       // None was posted before the second pull (above).
       await watch(fails, 'sync answered', () => posts('/sync').length && status() === 'Synced a moment ago. Again in 12 seconds.', 1200);
       if (posts('/sync').length !== 1) fails.push('POST /sync ×' + posts('/sync').length);
