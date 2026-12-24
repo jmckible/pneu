@@ -669,23 +669,25 @@ func TestTagKilledCommitsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "notmuch")
+	feeding := filepath.Join(dir, "feeding")
+	if err := os.WriteFile(feeding, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Both ends are opened here, by way of a read-write open, so that
+	// neither open waits for the other; and the feeder has no reading end
+	// of its own, so that its write ends with notmuch, however little of it
+	// the FIFO takes.
 	body := `#!/bin/sh
 fifo=` + dir + `/fifo
 rm -f "$fifo"; mkfifo "$fifo"
-exec 3<&0
-# Read-write, so that the open doesn't wait for a notmuch that never comes.
-( head -n 300 <&3; exec sleep 30 </dev/null 3<&- ) 1<>"$fifo" 2>/dev/null &
-echo $! >` + dir + `/feeder
-exec "` + real + `" "$@" <"$fifo" 3<&-
+exec 3<&0 4<>"$fifo" 5<"$fifo" 6>"$fifo" 4<&-
+( head -n 300; exec </dev/null; ` + teststand.While(feeding) + ` ) <&3 >&6 2>/dev/null 3<&- 5<&- 6>&- &
+exec "` + real + `" "$@" <&5 3<&- 5<&- 6>&-
 `
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if b, err := os.ReadFile(filepath.Join(dir, "feeder")); err == nil {
-			exec.Command("kill", strings.TrimSpace(string(b))).Run()
-		}
-	})
+	t.Cleanup(func() { os.Remove(feeding) })
 	t.Setenv("XAPIAN_FLUSH_THRESHOLD", "100")
 	slow := a
 	slow.Binary = script
