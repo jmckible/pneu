@@ -93,6 +93,13 @@ one.
   fake, or observe M itself. A ceiling that remains is a hang guard: it
   fails by name ("no X within 30s") and nothing slower than the thing
   tested can satisfy it.
+- A browser page that is loaded (`readyState` `complete`) may not have
+  been revealed: `pagereveal` comes just before the first frame, which on
+  most pages measured was after the load. A check of what a reveal does
+  waits for the reveal. And Chromium gives the page come to no view
+  transition when either page is seconds slow, so a test never needs the
+  engine's: it checks what the two pages did for one (`sliding` and
+  `slid`, internal/web's shellbrowser_test.go), given or not.
 - "Nothing happens" is asserted on a clock the test moved past the moment
   it would have happened. On real time (the browser tests, the corpus) a
   watch window is right, since it can't fail correct code; wait first for

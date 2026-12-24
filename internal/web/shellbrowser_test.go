@@ -2969,14 +2969,53 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.t.Helper()
 		press(p, fmt.Sprintf(`#rows li.row > a[href=%q]`, r.URL))
 	}
-	// slid is the page having been revealed with a slide of those types.
+	// sliding watches the page's next navigation for slid, which fails
+	// without it: pageswap, on the page left, carries the transition begun
+	// for it if that page opts in, even one the engine then drops. A script
+	// of that page's skipping it is told apart from the engine's dropping it.
+	sliding := func(p *shellPhone) {
+		p.t.Helper()
+		if chromium {
+			p.value(`(() => {
+  const skipped = new WeakSet(), proto = ViewTransition.prototype, skip = proto.skipTransition;
+  let begun = null;
+  const say = () => sessionStorage.setItem('test-swap', !begun ? 'none' : skipped.has(begun) ? 'skipped' : 'begun');
+  proto.skipTransition = function () { skipped.add(this); if (this === begun) say(); return skip.call(this); };
+  addEventListener('pageswap', (e) => { begun = e.viewTransition; say(); }, { once: true });
+  return 'ok';
+})()`)
+		}
+	}
+	// slid is the navigation since sliding having been a slide of those
+	// types: the page left began one, this one opts in, and its own handler
+	// typed its reveal. Whether the engine gave this page the transition
+	// isn't asked: it gives none when either page is seconds slow, and the
+	// types are then the stand-in's (scripts/swcalls.js).
 	slid := func(p *shellPhone, types string) {
 		p.t.Helper()
 		if !chromium {
 			p.skip("the pages' slide (WebKitGTK here ends its web process on one)", errors.New("opted out"))
 			return
 		}
-		if v := p.value(`window.__slide ? [...window.__slide.types] : []`); v != types {
+		// The load can be over before the reveal, which is the first frame's.
+		p.until("the page revealed", `window.__slide !== undefined`, patience, func(v string) bool { return v == "true" })
+		if v := p.value(`sessionStorage.getItem('test-swap')`); v != `"begun"` {
+			p.t.Fatalf("the page left began no slide, or skipped it: %s", v)
+		}
+		p.value(`(sessionStorage.removeItem('test-swap'), 'ok')`)
+		const optInJS = `(() => {
+  let navigation = 'no rule';
+  const walk = (rules) => { for (const r of rules) {
+    if (r instanceof CSSViewTransitionRule) navigation = r.navigation;
+    else if (r instanceof CSSMediaRule && matchMedia(r.conditionText).matches) walk(r.cssRules);
+  } };
+  for (const s of document.styleSheets) if (!s.disabled && matchMedia(s.media.mediaText || 'all').matches) walk(s.cssRules);
+  return navigation;
+})()`
+		if v := p.value(optInJS); v != `"auto"` {
+			p.t.Fatalf("the page doesn't opt in to a slide: @view-transition's navigation is %s", v)
+		}
+		if v := p.value(`window.__slide ? [...window.__slide.types] : 'no transition'`); v != types {
 			p.t.Fatalf("the page came in by %s, want %s", v, types)
 		}
 	}
@@ -2990,6 +3029,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.value(`(window.scrollTo(0, 1e6), 'ok')`)
 		y := p.until("the list scrolled", `Math.round(window.scrollY)`, patience, func(v string) bool { return v != "0" })
 		for range 2 {
+			sliding(p)
 			tapRow(p, row)
 			if v := at(p, row.URL); v != `{"fromList":"/phone/app/","next":[]}` {
 				t.Fatalf("the thread's entry: %s", v)

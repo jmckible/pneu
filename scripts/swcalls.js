@@ -1,6 +1,7 @@
 // Injected by scripts/shellworker.mjs and .py into every new document,
 // before its scripts. The recorders for TestShellWorkerBrowser:
-// window.__slide, the view transition the page was last revealed with;
+// window.__slide, the view transition the page was last revealed with,
+// undefined until it is revealed, which can be after its load;
 // window.__swCalls, each service worker call a script makes, by name, so
 // the test can see that a launch the shell doesn't admit registers,
 // polices and updates nothing; and, on the shell's page alone,
@@ -29,7 +30,20 @@
   wrap(window.ServiceWorkerContainer && ServiceWorkerContainer.prototype, ['register', 'getRegistration', 'getRegistrations']);
   wrap(window.ServiceWorkerRegistration && ServiceWorkerRegistration.prototype, ['unregister', 'update']);
 
-  addEventListener('pagereveal', (e) => { window.__slide = e.viewTransition; });
+  // A slow engine gives the page come to no transition (docs/agents/tests.md).
+  // In a navigation the test watches (test-swap, shellbrowser_test.go
+  // sliding) the page's own handler, which runs after this one on the same
+  // event, then gets a stand-in to type, in the state of a transition the
+  // engine skipped: ready rejected, finished resolved.
+  const watched = () => { try { return !!sessionStorage.getItem('test-swap'); } catch { return false; } };
+  addEventListener('pagereveal', (e) => {
+    if (!e.viewTransition && watched()) {
+      const ready = Promise.reject(new DOMException('no transition was given', 'AbortError'));
+      ready.catch(() => {});
+      Object.defineProperty(e, 'viewTransition', { value: { types: new Set(), ready, finished: Promise.resolve(), skipTransition() {} } });
+    }
+    window.__slide = e.viewTransition;
+  });
 
   if (location.pathname !== '/phone/app/') return;
   const log = [];
