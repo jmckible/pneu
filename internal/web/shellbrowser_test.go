@@ -262,7 +262,11 @@ func (d *lineDriver) end() {
 		d.t.Errorf("the driver, process %d, is there still (its group's kill: %v)", pid, killed)
 		return
 	}
-	if err := d.cmd.Wait(); errors.Is(err, exec.ErrWaitDelay) {
+	// The driver has ended, so all Wait can wait for is its stderr; after a
+	// kill its error is the kill's, and doesn't say that it gave up.
+	ended := time.Now()
+	d.cmd.Wait()
+	if time.Since(ended) >= d.cmd.WaitDelay {
 		d.t.Error("something the driver started, out of its group, held its stderr past its end")
 	}
 }
