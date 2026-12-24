@@ -93,11 +93,12 @@ body { margin: 0; font: 13px monospace; }
   };
   // watch is until, then ms more, whole: the window of every check after it
   // that something else did not happen, so it is never cut short by the
-  // state. On virtual time the window runs from act and the state is looked
-  // for once, at its end: that clock stands while a page has work to do, so
-  // no load makes the sleep too short, and each look is one more timer for
-  // it to step a minute at, past what a page allows for (the phone's Undo,
-  // 10 seconds).
+  // state. On virtual time ms is one sleep from act, the state looked for
+  // at its end: what is left of it once the state has come is all that is
+  // watched there. That clock stands while a page has work to do, so no
+  // load makes the sleep too short, but each look is one more timer for it
+  // to step a minute at, past what a page allows for (the phone's Undo, 10
+  // seconds).
   const watch = async (fails, what, ok, ms, act) => {
     if (virtual) {
       await began(fails, what, ok, act);

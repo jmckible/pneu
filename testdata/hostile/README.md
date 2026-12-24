@@ -568,9 +568,10 @@ and every link `target=_blank rel="noopener noreferrer"` with an http(s)/mailto 
 CSP violations are recorded per case from the parent realm (the `csp` column): a
 listener on the frame's `contentWindow` right after insertion survives the srcdoc
 commit (the Window of the initial `about:blank` is reused), so first renders are
-complete. A re-render gets a new Window that is polled for, so it may miss early
-violations. WebKit runs no listener on a frame without `allow-scripts`, the
-parent's included; the harness probes for that first (`frameListeners` in the
+complete. A re-render gets a new Window, listened to by the first task after its
+document is there (a message posted as the old document goes), and looked for until
+its load is in; one never listened to fails its case. WebKit runs no listener on a
+frame without `allow-scripts`, the parent's included; the harness probes for that first (`frameListeners` in the
 verdict) and, where they never run, records the checks that observe through one
 (CSP violations, key forwarding, the page's keys typed in a frame) as skipped:
 never a pass, excluded from the count and printed one by one; the net log and
@@ -683,15 +684,22 @@ already there; a wait with nothing to do has its baseline in the state it waits 
 
 A check that something did NOT happen has a watch window, a sleep of fixed length
 that no state ends. Where both are asked (one POST, and no second) `watch` waits
-for the state and then sleeps the window whole. What a page's own timer does, where
-its length is part of the check, is `due`: the sleep from what sets the timer, by
-whose end it must have run, and a wait for what follows. A new check does the same:
-never a longer sleep, never a shorter window.
+for the state and then, in WebKit and in the workers' load, sleeps the window whole.
+What a page's own timer does, where its length is part of the check, is bounded, since
+a wait would pass however long the timer were: `due` is the sleep from what sets the
+timer, by whose end it must have run, and a wait for what follows; `timed` and `after`
+measure the bound by a timer of the page's own, which runs in its turn among the
+page's others however late they all are. Where a page has a slower way to the same
+state (a fallback, a timeout), the check holds that one back. A new check does the
+same: never a longer sleep, never a shorter window.
 
 Chromium's main load is on virtual time, whose clock stands while a page has work
 to do, so machine load can't make a sleep there too short; and one step of it may be
-a minute. There `watch` sleeps the window from the act and looks once, at its end,
-and `until` counts one step as 1.25 seconds at most of its ten.
+a minute. There `watch` is a fixed sleep from the act and one look at its end: the
+state must have come in that time, and what did not happen was watched only for the
+rest of it, not for a whole window after the state. A thing the page does later than
+that is caught in WebKit alone, and in neither engine for the checks WebKit skips.
+`until` counts one step as 1.25 seconds at most of its ten.
 
 The mail frames' window. Before the split, the hostile frames stayed in the page
 for the whole six-minute load, so a request or `top.__pwned` a message managed
