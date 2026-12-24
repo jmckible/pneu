@@ -224,16 +224,20 @@ body { margin: 0; font: 13px monospace; }
   // as this.
   // setOf: the set a report from a document goes in.
   function watchViolations(frame, setOf) {
+    // Documents, not windows: a repaint's window is a new one behind the
+    // same contentWindow.
     const seen = new WeakSet();
-    const win = frame.contentWindow;
     const record = (e) => setOf(e.target.ownerDocument || e.target).add(e.effectiveDirective + ' ' + e.blockedURI);
-    if (win) { win.addEventListener('securitypolicyviolation', record, true); seen.add(win); }
-    const t0 = performance.now();
-    const hook = () => {
-      const w = frame.contentWindow;
-      if (w && !seen.has(w)) { seen.add(w); w.addEventListener('securitypolicyviolation', record, true); return; }
-      if (performance.now() - t0 < 3000) setTimeout(hook, 0);
+    const listen = () => {
+      const doc = frame.contentDocument;
+      if (!doc || seen.has(doc)) return false;
+      seen.add(doc);
+      frame.contentWindow.addEventListener('securitypolicyviolation', record, true);
+      return true;
     };
+    listen();
+    const t0 = performance.now();
+    const hook = () => { if (!listen() && performance.now() - t0 < 3000) setTimeout(hook, 0); };
     setTimeout(hook, 0);
   }
 
