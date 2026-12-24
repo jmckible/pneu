@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jmckible/pneu/internal/teststand"
 )
 
 // holdEnv makes this binary a holder: it takes slots, starts a child that
@@ -91,8 +93,10 @@ func startHolder(t *testing.T, p pool, weight int) *holder {
 	return h
 }
 
-// holding waits until the holder has its slots, and gives its child's pid.
-func (h *holder) holding() int {
+// holding waits until the holder has its slots, and gives its child. The
+// pid is the child's own as it is said, the holder living and not waiting
+// for it, and the handle taken then is the child's for good.
+func (h *holder) holding() *os.Process {
 	h.t.Helper()
 	h.out.Scan()
 	s, ok := strings.CutPrefix(h.out.Text(), "held ")
@@ -100,8 +104,12 @@ func (h *holder) holding() int {
 	if !ok || err != nil {
 		h.t.Fatalf("the holder said %q", h.out.Text())
 	}
-	h.t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
-	return pid
+	child, err := teststand.Find(pid, "sleep")
+	if err != nil {
+		h.t.Fatalf("the holder's child: %v", err)
+	}
+	h.t.Cleanup(func() { child.Kill() })
+	return child
 }
 
 func (p pool) free(t *testing.T, weight int) bool {
@@ -181,8 +189,8 @@ func TestKilledHolder(t *testing.T) {
 	}
 	h.cmd.Process.Kill()
 	h.cmd.Wait()
-	if err := syscall.Kill(child, 0); err != nil {
-		t.Fatalf("the holder's child: %v", err)
+	if !teststand.Alive(child) {
+		t.Fatal("the holder's child ended with it")
 	}
 	if !p.free(t, 1) {
 		t.Fatal("the slot outlived its holder")

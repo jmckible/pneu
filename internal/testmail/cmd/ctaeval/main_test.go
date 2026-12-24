@@ -5,12 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -367,30 +367,35 @@ func scriptSignal(t *testing.T, name string) {
 	}
 }
 
-// stubNotmuch puts a notmuch on PATH that says it started (a file in dir)
-// and then idles as `sh idle <marker>`, for as long as this process lives
-// at most (teststand): in place of itself (exec), or under
-// a child of its own, which writes started's twin "termed" when a SIGTERM
-// reaches it: a child, since the extractor kills the stub itself as the
-// signal comes. It returns the PATH, the marker and started.
-func stubNotmuch(t *testing.T, execIdle bool) (string, string, string) {
+// stub is a notmuch on PATH that says it started (the file started) and
+// then idles, for as long as this process lives at most (teststand): in
+// place of itself (exec), or under a child of its own, which writes
+// started's twin "termed" when a SIGTERM reaches it: a child, since the
+// extractor kills the stub itself as the signal comes. The idler is a
+// script in the stub's directory, this test's alone, and says its pid.
+type stub struct {
+	path, started, idle, pid string
+}
+
+func stubNotmuch(t *testing.T, execIdle bool) stub {
 	t.Helper()
 	bin := t.TempDir()
-	marker := fmt.Sprintf("%d", 100000+time.Now().UnixNano()%800000)
-	started, idle := filepath.Join(bin, "started"), filepath.Join(bin, "idle")
-	if err := os.WriteFile(idle, []byte(teststand.Idle()+"\n"), 0o644); err != nil {
+	s := stub{path: bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		started: filepath.Join(bin, "started"), idle: filepath.Join(bin, "idle"), pid: filepath.Join(bin, "pid")}
+	idle := "echo $$ >" + s.pid + ".new && mv " + s.pid + ".new " + s.pid + "\n" + teststand.Idle() + "\n"
+	if err := os.WriteFile(s.idle, []byte(idle), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body := "#!/bin/sh\ntouch " + started + "\n"
+	body := "#!/bin/sh\ntouch " + s.started + "\n"
 	if execIdle {
-		body += "exec sh " + idle + " " + marker + "\n"
+		body += "exec sh " + s.idle + "\n"
 	} else {
-		body += "(trap ': >" + filepath.Join(bin, "termed") + "; exit 143' TERM\nsh " + idle + " " + marker + " &\nwait) &\nwait\n"
+		body += "(trap ': >" + filepath.Join(bin, "termed") + "; exit 143' TERM\nsh " + s.idle + " &\nwait) &\nwait\n"
 	}
 	if err := os.WriteFile(filepath.Join(bin, "notmuch"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return bin + string(os.PathListSeparator) + os.Getenv("PATH"), marker, started
+	return s
 }
 
 func waitFile(t *testing.T, p string) {
@@ -403,30 +408,26 @@ func waitFile(t *testing.T, p string) {
 	t.Fatalf("%s never appeared", p)
 }
 
-// waitIdling waits for the stub's idler to be running.
-func waitIdling(t *testing.T, marker string) {
+// idling waits for the stub's idler to be running, and gives a handle to
+// it, through which it is stopped if the test ends first.
+func (s stub) idling(t *testing.T) *os.Process {
 	t.Helper()
-	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if exec.Command("pgrep", "-f", "idle "+marker+"$").Run() == nil {
-			return
-		}
+	waitFile(t, s.started)
+	waitFile(t, s.pid)
+	b, err := os.ReadFile(s.pid)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("the stub never idled")
-}
-
-// survivors are the processes still idling as marker, after a moment
-// for the killed ones to be reaped.
-func survivors(marker string) string {
-	var out []byte
-	for i := 0; i < 20; i++ {
-		out, _ = exec.Command("pgrep", "-f", "idle "+marker+"$").Output()
-		if len(out) == 0 {
-			return ""
-		}
-		time.Sleep(50 * time.Millisecond)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
 	}
-	exec.Command("pkill", "-f", "idle "+marker+"$").Run()
-	return string(out)
+	p, err := teststand.Find(pid, s.idle)
+	if err != nil {
+		t.Fatalf("the stub's idler: %v", err)
+	}
+	t.Cleanup(func() { p.Kill() })
+	return p
 }
 
 // waitExit waits for cmd to exit, at most d; past that it kills it and
@@ -458,30 +459,26 @@ func TestExtractorSignal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
-	if _, err := exec.LookPath("pgrep"); err != nil {
-		t.Skip("pgrep not installed")
-	}
 	bin := filepath.Join(t.TempDir(), "ctaeval")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	path, marker, started := stubNotmuch(t, true)
+	stub := stubNotmuch(t, true)
 	cmd := exec.Command(bin, "-config", stubConfig(t), "-account", "p", "-out", filepath.Join(t.TempDir(), "o"))
-	cmd.Env = append(os.Environ(), "PATH="+path)
+	cmd.Env = append(os.Environ(), "PATH="+stub.path)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waitFile(t, started)
-	waitIdling(t, marker)
+	idler := stub.idling(t)
 	cmd.Process.Signal(syscall.SIGTERM)
 	err := waitExit(t, cmd, 30*time.Second)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 || stderr.String() != "ctaeval: interrupted\n" {
 		t.Errorf("exit %v, stderr %q", err, stderr.String())
 	}
-	if s := survivors(marker); s != "" {
-		t.Errorf("notmuch outlived the extractor: %s", s)
+	if !teststand.Ended(idler) {
+		t.Error("notmuch outlived the extractor")
 	}
 }
 
@@ -497,33 +494,27 @@ func scriptSignalDuringExtraction(t *testing.T, name string) {
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
-	for _, b := range []string{"go", "pgrep"} {
-		if _, err := exec.LookPath(b); err != nil {
-			t.Skip(b + " not installed")
-		}
-	}
-	path, marker, started := stubNotmuch(t, false)
+	stub := stubNotmuch(t, false)
 	tmp := t.TempDir()
 	cmd := exec.Command("../../../../scripts/"+name, "p", "5")
-	cmd.Env = append(os.Environ(), "PATH="+path, strings.ToUpper(name)+"_CONFIG="+stubConfig(t), "TMPDIR="+tmp)
+	cmd.Env = append(os.Environ(), "PATH="+stub.path, strings.ToUpper(name)+"_CONFIG="+stubConfig(t), "TMPDIR="+tmp)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waitFile(t, started)
-	waitIdling(t, marker)
+	idler := stub.idling(t)
 	cmd.Process.Signal(syscall.SIGTERM)
 	err := waitExit(t, cmd, 30*time.Second)
 	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 130 {
 		t.Errorf("exit: %v", err)
 	}
 	// By the signal passed on, not the SIGKILL the script falls back on.
-	if _, err := os.Stat(filepath.Join(filepath.Dir(started), "termed")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(stub.started), "termed")); err != nil {
 		t.Errorf("no SIGTERM reached what notmuch started: %v", err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(tmp, name+".*")); len(left) > 0 {
 		t.Errorf("temp dir left behind: %v", left)
 	}
-	if s := survivors(marker); s != "" {
-		t.Errorf("processes outlived the script: %s", s)
+	if !teststand.Ended(idler) {
+		t.Error("what notmuch started outlived the script")
 	}
 }
