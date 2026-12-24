@@ -44,7 +44,8 @@ func hold(spec string) error {
 	if err != nil {
 		return err
 	}
-	child := exec.Command("sleep", "60")
+	child := exec.Command("cat")
+	child.Stdin, child.Stdout = os.NewFile(3, "ask"), os.NewFile(4, "answer")
 	if err := child.Start(); err != nil {
 		return err
 	}
@@ -63,6 +64,8 @@ type holder struct {
 	cmd   *exec.Cmd
 	stdin io.Closer
 	out   *bufio.Scanner
+	// Its child's stdin and stdout, a cat's, which ends with ask.
+	ask, answer *os.File
 }
 
 func startHolder(t *testing.T, p pool, weight int) *holder {
@@ -80,10 +83,23 @@ func startHolder(t *testing.T, p pool, weight int) *holder {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Start(); err != nil {
+	asked, ask, err := os.Pipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	h := &holder{t, cmd, in, bufio.NewScanner(out)}
+	answer, answered, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ask.Close(); answer.Close() })
+	cmd.ExtraFiles = []*os.File{asked, answered}
+	err = cmd.Start()
+	asked.Close()
+	answered.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &holder{t, cmd, in, bufio.NewScanner(out), ask, answer}
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil { // not waited for: the pid is its own
 			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -93,10 +109,11 @@ func startHolder(t *testing.T, p pool, weight int) *holder {
 	return h
 }
 
-// holding waits until the holder has its slots, and gives its child. The
+// holding waits until the holder has its slots and its child, and sees to
+// it that the child ends with the test. The
 // pid is the child's own as it is said, the holder living and not waiting
 // for it, and the handle taken then is the child's for good.
-func (h *holder) holding() *os.Process {
+func (h *holder) holding() {
 	h.t.Helper()
 	h.out.Scan()
 	s, ok := strings.CutPrefix(h.out.Text(), "held ")
@@ -104,12 +121,11 @@ func (h *holder) holding() *os.Process {
 	if !ok || err != nil {
 		h.t.Fatalf("the holder said %q", h.out.Text())
 	}
-	child, err := teststand.Find(pid, "sleep")
+	child, err := teststand.Find(pid, "cat")
 	if err != nil {
 		h.t.Fatalf("the holder's child: %v", err)
 	}
 	h.t.Cleanup(func() { child.Kill() })
-	return child
 }
 
 func (p pool) free(t *testing.T, weight int) bool {
@@ -183,7 +199,7 @@ func TestContention(t *testing.T) {
 func TestKilledHolder(t *testing.T) {
 	p := newPool(t, 1)
 	h := startHolder(t, p, 1)
-	child := h.holding()
+	h.holding()
 	if p.free(t, 1) {
 		t.Fatal("the holder holds nothing")
 	}
@@ -192,9 +208,12 @@ func TestKilledHolder(t *testing.T) {
 	if !p.free(t, 1) {
 		t.Fatal("the slot outlived its holder")
 	}
-	// It lived as the slot was found free, being alive still.
-	if !teststand.Alive(child) {
-		t.Fatal("the holder's child ended with it")
+	// It lived as the slot was found free: it answers what it is asked only
+	// now. One killed with the holder never does, however long its exit takes.
+	h.ask.Write([]byte("?"))
+	h.answer.SetReadDeadline(time.Now().Add(30 * time.Second))
+	if _, err := io.ReadFull(h.answer, make([]byte, 1)); err != nil {
+		t.Fatalf("the holder's child ended with it: %v", err)
 	}
 }
 
