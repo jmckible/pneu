@@ -52,7 +52,9 @@ fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/pneu-test.XXXXXX")
 # mark is in the environment of all a run starts (marked), and running is
-# set while there may be any of it: a runner that ends early stops it.
+# set while there may be any of it: a runner that ends early stops it. One
+# thing it can miss: a command the runner had forked but which hadn't yet
+# started, with the mark in its environment, by the last look.
 mark=$$.$SECONDS.$RANDOM running=
 ended() {
 	trap '' INT TERM HUP
@@ -162,7 +164,10 @@ seeds() {
 # carries says whether process $1 has the run's mark, $2, in its
 # environment: that entry whole, compared as a string. One that can't be
 # read doesn't: it is a zombie, or gone, or a program that hides its own,
-# which nothing here is.
+# which nothing here is meant to be; so the check is a net and not a proof,
+# as one left running that can't be read looks like a stranger. Nor can a
+# shell hold a process as it looks and signals: between this look and the
+# kill that follows it at once, the process can end and its pid be reused.
 carries() {
 	local env entry
 	{ mapfile -d '' -t env <"/proc/$1/environ"; } 2>/dev/null || return 1
@@ -173,18 +178,25 @@ carries() {
 
 # scan sets found to the pids that carry the mark. The shell that looks
 # carries it too and must find itself: a look that doesn't has failed, and
-# has not found nothing.
+# has not found nothing. It has the mark from its start (/proc shows the
+# environment a program was started with, not what it set since) and
+# nothing else but PATH: a BASH_ENV or an exported function could print
+# among the pids. What it says is signalled, so a line that is no pid above
+# 1 fails the look too.
 scan() {
 	local said self p
 	found=()
-	said=$(PNEU_TEST_RUN=$mark bash -c "$(declare -f carries)"'
+	said=$(env -i PATH="$PATH" PNEU_TEST_RUN="$mark" bash --norc --noprofile -c "$(declare -f carries)"'
 		echo $$
 		for d in /proc/[0-9]*; do carries "${d#/proc/}" "$PNEU_TEST_RUN" && echo "${d#/proc/}"; done
 		echo end' 2>/dev/null)
 	mapfile -t said <<<"$said"
 	self=${said[0]}
-	[[ -n $self && ${said[-1]} == end && " ${said[*]:1} " == *" $self "* ]] || return 1
-	for p in "${said[@]:1}"; do [[ $p == "$self" || $p == end ]] || found+=("$p"); done
+	[[ ${said[-1]} == end ]] || return 1
+	unset 'said[-1]'
+	for p in "${said[@]}"; do [[ $p =~ ^[1-9][0-9]{0,9}$ && $p != 1 ]] || return 1; done
+	[[ " ${said[*]:1} " == *" $self "* ]] || return 1
+	for p in "${said[@]:1}"; do [[ $p == "$self" ]] || found+=("$p"); done
 }
 
 # none looks up to $1 times, $2 seconds apart, for a process with the
@@ -353,6 +365,9 @@ fi
 
 status=0 red= running=1
 checks || status=1 red="checks: FAIL (above)"
+# Before the first suite's mark takes the place of theirs.
+survivors || status=1 red="checks: FAIL (above)"
+running=
 times=()
 for ((i = 1; i <= repeat; i++)); do
 	start=$(now)
