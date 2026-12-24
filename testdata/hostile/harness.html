@@ -241,31 +241,40 @@ body { margin: 0; font: 13px monospace; }
   // the new one is there, ahead of the reports it queues. It is polled for
   // as well, for as long as its load is waited for.
   // setOf: the set a report from a document goes in. loaded: the paint's
-  // load. Resolves, once that is in or given up, to whether the document
-  // the frame then holds is listened to.
+  // load. Resolves, once that is in or given up and the message has had its
+  // turn (a small document's load comes in the task that makes it, before
+  // any message), to whether the Window the frame then has is listened to.
   function watchViolations(frame, setOf, loaded) {
-    // Documents, not windows: a repaint's window is a new one behind the
-    // same contentWindow.
+    // A listener is its Window's. contentWindow is one proxy for them all,
+    // so each is known by its own Object: a first paint's document is
+    // another in the same Window, a repaint's in a new one.
     const seen = new WeakSet();
+    const win = () => frame.contentWindow && frame.contentWindow.Object;
     const record = (e) => setOf(e.target.ownerDocument || e.target).add(e.effectiveDirective + ' ' + e.blockedURI);
     const listen = () => {
-      const doc = frame.contentDocument;
-      if (!doc || seen.has(doc)) return false;
-      seen.add(doc);
+      const now = win();
+      if (!now || seen.has(now)) return false;
+      seen.add(now);
       frame.contentWindow.addEventListener('securitypolicyviolation', record, true);
       return true;
     };
     const gone = new MessageChannel();
-    gone.port1.onmessage = listen;
-    frame.contentWindow.addEventListener('pagehide', () => gone.port2.postMessage(0), { once: true, capture: true });
+    let turn;
+    const turned = new Promise((r) => { turn = r; });
+    gone.port1.onmessage = (e) => { if (e.data === 'end') turn(); else listen(); };
+    frame.contentWindow.addEventListener('pagehide', () => gone.port2.postMessage('gone'), { once: true, capture: true });
     listen();
     let waiting = true;
     const hook = () => { if (!listen() && waiting) setTimeout(hook, 0); };
     setTimeout(hook, 0);
     return loaded.then(() => {
+      // Behind the message of a document that has gone, on the same port.
+      gone.port2.postMessage('end');
+      return turned;
+    }).then(() => {
       waiting = false;
       gone.port1.close();
-      return !!frame.contentDocument && seen.has(frame.contentDocument);
+      return !!win() && seen.has(win());
     });
   }
 

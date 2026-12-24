@@ -568,9 +568,10 @@ and every link `target=_blank rel="noopener noreferrer"` with an http(s)/mailto 
 CSP violations are recorded per case from the parent realm (the `csp` column): a
 listener on the frame's `contentWindow` right after insertion survives the srcdoc
 commit (the Window of the initial `about:blank` is reused), so first renders are
-complete. A re-render gets a new Window, listened to by the first task after its
-document is there (a message posted as the old document goes), and looked for until
-its load is in; one never listened to fails its case. WebKit runs no listener on a
+complete. A re-render gets a new Window, listened to by a message posted as the old
+document goes, ahead of the reports the new one queues, and looked for until its load
+is in; one not listened to by then, the message's turn included, fails its case.
+WebKit runs no listener on a
 frame without `allow-scripts`, the parent's included; the harness probes for that first (`frameListeners` in the
 verdict) and, where they never run, records the checks that observe through one
 (CSP violations, key forwarding, the page's keys typed in a frame) as skipped:
