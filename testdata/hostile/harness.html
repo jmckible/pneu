@@ -2010,7 +2010,7 @@ body { margin: 0; font: 13px monospace; }
       const lists = () => W.__fetches.filter((f) => f.method === 'GET' && f.url === '/').length;
       const before = lists(), was = list();
       await until(fails, 'list fetched again', () => lists() !== before, () => press(D.body, 'z'));
-      await watch(fails, 'word of the spent undo, its list drawn', () => status(D) === 'Nothing left to undo there: that mail has changed since.' && list() !== was, 1500);
+      await watch(fails, 'word of the spent undo, its list drawn', () => status(D) === 'Nothing left to undo there: that mail has changed since.' && list() !== was && rows().includes('00000000000000a1'), 1500);
       const undo = tags().find((b) => b.get('action') === 'undo');
       if (!undo || undo.get('id') !== 'ef56') fails.push('z posted ' + (undo && undo.toString()));
       if (status(D) !== 'Nothing left to undo there: that mail has changed since.') fails.push('status: ' + status(D));
@@ -2126,7 +2126,7 @@ body { margin: 0; font: 13px monospace; }
       const before = lists(), was = list();
       W.__pages = Object.assign({}, W.__pages, { '/': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), '/starred': starred.replace(/<li [^>]*data-thread="00000000000000a2"[\s\S]*?<\/li>/, ''), srcdoc: pageHTML, '/t/personal/00000000000000a1': pageHTML });
       await until(fails, 'Starred fetched again', () => lists() !== before, () => press(D.body, 's'));
-      await watch(fails, 'Starred drawn again without the row', () => list() !== was && !rows().includes('00000000000000a2'), 1500);
+      await watch(fails, 'Starred drawn again without the row', () => list() !== was && rows().includes('00000000000000a1') && !rows().includes('00000000000000a2'), 1500);
       const t = tags();
       if (t.length !== 1 || t[0].get('action') !== 'unstar' || t[0].get('ids') !== 'h3%40hostile.test') fails.push('s posted ' + t.map(String).join(' | '));
       if (lists() === before) fails.push('Starred was not fetched again after the unstar');
@@ -4130,7 +4130,9 @@ body { margin: 0; font: 13px monospace; }
         // The page's ids move on before either runs (a patch, say): each
         // pick sends the ids its sheet opened on.
         D.querySelector('main.thread').dataset.msgids = 'h1%40hostile.test h2%40hostile.test h9%40hostile.test';
-        await watch(fails, 'both unstars answered', () => posts('/tag').length >= 2 && marked(D) === 'trash', 1500, () => W.__gates.s1());
+        // Each answer's undo entry is kept once it is applied.
+        const kept = (id) => (W.sessionStorage.getItem('pneu:undo') || '').includes(id);
+        await watch(fails, 'both unstars answered', () => posts('/tag').length >= 2 && kept('ab01') && kept('ab02') && marked(D) === 'trash', 1500, () => W.__gates.s1());
         const t = posts('/tag');
         if (t.length !== 2 || t.some((x) => x.get('action') !== 'unstar' || x.get('ids') !== a1 || x.has('thread'))) fails.push('two Unstar picks posted ' + t.map(String).join(' | '));
         // Both answered: the thread is unstarred, the sheet says Star, and
