@@ -3003,13 +3003,20 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			p.t.Fatalf("the page left began no slide, or skipped it: %s", v)
 		}
 		p.value(`(sessionStorage.removeItem('test-swap'), 'ok')`)
+		// The last @view-transition in document order, of those the engine
+		// has in force: in any grouping rule (@media, @supports, @layer)
+		// whose condition holds.
 		const optInJS = `(() => {
   let navigation = 'no rule';
   const walk = (rules) => { for (const r of rules) {
     if (r instanceof CSSViewTransitionRule) navigation = r.navigation;
-    else if (r instanceof CSSMediaRule && matchMedia(r.conditionText).matches) walk(r.cssRules);
+    else if (r instanceof CSSImportRule) sheet(r.styleSheet);
+    else if (r instanceof CSSMediaRule && !matchMedia(r.conditionText).matches) continue;
+    else if (r instanceof CSSSupportsRule && !CSS.supports(r.conditionText)) continue;
+    else if (r instanceof CSSGroupingRule) walk(r.cssRules);
   } };
-  for (const s of document.styleSheets) if (!s.disabled && matchMedia(s.media.mediaText || 'all').matches) walk(s.cssRules);
+  const sheet = (s) => { if (s && !s.disabled && matchMedia(s.media.mediaText || 'all').matches) walk(s.cssRules); };
+  for (const s of document.styleSheets) sheet(s);
   return navigation;
 })()`
 		if v := p.value(optInJS); v != `"auto"` {
