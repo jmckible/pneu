@@ -4229,8 +4229,11 @@ body { margin: 0; font: 13px monospace; }
       W.__pages = { srcdoc: threadHTML };
       W.__serverGen = 2;
       W.__holdPage = 'srcdoc';
-      await watch(fails, 'thread fetch held at the server', () => pages() && W.__gates && W.__gates.page, 300, () => W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2,
-        from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) }));
+      await watch(fails, 'thread fetch held at the server', () => pages() && W.__gates && W.__gates.page, 300, () => {
+        W.__es.listeners.view({ data: JSON.stringify({ epoch, gen: 2, from: 'fedcba9876543210fedcba9876543210', threads: [{ account: 'personal', thread: '00000000000000a1' }] }) });
+        // As the event comes, not by a later timer of the page's.
+        if (pages() !== 1) fails.push('the event left the thread fetched ' + pages() + ' times, not 1');
+      });
       if (pages() !== 1 || !W.__gates || !W.__gates.page) throw new Error('the event fetched the thread ' + pages() + ' times');
       await watch(fails, 'armed chooser', chooser, 2500, () => openLevel(D, tap, item));
       const dlg = D.getElementById('attn');
