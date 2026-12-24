@@ -107,6 +107,7 @@ type shellDriver interface {
 // lineDriver speaks the drivers' protocol: one JSON request a line on
 // their stdin, one answer a line on their stdout.
 type lineDriver struct {
+	t    *testing.T
 	cmd  *exec.Cmd
 	in   *os.File
 	from *os.File // its stdout, which out reads
@@ -115,10 +116,11 @@ type lineDriver struct {
 	logs *strings.Builder
 	// answers bounds a request and its answer, quits the driver's own end.
 	answers, quits time.Duration
+	closing        sync.Once
 }
 
 func startLineDriver(t *testing.T, cmd *exec.Cmd) (*lineDriver, error) {
-	d, err := newLineDriver(cmd)
+	d, err := newLineDriver(t, cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +139,7 @@ func startLineDriver(t *testing.T, cmd *exec.Cmd) (*lineDriver, error) {
 	return d, nil
 }
 
-func newLineDriver(cmd *exec.Cmd) (*lineDriver, error) {
+func newLineDriver(t *testing.T, cmd *exec.Cmd) (*lineDriver, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -148,15 +150,19 @@ func newLineDriver(cmd *exec.Cmd) (*lineDriver, error) {
 	}
 	logs := &strings.Builder{}
 	cmd.Stderr = &lockedWriter{w: logs}
+	// Wait's bound on whatever has its stderr still, once it has ended.
+	cmd.WaitDelay = patience
 	// A group of its own, the browser it starts in it: close.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Pipes, which take a deadline.
-	d := &lineDriver{cmd: cmd, in: in.(*os.File), from: out.(*os.File), out: bufio.NewScanner(out), logs: logs,
+	d := &lineDriver{t: t, cmd: cmd, in: in.(*os.File), from: out.(*os.File), out: bufio.NewScanner(out), logs: logs,
 		answers: patience + patience/2, quits: patience}
 	d.out.Buffer(make([]byte, 1<<20), 1<<20)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	// Whatever the test does next, a Fatal before its own close included.
+	t.Cleanup(d.close)
 	return d, nil
 }
 
@@ -173,7 +179,9 @@ func (l *lockedWriter) Write(b []byte) (int, error) {
 
 // line is the driver's next line, come by end. Once one hasn't, none does.
 func (d *lineDriver) line(end time.Time) ([]byte, error) {
-	d.from.SetReadDeadline(end)
+	if err := d.from.SetReadDeadline(end); err != nil {
+		return nil, err // unbounded, so not begun
+	}
 	ok := d.out.Scan()
 	switch err := d.out.Err(); {
 	case errors.Is(err, os.ErrDeadlineExceeded):
@@ -194,7 +202,9 @@ func (d *lineDriver) do(op string, args map[string]any) (json.RawMessage, error)
 	// One end for both: a driver that has stopped reads nothing, and a
 	// request larger than the pipe waits for it as an answer does.
 	end := time.Now().Add(d.answers)
-	d.in.SetWriteDeadline(end)
+	if err := d.in.SetWriteDeadline(end); err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
 	if _, err := d.in.Write(append(b, '\n')); err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
@@ -222,8 +232,11 @@ func (d *lineDriver) do(op string, args map[string]any) (json.RawMessage, error)
 
 // close ends the driver and all it started. Its own shutdown ends its
 // browser, but one that is stuck never gets there, and one that died never
-// did: so its group is killed whichever way it went.
-func (d *lineDriver) close() {
+// did: so its group is killed whichever way it went. Only the first call
+// does anything.
+func (d *lineDriver) close() { d.closing.Do(d.end) }
+
+func (d *lineDriver) end() {
 	d.do("quit", nil)
 	d.in.Close()
 	pid := d.cmd.Process.Pid
@@ -242,9 +255,16 @@ func (d *lineDriver) close() {
 	// The group is the driver's own: Start made it (Setpgid) and gave a
 	// child's pid, never 0 or 1, and until the one Wait, below, that pid is
 	// the driver's, a zombie's if it has ended, so no other group can have it.
-	syscall.Kill(-pid, syscall.SIGKILL)
-	<-exited
-	d.cmd.Wait()
+	killed := syscall.Kill(-pid, syscall.SIGKILL)
+	select {
+	case <-exited:
+	case <-time.After(patience):
+		d.t.Errorf("the driver, process %d, is there still (its group's kill: %v)", pid, killed)
+		return
+	}
+	if err := d.cmd.Wait(); errors.Is(err, exec.ErrWaitDelay) {
+		d.t.Error("something the driver started, out of its group, held its stderr past its end")
+	}
 }
 
 // waitUnreaped waits for this process's child pid to exit, and leaves it a

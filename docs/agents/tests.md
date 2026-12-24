@@ -48,13 +48,21 @@ one.
     a handle (`teststand.Find`) taken as its pid is said, never by a bare
     pid, which may be another's by then, nor by a pattern. A group is
     killed only while its leader, the test's own child, is not yet waited
-    for: until then nothing else can have its id;
+    for: until then nothing else can have its id. A shell script reaps a
+    child as it ends, so there a group is signalled from inside, as
+    group 0 (`lead`, scripts/evalrun.bash);
   - `stubgmi` ends itself after forty minutes and its `STUBGMI_DURATION`,
     if that is more than none, whatever it was told;
   - a server or a browser that a script or a driver starts ends without
     that one's cleanup: the corpus's servers watch for their shell, and
     the driver of a browser in `internal/web` is a process group that its
-    `close` kills whole, whether the driver quit, died or is stuck;
+    `close`, a cleanup from its start, kills whole, whether the driver
+    quit, died or is stuck; if the test's own process is killed, the
+    driver ends its browser as its stdin closes. What that leaves out: a
+    driver that is stuck or killed as the test's process is, a process
+    that left the group, and a `waitid` the kernel refuses, after which
+    the driver alone is killed. A kill that doesn't take, or a stderr
+    held past the driver's end, fails the test by name;
   - a browser run that needs a display server or shared memory has its
     own in its namespaces (run.sh and `insideNamespace` mount a tmpfs on
     /dev/shm: broadwayd leaves its segments behind);
