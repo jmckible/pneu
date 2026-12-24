@@ -334,10 +334,12 @@ body { margin: 0; font: 13px monospace; }
     return LOAD === null || PHASES[name] === LOAD;
   };
 
+  // said is a throw's message and its stack, which in WebKit leaves the
+  // message out.
+  const said = (e) => (e && e.stack ? (e.stack.includes(String(e)) ? '' : String(e) + ' ') + e.stack : String(e));
   // A throw that ends the page, with the check it was on (#results says,
-  // as each phase sets it) and its message, which WebKit's stack leaves
-  // out.
-  const thrown = (e) => 'on ' + out.textContent.slice(0, 200) + ': ' + String(e) + (e && e.stack ? ' ' + e.stack : '');
+  // as each phase sets it).
+  const thrown = (e) => 'on ' + out.textContent.slice(0, 200) + ': ' + said(e);
 
   // ?only=workers: the service worker checks alone, in a load of their
   // own (run.sh's last: Chromium's second, one of WebKit's four). They
@@ -689,7 +691,7 @@ body { margin: 0; font: 13px monospace; }
     const check = async (id, fn) => {
       out.textContent = 'pending: ' + id; // where a hang stopped, in run.sh's failure
       const fails = [], notes = [];
-      try { await fn(fails, notes); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      try { await fn(fails, notes); } catch (e) { fails.push('harness error: ' + said(e)); }
       results.push({ id, pass: fails.length === 0, fails, notes });
     };
     out.textContent = 'pending: app document';
@@ -993,7 +995,7 @@ body { margin: 0; font: 13px monospace; }
           if (held.length !== 1 || JSON.stringify(held) !== JSON.stringify(shown)) fails.push(r.c.id + ': the header\'s chip before ' + JSON.stringify(held) + ', after ' + JSON.stringify(shown));
           if (nodes().some((n) => n.__harnessHeld)) fails.push(r.c.id + ': the repaint did not redraw the chip');
         };
-        try { await heldChecks(); } catch (e) { fails.push(r.c.id + ': harness error: ' + (e && e.stack || e)); }
+        try { await heldChecks(); } catch (e) { fails.push(r.c.id + ': harness error: ' + said(e)); }
         finally {
           if (P.W && P.W.__errors && P.W.__errors.length) fails.push(r.c.id + ': page errors: ' + P.W.__errors.join(' | '));
           notes.push(...roNote(P.W).map((n) => r.c.id + ': ' + n));
@@ -1572,7 +1574,7 @@ body { margin: 0; font: 13px monospace; }
       const check = async (id, fn) => {
         const fails = [], notes = [], skips = [];
         out.textContent = 'pending: page-' + layout + '-' + id;
-        try { if (P.error) throw new Error(P.error); await fn(fails, notes, skips); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+        try { if (P.error) throw new Error(P.error); await fn(fails, notes, skips); } catch (e) { fails.push('harness error: ' + said(e)); }
         // skipped: a check that never ran (skips names why), never a pass.
         results.push({ id: 'page-' + layout + '-' + id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes, skips });
       };
@@ -1777,7 +1779,7 @@ body { margin: 0; font: 13px monospace; }
       if (article.classList.contains('selected')) fails.push('p did not move the cursor');
       else if (mk2 && W.getComputedStyle(mk2).display !== 'none') fails.push('the highlight shows off the cursor message');
       if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-    } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+    } catch (e) { fails.push('harness error: ' + said(e)); }
     results.push({ id: 'page-narrow-guess', pass: fails.length === 0, fails });
 
     // A text body's guess (actions.js textGuess): the first message's
@@ -1828,7 +1830,7 @@ body { margin: 0; font: 13px monospace; }
       if (article.classList.contains('selected')) xfails.push('n did not move the cursor');
       else if (W.getComputedStyle(a).outlineStyle !== 'none') xfails.push('the mark shows off the cursor message');
       if (W.__errors.length) xfails.push('page errors: ' + W.__errors.join(' | '));
-    } catch (e) { xfails.push('harness error: ' + (e && e.stack || e)); }
+    } catch (e) { xfails.push('harness error: ' + said(e)); }
     results.push({ id: 'page-narrow-text-guess', pass: xfails.length === 0, fails: xfails });
     P.frame.remove();
 
@@ -1853,7 +1855,7 @@ body { margin: 0; font: 13px monospace; }
       if (article.querySelector('.cta-mark')) tfails.push('a highlight after the throw');
       if (W.__timers250.size) tfails.push('timers after the throw: ' + W.__timers250.size);
       if (W.__errors.length) tfails.push('page errors: ' + W.__errors.join(' | '));
-    } catch (e) { tfails.push('harness error: ' + (e && e.stack || e)); }
+    } catch (e) { tfails.push('harness error: ' + said(e)); }
     results.push({ id: 'page-narrow-guess-throw', pass: tfails.length === 0, fails: tfails });
     T2.frame.remove();
 
@@ -1914,7 +1916,7 @@ body { margin: 0; font: 13px monospace; }
         const list = () => D.querySelector('main.list');
         await fn({ W, D, press, tags, rows, list, fails });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       P.frame.remove();
       results.push({ id: 'page-triage-' + id, pass: fails.length === 0, fails });
     };
@@ -2318,7 +2320,7 @@ body { margin: 0; font: 13px monospace; }
         };
         await fn({ W, D, P, key, press, dlg, armed, ready, posts, open, fails, skips });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       P.frame.remove();
       // skipped: a check that never ran (skips names why), never a pass.
       results.push({ id: 'page-attn-' + id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes: [], skips });
@@ -2759,7 +2761,7 @@ body { margin: 0; font: 13px monospace; }
       if (refetches() !== 3) fails.push('no refetch once the dialog closed: ' + refetches());
       if ('changed' in D.querySelector('main.thread').dataset) fails.push('still marked after the refetch');
       if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-    } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+    } catch (e) { fails.push('harness error: ' + said(e)); }
     P.frame.remove();
     return { id, pass: fails.length === 0, fails };
   }
@@ -2852,7 +2854,7 @@ body { margin: 0; font: 13px monospace; }
       await sleep(50);
       if (D.querySelector('#tube .ct')) fails.push('a count with no Later station');
       if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-    } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+    } catch (e) { fails.push('harness error: ' + said(e)); }
     if (P) P.frame.remove();
     return { id, pass: fails.length === 0, fails };
   }
@@ -2917,7 +2919,7 @@ body { margin: 0; font: 13px monospace; }
       if (dlg) dlg.close();
       if (W.top.__pwned !== undefined) fails.push('pwned: ' + W.top.__pwned);
       if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-    } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+    } catch (e) { fails.push('harness error: ' + said(e)); }
     P.frame.remove();
     return { id, pass: fails.length === 0, fails };
   }
@@ -3011,7 +3013,7 @@ body { margin: 0; font: 13px monospace; }
         }
         if (P.W.__fetches.some((f) => f.method === 'POST')) fails.push('asked for images: ' + JSON.stringify(P.W.__fetches.filter((f) => f.method === 'POST').map((f) => f.url)));
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       const notes = roNote(P.W);
       P.frame.remove();
       results.push({ id: 'page-' + id, pass: fails.length === 0, fails, notes });
@@ -3068,7 +3070,7 @@ body { margin: 0; font: 13px monospace; }
         }
         if (W.__fetches.some((f) => f.method === 'POST')) fails.push('asked: ' + JSON.stringify(W.__fetches.filter((f) => f.method === 'POST').map((f) => f.url)));
         if (W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       P.frame.remove();
       results.push({ id, pass: fails.length === 0, fails });
     }
@@ -3151,7 +3153,7 @@ body { margin: 0; font: 13px monospace; }
         const o = P.D.body.dataset.origin;
         if (/https:|http:|\*/.test(T.policy().replaceAll(o, ''))) fails.push('a scheme source: ' + T.policy());
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       const notes = roNote(P.W);
       P.frame.remove();
       results.push({ id, pass: fails.length === 0, fails, notes });
@@ -3550,7 +3552,7 @@ body { margin: 0; font: 13px monospace; }
           ptr('pointerdown', el, p);
           const due = ms > 500 ? new Promise((r) => W.setTimeout(r, 500)) : null;
           await sleep(ms);
-          if (due) await Promise.race([due, sleep(5000)]);
+          if (due && !await Promise.race([due.then(() => true), sleep(5000).then(() => false)])) fails.push('a hold\'s time never came in the frame');
           ptr('pointerup', el, p);
           click(el);
           await sleep(300);
@@ -3581,7 +3583,7 @@ body { margin: 0; font: 13px monospace; }
         await drawn();
         await fn({ W, D, P, row, at, ptr, click, hold, tap, sheet, item, posts, status, chooser, undos, archived, opened, fails, skips });
         if (W.__errors && W.__errors.length) fails.push('page errors: ' + W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       P.frame.remove();
       // skipped: a check that never ran (skips names why), never a pass.
       results.push({ id: 'page-phone-' + id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes: [], skips });
@@ -4481,7 +4483,7 @@ body { margin: 0; font: 13px monospace; }
         const st2 = P.D.getElementById('status');
         if (st2 && (st2.classList.contains('show') || st2.querySelector('button.undo'))) fails.push('an Undo past its time: ' + st2.outerHTML.slice(0, 200));
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       if (P && P.frame) P.frame.remove();
       results.push({ id: 'page-phone-handoff', pass: fails.length === 0, fails });
     }
@@ -5004,7 +5006,7 @@ body { margin: 0; font: 13px monospace; }
         if (!st || st.fromList !== '/later' || JSON.stringify(st.next) !== JSON.stringify([a2, a4])) fails.push('history.state ' + JSON.stringify(st));
         if (sessionStorage.getItem('pneu:from') !== null) fails.push('the tap\'s note was left in the tab');
         if (P.W.__errors.length) fails.push('page errors: ' + P.W.__errors.join(' | '));
-      } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+      } catch (e) { fails.push('harness error: ' + said(e)); }
       if (P && P.frame) P.frame.remove();
       results.push({ id: 'page-phone-back-tapped', pass: fails.length === 0, fails });
     }
@@ -5150,7 +5152,7 @@ body { margin: 0; font: 13px monospace; }
       if (D.baseURI !== window.origin + src) fails.push('the base is ' + D.baseURI);
       notes.push(items.length + ' rows, ' + whys + ' why lines, ' + drawn + ' elements drawn, Later ' + ct.textContent.trim() + ', no fold drawn; javascript: and ' + got.folds.length + ' malformed folds refused');
     } catch (e) {
-      fails.push('harness error: ' + (e && e.stack || e));
+      fails.push('harness error: ' + said(e));
     } finally {
       f.remove();
     }
@@ -5182,7 +5184,7 @@ body { margin: 0; font: 13px monospace; }
       out.textContent = 'pending: ' + id;
       if (!S || typeof S.register !== 'function') skips.push('service workers: not available in this engine');
       else {
-        try { await fn(fails, notes, skips); } catch (e) { fails.push('harness error: ' + (e && e.stack || e)); }
+        try { await fn(fails, notes, skips); } catch (e) { fails.push('harness error: ' + said(e)); }
       }
       results.push({ id, pass: fails.length === 0 && !skips.length, skipped: skips.length > 0, fails, notes, skips });
     };
@@ -5465,6 +5467,7 @@ body { margin: 0; font: 13px monospace; }
       if (typeof shellReg === 'string') { fails.push('the shell worker: ' + shellReg); return; }
       try { await active(shellReg); } catch (e) { fails.push('the shell worker: ' + e.message); return; }
       const P = await realPage('app-list.html', { frames: true, freshStorage: true, holdUnregister: true });
+      if (P.error) { fails.push(P.error); return; }
       const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
       // Nothing is said while an unregister() is unanswered.
       await until(fails, 'unregister() asked', () => P.W.__unregisterAsked);
@@ -5494,6 +5497,7 @@ body { margin: 0; font: 13px monospace; }
         await active(r);
       }
       const P = await realPage('app-phone-list.html', { frames: true, freshStorage: true, holdUnregister: true });
+      if (P.error) { fails.push(P.error); return; }
       const says = (re) => Array.from(P.D.querySelectorAll('[data-state="worker"]')).some((el) => re.test(el.textContent));
       await until(fails, 'unregister() asked', () => P.W.__unregisterAsked);
       if (!P.W.__unregisterAsked) fails.push('the page asked no unregister');
