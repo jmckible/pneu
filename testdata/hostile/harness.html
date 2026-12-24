@@ -5013,8 +5013,9 @@ body { margin: 0; font: 13px monospace; }
 
     // Whoever can only click (VoiceOver, a keyboard): each row has an
     // Actions button, named for the row, drawn nowhere, which opens the
-    // same sheet for that row; the row itself is not opened.
-    await run('acts', listHTML, {}, async ({ W, D, row, tap, sheet, item, posts, opened, fails }) => {
+    // same sheet for that row; the row itself is not opened. (Out of view
+    // transitions, so that in WebKit a row opened after all is seen.)
+    await run('acts', listHTML, { noTransitions: true }, async ({ W, D, row, tap, sheet, item, posts, opened, fails }) => {
       const b = row(2).querySelector('button.acts');
       if (!b) throw new Error('row a2 has no Actions button');
       if (b.getAttribute('aria-label') !== 'Actions: Another thread') fails.push('its name: ' + b.getAttribute('aria-label'));
