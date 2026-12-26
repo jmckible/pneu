@@ -59,8 +59,8 @@ type row struct {
 	Attn    attention.Level
 	AttnBy  string
 	AttnMsg string
-	// Why is a Later or Noise row's why-line; the phone draws none on
-	// Noise, and one on a sectioned Inbox's Now rows. nil on every other.
+	// Why is the why-line: on the desk a Later or Noise row's, on the phone
+	// only a Now row's on a sectioned Inbox. nil on every other.
 	Why *rowWhy
 	// Snip is the phone's preview of the message (previews); the desk's
 	// rows never have one.
@@ -241,10 +241,8 @@ func (s *Server) list(view, title, fixed string) http.HandlerFunc {
 				if data.Phone {
 					rw.Usual = it.usual
 					rw.Snip = snapText(snips[it.Account+"/"+it.Thread], snippetMax)
-					switch {
-					case view == "noise":
-						rw.Why = nil
-					case it.sec == sectionNow:
+					rw.Why = nil
+					if it.sec == sectionNow {
 						rw.Why = it.why
 					}
 				}

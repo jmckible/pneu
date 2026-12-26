@@ -109,7 +109,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   words the server maps from the placing verdict's enums (`whyOf`: kind,
   who decided, whether it was the user's rule), from the verdict
   `attnBy` picks, so it and `data-attn-by` agree; never sender text, never
-  a word the page reads off mail. The phone's Noise draws none. Anything the why-line shows is in
+  a word the page reads off mail. The phone draws it only on Inbox's Now rows. Anything the why-line shows is in
   `Verdict.same`, so a change to it notifies and moves the view.
 - Arrival (`internal/attention/arrival.go`; docs/attention.md "As built:
   arrival"): the cutoff is the process's start (`Options.Now` at `New`),

@@ -510,9 +510,9 @@ attention Later and Noise. Same template, different query. Paginated
   has one (`person`, `transactional`, `notification`, `bulk`, `noise`),
   then who decided, `model`, `rule`, `your rule` or `you`; a row your
   rule placed is in the accent. Fixed words from the server, never the
-  mail's. On the desk it is a column before the date; on the phone a
-  line under the preview, on Later and on Inbox's Now rows, and Noise has
-  none. No other list has it.
+  mail's. On the desk it is a column before the date; the phone's
+  Later and Noise have none, and its Inbox's Now rows carry it as a line
+  under the preview. No other list has it.
 - **The sweep**, on Later and Noise only: `A` on the desk, a button
   above the rows on the phone while the page has any. Noise's is
   **Trash all**: every thread the page drew goes to Trash. Later's is
