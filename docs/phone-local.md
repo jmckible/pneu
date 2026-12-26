@@ -2382,7 +2382,8 @@ the shell's.
   kept, so the next page has it. A row whose text didn't come has no
   preview, and the log says how many or that time ran out. The desk's and a client's lists read nothing and are the same
   bytes as before.
-- **The why-line** is on Inbox's Now rows too, as in the shell.
+- **The why-line** is on Inbox's Now rows too, as in the shell. Noise's
+  came off on 2026-12-26 (docs/inbox.md "As built: 5").
 - **The swipe** is `touch.js`'s `swiping`, moved out of `shell-act.js`:
   the drawing, the way back and Reduce Motion. The shell and `app.js`
   (`startSwipe`) each say which row may be swiped and what taking it does.

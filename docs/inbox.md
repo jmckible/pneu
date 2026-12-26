@@ -834,7 +834,9 @@ taken and why.
   changes; it failed before).
 - **Where it sits.** On the desk the why-line is a column of its own
   before the date (`.row:has(> .why)`), muted, `24ch` at most; on the
-  phone a third line under the subject. The mockup's counts line ("2
+  phone a third line under the subject; the phone's Noise dropped it on
+  2026-12-26, since it did nothing there and changed nothing he does with
+  the row, and the desk's keeps it. The mockup's counts line ("2
   threads · 1 unread") was not built; the pager already counts.
 - **The control.** On the phone a bar above the rows with one button,
   its icon cloned from `phone-icons` like every phone icon, drawn only

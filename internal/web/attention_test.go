@@ -310,6 +310,12 @@ func TestLaterNoiseWhy(t *testing.T) {
 			t.Errorf("the phone's %s: %d, its sweep wrong (want %q)", target, w.Code, want)
 		}
 	}
+	// The phone's Noise draws no why-line; its Later keeps it.
+	for target, want := range map[string]int{"/later": 2, "/noise": 0} {
+		if n := strings.Count(phoneGet(h, target).Body.String(), `class="why`); n != want {
+			t.Errorf("the phone's %s: %d why-lines, want %d", target, n, want)
+		}
+	}
 	if desk := getOK(t, s, "/noise"); strings.Contains(desk, "sweep") {
 		t.Error("the desk's Noise draws the sweep's button")
 	}
