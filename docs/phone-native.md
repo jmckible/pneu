@@ -61,6 +61,8 @@ owner judged the type on his iPhone from still copies of the pages.
   iOS tints (Undo, the tick on the current view),
   the unread dots, Now's bell and pneu's mark beside the sync line. No
   coloured grounds: the owner found a tinted card too much in light.
+  Not the brand's stamp red either: he turned it down as the accent, a
+  reddish brown on the phone.
   Trash and Spam are iOS's red. A star is iOS's orange.
 - **A list** opens with the view's name as a large title, the sync line
   under it with the mark, and gives way to a small centred title once
