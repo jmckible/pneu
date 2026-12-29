@@ -219,6 +219,43 @@ test('revealType: push for the thread the handoff names, pop for the list the th
   assert.equal(T.revealType('/t/a/1f', '', from({ list: app + 'x' }), null, now), '');
 });
 
+test('viewNote and revealType: a list a tap on another list opened fades in, by that tap alone', () => {
+  const now = 1_000_000, app = '/phone/app/';
+  const note = (to, at) => T.viewNote(to, at === undefined ? now - 100 : at);
+  assert.equal(note('/later'), JSON.stringify({ at: now - 100, view: '/later' }));
+  assert.equal(note(app), JSON.stringify({ at: now - 100, view: app }));
+  // A search is noted as the address bar will spell it.
+  assert.equal(note("/search?q=it's%20a"), JSON.stringify({ at: now - 100, view: '/search?q=it%27s%20a' }));
+  assert.equal(note('/search?q=a+b'), JSON.stringify({ at: now - 100, view: '/search?q=a+b' }));
+  // No list, no note: a thread, the card, another host, the shell at
+  // anything but its path, nothing.
+  for (const to of ['/t/a/1f', '/compose', '/reply/a/m', '//evil.example/later', '/\\evil.example/later', 'https://evil.example/later', app + '?x=1', app + 'x', '', null, undefined, 7]) {
+    assert.equal(note(to), '', String(to));
+  }
+  assert.equal(T.viewNote('/later', String(now)), '');
+  for (const [path, search, to] of [['/later', '', '/later'], ['/', '', '/'], [app, '', app], ['/', '?page=1', '/?page=1'],
+    ['/search', '?q=it%27s%20a', "/search?q=it's%20a"], ['/search', '?q=a+b', '/search?q=a+b']]) {
+    for (const t of [false, undefined]) assert.equal(T.revealType(path, search, note(to), null, now, t), 'switch', to);
+    assert.equal(T.viewOf(note(to)), path + search);
+    // Gone back to, it only cuts, as before.
+    assert.equal(T.revealType(path, search, note(to), null, now, true), '', to);
+  }
+  // Another list's note, an old one, one from the future, one a thread or
+  // a card left, a hostile or malformed one: none.
+  for (const f of [note('/noise'), note('/later', now - 30000), note('/later', now + 1), JSON.stringify({ at: String(now), view: '/later' }),
+    JSON.stringify({ at: now - 100, list: '/later', thread: '/t/a/1f' }), JSON.stringify({ at: now - 100, card: '/later' }),
+    JSON.stringify({ at: now - 100, view: '/\\evil.example/later' }), JSON.stringify({ at: now - 100, view: ['/later'] }), '[]', 'null', '{', '', null]) {
+    assert.equal(T.revealType('/later', '', f, null, now, false), '', String(f));
+  }
+  // A thread or a card is never switched to, whatever names it.
+  assert.equal(T.revealType('/t/a/1f', '', JSON.stringify({ at: now - 100, view: '/t/a/1f' }), null, now, false), '');
+  assert.equal(T.revealType('/compose', '', JSON.stringify({ at: now - 100, view: '/compose' }), null, now, false), '');
+  // A thread's pop and a card's fall come first.
+  assert.equal(T.revealType('/later', '', note('/later'), JSON.stringify({ at: now - 100, list: '/later' }), now, true), 'pop');
+  assert.equal(T.revealType('/later', '', note('/later'), JSON.stringify({ at: now - 100, fall: '/later' }), now, false), 'fall');
+  for (const j of [note('/noise'), JSON.stringify({ at: now, list: '/later', thread: '/t/a/1f' }), '{', null]) assert.equal(T.viewOf(j) === '/noise', j === note('/noise'));
+});
+
 test('revealType: the card rises from the tap that opened it, and falls onto where it left for, by Cancel or Send', () => {
   const now = 1_000_000;
   const card = (o) => JSON.stringify(Object.assign({ card: '/compose', back: '/later', at: now - 100 }, o));

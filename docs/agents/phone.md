@@ -195,7 +195,14 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   sheet or a hidden page, and never without its undo entry stored.
   Transitions between a list and a thread are touch.js's
   (`pagereveal`, typed from the tap's handoff and the thread's pop
-  record); tube.js's handlers return at once on the phone.
+  record); tube.js's handlers return at once on the phone. A list that
+  a tap on another list opened fades in where that one was (`switch`,
+  docs/phone-native.md "Page transitions"): the tap leaves its note in
+  `pneu:from` (`touch.viewNote`, `{at, view}`; only a list leaves one,
+  never for the view it is on, and never by a second key), the page it
+  names takes it out of the tab as it is read, and the fade waits while
+  the root's `data-loading` says the rows aren't drawn. A slide stays a
+  thread's: never type a list's arrival push or pop.
   `/events` there renews the listener's
   write timeout (`Hub.WriteWait`, `web.PhoneWriteWait`) before each
   write, so only a stalled write ends it. Exactly `POST /send` and `POST
@@ -420,7 +427,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `snapshot` key, the hash of the bytes that route would answer now.
   Three things are separate, and the line under the title says each
   (and nothing, its place kept, while rows proved in the last five
-  minutes are saved and the check found nothing wrong):
+  minutes are saved and the check found nothing wrong, or are stored
+  and their check hasn't answered yet: a line the answer would take
+  back isn't said, but once it has named other rows, `behind`, it is;
+  and whatever it says shows only once it has been there 400ms,
+  shell.css `line-in`):
   what the latest check-in proved (`data-copy="proved"` only while its
   hash is the drawn rows' sum, or the rows were fetched since; once a
   check-in answers another hash they are `stored` until a refresh proves

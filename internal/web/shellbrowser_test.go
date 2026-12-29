@@ -3183,9 +3183,35 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 		press(p, `#views a[aria-current="page"]`)
 		p.until("the sheet closed", sheet, patience, func(v string) bool { return strings.HasPrefix(v, `[false,"visible"`) })
+		// A list opened from another fades in (touch.js viewNote, the
+		// reveal's switch), its note gone from the tab as it is read; and
+		// the way home from it is the shell, the same way.
+		const noted = `sessionStorage.getItem('pneu:from')`
 		press(p, "#to-views")
+		sliding(p)
 		press(p, `#views a[href="/starred"]`)
 		at(p, "/starred")
+		slid(p, `["switch"]`)
+		if v := p.value(noted); v != "null" {
+			t.Fatalf("the view's note, read: %s", v)
+		}
+		sliding(p)
+		press(p, "#to-home")
+		at(p, PhoneShellPath)
+		slid(p, `["switch"]`)
+		if v := p.value(noted); v != "null" {
+			t.Fatalf("the shell's note, read: %s", v)
+		}
+		p.settled()
+		// Opened anew, with no tap to name it, it only cuts.
+		p.open("/starred")
+		at(p, "/starred")
+		if chromium {
+			p.until("the page revealed", `window.__slide !== undefined`, patience, func(v string) bool { return v == "true" })
+			if v := p.value(`window.__slide ? [...window.__slide.types] : []`); v != "[]" {
+				t.Fatalf("a view opened anew came in by %s", v)
+			}
+		}
 
 		// Later's half of the capsule leaves for Later as a view's link does.
 		if doc.Sections {
@@ -3201,8 +3227,10 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(`[document.getElementById('find').open, document.activeElement === document.querySelector('#find input')]`); v != "[true,true]" {
 			t.Fatalf("the search sheet: %s", v)
 		}
+		sliding(p)
 		p.value(`(() => { const i = document.querySelector('#find input'); i.value = "it's a&b + c"; i.form.requestSubmit(); return 'ok'; })()`)
 		at(p, "/search")
+		slid(p, `["switch"]`)
 		if v := p.value(`[new URLSearchParams(location.search).get('q'), document.querySelector('#find input').value, location.href.split('?')[1]]`); v != `["it's a\u0026b + c","it's a\u0026b + c","q=it%27s%20a%26b%20%2B%20c"]` {
 			t.Fatalf("searched for %s", v)
 		}

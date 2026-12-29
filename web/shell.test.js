@@ -530,6 +530,15 @@ test('the line under the title says what the latest check-in found and when the 
     [{ copy: 'memory', stored: false, saved: false }, 'Not saved on this phone'],
     [{ copy: 'memory', stored: false, saved: false, status: 'offline' }, 'Not saved on this phone · no connection'],
     [{ copy: 'stored', status: 'checking', at: new Date(2026, 11, 14, 9, 5).getTime() }, 'Checking · saved copy from 9:05 AM'],
+    // A check out over rows proved in the last five minutes says nothing
+    // it would take back as it answers.
+    [{ copy: 'stored', status: 'checking' }, ''],
+    [{ copy: 'stored', status: 'checking', at: now - 5 * 60000 + 1 }, ''],
+    [{ copy: 'stored', status: 'checking', saved: false }, ''],
+    [{ copy: 'stored', status: 'checking', behind: false }, ''],
+    // Once the check has named other rows, these are said to be saved.
+    [{ copy: 'stored', status: 'checking', behind: true }, 'Checking · saved copy from 3:00 PM'],
+    [{ copy: 'stored', status: 'checking', at: now - 5 * 60000 }, 'Checking · saved copy from 2:55 PM'],
     [{ copy: 'stored', status: 'offline', at: new Date(2026, 11, 12, 9, 5).getTime() }, 'Saved copy from Dec 12 · no connection'],
     [{ copy: 'stored', status: 'failed' }, "Saved copy from 3:00 PM · couldn't check"],
     [{ copy: 'stored', status: 'ok' }, 'Saved copy from 3:00 PM'],
@@ -2107,6 +2116,28 @@ test('a stored copy is drawn before the first frame, unproved, and proved by a c
   assert.equal(L.text('launch'), '');
   // Renewed: the same bytes, proved now.
   assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW));
+});
+
+test('a copy proved in the last five minutes says nothing while its check is out: the line a moment would take back is never said', async () => {
+  const st = withCopy(SNAP, NOW - 60000, { snap: SNAP });
+  const L = launch(st);
+  await flush();
+  assert.deepEqual([L.copy(), L.attrs.get('data-sync'), L.text('launch'), L.subjects().length], ['stored', 'checking', '', 4]);
+  L.frame();
+  await flush();
+  assert.deepEqual([L.copy(), L.attrs.get('data-sync'), L.text('launch')], ['proved', 'ok', '']);
+  // A check that names other rows has answered: these are said to be
+  // saved at once, for as long as the server's take to come.
+  const st2 = withCopy(SNAP, NOW - 60000, { snap: SNAP2 });
+  const snap = holdFetch(st2, '/phone/snapshot');
+  const L2 = launch(st2);
+  await flush();
+  assert.equal(L2.text('launch'), '');
+  L2.frame();
+  await flush();
+  assert.deepEqual([L2.copy(), L2.attrs.get('data-sync'), L2.text('launch')], ['stored', 'checking', 'Checking · saved copy from 2:59 PM']);
+  await snap.go();
+  assert.deepEqual([L2.copy(), L2.attrs.get('data-sync'), L2.text('launch')], ['proved', 'ok', '']);
 });
 
 test('a copy is never shown as current without the check-in\'s hash: another hash fetches, and a fetch that fails leaves it saved, not current', async () => {
@@ -5774,6 +5805,24 @@ test('a tap that waited goes nowhere once a later one came, a sheet opened, or t
   }
 });
 
+test("a list's note nobody claimed is taken back ten seconds after, as a thread's handoff is", async () => {
+  const st = acting();
+  const L = await launched(st);
+  L.link('/later');
+  const left = st.session.get('pneu:from');
+  assert.deepEqual(JSON.parse(left), { at: st.clock, view: '/later' });
+  L.show();
+  await advance(st, 9999);
+  assert.equal(st.session.get('pneu:from'), left);
+  await advance(st, 1);
+  assert.equal(st.session.has('pneu:from'), false);
+  // The card is no list, and is left none.
+  L.control('to-compose');
+  await flush();
+  assert.equal(L.moves[1], 'assign /compose');
+  assert.equal(st.session.has('pneu:from'), false);
+});
+
 test('a handoff nobody claimed is taken back ten seconds after, with the Undo, and left again if the page hides after all', async () => {
   const st = acting();
   const L = await launched(st);
@@ -5843,7 +5892,8 @@ test('every link of the page leaves the same way: a fold, the foot, and no other
   assert.deepEqual(L.moves, []);
   await write.go();
   assert.deepEqual(L.moves, ['assign /']);
-  assert.equal(st.session.has('pneu:from'), false);
+  // A list is left the note it fades in by (touch.js viewNote).
+  assert.deepEqual(handoff(st), { at: st.clock, view: '/' });
   for (const href of ['//evil.example/', 'https://evil.example/', '/\\evil.example', '/phone/app/', '/compose', 'javascript:0', '/t/personal/1f']) {
     L = await launched(acting());
     assert.equal(L.link(href).defaultPrevented, true);
@@ -6054,7 +6104,7 @@ test('the views button opens the sheet on the Inbox, and a view leaves once it h
   assert.equal(e.defaultPrevented, true);
   await flush();
   assert.deepEqual([open(L), L.moves], [[], ['assign /later']]);
-  assert.equal(st.session.has('pneu:from'), false);
+  assert.deepEqual(handoff(st), { at: st.clock, view: '/later' });
 });
 
 // ---- the capsule's Later (docs/inbox.md, 6 "The phone") ----------------------
@@ -6169,7 +6219,7 @@ test('the capsule\'s Later leaves as a view of the sheet does: through move, aft
   assert.equal(e.defaultPrevented, true);
   await flush();
   assert.deepEqual(L.moves, ['assign /later']);
-  assert.equal(st.session.has('pneu:from'), false);
+  assert.deepEqual(handoff(st), { at: st.clock, view: '/later' });
   // A write out holds it, as it holds a row.
   st = acting();
   L = await launched(st);
@@ -6274,7 +6324,7 @@ test('More in the inbox leaves as a view does: through move, after the write out
   assert.equal(e.defaultPrevented, true);
   await flush();
   assert.deepEqual(L.moves, ['assign ' + MORE]);
-  assert.equal(st.session.has('pneu:from'), false);
+  assert.deepEqual(handoff(st), { at: st.clock, view: MORE });
   // A write out holds it, as it holds a row.
   st = withMore();
   L = await launched(st);
@@ -6615,10 +6665,10 @@ test('a newer tap takes the place of the one the page is leaving for, its handof
   // Its own ten seconds, not the first's.
   await advance(st, 9999);
   assert.equal(st.session.has('pneu:from'), true);
-  // A list leaves none.
+  // A list's note takes the thread's place.
   L.link('/later');
   assert.equal(L.moves[2], 'assign /later');
-  assert.equal(st.session.has('pneu:from'), false);
+  assert.deepEqual(handoff(st), { at: st.clock, view: '/later' });
 });
 
 test('a chosen thread outranks a reload, which waits for the page to have stayed', async () => {

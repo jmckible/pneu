@@ -397,15 +397,35 @@ turns navigation transitions off under Reduce Motion.
     say is not one), a later reveal always. A thread writes that record
     (`{at, list}`) on `pagehide`; a thread with no list writes none. The
     same list opened anew (a key, a link, the views) has no type.
+  - **switch** (2026-12-29): the page revealed is a list, not come to
+    by a traversal, and a tap on another list left a note naming exactly
+    this URL within `tri.FROM_MS` (`touch.viewNote`, `{at, view}` in
+    `pneu:from`: the capsule's half, a view in the sheet, a search, More
+    in the inbox; only a list leaves one, never for the view it is on).
+    `start` takes the note out of the tab as the page is parsed, so a
+    reload or a restore finds none, and a shell that stayed takes its
+    own back as it does a thread's handoff.
   - Anything else (a forward traversal, a view opened from a thread, a
-    search, a reload) has no type and the listener skips the transition
-    (`skipTransition`, where the engine has it). Every reveal removes
-    the pop record.
+    list opened anew, a reload) has no type and the listener skips the
+    transition (`skipTransition`, where the engine has it). Every
+    reveal removes the pop record.
 - `push`: the old page moves a third to the left and dims, the new one
   comes in from the right edge. `pop` is the reverse. 350ms,
   `cubic-bezier(0.32, 0.72, 0, 1)`. The thread's image has the thread's
   ground (`--group`) behind it, so the list doesn't show between its
   cards; a pushed page is always a thread, and so is a popped one.
+- `switch`: the old page fades out and the new one in where it was,
+  200ms, nothing moving. The views are peers reached from one sheet, so
+  none is pushed over another; a slide is depth, and a sideways one
+  would promise a swipe between views that a row's swipe already owns.
+  The fade waits while the root has `data-loading` (the shell's, set in
+  its head and taken off once its store has answered, or a second is
+  up): both pictures are paused, the old one whole and the new one not
+  yet shown, and the old bar and controls stay with it, so the list
+  that comes is whole in its first frame and never an empty page that
+  fills. Only a transition can hold the page left that long: an engine
+  that gives none, and Reduce Motion, cut to the unpainted list as
+  before.
 - The slide stays level. The browser moves the page's group from where
   the old `main` was to where the new one is, and a scrolled list's
   `main` starts far above the viewport. touch.js reads the distance
@@ -777,7 +797,9 @@ down").
 The local inbox's shell now draws Inbox's first page from the copy it
 keeps (docs/phone-local.md "As built: 2b"): the large title, the sync
 line under it (nothing, its place kept, while the latest
-check-in proved the rows within five minutes and they are saved; then
+check-in proved the rows within five minutes and they are saved, or
+while rows proved that lately wait for their check's answer; whatever it
+says shown only once it has been there 400ms; then
 how long ago, said again each minute, while that check-in proved them; not
 saved on this phone, for rows held in memory; saved copy from when,
 with no connection or couldn't check, once the server's word is

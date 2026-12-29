@@ -262,11 +262,14 @@ var pneuList = (function () {
   // on the phone and not proved; memory, rows held for this load alone),
   // at (when the rows were last proved, ms), stored (the store holds the
   // rows), saved (it holds that proof too), status (checking, offline,
-  // failed or ok), erase (null, erasing, erased or failed), mail (the
+  // failed or ok), behind (the check's answer named other rows than these,
+  // which are being fetched), erase (null, erasing, erased or failed), mail (the
   // accounts a Sync asked for is still checking, none named yet, or null),
   // none (a Sync's answer was the list as it was: shell-act.js look).
   // Rows proved within QUIET, saved, with no connection or check missing,
-  // say nothing ('').
+  // say nothing (''), and so do stored ones proved within it while the
+  // check hasn't answered: a line its answer would take back isn't said.
+  // Once it has named other rows (behind), the line says these are saved.
   function syncLine(s, now) {
     var why = WHY_NOT[s.status] || '';
     if (s.erase === 'erasing') return "Erasing this phone's copy…";
@@ -282,7 +285,7 @@ var pneuList = (function () {
     if (s.copy === 'proved') return 'Updated ' + ago(s.at, now) + (s.saved ? '' : s.stored ? " · couldn't save" : ' · not saved on this phone') + why;
     if (s.copy === 'memory') return 'Not saved on this phone' + why;
     var saved = 'saved copy from ' + shortDate(Math.floor(s.at / 1000), now);
-    if (s.status === 'checking') return 'Checking · ' + saved;
+    if (s.status === 'checking') return !s.behind && now - s.at < QUIET ? '' : 'Checking · ' + saved;
     return 'S' + saved.slice(1) + why;
   }
 

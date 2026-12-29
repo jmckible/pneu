@@ -657,7 +657,7 @@ func TestShellTransitions(t *testing.T) {
 	app, shell := read("app.css"), read("shell.css")
 	rules := regexp.MustCompile(`(?m)^(:root\[data-phone\][^{}]*::view-transition[^{}]*\{[^{}]*\}|@keyframes page-[a-z]+ \{.*\}|@view-transition \{.*\}|:root \{ view-transition-name: none; \})$`)
 	want, got := rules.FindAllString(app, -1), rules.FindAllString(shell, -1)
-	if len(want) != 24 || !slices.Equal(got, want) {
+	if len(want) != 31 || !slices.Equal(got, want) {
 		t.Errorf("shell.css's transitions\n%s\napp.css's (%d)\n%s", strings.Join(got, "\n"), len(want), strings.Join(want, "\n"))
 	}
 	if !strings.Contains(shell, "@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }\n") {

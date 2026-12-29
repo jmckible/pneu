@@ -201,6 +201,13 @@
   // before the body is parsed: shell.css shows main and hides the
   // fallback from it, with no frame of either drawn first.
   document.documentElement.setAttribute('data-admitted', '');
+  // And the list unpainted from before the first frame until the store has
+  // been read (show): a launch with a copy never shows the empty state
+  // first, and a list switched to waits behind the one left (shell.css). A
+  // store that doesn't answer within a second shows the empty state, and
+  // its read goes on.
+  document.documentElement.setAttribute('data-loading', '');
+  setTimeout(function () { document.documentElement.removeAttribute('data-loading'); }, 1000);
   // Before the first reveal, as the online pages' is: a thread's way back
   // slides in only rows that are already painted.
   shared.touch.start(function () { return items.length > 0 && !root.hasAttribute('data-loading'); });
@@ -360,12 +367,14 @@
   }
 
   // depart leaves for w, a thread's with the handoff its page claims
-  // (tri.handoff). left is what this page left for a thread, {w, from (as
-  // it was last written)}: taken back once the page has stayed, and left
-  // again if it hides after all, for it was only slow (pagehide).
+  // (tri.handoff), a list's with the note its page fades in by (touch.js
+  // viewNote; the card has none). left is what this page left for it, {w,
+  // from (as it was last written)}: taken back once the page has stayed,
+  // and left again if it hides after all, for it was only slow (pagehide).
   var left = null;
   function handoff(w) {
-    var h = w.thread && tri.handoff(tri.SHELL_PATH, w.under, w.to, Date.now());
+    if (!w.thread) return shared.touch.viewNote(w.to, Date.now());
+    var h = tri.handoff(tri.SHELL_PATH, w.under, w.to, Date.now());
     return h ? JSON.stringify(h) : '';
   }
   function depart(w) {
@@ -469,6 +478,10 @@
   // replacement held while the page holds (held), {copy, ok (its proved),
   // by}.
   var els = null, shown = null, proved = false, waiting = null;
+  // behind: the server's latest word named other bytes than the rows
+  // drawn, until rows are drawn or proved again. The line says so at once,
+  // where rows only not yet asked about may say nothing (syncLine).
+  var behind = false;
   // vouched: the bytes drawn were fetched, or their sum answered by a
   // check-in, by a refresh that began since the page last came to the
   // front. Only then does a row act (shell-act.js). fronts counts the
@@ -542,7 +555,7 @@
     var look = acts ? acts.look() : null;
     moved(look);
     els.line.textContent = list.syncLine({ copy: state, at: shown ? shown.at : 0, saved: !!shown && shown.saved, stored: !!shown && shown.stored,
-      status: status, erase: eraseState, mail: acts ? acts.syncing() : null, none: !!look && look.none }, Date.now());
+      status: status, behind: behind, erase: eraseState, mail: acts ? acts.syncing() : null, none: !!look && look.none }, Date.now());
     var note = eraseState === 'failed' ? "The saved copy couldn't be erased." : failed && failed.length ? "Couldn't read " + failed.join(', ') + '.' : '';
     els.note.textContent = note;
     if (note) els.note.removeAttribute('hidden');
@@ -717,6 +730,7 @@
     owed = false;
     shown = copy;
     proved = ok;
+    behind = false;
     vouched = by === fronts;
     swap(built, copy.doc);
     say();
@@ -742,6 +756,7 @@
       if (copy.complete || waiting && !waiting.copy.complete) waiting = null;
       shown = copy;
       proved = true;
+      behind = false;
       vouched = vouched || by === fronts;
       unsettled = false;
       if (marks.length > 0) {
@@ -781,7 +796,10 @@
   function spoken(c, sum) {
     if (sum !== c.hash) due = true;
     c.hash = sum;
-    if (shown && shown.sum !== sum) proved = false;
+    if (shown && shown.sum !== sum) {
+      proved = false;
+      behind = true;
+    }
     if (waiting && waiting.copy.sum !== sum) waiting.ok = false;
   }
 
@@ -791,6 +809,7 @@
     waiting = null;
     shown = null;
     proved = false;
+    behind = false;
     vouched = false;
     marks = [];
     owed = false;
@@ -1545,12 +1564,9 @@
     }, { passive: true });
     swap({ rows: [], of: [] }, null);
     say();
-    // The list stays unpainted until the store has been read, so a launch
-    // with a copy never shows the empty state first; a store that doesn't
-    // answer within a second shows it, and its read goes on.
+    // The list stays unpainted (data-loading, the root's since the head)
+    // until the store has been read, or its second is up.
     var reveal = function () { root.removeAttribute('data-loading'); };
-    root.setAttribute('data-loading', '');
-    setTimeout(reveal, 1000);
     fly(function () {
       var p = refresh(false);
       p.then(reveal, reveal);

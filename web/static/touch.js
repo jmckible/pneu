@@ -435,7 +435,9 @@
   // in sessionStorage, each read as data: FROM_KEY, the handoff a list's
   // tap or an archive's advance leaves for the thread it opens (app.js
   // openRow, nextThread; claimOpened takes it), and POP_KEY, {at, list},
-  // which a thread opened from a list writes as it hides (app.js).
+  // which a thread opened from a list writes as it hides (app.js). A
+  // list's tap on another view leaves that key its note too (viewNote),
+  // which start takes as the page it names is parsed.
   var FROM_KEY = 'pneu:from';
   var POP_KEY = 'pneu:pop';
   var POP_MS = 5000;
@@ -471,6 +473,30 @@
     return typeof v === 'string' && (aList(v) || tri.threadPath(v) === v);
   }
 
+  // viewNote is what a list leaves in FROM_KEY for the list at to, which
+  // a tap on it is opening (a view, the way home, a search): {at, view},
+  // view as the address bar will spell it, so the page it names finds
+  // itself in it; '' when to is no list. The same shape tells a note from
+  // a thread's handoff and a card's (viewOf).
+  var NOTE_BASE = 'https://pneu.invalid';
+  function viewNote(to, now) {
+    if (!aList(to) || typeof now !== 'number') return '';
+    var view = to;
+    if (to !== tri.SHELL_PATH) {
+      try {
+        var u = new URL(to, NOTE_BASE);
+        view = u.pathname + u.search;
+      } catch (e) { return ''; }
+    }
+    return aList(view) ? JSON.stringify({ at: now, view: view }) : '';
+  }
+
+  // viewOf is the list a note names, or null: json isn't a view's note.
+  function viewOf(json) {
+    var f = record(json);
+    return f && typeof f.view === 'string' && aList(f.view) ? f.view : null;
+  }
+
   // revealType is the transition for the page at path (location.pathname)
   // and search (location.search) as it is revealed at now: 'push' for a
   // thread the handoff names, left within tri.FROM_MS; 'pop' for the list
@@ -481,6 +507,9 @@
   // handoff names ({at, card}, left by the tap that opened it, within
   // tri.FROM_MS), 'fall' for the page a card left for within POP_MS, by
   // Cancel or Send, whichever way it went ({at, fall} in the pop record).
+  // And 'switch' for a list a tap on another list opened (viewNote, left
+  // within tri.FROM_MS), never by a traversal: the views are peers, so
+  // one fades in where the other was and nothing slides.
   function revealType(path, search, fromJSON, popJSON, now, traversed) {
     if (typeof path !== 'string') return '';
     var here = path + (typeof search === 'string' ? search : '');
@@ -490,7 +519,8 @@
     if (tri.threadPath(path)) {
       return f && f.thread === path && aList(f.list) && fresh(f.at, now, tri.FROM_MS) ? 'push' : '';
     }
-    return traversed === true && p && aList(p.list) && p.list === here && fresh(p.at, now, POP_MS) ? 'pop' : '';
+    if (traversed === true) return p && aList(p.list) && p.list === here && fresh(p.at, now, POP_MS) ? 'pop' : '';
+    return aList(here) && viewOf(fromJSON) === here && fresh(f.at, now, tri.FROM_MS) ? 'switch' : '';
   }
 
   // traversal is whether a reveal came by going back or forward in
@@ -620,7 +650,7 @@
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
-    doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType,
+    doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType, viewNote: viewNote, viewOf: viewOf,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
     nudging: nudging, NUDGE_MS: NUDGE_MS,
@@ -652,13 +682,19 @@
   // back-forward cache) reads the tab as it is then.
   // With painted (the shell's), a pop or a fall is shown only while it
   // says the list is on the page: one with no rows yet would slide in
-  // empty, or show empty under the card.
+  // empty, or show empty under the card. A switch needs no such word: its
+  // fade waits for the rows (app.css, the root's data-loading).
+  // A view's note is for this document alone, so it leaves the tab as it
+  // is read: a reload, or the page brought back, finds none.
   var landed = null, first = true, started = false, painted = null;
   function start(listed) {
     if (started) return;
     started = true;
     painted = listed || null;
-    try { landed = root.sessionStorage.getItem(FROM_KEY); } catch (err) { /* no storage: no type */ }
+    try {
+      landed = root.sessionStorage.getItem(FROM_KEY);
+      if (tri && viewOf(landed) !== null) root.sessionStorage.removeItem(FROM_KEY);
+    } catch (err) { /* no storage: no type */ }
     root.addEventListener('pagereveal', reveal);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') nudge();

@@ -1676,8 +1676,11 @@ link to the online thread.
   erases only while the generation and the record are the ones it
   examined, so a copy another window stored or renewed in between, the
   same bytes included, stays), then the store is read once more. The
-  list is unpainted (`data-loading`) until that read ends, or a second
-  has passed, so a launch with a copy never shows the empty state first.
+  list is unpainted (`data-loading`, the root's from the script in the
+  head, since 2026-12-29: before the first frame) until that read ends,
+  or a second has passed, so a launch with a copy never shows the empty
+  state first, and a list switched to waits behind the one left
+  (docs/phone-native.md "Page transitions").
   A read that fails is `{at: null}`: no erase, nothing drawn as current.
 - **The 7 days hold in memory too.** Rows drawn, or waiting under a
   finger, leave at their 7 days (or once dated more than 5 minutes

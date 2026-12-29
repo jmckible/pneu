@@ -2348,7 +2348,7 @@ body[data-phone] dialog#viewer > .actions button:active { opacity: 0.4; }
 /* The group is held where the new main is (touch.js level) and the old
    image put back where the old main was, --page-dy above it: a list
    scrolled down slides level, never down the page. */
-:root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
+:root[data-phone]:active-view-transition-type(push, pop, rise, fall, switch)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
 :root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-old(page),
 :root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-new(page) {
   mix-blend-mode: normal;
@@ -2384,3 +2384,26 @@ body[data-phone] dialog#viewer > .actions button:active { opacity: 0.4; }
 :root[data-phone]:active-view-transition-type(fall)::view-transition-new(page) { animation-name: none; }
 @keyframes page-rise { from { transform: translateY(100vh); } }
 @keyframes page-fall { to { transform: translateY(100vh); } }
+/* A list that a tap on another list opened (touch.js viewNote) fades in
+   where that one was, and nothing moves: the views are peers, and a slide
+   is a thread's. The fade waits while the root says the rows aren't drawn
+   (data-loading, the local inbox's, until its store has answered): the
+   page left stays as it was, its bar and controls with it, so the list
+   that comes is whole in its first frame. */
+:root[data-phone]:active-view-transition-type(switch)::view-transition-old(page),
+:root[data-phone]:active-view-transition-type(switch)::view-transition-new(page) {
+  animation-duration: 200ms;
+  animation-timing-function: ease;
+  animation-fill-mode: both;
+}
+:root[data-phone]:active-view-transition-type(switch)::view-transition-old(page) { animation-name: page-fade; }
+:root[data-phone]:active-view-transition-type(switch)::view-transition-new(page) { animation-name: page-show; }
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(page),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-new(page) { animation-play-state: paused; }
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(bar),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(strip),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(views),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(compose),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(toast) { opacity: 1; }
+@keyframes page-fade { to { opacity: 0; } }
+@keyframes page-show { from { opacity: 0; } }

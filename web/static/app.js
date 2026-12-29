@@ -4963,7 +4963,22 @@
   if (toFind) toFind.addEventListener('click', openFind);
 
   if (findEl) findEl.querySelector('form').addEventListener('submit', function (e) {
-    if (!findEl.querySelector('input').value.trim()) { e.preventDefault(); findEl.close(); }
+    var q = findEl.querySelector('input').value;
+    if (!q.trim()) { e.preventDefault(); findEl.close(); return; }
+    noteView('/search?' + new URLSearchParams([['q', q]]).toString());
+  });
+
+  // A list's tap on another list (the capsule's half, a view in the sheet,
+  // a search) leaves that list its note (touch.js viewNote), and the page
+  // it names fades in where this one was. Only a list leaves one, and
+  // never for the view it is on: a thread's way to a view cuts, as before.
+  function noteView(to) {
+    var note = L.root ? touch.viewNote(to, Date.now()) : '';
+    if (note) storage(function (s) { s.setItem(FROM_KEY, note); });
+  }
+  if (touch) document.addEventListener('click', function (e) {
+    var a = e.defaultPrevented || !e.target.closest ? null : e.target.closest('#piles a[href], #views a.station[href]');
+    if (a && !a.hasAttribute('aria-current')) noteView(a.getAttribute('href'));
   });
 
   // startPull is a list's pull (touch.js pulling), the phone's one way to

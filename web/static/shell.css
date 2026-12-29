@@ -27,8 +27,15 @@ body[data-phone] #edge { position: fixed; z-index: 6; top: 0; left: 0; right: 0;
 html[data-edge] body[data-phone] #edge { background-color: color-mix(in srgb, var(--bg) 99%, var(--fg)); }
 body[data-phone] main { padding: env(safe-area-inset-top) 0 var(--under); }
 body[data-phone] #sync { display: flex; margin: 0; padding: 2px 16px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
-/* A line with nothing to say keeps its place, so the rows never move. */
+/* A line with nothing to say keeps its place, so the rows never move.
+   One with something to say shows only once it has had it to say for
+   400ms, so what a check takes back as it answers (an arrival's
+   "Checking · saved copy from…") is never seen; a problem is there that
+   much later. The wait holds under Reduce Motion, the fade doesn't. */
 body[data-phone] #sync:has(#launch:empty) { visibility: hidden; }
+body[data-phone] #sync:not(:has(#launch:empty)) { animation: line-in 0s 400ms backwards; }
+@media (prefers-reduced-motion: no-preference) { body[data-phone] #sync:not(:has(#launch:empty)) { animation-duration: 200ms; } }
+@keyframes line-in { from { opacity: 0; } }
 body[data-phone] #launch { min-height: calc(var(--t-sub) * var(--lh-sub)); }
 body[data-phone] #note { margin: 0; padding: 0 16px 8px; font-size: var(--t-foot); line-height: var(--lh-foot); font-weight: 600; color: var(--fg); }
 
@@ -89,7 +96,9 @@ body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before
 
 /* Page transitions (docs/phone-native.md "Page transitions"), as app.css
    has them, whose rules and names these are (TestShellTransitions): the
-   shell is a thread's list, pushed from and popped back to. The
+   shell is a thread's list, pushed from and popped back to, and a view
+   among the others, faded to and from (switch), its fade held while
+   data-loading says its rows aren't drawn. The
    navigation row is the bar's part and the search capsule the strip's, which cut
    as the round buttons and the views' capsule do. Each control has a name of its own: named as
    one, their glass would blur nothing but themselves. The page's own
@@ -119,7 +128,7 @@ body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before
 :root[data-phone]::view-transition-new(views),
 :root[data-phone]::view-transition-new(compose),
 :root[data-phone]::view-transition-new(toast) { animation: none; }
-:root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
+:root[data-phone]:active-view-transition-type(push, pop, rise, fall, switch)::view-transition-old(page) { translate: 0 var(--page-dy, 0px); }
 :root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-old(page),
 :root[data-phone]:active-view-transition-type(push, pop, rise, fall)::view-transition-new(page) {
   mix-blend-mode: normal;
@@ -149,3 +158,20 @@ body[data-phone]:not(:has(main[data-sections])) #views [href="/starred"]::before
 :root[data-phone]:active-view-transition-type(fall)::view-transition-new(page) { animation-name: none; }
 @keyframes page-rise { from { transform: translateY(100vh); } }
 @keyframes page-fall { to { transform: translateY(100vh); } }
+:root[data-phone]:active-view-transition-type(switch)::view-transition-old(page),
+:root[data-phone]:active-view-transition-type(switch)::view-transition-new(page) {
+  animation-duration: 200ms;
+  animation-timing-function: ease;
+  animation-fill-mode: both;
+}
+:root[data-phone]:active-view-transition-type(switch)::view-transition-old(page) { animation-name: page-fade; }
+:root[data-phone]:active-view-transition-type(switch)::view-transition-new(page) { animation-name: page-show; }
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(page),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-new(page) { animation-play-state: paused; }
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(bar),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(strip),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(views),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(compose),
+:root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(toast) { opacity: 1; }
+@keyframes page-fade { to { opacity: 0; } }
+@keyframes page-show { from { opacity: 0; } }
