@@ -999,9 +999,14 @@ func TestBuzzGoneCancelsOthers(t *testing.T) {
 	n := g.count()
 	hold := make(chan struct{})
 	g.mu.Lock()
+	// The other send goes on only once it has been cancelled: let go with
+	// the refused one, it could be out before the refusal was read.
 	g.before = func(i int) {
 		if i == n+2 {
-			<-hold
+			g.mu.Lock()
+			ctx := g.ctxs[i-1]
+			g.mu.Unlock()
+			<-ctx.Done()
 		}
 	}
 	g.fail = func(i int) error {
