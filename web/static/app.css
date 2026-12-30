@@ -1920,8 +1920,8 @@ body[data-phone]:has(#bar .back)::after {
 }
 body[data-phone]:has(#bar .back)::before {
   top: 0;
-  height: calc(env(safe-area-inset-top) + 64px);
-  background: linear-gradient(var(--group) env(safe-area-inset-top), color-mix(in srgb, var(--group) 80%, transparent) calc(env(safe-area-inset-top) + 24px), transparent);
+  height: calc(env(safe-area-inset-top) + 12px);
+  background: linear-gradient(var(--group) env(safe-area-inset-top), transparent);
 }
 body[data-phone]:has(#bar .back)::after {
   bottom: 0;

@@ -313,8 +313,9 @@ What the stylesheets leave open:
   filled, in ink. Trash and Spam are `--red` in a sheet, ink on the
   strip.
 - **The band and the fades.** The status bar's band is opaque in the
-  page's ground (`--group` on a thread). Under Back, and above the
-  strip, the page fades into that ground.
+  page's ground (`--group` on a thread). Above the strip the page fades
+  into that ground. Under the band it fades over 12px and no more
+  (Jordan, 2026-12-30: a fade as deep as Back hid the top of the mail).
 - **A bottom sheet's Cancel** isn't drawn; it stays in the markup for
   VoiceOver and a keyboard, hidden as `.sr-only` is. Search's Cancel is
   drawn.
