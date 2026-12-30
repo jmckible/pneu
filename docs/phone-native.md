@@ -63,7 +63,8 @@ owner judged the type on his iPhone from still copies of the pages.
   coloured grounds: the owner found a tinted card too much in light.
   Not the brand's stamp red either: he turned it down as the accent, a
   reddish brown on the phone.
-  Trash and Spam are iOS's red. A star is iOS's orange.
+  Trash and Spam are iOS's red. A star is iOS's orange. Everything the
+  accent may say is SPEC.md's table, "What the accent says".
 - **A list** opens with the view's name as a large title, the sync line
   under it with the mark, and gives way to a small centred title once
   scrolled. The band under the status bar stays opaque (docs/phone.md "The

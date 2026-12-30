@@ -1087,7 +1087,7 @@ func (p *shellPhone) history() []logEntry {
 
 // asCurrent is whether e draws its rows as the server's current word.
 func asCurrent(e logEntry) bool {
-	return e.Copy == "proved" || strings.HasPrefix(e.Line, "Updated ")
+	return e.Copy == "proved" || strings.HasPrefix(e.Line, "Loaded ")
 }
 
 // tokened is whether l linked the tokens, the shared sheets and then
@@ -1149,7 +1149,7 @@ func (p *shellPhone) settled() launch {
 // check-in: its rows, and the line saying when or, while they are
 // current, nothing (shell-list.js syncLine's QUIET).
 func online(l launch) bool {
-	return l.Copy == "proved" && len(l.Subjects) > 0 && (l.Line == "" || strings.HasPrefix(l.Line, "Updated "))
+	return l.Copy == "proved" && len(l.Subjects) > 0 && (l.Line == "" || strings.HasPrefix(l.Line, "Loaded "))
 }
 
 // offline is a launch that drew the copy saved on the phone with no
@@ -3308,7 +3308,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			const accent = getComputedStyle(probe).color;
 			probe.remove();
 			if (getComputedStyle(later).color !== accent) fails.push('Later is ' + getComputedStyle(later).color + ', not the accent ' + accent);
-			if (document.getElementById('later-say').textContent !== 'Later, 12345+ threads, some unread') fails.push('Later is named ' + document.getElementById('later-say').textContent);
+			if (document.getElementById('later-say').textContent !== 'Later, 12,345+ threads, some unread') fails.push('Later is named ' + document.getElementById('later-say').textContent);
 			const clock = later.querySelector('.ico').getBoundingClientRect();
 			if (clock.left < b['to-later'].left || clock.right > b['to-later'].right) fails.push('the clock is cut');
 			if (shown && (word.getBoundingClientRect().right > b['to-find'].right - 15.5 || word.scrollWidth > word.clientWidth)) fails.push('the word is cut');

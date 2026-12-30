@@ -28,7 +28,7 @@
   // the list it puts mail on.
   var NAMES = { now: 'Now', today: 'Today', later: 'Later', never: 'Noise' };
   // Where a thread at each level shows (docs/attention.md "Threads and lists").
-  var WHERE = { now: 'Inbox, counted on the bar', today: 'Inbox', later: 'the Later list', never: 'the Noise list' };
+  var WHERE = { now: 'the top of Inbox', today: 'Inbox', later: 'the Later list', never: 'the Noise list' };
   // Who decided (correct.go's words).
   var BY = { user: 'you', rule: 'your rule', model: 'the model', auto: 'pneu', none: '' };
   // The lists cut from the inbox, and the levels each shows.

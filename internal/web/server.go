@@ -373,6 +373,11 @@ var navViews = []NavLink{
 	{Key: "8", View: "trash", Name: "Trash", Href: "/trash", Bin: true},
 }
 
+// Shown is the station's count as drawn, and LaterShown Later's, with
+// thousands separators as triage.js count writes them.
+func (l NavLink) Shown() string   { return commas(l.Count) }
+func (p Page) LaterShown() string { return commas(p.LaterThreads) }
+
 // Nav is the tube with the current view marked.
 func (p Page) Nav() []NavLink {
 	out := make([]NavLink, 0, len(navViews))

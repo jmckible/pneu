@@ -100,7 +100,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 var confirmRE = regexp.MustCompile(`^\{"v":1,"title":"pneu","body":"Your number for pneu phone confirm: (\d{6})","tag":"pneu-confirm","path":"/"\}$`)
 
 // testRE is pneu phone test's payload: fixed words and a time.
-var testRE = regexp.MustCompile(`^\{"v":1,"title":"pneu","body":"Test notification \(\d\d:\d\d:\d\d\): pneu reaches this phone\.","tag":"pneu-test","path":"/","badge":1\}$`)
+var testRE = regexp.MustCompile(`^\{"v":1,"title":"pneu","body":"Test notification \(\d{1,2}:\d\d:\d\d [AP]M\): pneu reaches this phone\.","tag":"pneu-test","path":"/","badge":1\}$`)
 
 // number is the number the fake's last delivered request carried.
 func (h *notifyHarness) number(t *testing.T) string {

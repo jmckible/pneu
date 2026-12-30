@@ -218,11 +218,7 @@
       .then(changed);
   }
 
-  function clearBadge() {
-    if (root.navigator && typeof root.navigator.clearAppBadge === 'function') {
-      root.navigator.clearAppBadge().catch(function () { /* the badge is a hint */ });
-    }
-  }
+  function clearBadge() { root.Pneu.touch.clearBadge(root.navigator); }
 
   // returned runs each time the page comes back to the front (its
   // stream's hello, app.js) and as the sheet opens. An installed app

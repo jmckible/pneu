@@ -50,7 +50,7 @@ test('the chooser: a verified sender starts at always; 1–4 pick, s flips, Esc 
   const th = A.chooser(thread, { preview: verified, scope: 'thread' });
   assert.equal(th.scope, 'thread');
   assert.deepEqual(pick(th, 's'), { act: 'scope', to: 'always' });
-  assert.equal(pick(th, '1').where, 'Inbox, counted on the bar');
+  assert.equal(pick(th, '1').where, 'the top of Inbox');
   assert.equal(pick(th, '1').lines, undefined);
 });
 
@@ -166,7 +166,7 @@ test('the chooser: what Now does under the rule, this message and later mail apa
   assert.deepEqual(now(P({ from: 'notifications@github.com', verified: true, github: true, bot: true })).lines,
     ['This message: Today, a GitHub bot never interrupts', 'later mail: this bot’s notices stay at Today; this address’s verified mail from people goes to Now']);
   // In the thread's scope, Now is the thread's own.
-  assert.equal(pick(A.chooser(thread, { preview: unverified }), '1').where, 'Inbox, counted on the bar');
+  assert.equal(pick(A.chooser(thread, { preview: unverified }), '1').where, 'the top of Inbox');
   // The user's own verdict on the message stays under a rule.
   const mine = A.chooser(thread, { preview: P({ from: 'news@example.org', verified: true, current: { attention: 'later', by: 'user' } }) });
   assert.match(text(mine.notes[0].parts), /Your own choice on this message stays/);
@@ -335,12 +335,12 @@ test('status lines', () => {
   // A rule's names no sender; at Now it says what the chooser said.
   const p = A.preview({ from: 'shop@example.net', verified: false, token: tok });
   assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, p),
-    'Mail from this sender goes to Inbox, counted on the bar. This message: Today (not verified); later mail: Now when signed by the sender’s domain, else Today.');
+    'Mail from this sender goes to the top of Inbox. This message: Today (not verified); later mail: Now when signed by the sender’s domain, else Today.');
   const bot = A.preview({ list: 'w.o.github.com', domain: 'github.com', verified: true, github: true, bot: true, token: tok });
   assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, bot),
-    'Mail on this list goes to Inbox, counted on the bar. This message: Today, a GitHub bot never interrupts; later mail: this bot’s notices stay at Today; the list’s verified mail from people goes to Now.');
+    'Mail on this list goes to the top of Inbox. This message: Today, a GitHub bot never interrupts; later mail: this bot’s notices stay at Today; the list’s verified mail from people goes to Now.');
   const ubot = A.preview({ list: 'w.o.github.com', verified: false, github: true, bot: true, token: tok });
-  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, ubot), 'Mail on this list goes to Inbox, counted on the bar. Nothing on this list can reach Now; this message stays at Today.');
+  assert.equal(A.doneText({ action: 'rule', level: 'now', capped: true }, ubot), 'Mail on this list goes to the top of Inbox. Nothing on this list can reach Now; this message stays at Today.');
   // The server's word that this message held wins over the page's reading.
   const v = A.preview({ from: 'news@example.org', verified: true, token: tok });
   assert.match(A.doneText({ action: 'rule', level: 'now', capped: true }, v), /This message: Today/);

@@ -544,6 +544,12 @@
     return isFinite(dy) ? dy : NaN;
   }
 
+  // clearBadge takes the app icon's badge off: the app is in front. A
+  // hint, so a browser without it, or that refuses, is no error.
+  function clearBadge(nav) {
+    if (nav && typeof nav.clearAppBadge === 'function') nav.clearAppBadge().catch(function () { /* a hint */ });
+  }
+
   // laterWords is what the phone says of Later's count c ({n, more, unread}, from
   // the status or the shell's snapshot; null for none), docs/inbox.md, 6
   // "The phone": the capsule's number (cap, 999+ past 999, N+ with more),
@@ -551,12 +557,12 @@
   // (label); cap and full are '' while Later holds nothing, more counting
   // as something. unread, that some of it is unread, is the accent on
   // both (data-unread), and tail what ends their names for it.
-  // Plain digits, as the tube's; base.html phone-piles and
-  // phone-station render the same.
+  // With thousands separators, as the tube's; base.html phone-piles
+  // and phone-station render the same.
   var LATER_CAP = 999;
   function laterWords(c) {
     if (!c || !(c.n > 0 || c.more)) return { cap: '', full: '', label: 'Later', unread: false, tail: '' };
-    var full = String(c.n) + (c.more ? '+' : ''), one = c.n === 1 && !c.more, unread = c.n > 0 && c.unread === true;
+    var full = tri.count(c.n) + (c.more ? '+' : ''), one = c.n === 1 && !c.more, unread = c.n > 0 && c.unread === true;
     var tail = unread ? (one ? ', unread' : ', some unread') : '';
     return { cap: c.n > LATER_CAP ? LATER_CAP + '+' : full, full: full, unread: unread, tail: tail,
       label: 'Later, ' + full + (one ? ' thread' : ' threads') + tail };
@@ -655,7 +661,7 @@
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType, viewNote: viewNote, viewOf: viewOf,
-    traversal: traversal, pageDy: pageDy, laterWords: laterWords,
+    traversal: traversal, pageDy: pageDy, laterWords: laterWords, clearBadge: clearBadge,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
     nudging: nudging, NUDGE_MS: NUDGE_MS,
   };

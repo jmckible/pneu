@@ -391,7 +391,7 @@
       ct = el('span', 'ct');
       a.insertBefore(ct, a.querySelector('.cap'));
     }
-    ct.replaceChildren(el('span', 'sr-only', ', threads '), document.createTextNode(String(c.n) + (c.more ? '+' : '')));
+    ct.replaceChildren(el('span', 'sr-only', ', threads '), document.createTextNode(tri.count(c.n) + (c.more ? '+' : '')));
   }
 
   X.place = place;

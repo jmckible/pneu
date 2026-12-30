@@ -201,7 +201,7 @@ function model(doc, missing, now) {
   return m
 }
 
-// clock words a time as HH:mm; fmt.clock is Qt's in the widget.
+// clock words a time as 3:04 PM; fmt.clock is Qt's in the widget.
 function clockOf(ms, fmt) {
   return isFinite(ms) ? fmt.clock(ms) : "never"
 }

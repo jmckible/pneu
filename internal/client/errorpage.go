@@ -74,7 +74,7 @@ type errorPage struct {
 // explain is the page for a reason, from local codes and the SSH target
 // alone: no server text.
 func explain(st link.State, server string) errorPage {
-	p := errorPage{Reason: string(st.Reason), Server: server, Since: st.Since.Local().Format("15:04 Jan 2"),
+	p := errorPage{Reason: string(st.Reason), Server: server, Since: st.Since.Local().Format("3:04 PM Jan 2"),
 		Retrying: st.Reason != link.PinMismatch, Mark: web.Mark()}
 	fix := step{Menu: "Fix with agent"}
 	repair := []step{{Command: "pneu client unpair"}, {Command: "pneu client pair " + config.ShellWord(server), Note: "then add this machine again on " + server}}

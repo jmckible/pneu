@@ -110,7 +110,7 @@ BarWidget {
   }
 
   readonly property var fmt: ({
-    clock: function (ms) { return Qt.formatDateTime(new Date(ms), "HH:mm") },
+    clock: function (ms) { return Qt.formatDateTime(new Date(ms), "h:mm AP") },
     day: function (ms) { return Qt.formatDateTime(new Date(ms), "d MMM yyyy") }
   })
 

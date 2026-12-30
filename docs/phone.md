@@ -2543,7 +2543,7 @@ add it again and pair again.
   one answers again with the same session.
 - **`pneu phone test <name>`** (control `phone-notify-test <name>`):
   "Test notification: pneu reaches this phone." (since step 5b with the
-  time it was sent, "Test notification (HH:MM:SS): …", and a fixed
+  time it was sent, "Test notification (3:04:05 PM): …", and a fixed
   `Topic`), tag `pneu-test`, badge
   1, to the active subscription, after the same checks, again before
   its one retry. 404 or 410 deletes it; 401 or 403 once more, then
@@ -2657,7 +2657,7 @@ inbox in the Home Screen app). Not yet: 8 (off and on again) and 9
    worker's policy. A warning means WebKit doesn't apply a worker
    script's response policy: stop and report it.
 6. **A test and the badge (9).** `pneu phone test iphone`: "sent", and the
-   phone shows "Test notification (HH:MM:SS): pneu reaches this phone." with a 1 on
+   phone shows "Test notification (3:04:05 PM): pneu reaches this phone." with a 1 on
    the app's icon. Opening pneu clears the 1. A failure: no badge (the
    worker can't badge), or it stays after opening (the page can't).
 7. **The click.** Tap a test notification: pneu opens at the inbox, in
@@ -3009,7 +3009,7 @@ opened once from its Home Screen icon. Each answers a "Verify on the
 device" item where it names one.
 
 1. **The test's new words.** `pneu phone test iphone`: the phone shows
-   "Test notification (HH:MM:SS): pneu reaches this phone." with the
+   "Test notification (3:04:05 PM): pneu reaches this phone." with the
    time it was sent. `pneu phone list` doesn't yet say "last accepted"
    (tests aren't in a ledger).
 2. **Tag (8).** Lock the phone. `pneu phone test iphone`, then within a

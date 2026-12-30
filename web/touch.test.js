@@ -768,8 +768,8 @@ test('laterWords: the capsule caps at 999+, the sheet never does, more is a +, a
   assert.deepEqual(w(34, false), ['34', '34', 'Later, 34 threads']);
   assert.deepEqual(w(999, false), ['999', '999', 'Later, 999 threads']);
   assert.deepEqual(w(999, true), ['999+', '999+', 'Later, 999+ threads']);
-  assert.deepEqual(w(1000, false), ['999+', '1000', 'Later, 1000 threads']);
-  assert.deepEqual(w(123456, true), ['999+', '123456+', 'Later, 123456+ threads']);
+  assert.deepEqual(w(1000, false), ['999+', '1,000', 'Later, 1,000 threads']);
+  assert.deepEqual(w(123456, true), ['999+', '123,456+', 'Later, 123,456+ threads']);
   // Something unread is the accent and the name's end; only over a count,
   // and only the server's true.
   const u = (n, more, unread) => { const x = T.laterWords({ n, more, unread }); return [x.cap, x.label, x.unread]; };

@@ -4358,13 +4358,7 @@
   }
 
   // ago words an age as the line shows it.
-  function ago(ms) {
-    var m = Math.floor(ms / 60000);
-    if (m < 1) return 'just now';
-    if (m < 60) return m + 'm ago';
-    if (m < 48 * 60) return Math.floor(m / 60) + 'h ago';
-    return Math.floor(m / (24 * 60)) + 'd ago';
-  }
+  function ago(ms) { return tri.ago(ms, phone); }
 
   // syncOut: a sync R asked for is still out.
   function syncOut() {
@@ -4516,7 +4510,7 @@
     var d = new Date(t);
     var today = new Date().toDateString() === d.toDateString();
     return (today ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' ') +
-      d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+      d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   }
 
   // syncDetails is the details: each account's last sync, what it's doing,

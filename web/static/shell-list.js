@@ -242,20 +242,20 @@ var pneuList = (function () {
     return (t.getMonth() + 1) + '/' + t.getDate() + '/' + two(((t.getFullYear() % 100) + 100) % 100);
   }
 
+  // ago is triage.js's, in whole words.
   function ago(at, now) {
-    var m = Math.floor((now - at) / 60000);
-    if (m < 1) return 'just now';
-    if (m < 60) return m + (m === 1 ? ' minute ago' : ' minutes ago');
-    var h = Math.floor(m / 60);
-    if (h < 24) return h + (h === 1 ? ' hour ago' : ' hours ago');
-    return shortDate(Math.floor(at / 1000), now);
+    var tri = typeof module === 'object' && module.exports ? require('./triage.js') : window.Pneu.triage;
+    return tri.ago(now - at, true);
   }
 
   var WHY_NOT = { offline: ' · no connection', failed: " · couldn't check" };
   // How long rows proved and saved, with nothing wrong, go without a word:
-  // the line is for news, and "Updated just now" isn't.
+  // the line is for news, and "Loaded just now" isn't.
   var QUIET = 5 * 60000;
 
+  // Loaded, never Updated: that is the online pages' word for Gmail's last
+  // sync, and these rows can be the server's to the letter while its sync
+  // is hours behind.
   // syncLine is what the line under the title says: what the latest
   // check-in found, and when the rows shown were last proved. s: copy
   // (none; proved, by the latest check-in or fetched since; stored, held
@@ -282,7 +282,7 @@ var pneuList = (function () {
       return 'Nothing is saved on this phone yet' + (why || '.');
     }
     if (s.copy === 'proved' && s.saved && !why && now - s.at < QUIET) return '';
-    if (s.copy === 'proved') return 'Updated ' + ago(s.at, now) + (s.saved ? '' : s.stored ? " · couldn't save" : ' · not saved on this phone') + why;
+    if (s.copy === 'proved') return 'Loaded ' + ago(s.at, now) + (s.saved ? '' : s.stored ? " · couldn't save" : ' · not saved on this phone') + why;
     if (s.copy === 'memory') return 'Not saved on this phone' + why;
     var saved = 'saved copy from ' + shortDate(Math.floor(s.at / 1000), now);
     if (s.status === 'checking') return !s.behind && now - s.at < QUIET ? '' : 'Checking · ' + saved;

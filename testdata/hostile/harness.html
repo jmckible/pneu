@@ -4877,7 +4877,7 @@ body { margin: 0; font: 13px monospace; }
       await step('hello at zero', 'hello', { epoch, gen: 1, accounts: [], stations: true, status: { unread: 4, laterThreads: 0 } }, want('', ''));
       await step('a count', 'status', { laterThreads: 34 }, want('34', '34'));
       await step('more', 'status', { laterThreads: 34, laterMore: true }, want('34+', '34+'));
-      await step('past 999', 'status', { laterThreads: 1234 }, want('999+', '1234'));
+      await step('past 999', 'status', { laterThreads: 1234 }, want('999+', '1,234'));
       // The accent while something in it is unread, --l2 while all of it is
       // read, --l3 with nothing in it.
       const to = D.getElementById('to-later'), token = (n) => {

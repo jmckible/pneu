@@ -172,7 +172,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   the root's `font: -apple-system-body`; nothing else sets a size on
   the root, and a typing field is never under 16px), a colour only from
   the tokens, a floating control's ground only from `--glass`,
-  `--blur` and `--float-shadow`, and never `!important`. The sheet's,
+  `--blur` and `--float-shadow`, and never `!important`. What the accent
+  may say is SPEC.md's table ("What the accent says"): a new use is one of
+  its rows. The sheet's,
   the toast's and the chooser's rules are in `web/static/phone-sheets.css`,
   linked by the phone's pages and the local inbox's shell, each one block
   under `body[data-phone]` that selects on the component's own names; what

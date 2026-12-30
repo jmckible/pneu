@@ -581,7 +581,7 @@ func confirmPayload(number string) []byte {
 // it sets the badge to 1, which the page clears when it opens.
 func testPayload(at time.Time) []byte {
 	one := 1
-	b, _ := json.Marshal(payload{V: 1, Title: "pneu", Body: "Test notification (" + at.Local().Format("15:04:05") + "): pneu reaches this phone.", Tag: "pneu-test", Path: "/", Badge: &one})
+	b, _ := json.Marshal(payload{V: 1, Title: "pneu", Body: "Test notification (" + at.Local().Format("3:04:05 PM") + "): pneu reaches this phone.", Tag: "pneu-test", Path: "/", Badge: &one})
 	return b
 }
 

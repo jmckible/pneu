@@ -193,6 +193,7 @@ test('returned: the state is asked for again each time the page comes back', asy
   const src = fs.readFileSync(require('node:path').join(__dirname, 'static/notify.js'), 'utf8');
   let cleared = 0, asked = [], next = null;
   const window = {
+    Pneu: { touch: require('./static/touch.js') },
     navigator: { serviceWorker: { register() {} }, clearAppBadge: () => { cleared++; return Promise.resolve(); } },
     PushManager: function () {},
     Notification: { permission: 'granted' },

@@ -270,10 +270,10 @@ the reservation are one step, so two fresh ids with the same content
 can't both pass. On the desk the answer is the form's error banner,
 409:
 
-> Not sent: you sent this message at 14:02, or it may have gone. Change
+> Not sent: you sent this message at 2:02 PM, or it may have gone. Change
 > something to send it again.
 
-(The server's zone; "yesterday at 14:02" past midnight.) Mailto
+(The server's zone; "yesterday at 2:02 PM" past midnight.) Mailto
 unsubscribes have no `content` and are never matched. Tests: A sent, B
 the same content refused, C the same content refused (B never became a
 blocker), across a reopen of the log too; a rejected A blocks nothing; an

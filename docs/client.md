@@ -1515,8 +1515,8 @@ whole flow, the send page, and the INSTALL.md split.
   threshold as `updated`. `starting` is neutral for its first 90s
   (`Connecting to <server>…`, no warning, no menu item, the clock rereads
   every 15s meanwhile); past that it's treated as down. Down shows `Can't
-  reach <server> since HH:mm`, and the reason in local words when it's a
-  code this build knows; stale counts get `(as of HH:mm)`. `<server>` is
+  reach <server> since 3:04 PM`, and the reason in local words when it's a
+  code this build knows; stale counts get `(as of 3:04 PM)`. `<server>` is
   the file's `server.name`, which the client daemon writes from the SSH
   target (5b), drawn as text.
 - **Plain text, twice.** Every Text the widget draws is `Text.PlainText`;

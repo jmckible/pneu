@@ -150,6 +150,30 @@ them here if they're wrong.
   white 40%, `--accent-hot` is the accent with chroma pushed up 35% (for the
   mark and the tube's status text when sync is in trouble only). Body text is `--fg` at 14px; only dates, counts,
   and to/cc lines are muted. Authors are never muted. *default*
+- **What the accent says.** One colour, a few claims, told apart by where
+  it sits. A new use is one of these or takes another signal; a changed
+  meaning is changed everywhere it is said. *default*
+
+  | Says | On the desk | On the phone |
+  |---|---|---|
+  | Unread | a row's count pill (the words go bold in `--unread`) | a row's dot, Later's count in the capsule and the views sheet |
+  | Now | Now's header, its senders, a thread's level | Now's bell, a thread's level |
+  | Where you are | the lit station, the cursor's rail, the pager's dot | the tick on the current view, the level picked |
+  | Yours | a star, your own rule's why-line | your own rule's why-line (a star is `--orange`) |
+  | Press this | keys, buttons, links, focus | tinted controls, links, focus, Archive's swipe |
+  | pneu itself | the mark, a check running | the mark, a check running |
+
+  Muted never means unread. Later's count in the desk's column stays
+  muted: there the accent is where you are. Noise has no count and no
+  mark: it never asks. Trouble is `--accent-hot`, and on the phone, as
+  Trash and Spam are, `--red`.
+- **Words and numbers.** A time of day is `3:04 PM` wherever the app
+  shows one, the bar's tooltip and a notification included; what a
+  command prints in the terminal stays 24-hour. An age is triage.js
+  `ago`: `5m ago` on the desk, `5 minutes ago` on the phone. A count has
+  thousands separators. `Updated` is Gmail's last sync and nothing else;
+  the phone's local inbox says `Loaded` for when its rows were last the
+  server's. *default*
 - **Separation.** Rows are divided by a 1px `--border` line, not zebra
   stripes. Message cards are bordered with a 3px left rail. Section headers
   (thread subject, compose fields) use a single rule above, never boxes
@@ -431,9 +455,9 @@ them here if they're wrong.
   silent (`server.statusAt` 20 minutes old: the counts are stale even
   though `updated` keeps ticking). A client still connecting just after
   start is neutral: `Connecting to <server>…`. The tooltip lists what's
-  wrong: `Can't reach <server> since 14:02 · <server> is offline` (the
-  reason in local words), `No word from <server> since 14:02`, the unread
-  line with `(as of 14:02)` when stale, the accounts; on a client the
+  wrong: `Can't reach <server> since 2:02 PM · <server> is offline` (the
+  reason in local words), `No word from <server> since 2:02 PM`, the unread
+  line with `(as of 2:02 PM)` when stale, the accounts; on a client the
   commands that fix an account say `on <server>`. Every string from the
   file is drawn as plain text after control and bidi characters are
   dropped. Left click runs `pneu open` (or the `command` setting); right
@@ -914,10 +938,10 @@ What the page says when a send doesn't simply go out:
   server's record, kept 30, may be gone. The page refuses it before
   anything is posted, with the same advice: without the record it would be a
   new send.
-- **Not sent: you sent this message at 14:02, or it may have gone. Change
+- **Not sent: you sent this message at 2:02 PM, or it may have gone. Change
   something to send it again.** — the account sent the same message (the
   same recipients, subject, references, body as typed and files) from
-  another draft, or may have, in the last 24 hours; "yesterday at 14:02"
+  another draft, or may have, in the last 24 hours; "yesterday at 2:02 PM"
   past midnight, in the server's zone. Edited, it goes. On the desk and
   the phone alike (docs/phone-compose.md, section 5).
 - **Not sent: this draft was settled; send it again** — a phone that lost

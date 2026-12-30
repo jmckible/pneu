@@ -691,6 +691,18 @@
   }
 
   function count(n) { return Number(n).toLocaleString('en-US'); }
+
+  // ago is an age (ms) in words, the one rule for every page: short on the
+  // desk, whose column is narrow, and whole words on the phone (words),
+  // where VoiceOver reads them.
+  function ago(ms, words) {
+    var m = Math.floor(ms / 60000), h = Math.floor(m / 60);
+    var say = function (n, short, unit) { return n + (words ? ' ' + unit + (n === 1 ? '' : 's') : short) + ' ago'; };
+    if (m < 1) return 'just now';
+    if (m < 60) return say(m, 'm', 'minute');
+    if (h < 48) return say(h, 'h', 'hour');
+    return say(Math.floor(h / 24), 'd', 'day');
+  }
   function threads(n) { return count(n) + (n === 1 ? ' thread' : ' threads'); }
 
   // sweepPlan is the writes for rows (the page's, in order: {account,
@@ -833,7 +845,7 @@
   }
 
   var T = {
-    writeArgs: writeArgs, tagArgs: tagArgs, TOO_MANY: TOO_MANY, TOO_MANY_DESK: TOO_MANY_DESK, NO_THREAD_IDS: NO_THREAD_IDS,
+    writeArgs: writeArgs, tagArgs: tagArgs, count: count, ago: ago, TOO_MANY: TOO_MANY, TOO_MANY_DESK: TOO_MANY_DESK, NO_THREAD_IDS: NO_THREAD_IDS,
     phoneTag: phoneTag, deskTag: deskTag, spacedLine: spacedLine,
     PULL_REFRESH: PULL_REFRESH, pullRefresh: pullRefresh,
     UNDO_CAP: UNDO_CAP, MAX_IDS: MAX_IDS, DESK_MAX_IDS: DESK_MAX_IDS, undoOutcome: undoOutcome, body: body, splitIds: splitIds, decodeId: decodeId,

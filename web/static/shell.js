@@ -1422,10 +1422,16 @@
   function back() {
     if (!els || retiring && document.visibilityState !== 'visible') return;
     returns++;
+    clearBadge();
     if (going && going.hid) stay(true);
     else move();
     if (going) missed = true;
     else resume();
+  }
+  // The shell is what the app's icon opens, so it takes the badge off
+  // whenever it is in sight, as the online pages do (notify.js).
+  function clearBadge() {
+    if (document.visibilityState === 'visible') shared.touch.clearBadge(navigator);
   }
   function resume() {
     missed = false;
@@ -1578,6 +1584,7 @@
     });
     afterFrame();
     ticking();
+    clearBadge();
     move(); // what was asked for before there was a page to hold it
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);

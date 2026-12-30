@@ -513,22 +513,22 @@ test('the line under the title says what the latest check-in found and when the 
     [{ copy: 'proved', mail: null }, ''],
     [{ copy: 'proved', at: now - 5 * 60000 + 1 }, ''],
     [{ copy: 'proved', at: now + 60000 }, ''],
-    [{ copy: 'proved', at: now - 5 * 60000 }, 'Updated 5 minutes ago'],
-    [{ copy: 'proved', at: now - 5 * 60000, status: 'checking' }, 'Updated 5 minutes ago'],
+    [{ copy: 'proved', at: now - 5 * 60000 }, 'Loaded 5 minutes ago'],
+    [{ copy: 'proved', at: now - 5 * 60000, status: 'checking' }, 'Loaded 5 minutes ago'],
     [{ copy: 'proved', mail: [] }, 'Checking for mail…'],
     [{ copy: 'proved', mail: ['personal'] }, 'Checking personal for mail…'],
     [{ copy: 'stored', mail: ['personal', 'work'] }, 'Checking personal, work for mail…'],
-    [{ copy: 'proved', status: 'offline', mail: ['personal'] }, 'Updated just now · no connection'],
+    [{ copy: 'proved', status: 'offline', mail: ['personal'] }, 'Loaded just now · no connection'],
     [{ copy: 'none', erase: 'erasing', mail: ['personal'] }, "Erasing this phone's copy…"],
     [{ copy: 'proved', at: now - 60000 }, ''],
-    [{ copy: 'proved', at: now - 59 * 60000 }, 'Updated 59 minutes ago'],
-    [{ copy: 'proved', at: now - 3600000 }, 'Updated 1 hour ago'],
-    [{ copy: 'proved', at: now - 5 * 3600000 }, 'Updated 5 hours ago'],
-    [{ copy: 'proved', at: now - 2 * DAY }, 'Updated Dec 12'],
-    [{ copy: 'proved', at: now - 60000, status: 'offline' }, 'Updated 1 minute ago · no connection'],
-    [{ copy: 'proved', status: 'failed' }, "Updated just now · couldn't check"],
-    [{ copy: 'proved', stored: false, saved: false }, 'Updated just now · not saved on this phone'],
-    [{ copy: 'proved', stored: true, saved: false }, "Updated just now · couldn't save"],
+    [{ copy: 'proved', at: now - 59 * 60000 }, 'Loaded 59 minutes ago'],
+    [{ copy: 'proved', at: now - 3600000 }, 'Loaded 1 hour ago'],
+    [{ copy: 'proved', at: now - 5 * 3600000 }, 'Loaded 5 hours ago'],
+    [{ copy: 'proved', at: now - 2 * DAY }, 'Loaded 2 days ago'],
+    [{ copy: 'proved', at: now - 60000, status: 'offline' }, 'Loaded 1 minute ago · no connection'],
+    [{ copy: 'proved', status: 'failed' }, "Loaded just now · couldn't check"],
+    [{ copy: 'proved', stored: false, saved: false }, 'Loaded just now · not saved on this phone'],
+    [{ copy: 'proved', stored: true, saved: false }, "Loaded just now · couldn't save"],
     [{ copy: 'memory', stored: false, saved: false }, 'Not saved on this phone'],
     [{ copy: 'memory', stored: false, saved: false, status: 'offline' }, 'Not saved on this phone · no connection'],
     [{ copy: 'stored', status: 'checking', at: new Date(2026, 11, 14, 9, 5).getTime() }, 'Checking · saved copy from 9:05 AM'],
@@ -549,8 +549,8 @@ test('the line under the title says what the latest check-in found and when the 
     [{ copy: 'proved', none: true }, 'No new mail'],
     [{ copy: 'proved', at: now - 2 * DAY, none: true }, 'No new mail'],
     [{ copy: 'proved', none: true, mail: [] }, 'Checking for mail…'],
-    [{ copy: 'proved', none: true, status: 'offline' }, 'Updated just now · no connection'],
-    [{ copy: 'proved', none: true, status: 'failed' }, "Updated just now · couldn't check"],
+    [{ copy: 'proved', none: true, status: 'offline' }, 'Loaded just now · no connection'],
+    [{ copy: 'proved', none: true, status: 'failed' }, "Loaded just now · couldn't check"],
     [{ copy: 'stored', none: true, erase: 'erasing' }, "Erasing this phone's copy…"],
     [{ copy: 'none', none: true, erase: 'erased' }, 'Nothing is saved on this phone.'],
     [{ copy: 'proved', none: false }, ''],
@@ -877,7 +877,7 @@ function launch(st, opts = {}) {
   const attrs = new Map();
   const docOn = {};
   const winOn = {};
-  const L = { fetches: [], signals: [], frames: [], sw: [], swOn: {}, moves: [], idbOpens: 0, errors: [], created: [], streams: [], attrs, docOn, winOn, errorsExpected: false };
+  const L = { badges: 0, fetches: [], signals: [], frames: [], sw: [], swOn: {}, moves: [], idbOpens: 0, errors: [], created: [], streams: [], attrs, docOn, winOn, errorsExpected: false };
   L.expectErrors = () => { L.errorsExpected = true; };
   pages.push(L);
   // misuse records a call no browser would accept, or one the scripts
@@ -1320,7 +1320,8 @@ function launch(st, opts = {}) {
     assign(u) { L.moves.push('assign ' + u); st.log.push('assign ' + u); },
   };
   const history = { state: st.entry, replaceState(s, t) { misuse(t === '' && arguments.length === 2, 'replaceState'); this.state = st.entry = structuredClone(s); } };
-  const navigator = { standalone: st.standalone, serviceWorker: sw, get onLine() { return st.onLine; } };
+  const navigator = { standalone: st.standalone, serviceWorker: sw, get onLine() { return st.onLine; },
+    clearAppBadge() { L.badges++; return st.badgeRefused ? Promise.reject(new Error('no')) : Promise.resolve(); } };
   // The phone's clock, which every Date follows, and its timers: one of
   // no delay runs as the next task, a longer one when advance() brings
   // the clock to it.
@@ -2095,7 +2096,7 @@ test('a first launch fetches the snapshot the check-in names, stores it under it
   ]);
   // Later's count, every thread it holds, capped in the capsule; nothing
   // of the fold's authors (docs/inbox.md, 6).
-  assert.equal(L.later(), '999+ | Later, 1234+ threads | , threads 1234+');
+  assert.equal(L.later(), '999+ | Later, 1,234+ threads | , threads 1,234+');
   assert.equal(L.byId.list.hasAttribute('data-sections'), true);
   assert.equal(L.byId.list.hasAttribute('data-empty'), false);
 });
@@ -2227,7 +2228,7 @@ test('hostile strings are drawn as text, and nothing is written as markup', asyn
   const L = await launched(st);
   assert.deepEqual(L.subjects(), [evil, evil, evil, evil]);
   // The fold's authors are validated and never drawn.
-  assert.equal(L.later(), '999+ | Later, 1234+ threads | , threads 1234+');
+  assert.equal(L.later(), '999+ | Later, 1,234+ threads | , threads 1,234+');
   // Only elements the list is made of were created, and each row's
   // Actions button.
   assert.deepEqual([...new Set(L.created)].sort(), ['a', 'button', 'li', 'span', 'time']);
@@ -2273,7 +2274,7 @@ test('a copy past its 7 days, dated ahead, or not its own sum is erased before i
   assert.equal(L.copy(), 'proved');
   assert.equal(L.checkin(), null);
   assert.equal(L.snapshots(), 1);
-  assert.equal(L.text('launch'), 'Updated just now · not saved on this phone');
+  assert.equal(L.text('launch'), 'Loaded just now · not saved on this phone');
   assert.equal(L.shown('erase'), false);
 });
 
@@ -2398,7 +2399,7 @@ test('a store that refuses the write draws the fetched snapshot from memory, cur
   assert.equal(st.idb.has('copy'), false);
   assert.equal(L.subjects().length, 4);
   assert.equal(L.copy(), 'proved');
-  assert.equal(L.text('launch'), 'Updated just now · not saved on this phone');
+  assert.equal(L.text('launch'), 'Loaded just now · not saved on this phone');
   assert.equal(L.shown('erase'), false);
   // The next return, with the same hash, keeps what memory holds without
   // a second fetch.
@@ -2664,7 +2665,7 @@ test('a snapshot whose write aborts after another document\'s erase is not drawn
   const C = await launched(st2);
   assert.equal(C.copy(), 'proved');
   assert.equal(C.subjects()[0], 'Dinner Saturday?');
-  assert.equal(C.text('launch'), 'Updated just now · not saved on this phone');
+  assert.equal(C.text('launch'), 'Loaded just now · not saved on this phone');
 });
 
 test('a replacement waiting under a finger is dropped when another document erased before it lifts', async () => {
@@ -2705,7 +2706,7 @@ test('rows held in memory leave when a return finds another document erased', as
   const st = phone({ snap: SNAP2 });
   st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
   const A = await launched(st);
-  assert.equal(A.text('launch'), 'Updated just now · not saved on this phone');
+  assert.equal(A.text('launch'), 'Loaded just now · not saved on this phone');
   st.hooks = {};
   await eraseElsewhere(st, SNAP);
   st.server = () => 'throw';
@@ -2792,7 +2793,7 @@ test('a write held past its bound is aborted, and its late end changes nothing',
   assert.equal(L.checkin(), null);
   assert.equal(L.sync(), 'ok');
   assert.equal(L.copy(), 'proved');
-  assert.equal(L.text('launch'), 'Updated just now · not saved on this phone');
+  assert.equal(L.text('launch'), 'Loaded just now · not saved on this phone');
   held.resolve();
   await flush();
   assert.equal(st.idb.has('reset'), false);
@@ -2906,7 +2907,7 @@ test('whichever of the copy read, the mark read and the mark write fails, the pa
     assert.equal(L.subjects().length, 4, name);
     assert.equal(L.copy(), 'proved', name);
     assert.equal(L.sync(), 'ok', name);
-    assert.equal(L.text('launch'), 'Updated just now · not saved on this phone', name);
+    assert.equal(L.text('launch'), 'Loaded just now · not saved on this phone', name);
     assert.equal(st.idb.has('copy'), false, name);
   }
 });
@@ -3141,7 +3142,7 @@ test('a hash that moves unproves the rows shown, whatever the fetch then does', 
   L.show();
   await flush();
   assert.equal(L.copy(), 'proved');
-  assert.equal(L.text('launch'), 'Updated just now · no connection');
+  assert.equal(L.text('launch'), 'Loaded just now · no connection');
 });
 
 test('a renewal clears the accounts a partial snapshot couldn\'t read', async () => {
@@ -3173,7 +3174,7 @@ test('a renewal the store refuses keeps the rows proved and says it couldn\'t sa
   st.hooks.tx = (mode, ops) => (ops.some((o) => o[0] === 'put' && o[1] === 'copy') ? 'fail' : undefined);
   const L = await launched(st);
   assert.equal(L.copy(), 'proved');
-  assert.equal(L.text('launch'), "Updated just now · couldn't save");
+  assert.equal(L.text('launch'), "Loaded just now · couldn't save");
   assert.equal(L.shown('erase'), true);
   assert.deepEqual(st.idb.get('copy'), rec(SNAP, NOW - 3600000));
 });
@@ -3185,20 +3186,20 @@ test('"Updated" is said once five minutes pass, and again each minute while the 
   await advance(st, 4 * 60000);
   assert.equal(L.text('launch'), '');
   await advance(st, 60000);
-  assert.equal(L.text('launch'), 'Updated 5 minutes ago');
+  assert.equal(L.text('launch'), 'Loaded 5 minutes ago');
   await advance(st, 60000);
-  assert.equal(L.text('launch'), 'Updated 6 minutes ago');
+  assert.equal(L.text('launch'), 'Loaded 6 minutes ago');
   await advance(st, 54 * 60000);
-  assert.equal(L.text('launch'), 'Updated 1 hour ago');
+  assert.equal(L.text('launch'), 'Loaded 1 hour ago');
   L.hide();
   await advance(st, 3 * 3600000);
-  assert.equal(L.text('launch'), 'Updated 1 hour ago');
+  assert.equal(L.text('launch'), 'Loaded 1 hour ago');
   st.server = () => 'throw';
   L.show();
   await flush();
-  assert.equal(L.text('launch'), 'Updated 4 hours ago · no connection');
+  assert.equal(L.text('launch'), 'Loaded 4 hours ago · no connection');
   await advance(st, 3600000);
-  assert.equal(L.text('launch'), 'Updated 5 hours ago · no connection');
+  assert.equal(L.text('launch'), 'Loaded 5 hours ago · no connection');
 });
 
 // ---- a failed Erase --------------------------------------------------------------
@@ -4134,7 +4135,7 @@ test('Attention is the online chooser on the row: a level that leaves the Inbox 
   L.frame();
   L.tap('Now');
   await advance(st, 200);
-  assert.equal(L.toast(), 'This thread goes to Inbox, counted on the bar | Undo');
+  assert.equal(L.toast(), 'This thread goes to the top of Inbox | Undo');
   assert.deepEqual(L.subjects(), ALL);
 
   // Not offered on a row no one has sorted.
@@ -6122,7 +6123,7 @@ test('the capsule says Later\'s count from the snapshot the rows came from: capp
     ['more', laterOf((f) => { f.count = '12'; }), '12+ | Later, 12+ threads | , threads 12+', true],
     ['999 and more', laterOf((f) => { f.count = '999'; }), '999+ | Later, 999+ threads | , threads 999+', true],
     ['999', laterOf((f) => { f.count = '999'; f.more = false; }), '999 | Later, 999 threads | , threads 999', true],
-    ['past 999', laterOf((f) => { f.count = '1,000'; f.more = false; }), '999+ | Later, 1000 threads | , threads 1000', true],
+    ['past 999', laterOf((f) => { f.count = '1,000'; f.more = false; }), '999+ | Later, 1,000 threads | , threads 1,000', true],
     ['empty: Noise alone', laterOf((f, d) => { d.fold = [d.fold[1]]; }), EMPTY_LATER, true],
     // An entry's more is the inbox's: Noise's past the bound says Later
     // may hold some, as the online pages' 0+ does.
@@ -6145,7 +6146,7 @@ test('the capsule says Later\'s count from the snapshot the rows came from: capp
 });
 
 test('Later\'s count comes and goes with the rows: Erase, a retire, a failed refresh, rows in memory alone, and a newer snapshot under a finger', async () => {
-  const COUNT = '999+ | Later, 1234+ threads | , threads 1234+';
+  const COUNT = '999+ | Later, 1,234+ threads | , threads 1,234+';
   const SNAP34 = laterOf((f) => { f.count = '34'; f.more = false; });
   // Erase takes it with the rows.
   let st = withCopy(SNAP, NOW - 3600000, { snap: SNAP });
@@ -6218,11 +6219,28 @@ test('Later is in the accent, and named so, only while the snapshot says it hold
   assert.deepEqual(lit(L), [false, '0+', 'Later, 0+ threads']);
 });
 
+test('the icon\'s badge goes whenever the shell is in sight: a launch, each return, and never while hidden', async () => {
+  let L = await launched(phone({ snap: SNAP, clock: NOW }));
+  assert.equal(L.badges, 1, 'the launch');
+  L.hide();
+  assert.equal(L.badges, 1, 'hidden');
+  L.show();
+  assert.equal(L.badges, 2, 'the return');
+  L = launch(phone({ snap: SNAP, clock: NOW }), { hidden: true });
+  await flush();
+  assert.equal(L.badges, 0, 'loaded hidden');
+  // A refusal is nothing: the harness fails on an unhandled one.
+  const st = phone({ snap: SNAP, clock: NOW });
+  st.badgeRefused = true;
+  L = await launched(st);
+  assert.deepEqual([L.badges, L.subjects().length], [1, 4]);
+});
+
 test('a mark made here leaves Later\'s count as the snapshot said it until the next one is adopted', async () => {
   const st = acting();
   const L = await launched(st);
   const was = L.later();
-  assert.equal(was, '999+ | Later, 1234+ threads | , threads 1234+');
+  assert.equal(was, '999+ | Later, 1,234+ threads | , threads 1,234+');
   // The server's Later moves with the write, and its snapshot is held,
   // so the mark lies over the rows the whole time.
   st.change((d) => { d.fold[0].count = '34'; d.fold[0].more = false; });
@@ -9001,7 +9019,7 @@ test('rows in memory that the server vouches for are as fresh as its answer, tho
   assert.deepEqual([L.checkins(), L.snapshots()], [n[0] + 1, n[1] + 1]);
   await advance(st, 183000);
   assert.deepEqual([L.copy(), L.subjects()], ['proved', ALL]);
-  assert.equal(L.text('launch'), 'Updated 3 minutes ago · not saved on this phone');
+  assert.equal(L.text('launch'), 'Loaded 3 minutes ago · not saved on this phone');
 });
 
 test('rows vouched for again aren\'t said to be saved while the store holds others', async () => {
@@ -9014,7 +9032,7 @@ test('rows vouched for again aren\'t said to be saved while the store holds othe
   st.server = (s, url, init) => (url === '/phone/snapshot' ? d.promise.then(() => server(s, url, init)) : server(s, url, init));
   L.hello();
   await flush();
-  assert.equal(L.text('launch'), "Updated just now · couldn't save");
+  assert.equal(L.text('launch'), "Loaded just now · couldn't save");
   d.resolve();
   await flush();
   assert.equal(L.text('launch'), '');

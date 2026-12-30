@@ -402,8 +402,8 @@ func TestSendDuplicateWords(t *testing.T) {
 		first, second func() time.Time
 		when          string
 	}{
-		{at(17, 14, 2), at(17, 15, 0), "at 14:02"},
-		{at(16, 23, 30), at(17, 0, 30), "yesterday at 23:30"},
+		{at(17, 14, 2), at(17, 15, 0), "at 2:02 PM"},
+		{at(16, 23, 30), at(17, 0, 30), "yesterday at 11:30 PM"},
 	} {
 		fx.s.now, fx.s.Sends.now = c.first, c.first
 		v := draftForm(t, fx.s, len(c.when))

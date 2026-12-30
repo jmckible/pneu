@@ -390,7 +390,7 @@ func (s *Server) sendForm(f url.Values) composePage {
 // at, in the server's zone.
 func (s *Server) duplicateMsg(at time.Time) string {
 	at, now := at.In(time.Local), s.now().In(time.Local)
-	when := "at " + at.Format("15:04")
+	when := "at " + at.Format("3:04 PM")
 	ay, am, ad := at.Date()
 	ny, nm, nd := now.Date()
 	if time.Date(ay, am, ad, 0, 0, 0, 0, time.Local).Before(time.Date(ny, nm, nd, 0, 0, 0, 0, time.Local)) {

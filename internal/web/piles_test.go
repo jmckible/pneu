@@ -44,8 +44,8 @@ func TestPhonePiles(t *testing.T) {
 		{1, true, true, "1+", "Later, 1+ threads, some unread", ", threads 1+, some unread"},
 		{999, false, false, "999", "Later, 999 threads", ", threads 999"},
 		{999, true, false, "999+", "Later, 999+ threads", ", threads 999+"},
-		{1000, false, false, "999+", "Later, 1000 threads", ", threads 1000"},
-		{123456, true, false, "999+", "Later, 123456+ threads", ", threads 123456+"},
+		{1000, false, false, "999+", "Later, 1,000 threads", ", threads 1,000"},
+		{123456, true, false, "999+", "Later, 123,456+ threads", ", threads 123,456+"},
 	} {
 		p := Page{Phone: true, View: "inbox", Attention: true, LaterThreads: c.n, LaterMore: c.more, LaterUnread: c.unread}
 		got := render("phone-piles", p)

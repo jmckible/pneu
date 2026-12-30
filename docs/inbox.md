@@ -1276,8 +1276,8 @@ taken and why.
   one, and `cut > 0` lost the `+`. Later's count and the snapshot's fold
   read `over`. The desk's "Mail before … isn't sorted" line and the
   snapshot's `unsorted` are still a date, unchanged here.
-- **The number.** Plain digits, as the tube's count always was, not the
-  snapshot fold's `1,234`; `laterThreads` and the client's bound for it
+- **The number.** Plain digits until 2026-12-29, `1,234` since, as every
+  count is (SPEC.md, "Words and numbers"); `laterThreads` and the client's bound for it
   are `MaxAttention`, the attention counts' and tube.js's `MAX_COUNT`.
   `laterMore: false` is malformed: the server leaves the field out when
   false, so the client drops the pair on it, as on anything else.
@@ -1335,8 +1335,8 @@ didn't meet the code, this is what was taken and why.
   the capsule's text (`999+`, `N+`, empty), the sheet's (uncapped, `N+`)
   and the accessible name. The name is a visually hidden span beside an
   `aria-hidden` number, not an `aria-label`: the shell writes only text,
-  and a new `setAttribute` would be a new pin. Plain digits, as the tube
-  has them: the shell reads the fold's `1,234` as a number.
+  and a new `setAttribute` would be a new pin. Thousands separators, as
+  the tube has them: the shell reads the fold's `1,234` as a number.
 - **`0+` without Later's entry.** Every fold entry's `more` is the
   inbox's (`inboxSnap.over`, any sorted account past the bound), so a
   snapshot with Noise's entry and no Later's, Noise's `more` true, says

@@ -13,7 +13,7 @@ TestCase {
       server: {name: "server", link: "down", linkSince: "2026-09-30T11:50:00Z", statusAt: "2026-09-30T11:40:00Z", reason: "node-offline", update: null}})
     var m = Status.model(Status.parse(raw), false, now)
     compare(m.warning, true)
-    var fmt = { clock: function (ms) { return Qt.formatDateTime(new Date(ms), "HH:mm") }, day: function (ms) { return "" } }
+    var fmt = { clock: function (ms) { return Qt.formatDateTime(new Date(ms), "h:mm AP") }, day: function (ms) { return "" } }
     var tip = Status.tooltip(m, fmt)
     verify(tip.indexOf("Can't reach server") >= 0, tip)
     verify(tip.indexOf("AB") >= 0, tip)
