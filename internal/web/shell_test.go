@@ -95,6 +95,7 @@ func TestPhoneShell(t *testing.T) {
 		`<link rel="stylesheet" href="/phone/app/phone-tokens.css?v=` + files["phone-tokens.css"].sum + `">` + "\n" +
 			`<link rel="stylesheet" href="/phone/app/phone-sheets.css?v=` + files["phone-sheets.css"].sum + `">` + "\n" +
 			`<link rel="stylesheet" href="/phone/app/shell.css?v=` + files["shell.css"].sum + `">` + "\n" +
+			`<link rel="expect" href="#icons" blocking="render">` + "\n" + // touch.js turn draws from the icons before the first frame
 			`<script src="/phone/app/triage.js?v=` + files["triage.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/dialog.js?v=` + files["dialog.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/attn.js?v=` + files["attn.js"].sum + `"></script>` + "\n" +

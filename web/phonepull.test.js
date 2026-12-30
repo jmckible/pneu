@@ -36,7 +36,7 @@ function page({ empty = false, still = false } = {}) {
     setTimeout: (f, ms) => { timers.set(++id, { f, at: P.now + ms }); return id; },
     clearTimeout: (t) => timers.delete(t),
   };
-  const touch = Object.assign({}, pure, { pulling: vm.runInThisContext('(function (root, Pull, PULL_PX, BOUNCE_MS, Date, setTimeout, clearTimeout) {\n' +
+  const touch = Object.assign({}, pure, { traced: (e) => e, pulling: vm.runInThisContext('(function (root, Pull, PULL_PX, BOUNCE_MS, Date, setTimeout, clearTimeout) {\n' +
     /^  function pulling\(.*\{\n[^]*?^  \}$/m.exec(read('touch.js'))[0] + '\nreturn pulling; })')(window, pure.Pull, pure.PULL_PX, 1000, clock.Date, clock.setTimeout, clock.clearTimeout) });
   const names = Object.keys(P.vars);
   const pulls = vm.runInThisContext('(function (v, document, window, touch, L, still, syncOut, syncNow, touchReleased, Date, setTimeout, clearTimeout) { with (v) {\n' +

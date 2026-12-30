@@ -398,7 +398,7 @@
   // one dash the whole stroke.
   function draw(svg) {
     if (!svg || still()) return;
-    Array.prototype.forEach.call(svg.querySelectorAll('path'), function (p) { p.setAttribute('pathLength', '1'); });
+    Array.prototype.forEach.call(svg.querySelectorAll('path, circle'), function (p) { p.setAttribute('pathLength', '1'); });
     svg.classList.remove('draw');
     void svg.getBoundingClientRect();
     svg.classList.add('draw');

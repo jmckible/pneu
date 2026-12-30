@@ -43,6 +43,12 @@
       Object.defineProperty(e, 'viewTransition', { value: { types: new Set(), ready, finished: Promise.resolve(), skipTransition() {} } });
     }
     window.__slide = e.viewTransition;
+    // window.__turn, the words touch.js turn laid over the heading, from
+    // the mutation that says so: they are gone again within a second.
+    new MutationObserver(() => {
+      const roll = document.querySelector('h1 > .roll');
+      if (roll) window.__turn = Array.from(roll.children, (w) => w.textContent);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-switch'] });
   });
 
   if (location.pathname !== '/phone/app/') return;

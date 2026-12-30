@@ -256,6 +256,29 @@ test('viewNote and revealType: a list a tap on another list opened fades in, by 
   for (const j of [note('/noise'), JSON.stringify({ at: now, list: '/later', thread: '/t/a/1f' }), '{', null]) assert.equal(T.viewOf(j) === '/noise', j === note('/noise'));
 });
 
+test('noteFrom and cameFrom: a view\'s note says the heading left and whether its list was empty, in fixed words alone', () => {
+  const now = 1_000_000, note = T.viewNote('/later', now);
+  const left = T.noteFrom(note, 'Inbox', true);
+  assert.deepEqual(JSON.parse(left), { at: now, view: '/later', from: 'Inbox', bare: true });
+  assert.deepEqual(T.cameFrom(left), { from: 'Inbox', bare: true });
+  assert.deepEqual(T.cameFrom(T.noteFrom(note, 'Noise', undefined)), { from: 'Noise', bare: false });
+  // It is a view's note still, for the same page.
+  assert.equal(T.viewOf(left), '/later');
+  assert.equal(T.revealType('/later', '', left, null, now + 1, false), 'switch');
+  // No heading of a list's, or no note: nothing is said, and nothing read.
+  for (const h of ['Dinner on Friday', '', 'inbox', 'constructor', '__proto__', null, undefined, 7]) {
+    assert.equal(T.noteFrom(note, h, true), '', String(h));
+    assert.equal(T.cameFrom(JSON.stringify({ at: now, view: '/later', from: h, bare: true })), null, String(h));
+  }
+  for (const j of [JSON.stringify({ at: now, list: '/later', thread: '/t/a/1f', from: 'Inbox' }), '{', '', null]) {
+    assert.equal(T.noteFrom(j, 'Inbox', true), '');
+    assert.equal(T.cameFrom(j), null);
+  }
+  assert.equal(T.cameFrom(note), null);
+  assert.equal(T.cameFrom(JSON.stringify({ at: now, view: '/later', from: 'Inbox', bare: 'yes' })).bare, false);
+  assert.deepEqual(T.HEADS, { Inbox: '', Later: 'later', Noise: 'noise', Starred: '', Sent: '', All: '', Spam: '', Trash: '', Search: '' });
+});
+
 test('revealType: the card rises from the tap that opened it, and falls onto where it left for, by Cancel or Send', () => {
   const now = 1_000_000;
   const card = (o) => JSON.stringify(Object.assign({ card: '/compose', back: '/later', at: now - 100 }, o));
@@ -330,7 +353,7 @@ test('on the shell\'s document it waits to be started: no storage read, no pager
     vm.runInNewContext('(function () {\n' + fs.readFileSync(path.join(__dirname, 'static', 'touch.js'), 'utf8') + '\n}).call(win)', { win, document });
     return { T: win.Pneu.touch, did };
   };
-  const want = ['read ' + T.FROM_KEY, 'on pagereveal', 'document on visibilitychange'];
+  const want = ['read ' + T.FROM_KEY, 'on pageswap', 'on pagereveal', 'document on visibilitychange'];
   const page = load(false);
   assert.deepEqual(page.did, want, 'the online page, as it loads');
   const shell = load(true);

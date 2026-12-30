@@ -3183,10 +3183,23 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 		press(p, `#views a[aria-current="page"]`)
 		p.until("the sheet closed", sheet, patience, func(v string) bool { return strings.HasPrefix(v, `[false,"visible"`) })
+		// turned is the heading left having rolled into the one that came
+		// (touch.js turn), and all of it off the page again after.
+		turned := func(words string) {
+			t.Helper()
+			if !chromium {
+				return
+			}
+			p.until("the heading rolled", `window.__turn || null`, patience, func(v string) bool { return v == words })
+			p.until("the change over", `[document.documentElement.hasAttribute('data-switch'), !!document.querySelector('.roll, #moving')]`, patience,
+				func(v string) bool { return v == "[false,false]" })
+		}
 		// A list opened from another fades in (touch.js viewNote, the
 		// reveal's switch), its note gone from the tab as it is read; and
 		// the way home from it is the shell, the same way.
 		const noted = `sessionStorage.getItem('pneu:from')`
+		// From its top: a list left scrolled has no whole heading to leave.
+		p.value(`(window.scrollTo(0, 0), 'ok')`)
 		press(p, "#to-views")
 		sliding(p)
 		press(p, `#views a[href="/starred"]`)
@@ -3195,6 +3208,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(noted); v != "null" {
 			t.Fatalf("the view's note, read: %s", v)
 		}
+		turned(`["Inbox","Starred"]`)
 		sliding(p)
 		press(p, "#to-home")
 		at(p, PhoneShellPath)
@@ -3202,6 +3216,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if v := p.value(noted); v != "null" {
 			t.Fatalf("the shell's note, read: %s", v)
 		}
+		turned(`["Starred","Inbox"]`)
 		p.settled()
 		// Opened anew, with no tap to name it, it only cuts.
 		p.open("/starred")

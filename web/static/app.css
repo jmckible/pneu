@@ -2407,3 +2407,21 @@ body[data-phone] dialog#viewer > .actions button:active { opacity: 0.4; }
 :root[data-phone][data-loading]:active-view-transition-type(switch)::view-transition-old(toast) { opacity: 1; }
 @keyframes page-fade { to { opacity: 0; } }
 @keyframes page-show { from { opacity: 0; } }
+/* The heading and an empty list's mark, on a switch between two lists
+   alone (data-switch, touch.js swap and turn): each a part of its own
+   that stands where the new one is, its new picture live, for the page
+   that comes draws the old one into it. Where it has none, the old one
+   fades with its page. */
+:root[data-phone][data-switch] #head > h1 { view-transition-name: title; }
+:root[data-phone][data-switch=mark] .empty-mark,
+:root[data-phone] #moving { view-transition-name: mark; }
+:root[data-phone]::view-transition-group(title),
+:root[data-phone]::view-transition-group(mark) { animation: none; }
+:root[data-phone]::view-transition-new(title),
+:root[data-phone]::view-transition-new(mark) { animation: none; }
+:root[data-phone]::view-transition-old(title),
+:root[data-phone]::view-transition-old(mark) { animation: none; opacity: 0; }
+:root[data-phone]::view-transition-old(title):only-child,
+:root[data-phone]::view-transition-old(mark):only-child { opacity: 1; animation: page-fade 200ms ease both; }
+:root[data-phone][data-loading]::view-transition-old(title):only-child,
+:root[data-phone][data-loading]::view-transition-old(mark):only-child { animation-play-state: paused; }

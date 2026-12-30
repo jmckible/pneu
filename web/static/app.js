@@ -4990,7 +4990,7 @@
     if (!rowMark) return null;
     var tide = null, ending = null, timer = 0, heldTill = 0;
     // An empty list's ink: the page has it with rows too, not shown.
-    function ink() { return L.root && !L.items.length ? L.root.querySelector('#ink') : null; }
+    function ink() { return L.root && !L.items.length ? touch.traced(L.root.querySelector('#ink')) : null; }
     function mark(name, value) {
       if (value === null) root.removeAttribute(name);
       else root.setAttribute(name, value);

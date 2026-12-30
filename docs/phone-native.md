@@ -428,6 +428,26 @@ turns navigation transitions off under Reduce Motion.
   fills. Only a transition can hold the page left that long: an engine
   that gives none, and Reduce Motion, cut to the unpainted list as
   before.
+- **The heading and the mark** (Jordan, 2026-12-30, "Roll" and "Morph"
+  of the mockups). On a switch the heading left becomes the one that
+  comes: its letters lift out as the new ones rise in, from the left,
+  280ms each and 40ms apart. Between two empty lists the mark's lines
+  bend into the next one's, 520ms: Later's is its clock and Noise's its
+  muted bell, off the icon set (list.html `data-ico`), and every other
+  list's is pneu's. Into a list with rows the mark fades.
+  - touch.js does it (`swap`, `turn`, `settle`). On `pageswap` the page
+    left adds its heading and whether its list is empty to its note
+    (`noteFrom`: one of `HEADS`, fixed words, never a query or anything
+    of mail) and names both as parts of the transition (`title`, `mark`,
+    under the root's `data-switch`). The page that comes lays the old
+    letters and lines over its own before its first frame, holds them
+    while `data-loading` does, and takes everything off at the end.
+  - The new pictures are live, so what moves is the page's own elements,
+    and it goes on after the page's 200ms fade has ended.
+  - The first frame waits for `#icons` (`rel="expect"`), the last of what
+    `turn` reads. An engine without it may draw a frame sooner, and the
+    mark then fades, as it does where anything else is missing.
+  - A list left scrolled has no whole heading to leave: it fades.
 - The slide stays level. The browser moves the page's group from where
   the old `main` was to where the new one is, and a scrolled list's
   `main` starts far above the viewport. touch.js reads the distance

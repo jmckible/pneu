@@ -657,7 +657,7 @@ func TestShellTransitions(t *testing.T) {
 	app, shell := read("app.css"), read("shell.css")
 	rules := regexp.MustCompile(`(?m)^(:root\[data-phone\][^{}]*::view-transition[^{}]*\{[^{}]*\}|@keyframes page-[a-z]+ \{.*\}|@view-transition \{.*\}|:root \{ view-transition-name: none; \})$`)
 	want, got := rules.FindAllString(app, -1), rules.FindAllString(shell, -1)
-	if len(want) != 31 || !slices.Equal(got, want) {
+	if len(want) != 36 || !slices.Equal(got, want) {
 		t.Errorf("shell.css's transitions\n%s\napp.css's (%d)\n%s", strings.Join(got, "\n"), len(want), strings.Join(want, "\n"))
 	}
 	if !strings.Contains(shell, "@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }\n") {
@@ -694,9 +694,11 @@ func TestShellTransitions(t *testing.T) {
 		return got
 	}
 	wantShell := map[string]string{":root": "none", ":root[data-phone] main": "page", ":root[data-phone] #nav": "bar", ":root[data-phone] #to-find": "strip",
-		":root[data-phone] #piles": "views", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast"}
+		":root[data-phone] #piles": "views", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast",
+		":root[data-phone][data-switch] main > h1": "title", ":root[data-phone][data-switch=mark] .empty-mark,\n:root[data-phone] #moving": "mark"}
 	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root[data-phone] body:not(.split) #page,\n:root[data-phone] body:not(:has(#page)) #panes > main:only-of-type": "page",
-		":root[data-phone] :is(#bar, #nav)": "bar", ":root[data-phone] :is(#strip, #to-find)": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #piles": "views"}
+		":root[data-phone] :is(#bar, #nav)": "bar", ":root[data-phone] :is(#strip, #to-find)": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #piles": "views",
+		":root[data-phone][data-switch] #head > h1": "title", ":root[data-phone][data-switch=mark] .empty-mark,\n:root[data-phone] #moving": "mark"}
 	if got := names("shell.css", shell); !maps.Equal(got, wantShell) {
 		t.Errorf("shell.css names %v, want %v", got, wantShell)
 	}

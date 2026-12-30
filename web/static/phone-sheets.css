@@ -467,6 +467,38 @@ body[data-phone] #ink { color: color-mix(in srgb, var(--accent) 60%, var(--bg));
 @keyframes mark-fade { to { opacity: 0; } }
 @keyframes mark-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
+/* One list's heading into another's (touch.js turn): the old letters lift
+   out as the new ones rise in, from the left, over the heading, whose own
+   text keeps its place and its name. They wait while the rows do. */
+html[data-switch=in] body[data-phone] :is(#list, #head) > h1 { position: relative; color: transparent; }
+body[data-phone] h1 > .roll { position: absolute; top: 4px; left: 16px; color: var(--fg); white-space: pre; pointer-events: none; }
+body[data-phone] h1 > .roll > span { position: absolute; top: 0; left: 0; }
+body[data-phone] h1 > .roll > span > span { display: inline-block; animation: 280ms cubic-bezier(.22, 1, .36, 1) both; }
+body[data-phone] h1 > .roll > .out > span { animation-name: letter-out; }
+body[data-phone] h1 > .roll > .in > span { animation-name: letter-in; }
+body[data-phone] h1 > .roll > span > :nth-child(2) { animation-delay: 40ms; }
+body[data-phone] h1 > .roll > span > :nth-child(3) { animation-delay: 80ms; }
+body[data-phone] h1 > .roll > span > :nth-child(4) { animation-delay: 120ms; }
+body[data-phone] h1 > .roll > span > :nth-child(5) { animation-delay: 160ms; }
+body[data-phone] h1 > .roll > span > :nth-child(6) { animation-delay: 200ms; }
+body[data-phone] h1 > .roll > span > :nth-child(n + 7) { animation-delay: 240ms; }
+html[data-loading] body[data-phone] h1 > .roll > span > span { animation-play-state: paused; }
+@keyframes letter-out { to { opacity: 0; transform: translateY(-55%); filter: blur(0.12em); } }
+@keyframes letter-in { from { opacity: 0; transform: translateY(55%); filter: blur(0.12em); } }
+
+/* The empty mark of a view with an icon of its own (list.html data-ico)
+   is that icon, in the mark's line: its box is 14 where the mark's is 15.
+   Its ink has no length of 1 to be drawn along until a pull gives it one
+   (touch.js traced). And the mark left, over the one that comes, its
+   lines bending into it, or fading where the list has rows. */
+body[data-phone] .empty-mark[data-ico] g { stroke-width: 0.9333px; stroke-linecap: butt; }
+body[data-phone] .empty-mark[data-ico] #ink:not([data-traced]) { visibility: hidden; }
+html[data-switch=in]:has(#moving) body[data-phone] .empty-mark:not(#moving) { visibility: hidden; }
+html[data-phone] body[data-phone] main > #moving { display: block; fill: none; stroke: currentColor; stroke-width: 1px; stroke-linejoin: round; }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-phone] body[data-phone] main > #moving[data-out] { animation: mark-fade 200ms ease both; }
+}
+
 /* The rows of every list, the shell's (shell-list.js rowItem) and the
    online lists' (list.html phone-row): each is its .face, which in the
    shell is a link, and its Actions. Senders, count and date; the subject

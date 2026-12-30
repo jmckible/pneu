@@ -205,7 +205,11 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   `pneu:from` (`touch.viewNote`, `{at, view}`; only a list leaves one,
   never for the view it is on, and never by a second key), the page it
   names takes it out of the tab as it is read, and the fade waits while
-  the root's `data-loading` says the rows aren't drawn. A slide stays a
+  the root's `data-loading` says the rows aren't drawn. Its heading and
+  an empty list's mark turn into the next list's (touch.js `swap`,
+  `turn`, `settle`; docs/phone-native.md "The heading and the mark"): a
+  note says only a heading in `HEADS`, never a query, and `settle` leaves
+  the page as it was served. A slide stays a
   thread's: never type a list's arrival push or pop.
   `/events` there renews the listener's
   write timeout (`Hub.WriteWait`, `web.PhoneWriteWait`) before each

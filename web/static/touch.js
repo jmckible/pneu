@@ -497,6 +497,26 @@
     return f && typeof f.view === 'string' && aList(f.view) ? f.view : null;
   }
 
+  // HEADS is every list's heading, and the icon its empty page's mark is
+  // ('' for pneu's own): list.html's, and what a note may say of the page
+  // left. Fixed words alone, so nothing of mail is ever in one.
+  var HEADS = { Inbox: '', Later: 'later', Noise: 'noise', Starred: '', Sent: '', All: '', Spam: '', Trash: '', Search: '' };
+
+  // noteFrom is a view's note (json) with what the page left shows as it
+  // goes: from, its heading, and bare, that its list is empty. '' for a
+  // heading that isn't a list's, or a json that is no note.
+  function noteFrom(json, from, bare) {
+    if (viewOf(json) === null || !own.call(HEADS, from)) return '';
+    var f = record(json);
+    return JSON.stringify({ at: f.at, view: f.view, from: from, bare: bare === true });
+  }
+
+  // cameFrom reads that back, {from, bare}, or null.
+  function cameFrom(json) {
+    var f = viewOf(json) === null ? null : record(json);
+    return f && typeof f.from === 'string' && own.call(HEADS, f.from) ? { from: f.from, bare: f.bare === true } : null;
+  }
+
   // revealType is the transition for the page at path (location.pathname)
   // and search (location.search) as it is revealed at now: 'push' for a
   // thread the handoff names, left within tri.FROM_MS; 'pop' for the list
@@ -660,7 +680,7 @@
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
     VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
-    doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType, viewNote: viewNote, viewOf: viewOf,
+    doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType, viewNote: viewNote, viewOf: viewOf, HEADS: HEADS, noteFrom: noteFrom, cameFrom: cameFrom,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords, clearBadge: clearBadge,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
     nudging: nudging, NUDGE_MS: NUDGE_MS,
@@ -705,12 +725,14 @@
       landed = root.sessionStorage.getItem(FROM_KEY);
       if (tri && viewOf(landed) !== null) root.sessionStorage.removeItem(FROM_KEY);
     } catch (err) { /* no storage: no type */ }
+    root.addEventListener('pageswap', swap);
     root.addEventListener('pagereveal', reveal);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') nudge();
     });
   }
   function reveal(e) {
+    settle(); // a page brought back whole may have left mid-change
     var from = null, pop = null;
     try {
       var s = root.sessionStorage;
@@ -727,10 +749,146 @@
     if ((type === 'pop' || type === 'fall') && painted && !painted()) type = '';
     if (type && vt.types && typeof vt.types.add === 'function' && vt.ready && typeof vt.ready.then === 'function') {
       vt.types.add(type);
+      if (type === 'switch') turn(cameFrom(from));
       vt.ready.then(function () { level(vt); }, function () { /* skipped */ });
       return;
     }
     skip(vt);
+  }
+
+  // ---- the heading and the mark, one view into another ---------------------
+  // docs/phone-native.md "The heading and the mark". As a list leaves for
+  // another (swap), its heading and an empty list's mark become parts of
+  // their own (the root's data-switch, app.css), and its note says what
+  // they were. The page that comes (turn) lays the old letters over its
+  // own heading and the old mark over its own, as they stood, before its
+  // first frame; once its rows are drawn (data-loading) the letters roll
+  // (phone-sheets.css) and the mark's lines bend into its own, or fade
+  // where the list isn't empty. All of it comes off at the end (settle):
+  // what is left is the page as it was served.
+  var SVG = 'http://www.w3.org/2000/svg';
+  var TURN_MS = 620; // the last of the longest heading's letters is in
+  var MORPH_MS = 520;
+  var POINTS = 96;
+  var turning = null;
+
+  function heading() { return document.querySelector('#head > h1, #list > h1'); }
+  function bareMark() { return document.querySelector('.empty-mark:not(#moving)'); }
+  function drawn(e) { return !!e && root.getComputedStyle(e).display !== 'none'; }
+
+  function swap(e) {
+    settle();
+    if (!e.viewTransition) return;
+    try {
+      var s = root.sessionStorage, h = heading();
+      // Scrolled, the heading isn't all there to be left.
+      if (!drawn(h) || root.scrollY > 0) return;
+      var bare = drawn(bareMark()), note = noteFrom(s.getItem(FROM_KEY), h.textContent, bare);
+      if (!note) return;
+      s.setItem(FROM_KEY, note);
+      document.documentElement.setAttribute('data-switch', bare ? 'mark' : 'title');
+    } catch (err) { /* no storage: it fades with its page */ }
+  }
+
+  // letters is a word's own, each in a span, for one side of the roll.
+  function letters(cls, word) {
+    var w = el('span', cls);
+    word.split('').forEach(function (c) { w.appendChild(el('span', '', c)); });
+    return w;
+  }
+
+  function turn(was) {
+    var h = heading(), html = document.documentElement;
+    if (!was || !drawn(h) || !own.call(HEADS, h.textContent) || h.textContent === was.from) return;
+    var to = h.textContent, t = { roll: el('span', 'roll'), mark: null, lines: [], pairs: null, at: null, frame: 0 };
+    turning = t;
+    t.roll.setAttribute('aria-hidden', 'true');
+    t.roll.appendChild(letters('out', was.from));
+    t.roll.appendChild(letters('in', to));
+    h.appendChild(t.roll);
+    try {
+      if (was.bare) lay(t, HEADS[was.from], HEADS[to]);
+    } catch (err) {
+      // An engine that can't measure a path: the marks change with no bend.
+      if (t.mark) t.mark.remove();
+      t.mark = null;
+    }
+    html.setAttribute('data-switch', 'in');
+    t.frame = root.requestAnimationFrame(function step(now) {
+      if (turning !== t) return;
+      t.frame = root.requestAnimationFrame(step);
+      if (html.hasAttribute('data-loading')) return;
+      if (t.at === null) {
+        t.at = now;
+        if (t.mark && !drawn(bareMark())) t.mark.setAttribute('data-out', '');
+      }
+      if (t.mark && !t.mark.hasAttribute('data-out')) bend(t, Math.min(1, (now - t.at) / MORPH_MS));
+      if (now - t.at >= TURN_MS) settle();
+    });
+  }
+
+  // lay puts a mark's lines, from's, over the page's own.
+  function lay(t, from, to) {
+    var main = document.querySelector('main'), a = lines(from), b = lines(to);
+    if (!main || !a.length || !b.length) return;
+    t.mark = document.createElementNS(SVG, 'svg');
+    t.mark.setAttribute('id', 'moving');
+    t.mark.setAttribute('class', 'empty-mark');
+    t.mark.setAttribute('viewBox', '0 0 15 15');
+    t.mark.setAttribute('aria-hidden', 'true');
+    t.pairs = [];
+    for (var i = 0; i < Math.max(a.length, b.length); i++) {
+      t.pairs.push([a[Math.min(i, a.length - 1)], b[Math.min(i, b.length - 1)]]);
+      t.lines.push(t.mark.appendChild(document.createElementNS(SVG, 'path')));
+    }
+    bend(t, 0);
+    main.appendChild(t.mark);
+  }
+
+  // lines is a mark's, each as POINTS points along it in the mark's own 15
+  // by 15: pneu's own off the navigation row's, or the icon called name
+  // off the page's set, so neither is drawn a second time.
+  function lines(name) {
+    var svg = name ? icon(name) : document.querySelector('#nav-mark .mark');
+    if (!svg) return [];
+    var k = name ? 15 / 14 : 1, probe = document.createElementNS(SVG, 'path');
+    return Array.prototype.map.call(svg.querySelectorAll('path, circle'), function (e) {
+      probe.setAttribute('d', e.getAttribute('d') || round(+e.getAttribute('cx'), +e.getAttribute('cy'), +e.getAttribute('r')));
+      var all = probe.getTotalLength(), out = [];
+      for (var i = 0; i < POINTS; i++) {
+        var p = probe.getPointAtLength(all * i / (POINTS - 1));
+        out.push([p.x * k, p.y * k]);
+      }
+      return out;
+    });
+  }
+
+  // round is a circle as a path, begun at its lower left as the marks'
+  // outer lines are, so that none turns as it bends.
+  function round(x, y, r) {
+    var d = r * Math.SQRT1_2, arc = 'A' + r + ' ' + r + ' 0 0 1 ';
+    return 'M' + (x - d) + ' ' + (y + d) + arc + (x + d) + ' ' + (y - d) + arc + (x - d) + ' ' + (y + d);
+  }
+
+  function bend(t, p) {
+    var q = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(2 - 2 * p, 3) / 2;
+    t.lines.forEach(function (line, i) {
+      var a = t.pairs[i][0], b = t.pairs[i][1];
+      line.setAttribute('d', 'M' + a.map(function (s, j) {
+        return (s[0] + (b[j][0] - s[0]) * q).toFixed(3) + ' ' + (s[1] + (b[j][1] - s[1]) * q).toFixed(3);
+      }).join('L'));
+    });
+  }
+
+  // settle ends a change where it stands and takes off all it put on.
+  function settle() {
+    var t = turning;
+    turning = null;
+    document.documentElement.removeAttribute('data-switch');
+    if (!t) return;
+    root.cancelAnimationFrame(t.frame);
+    t.roll.remove();
+    if (t.mark) t.mark.remove();
   }
 
   // traversed is whether this document was come to by going back or
@@ -1044,6 +1202,16 @@
     });
   }
 
+  // traced gives a mark's ink that has none its lines' length of 1, as
+  // base.html's mark-traced has: an icon's, drawn from the one set.
+  function traced(ink) {
+    if (ink && !ink.hasAttribute('data-traced')) {
+      Array.prototype.forEach.call(ink.querySelectorAll('path, circle'), function (p) { p.setAttribute('pathLength', '1'); });
+      ink.setAttribute('data-traced', '');
+    }
+    return ink;
+  }
+
   // pulling watches the page for a pull (Pull) and draws a mark with it:
   // o.mark() is the one, whose walls are drawn along the stroke from the
   // stem's foot by the distance (base.html mark-traced: their pathLength
@@ -1265,6 +1433,7 @@
   T.hold = hold;
   T.swiping = swiping;
   T.pulling = pulling;
+  T.traced = traced;
   T.armed = armed;
   T.sheet = sheet;
   T.active = function () { return !!open; };
