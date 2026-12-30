@@ -3271,7 +3271,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("the fixture's Inbox isn't sectioned: %+v", doc)
 		}
 		// The widest count the capsule draws.
-		doc.Fold = []snapFold{{View: "later", Name: "Later", Count: "12,345", More: true, Href: "/later"}}
+		doc.Fold = []snapFold{{View: "later", Name: "Later", Count: "12,345", More: true, Unread: true, Href: "/later"}}
 		wide, _ := json.Marshal(doc)
 		undo := serveSnapshot(p, string(wide))
 		defer undo()
@@ -3308,7 +3308,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			const accent = getComputedStyle(probe).color;
 			probe.remove();
 			if (getComputedStyle(later).color !== accent) fails.push('Later is ' + getComputedStyle(later).color + ', not the accent ' + accent);
-			if (document.getElementById('later-say').textContent !== 'Later, 12345+ threads') fails.push('Later is named ' + document.getElementById('later-say').textContent);
+			if (document.getElementById('later-say').textContent !== 'Later, 12345+ threads, some unread') fails.push('Later is named ' + document.getElementById('later-say').textContent);
 			const clock = later.querySelector('.ico').getBoundingClientRect();
 			if (clock.left < b['to-later'].left || clock.right > b['to-later'].right) fails.push('the clock is cut');
 			if (shown && (word.getBoundingClientRect().right > b['to-find'].right - 15.5 || word.scrollWidth > word.clientWidth)) fails.push('the word is cut');

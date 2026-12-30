@@ -175,19 +175,23 @@ test('eggPlan: about 1.8s for a full drop, the bounces scaled under 40px', () =>
 });
 
 test('laterCount: the status doc\'s laterThreads and laterMore; no field, no count; no doc, leave it', () => {
-  assert.deepEqual(X.laterCount({ laterThreads: 34 }), { n: 34, more: false });
-  assert.deepEqual(X.laterCount({ laterThreads: 34, laterMore: true }), { n: 34, more: true });
-  assert.deepEqual(X.laterCount({ laterThreads: 0, laterMore: true }), { n: 0, more: true }, '0+ is a count');
-  assert.deepEqual(X.laterCount({ laterThreads: 0 }), { n: 0, more: false });
+  assert.deepEqual(X.laterCount({ laterThreads: 34 }), { n: 34, more: false, unread: false });
+  assert.deepEqual(X.laterCount({ laterThreads: 34, laterMore: true }), { n: 34, more: true, unread: false });
+  assert.deepEqual(X.laterCount({ laterThreads: 0, laterMore: true }), { n: 0, more: true, unread: false }, '0+ is a count');
+  assert.deepEqual(X.laterCount({ laterThreads: 0 }), { n: 0, more: false, unread: false });
   // Without the field there is no count, whatever else the doc says.
-  assert.deepEqual(X.laterCount({ unread: 4, attention: { now: 1, today: 2, later: 7, never: 0 } }), { n: 0, more: false });
-  assert.deepEqual(X.laterCount({ laterMore: true }), { n: 0, more: false }, 'more alone is nothing');
+  assert.deepEqual(X.laterCount({ unread: 4, attention: { now: 1, today: 2, later: 7, never: 0 } }), { n: 0, more: false, unread: false });
+  assert.deepEqual(X.laterCount({ laterMore: true }), { n: 0, more: false, unread: false }, 'more alone is nothing');
   for (const bad of [-1, 1.5, '7', null, 1e9, NaN, true, [], {}]) {
-    assert.deepEqual(X.laterCount({ laterThreads: bad, laterMore: true }), { n: 0, more: false }, String(bad));
+    assert.deepEqual(X.laterCount({ laterThreads: bad, laterMore: true }), { n: 0, more: false, unread: false }, String(bad));
   }
   for (const odd of ['true', 1, null, {}]) {
-    assert.deepEqual(X.laterCount({ laterThreads: 3, laterMore: odd }), { n: 3, more: false }, String(odd));
+    assert.deepEqual(X.laterCount({ laterThreads: 3, laterMore: odd }), { n: 3, more: false, unread: false }, String(odd));
   }
-  assert.deepEqual(X.laterCount(Object.create({ laterThreads: 3 })), { n: 0, more: false });
+  assert.deepEqual(X.laterCount(Object.create({ laterThreads: 3 })), { n: 0, more: false, unread: false });
   for (const none of [null, undefined, 'x', 3, []]) assert.equal(X.laterCount(none), null);
+  assert.deepEqual(X.laterCount({ laterThreads: 3, laterUnread: true }), { n: 3, more: false, unread: true });
+  assert.deepEqual(X.laterCount({ laterThreads: 0, laterMore: true, laterUnread: true }), { n: 0, more: true, unread: false }, 'nothing counted is unread');
+  assert.deepEqual(X.laterCount({ laterUnread: true }), { n: 0, more: false, unread: false }, 'unread alone is nothing');
+  for (const odd of ['true', 1, null, {}]) assert.equal(X.laterCount({ laterThreads: 3, laterUnread: odd }).unread, false, String(odd));
 });

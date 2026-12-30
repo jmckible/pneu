@@ -4878,6 +4878,30 @@ body { margin: 0; font: 13px monospace; }
       await step('a count', 'status', { laterThreads: 34 }, want('34', '34'));
       await step('more', 'status', { laterThreads: 34, laterMore: true }, want('34+', '34+'));
       await step('past 999', 'status', { laterThreads: 1234 }, want('999+', '1234'));
+      // The accent while something in it is unread, --l2 while all of it is
+      // read, --l3 with nothing in it.
+      const to = D.getElementById('to-later'), token = (n) => {
+        const probe = D.body.appendChild(D.createElement('span'));
+        probe.setAttribute('style', 'color: var(' + n + ')');
+        const c = W.getComputedStyle(probe).color;
+        probe.remove();
+        return c;
+      };
+      const tokens = ['--accent', '--l2', '--l3'].map(token), colour = (what, i) => {
+        const c = W.getComputedStyle(to).color;
+        if (c !== tokens[i]) fails.push(what + ': Later is ' + c + ', want ' + tokens[i]);
+        // The sheet's count by the same rule; empty, it draws nothing.
+        const s = W.getComputedStyle(D.getElementById('later-ct')).color;
+        if (i < 2 && s !== tokens[i]) fails.push(what + ': the sheet\'s count is ' + s + ', want ' + tokens[i]);
+      };
+      if (new Set(tokens).size !== 3) fails.push('the colours are ' + tokens.join());
+      colour('all read', 1);
+      await step('unread', 'status', { laterThreads: 34, laterUnread: true }, want('34', '34').replace('34 threads', '34 threads, some unread').replace(', threads 34', ', threads 34, some unread'));
+      colour('unread', 0);
+      await step('read again', 'status', { laterThreads: 34 }, want('34', '34'));
+      colour('read again', 1);
+      await step('empty', 'status', { laterThreads: 0 }, want('', ''));
+      colour('empty', 2);
       await step('zero past the bound', 'status', { laterThreads: 0, laterMore: true }, want('0+', '0+'));
       await step('one', 'status', { laterThreads: 1 }, want('1', '1'));
       await step('no field', 'status', { unread: 9, attention: { now: 1, today: 2, later: 6, never: 0 } }, want('', ''));
@@ -5155,7 +5179,7 @@ body { margin: 0; font: 13px monospace; }
         if (subj && Array.from(subj.children).filter((c) => c.tagName === 'SPAN').length !== 1) fails.push(r.thread + ': subject is not one span');
       });
       // Later's count, as text; the fold's authors drawn nowhere.
-      if (JSON.stringify(got.later) !== '{"n":1234,"more":true}' || ct.textContent !== ', threads 1234+' || ct.querySelectorAll('a').length)
+      if (JSON.stringify(got.later) !== '{"n":1234,"more":true,"unread":true}' || ct.textContent !== ', threads 1234+' || ct.querySelectorAll('a').length)
         fails.push('Later\'s count reads ' + JSON.stringify(got.later) + ' ' + JSON.stringify(ct.textContent));
       for (const fo of doc.fold) if (D.body.textContent.includes(fo.authors)) fails.push(fo.view + '\'s authors are drawn');
       if (D.querySelectorAll('[data-fold], .who').length) fails.push('a fold is drawn');

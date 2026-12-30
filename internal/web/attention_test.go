@@ -704,11 +704,20 @@ func TestAttentionLaterCount(t *testing.T) {
 	if _, h := s.subscribe(); h.Status == nil || h.Status.LaterThreads == nil || *h.Status.LaterThreads != n {
 		t.Errorf("hello's status %+v", h.Status)
 	}
-	// Read, a thread stays in the pile.
-	if err := s.Accounts[0].Tag(context.Background(), []string{"-unread"}, []string{"appt-88421-invite@brightsmile.example"}); err != nil {
-		t.Fatal(err)
+	// Read, a thread stays in the pile; laterUnread is there while one of
+	// them is unread, and left out once none is.
+	if file["laterUnread"] != true {
+		t.Errorf("status.json: laterUnread %v", file["laterUnread"])
+	}
+	for _, r := range rows(t, s, "/later") {
+		if err := s.Accounts[0].Tag(context.Background(), []string{"-unread"}, r.ThreadIDs); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s.writeStatus(path, true)
+	if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), "laterUnread") {
+		t.Errorf("Later all read, status.json: %s (%v)", b, err)
+	}
 	if d := s.pubStatus.last; d.LaterThreads == nil || *d.LaterThreads != n {
 		t.Errorf("a read thread left the count: %v", d.LaterThreads)
 	}

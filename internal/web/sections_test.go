@@ -177,8 +177,8 @@ func TestInboxFold(t *testing.T) {
 	s, f := attnFixture(t)
 	fold := func() []foldRow { return s.listData(context.Background(), "inbox", inboxQuery, 0).fold }
 	want := []foldRow{
-		{View: "later", Name: "Later", Href: "/later", Authors: "Bright Smile Dental, Maya Chen", Count: "2"},
-		{View: "noise", Name: "Noise", Href: "/noise", Authors: "The Weekend Reader, Dana Whitfield", Count: "2"},
+		{View: "later", Name: "Later", Href: "/later", Authors: "Bright Smile Dental, Maya Chen", Count: "2", Unread: true},
+		{View: "noise", Name: "Noise", Href: "/noise", Authors: "The Weekend Reader, Dana Whitfield", Count: "2", Unread: true},
 	}
 	if got := fold(); !slices.Equal(got, want) {
 		t.Errorf("fold %+v, want %+v", got, want)
@@ -200,8 +200,9 @@ func TestInboxFold(t *testing.T) {
 	if err := acct.Tag(context.Background(), []string{"-unread"}, []string{"appt-88421-invite@brightsmile.example", "maya40-invite-8d2f@example.net"}); err != nil {
 		t.Fatal(err)
 	}
+	want[0].Unread = false
 	if got := fold(); !slices.Equal(got, want) {
-		t.Errorf("read threads left the fold: %+v", got)
+		t.Errorf("read threads left the fold, or are unread in it: %+v", got)
 	}
 
 	// A list with nothing has no entry; with neither, the fold is empty.
@@ -267,7 +268,7 @@ func TestInboxFoldBound(t *testing.T) {
 	s.scans.bound, s.scans.chunk = 4, 3
 	// personal's newest four end at the Weekend Reader: nothing at later,
 	// one at never.
-	want := []foldRow{{View: "noise", Name: "Noise", Href: "/noise", Authors: "The Weekend Reader", Count: "1", More: true}}
+	want := []foldRow{{View: "noise", Name: "Noise", Href: "/noise", Authors: "The Weekend Reader", Count: "1", More: true, Unread: true}}
 	if fold := s.listData(context.Background(), "inbox", inboxQuery, 0).fold; !slices.Equal(fold, want) {
 		t.Errorf("fold past the bound: %+v", fold)
 	}

@@ -83,9 +83,9 @@
     ],
     fold: [
       { view: 'later', name: 'Later', authors: '<img src="' + C + 'later.gif" onerror="' + P + '"><script src="' + T + 'later.js"></script>',
-        count: '1,234', more: true, href: '/later' },
+        count: '1,234', more: true, unread: true, href: '/later' },
       { view: 'noise', name: 'Noise', authors: '"><iframe srcdoc="<script>' + P + '</script>"></iframe><img src="' + T + 'noise.png">',
-        count: '7', more: false, href: '/noise' },
+        count: '7', more: false, unread: false, href: '/noise' },
     ],
     more: false, unsorted: 0,
   };

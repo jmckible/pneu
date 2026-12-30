@@ -43,12 +43,13 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   every account's too. Beside them, `laterThreads` (every thread in
   Later, read or not: the Later station's count, docs/inbox.md 6) and
   `laterMore` (only `true`, only beside it: an inbox past the snapshot's
-  bound), counted from each sorted account's inbox snapshot, read beside
+  bound) and `laterUnread` (only `true`, only beside it: one of them is
+  unread, the accent on the phone's Later count), counted from each sorted account's inbox snapshot, read beside
   the rest of the write; left out with no account sorted or a snapshot
   never still, and never holding back or failing the unread counts:
   once the rest is in hand the write waits for the snapshots at most
-  `laterGrace` (a second), and one that misses it leaves the pair out
-  and, when it lands, asks for another write. The widget ignores both,
+  `laterGrace` (a second), and one that misses it leaves all three out
+  and, when it lands, asks for another write. The widget ignores them,
   and a client's own status.json doesn't carry them. The unread tally
   and the inbox snapshot are each one scan cached per account by
   notmuch `Revision` and that account's verdict generation

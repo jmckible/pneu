@@ -285,19 +285,21 @@ func TestCleanLater(t *testing.T) {
 // server sent it; the client's own status.json (StatusV2, its bar's)
 // doesn't carry it. The page subscribes before the server says anything,
 // so the status after the hello is a broadcast to a page already there.
+// laterUnread stops at the client: only the phone's pages draw it, and a
+// client serves none.
 func TestStatusLater(t *testing.T) {
 	doc := `{"version":1,"updated":"x","running":true,"unread":7,"senders":[],` +
-		`"accounts":[{"name":"personal","unread":7,"state":"ready"}],"laterThreads":34,"laterMore":true}`
+		`"accounts":[{"name":"personal","unread":7,"state":"ready"}],"laterThreads":34,"laterMore":true,"laterUnread":true}`
 	hello := strings.Replace(helloBlock(doc), `"status":`, `"stations":true,"status":`, 1)
 	release := make(chan struct{})
-	r, _, _ := scriptRig(t, newScript(release, hello, block("status", strings.Replace(doc, `"laterThreads":34,"laterMore":true`, `"laterThreads":35`, 1))))
+	r, _, _ := scriptRig(t, newScript(release, hello, block("status", strings.Replace(doc, `"laterThreads":34,"laterMore":true,"laterUnread":true`, `"laterThreads":35`, 1))))
 	p := r.page()
 	if h := p.until("hello", ownLinkUp); !bytes.Contains(h.data, []byte(`"epoch":""`)) {
 		t.Fatalf("a page's hello before the handshake: %s", h.data)
 	}
 	close(release)
 	h := p.handshaken()
-	if h.Status == nil || h.Status.LaterThreads == nil || *h.Status.LaterThreads != 34 || !h.Status.LaterMore || h.Status.Unread != 7 {
+	if h.Status == nil || h.Status.LaterThreads == nil || *h.Status.LaterThreads != 34 || !h.Status.LaterMore || h.Status.LaterUnread || h.Status.Unread != 7 {
 		t.Fatalf("page hello's status %+v", h.Status)
 	}
 	var st web.StatusDoc

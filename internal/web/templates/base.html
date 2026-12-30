@@ -108,17 +108,18 @@
 {{define "phone-controls"}}{{template "phone-piles" .}}<button type="button" id="to-find" aria-label="Search" aria-haspopup="dialog" aria-controls="find"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "search-ico"}}</svg><span class="word">Search</span></button>
 <button type="button" id="to-compose" aria-label="New message"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "compose"}}</svg></button>{{end}}
 {{/* The capsule (docs/inbox.md, 6 "The phone"): the views, then on Inbox
-   Later with its count, 999+ past 999, while attention is on, and on
+   Later with its count, 999+ past 999, and data-unread while it holds
+   anything unread (the accent), while attention is on, and on
    every other view the way home (app.js sets homeURL). The shell's is
    Inbox's with no count: shell.js writes it from the snapshot, and app.js
    writes the online pages' again from each status. */}}
 {{define "phone-piles"}}<div id="piles"><button type="button" id="to-views" aria-label="Views" aria-haspopup="dialog" aria-controls="views"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "menu"}}</svg></button>
-{{- if eq .View "inbox"}}{{if .Attention}}<a id="to-later" href="/later"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "later"}}</svg><span id="later-n" aria-hidden="true">{{if gt .LaterThreads 999}}999+{{else if or .LaterThreads .LaterMore}}{{.LaterThreads}}{{if .LaterMore}}+{{end}}{{end}}</span><span id="later-say" class="sr-only">Later{{if or .LaterThreads .LaterMore}}, {{.LaterThreads}}{{if .LaterMore}}+{{end}} {{if and (eq .LaterThreads 1) (not .LaterMore)}}thread{{else}}threads{{end}}{{end}}</span></a>{{end}}
+{{- if eq .View "inbox"}}{{if .Attention}}<a id="to-later" href="/later"{{if .LaterUnread}} data-unread{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "later"}}</svg><span id="later-n" aria-hidden="true">{{if gt .LaterThreads 999}}999+{{else if or .LaterThreads .LaterMore}}{{.LaterThreads}}{{if .LaterMore}}+{{end}}{{end}}</span><span id="later-say" class="sr-only">Later{{if or .LaterThreads .LaterMore}}, {{.LaterThreads}}{{if .LaterMore}}+{{end}} {{if and (eq .LaterThreads 1) (not .LaterMore)}}thread{{if .LaterUnread}}, unread{{end}}{{else}}threads{{if .LaterUnread}}, some unread{{end}}{{end}}{{end}}</span></a>{{end}}
 {{- else}}<a id="to-home" href="/"><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" "inbox"}}</svg><span class="sr-only">Inbox</span></a>{{end -}}
 </div>
 {{end}}
 {{define "phone-ico"}}<svg class="ico" data-ico="{{.}}" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .}}</svg>{{end}}
-{{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if eq .View "later"}}<span class="ct" id="later-ct">{{if or .Count .More}}<span class="sr-only">, threads </span>{{.Count}}{{if .More}}+{{end}}{{end}}</span>{{end}}</a>{{end}}
+{{define "phone-station"}}<a class="item station" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}><svg class="ico" aria-hidden="true" viewBox="0 0 14 14">{{template "station-ico" .View}}</svg><span class="nm">{{.Name}}</span>{{if eq .View "later"}}<span class="ct" id="later-ct"{{if .Unread}} data-unread{{end}}>{{if or .Count .More}}<span class="sr-only">, threads </span>{{.Count}}{{if .More}}+{{end}}{{if .Unread}}<span class="sr-only">{{if and (eq .Count 1) (not .More)}}, unread{{else}}, some unread{{end}}</span>{{end}}{{end}}</span>{{end}}</a>{{end}}
 {{define "search-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="6" cy="6" r="4.2"/><path d="M9.1 9.1 12.6 12.6"/></g>{{end}}
 {{/* A station on the tube; the active one carries the capsule (app.css
    .cap, which the view transition moves between pages). The title names

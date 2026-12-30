@@ -48,7 +48,7 @@ var pneuList = (function () {
   var ROW_KEYS = ['account', 'thread', 'url', 'ids', 'rest', 'heavy', 'authors', 'subject', 'total', 'unread', 'flagged', 'attach',
     'ts', 'attn', 'by', 'msg', 'why', 'sec', 'snip', 'usual'];
   var WHY_KEYS = ['kind', 'by', 'mine'];
-  var FOLD_KEYS = ['view', 'name', 'authors', 'count', 'more', 'href'];
+  var FOLD_KEYS = ['view', 'name', 'authors', 'count', 'more', 'unread', 'href'];
   var RECORD_KEYS = ['text', 'proved', 'sum'];
 
   // The copy lives 7 days from the check-in that last proved it, and a
@@ -146,7 +146,7 @@ var pneuList = (function () {
   function validFold(f) {
     if (!plain(f) || !exactly(f, FOLD_KEYS) || typeof f.view !== 'string' || !has(FOLDS, f.view)) return false;
     var want = FOLDS[f.view];
-    return f.name === want[0] && f.href === want[1] && text(f.authors, TEXT_MAX) && typeof f.count === 'string' && COUNT.test(f.count) && bool(f.more);
+    return f.name === want[0] && f.href === want[1] && text(f.authors, TEXT_MAX) && typeof f.count === 'string' && COUNT.test(f.count) && bool(f.more) && bool(f.unread);
   }
 
   function unique(a) { return a.every(function (v, i) { return a.indexOf(v) === i; }); }
@@ -523,22 +523,23 @@ var pneuList = (function () {
   }
 
   // later is Later's count from doc's fold, as the controls say it
-  // (docs/inbox.md, 6 "The phone"): {n, more}, n 0 when Later holds
-  // nothing; null with no doc or no sections, where there is no Later. Of
-  // the fold only Later's count and the entries' more are read: nothing
+  // (docs/inbox.md, 6 "The phone"): {n, more, unread}, n 0 when Later
+  // holds nothing; null with no doc or no sections, where there is no Later. Of
+  // the fold only Later's count and unread and the entries' more are read: nothing
   // draws its authors. Every entry's more is the inbox's, past the
   // snapshot's bound, so with no Later entry Noise's more still says
   // Later may hold some (0+, as the online pages say).
   function later(doc) {
     if (!doc || !doc.sections) return null;
     var f = doc.fold.filter(function (x) { return x.view === 'later'; })[0];
-    return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: doc.fold.some(function (x) { return x.more; }) };
+    return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more, unread: f.unread } : { n: 0, more: doc.fold.some(function (x) { return x.more; }), unread: false };
   }
 
   // laterItems is the views sheet's Later count, words for whoever can't
   // see it and the number, for its .ct; none for none.
-  function laterItems(full) {
-    return full ? [el('span', 'sr-only', ', threads '), el('span', null, full)] : [];
+  // tail, for words alone, says some of it is unread.
+  function laterItems(full, tail) {
+    return full ? [el('span', 'sr-only', ', threads '), el('span', null, full)].concat(tail ? [el('span', 'sr-only', tail)] : []) : [];
   }
 
   // put is o with k set to v, o unchanged.

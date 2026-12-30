@@ -238,9 +238,11 @@ body[data-phone] dialog.sheet .items > .item:not(:has(> .ico))::before { left: 0
 body[data-phone] dialog.sheet .item[data-act=attention] .ico { color: var(--accent); }
 body[data-phone] dialog.sheet .item[data-act=unstar] .ico g { fill: currentColor; }
 /* The views: the current one ticked in the accent at the right, a
-   count before the tick in the secondary label. */
+   count before the tick in the secondary label, or in the accent while
+   something in it is unread, as the capsule's. */
 body[data-phone] dialog.sheet .station .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body[data-phone] dialog.sheet .station .ct { margin-left: auto; color: var(--l2); font-variant-numeric: tabular-nums; }
+body[data-phone] dialog.sheet .station .ct[data-unread] { color: var(--accent); }
 body[data-phone] dialog.sheet .station[aria-current]::after {
   content: "";
   flex: none;
@@ -599,16 +601,17 @@ body[data-phone] #controls > :is(#piles, button) {
 body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
 body[data-phone] #controls #to-compose { right: calc(16px + env(safe-area-inset-right)); }
 /* The capsule (docs/inbox.md, 6 "The phone"): the views, then on Inbox
-   Later, its clock and count in the accent while it holds anything, the
-   clock in --l3 when empty, and on any other view the way home. One
+   Later, its clock and count in the accent while it holds anything
+   unread, in --l2 while all it holds is read, the clock in --l3 when
+   empty, and on any other view the way home. One
    width, sized for 999+ at the type's size, whatever it says; with no
    second half it is the views alone. Each half a target of its own. */
 body[data-phone] { --piles-whole: calc(var(--control) + 50px + 2.5 * var(--t-body)); --piles: var(--piles-whole); }
 body[data-phone]:not(:has(#piles > a)) { --piles: var(--control); }
 /* Where the row can't hold the whole capsule beside a search of at least
    a control, at this Text Size and between these insets, the capsule
-   gives up its number first: Later is its clock alone, still in the
-   accent and still named with its count, and the capsule its two
+   gives up its number first: Later is its clock alone, still in its
+   colour and still named with its count, and the capsule its two
    targets. #controls is the question: a container lying along the
    screen's foot whose content box is the room search would have beside
    the whole capsule, so the answer follows the real width and type, and
@@ -648,7 +651,8 @@ body[data-phone] #piles > :is(button, a) {
 body[data-phone] #to-views { width: var(--control); }
 body[data-phone] #piles > a { position: relative; flex: 1 1 0; min-width: 0; gap: 6px; padding: 0 12px; }
 body[data-phone] #piles > a::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 0; border-left: 1px solid var(--sep); }
-body[data-phone] #piles > #to-later { color: var(--accent); }
+body[data-phone] #piles > #to-later { color: var(--l2); }
+body[data-phone] #piles > #to-later[data-unread] { color: var(--accent); }
 body[data-phone] #piles > #to-later:has(#later-n:empty) { color: var(--l3); }
 body[data-phone] #later-n { font-size: var(--t-body); line-height: var(--lh-body); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 body[data-phone] #later-n:empty { display: none; }

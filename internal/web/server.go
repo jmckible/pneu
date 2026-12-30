@@ -322,9 +322,11 @@ type Page struct {
 	Attention bool
 	// LaterThreads and LaterMore are the Later station's count: the last
 	// status doc's laterThreads and laterMore (0 and false without them).
-	// tube.js keeps it from hello and SSE `status`.
+	// tube.js keeps it from hello and SSE `status`. LaterUnread, its
+	// laterUnread, is the phone's alone.
 	LaterThreads int
 	LaterMore    bool
+	LaterUnread  bool
 	// Phone: the page is the phone listener's (docs/phone.md, "As built:
 	// step 3b"). It keeps the phone's own light and dark (app.css's, no
 	// desk theme), comes back from a suspension through resume.js, and
@@ -349,9 +351,10 @@ type NavLink struct {
 	Active bool
 	// Count is the station's count, every thread it holds, drawn when
 	// above zero or with More (an inbox was past the snapshot's bound):
-	// Later's alone.
-	Count int
-	More  bool
+	// Later's alone. Unread: one of them is unread, for the phone's sheet.
+	Count  int
+	More   bool
+	Unread bool
 }
 
 // navViews is the tube top to bottom: the main line, then the bins below
@@ -379,7 +382,7 @@ func (p Page) Nav() []NavLink {
 		}
 		l.Active = l.View == p.View
 		if l.View == "later" {
-			l.Count, l.More = p.LaterThreads, p.LaterMore
+			l.Count, l.More, l.Unread = p.LaterThreads, p.LaterMore, p.LaterUnread
 		}
 		out = append(out, l)
 	}
@@ -419,21 +422,21 @@ func (s *Server) page(r *http.Request, title, query string, at viewLabel) Page {
 	_, phone := phoneOf(r)
 	p := Page{Origin: s.origin(r), Title: title, Query: query, Accounts: s.accountsJSON(), SyncEvery: int(s.SyncInterval / time.Second), Label: at,
 		Attention: s.attnAny(), Phone: phone}
-	p.LaterThreads, p.LaterMore = s.laterCount()
+	p.LaterThreads, p.LaterMore, p.LaterUnread = s.laterCount()
 	p.Launch = phone && r.Method == http.MethodGet && r.URL.Path == "/" && r.URL.RawQuery == "" &&
 		r.Header.Get("Sec-Fetch-Site") == "none" && Navigation(r) && s.currentShell() != nil
 	return p
 }
 
-// laterCount is the last status doc's laterThreads and laterMore: 0 and
-// false without a doc or without the field.
-func (s *Server) laterCount() (int, bool) {
+// laterCount is the last status doc's laterThreads, laterMore and
+// laterUnread: 0 and false without a doc or without the field.
+func (s *Server) laterCount() (int, bool, bool) {
 	s.pubStatus.mu.Lock()
 	defer s.pubStatus.mu.Unlock()
 	if d := s.pubStatus.last; d != nil && d.LaterThreads != nil {
-		return *d.LaterThreads, d.LaterMore
+		return *d.LaterThreads, d.LaterMore, d.LaterUnread
 	}
-	return 0, false
+	return 0, false, false
 }
 
 func (s *Server) render(w http.ResponseWriter, status int, page string, data any) {

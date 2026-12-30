@@ -1093,7 +1093,8 @@ last look (Later is still mail to look at, so its total is the number).
 - **The control.** Where the views button floats, a capsule of two
   halves at one fixed width. The left half is a menu glyph and opens the
   views. The right half goes to Later: its clock and its count in the
-  accent while Later holds anything (`more` counts as holding), the
+  accent while Later holds anything (`more` counts as holding; since
+  2026-12-29 the accent is for something unread, "As built: 6C"), the
   clock alone in `--l3` when it is empty, and still a way in. The count
   is the fold's, as a number: past 999 it says `999+`, and with `more`
   it says `N+`. The width is sized for `999+` and never changes, so
@@ -1433,3 +1434,36 @@ didn't meet the code, this is what was taken and why.
   fixture's Later count.
 - **The desk's goldens** change only in app.css's and app.js's `?v=`
   hashes, since the phone's rules live in those files.
+
+## As built: 6C, the accent is unread
+
+Asked for by the owner, 2026-12-29: the capsule's number and its accent
+both said "Later holds something", and neither said whether any of it was
+unread. The number stays every thread Later holds; the colour is what
+changed, on the phone: the capsule, and the views sheet's Later row, where
+a grey count would now say "all read" beside a capsule in the accent.
+
+- **Three states.** Something unread: the clock and count in the accent.
+  Only read mail: both in `--l2`. Nothing: the clock in `--l3`, no count.
+  `0+` counts nothing, so it is in `--l2`. The number as unread was turned
+  down: reading a thread doesn't take it off the pile, and a pile all
+  read would show no number.
+- **Not "new since the last look"**, turned down in 6: unread ends when
+  the mail is read or filed, not when the list is glanced at.
+- **What unread is.** A thread at `later` with notmuch's `unread` on it,
+  exactly what draws its row bold in Later, read from the inbox snapshot
+  the count is. Not `attention.later`, which counts a thread that sits in
+  Inbox when only its unread reply is `later`.
+- **The way.** Status: `laterUnread`, only `true` and only beside
+  `laterThreads`; a client drops it, since only the phone's pages draw it
+  and a client serves none. Snapshot: `unread` on each fold entry,
+  Later's alone read. The snapshot is still version 1 with exact keys, so
+  a shell and a server of different builds refuse each other's rows until
+  the shell's worker brings the new one, as with `usual`
+  (docs/phone-native.md, "The swipe, by the mail").
+- **The mark** is `data-unread` on `#to-later` and `#later-ct`, from the template, app.js
+  `setLater` and shell.js `swap`, by `laterWords`; the name ends in
+  `, some unread` (`, unread` for one thread), so it isn't colour alone.
+  The desk's tube doesn't change: in that column the accent is the
+  station you are on (a list row's count pill is where the desk puts it
+  on unread), so a count in the accent would say two things there. Noise has no number and no mark.

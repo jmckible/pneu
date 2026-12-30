@@ -133,9 +133,10 @@
 
   // laterCount is the Later station's count from a status doc (hello's
   // status, or SSE `status`; web.StatusDoc): laterThreads, every thread
-  // Later holds, read or not, and laterMore, an inbox past the
-  // snapshot's bound, as {n, more}. A doc without a well-formed
-  // laterThreads says there is no count: {n: 0, more: false}, which takes
+  // Later holds, read or not, laterMore, an inbox past the snapshot's
+  // bound, and laterUnread, one of them unread (the phone's capsule's
+  // alone), as {n, more, unread}. A doc without a well-formed
+  // laterThreads says there is no count: n 0, the rest false, which takes
   // it off. null when there is no doc to say (a client before its first
   // status): leave it as it is.
   var MAX_COUNT = 1000000;
@@ -143,8 +144,8 @@
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
     var own = function (k) { return Object.prototype.hasOwnProperty.call(doc, k); };
     var n = own('laterThreads') ? doc.laterThreads : null;
-    if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n > MAX_COUNT) return { n: 0, more: false };
-    return { n: n, more: own('laterMore') && doc.laterMore === true };
+    if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n > MAX_COUNT) return { n: 0, more: false, unread: false };
+    return { n: n, more: own('laterMore') && doc.laterMore === true, unread: n > 0 && own('laterUnread') && doc.laterUnread === true };
   }
 
   // LEARNED: a hint leaves the key bar once its key has been used this

@@ -698,8 +698,12 @@
     els.rows.replaceChildren.apply(els.rows, built.rows);
     var w = shared.touch.laterWords(list.later(doc));
     els.laterN.textContent = w.cap;
+    [els.toLater, els.laterCt].forEach(function (e) {
+      if (w.unread) e.setAttribute('data-unread', '');
+      else e.removeAttribute('data-unread');
+    });
     els.laterSay.textContent = w.label;
-    els.laterCt.replaceChildren.apply(els.laterCt, list.laterItems(w.full));
+    els.laterCt.replaceChildren.apply(els.laterCt, list.laterItems(w.full, w.tail));
     if (doc && doc.sections) els.main.setAttribute('data-sections', '');
     else els.main.removeAttribute('data-sections');
     if (!doc || doc.rows.length === 0) els.main.setAttribute('data-empty', '');
@@ -1539,7 +1543,7 @@
   function show() {
     var byId = function (id) { return document.getElementById(id); };
     els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), more: byId('more'), views: byId('views'), erase: byId('erase'),
-      ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no'), laterN: byId('later-n'), laterSay: byId('later-say'), laterCt: byId('later-ct') };
+      ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no'), toLater: byId('to-later'), laterN: byId('later-n'), laterSay: byId('later-say'), laterCt: byId('later-ct') };
     acts = actions.start({
       els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), toCompose: byId('to-compose'),
         views: els.views, find: byId('find'), navMark: byId('nav-mark'), ink: byId('ink') },

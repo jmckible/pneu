@@ -92,6 +92,7 @@ type snapFold struct {
 	Authors string `json:"authors"`
 	Count   string `json:"count"`
 	More    bool   `json:"more"`
+	Unread  bool   `json:"unread"`
 	Href    string `json:"href"`
 }
 
@@ -146,7 +147,7 @@ func (s *Server) snapshotBytes(ctx context.Context) ([]byte, error) {
 		doc.Rows = append(doc.Rows, snapRowOf(it, snips[it.Account+"/"+it.Thread]))
 	}
 	for _, f := range d.fold {
-		doc.Fold = append(doc.Fold, snapFold{View: f.View, Name: f.Name, Authors: snapText(f.Authors, snapTextMax), Count: f.Count, More: f.More, Href: f.Href})
+		doc.Fold = append(doc.Fold, snapFold{View: f.View, Name: f.Name, Authors: snapText(f.Authors, snapTextMax), Count: f.Count, More: f.More, Unread: f.Unread, Href: f.Href})
 	}
 	b, err := json.Marshal(doc)
 	if err != nil {

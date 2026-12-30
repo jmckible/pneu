@@ -148,7 +148,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   and Inbox on every other view; its menu half is the views opener
   (`openViews`), and Later's count in it and in the
   views sheet is the tube's, set by app.js `setLater` from hello and
-  `status` and by nothing else. The
+  `status` and by nothing else; both are in the accent only
+  while something in Later is unread (`data-unread`, the server's word,
+  docs/inbox.md "As built: 6C"). The
   strip's four (More, Archive, Trash, Reply) keep their order on every
   thread; only the mark moves (`data-usual`, the server's word, through
   touch.js `usual`), and what left the strip (Star, Mark unread,
@@ -482,7 +484,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   hold): a check of the producer's rules, not a second producer. Each
   row's `url` is the one it builds from its account and thread, each
   fold's `href` `/later` or `/noise`; one bad field rejects it all. Of
-  the folds only Later's count is ever drawn (the capsule's and the
+  the folds only Later's count and whether any of it is unread are ever drawn (the capsule's and the
   views sheet's, as text, set where rows are adopted), never a fold's
   authors nor a link from one. It
   builds the rows off the document with `textContent` and created

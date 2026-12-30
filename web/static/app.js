@@ -3844,10 +3844,12 @@
     if (!c) return;
     tube.setCount(keyOf('/later'), c);
     if (!touch) return;
-    var w = touch.laterWords(c), n = document.getElementById('later-n'), say = document.getElementById('later-say'), ct = document.getElementById('later-ct');
+    var w = touch.laterWords(c), n = document.getElementById('later-n'), say = document.getElementById('later-say'), ct = document.getElementById('later-ct'), to = document.getElementById('to-later');
     if (n) n.textContent = w.cap;
+    if (to) to.toggleAttribute('data-unread', w.unread);
+    if (ct) ct.toggleAttribute('data-unread', w.unread);
     if (say) say.textContent = w.label;
-    if (ct) ct.replaceChildren.apply(ct, w.full ? [el('span', 'sr-only', ', threads '), document.createTextNode(w.full)] : []);
+    if (ct) ct.replaceChildren.apply(ct, w.full ? [el('span', 'sr-only', ', threads '), document.createTextNode(w.full)].concat(w.tail ? [el('span', 'sr-only', w.tail)] : []) : []);
   }
 
   function onHello(h) {

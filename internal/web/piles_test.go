@@ -31,27 +31,34 @@ func TestPhonePiles(t *testing.T) {
 	for _, c := range []struct {
 		n          int
 		more       bool
+		unread     bool
 		cap, label string
 		sheet      string
 	}{
-		{0, false, "", "Later", ""},
-		{0, true, "0+", "Later, 0+ threads", ", threads 0+"},
-		{1, false, "1", "Later, 1 thread", ", threads 1"},
-		{34, false, "34", "Later, 34 threads", ", threads 34"},
-		{999, false, "999", "Later, 999 threads", ", threads 999"},
-		{999, true, "999+", "Later, 999+ threads", ", threads 999+"},
-		{1000, false, "999+", "Later, 1000 threads", ", threads 1000"},
-		{123456, true, "999+", "Later, 123456+ threads", ", threads 123456+"},
+		{0, false, false, "", "Later", ""},
+		{0, true, false, "0+", "Later, 0+ threads", ", threads 0+"},
+		{1, false, false, "1", "Later, 1 thread", ", threads 1"},
+		{34, false, false, "34", "Later, 34 threads", ", threads 34"},
+		{1, false, true, "1", "Later, 1 thread, unread", ", threads 1, unread"},
+		{34, false, true, "34", "Later, 34 threads, some unread", ", threads 34, some unread"},
+		{1, true, true, "1+", "Later, 1+ threads, some unread", ", threads 1+, some unread"},
+		{999, false, false, "999", "Later, 999 threads", ", threads 999"},
+		{999, true, false, "999+", "Later, 999+ threads", ", threads 999+"},
+		{1000, false, false, "999+", "Later, 1000 threads", ", threads 1000"},
+		{123456, true, false, "999+", "Later, 123456+ threads", ", threads 123456+"},
 	} {
-		p := Page{Phone: true, View: "inbox", Attention: true, LaterThreads: c.n, LaterMore: c.more}
+		p := Page{Phone: true, View: "inbox", Attention: true, LaterThreads: c.n, LaterMore: c.more, LaterUnread: c.unread}
 		got := render("phone-piles", p)
 		n := regexp.MustCompile(`<span id="later-n" aria-hidden="true">([^<]*)</span>`).FindStringSubmatch(got)
 		say := regexp.MustCompile(`<span id="later-say" class="sr-only">([^<]*)</span>`).FindStringSubmatch(got)
 		if n == nil || say == nil || n[1] != c.cap || say[1] != c.label {
 			t.Errorf("%d %v: the capsule %s", c.n, c.more, got)
 		}
-		ct := regexp.MustCompile(`<span class="ct" id="later-ct">(.*?)</span></a>`).FindStringSubmatch(render("phone-stations", p))
-		if ct == nil || text.ReplaceAllString(ct[1], "") != c.sheet {
+		if strings.Contains(got, `<a id="to-later" href="/later" data-unread>`) != c.unread {
+			t.Errorf("%d unread %v: the capsule %s", c.n, c.unread, got)
+		}
+		ct := regexp.MustCompile(`<span class="ct" id="later-ct"( data-unread)?>(.*?)</span></a>`).FindStringSubmatch(render("phone-stations", p))
+		if ct == nil || text.ReplaceAllString(ct[2], "") != c.sheet || (ct[1] != "") != c.unread {
 			t.Errorf("%d %v: the sheet's count %q", c.n, c.more, ct)
 		}
 	}

@@ -544,18 +544,22 @@
     return isFinite(dy) ? dy : NaN;
   }
 
-  // laterWords is what the phone says of Later's count c ({n, more}, from
+  // laterWords is what the phone says of Later's count c ({n, more, unread}, from
   // the status or the shell's snapshot; null for none), docs/inbox.md, 6
   // "The phone": the capsule's number (cap, 999+ past 999, N+ with more),
   // the views sheet's (full, uncapped) and the capsule's half's name
   // (label); cap and full are '' while Later holds nothing, more counting
-  // as something. Plain digits, as the tube's; base.html phone-piles and
+  // as something. unread, that some of it is unread, is the accent on
+  // both (data-unread), and tail what ends their names for it.
+  // Plain digits, as the tube's; base.html phone-piles and
   // phone-station render the same.
   var LATER_CAP = 999;
   function laterWords(c) {
-    if (!c || !(c.n > 0 || c.more)) return { cap: '', full: '', label: 'Later' };
-    var full = String(c.n) + (c.more ? '+' : '');
-    return { cap: c.n > LATER_CAP ? LATER_CAP + '+' : full, full: full, label: 'Later, ' + full + (c.n === 1 && !c.more ? ' thread' : ' threads') };
+    if (!c || !(c.n > 0 || c.more)) return { cap: '', full: '', label: 'Later', unread: false, tail: '' };
+    var full = String(c.n) + (c.more ? '+' : ''), one = c.n === 1 && !c.more, unread = c.n > 0 && c.unread === true;
+    var tail = unread ? (one ? ', unread' : ', some unread') : '';
+    return { cap: c.n > LATER_CAP ? LATER_CAP + '+' : full, full: full, unread: unread, tail: tail,
+      label: 'Later, ' + full + (one ? ' thread' : ' threads') + tail };
   }
 
   // ---- the pull (docs/phone-local.md "Pull (3c)") -------------------------

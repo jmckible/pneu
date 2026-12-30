@@ -251,8 +251,8 @@ function goodDoc() {
         authors: 'Unsorted', subject: 'Before sorting', total: 1, unread: false, flagged: false, attach: false, ts: 1796700000,
         attn: '', by: '', msg: '', why: null, sec: 'today', snip: '', usual: '' },
     ],
-    fold: [{ view: 'later', name: 'Later', authors: 'Dentist', count: '1,234', more: true, href: '/later' },
-      { view: 'noise', name: 'Noise', authors: '', count: '2', more: false, href: '/noise' }],
+    fold: [{ view: 'later', name: 'Later', authors: 'Dentist', count: '1,234', more: true, unread: false, href: '/later' },
+      { view: 'noise', name: 'Noise', authors: '', count: '2', more: false, unread: true, href: '/noise' }],
     more: false, unsorted: 0,
   };
 }
@@ -424,6 +424,8 @@ test('one bad field rejects the whole snapshot', () => {
     'a fold: a count cut wrong': fold((f) => { f.count = '12,34'; }),
     'a fold: a count a number': fold((f) => { f.count = 2; }),
     'a fold: more a string': fold((f) => { f.more = 'no'; }),
+    'a fold: no unread': fold((f) => { delete f.unread; }),
+    'a fold: unread a string': fold((f) => { f.unread = 'no'; }),
     'a fold: authors 301': fold((f) => { f.authors = 'a'.repeat(301); }),
     'a fold: an extra key': fold((f) => { f.key = '7'; }),
   };
@@ -731,6 +733,7 @@ const ATTRS = {
   hidden: (v) => v === '',
   'data-sections': (v) => v === '',
   'data-empty': (v) => v === '',
+  'data-unread': (v) => v === '',
   'data-leaving': (v) => v === '',
   'data-swipe': (v) => ['on', 'past', 'back', 'gone'].includes(v),
   'data-act': (v) => ['archive', 'trash'].includes(v),
@@ -6183,6 +6186,36 @@ test('Later\'s count comes and goes with the rows: Erase, a retire, a failed ref
   L.touch('touchend', 0);
   await advance(st, 100);
   assert.equal(L.later(), '34 | Later, 34 threads | , threads 34');
+});
+
+test('Later is in the accent, and named so, only while the snapshot says it holds something unread', async () => {
+  const lit = (L) => {
+    const [cap, ct] = ['to-later', 'later-ct'].map((id) => L.byId[id].hasAttribute('data-unread'));
+    assert.equal(ct, cap, 'the sheet says as the capsule does');
+    assert.equal(L.byId['later-ct'].textContent.endsWith(', some unread'), cap);
+    return [cap, L.byId['later-n'].textContent, L.byId['later-say'].textContent];
+  };
+  const some = laterOf((f) => { f.count = '34'; f.more = false; f.unread = true; });
+  const none = laterOf((f) => { f.count = '34'; f.more = false; });
+  // A stored copy with something unread, and a newer snapshot with none.
+  let st = withCopy(some, NOW - 3600000, { snap: none });
+  let L = launch(st);
+  assert.deepEqual(lit(L), [false, '', 'Later']);
+  await flush();
+  assert.deepEqual(lit(L), [true, '34', 'Later, 34 threads, some unread']);
+  L.frame();
+  await flush();
+  assert.deepEqual(lit(L), [false, '34', 'Later, 34 threads']);
+  // Erase takes it with the count.
+  L = await launched(withCopy(some, NOW - 3600000, { snap: some }));
+  assert.equal(lit(L)[0], true);
+  L.click('erase');
+  L.click('erase-yes');
+  await flush();
+  assert.deepEqual(lit(L), [false, '', 'Later']);
+  // Noise's unread is never Later's.
+  L = await launched(phone({ snap: laterOf((f, d) => { d.fold = [{ ...d.fold[1], more: true }]; }), clock: NOW }));
+  assert.deepEqual(lit(L), [false, '0+', 'Later, 0+ threads']);
 });
 
 test('a mark made here leaves Later\'s count as the snapshot said it until the next one is adopted', async () => {

@@ -280,7 +280,7 @@ func comparePage(t *testing.T, s *Server, page string, doc snapshotDoc) {
 			break
 		}
 		var items []pageItem
-		more := false
+		more, unread := false, false
 		listPages(t, s, "/"+l.view, func(_, body string) {
 			rs, _ := pageRows(body)
 			items = append(items, rs...)
@@ -289,13 +289,16 @@ func comparePage(t *testing.T, s *Server, page string, doc snapshotDoc) {
 		if len(items) == 0 {
 			continue
 		}
+		for _, it := range items {
+			unread = unread || slices.Contains(strings.Fields(it.class), "unread")
+		}
 		var names []string
 		for _, it := range items[:min(3, len(items))] {
 			if n, _, _ := strings.Cut(it.allAuthors, ", "); n != "" && !slices.Contains(names, n) {
 				names = append(names, n)
 			}
 		}
-		want = append(want, snapFold{View: l.view, Name: l.name, Href: "/" + l.view, Authors: strings.Join(names, ", "), Count: commas(len(items)), More: more})
+		want = append(want, snapFold{View: l.view, Name: l.name, Href: "/" + l.view, Authors: strings.Join(names, ", "), Count: commas(len(items)), More: more, Unread: unread})
 	}
 	if !slices.Equal(doc.Fold, want) {
 		t.Errorf("the snapshot's fold %+v, the lists %+v", doc.Fold, want)
@@ -306,8 +309,8 @@ func comparePage(t *testing.T, s *Server, page string, doc snapshotDoc) {
 	case !doc.Sections && st.LaterThreads != nil:
 		t.Errorf("no sections, but the status counts later: %v", *st.LaterThreads)
 	case doc.Sections && len(want) > 0 && want[0].View == "later":
-		if st.LaterThreads == nil || commas(*st.LaterThreads) != want[0].Count || st.LaterMore != want[0].More {
-			t.Errorf("Later holds %s, the status %v", want[0].Count, st.LaterThreads)
+		if st.LaterThreads == nil || commas(*st.LaterThreads) != want[0].Count || st.LaterMore != want[0].More || st.LaterUnread != want[0].Unread {
+			t.Errorf("Later holds %s, unread %v, the status %v, %v", want[0].Count, want[0].Unread, st.LaterThreads, st.LaterUnread)
 		}
 	case doc.Sections && (st.LaterThreads == nil || *st.LaterThreads != 0):
 		t.Errorf("Later holds nothing, the status %v", st.LaterThreads)

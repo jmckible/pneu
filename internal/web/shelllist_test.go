@@ -209,7 +209,7 @@ func TestShellTextOnly(t *testing.T) {
 	// shell.js's own attributes, each on its own element or the root,
 	// none of them a URL.
 	names := []string{"data-admitted", "data-copy", "data-sync", "data-checkin", "data-loading", "data-scrolled", "data-leaving", "hidden", "data-sections", "data-empty",
-		"data-mark", "data-pull", "data-browser"}
+		"data-mark", "data-pull", "data-browser", "data-unread"}
 	call := regexp.MustCompile(`([A-Za-z_.]+)\.setAttribute\((.*)\);`)
 	propWrite := regexp.MustCompile(`\.(href|src|action|formAction|srcdoc|ping|target|title|id|className|cssText|style)\s*(=[^=]|\+=)`)
 	for _, name := range []string{"shell.js", "shell-list.js", "shell-act.js"} {
@@ -309,7 +309,7 @@ func TestShellTextOnly(t *testing.T) {
 	// Nothing draws the fold (docs/inbox.md, 6): its authors are only
 	// validated, and of Later's entry the controls read the count and more.
 	if strings.Count(src, "f.authors") != 1 || strings.Count(src, "f.href") != 1 || strings.Contains(src, "data-fold") ||
-		!strings.Contains(src, "return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more } : { n: 0, more: doc.fold.some(function (x) { return x.more; }) };") {
+		!strings.Contains(src, "return f ? { n: Number(f.count.replace(/,/g, '')), more: f.more, unread: f.unread } : { n: 0, more: doc.fold.some(function (x) { return x.more; }), unread: false };") {
 		t.Error("shell-list.js draws from the fold")
 	}
 	// A class is a literal, or a literal and the words of a row's flags.

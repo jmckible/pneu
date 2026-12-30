@@ -233,13 +233,16 @@ func (s *Server) fly(a notmuch.Account, kind scanKind, f *flight) {
 // and cut is then the date of the oldest thread kept (0 for an undated
 // one, so only over says the inbox was cut): older mail isn't sorted, and
 // none of the three lists shows it. later is how many of threads are at
-// later: the status's laterThreads.
+// later: the status's laterThreads. laterUnread: one of them is unread,
+// as its row in Later is drawn.
 type inboxSnap struct {
 	threads []notmuch.ThreadSummary
 	levels  []attention.Level
 	over    bool
 	cut     int64
 	later   int
+
+	laterUnread bool
 }
 
 func (s *Server) readInbox(ctx context.Context, a notmuch.Account, snap attention.Snapshot) (*inboxSnap, error) {
@@ -276,9 +279,10 @@ scan:
 			break
 		}
 	}
-	for _, l := range out.levels {
+	for i, l := range out.levels {
 		if l == attention.Later {
 			out.later++
+			out.laterUnread = out.laterUnread || slices.Contains(out.threads[i].Tags, "unread")
 		}
 	}
 	return out, nil
@@ -333,12 +337,13 @@ func section(l attention.Level) int {
 // (snapshot.go; no page draws it since docs/inbox.md, 6): the list, the
 // first authors of its newest threads, and how many threads it holds
 // (Count, "1,234"; More, some inbox was over snapBound, so the list holds
-// what was sorted and there may be more).
+// what was sorted and there may be more; Unread, one of them is unread).
 type foldRow struct {
 	View, Name, Href string
 	Authors          string
 	Count            string
 	More             bool
+	Unread           bool
 }
 
 // foldAuthors is how many of a folded list's newest threads name their
@@ -355,7 +360,7 @@ func (s *Server) fold(snaps map[string]*inboxSnap, selves map[string]self) []fol
 		level      attention.Level
 		view, name string
 	}{{attention.Later, "later", "Later"}, {attention.Never, "noise", "Noise"}} {
-		n, more := 0, false
+		n, more, unread := 0, false, false
 		var newest []notmuch.ThreadSummary
 		for _, a := range s.Accounts {
 			in := snaps[a.Name]
@@ -363,9 +368,10 @@ func (s *Server) fold(snaps map[string]*inboxSnap, selves map[string]self) []fol
 				continue
 			}
 			more = more || in.over
-			for _, l := range in.levels {
+			for i, l := range in.levels {
 				if l == f.level {
 					n++
+					unread = unread || slices.Contains(in.threads[i].Tags, "unread")
 				}
 			}
 			ts, _ := in.pick([]attention.Level{f.level}, foldAuthors)
@@ -383,7 +389,7 @@ func (s *Server) fold(snaps map[string]*inboxSnap, selves map[string]self) []fol
 				names = append(names, all[0])
 			}
 		}
-		out = append(out, foldRow{View: f.view, Name: f.name, Href: "/" + f.view, Authors: strings.Join(names, ", "), Count: commas(n), More: more})
+		out = append(out, foldRow{View: f.view, Name: f.name, Href: "/" + f.view, Authors: strings.Join(names, ", "), Count: commas(n), More: more, Unread: unread})
 	}
 	return out
 }

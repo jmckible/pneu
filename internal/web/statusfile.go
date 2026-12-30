@@ -73,10 +73,12 @@ type StatusDoc struct {
 	// present whenever some account is sorted and every sorted account's
 	// inbox snapshot was read in time (laterGrace); LaterMore, only beside
 	// it and only true, says a sorted inbox was past snapBound.
-	// Independent of Attention: neither holds the other back. The bar
-	// ignores both.
+	// Independent of Attention: neither holds the other back. LaterUnread,
+	// only beside it and only true, says one of those threads is unread:
+	// the phone's accent on Later. The bar ignores all three.
 	LaterThreads *int `json:"laterThreads,omitempty"`
 	LaterMore    bool `json:"laterMore,omitempty"`
+	LaterUnread  bool `json:"laterUnread,omitempty"`
 }
 
 // StatusAccount is one account in StatusDoc.
@@ -333,17 +335,17 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 	}
 	if len(tallies) > 0 {
 		grace, cancel := context.WithTimeout(context.Background(), laterGrace)
-		later, more, ok := 0, false, true
+		later, more, unread, ok := 0, false, false, true
 		for _, t := range tallies {
 			if !t.wait(grace.Done()) {
 				ok = false // the rest are waited for still, so each that misses is marked
 				continue
 			}
-			later, more = later+t.n, more || t.more
+			later, more, unread = later+t.n, more || t.more, unread || t.unread
 		}
 		cancel()
 		if ok {
-			doc.LaterThreads, doc.LaterMore = &later, more
+			doc.LaterThreads, doc.LaterMore, doc.LaterUnread = &later, more, unread
 		}
 	}
 	slices.SortStableFunc(threads, func(a, b notmuch.ThreadSummary) int { return cmp.Compare(b.Timestamp, a.Timestamp) })
@@ -360,14 +362,15 @@ func (s *Server) statusSnapshot(running bool) StatusDoc {
 }
 
 // laterTally is one sorted account's Later count on its way: its threads
-// at later and whether its inbox was past snapBound, the inbox snapshot's
-// own (inboxSnap.later), so it costs a scan only when the lists' next read
+// at later, whether one is unread and whether its inbox was past
+// snapBound, the inbox snapshot's own (inboxSnap.later), so it costs a scan only when the lists' next read
 // would. ok only for one moment's snapshot. done closes once the scan has
 // answered, or its statusReadTimeout has passed.
 type laterTally struct {
 	done     chan struct{}
 	n        int
 	more, ok bool
+	unread   bool
 	// missed: the rewrite stopped waiting. A count that lands after asks
 	// for another, so it comes back without waiting for the heartbeat.
 	missed atomic.Bool
@@ -384,7 +387,7 @@ func (s *Server) tallyLater(a notmuch.Account) *laterTally {
 			log.Printf("status file: %v", err)
 		case stable:
 			in := v.(*inboxSnap)
-			t.n, t.more, t.ok = in.later, in.over, true
+			t.n, t.more, t.unread, t.ok = in.later, in.over, in.laterUnread, true
 		}
 		close(t.done)
 		if t.ok && t.missed.Load() {

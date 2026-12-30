@@ -770,6 +770,17 @@ test('laterWords: the capsule caps at 999+, the sheet never does, more is a +, a
   assert.deepEqual(w(999, true), ['999+', '999+', 'Later, 999+ threads']);
   assert.deepEqual(w(1000, false), ['999+', '1000', 'Later, 1000 threads']);
   assert.deepEqual(w(123456, true), ['999+', '123456+', 'Later, 123456+ threads']);
+  // Something unread is the accent and the name's end; only over a count,
+  // and only the server's true.
+  const u = (n, more, unread) => { const x = T.laterWords({ n, more, unread }); return [x.cap, x.label, x.unread]; };
+  assert.deepEqual(u(1, false, true), ['1', 'Later, 1 thread, unread', true]);
+  assert.deepEqual(u(1, true, true), ['1+', 'Later, 1+ threads, some unread', true]);
+  assert.deepEqual(u(34, false, true), ['34', 'Later, 34 threads, some unread', true]);
+  assert.deepEqual(u(34, false, false), ['34', 'Later, 34 threads', false]);
+  assert.deepEqual(u(34, false, 'yes'), ['34', 'Later, 34 threads', false]);
+  assert.deepEqual(u(0, true, true), ['0+', 'Later, 0+ threads', false]);
+  assert.deepEqual(u(0, false, true), ['', 'Later', false]);
+  assert.equal(T.laterWords(null).unread, false);
 });
 
 test('a return puts the top edge in another ground at once and gives the page\'s back after NUDGE_MS, a whole one after the last return', () => {
