@@ -761,15 +761,31 @@ const stagesJS = `(() => {
 // stage on the way with its time since then.
 func (p *shellPhone) stages(what string, from time.Time) {
 	p.t.Helper()
-	v := p.until(what+": the page at /", stagesJS, takeover, func(v string) bool { return v != `""` })
-	var text string
-	var notes [][2]any
-	if json.Unmarshal([]byte(v), &text) != nil || json.Unmarshal([]byte(text), &notes) != nil {
-		p.t.Fatalf("%s: the stages: %s", what, v)
+	said := func(text string) bool {
+		var notes [][2]any
+		if json.Unmarshal([]byte(text), &notes) != nil {
+			return false
+		}
+		for _, n := range notes {
+			at, _ := n[1].(float64)
+			p.t.Logf("%s: %6.2fs %v", what, (at-float64(from.UnixMilli()))/1000, n[0])
+		}
+		return true
 	}
-	for _, n := range notes {
-		at, _ := n[1].(float64)
-		p.t.Logf("%s: %6.2fs %v", what, (at-float64(from.UnixMilli()))/1000, n[0])
+	// A page that never came to / says how far it got: the stages are the
+	// only word of which side kept it, the shell or the engine's handoff.
+	arrived := false
+	defer func() {
+		var text string
+		if !arrived && p.eval(`sessionStorage.getItem('test-stages') || '[]'`, &text) == nil {
+			said(text)
+		}
+	}()
+	v := p.until(what+": the page at /", stagesJS, takeover, func(v string) bool { return v != `""` })
+	arrived = true
+	var text string
+	if json.Unmarshal([]byte(v), &text) != nil || !said(text) {
+		p.t.Fatalf("%s: the stages: %s", what, v)
 	}
 	p.value(`sessionStorage.removeItem('test-stages')`)
 }
