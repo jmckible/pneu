@@ -628,10 +628,24 @@ be right for both. The row says which.
   so clearing one notice after another stays Trash. The Codex review
   found both: a pending Star and an Undo could each trash a starred
   thread.
-- **The other one** is the held row's sheet, as before. Two directions
-  with two fixed meanings would need no guess, and were turned down: a
-  choice at every row, where he asked for one easy default per mail, and
-  a swipe right begins where iOS's back does.
+- **The other one** of Archive and Trash is the held row's sheet, as
+  before. Two directions with two fixed meanings would need no guess, and
+  were turned down: a choice at every row, where he asked for one easy default per mail, and
+  a swipe right begins where iOS's back does. (Right is Spam on Noise
+  since 2026-12-31, below: a third act, not this choice.)
+- **Right is Spam, on Noise.** The owner's ruling, 2026-12-31: he
+  clears Noise by the swipe left and often wants its mail marked as spam
+  too. Spam is the sheet's own, `+spam -inbox -trash`, and never Trash as
+  well: lieer allows only one of the three, and Gmail deletes both after
+  30 days. Left stays the one easy default; right is an extra and asks for
+  no choice. Only on Noise (touch.js `swipesRight`), where a slip costs
+  least: elsewhere it could mark a person as spam. It takes the row at 40%
+  of its width and never by a flick, since a wrong Spam teaches Gmail
+  about the sender and an Undo may not unteach it. The ground is ink
+  (`--fg`), so it is never taken for Trash's red. Which way a swipe goes
+  is decided as it begins. A press within 24px of the edge is still never
+  a swipe, which is what keeps it from iOS's back; whether that is enough
+  is the iPhone's to say, and if not, this goes.
 - **The word's way.** The server says it as one of `usualOf`'s fixed
   words: `data-usual` on the phone's Inbox rows (Later's and Noise's had
   it for the sweep; the desk's Inbox is the bytes it was), and `usual` on

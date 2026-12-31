@@ -4776,10 +4776,10 @@
   // its sheet, and one swiped left is that sheet's Archive, or its Trash
   // where the row's mail usually gets that (touch.swipeAct of the server's
   // data-usual, which only Inbox's, Later's and Noise's rows carry), on a
-  // list whose sheets offer Archive, by rowAct with what the row held as
-  // the finger took it. A list the act takes no row from (All) has it back
-  // where it was. None
-  // begins beside a thread, during a sweep, under a dialog or on a page
+  // list whose sheets offer Archive; on Noise one swiped right is its Spam
+  // (touch.swipesRight), whatever its star or its word. Each is by rowAct
+  // with what the row held as the finger took it. A list the act takes no
+  // row from (All) has it back where it was. None begins beside a thread, during a sweep, under a dialog or on a page
   // pulled down. #panes outlives every list drawn in it.
   function startSwipe() {
     var s = touch.swiping(panes, 'main.list li.row', rowSheet, {
@@ -4792,6 +4792,7 @@
         if (stirring[rowId(li.dataset.account, li.dataset.thread)]) return 'archive';
         return touch.swipeAct(li.dataset.usual, li.classList.contains('flagged'), L.root.dataset.view);
       },
+      right: function () { return touch.swipesRight(L.root.dataset.view); },
       take: function (held, li, act) {
         rowAct(act, held);
         // A refresh the finger held off is due, once the swipe has let go.

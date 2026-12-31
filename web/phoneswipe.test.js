@@ -41,7 +41,7 @@ function page({ view = 'inbox', still = false, refuse = false } = {}) {
   const drop = (to) => (t, f) => { to[t] = (to[t] || []).filter((x) => x !== f); };
   const P = { now: 1e6, acted: [], released: [], dialog: false, pulled: false, opened: [], held: [], said: [],
     vars: { split: false, maxed: false, sweeping: false } };
-  const icons = ['archive', 'trash'].map((n) => { const i = element('ico'); i.setAttribute('data-ico', n); return i; });
+  const icons = ['archive', 'trash', 'spam'].map((n) => { const i = element('ico'); i.setAttribute('data-ico', n); return i; });
   const document = { hidden: false, documentElement: { hasAttribute: (n) => n === 'data-shell' }, addEventListener: listen(docOn), removeEventListener: drop(docOn),
     getElementById: (n) => (n === 'icons' ? { content: { children: icons } } : null), createElement: () => element(), querySelector: (q) => (q === 'dialog[open]' && P.dialog ? {} : null) };
   const clock = { Date: { now: () => P.now }, setTimeout: (f, ms) => { timers.set(++id, { f, at: P.now + ms }); return id; }, clearTimeout: (t) => timers.delete(t) };
@@ -72,9 +72,9 @@ function page({ view = 'inbox', still = false, refuse = false } = {}) {
   };
   P.L = L;
   P.rows = rows;
-  P.down = (n) => ptr('pointerdown', rows[n], 330);
-  P.move = (n, px) => { ptr('pointermove', rows[n], 330 - px); at += 200; }; // it rests there: no flick
-  P.lift = (n, px) => ptr('pointerup', rows[n], 330 - px);
+  P.down = (n, x = 330) => { P.from = x; ptr('pointerdown', rows[n], x); };
+  P.move = (n, px) => { ptr('pointermove', rows[n], P.from - px); at += 200; }; // it rests there: no flick
+  P.lift = (n, px) => ptr('pointerup', rows[n], P.from - px);
   P.swipe = (n, px) => { P.down(n); P.move(n, px); P.lift(n, px); };
   P.scroll = () => fire(on, 'scroll', {});
   P.hide = () => { document.hidden = true; fire(docOn, 'visibilitychange', {}); };
@@ -182,6 +182,72 @@ test('a row with a star, a read or an undo asked for and not yet answered is arc
   P.move(0, 100);
   assert.deepEqual(P.ground(0), [['trash', 'trash']]);
   P.lift(0, 100);
+  assert.deepEqual(P.acted, []);
+});
+
+// docs/phone-native.md "Right is Spam, on Noise". A px below zero is to the
+// right; the limit is 150 of the row's 375.
+test('on Noise a row swiped right past the limit is the sheet\'s Spam, whatever its word or its star', () => {
+  for (const set of [() => {}, (li) => { li.dataset.usual = 'trash'; }, (li) => { li.dataset.usual = 'trash'; li.setAttribute('class', 'row flagged'); }]) {
+    const P = page({ view: 'noise' });
+    set(P.rows[1]);
+    P.down(1, 60);
+    P.move(1, -149);
+    assert.deepEqual(P.row(1), ['on', 'translateX(149px)', 1]);
+    assert.deepEqual(P.ground(1), [['spam', 'spam']]);
+    P.move(1, -150);
+    assert.deepEqual(P.row(1), ['past', 'translateX(150px)', 1]);
+    P.lift(1, -150);
+    assert.deepEqual(P.row(1), ['gone', 'translateX(100%)', 1]);
+    assert.deepEqual(P.acted.map((a) => a[0]), ['spam']);
+    assert.deepEqual({ ...P.acted[0][1] }, { ...tri.tagArgs('spam', { account: 'personal', threadIds: 'm2 r2', msgids: 'm2' }, 'row', true) });
+    assert.equal(P.click(1), false, 'its own click opens nothing');
+    P.swipes.restore(P.rows[1]);
+    assert.equal(P.row(1), null);
+  }
+});
+
+test('a swipe right short of the limit, a flick, one turned back, and one from the left edge mark nothing', () => {
+  const flick = page({ view: 'noise' });
+  flick.down(0, 60);
+  flick.move(0, -20);
+  flick.lift(0, -149);
+  assert.deepEqual([flick.acted, flick.row(0)], [[], ['back', 'translateX(0)', 1]]);
+  // Which way is decided once: back past where it began it is no Trash.
+  const turned = page({ view: 'noise' });
+  turned.rows[0].dataset.usual = 'trash';
+  turned.down(0, 200);
+  turned.move(0, -40);
+  turned.move(0, 170);
+  assert.deepEqual([turned.row(0), turned.ground(0)], [['on', 'translateX(0px)', 1], [['spam', 'spam']]]);
+  turned.lift(0, 170);
+  assert.deepEqual(turned.acted, []);
+  const edge = page({ view: 'noise' });
+  edge.down(0, 24);
+  edge.move(0, -200);
+  assert.equal(edge.row(0), null);
+  edge.lift(0, -200);
+  assert.deepEqual(edge.acted, []);
+});
+
+test('no other list takes a swipe right', () => {
+  for (const view of ['inbox', 'later', 'starred', 'sent', 'all', 'search', 'spam', 'trash']) {
+    const P = page({ view });
+    P.down(0, 60);
+    P.move(0, -200);
+    assert.equal(P.row(0), null, view);
+    P.lift(0, -200);
+    assert.deepEqual(P.acted, [], view);
+  }
+});
+
+test('a finger on a row while no list is loaded is nothing', () => {
+  const P = page({ view: 'noise' });
+  P.L.root = null;
+  P.down(0, 60);
+  P.move(0, -200);
+  assert.equal(P.row(0), null);
+  P.lift(0, -200);
   assert.deepEqual(P.acted, []);
 });
 

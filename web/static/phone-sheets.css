@@ -565,7 +565,8 @@ body[data-phone] li.row .why.mine { color: var(--accent); }
 /* A swipe left (touch.js swiping): the row, opaque, goes left over a ground
    that says what letting go will do, Archive on the accent or Trash on
    red (data-act, what this mail usually gets), its icon filling where
-   letting go takes the row; then it goes back, or on. A touch on what is
+   letting go takes the row; then it goes back, or on. On Noise it goes
+   right too, over Spam on ink, its icon at the side bared. A touch on what is
    bared is the row's, never the ground's, which can go from under it. */
 body[data-phone] li.row[data-swipe] { isolation: isolate; overflow: hidden; }
 body[data-phone] li.row > .ground { position: absolute; z-index: -1; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 28px; color: var(--bg); background: var(--accent); pointer-events: none; }
@@ -574,6 +575,9 @@ body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground .ico 
 body[data-phone] li.row > .ground[data-act=trash] { background: var(--red); }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=archive] .ico path { fill: currentColor; }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=archive] .ico path:last-child { stroke: var(--accent); }
+body[data-phone] li.row > .ground[data-act=spam] { justify-content: flex-start; padding: 0 0 0 28px; background: var(--fg); }
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=spam] .ico path:first-child { fill: currentColor; }
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=spam] .ico path:nth-child(n+2) { stroke: var(--fg); }
 /* The can fills, and its two lines are cut out of it. */
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=trash] .ico path:nth-child(3) { fill: currentColor; }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=trash] .ico path:nth-child(n+4) { stroke: var(--red); }

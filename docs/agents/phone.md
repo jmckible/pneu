@@ -142,7 +142,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a star, a read or an undo asked for and not yet answered (`stirring`);
   in the shell, one a write or an undo was asked of since the rows drawn
   were adopted (`stirred`). A new write that can change a row's star
-  joins them.
+  joins them. A swipe right is Spam, on Noise alone (`swipesRight`), by
+  distance and never a flick, on ink; every other list, the shell's
+  included, takes none (docs/phone-native.md, the same section).
   The capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
   every list; its second half is Later on Inbox, only with attention on,
   and Inbox on every other view; its menu half is the views opener

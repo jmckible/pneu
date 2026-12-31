@@ -278,7 +278,7 @@ func TestShellTextOnly(t *testing.T) {
 		"swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');",
 		"swiped.face.style.transform = 'translateX(' + far + 'px)';",
 		"s.li.setAttribute('data-swipe', 'gone');",
-		"s.face.style.transform = 'translateX(-100%)';",
+		"s.face.style.transform = s.act === 'spam' ? 'translateX(100%)' : 'translateX(-100%)';",
 		"if (still) s.li.setAttribute('hidden', '');",
 		"s.li.setAttribute('data-swipe', 'back');",
 		"s.face.style.transform = 'translateX(0)';",
