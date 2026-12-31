@@ -207,8 +207,7 @@ test('the Views sheet\'s Inbox, the capsule\'s on Later and Noise and the bar\'s
   assert.ok(SRC.includes("  var toHome = touch ? document.getElementById('to-home') : null;\n  if (toHome) toHome.href = homeURL();\n"));
   assert.ok(SRC.includes("  var viewsEl = touch ? document.getElementById('views') : null;\n"));
   assert.ok(SRC.includes('    backEl.href = openedFrom() || storedView();\n'));
-  assert.ok(SRC.includes("        var to = view === 'inbox' ? homeURL() : '/' + view;\n"));
-  assert.equal(SRC.split('homeURL()').length, 6, 'a place that goes to the local inbox, or not, untested here');
+  assert.equal(SRC.split('homeURL()').length, 5, 'a place that goes to the local inbox, or not, untested here');
   assert.equal(SRC.split('SHELL_KEY').length, 2);
   assert.ok(SRC.includes('var url = L.root ? L.url : tri.paneView(history.state, storage(function (s) { return s.getItem(VIEW_KEY); }));\n'));
 });

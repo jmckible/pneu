@@ -4826,27 +4826,6 @@
     attnSet({ kind: 'list', el: row, account: data.account, thread: row.dataset.thread, ids: data.msgids, level: row.dataset.attn, by: row.dataset.attnBy }, level);
   }
 
-  // startLane is the floating controls' drag between Inbox, Later and Noise
-  // (touch.js laning): the way a tap on the view in the sheet goes. Only
-  // where the sheet has Later (attention is on), from one of the three.
-  function startLane(controls) {
-    var s = touch.laning(controls, {
-      at: function () {
-        if (split || maxed || document.hidden || !L.root || document.querySelector('dialog[open]')) return -1;
-        return document.querySelector('#views a[href="/later"]') ? touch.laneOf(L.root.dataset.view) : -1;
-      },
-      go: function (view) {
-        var to = view === 'inbox' ? homeURL() : '/' + view;
-        noteView(to);
-        location.assign(to);
-      },
-    });
-    function leave() { s.away(); s.cancel(); }
-    document.addEventListener('visibilitychange', function () { if (document.hidden) leave(); });
-    window.addEventListener('pagehide', leave);
-  }
-  if (touch && document.getElementById('controls')) startLane(document.getElementById('controls'));
-
   var barEl = touch ? document.getElementById('bar') : null;
   var stripEl = touch ? document.getElementById('strip') : null;
 

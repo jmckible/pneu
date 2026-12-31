@@ -146,11 +146,7 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   distance and never a flick: a sorted row of Inbox, the shell's too, to
   Later and of Later to Noise, by `POST /attention` on that thread alone,
   never a rule, on grey; on Noise Spam, on ink; every other list takes
-  none (docs/phone-native.md, the same section). A drag sideways on the
-  floating controls goes between Inbox, Later and Noise (touch.js
-  `laning`; docs/phone-native.md "The controls drag between lists"), by
-  the way a tap on that view goes and no other: `noteView` online,
-  `page.visit` in the shell.
+  none (docs/phone-native.md, the same section).
   The capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
   every list; its second half is Later on Inbox, only with attention on,
   and Inbox on every other view; its menu half is the views opener
@@ -508,8 +504,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   link, `/?page=1`, the online Inbox's second page) shows only while
   rows are drawn and the snapshot's `more` says Inbox holds more. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
   `document.write` in any of its own scripts, no URL set as a property, no style but a
-  swiped row's `transform`, the controls' strip's and a pulled mark's
-  `stroke-dashoffset` (in hundredths, unset at rest), all touch.js's, each by a pinned statement,
+  swiped row's `transform` and a pulled mark's `stroke-dashoffset` (in
+  hundredths, unset at rest), both touch.js's, each by a pinned statement,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
   list asks for no thread, body or part. Every way off the page (a row,

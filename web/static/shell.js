@@ -1551,10 +1551,9 @@
     els = { main: byId('list'), line: byId('launch'), note: byId('note'), rows: byId('rows'), more: byId('more'), views: byId('views'), erase: byId('erase'),
       ask: byId('ask'), yes: byId('erase-yes'), no: byId('erase-no'), toLater: byId('to-later'), laterN: byId('later-n'), laterSay: byId('later-say'), laterCt: byId('later-ct') };
     acts = actions.start({
-      els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), toCompose: byId('to-compose'), controls: byId('controls'),
+      els: { rows: els.rows, status: byId('status'), toViews: byId('to-views'), toFind: byId('to-find'), toCompose: byId('to-compose'),
         views: els.views, find: byId('find'), navMark: byId('nav-mark'), ink: byId('ink') },
       rows: function () { return items; },
-      sorted: function () { return !!drawn && !!drawn.sections; },
       stands: stillDrawn,
       state: function () {
         return { erased: eraseState !== null, going: going ? going.line : '', vouched: vouched, checking: checking(), unsettled: unsettled,

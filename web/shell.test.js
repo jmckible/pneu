@@ -710,7 +710,7 @@ test.afterEach(() => {
 // template holds. More in the inbox is the link under the rows; Erase and
 // its question are the views sheet's last row (ERASE_IDS), made with it.
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', more: 'a', status: 'div',
-  'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', controls: 'div', 'nav-mark': 'div', ink: 'g' };
+  'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', 'nav-mark': 'div', ink: 'g' };
 const ERASE_IDS = { erase: 'button', ask: 'div', 'erase-no': 'button', 'erase-yes': 'button' };
 const MORE = '/?page=1';
 // The views sheet's links in the tube's order, the first the one the page
@@ -970,9 +970,8 @@ function launch(st, opts = {}) {
       return false;
     }
     // is: the selectors touch.js and attn.js ask by: a tag, a class and
-    // one attribute, or a list of such.
+    // one attribute.
     is(sel) {
-      if (sel.includes(', ')) return sel.split(', ').some((s) => this.is(s));
       const m = /^([a-z]*)((?:\.[a-z-]+)*)(?:\[([a-z-]+)(?:="([^"]*)")?\])?$/.exec(sel);
       misuse(!!m, 'the selector ' + sel);
       const cls = (this.getAttribute('class') || '').split(' ');
@@ -1145,7 +1144,6 @@ function launch(st, opts = {}) {
   const toLater = byId['to-later'] = new El('a');
   toLater.top = true;
   toLater.attrs.set('href', '/later');
-  for (const id of ['to-views', 'to-later', 'to-find', 'to-compose']) byId.controls.appendChild(byId[id]);
   for (const [id, cls] of [['later-n', null], ['later-say', 'sr-only']]) {
     byId[id] = toLater.appendChild(new El('span'));
     if (cls) byId[id].attrs.set('class', cls);
@@ -1159,7 +1157,6 @@ function launch(st, opts = {}) {
   const line = byId.launch;
   L.line = line;
   L.byId = byId;
-  L.body = body;
   L.win = win;
   const doc = {
     readyState: opts.readyState || 'interactive',
@@ -5579,11 +5576,11 @@ test('the pick looks again at whether the row may act', () => {
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
   globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: { ...touchJS, pulling: () => ({ end() {}, far: () => 0, popped: () => false }),
-    swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, laning: () => ({ cancel() {}, away() {} }), armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
+    swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
-    A.start({ els: { rows: {}, controls: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), toCompose: dialog(), navMark: { children: [{}] }, ink: {} }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), toCompose: dialog(), navMark: { children: [{}] }, ink: {} }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
       ended() {}, ease() {}, checkIn() {} });
     for (const [s, there, want] of [
       [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],
@@ -7588,56 +7585,6 @@ test('a row swiped right past the limit goes to Later, this thread alone, with i
   K.up();
   await flush();
   assert.deepEqual(sent(K), []);
-});
-
-// The controls dragged sideways (docs/phone-native.md "The controls drag
-// between lists"). across is a finger on the control id, moved by dx slowly.
-const across = (L, id, dx, ms = 400) => {
-  const b = L.byId[id], ev = (t, x) => b.dispatch(t, { pointerId: 1, clientX: x, clientY: 700, button: 0, timeStamp: L.t });
-  L.t = (L.t || 0) + 1000;
-  ev('pointerdown', 200);
-  L.touch('touchstart', 1);
-  for (const part of [0.5, 1]) { L.t += ms; ev('pointermove', 200 + dx * part); }
-  return () => { L.t += 8; ev('pointerup', 200 + dx); L.touch('touchend', 0); return b.dispatch('click', { detail: 1 }); };
-};
-const laneOf = (L) => {
-  const d = L.body.children.find((e) => e.getAttribute('class') === 'lane');
-  return d ? [d.getAttribute('data-at'), d.children[0].styles.transform] : null;
-};
-
-test('the controls dragged left open Later from wherever they were taken, and short of it, the other way, or unsorted, they do nothing', async () => {
-  for (const id of ['controls', 'to-views', 'to-later', 'to-find', 'to-compose']) {
-    const st = acting();
-    const L = await launched(st);
-    // One that goes nowhere leaves the strip up to be read, then it goes.
-    const stays = async () => {
-      await advance(st, 800);
-      assert.deepEqual(laneOf(L), ['inbox', 'translateX(0px)'], id);
-      await advance(st, 100);
-      assert.deepEqual([laneOf(L), L.moves, open(L)], [null, [], []], id);
-    };
-    let lift = across(L, id, -40);
-    assert.deepEqual(laneOf(L), ['inbox', 'translateX(-36px)'], id);
-    lift();
-    await stays();
-    lift = across(L, id, 120);
-    assert.deepEqual(laneOf(L), ['inbox', 'translateX(36px)'], id);
-    lift();
-    await stays();
-    lift = across(L, id, -64);
-    assert.deepEqual(laneOf(L), ['later', 'translateX(-58px)'], id);
-    lift();
-    await advance(st, 200);
-    assert.deepEqual([L.moves, open(L)], [['assign /later'], []], id);
-    assert.equal(handoff(st).view, '/later');
-  }
-  const st = acting({ snap: goodText((d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; r.attn = ''; r.by = ''; r.msg = ''; r.why = null; r.usual = ''; }); }) });
-  const L = await launched(st);
-  const lift = across(L, 'to-find', -90);
-  assert.equal(laneOf(L), null);
-  lift();
-  await flush();
-  assert.deepEqual(L.moves, []);
 });
 
 test('a swipe archives a row with no usual, one whose usual is Archive, and a starred one whatever the snapshot said', async () => {

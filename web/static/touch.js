@@ -14,8 +14,7 @@
 // same press, which is a tap, a hold, a swipe or nothing, decided once.
 // What it does is the row's usual, Archive or Trash (swipeAct). Noise's
 // rows take one right as well, on the lists of inbox mail: one step
-// further out (swipeRight). And the floating controls dragged sideways go
-// to the list beside this one (laning).
+// further out (swipeRight).
 // swiping draws it, for the online pages and the local inbox both.
 //
 // The lists' one way to sync is a pull (Pull, pulling), the online pages'
@@ -61,20 +60,15 @@
   var BACK_MS = 200;
 
   // swipes: left on any row that may be swiped, right only with right.
-  function swipes(dx, dy, right, across) { return (dx < 0 || !!right && dx > 0) && Math.abs(dx) >= (across || ACROSS) * Math.abs(dy); }
+  function swipes(dx, dy, right) { return (dx < 0 || !!right && dx > 0) && Math.abs(dx) >= ACROSS * Math.abs(dy); }
   // letsGo: a row of width, far to the left (px, negative) with the finger
   // at speed, is taken when it is let go. One to the right (far positive)
   // is taken by the distance alone, never by a flick: on Noise its act is
   // Spam, which teaches Gmail about the sender, and an Undo may not unteach
-  // it. With flick, px of its own for one (the controls, laning), both ways
-  // are the same.
-  function letsGo(far, width, speed, flick) {
-    if (far > 0) {
-      if (!flick) return far >= LET_PART * width;
-      far = -far;
-      speed = -speed;
-    }
-    return -far >= LET_PART * width || -far > (flick || FLICK_PX) && -speed >= FLICK_SPEED;
+  // it.
+  function letsGo(far, width, speed) {
+    if (far > 0) return far >= LET_PART * width;
+    return -far >= LET_PART * width || -far > FLICK_PX && -speed >= FLICK_SPEED;
   }
 
   // Press is one finger on a row, from down to its end: the hold fires
@@ -106,8 +100,6 @@
     this.way = -1;
     this.width = 0;   // the row's, 0 when this press can't swipe
     this.right = false;
-    this.flick = 0;     // px of a flick that takes it either way, 0 for the rows' rule
-    this.across = 0;    // how flat a swipe must begin, 0 for ACROSS
     this.trail = [];  // where the swipe was lately: [{x, at}]
     this.id = null;
     this.x = 0;
@@ -119,17 +111,15 @@
   }
 
   // down starts a press; a second finger while one is down ends both.
-  // room is {page, row, right, flick, across}, the widths of the page and of
-  // a row that may be swiped (0: not this one), where rows are, whether it
-  // may go right too, and its own FLICK_PX and ACROSS; row is what it is on.
+  // room is {page, row, right}, the widths of the page and of a row that
+  // may be swiped (0: not this one), where rows are, and whether it may go
+  // right too; row is what it is on.
   Press.prototype.down = function (id, x, y, room, row) {
     if (this.on) { this.end(); return false; }
     this.on = true;
     this.fired = false;
     this.width = 0;
     this.right = !!room && !!room.right;
-    this.flick = room && room.flick || 0;
-    this.across = room && room.across || 0;
     this.apart = !!room;
     if (room) {
       this.forget(id); // its click from here on is this press's
@@ -150,7 +140,7 @@
     var dx = x - this.x, dy = y - this.y;
     if (!this.swiping) {
       if (dx * dx + dy * dy <= SLOP_PX * SLOP_PX) return false;
-      if (!(this.width > 0) || !swipes(dx, dy, this.right, this.across)) {
+      if (!(this.width > 0) || !swipes(dx, dy, this.right)) {
         this.end();
         return true;
       }
@@ -172,10 +162,7 @@
   // FLICK_MS. The trail begins with where it was last seen before them: it
   // rested there, since a finger at rest sends nothing. And a finger on its
   // way back is no faster than it has gone since that rest.
-  Press.prototype.speed = function () {
-    if (this.way < 0) return speedOf(this.trail);
-    return -speedOf(this.trail.map(function (p) { return { x: -p.x, at: p.at }; }));
-  };
+  Press.prototype.speed = function () { return speedOf(this.trail); };
 
   // speedOf is a trail's ([{x, at}], oldest first) speed at its end.
   function speedOf(t) {
@@ -186,7 +173,7 @@
   }
 
   // past: let go of here, with the finger still, the row is taken.
-  Press.prototype.past = function () { return this.swiping && letsGo(this.far, this.width, 0, this.flick); };
+  Press.prototype.past = function () { return this.swiping && letsGo(this.far, this.width, 0); };
 
   // due is the hold's timer: it reports, once, that the hold fires,
   // if the press is still on.
@@ -210,7 +197,7 @@
     var how = this.fired ? 'hold' : 'tap';
     if (this.swiping) {
       this.track(x, at);
-      how = letsGo(this.far, this.width, this.speed(), this.flick) ? 'swipe' : 'back';
+      how = letsGo(this.far, this.width, this.speed()) ? 'swipe' : 'back';
     }
     this.end();
     if (this.apart) this.lift(id, t, how !== 'tap', row);
@@ -451,14 +438,6 @@
     if (view === 'noise') return tri.skip('spam', view, true) ? '' : 'spam';
     if (!attn) return '';
     return view === 'inbox' ? 'later' : view === 'later' ? 'noise' : '';
-  }
-
-  // LANE is the lists the floating controls' drag goes along, in the views'
-  // order: each its view and its name.
-  var LANE = [['inbox', 'Inbox'], ['later', 'Later'], ['noise', 'Noise']];
-  function laneOf(view) {
-    for (var i = 0; i < LANE.length; i++) if (LANE[i][0] === view) return i;
-    return -1;
   }
 
   // replyItems is the thread's Reply sheet: Reply, then Reply All, each
@@ -727,7 +706,7 @@
 
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
-    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, swipeRight: swipeRight, MOVES: MOVES, LANE: LANE, laneOf: laneOf, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
+    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, swipeRight: swipeRight, MOVES: MOVES, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType, viewNote: viewNote, viewOf: viewOf, HEADS: HEADS, noteFrom: noteFrom, cameFrom: cameFrom,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords, clearBadge: clearBadge,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
@@ -1018,8 +997,7 @@
   }
 
   // hold makes every sel inside box a press-and-hold target: onHold(el)
-  // when a still finger has held it for HOLD_MS (null for none: a long
-  // press is then a tap). The element gets
+  // when a still finger has held it for HOLD_MS. The element gets
   // .pressing while the finger is down (the row's feedback), and the
   // click its lift may produce is swallowed. The browser's own long
   // press (a context menu, selection) is the CSS's to suppress
@@ -1105,7 +1083,7 @@
       target = t;
       t.classList.add('pressing');
       watch(true);
-      if (onHold) timer = setTimeout(function () {
+      timer = setTimeout(function () {
         var held = target;
         if (!held || !p.due()) return;
         held.classList.remove('pressing');
@@ -1232,71 +1210,6 @@
         lay(s);
         li.removeAttribute('hidden');
       },
-    };
-  }
-
-  // laning is a drag sideways along the floating controls (bar), which goes
-  // to the list beside this one (docs/phone-native.md "The controls drag
-  // between lists"): the rows have the sideways of the page. Over the
-  // controls a strip of LANE's names goes with the finger under one place,
-  // as the iPhone camera's modes do, the name letting go would open lit;
-  // then it goes back, or on. o.at() is the list this is, by its place in
-  // LANE, -1 when there is none to leave now; o.began(), a drag has begun;
-  // o.go(view), a lift took it. A press that doesn't drag is the control's
-  // own tap. A drag with no list that way gives a third as much and
-  // goes back, and one that goes back leaves the strip up for LANE_MS: what
-  // it was, and which way there is a list, can be read.
-  // It is easier than a row's: a wrong list costs a drag back, and nothing
-  // else on the controls is a motion. Anything but mostly up or down begins
-  // it (LANE_ACROSS), and 48px takes it (LET_PART of LANE_ROOM), or a flick
-  // past LANE_FLICK. LANE_CELL is a name's width, phone-sheets.css's; the
-  // strip goes LANE_GAIN of the finger, half a name where it takes.
-  var LANE_CELL = 88, LANE_ROOM = 120, LANE_FLICK = 24, LANE_ACROSS = 0.6, LANE_GAIN = 0.9, LANE_MS = 900;
-  function laning(bar, o) {
-    var lane = null;
-    function place(far) { lane.strip.style.transform = 'translateX(' + (far - lane.from * LANE_CELL) + 'px)'; }
-    function home() {
-      if (!lane) return;
-      clearTimeout(lane.timer);
-      lane.box.remove();
-      lane = null;
-    }
-    var press = hold(bar, 'a, button, div', null, {
-      room: function () { return { page: window.innerWidth, row: o.at() < 0 ? 0 : LANE_ROOM, right: true, flick: LANE_FLICK, across: LANE_ACROSS }; },
-      start: function (_, way) {
-        var from = o.at(), to = LANE[from - way] ? from - way : from;
-        if (from < 0) return false;
-        home();
-        if (o.began) o.began();
-        var box = el('div', 'lane'), strip = el('div', 'strip');
-        box.setAttribute('aria-hidden', 'true');
-        LANE.forEach(function (l) { strip.appendChild(el('span', 'stop', l[1])); });
-        box.appendChild(strip);
-        lane = { box: box, strip: strip, from: from, to: to, timer: 0 };
-        box.setAttribute('data-at', LANE[from][0]);
-        place(0);
-        document.body.appendChild(box);
-        return true;
-      },
-      move: function (far, past) {
-        lane.box.setAttribute('data-at', LANE[past ? lane.to : lane.from][0]);
-        var by = Math.round(far * (lane.to === lane.from ? LANE_GAIN / 3 : LANE_GAIN));
-        place(Math.max(-LANE_CELL, Math.min(LANE_CELL, by)));
-      },
-      end: function (took) {
-        var l = lane, go = took && l.to !== l.from, still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        l.box.setAttribute('data-at', LANE[go ? l.to : l.from][0]);
-        l.box.setAttribute('data-rest', '');
-        place(go ? (l.from - l.to) * LANE_CELL : 0);
-        if (go && still) home();
-        else l.timer = setTimeout(home, go ? BACK_MS : LANE_MS);
-        if (go) o.go(LANE[l.to][0]);
-      },
-    });
-    return {
-      // cancel ends a press or a drag as nothing.
-      cancel: function () { press.cancel(); home(); },
-      away: press.away,
     };
   }
 
@@ -1554,7 +1467,6 @@
   T.setIcon = setIcon;
   T.hold = hold;
   T.swiping = swiping;
-  T.laning = laning;
   T.pulling = pulling;
   T.traced = traced;
   T.armed = armed;

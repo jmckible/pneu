@@ -101,8 +101,7 @@ var pneuAct = (function () {
   // views, find;
   // and navMark and ink, the marks a pull draws: the navigation row's,
   // and the empty list's};
-  // controls, what holds the floating ones; sorted(), Later and Noise are
-  // among the views; rows() the drawn [{li, row}]; stands(row), the row still drawn with
+  // rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
   // ended(), each write once, and telling(), its outcome is about to be
@@ -562,15 +561,6 @@ var pneuAct = (function () {
       if (q) page.visit('/search?q=' + encodeURIComponent(q), 'Search needs a connection.');
     });
 
-    // The controls dragged sideways go to Later, the one list beside this
-    // (touch.js laning), by the way its tap goes, while the snapshot says
-    // there is one.
-    var lane = touch.laning(page.els.controls, {
-      at: function () { return inSight() && page.sorted() && !swipes.on() && !covered() ? touch.laneOf('inbox') : -1; },
-      began: unpull,
-      go: function (view) { page.visit('/' + view, 'This list needs a connection.'); },
-    });
-
     // asking: a Sync tapped is on its way. over names the accounts whose
     // sync ended meanwhile, before its answer. left are the accounts it
     // queued whose end hasn't come, each {name, till}: past its own till,
@@ -879,8 +869,6 @@ var pneuAct = (function () {
       away: function () {
         swipes.away();
         swipes.cancel();
-        lane.away();
-        lane.cancel();
         unpull();
         dropTide();
         page.said();
@@ -909,7 +897,6 @@ var pneuAct = (function () {
       erased: function () {
         muted = true;
         swipes.cancel();
-        lane.cancel();
         unpull();
         if (sheet) sheet.open.close();
         attn.cancel();

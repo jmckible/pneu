@@ -420,7 +420,7 @@ turns navigation transitions off under Reduce Motion.
   200ms, nothing moving. The views are peers reached from one sheet, so
   none is pushed over another; a slide is depth, and a sideways one
   would promise a swipe between views that a row's swipe already owns.
-  (The views' drag, since 2026-12-31, is the controls': below.)
+  (Dragging the controls between them was tried: below.)
   The fade waits while the root has `data-loading` (the shell's, set in
   its head and taken off once its store has answered, or a second is
   up): both pictures are paused, the old one whole and the new one not
@@ -671,38 +671,16 @@ be right for both. The row says which.
 - **VoiceOver** hears no difference: the row's Actions button opens the
   same sheet.
 
-### The controls drag between lists
+### Dragging the controls, tried
 
-The owner's ruling, 2026-12-31: going Inbox, Later, Noise took the menu,
-and a motion should do it. The rows have the page's sideways, so this is
-the floating controls': a finger that goes sideways on any of them drags
-between the three lists in the views' order, left for the next and right
-for the one before, as Safari's address bar goes between tabs.
-
-- **What it draws.** A strip of the three names over the controls, going
-  with the finger under one place, as the iPhone camera's modes do. The
-  name letting go would open is lit. The next list can't come in under the
-  finger, each being a page of its own; and the heading, which rolls as
-  the page changes, is often scrolled away and is far from the thumb.
-- **What takes it.** 48px, or a flick past 24px, either way: a wrong list
-  costs a drag back. No wrapping round: with no list that way the strip
-  gives a third as much and goes back. One that goes nowhere leaves the
-  strip up for 0.9s, so what it was can be read. The first cut asked 80px
-  and a flat start, showed nothing toward no list, and took the strip away
-  at once: the owner, the same day, saw it for a second and couldn't find
-  it again. Now anything but mostly up or down begins it, on the gaps
-  between the controls too, and no scroll begins there to take it.
-- **How it goes.** Exactly as a tap on that view in the sheet: online the
-  note and the address (app.js `startLane`), in the shell `page.visit`, so
-  with no connection it says so. From Inbox, Later and Noise alone, and
-  only with attention on.
-- **What it leaves alone.** A tap on a control is its tap, a long one too.
-  The gesture is touch.js `laning`, over the rows' own `hold` and `Press`:
-  one finger, never from within 24px of the edge, always with an end. The
-  sheet still has every view, and VoiceOver hears no difference.
-- **For the iPhone to say**: whether a drag this near the home indicator
-  is taken for iOS's own switch between apps, and whether 48px is right
-  (`LANE_ROOM`).
+2026-12-31, tried on the owner's iPhone and taken out the same day
+(b7bd66f, 3b9f446): the floating controls dragged sideways went between
+Inbox, Later and Noise, a strip of the names over them going with the
+finger. At 80px it was hard to begin. At 48px, or a flick, from anywhere
+along the foot, it was still awkward: the foot is a hard place for the
+thumb of the hand that holds the phone, and too short a run for the other
+hand's finger. A swipe across the page is the rows' (Archive or Trash,
+and one step out), and isn't given up for changing lists.
 
 ### Unwrapping plain text
 
