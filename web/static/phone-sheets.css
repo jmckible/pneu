@@ -565,8 +565,9 @@ body[data-phone] li.row .why.mine { color: var(--accent); }
 /* A swipe left (touch.js swiping): the row, opaque, goes left over a ground
    that says what letting go will do, Archive on the accent or Trash on
    red (data-act, what this mail usually gets), its icon filling where
-   letting go takes the row; then it goes back, or on. On Noise it goes
-   right too, over Spam on ink, its icon at the side bared. A touch on what is
+   letting go takes the row; then it goes back, or on. It goes right too,
+   one step out (data-way): over Later or Noise on grey, and on Noise over
+   Spam on ink, its icon at the side bared. A touch on what is
    bared is the row's, never the ground's, which can go from under it. */
 body[data-phone] li.row[data-swipe] { isolation: isolate; overflow: hidden; }
 body[data-phone] li.row > .ground { position: absolute; z-index: -1; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 28px; color: var(--bg); background: var(--accent); pointer-events: none; }
@@ -575,9 +576,14 @@ body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground .ico 
 body[data-phone] li.row > .ground[data-act=trash] { background: var(--red); }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=archive] .ico path { fill: currentColor; }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=archive] .ico path:last-child { stroke: var(--accent); }
-body[data-phone] li.row > .ground[data-act=spam] { justify-content: flex-start; padding: 0 0 0 28px; background: var(--fg); }
+body[data-phone] li.row > .ground[data-way=right] { justify-content: flex-start; padding: 0 0 0 28px; background: color-mix(in srgb, var(--fg) 50%, var(--bg)); }
+body[data-phone] li.row > .ground[data-act=spam] { background: var(--fg); }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=spam] .ico path:first-child { fill: currentColor; }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=spam] .ico path:nth-child(n+2) { stroke: var(--fg); }
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=later] .ico circle,
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=noise] .ico path:first-child { fill: currentColor; }
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=later] .ico path,
+body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=noise] .ico path:last-child { stroke: color-mix(in srgb, var(--fg) 50%, var(--bg)); }
 /* The can fills, and its two lines are cut out of it. */
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=trash] .ico path:nth-child(3) { fill: currentColor; }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=trash] .ico path:nth-child(n+4) { stroke: var(--red); }
@@ -631,7 +637,7 @@ body[data-phone] #controls > :is(#piles, button) {
   border: 0;
   border-radius: calc(var(--control) / 2);
   box-shadow: var(--float-shadow);
-  touch-action: manipulation;
+  touch-action: pan-y;
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
@@ -681,7 +687,7 @@ body[data-phone] #piles > :is(button, a) {
   background: none;
   border: 0;
   text-decoration: none;
-  touch-action: manipulation;
+  touch-action: pan-y;
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #to-views { width: var(--control); }
@@ -711,3 +717,17 @@ body[data-phone] #controls #to-find {
 body[data-phone] #controls :is(button, a):active > * { opacity: 0.4; }
 body[data-phone] #controls :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }
+
+/* The controls dragged sideways (touch.js laning): the three lists' names
+   go with the finger under the middle of a glass strip over the controls,
+   and over a toast there, the one letting go would open lit. A name is
+   120px wide, LANE_CELL. */
+body[data-phone] > .lane { position: fixed; z-index: 7; left: 50%; bottom: calc(var(--float) + var(--control) + 12px); width: 240px; height: 40px; margin-left: -120px; overflow: hidden; color: var(--l2); background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); border-radius: 20px; box-shadow: var(--float-shadow); pointer-events: none; }
+body[data-phone] > .lane > .strip { display: flex; width: 360px; height: 100%; margin-left: 60px; align-items: center; }
+body[data-phone] > .lane .stop { flex: none; width: 120px; font-size: var(--t-sub); line-height: var(--lh-sub); text-align: center; }
+body[data-phone] > .lane[data-at=inbox] .stop:nth-child(1),
+body[data-phone] > .lane[data-at=later] .stop:nth-child(2),
+body[data-phone] > .lane[data-at=noise] .stop:nth-child(3) { color: var(--fg); font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  body[data-phone] > .lane[data-rest] > .strip { transition: transform 200ms ease-out; }
+}

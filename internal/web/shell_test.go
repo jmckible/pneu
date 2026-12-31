@@ -889,7 +889,8 @@ func TestWorkerPairsAgree(t *testing.T) {
 		"fetch(path, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin', redirect: 'manual', signal: ctl.signal })": 1, "touch.FROM_KEY, from": 1,
 		"fetch(url, { method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'manual',": 1, "setTimeout(function () { ctl.abort(); }, WRITE_MS)": 1,
 		"var WRITE_MS = 40000;": 1, "write('/tag', ": 1, "write('/attention', ": 1, "write('/attention/rule', ": 1, "attempt('/tag', ": 1, "send('/sync', '')": 1,
-		"send(": 4, "attempt(": 3, "page.visit('/search?q=' + encodeURIComponent(q), 'Search needs a connection.');": 1, "page.visit(": 1, "postSync()": 3} {
+		"send(": 4, "attempt(": 3, "page.visit('/search?q=' + encodeURIComponent(q), 'Search needs a connection.');": 1,
+		"page.visit('/' + view, 'This list needs a connection.');": 1, "page.visit(": 2, "postSync()": 3} {
 		if got := strings.Count(code, want); got != n {
 			t.Errorf("shell-act.js says %q %d times, want %d", want, got, n)
 		}

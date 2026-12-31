@@ -710,7 +710,7 @@ test.afterEach(() => {
 // template holds. More in the inbox is the link under the rows; Erase and
 // its question are the views sheet's last row (ERASE_IDS), made with it.
 const ELEMENT_IDS = { list: 'main', launch: 'span', note: 'p', rows: 'ol', more: 'a', status: 'div',
-  'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', 'nav-mark': 'div', ink: 'g' };
+  'to-views': 'button', 'to-find': 'button', 'to-compose': 'button', controls: 'div', 'nav-mark': 'div', ink: 'g' };
 const ERASE_IDS = { erase: 'button', ask: 'div', 'erase-no': 'button', 'erase-yes': 'button' };
 const MORE = '/?page=1';
 // The views sheet's links in the tube's order, the first the one the page
@@ -736,7 +736,8 @@ const ATTRS = {
   'data-unread': (v) => v === '',
   'data-leaving': (v) => v === '',
   'data-swipe': (v) => ['on', 'past', 'back', 'gone'].includes(v),
-  'data-act': (v) => ['archive', 'trash'].includes(v),
+  'data-act': (v) => ['archive', 'trash', 'later'].includes(v),
+  'data-way': (v) => v === 'right',
   type: (v) => v === 'button',
   'aria-label': (v) => v === 'Actions',
   'aria-hidden': (v) => v === 'true', // attn.js's, on an icon it cloned
@@ -745,7 +746,7 @@ const ATTRS = {
 // a swiped row's place, and how much of the mark a pull has drawn, in
 // hundredths of its stroke.
 const STYLES = {
-  transform: (v) => v === '' || /^translateX\((0|-100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) || /^translateY\([0-9]+px\)$/.test(v),
+  transform: (v) => v === '' || /^translateX\((0|-?100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) || /^translateY\([0-9]+px\)$/.test(v),
   strokeDashoffset: (v) => v === '' || /^(0|1|0\.[0-9]{1,2})$/.test(v),
 };
 const ROOT_ATTRS = {
@@ -969,8 +970,9 @@ function launch(st, opts = {}) {
       return false;
     }
     // is: the selectors touch.js and attn.js ask by: a tag, a class and
-    // one attribute.
+    // one attribute, or a list of such.
     is(sel) {
+      if (sel.includes(', ')) return sel.split(', ').some((s) => this.is(s));
       const m = /^([a-z]*)((?:\.[a-z-]+)*)(?:\[([a-z-]+)(?:="([^"]*)")?\])?$/.exec(sel);
       misuse(!!m, 'the selector ' + sel);
       const cls = (this.getAttribute('class') || '').split(' ');
@@ -1143,6 +1145,7 @@ function launch(st, opts = {}) {
   const toLater = byId['to-later'] = new El('a');
   toLater.top = true;
   toLater.attrs.set('href', '/later');
+  for (const id of ['to-views', 'to-later', 'to-find', 'to-compose']) byId.controls.appendChild(byId[id]);
   for (const [id, cls] of [['later-n', null], ['later-say', 'sr-only']]) {
     byId[id] = toLater.appendChild(new El('span'));
     if (cls) byId[id].attrs.set('class', cls);
@@ -1156,6 +1159,7 @@ function launch(st, opts = {}) {
   const line = byId.launch;
   L.line = line;
   L.byId = byId;
+  L.body = body;
   L.win = win;
   const doc = {
     readyState: opts.readyState || 'interactive',
@@ -5575,11 +5579,11 @@ test('the pick looks again at whether the row may act', () => {
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
   globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: { ...touchJS, pulling: () => ({ end() {}, far: () => 0, popped: () => false }),
-    swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
+    swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, laning: () => ({ cancel() {}, away() {} }), armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
-    A.start({ els: { rows: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), toCompose: dialog(), navMark: { children: [{}] }, ink: {} }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
+    A.start({ els: { rows: {}, controls: {}, status, views: dialog(), find: dialog(), toViews: dialog(), toFind: dialog(), toCompose: dialog(), navMark: { children: [{}] }, ink: {} }, rows: () => [{ li, row }], stands: () => stands, state: () => state, mark() {}, unmark() {}, asked() { asked++; },
       ended() {}, ease() {}, checkIn() {} });
     for (const [s, there, want] of [
       [{ erased: true, vouched: true }, true, "This phone's copy was erased: reopen pneu to act on mail."],
@@ -7544,6 +7548,91 @@ test('a row whose mail usually gets Trash says so under the finger, and let go p
   await advance(st, 200);
   rest(L, again);
   assert.equal(tags(L).length, 2);
+});
+
+// Right is one step out (docs/phone-native.md): Later, for this thread.
+test('a row swiped right past the limit goes to Later, this thread alone, with its Undo; short of it, by a flick, or unsorted, nowhere', async () => {
+  const st = acting();
+  const L = await launched(st);
+  const li = L.row(DINNER);
+  const right = (on, px) => { L.down(on, 60); L.to(60 + px / 2); L.to(60 + px, 100, 400); };
+  right(DINNER, 100);
+  assert.deepEqual([L.swiped(li), ground(li)], [['on', 'translateX(100px)', 1], [['later', 'later']]]);
+  L.up();
+  await advance(st, 200);
+  rest(L, li);
+  L.down(DINNER, 60);
+  L.to(100);
+  L.to(200);
+  L.up();
+  await advance(st, 200);
+  assert.deepEqual(sent(L), [], 'a flick');
+  right(DINNER, 160);
+  assert.equal(L.swiped(li)[0], 'past');
+  L.up();
+  assert.deepEqual(L.swiped(li), ['gone', 'translateX(100%)', 1]);
+  await advance(st, 200);
+  assert.deepEqual(L.subjects(), [BUILD, MANY, OLD]);
+  assert.deepEqual(sent(L), ['/attention account=personal&ids=a1%40x.example a2%40x.example&level=later']);
+  assert.equal(L.toast(), 'This thread goes to the Later list | Undo');
+  L.undo();
+  await flush();
+  assert.deepEqual(L.subjects(), ALL);
+
+  const plain = acting({ snap: goodText((d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; r.attn = ''; r.by = ''; r.msg = ''; r.why = null; r.usual = ''; }); }) });
+  const K = await launched(plain);
+  K.down(DINNER, 60);
+  K.to(140);
+  K.to(260, 100, 400);
+  rest(K, K.row(DINNER));
+  K.up();
+  await flush();
+  assert.deepEqual(sent(K), []);
+});
+
+// The controls dragged sideways (docs/phone-native.md "The controls drag
+// between lists"). across is a finger on the control id, moved by dx slowly.
+const across = (L, id, dx, ms = 400) => {
+  const b = L.byId[id], ev = (t, x) => b.dispatch(t, { pointerId: 1, clientX: x, clientY: 700, button: 0, timeStamp: L.t });
+  L.t = (L.t || 0) + 1000;
+  ev('pointerdown', 200);
+  L.touch('touchstart', 1);
+  for (const part of [0.5, 1]) { L.t += ms; ev('pointermove', 200 + dx * part); }
+  return () => { L.t += 8; ev('pointerup', 200 + dx); L.touch('touchend', 0); return b.dispatch('click', { detail: 1 }); };
+};
+const laneOf = (L) => {
+  const d = L.body.children.find((e) => e.getAttribute('class') === 'lane');
+  return d ? [d.getAttribute('data-at'), d.children[0].styles.transform] : null;
+};
+
+test('the controls dragged left open Later from wherever they were taken, and short of it, the other way, or unsorted, they do nothing', async () => {
+  for (const id of ['to-views', 'to-later', 'to-find', 'to-compose']) {
+    const st = acting();
+    const L = await launched(st);
+    let lift = across(L, id, -70);
+    assert.deepEqual(laneOf(L), ['inbox', 'translateX(-70px)'], id);
+    lift();
+    await advance(st, 200);
+    assert.deepEqual([laneOf(L), L.moves, open(L)], [null, [], []], id);
+    lift = across(L, id, 150);
+    assert.equal(laneOf(L), null, id);
+    lift();
+    await flush();
+    assert.deepEqual([L.moves, open(L)], [[], []], id);
+    lift = across(L, id, -90);
+    assert.deepEqual(laneOf(L), ['later', 'translateX(-90px)'], id);
+    lift();
+    await advance(st, 200);
+    assert.deepEqual([L.moves, open(L)], [['assign /later'], []], id);
+    assert.equal(handoff(st).view, '/later');
+  }
+  const st = acting({ snap: goodText((d) => { d.sections = false; d.fold = []; d.rows.forEach((r) => { r.sec = ''; r.attn = ''; r.by = ''; r.msg = ''; r.why = null; r.usual = ''; }); }) });
+  const L = await launched(st);
+  const lift = across(L, 'to-find', -90);
+  assert.equal(laneOf(L), null);
+  lift();
+  await flush();
+  assert.deepEqual(L.moves, []);
 });
 
 test('a swipe archives a row with no usual, one whose usual is Archive, and a starred one whatever the snapshot said', async () => {

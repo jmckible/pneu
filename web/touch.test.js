@@ -401,6 +401,21 @@ test('a finger that leaves the slop swipes when it goes left, half as far again 
   assert.equal(draw([[-30, 0, 16]], { room: { page: 390, row: 0 } }), 'nothing', 'a row that takes none');
 });
 
+test('a drag of the controls is taken by a flick either way, a row to the right only by distance', () => {
+  const lane = { page: 390, row: 200, right: true, flicks: true };
+  const flick = (dx, room) => draw([[dx / 5, 0, 16], [dx, 0, 80]], { room, lift: 4 });
+  for (const dx of [70, -70]) assert.equal(flick(dx, lane), 'swipe', String(dx));
+  assert.equal(flick(70, { ...lane, flicks: false }), 'back');
+  for (const [dx, how] of [[79, 'back'], [80, 'swipe'], [-79, 'back'], [-80, 'swipe']]) assert.equal(draw([[dx / 2, 0, SLOW], [dx, 0, SLOW]], { room: lane, lift: 300 }), how, String(dx));
+  // Turned back at the end, it isn't a flick.
+  assert.equal(draw([[60, 0, 200], [78, 0, 50], [70, 0, 50]], { room: lane, lift: 4 }), 'back');
+});
+
+test('swipeRight: one step out where the row is sorted, Spam on Noise, and nothing on any other list', () => {
+  assert.deepEqual(['inbox', 'later', 'noise', 'starred', 'sent', 'all', 'search', 'spam', 'trash'].map((v) => T.swipeRight(v, 'today')), ['later', 'noise', 'spam', '', '', '', '', '', '']);
+  assert.deepEqual(['inbox', 'later', 'noise'].map((v) => T.swipeRight(v, undefined)), ['', '', 'spam']);
+});
+
 test('a press that starts within 24px of either edge is never a swipe', () => {
   for (const [x, how] of [[24, 'nothing'], [25, 'back'], [365, 'back'], [366, 'nothing'], [2, 'nothing'], [389, 'nothing']]) {
     assert.equal(draw([[-30, 0, 16]], { x }), how, String(x));

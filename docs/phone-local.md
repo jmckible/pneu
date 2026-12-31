@@ -875,8 +875,9 @@ mail until those syncs' `sync` events, or 60 seconds.
 ### Swipe (3c)
 
 Left only, whole swipe only: no button waits behind a half-open row.
-(Since 2026-12-31 the online Noise takes one right too, which is Spam:
-docs/phone-native.md "The swipe, by the mail". The shell takes none.)
+(Since 2026-12-31 a sorted row takes one right too, one step out: here to
+Later, docs/phone-native.md "The swipe, by the mail". And the floating
+controls dragged left go to Later, "The controls drag between lists".)
 
 - `Press` becomes one machine for a finger on a row, with one end: tap,
   hold, swipe or nothing (the scroll's). Once a hold has fired the finger

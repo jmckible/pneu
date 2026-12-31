@@ -142,9 +142,15 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   a star, a read or an undo asked for and not yet answered (`stirring`);
   in the shell, one a write or an undo was asked of since the rows drawn
   were adopted (`stirred`). A new write that can change a row's star
-  joins them. A swipe right is Spam, on Noise alone (`swipesRight`), by
-  distance and never a flick, on ink; every other list, the shell's
-  included, takes none (docs/phone-native.md, the same section).
+  joins them. A swipe right is one step out (`swipeRight`), by
+  distance and never a flick: a sorted row of Inbox, the shell's too, to
+  Later and of Later to Noise, by `POST /attention` on that thread alone,
+  never a rule, on grey; on Noise Spam, on ink; every other list takes
+  none (docs/phone-native.md, the same section). A drag sideways on the
+  floating controls goes between Inbox, Later and Noise (touch.js
+  `laning`; docs/phone-native.md "The controls drag between lists"), by
+  the way a tap on that view goes and no other: `noteView` online,
+  `page.visit` in the shell.
   The capsule (base.html `phone-piles`, docs/inbox.md "As built: 6B") is on
   every list; its second half is Later on Inbox, only with attention on,
   and Inbox on every other view; its menu half is the views opener
@@ -502,8 +508,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   link, `/?page=1`, the online Inbox's second page) shows only while
   rows are drawn and the snapshot's `more` says Inbox holds more. No `innerHTML`, `outerHTML`, `insertAdjacentHTML` or
   `document.write` in any of its own scripts, no URL set as a property, no style but a
-  swiped row's `transform` and a pulled mark's `stroke-dashoffset` (in
-  hundredths, unset at rest), both touch.js's, each by a pinned statement,
+  swiped row's `transform`, the controls' strip's and a pulled mark's
+  `stroke-dashoffset` (in hundredths, unset at rest), all touch.js's, each by a pinned statement,
   and every `setAttribute` one of a pinned list (`TestShellTextOnly`,
   and the node harness's elements refuse anything else). Opening the
   list asks for no thread, body or part. Every way off the page (a row,
@@ -512,8 +518,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   with a HEAD first when the connection is in doubt; a second way out is
   a bug (docs/phone-local.md "As built: 3b"). A swipe left on a row is the
   sheet's Archive, or its Trash by the row's `usual` (`swipeAct`, as the
-  online lists'), through the same `pick`, never a second way to
-  `/tag`. touch.js's `Press` decides once what a finger on a row is (tap,
+  online lists'), and one right Later, through the same `pick`, never a
+  second way to `/tag` or `/attention`. touch.js's `Press` decides once what a finger on a row is (tap,
   hold, swipe or nothing), on the shell's rows and the online lists' alike:
   a gesture has one finger, alone
   from its down to its lift, always ends within 100ms of the last finger's

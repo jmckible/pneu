@@ -101,7 +101,8 @@ var pneuAct = (function () {
   // views, find;
   // and navMark and ink, the marks a pull draws: the navigation row's,
   // and the empty list's};
-  // rows() the drawn [{li, row}]; stands(row), the row still drawn with
+  // controls, what holds the floating ones; sorted(), Later and Noise are
+  // among the views; rows() the drawn [{li, row}]; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
   // ended(), each write once, and telling(), its outcome is about to be
@@ -433,10 +434,18 @@ var pneuAct = (function () {
     function pick(act, row, li) {
       if (dead || refuses(row)) return false;
       if (act === 'attention') { choose(row, li); return false; }
+      if (act === 'later' || act === 'noise') return relevel(row, encoded(row.ids), touch.MOVES[act]);
       var args = tri.tagArgs(act, { account: row.account, threadIds: encoded(row.ids.concat(row.rest)), msgids: encoded(row.ids) }, 'row', true);
       if (args.refuse) { flash(args.refuse, 'error'); return false; }
       write('/tag', tri.body(act, args), row, function (r) { return { unread: r.unread, flagged: r.flagged }; }, markOf(row, act), tri.verb(act),
         function (resp, subject) { return touch.doneText(tri.label(act), subject); });
+      return true;
+    }
+
+    // relevel is this thread's own level, the chooser's and a swipe right's.
+    function relevel(row, ids, level) {
+      write('/attention', attn.body(row.account, ids, level), row, function (r) { return { attn: r.attn, by: r.by }; },
+        attn.leaves('inbox', level) ? markOf(row, 'attention') : null, 'Attention', function (resp) { return attn.doneText(resp); });
       return true;
     }
 
@@ -448,8 +457,7 @@ var pneuAct = (function () {
       }, null, {
         set: function (id, level) {
           if (dead || refuses(row)) return;
-          write('/attention', attn.body(row.account, id.ids, level), row, function (r) { return { attn: r.attn, by: r.by }; },
-            attn.leaves('inbox', level) ? markOf(row, 'attention') : null, 'Attention', function (resp) { return attn.doneText(resp); });
+          relevel(row, id.ids, level);
         },
         rule: function (id, p, level) {
           if (dead || refuses(row)) return;
@@ -470,7 +478,8 @@ var pneuAct = (function () {
     // sheet's Archive, or its Trash where the row's mail usually gets that
     // (touch.swipeAct of the snapshot's word and the row's star as drawn),
     // and only on a row nothing was asked of since its bytes came
-    // (settled), through the same pick. It holds the
+    // (settled), through the same pick; one right sends a sorted row to
+    // Later (touch.swipeRight). It holds the
     // page until the row is back where it was. One that is taken is the
     // mark's from then on, and the rows drawn next are new ones: until
     // then it is out of sight, its gap closed by the mark, or at once
@@ -479,6 +488,7 @@ var pneuAct = (function () {
       standing: function (li) { return inSight() ? standing(li) : null; },
       began: unpull,
       act: function (row) { return settled(row) ? touch.swipeAct(row.usual, row.flagged, 'inbox') : 'archive'; },
+      right: function (row) { return touch.swipeRight('inbox', row.attn); },
       take: function (row, li, act) { return pick(act, row, li); },
       ended: page.ease,
     });
@@ -550,6 +560,15 @@ var pneuAct = (function () {
       var q = words.value.trim();
       find.close();
       if (q) page.visit('/search?q=' + encodeURIComponent(q), 'Search needs a connection.');
+    });
+
+    // The controls dragged sideways go to Later, the one list beside this
+    // (touch.js laning), by the way its tap goes, while the snapshot says
+    // there is one.
+    var lane = touch.laning(page.els.controls, {
+      at: function () { return inSight() && page.sorted() && !swipes.on() && !covered() ? touch.laneOf('inbox') : -1; },
+      began: unpull,
+      go: function (view) { page.visit('/' + view, 'This list needs a connection.'); },
     });
 
     // asking: a Sync tapped is on its way. over names the accounts whose
@@ -860,6 +879,8 @@ var pneuAct = (function () {
       away: function () {
         swipes.away();
         swipes.cancel();
+        lane.away();
+        lane.cancel();
         unpull();
         dropTide();
         page.said();
@@ -888,6 +909,7 @@ var pneuAct = (function () {
       erased: function () {
         muted = true;
         swipes.cancel();
+        lane.cancel();
         unpull();
         if (sheet) sheet.open.close();
         attn.cancel();

@@ -275,15 +275,21 @@ func TestShellTextOnly(t *testing.T) {
 		"var ground = document.createElement('span');",
 		"ground.setAttribute('class', 'ground');",
 		"ground.setAttribute('data-act', act);",
+		"if (right) ground.setAttribute('data-way', 'right');",
 		"swiped.li.setAttribute('data-swipe', past ? 'past' : 'on');",
 		"swiped.face.style.transform = 'translateX(' + far + 'px)';",
 		"s.li.setAttribute('data-swipe', 'gone');",
-		"s.face.style.transform = s.act === 'spam' ? 'translateX(100%)' : 'translateX(-100%)';",
+		"s.face.style.transform = s.right ? 'translateX(100%)' : 'translateX(-100%)';",
 		"if (still) s.li.setAttribute('hidden', '');",
 		"s.li.setAttribute('data-swipe', 'back');",
 		"s.face.style.transform = 'translateX(0)';",
 	}; !slices.Equal(draws, want) {
 		t.Errorf("touch.js draws a swipe by\n%s\nwant\n%s", strings.Join(draws, "\n"), strings.Join(want, "\n"))
+	}
+	// The controls' strip (laning) goes by px too, and says fixed names.
+	if lane := regexp.MustCompile(`(?ms)^  function laning\(.*?^  \}$`).FindString(string(raw)); strings.Count(lane, ".style") != 1 ||
+		!strings.Contains(lane, "lane.strip.style.transform = 'translateX(' + (far - lane.from * LANE_CELL) + 'px)';") {
+		t.Error("touch.js draws the controls' drag another way")
 	}
 	if strings.Count(string(raw), "strokeDashoffset") != 1 || !strings.Contains(string(raw), "el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);") {
 		t.Error("touch.js draws the mark another way")

@@ -3252,6 +3252,59 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		p.rig.takeMail()
 	})
 
+	check("the controls dragged sideways go from Inbox to Later to Noise and back, a short drag nowhere, and a tap is still the control's", func(t *testing.T, p *shellPhone) {
+		b0, doc := p.rig.snapshot()
+		if !doc.Sections {
+			t.Fatal("the fixture's Inbox isn't sorted")
+		}
+		seed(p, string(b0), true)
+		p.open(PhoneShellPath)
+		p.settled()
+		// across takes the middle of the search button dx a step, 10 steps.
+		across := func(dx int) bool {
+			t.Helper()
+			var c [2]int
+			if err := p.eval(`(() => { const b = document.getElementById('to-find').getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; })()`, &c); err != nil {
+				t.Fatal(err)
+			}
+			return drag(p, line(c[0], c[1], dx, 0, 11)...)
+		}
+		const lane = `(() => { const l = document.querySelector('.lane'); return l && l.dataset.at; })()`
+		stood := func(want string) {
+			t.Helper()
+			p.until("the strip at "+want, lane, patience, func(v string) bool { return v == want })
+		}
+		if !across(-5) {
+			return
+		}
+		stood(`"inbox"`)
+		time.Sleep(200 * time.Millisecond) // still for longer than FLICK_MS: no flick
+		lift(p)
+		stood("null")
+		p.past(lifted)
+		if v := p.value(`[location.pathname, document.getElementById('find').open]`); v != `["`+PhoneShellPath+`",false]` {
+			t.Fatalf("after a short drag: %s", v)
+		}
+		for _, to := range []struct {
+			dx       int
+			at, path string
+		}{{-10, "later", "/later"}, {-10, "noise", "/noise"}, {10, "later", "/later"}, {10, "inbox", PhoneShellPath}} {
+			// A page fading in takes no finger until it has.
+			p.until("the controls under a finger", `(() => { const b = document.getElementById('to-find'), r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`,
+				patience, func(v string) bool { return v == "true" })
+			across(to.dx)
+			stood(`"` + to.at + `"`)
+			p.do("touch", map[string]any{"phase": "end"}) // not lift: the page it would ask is leaving
+			at(p, to.path)
+		}
+		p.settled()
+		press(p, "#to-find")
+		if v := p.value(`document.getElementById('find').open`); v != "true" {
+			t.Fatal("a tap on search opened nothing")
+		}
+		p.rig.takeMail()
+	})
+
 	check("More in the inbox: under the rows only while Inbox holds more, and it leaves for the online Inbox's second page", func(t *testing.T, p *shellPhone) {
 		_, doc := p.rig.snapshot()
 		if doc.More {

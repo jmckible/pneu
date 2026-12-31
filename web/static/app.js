@@ -4776,8 +4776,9 @@
   // its sheet, and one swiped left is that sheet's Archive, or its Trash
   // where the row's mail usually gets that (touch.swipeAct of the server's
   // data-usual, which only Inbox's, Later's and Noise's rows carry), on a
-  // list whose sheets offer Archive; on Noise one swiped right is its Spam
-  // (touch.swipesRight), whatever its star or its word. Each is by rowAct
+  // list whose sheets offer Archive; one swiped right goes one step out
+  // (touch.swipeRight: Later, Noise, and on Noise its Spam), whatever its
+  // star or its word. Each is by rowAct
   // with what the row held as the finger took it. A list the act takes no
   // row from (All) has it back where it was. None begins beside a thread, during a sweep, under a dialog or on a page
   // pulled down. #panes outlives every list drawn in it.
@@ -4792,7 +4793,7 @@
         if (stirring[rowId(li.dataset.account, li.dataset.thread)]) return 'archive';
         return touch.swipeAct(li.dataset.usual, li.classList.contains('flagged'), L.root.dataset.view);
       },
-      right: function () { return touch.swipesRight(L.root.dataset.view); },
+      right: function (held, li) { return touch.swipeRight(L.root.dataset.view, li.dataset.attn); },
       take: function (held, li, act) {
         rowAct(act, held);
         // A refresh the finger held off is due, once the swipe has let go.
@@ -4813,9 +4814,38 @@
     if (i < 0 || row.dataset.account !== held.data.account) { flash('The list changed: nothing done'); return; }
     select(L, i, false);
     if (act === 'attention') attnChoose(null, 'list');
+    else if (act === 'later' || act === 'noise') attnMove(row, held.data, touch.MOVES[act]);
     else if (act === 'star' || act === 'unstar' || act === 'unread' || act === 'read') listToggle(function () { return act; }, act === 'unread', held.data);
     else listRemove(act, tri.tagArgs(act, held.data, 'row', phone));
   }
+
+  // attnMove is a swipe right's write: the chooser's "just this thread" at
+  // level, on the ids the finger took, never a rule about its sender.
+  function attnMove(row, data, level) {
+    if (Pneu.attn.splitIds(data.msgids).length > Pneu.attn.MAX_IDS) { flash(tri.TOO_MANY, 'error'); return; }
+    attnSet({ kind: 'list', el: row, account: data.account, thread: row.dataset.thread, ids: data.msgids, level: row.dataset.attn, by: row.dataset.attnBy }, level);
+  }
+
+  // startLane is the floating controls' drag between Inbox, Later and Noise
+  // (touch.js laning): the way a tap on the view in the sheet goes. Only
+  // where the sheet has Later (attention is on), from one of the three.
+  function startLane(controls) {
+    var s = touch.laning(controls, {
+      at: function () {
+        if (split || maxed || document.hidden || !L.root || document.querySelector('dialog[open]')) return -1;
+        return document.querySelector('#views a[href="/later"]') ? touch.laneOf(L.root.dataset.view) : -1;
+      },
+      go: function (view) {
+        var to = view === 'inbox' ? homeURL() : '/' + view;
+        noteView(to);
+        location.assign(to);
+      },
+    });
+    function leave() { s.away(); s.cancel(); }
+    document.addEventListener('visibilitychange', function () { if (document.hidden) leave(); });
+    window.addEventListener('pagehide', leave);
+  }
+  if (touch && document.getElementById('controls')) startLane(document.getElementById('controls'));
 
   var barEl = touch ? document.getElementById('bar') : null;
   var stripEl = touch ? document.getElementById('strip') : null;

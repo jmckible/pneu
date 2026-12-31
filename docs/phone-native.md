@@ -420,6 +420,7 @@ turns navigation transitions off under Reduce Motion.
   200ms, nothing moving. The views are peers reached from one sheet, so
   none is pushed over another; a slide is depth, and a sideways one
   would promise a swipe between views that a row's swipe already owns.
+  (The views' drag, since 2026-12-31, is the controls': below.)
   The fade waits while the root has `data-loading` (the shell's, set in
   its head and taken off once its store has answered, or a second is
   up): both pictures are paused, the old one whole and the new one not
@@ -633,12 +634,24 @@ be right for both. The row says which.
   were turned down: a choice at every row, where he asked for one easy default per mail, and
   a swipe right begins where iOS's back does. (Right is Spam on Noise
   since 2026-12-31, below: a third act, not this choice.)
+- **Right is one step out.** The owner, 2026-12-31, once Spam on Noise had
+  shown him that what the desk does by a key the phone should do by a
+  motion. The views run Inbox, Later, Noise, and right sends a row one
+  further: Inbox's (Now's too) to Later, Later's to Noise, Noise's to
+  Spam. Left is done with it, right is it matters less. It is the
+  chooser's "just this thread" (`POST /attention`), with its Undo, and
+  never a rule about the sender, which stays the chooser's to ask. Only on
+  a sorted row; Starred, Sent, All, Trash, Spam and a search have none.
+  touch.js `swipeRight` says which. The ground is a middle grey, half ink
+  and half page, so the accent stays Archive's and ink Spam's. As Spam's,
+  by 40% of the width and never by a flick. This widens "Only on Noise"
+  below for these two alone: neither says anything to Gmail.
 - **Right is Spam, on Noise.** The owner's ruling, 2026-12-31: he
   clears Noise by the swipe left and often wants its mail marked as spam
   too. Spam is the sheet's own, `+spam -inbox -trash`, and never Trash as
   well: lieer allows only one of the three, and Gmail deletes both after
   30 days. Left stays the one easy default; right is an extra and asks for
-  no choice. Only on Noise (touch.js `swipesRight`), where a slip costs
+  no choice. Only on Noise, where a slip costs
   least: elsewhere it could mark a person as spam. It takes the row at 40%
   of its width and never by a flick, since a wrong Spam teaches Gmail
   about the sender and an Undo may not unteach it. The ground is ink
@@ -657,6 +670,34 @@ be right for both. The row says which.
   as one that doesn't read, and fetched again.
 - **VoiceOver** hears no difference: the row's Actions button opens the
   same sheet.
+
+### The controls drag between lists
+
+The owner's ruling, 2026-12-31: going Inbox, Later, Noise took the menu,
+and a motion should do it. The rows have the page's sideways, so this is
+the floating controls': a finger that goes sideways on any of them drags
+between the three lists in the views' order, left for the next and right
+for the one before, as Safari's address bar goes between tabs.
+
+- **What it draws.** A strip of the three names over the controls, going
+  with the finger under one place, as the iPhone camera's modes do. The
+  name letting go would open is lit. The next list can't come in under the
+  finger, each being a page of its own; and the heading, which rolls as
+  the page changes, is often scrolled away and is far from the thumb.
+- **What takes it.** 80px, or a flick past 64px, either way: a wrong list
+  costs a drag back. Short of it the strip goes back. No wrapping round:
+  a drag with no list that way does nothing.
+- **How it goes.** Exactly as a tap on that view in the sheet: online the
+  note and the address (app.js `startLane`), in the shell `page.visit`, so
+  with no connection it says so. From Inbox, Later and Noise alone, and
+  only with attention on.
+- **What it leaves alone.** A tap on a control is its tap, a long one too.
+  The gesture is touch.js `laning`, over the rows' own `hold` and `Press`:
+  one finger, never from within 24px of the edge, always with an end. The
+  sheet still has every view, and VoiceOver hears no difference.
+- **For the iPhone to say**: whether a drag this near the home indicator
+  is taken for iOS's own switch between apps, and whether 80px is right
+  (`LANE_ROOM`).
 
 ### Unwrapping plain text
 

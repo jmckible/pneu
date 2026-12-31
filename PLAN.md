@@ -616,8 +616,13 @@ the device"); waiting on the shell's list by his ruling: swipe to
 archive and pull to sync. Since 2026-12-22 a swipe left is Trash on a
 row whose mail usually gets that (the strip's rule, a GitHub notice in
 Today) and Archive on any other, in the shell and on the online Inbox,
-Later and Noise, and since 2026-12-31 a swipe right on Noise is Spam:
-that doc's "The swipe, by the mail".
+Later and Noise, and since 2026-12-31 a swipe right is one step out
+(Inbox's row to Later, Later's to Noise, Noise's to Spam): that doc's "The
+swipe, by the mail". The same day the floating controls dragged sideways
+go between those three lists ("The controls drag between lists"). Named
+then and not built: a menu item picked by holding, sliding and letting
+go; a pull past the end for the next thread or page; the viewer's images
+by swipe.
 
 **The inbox pass** (docs/inbox.md, decided 2026-12-13 after a day of
 living on the phone) is built, reviewed and running, all five pieces,

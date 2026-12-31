@@ -10,7 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const read = (n) => fs.readFileSync(path.join(__dirname, 'static', n), 'utf8');
-const cut = ['startSwipe', 'heldRow', 'rowAct'].map((n) => {
+const cut = ['startSwipe', 'heldRow', 'rowAct', 'attnMove'].map((n) => {
   const m = [...read('app.js').matchAll(new RegExp('^  function ' + n + '\\(.*\\{\\n[^]*?^  \\}$', 'gm'))];
   assert.equal(m.length, 1, n);
   return m[0][0];
@@ -41,7 +41,7 @@ function page({ view = 'inbox', still = false, refuse = false } = {}) {
   const drop = (to) => (t, f) => { to[t] = (to[t] || []).filter((x) => x !== f); };
   const P = { now: 1e6, acted: [], released: [], dialog: false, pulled: false, opened: [], held: [], said: [],
     vars: { split: false, maxed: false, sweeping: false } };
-  const icons = ['archive', 'trash', 'spam'].map((n) => { const i = element('ico'); i.setAttribute('data-ico', n); return i; });
+  const icons = ['archive', 'trash', 'spam', 'later', 'noise'].map((n) => { const i = element('ico'); i.setAttribute('data-ico', n); return i; });
   const document = { hidden: false, documentElement: { hasAttribute: (n) => n === 'data-shell' }, addEventListener: listen(docOn), removeEventListener: drop(docOn),
     getElementById: (n) => (n === 'icons' ? { content: { children: icons } } : null), createElement: () => element(), querySelector: (q) => (q === 'dialog[open]' && P.dialog ? {} : null) };
   const clock = { Date: { now: () => P.now }, setTimeout: (f, ms) => { timers.set(++id, { f, at: P.now + ms }); return id; }, clearTimeout: (t) => timers.delete(t) };
@@ -53,11 +53,16 @@ function page({ view = 'inbox', still = false, refuse = false } = {}) {
     li.appendChild(element('face'));
     return li;
   });
+  const attn = require('./static/attn.js');
   const L = { root: { dataset: { view } }, items: rows.slice() };
   const panes = { addEventListener: listen(boxOn), removeEventListener: drop(boxOn), contains: (e) => rows.includes(e) };
   P.stirring = Object.create(null);
   const rest = { document, window, touch: window.Pneu.touch, tri, L, panes, stirring: P.stirring, rowId: (a, t) => a + ' ' + t, pulls: { pulled: () => P.pulled }, phone: true, select: (l, i) => { l.sel = i; }, flash: (t) => P.said.push(t),
     rowSheet: (li) => P.held.push(li), attnChoose() {}, listToggle() { assert.fail('a swipe toggled'); }, touchReleased: (own) => { P.released.push(own === true); }, setTimeout: clock.setTimeout,
+    Pneu: { attn }, attnSet(id, level) {
+      P.acted.push([level, { ...id, el: rows.indexOf(id.el) }]);
+      if (attn.leaves(view, level)) L.items.splice(L.items.indexOf(id.el), 1);
+    },
     listRemove(act, args) {
       P.acted.push([act, args]);
       if (!refuse && tri.removes(act, view)) L.items.splice(L.sel, 1);
@@ -230,7 +235,32 @@ test('a swipe right short of the limit, a flick, one turned back, and one from t
   assert.deepEqual(edge.acted, []);
 });
 
-test('no other list takes a swipe right', () => {
+// docs/phone-native.md "Right is one step out".
+test('a sorted row swiped right goes one list out, this thread alone, by the ids the finger took', () => {
+  for (const [view, attn, act, level] of [['inbox', 'now', 'later', 'later'], ['inbox', 'today', 'later', 'later'], ['later', 'later', 'noise', 'never']]) {
+    const P = page({ view });
+    Object.assign(P.rows[1].dataset, { attn, attnBy: 'model', usual: 'trash' });
+    P.down(1, 60);
+    P.move(1, -100);
+    assert.deepEqual(P.ground(1), [[act, act]], view);
+    P.rows[1].dataset.msgids = 'other';
+    P.move(1, -160);
+    P.lift(1, -160);
+    assert.deepEqual(P.row(1), ['gone', 'translateX(100%)', 1], view);
+    assert.deepEqual(P.acted, [[level, { kind: 'list', el: 1, account: 'personal', thread: 'a2', ids: 'm2', level: attn, by: 'model' }]]);
+  }
+});
+
+test('a row of more messages than a correction takes goes back, and the toast says why', () => {
+  const P = page();
+  Object.assign(P.rows[0].dataset, { attn: 'today', attnBy: 'model', msgids: Array.from({ length: 501 }, (_, i) => 'm' + i).join(' ') });
+  P.down(0, 60);
+  P.move(0, -200);
+  P.lift(0, -200);
+  assert.deepEqual([P.acted, P.said, P.row(0)], [[], [tri.TOO_MANY], ['back', 'translateX(0)', 1]]);
+});
+
+test('no other list takes a swipe right, nor a row nothing sorts', () => {
   for (const view of ['inbox', 'later', 'starred', 'sent', 'all', 'search', 'spam', 'trash']) {
     const P = page({ view });
     P.down(0, 60);
