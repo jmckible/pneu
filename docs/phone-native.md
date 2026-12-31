@@ -644,8 +644,8 @@ be right for both. The row says which.
   about the sender and an Undo may not unteach it. The ground is ink
   (`--fg`), so it is never taken for Trash's red. Which way a swipe goes
   is decided as it begins. A press within 24px of the edge is still never
-  a swipe, which is what keeps it from iOS's back; whether that is enough
-  is the iPhone's to say, and if not, this goes.
+  a swipe, which is what keeps it from iOS's back: the owner tried it on
+  his iPhone the same day, and it stays.
 - **The word's way.** The server says it as one of `usualOf`'s fixed
   words: `data-usual` on the phone's Inbox rows (Later's and Noise's had
   it for the sweep; the desk's Inbox is the bytes it was), and `usual` on
