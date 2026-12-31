@@ -698,7 +698,7 @@
   // it had to the nearest third (DIAL_STEP), on a critically damped spring,
   // so neither its place nor its speed ever jumps. Angles are the finger's
   // about the mark's middle, null too near it to mean one; times are ms.
-  var DIAL_STEP = 120, DIAL_RATE = 9, DIAL_RUN = 0.22, DIAL_MOST = 2400, DIAL_LATELY = 80;
+  var DIAL_STEP = 120, DIAL_RATE = 18, DIAL_RUN = 0.12, DIAL_MOST = 2400, DIAL_LATELY = 80;
   function Dial() {
     this.angle = 0;
     this.held = false;
@@ -753,7 +753,9 @@
   };
   // by is how many lists on it stands, 0 for this one.
   Dial.prototype.by = function () { return (Math.round(this.angle / DIAL_STEP) % 3 + 3) % 3; };
-  Dial.prototype.on = function () { return this.held || !!this.glide; };
+  // sure: let go, it is as near where it will rest as any other list is, so
+  // by is the answer already. A slow turn is from the moment it is let go.
+  Dial.prototype.sure = function () { return !!this.glide && Math.abs(this.angle - this.glide.to) <= DIAL_STEP / 2; };
 
   // nudging answers a return to the app with the top edge in another
   // ground for NUDGE_MS, then the page's own again (app.css and shell.css,
@@ -872,7 +874,7 @@
   // come here (dialing) turns the rest of the way round as it bends.
   var SVG = 'http://www.w3.org/2000/svg';
   var TURN_MS = 620; // the last of the longest heading's letters is in
-  var MORPH_MS = 520;
+  var MORPH_MS = 520, SPUN_MS = 340; // a mark turned to come here is quicker
   var POINTS = 96;
   var turning = null;
   var turnedBy = 0; // how far this page's mark is turned as it leaves
@@ -927,7 +929,7 @@
         t.at = now;
         if (t.mark && !drawn(bareMark())) t.mark.setAttribute('data-out', '');
       }
-      if (t.mark && !t.mark.hasAttribute('data-out')) bend(t, Math.min(1, (now - t.at) / MORPH_MS));
+      if (t.mark && !t.mark.hasAttribute('data-out')) bend(t, Math.min(1, (now - t.at) / (t.turned ? SPUN_MS : MORPH_MS)));
       if (now - t.at >= TURN_MS) settle();
     });
   }
@@ -1307,8 +1309,10 @@
   // on a round of its own over the mark (.dial, phone-sheets.css, there
   // only while the list is empty), so a pull still begins anywhere else.
   // o.at() is this list's place in DIAL, -1 while it can't be left;
-  // o.began(), a finger has it; o.go(view), it came to rest on another;
-  // o.ended(), on this one. DIAL_REST is where the upright p's stem ends,
+  // o.began(), a finger has it; o.go(view), it will rest on another, asked as
+  // soon as that is sure, so the page is on its way while the mark still
+  // turns and leaves it turned as far as it has got; o.ended(), it rests on
+  // this one. DIAL_REST is where the upright p's stem ends,
   // about the bowl's middle, and so where this list's name is.
   // DIAL_HOME_MS after leaving, a page still here has its mark upright.
   var DIAL_REST = 120.5, DIAL_OUT = 143, DIAL_DEAD = 16, DIAL_SAYS = 8, DIAL_HOME_MS = 1500;
@@ -1323,6 +1327,7 @@
     document.body.appendChild(box);
     function draw() {
       var mark = bareMark();
+      turnedBy = home ? Math.round(d.angle) % 360 : 0;
       if (mark) mark.style.transform = d.angle % 360 === 0 ? '' : 'rotate(' + d.angle.toFixed(2) + 'deg)';
       if (Math.abs(d.angle) > DIAL_SAYS) box.setAttribute('data-turned', '');
       names.forEach(function (n, i) {
@@ -1337,7 +1342,6 @@
       home = frame = 0;
       id = null;
       d = new Dial();
-      turnedBy = 0;
       draw();
       box.removeAttribute('data-turned');
       box.removeAttribute('data-held');
@@ -1346,20 +1350,21 @@
     function tick(now) {
       frame = 0;
       var there = d.step(now);
+      if (d.sure()) leave();
       draw();
       if (d.glide) soon();
       if (there) land();
     }
-    function land() {
-      var by = d.by();
-      if (!by || o.at() !== from) {
-        rest();
-        if (o.ended) o.ended();
-        return;
-      }
-      turnedBy = d.angle % 360;
+    function leave() {
+      if (home || !d.by() || o.at() !== from) return;
       home = setTimeout(rest, DIAL_HOME_MS);
-      o.go(DIAL[(from + by) % 3][0]);
+      o.go(DIAL[(from + d.by()) % 3][0]);
+    }
+    function land() {
+      leave();
+      if (home) return;
+      rest();
+      if (o.ended) o.ended();
     }
     function off(e, up) {
       if (id === null || e.pointerId !== id) return;
@@ -1369,8 +1374,8 @@
       if (root.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         d.angle = d.glide.to;
         d.glide = null;
-        draw();
         land();
+        draw();
       } else soon();
     }
     // turn is the finger's angle about the middle, null too near it.
@@ -1398,7 +1403,9 @@
     box.addEventListener('pointerup', function (e) { off(e, true); });
     // The round gone from under the finger (mail came) is a cancel.
     ['pointercancel', 'lostpointercapture'].forEach(function (t) { box.addEventListener(t, function (e) { off(e, false); }); });
-    return { on: function () { return d.on(); }, cancel: rest };
+    // on: it has the page, which can't be drawn again or left; not once it
+    // is what is leaving.
+    return { on: function () { return d.held || !!d.glide && !home; }, cancel: rest };
   }
 
   // armed wires dialog d's taps: act(e) runs for a click whose press went

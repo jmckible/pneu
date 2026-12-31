@@ -699,8 +699,11 @@ was worth keeping.
   the p does.
 - **How it moves.** Under the finger it is the finger's own turn, with
   nothing pulling at it. Let go it keeps the speed it had, on one critically
-  damped spring, so a flick spins it on and a finger catches it (touch.js
-  `Dial`). As the next list comes, the mark turns the rest of the way round
+  damped spring, there in about 0.4s, so a flick spins it on and a finger
+  catches it (touch.js `Dial`). The list is asked for as soon as which it
+  will be is sure (`sure`), a slow turn's as it is let go, and the mark
+  turns on until its page comes: it first waited for the mark to rest, and
+  the owner found the two together slow. As the next list comes, the mark turns the rest of the way round
   while its lines bend into that list's own (`turned`, in the view's note).
   With Reduce Motion it follows the finger and lands at once.
 - **Nothing says so.** No hint, and VoiceOver isn't told: every view is in

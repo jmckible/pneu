@@ -432,9 +432,12 @@ test('the dial goes with the finger, and let go it runs to the nearest third wit
     const d = new T.Dial();
     spin(d, arc(120, 120 + to), 40, 200);
     assert.ok(Math.abs(d.angle - to) < 1e-6, 'under the finger ' + d.angle);
+    // What it will open is known as it is let go, and it is there in 0.4s.
+    assert.deepEqual([d.sure(), d.by()], [true, by], String(to));
     const seen = frames(d);
-    assert.deepEqual([d.by(), d.angle + 0, d.on()], [by, end, false], String(to));
-    for (let i = 1; i < seen.length; i++) assert.ok(Math.abs(seen[i] - seen[i - 1]) < 6, to + ': a step of ' + (seen[i] - seen[i - 1]));
+    assert.ok(seen.length < 28, to + ': ' + seen.length + ' frames');
+    assert.deepEqual([d.by(), d.angle + 0, d.sure()], [by, end, false], String(to));
+    for (let i = 1; i < seen.length; i++) assert.ok(Math.abs(seen[i] - seen[i - 1]) < 8, to + ': a step of ' + (seen[i] - seen[i - 1]));
   }
 });
 
@@ -455,10 +458,11 @@ test('the dial counts across the turn\'s seam, and nothing while the finger is o
 test('a flick runs on at its own speed, is caught where it is, and a cancel goes back to upright', () => {
   let d = new T.Dial();
   spin(d, arc(120, 200), 8, 4);
+  assert.equal(d.sure(), false, 'still to run past a list');
   const seen = frames(d);
   assert.ok(d.angle >= 240 && d.angle % 120 === 0, String(d.angle));
-  // 1000 degrees a second is 16 a frame, and it only slows.
-  assert.ok(seen[2] - seen[1] > 8 && seen[2] - seen[1] < 17, String(seen[2] - seen[1]));
+  // 1000 degrees a second is 16 a frame: it begins at the finger's speed.
+  assert.ok(seen[2] - seen[1] > 8 && seen[2] - seen[1] < 20, String(seen[2] - seen[1]));
   d = new T.Dial();
   spin(d, arc(120, 200), 8, 4);
   d.step(5000);
