@@ -1,5 +1,5 @@
-version: 3.5.2
-sha256:  4393b00a2550753ce7ea2b54034f88d9a0759242af9d28c4315823ee52aaf4f9  purify.min.js
-source:  https://github.com/cure53/DOMPurify/releases/download/3.5.2/purify.min.js
-check:   byte-identical to package/dist/purify.min.js in https://registry.npmjs.org/dompurify/-/dompurify-3.5.2.tgz
-fetched: 2026-12-21
+version: 3.5.3
+sha256:  67e92273428249a5085fb71928eb3f15f05953acb6c711d40ae7df8fa985f09f  purify.min.js
+source:  https://github.com/cure53/DOMPurify/releases/download/3.5.3/purify.min.js
+check:   byte-identical to package/dist/purify.min.js in https://registry.npmjs.org/dompurify/-/dompurify-3.5.3.tgz
+fetched: 2026-12-31
