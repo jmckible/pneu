@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -861,21 +860,22 @@ const sentFragment = "#sent"
 
 var (
 	// msgIDRE is one <msg-id> with nothing that could break a header.
-	msgIDRE       = regexp.MustCompile(`^<[^<>\s]{1,995}>$`)
-	msgIDTokenRE  = regexp.MustCompile(`<[^<>\s]{1,995}>`)
+	msgIDRE      = regexp.MustCompile(`^<[^<>\s]{1,995}>$`)
+	msgIDTokenRE = regexp.MustCompile(`<[^<>\s]{1,995}>`)
+	// generatedIDRE takes any host, not newMessageID's one: ids minted
+	// before the host was fixed carry the machine's name, a draft keeps
+	// its id, and one refused here would be replaced, a fresh send of a
+	// message that may have gone out.
 	generatedIDRE = regexp.MustCompile(`^<[0-9a-f]{32}@pneu\.[A-Za-z0-9.-]{1,253}>$`)
-	hostRE        = regexp.MustCompile(`[^A-Za-z0-9.-]`)
 )
 
+// newMessageID's host is fixed. The header goes to every recipient, so it
+// names neither this machine nor an account: From can change after the id
+// is minted, and the id would then carry another account's domain.
 func newMessageID() string {
 	b := make([]byte, 16)
 	rand.Read(b)
-	host, err := os.Hostname()
-	host = strings.Trim(hostRE.ReplaceAllString(host, ""), ".-")
-	if err != nil || host == "" {
-		host = "localhost"
-	}
-	return "<" + hex.EncodeToString(b) + "@pneu." + host + ">"
+	return "<" + hex.EncodeToString(b) + "@pneu.localhost>"
 }
 
 // outgoing is a message as the form gave it, validated and normalized:

@@ -77,7 +77,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   submit (`SendKeep`; a replay refreshes it); a submitted draft keeps its
   id until discarded, and from 29 days after its first submit compose.js
   won't submit it (`sentBlock`): with the record gone it would be a fresh
-  send. Mailto unsubscribes use the same log, keyed by
+  send. The id is the message's Message-ID, which every recipient
+  reads: `newMessageID` mints it on the fixed host `pneu.localhost`,
+  never this machine's name nor an account's domain. `generatedIDRE`
+  and compose.js's `ID_RE` still take any host, for the ids minted
+  before that; narrowing them would replace a submitted draft's id.
+  Mailto unsubscribes use the same log, keyed by
   account, message and mailto. Known limit: httplib2 (lieer's transport)
   resends a POST whose connection dropped, so one `gmi send` can send
   twice; that is lieer's, not patched here.

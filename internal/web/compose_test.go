@@ -843,6 +843,23 @@ func TestReplyMalformedReferences(t *testing.T) {
 	}
 }
 
+// A Message-ID goes to every recipient, so it names no machine; and an id
+// minted before that still passes, as its draft keeps it.
+func TestMessageIDNamesNoHost(t *testing.T) {
+	t.Parallel()
+	minted := regexp.MustCompile(`^<[0-9a-f]{32}@pneu\.localhost>$`)
+	a, b := newMessageID(), newMessageID()
+	if !minted.MatchString(a) || !minted.MatchString(b) || a == b {
+		t.Errorf("minted %q and %q", a, b)
+	}
+	if !generatedIDRE.MatchString(a) {
+		t.Errorf("generatedIDRE refuses %q", a)
+	}
+	if old := "<" + strings.Repeat("a", 32) + "@pneu.some-host.lan>"; !generatedIDRE.MatchString(old) {
+		t.Errorf("generatedIDRE refuses an id minted with a host name, %q", old)
+	}
+}
+
 func TestHeaderAddrQuotedLocalPart(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ in, local string }{
