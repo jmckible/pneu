@@ -402,13 +402,17 @@ test('a finger that leaves the slop swipes when it goes left, half as far again 
 });
 
 test('a drag of the controls is taken by a flick either way, a row to the right only by distance', () => {
-  const lane = { page: 390, row: 200, right: true, flicks: true };
-  const flick = (dx, room) => draw([[dx / 5, 0, 16], [dx, 0, 80]], { room, lift: 4 });
-  for (const dx of [70, -70]) assert.equal(flick(dx, lane), 'swipe', String(dx));
-  assert.equal(flick(70, { ...lane, flicks: false }), 'back');
-  for (const [dx, how] of [[79, 'back'], [80, 'swipe'], [-79, 'back'], [-80, 'swipe']]) assert.equal(draw([[dx / 2, 0, SLOW], [dx, 0, SLOW]], { room: lane, lift: 300 }), how, String(dx));
+  const lane = { page: 390, row: 120, right: true, flick: 24, across: 0.6 };
+  const flick = (dx, room) => draw([[dx / 5, 0, 16], [dx / 2, 0, 8], [dx, 0, 20]], { room, lift: 4 });
+  for (const dx of [30, -30]) assert.equal(flick(dx, lane), 'swipe', String(dx));
+  assert.equal(flick(30, { ...lane, flick: 0 }), 'back');
+  for (const [dx, how] of [[47, 'back'], [48, 'swipe'], [-47, 'back'], [-48, 'swipe']]) assert.equal(draw([[dx / 2, 0, SLOW], [dx, 0, SLOW]], { room: lane, lift: 300 }), how, String(dx));
   // Turned back at the end, it isn't a flick.
-  assert.equal(draw([[60, 0, 200], [78, 0, 50], [70, 0, 50]], { room: lane, lift: 4 }), 'back');
+  assert.equal(draw([[30, 0, 200], [46, 0, 50], [38, 0, 50]], { room: lane, lift: 4 }), 'back');
+  // A thumb's arc begins it, where a row takes it for a scroll.
+  const arc = [[10, -12, SLOW], [60, -30, SLOW]];
+  assert.equal(draw(arc, { room: lane, lift: 300 }), 'swipe');
+  assert.notEqual(draw(arc, { room: { ...lane, across: 0 }, lift: 300 }), 'swipe');
 });
 
 test('swipeRight: one step out where the row is sorted, Spam on Noise, and nothing on any other list', () => {

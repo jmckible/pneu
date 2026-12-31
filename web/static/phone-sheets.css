@@ -637,7 +637,7 @@ body[data-phone] #controls > :is(#piles, button) {
   border: 0;
   border-radius: calc(var(--control) / 2);
   box-shadow: var(--float-shadow);
-  touch-action: pan-y;
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #controls .ico { flex: none; width: 20px; height: 20px; }
@@ -669,6 +669,11 @@ body[data-phone] #controls {
   padding: 0 calc(26px + var(--control) + env(safe-area-inset-right)) 0 calc(26px + var(--piles-whole) + env(safe-area-inset-left));
   container: controls / inline-size;
 }
+/* The room between and beside them is the controls' too: a drag may begin
+   there (touch.js laning), and a tap there opens no row under it. No
+   scroll begins on any of it, which would take a thumb's arc. */
+body[data-phone] #controls::before { content: ""; position: fixed; left: 0; right: 0; bottom: var(--float); height: var(--control); touch-action: none; }
+body[data-phone] #controls { touch-action: none; }
 @container controls (width < 48px) {
   body[data-phone]:where(:has(#piles > a)) #controls > * { --piles: calc(2 * var(--control)); }
   body[data-phone] #later-n { display: none; }
@@ -687,7 +692,7 @@ body[data-phone] #piles > :is(button, a) {
   background: none;
   border: 0;
   text-decoration: none;
-  touch-action: pan-y;
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] #to-views { width: var(--control); }
@@ -719,12 +724,13 @@ body[data-phone] #controls :is(button, a):focus-visible { outline: 2px solid var
 body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }
 
 /* The controls dragged sideways (touch.js laning): the three lists' names
-   go with the finger under the middle of a glass strip over the controls,
-   and over a toast there, the one letting go would open lit. A name is
-   120px wide, LANE_CELL. */
-body[data-phone] > .lane { position: fixed; z-index: 7; left: 50%; bottom: calc(var(--float) + var(--control) + 12px); width: 240px; height: 40px; margin-left: -120px; overflow: hidden; color: var(--l2); background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); border-radius: 20px; box-shadow: var(--float-shadow); pointer-events: none; }
-body[data-phone] > .lane > .strip { display: flex; width: 360px; height: 100%; margin-left: 60px; align-items: center; }
-body[data-phone] > .lane .stop { flex: none; width: 120px; font-size: var(--t-sub); line-height: var(--lh-sub); text-align: center; }
+   go with the finger under the middle of a strip over the controls, and
+   over a toast there, the one letting go would open lit. It has room for
+   three, so at rest the lists beside this one are named whole, and it is
+   solid, to be read over a row. A name is 88px wide, LANE_CELL. */
+body[data-phone] > .lane { position: fixed; z-index: 7; left: 50%; bottom: calc(var(--float) + var(--control) + 12px); width: 264px; height: 40px; margin-left: -132px; overflow: hidden; color: var(--l2); background: color-mix(in srgb, var(--fg) 8%, var(--bg)); border-radius: 20px; box-shadow: var(--float-shadow); pointer-events: none; }
+body[data-phone] > .lane > .strip { display: flex; width: 264px; height: 100%; margin-left: 88px; align-items: center; }
+body[data-phone] > .lane .stop { flex: none; width: 88px; font-size: var(--t-sub); line-height: var(--lh-sub); text-align: center; }
 body[data-phone] > .lane[data-at=inbox] .stop:nth-child(1),
 body[data-phone] > .lane[data-at=later] .stop:nth-child(2),
 body[data-phone] > .lane[data-at=noise] .stop:nth-child(3) { color: var(--fg); font-weight: 600; }

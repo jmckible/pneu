@@ -61,19 +61,20 @@
   var BACK_MS = 200;
 
   // swipes: left on any row that may be swiped, right only with right.
-  function swipes(dx, dy, right) { return (dx < 0 || !!right && dx > 0) && Math.abs(dx) >= ACROSS * Math.abs(dy); }
+  function swipes(dx, dy, right, across) { return (dx < 0 || !!right && dx > 0) && Math.abs(dx) >= (across || ACROSS) * Math.abs(dy); }
   // letsGo: a row of width, far to the left (px, negative) with the finger
   // at speed, is taken when it is let go. One to the right (far positive)
   // is taken by the distance alone, never by a flick: on Noise its act is
   // Spam, which teaches Gmail about the sender, and an Undo may not unteach
-  // it. With flicks (the controls, laning) both ways are the same.
-  function letsGo(far, width, speed, flicks) {
+  // it. With flick, px of its own for one (the controls, laning), both ways
+  // are the same.
+  function letsGo(far, width, speed, flick) {
     if (far > 0) {
-      if (!flicks) return far >= LET_PART * width;
+      if (!flick) return far >= LET_PART * width;
       far = -far;
       speed = -speed;
     }
-    return -far >= LET_PART * width || -far > FLICK_PX && -speed >= FLICK_SPEED;
+    return -far >= LET_PART * width || -far > (flick || FLICK_PX) && -speed >= FLICK_SPEED;
   }
 
   // Press is one finger on a row, from down to its end: the hold fires
@@ -105,7 +106,8 @@
     this.way = -1;
     this.width = 0;   // the row's, 0 when this press can't swipe
     this.right = false;
-    this.flicks = false; // a flick right takes it too
+    this.flick = 0;     // px of a flick that takes it either way, 0 for the rows' rule
+    this.across = 0;    // how flat a swipe must begin, 0 for ACROSS
     this.trail = [];  // where the swipe was lately: [{x, at}]
     this.id = null;
     this.x = 0;
@@ -117,16 +119,17 @@
   }
 
   // down starts a press; a second finger while one is down ends both.
-  // room is {page, row, right, flicks}, the widths of the page and of a row
-  // that may be swiped (0: not this one), where rows are, whether it may go
-  // right too, and by a flick; row is what it is on.
+  // room is {page, row, right, flick, across}, the widths of the page and of
+  // a row that may be swiped (0: not this one), where rows are, whether it
+  // may go right too, and its own FLICK_PX and ACROSS; row is what it is on.
   Press.prototype.down = function (id, x, y, room, row) {
     if (this.on) { this.end(); return false; }
     this.on = true;
     this.fired = false;
     this.width = 0;
     this.right = !!room && !!room.right;
-    this.flicks = !!room && !!room.flicks;
+    this.flick = room && room.flick || 0;
+    this.across = room && room.across || 0;
     this.apart = !!room;
     if (room) {
       this.forget(id); // its click from here on is this press's
@@ -147,7 +150,7 @@
     var dx = x - this.x, dy = y - this.y;
     if (!this.swiping) {
       if (dx * dx + dy * dy <= SLOP_PX * SLOP_PX) return false;
-      if (!(this.width > 0) || !swipes(dx, dy, this.right)) {
+      if (!(this.width > 0) || !swipes(dx, dy, this.right, this.across)) {
         this.end();
         return true;
       }
@@ -183,7 +186,7 @@
   }
 
   // past: let go of here, with the finger still, the row is taken.
-  Press.prototype.past = function () { return this.swiping && letsGo(this.far, this.width, 0, this.flicks); };
+  Press.prototype.past = function () { return this.swiping && letsGo(this.far, this.width, 0, this.flick); };
 
   // due is the hold's timer: it reports, once, that the hold fires,
   // if the press is still on.
@@ -207,7 +210,7 @@
     var how = this.fired ? 'hold' : 'tap';
     if (this.swiping) {
       this.track(x, at);
-      how = letsGo(this.far, this.width, this.speed(), this.flicks) ? 'swipe' : 'back';
+      how = letsGo(this.far, this.width, this.speed(), this.flick) ? 'swipe' : 'back';
     }
     this.end();
     if (this.apart) this.lift(id, t, how !== 'tap', row);
@@ -1240,10 +1243,15 @@
   // then it goes back, or on. o.at() is the list this is, by its place in
   // LANE, -1 when there is none to leave now; o.began(), a drag has begun;
   // o.go(view), a lift took it. A press that doesn't drag is the control's
-  // own tap, and a drag with no list that way is nothing.
-  // LANE_CELL is a name's width, phone-sheets.css's, and LANE_ROOM what
-  // LET_PART is of: 80px takes it.
-  var LANE_CELL = 120, LANE_ROOM = 200;
+  // own tap. A drag with no list that way gives a third as much and
+  // goes back, and one that goes back leaves the strip up for LANE_MS: what
+  // it was, and which way there is a list, can be read.
+  // It is easier than a row's: a wrong list costs a drag back, and nothing
+  // else on the controls is a motion. Anything but mostly up or down begins
+  // it (LANE_ACROSS), and 48px takes it (LET_PART of LANE_ROOM), or a flick
+  // past LANE_FLICK. LANE_CELL is a name's width, phone-sheets.css's; the
+  // strip goes LANE_GAIN of the finger, half a name where it takes.
+  var LANE_CELL = 88, LANE_ROOM = 120, LANE_FLICK = 24, LANE_ACROSS = 0.6, LANE_GAIN = 0.9, LANE_MS = 900;
   function laning(bar, o) {
     var lane = null;
     function place(far) { lane.strip.style.transform = 'translateX(' + (far - lane.from * LANE_CELL) + 'px)'; }
@@ -1253,11 +1261,11 @@
       lane.box.remove();
       lane = null;
     }
-    var press = hold(bar, 'a, button', null, {
-      room: function () { return { page: window.innerWidth, row: o.at() < 0 ? 0 : LANE_ROOM, right: true, flicks: true }; },
+    var press = hold(bar, 'a, button, div', null, {
+      room: function () { return { page: window.innerWidth, row: o.at() < 0 ? 0 : LANE_ROOM, right: true, flick: LANE_FLICK, across: LANE_ACROSS }; },
       start: function (_, way) {
-        var from = o.at(), to = from - way;
-        if (from < 0 || !LANE[to]) return false;
+        var from = o.at(), to = LANE[from - way] ? from - way : from;
+        if (from < 0) return false;
         home();
         if (o.began) o.began();
         var box = el('div', 'lane'), strip = el('div', 'strip');
@@ -1272,15 +1280,16 @@
       },
       move: function (far, past) {
         lane.box.setAttribute('data-at', LANE[past ? lane.to : lane.from][0]);
-        place(Math.max(-LANE_CELL, Math.min(LANE_CELL, far)));
+        var by = Math.round(far * (lane.to === lane.from ? LANE_GAIN / 3 : LANE_GAIN));
+        place(Math.max(-LANE_CELL, Math.min(LANE_CELL, by)));
       },
-      end: function (go) {
-        var l = lane, still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      end: function (took) {
+        var l = lane, go = took && l.to !== l.from, still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         l.box.setAttribute('data-at', LANE[go ? l.to : l.from][0]);
         l.box.setAttribute('data-rest', '');
         place(go ? (l.from - l.to) * LANE_CELL : 0);
-        if (still) home();
-        else l.timer = setTimeout(home, BACK_MS);
+        if (go && still) home();
+        else l.timer = setTimeout(home, go ? BACK_MS : LANE_MS);
         if (go) o.go(LANE[l.to][0]);
       },
     });

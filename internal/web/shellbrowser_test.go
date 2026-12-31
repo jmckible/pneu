@@ -3274,7 +3274,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Helper()
 			p.until("the strip at "+want, lane, patience, func(v string) bool { return v == want })
 		}
-		if !across(-5) {
+		if !across(-3) {
 			return
 		}
 		stood(`"inbox"`)

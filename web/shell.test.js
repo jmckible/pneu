@@ -7606,21 +7606,26 @@ const laneOf = (L) => {
 };
 
 test('the controls dragged left open Later from wherever they were taken, and short of it, the other way, or unsorted, they do nothing', async () => {
-  for (const id of ['to-views', 'to-later', 'to-find', 'to-compose']) {
+  for (const id of ['controls', 'to-views', 'to-later', 'to-find', 'to-compose']) {
     const st = acting();
     const L = await launched(st);
-    let lift = across(L, id, -70);
-    assert.deepEqual(laneOf(L), ['inbox', 'translateX(-70px)'], id);
+    // One that goes nowhere leaves the strip up to be read, then it goes.
+    const stays = async () => {
+      await advance(st, 800);
+      assert.deepEqual(laneOf(L), ['inbox', 'translateX(0px)'], id);
+      await advance(st, 100);
+      assert.deepEqual([laneOf(L), L.moves, open(L)], [null, [], []], id);
+    };
+    let lift = across(L, id, -40);
+    assert.deepEqual(laneOf(L), ['inbox', 'translateX(-36px)'], id);
     lift();
-    await advance(st, 200);
-    assert.deepEqual([laneOf(L), L.moves, open(L)], [null, [], []], id);
-    lift = across(L, id, 150);
-    assert.equal(laneOf(L), null, id);
+    await stays();
+    lift = across(L, id, 120);
+    assert.deepEqual(laneOf(L), ['inbox', 'translateX(36px)'], id);
     lift();
-    await flush();
-    assert.deepEqual([L.moves, open(L)], [[], []], id);
-    lift = across(L, id, -90);
-    assert.deepEqual(laneOf(L), ['later', 'translateX(-90px)'], id);
+    await stays();
+    lift = across(L, id, -64);
+    assert.deepEqual(laneOf(L), ['later', 'translateX(-58px)'], id);
     lift();
     await advance(st, 200);
     assert.deepEqual([L.moves, open(L)], [['assign /later'], []], id);

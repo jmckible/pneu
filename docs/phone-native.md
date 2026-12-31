@@ -684,9 +684,14 @@ for the one before, as Safari's address bar goes between tabs.
   name letting go would open is lit. The next list can't come in under the
   finger, each being a page of its own; and the heading, which rolls as
   the page changes, is often scrolled away and is far from the thumb.
-- **What takes it.** 80px, or a flick past 64px, either way: a wrong list
-  costs a drag back. Short of it the strip goes back. No wrapping round:
-  a drag with no list that way does nothing.
+- **What takes it.** 48px, or a flick past 24px, either way: a wrong list
+  costs a drag back. No wrapping round: with no list that way the strip
+  gives a third as much and goes back. One that goes nowhere leaves the
+  strip up for 0.9s, so what it was can be read. The first cut asked 80px
+  and a flat start, showed nothing toward no list, and took the strip away
+  at once: the owner, the same day, saw it for a second and couldn't find
+  it again. Now anything but mostly up or down begins it, on the gaps
+  between the controls too, and no scroll begins there to take it.
 - **How it goes.** Exactly as a tap on that view in the sheet: online the
   note and the address (app.js `startLane`), in the shell `page.visit`, so
   with no connection it says so. From Inbox, Later and Noise alone, and
@@ -696,7 +701,7 @@ for the one before, as Safari's address bar goes between tabs.
   one finger, never from within 24px of the edge, always with an end. The
   sheet still has every view, and VoiceOver hears no difference.
 - **For the iPhone to say**: whether a drag this near the home indicator
-  is taken for iOS's own switch between apps, and whether 80px is right
+  is taken for iOS's own switch between apps, and whether 48px is right
   (`LANE_ROOM`).
 
 ### Unwrapping plain text
