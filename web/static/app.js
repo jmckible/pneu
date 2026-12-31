@@ -5070,6 +5070,26 @@
   }
   var pulls = touch ? startPull() : null;
 
+  // startDial makes the empty mark of Inbox, Later and Noise the way
+  // between them (touch.js dialing), where the sheet has Later (attention
+  // is on): the way a tap on the view goes.
+  function startDial() {
+    var dial = touch.dialing({
+      at: function () {
+        if (split || maxed || document.hidden || !L.root || L.items.length || document.querySelector('dialog[open]')) return -1;
+        return touch.dialOf(L.root.dataset.view);
+      },
+      go: function (view) {
+        var to = view === 'inbox' ? homeURL() : '/' + view;
+        noteView(to);
+        location.assign(to);
+      },
+    });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) dial.cancel(); });
+    window.addEventListener('pagehide', dial.cancel);
+  }
+  if (touch && document.querySelector('#views a[href="/later"]')) startDial();
+
   // Back: to the list this thread was opened from, as it was left (the
   // history entry before this one, so its scroll comes back), else a link
   // to the last list viewed. Only this history entry says the list opened

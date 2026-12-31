@@ -682,6 +682,37 @@ thumb of the hand that holds the phone, and too short a run for the other
 hand's finger. A swipe across the page is the rows' (Archive or Trash,
 and one step out), and isn't given up for changing lists.
 
+### The empty mark turns
+
+The owner's idea, 2026-12-31, after the controls' drag: an easter egg, the
+big mark of an empty list turned by its stem. Tried first as a page of its
+own on his iPhone, where a dial in the corner with stops that pulled at the
+finger was jumpy and no better than a tap; big, in the middle and free, it
+was worth keeping.
+
+- **What it does.** On an empty Inbox, Later or Noise, a finger anywhere on
+  the mark turns it. The three names come up around it once it has turned,
+  this list's where the p's stem ends, the next a third of a turn on
+  clockwise and the one before a third back, and the one letting go would
+  open is lit. Let go, it runs to the nearest third and opens that list;
+  short of one it goes back upright. Later's clock and Noise's bell turn as
+  the p does.
+- **How it moves.** Under the finger it is the finger's own turn, with
+  nothing pulling at it. Let go it keeps the speed it had, on one critically
+  damped spring, so a flick spins it on and a finger catches it (touch.js
+  `Dial`). As the next list comes, the mark turns the rest of the way round
+  while its lines bend into that list's own (`turned`, in the view's note).
+  With Reduce Motion it follows the finger and lands at once.
+- **Nothing says so.** No hint, and VoiceOver isn't told: every view is in
+  the sheet. It is only there with no mail, so it is never the way to a
+  list, only a pleasant one.
+- **What it shares.** A pull to sync begins anywhere but on the mark, which
+  has the finger to itself (`.dial`, 250px round). It goes the way a tap on
+  the view goes, so in the shell with no connection it says so, and the
+  mark is upright again after 1.5s. The other lists, whose empty mark is
+  the p too, aren't on the way round and have none; nor has a phone with
+  attention off.
+
 ### Unwrapping plain text
 
 On the phone, a text/plain body that was hard-wrapped at a column is

@@ -620,7 +620,8 @@ Later and Noise, and since 2026-12-31 a swipe right is one step out
 (Inbox's row to Later, Later's to Noise, Noise's to Spam): that doc's "The
 swipe, by the mail". The same day a sideways drag of the floating controls
 between those lists was built, tried and taken out ("Dragging the
-controls, tried"). Named then and not built: a menu item picked by holding, sliding and letting
+controls, tried"), and an empty list's mark became a dial between them
+("The empty mark turns"). Named then and not built: a menu item picked by holding, sliding and letting
 go; a pull past the end for the next thread or page; the viewer's images
 by swipe.
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2987,6 +2988,73 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			}
 		}
 		noMail(p)
+	})
+
+	check("the empty mark turned by a finger names the lists, goes back from short of one, and opens the one it comes to rest on; with rows, or unsorted, there is none", func(t *testing.T, p *shellPhone) {
+		_, doc := p.rig.snapshot()
+		if !doc.Sections {
+			t.Fatal("the fixture's Inbox isn't sorted")
+		}
+		const dial = `(() => { const d = document.querySelector('.dial'); return [getComputedStyle(d).display !== 'none', d.hasAttribute('data-turned'), document.querySelector('.empty-mark').style.transform !== '']; })()`
+		p.open(PhoneShellPath)
+		p.settled()
+		if v := p.value(dial); v != "[false,false,false]" {
+			t.Fatalf("over rows: %s", v)
+		}
+		show := func(doc snapshotDoc) func() {
+			doc.Rows = []snapRow{}
+			empty, _ := json.Marshal(doc)
+			undo := serveSnapshot(p, string(empty))
+			p.open(PhoneShellPath)
+			p.settled()
+			p.until("the empty list", `document.querySelector('main').hasAttribute('data-empty') && !document.documentElement.hasAttribute('data-loading')`, patience,
+				func(v string) bool { return v == "true" })
+			return undo
+		}
+		plain := doc
+		plain.Sections, plain.Fold = false, []snapFold{}
+		undo := show(plain)
+		if v := p.value(dial); v != "[false,false,false]" {
+			t.Fatalf("unsorted: %s", v)
+		}
+		undo()
+		defer show(doc)()
+		if v := p.value(dial); v != "[true,false,false]" {
+			t.Fatalf("at rest: %s", v)
+		}
+		// arc is a finger 80px from the bowl's middle, taken deg degrees round.
+		arc := func(deg int) []point {
+			t.Helper()
+			var c [2]float64
+			if err := p.eval(`(() => { const b = document.querySelector('.dial').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`, &c); err != nil {
+				t.Fatal(err)
+			}
+			var to []point
+			for i := 0; i <= 20; i++ {
+				a := (120 + float64(deg*i)/20) * math.Pi / 180
+				to = append(to, point{int(math.Round(c[0] + 80*math.Cos(a))), int(math.Round(c[1] + 80*math.Sin(a)))})
+			}
+			return to
+		}
+		if !drag(p, arc(40)...) {
+			return
+		}
+		p.until("the names around it", dial, patience, func(v string) bool { return v == "[true,true,true]" })
+		if v := p.value(`[...document.querySelectorAll('.dial > .way')].map((n) => n.textContent + (n.hasAttribute('data-on') ? '!' : ''))`); v != `["Inbox!","Later","Noise"]` {
+			t.Fatalf("the names: %s", v)
+		}
+		time.Sleep(200 * time.Millisecond) // still for longer than DIAL_LATELY: no flick
+		lift(p)
+		p.until("the mark upright", dial, patience, func(v string) bool { return v == "[true,false,false]" })
+		if v := p.value(`location.pathname`); v != `"`+PhoneShellPath+`"` {
+			t.Fatalf("short of a list it went to %s", v)
+		}
+		drag(p, arc(-110)...)
+		p.until("Noise lit", `document.querySelector('.dial > .way[data-on]').textContent`, patience, func(v string) bool { return v == `"Noise"` })
+		time.Sleep(200 * time.Millisecond)
+		p.do("touch", map[string]any{"phase": "end"}) // not lift: the page it would ask is leaving
+		p.until("Noise", `[location.pathname, document.readyState]`, patience, func(v string) bool { return v == `["/noise","complete"]` })
+		p.rig.takeMail()
 	})
 
 	tapRow := func(p *shellPhone, r snapRow) {

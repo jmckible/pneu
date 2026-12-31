@@ -101,7 +101,8 @@ var pneuAct = (function () {
   // views, find;
   // and navMark and ink, the marks a pull draws: the navigation row's,
   // and the empty list's};
-  // rows() the drawn [{li, row}]; stands(row), the row still drawn with
+  // rows() the drawn [{li, row}]; sorted(), Later and Noise are among the
+  // views; stands(row), the row still drawn with
   // the ids it had; state() for cannot; mark(m) and unmark(m); was(row), a
   // function giving row as a write now asked for is sent on it; asked() and
   // ended(), each write once, and telling(), its outcome is about to be
@@ -515,6 +516,15 @@ var pneuAct = (function () {
     });
     function unpull() { pull.end(); }
 
+    // The empty mark turned goes to Later or Noise (touch.js dialing), by
+    // the way their taps go, while the snapshot says there are such.
+    var dial = touch.dialing({
+      at: function () { return inSight() && page.sorted() && page.rows().length === 0 && !page.state().going && !covered() ? touch.dialOf('inbox') : -1; },
+      began: unpull,
+      go: function (view) { page.visit('/' + view, 'This list needs a connection.'); },
+      ended: page.ease,
+    });
+
     // ---- the floating controls ------------------------------------------------------
 
     // The two sheets are the document's own and stay in it, each open or
@@ -807,7 +817,7 @@ var pneuAct = (function () {
 
     // covered: a sheet is over the list, whatever opened it.
     function covered() { return !!sheet || touch.active() || attn.active() || views.open || find.open; }
-    function holding() { return covered() || swipes.on() || pull.far() > 0; }
+    function holding() { return covered() || swipes.on() || pull.far() > 0 || dial.on(); }
 
     // stream is resume.js's, made once the page has been shown.
     var stream = null;
@@ -869,6 +879,7 @@ var pneuAct = (function () {
       away: function () {
         swipes.away();
         swipes.cancel();
+        dial.cancel();
         unpull();
         dropTide();
         page.said();
@@ -897,6 +908,7 @@ var pneuAct = (function () {
       erased: function () {
         muted = true;
         swipes.cancel();
+        dial.cancel();
         unpull();
         if (sheet) sheet.open.close();
         attn.cancel();
@@ -910,6 +922,7 @@ var pneuAct = (function () {
       },
       retire: function () {
         dead = true;
+        dial.cancel();
         unpull();
         dropTide();
         clearTimeout(viewTimer);

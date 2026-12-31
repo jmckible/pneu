@@ -493,6 +493,9 @@ html[data-loading] body[data-phone] h1 > .roll > span > span { animation-play-st
    lines bending into it, or fading where the list has rows. */
 body[data-phone] .empty-mark[data-ico] g { stroke-width: 0.9333px; stroke-linecap: butt; }
 body[data-phone] .empty-mark[data-ico] #ink:not([data-traced]) { visibility: hidden; }
+/* A gap longer than the line: one as long begins the next dash at its very
+   end, a speck on the clock's rim. */
+body[data-phone] :where(.empty-mark[data-ico]) #ink { stroke-dasharray: 1 2; }
 html[data-switch=in]:has(#moving) body[data-phone] .empty-mark:not(#moving) { visibility: hidden; }
 html[data-phone] body[data-phone] main > #moving { display: block; fill: none; stroke: currentColor; stroke-width: 1px; stroke-linejoin: round; }
 @media (prefers-reduced-motion: no-preference) {
@@ -717,3 +720,23 @@ body[data-phone] #controls #to-find {
 body[data-phone] #controls :is(button, a):active > * { opacity: 0.4; }
 body[data-phone] #controls :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }
+
+/* The empty mark of Inbox, Later and Noise turns (touch.js dialing): a
+   round over it takes the finger, there while the list is empty and Later
+   is among the views, its middle the p's bowl's, or the icon's own. Held,
+   the mark is the accent; turned, the three names are around it, the one
+   letting go would open lit. */
+body[data-phone] .empty-mark { transform-origin: 50% 43.333%; }
+body[data-phone] .empty-mark[data-ico] { transform-origin: 50% 50%; }
+body[data-phone] > .dial { display: none; position: fixed; z-index: 1; left: 50%; bottom: calc(var(--screen-h, 100%) / 2 - 114px); width: 250px; height: 250px; margin-left: -125px; border-radius: 50%; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+body[data-phone]:has(.empty-mark[data-ico]) > .dial { bottom: calc(var(--screen-h, 100%) / 2 - 125px); }
+body[data-phone]:has(main[data-empty][data-sections]) > .dial,
+body[data-phone]:not(.split):has(main.list:is([data-view=inbox], [data-view=later], [data-view=noise])):not(:has(main.list .row:not(.removing, .leaving))) > .dial { display: block; }
+body[data-phone]:has(> .dial[data-held]) .empty-mark { color: var(--accent); }
+body[data-phone] > .dial > .way { position: absolute; left: 50%; top: 50%; max-width: 40vw; font-size: var(--t-body); line-height: var(--lh-body); white-space: nowrap; color: var(--l2); opacity: 0; pointer-events: none; }
+body[data-phone] > .dial[data-turned] > .way { opacity: 1; }
+body[data-phone] > .dial > .way[data-on] { color: var(--accent); font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  body[data-phone] .empty-mark { transition: color 200ms ease; }
+  body[data-phone] > .dial > .way { transition: opacity 200ms ease; }
+}

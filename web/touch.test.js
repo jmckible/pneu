@@ -260,8 +260,14 @@ test('noteFrom and cameFrom: a view\'s note says the heading left and whether it
   const now = 1_000_000, note = T.viewNote('/later', now);
   const left = T.noteFrom(note, 'Inbox', true);
   assert.deepEqual(JSON.parse(left), { at: now, view: '/later', from: 'Inbox', bare: true });
-  assert.deepEqual(T.cameFrom(left), { from: 'Inbox', bare: true });
-  assert.deepEqual(T.cameFrom(T.noteFrom(note, 'Noise', undefined)), { from: 'Noise', bare: false });
+  assert.deepEqual(T.cameFrom(left), { from: 'Inbox', bare: true, turned: 0 });
+  assert.deepEqual(T.cameFrom(T.noteFrom(note, 'Noise', undefined)), { from: 'Noise', bare: false, turned: 0 });
+  // And how far its mark was turned to leave, a whole number short of a turn.
+  for (const n of [120, -120, 240, -240]) assert.equal(T.cameFrom(T.noteFrom(note, 'Inbox', true, n)).turned, n);
+  for (const n of [0, 360, 1.5, NaN, Infinity, '120', null]) {
+    assert.equal(T.noteFrom(note, 'Inbox', true, n), left, String(n));
+    assert.equal(T.cameFrom(JSON.stringify({ at: now, view: '/later', from: 'Inbox', bare: true, turned: n })).turned, 0, String(n));
+  }
   // It is a view's note still, for the same page.
   assert.equal(T.viewOf(left), '/later');
   assert.equal(T.revealType('/later', '', left, null, now + 1, false), 'switch');
@@ -399,6 +405,71 @@ test('a finger that leaves the slop swipes when it goes left, half as far again 
   // Without room, the online lists' press, it ends as it always has.
   assert.equal(draw([[-30, 0, 16]], { room: null }), 'nothing');
   assert.equal(draw([[-30, 0, 16]], { room: { page: 390, row: 0 } }), 'nothing', 'a row that takes none');
+});
+
+// The empty mark's dial (docs/phone-native.md "The empty mark turns"). spin
+// is a finger at the angles given, a move every ms, lifted rest ms after the
+// last; frames runs it to rest, 16ms a frame.
+const spin = (d, angles, ms, rest) => {
+  let at = 1000;
+  d.down(angles[0], at);
+  for (const a of angles.slice(1)) d.move(a, at += ms);
+  d.up(at + rest);
+};
+const frames = (d) => {
+  const seen = [d.angle];
+  for (let at = 5000; at < 9000; at += 16) {
+    const there = d.step(at);
+    seen.push(d.angle);
+    if (there) return seen;
+  }
+  return assert.fail('never at rest');
+};
+const arc = (from, to, n = 10) => Array.from({ length: n + 1 }, (_, i) => from + (to - from) * i / n);
+
+test('the dial goes with the finger, and let go it runs to the nearest third with no jump', () => {
+  for (const [to, by, end] of [[59, 0, 0], [61, 1, 120], [100, 1, 120], [-59, 0, 0], [-61, 2, -120], [170, 1, 120], [190, 2, 240]]) {
+    const d = new T.Dial();
+    spin(d, arc(120, 120 + to), 40, 200);
+    assert.ok(Math.abs(d.angle - to) < 1e-6, 'under the finger ' + d.angle);
+    const seen = frames(d);
+    assert.deepEqual([d.by(), d.angle + 0, d.on()], [by, end, false], String(to));
+    for (let i = 1; i < seen.length; i++) assert.ok(Math.abs(seen[i] - seen[i - 1]) < 6, to + ': a step of ' + (seen[i] - seen[i - 1]));
+  }
+});
+
+test('the dial counts across the turn\'s seam, and nothing while the finger is over its middle', () => {
+  const d = new T.Dial();
+  d.down(170, 0);
+  d.move(-170, 16);
+  assert.equal(d.angle, 20);
+  d.move(170, 32);
+  assert.equal(d.angle, 0);
+  d.move(null, 48);
+  d.move(-10, 64);
+  assert.equal(d.angle, 0, 'come out the other side');
+  d.move(10, 80);
+  assert.equal(d.angle, 20);
+});
+
+test('a flick runs on at its own speed, is caught where it is, and a cancel goes back to upright', () => {
+  let d = new T.Dial();
+  spin(d, arc(120, 200), 8, 4);
+  const seen = frames(d);
+  assert.ok(d.angle >= 240 && d.angle % 120 === 0, String(d.angle));
+  // 1000 degrees a second is 16 a frame, and it only slows.
+  assert.ok(seen[2] - seen[1] > 8 && seen[2] - seen[1] < 17, String(seen[2] - seen[1]));
+  d = new T.Dial();
+  spin(d, arc(120, 200), 8, 4);
+  d.step(5000);
+  d.step(5050);
+  const at = d.angle;
+  d.down(0, 6000);
+  assert.deepEqual([d.angle, d.step(6016), d.angle], [at, false, at]);
+  d.cancel();
+  frames(d);
+  assert.equal(d.by(), 0);
+  assert.equal(d.angle % 360, 0);
 });
 
 test('swipeRight: one step out where the row is sorted, Spam on Noise, and nothing on any other list', () => {

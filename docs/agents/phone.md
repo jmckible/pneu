@@ -535,6 +535,12 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   one mark at a time: with rows the navigation row's (`#nav-mark`, at its
   right end, `aria-hidden`, never pressable, nothing of it drawn at rest),
   with none the empty mark's ink; the line under the title has no mark;
+  the empty mark of Inbox, Later and Noise is also a dial between them
+  (touch.js `dialing`, on `.dial`, a round of its own in the body, shown by
+  CSS while the list is empty; docs/phone-native.md "The empty mark
+  turns"): it leaves as a tap on the view does (`noteView`,
+  `page.visit`), holds the shell's page while it turns, and is never the
+  only way to anything;
   a retrace ends only where the mark is whole, and the line says "No new
   mail" only for a check-in that found the list as it was
   (docs/phone-local.md "As built: the navigation row"). From a way off the page being taken until the page has

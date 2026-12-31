@@ -286,6 +286,14 @@ func TestShellTextOnly(t *testing.T) {
 	}; !slices.Equal(draws, want) {
 		t.Errorf("touch.js draws a swipe by\n%s\nwant\n%s", strings.Join(draws, "\n"), strings.Join(want, "\n"))
 	}
+	// The empty mark is turned (dialing) by a number of degrees, its names
+	// placed by px, and what they say is DIAL's.
+	dial := regexp.MustCompile(`(?ms)^  function dialing\(.*?^  \}$`).FindString(string(raw))
+	if strings.Count(dial, ".style") != 2 || strings.Count(dial, ".textContent = ") != 1 ||
+		!strings.Contains(dial, "if (mark) mark.style.transform = d.angle % 360 === 0 ? '' : 'rotate(' + d.angle.toFixed(2) + 'deg)';") ||
+		!strings.Contains(dial, "n.textContent = DIAL[(from + i) % 3][1];") {
+		t.Error("touch.js draws the dial another way")
+	}
 	if strings.Count(string(raw), "strokeDashoffset") != 1 || !strings.Contains(string(raw), "el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);") {
 		t.Error("touch.js draws the mark another way")
 	}

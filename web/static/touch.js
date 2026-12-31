@@ -530,18 +530,22 @@
   var HEADS = { Inbox: '', Later: 'later', Noise: 'noise', Starred: '', Sent: '', All: '', Spam: '', Trash: '', Search: '' };
 
   // noteFrom is a view's note (json) with what the page left shows as it
-  // goes: from, its heading, and bare, that its list is empty. '' for a
-  // heading that isn't a list's, or a json that is no note.
-  function noteFrom(json, from, bare) {
+  // goes: from, its heading, bare, that its list is empty, and turned, how
+  // far its mark was turned to leave (dialing), in degrees, where it was.
+  // '' for a heading that isn't a list's, or a json that is no note.
+  function noteFrom(json, from, bare, turned) {
     if (viewOf(json) === null || !own.call(HEADS, from)) return '';
     var f = record(json);
-    return JSON.stringify({ at: f.at, view: f.view, from: from, bare: bare === true });
+    var note = { at: f.at, view: f.view, from: from, bare: bare === true };
+    if (aTurn(turned)) note.turned = turned;
+    return JSON.stringify(note);
   }
+  function aTurn(v) { return typeof v === 'number' && v % 1 === 0 && v !== 0 && Math.abs(v) < 360; }
 
-  // cameFrom reads that back, {from, bare}, or null.
+  // cameFrom reads that back, {from, bare, turned}, or null.
   function cameFrom(json) {
     var f = viewOf(json) === null ? null : record(json);
-    return f && typeof f.from === 'string' && own.call(HEADS, f.from) ? { from: f.from, bare: f.bare === true } : null;
+    return f && typeof f.from === 'string' && own.call(HEADS, f.from) ? { from: f.from, bare: f.bare === true, turned: aTurn(f.turned) ? f.turned : 0 } : null;
   }
 
   // revealType is the transition for the page at path (location.pathname)
@@ -679,6 +683,78 @@
     this.far = 0;
   };
 
+  // ---- the empty mark's dial (docs/phone-native.md "The empty mark turns") --
+
+  // DIAL is the lists it turns between, in the views' order: each its view
+  // and its name.
+  var DIAL = [['inbox', 'Inbox'], ['later', 'Later'], ['noise', 'Noise']];
+  function dialOf(view) {
+    for (var i = 0; i < DIAL.length; i++) if (DIAL[i][0] === view) return i;
+    return -1;
+  }
+
+  // A Dial is the mark's angle, in degrees clockwise from upright: under a
+  // finger it is the finger's own turn, and let go it runs on at the speed
+  // it had to the nearest third (DIAL_STEP), on a critically damped spring,
+  // so neither its place nor its speed ever jumps. Angles are the finger's
+  // about the mark's middle, null too near it to mean one; times are ms.
+  var DIAL_STEP = 120, DIAL_RATE = 9, DIAL_RUN = 0.22, DIAL_MOST = 2400, DIAL_LATELY = 80;
+  function Dial() {
+    this.angle = 0;
+    this.held = false;
+    this.last = null;
+    this.trail = []; // where it was lately: [{angle, at}]
+    this.glide = null;
+  }
+  // near is the turn from b to a, the short way.
+  function near(a, b) { return ((a - b) % 360 + 540) % 360 - 180; }
+  // down takes it where it is, one still running included.
+  Dial.prototype.down = function (a, at) {
+    this.held = true;
+    this.glide = null;
+    this.last = a;
+    this.trail = [{ angle: this.angle, at: at }];
+  };
+  Dial.prototype.move = function (a, at) {
+    if (!this.held) return;
+    if (a !== null && this.last !== null) this.angle += near(a, this.last);
+    this.last = a;
+    this.trail.push({ angle: this.angle, at: at });
+    while (this.trail.length > 2 && at - this.trail[1].at > DIAL_LATELY) this.trail.shift();
+  };
+  // up lets it go, to the third it would run to; cancel, to upright.
+  Dial.prototype.up = function (at) {
+    if (!this.held) return;
+    var a = this.trail[0], b = this.trail[this.trail.length - 1], v = 0;
+    // Held still at the end, or down for a moment, it has no speed.
+    if (at - b.at < DIAL_LATELY && b.at - a.at >= 8) v = Math.max(-DIAL_MOST, Math.min(DIAL_MOST, (b.angle - a.angle) / (b.at - a.at) * 1000));
+    this.run(Math.round((this.angle + v * DIAL_RUN) / DIAL_STEP) * DIAL_STEP, v);
+  };
+  Dial.prototype.cancel = function () { this.run(Math.round(this.angle / 360) * 360, 0); };
+  Dial.prototype.run = function (to, v) {
+    this.held = false;
+    this.glide = { to: to, off: this.angle - to, v: v, at: null };
+  };
+  // step is a frame at at: true once, as it comes to rest. The glide's
+  // time is its frames', from its first.
+  Dial.prototype.step = function (at) {
+    var g = this.glide;
+    if (!g) return false;
+    if (g.at === null) g.at = at;
+    var s = Math.max(0, at - g.at) / 1000, off = (g.off + (g.v + DIAL_RATE * g.off) * s) * Math.exp(-DIAL_RATE * s);
+    if (s > 0.1 && Math.abs(off) < 0.5 || s > 3) {
+      this.glide = null;
+      off = 0;
+      this.angle = g.to;
+      return true;
+    }
+    this.angle = g.to + off;
+    return false;
+  };
+  // by is how many lists on it stands, 0 for this one.
+  Dial.prototype.by = function () { return (Math.round(this.angle / DIAL_STEP) % 3 + 3) % 3; };
+  Dial.prototype.on = function () { return this.held || !!this.glide; };
+
   // nudging answers a return to the app with the top edge in another
   // ground for NUDGE_MS, then the page's own again (app.css and shell.css,
   // the root's data-edge). iOS's blur over the top came back on a Home
@@ -710,7 +786,7 @@
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType, viewNote: viewNote, viewOf: viewOf, HEADS: HEADS, noteFrom: noteFrom, cameFrom: cameFrom,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords, clearBadge: clearBadge,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,
-    nudging: nudging, NUDGE_MS: NUDGE_MS,
+    nudging: nudging, NUDGE_MS: NUDGE_MS, DIAL: DIAL, dialOf: dialOf, Dial: Dial,
   };
   if (typeof module === 'object' && module.exports) {
     module.exports = T;
@@ -792,12 +868,14 @@
   // first frame; once its rows are drawn (data-loading) the letters roll
   // (phone-sheets.css) and the mark's lines bend into its own, or fade
   // where the list isn't empty. All of it comes off at the end (settle):
-  // what is left is the page as it was served.
+  // what is left is the page as it was served. A mark that was turned to
+  // come here (dialing) turns the rest of the way round as it bends.
   var SVG = 'http://www.w3.org/2000/svg';
   var TURN_MS = 620; // the last of the longest heading's letters is in
   var MORPH_MS = 520;
   var POINTS = 96;
   var turning = null;
+  var turnedBy = 0; // how far this page's mark is turned as it leaves
 
   function heading() { return document.querySelector('#head > h1, #list > h1'); }
   function bareMark() { return document.querySelector('.empty-mark:not(#moving)'); }
@@ -810,7 +888,7 @@
       var s = root.sessionStorage, h = heading();
       // Scrolled, the heading isn't all there to be left.
       if (!drawn(h) || root.scrollY > 0) return;
-      var bare = drawn(bareMark()), note = noteFrom(s.getItem(FROM_KEY), h.textContent, bare);
+      var bare = drawn(bareMark()), note = noteFrom(s.getItem(FROM_KEY), h.textContent, bare, bare ? turnedBy : 0);
       if (!note) return;
       s.setItem(FROM_KEY, note);
       document.documentElement.setAttribute('data-switch', bare ? 'mark' : 'title');
@@ -827,7 +905,7 @@
   function turn(was) {
     var h = heading(), html = document.documentElement;
     if (!was || !drawn(h) || !own.call(HEADS, h.textContent) || h.textContent === was.from) return;
-    var to = h.textContent, t = { roll: el('span', 'roll'), mark: null, lines: [], pairs: null, at: null, frame: 0 };
+    var to = h.textContent, t = { roll: el('span', 'roll'), mark: null, lines: [], pairs: null, turned: was.turned, mid: [], at: null, frame: 0 };
     turning = t;
     t.roll.setAttribute('aria-hidden', 'true');
     t.roll.appendChild(letters('out', was.from));
@@ -863,10 +941,12 @@
     t.mark.setAttribute('class', 'empty-mark');
     t.mark.setAttribute('viewBox', '0 0 15 15');
     t.mark.setAttribute('aria-hidden', 'true');
+    var g = t.mark.appendChild(document.createElementNS(SVG, 'g'));
     t.pairs = [];
+    t.mid = [from ? 7.5 : BOWL_Y, to ? 7.5 : BOWL_Y];
     for (var i = 0; i < Math.max(a.length, b.length); i++) {
       t.pairs.push([a[Math.min(i, a.length - 1)], b[Math.min(i, b.length - 1)]]);
-      t.lines.push(t.mark.appendChild(document.createElementNS(SVG, 'path')));
+      t.lines.push(g.appendChild(document.createElementNS(SVG, 'path')));
     }
     bend(t, 0);
     main.appendChild(t.mark);
@@ -897,8 +977,15 @@
     return 'M' + (x - d) + ' ' + (y + d) + arc + (x + d) + ' ' + (y - d) + arc + (x - d) + ' ' + (y + d);
   }
 
+  // BOWL_Y is how far down its 15 the middle of the p's bowl is, about
+  // which it turns; an icon turns about its own (phone-sheets.css).
+  var BOWL_Y = 6.5;
   function bend(t, p) {
     var q = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(2 - 2 * p, 3) / 2;
+    if (t.turned) {
+      var left = (t.turned - (t.turned < 0 ? -360 : 360)) * (1 - q), y = t.mid[0] + (t.mid[1] - t.mid[0]) * q;
+      t.mark.firstChild.setAttribute('transform', 'rotate(' + left.toFixed(2) + ' 7.5 ' + y.toFixed(3) + ')');
+    }
     t.lines.forEach(function (line, i) {
       var a = t.pairs[i][0], b = t.pairs[i][1];
       line.setAttribute('d', 'M' + a.map(function (s, j) {
@@ -1213,6 +1300,107 @@
     };
   }
 
+  // dialing makes an empty list's mark a dial between DIAL's lists: turned
+  // by a finger anywhere on it, their names come up around it, and let go it
+  // runs to the nearest and opens it. Nothing says so until it turns; the
+  // views sheet is the way VoiceOver and everyone else goes. The finger is
+  // on a round of its own over the mark (.dial, phone-sheets.css, there
+  // only while the list is empty), so a pull still begins anywhere else.
+  // o.at() is this list's place in DIAL, -1 while it can't be left;
+  // o.began(), a finger has it; o.go(view), it came to rest on another;
+  // o.ended(), on this one. DIAL_REST is where the upright p's stem ends,
+  // about the bowl's middle, and so where this list's name is.
+  // DIAL_HOME_MS after leaving, a page still here has its mark upright.
+  var DIAL_REST = 120.5, DIAL_OUT = 143, DIAL_DEAD = 16, DIAL_SAYS = 8, DIAL_HOME_MS = 1500;
+  function dialing(o) {
+    var d = new Dial(), from = -1, id = null, frame = 0, home = 0;
+    var box = el('div', 'dial'), names = DIAL.map(function (l, i) {
+      var n = el('span', 'way'), a = (DIAL_REST + i * DIAL_STEP) * Math.PI / 180;
+      n.style.transform = 'translate(-50%, -50%) translate(' + Math.round(DIAL_OUT * Math.cos(a)) + 'px, ' + Math.round(DIAL_OUT * Math.sin(a)) + 'px)';
+      return box.appendChild(n);
+    });
+    box.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(box);
+    function draw() {
+      var mark = bareMark();
+      if (mark) mark.style.transform = d.angle % 360 === 0 ? '' : 'rotate(' + d.angle.toFixed(2) + 'deg)';
+      if (Math.abs(d.angle) > DIAL_SAYS) box.setAttribute('data-turned', '');
+      names.forEach(function (n, i) {
+        if (i === d.by()) n.setAttribute('data-on', '');
+        else n.removeAttribute('data-on');
+      });
+    }
+    // rest is the mark upright and nothing around it, whatever it was at.
+    function rest() {
+      clearTimeout(home);
+      if (frame) root.cancelAnimationFrame(frame);
+      home = frame = 0;
+      id = null;
+      d = new Dial();
+      turnedBy = 0;
+      draw();
+      box.removeAttribute('data-turned');
+      box.removeAttribute('data-held');
+    }
+    function soon() { if (!frame) frame = root.requestAnimationFrame(tick); }
+    function tick(now) {
+      frame = 0;
+      var there = d.step(now);
+      draw();
+      if (d.glide) soon();
+      if (there) land();
+    }
+    function land() {
+      var by = d.by();
+      if (!by || o.at() !== from) {
+        rest();
+        if (o.ended) o.ended();
+        return;
+      }
+      turnedBy = d.angle % 360;
+      home = setTimeout(rest, DIAL_HOME_MS);
+      o.go(DIAL[(from + by) % 3][0]);
+    }
+    function off(e, up) {
+      if (id === null || e.pointerId !== id) return;
+      id = null;
+      if (up) d.up(e.timeStamp);
+      else d.cancel();
+      if (root.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        d.angle = d.glide.to;
+        d.glide = null;
+        draw();
+        land();
+      } else soon();
+    }
+    // turn is the finger's angle about the middle, null too near it.
+    function angle(e) {
+      var r = box.getBoundingClientRect(), x = e.clientX - (r.left + r.width / 2), y = e.clientY - (r.top + r.height / 2);
+      return x * x + y * y < DIAL_DEAD * DIAL_DEAD ? null : Math.atan2(y, x) * 180 / Math.PI;
+    }
+    box.addEventListener('touchstart', function (e) { e.preventDefault(); }, { passive: false });
+    box.addEventListener('pointerdown', function (e) {
+      if (id !== null || home || e.button > 0) return;
+      from = o.at();
+      if (from < 0) return;
+      if (o.began) o.began();
+      names.forEach(function (n, i) { n.textContent = DIAL[(from + i) % 3][1]; });
+      try { box.setPointerCapture(e.pointerId); } catch (err) { /* a touch has it anyway */ }
+      id = e.pointerId;
+      d.down(angle(e), e.timeStamp);
+      box.setAttribute('data-held', '');
+    });
+    box.addEventListener('pointermove', function (e) {
+      if (id === null || e.pointerId !== id) return;
+      d.move(angle(e), e.timeStamp);
+      soon();
+    });
+    box.addEventListener('pointerup', function (e) { off(e, true); });
+    // The round gone from under the finger (mail came) is a cancel.
+    ['pointercancel', 'lostpointercapture'].forEach(function (t) { box.addEventListener(t, function (e) { off(e, false); }); });
+    return { on: function () { return d.on(); }, cancel: rest };
+  }
+
   // armed wires dialog d's taps: act(e) runs for a click whose press went
   // down on d after it opened (a key's click, detail 0, has none and
   // always counts); a tap on the backdrop closes it. The backdrop is
@@ -1467,6 +1655,7 @@
   T.setIcon = setIcon;
   T.hold = hold;
   T.swiping = swiping;
+  T.dialing = dialing;
   T.pulling = pulling;
   T.traced = traced;
   T.armed = armed;

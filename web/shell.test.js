@@ -746,7 +746,8 @@ const ATTRS = {
 // a swiped row's place, and how much of the mark a pull has drawn, in
 // hundredths of its stroke.
 const STYLES = {
-  transform: (v) => v === '' || /^translateX\((0|-?100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) || /^translateY\([0-9]+px\)$/.test(v),
+  // An empty mark turned, and the names around it, are touch.js's (dialing).
+  transform: (v) => v === '' || /^rotate\(-?[0-9]+\.[0-9]{2}deg\)$/.test(v) || /^translate\(-50%, -50%\) translate\(-?[0-9]+px, -?[0-9]+px\)$/.test(v) || /^translateX\((0|-?100%|-?[0-9]+(\.[0-9]+)?px)\)$/.test(v) || /^translateY\([0-9]+px\)$/.test(v),
   strokeDashoffset: (v) => v === '' || /^(0|1|0\.[0-9]{1,2})$/.test(v),
 };
 const ROOT_ATTRS = {
@@ -1109,6 +1110,8 @@ function launch(st, opts = {}) {
   }
   byId.more.attrs.set('href', MORE);
   byId['nav-mark'].appendChild(new El('svg'));
+  const emptyMark = L.emptyMark = new El('svg');
+  emptyMark.appendChild(byId.ink);
   byId.icons = new El('template');
   byId.icons.content = new El('fragment');
   for (const name of ICONS) {
@@ -1176,6 +1179,7 @@ function launch(st, opts = {}) {
     addEventListener(t, f) { (docOn[t] ||= []).push(f); },
     removeEventListener(t, f) { docOn[t] = (docOn[t] || []).filter((x) => x !== f); },
     getElementById(id) { return byId[id] || null; },
+    querySelector(sel) { misuse(sel === '.empty-mark:not(#moving)', 'document.querySelector ' + sel); return emptyMark; },
     createElement(tag) {
       L.created.push(tag);
       if (st.hooks.create) st.hooks.create(tag);
@@ -5576,7 +5580,7 @@ test('the pick looks again at whether the row may act', () => {
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
   globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: { ...touchJS, pulling: () => ({ end() {}, far: () => 0, popped: () => false }),
-    swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
+    swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, dialing: () => ({ on: () => false, cancel() {} }), armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
     const dialog = () => ({ open: false, querySelector: () => dialog(), addEventListener() {} });
