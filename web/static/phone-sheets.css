@@ -470,7 +470,7 @@ body[data-phone] #ink { color: color-mix(in srgb, var(--accent) 60%, var(--bg));
 /* One list's heading into another's (touch.js turn): the old letters lift
    out as the new ones rise in, from the left, over the heading, whose own
    text keeps its place and its name. They wait while the rows do. */
-html[data-switch=in] body[data-phone] :is(#list, #head) > h1 { position: relative; color: transparent; }
+body[data-phone] :is(#list, #head) > h1:has(> .roll) { position: relative; color: transparent; }
 body[data-phone] h1 > .roll { position: absolute; top: 4px; left: 16px; color: var(--fg); white-space: pre; pointer-events: none; }
 body[data-phone] h1 > .roll > span { position: absolute; top: 0; left: 0; }
 body[data-phone] h1 > .roll > span > span { display: inline-block; animation: 280ms cubic-bezier(.22, 1, .36, 1) both; }
@@ -483,8 +483,13 @@ body[data-phone] h1 > .roll > span > :nth-child(5) { animation-delay: 160ms; }
 body[data-phone] h1 > .roll > span > :nth-child(6) { animation-delay: 200ms; }
 body[data-phone] h1 > .roll > span > :nth-child(n + 7) { animation-delay: 240ms; }
 html[data-loading] body[data-phone] h1 > .roll > span > span { animation-play-state: paused; }
-@keyframes letter-out { to { opacity: 0; transform: translateY(-55%); filter: blur(0.12em); } }
-@keyframes letter-in { from { opacity: 0; transform: translateY(55%); filter: blur(0.12em); } }
+body[data-phone] h1 > .roll[data-back] { --rise: -1; }
+@media (prefers-reduced-motion: reduce) {
+  body[data-phone] h1 > .roll > .out { display: none; }
+  body[data-phone] h1 > .roll > .in > span { animation: none; }
+}
+@keyframes letter-out { to { opacity: 0; transform: translateY(calc(var(--rise, 1) * -55%)); filter: blur(0.12em); } }
+@keyframes letter-in { from { opacity: 0; transform: translateY(calc(var(--rise, 1) * 55%)); filter: blur(0.12em); } }
 
 /* The empty mark of a view with an icon of its own (list.html data-ico)
    is that icon, in the mark's line: its box is 14 where the mark's is 15.
@@ -723,20 +728,19 @@ body[data-phone]:has(dialog[open]) #controls { visibility: hidden; }
 
 /* The empty mark of Inbox, Later and Noise turns (touch.js dialing): a
    round over it takes the finger, there while the list is empty and Later
-   is among the views, its middle the p's bowl's, or the icon's own. Held,
-   the mark is the accent; turned, the three names are around it, the one
-   letting go would open lit. */
-body[data-phone] .empty-mark { transform-origin: 50% 43.333%; }
-body[data-phone] .empty-mark[data-ico] { transform-origin: 50% 50%; }
+   is among the views, its middle the p's bowl's, or the icon's own. Turned,
+   the mark is the one drawn in it, in the page's own's place and size, in
+   the accent until it rests. */
 body[data-phone] > .dial { display: none; position: fixed; z-index: 1; left: 50%; bottom: calc(var(--screen-h, 100%) / 2 - 114px); width: 250px; height: 250px; margin-left: -125px; border-radius: 50%; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 body[data-phone]:has(.empty-mark[data-ico]) > .dial { bottom: calc(var(--screen-h, 100%) / 2 - 125px); }
 body[data-phone]:has(main[data-empty][data-sections]) > .dial,
 body[data-phone]:not(.split):has(main.list:is([data-view=inbox], [data-view=later], [data-view=noise])):not(:has(main.list .row:not(.removing, .leaving))) > .dial { display: block; }
-body[data-phone]:has(> .dial[data-held]) .empty-mark { color: var(--accent); }
-body[data-phone] > .dial > .way { position: absolute; left: 50%; top: 50%; max-width: 40vw; font-size: var(--t-body); line-height: var(--lh-body); white-space: nowrap; color: var(--l2); opacity: 0; pointer-events: none; }
-body[data-phone] > .dial[data-turned] > .way { opacity: 1; }
-body[data-phone] > .dial > .way[data-on] { color: var(--accent); font-weight: 600; }
+body[data-phone] > .dial > svg { visibility: hidden; position: absolute; left: 45px; top: 45px; width: 160px; height: 160px; overflow: visible; pointer-events: none; fill: none; stroke: currentColor; stroke-width: 1px; stroke-linejoin: round; color: color-mix(in srgb, var(--fg) 9%, var(--bg)); }
+body[data-phone] > .dial[data-turned] > svg { visibility: visible; color: var(--accent); }
+body[data-phone] > .dial[data-seat] > svg { color: color-mix(in srgb, var(--fg) 9%, var(--bg)); }
+body[data-phone]:has(> .dial[data-turned]) .empty-mark { visibility: hidden; }
 @media (prefers-reduced-motion: no-preference) {
-  body[data-phone] .empty-mark { transition: color 200ms ease; }
-  body[data-phone] > .dial > .way { transition: opacity 200ms ease; }
+  body[data-phone] > .dial > svg { transition: color 100ms ease; }
+  body[data-phone] > .dial[data-seat] > svg { animation: dial-seat 110ms ease-out; }
 }
+@keyframes dial-seat { 40% { transform: scale(1.045); } }

@@ -2990,12 +2990,13 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		noMail(p)
 	})
 
-	check("the empty mark turned by a finger names the lists, goes back from short of one, and opens the one it comes to rest on; with rows, or unsorted, there is none", func(t *testing.T, p *shellPhone) {
+	check("the empty mark turned by a finger rolls the heading to the list it is nearest, goes back from short of one, and opens the one it comes to rest on; with rows, or unsorted, there is none", func(t *testing.T, p *shellPhone) {
 		_, doc := p.rig.snapshot()
 		if !doc.Sections {
 			t.Fatal("the fixture's Inbox isn't sorted")
 		}
-		const dial = `(() => { const d = document.querySelector('.dial'); return [getComputedStyle(d).display !== 'none', d.hasAttribute('data-turned'), document.querySelector('.empty-mark').style.transform !== '']; })()`
+		const dial = `(() => { const d = document.querySelector('.dial'); return [getComputedStyle(d).display !== 'none', d.hasAttribute('data-turned'), getComputedStyle(document.querySelector('.empty-mark:not(#moving)')).visibility === 'hidden']; })()`
+		const said = `(() => { const h = document.querySelector('main > h1'), r = h.querySelector('.roll > .in'); return r ? r.textContent : h.textContent; })()`
 		p.open(PhoneShellPath)
 		p.settled()
 		if v := p.value(dial); v != "[false,false,false]" {
@@ -3039,19 +3040,17 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		if !drag(p, arc(40)...) {
 			return
 		}
-		p.until("the names around it", dial, patience, func(v string) bool { return v == "[true,true,true]" })
-		if v := p.value(`[...document.querySelectorAll('.dial > .way')].map((n) => n.textContent + (n.hasAttribute('data-on') ? '!' : ''))`); v != `["Inbox!","Later","Noise"]` {
-			t.Fatalf("the names: %s", v)
+		p.until("the mark turned", dial, patience, func(v string) bool { return v == "[true,true,true]" })
+		if v := p.value(said); v != `"Inbox"` {
+			t.Fatalf("short of a list the heading is %s", v)
 		}
-		time.Sleep(200 * time.Millisecond) // still for longer than DIAL_LATELY: no flick
 		lift(p)
 		p.until("the mark upright", dial, patience, func(v string) bool { return v == "[true,false,false]" })
 		if v := p.value(`location.pathname`); v != `"`+PhoneShellPath+`"` {
 			t.Fatalf("short of a list it went to %s", v)
 		}
 		drag(p, arc(-110)...)
-		p.until("Noise lit", `document.querySelector('.dial > .way[data-on]').textContent`, patience, func(v string) bool { return v == `"Noise"` })
-		time.Sleep(200 * time.Millisecond)
+		p.until("the heading Noise", said, patience, func(v string) bool { return v == `"Noise"` })
 		p.do("touch", map[string]any{"phase": "end"}) // not lift: the page it would ask is leaving
 		p.until("Noise", `[location.pathname, document.readyState]`, patience, func(v string) bool { return v == `["/noise","complete"]` })
 		p.rig.takeMail()

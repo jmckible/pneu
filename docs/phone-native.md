@@ -691,28 +691,37 @@ finger was jumpy and no better than a tap; big, in the middle and free, it
 was worth keeping.
 
 - **What it does.** On an empty Inbox, Later or Noise, a finger anywhere on
-  the mark turns it. The three names come up around it once it has turned,
-  this list's where the p's stem ends, the next a third of a turn on
-  clockwise and the one before a third back, and the one letting go would
-  open is lit. Let go, it runs to the nearest third and opens that list;
-  short of one it goes back upright. Later's clock and Noise's bell turn as
-  the p does.
-- **How it moves.** Under the finger it is the finger's own turn, with
-  nothing pulling at it. Let go it keeps the speed it had, on one critically
-  damped spring, there in about 0.4s, so a flick spins it on and a finger
-  catches it (touch.js `Dial`). The list is asked for as soon as which it
-  will be is sure (`sure`), a slow turn's as it is let go, and the mark
-  turns on until its page comes: it first waited for the mark to rest, and
-  the owner found the two together slow. As the next list comes, the mark turns the rest of the way round
-  while its lines bend into that list's own (`turned`, in the view's note).
-  With Reduce Motion it follows the finger and lands at once.
+  the mark turns it. Each third of a turn is a list, clockwise the next one
+  and back the one before; past half way the page's heading rolls to that
+  list's name and the mark's lines bend into that list's own mark. Let go,
+  it is pulled into the nearest and, once at rest there, opens that list.
+- **How it moves.** Each list is a groove (touch.js `Dial`). Held, the mark
+  is kept back on the way out of one and hurried into the next. Let go, a
+  rubber band has it: hardest from between two, a little past, and back, in
+  about 0.4s; a flick runs over grooves until one catches it. It is seen at
+  rest for 0.1s, and only then does the page go. Before this it followed
+  the finger exactly and ran home on a spring with no overshoot, and then
+  left while it still turned, which the owner found was quick but never
+  landed: "pulled into a groove, not quickly exit before finishing its
+  rotation".
+- **How it looks.** The names stood around the mark at first ("sort of
+  boring"). Of the heading alone, small icons, echoes behind a fast turn and
+  the bend, tried on the page of its own, he took the bend. Which line
+  becomes which is set by hand (`DIAL_MATES`), or the p's bowl and the bell
+  tangle; most of the bend is about half way, so it is nearly always one
+  mark or the other.
+- **The change of page.** The page left already shows the next one's heading
+  and mark, and its note says so, so neither changes again: the mark stays
+  where the list is empty and fades where it has rows. With Reduce Motion
+  the mark follows the finger and lands at once, and the heading changes
+  with no roll.
 - **Nothing says so.** No hint, and VoiceOver isn't told: every view is in
   the sheet. It is only there with no mail, so it is never the way to a
   list, only a pleasant one.
 - **What it shares.** A pull to sync begins anywhere but on the mark, which
   has the finger to itself (`.dial`, 250px round). It goes the way a tap on
   the view goes, so in the shell with no connection it says so, and the
-  mark is upright again after 1.5s. The other lists, whose empty mark is
+  page is as it was after 1.5s. The other lists, whose empty mark is
   the p too, aren't on the way round and have none; nor has a phone with
   attention off.
 

@@ -260,14 +260,8 @@ test('noteFrom and cameFrom: a view\'s note says the heading left and whether it
   const now = 1_000_000, note = T.viewNote('/later', now);
   const left = T.noteFrom(note, 'Inbox', true);
   assert.deepEqual(JSON.parse(left), { at: now, view: '/later', from: 'Inbox', bare: true });
-  assert.deepEqual(T.cameFrom(left), { from: 'Inbox', bare: true, turned: 0 });
-  assert.deepEqual(T.cameFrom(T.noteFrom(note, 'Noise', undefined)), { from: 'Noise', bare: false, turned: 0 });
-  // And how far its mark was turned to leave, a whole number short of a turn.
-  for (const n of [120, -120, 240, -240]) assert.equal(T.cameFrom(T.noteFrom(note, 'Inbox', true, n)).turned, n);
-  for (const n of [0, 360, 1.5, NaN, Infinity, '120', null]) {
-    assert.equal(T.noteFrom(note, 'Inbox', true, n), left, String(n));
-    assert.equal(T.cameFrom(JSON.stringify({ at: now, view: '/later', from: 'Inbox', bare: true, turned: n })).turned, 0, String(n));
-  }
+  assert.deepEqual(T.cameFrom(left), { from: 'Inbox', bare: true });
+  assert.deepEqual(T.cameFrom(T.noteFrom(note, 'Noise', undefined)), { from: 'Noise', bare: false });
   // It is a view's note still, for the same page.
   assert.equal(T.viewOf(left), '/later');
   assert.equal(T.revealType('/later', '', left, null, now + 1, false), 'switch');
@@ -407,73 +401,112 @@ test('a finger that leaves the slop swipes when it goes left, half as far again 
   assert.equal(draw([[-30, 0, 16]], { room: { page: 390, row: 0 } }), 'nothing', 'a row that takes none');
 });
 
-// The empty mark's dial (docs/phone-native.md "The empty mark turns"). spin
-// is a finger at the angles given, a move every ms, lifted rest ms after the
-// last; frames runs it to rest, 16ms a frame.
-const spin = (d, angles, ms, rest) => {
-  let at = 1000;
-  d.down(angles[0], at);
-  for (const a of angles.slice(1)) d.move(a, at += ms);
-  d.up(at + rest);
+// The empty mark's dial (docs/phone-native.md "The empty mark turns"). turn
+// is a finger through the angles, one a frame of 16ms, then still for rest
+// frames, and let go; frames runs the dial to rest.
+const turn = (d, angles, rest = 0) => {
+  let at = d.clock || 1000;
+  d.down(angles[0]);
+  for (const a of [...angles.slice(1), ...Array(rest).fill(angles.at(-1))]) {
+    d.move(a);
+    d.step(at += 16);
+  }
+  d.clock = at;
 };
 const frames = (d) => {
   const seen = [d.angle];
-  for (let at = 5000; at < 9000; at += 16) {
-    const there = d.step(at);
+  for (let i = 0; i < 200; i++) {
+    const there = d.step(d.clock += 16);
     seen.push(d.angle);
     if (there) return seen;
   }
   return assert.fail('never at rest');
 };
-const arc = (from, to, n = 10) => Array.from({ length: n + 1 }, (_, i) => from + (to - from) * i / n);
+const arc = (from, to, n = 20) => Array.from({ length: n + 1 }, (_, i) => from + (to - from) * i / n);
 
-test('the dial goes with the finger, and let go it runs to the nearest third with no jump', () => {
-  for (const [to, by, end] of [[59, 0, 0], [61, 1, 120], [100, 1, 120], [-59, 0, 0], [-61, 2, -120], [170, 1, 120], [190, 2, 240]]) {
+test('a held dial is kept back by its groove, lets go half way, and is hurried into the next', () => {
+  const held = (to) => { const d = new T.Dial(); turn(d, arc(120, 120 + to), 20); return d.angle; };
+  assert.ok(held(20) > 0 && held(20) < 8, String(held(20)));
+  assert.ok(Math.abs(held(60) - 60) < 0.5, String(held(60)));
+  assert.ok(held(100) > 112 && held(100) < 120, String(held(100)));
+  assert.ok(Math.abs(held(-100) + held(100)) < 0.01, 'the same the other way');
+});
+
+test('let go, the dial goes to the nearest groove, a little past it, and back to rest', () => {
+  for (const [to, by, end] of [[50, 0, 0], [70, 1, 120], [-50, 0, 0], [-70, 2, -120], [190, 2, 240]]) {
     const d = new T.Dial();
-    spin(d, arc(120, 120 + to), 40, 200);
-    assert.ok(Math.abs(d.angle - to) < 1e-6, 'under the finger ' + d.angle);
-    // What it will open is known as it is let go, and it is there in 0.4s.
-    assert.deepEqual([d.sure(), d.by()], [true, by], String(to));
-    const seen = frames(d);
-    assert.ok(seen.length < 28, to + ': ' + seen.length + ' frames');
-    assert.deepEqual([d.by(), d.angle + 0, d.sure()], [by, end, false], String(to));
-    for (let i = 1; i < seen.length; i++) assert.ok(Math.abs(seen[i] - seen[i - 1]) < 8, to + ': a step of ' + (seen[i] - seen[i - 1]));
+    turn(d, arc(120, 120 + to), 20);
+    const from = d.angle;
+    d.up();
+    const seen = frames(d), way = Math.sign(end - from), past = Math.max(...seen.map((a) => (a - end) * way));
+    assert.deepEqual([d.by(), d.angle + 0, d.on()], [by, end, false], String(to));
+    assert.ok(past > 1 && past < 20, to + ': past it by ' + past);
+    assert.ok(seen.length < 32, to + ': ' + seen.length + ' frames');
+    // Its pull is hardest at first: it is quickest before it is there.
+    for (let i = 1; i < seen.length; i++) assert.ok(Math.abs(seen[i] - seen[i - 1]) < 16, to + ': a step of ' + (seen[i] - seen[i - 1]));
   }
 });
 
 test('the dial counts across the turn\'s seam, and nothing while the finger is over its middle', () => {
   const d = new T.Dial();
-  d.down(170, 0);
-  d.move(-170, 16);
-  assert.equal(d.angle, 20);
-  d.move(170, 32);
-  assert.equal(d.angle, 0);
-  d.move(null, 48);
-  d.move(-10, 64);
-  assert.equal(d.angle, 0, 'come out the other side');
-  d.move(10, 80);
-  assert.equal(d.angle, 20);
+  d.down(170);
+  d.move(-170);
+  assert.ok(Math.abs(d.finger - 20) < 1e-6);
+  d.move(170);
+  assert.ok(Math.abs(d.finger) < 1e-6);
+  d.move(null);
+  d.move(-10);
+  assert.ok(Math.abs(d.finger) < 1e-6, 'come out the other side');
+  d.move(10);
+  assert.ok(Math.abs(d.finger - 20) < 1e-6);
 });
 
-test('a flick runs on at its own speed, is caught where it is, and a cancel goes back to upright', () => {
+test('a flick runs over grooves, is caught where it is, and a cancel goes back to upright', () => {
   let d = new T.Dial();
-  spin(d, arc(120, 200), 8, 4);
-  assert.equal(d.sure(), false, 'still to run past a list');
-  const seen = frames(d);
+  turn(d, arc(120, 320, 8));
+  d.up();
+  frames(d);
   assert.ok(d.angle >= 240 && d.angle % 120 === 0, String(d.angle));
-  // 1000 degrees a second is 16 a frame: it begins at the finger's speed.
-  assert.ok(seen[2] - seen[1] > 8 && seen[2] - seen[1] < 20, String(seen[2] - seen[1]));
   d = new T.Dial();
-  spin(d, arc(120, 200), 8, 4);
-  d.step(5000);
-  d.step(5050);
+  turn(d, arc(120, 320, 8));
+  d.up();
+  for (let i = 0; i < 4; i++) d.step(d.clock += 16);
   const at = d.angle;
-  d.down(0, 6000);
-  assert.deepEqual([d.angle, d.step(6016), d.angle], [at, false, at]);
+  d.down(0);
+  for (let i = 0; i < 30; i++) d.step(d.clock += 16);
+  assert.ok(Math.abs(d.angle - at) < 60, at + ' then ' + d.angle);
   d.cancel();
   frames(d);
   assert.equal(d.by(), 0);
-  assert.equal(d.angle % 360, 0);
+  assert.equal(d.angle % 360 + 0, 0);
+  assert.equal(d.step(d.clock + 16), false, 'at rest it stays');
+});
+
+test('a turned mark is a list\'s own at its groove and upright there, bends about half way, and never jumps', () => {
+  const ring = (r, back) => Array.from({ length: 96 }, (_, i) => { const a = (back ? -1 : 1) * i / 95 * 2 * Math.PI; return [r * Math.cos(a), r * Math.sin(a) + 1]; });
+  const bar = (x, y) => Array.from({ length: 96 }, (_, i) => [x + i / 95 * 3, y]);
+  const marks = [[ring(6), ring(3)], [ring(5, true), bar(0, 0)], [ring(4), bar(-1, 5), bar(-4, -4)]];
+  const rot = ([x, y], deg) => { const a = deg * Math.PI / 180; return [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)]; };
+  // look is every point drawn, as touch.js dialing draws it.
+  const look = (angle) => {
+    const b = T.bent(angle), i = ((b.at % 3) + 3) % 3;
+    return T.mates(marks, i, b.way).map(([a, z]) => a.map((p, k) => rot([p[0] + (z[k][0] - p[0]) * b.far, p[1] + (z[k][1] - p[1]) * b.far], angle - 120 * b.at)));
+  };
+  const same = (a, b) => a.every((p) => b.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.25));
+  for (const [angle, list] of [[0, 0], [120, 1], [240, 2], [-120, 2], [-240, 1], [360, 0]]) {
+    const drawn = look(angle).flat(), own = marks[list].flat();
+    // A line still to grow is a point on its own middle, on no line here.
+    assert.ok(same(own, drawn), 'at ' + angle + ' it is ' + T.DIAL[list][1] + '\'s');
+  }
+  assert.equal(T.bent(20).far, 0);
+  assert.ok(Math.abs(T.bent(59.999).far - 0.5) < 0.01);
+  assert.deepEqual([T.bent(61).at, T.bent(61).way], [1, -1]);
+  assert.deepEqual([T.bent(-61).at, T.bent(-61).way], [-1, 1]);
+  // Across half way, where it goes from one mark's lines to the other's.
+  for (const half of [60, 180, 300, -60, -180]) {
+    const before = look(half - 0.01).flat(), after = look(half + 0.01).flat();
+    assert.ok(same(before, after) && same(after, before), 'at ' + half);
+  }
 });
 
 test('swipeRight: one step out where the row is sorted, Spam on Noise, and nothing on any other list', () => {
