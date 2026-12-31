@@ -8,7 +8,7 @@
 <p class="error">{{.Err}}</p>
 {{- end}}
 {{- if and .Phone .Sweep}}
-<div class="sweep"><button type="button" class="sweep-all"><span class="words"><span class="nm">{{if eq .View "noise"}}Trash all{{else}}Clear{{end}}</span><span class="split" hidden></span></span></button></div>
+<div class="sweep"><button type="button" class="sweep-all" aria-describedby="split"><span class="nm">{{if eq .View "noise"}}Trash all{{else}}Clear{{end}}</span></button><span class="split" id="split" hidden></span></div>
 {{- end}}
 <ol>
 {{- range .Rows}}

@@ -957,7 +957,9 @@ left a choice:
   all` on Noise, `Clear` on Later) and app.js draws it again from the
   rows at once and on every change (`tri.sweepButton`): one way, `Trash
   all` or `Archive all`; both, `Clear` with the split on a second line
-  inside the button, so VoiceOver reads both, and the icon of the larger
+  inside the button, so VoiceOver reads both (since 2026-12-31 beside the
+  button, at the strip's right end, and its description:
+  docs/phone-native.md "Ruled"), and the icon of the larger
   part. The busy word follows the plan (`Trashing all…`, `Archiving
   all…`, `Clearing…`); the result names each action's count
   (`Trashed 18 threads · archived 5 threads`), and the undo `Undid

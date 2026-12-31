@@ -1828,27 +1828,37 @@ body[data-phone] .row.fresh::after { background: none; opacity: 1; animation: no
   body[data-phone] .row.fresh::before { content: ""; position: absolute; inset: 0; background: color-mix(in oklab, var(--accent) 20%, transparent); opacity: 0; animation: row-wash 1600ms ease-out 240ms backwards; pointer-events: none; }
 }
 /* The sweep, on Later and Noise above the rows (docs/inbox.md, 5): Trash
-   all, Archive all, or Clear with its split under it. Its strip is as tall
-   as Inbox's first heading (--lead, phone-tokens.css), whatever it says. */
-body[data-phone] main.list > .sweep { box-sizing: border-box; display: flex; align-items: center; justify-content: flex-end; min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
+   all, Archive all, or Clear, with its split at the right end. It stands
+   where Inbox's first heading does (phone-sheets.css li.sec), in its type,
+   its icon's size and its strip (--lead, phone-tokens.css), so a switch
+   changes it in place; what says it is pressed, not read, is the accent on
+   all of it. The button is its icon and its word alone: the rest of the
+   strip takes no press. */
+body[data-phone] main.list > .sweep { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
+/* Once its last row goes there is nothing to sweep, as on a list that
+   opens empty; its place is kept while the rows leave. */
+body[data-phone] main.list:not(:has(.row:not(.removing, .leaving))) > .sweep { visibility: hidden; }
 body[data-phone] .sweep-all {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 12px 0 0;
   font: inherit;
+  font-size: var(--t-title3);
+  line-height: var(--lh-title3);
+  font-weight: 700;
   color: var(--accent);
-  background: var(--fill);
+  background: none;
   border: 0;
-  border-radius: 10px;
+  border-radius: 0;
   -webkit-tap-highlight-color: transparent;
 }
-body[data-phone] .sweep-all:active { background: var(--selection); }
-body[data-phone] .sweep-all:disabled { color: var(--l3); }
-body[data-phone] .sweep-all .ico { flex: none; width: 22px; height: 22px; }
-body[data-phone] .sweep-all .words { display: flex; flex-direction: column; align-items: flex-start; padding: 4px 0; }
-body[data-phone] .sweep-all .split { font-size: var(--t-foot); line-height: var(--lh-foot); color: var(--l2); }
+body[data-phone] .sweep-all:active { opacity: 0.4; }
+body[data-phone] .sweep-all:disabled { color: var(--l3); opacity: 1; }
+body[data-phone] .sweep-all .ico { flex: none; width: 19px; height: 19px; }
+body[data-phone] .sweep > .split { min-width: 0; text-align: right; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
 body[data-phone] main.list li.sec { color: var(--fg); text-transform: none; border-bottom: 0; }
 
 /* The thread (docs/phone-native.md, "A thread" and "The thread, the

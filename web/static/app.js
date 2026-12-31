@@ -2438,7 +2438,7 @@
     var b = L.root && L.root.querySelector(':scope > .sweep .sweep-all');
     if (!b) return;
     var d = tri.sweepButton(sweepRows(L.items));
-    var nm = b.querySelector('.nm'), sp = b.querySelector('.split');
+    var nm = b.querySelector('.nm'), sp = b.parentNode.querySelector('.split');
     if (nm) nm.textContent = d.label;
     if (sp) { sp.textContent = d.split; sp.hidden = !d.split; }
     touch.setIcon(b, touch.ICONS[d.icon]);

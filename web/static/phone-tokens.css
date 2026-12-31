@@ -54,9 +54,8 @@
   --r-sheet: 34px;
   --r-cell: 20px;
   --r-chip: 12px;
-  /* The strip under a list's title: the sweep's two lines (Clear and its
-     split), or a control 44px tall, with the space round them and a
-     hairline. */
+  /* The strip under a list's title: a control 44px tall with the space
+     round it and a hairline, and more as the type grows. */
   --lead: max(61px, calc(var(--t-body) * var(--lh-body) + var(--t-foot) * var(--lh-foot) + 25px));
   --float: max(env(safe-area-inset-bottom) - 10px, 12px);
   --blur: blur(24px) saturate(180%);

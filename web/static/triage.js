@@ -679,7 +679,7 @@
 
   // sweepButton is what the phone's button says for rows ({action}, as
   // sweepAction gave them): when they all go one way, Trash all or Archive
-  // all and that one's icon; when they part, Clear, the split under it
+  // all and that one's icon; when they part, Clear, the split beside it
   // ("18 to Trash · 5 to Archive") and the icon of the more.
   function sweepButton(rows) {
     var n = { trash: 0, archive: 0 };

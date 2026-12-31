@@ -603,7 +603,7 @@ body[data-phone] li.row[data-swipe] > .face { background: var(--bg); will-change
 
 /* A section: its name as a heading, Now's bell in the accent. The first is
    the strip under the title, --lead tall with a hairline under it, as
-   Later's and Noise's is, which holds their button (app.css .sweep): the
+   Later's and Noise's is, whose button is drawn as this is (app.css .sweep): the
    first row of each stands in one place, so a switch between them moves
    none (docs/phone-native.md "Ruled", 2026-12-31). */
 body[data-phone] main li.sec { display: flex; align-items: center; gap: 7px; padding: 24px 16px 6px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; }

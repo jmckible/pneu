@@ -301,7 +301,7 @@ func TestLaterNoiseWhy(t *testing.T) {
 	// The phone's button: Noise's trashes; Later's clears, each row its
 	// usual way, and app.js redraws its words from the rows.
 	sweep := func(label string) string {
-		return `<div class="sweep"><button type="button" class="sweep-all"><span class="words"><span class="nm">` + label + `</span><span class="split" hidden></span></span></button></div>`
+		return `<div class="sweep"><button type="button" class="sweep-all" aria-describedby="split"><span class="nm">` + label + `</span></button><span class="split" id="split" hidden></span></div>`
 	}
 	h := s.PhoneHandler(pairedPhone())
 	for target, want := range map[string]string{"/later": sweep("Clear"), "/noise": sweep("Trash all"), "/": "", "/all": ""} {

@@ -227,6 +227,15 @@ The owner, 2026-12-31:
   hairline under it. So the first row stands in one place in all three
   and only words change. A list with neither (Starred, Sent) has no
   strip: an empty one would be space for nothing.
+- **The sweep's button is drawn as the heading**, the same day: a 17px
+  word in a grey box at the right was another size and another place, so
+  a switch had one fade out at the left and one in at the right. Trash
+  all and Clear stand where Now does, in its type, their icon the bell's
+  size, no box; the accent on all of it says it is pressed. Clear's split
+  is at the strip's right end, in the dates' grey. Only the icon and the
+  word take a press. Not taken: a heading there too ("2 threads") with
+  the action a plain word at the right, a count nobody asked for and no
+  place for the split.
 
 ### What is whose
 

@@ -799,6 +799,24 @@ func TestPhoneListStrip(t *testing.T) {
 			t.Errorf("%d rules for %s", n, sel)
 		}
 	}
+	// The sweep's button is drawn as the heading it stands in for.
+	for _, want := range []struct{ sel, decls string }{
+		{"body[data-phone] main li.sec", "gap: 7px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700;"},
+		{"body[data-phone] .sweep-all", "gap: 7px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; background: none;"},
+		{"body[data-phone] main li.sec .ico", "width: 19px; height: 19px;"},
+		{"body[data-phone] .sweep-all .ico", "width: 19px; height: 19px;"},
+	} {
+		m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(want.sel) + ` \{([^}]*)\}`).FindStringSubmatch(css)
+		if m == nil {
+			t.Errorf("no rule for %s", want.sel)
+			continue
+		}
+		for _, d := range strings.SplitAfter(want.decls, ";") {
+			if !strings.Contains(m[1], strings.TrimSpace(d)) {
+				t.Errorf("%s lacks %s", want.sel, d)
+			}
+		}
+	}
 }
 
 // TestShellGestures: what shell.css, and phone-sheets.css for the online
