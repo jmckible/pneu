@@ -5172,9 +5172,6 @@ body { margin: 0; font: 13px monospace; }
         text('.authors', r.authors, 'authors');
         text('.subject', r.subject, 'subject');
         text('.snip', r.snip === '' ? null : r.snip, 'snip');
-        const why = r.sec === 'now' && r.why;
-        text('.why', why ? (r.why.kind ? r.why.kind + ' · ' : '') + r.why.by : null, 'why');
-        if (why && one('.why')[0] && one('.why')[0].classList.contains('mine') !== r.why.mine) fails.push(r.thread + ': why mine is wrong');
         const subj = one('.subject')[0];
         if (subj && Array.from(subj.children).filter((c) => c.tagName === 'SPAN').length !== 1) fails.push(r.thread + ': subject is not one span');
       });
@@ -5183,8 +5180,7 @@ body { margin: 0; font: 13px monospace; }
         fails.push('Later\'s count reads ' + JSON.stringify(got.later) + ' ' + JSON.stringify(ct.textContent));
       for (const fo of doc.fold) if (D.body.textContent.includes(fo.authors)) fails.push(fo.view + '\'s authors are drawn');
       if (D.querySelectorAll('[data-fold], .who').length) fails.push('a fold is drawn');
-      const whys = rows.querySelectorAll('.why').length;
-      if (whys !== doc.rows.filter((r) => r.sec === 'now' && r.why).length) fails.push(whys + ' why lines');
+      if (rows.querySelector('.why')) fails.push('a why-line is drawn');
 
       // The javascript: snapshot drew nothing at all.
       if (D.getElementById('refused-rows').childNodes.length) fails.push('refused-rows holds ' + D.getElementById('refused-rows').innerHTML.slice(0, 120));
@@ -5199,7 +5195,7 @@ body { margin: 0; font: 13px monospace; }
         if (h !== null && !/^\/t\/[A-Za-z0-9._-]+\/[0-9a-f]+$/.test(h)) fails.push(e.tagName + ' links to ' + h);
       }
       if (D.baseURI !== window.origin + src) fails.push('the base is ' + D.baseURI);
-      notes.push(items.length + ' rows, ' + whys + ' why lines, ' + drawn + ' elements drawn, Later ' + ct.textContent.trim() + ', no fold drawn; javascript: and ' + got.folds.length + ' malformed folds refused');
+      notes.push(items.length + ' rows, no why-line, ' + drawn + ' elements drawn, Later ' + ct.textContent.trim() + ', no fold drawn; javascript: and ' + got.folds.length + ' malformed folds refused');
     } catch (e) {
       fails.push('harness error: ' + said(e));
     } finally {

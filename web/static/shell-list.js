@@ -518,7 +518,6 @@ var pneuList = (function () {
     if (r.flagged) add(subject, icon('starred'));
     add(subject, el('span', null, r.subject));
     if (r.snip !== '') add(a, el('span', 'snip', r.snip));
-    if (r.sec === 'now' && r.why) add(a, el('span', 'why' + (r.why.mine ? ' mine' : ''), (r.why.kind ? r.why.kind + ' · ' : '') + r.why.by));
     return li;
   }
 

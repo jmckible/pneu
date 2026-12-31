@@ -159,7 +159,7 @@ them here if they're wrong.
   | Unread | a row's count pill (the words go bold in `--unread`) | a row's dot, Later's count in the capsule and the views sheet |
   | Now | Now's header, its senders, a thread's level | Now's bell, a thread's level |
   | Where you are | the lit station, the cursor's rail, the pager's dot | the tick on the current view, the level picked |
-  | Yours | a star, your own rule's why-line | your own rule's why-line (a star is `--orange`) |
+  | Yours | a star, your own rule's why-line | nothing (a star is `--orange`, and no why-line is drawn) |
   | Press this | keys, buttons, links, focus | tinted controls, links, focus, Archive's swipe |
   | pneu itself | the mark, a check running | the mark, a check running |
 

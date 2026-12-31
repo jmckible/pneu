@@ -328,8 +328,7 @@ func TestShellTextOnly(t *testing.T) {
 		t.Error("shell-list.js makes elements other than through el")
 	}
 	classes := []string{"", "null", "'sec'", "'face'", "'nm'", "'authors'", "'count'", "'date'", "'subject'", "'snip'", "'who'", "'n'", "'sr-only'",
-		"'row' + (r.unread ? ' unread' : '') + (r.flagged ? ' flagged' : '') + (r.attach ? ' attach' : '')",
-		"'why' + (r.why.mine ? ' mine' : '')"}
+		"'row' + (r.unread ? ' unread' : '') + (r.flagged ? ' flagged' : '') + (r.attach ? ' attach' : '')"}
 	n := 0
 	for _, c := range jsCalls(src, "el") {
 		n++

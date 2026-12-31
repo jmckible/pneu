@@ -236,6 +236,9 @@ The owner, 2026-12-31:
   word take a press. Not taken: a heading there too ("2 threads") with
   the action a plain word at the right, a count nobody asked for and no
   place for the split.
+- **No why-line on Now's rows** ("person · rule"), the same day, as Later
+  and Noise lost theirs on 2026-12-26: the phone draws none anywhere. The
+  desk's Later and Noise keep theirs.
 
 ### What is whose
 
@@ -939,7 +942,7 @@ title starts below that row: "Ruled"), rows of three parts with the unread dot i
 the accent, the sender bold only when unread, and read mail not dimmed,
 the star in `--orange` and the attachment mark by the date, Now as
 cards (plain rows since 2026-12-31: "Ruled"), with a why-line when the
-row has one, Today a plain list under
+row has one (until 2026-12-31), Today a plain list under
 its heading, Later and Noise in
 one inset card (gone since docs/inbox.md "As built: 6B": Later's count
 is the capsule's), an empty inbox as the mark alone, and "Erase this

@@ -1818,7 +1818,6 @@ body[data-phone] .row .authors,
 body[data-phone] .row.unread .subject { color: var(--fg); font-weight: 400; }
 body[data-phone] .row .count,
 body[data-phone] .row.unread .count { border: 0; }
-body[data-phone] .row .why { max-width: none; }
 body[data-phone] .row .subject::before,
 body[data-phone] .row .date::before { content: none; }
 /* New mail's wash (motion.js arrive) is under the row's words: its ::after

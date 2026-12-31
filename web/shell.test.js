@@ -721,7 +721,7 @@ const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 
 // The attributes the scripts may set, each with the values it may take:
 // on an element (shell-list.js's rows and folds, shell.js's own
 // elements) and on the root. A class is made of the list's names alone.
-const CLASSES = ['row', 'unread', 'flagged', 'attach', 'sec', 'nm', 'authors', 'count', 'date', 'subject', 'snip', 'why', 'mine', 'who', 'n', 'sr-only',
+const CLASSES = ['row', 'unread', 'flagged', 'attach', 'sec', 'nm', 'authors', 'count', 'date', 'subject', 'snip', 'who', 'n', 'sr-only',
   'acts', 'pressing', 'ground', 'face'];
 const ATTRS = {
   class: (v) => v.split(' ').every((c) => CLASSES.includes(c)) || ['', 'show', 'show error', 'msg', 'undo'].includes(v),
@@ -1446,7 +1446,7 @@ function launch(st, opts = {}) {
     const part = (c) => a.all((e) => e.getAttribute('class') === c).map((e) => e.textContent).join('');
     const icons = a.all((e) => e.tagName === 'SVG').map((e) => e.getAttribute('data-ico')).join(',');
     return [cls, li.getAttribute('data-attn'), a.getAttribute('href'), part('authors'), part('count'), part('date'), part('subject'), part('snip'),
-      part('why') || part('why mine'), icons].join(' | ');
+      icons].join(' | ');
   });
   L.subjects = () => byId.rows.children.filter((li) => li.getAttribute('class') !== 'sec')
     .map((li) => li.children[0].all((e) => e.getAttribute('class') === 'subject')[0].textContent);
@@ -2093,11 +2093,11 @@ test('a first launch fetches the snapshot the check-in names, stores it under it
   const d = (ts) => P.shortDate(ts, NOW);
   assert.deepEqual(L.rows(), [
     'sec now Now now',
-    `row unread flagged | now | /t/personal/0000000000000a1b | Maya, me | 3 | ${d(1797000000)} | Dinner Friday? | Are we still on? | person · model | starred`,
+    `row unread flagged | now | /t/personal/0000000000000a1b | Maya, me | 3 | ${d(1797000000)} | Dinner Friday? | Are we still on? | starred`,
     'sec today Today inbox',
-    `row attach | today | /t/work/00000000000000ff | GitHub |  | ${d(1796900000)} | [pneu] build passed |  |  | attach`,
-    `row | today | /t/work/0000000000000100 | A long thread | 600 | ${d(1796800000)} | Many | the newest |  | `,
-    `row |  | /t/personal/0000000000000101 | Unsorted |  | ${d(1796700000)} | Before sorting |  |  | `,
+    `row attach | today | /t/work/00000000000000ff | GitHub |  | ${d(1796900000)} | [pneu] build passed |  | attach`,
+    `row | today | /t/work/0000000000000100 | A long thread | 600 | ${d(1796800000)} | Many | the newest | `,
+    `row |  | /t/personal/0000000000000101 | Unsorted |  | ${d(1796700000)} | Before sorting |  | `,
   ]);
   // Later's count, every thread it holds, capped in the capsule; nothing
   // of the fold's authors (docs/inbox.md, 6).

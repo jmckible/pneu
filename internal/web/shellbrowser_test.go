@@ -3751,7 +3751,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 		}
 		r := &doc.Rows[0]
 		r.Authors, r.Subject, r.Snip = evil("authors"), evil("subject"), evil("snip")
-		// The first row in Now with a why-line: what it draws is the words'.
+		// The first row in Now with a why, which nothing draws.
 		r.Attn, r.By, r.Sec, r.Why = "now", "rule", "now", &snapWhy{Kind: "person", By: "your rule", Mine: true}
 		if r.Msg = "m"; len(r.IDs) > 0 {
 			r.Msg = r.IDs[0]
@@ -3773,11 +3773,11 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			t.Fatalf("hostile: %+v", l)
 		}
 		var got struct {
-			Authors, Subject, Snip, Why, Later *string
-			Fold                               bool
-			Markup                             int
-			Pwned                              string
-			Links                              []string
+			Authors, Subject, Snip, Later *string
+			Why, Fold                     bool
+			Markup                        int
+			Pwned                         string
+			Links                         []string
 		}
 		fold, _ := json.Marshal(evil("fold"))
 		if err := p.eval(`(() => {
@@ -3785,7 +3785,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
   const row = document.querySelector('#rows li.row');
   const text = (el) => drawn(el) ? el.textContent : null;
   return { authors: text(row.querySelector('.authors')), subject: text(row.querySelector('.subject')), snip: text(row.querySelector('.snip')),
-    why: text(row.querySelector('.why')), later: text(document.getElementById('later-n')),
+    why: !!document.querySelector('#rows .why'), later: text(document.getElementById('later-n')),
     fold: document.body.textContent.includes(`+string(fold)+`),
     markup: document.querySelectorAll('#rows :is(img, script, link, style, iframe, object, embed), #controls :is(img, script, link, style, iframe, object, embed)').length,
     pwned: typeof window.__pwned,
@@ -3798,10 +3798,13 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 			got  *string
 			want string
 		}{{"authors", got.Authors, evil("authors")}, {"subject", got.Subject, evil("subject")}, {"snip", got.Snip, evil("snip")},
-			{"why", got.Why, "person · your rule"}, {"Later's count", got.Later, "999+"}} {
+			{"Later's count", got.Later, "999+"}} {
 			if f.got == nil || *f.got != f.want {
 				t.Errorf("%s drawn as %v, want %q", f.name, f.got, f.want)
 			}
+		}
+		if got.Why {
+			t.Error("a why-line is drawn")
 		}
 		if got.Fold {
 			t.Error("the fold's authors are drawn")

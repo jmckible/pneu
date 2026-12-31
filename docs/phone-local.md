@@ -1739,9 +1739,9 @@ link to the online thread.
   on the page in one step; icons are clones of `#icons` in shell.html
   (base.html's `phone-ico` set for Now, Inbox, Later, Noise and the
   star, and a paperclip, static SVG markup because the shell's policy
-  has no `data:` image). Rows keep list.html's names. A why-line is
-  drawn on a Now row when it has one, as docs/phone-native.md
-  draws them; Today's rows have none. Dates are `shortDate`'s three
+  has no `data:` image). Rows keep list.html's names. No row draws a
+  why-line (Now's did until 2026-12-31); the snapshot still carries `why`,
+  since a shell already on a phone refuses rows without it. Dates are `shortDate`'s three
   forms in the phone's zone and clock, redrawn on every return and each
   minute. A new set of rows waits for every finger to lift, the old ones
   staying as they were; at the lift the generation is read again first.
@@ -2386,8 +2386,9 @@ the shell's.
   kept, so the next page has it. A row whose text didn't come has no
   preview, and the log says how many or that time ran out. The desk's and a client's lists read nothing and are the same
   bytes as before.
-- **The why-line** is on Inbox's Now rows too, as in the shell. Later's
-  and Noise's came off on 2026-12-26 (docs/inbox.md "As built: 5").
+- **The why-line** was on Inbox's Now rows too, as in the shell, until
+  2026-12-31. Later's and Noise's came off on 2026-12-26 (docs/inbox.md
+  "As built: 5").
 - **The swipe** is `touch.js`'s `swiping`, moved out of `shell-act.js`:
   the drawing, the way back and Reduce Motion. The shell and `app.js`
   (`startSwipe`) each say which row may be swiped and what taking it does.
