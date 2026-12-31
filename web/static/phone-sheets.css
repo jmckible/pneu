@@ -596,26 +596,21 @@ body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=trash] .ico path:nth-child(3) { fill: currentColor; }
 body[data-phone] li.row:is([data-swipe=past], [data-swipe=gone]) > .ground[data-act=trash] .ico path:nth-child(n+4) { stroke: var(--red); }
 body[data-phone] li.row[data-swipe] > .face { background: var(--bg); will-change: transform; }
-body[data-phone] main[data-sections] li.row[data-swipe][data-attn=now] > .face { background: var(--card); }
 @media (prefers-reduced-motion: no-preference) {
   body[data-phone] li.row > .ground .ico { transition: transform 120ms; }
   body[data-phone] li.row:is([data-swipe=back], [data-swipe=gone]) > .face { transition: transform 200ms ease-out; }
 }
 
-/* A section: its name as a heading, Now's bell in the accent. */
+/* A section: its name as a heading, Now's bell in the accent. The first is
+   the strip under the title, --lead tall with a hairline under it, as
+   Later's and Noise's is, which holds their button (app.css .sweep): the
+   first row of each stands in one place, so a switch between them moves
+   none (docs/phone-native.md "Ruled", 2026-12-31). */
 body[data-phone] main li.sec { display: flex; align-items: center; gap: 7px; padding: 24px 16px 6px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; }
-body[data-phone] main li.sec:first-child { padding-top: 10px; }
+body[data-phone] main li.sec:first-child { box-sizing: border-box; min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
 body[data-phone] main li.sec .ico { flex: none; width: 19px; height: 19px; color: var(--l2); }
 body[data-phone] main li.sec[data-sec=now] .ico { color: var(--accent); }
 body[data-phone] main li.sec[data-sec=now] .ico path:first-child { fill: currentColor; }
-
-/* Now is notices: a card for each thread, lifted off the page, with its
-   why-line. Today stays a plain list. */
-body[data-phone] main[data-sections] li.row[data-attn=now] { margin: 10px 14px 0; overflow: hidden; background: var(--card); border-radius: var(--r-card); box-shadow: var(--lift); }
-body[data-phone] main[data-sections] li.row[data-attn=now] > .face { padding: 13px 16px 14px 34px; }
-body[data-phone] main[data-sections] li.row[data-attn=now]::after { display: none; }
-body[data-phone] main[data-sections] li.row[data-attn=now].unread > .face::before { left: 14px; top: calc(13px + (var(--t-body) * var(--lh-body) - 10px) / 2); }
-body[data-phone] main[data-sections] li.row[data-attn=now] + li.sec { padding-top: 30px; }
 
 /* The floating controls of every list (base.html phone-controls): the
    capsule, search and compose over the home indicator (compose at the

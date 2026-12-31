@@ -765,6 +765,42 @@ func TestShellControls(t *testing.T) {
 	}
 }
 
+// TestPhoneListStrip: Inbox's first heading and the sweep's strip on
+// Later and Noise are one height with one hairline, and Now's rows are
+// any row's, so a switch between the three moves no first row
+// (docs/phone-native.md "Ruled", 2026-12-31).
+func TestPhoneListStrip(t *testing.T) {
+	t.Parallel()
+	var css string
+	for _, name := range []string{"app.css", "phone-sheets.css", "shell.css"} {
+		b, err := webStatic(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		css += regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(b), "")
+	}
+	strips := map[string]int{"body[data-phone] main li.sec:first-child": 0, "body[data-phone] main.list > .sweep": 0}
+	for _, r := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(css, -1) {
+		sel := strings.TrimSpace(r[1])
+		if _, ok := strips[sel]; ok {
+			strips[sel]++
+			for _, want := range []string{"box-sizing: border-box;", "min-height: var(--lead);", "padding: 0 16px;", "border-bottom: 0.5px solid var(--sep);"} {
+				if !strings.Contains(r[2], want) {
+					t.Errorf("%s lacks %s", sel, want)
+				}
+			}
+		}
+		if strings.HasPrefix(sel, "body[data-phone]") && regexp.MustCompile(`\.row[^ ]*\[data-(?:attn|sec)`).MatchString(sel) {
+			t.Errorf("a row drawn by its section: %s", sel)
+		}
+	}
+	for sel, n := range strips {
+		if n != 1 {
+			t.Errorf("%d rules for %s", n, sel)
+		}
+	}
+}
+
 // TestShellGestures: what shell.css, and phone-sheets.css for the online
 // lists too, have the swipe and the pull stand on.
 // The navigation row, with the mark a pull draws, hidden in the document

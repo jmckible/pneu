@@ -1740,7 +1740,7 @@ link to the online thread.
   (base.html's `phone-ico` set for Now, Inbox, Later, Noise and the
   star, and a paperclip, static SVG markup because the shell's policy
   has no `data:` image). Rows keep list.html's names. A why-line is
-  drawn on a Now card when the row has one, as docs/phone-native.md
+  drawn on a Now row when it has one, as docs/phone-native.md
   draws them; Today's rows have none. Dates are `shortDate`'s three
   forms in the phone's zone and clock, redrawn on every return and each
   minute. A new set of rows waits for every finger to lift, the old ones
@@ -2371,10 +2371,9 @@ The same ruling, 2026-12-22: a row of the online lists looks and swipes as
 the shell's.
 
 - **One set of rules.** `phone-sheets.css` has the rows, the swipe, the
-  sections and Now's cards, moved out of `shell.css`. What a row shows is
+  sections and Now's cards (plain rows since 2026-12-31), moved out of `shell.css`. What a row shows is
   its `.face`: the shell's link, a `<div>` in `list.html`'s `phone-row`.
-  The rules name `li.row > .face`, and a card is the row whose `data-attn`
-  is `now` on a page with `data-sections`. `app.css` only takes back what
+  The rules name `li.row > .face`. `app.css` only takes back what
   the desk's row rules say. The row is a block and the grid is the face's,
   so the split's columns reach neither.
 - **The preview** is the snapshot's snippet: `previews` (snapshot.go) is

@@ -1828,8 +1828,9 @@ body[data-phone] .row.fresh::after { background: none; opacity: 1; animation: no
   body[data-phone] .row.fresh::before { content: ""; position: absolute; inset: 0; background: color-mix(in oklab, var(--accent) 20%, transparent); opacity: 0; animation: row-wash 1600ms ease-out 240ms backwards; pointer-events: none; }
 }
 /* The sweep, on Later and Noise above the rows (docs/inbox.md, 5): Trash
-   all, Archive all, or Clear with its split under it. */
-body[data-phone] main.list > .sweep { display: flex; justify-content: flex-end; padding: 8px 16px; border-bottom: 0.5px solid var(--sep); }
+   all, Archive all, or Clear with its split under it. Its strip is as tall
+   as Inbox's first heading (--lead, phone-tokens.css), whatever it says. */
+body[data-phone] main.list > .sweep { box-sizing: border-box; display: flex; align-items: center; justify-content: flex-end; min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
 body[data-phone] .sweep-all {
   display: inline-flex;
   align-items: center;

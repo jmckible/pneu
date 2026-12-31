@@ -78,6 +78,8 @@ owner judged the type on his iPhone from still copies of the pages.
   own, as a notification is, and carries a line saying why it is there
   (the kind and who decided, as Later and Noise say it). Today is a plain
   list under its own heading. Structure sets Now apart, not colour.
+  The cards went on 2026-12-31 ("Ruled"): Now is a plain list too, first
+  and under its bell.
 - **Later and Noise** fold into one inset card under the rows.
 - **An empty inbox** is the screen a kept-empty inbox shows most: the
   mark, a line ("Nothing wants you", the owner's to reword), then Later
@@ -202,13 +204,29 @@ The owner, 2026-12-22:
   VoiceOver has no way to pull. Built in docs/phone-local.md "As built:
   the online lists' top".
 - **Their rows and swipe are the shell's too**: the subject on one line,
-  two lines of the message, Now's cards, and a swipe left that archives.
+  two lines of the message, Now's cards (until 2026-12-31), and a swipe left that archives.
   Built in docs/phone-local.md "As built: the online lists' rows and
   swipe".
 - **A swipe does what the mail usually gets**, Trash or Archive, by the
   strip's rule: Today held GitHub's notices, which he reads and then
   deletes, beside people's mail, which he archives, and the swipe
   archived both. "The swipe, by the mail".
+
+The owner, 2026-12-31:
+
+- **Now is plain rows, not cards.** One message at Now, then Noise with
+  two: the card made it feel like going to something else. A switch
+  fades one list into another in place, and a card's sender stood 18px
+  right of a row's and 6px above Noise's first, its surface dissolving
+  into full-width rows. The bell in the accent, the heading and coming
+  first set Now apart. A grey ground under plain Now rows was drawn and
+  not taken: it reads as a selected row, and still flashes in the fade.
+  Cards in every list would make Noise look as wanted as Now.
+- **One strip under the title** in Inbox, Later and Noise: Inbox's first
+  heading, or the sweep's button, `--lead` tall whatever it says, a
+  hairline under it. So the first row stands in one place in all three
+  and only words change. A list with neither (Starred, Sent) has no
+  strip: an empty one would be space for nothing.
 
 ### What is whose
 
@@ -286,8 +304,8 @@ Shapes the shell shares are tokens too: `--r-card: 20px`, `--r-sheet:
 34px`, `--r-cell: 20px`, `--r-chip: 12px`, `--float: max(env(safe-area-inset-bottom) - 10px, 12px)`
 (a floating control's distance from the bottom), `--blur: blur(24px)
 saturate(180%)`, `--float-shadow` (a floating control's shadow and
-edge), `--lift` (a card lifted off the page, Now's in the list; `none`
-in dark).
+edge), `--lead` (the strip under a list's title: "Ruled",
+2026-12-31).
 
 ### The thread, the sheets, the toast, the dialogs
 
@@ -911,7 +929,8 @@ row over the page, opaque once scrolled (since 2026-12-21 the large
 title starts below that row: "Ruled"), rows of three parts with the unread dot in
 the accent, the sender bold only when unread, and read mail not dimmed,
 the star in `--orange` and the attachment mark by the date, Now as
-cards, with a why-line when the row has one, Today a plain list under
+cards (plain rows since 2026-12-31: "Ruled"), with a why-line when the
+row has one, Today a plain list under
 its heading, Later and Noise in
 one inset card (gone since docs/inbox.md "As built: 6B": Later's count
 is the capsule's), an empty inbox as the mark alone, and "Erase this
